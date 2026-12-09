@@ -1789,17 +1789,29 @@ has work: `sessionHasWork` is the admission peek (`peekSessionWork`) plus the
 machine-input wake policy every producer applies
 (`systemUpdateMayWakeSession`), returning why (`control_settlement`,
 `approval`, `input_wait`, `active_turn`, `prompt`, `compaction`,
-`machine_input`) or null while the session waits on something whose own
+`machine_input`, `goal_continuation`) or null while the session waits on something whose own
 transaction or timer wakes it (a live attempt, Pause, an admission block, a
 capacity or held input wait, a held machine input, a cancelled, archived or
-idle session). One reconciler, `reconcileSessionWork`, run by the wake
+idle session). An armed goal continuation (an active goal whose continuation
+wake revision is ahead of the observed one) is work only while the goal
+materializer would act on it: not while the session is failed, paused,
+blocked or has a turn in flight or waiting, not under a held
+`wait_for_input`, a terminal compaction failure, an exhausted Codex failover
+or a live subscription capacity waiter, since each of those declines without
+observing the obligation and has its own wake. The reconciler wakes it
+without materializing anything; a paced continuation whose delayed
+`goal_idle_backoff` wake was lost gets it back at its original deadline.
+One reconciler, `reconcileSessionWork`, run by the wake
 maintenance cadence, wakes every session that has work and no wake pending or
 delivered within `SESSION_WORK_RECONCILE_WAKE_QUIET_SECONDS`, no live attempt
 and no attempt closed within `SESSION_WORK_RECONCILE_CLOSE_GRACE_SECONDS`. Its
 inventory (`list_quiescence_receipt_wake_repairs_v1`, which keeps its historical
 name) is a superset discovered from the indexed places work lives; the
 reconciler rechecks quietness and `sessionHasWork` under the session locks and
-registers one ordinary queue wake. It replaced two special-case scanners, the
+registers one ordinary queue wake. The reconciler selects that inventory by
+setting `opengeni.session_work_inventory = 'v2'` for its listing transaction;
+the previous release's quiescence repair calls the same routine without it
+and receives exactly its original candidates while a deployment rolls. It replaced two special-case scanners, the
 quiescence-receipt repair described below and the child-result repair, which
 covered only those two kinds: a queued prompt, an answered approval, a
 requested compaction, a timed-out input wait or any other machine input with a
@@ -1807,6 +1819,16 @@ lost wake had no repair. Enforcing a pending wake in every transaction that
 leaves work was rejected: most stranding becomes actionable only through
 elapsed time (a lease expiry, a process-exit deadline, the close grace), and a
 delivered wake the workflow did not act on cannot be seen at commit.
+
+The same work keeps a delivered wake from being acknowledged before it is
+consumed (`markSessionWorkflowWakeDelivered`): besides a pending Agent Steer,
+quiescence, prompt, machine input or due input wait, a closing workflow cannot
+acknowledge an unclaimed compaction request (`pending_compaction`), an answer
+recorded for its turn that requires action (`pending_approval_response`), an
+armed goal continuation the materializer would act on
+(`pending_goal_continuation`, except for a paced `goal_idle_backoff` wake,
+which the workflow re-arms at its deadline) or a superseded input wait whose
+settlement has not run (`pending_input_wait`).
 
 The reconciler never wakes work that was already stranded when it shipped.
 Migration `*_session_work_inventory.sql` records its own commit time once as
@@ -1840,8 +1862,9 @@ settles, so it empties after the first laps. The settlement:
   pending at the cutover only because a turn was still running is dropped the
   same way (one run of that schedule is skipped); during the rolling window a
   claim of the previous release delivers such a fire as before, whether the
-  session was claimed for a new message or woken by that release's
-  child-result repair;
+  session was claimed for a new message or woken by one of that release's
+  two repairs (its child-result repair, or its quiescence repair for a
+  recovering turn its original inventory selects, as it does today);
 - stops an active turn that is recovering, waiting for capacity with no live
   subscription capacity waiter (a live waiter's own capacity transaction
   resumes its turn, so it is left to it), or in `requires_action` with its

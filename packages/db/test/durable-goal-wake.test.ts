@@ -4364,6 +4364,22 @@ describe("session-level wait_for_input", () => {
         expect(
           (await getSession(client.db, ctx.grant.workspaceId!, ctx.session.id))?.inputWait,
         ).toBeNull();
+        if (holding) {
+          // The read already hides a superseded wait, but its durable
+          // settlement still has to run before the transport may ACK.
+          expect(await markSessionWorkflowWakeDelivered(client.db, receipt)).toEqual({
+            action: "pending_admission",
+            blocker: "pending_input_wait",
+          });
+          const settled = await settleSessionInputWait(client.db, {
+            accountId: ctx.grant.accountId,
+            workspaceId: ctx.grant.workspaceId!,
+            sessionId: ctx.session.id,
+            waitTurnId: ctx.turn.id,
+            disposition: "superseded",
+          });
+          expect(settled.action).toBe("superseded");
+        }
         expect(await markSessionWorkflowWakeDelivered(client.db, receipt)).toEqual({
           action: "acknowledged",
         });

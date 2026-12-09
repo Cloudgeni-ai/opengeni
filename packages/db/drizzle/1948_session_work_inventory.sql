@@ -26,8 +26,10 @@
 --   * a pending machine input that may wake by itself: not a deferred child
 --     notice, and a background command result only with an open input wait;
 --   * an interruption not yet settled, or whose attempt is not quiesced;
---   * a requested compaction or an open input wait (1931's partial index;
---     both are rare at any moment, so it stays small).
+--   * a requested compaction or an open input wait (1945's partial index;
+--     both are rare at any moment, so it stays small);
+--   * an armed goal continuation (1946's partial index): an active goal whose
+--     continuation wake revision is ahead of the observed one.
 -- A session's own direct Pause excludes it, except for DB-only settlement
 -- work (a recovering projection or an open interruption): a direct pause is
 -- never defeated by a descendant override. Ancestor and workspace pauses are
@@ -74,9 +76,10 @@
 --     Accepted rolling-window case: until every worker runs this release, a
 --     claim of the previous release still delivers such a fire if that
 --     exact session is claimed meanwhile, whether its person messages it or
---     the previous release's child-result repair wakes it (an idle, goalless
---     parent with a pending child result). At worst one old fire runs late
---     as the session's own work. Dropping the fires here
+--     one of the previous release's two repairs wakes it (an idle, goalless
+--     parent with a pending child result, or a recovering turn its original
+--     quiescence inventory selects, as it does today). At worst one old fire
+--     runs late as the session's own work. Dropping the fires here
 --     instead would need a FORCE-RLS owner window on session_system_updates
 --     and scheduled_task_runs and a SQL copy of
 --     transition_scheduled_agent_run.
@@ -89,12 +92,16 @@
 -- working; a rename is a later contract step with the deferred-grant
 -- protocol, together with dropping list_pending_child_terminal_wake_repairs_v1.
 --
--- Rolling: CREATE OR REPLACE keeps owner, ACL and signature. The previous
--- release calls the same signature; its scoped repair rechecks its own
--- narrower predicate under the session locks, so the new candidates are
--- skipped there. Its child-result scanner keeps its unchanged inventory. Each
--- attempt waits at most 300 ms for a lock and retries a busy catalog after a
--- short random pause. The cutover function is new and invoker-rights; only
+-- Rolling: CREATE OR REPLACE keeps owner, ACL and signature. Only this
+-- release's reconciler selects the new inventory, by setting
+-- opengeni.session_work_inventory = 'v2' for its listing transaction. The
+-- previous release calls the same signature without it and gets its exact
+-- original candidates (the last branch, unchanged), so its quiescence repair
+-- behaves as before while the deployment rolls; its child-result scanner
+-- keeps its unchanged inventory too. Each attempt waits at most 300 ms for a
+-- lock and retries a busy catalog after a short random pause. Every table the
+-- three selections read already admits the 'wakes' maintenance claim
+-- (1672-1676, 1801-1848, 1947). The cutover function is new and invoker-rights; only
 -- the application roles may execute it. No new SECURITY DEFINER routine is
 -- added: the previous release's runtime posture rejects an unknown callable
 -- definer, so the settlement selection is a mode of the existing inventory.
@@ -281,7 +288,9 @@ CREATE OR REPLACE FUNCTION opengeni_private.list_quiescence_receipt_wake_repairs
         OR row_security_active('%1$I.session_attempt_interruptions'::pg_catalog.regclass)
         OR row_security_active('%1$I.session_system_updates'::pg_catalog.regclass)
         OR row_security_active('%1$I.session_events'::pg_catalog.regclass)
-        OR row_security_active('%1$I.subscription_capacity_waiters'::pg_catalog.regclass);
+        OR row_security_active('%1$I.subscription_capacity_waiters'::pg_catalog.regclass)
+        OR row_security_active('%1$I.session_goals'::pg_catalog.regclass)
+        OR row_security_active('%1$I.workspace_inference_controls'::pg_catalog.regclass);
     BEGIN
       IF p_limit < 1 OR p_limit > 100 THEN RAISE EXCEPTION 'invalid session work batch'; END IF;
       IF (p_after_workspace_id IS NULL) <> (p_after_session_id IS NULL) THEN
@@ -294,7 +303,7 @@ CREATE OR REPLACE FUNCTION opengeni_private.list_quiescence_receipt_wake_repairs
       IF pg_catalog.current_setting('opengeni.session_work_cutover_settlement', true) = 'on' THEN
         RETURN QUERY
 %4$s;
-      ELSE
+      ELSIF pg_catalog.current_setting('opengeni.session_work_inventory', true) = 'v2' THEN
       RETURN QUERY
         WITH source AS MATERIALIZED (
           SELECT turn.workspace_id AS source_workspace_id, turn.session_id AS source_session_id
@@ -344,6 +353,14 @@ CREATE OR REPLACE FUNCTION opengeni_private.list_quiescence_receipt_wake_repairs
           WHERE (pending.compact_requested OR pending.input_wait_turn_id IS NOT NULL)
             AND (p_after_workspace_id IS NULL OR
               (pending.workspace_id, pending.id) > (p_after_workspace_id, p_after_session_id))
+          UNION
+          -- An armed goal continuation: its workflow wake materializes it.
+          SELECT goal.workspace_id, goal.session_id
+          FROM %1$I.session_goals goal
+          WHERE goal.status = 'active'
+            AND goal.continuation_wake_revision > goal.continuation_observed_revision
+            AND (p_after_workspace_id IS NULL OR
+              (goal.workspace_id, goal.session_id) > (p_after_workspace_id, p_after_session_id))
         )
         -- Each candidate is looked up through its own keys (LIMIT keeps every
         -- lateral a parameterized index probe, so the plan cannot turn into a
@@ -404,6 +421,129 @@ CREATE OR REPLACE FUNCTION opengeni_private.list_quiescence_receipt_wake_repairs
           -- rest once through the settlement mode above.
           AND (session.direct_control_state = 'paused' OR NOT %3$s)
         ORDER BY source.source_workspace_id, source.source_session_id LIMIT p_limit;
+      ELSE
+        -- The previous release's repair, which does not select the new
+        -- inventory, keeps its exact original candidates (recovering turns
+        -- owed a quiescence receipt or stranded by a worker death) while
+        -- the deployment rolls.
+        RETURN QUERY
+        WITH candidate AS MATERIALIZED (
+          SELECT session.account_id AS candidate_account_id,
+            session.workspace_id AS candidate_workspace_id,
+            session.id AS candidate_session_id,
+            session.status = 'recovering' AS projection_recovering,
+            session.admission_block IS NOT NULL AS admission_blocked,
+            attempt.quiesced_at IS NOT NULL AS quiesced,
+            attempt.outcome = 'lease_lost_recoverable' AS worker_death,
+            (
+              (turn.metadata -> 'sandboxSetupOutcomeUnknown') @> jsonb_build_object(
+                'version', 1, 'reason', 'sandbox_command_start_outcome_unknown')
+              AND jsonb_typeof(turn.metadata -> 'sandboxSetupOutcomeUnknown' -> 'turnId') = 'string'
+              AND turn.metadata -> 'sandboxSetupOutcomeUnknown' ->> 'turnId' <> ''
+              AND jsonb_typeof(turn.metadata -> 'sandboxSetupOutcomeUnknown' -> 'attemptId') = 'string'
+              AND turn.metadata -> 'sandboxSetupOutcomeUnknown' ->> 'attemptId' <> ''
+            ) IS TRUE OR (
+              (turn.metadata -> 'sandboxSetupRecoveryExhausted') @> jsonb_build_object(
+                'version', 1, 'reason', 'sandbox_command_start_recovery_exhausted',
+                'setupOutcome', 'not_started', 'providerRecoveryCount', 5)
+              AND jsonb_typeof(turn.metadata -> 'sandboxSetupRecoveryExhausted' -> 'turnId') = 'string'
+              AND turn.metadata -> 'sandboxSetupRecoveryExhausted' ->> 'turnId' <> ''
+              AND jsonb_typeof(turn.metadata -> 'sandboxSetupRecoveryExhausted' -> 'attemptId') = 'string'
+              AND turn.metadata -> 'sandboxSetupRecoveryExhausted' ->> 'attemptId' <> ''
+            ) IS TRUE AS setup_blocked
+          FROM %1$I.sessions session
+          JOIN %1$I.session_turns turn ON turn.workspace_id = session.workspace_id
+            AND turn.session_id = session.id AND turn.id = session.active_turn_id
+          JOIN LATERAL (
+            SELECT latest.id, latest.state, latest.outcome, latest.quiesced_at,
+              coalesce(latest.closed_at, latest.updated_at) AS closed_at
+            FROM %1$I.session_turn_attempts latest
+            WHERE latest.account_id = session.account_id AND latest.workspace_id = turn.workspace_id AND latest.session_id = turn.session_id
+              AND latest.turn_id = turn.id
+            ORDER BY latest.execution_generation DESC, latest.updated_at DESC, latest.id DESC LIMIT 1
+          ) attempt ON true
+          LEFT JOIN %1$I.session_workflow_wake_outbox wake ON wake.workspace_id = session.workspace_id AND wake.session_id = session.id
+          WHERE turn.status = 'recovering' AND turn.active_attempt_id IS NULL
+            AND attempt.state = 'closed' AND attempt.outcome IN ('interrupted_recoverable', 'lease_lost_recoverable')
+            AND (attempt.quiesced_at IS NULL AND session.status = 'recovering'
+              OR attempt.quiesced_at IS NOT NULL AND session.status NOT IN ('failed', 'cancelled'))
+            AND attempt.closed_at < now() - interval '2 minutes'
+            AND (EXISTS (
+              SELECT 1 FROM %1$I.session_attempt_interruptions interruption
+              WHERE interruption.workspace_id = session.workspace_id AND interruption.session_id = session.id
+                AND interruption.attempt_id = attempt.id AND interruption.state IN ('settled', 'rejected_stale'))
+              OR EXISTS (
+                SELECT 1 FROM %1$I.session_events event WHERE event.workspace_id = session.workspace_id
+                  AND event.session_id = session.id AND event.turn_id = turn.id
+                  AND event.turn_attempt_id = attempt.id AND event.type = 'turn.recovery.requested'))
+            AND (wake.session_id IS NULL OR (wake.wake_revision = wake.delivered_revision
+              AND wake.updated_at < now() - interval '2 minutes'))
+            AND (p_after_workspace_id IS NULL OR
+              (session.workspace_id, session.id) > (p_after_workspace_id, p_after_session_id))
+        )
+        SELECT candidate.candidate_account_id, candidate.candidate_workspace_id,
+          candidate.candidate_session_id
+        FROM candidate
+        CROSS JOIN LATERAL (
+          -- Each quiesced candidate walks only its own ancestry through the
+          -- primary key. The bound and cycle guard match the canonical
+          -- effective-control algebra (packages/db/src/session-control.ts)
+          -- and 0633's backlog.
+          WITH RECURSIVE ancestry AS (
+            SELECT path_row.workspace_id AS ancestry_workspace_id,
+              path_row.parent_session_id AS ancestry_parent_id,
+              path_row.direct_control_state AS ancestry_direct_state,
+              path_row.direct_pause_revision AS ancestry_pause_revision,
+              path_row.subtree_run_override_revision AS ancestry_override_revision,
+              0::integer AS ancestry_depth,
+              ARRAY[path_row.id]::pg_catalog.uuid[] AS ancestry_path,
+              false AS ancestry_cycle
+            FROM %1$I.sessions path_row
+            WHERE (candidate.quiesced OR candidate.worker_death)
+              AND path_row.workspace_id = candidate.candidate_workspace_id
+              AND path_row.id = candidate.candidate_session_id
+            UNION ALL
+            SELECT parent.workspace_id, parent.parent_session_id,
+              parent.direct_control_state, parent.direct_pause_revision,
+              parent.subtree_run_override_revision, child.ancestry_depth + 1,
+              child.ancestry_path || parent.id, parent.id = ANY(child.ancestry_path)
+            FROM ancestry child
+            JOIN %1$I.sessions parent ON parent.workspace_id = child.ancestry_workspace_id
+              AND parent.id = child.ancestry_parent_id
+            WHERE child.ancestry_parent_id IS NOT NULL AND NOT child.ancestry_cycle
+              AND child.ancestry_depth < 10000
+          )
+          SELECT (
+            -- A session pause is defeated only by a strictly newer override
+            -- on a strictly deeper (descendant-side) path row.
+            EXISTS (
+              SELECT 1 FROM ancestry pause
+              WHERE NOT pause.ancestry_cycle
+                AND pause.ancestry_direct_state = 'paused'
+                AND pause.ancestry_pause_revision IS NOT NULL
+                AND NOT EXISTS (
+                  SELECT 1 FROM ancestry override_row
+                  WHERE override_row.ancestry_depth < pause.ancestry_depth
+                    AND override_row.ancestry_override_revision > pause.ancestry_pause_revision))
+            -- A workspace pause is defeated by any newer override on the path.
+            OR (candidate.quiesced OR candidate.worker_death) AND EXISTS (
+              SELECT 1 FROM %1$I.workspace_inference_controls control_row
+              WHERE control_row.workspace_id = candidate.candidate_workspace_id
+                AND control_row.workspace_state = 'paused'
+                AND NOT EXISTS (
+                  SELECT 1 FROM ancestry override_row
+                  WHERE control_row.workspace_pause_revision IS NOT NULL
+                    AND override_row.ancestry_override_revision > control_row.workspace_pause_revision))
+          ) AS effectively_paused
+        ) control
+        -- A worker death passes the same pause and blocker filters as a
+        -- quiesced turn: its wake is useful only to park it under Pause or
+        -- to admit it; a blocked one is woken by its blocker's clearing.
+        WHERE (NOT candidate.quiesced AND NOT candidate.worker_death)
+          OR (control.effectively_paused AND candidate.projection_recovering)
+          OR (NOT control.effectively_paused AND NOT candidate.admission_blocked
+            AND NOT candidate.setup_blocked)
+        ORDER BY candidate.candidate_workspace_id, candidate.candidate_session_id LIMIT p_limit;
       END IF;
       IF claim_needed THEN
         DELETE FROM opengeni_private.maintenance_claim_capabilities claim WHERE claim.id = capability_id;

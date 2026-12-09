@@ -153,6 +153,8 @@ reconciler only registers a wake; the claim that follows delivers the pending
 batch. It never replays child/provider work or fabricates output.
 Completed/paused goals remain settled; paused or busy candidates cannot starve
 later inventory pages.
+An active goal's armed continuation whose wake was lost is woken the same way;
+the reconciler never materializes the continuation itself.
 
 Public session reads expose `inputWait` only for an idle, active-control session
 whose newest finished turn that can decide the wait is the declaring turn.

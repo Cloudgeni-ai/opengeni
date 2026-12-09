@@ -5,6 +5,7 @@ import { pauseResponseTrigger } from "./pause-response-trigger";
 import { nestedPostgresSqlState } from "./persistence-errors";
 import {
   evaluateSessionControl,
+  GOAL_IDLE_BACKOFF_WAKE_REASON,
   lockSessionEventWriteRows,
   registerSessionWorkflowWakeInTransaction,
 } from "./session-control";
@@ -34,7 +35,10 @@ export type SessionWorkReason =
   /** A requested context compaction. */
   | "compaction"
   /** A pending machine input whose producer policy wakes the session. */
-  | "machine_input";
+  | "machine_input"
+  /** An armed continuation of the session's active goal, which its wake
+   * materializes (or paces). */
+  | "goal_continuation";
 
 /** The root's `sessionHasWork`, injected so this module never imports the root
  * barrel that re-exports it. */
@@ -296,8 +300,11 @@ async function reconcileCandidate(
         : null;
       if (session.activeTurnId && (!turn || turn.sessionId !== session.id)) return none;
       // Serialize with wake producers and the dispatcher before deciding.
-      await tx
-        .select({ sessionId: schema.sessionWorkflowWakeOutbox.sessionId })
+      const [lockedWake] = await tx
+        .select({
+          reason: schema.sessionWorkflowWakeOutbox.reason,
+          nextAttemptAt: schema.sessionWorkflowWakeOutbox.nextAttemptAt,
+        })
         .from(schema.sessionWorkflowWakeOutbox)
         .where(
           and(
@@ -527,6 +534,20 @@ async function reconcileCandidate(
         temporalWorkflowId,
         reason: `session_work_reconcile:${reason}`,
       });
+      // A paced goal continuation whose delayed wake was lost (acknowledged
+      // before its deadline) keeps that deadline, as the materializer would
+      // re-arm it, without an extra workflow activation to learn it.
+      if (reason === "goal_continuation" && lockedWake?.reason === GOAL_IDLE_BACKOFF_WAKE_REASON) {
+        await tx
+          .update(schema.sessionWorkflowWakeOutbox)
+          .set({ reason: GOAL_IDLE_BACKOFF_WAKE_REASON, nextAttemptAt: lockedWake.nextAttemptAt })
+          .where(
+            and(
+              eq(schema.sessionWorkflowWakeOutbox.workspaceId, candidate.workspaceId),
+              eq(schema.sessionWorkflowWakeOutbox.sessionId, candidate.sessionId),
+            ),
+          );
+      }
       // Reserve the accepted machine input as its producer does when it
       // wakes an idle session; the claim's ACK gate keeps it until then.
       if (reason === "machine_input" && session.status === "idle") {
@@ -753,13 +774,19 @@ export async function reconcileSessionWorkWith(
     }
   }
   // The inventory keeps its historical name (it began as the quiescence
-  // receipt inventory) so the previous release's caller keeps its grant.
-  const rows = await rawRows<{ account_id: string; workspace_id: string; session_id: string }>(
-    db,
-    sql`
-    select * from opengeni_private.list_quiescence_receipt_wake_repairs_v1(
-      ${batchLimit}, ${after?.workspaceId ?? null}::uuid, ${after?.sessionId ?? null}::uuid)`,
-  );
+  // receipt inventory) so the previous release's caller keeps its grant. This
+  // release selects the session-work inventory for its transaction; the
+  // previous release's call, which does not, keeps its original candidates.
+  type InventoryRow = { account_id: string; workspace_id: string; session_id: string };
+  const rows: InventoryRow[] = await db.transaction(async (tx) => {
+    await tx.execute(sql`select set_config('opengeni.session_work_inventory', 'v2', true)`);
+    return await rawRows<InventoryRow>(
+      tx as unknown as Database,
+      sql`
+      select * from opengeni_private.list_quiescence_receipt_wake_repairs_v1(
+        ${batchLimit}, ${after?.workspaceId ?? null}::uuid, ${after?.sessionId ?? null}::uuid)`,
+    );
+  });
   for (const row of rows) {
     await settle(
       { accountId: row.account_id, workspaceId: row.workspace_id, sessionId: row.session_id },

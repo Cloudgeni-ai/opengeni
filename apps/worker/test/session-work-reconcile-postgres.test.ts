@@ -552,6 +552,106 @@ test("an idle session without work is never woken", async () => {
   expect(await reconcileOnce(ctx.parent.id)).toEqual({ signalled: 0, revisions: 0 });
 });
 
+async function armGoal(ctx: Awaited<ReturnType<typeof fixture>>) {
+  await shared.admin`insert into session_goals
+    (account_id, workspace_id, session_id, text, status, continuation_wake_revision)
+    values (${ctx.grant.accountId}, ${ctx.grant.workspaceId!}, ${ctx.parent.id}, 'armed', 'active', 1)`;
+}
+
+async function turnCount(sessionId: string) {
+  const [row] = await shared.admin<Array<{ turns: number }>>`
+    select count(*)::int as turns from session_turns where session_id = ${sessionId}`;
+  return row!.turns;
+}
+
+// An armed goal continuation is the workflow's own work: its wake
+// materializes the continuation. The reconciler wakes it and creates nothing.
+test("an armed goal continuation whose wake was lost is woken without materializing a turn", async () => {
+  const ctx = await fixture();
+  await armGoal(ctx);
+  await loseWake(ctx.parent.id);
+  const turns = await turnCount(ctx.parent.id);
+  expect(await reconcileOnce(ctx.parent.id)).toEqual({ signalled: 1, revisions: 1 });
+  const [wake] = await shared.admin<Array<{ reason: string; pending: boolean }>>`
+    select reason, wake_revision > delivered_revision as pending
+    from session_workflow_wake_outbox where session_id = ${ctx.parent.id}`;
+  // A transport ACK is not consumption: the wake stays pending until the
+  // workflow observes the continuation.
+  expect(wake).toEqual({ reason: "session_work_reconcile:goal_continuation", pending: true });
+  expect((await reconcileOnce(ctx.parent.id)).revisions).toBe(0);
+  expect(await turnCount(ctx.parent.id)).toBe(turns);
+  expect(
+    await shared.admin`select continuation_observed_revision::int as seen
+      from session_goals where session_id = ${ctx.parent.id}`,
+  ).toEqual([{ seen: 0 }]);
+});
+
+test("a lost goal backoff wake is restored at its original deadline", async () => {
+  const ctx = await fixture();
+  await armGoal(ctx);
+  await loseWake(ctx.parent.id);
+  const [scheduled] = await shared.admin<Array<{ next_attempt_at: Date; wake_revision: number }>>`
+    update session_workflow_wake_outbox set reason = 'goal_idle_backoff',
+      next_attempt_at = now() + interval '1 hour'
+    where session_id = ${ctx.parent.id}
+    returning next_attempt_at, wake_revision::int`;
+  await repairMissedSessionWorkflowWakes(services([]));
+  const [repaired] = await shared.admin`select reason, next_attempt_at, wake_revision::int,
+      wake_revision > delivered_revision as pending
+    from session_workflow_wake_outbox where session_id = ${ctx.parent.id}`;
+  expect(repaired).toEqual({
+    reason: "goal_idle_backoff",
+    next_attempt_at: scheduled!.next_attempt_at,
+    wake_revision: scheduled!.wake_revision + 1,
+    pending: true,
+  });
+});
+
+// Each of these makes the goal materializer decline without observing the
+// continuation; the obligation's own unblocking wakes it.
+for (const hold of ["held_wait", "codex_failover_exhausted", "paused"] as const) {
+  test(`an armed goal continuation is not woken while ${hold.replaceAll("_", " ")}`, async () => {
+    const ctx = await fixture();
+    await armGoal(ctx);
+    if (hold === "held_wait") await declareInputWait(ctx.parent.id, "1 hour");
+    if (hold === "codex_failover_exhausted") {
+      await shared.admin`update session_goals set continuation_suppressed_turn_id = (
+          select turn.id from session_turns turn where turn.session_id = ${ctx.parent.id}
+            and turn.finished_at is not null order by turn.finished_at desc limit 1)
+        where session_id = ${ctx.parent.id}`;
+    }
+    if (hold === "paused") await pauseTarget(ctx, ctx.parent.id);
+    await loseWake(ctx.parent.id);
+    expect(await reconcileOnce(ctx.parent.id)).toEqual({ signalled: 0, revisions: 0 });
+  });
+}
+
+// The wake was acknowledged while durable work remained: the reconciler
+// re-arms it without creating a turn or consuming the input itself.
+test("re-arms an acknowledged wake for a runnable prompt without inventing another turn", async () => {
+  const { child, grant } = await fixture();
+  const { turn } = await initializeSessionStartAtomically(client.db, {
+    accountId: grant.accountId,
+    workspaceId: grant.workspaceId!,
+    sessionId: child.id,
+    reasoningEffortFallback: "low",
+    createdEventPayload: {},
+  });
+  await loseWake(child.id);
+  const turns = await turnCount(child.id);
+  expect(await reconcileOnce(child.id)).toEqual({ signalled: 1, revisions: 1 });
+  expect(await turnCount(child.id)).toBe(turns);
+  const claimed = await claimSessionWorkForAttempt(client.db, grant.workspaceId!, {
+    sessionId: child.id,
+    workflowId: `session-${child.id}`,
+    workflowRunId: crypto.randomUUID(),
+    attemptId: crypto.randomUUID(),
+    dispatchId: crypto.randomUUID(),
+    trigger: { kind: "next" },
+  });
+  expect(claimed).toMatchObject({ action: "claimed", turn: { id: turn.id } });
+});
+
 test("content-free discovery inherits only the existing wake dispatcher owner and runtime ACL", async () => {
   const [posture] = await shared.admin`
     select repair.proowner = wake.proowner as same_owner, repair.prosecdef as definer,

@@ -1394,6 +1394,7 @@ import {
   mutateSessionControlInTransaction,
   registerInternalUpdateWakeInTransaction,
   registerSessionWorkflowWakeInTransaction,
+  GOAL_IDLE_BACKOFF_WAKE_REASON,
   SESSION_DISCOVERY_CONTROL_TITLE_MAX_CHARS,
   registerSessionTurnAttemptClaim,
   reserveSessionCommandReceipt,
@@ -82661,7 +82662,7 @@ export async function evaluateGoalContinuation(
   );
 }
 
-export const GOAL_IDLE_BACKOFF_WAKE_REASON = "goal_idle_backoff";
+export { GOAL_IDLE_BACKOFF_WAKE_REASON };
 
 /**
  * Pacing between consecutive no-input goal continuations. `scheduleMs[n - 1]`
@@ -90911,6 +90912,12 @@ export async function sessionHasWork(
         return peek.disposition === "held" ? null : "input_wait";
       case "runnable":
         break;
+      case "idle":
+        // Nothing to admit, but an armed goal continuation is the workflow's
+        // own work: its wake materializes it.
+        return (await armedGoalContinuationIsWorkTx(scoped, workspaceId, sessionId))
+          ? "goal_continuation"
+          : null;
       default:
         return null;
     }
@@ -90943,10 +90950,116 @@ export async function sessionHasWork(
     // machine input may wake the session by itself.
     const wait = await sessionInputWaitStateTx(scoped, workspaceId, sessionId, session);
     if (wait.disposition === "timeout" || wait.disposition === "superseded") return "input_wait";
-    return (await pendingMachineInputWakesSessionTx(scoped, workspaceId, sessionId, session))
-      ? "machine_input"
+    if (await pendingMachineInputWakesSessionTx(scoped, workspaceId, sessionId, session)) {
+      return "machine_input";
+    }
+    return (await armedGoalContinuationIsWorkTx(scoped, workspaceId, sessionId))
+      ? "goal_continuation"
       : null;
   });
+}
+
+/**
+ * Whether the session's active goal holds an armed continuation (its wake
+ * revision ahead of the observed one) that a workflow wake acts on: the goal
+ * materializer (`materializeGoalContinuation`) continues, queues or paces it
+ * instead of declining without observing it. It declines, and the
+ * obligation's own unblocking wakes it later, while the session is failed,
+ * archived, paused, blocked or has a turn in flight or waiting, while a `wait_for_input`
+ * holds it, while a terminal compaction failure or an exhausted Codex
+ * failover suppresses it, and while a subscription capacity waiter owns it.
+ */
+async function armedGoalContinuationIsWorkTx(
+  db: Database,
+  workspaceId: string,
+  sessionId: string,
+): Promise<boolean> {
+  const [goal] = await db
+    .select({
+      status: schema.sessionGoals.status,
+      armed: sql<boolean>`${schema.sessionGoals.continuationWakeRevision} > ${schema.sessionGoals.continuationObservedRevision}`,
+      suppressedTurnId: schema.sessionGoals.continuationSuppressedTurnId,
+    })
+    .from(schema.sessionGoals)
+    .where(
+      and(
+        eq(schema.sessionGoals.workspaceId, workspaceId),
+        eq(schema.sessionGoals.sessionId, sessionId),
+      ),
+    )
+    .limit(1);
+  if (!goal || goal.status !== "active" || !goal.armed) return false;
+  const [session] = await db
+    .select({
+      status: schema.sessions.status,
+      activeTurnId: schema.sessions.activeTurnId,
+      admissionBlock: schema.sessions.admissionBlock,
+      inputWaitTurnId: schema.sessions.inputWaitTurnId,
+      inputWaitUntil: schema.sessions.inputWaitUntil,
+      contentArchiveState: schema.sessions.contentArchiveState,
+      importedArchiveImportId: schema.sessions.importedArchiveImportId,
+    })
+    .from(schema.sessions)
+    .where(and(eq(schema.sessions.workspaceId, workspaceId), eq(schema.sessions.id, sessionId)))
+    .limit(1);
+  if (
+    !session ||
+    session.status === "failed" ||
+    session.status === "cancelled" ||
+    session.contentArchiveState !== null ||
+    session.importedArchiveImportId !== null ||
+    session.activeTurnId !== null ||
+    session.admissionBlock
+  ) {
+    return false;
+  }
+  if (
+    (await evaluateSessionControl(db, workspaceId, sessionId, { lock: "share" })).state !== "active"
+  ) {
+    return false;
+  }
+  if ((await sessionInputWaitStateTx(db, workspaceId, sessionId, session)).disposition !== "none") {
+    return false;
+  }
+  if ((await compactionFailureHoldSequenceTx(db, workspaceId, sessionId)) !== null) return false;
+  const [inFlight] = await db
+    .select({ id: schema.sessionTurns.id })
+    .from(schema.sessionTurns)
+    .where(
+      and(
+        eq(schema.sessionTurns.workspaceId, workspaceId),
+        eq(schema.sessionTurns.sessionId, sessionId),
+        inArray(schema.sessionTurns.status, [
+          "running",
+          "requires_action",
+          "recovering",
+          "waiting_capacity",
+        ]),
+      ),
+    )
+    .limit(1);
+  if (inFlight) return false;
+  if (await readSubscriptionCoreWaiterInTransaction(db, { workspaceId, sessionId })) return false;
+  if (goal.suppressedTurnId) {
+    const [latestFinished] = await db
+      .select({ id: schema.sessionTurns.id })
+      .from(schema.sessionTurns)
+      .where(
+        and(
+          eq(schema.sessionTurns.workspaceId, workspaceId),
+          eq(schema.sessionTurns.sessionId, sessionId),
+          sql`${schema.sessionTurns.finishedAt} is not null`,
+        ),
+      )
+      .orderBy(
+        desc(schema.sessionTurns.finishedAt),
+        desc(schema.sessionTurns.position),
+        desc(schema.sessionTurns.createdAt),
+      )
+      .limit(1);
+    if (latestFinished?.id === goal.suppressedTurnId) return false;
+  }
+  return true;
 }
 
 /** Whether a pending machine input of this idle, admissible session wakes it
@@ -99583,6 +99696,9 @@ export type SessionWorkflowWakeDeliveryResult =
       action: "pending_admission";
       blocker:
         | "pending_agent_steer"
+        | "pending_approval_response"
+        | "pending_compaction"
+        | "pending_goal_continuation"
         | "pending_prompt_turn"
         | "pending_quiescence"
         | "pending_machine_input"
@@ -99644,7 +99760,10 @@ export async function markSessionWorkflowWakeDelivered(
             } as const;
           }
           const [currentWake] = await tx
-            .select({ wakeRevision: schema.sessionWorkflowWakeOutbox.wakeRevision })
+            .select({
+              wakeRevision: schema.sessionWorkflowWakeOutbox.wakeRevision,
+              reason: schema.sessionWorkflowWakeOutbox.reason,
+            })
             .from(schema.sessionWorkflowWakeOutbox)
             .where(
               and(
@@ -99655,15 +99774,14 @@ export async function markSessionWorkflowWakeDelivered(
             .limit(1);
           if (currentWake?.wakeRevision === input.wakeRevision) {
             if (session.activeTurnId !== null) {
-              const [recovering] = await tx
-                .select({ id: schema.sessionTurns.id })
+              const [activeTurn] = await tx
+                .select({ status: schema.sessionTurns.status })
                 .from(schema.sessionTurns)
                 .where(
                   and(
                     eq(schema.sessionTurns.workspaceId, input.workspaceId),
                     eq(schema.sessionTurns.sessionId, input.sessionId),
                     eq(schema.sessionTurns.id, session.activeTurnId),
-                    eq(schema.sessionTurns.status, "recovering"),
                     isNull(schema.sessionTurns.activeAttemptId),
                   ),
                 )
@@ -99672,17 +99790,23 @@ export async function markSessionWorkflowWakeDelivered(
               // closing workflow consumed the recovery. Keep transport debt
               // until the exact logical turn is reclaimed. Use the ordinary
               // peek so setup/capacity/lifecycle blockers remain authoritative.
-              if (
-                recovering &&
-                (
-                  await peekSessionWork(
-                    tx as unknown as Database,
-                    input.workspaceId,
-                    input.sessionId,
-                  )
-                ).kind === "runnable"
-              ) {
-                return { action: "pending_admission", blocker: "pending_prompt_turn" } as const;
+              // An answer recorded for a turn requiring action is likewise
+              // consumed only when its resume is claimed.
+              if (activeTurn?.status === "recovering" || activeTurn?.status === "requires_action") {
+                const work = await peekSessionWork(
+                  tx as unknown as Database,
+                  input.workspaceId,
+                  input.sessionId,
+                );
+                if (work.kind === "runnable") {
+                  return { action: "pending_admission", blocker: "pending_prompt_turn" } as const;
+                }
+                if (work.kind === "approval-pending") {
+                  return {
+                    action: "pending_admission",
+                    blocker: "pending_approval_response",
+                  } as const;
+                }
               }
             }
             // A transport ACK is not consumption. The workflow may have already
@@ -99714,6 +99838,10 @@ export async function markSessionWorkflowWakeDelivered(
                 input.workspaceId,
                 input.sessionId,
               );
+              // A requested compaction is consumed only by its claim.
+              if (session.compactRequested) {
+                return { action: "pending_admission", blocker: "pending_compaction" } as const;
+              }
               const pending = await tx
                 .selectDistinct({
                   kind: schema.sessionSystemUpdates.kind,
@@ -99759,9 +99887,26 @@ export async function markSessionWorkflowWakeDelivered(
                 )
               )
                 return { action: "pending_admission", blocker: "pending_machine_input" } as const;
+              // An armed goal continuation is consumed only when the workflow
+              // observes it. A paced one's delayed wake is not kept at now
+              // while the workflow re-arms its future deadline.
+              if (
+                currentWake.reason !== GOAL_IDLE_BACKOFF_WAKE_REASON &&
+                (await armedGoalContinuationIsWorkTx(
+                  tx as unknown as Database,
+                  input.workspaceId,
+                  input.sessionId,
+                ))
+              ) {
+                return {
+                  action: "pending_admission",
+                  blocker: "pending_goal_continuation",
+                } as const;
+              }
               // A future hold is explicitly re-armed by settlement. Retaining its
               // early transport revision would coalesce every rearm back to now.
-              if (wait.disposition === "timeout") {
+              // A superseded wait still needs its durable settlement.
+              if (wait.disposition === "timeout" || wait.disposition === "superseded") {
                 return { action: "pending_admission", blocker: "pending_input_wait" } as const;
               }
             }

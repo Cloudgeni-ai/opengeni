@@ -11,6 +11,7 @@ import {
   getSessionAttemptActivityRef,
   initializeSessionStartAtomically,
   markSessionAttemptQuiesced,
+  markSessionWorkflowWakeDelivered,
   mutateWorkspaceControlInTransaction,
   peekSessionWork,
   SESSION_WORK_RECONCILE_CLOSE_GRACE_SECONDS,
@@ -18,6 +19,7 @@ import {
   reconcileSessionAttemptQuiescence,
   recoverSessionDispatch,
   reconcileSessionWork,
+  requestSessionCompaction,
   requestSessionTurnRecovery,
   saveRunState,
   mutateSessionControlInTransaction,
@@ -166,15 +168,25 @@ async function repairAll() {
   } while (cursor);
 }
 
-/** Whether the deployment-wide inventory currently discovers this session. */
-async function discovered(sessionId: string) {
+/** Whether the deployment-wide inventory currently discovers this session:
+ * this release's session-work inventory, or, with `previousRelease`, what the
+ * previous release's call (which does not select it) receives. */
+async function discovered(sessionId: string, options: { previousRelease?: boolean } = {}) {
   let after: { workspaceId: string; sessionId: string } | null = null;
   for (;;) {
-    const rows: { workspace_id: string; session_id: string }[] = await shared.admin`
-      select workspace_id::text, session_id::text
-      from opengeni_private.list_quiescence_receipt_wake_repairs_v1(
-        100, ${after?.workspaceId ?? null}::uuid, ${after?.sessionId ?? null}::uuid)
-    `;
+    const page: { workspaceId: string; sessionId: string } | null = after;
+    const rows: { workspace_id: string; session_id: string }[] = await shared.admin.begin(
+      async (tx) => {
+        if (!options.previousRelease) {
+          await tx`select set_config('opengeni.session_work_inventory', 'v2', true)`;
+        }
+        return await tx<{ workspace_id: string; session_id: string }[]>`
+          select workspace_id::text, session_id::text
+          from opengeni_private.list_quiescence_receipt_wake_repairs_v1(
+            100, ${page?.workspaceId ?? null}::uuid, ${page?.sessionId ?? null}::uuid)
+        `;
+      },
+    );
     if (rows.some((row) => row.session_id === sessionId)) return true;
     if (rows.length < 100) return false;
     const last = rows.at(-1)!;
@@ -380,12 +392,17 @@ describe("session-work reconciler", () => {
       // The fewest of three calls: the first one on a connection also plans.
       let fewest = Number.POSITIVE_INFINITY;
       for (let call = 0; call < 3; call += 1) {
-        const [row] = await shared.admin.unsafe<
-          {
-            "QUERY PLAN": { Plan: { "Shared Hit Blocks": number; "Shared Read Blocks": number } }[];
-          }[]
-        >(`explain (analyze, buffers, timing off, format json)
-          select count(*) from opengeni_private.list_quiescence_receipt_wake_repairs_v1(${limit}, null, null)`);
+        const [row] = await shared.admin.begin(async (tx) => {
+          await tx`select set_config('opengeni.session_work_inventory', 'v2', true)`;
+          return await tx.unsafe<
+            {
+              "QUERY PLAN": {
+                Plan: { "Shared Hit Blocks": number; "Shared Read Blocks": number };
+              }[];
+            }[]
+          >(`explain (analyze, buffers, timing off, format json)
+            select count(*) from opengeni_private.list_quiescence_receipt_wake_repairs_v1(${limit}, null, null)`);
+        });
         const plan = row!["QUERY PLAN"][0]!.Plan;
         fewest = Math.min(fewest, plan["Shared Hit Blocks"] + plan["Shared Read Blocks"]);
       }
@@ -437,6 +454,44 @@ describe("session-work reconciler", () => {
     const fresh = await strandedRecovery({ closedSecondsAgo: 0, wakeDeliveredSecondsAgo: 1_200 });
     await repairAll();
     expect((await wakeOf(fresh.sessionId)).pending).toBe(false);
+  });
+
+  // Only this release selects the session-work inventory (by a transaction
+  // setting). The previous release's quiescence repair calls the same routine
+  // while the deployment rolls and keeps exactly its original candidates.
+  test("the previous release's call keeps its original inventory while the deployment rolls", async () => {
+    const recovery = await strandedRecovery({
+      closedSecondsAgo: 300,
+      wakeDeliveredSecondsAgo: 1_200,
+      quiesce: true,
+    });
+    const newSession = () =>
+      createSession(client.db, {
+        accountId: recovery.accountId,
+        workspaceId: recovery.workspaceId,
+        resources: [],
+        metadata: {},
+        model: "scripted-model",
+        reasoningEffort: "medium" as const,
+        latencyMode: "standard" as const,
+        sandboxBackend: "none" as const,
+        initialMessage: "idle",
+      });
+    const idle = await newSession();
+    await shared.admin`insert into session_goals
+      (account_id, workspace_id, session_id, text, status, continuation_wake_revision)
+      values (${recovery.accountId}, ${recovery.workspaceId}, ${idle.id}, 'armed', 'active', 1)`;
+    const compaction = await newSession();
+    await requestSessionCompaction(client.db, recovery.workspaceId, compaction.id);
+    await shared.admin`update session_workflow_wake_outbox
+      set delivered_revision = wake_revision, updated_at = now() - interval '20 minutes'
+      where session_id = ${compaction.id}`;
+    expect(await discovered(recovery.sessionId)).toBe(true);
+    expect(await discovered(recovery.sessionId, { previousRelease: true })).toBe(true);
+    expect(await discovered(compaction.id)).toBe(true);
+    expect(await discovered(compaction.id, { previousRelease: true })).toBe(false);
+    expect(await discovered(idle.id)).toBe(true);
+    expect(await discovered(idle.id, { previousRelease: true })).toBe(false);
   });
 
   test("a quiesced active recovery is rediscovered, but a recent wake is paced", async () => {
@@ -987,6 +1042,25 @@ describe("session-work reconciler", () => {
     }
     return { workspaceId, sessionId: session.id };
   }
+
+  // The answer's wake is consumed only when the resume is claimed, so a
+  // workflow that closes before claiming it cannot acknowledge it away.
+  test("an answered approval's wake is not acknowledged before its resume is claimed", async () => {
+    const { workspaceId, sessionId } = await approvalTurn(true);
+    const [wake] = await shared.admin<{ account_id: string; wake_revision: number }[]>`
+      select account_id::text, wake_revision::int from session_workflow_wake_outbox
+      where session_id = ${sessionId}`;
+    expect(
+      await markSessionWorkflowWakeDelivered(client.db, {
+        accountId: wake!.account_id,
+        workspaceId,
+        sessionId,
+        temporalWorkflowId: `session-${sessionId}`,
+        wakeRevision: wake!.wake_revision,
+      }),
+    ).toEqual({ action: "pending_admission", blocker: "pending_approval_response" });
+    expect((await wakeOf(sessionId)).pending).toBe(true);
+  });
 
   test("an approval answered before the cutover is stopped, not run", async () => {
     const { workspaceId, sessionId } = await approvalTurn(true);
