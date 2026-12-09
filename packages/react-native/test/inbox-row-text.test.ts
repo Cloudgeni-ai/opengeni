@@ -5,7 +5,9 @@ import type { InboxItem } from "@opengeni/sdk";
 import { inboxRowMeta, inboxRowSpokenLabel, inboxRowWhen } from "../src/timeline/inbox-row-text";
 
 const t = createOpenGeniText();
-const now = Date.parse("2026-12-09T12:00:00.000Z");
+// Local noon, so a snooze a couple of hours later is still today in any time zone.
+const now = new Date(2026, 11, 9, 12).getTime();
+const nineMinutesAgo = new Date(now - 9 * 60_000).toISOString();
 
 function item(overrides: Partial<InboxItem> = {}): InboxItem {
   return {
@@ -27,8 +29,8 @@ function item(overrides: Partial<InboxItem> = {}): InboxItem {
     status: "open",
     unread: true,
     snoozedUntil: null,
-    createdAt: "2026-12-09T11:51:00.000Z",
-    updatedAt: "2026-12-09T11:51:00.000Z",
+    createdAt: nineMinutesAgo,
+    updatedAt: nineMinutesAgo,
     resolvedAt: null,
     ...overrides,
   };

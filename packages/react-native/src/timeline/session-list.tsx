@@ -35,6 +35,7 @@ import Animated, {
   withTiming,
 } from "react-native-reanimated";
 import Svg, { Path } from "react-native-svg";
+import { headerTitleBox } from "./header-title-box";
 import { Icon, useTextScale } from "./icon";
 import { useNativeTimelineMessages } from "./messages";
 import { withAlpha } from "./primitives";
@@ -442,6 +443,7 @@ export function SessionHeaderTitle({
   statusLabel,
   align = Platform.OS === "ios" ? "center" : "left",
   sideInset = 116,
+  frameInset,
   fullAccess = false,
   avatar,
   agentName,
@@ -460,6 +462,13 @@ export function SessionHeaderTitle({
    */
   sideInset?: number | undefined;
   /**
+   * The smallest side inset this header ever uses, when it changes while the
+   * screen is open (a call button that comes and goes). The title view keeps
+   * that width, and a wider `sideInset` narrows the title inside it, since
+   * iOS doesn't resize a custom title view once shown.
+   */
+  frameInset?: number | undefined;
+  /**
    * The session has full access (its agent acts as the person who gave it):
    * a small shield and "Full access" on the status line, as on the web header.
    */
@@ -476,6 +485,7 @@ export function SessionHeaderTitle({
   const c = theme.colors;
   const t = useOpenGeniText();
   const viewport = useWindowDimensions();
+  const box = headerTitleBox(viewport.width, sideInset, frameInset);
   const presentation = status ? SESSION_STATUS_PRESENTATION(t)[status] : null;
   // A settled, idle session needs no status line: the title stands alone, as in
   // native messaging apps. Running, waiting, paused and failed states still say so.
@@ -498,10 +508,7 @@ export function SessionHeaderTitle({
       // "H…". Centered, it stays clear of the wider side's buttons on both sides.
       style={
         align === "center"
-          ? {
-              alignItems: "center",
-              width: Math.max(120, Math.min(260, viewport.width - 2 * sideInset)),
-            }
+          ? { alignItems: "center", ...box }
           : { alignItems: "flex-start", maxWidth: 240 }
       }
     >

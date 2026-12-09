@@ -461,9 +461,6 @@ function LiveSession(props: {
     () => (
       <AppThemeProvider>
         <SessionHeaderTitle
-          // iOS sizes a custom title view once: a new one when a call starts
-          // or ends takes the new width.
-          key={onCall ? "on-call" : "off-call"}
           title={title}
           status={paused ? "queued" : status}
           statusLabel={paused ? "Paused" : undefined}
@@ -473,6 +470,9 @@ function LiveSession(props: {
           // One trailing button (the menu) leaves the title the room a back
           // button takes; on a call the green call button joins it.
           sideInset={chatHeaderTitleInset(onCall)}
+          // iOS sizes the title view once: it keeps the off-call width and
+          // the title narrows inside it on a call.
+          frameInset={chatHeaderTitleInset(false)}
         />
       </AppThemeProvider>
     ),
