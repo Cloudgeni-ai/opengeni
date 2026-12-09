@@ -1267,6 +1267,28 @@
       ]
     },
     {
+      "method": "POST",
+      "path": "/v1/organizations/:organizationId/identity/publish",
+      "sdk": [
+        "publishOrganizationIdentityIssuer"
+      ],
+      "request": [],
+      "response": [
+        "OrganizationIdentityIssuerKeys"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/v1/organizations/:organizationId/identity/rotate",
+      "sdk": [
+        "rotateOrganizationIdentityIssuer"
+      ],
+      "request": [],
+      "response": [
+        "RotateOrganizationIdentityIssuerResponse"
+      ]
+    },
+    {
       "method": "GET",
       "path": "/v1/organizations/:organizationId/inference-residency",
       "sdk": [
@@ -4150,6 +4172,52 @@
       "request": [],
       "response": [
         "SubscriptionPoolSettings"
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/v1/workspaces/:workspaceId/cloud-identities",
+      "sdk": [
+        "getWorkspaceCloudIdentities"
+      ],
+      "request": [],
+      "response": [
+        "GetWorkspaceCloudIdentitiesResponse"
+      ]
+    },
+    {
+      "method": "DELETE",
+      "path": "/v1/workspaces/:workspaceId/cloud-identities/:cloud",
+      "sdk": [
+        "deleteWorkspaceCloudIdentity"
+      ],
+      "request": [],
+      "response": []
+    },
+    {
+      "method": "PUT",
+      "path": "/v1/workspaces/:workspaceId/cloud-identities/:cloud",
+      "sdk": [
+        "putWorkspaceCloudIdentity"
+      ],
+      "request": [
+        "PutWorkspaceCloudIdentityAwsRequest",
+        "PutWorkspaceCloudIdentityAzureRequest",
+        "PutWorkspaceCloudIdentityGcpRequest"
+      ],
+      "response": [
+        "GetWorkspaceCloudIdentitiesResponse"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/v1/workspaces/:workspaceId/cloud-identities/:cloud/verify",
+      "sdk": [
+        "verifyWorkspaceCloudIdentity"
+      ],
+      "request": [],
+      "response": [
+        "VerifyWorkspaceCloudIdentityResponse"
       ]
     },
     {
@@ -20937,7 +21005,7 @@
         "output"
       ],
       "shape": {
-        "$": "enum=[\"\\\"bitwarden\\\"\",\"\\\"external\\\"\",\"\\\"keeper\\\"\",\"\\\"protonpass\\\"\"]"
+        "$": "enum=[\"\\\"awssecretsmanager\\\"\",\"\\\"azurekeyvault\\\"\",\"\\\"bitwarden\\\"\",\"\\\"external\\\"\",\"\\\"gcpsecretmanager\\\"\",\"\\\"keeper\\\"\",\"\\\"protonpass\\\"\"]"
       }
     },
     "Feedback": {
@@ -21680,6 +21748,22 @@
         "$|available=true.sizeBytes": "integer!",
         "$|available=true.stats": "ref(WorkspaceCaptureStats)!",
         "$|available=true.turnId": "string! null"
+      }
+    },
+    "GetWorkspaceCloudIdentitiesResponse": {
+      "io": [
+        "output"
+      ],
+      "shape": {
+        "$": "object",
+        "$.aws": "ref(WorkspaceCloudIdentityAws)! null",
+        "$.awsExternalIdEnabled": "boolean!",
+        "$.azure": "ref(WorkspaceCloudIdentityAzure)! null",
+        "$.gcp": "ref(WorkspaceCloudIdentityGcp)! null",
+        "$.issuer": "string! null",
+        "$.issuerReady": "boolean!",
+        "$.jwksUri": "string! null",
+        "$.subject": "string!"
       }
     },
     "GetWorkspaceCredentialProviderResponse": {
@@ -27239,6 +27323,22 @@
         "$.requestWorkspaceId": "string!"
       }
     },
+    "OrganizationIdentityIssuerKeys": {
+      "io": [
+        "output"
+      ],
+      "shape": {
+        "$": "object",
+        "$.issuer": "string!",
+        "$.jwksUri": "string!",
+        "$.message": "string! null",
+        "$.nextKeyId": "string! null",
+        "$.previousKeyId": "string! null",
+        "$.published": "boolean!",
+        "$.rotatedAt": "string! null",
+        "$.signingKeyId": "string!"
+      }
+    },
     "OrganizationInferenceResidency": {
       "io": [
         "output"
@@ -29154,6 +29254,43 @@
         "$.awsRole": "ref(WorkspaceAwsRole)!"
       }
     },
+    "PutWorkspaceCloudIdentityAwsRequest": {
+      "io": [
+        "input"
+      ],
+      "shape": {
+        "$": "object",
+        "$.durationSeconds": "integer? null",
+        "$.enabled": "boolean?",
+        "$.federation": "enum?=[\"\\\"external_id\\\"\",\"\\\"web_identity\\\"\"]",
+        "$.region": "string? null",
+        "$.roleArn": "string!"
+      }
+    },
+    "PutWorkspaceCloudIdentityAzureRequest": {
+      "io": [
+        "input"
+      ],
+      "shape": {
+        "$": "object",
+        "$.clientId": "string!",
+        "$.enabled": "boolean?",
+        "$.subscriptionId": "string? null",
+        "$.tenantId": "string!"
+      }
+    },
+    "PutWorkspaceCloudIdentityGcpRequest": {
+      "io": [
+        "input"
+      ],
+      "shape": {
+        "$": "object",
+        "$.enabled": "boolean?",
+        "$.projectId": "string? null",
+        "$.serviceAccountEmail": "string? null",
+        "$.workloadIdentityProvider": "string!"
+      }
+    },
     "PutWorkspaceCredentialProviderRequest": {
       "io": [
         "input"
@@ -30585,6 +30722,23 @@
         "$": "object",
         "$.provider": "ref(OrganizationCredentialProvider)!",
         "$.secret": "string!"
+      }
+    },
+    "RotateOrganizationIdentityIssuerResponse": {
+      "io": [
+        "output"
+      ],
+      "shape": {
+        "$": "object",
+        "$.issuer": "string!",
+        "$.jwksUri": "string!",
+        "$.message": "string! null",
+        "$.nextKeyId": "string! null",
+        "$.previousKeyId": "string! null",
+        "$.promoted": "boolean!",
+        "$.published": "boolean!",
+        "$.rotatedAt": "string! null",
+        "$.signingKeyId": "string!"
       }
     },
     "RotateOrganizationWebhookSecretResponse": {
@@ -37838,7 +37992,7 @@
       "shape": {
         "$": "object",
         "$.available": "boolean!",
-        "$.provider": "enum!=[\"\\\"bitwarden\\\"\",\"\\\"external\\\"\",\"\\\"keeper\\\"\",\"\\\"onepassword\\\"\",\"\\\"protonpass\\\"\"]",
+        "$.provider": "enum!=[\"\\\"awssecretsmanager\\\"\",\"\\\"azurekeyvault\\\"\",\"\\\"bitwarden\\\"\",\"\\\"external\\\"\",\"\\\"gcpsecretmanager\\\"\",\"\\\"keeper\\\"\",\"\\\"onepassword\\\"\",\"\\\"protonpass\\\"\"]",
         "$.reason": "enum! null=[\"\\\"not_enabled\\\"\"]"
       }
     },
@@ -37858,7 +38012,7 @@
         "$.operations": "ref(VaultProviderOperations)!",
         "$.ownership": "ref(GoogleDriveTargetScope)!",
         "$.planTier": "enum?=[\"\\\"business\\\"\",\"\\\"family\\\"\",\"\\\"teams\\\"\"]",
-        "$.provider": "enum!=[\"\\\"bitwarden\\\"\",\"\\\"external\\\"\",\"\\\"keeper\\\"\",\"\\\"onepassword\\\"\",\"\\\"protonpass\\\"\"]",
+        "$.provider": "enum!=[\"\\\"awssecretsmanager\\\"\",\"\\\"azurekeyvault\\\"\",\"\\\"bitwarden\\\"\",\"\\\"external\\\"\",\"\\\"gcpsecretmanager\\\"\",\"\\\"keeper\\\"\",\"\\\"onepassword\\\"\",\"\\\"protonpass\\\"\"]",
         "$.verificationStatus": "enum?=[\"\\\"pending\\\"\",\"\\\"ready\\\"\"]",
         "$.verifiedAt": "string!"
       }
@@ -37904,7 +38058,7 @@
         "output"
       ],
       "shape": {
-        "$": "enum=[\"\\\"bitwarden\\\"\",\"\\\"external\\\"\",\"\\\"host\\\"\",\"\\\"keeper\\\"\",\"\\\"onepassword\\\"\",\"\\\"opengeni\\\"\",\"\\\"protonpass\\\"\"]"
+        "$": "enum=[\"\\\"awssecretsmanager\\\"\",\"\\\"azurekeyvault\\\"\",\"\\\"bitwarden\\\"\",\"\\\"external\\\"\",\"\\\"gcpsecretmanager\\\"\",\"\\\"host\\\"\",\"\\\"keeper\\\"\",\"\\\"onepassword\\\"\",\"\\\"opengeni\\\"\",\"\\\"protonpass\\\"\"]"
       }
     },
     "VaultSummary": {
@@ -38001,6 +38155,16 @@
         "$.name": "string!",
         "$.owner": "string!",
         "$.ref": "string!"
+      }
+    },
+    "VerifyWorkspaceCloudIdentityResponse": {
+      "io": [
+        "output"
+      ],
+      "shape": {
+        "$": "object",
+        "$.message": "string! null",
+        "$.ok": "boolean!"
       }
     },
     "VideoArtifactPlaybackSource": {
@@ -38786,6 +38950,54 @@
         "$.totalBytes": "integer!",
         "$.treeEntryCount": "integer!",
         "$.treeTruncated": "boolean!"
+      }
+    },
+    "WorkspaceCloudIdentityAws": {
+      "io": [
+        "output"
+      ],
+      "shape": {
+        "$": "object",
+        "$.audience": "string!",
+        "$.createdAt": "string!",
+        "$.durationSeconds": "integer! null",
+        "$.enabled": "boolean!",
+        "$.externalId": "string!",
+        "$.federation": "enum!=[\"\\\"external_id\\\"\",\"\\\"web_identity\\\"\"]",
+        "$.region": "string! null",
+        "$.roleArn": "string!",
+        "$.updatedAt": "string!",
+        "$.workspaceId": "string!"
+      }
+    },
+    "WorkspaceCloudIdentityAzure": {
+      "io": [
+        "output"
+      ],
+      "shape": {
+        "$": "object",
+        "$.audience": "string!",
+        "$.clientId": "string!",
+        "$.createdAt": "string!",
+        "$.enabled": "boolean!",
+        "$.subscriptionId": "string! null",
+        "$.tenantId": "string!",
+        "$.updatedAt": "string!"
+      }
+    },
+    "WorkspaceCloudIdentityGcp": {
+      "io": [
+        "output"
+      ],
+      "shape": {
+        "$": "object",
+        "$.audience": "string!",
+        "$.createdAt": "string!",
+        "$.enabled": "boolean!",
+        "$.projectId": "string! null",
+        "$.serviceAccountEmail": "string! null",
+        "$.updatedAt": "string!",
+        "$.workloadIdentityProvider": "string!"
       }
     },
     "WorkspaceCredentialProvider": {
@@ -43808,11 +44020,14 @@
       "deleteOrganizationCredentialProvider": "value",
       "deleteOrganizationWebhook": "value",
       "deleteWorkspaceAwsRole": "value",
+      "deleteWorkspaceCloudIdentity": "value",
       "getOrganizationCredentialProvider": "value",
       "GetOrganizationCredentialProviderResponse": "type",
       "getOrganizationWebhook": "value",
       "getWorkspaceAwsRole": "value",
       "GetWorkspaceAwsRoleResponse": "type",
+      "getWorkspaceCloudIdentities": "value",
+      "GetWorkspaceCloudIdentitiesResponse": "type",
       "GetWorkspaceCredentialProviderResponse": "type",
       "getWorkspaceInheritedIntegrations": "value",
       "getWorkspaceWebhook": "value",
@@ -43833,19 +44048,27 @@
       "OPENGENI_WEBHOOK_TEST_EVENT_TYPE": "value",
       "OpenGeniSignatureError": "value",
       "OrganizationCredentialProvider": "type",
+      "OrganizationIdentityIssuerKeys": "type",
       "OrganizationWebhook": "type",
       "OrganizationWebhookDelivery": "type",
+      "publishOrganizationIdentityIssuer": "value",
       "putOrganizationCredentialProvider": "value",
       "PutOrganizationCredentialProviderRequest": "type",
       "PutOrganizationCredentialProviderResponse": "type",
       "putWorkspaceAwsRole": "value",
       "PutWorkspaceAwsRoleRequest": "type",
       "PutWorkspaceAwsRoleResponse": "type",
+      "putWorkspaceCloudIdentity": "value",
+      "PutWorkspaceCloudIdentityAwsRequest": "type",
+      "PutWorkspaceCloudIdentityAzureRequest": "type",
+      "PutWorkspaceCloudIdentityGcpRequest": "type",
       "PutWorkspaceCredentialProviderRequest": "type",
       "PutWorkspaceCredentialProviderResponse": "type",
       "redeliverOrganizationWebhookDelivery": "value",
       "rotateOrganizationCredentialProviderSecret": "value",
       "RotateOrganizationCredentialProviderSecretResponse": "type",
+      "rotateOrganizationIdentityIssuer": "value",
+      "RotateOrganizationIdentityIssuerResponse": "type",
       "rotateOrganizationWebhookSecret": "value",
       "RotateOrganizationWebhookSecretResponse": "type",
       "rotateWorkspaceCredentialProviderSecret": "value",
@@ -43864,8 +44087,14 @@
       "verifyCredentialProviderRequest": "value",
       "verifyOpenGeniSignature": "value",
       "verifyWebhookEvent": "value",
+      "verifyWorkspaceCloudIdentity": "value",
+      "VerifyWorkspaceCloudIdentityResponse": "type",
       "WORKSPACE_WEBHOOK_EVENT_TYPES": "value",
       "WorkspaceAwsRole": "type",
+      "WorkspaceCloud": "type",
+      "WorkspaceCloudIdentityAws": "type",
+      "WorkspaceCloudIdentityAzure": "type",
+      "WorkspaceCloudIdentityGcp": "type",
       "WorkspaceCredentialProvider": "type",
       "WorkspaceInheritedIntegrationsResponse": "type",
       "WorkspaceSandboxImages": "type",

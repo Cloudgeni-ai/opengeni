@@ -257,6 +257,15 @@ export const EVENT_TRIGGERS_PASSTHROUGH_ENV: readonly string[] = [
   "OPENGENI_AUTOMATION_MAX_CHAIN_DEPTH",
 ];
 
+/** Workspace cloud identities (docs/credentials.md#cloud-identities), on the
+ * API and workers; valueEnv passthroughs emitted only when set. The external-ID
+ * AWS role opt-in, and a private install's public issuer location. */
+export const CLOUD_IDENTITY_PASSTHROUGH_ENV: readonly string[] = [
+  "OPENGENI_AWS_ROLE_CREDENTIALS_ENABLED",
+  "OPENGENI_IDENTITY_ISSUER_URL",
+  "OPENGENI_IDENTITY_ISSUER_BUCKET",
+];
+
 /** Agent configuration rollout switches (sessions.agent_config, migration
  * 0559). Both default off in @opengeni/config; valueEnv passthroughs emitted
  * only when set. Enable admission only after every worker runs a 0559-aware
@@ -3146,6 +3155,9 @@ function runtimeEnvValues(
     entries.push(valueEnv(key, env[key]));
   }
   for (const key of EVENT_TRIGGERS_PASSTHROUGH_ENV) {
+    entries.push(valueEnv(key, env[key]));
+  }
+  for (const key of CLOUD_IDENTITY_PASSTHROUGH_ENV) {
     entries.push(valueEnv(key, env[key]));
   }
   for (const key of AGENT_CONFIG_PASSTHROUGH_ENV) {

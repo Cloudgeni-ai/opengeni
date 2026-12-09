@@ -438,6 +438,7 @@ export {
 // workspace/manifest and is activated atomically per session generation.
 export {
   RunCredentialValidationError,
+  RUN_CREDENTIAL_FILES_DIRECTORY,
   normalizeRunCredentialsResolution,
   runCredentialRoot,
   runCredentialPointerFile,

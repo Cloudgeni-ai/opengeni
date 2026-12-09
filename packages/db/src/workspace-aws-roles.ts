@@ -1,9 +1,18 @@
 import { and, eq, sql } from "drizzle-orm";
 import { type Database, withRlsContext } from "./database";
 import { workspaceAwsRoles } from "./schema";
+import { withBoundedRead } from "./workspace-cloud-identities";
 import type { WorkspaceIntegrationScope } from "./workspace-integrations";
 
 export type WorkspaceAwsRoleRow = typeof workspaceAwsRoles.$inferSelect;
+
+/** The role's federation changed since the caller read it; nothing was written. */
+export class WorkspaceAwsRoleFederationChangedError extends Error {
+  constructor(readonly expected: "external_id" | "web_identity") {
+    super(`The workspace's AWS role no longer uses ${expected}.`);
+    this.name = "WorkspaceAwsRoleFederationChangedError";
+  }
+}
 
 /**
  * The workspace's AWS role. With `timeoutMs`, PostgreSQL ends each statement
@@ -30,15 +39,7 @@ export async function getWorkspaceAwsRole(
         .limit(1);
       return row ?? null;
     });
-  const { timeoutMs } = options;
-  if (timeoutMs === undefined) return read(db);
-  return db.transaction(async (tx) => {
-    const bounded = tx as unknown as Database;
-    await bounded.execute(
-      sql`select pg_catalog.set_config('statement_timeout', ${`${Math.max(1, Math.floor(timeoutMs))}ms`}, true)`,
-    );
-    return read(bounded);
-  });
+  return withBoundedRead(db, options.timeoutMs, read);
 }
 
 /**
@@ -54,6 +55,13 @@ export async function upsertWorkspaceAwsRole(
     region: string | null;
     durationSeconds: number | null;
     enabled: boolean;
+    /** Omitted keeps the row's federation (`external_id` for a new row). */
+    federation?: "external_id" | "web_identity";
+    /**
+     * Update an existing row only while it still has this federation, in the
+     * same statement; otherwise throw `WorkspaceAwsRoleFederationChangedError`.
+     */
+    onlyIfFederation?: "external_id" | "web_identity";
     createdBySubjectId: string | null;
   },
 ): Promise<{ row: WorkspaceAwsRoleRow; created: boolean }> {
@@ -68,6 +76,7 @@ export async function upsertWorkspaceAwsRole(
         region: input.region,
         durationSeconds: input.durationSeconds,
         enabled: input.enabled,
+        ...(input.federation ? { federation: input.federation } : {}),
         createdBySubjectId: input.createdBySubjectId,
       })
       .onConflictDoUpdate({
@@ -77,10 +86,15 @@ export async function upsertWorkspaceAwsRole(
           region: input.region,
           durationSeconds: input.durationSeconds,
           enabled: input.enabled,
+          ...(input.federation ? { federation: input.federation } : {}),
           updatedAt: sql`now()`,
         },
+        ...(input.onlyIfFederation
+          ? { setWhere: eq(workspaceAwsRoles.federation, input.onlyIfFederation) }
+          : {}),
       })
       .returning();
+    if (!row) throw new WorkspaceAwsRoleFederationChangedError(input.onlyIfFederation!);
     return { row: row!, created: row!.externalId === input.externalId };
   });
 }

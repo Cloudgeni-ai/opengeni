@@ -9,7 +9,14 @@
  *   ?connection=<id>&view=choose-vaults        Link or unlink its vaults
  *   ?connection=<id>&view=replace-token        Renew its access (token, device or bridge)
  */
-export type SecretsConnectProvider = "protonpass" | "keeper" | "bitwarden" | "external";
+export type SecretsConnectProvider =
+  | "protonpass"
+  | "keeper"
+  | "bitwarden"
+  | "awssecretsmanager"
+  | "azurekeyvault"
+  | "gcpsecretmanager"
+  | "external";
 export type SecretsIndexView =
   | "new"
   | "connect"
@@ -30,6 +37,9 @@ const CONNECT_PROVIDERS: readonly SecretsConnectProvider[] = [
   "protonpass",
   "keeper",
   "bitwarden",
+  "awssecretsmanager",
+  "azurekeyvault",
+  "gcpsecretmanager",
   "external",
 ];
 const CONNECT_VIEWS = new Set<unknown>([

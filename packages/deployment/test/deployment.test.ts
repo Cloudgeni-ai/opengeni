@@ -23,6 +23,7 @@ import {
   WORKSPACE_CONTROL_PASSTHROUGH_ENV,
   CHILD_LIFECYCLE_NOTICES_PASSTHROUGH_ENV,
   SESSION_USAGE_LIMITS_PASSTHROUGH_ENV,
+  CLOUD_IDENTITY_PASSTHROUGH_ENV,
   EVENT_TRIGGERS_PASSTHROUGH_ENV,
   MCP_OAUTH_PASSTHROUGH_ENV,
   API_REQUEST_SOURCE_PASSTHROUGH_ENV,
@@ -1984,6 +1985,28 @@ describe("deployment contract", () => {
     const absent = generateRuntimeArtifacts(withSandboxBackend("docker"), outputs, {});
     expect(absent.runtimeEnv).not.toContain("OPENGENI_SESSION_USAGE_LIMITS_ENABLED=");
     expect(absent.missingEnvVars).not.toContain("OPENGENI_SESSION_USAGE_LIMITS_ENABLED");
+  });
+
+  test("renders the cloud identity settings only when configured", () => {
+    const outputs = {
+      temporal_host: { value: "host:7233" },
+      object_storage_bucket: { value: "opengeni-files" },
+      object_storage_azure_connection_string: { value: "x", sensitive: true },
+      helm_set_values: { value: {} },
+    };
+    const configured = generateRuntimeArtifacts(withSandboxBackend("docker"), outputs, {
+      OPENGENI_IDENTITY_ISSUER_URL: "https://issuer.example.com",
+      OPENGENI_IDENTITY_ISSUER_BUCKET: "opengeni-issuer",
+    });
+    expect(configured.runtimeEnv).toContain(
+      "OPENGENI_IDENTITY_ISSUER_URL=https://issuer.example.com",
+    );
+    expect(configured.runtimeEnv).toContain("OPENGENI_IDENTITY_ISSUER_BUCKET=opengeni-issuer");
+    const absent = generateRuntimeArtifacts(withSandboxBackend("docker"), outputs, {});
+    for (const key of CLOUD_IDENTITY_PASSTHROUGH_ENV) {
+      expect(absent.runtimeEnv).not.toContain(`${key}=`);
+      expect(absent.missingEnvVars).not.toContain(key);
+    }
   });
 
   test("renders the event triggers flag and webhook address only when configured", () => {

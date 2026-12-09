@@ -847,6 +847,16 @@ const SettingsSchema = z.object({
   // private network, with just the signed webhook paths published. Absent
   // means publicBaseUrl.
   webhookBaseUrl: z.string().url().optional(),
+  // Where clouds fetch the organizations' identity issuer documents
+  // (discovery and public keys) when this deployment's own URL is private:
+  // the public URL of an S3 bucket, Azure Blob container or GCS bucket.
+  // Workspace and auto-connect tokens then name it as their issuer. Absent
+  // means publicBaseUrl.
+  identityIssuerUrl: PublicHttpUrl.optional(),
+  // The bucket (or container) at identityIssuerUrl that Opengeni writes those
+  // documents to, with the file store's backend and credentials. Absent: the
+  // operator copies them there.
+  identityIssuerBucket: z.string().trim().min(1).max(222).optional(),
   // Product documentation the web console links from its Help menu. Absent
   // means the public Opengeni docs; `none` hides the link for deployments that
   // publish no documentation of their own.
@@ -7170,6 +7180,8 @@ export function getSettings(source: NodeJS.ProcessEnv = process.env): Settings {
     legalSubprocessorsUrl: optional("OPENGENI_LEGAL_SUBPROCESSORS_URL"),
     publicBaseUrl: optional("OPENGENI_PUBLIC_BASE_URL"),
     webhookBaseUrl: optional("OPENGENI_WEBHOOK_BASE_URL"),
+    identityIssuerUrl: optional("OPENGENI_IDENTITY_ISSUER_URL"),
+    identityIssuerBucket: optional("OPENGENI_IDENTITY_ISSUER_BUCKET"),
     documentationUrl: optional("OPENGENI_DOCUMENTATION_URL"),
     mcpOauthEnabled: optional("OPENGENI_MCP_OAUTH_ENABLED"),
     apiTrustedProxyHops: optional("OPENGENI_API_TRUSTED_PROXY_HOPS"),

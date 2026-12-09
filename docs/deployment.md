@@ -4579,8 +4579,9 @@ table, failover, URL rules, prices and the evaluation script.
 ## Workspace AWS IAM roles (1877)
 
 `1877_workspace_aws_roles.sql` is rolling: it adds the
-`workspace_aws_roles` table. Older processes never read it. The feature is
-off until the deployment opts in:
+`workspace_aws_roles` table. Older processes never read it. Roles with an
+external ID are off until the deployment opts in (web identity roles, below,
+need no opt-in):
 
 ```bash
 OPENGENI_AWS_ROLE_CREDENTIALS_ENABLED=true   # on both the API and the worker
@@ -4596,6 +4597,52 @@ the instance metadata hop limit to 2 so the container can reach the instance
 profile. Sandboxes never use instance metadata; the worker delivers the role's
 short-lived keys to agent commands. [Credentials](credentials.md#aws-iam-roles)
 owns the workspace setup, the customer trust policy and failure behavior.
+
+## Workspace cloud identities and cloud secret stores (1936, 1937)
+
+`1936_workspace_cloud_identities.sql` is rolling: it adds the
+`workspace_cloud_identities` table (Azure and GCP identities), a `federation`
+column on `workspace_aws_roles` whose default keeps existing roles on the
+external ID, nullable next and previous key columns on
+`organization_identity_issuers` for key rotation, and the three cloud secret
+store vault sources, with their check constraints added `NOT VALID`.
+`1937_validate_cloud_secret_store_vault_sources.sql`
+validates those constraints in its own transaction. Deploy in the usual order:
+migrations, then workers, then the API, then the web app. Older workers and
+APIs ignore the new table and columns: an older worker gives Azure and GCP
+identities nothing and, where external IDs are turned on, tries a web
+identity AWS role with its external ID, which the role refuses, so the turn
+shows a notice and runs without AWS keys. An older API cannot connect the
+new sources and skips their connections when listing. An older web app
+cannot open the Secrets page once a cloud secret store connection exists, so
+deploy the web app in the same rollout as the API (open tabs reload onto the
+new build after the deploy, see `OPENGENI_DEPLOYMENT_REVISION`), and connect
+cloud secret stores only once it is out. Before rolling the web app or the
+API back below this release, disconnect the cloud secret store connections,
+which also unlinks their vaults. An older API's `PUT /aws-role` (where external
+IDs are turned on) replaces a web identity role's ARN but keeps its mode, so
+save web identity AWS roles only once no older API replica serves traffic,
+and before rolling the API back, switch them to an external ID or remove them.
+Other settings saved meanwhile stay and work again after the next upgrade.
+
+Nothing new is configured: Opengeni signs workspace tokens with the
+organization identity issuer key, so `OPENGENI_PUBLIC_BASE_URL` must be set and
+its issuer paths (`/v1/organizations/<id>/identity/.well-known/openid-configuration`
+and `/jwks.json`) reachable by AWS and Azure. The worker and the API need
+HTTPS egress to `login.microsoftonline.com`, `sts.googleapis.com`,
+`iamcredentials.googleapis.com`, `sts.<region>.amazonaws.com` and the secret
+store endpoints (`secretsmanager.<region>.amazonaws.com`,
+`<vault>.vault.azure.net`, `secretmanager.googleapis.com`). Web identity AWS
+roles need neither `OPENGENI_AWS_ROLE_CREDENTIALS_ENABLED` nor an AWS identity
+on the worker. [Credentials](credentials.md#cloud-identities) owns the
+customer setup.
+
+An install without a public address sets `OPENGENI_IDENTITY_ISSUER_URL` (API
+and worker) to a public bucket's URL and `OPENGENI_IDENTITY_ISSUER_BUCKET`
+(API) to that bucket, which Opengeni's file storage identity can write; the
+issuer's two documents are then published there and nothing else needs to be
+reachable from outside. See
+[private installs](credentials.md#private-installs-a-static-issuer).
 
 ## Workspace deletion cleanup outbox (1908)
 

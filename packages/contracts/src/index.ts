@@ -6818,6 +6818,14 @@ export type RunCredentialFile = {
   path: string;
   content: string;
   mode?: "0400" | "0600";
+  /**
+   * Renewed in place: its path stays the same across renewals, so a
+   * long-running process that re-reads it gets the new content, and
+   * `${OPENGENI_RUN_CREDENTIAL_FILES}` in its content names the directory of
+   * the renewable files. Other files are pinned to their generation and
+   * written byte for byte.
+   */
+  renewable?: boolean;
 };
 
 export type RunCredentialAuthNeeded = {
