@@ -466,8 +466,9 @@ keeps the Postgres engine draining what it owns (`DRAIN=auto`); do not set
 `DRAIN=false` until the Postgres-owned drain check is 0. Schedules move back
 once no Postgres-primary API ran a sweep for two minutes. Then
 `orchestrator-workspace-engine.ts marker clear` removes the marker; it
-refuses while a Postgres-primary process ran in the last two minutes or the
-Postgres-owned drain check is above 0. `DRAIN=auto` processes stop the
+refuses while a Postgres-primary process ran in the last two minutes (saying
+when it was seen and when to retry) or the Postgres-owned drain check is
+above 0. `DRAIN=auto` processes stop the
 engine at their next check (within 30 s) unless workspaces are listed
 (§3.1), including processes that started while the marker existed.
 `DRAIN=true` processes keep it and write the marker again every 30 s: roll
@@ -515,10 +516,13 @@ OPENGENI_MAINTENANCE_DATABASE_URL=… bun scripts/operator/orchestrator-workspac
 OPENGENI_MAINTENANCE_DATABASE_URL=… bun scripts/operator/orchestrator-workspace-engine.ts move <workspaceId> temporal
 ```
 
-`status` starts with the deployment's primary engine (Postgres when a
-process ran with `OPENGENI_ORCHESTRATOR=postgres` in the last 2 minutes) and
-whether the cutover marker exists, e.g. `primary: temporal · cutover marker:
-present`. It then prints the row, the processes a waiting move to Postgres is still
+`status` starts with the deployment's primary engine and whether the
+cutover marker exists, e.g. `primary: temporal · cutover marker: present`.
+Postgres counts as primary for 2 minutes after a process with
+`OPENGENI_ORCHESTRATOR=postgres` was last seen, so the line says when that
+was and when Temporal is primary again if none runs: `primary: postgres (a
+Postgres-primary process was seen <time>; temporal from <time> if none
+runs)`. It then prints the row, the processes a waiting move to Postgres is still
 waiting for, and what is left on the engine the workspace moves away from:
 Temporal sessions handing over and Temporal schedules (target `postgres`), or
 Postgres sessions, unprocessed turns, schedules and unfinished jobs (target

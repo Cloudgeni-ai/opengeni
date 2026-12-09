@@ -1186,9 +1186,23 @@ export async function recordOrchestratorCutoverMarker(
   return { existed: row?.existed === true, temporalEngineSeen: row?.temporal_engine_seen === true };
 }
 
+/**
+ * How long a Postgres-primary process counts after its last schedule handover
+ * sweep refreshed the marker: Temporal-primary sweeps defer to it, and the
+ * marker cannot be cleared, for this long after the last one stopped.
+ */
+export const ORCHESTRATOR_POSTGRES_PRIMARY_WINDOW_MS = 2 * 60_000;
+
 export type OrchestratorCutoverMarkerClear =
   | { cleared: true }
-  | { cleared: false; reason: "absent" | "postgres_primary" }
+  | { cleared: false; reason: "absent" }
+  | {
+      cleared: false;
+      reason: "postgres_primary";
+      /** When a Postgres-primary process was last seen, and when the refusal ends if none runs again. */
+      postgresPrimarySeenAtMs: number;
+      retryAfterMs: number;
+    }
   | { cleared: false; reason: "owned_work"; owned: OrchestratorPostgresOwnedWork };
 
 /**
@@ -1205,15 +1219,24 @@ export async function clearOrchestratorCutoverMarker(
   db: Database,
   input: { postgresPrimaryWithinMs?: number } = {},
 ): Promise<OrchestratorCutoverMarkerClear> {
-  const withinMs = input.postgresPrimaryWithinMs ?? 2 * 60_000;
+  const withinMs = input.postgresPrimaryWithinMs ?? ORCHESTRATOR_POSTGRES_PRIMARY_WINDOW_MS;
   return await db.transaction(async (tx) => {
-    const [marker] = await rawRows<{ primary: boolean }>(
+    const [marker] = await rawRows<{ primary: boolean; seen_ms: number | null }>(
       tx,
-      sql`select coalesce(postgres_primary_seen_at > now() - ${withinMs} * interval '1 millisecond', false) as primary
+      sql`select coalesce(postgres_primary_seen_at > now() - ${withinMs} * interval '1 millisecond', false) as primary,
+          (extract(epoch from postgres_primary_seen_at) * 1000)::float8 as seen_ms
         from orchestrator_cutover_marker for update`,
     );
     if (!marker) return { cleared: false, reason: "absent" } as const;
-    if (marker.primary) return { cleared: false, reason: "postgres_primary" } as const;
+    if (marker.primary) {
+      const seenAtMs = Number(marker.seen_ms);
+      return {
+        cleared: false,
+        reason: "postgres_primary",
+        postgresPrimarySeenAtMs: seenAtMs,
+        retryAfterMs: seenAtMs + withinMs,
+      } as const;
+    }
     const owned = await orchestratorPostgresOwnedWork(tx);
     if (orchestratorPostgresOwnedTotal(owned) > 0) {
       return { cleared: false, reason: "owned_work", owned } as const;
@@ -1243,6 +1266,25 @@ export async function recordOrchestratorPostgresPrimarySeen(db: Database): Promi
       on conflict (singleton) do update set postgres_primary_seen_at = now()
       returning singleton`,
   );
+}
+
+/**
+ * When a Postgres-primary schedule handover sweep last ran (null: never, or
+ * no marker), and the database clock.
+ */
+export async function orchestratorPostgresPrimaryLastSeen(
+  db: Database,
+): Promise<{ seenAtMs: number | null; nowMs: number }> {
+  const [row] = await rawRows<{ seen_ms: number | null; now_ms: number }>(
+    db,
+    sql`select (extract(epoch from m.postgres_primary_seen_at) * 1000)::float8 as seen_ms,
+        (extract(epoch from now()) * 1000)::float8 as now_ms
+      from (select 1) clock left join orchestrator_cutover_marker m on true limit 1`,
+  );
+  return {
+    seenAtMs: row?.seen_ms === null || row?.seen_ms === undefined ? null : Number(row.seen_ms),
+    nowMs: Number(row!.now_ms),
+  };
 }
 
 /** A Postgres-primary schedule handover sweep ran within the last `withinMs`. */

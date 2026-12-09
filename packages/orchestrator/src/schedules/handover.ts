@@ -16,6 +16,7 @@ import {
 import { orchestratorLogMessage } from "../metrics";
 import {
   describeOrchestratorError,
+  ORCHESTRATOR_POSTGRES_PRIMARY_WINDOW_MS,
   orchestratorPostgresPrimarySeen,
   recordOrchestratorPostgresPrimarySeen,
 } from "../sql/sessions";
@@ -511,7 +512,7 @@ export type ScheduledTaskHandoverSweepResult = {
  * a pass for this long (a rollback to Temporal), Temporal-primary sweeps move
  * the schedules back.
  */
-const POSTGRES_PRIMARY_PRECEDENCE_MS = 2 * 60_000;
+const POSTGRES_PRIMARY_PRECEDENCE_MS = ORCHESTRATOR_POSTGRES_PRIMARY_WINDOW_MS;
 
 /**
  * How often a running Postgres-primary handover sweep refreshes

@@ -198,10 +198,21 @@ describe("orchestrator-workspace-engine", () => {
     await recordOrchestratorPostgresPrimarySeen(db);
     lines.length = 0;
     await runWorkspaceEngineCommand(operator!.db, ["status"], print);
-    expect(lines[0]).toBe("primary: postgres · cutover marker: present");
+    // Said as seen, with when Temporal is primary again if none runs.
+    const [{ seen }] = await shared!.admin.unsafe(
+      `select (extract(epoch from postgres_primary_seen_at) * 1000)::float8 as seen
+        from ${shared!.schema}.orchestrator_cutover_marker`,
+    );
+    const seenAt = new Date(Number(seen)).toISOString();
+    const until = new Date(Number(seen) + 120_000).toISOString();
+    expect(lines[0]).toBe(
+      `primary: postgres (a Postgres-primary process was seen ${seenAt}; temporal from ${until} if none runs) · cutover marker: present`,
+    );
     await expect(
       runWorkspaceEngineCommand(operator!.db, ["move", workspaceId, "temporal"], print),
-    ).rejects.toThrow("This deployment runs Postgres as its primary engine");
+    ).rejects.toThrow(
+      `A Postgres-primary process was seen ${seenAt}: this deployment ignores per-workspace moves while one runs (until ${until} if none runs again).`,
+    );
     await shared!.admin.unsafe(
       `update ${shared!.schema}.orchestrator_cutover_marker set postgres_primary_seen_at = null`,
     );
@@ -333,9 +344,16 @@ describe("orchestrator-workspace-engine", () => {
     expect(lines).toEqual(["There is no cutover marker: nothing to clear."]);
     await recordOrchestratorCutoverMarker(db);
     await recordOrchestratorPostgresPrimarySeen(db);
+    // Says when that process was seen and when to retry.
+    const [{ seen }] = await admin(
+      `select (extract(epoch from postgres_primary_seen_at) * 1000)::float8 as seen
+        from $schema.orchestrator_cutover_marker`,
+    );
     await expect(
       runWorkspaceEngineCommand(operator!.db, ["marker", "clear"], print),
-    ).rejects.toThrow("a process ran with OPENGENI_ORCHESTRATOR=postgres in the last 2 minutes");
+    ).rejects.toThrow(
+      `Refusing to clear the cutover marker: a process with OPENGENI_ORCHESTRATOR=postgres was seen ${new Date(Number(seen)).toISOString()}. Once OPENGENI_ORCHESTRATOR=temporal runs everywhere, retry after ${new Date(Number(seen) + 120_000).toISOString()}`,
+    );
     await admin(`update $schema.orchestrator_cutover_marker set postgres_primary_seen_at = null`);
     const sessionId = crypto.randomUUID();
     await signalOrchestratorSession(db, {

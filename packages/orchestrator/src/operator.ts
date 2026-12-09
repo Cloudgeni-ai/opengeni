@@ -7,6 +7,8 @@
  */
 export {
   clearOrchestratorCutoverMarker,
+  ORCHESTRATOR_POSTGRES_PRIMARY_WINDOW_MS,
+  orchestratorPostgresPrimaryLastSeen,
   orchestratorPostgresPrimarySeen,
   type OrchestratorCutoverMarkerClear,
 } from "./sql/sessions";
