@@ -72,6 +72,11 @@ spec:
                 secretKeyRef:
                   name: {{ $credentialsSecret }}
                   key: {{ required "artifactMaterializer.databaseUrlSecretKey is required" $materializer.databaseUrlSecretKey }}
+            {{- with include "opengeni.awsRoleSessionName" . }}
+            # The pod role's STS session name with IRSA (opengeni.awsRoleSessionName).
+            - name: AWS_ROLE_SESSION_NAME
+              value: {{ . | quote }}
+            {{- end }}
             {{- if and (not (or .Values.garage.enabled .Values.minio.enabled)) (or (eq $storageBackend "s3-compatible") (eq $storageBackend "aws-s3")) }}
             - name: OPENGENI_OBJECT_STORAGE_ACCESS_KEY_ID
               valueFrom:

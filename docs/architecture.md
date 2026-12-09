@@ -339,7 +339,9 @@ Canonical: `packages/events/src/index.ts`, `apps/api/src/http/sse.ts`,
 
 Settled one-shot and bounded interval schedules retire to `paused` when they
 cannot fire again. The existing 24-hour Temporal catch-up window and pending
-occurrences remain authoritative. Retirement atomically enqueues external
+occurrences remain authoritative; fires it replays after downtime merge into
+one catch-up run ([`scheduled-task-access.md`](scheduled-task-access.md),
+"Missed and repeated fires"). Retirement atomically enqueues external
 schedule reconciliation; its per-schedule lock rereads the latest saved task,
 so a concurrent future reschedule is preserved.
 
@@ -427,6 +429,11 @@ Replay: [notices/catalogs](run-lifecycle.md),
 shares prepared prefixes with both Responses compaction modes; Chat retains
 its transcript adapter. Both modes retain recent system-role input batches
 within existing budgets, preserving chronological accepted goal snapshots.
+Each live history and model of a session sends one stored system prompt and
+tool text set, its [prompt epoch](prompt-epochs.md) (`session_prompt_epochs`,
+applied in `packages/runtime/src/prompt-epoch.ts`); changes in between arrive
+as appended history items, and compaction or a model switch starts the next
+epoch.
 At a worker compaction boundary, the SDK finishes through model-step handover
 so queued tool events drain before the original compaction signal is raised.
 Tool outputs and receipts are published before compaction can retire their history.
@@ -633,10 +640,10 @@ at the database boundary, including SQL lifecycle writers. Nonterminal approval,
 recovery and capacity waits retain them; later turns use paired canonical history,
 not a terminal turn's control snapshots.
 
-The wake reaper repairs already-pending authentic terminal results for idle
-goalless parents through bounded identity-only discovery and scoped, fenced
-queue/wake registration. It never replays child work; see
-[durable inputs](durable-agent-inputs.md).
+One session-work reconciler repairs lost wakes for every session that has work
+by one definition (`sessionHasWork`), through bounded identity-only discovery
+and scoped, fenced wake registration. It never replays child work; see
+[run lifecycle](run-lifecycle.md).
 
 [Archived imports](../packages/core/src/application/archived-session-imports.ts)
 use server-only `@opengeni/sdk/session-history-import` for idempotent
@@ -3685,6 +3692,11 @@ Workspace-authorized `GET /v1/workspaces/:workspaceId/skills/search?q=...` uses 
 unauthenticated skills.sh adapter: no Vercel account, linking or key required.
 The undocumented upstream compatibility endpoint's failures remain visible and
 retryable, never empty results.
+A deployment that set `OPENGENI_PUBLIC_SKILL_SOURCES_ENABLED=false` never
+contacts skills.sh or GitHub for Skills: the gate is in the two source clients
+(`packages/core/src/domain/public-skill-sources.ts`), so the routes, Plugin
+Skill components, the agent Skill tools and `skills_sync` all refuse with the
+same reason. See [Outbound lookups](deployment.md#outbound-lookups).
 
 Embeds use `OpenGeniClient.searchPublicSkills`, `SkillDiscovery` from
 `@opengeni/react/connect`, and `@opengeni/react/connect.css`. Hosts supply queries

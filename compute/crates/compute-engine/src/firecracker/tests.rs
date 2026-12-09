@@ -655,15 +655,18 @@ fn spec() -> VmSpec {
     }
 }
 
-/// The host gets back what the guest frees on a disk it may write; a
-/// read-only drive takes no discard, which Firecracker refuses for one.
+/// The host gets back what the guest frees on a disk it may write, and the
+/// guest's flushes reach the host's disk; a read-only drive takes no
+/// discard, which Firecracker refuses for one, and has nothing to flush. A
+/// scratch drive takes discards but offers the guest no flush (ADR 48).
 #[test]
-fn writable_drives_take_the_guests_discards() {
+fn writable_drives_take_the_guests_discards_and_flushes() {
     let mut drive = Drive {
         id: "rootfs".into(),
         path: "/lab/vm/firecracker/a/root/rootfs.ext4".into(),
         root: true,
         read_only: false,
+        scratch: false,
     };
     let config = drive_config(&drive, Path::new("/rootfs.ext4"));
     assert_eq!(
@@ -673,13 +676,26 @@ fn writable_drives_take_the_guests_discards() {
             "path_on_host": "/rootfs.ext4",
             "is_root_device": true,
             "is_read_only": false,
+            "cache_type": "Writeback",
             "discard": true,
         })
     );
+    drive.scratch = true;
+    let config = drive_config(&drive, Path::new("/rootfs.ext4"));
+    assert_eq!(
+        config["cache_type"], "Unsafe",
+        "a scratch drive takes no flushes"
+    );
+    assert_eq!(
+        config["discard"], true,
+        "it still gives back what the guest frees"
+    );
+    drive.scratch = false;
     drive.read_only = true;
     let config = drive_config(&drive, Path::new("/rootfs.ext4"));
     assert_eq!(config["is_read_only"], true);
     assert_eq!(config["discard"], false);
+    assert_eq!(config["cache_type"], "Unsafe");
 }
 
 #[test]

@@ -1049,3 +1049,56 @@ test("config shows the setup code field on sign-up, not on sign-in", async () =>
     host.remove();
   }
 });
+
+test("Microsoft-only sign-up offers just Microsoft; sign-in and the first account keep the form", async () => {
+  const host = document.createElement("div");
+  document.body.append(host);
+  let root = createRoot(host);
+  const socialStarts: string[] = [];
+  const panel = (setupCodeRequired: boolean, initialMode: "signin" | "signup" = "signup") => (
+    <ManagedAuthPanel
+      initialMode={initialMode}
+      signUpMicrosoftOnly
+      setupCodeRequired={setupCodeRequired}
+      passkeySignUp
+      socialProviders={["google", "microsoft"]}
+      onSocialSubmit={async (provider) => {
+        socialStarts.push(provider);
+      }}
+      onSubmit={async () => undefined}
+    />
+  );
+  try {
+    await act(async () => root.render(panel(false)));
+    expect(host.querySelector("#managed-auth-name")).toBeNull();
+    expect(host.querySelector("#managed-auth-email")).toBeNull();
+    expect(host.querySelector('input[type="password"]')).toBeNull();
+    expect(host.querySelector('button[type="submit"]')).toBeNull();
+    expect(host.textContent).toContain("Microsoft");
+    expect(host.textContent).not.toContain("Google");
+    expect(host.textContent).not.toContain("passkey");
+    expect(host.textContent).toContain("New accounts here are created with Microsoft.");
+    const microsoft = Array.from(host.querySelectorAll("button")).find((b) =>
+      b.textContent?.includes("Microsoft"),
+    );
+    await act(async () => microsoft!.click());
+    expect(socialStarts).toEqual(["microsoft"]);
+
+    // Existing accounts sign in as before.
+    await act(async () => root.unmount());
+    root = createRoot(host);
+    await act(async () => root.render(panel(false, "signin")));
+    expect(host.querySelector("#managed-auth-email")).not.toBeNull();
+    expect(host.textContent).toContain("Google");
+
+    // The installer's first account still uses email and the setup code.
+    await act(async () => root.unmount());
+    root = createRoot(host);
+    await act(async () => root.render(panel(true)));
+    expect(host.querySelector("#managed-auth-email")).not.toBeNull();
+    expect(host.querySelector("#managed-auth-setup-code")).not.toBeNull();
+  } finally {
+    await act(async () => root.unmount());
+    host.remove();
+  }
+});

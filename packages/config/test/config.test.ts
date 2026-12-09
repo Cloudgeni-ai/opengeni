@@ -34,6 +34,8 @@ import {
   configuredAllowedReasoningEfforts,
   environmentsEncryptionKeyBytes,
   getSettings,
+  managedEmailSenderAddress,
+  resolveSmtpDeliverySettings,
   retiredDeploymentSwitchNames,
   interactionViewerOriginEntries,
   calculateVoiceInputCost,
@@ -102,6 +104,33 @@ test("interaction viewer origins use a separate exact-origin deployment setting"
   }
 });
 
+describe("outbound lookup settings", () => {
+  test("both lookups stay on unless the operator turns them off", () => {
+    const defaults = withEnv({}, () => getSettings());
+    expect(defaults.mcpRegistryDiscoveryEnabled).toBe(true);
+    expect(defaults.desktopReleaseLookupEnabled).toBe(true);
+
+    const off = withEnv(
+      {
+        OPENGENI_MCP_REGISTRY_DISCOVERY_ENABLED: "false",
+        OPENGENI_DESKTOP_RELEASE_LOOKUP_ENABLED: "false",
+      },
+      () => getSettings(),
+    );
+    expect(off.mcpRegistryDiscoveryEnabled).toBe(false);
+    expect(off.desktopReleaseLookupEnabled).toBe(false);
+  });
+
+  test("a value that is not a boolean stops the boot", () => {
+    for (const name of [
+      "OPENGENI_MCP_REGISTRY_DISCOVERY_ENABLED",
+      "OPENGENI_DESKTOP_RELEASE_LOOKUP_ENABLED",
+    ]) {
+      expect(() => withEnv({ [name]: "sometimes" }, () => getSettings())).toThrow();
+    }
+  });
+});
+
 describe("API use of connected subscriptions", () => {
   test("is off unless the operator sets OPENGENI_API_CONNECTED_SUBSCRIPTIONS_ENABLED", () => {
     expect(withEnv({}, () => getSettings()).apiConnectedSubscriptionsEnabled).toBe(false);
@@ -113,6 +142,32 @@ describe("API use of connected subscriptions", () => {
       withEnv({ OPENGENI_API_CONNECTED_SUBSCRIPTIONS_ENABLED: "false" }, () => getSettings())
         .apiConnectedSubscriptionsEnabled,
     ).toBe(false);
+  });
+});
+
+describe("public Skill sources and remote image settings", () => {
+  const NAMES = {
+    OPENGENI_PUBLIC_SKILL_SOURCES_ENABLED: "publicSkillSourcesEnabled",
+    OPENGENI_REMOTE_IMAGE_FETCH_ENABLED: "remoteImageFetchEnabled",
+  } as const;
+
+  test("both stay on unless the operator turns them off", () => {
+    const defaults = withEnv({}, () => getSettings());
+    for (const key of Object.values(NAMES)) expect(defaults[key]).toBe(true);
+    for (const [name, key] of Object.entries(NAMES) as Array<
+      [keyof typeof NAMES, (typeof NAMES)[keyof typeof NAMES]]
+    >) {
+      const off = withEnv({ [name]: "false" }, () => getSettings());
+      expect(off[key]).toBe(false);
+      // Each switch is independent of the other.
+      for (const other of Object.values(NAMES)) if (other !== key) expect(off[other]).toBe(true);
+    }
+  });
+
+  test("a value that is not a boolean stops the boot", () => {
+    for (const name of Object.keys(NAMES)) {
+      expect(() => withEnv({ [name]: "sometimes" }, () => getSettings())).toThrow();
+    }
   });
 });
 
@@ -466,6 +521,14 @@ describe("browser analytics configuration", () => {
     expect(settings.analyticsEnabled).toBe(false);
     expect(settings.analyticsConsentRequired).toBe(true);
     expect(settings.analyticsReoClientId).toBeUndefined();
+  });
+
+  test("stored command output redaction defaults off and parses the rollout flag", () => {
+    expect(withEnv({}, () => getSettings()).storedCommandOutputRedactionEnabled).toBe(false);
+    expect(
+      withEnv({ OPENGENI_STORED_COMMAND_OUTPUT_REDACTION_ENABLED: "true" }, () => getSettings())
+        .storedCommandOutputRedactionEnabled,
+    ).toBe(true);
   });
 
   test("child lifecycle notices default on and parse the rollout flag", () => {
@@ -2728,6 +2791,249 @@ describe("managed email delivery", () => {
     expect(() =>
       withEnv({ ...sesEnv, OPENGENI_RESEND_API_KEY: "re_test" }, () => getSettings()),
     ).toThrow("OPENGENI_RESEND_API_KEY must be unset when OPENGENI_MANAGED_EMAIL_DELIVERY=ses");
+  });
+});
+
+describe("SMTP managed email delivery", () => {
+  const managedEnv = {
+    OPENGENI_ENVIRONMENT: "production",
+    OPENGENI_PRODUCT_ACCESS_MODE: "managed",
+    OPENGENI_PUBLIC_BASE_URL: "https://managed.example.test",
+    OPENGENI_BETTER_AUTH_SECRET: "managed-better-auth-secret",
+    OPENGENI_DELEGATION_SECRET: "managed-delegation-secret",
+    OPENGENI_ENVIRONMENTS_ENCRYPTION_KEY: Buffer.alloc(32, 7).toString("base64"),
+  };
+  const smtpEnv = {
+    ...managedEnv,
+    OPENGENI_MANAGED_EMAIL_DELIVERY: "smtp",
+    OPENGENI_SMTP_HOST: "smtp.internal.example.test",
+    OPENGENI_EMAIL_FROM: "Example <no-reply@example.test>",
+  };
+  const load = (env: NodeJS.ProcessEnv) => withEnv(env, () => getSettings());
+  // A throwaway self-signed CA (public certificate only), so the bundle parses.
+  const PEM = `-----BEGIN CERTIFICATE-----
+MIIBmjCCAUGgAwIBAgIUB5SAC7Ts9ZGom11x1YmOoC8s4gUwCgYIKoZIzj0EAwIw
+IjEgMB4GA1UEAwwXb3BlbmdlbmktY29uZmlnLXRlc3QtY2EwIBcNMjYxMjA4MTgz
+MjM5WhgPMjEyNjExMTQxODMyMzlaMCIxIDAeBgNVBAMMF29wZW5nZW5pLWNvbmZp
+Zy10ZXN0LWNhMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEa4nHzbaUXnNzXI+T
+im6dHDzLzwVxioWLzBCN7i5Oxx+OzoWxF6+FPLwSDrWeQ9llF1g/Wg7Pj0ZsmLlv
+xcic2qNTMFEwHQYDVR0OBBYEFIXdzj3Bg11bKbt6J3deCAn+Tlh1MB8GA1UdIwQY
+MBaAFIXdzj3Bg11bKbt6J3deCAn+Tlh1MA8GA1UdEwEB/wQFMAMBAf8wCgYIKoZI
+zj0EAwIDRwAwRAIgBEP0OpCC+L59Hqe07aAtxV3ghsopseahF/o+RSoruX0CIHUb
+xhN6skKKxqA3bvwONBabxE4+wSBv4piv4mPFt+IU
+-----END CERTIFICATE-----
+`;
+
+  test("boots in production without a Resend key, with safe defaults", () => {
+    const settings = load(smtpEnv);
+    expect(settings.managedEmailDelivery).toBe("smtp");
+    expect(resolveSmtpDeliverySettings(settings)).toEqual({
+      host: "smtp.internal.example.test",
+      port: 587,
+      tlsMode: "starttls",
+      tlsVerify: true,
+      tlsCaPem: null,
+      auth: null,
+      envelopeFrom: "no-reply@example.test",
+      connectTimeoutMs: 10_000,
+      socketTimeoutMs: 30_000,
+      sendTimeoutMs: 60_000,
+    });
+  });
+
+  test("the default port follows the TLS mode and an explicit port wins", () => {
+    const port = (env: NodeJS.ProcessEnv) =>
+      resolveSmtpDeliverySettings(load({ ...smtpEnv, ...env })).port;
+    expect(port({ OPENGENI_SMTP_TLS_MODE: "implicit" })).toBe(465);
+    expect(port({ OPENGENI_SMTP_TLS_MODE: "starttls" })).toBe(587);
+    expect(port({ OPENGENI_SMTP_TLS_MODE: "none", OPENGENI_SMTP_ALLOW_PLAINTEXT: "true" })).toBe(
+      25,
+    );
+    expect(port({ OPENGENI_SMTP_TLS_MODE: "implicit", OPENGENI_SMTP_PORT: "2465" })).toBe(2465);
+  });
+
+  test("reads credentials, a private CA and timeouts", () => {
+    const relay = resolveSmtpDeliverySettings(
+      load({
+        ...smtpEnv,
+        OPENGENI_SMTP_USERNAME: "relay-user",
+        OPENGENI_SMTP_PASSWORD: "relay-password",
+        OPENGENI_SMTP_TLS_CA_CERTIFICATE_BASE64: Buffer.from(PEM).toString("base64"),
+        OPENGENI_SMTP_CONNECT_TIMEOUT_MS: "5000",
+        OPENGENI_SMTP_SOCKET_TIMEOUT_MS: "20000",
+        OPENGENI_SMTP_SEND_TIMEOUT_MS: "45000",
+      }),
+    );
+    expect(relay.auth).toEqual({ username: "relay-user", password: "relay-password" });
+    expect(relay.tlsCaPem).toBe(PEM);
+    expect(relay).toMatchObject({
+      connectTimeoutMs: 5_000,
+      socketTimeoutMs: 20_000,
+      sendTimeoutMs: 45_000,
+    });
+  });
+
+  test("requires a host and a sender of the deployment's own", () => {
+    expect(() => load({ ...smtpEnv, OPENGENI_SMTP_HOST: "" })).toThrow(
+      "OPENGENI_SMTP_HOST is required when OPENGENI_MANAGED_EMAIL_DELIVERY=smtp",
+    );
+    expect(() => load({ ...smtpEnv, OPENGENI_EMAIL_FROM: "" })).toThrow(
+      "OPENGENI_EMAIL_FROM must be set to a sender your SMTP relay accepts",
+    );
+    expect(() => load({ ...smtpEnv, OPENGENI_EMAIL_FROM: "not an address" })).toThrow(
+      "OPENGENI_EMAIL_FROM must be `Name <local@domain>` or `local@domain`",
+    );
+    for (const host of ["smtp://relay.example.test", "relay.example.test:587", "relay example"]) {
+      expect(() => load({ ...smtpEnv, OPENGENI_SMTP_HOST: host })).toThrow(
+        "OPENGENI_SMTP_HOST must be a hostname or IP address",
+      );
+    }
+    for (const host of ["10.0.0.25", "fd00::25", "smtp-relay.mail.svc.cluster.local"]) {
+      expect(resolveSmtpDeliverySettings(load({ ...smtpEnv, OPENGENI_SMTP_HOST: host })).host).toBe(
+        host,
+      );
+    }
+  });
+
+  test("plaintext needs an explicit opt-in and can never carry a password", () => {
+    expect(() => load({ ...smtpEnv, OPENGENI_SMTP_TLS_MODE: "none" })).toThrow(
+      "OPENGENI_SMTP_TLS_MODE=none sends email unencrypted and requires OPENGENI_SMTP_ALLOW_PLAINTEXT=true",
+    );
+    expect(() => load({ ...smtpEnv, OPENGENI_SMTP_ALLOW_PLAINTEXT: "true" })).toThrow(
+      "OPENGENI_SMTP_ALLOW_PLAINTEXT=true applies only to OPENGENI_SMTP_TLS_MODE=none",
+    );
+    expect(() =>
+      load({
+        ...smtpEnv,
+        OPENGENI_SMTP_TLS_MODE: "none",
+        OPENGENI_SMTP_ALLOW_PLAINTEXT: "true",
+        OPENGENI_SMTP_USERNAME: "relay-user",
+        OPENGENI_SMTP_PASSWORD: "relay-password",
+      }),
+    ).toThrow("credentials are never sent unencrypted");
+    expect(() => load({ ...smtpEnv, OPENGENI_SMTP_TLS_MODE: "opportunistic" })).toThrow(
+      "OPENGENI_SMTP_TLS_MODE must be implicit, starttls or none",
+    );
+  });
+
+  test("a username and a password come together, and no error repeats the password", () => {
+    expect(() => load({ ...smtpEnv, OPENGENI_SMTP_USERNAME: "relay-user" })).toThrow(
+      "OPENGENI_SMTP_USERNAME and OPENGENI_SMTP_PASSWORD must be set together",
+    );
+    for (const env of [
+      { OPENGENI_SMTP_PASSWORD: "SECRET-relay-password" },
+      {
+        OPENGENI_SMTP_USERNAME: "relay-user",
+        OPENGENI_SMTP_PASSWORD: "SECRET-relay-password\nINJECTED",
+      },
+      {
+        OPENGENI_SMTP_USERNAME: "relay-user",
+        OPENGENI_SMTP_PASSWORD: "SECRET-relay-password",
+        OPENGENI_SMTP_TLS_MODE: "none",
+        OPENGENI_SMTP_ALLOW_PLAINTEXT: "true",
+      },
+    ]) {
+      let message = "";
+      try {
+        load({ ...smtpEnv, ...env });
+      } catch (error) {
+        message = String(error);
+      }
+      expect(message).toContain("OPENGENI_SMTP_PASSWORD");
+      expect(message).not.toContain("SECRET-relay-password");
+    }
+  });
+
+  test("certificate verification is on by default and its settings must agree", () => {
+    expect(
+      resolveSmtpDeliverySettings(load({ ...smtpEnv, OPENGENI_SMTP_TLS_VERIFY: "false" }))
+        .tlsVerify,
+    ).toBe(false);
+    const ca = Buffer.from(PEM).toString("base64");
+    expect(() =>
+      load({
+        ...smtpEnv,
+        OPENGENI_SMTP_TLS_VERIFY: "false",
+        OPENGENI_SMTP_TLS_CA_CERTIFICATE_BASE64: ca,
+      }),
+    ).toThrow("has no effect with OPENGENI_SMTP_TLS_VERIFY=false");
+    expect(() =>
+      load({ ...smtpEnv, OPENGENI_SMTP_TLS_CA_CERTIFICATE_BASE64: "not-a-certificate" }),
+    ).toThrow("must be the base64 of a PEM CA certificate");
+    // Intact markers around contents that do not parse are refused at boot.
+    const corrupt = Buffer.from(
+      "-----BEGIN CERTIFICATE-----\nMIIBfixture\n-----END CERTIFICATE-----\n",
+    ).toString("base64");
+    expect(() => load({ ...smtpEnv, OPENGENI_SMTP_TLS_CA_CERTIFICATE_BASE64: corrupt })).toThrow(
+      "must be the base64 of a PEM CA certificate",
+    );
+    // One bad certificate in an otherwise valid bundle is refused too.
+    const mixed = Buffer.from(
+      `${PEM}-----BEGIN CERTIFICATE-----\nMIIBfixture\n-----END CERTIFICATE-----\n`,
+    ).toString("base64");
+    expect(() => load({ ...smtpEnv, OPENGENI_SMTP_TLS_CA_CERTIFICATE_BASE64: mixed })).toThrow(
+      "must be the base64 of a PEM CA certificate",
+    );
+  });
+
+  test("ports and timeouts are bounded, and a send stays below the delivery claim", () => {
+    expect(() => load({ ...smtpEnv, OPENGENI_SMTP_PORT: "70000" })).toThrow(
+      "OPENGENI_SMTP_PORT must be a TCP port (1-65535)",
+    );
+    expect(() => load({ ...smtpEnv, OPENGENI_SMTP_SEND_TIMEOUT_MS: "120000" })).toThrow(
+      "OPENGENI_SMTP_SEND_TIMEOUT_MS must be 5000-90000 (ms)",
+    );
+    expect(() => load({ ...smtpEnv, OPENGENI_SMTP_CONNECT_TIMEOUT_MS: "10" })).toThrow(
+      "OPENGENI_SMTP_CONNECT_TIMEOUT_MS must be 1000-60000 (ms)",
+    );
+    expect(() =>
+      load({
+        ...smtpEnv,
+        OPENGENI_SMTP_CONNECT_TIMEOUT_MS: "30000",
+        OPENGENI_SMTP_SEND_TIMEOUT_MS: "5000",
+      }),
+    ).toThrow("OPENGENI_SMTP_CONNECT_TIMEOUT_MS must not exceed OPENGENI_SMTP_SEND_TIMEOUT_MS");
+  });
+
+  test("a Resend key is refused beside SMTP", () => {
+    expect(() => load({ ...smtpEnv, OPENGENI_RESEND_API_KEY: "re_test" })).toThrow(
+      "OPENGENI_RESEND_API_KEY must be unset when OPENGENI_MANAGED_EMAIL_DELIVERY=smtp",
+    );
+  });
+
+  test("a configured relay that was not selected fails the boot instead of using Resend", () => {
+    expect(() =>
+      load({
+        ...managedEnv,
+        OPENGENI_RESEND_API_KEY: "re_test",
+        OPENGENI_SMTP_HOST: "smtp.internal.example.test",
+      }),
+    ).toThrow(
+      "OPENGENI_SMTP_HOST is set but OPENGENI_MANAGED_EMAIL_DELIVERY is resend; set OPENGENI_MANAGED_EMAIL_DELIVERY=smtp",
+    );
+    expect(() =>
+      load({
+        ...managedEnv,
+        OPENGENI_MANAGED_EMAIL_DELIVERY: "disabled",
+        OPENGENI_SMTP_PASSWORD: "SECRET-relay-password",
+      }),
+    ).toThrow("OPENGENI_SMTP_PASSWORD is set but OPENGENI_MANAGED_EMAIL_DELIVERY is disabled");
+  });
+
+  test("the sender address parser refuses anything but one address", () => {
+    expect(managedEmailSenderAddress("Example <no-reply@example.test>")).toBe(
+      "no-reply@example.test",
+    );
+    expect(managedEmailSenderAddress(" no-reply@example.test ")).toBe("no-reply@example.test");
+    for (const sender of [
+      "Example <no-reply@example.test>\r\nBcc: other@example.test",
+      "a@example.test, b@example.test",
+      "Example <no-reply@example.test> <other@example.test>",
+      "Example",
+      "",
+    ]) {
+      expect(managedEmailSenderAddress(sender)).toBeNull();
+    }
   });
 });
 

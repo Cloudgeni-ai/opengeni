@@ -9,7 +9,6 @@ import {
   createDb,
   createSession,
   createSessionMcpServers,
-  enqueueSessionTurn,
   initializeSessionStartAtomically,
   listSessionMcpServersForRun,
   getSessionAttemptMcpApprovalPolicies,
@@ -17,6 +16,7 @@ import {
   type Database,
   type DbClient,
 } from "../src/index";
+import { enqueueSessionTurnForTest } from "../src/session-turn-fixtures";
 
 let available = true;
 let shared: SharedTestDatabase | null = null;
@@ -190,7 +190,7 @@ describe("session MCP approval-policy attempt snapshots", () => {
         { type: "user.message", payload: { text: "second" } },
       ]);
       if (!trigger) throw new Error("second trigger missing");
-      await enqueueSessionTurn(firstDb, {
+      await enqueueSessionTurnForTest(firstDb, {
         accountId: account!.id,
         workspaceId: workspace!.id,
         sessionId: session.id,

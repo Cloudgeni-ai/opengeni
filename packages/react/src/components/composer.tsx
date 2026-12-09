@@ -278,25 +278,27 @@ export function applyComposerTextareaHeight(
 }
 
 /**
- * How long Pause stays after the work stops. Between a turn and the queued
- * message that follows it, the session and its queue settle through separate
- * updates; this keeps Pause from blinking across that gap, and still clears
- * it soon after the agent is done.
+ * How long Pause stays after the work stops when a message was queued just
+ * before. Between a turn and that message, the session and its queue settle
+ * through separate updates; this keeps Pause from blinking across that gap.
+ * With nothing queued lately, Pause leaves with the work, so it never sits
+ * beside "Done".
  */
 const WORKING_CONTROLS_LINGER_MS = 1_000;
 const NO_ATTACHMENTS: UseFileAttachmentsResult["attachments"] = [];
 const NO_RESOURCES: ComposerState["restoredResources"] = [];
 
 /**
- * `value`, but a `true` that just ended stays `true` for `lingerMs`. The
- * falling edge is derived during render, so no frame paints the cleared
- * state before the linger starts; the rising edge is immediate.
+ * `value`, but a `true` that just ended stays `true` for `lingerMs` when
+ * `linger` holds at that moment. The falling edge is derived during render,
+ * so no frame paints the cleared state before the linger starts; the rising
+ * edge is immediate.
  */
-function useLingeringTrue(value: boolean, lingerMs: number): boolean {
+function useLingeringTrue(value: boolean, lingerMs: number, linger = true): boolean {
   const [state, setState] = useState({ value, lingering: false });
   let current = state;
   if (state.value !== value) {
-    current = { value, lingering: state.value && !value };
+    current = { value, lingering: state.value && !value && linger };
     setState(current);
   }
   const { lingering } = current;
@@ -350,9 +352,13 @@ export function useChatComposerController({
   // harmless, while a lingering "Queue message" would describe a Send that no
   // longer queues.
   const working = deliveryWorking;
+  // The queue empties as its message is admitted, often in the same update
+  // that ends `working`, so "a message follows" is the queue seen lately.
+  const queuedLately = useLingeringTrue(queuedAheadCount > 0, WORKING_CONTROLS_LINGER_MS);
   const workstreamWorking = useLingeringTrue(
     deliveryWorking || running,
     WORKING_CONTROLS_LINGER_MS,
+    queuedLately,
   );
   const messages = useMemo(
     () => ({

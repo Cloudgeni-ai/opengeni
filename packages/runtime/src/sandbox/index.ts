@@ -259,6 +259,8 @@ export {
 export {
   ensureModalRegistryImage,
   deleteModalCheckpointSnapshot,
+  MODAL_CHECKPOINT_BINDING_FENCED_MESSAGE,
+  ModalCheckpointBindingFencedError,
   inspectModalSandboxLifecycle,
   isModalTaskExecStartPreDispatchUnavailableError,
   isModalCommandStartOutcomeUnknownError,
@@ -436,6 +438,7 @@ export {
 // workspace/manifest and is activated atomically per session generation.
 export {
   RunCredentialValidationError,
+  RUN_CREDENTIAL_FILES_DIRECTORY,
   normalizeRunCredentialsResolution,
   runCredentialRoot,
   runCredentialPointerFile,
@@ -499,6 +502,7 @@ export {
   type CredentialEnvironment,
   type CredentialEnvironmentResult,
 } from "./credential-profile-delivery";
+export { mergeGitConfigEnvironment } from "./git-config-environment";
 
 // Attempt-specific Codemode token routing. The manifest retains one stable
 // legacy pointer for warm-box env parity; every command selects the hashed
@@ -2320,15 +2324,17 @@ async function establishAdmittedSandboxSession(
 
   // The manifest the box is CREATED with. Its `environment` must equal the
   // environment the agent declares for this run (buildManifest's `environment`),
-  // because the SDK injects this box NON-OWNED and then applies the agent's
-  // manifest as a provided-session delta — `applyManifestToProvidedSession`
-  // throws on ANY environment delta (validateNoEnvironmentDelta). The client's
+  // because the SDK injects this box NON-OWNED and a live box keeps the
+  // environment it was created with (the SDK never applies an environment delta
+  // to a provided session; Opengeni's agents-core patch keeps the live one
+  // instead of refusing the run), so the agent's manifest describes the box only
+  // when they match. Lazy directory recording also needs them equal. The client's
   // constructor `env` materializes the RUNTIME env but does NOT populate
   // `manifest.environment` (a bare create() yields `new Manifest()` with an empty
   // environment), so the manifest env must be set here explicitly. `root` is left
   // to default to "/workspace" to match buildManifest's declared root (the
   // root-delta guard). The caller threads `opts.environment` = the SAME object
-  // passed to runtime.buildAgent, so current==target and the delta is empty.
+  // passed to runtime.buildAgent, so current==target.
   const createManifest = { environment };
 
   // The serialized provider state the box was last persisted as. The envelope

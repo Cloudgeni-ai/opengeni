@@ -24,6 +24,12 @@ export type SkillDiscoveryProps = {
   query: string;
   onImport: (url: string) => void;
   canManage: boolean;
+  /**
+   * False where the deployment turned public Skill search off
+   * (`ClientConfig.publicSkillSources === false`): only `localSkills` are
+   * listed, nothing is searched and skills.sh is not offered. Defaults to true.
+   */
+  publicSearch?: boolean;
   localSkills?: readonly {
     id: string;
     name: string;
@@ -48,6 +54,7 @@ export function SkillDiscovery(props: SkillDiscoveryProps) {
   const t = useOpenGeniText();
   const query = props.query.trim();
   const discoveryQuery = query || "agent";
+  const publicSearch = props.publicSearch !== false;
   return (
     <section className="og-skill-discovery" aria-label={t("skillDiscovery.discoverSkills")}>
       <header>
@@ -58,7 +65,7 @@ export function SkillDiscovery(props: SkillDiscoveryProps) {
               ? t("skillDiscovery.searchSkills")
               : t("skillDiscovery.browseSkills")}
         </h3>
-        {!props.resultLimit ? (
+        {!props.resultLimit && publicSearch ? (
           <a
             href="https://skills.sh/"
             target="_blank"
@@ -69,7 +76,7 @@ export function SkillDiscovery(props: SkillDiscoveryProps) {
           </a>
         ) : null}
       </header>
-      {!query ? (
+      {!publicSearch ? null : !query ? (
         <p>{t("skillDiscovery.popularOnSkillsSh")}</p>
       ) : query.length < 2 ? (
         <p>{t("skillDiscovery.enterAtLeastTwoCharacters")}</p>
@@ -87,6 +94,7 @@ const keepText = (value: string) => value;
 const DEFAULT_ICON = <BookOpenIcon aria-hidden="true" />;
 const EMPTY_LOCAL_SKILLS: NonNullable<SkillDiscoveryProps["localSkills"]> = [];
 const EMPTY_INSTALLED_SKILLS: NonNullable<SkillDiscoveryProps["installedSkills"]> = [];
+const NO_PUBLIC_SKILLS: SkillDiscoveryPage = { items: [], nextCursor: null };
 
 function DiscoveryResults({
   client,
@@ -101,17 +109,26 @@ function DiscoveryResults({
   formatName = keepText,
   formatSource = keepText,
   icon = DEFAULT_ICON,
+  publicSearch = true,
 }: SkillDiscoveryProps) {
   const t = useOpenGeniText();
   const cacheKey = JSON.stringify([workspaceId, query]);
-  const cached = discoveryCache.peek(client, cacheKey);
-  const [result, setResult] = useState<SkillDiscoveryPage | null>(cached ?? null);
-  const [loading, setLoading] = useState(query.length >= 2 && !cached);
+  const cached = publicSearch ? discoveryCache.peek(client, cacheKey) : undefined;
+  const [result, setResult] = useState<SkillDiscoveryPage | null>(
+    publicSearch ? (cached ?? null) : NO_PUBLIC_SKILLS,
+  );
+  const [loading, setLoading] = useState(publicSearch && query.length >= 2 && !cached);
   const [error, setError] = useState(false);
   const [retry, setRetry] = useState(0);
   useEffect(() => {
     let active = true;
     setError(false);
+    // Public search is off for this deployment: nothing is asked.
+    if (!publicSearch) {
+      setResult(NO_PUBLIC_SKILLS);
+      setLoading(false);
+      return;
+    }
     if (query.length < 2) return;
     const existing = discoveryCache.peek(client, cacheKey);
     setLoading(!existing);
@@ -146,7 +163,7 @@ function DiscoveryResults({
       active = false;
       clearTimeout(timer);
     };
-  }, [client, workspaceId, query, cacheKey, retry]);
+  }, [client, workspaceId, query, cacheKey, retry, publicSearch]);
   const remoteSkills =
     result?.items.filter(
       (skill) =>

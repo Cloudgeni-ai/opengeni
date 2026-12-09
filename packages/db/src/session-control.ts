@@ -2771,6 +2771,10 @@ async function registerCancellationWakes(
   return Number(rows[0]?.wakeCount ?? 0);
 }
 
+/** The workflow wake reason of a goal's paced idle continuation: a delayed
+ * wake whose `next_attempt_at` is the continuation's deadline. */
+export const GOAL_IDLE_BACKOFF_WAKE_REASON = "goal_idle_backoff";
+
 /** Register one exact post-commit Temporal nudge without encoding eligibility in
  * the transport. The workflow re-reads canonical Postgres state; coalescing is
  * revisioned so a lost or stale delivery cannot hide a later mutation. */

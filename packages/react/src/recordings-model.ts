@@ -9,17 +9,18 @@ import {
   type Recording,
   type RecordingSpeaker,
   type RecordingTrack,
+  type RecordingImageContext,
   type RecordingTranscriptSegment,
   type RecordingTranscriptionModel,
   type RecordingTranscriptVersion,
-} from "@opengeni/contracts";
+} from "@opengeni/contracts/recordings";
 import type { RecorderSnapshot, RecordingUploadStatus } from "@opengeni/sdk/recordings";
 import { createOpenGeniText, type OpenGeniMessageKey, type OpenGeniText } from "./messages/runtime";
 
 const defaultText = createOpenGeniText();
 
 /** Whether a version is a transcript imported as text: the meeting has no audio. */
-export { recordingTranscriptImported } from "@opengeni/contracts";
+export { recordingTranscriptImported } from "@opengeni/contracts/recordings";
 
 /** "4:07", "1:02:09". Never negative; rounds down to the second. */
 export function formatClock(milliseconds: number): string {
@@ -347,6 +348,8 @@ export function transcriptErrorText(
       return msg("meetings.recordings.errorTimedOut");
     case "worker_stopped":
       return msg("meetings.recordings.errorWorkerStopped");
+    case "speaker_models_unavailable":
+      return msg("meetings.recordings.errorSpeakerModelsUnavailable");
     case "superseded":
       return msg("meetings.recordings.errorSuperseded");
     default:
@@ -608,6 +611,43 @@ export function interleaveUnrecordedMarks(
   }
   for (; next < marks.length; next += 1) items.push({ kind: "unrecorded", mark: marks[next]! });
   return items;
+}
+
+/** What a screenshot shows, in one line: the app and its window's title. */
+export function meetingImageCaption(
+  context: RecordingImageContext | null | undefined,
+): string | null {
+  if (!context) return null;
+  const app = context.app?.trim();
+  const title = context.title?.trim();
+  if (app && title && title !== app) return `${app} · ${title}`;
+  return app || title || null;
+}
+
+/**
+ * Things pinned to a moment (a meeting's images) placed in the transcript:
+ * each goes before the first line that starts at its moment or later, so it
+ * follows what was being said when it was taken; at the end when nothing
+ * does. Group the turns with the moments as breaks, so a long turn splits
+ * around it.
+ */
+export function interleaveAtMoments<Entry extends { positionMilliseconds: number }>(
+  items: readonly TranscriptItem[],
+  entries: readonly Entry[],
+): Array<TranscriptItem | { kind: "moment"; entry: Entry }> {
+  const sorted = [...entries].sort((a, b) => a.positionMilliseconds - b.positionMilliseconds);
+  const rows: Array<TranscriptItem | { kind: "moment"; entry: Entry }> = [];
+  let next = 0;
+  for (const item of items) {
+    const start = item.kind === "turn" ? item.turn.startMilliseconds : item.mark.startMilliseconds;
+    while (next < sorted.length && sorted[next]!.positionMilliseconds <= start) {
+      rows.push({ kind: "moment", entry: sorted[next]! });
+      next += 1;
+    }
+    rows.push(item);
+  }
+  for (; next < sorted.length; next += 1) rows.push({ kind: "moment", entry: sorted[next]! });
+  return rows;
 }
 
 /**

@@ -100,6 +100,9 @@ serviceAccount:
   name: ""
   # For Amazon Bedrock on EKS, set eks.amazonaws.com/role-arn here (IRSA) or
   # use an EKS Pod Identity association (docs/amazon-bedrock.md).
+  # With IRSA the pods name their STS session after the release's full name
+  # (one stable principal for the pod role); set config.AWS_ROLE_SESSION_NAME
+  # to choose another name, or "" to let the AWS SDK name its own sessions.
   annotations: {}
   automountServiceAccountToken: false
 
@@ -205,8 +208,33 @@ config:
   # dedicated setupAccountIngress to remain enabled so the request cannot fall
   # through the ordinarily logged/traced primary Ingress.
   OPENGENI_ORGANIZATION_USER_SETUP_QUERY_EDGE_SANITIZATION_CONFIRMED: "false"
+  # Email (invitations, verification, password reset, notices) goes through
+  # Resend by default (OPENGENI_RESEND_API_KEY in the runtime Secret). To send
+  # through your own SMTP relay instead, so no message leaves for a third-party
+  # email service, set these here and put OPENGENI_SMTP_PASSWORD (when the
+  # relay wants a login) in the runtime Secret, never in values. The chart sets
+  # them on every pod; the API is the process that sends. See "Email delivery
+  # over SMTP" in docs/deployment.md.
+  # OPENGENI_MANAGED_EMAIL_DELIVERY: smtp
+  # OPENGENI_SMTP_HOST: smtp-relay.mail.svc.cluster.local
+  # OPENGENI_SMTP_PORT: "587"            # default: 465 implicit, 587 starttls, 25 none
+  # OPENGENI_SMTP_TLS_MODE: starttls     # implicit | starttls | none
+  # OPENGENI_SMTP_USERNAME: opengeni
+  # OPENGENI_EMAIL_FROM: "Example <no-reply@example.com>"
+  # A relay certificate signed by a private CA: base64 -w0 ca.pem
+  # OPENGENI_SMTP_TLS_CA_CERTIFICATE_BASE64: ""
   # See docs/deployment.md.
   OPENGENI_BILLING_MODE: disabled
+  # OPENGENI_PUBLIC_SKILL_SOURCES_ENABLED (default "true", unset here): set
+  # "false" so the API and workers never contact skills.sh or api.github.com
+  # for public Skill search, preview, import or repository sync. Skills
+  # uploaded directly and the built-in library still work.
+  # OPENGENI_REMOTE_IMAGE_FETCH_ENABLED (default "true", unset here): set
+  # "false" so the API never fetches an image from another host for the
+  # console (the image proxy, sidebar link icons, custom MCP server icons).
+  # The console shows its own fallback; the browser still loads images only
+  # from the origins its Content-Security-Policy lists.
+  # See docs/deployment.md "Outbound lookups".
   # OPENGENI_PAID_HOSTED_TOOLS_CREDIT_BILLING (default "true", unset here): with
   # credit billing active, hosted web search and OpenAI hosted image generation
   # cost credit on turns whose model Opengeni pays for. Set "false" to restore
@@ -217,6 +245,15 @@ config:
   # products) use the organization's own connected subscriptions. Only for an
   # operator who owns the subscriptions it connects and accepts its provider's
   # terms. See docs/deployment.md.
+  # OPENGENI_MCP_REGISTRY_DISCOVERY_ENABLED (default "true", unset here): set
+  # "false" so the API never contacts the public MCP registry
+  # (registry.modelcontextprotocol.io). Capabilities then offers only the stored
+  # catalog and configured connections.
+  # OPENGENI_DESKTOP_RELEASE_LOOKUP_ENABLED (default "true", unset here): set
+  # "false" so the API never asks the release host (github.com by default) for
+  # the newest desktop release. A pinned OPENGENI_DESKTOP_STABLE_VERSION is
+  # still served; without one, the /desktop routes answer 404.
+  # See docs/deployment.md "Outbound lookups".
   # The offer and both new resource charges require separate operator activation.
   OPENGENI_VERIFIED_SIGNUP_TRIAL_CREDITS_ENABLED: "false"
   OPENGENI_SANDBOX_WARM_BILLING_MODE: usage_only
@@ -287,6 +324,8 @@ secret:
   # Provide Better Auth, Resend, Stripe, GitHub App, model-provider, database,
   # NATS, Temporal, sandbox, and object-storage secrets through this secret or
   # an ExternalSecret. Never commit real secrets in values.
+  # With OPENGENI_MANAGED_EMAIL_DELIVERY=smtp, OPENGENI_SMTP_PASSWORD belongs
+  # here and OPENGENI_RESEND_API_KEY must be absent.
   # OPENGENI_OPENROUTER_API_KEY enables the deployment-managed reviewed
   # OpenRouter catalog. It belongs here, never in config or catalog JSON.
   # OPENGENI_OPPER_API_KEY likewise enables the reviewed Opper catalog
@@ -317,8 +356,22 @@ secret:
   #                                             control plane signs user JWTs with.
   #   OPENGENI_SELFHOSTED_NATS_CALLOUT_PUBLIC_KEY     the PUBLIC half of the seed —
   #                                             the nats-server callout `issuer`.
-  #   OPENGENI_SELFHOSTED_NATS_CONTROL_PASSWORD       the control-plane NATS login.
   #   OPENGENI_SELFHOSTED_NATS_CALLOUT_PASSWORD       the callout responder login.
+  #   OPENGENI_SELFHOSTED_NATS_CALLOUT_XKEY_SEED      the curve seed the API opens
+  #                                             sealed auth-callout requests with.
+  #   OPENGENI_SELFHOSTED_NATS_CALLOUT_XKEY_PUBLIC_KEY  its public half, the
+  #                                             nats-server callout `xkey`.
+  #   OPENGENI_NATS_API_PASSWORD                the API's own NATS login.
+  #   OPENGENI_NATS_WORKER_PASSWORD             the workers' own NATS login.
+  #   OPENGENI_NATS_ARTIFACT_OUTBOX_PASSWORD    the artifact outbox dispatcher's
+  #                                             own NATS login.
+  #   OPENGENI_SELFHOSTED_CONTROL_SIGNING_KEY   Ed25519 private key (PEM) the API
+  #                                             and workers sign machine-agent
+  #                                             RPCs with.
+  #   OPENGENI_SELFHOSTED_NATS_CONTROL_PASSWORD       the shared control login of
+  #                                             earlier releases; only needed
+  #                                             while upgrading (docs/deployment.md,
+  #                                             NATS least privilege).
   stringData: {}
 
 externalSecret:
@@ -474,6 +527,62 @@ worker:
       limits:
         cpu: "4"
         memory: 2Gi
+    # The speaker models cache. A control worker whose image has no baked
+    # copy (the default worker image) downloads the pinned 427 MB artifact
+    # (config.OPENGENI_RECORDING_SPEAKER_MODELS_ARTIFACT) into this volume once
+    # per pod, so a restarted container reuses it. mountPath must equal the
+    # image's OPENGENI_RECORDING_SPEAKER_MODELS_CACHE_DIR. The limit holds two
+    # copies, as while a damaged one is replaced; past it Kubernetes evicts
+    # the pod. The pod requests that much ephemeral storage unless
+    # resources names its own ephemeral-storage request or limit.
+    speakerModelsCache:
+      enabled: true
+      mountPath: /var/cache/opengeni/speaker-models
+      sizeLimit: 1Gi
+    # With networkPolicy.egress on, control workers may also reach the speaker
+    # models registry over HTTPS: ghcr.io and its blob host
+    # pkg-containers.githubusercontent.com. A NetworkPolicy matches addresses,
+    # not names, so these are GitHub's published ranges for them
+    # (https://api.github.com/meta "packages", and the 185.199.108.0/22 and
+    # 2606:50c0::/32 content hosts). Replace them with a mirror's, or turn
+    # this off when your own egress rules already allow it.
+    speakerModelsEgress:
+      enabled: true
+      cidrs:
+        - 140.82.112.33/32
+        - 140.82.112.34/32
+        - 140.82.113.33/32
+        - 140.82.113.34/32
+        - 140.82.114.33/32
+        - 140.82.114.34/32
+        - 140.82.121.33/32
+        - 140.82.121.34/32
+        - 192.30.255.164/31
+        - 4.149.173.80/28
+        - 4.207.215.240/28
+        - 4.208.26.196/32
+        - 4.209.112.0/28
+        - 4.225.11.196/32
+        - 4.228.31.152/32
+        - 4.237.22.32/32
+        - 4.249.131.167/32
+        - 20.26.156.211/32
+        - 20.27.177.117/32
+        - 20.29.134.18/32
+        - 20.87.245.1/32
+        - 20.175.192.150/32
+        - 20.199.39.231/32
+        - 20.200.245.241/32
+        - 20.205.243.164/32
+        - 20.207.73.86/32
+        - 20.217.135.1/32
+        - 20.233.83.147/32
+        - 20.250.119.73/32
+        - 48.202.248.34/32
+        - 48.204.201.9/32
+        - 172.182.252.136/32
+        - 185.199.108.0/22
+        - 2606:50c0::/32
     podDisruptionBudget:
       enabled: true
       minAvailable: 1
@@ -704,10 +813,12 @@ artifactOutboxDispatcher:
   enabled: false
   replicaCount: 1
   # Defaults to secret.existingSecret. Only the dedicated database URL and the
-  # optional NATS control password are projected into this process.
+  # dispatcher's own NATS password are projected into this process. With the
+  # chart's NATS, that password must equal OPENGENI_NATS_ARTIFACT_OUTBOX_PASSWORD
+  # in the runtime Secret, which nats-server reads.
   credentialsSecret: ""
   databaseUrlSecretKey: OPENGENI_ARTIFACT_OUTBOX_DATABASE_URL
-  natsControlPasswordSecretKey: OPENGENI_SELFHOSTED_NATS_CONTROL_PASSWORD
+  natsPasswordSecretKey: OPENGENI_NATS_ARTIFACT_OUTBOX_PASSWORD
   image:
     repository: opengeni-artifact-outbox-dispatcher
     tag: ""
@@ -1486,11 +1597,12 @@ nats:
   # Accounts + §17). When enabled, the chart-managed nats fixture runs the
   # auth-callout config (deploy/nats/auth-callout.conf is the version-controlled
   # source of truth) with a websocket listener the agents dial over wss through
-  # the ingress. The control plane (api/worker) + the callout responder
-  # authenticate directly with the control/auth users; every enrolled agent is
-  # delegated to the callout responder, which mints a per-workspace-scoped user
-  # JWT. The secret VALUES (callout issuer public key, control/auth passwords)
-  # come from the runtime secret via env-var expansion — never the configmap.
+  # the ingress. The API, workers, artifact outbox dispatcher and callout
+  # responder authenticate directly, each with its own user limited to its own
+  # subjects; every enrolled agent is delegated to the callout responder, which
+  # mints a JWT scoped to that agent's process. The secret VALUES (callout issuer
+  # and xkey public keys, passwords) come from the runtime secret via env-var
+  # expansion — never the configmap.
   #
   # Multi-node deployments typically run NATS outside this chart
   # (nats.enabled=false) and fold the SAME auth-callout.conf into the platform
@@ -1500,12 +1612,34 @@ nats:
     # The websocket listener port (TLS terminates at the ingress; no_tls here).
     websocketPort: 8443
     websocketSameOrigin: false
-    # The shared application account + the two direct-auth users. Match the
-    # control-plane env (OPENGENI_SELFHOSTED_NATS_CALLOUT_ACCOUNT_NAME / _USER /
-    # _CONTROL_USER) and the responder's expectations.
+    # The shared application account and the users that sign in directly. Match
+    # the control-plane env (OPENGENI_SELFHOSTED_NATS_CALLOUT_ACCOUNT_NAME /
+    # _USER) and the responder's expectations.
     account: APP
     controlUser: control
     calloutUser: auth
+    # One NATS user per component, each allowed to publish and subscribe only
+    # the subjects it uses (files/nats-permissions.json); only the callout user
+    # may read $SYS. Their passwords are the runtime-Secret keys
+    # OPENGENI_NATS_API_PASSWORD, OPENGENI_NATS_WORKER_PASSWORD and
+    # OPENGENI_NATS_ARTIFACT_OUTBOX_PASSWORD (generatedSecrets adds them).
+    componentUsers:
+      api: api
+      worker: worker
+      artifactOutbox: artifact-outbox
+    # The shared `control` login of releases before per-component users, kept
+    # restricted to the components' subjects (never $SYS) so their pods keep
+    # working during a rolling upgrade. auto: kept while any live API, worker or
+    # artifact outbox dispatcher Deployment may still run such pods (the first
+    # upgrade to this release, or one whose rollout has not finished); dropped
+    # on a fresh install and on the next upgrade after that rollout completed
+    # (docs/deployment.md, NATS least privilege). true or false force it.
+    legacyControlUser: auto
+    # Seal auth-callout requests (they carry agent bearers) to the API's curve
+    # key, OPENGENI_SELFHOSTED_NATS_CALLOUT_XKEY_SEED / _XKEY_PUBLIC_KEY in the
+    # runtime Secret. auto: on exactly when legacyControlUser auto drops the
+    # shared login, i.e. once every running API pod can open sealed requests.
+    xkey: auto
     # The runtime-secret keys the callout issuer public key + the two passwords
     # are read from. The issuer is the PUBLIC half of the callout account seed
     # (OPENGENI_SELFHOSTED_NATS_CALLOUT_ACCOUNT_SEED); the chart wires the public
@@ -1659,6 +1793,11 @@ selfhosted:
   natsCalloutAccountName: APP
   natsControlUser: control
   natsCalloutUser: auth
+  # Agents refuse control requests that are not signed with
+  # OPENGENI_SELFHOSTED_CONTROL_SIGNING_KEY (runtime Secret; the API and workers
+  # sign whenever it is set). auto: same rule as nats.authCallout.xkey. Agents
+  # learn the key at enrollment and credential renewal.
+  controlSignatures: auto
 
 # Optional control service of Opengeni compute, Opengeni's own sandbox system (compute/ in
 # this repository): compute-control, which owns compute's hosts, places and

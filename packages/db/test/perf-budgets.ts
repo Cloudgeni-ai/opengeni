@@ -171,11 +171,13 @@ export const PERF_BUDGETS = {
     guards: "#8221 1671, #8223 1672-1677, #8226 1681-1693",
   },
   wake_inventory_quiescence: {
-    routine: "list_quiescence_receipt_wake_repairs_v1(100), steady state",
+    routine:
+      "list_quiescence_receipt_wake_repairs_v1(100) (the session-work inventory), steady state",
     unit: "buffers",
     budget: 30,
-    measured: 13,
-    guards: "#8221 1671, #8223 1672-1677, #8226 1681-1693",
+    // 13 before the session-work inventory (PEL-4126) added its other sources.
+    measured: 23,
+    guards: "#8221 1671, #8223 1672-1677, #8226 1681-1693, the session-work inventory",
   },
   // #8243 (1696 + the lookup split): 184k buffers / 310 ms per call in production.
   lost_provider_session_lookup: {

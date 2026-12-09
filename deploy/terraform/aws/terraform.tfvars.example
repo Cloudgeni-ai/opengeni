@@ -38,3 +38,8 @@ object_storage = {
   # In external mode, set bucket to an existing S3 bucket name.
   # bucket = "existing-opengeni-files"
 }
+
+# Optional: IAM roles agents may work in (workspace AWS IAM role setting,
+# docs/credentials.md#aws-iam-roles). Also set
+# config.OPENGENI_AWS_ROLE_CREDENTIALS_ENABLED=true in the chart.
+# agent_role_arns = ["arn:aws:iam::<account>:role/<role>"]

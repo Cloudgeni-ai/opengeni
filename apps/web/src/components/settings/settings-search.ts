@@ -34,7 +34,7 @@ interface SettingsTopic {
  */
 const PAGE_KEYWORDS: Record<string, readonly string[]> = {
   "workspace:general": ["workspace name", "workspace id", "meetings"],
-  // "access" and "available here" are the pages' former names.
+  // "access", "people" and "available here" are the pages' former names.
   "workspace:access": ["access", "people", "members", "invite", "permissions", "roles", "share"],
   "workspace:available": [
     "available here",
@@ -94,6 +94,9 @@ const PAGE_KEYWORDS: Record<string, readonly string[]> = {
     "bitwarden",
     "proton pass",
     "keeper",
+    "aws secrets manager",
+    "azure key vault",
+    "google secret manager",
   ],
   "workspace:/workspaces/$workspaceId/rigs": ["sandbox", "rigs", "docker", "image", "setup script"],
   "workspace:/workspaces/$workspaceId/machines": [
@@ -126,7 +129,8 @@ const PAGE_KEYWORDS: Record<string, readonly string[]> = {
     "control the screen",
   ],
   "organization:general": ["organization name", "organization id", "rename organization"],
-  "organization:people": ["members", "invite", "roles", "owner", "admin", "team"],
+  // "people" is the page's former name.
+  "organization:people": ["people", "members", "invite", "roles", "owner", "admin", "team"],
   "organization:workspaces": ["new workspace", "create workspace", "delete workspace"],
   "organization:shared": [
     "shared",

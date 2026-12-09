@@ -89,7 +89,7 @@ const RUNTIME_SETTINGS: Destination[] = [
 
 const ORGANIZATION_SETTINGS: Destination[] = [
   { id: "general", label: "General", icon: SlidersHorizontalIcon },
-  { id: "people", label: "People", icon: UsersIcon },
+  { id: "people", label: "Members", icon: UsersIcon },
   { id: "workspaces", label: "Workspaces", icon: FolderKanbanIcon },
   { id: "models", label: "Models", icon: SparklesIcon },
   { id: "integrations", label: "Connected tools", icon: PlugIcon },

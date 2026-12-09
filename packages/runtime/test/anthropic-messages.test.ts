@@ -498,7 +498,7 @@ test("system placement preserves assistant phases, tool pairing and exact signed
       { role: "system", content: "Continuation system" },
       { role: "assistant", content: "More" },
     ]),
-    "claude",
+    "claude-opus-5-5",
     provider,
     true,
   );

@@ -223,7 +223,9 @@ import { LoadingPanel, ProblemPanel } from "../components/common";
 import { useHostMessageContext, useReportSessionState } from "../lib/app-host";
 import { useSessionUiFeature } from "../lib/session-ui-features";
 import { useSessionOpening } from "../lib/session-opening";
-import { creationHandoffReconciled } from "../lib/session-creation-handoff";
+import { creationHandoffReconciled, useCreationHandoffSeed } from "../lib/session-creation-handoff";
+import { keepSessionOpenReads } from "../lib/session-open-prefetch";
+import { activeTurnAfterEvents } from "../lib/session-active-turn";
 import { FollowUpRepositoryMenuBody } from "../components/follow-up-repository-picker";
 import { MarkdownText } from "../components/markdown";
 import { ModelPicker, type SessionToolSelection } from "../components/pickers";
@@ -517,6 +519,10 @@ const LazySessionRouteAuxiliary = lazy(
   () => import("../components/session/session-tenancy-control"),
 );
 
+// The rail reads a chat's newest window ahead through this module, so it
+// loads with the page it warms (see session-open-prefetch).
+export { prefetchLatestSessionWindow } from "../../hooks/use-session-events";
+
 export function SessionRoute({
   workspaceId,
   sessionId,
@@ -624,11 +630,12 @@ export function SessionRoute({
   useReportSessionState({ sessionId, status: sessionStatus, events, initialLoading }, routed);
   const sessionDetailReadOwner = useRef<object>({});
   const beginSessionDetailRead = useCallback(
-    () =>
-      context.sessionChannelProjectionAuthority.beginDetailRead(sessionDetailReadOwner.current, {
-        id: sessionId,
-        workspaceId,
-      }),
+    (startedAt?: number) =>
+      context.sessionChannelProjectionAuthority.beginDetailRead(
+        sessionDetailReadOwner.current,
+        { id: sessionId, workspaceId },
+        startedAt,
+      ),
     [context.sessionChannelProjectionAuthority, sessionId, workspaceId],
   );
   const {
@@ -686,7 +693,28 @@ export function SessionRoute({
   const queue = useTurnQueue(sessionId, { events });
   const goal = useGoal(sessionId, { events });
   const humanInput = useHumanInputRequests(sessionId, { events });
-  const sessionSeed = fetchedSession ?? creationHandoff?.session ?? null;
+  // The handoff's session stays the seed until the detail read answers, also
+  // after the app retires the handoff, unless that read failed.
+  const handoffSeed = useCreationHandoffSeed(
+    sessionId,
+    creationHandoff?.session,
+    fetchedSession?.id === sessionId,
+  );
+  // This chat's reads ahead are the page's now; resting on another link
+  // must not cancel them.
+  useEffect(() => keepSessionOpenReads(workspaceId, sessionId), [workspaceId, sessionId]);
+  const sessionSeed =
+    fetchedSession ?? creationHandoff?.session ?? (loadError ? null : handoffSeed);
+  // The read's active turn ends with its own newer event, as the status does,
+  // so Pause never stays beside "Done". A value of its own, so the session
+  // below changes only when the turn does, not with every timeline update.
+  const activeTurnId = useMemo(
+    () =>
+      sessionSeed
+        ? activeTurnAfterEvents(sessionSeed.activeTurnId, sessionSeed.lastSequence, events)
+        : null,
+    [events, sessionSeed],
+  );
   const session = useMemo(
     () =>
       sessionSeed
@@ -697,10 +725,11 @@ export function SessionRoute({
               (sessionStatusSequence ?? 0) > sessionSeed.lastSequence
                 ? (sessionStatus ?? sessionSeed.status)
                 : sessionSeed.status,
+            activeTurnId,
             effectiveControl: queue.effectiveControl ?? sessionSeed.effectiveControl,
           }
         : null,
-    [queue.effectiveControl, sessionSeed, sessionStatus, sessionStatusSequence],
+    [activeTurnId, queue.effectiveControl, sessionSeed, sessionStatus, sessionStatusSequence],
   );
   // Background-tab cue: mark the title when this open session settles for the user.
   useBackgroundAttentionTitle(sessionId, session?.status ?? null);

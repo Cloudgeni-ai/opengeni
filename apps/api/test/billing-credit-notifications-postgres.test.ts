@@ -6,6 +6,7 @@ import {
 } from "@opengeni/testing/shared-pg";
 import { testSettings } from "@opengeni/testing/settings";
 import {
+  accountPermissionsForOrganizationRole,
   createDb,
   ensureManagedAccessForUser,
   enqueueBillingCreditNotification,
@@ -73,12 +74,46 @@ test("real billing HTTP settings require current organization billing authority 
     return app.fetch(request);
   };
   const path = `/v1/billing/alerts?accountId=${org.accountId}`;
-  expect((await call("GET", path, ["billing:read"])).status).toBe(200);
+  const initial = await call("GET", path, ["billing:read"]);
+  expect(initial.status).toBe(200);
+  expect(await initial.json()).toEqual({
+    accountId: org.accountId,
+    lowBalanceThresholdMicros: 10_000_000,
+    unusualSpendAlertsEnabled: true,
+  });
   const settings = { accountId: org.accountId, lowBalanceThresholdMicros: 25_000_000 };
   expect((await call("PUT", "/v1/billing/alerts", ["billing:read"], settings)).status).toBe(403);
+  expect(
+    (
+      await call("PUT", "/v1/billing/alerts", ["billing:read"], {
+        accountId: org.accountId,
+        unusualSpendAlertsEnabled: false,
+      })
+    ).status,
+  ).toBe(403);
+  // The switch alone: the threshold keeps its value.
+  const off = await call("PUT", "/v1/billing/alerts", ["billing:manage"], {
+    accountId: org.accountId,
+    unusualSpendAlertsEnabled: false,
+  });
+  expect(off.status).toBe(200);
+  expect(await off.json()).toEqual({
+    accountId: org.accountId,
+    lowBalanceThresholdMicros: 10_000_000,
+    unusualSpendAlertsEnabled: false,
+  });
+  // A client from before the switch sends only the threshold; the switch stays off.
   const changed = await call("PUT", "/v1/billing/alerts", ["billing:manage"], settings);
   expect(changed.status).toBe(200);
-  expect(await changed.json()).toEqual(settings);
+  expect(await changed.json()).toEqual({ ...settings, unusualSpendAlertsEnabled: false });
+  expect(await (await call("GET", path, ["billing:read"])).json()).toEqual({
+    ...settings,
+    unusualSpendAlertsEnabled: false,
+  });
+  for (const bad of [{ unusualSpendAlertsEnabled: "false" }, { unknownSetting: true }])
+    expect(
+      (await call("PUT", "/v1/billing/alerts", ["billing:manage"], { ...settings, ...bad })).status,
+    ).toBe(400);
   expect(
     (
       await call("PUT", "/v1/billing/alerts", ["billing:manage"], {
@@ -91,8 +126,81 @@ test("real billing HTTP settings require current organization billing authority 
     (await call("GET", `/v1/billing/alerts?accountId=${crypto.randomUUID()}`, ["billing:read"]))
       .status,
   ).toBe(403);
+  // A setting-free update writes nothing and reports the stored settings.
+  const unchanged = await call("PUT", "/v1/billing/alerts", ["billing:manage"], {
+    accountId: org.accountId,
+  });
+  expect(unchanged.status).toBe(200);
+  expect(await unchanged.json()).toEqual({ ...settings, unusualSpendAlertsEnabled: false });
+  // Managing billing in one organization grants nothing in another.
+  const other = await organization();
+  expect(
+    (
+      await call("PUT", "/v1/billing/alerts", ["billing:manage"], {
+        accountId: other.accountId,
+        unusualSpendAlertsEnabled: false,
+      })
+    ).status,
+  ).toBe(403);
+  const [otherRow] = await fixture!
+    .admin`select count(*)::int as n from billing_credit_alert_settings where account_id=${other.accountId} and not unusual_spend_alerts_enabled`;
+  expect(otherRow!.n).toBe(0);
+  // Admins read billing alert settings and change the unusual-spend switch, as
+  // they change the organization's other settings (an agent acting as them
+  // needs account:admin in its access setting), but not the threshold.
+  await fixture!
+    .admin`update organization_memberships set role='admin' where account_id=${org.accountId} and subject_id=${org.subjectId}`;
+  const adminPermissions = accountPermissionsForOrganizationRole("admin");
+  expect(adminPermissions).not.toContain("billing:manage");
+  const asAdministrator: Permission[] = [...adminPermissions, "account:admin"];
+  expect((await call("GET", path, adminPermissions)).status).toBe(200);
+  const switched = await call("PUT", "/v1/billing/alerts", asAdministrator, {
+    accountId: org.accountId,
+    unusualSpendAlertsEnabled: true,
+  });
+  expect(switched.status).toBe(200);
+  expect(await switched.json()).toEqual({ ...settings, unusualSpendAlertsEnabled: true });
+  for (const body of [
+    { accountId: org.accountId, lowBalanceThresholdMicros: 5_000_000 },
+    {
+      accountId: org.accountId,
+      lowBalanceThresholdMicros: 5_000_000,
+      unusualSpendAlertsEnabled: false,
+    },
+  ])
+    expect((await call("PUT", "/v1/billing/alerts", asAdministrator, body)).status).toBe(403);
+  // Without account:admin in the agent's access setting, the admin's role doesn't count.
+  const withoutAdmin = await call("PUT", "/v1/billing/alerts", adminPermissions, {
+    accountId: org.accountId,
+    unusualSpendAlertsEnabled: false,
+  });
+  expect(withoutAdmin.status).toBe(403);
+  // The refusal names the permission that agent is missing, not billing.
+  expect(await withoutAdmin.text()).toContain("manage this organization");
+  // An admin of one organization changes nothing in another.
+  expect(
+    (
+      await call("PUT", "/v1/billing/alerts", asAdministrator, {
+        accountId: other.accountId,
+        unusualSpendAlertsEnabled: false,
+      })
+    ).status,
+  ).toBe(403);
+  expect(await (await call("GET", path, adminPermissions)).json()).toEqual({
+    ...settings,
+    unusualSpendAlertsEnabled: true,
+  });
+  // A plain member changes neither.
   await fixture!
     .admin`update organization_memberships set role='member' where account_id=${org.accountId} and subject_id=${org.subjectId}`;
+  expect(
+    (
+      await call("PUT", "/v1/billing/alerts", asAdministrator, {
+        accountId: org.accountId,
+        unusualSpendAlertsEnabled: false,
+      })
+    ).status,
+  ).toBe(403);
   expect((await call("GET", path, ["billing:read"])).status).toBe(403);
 });
 
@@ -190,6 +298,52 @@ test("credit spend per day counts every debit the spending notice counts, for bi
   await fixture!
     .admin`update organization_memberships set role='member' where account_id=${org.accountId} and subject_id=${org.subjectId}`;
   expect((await get(path, ["billing:read"])).status).toBe(403);
+});
+
+test("billing notices are dismissed over HTTP with billing authority and leave the inbox listing", async () => {
+  if (!client) return;
+  const org = await organization();
+  const app = new Hono();
+  registerBillingRoutes(app, {
+    db: client.db,
+    settings: testSettings({ productAccessMode: "managed" }),
+    managedAuth: null,
+  } as ApiRouteDeps);
+  const call = async (method: string, path: string, permissions: Permission[]) => {
+    const request = new Request(`http://api.test${path}`, { method });
+    stampDelegatedHumanAuthorization(request, {
+      organizationId: org.accountId,
+      subjectId: org.subjectId,
+      permissions,
+      workspaceScope: { kind: "all" },
+    });
+    return app.fetch(request);
+  };
+  const raise = () =>
+    enqueueBillingCreditNotification(client!.db, {
+      accountId: org.accountId,
+      operationKey: crypto.randomUUID(),
+      kind: "unusual_spend",
+      details: { availableBalanceMicros: 5_000_000, lastHourSpendMicros: 10_740_000 },
+    });
+  await raise();
+  const latest = await raise();
+  const list = `/v1/billing/notifications?accountId=${org.accountId}`;
+  const listed = async () =>
+    ((await (await call("GET", list, ["billing:read"])).json()) as { notifications: unknown[] })
+      .notifications;
+  expect(await listed()).toHaveLength(2);
+  const dismiss = (id: string, permissions: Permission[]) =>
+    call("POST", `/v1/billing/notifications/${id}/dismiss?accountId=${org.accountId}`, permissions);
+  expect((await dismiss(latest, [])).status).toBe(403);
+  expect((await dismiss("not-a-uuid", ["billing:read"])).status).toBe(400);
+  const dismissed = await dismiss(latest, ["billing:read"]);
+  expect(dismissed.status).toBe(200);
+  expect(await dismissed.json()).toEqual({ ok: true });
+  expect(await listed()).toEqual([]);
+  // Settle this test's emails so a later delivery pump never picks them up.
+  await fixture!
+    .admin`update billing_credit_notification_deliveries set status='suppressed' where account_id=${org.accountId} and status='pending'`;
 });
 
 test("provider accepted-but-reply-lost retries the same key once, then records success", async () => {
@@ -307,7 +461,7 @@ test("a delivered email names the organization, host and a long workspace cut on
   expect(sent[0]!.subject).toBe("[staging.app.test] Unusual credit spending in Pronta");
   // 79 whole characters ("Team " is five), then the ellipsis.
   expect(sent[0]!.text).toContain(
-    `Top spending in the last hour:\n- Team ${family.repeat(74)}…: $12.00`,
+    `Top spending in that hour:\n- Team ${family.repeat(74)}…: $12.00`,
   );
   expect(sent[0]!.html).toContain(`&amp;workspace=${workspaceId}"`);
 });

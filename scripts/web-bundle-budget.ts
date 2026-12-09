@@ -55,9 +55,14 @@ export type PageGraph = Readonly<{
  * composer's microphone uses learned to reopen a silent microphone and move its
  * live transcript to the new input (about 8 KB raw, 1.6 KB gzip, on main's
  * 5.15 MB and 5.42 MB raw then).
+ * The first load and sign-in page were measured again on 8 Dec 2026, when
+ * meetings learned to keep images pinned to a moment: the image shapes in the
+ * recordings contract and the desktop app-shot route that sends a shortcut's
+ * screenshot to the meeting being recorded add about 6.5 KB raw (1.2 KB gzip)
+ * on main's 2.32 MB and 2.34 MB raw then.
  */
 export const PAGE_GRAPHS: readonly PageGraph[] = [
-  { name: "first load", routes: [], measured: { raw: 2_301_840, gzip: 611_475, files: 53 } },
+  { name: "first load", routes: [], measured: { raw: 2_326_921, gzip: 619_335, files: 53 } },
   {
     name: "chat opened directly",
     routes: ["src/routes/workspace.tsx", "src/routes/session-route.tsx"],
@@ -75,7 +80,7 @@ export const PAGE_GRAPHS: readonly PageGraph[] = [
   {
     name: "sign-in page",
     routes: ["src/components/signed-out-page.tsx"],
-    measured: { raw: 2_324_000, gzip: 620_381, files: 60 },
+    measured: { raw: 2_349_081, gzip: 628_232, files: 60 },
   },
   {
     name: "Console opened directly",

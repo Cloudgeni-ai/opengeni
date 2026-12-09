@@ -19,7 +19,7 @@ import { orgAgentEndUserSubject, resolveOrgAgentToolLogins } from "./org-agent-t
 import { lazyProvisionEnabled, routingEnabled } from "../../sandbox-routing";
 import { gitTokensMintedByOpengeni } from "../../standalone-git-credentials";
 import { createAttemptVaultAccess } from "./secret-resolver";
-import { resolveAgentToolFamilies } from "@opengeni/contracts";
+import { promptEpochModelKey, resolveAgentToolFamilies } from "@opengeni/contracts";
 import {
   freezeAgentLearningPolicy,
   recoverLegacyKnowledgeConfirmations,
@@ -171,6 +171,7 @@ import { prepareTurnToolPolicy, prepareTurnToolRuntime } from "./tool-environmen
 import { applyTurnGitHubRepositoryBindings } from "./github-repository-bindings";
 import { dropUnavailableOptionalRepositories } from "./optional-repositories";
 import { buildTurnAgent } from "./agent-build";
+import { createPromptEpochBinding, promptEpochSkillVersions } from "./prompt-epoch";
 import { assertTurnSandboxBackendServed, shouldDeferRepositorySkillIndex } from "./sandbox-route";
 import { runAuxiliaryProviderDispatch } from "../auxiliary-provider-dispatch";
 import { untilWorkerShutdown } from "./worker-shutdown-handoff";
@@ -1756,7 +1757,7 @@ export function createRunAgentTurnActivity(services: () => Promise<ActivityServi
             sandboxGitCredentialBindings,
             sandboxCodemodeToken,
             sandboxCodemodeTokenExpiresAt,
-            transientCodemodeEnvironment,
+            transientExecEnvironment,
             initialGitCredentials,
             startRunGitCredentialsMint,
             attachGitCredentialRenewal,
@@ -1828,7 +1829,7 @@ export function createRunAgentTurnActivity(services: () => Promise<ActivityServi
             machineOpObserver,
             sandboxOperationObserver,
             sandboxRuntime,
-            transientCodemodeEnvironment,
+            transientExecEnvironment,
             rigVersion,
             turnResources,
           });
@@ -2061,6 +2062,26 @@ export function createRunAgentTurnActivity(services: () => Promise<ActivityServi
             toolsStepStartedAt: toolRuntime.toolsStepStartedAt,
           });
           const { agent, modelVisibleSkillCatalogText, postAgentPreparationStartedAt } = builtAgent;
+          // Every model request of this attempt sends the session's prompt
+          // epoch: the system prompt and tool texts its live history started
+          // with (docs/prompt-epochs.md).
+          const promptEpoch = createPromptEpochBinding({
+            db,
+            accountId: input.accountId,
+            workspaceId: input.workspaceId,
+            sessionId: input.sessionId,
+            turnId: turn.id,
+            executionGeneration: turn.executionGeneration,
+            attemptId: input.attemptId,
+            modelKey: promptEpochModelKey(turnExecutionPolicy),
+            sessionInstructions: session.instructions?.trim() ?? "",
+            skills: promptEpochSkillVersions(toolRuntime.skillCatalog),
+            onError: (error) =>
+              observability.warn("Prompt epoch unavailable; sending the request as rendered", {
+                sessionId: input.sessionId,
+                error: error instanceof Error ? error.message : String(error),
+              }),
+          });
           // Each chat sharing a managed box uses its own Git credential files.
           if (activeSandboxBackend !== "selfhosted") {
             bindAgentGitCredentialSession(agent, input.sessionId);
@@ -2098,7 +2119,7 @@ export function createRunAgentTurnActivity(services: () => Promise<ActivityServi
             machineOpObserver,
             sandboxOperationObserver,
             sandboxRuntime,
-            transientCodemodeEnvironment,
+            transientExecEnvironment,
             agent,
             attachRunCredentialRenewal,
             attachGitCredentialRenewal,
@@ -2187,6 +2208,7 @@ export function createRunAgentTurnActivity(services: () => Promise<ActivityServi
             compactionSummarizerFor,
             settleDeferredSteerAfterCompaction,
             agent,
+            promptEpoch,
           });
           if ("exit" in postAgentCompaction) return postAgentCompaction.exit;
           const { compactSummarizer } = postAgentCompaction.ok;
@@ -2422,6 +2444,7 @@ export function createRunAgentTurnActivity(services: () => Promise<ActivityServi
               humanInputResume,
               attachPendingUpdatesAfterOpenSuffix,
               agent,
+              promptEpoch,
               resolvedModel,
               providerApi,
               runSettings,

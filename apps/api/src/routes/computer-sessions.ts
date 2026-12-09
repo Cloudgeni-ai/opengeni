@@ -1,6 +1,6 @@
 import type { z } from "zod";
 import { parseRequestBody } from "../http/request-body";
-import { attachedBrowserViewer } from "../attached-browser-viewer";
+import { attachedBrowserUnavailableError, attachedBrowserViewer } from "../attached-browser-viewer";
 import { createHash, randomUUID } from "node:crypto";
 import sharp from "sharp";
 import { computerCursorIdentity } from "./computer-cursor-identity";
@@ -1386,11 +1386,11 @@ export function registerComputerSessionRoutes(
         deviceWorkspaceId: expectedDeviceWorkspaceId,
       });
       if (device.state !== "connected") {
-        throw new ComputerSessionStateError("Attached browser machine is disconnected");
+        throw attachedBrowserUnavailableError("disconnected");
       }
       const enrollment = await getLiveEnrollmentConnection(deps.db, viewer, device.enrollmentId);
       if (!enrollment || enrollment.status !== "active" || !enrollment.connectionInstanceId) {
-        throw new ComputerSessionStateError("Attached browser machine is unavailable");
+        throw attachedBrowserUnavailableError("machine_unavailable");
       }
       if (!enrollment.workspaceRoot) {
         throw new ComputerSessionStateError(

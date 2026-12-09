@@ -686,6 +686,54 @@ test("Add trigger's note and chat choice start the full form", async () => {
   await act(async () => root.unmount());
 });
 
+test("Add trigger's repositories narrow the full form's GitHub trigger", async () => {
+  const github = {
+    id: "source-gh",
+    workspaceId,
+    kind: "github",
+    name: "GitHub",
+    status: "active",
+    visibility: "workspace",
+  };
+  const extra = client as unknown as Record<string, unknown>;
+  const config = context.clientConfig as Record<string, unknown>;
+  extra.listEventSources = async () => [github];
+  extra.listReadyEventSources = async () => [];
+  extra.listEventSourceTypes = async () => [];
+  config.eventTriggers = { enabled: true };
+  try {
+    const { container, root } = await render({
+      kind: "create",
+      agentId: AGENT,
+      returnTo: "agent",
+      eventSourceId: github.id,
+      agentTriggerStart: { repositories: ["acme/api"] },
+    });
+    const values = () => [...container.querySelectorAll("input")].map((input) => input.value);
+    // The trigger on the picked GitHub source starts narrowed to the repository.
+    expect(values()).toContain("data.repository.full_name");
+    expect(values()).toContain("acme/api");
+    await act(async () => root.unmount());
+
+    // Without a repository chosen it covers every repository, as before.
+    const all = await render({
+      kind: "create",
+      agentId: AGENT,
+      returnTo: "agent",
+      eventSourceId: github.id,
+    });
+    expect([...all.container.querySelectorAll("input")].map((input) => input.value)).not.toContain(
+      "data.repository.full_name",
+    );
+    await act(async () => all.root.unmount());
+  } finally {
+    delete extra.listEventSources;
+    delete extra.listReadyEventSources;
+    delete extra.listEventSourceTypes;
+    delete config.eventTriggers;
+  }
+});
+
 test("an agent's own chat says when a change of agent started a new one", async () => {
   task = {
     ...task,

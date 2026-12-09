@@ -44,6 +44,9 @@ import {
   readPersonalInstructionsContext,
   readRepositorySkillsContext,
   readSkillCatalogContext,
+  readSkillCatalogUpdateContext,
+  readSessionInstructionsContext,
+  readSkillUpdatesContext,
   readWorkspaceFilesystemContext,
   readWorkspaceGovernanceContext,
   resourceMountPath,
@@ -2438,17 +2441,22 @@ function isTurnOperationalNotice(item: CompactionItem): boolean {
 /**
  * Skill catalog, repository Skill index, workspace governance, personal
  * instructions and workspace filesystem snapshots
- * are re-added as the latest copy only; agent instruction edits are folded
- * into the system prompt.
+ * are re-added as the latest copy only (Skill index updates folded into one
+ * full index); agent and session instruction edits are folded into the
+ * system prompt of the next prompt epoch, and Skill update notices are
+ * dropped with the earlier reads they were about.
  */
 export function isSessionContextSnapshot(item: CompactionItem): boolean {
   return (
     readSkillCatalogContext(item) !== null ||
+    readSkillCatalogUpdateContext(item) !== null ||
     readRepositorySkillsContext(item) !== null ||
     readWorkspaceGovernanceContext(item) !== null ||
     readWorkspaceFilesystemContext(item) !== null ||
     readPersonalInstructionsContext(item) !== null ||
-    readAgentInstructionsContext(item) !== null
+    readAgentInstructionsContext(item) !== null ||
+    readSessionInstructionsContext(item) !== null ||
+    readSkillUpdatesContext(item) !== null
   );
 }
 

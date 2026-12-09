@@ -14,6 +14,7 @@ import {
   formatClock,
   formatDuration,
   groupTranscriptTurns,
+  interleaveAtMoments,
   interleaveUnrecordedMarks,
   languageName,
   meetingHereStatus,
@@ -385,6 +386,9 @@ describe("fixing a failed transcript", () => {
     expect(transcriptErrorText("allowance_exhausted")).toContain("allowance");
     expect(transcriptErrorText("monthly_model_cost_limit")).toContain("monthly spending limit");
     expect(transcriptErrorText("timed_out")).toContain("took too long");
+    expect(transcriptErrorText("speaker_models_unavailable")).toContain(
+      "models that tell speakers apart",
+    );
     expect(transcriptErrorText("superseded")).toBe(
       "Replaced by a newer transcript before it finished.",
     );
@@ -721,4 +725,34 @@ test("a quiet room's own noise is sound, not silence", () => {
   // About -100 dBFS of room noise, as RMS x 4.
   expect(watch(0.00004, 500)).toBe("heard");
   expect(watch(0, 10_000)).toBe("heard");
+});
+
+test("images go into the transcript at their moments, and turns break there", () => {
+  const segments = [
+    segment(0, 0, 4_000, "speaker_0"),
+    segment(1, 5_000, 9_000, "speaker_0"),
+    segment(2, 12_000, 15_000, "speaker_1"),
+  ];
+  const images = [
+    { id: "late", positionMilliseconds: 90_000 },
+    { id: "middle", positionMilliseconds: 5_000 },
+    { id: "first", positionMilliseconds: 0 },
+  ];
+  // One speaker's two segments would be one turn; the image at 0:05 splits it.
+  const turns = groupTranscriptTurns(
+    segments,
+    undefined,
+    images.map((image) => image.positionMilliseconds),
+  );
+  const items = turns.map((turn) => ({ kind: "turn" as const, turn }));
+  const order = interleaveAtMoments(items, images).map((row) =>
+    row.kind === "moment" ? row.entry.id : row.kind === "turn" ? row.turn.key : row.mark.key,
+  );
+  // An image goes before the turn starting at its moment; one after every turn ends it.
+  expect(order).toEqual(["first", 0, "middle", 1, 2, "late"]);
+  expect(interleaveAtMoments([], images).map((row) => row.kind)).toEqual([
+    "moment",
+    "moment",
+    "moment",
+  ]);
 });

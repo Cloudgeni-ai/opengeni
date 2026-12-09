@@ -82,7 +82,7 @@ export function InsightsRoute({
   const openSession = (sessionId: string) =>
     void navigate({ href: workspaceSessionPath(workspaceId, sessionId) });
 
-  // In settings, Spend and Activity are tabs of Usage, beside Your usage.
+  // In settings, Spend and Activity are Usage's first tabs, then Your usage.
   const placeTabs = useSettingsPlaceTabs();
   const tabs = placeTabs ?? (
     <LineTabsNav aria-label="Insights views">

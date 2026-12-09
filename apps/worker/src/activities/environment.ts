@@ -111,6 +111,13 @@ type RunGitCredentialOptions = {
   gitCredentials?: ConnectionCredentialsPort["gitCredentials"];
   personalGitHubCredentials?: ConnectionCredentialsPort["gitCredentials"];
   authorizeGitHubTokenMint?: GitHubTokenMintAuthorization;
+  /**
+   * The https origin the Git client reaches the personal broker at, when it
+   * differs from the one the minter builds routes on (a Connected Machine
+   * reaches the public origin, not a local sandbox's Docker or loopback
+   * address). Applied to personal GitHub routes before they are validated.
+   */
+  personalGitBrokerOrigin?: string;
 };
 
 // User secrets reach a sandbox command only through `{{secret:…}}` references
@@ -175,8 +182,8 @@ export async function sandboxEnvironmentForRun(
   // OFF-MANIFEST as clone-seed exec env vars so the clone hook writes stable token
   // files. The manifest carries only stable pointers (GIT_ASKPASS,
   // GIT_TERMINAL_PROMPT, OPENGENI_GIT_CREDENTIALS_DIR, and
-  // OPENGENI_GIT_TOKEN_FILE), so token VALUES never ride the manifest and the SDK's
-  // per-turn provided-session env delta stays empty even though tokens rotate.
+  // OPENGENI_GIT_TOKEN_FILE), so token VALUES never ride the manifest and the
+  // manifest environment stays the same even though tokens rotate.
   // Per-repository commit identity rides each binding to the clone hook, which
   // writes it into the repository's local Git config.
   // GitHub keeps the legacy `gitToken`/OPENGENI_GIT_TOKEN_FILE alias. The worker
@@ -207,8 +214,8 @@ export async function sandboxEnvironmentForRun(
   // the box those tokens would auth is never created. So skip the token mint entirely
   // and return the STABLE base env (no gitToken/gitTokens). Env-
   // parity holds: the SAME base object still feeds buildManifest + the SelfhostedSession
-  // manifest, so the SDK's per-turn provided-session env delta stays empty
-  // (validateNoEnvironmentDelta). The API-direct viewer attach path already drops the
+  // manifest, so the agent's manifest describes the machine (the SDK no longer
+  // refuses a run over an environment difference). The API-direct viewer attach path already drops the
   // token under this exact contract — proof a box runs fine without it.
   if (selections.length === 0 || options.skipGitHubToken) {
     return {
@@ -310,6 +317,34 @@ export async function mintRunGitCredentialBinding(
   return binding;
 }
 
+/**
+ * The repository URIs this run reaches through the person's own GitHub
+ * account (Your GitHub). A Connected Machine sends Git for exactly these
+ * remotes to the personal Git broker.
+ */
+export function personalGitHubRepositoryUris(resources: ResourceRef[]): string[] {
+  return gitCredentialSelections(resources)
+    .filter((selection) => selection.personalGitHub)
+    .flatMap((selection) => selection.repositoryRefs.map((ref) => ref.uri));
+}
+
+/**
+ * Mint the personal GitHub broker bindings of this run, and only those: a
+ * Connected Machine keeps its own Git credentials for everything else.
+ * Throws when the person's identity can't be used right now.
+ */
+export async function mintPersonalGitHubRunGitCredentials(
+  settings: Settings,
+  resources: ResourceRef[],
+  options: RunGitCredentialOptions = {},
+): Promise<GitCredentialBindingSeed[]> {
+  const selections = gitCredentialSelections(resources).filter(
+    (selection) => selection.personalGitHub,
+  );
+  if (selections.length === 0) return [];
+  return (await mintRunGitTokensWithIdentity(settings, selections, options)).bindings;
+}
+
 export async function mintRunGitTokens(
   settings: Settings,
   resources: ResourceRef[],
@@ -379,7 +414,12 @@ async function mintRunGitTokensWithIdentity(
         );
       }
       token = minted.token;
-      transport = validatedGitCredentialTransport(selection, minted);
+      transport = validatedGitCredentialTransport(
+        selection,
+        selection.personalGitHub && options.personalGitBrokerOrigin
+          ? withGitBrokerOrigin(minted, options.personalGitBrokerOrigin)
+          : minted,
+      );
       tokenExpiresAt = minted.expiresAt
         ? validatedGitCredentialExpiry(selection.provider, minted.expiresAt)
         : undefined;
@@ -432,6 +472,30 @@ function validatedGitCredentialExpiry(provider: GitCredentialProvider, value: st
 
 const MAX_GIT_HTTP_BROKER_ROUTES = 256;
 const MAX_GIT_HTTP_BROKER_URI_LENGTH = 4_096;
+
+/** The minted broker routes on `origin`; anything unparsable is left for validation to refuse. */
+function withGitBrokerOrigin(minted: GitCredentials, origin: string): GitCredentials {
+  const transport = minted.transport;
+  if (!transport || transport.kind !== "http_broker" || !Array.isArray(transport.repositories)) {
+    return minted;
+  }
+  return {
+    ...minted,
+    transport: {
+      ...transport,
+      repositories: transport.repositories.map((route) => {
+        if (!route || typeof route.brokerUri !== "string") return route;
+        try {
+          const url = new URL(route.brokerUri);
+          if (url.username || url.password || url.search || url.hash) return route;
+          return { ...route, brokerUri: `${origin}${url.pathname}` };
+        } catch {
+          return route;
+        }
+      }),
+    },
+  };
+}
 
 function validatedGitCredentialTransport(
   selection: GitCredentialSelection,

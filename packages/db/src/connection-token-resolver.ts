@@ -70,6 +70,14 @@ import { encryptEnvironmentValue } from "./environment-crypto";
 import type { Database } from "./database";
 import { withConnectionRefreshLock } from "./connection-refresh-lock";
 import {
+  effectiveConnectionOAuthClient,
+  isOperatorOAuthClientMaterial,
+  operatorOAuthClient,
+  storedOAuthClientValues,
+  type ConnectionOAuthClient,
+  type StoredOAuthClientValues,
+} from "./connection-oauth-client";
+import {
   IdJagExchangeError,
   isIdJagCredential,
   refreshIdJagConnectionCredential,
@@ -121,6 +129,11 @@ export type ConnectionCredentialForBroker = {
   metadata: Record<string, unknown>;
   /** The connection's saved diagnostic, such as an MCP destination refusal. */
   lastError?: string | null;
+  /**
+   * The OAuth client its refresh authenticates with (connection-oauth-client.ts).
+   * Null or absent on rows saved before it existed.
+   */
+  oauthClient?: ConnectionOAuthClient | null;
 };
 
 export type ConnectionCredentialLookupInput = {
@@ -1857,11 +1870,13 @@ export async function refreshOAuthConnectionCredential(
   const personalGitHub =
     cred.providerDomain.toLowerCase() === PERSONAL_GITHUB_PROVIDER_DOMAIN &&
     personalGitHubMetadata.success;
-  const storedTokenEndpoint =
-    stringValue((cred.credential as { token_endpoint?: unknown }).token_endpoint) ??
-    stringValue((cred.metadata as { tokenEndpoint?: unknown }).tokenEndpoint) ??
-    stringValue((cred.metadata as { token_endpoint?: unknown }).token_endpoint);
-  const tokenEndpoint = personalGitHub ? PERSONAL_GITHUB_TOKEN_URL : storedTokenEndpoint;
+  const stored = storedOAuthClientValues(cred.credential, cred.metadata);
+  const storedTokenEndpoint = stored.tokenEndpoint;
+  // The client this refresh authenticates as decides the secret, the auth
+  // method and where they may be sent. A stored client ID alone never selects
+  // a deployment client: an authorization server can hand out any client ID.
+  const client = personalGitHub ? null : refreshClient(settings, cred, stored);
+  const tokenEndpoint = personalGitHub ? PERSONAL_GITHUB_TOKEN_URL : client?.tokenEndpoint;
   if (!refreshToken || !tokenEndpoint) {
     throw new ConnectionNotRefreshableError("connection has no refresh token endpoint");
   }
@@ -1883,18 +1898,12 @@ export async function refreshOAuthConnectionCredential(
   // Public clients (token_endpoint_auth_method "none") must identify themselves
   // in the token request body (RFC 6749 §3.2.1); grant flows persist the
   // client_id they authorized with into the bundle/metadata.
-  const clientId =
-    stringValue((cred.credential as { client_id?: unknown }).client_id) ??
-    stringValue((cred.metadata as { clientId?: unknown }).clientId) ??
-    stringValue((cred.metadata as { client_id?: unknown }).client_id);
+  const clientId = personalGitHub ? stored.clientId : client?.clientId;
   const clientSecret = personalGitHub
     ? settings.githubPersonalOauthClientSecret
-    : (deploymentClientSecret(settings, clientId) ??
-      stringValue((cred.credential as { client_secret?: unknown }).client_secret));
+    : client?.clientSecret;
   const authMethod =
-    stringValue(
-      (cred.credential as { token_endpoint_auth_method?: unknown }).token_endpoint_auth_method,
-    ) ?? "none";
+    (personalGitHub ? stored.tokenEndpointAuthMethod : client?.authMethod) ?? "none";
   if (
     personalGitHub &&
     (!settings.githubPersonalOauthEnabled ||
@@ -2024,9 +2033,6 @@ export async function refreshOAuthConnectionCredential(
         }
       : {}),
     ...(refreshTokenExpiresAt ? { refresh_token_expires_at: refreshTokenExpiresAt } : {}),
-    ...(clientSecret && !personalGitHub
-      ? { client_secret: clientSecret, token_endpoint_auth_method: authMethod }
-      : {}),
   };
   return {
     credential: nextCredential,
@@ -2152,16 +2158,81 @@ function stringRecord(value: unknown): Record<string, string> | null {
   return out;
 }
 
+type RefreshClient = {
+  clientId?: string;
+  clientSecret?: string;
+  authMethod?: string;
+  tokenEndpoint?: string;
+};
+
 /**
- * The current secret of a deployment-managed client this connection was
- * authorized with. Read at refresh time so a rotated secret takes effect for
- * every existing connection; Entra client secrets expire.
+ * The client values one refresh sends, from the client the connection is bound
+ * to (connection-oauth-client.ts).
+ *
+ * A deployment client's current secret comes from settings, so a rotated
+ * secret takes effect for every connection without a reconnect, and it is
+ * sent only to the token endpoint recorded when the connection was authorized
+ * (and, where the provider fixes it, only to that provider's origin).
+ *
+ * A connection's own client sends what is stored with it, except a value
+ * that is a deployment client's ID or secret: an authorization server that
+ * named a deployment client as its own gets no secret.
  */
-function deploymentClientSecret(settings: Settings, clientId: string | undefined) {
-  const secret = settings.microsoftDynamicsClientSecret?.trim();
-  return clientId && secret && clientId === settings.microsoftDynamicsClientId?.trim()
-    ? secret
-    : undefined;
+function refreshClient(
+  settings: Settings,
+  cred: ConnectionCredentialForBroker,
+  stored: StoredOAuthClientValues,
+): RefreshClient {
+  const binding = effectiveConnectionOAuthClient(settings, cred);
+  if (binding.source === "connection") {
+    const deploymentMaterial = isOperatorOAuthClientMaterial(settings, stored);
+    return {
+      ...(stored.clientId ? { clientId: stored.clientId } : {}),
+      ...(stored.clientSecret && !deploymentMaterial ? { clientSecret: stored.clientSecret } : {}),
+      ...(stored.tokenEndpointAuthMethod ? { authMethod: stored.tokenEndpointAuthMethod } : {}),
+      ...(stored.tokenEndpoint ? { tokenEndpoint: stored.tokenEndpoint } : {}),
+    };
+  }
+  const client = operatorOAuthClient(settings, binding.key);
+  if (!client) {
+    // Not configured right now; nothing the person can fix by reconnecting.
+    throw new ConnectionRefreshHttpError(
+      503,
+      "client_unavailable",
+      "the OAuth client this connection was authorized with is not configured",
+    );
+  }
+  if (client.clientId !== binding.clientId) {
+    // The deployment replaced the client; its refresh tokens belong to the old one.
+    throw new ConnectionRefreshHttpError(401, "client_unavailable");
+  }
+  const endpointOrigin = (() => {
+    try {
+      return new URL(binding.tokenEndpoint).origin;
+    } catch {
+      return null;
+    }
+  })();
+  // Local and test environments run providers on loopback fixtures, as the
+  // connect flows' own origin pins allow there.
+  const localTest = settings.environment === "local" || settings.environment === "test";
+  if (
+    (stored.tokenEndpoint !== undefined && stored.tokenEndpoint !== binding.tokenEndpoint) ||
+    !endpointOrigin ||
+    (!localTest &&
+      client.tokenEndpointOrigins !== undefined &&
+      !client.tokenEndpointOrigins.includes(endpointOrigin))
+  ) {
+    throw new ConnectionNotRefreshableError(
+      "connection token endpoint does not match its OAuth client",
+    );
+  }
+  return {
+    clientId: client.clientId,
+    ...(client.clientSecret ? { clientSecret: client.clientSecret } : {}),
+    authMethod: client.tokenEndpointAuthMethod,
+    tokenEndpoint: binding.tokenEndpoint,
+  };
 }
 
 function stringValue(value: unknown): string | undefined {

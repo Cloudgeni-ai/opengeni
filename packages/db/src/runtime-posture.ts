@@ -84,7 +84,8 @@ const AUTOMATIC_SESSION_TITLE_FANOUT_RUNTIME_ROUTINES = [
  * Slack answer pump's check whether any thread waits for an answer (1711),
  * and the idle pumps' read of when their work next comes due (1714), and
  * the control worker's content-free count of automations by trigger kind
- * and status (1746).
+ * and status (1746), and one keyset page of an organization's shared
+ * workspaces (1917).
  * Each is
  * owned by its tables' owner, never PUBLIC, with a pinned search_path. Runtime
  * EXECUTE is required, except while a routine is in
@@ -139,6 +140,7 @@ export const RUNTIME_DEFINER_ROUTINES = [
   "slack_interaction_delivery_open_v1()",
   "queue_earliest_due_v1(text)",
   "summarize_automation_inventory_v1()",
+  "list_organization_workspace_page_v1(uuid, timestamp with time zone, uuid, uuid[], integer)",
 ] as const;
 
 /**
@@ -211,6 +213,7 @@ export const DEFERRED_RUNTIME_PRIVATE_ROUTINES = [
   "deliver_app_notification_v1(uuid)",
   "list_shared_slack_event_sources_v2(uuid, uuid, uuid, text)",
   "summarize_automation_inventory_v1()",
+  "list_organization_workspace_page_v1(uuid, timestamp with time zone, uuid, uuid[], integer)",
 ] as const satisfies readonly (typeof RUNTIME_DEFINER_ROUTINES)[number][];
 
 /**
@@ -363,6 +366,10 @@ const RUNTIME_DEFINER_ROUTINE_TABLES: Readonly<
   ],
   "nango_live_connection_owners_v1(text, text, text, integer)": ["connections"],
   "summarize_automation_inventory_v1()": ["scheduled_tasks", "scheduled_task_event_settings"],
+  "list_organization_workspace_page_v1(uuid, timestamp with time zone, uuid, uuid[], integer)": [
+    "workspaces",
+    "organization_memberships",
+  ],
   "oauth_grant_shared_with_live_connection_v1(uuid, text, text[], text[], text, text[], text[])": [
     "connections",
     "opengeni_private.organization_tenancy_inventory_capabilities",
@@ -534,6 +541,10 @@ export const MAINTENANCE_PROBE_OWNER_ROUTINES = [
   "maintenance_claim_checkpoint_gc_inner(uuid, integer, bigint)",
   "maintenance_claim_checkpoint_settle_inner(uuid, uuid, boolean, text, bigint)",
   "maintenance_claim_checkpoint_prune_inner(bigint, integer)",
+  // Migration 1934: the operator's view of and way out of delete_fenced; the
+  // owner alone runs them.
+  "resolve_fenced_sandbox_checkpoint_artifacts_v1(text, text, text, uuid[], uuid)",
+  "list_fenced_sandbox_checkpoint_artifacts_v1(uuid, integer)",
   "maintenance_claim_output_release_inner(uuid, integer, bigint, timestamp with time zone)",
   "maintenance_claim_ended_blockers_inner(integer)",
   "maintenance_claim_ended_setup_inner(integer)",
@@ -2300,6 +2311,8 @@ export const FORCE_RLS_TABLES = [
   "github_installation_repositories",
   "github_installation_repository_removals",
   "github_installations",
+  // 1915_github_webhook_reconciliations: the GitHub webhook reconciler's position per App.
+  "github_webhook_reconciliations",
   "governed_learning_activation_receipts",
   "governed_learning_activation_undo_receipts",
   "governed_learning_decision_receipts",
@@ -2470,6 +2483,8 @@ export const FORCE_RLS_TABLES = [
   "promotion_machine_proofs",
   "recording_chunks",
   "recording_events",
+  // 1918_recording_images: images pinned to a moment of a meeting.
+  "recording_images",
   "recording_live_segments",
   "recording_live_unbacked_hours",
   "recording_notes",
@@ -2507,6 +2522,8 @@ export const FORCE_RLS_TABLES = [
   "scheduled_task_event_inbox",
   "scheduled_task_event_occurrences",
   "scheduled_task_event_settings",
+  // 1894_scheduled_task_fire_state: each clock schedule's last fire, catch-up and spec sync.
+  "scheduled_task_fire_state",
   "scheduled_task_personal_resource_authorities",
   "scheduled_task_personal_resource_snapshots",
   "scheduled_task_reusable_connection_materializations",
@@ -2548,11 +2565,13 @@ export const FORCE_RLS_TABLES = [
   "session_opening_search",
   "session_pending_tool_calls",
   "session_pins",
+  "session_prompt_epochs",
   "session_realtime_connections",
   "session_realtime_context_projections",
   "session_realtime_entries",
   "session_realtime_modes",
   "session_recordings",
+  "session_secret_redactions",
   "session_share_links",
   "session_skill_sets",
   "session_spawn_denials",
@@ -2631,6 +2650,8 @@ export const FORCE_RLS_TABLES = [
   "slack_app_home_refreshes",
   "slack_ask_forms",
   "slack_bot_delete_operations",
+  // 1922_slack_bot_direct_messages: agents' bot DMs and their reply threads.
+  "slack_bot_direct_messages",
   "slack_bot_post_operations",
   "slack_bot_update_operations",
   "slack_bot_user_links",
@@ -2720,9 +2741,13 @@ export const FORCE_RLS_TABLES = [
   // 1877_workspace_aws_roles: the IAM role a workspace's agent commands assume.
   "workspace_aws_roles",
   "workspace_captures",
+  // 1936_workspace_cloud_identities: a workspace's Azure and GCP identities.
+  "workspace_cloud_identities",
   "workspace_codex_subscription_preferences",
   "workspace_control_events",
   "workspace_credential_providers",
+  // 1908_workspace_deletion_cleanup_outbox: a deleted workspace's objects outside Postgres, awaiting removal.
+  "workspace_deletion_cleanup_outbox",
   "workspace_gateway_custom_models",
   "workspace_inference_controls",
   "workspace_instruction_policy_activation_events",
@@ -2878,6 +2903,8 @@ export const RUNTIME_FULL_DML_TABLES = [
   "github_installation_repositories",
   "github_installation_repository_removals",
   "github_installations",
+  // 1915_github_webhook_reconciliations: the GitHub webhook reconciler's position per App.
+  "github_webhook_reconciliations",
   "host_mcp_bindings",
   "host_mcp_delegations",
   "image_generation_operations",
@@ -2941,6 +2968,8 @@ export const RUNTIME_FULL_DML_TABLES = [
   "pr_review_managed_github_routes",
   "pr_review_repository_bindings",
   "recording_chunks",
+  // 1918_recording_images: images of a meeting (the recorder adds and removes them).
+  "recording_images",
   "recording_live_segments",
   "recording_live_unbacked_hours",
   "recording_notes",
@@ -2973,6 +3002,8 @@ export const RUNTIME_FULL_DML_TABLES = [
   "scheduled_task_event_inbox",
   "scheduled_task_event_occurrences",
   "scheduled_task_event_settings",
+  // 1894_scheduled_task_fire_state: each clock schedule's last fire, catch-up and spec sync.
+  "scheduled_task_fire_state",
   "scheduled_task_schedule_outbox",
   "scheduled_task_start_pacing",
   "secret_approval_rules",
@@ -2990,6 +3021,8 @@ export const RUNTIME_FULL_DML_TABLES = [
   "session_mcp_servers",
   "session_pending_tool_calls",
   "session_pins",
+  // 1938_session_prompt_epochs: the prompt each live history of a session sends.
+  "session_prompt_epochs",
   "session_realtime_connections",
   "session_realtime_context_projections",
   "session_realtime_entries",
@@ -3063,6 +3096,8 @@ export const RUNTIME_FULL_DML_TABLES = [
   "slack_app_home_refreshes",
   "slack_ask_forms",
   "slack_bot_delete_operations",
+  // 1922_slack_bot_direct_messages: agents' bot DMs and their reply threads.
+  "slack_bot_direct_messages",
   "slack_bot_post_operations",
   "slack_bot_update_operations",
   "slack_bot_user_links",
@@ -3127,9 +3162,13 @@ export const RUNTIME_FULL_DML_TABLES = [
   // 1877_workspace_aws_roles: the IAM role a workspace's agent commands assume.
   "workspace_aws_roles",
   "workspace_captures",
+  // 1936_workspace_cloud_identities: a workspace's Azure and GCP identities.
+  "workspace_cloud_identities",
   "workspace_codex_subscription_preferences",
   "workspace_control_events",
   "workspace_credential_providers",
+  // 1908_workspace_deletion_cleanup_outbox: a deleted workspace's objects outside Postgres, awaiting removal.
+  "workspace_deletion_cleanup_outbox",
   "workspace_gateway_custom_models",
   "workspace_inference_controls",
   "workspace_instruction_policy_heads",
@@ -3284,6 +3323,8 @@ export const RUNTIME_READ_INSERT_TABLES = [
   // Written by the invoker-rights 0909 trigger, admitted only as an exact
   // mirror of a visible message event.
   "session_message_search_texts",
+  // 1921_session_secret_redactions: fingerprints of secrets a session resolved, never changed.
+  "session_secret_redactions",
   "session_spawn_denials",
   "slack_shared_task_origins",
   "slack_user_link_access_request_operations",

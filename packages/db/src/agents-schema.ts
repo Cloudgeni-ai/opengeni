@@ -53,6 +53,16 @@ export const agents = pgTable(
       .$type<"creator_and_admins" | "everyone">()
       .notNull()
       .default("creator_and_admins"),
+    /**
+     * The model its chats and triggers run on when they name none (1939).
+     * Null follows the workspace default.
+     */
+    model: text("model"),
+    /**
+     * Its own reasoning level (1939), with or without a model; null uses the
+     * default of the model that runs.
+     */
+    reasoningEffort: text("reasoning_effort"),
     /** Can use rules (1517): [{connector, tool, permission}]. */
     toolPermissions: jsonb("tool_permissions").$type<unknown[]>().notNull().default([]),
     /** Skills listed on the agent page (1517): [{name}]. Display only. */

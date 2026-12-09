@@ -1,4 +1,8 @@
-import type { ConnectedModelListPrice, ConnectedModelListPricing } from "@opengeni/sdk";
+import type {
+  ConnectedModelAzureDeployment,
+  ConnectedModelListPrice,
+  ConnectedModelListPricing,
+} from "@opengeni/sdk";
 import { CircleDollarSignIcon } from "lucide-react";
 import { useEffect, useState } from "react";
 
@@ -14,8 +18,8 @@ import { SelectMenu } from "@opengeni/react/ui/select-menu";
    endpoint model costs, whether the organization or one workspace connected
    it. Their providers report no cost, so usage estimates, Insights and spend
    limits use this price: the list rate of the model it's served like (an
-   Azure deployment's base model), or the administrator's own rate. Without
-   one its usage is unpriced, never $0.
+   Azure deployment's base model, at the rate of how it is deployed), or the
+   administrator's own rate. Without one its usage is unpriced, never $0.
    -------------------------------------------------------------------------- */
 
 /** The price fields a connected model carries, when its provider reports no cost. */
@@ -42,6 +46,18 @@ export function parseDollars(value: string): number | null {
   return Number.isSafeInteger(micros) && micros <= 1_000_000 * MICROS ? micros : null;
 }
 
+/** Azure's Standard deployment types, as an administrator chooses one. */
+const AZURE_DEPLOYMENTS: readonly { value: ConnectedModelAzureDeployment; label: string }[] = [
+  { value: "global", label: "Global Standard" },
+  { value: "data_zone_us", label: "Data Zone Standard, US" },
+  { value: "data_zone_eu", label: "Data Zone Standard, EU" },
+  { value: "regional", label: "Regional Standard" },
+];
+
+function azureDeploymentLabel(deployment: ConnectedModelAzureDeployment): string {
+  return AZURE_DEPLOYMENTS.find((option) => option.value === deployment)?.label ?? deployment;
+}
+
 /**
  * The model's price on its row: priced like a model, at its own rate, at
  * its provider's list rate, or unpriced. Null when the model's provider
@@ -50,7 +66,15 @@ export function parseDollars(value: string): number | null {
 export function listPriceSummary(model: PricedModelLike): string | null {
   if (model.listPriceKnown === undefined) return null;
   const price = model.listPrice;
-  if (price?.basis === "model") return `Priced like ${price.modelId}`;
+  if (price?.basis === "model") {
+    const like = `Priced like ${price.modelId}`;
+    const deployed = price.azureDeployment
+      ? `${like} on ${azureDeploymentLabel(price.azureDeployment)}`
+      : like;
+    return model.listPriceKnown
+      ? deployed
+      : `${deployed}, which has no known rate, so spend limits can’t count its usage`;
+  }
   if (price?.basis === "custom")
     return `Priced at ${dollars(price.pricing.inputMicrosPerMillionTokens)} input · ${dollars(price.pricing.outputMicrosPerMillionTokens)} output per 1M tokens`;
   return model.listPriceKnown
@@ -101,6 +125,7 @@ export function ModelListPriceDialog({
   model,
   providerName,
   basisHint,
+  azureDeployment: azure = false,
   scope,
   cacheKey,
   loadPriceBasisModelIds,
@@ -111,6 +136,8 @@ export function ModelListPriceDialog({
   providerName: string;
   /** Under the model choice: "Choose the deployment's base model." */
   basisHint: string;
+  /** An Azure OpenAI deployment: also ask how it is deployed, which sets its rate. */
+  azureDeployment?: boolean;
   scope: object;
   cacheKey: readonly string[];
   loadPriceBasisModelIds: () => Promise<string[]>;
@@ -128,6 +155,9 @@ export function ModelListPriceDialog({
   const [modelId, setModelId] = useState<string | null>(
     current?.basis === "model" ? current.modelId : null,
   );
+  const [deployment, setDeployment] = useState<ConnectedModelAzureDeployment>(
+    (current?.basis === "model" ? current.azureDeployment : undefined) ?? "global",
+  );
   const [input, setInput] = useState("");
   const [cached, setCached] = useState("");
   const [output, setOutput] = useState("");
@@ -138,6 +168,7 @@ export function ModelListPriceDialog({
     const pricing = current?.basis === "custom" ? current.pricing : undefined;
     setBasis(current?.basis ?? "model");
     setModelId(current?.basis === "model" ? current.modelId : null);
+    setDeployment((current?.basis === "model" ? current.azureDeployment : undefined) ?? "global");
     setInput(rateText(pricing?.inputMicrosPerMillionTokens));
     setCached(rateText(pricing?.cachedInputMicrosPerMillionTokens));
     setOutput(rateText(pricing?.outputMicrosPerMillionTokens));
@@ -168,7 +199,11 @@ export function ModelListPriceDialog({
   const next: ConnectedModelListPrice | null =
     basis === "model"
       ? chosenModel
-        ? { basis: "model", modelId: chosenModel }
+        ? {
+            basis: "model",
+            modelId: chosenModel,
+            ...(azure ? { azureDeployment: deployment } : {}),
+          }
         : null
       : customPricing
         ? { basis: "custom", pricing: customPricing }
@@ -246,7 +281,21 @@ export function ModelListPriceDialog({
               emptyMessage={ids.error ? "Couldn’t load models. Close and try again." : "No models"}
             />
           </Field>
-        ) : (
+        ) : null}
+        {basis === "model" && azure ? (
+          <Field
+            label="Deployment type"
+            hint="Azure charges more for Data Zone deployments than for Global ones. Azure publishes no Regional rate for most models, so for a Regional deployment enter its own rate instead."
+          >
+            <SelectMenu
+              variant="menu"
+              options={AZURE_DEPLOYMENTS}
+              value={deployment}
+              onValueChange={setDeployment}
+            />
+          </Field>
+        ) : null}
+        {basis === "model" ? null : (
           <>
             <Field
               label="Input, per 1M tokens"

@@ -150,6 +150,7 @@ export function ConsoleUsageRoute() {
         identity={identity}
         canReadBilling={access.canReadBilling}
         canManageBilling={access.canManageBilling}
+        canManageUnusualSpendAlerts={access.canManageUnusualSpendAlerts}
         canManageAutomaticTopUp={access.canManageAutomaticTopUp}
         budgetWorkspaceId={workspace}
       />

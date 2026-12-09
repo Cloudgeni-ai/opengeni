@@ -273,7 +273,10 @@ export class ModelContextSnapshotContentCache {
       for (let index = 0; index < previous.chunks.length - 1; index += 1) {
         const chunk = previous.chunks[index]!;
         if (!text.startsWith(chunk, offset)) break;
-        chunks.push(chunk);
+        // Slice the reused chunk out of the new text: the old chunk is a
+        // substring of the previous body and would keep that whole body alive,
+        // so a long run would retain every earlier request body.
+        chunks.push(text.slice(offset, offset + chunk.length));
         digests.push(previous.digests[index]!);
         jsonBytes.push(previous.jsonBytes[index]!);
         offset += chunk.length;

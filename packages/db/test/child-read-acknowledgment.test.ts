@@ -31,7 +31,6 @@ import {
   createDb,
   createRig,
   createSession,
-  enqueueSessionTurn,
   ensureManagedAccessForUserWithOrganizationMemberships,
   failSessionWorkBeforeAttemptClaim,
   getSessionForSubject,
@@ -51,6 +50,7 @@ import {
   settleSessionIdleWithParentOutbox,
   withWorkspaceSessionActivityRls,
 } from "../src/index";
+import { enqueueSessionTurnForTest } from "../src/session-turn-fixtures";
 
 let shared: SharedTestDatabase;
 let client: ReturnType<typeof createDb>;
@@ -394,7 +394,7 @@ async function pauseSession(grant: Grant, sessionId: string): Promise<void> {
 
 /** A queued ordinary human prompt on an idle parent. */
 async function enqueueHumanTurn(grant: Grant, sessionId: string): Promise<void> {
-  await enqueueSessionTurn(client.db, {
+  await enqueueSessionTurnForTest(client.db, {
     accountId: grant.accountId,
     workspaceId: grant.workspaceId,
     sessionId,

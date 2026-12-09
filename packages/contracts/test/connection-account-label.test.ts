@@ -3,9 +3,26 @@ import {
   CONNECTION_LABEL_MAX_LENGTH,
   connectionAccountIdentityLabel,
   connectionAccountLabel,
+  connectionSignedInAccountLabel,
   distinctConnectionAccountLabels,
   normalizeConnectionLabel,
 } from "../src/connection-account-label";
+
+test("the signed-in account is the provider's identity only, never the person's name for it", () => {
+  expect(connectionSignedInAccountLabel({ oidcEmail: "dana@contoso.com", oidcName: "Dana" })).toBe(
+    "dana@contoso.com",
+  );
+  expect(connectionSignedInAccountLabel({ slackUserName: "ana", slackTeamName: "Acme" })).toBe(
+    "ana · Acme",
+  );
+  // A team alone is not an account.
+  expect(connectionSignedInAccountLabel({ slackTeamName: "Acme", label: "Work Slack" })).toBeNull();
+  // No identity: null, never a fallback such as "<service> account".
+  expect(connectionSignedInAccountLabel({ mcpUrl: "https://x.example/mcp" })).toBeNull();
+  expect(connectionSignedInAccountLabel({ email: "   " })).toBeNull();
+  // Control characters never reach a label.
+  expect(connectionSignedInAccountLabel({ email: "a@b.c\u0000\n" })).toBe("a@b.c");
+});
 
 test("uses the authenticated email across provider metadata shapes", () => {
   for (const key of [

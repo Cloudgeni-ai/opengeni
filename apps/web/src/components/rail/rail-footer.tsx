@@ -175,7 +175,9 @@ export function RailFooter() {
                   supportEmail={context.clientConfig.supportEmail}
                   onSendFeedback={onSendFeedback}
                 />
-                <DesktopAppSubmenu />
+                <DesktopAppSubmenu
+                  downloadsAvailable={context.clientConfig.desktopDownloads !== false}
+                />
                 <ExcelAddinMenuItem />
                 {hasDesktopAccounts() ? (
                   <>

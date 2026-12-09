@@ -81,8 +81,8 @@ export const ACTION_CATALOG_EXEMPTIONS: ReadonlyArray<{ pattern: RegExp; reason:
   },
   { pattern: /^\/v1\/identity(\/|$)/, reason: "sign-in methods and account recovery" },
   {
-    pattern: /^\/v1\/organizations\/:organizationId\/identity\//,
-    reason: "an organization's public auto-connect issuer documents, read by outside apps",
+    pattern: /^\/v1\/organizations\/:organizationId\/identity\/(jwks\.json|\.well-known\/)/,
+    reason: "an organization's public issuer documents, read by outside apps and clouds",
   },
   {
     pattern:
@@ -669,9 +669,10 @@ const GENERIC_SDK_NAMES = new Set([
 
 /**
  * SDK methods that read a route through an opt-in query variant. The route's
- * plain method names the action: `findGoal` is `getGoal` with `?absent=null`.
+ * plain method names the action: `findGoal` is `getGoal` with `?absent=null`,
+ * and `listWorkspacesPage` is one page of `listWorkspaces`.
  */
-const QUERY_VARIANT_SDK_NAMES = new Set(["findGoal"]);
+const QUERY_VARIANT_SDK_NAMES = new Set(["findGoal", "listWorkspacesPage"]);
 
 type ManifestRoute = {
   method: string;

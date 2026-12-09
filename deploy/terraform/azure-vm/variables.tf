@@ -43,13 +43,63 @@ variable "tags" {
 }
 
 variable "allowed_cidrs" {
-  description = "Addresses that may open Opengeni (HTTPS, with the access key) and SSH. May be empty with existing_control (then it only opens SSH)."
+  description = "Addresses that may open Opengeni (HTTPS) and SSH. May be empty with existing_control (then it only opens SSH)."
   type        = list(string)
   default     = []
 
   validation {
     condition     = (length(var.allowed_cidrs) > 0 || var.existing_control != null) && alltrue([for c in var.allowed_cidrs : can(cidrhost(c, 0)) && !endswith(c, "/0")])
     error_message = "allowed_cidrs must list your own addresses as CIDRs; /0 ranges and service tags are refused."
+  }
+}
+
+variable "admin_email" {
+  description = "Your email address: the one account that may sign up with email and a password, created with the setup code (setup_code_command). It is also the only listed address that can sign in, so changing it later locks out the existing account. Not used with existing_control."
+  type        = string
+  default     = ""
+
+  validation {
+    # The app's own email check (a stricter subset: no quotes), so an address
+    # accepted here can't stop the app from starting.
+    condition     = (var.admin_email == "" && var.existing_control != null) || (can(regex("^[A-Za-z0-9_+-]([A-Za-z0-9_+.-]*[A-Za-z0-9_+-])?@([A-Za-z0-9][A-Za-z0-9-]*\\.)+[A-Za-z]{2,}$", var.admin_email)) && !strcontains(var.admin_email, ".."))
+    error_message = "admin_email must be one plain ASCII email address, for example you@example.com: your own, for the first account."
+  }
+}
+
+variable "allowed_email_domains" {
+  description = "Company domains, such as example.com (an exact match, no subdomains), whose people may also sign up with Sign in with Microsoft. Needs microsoft_sign_in: the Opengeni VM sends no email, so Microsoft is what proves the address. Empty: only admin_email."
+  type        = list(string)
+  default     = []
+
+  validation {
+    condition     = alltrue([for d in var.allowed_email_domains : can(regex("^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\\.)+[a-z]{2,63}$", d))])
+    error_message = "allowed_email_domains lists lowercase domains such as example.com (no @ and no wildcards)."
+  }
+
+  validation {
+    condition     = length(var.allowed_email_domains) == 0 || nonsensitive(var.microsoft_sign_in != null)
+    error_message = "allowed_email_domains needs microsoft_sign_in: the Opengeni VM sends no email, so only Microsoft can prove an address at the domain."
+  }
+}
+
+variable "microsoft_sign_in" {
+  description = "Optional Sign in with Microsoft: an Entra app registration's Application (client) ID and client secret, its Directory (tenant) ID for an app in your tenant only (empty: any tenant), and only_microsoft_sign_up to create new accounts only with Microsoft. Register the redirect URI https://opengeni.<domain>/v1/auth/callback/microsoft (docs/self-hosting.md#sign-in-with-microsoft--entra-id)."
+  type = object({
+    client_id              = string
+    client_secret          = string
+    tenant_id              = optional(string, "")
+    only_microsoft_sign_up = optional(bool, false)
+  })
+  default   = null
+  sensitive = true
+
+  validation {
+    condition     = var.microsoft_sign_in == null || (can(regex("^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$", var.microsoft_sign_in.client_id)) && (var.microsoft_sign_in.tenant_id == "" || can(regex("^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$", var.microsoft_sign_in.tenant_id))) && var.microsoft_sign_in.client_secret != "")
+    error_message = "microsoft_sign_in needs the Application (client) ID and Directory (tenant) ID as GUIDs, and a client secret."
+  }
+  validation {
+    condition     = var.microsoft_sign_in == null || var.existing_control == null
+    error_message = "microsoft_sign_in configures the Opengeni VM, which existing_control does not create."
   }
 }
 

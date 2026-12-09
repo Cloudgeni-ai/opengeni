@@ -54,6 +54,7 @@ export { isConnectedMachineOutcomeUnknownOutput } from "./connected-machine-outp
 export { parseCustomMcpSetupRequest } from "./prepared-mcp-setup";
 export type {
   AvailableOpenGeniSlackBots,
+  OpenGeniSlackAppSetup,
   OpenGeniSlackBotOrganizationAccess,
   UpdateOpenGeniSlackBotOrganizationAccess,
 } from "./types";
@@ -698,6 +699,9 @@ export type {
   ModelContextTokenCounts,
   ModelContextTool,
   ModelContextToolVisibility,
+  SessionContextPartId,
+  SessionDetailsKnowledgeScope,
+  SessionDetailsResponse,
   SessionModelContextResponse,
 } from "./model-context";
 export {
@@ -1307,6 +1311,7 @@ export type {
   OrganizationCompatibleEndpointModel,
   SetOrganizationCompatibleEndpointModelReasoningRequest,
   ConnectedModelListPricing,
+  ConnectedModelAzureDeployment,
   ConnectedModelListPrice,
   SetOrganizationCustomModelListPriceRequest,
   SetWorkspaceModelKeyListPriceRequest,
@@ -1495,6 +1500,7 @@ export type {
   CreateCheckoutResponse,
   CreateDocumentBaseRequest,
   AppShotCapture,
+  PastedTextInfo,
   CreateFileUploadRequest,
   CreateFileUploadResponse,
   CreateGitHubAppManifestRequest,
@@ -1623,6 +1629,7 @@ export type {
   ListApiKeysResponse,
   ListOrganizationSessionsOptions,
   ListConnectionsResponse,
+  WorkspaceAttentionCounts,
   ListSlackUserLinkAccessRequestsResponse,
   ListWorkspaceMemberCandidatesResponse,
   ListWorkspaceMembersResponse,
@@ -1684,6 +1691,9 @@ export type {
   ScheduledTaskAccountPlan,
   ScheduledTaskAccountPlanAccount,
   ScheduledTaskAccountPlanConnector,
+  ScheduledTaskAccountPlanSignedOutAccount,
+  ScheduledTaskRunSummary,
+  ScheduledTaskRunSummaryRun,
   ScheduledTaskToolPolicy,
   ScheduledTaskAgentConfig,
   ScheduledTaskAgentConfigInput,
@@ -2021,6 +2031,8 @@ export type {
   ProposeRigChangeRequest,
   WorkspaceMember,
   WorkspaceMemberCandidate,
+  WorkspaceListPage,
+  WorkspaceListPageOptions,
   PreviewSkillImportRequest,
   ApiIntegrationAuthPreview,
   ApiIntegrationInstallationSummary,

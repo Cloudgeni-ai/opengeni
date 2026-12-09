@@ -3770,7 +3770,7 @@ describe("interaction attempt tools", () => {
       expect(createRequest).toBeNull();
       expect(result.isError).toBe(true);
       expect(JSON.stringify(result.structuredContent)).toContain(
-        "Their own Chrome isn't connected yet",
+        "Their own Chrome isn't connected right now",
       );
       expect(JSON.stringify(result.structuredContent)).not.toContain(stale.id);
     });
@@ -3861,7 +3861,7 @@ describe("interaction attempt tools", () => {
       expect(createRequest).toBeNull();
       expect(result.isError).toBe(true);
       expect(JSON.stringify(result.structuredContent)).toContain(
-        "Their own Chrome isn't connected yet",
+        "Their own Chrome isn't connected right now",
       );
       expect(JSON.stringify(result.structuredContent)).toContain("attached_browser_unavailable");
       // Without a card poster, the model is told to post the card itself.
@@ -3884,7 +3884,7 @@ describe("interaction attempt tools", () => {
       expect(result.isError).toBe(true);
       const text = JSON.stringify(result.structuredContent);
       expect(text).toContain("attached_browser_unavailable");
-      expect(text).toContain("Their own Chrome isn't connected yet");
+      expect(text).toContain("Their own Chrome isn't connected right now");
       expect(text).toContain("A card that fixes this is now posted in this chat");
       expect(text).toContain("do not post another card");
       expect(text).toContain(chatUrl);

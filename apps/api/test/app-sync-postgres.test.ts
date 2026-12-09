@@ -33,11 +33,13 @@ import {
   recordEventDelivery,
   type DbClient,
 } from "@opengeni/db";
+import { insertSessionTurnRowForTest } from "@opengeni/db/session-turn-fixtures";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
 import { MemoryEventBus } from "@opengeni/testing/fakes";
 import { testSettings } from "@opengeni/testing/settings";
 import { HTTPException } from "hono/http-exception";
 import postgres from "postgres";
+import { sql as dbSql } from "drizzle-orm";
 import { createApp, type AppDependencies } from "../src/app";
 import {
   readSiteToolAccountInventory,
@@ -59,13 +61,17 @@ import { keepSyncToolDataMarked, markToolData } from "../src/site-tool-data";
 // Data writes and access rules) is real. No session or model is involved.
 let shared: SharedTestDatabase;
 let db: DbClient;
+/** Superuser writer for fixture rows built by hand. */
+let adminDb: DbClient;
 beforeAll(async () => {
   const acquired = await acquireSharedTestDatabase("app-sync");
   if (!acquired) throw new Error("App sync tests require real PostgreSQL");
   shared = acquired;
   db = createDb(shared.appUrl);
+  adminDb = createDb(shared.adminUrl, { max: 1 });
 }, 180_000);
 afterAll(async () => {
+  await adminDb?.close();
   await db?.close();
   await shared?.release();
 });
@@ -656,32 +662,43 @@ test("an automation woken by a sync's changes can't loop through app_sync_run pa
     });
     // The turn the automation's run started (fixture rows, so database
     // guards for real dispatch are bypassed).
-    const [turn] = await shared.admin.begin(async (tx) => {
-      await tx`set local session_replication_role = replica`;
-      return await tx<{ id: string }[]>`
-      INSERT INTO session_turns (
-        account_id, workspace_id, session_id, trigger_event_id, temporal_workflow_id,
-        status, position, prompt, model, reasoning_effort, sandbox_backend,
-        execution_generation, initiator_kind, initiator_subject_id, initiator_context,
-        scheduled_task_run_id
-      ) VALUES (
-        ${f.accountId}, ${f.workspace.id}, ${session.id}, gen_random_uuid(),
-        ${`app-sync-loop-${crypto.randomUUID()}`}, 'running', 0, 'Refresh the orders',
-        'gpt-5.6-sol', 'medium', 'none', 1, 'subject', ${f.owner.subjectId}, '{"accepted":true}'::jsonb,
-        ${run.id}
-      ) RETURNING id`;
+    const turn = await adminDb.db.transaction(async (tx) => {
+      await tx.execute(dbSql`set local session_replication_role = replica`);
+      const now = new Date();
+      return await insertSessionTurnRowForTest(tx, {
+        turn: {
+          accountId: f.accountId,
+          workspaceId: f.workspace.id,
+          sessionId: session.id,
+          triggerEventId: crypto.randomUUID(),
+          temporalWorkflowId: `app-sync-loop-${crypto.randomUUID()}`,
+          status: "running",
+          position: 0,
+          prompt: "Refresh the orders",
+          model: "gpt-5.6-sol",
+          reasoningEffort: "medium",
+          sandboxBackend: "none",
+          executionGeneration: 1,
+          createdAt: now,
+          updatedAt: now,
+        },
+        initiator: { kind: "subject", subjectId: f.owner.subjectId },
+        initiatorContext: { accepted: true },
+        initiatingHumanSubjectId: null,
+        scheduledTaskRunId: run.id,
+      });
     });
     const attemptId = crypto.randomUUID();
     await shared.admin.begin(async (tx) => {
-      await tx`UPDATE sessions SET active_turn_id = ${turn!.id} WHERE id = ${session.id}`;
-      await tx`UPDATE session_turns SET active_attempt_id = ${attemptId} WHERE id = ${turn!.id}`;
+      await tx`UPDATE sessions SET active_turn_id = ${turn.id} WHERE id = ${session.id}`;
+      await tx`UPDATE session_turns SET active_attempt_id = ${attemptId} WHERE id = ${turn.id}`;
       await tx`
         INSERT INTO session_turn_attempts (
           id, account_id, workspace_id, session_id, turn_id, execution_generation,
           state, temporal_workflow_id, temporal_workflow_run_id, temporal_activity_id,
           verified_control_revision, mcp_approval_policies
         ) VALUES (
-          ${attemptId}, ${f.accountId}, ${f.workspace.id}, ${session.id}, ${turn!.id}, 1,
+          ${attemptId}, ${f.accountId}, ${f.workspace.id}, ${session.id}, ${turn.id}, 1,
           'running', 'app-sync-wf', ${`run-${attemptId}`}, ${`activity-${attemptId}`}, 0, '{}'::jsonb
         )`;
     });
@@ -691,7 +708,7 @@ test("an automation woken by a sync's changes can't loop through app_sync_run pa
       subjectId: "worker:first-party-mcp",
       permissions: ["artifacts:read", "artifacts:publish", "scheduled_tasks:run"],
       principalKind: "agent_attempt",
-      metadata: { sessionId: session.id, turnId: turn!.id, attemptId, executionGeneration: 1 },
+      metadata: { sessionId: session.id, turnId: turn.id, attemptId, executionGeneration: 1 },
     };
   };
   const newestEventDepth = async () => {

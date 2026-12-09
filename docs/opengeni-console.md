@@ -18,8 +18,8 @@ host whose first or second label is `console` as a Console host
 Console host:
 
 - every app path opens a Console page: `/` opens Overview, organization
-  settings sections open their Console page (People → Members, Billing and
-  Insights → Usage and billing, Developer → API keys, General → Settings), and
+  settings sections open their Console page (Members → Members; Billing and
+  Insights → Usage and billing; Developer → API keys; General → Settings), and
   workspaces or chats open Overview. Sign-in returns, password reset, account
   setup, shared chats and other fixed public pages keep their path.
 - signing in continues with the person's Opengeni account on the app host
@@ -223,7 +223,7 @@ other managed workspace's, through Console's audited session routes. An
 Editor's agent can run on an organization machine whose reach the owners and
 admins set, so a test chat can use that machine.
 
-The app's People page shows "Console: Viewer" or "Console: Editor" next to
+The app's organization Members page shows "Console: Viewer" or "Console: Editor" next to
 members with a Console role.
 
 Roles are stored in `organization_console_roles` (migration 1511, one row

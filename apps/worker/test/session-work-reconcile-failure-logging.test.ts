@@ -1,0 +1,42 @@
+import { expect, test } from "bun:test";
+import type { Database } from "@opengeni/db";
+import { repairMissedSessionWorkflowWakes } from "../src/activities/parent-wake";
+
+test("each failed session-work reconciliation row logs its error class and SQLSTATE only", async () => {
+  const logs: Array<{ message: string; attributes: Record<string, unknown> }> = [];
+  const observability = {
+    error: (message: string, attributes: Record<string, unknown> = {}) =>
+      logs.push({ message, attributes }),
+  };
+  await repairMissedSessionWorkflowWakes(
+    { db: {} as Database, observability: observability as never, settings: {} as never },
+    100,
+    {
+      reconcileSessionWork: async () => ({
+        examined: 3,
+        registered: 1,
+        stopped: 0,
+        failed: 2,
+        failures: [
+          { errorName: "DrizzleQueryError", sqlState: "40P01", sqlStateClass: "40" },
+          { errorName: "TypeError", sqlState: null, sqlStateClass: null },
+        ],
+        cursor: null,
+      }),
+    },
+  );
+  expect(logs).toEqual([
+    {
+      message: "Session work reconciliation failed",
+      attributes: { examined: 3, registered: 1, failed: 2 },
+    },
+    {
+      message: "Session work reconciliation row failed",
+      attributes: { errorName: "DrizzleQueryError", sqlState: "40P01", sqlStateClass: "40" },
+    },
+    {
+      message: "Session work reconciliation row failed",
+      attributes: { errorName: "TypeError", sqlState: null, sqlStateClass: null },
+    },
+  ]);
+});

@@ -829,7 +829,7 @@ spec:
             value: '{{ "{{ $value | humanizePercentage }}" }} of tool calls failed (10 min)'
             user_impact: 'Agents hit errors when using tools, so tasks take longer or fail.'
             next_step: 'Split by outcome in Grafana: auth_needed means users must reconnect; timeouts or transport errors point at a tool server outage.'
-            description: Includes provider-declared, authentication, timeout, uncertain, transport, and protocol outcomes. User cancellation and calls a tool refused because of the caller's own arguments (outcome rejected, the agent's mistake rather than a tool failure) remain visible in Grafana but do not page operators.
+            description: Includes provider-declared, authentication, timeout, uncertain, transport, and protocol outcomes. User cancellation and calls a tool refused as designed because of the caller's arguments or the current state (outcome rejected, not a tool failure) remain visible in Grafana but do not page operators.
         - alert: OpenGeniMcpToolOutcomeUncertain
           expr: |
             sum(increase(opengeni_mcp_tool_calls_total{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},origin!="customer",outcome="outcome_uncertain"}[5m])) > 0
@@ -1570,8 +1570,37 @@ spec:
             headline: 'Old sandbox checkpoint cannot be deleted'
             value: '{{ "{{ printf `%.0f` $value }}" }} checkpoint(s) stuck'
             user_impact: 'No user impact; leftover checkpoints cost storage.'
-            next_step: 'Often expected after credential rotation; check the artifact binding and deletion error, and never delete it with other credentials.'
-            description: A provider-bound checkpoint deletion has failed for 15m. Credential/workspace rotation is a common intentional fence; inspect the artifact binding and deletion error instead of deleting under ambient credentials.
+            next_step: 'Check the artifact binding and deletion error, and never delete it with other credentials.'
+            description: A provider-bound checkpoint deletion has failed for 15m. A checkpoint whose binding this deployment's credential does not own stops retrying after 5 refusals in a row (state delete_fenced, see OpenGeniSandboxCheckpointDeletionFenced) and is resolved by the owner-only resolve_fenced_sandbox_checkpoint_artifacts_v1 (docs/compute-backend.md); anything still failing here is another error. Inspect the binding and deletion error instead of deleting under ambient credentials.
+        - alert: OpenGeniSandboxCheckpointDeletionFenced
+          # Informational: fenced checkpoints are expected after a deliberate
+          # credential or environment move. It shows for an hour after their
+          # number first appears (a release before 1934 reports no series, so
+          # the migration's backfill shows up as a first sample; a gap in the
+          # inventory counts only if the whole hour before had no sample) or
+          # grows, and then resolves on its own; it never notifies.
+          expr: |
+            (
+              opengeni:sandbox_checkpoint_artifacts:fresh_max{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},state="delete_fenced"} > 0
+              unless
+              max_over_time(opengeni:sandbox_checkpoint_artifacts:fresh_max{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},state="delete_fenced"}[1h] offset 1h)
+            )
+            or
+            (
+              opengeni:sandbox_checkpoint_artifacts:fresh_max{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},state="delete_fenced"}
+              >
+              opengeni:sandbox_checkpoint_artifacts:fresh_max{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},state="delete_fenced"} offset 1h
+            )
+          labels:
+            severity: info
+          annotations:
+            summary: 'Old sandbox checkpoints were made under a Modal binding this deployment no longer owns, so GC stopped trying to delete them.'
+            headline: 'Old sandbox checkpoints left for their owner'
+            value: '{{ "{{ printf `%.0f` $value }}" }} checkpoint(s) fenced'
+            user_impact: 'No user impact; leftover checkpoints cost storage in the Modal environment that owns them.'
+            next_step: 'If the credential move was not intended, fix it and requeue them; otherwise delete them with the owning credential and record it.'
+            description: Checkpoint GC refused 5 times in a row to delete these checkpoints because their Modal binding (workspace and environment) differs from this deployment's credential, so they are delete_fenced. List them with the owner-only list_fenced_sandbox_checkpoint_artifacts_v1 and resolve them with resolve_fenced_sandbox_checkpoint_artifacts_v1, requeue if this deployment owns the binding again, or reserve them, delete their objects with the owning credential and record deleted. Never delete them with another credential.
+            runbook_url: https://github.com/Cloudgeni-ai/opengeni/blob/main/docs/compute-backend.md
         - alert: OpenGeniRetainedProcessTerminalOwnerBacklog
           expr: sum(opengeni:retained_processes_terminal_owner_backlog:fresh_max{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }}}) > 0
           for: 15m
@@ -1856,6 +1885,23 @@ spec:
             next_step: 'Check worker logs for memory-guard errors and that host/cgroup memory files are readable.'
             description: The hard headroom protection is degraded. Restore readable host/cgroup memory signals and the graceful worker lifecycle before admitting sustained turn load.
             runbook_url: https://github.com/Cloudgeni-ai/opengeni/blob/main/docs/launch-monitoring.md#alert--first-action
+        {{- if ne (default "" (index .Values.config "OPENGENI_RECORDING_SPEAKER_MODELS_ARTIFACT") | trim) "none" }}
+        # A control worker without baked speaker models fetches them at start,
+        # in seconds to a minute; meeting transcripts wait for it meanwhile.
+        - alert: OpenGeniRecordingSpeakerModelsUnavailable
+          expr: |
+            max by (component, pod) (opengeni_recording_speaker_models_available{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},source="none"}) > 0
+          for: 30m
+          labels:
+            severity: warning
+          annotations:
+            summary: 'A control worker has had no recording speaker models for 30 minutes (pod {{ "{{ $labels.pod }}" }}).'
+            headline: 'Meeting speaker models missing on a control worker'
+            user_impact: 'Meeting transcripts that reach this worker wait for the models and are retried on another worker; if every control worker lacks them, new meeting transcripts stay in Transcribing and then fail.'
+            next_step: 'Read the worker log "recording speaker models fetch failed": check the registry is reachable (ghcr.io and pkg-containers.githubusercontent.com on 443) and the cache volume has room. To roll back, build the worker with OPENGENI_WORKER_SPEAKER_MODELS=baked.'
+            description: opengeni_recording_speaker_models_available{source="none"} has stayed at 1. The worker retries the fetch with backoff and never stops for it; fetch outcomes are in opengeni_recording_speaker_models_fetches_total.
+            runbook_url: https://github.com/Cloudgeni-ai/opengeni/blob/main/docs/recordings.md#speaker-models-in-the-worker-image
+        {{- end }}
         # ── Opengeni-hosting node pressure ───────────────────────────────────
         - alert: OpenGeniNodeMemoryPressureStalled
           expr: |

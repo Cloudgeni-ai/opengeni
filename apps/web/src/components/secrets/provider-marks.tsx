@@ -76,7 +76,7 @@ export function BitwardenMark({ className }: { className?: string }) {
   );
 }
 
-const MARKS: Record<Exclude<VaultProviderId, "external">, () => ReactElement> = {
+const MARKS: Partial<Record<VaultProviderId, () => ReactElement>> = {
   onepassword: () => <OnePasswordMark />,
   protonpass: () => <ProtonPassMark />,
   keeper: () => <KeeperMark />,
@@ -101,7 +101,5 @@ export function ProviderTile({
     ...(labelled ? { label: PROVIDERS[provider].name } : {}),
     ...(size ? { size } : {}),
   };
-  return (
-    <LogoTile icon={provider === "external" ? <ServerIcon /> : MARKS[provider]()} {...extra} />
-  );
+  return <LogoTile icon={MARKS[provider]?.() ?? <ServerIcon />} {...extra} />;
 }

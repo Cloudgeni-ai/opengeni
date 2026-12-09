@@ -55,6 +55,32 @@ describe("sidebar link icons", () => {
     expect(fetched).toHaveLength(2);
   });
 
+  test("with image fetching turned off, no site is asked and there is no icon", async () => {
+    const { options, fetched } = site(() => new Response(PNG));
+    const originalFetch = globalThis.fetch;
+    const global: string[] = [];
+    globalThis.fetch = (async (input: Parameters<typeof fetch>[0]) => {
+      global.push(String(input instanceof Request ? input.url : input));
+      return new Response(PNG);
+    }) as unknown as typeof fetch;
+    try {
+      const off = testSettings({ remoteImageFetchEnabled: false });
+      // The injected transport records every request. Without one the
+      // transport is undici (the global recorder would not see it), so the
+      // answer there must come before any transport is reached.
+      expect(await readSidebarLinkIcon("https://docs.example.com/a", off, options)).toBeNull();
+      expect(await readSidebarLinkIcon("https://docs.example.com/a", off)).toBeNull();
+      // An icon kept from before the setting changed is not served either.
+      await readSidebarLinkIcon("https://kept.example.com", testSettings(), options);
+      expect(fetched).toEqual(["https://kept.example.com/favicon.ico"]);
+      expect(await readSidebarLinkIcon("https://kept.example.com", off, options)).toBeNull();
+      expect(fetched).toHaveLength(1);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+    expect(global).toEqual([]);
+  });
+
   test("a site without a raster icon has none", async () => {
     const settings = testSettings();
     const svg = site(() => new Response(SVG));

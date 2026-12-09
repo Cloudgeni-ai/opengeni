@@ -8,7 +8,7 @@ install them through cloud-init; they also work by hand.
 | --- | --- |
 | `sync.sh` | Installs itself with a timer. Every 5 minutes it updates itself and the adapter from the bucket, fetches each of the machine's roles (its settings and its script) and runs the script again when either changed. Roles run in order; a failed one is retried on the next run. |
 | `opengeni-vm.sh` | The Opengeni VM: k3s, the Helm chart's single-node profile with compute-control, Caddy with Let's Encrypt, and each compute host's first certificate (its authority's key stays on this machine). |
-| `sandbox-host.sh` | A compute host: fetches and checks the host bundle, takes its first certificate from its secret, and installs the host agent on a state disk. A new bundle is installed in place; sandboxes keep running. A root may add `BLOCK` (space-separated ranges) to its settings for its guests to be refused, as azure-vm does for Azure's WireServer. |
+| `sandbox-host.sh` | A compute host: fetches and checks the host bundle, takes its first certificate from its secret, and installs the host agent on a state disk. A new bundle is installed in place; sandboxes keep running. A root may add `BLOCK` (space-separated ranges) to its settings for its guests to be refused, as azure-vm does for Azure's WireServer, and `HOST_ARGS` for further host agent flags, as aws-vm's `host_args` does. |
 | `cloud/<cloud>.sh` | The cloud adapter, the only cloud-specific part. |
 | `templates/` | The roles' settings and the user data, rendered by the Terraform roots. |
 
@@ -28,7 +28,7 @@ as `bootstrap/cloud/<cloud>.sh`, next to `bootstrap/sync.sh`.
 | `online` | Succeeds once the machine reaches the cloud's APIs. |
 | `cloud_tools` | Installs the CLI the other functions use. |
 | `blob_get KEY FILE` | Copies one object of the deployment's bucket. |
-| `secret_get NAME` | Prints a hand-off secret: the access key, the model key, a host's first certificate. Prints nothing while the secret has no value yet; fails on any other error, so a failed read never counts as "no value". |
+| `secret_get NAME` | Prints a hand-off secret: the setup code, the model key, a host's first certificate. Prints nothing while the secret has no value yet; fails on any other error, so a failed read never counts as "no value". |
 | `secret_put NAME FILE` | Replaces a hand-off secret's value. |
 | `private_ip`, `zone` | The machine's private address and zone, from the metadata service. |
 | `state_disk` | The device of a compute host's data disk: a persistent attached disk, never the boot disk or a temporary local one. |

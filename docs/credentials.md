@@ -28,7 +28,7 @@ rather than choose. The canonical product boundary is in
 | Codex subscription tokens | ChatGPT access/refresh/id tokens, encrypted | Device-code login flow in Workspace or Organization settings | OpenAI; Opengeni stores encrypted, never returns them | Provider-defined, auto-refreshed | One workspace pool, or one organization pool inherited by current and future shared workspaces; personal workspaces remain local |
 | Organization Vercel AI Gateway / OpenRouter / Opper keys | Provider API key, encrypted | Organization settings → Models, connected by owners and admins and available in every shared workspace or the ones they choose | Organization provider account; Opengeni never returns the key | Until rotated or disconnected | One organization connection per provider inherited by current/future workspaces, Personal workspaces included (never another organization's); workspace-only connections remain independent |
 | Git credential-binding secret | Contained GitHub/GitLab/Azure DevOps provider token, or host smart-Git broker bearer | Opengeni or embedding host per repository binding | Git provider or host HTTPS smart-Git broker | Provider/host-defined, independently renewed during active managed-sandbox turns | Sandbox git operations; direct provider tokens may also reach the matching provider CLI, while broker bearers are Git-only (delivered via hashed binding files, never baked into manifests/config/remote URIs) |
-| Personal GitHub Git broker bearer | Encrypted opaque `oggh1.…` password used only by Git smart HTTP | Opengeni worker from an exact accepted personal repository snapshot | Opengeni API broker plus live connection/repository/provider revalidation | Five minutes, proactively renewed without changing routes | One active managed-sandbox attempt; delivered through private editor/file ingress, never provider CLIs, Connected Machines, model context, manifests, remotes, argv, logs, events, or audit text |
+| Personal GitHub Git broker bearer | Encrypted opaque `oggh1.…` password used only by Git smart HTTP | Opengeni worker from an exact accepted personal repository snapshot | Opengeni API broker plus live connection/repository/provider revalidation | Five minutes, proactively renewed without changing routes | One active attempt; on managed sandboxes through private editor/file ingress, on Connected Machines only in an exact child exec's `OPENGENI_PERSONAL_GIT_PASS_<n>` ([personal-github.md](personal-github.md#git-on-connected-machines)); never provider CLIs, model context, manifests, remotes, argv, files on a Connected Machine, logs, events, or audit text |
 | Host run credentials | Provider-neutral environment values and credential files | Embedding host through `ConnectionCredentialsPort.runCredentials`, or a standalone product through the workspace credential provider (`docs/workspace-integrations.md`) | Upstream cloud/service CLIs and SDKs | Host-defined, proactively renewed during the active attempt | Agent commands and session-scoped Channel-A terminal processes; never the box-global shared `ttyd` process |
 | Workspace AWS role keys | `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN` (and `AWS_REGION` when set) delivered as host run credentials | AWS STS `AssumeRole`, signed by the worker's own AWS identity, for the role a workspace admin configured ([below](#aws-iam-roles)) | AWS | `durationSeconds`, one hour by default (up to the role's maximum session duration); renewed during the active attempt at least every 30 minutes and five minutes before expiry | Agent commands on managed sandboxes; never Connected Machines, manifests, model context or the database |
 | Credential profile variables | Environment variables (for example `GH_TOKEN`, `AZURE_CLIENT_SECRET`) mapped to vault references by an opt-in workspace or chat profile | Workspace admins or a chat's controllers ([`secrets.md`](secrets.md#credential-profiles)); values come from vaults | Upstream CLIs and SDKs (`gh`, `az`, git through the optional helper) | Resolved again for every command | One agent command's process environment, on Connected Machines and managed sandboxes; never command text, stored arguments, config or files |
@@ -147,6 +147,226 @@ Rules that hold across the table:
   re-enrollment atomically advances the row's credential generation, so the old
   `oge_` bearer can neither authenticate nor self-revoke the new generation.
 
+## Cloud identities
+
+Agents can work in AWS, Azure and Google Cloud as a workspace's own cloud
+identity, with no long-lived keys anywhere. Opengeni is an OpenID Connect
+issuer for each organization. For every agent turn it signs a short-lived
+token for the workspace, and the customer's cloud trusts that token for that
+workspace only:
+
+| | Value |
+|---|---|
+| Issuer | `<OPENGENI_PUBLIC_BASE_URL origin>/v1/organizations/<organization id>/identity`, or under `OPENGENI_IDENTITY_ISSUER_URL` on a [private install](#private-installs-a-static-issuer) |
+| Discovery and keys | `<issuer>/.well-known/openid-configuration`, `<issuer>/jwks.json` (public) |
+| Subject (`sub`) | `workspace:<workspace id>` |
+| Audience (`aud`) | AWS `sts.amazonaws.com`; Azure `api://AzureADTokenExchange`; GCP `//iam.googleapis.com/<workload identity provider>` |
+| Lifetime | One hour, RS256; also `account_id`, `workspace_id` and `session_id` claims |
+
+`GET /v1/workspaces/<id>/cloud-identities` returns the issuer, subject and
+audiences to paste into the cloud, and each cloud's settings. Workspace
+admins set a cloud with `PUT …/cloud-identities/aws|azure|gcp`, remove it
+with `DELETE`, and test it with `POST …/cloud-identities/<cloud>/verify`,
+which makes the same exchange agent commands make and answers with what to
+fix. Agent turns cannot change them; admins change them through the API, the
+SDK or app actions. The SDK has `getWorkspaceCloudIdentities`,
+`putWorkspaceCloudIdentity`, `deleteWorkspaceCloudIdentity` and
+`verifyWorkspaceCloudIdentity` in `@opengeni/sdk/workspace-integrations`;
+the same calls are app actions. The first save in an organization creates
+its signing key and takes an organization owner or admin; later saves take a
+workspace admin. A workspace whose identity an organization's
+[cloud secret store](external-vaults.md#cloud-secret-stores) reads with needs
+an organization owner or admin to change or remove that cloud's identity,
+because every workspace the store is linked into reads through it.
+
+The deployment needs only `OPENGENI_PUBLIC_BASE_URL` (and the credential
+encryption key every deployment has). AWS and Azure fetch the discovery
+document and keys from the internet, so those two paths must be reachable from
+outside; the rest of Opengeni can stay private behind a proxy that forwards
+only them. Google Cloud can instead take the keys uploaded once (`gcloud iam
+workload-identity-pools providers update-oidc … --jwk-json-path`), for an
+issuer nobody outside can reach. The same setup works for hosted Opengeni and
+self-hosted installs; a self-hosted install in AWS can also keep using
+[AWS IAM roles](#aws-iam-roles) with an external ID and the worker's own AWS
+identity. An install with no public address at all publishes the two
+documents to a public bucket instead:
+[private installs](#private-installs-a-static-issuer).
+
+Commands get each cloud's standard variables and files, delivered and renewed
+like the AWS role keys below (never through the sandbox manifest or a
+metadata service), on every managed-sandbox turn in the workspace:
+
+- **AWS** (`"federation": "web_identity"`): the worker calls
+  `AssumeRoleWithWebIdentity` and commands get `AWS_ACCESS_KEY_ID`,
+  `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN` and the region, exactly as with
+  an external ID. It needs no AWS identity on the worker and no
+  `OPENGENI_AWS_ROLE_CREDENTIALS_ENABLED`.
+- **Azure**: `AZURE_TENANT_ID`, `AZURE_CLIENT_ID`, `AZURE_FEDERATED_TOKEN_FILE`
+  (the Opengeni token, as on AKS workload identity), `AZURE_AUTHORITY_HOST`,
+  `ARM_TENANT_ID`, `ARM_CLIENT_ID`, `ARM_USE_OIDC=true`,
+  `ARM_OIDC_TOKEN_FILE_PATH` and, when set, `AZURE_SUBSCRIPTION_ID` and
+  `ARM_SUBSCRIPTION_ID`. Azure SDKs (`DefaultAzureCredential`) and Terraform's
+  azurerm provider use them as they are. The Azure CLI signs in with
+  `az login --service-principal -u "$AZURE_CLIENT_ID" -t "$AZURE_TENANT_ID"
+  --federated-token "$(cat "$AZURE_FEDERATED_TOKEN_FILE")"`. The CLI keeps
+  that sign-in only until the token expires (about an hour), so a long
+  session signs in again the same way when `az` reports an expired token.
+- **GCP**: `GOOGLE_APPLICATION_CREDENTIALS` and
+  `CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE` name a workload identity federation
+  configuration (`external_account`) that reads the token file, and
+  `GOOGLE_CLOUD_PROJECT` and `CLOUDSDK_CORE_PROJECT` the project when set.
+  Google client libraries, `gcloud` and Terraform's google provider exchange
+  the token themselves.
+
+Before delivering a token the worker exchanges it once, so a wrong trust
+reaches the agent as a notice that names the cloud's error and the exact
+issuer, subject and audience to trust, and the turn continues without that
+cloud. Renewal, keeping material through a failed renewal and withdrawing it
+one minute before it expires work as described for AWS roles below; each
+cloud renews on its own schedule. Disabling or deleting an identity stops new
+tokens at the next renewal; tokens already exchanged stay valid until they
+expire (at most an hour).
+
+### AWS
+
+1. Add an IAM OIDC identity provider: provider URL = the issuer, audience
+   `sts.amazonaws.com`.
+2. Create the role with this trust policy (`<issuer host and path>` is the
+   issuer without `https://`):
+
+   ```json
+   {
+     "Version": "2012-10-17",
+     "Statement": [{
+       "Effect": "Allow",
+       "Principal": { "Federated": "arn:aws:iam::<account id>:oidc-provider/<issuer host and path>" },
+       "Action": "sts:AssumeRoleWithWebIdentity",
+       "Condition": { "StringEquals": {
+         "<issuer host and path>:aud": "sts.amazonaws.com",
+         "<issuer host and path>:sub": "workspace:<workspace id>"
+       } }
+     }]
+   }
+   ```
+
+   Attach the permissions agents need (for example the read-only policies in
+   [step 3 below](#3-customer-create-the-role)).
+3. `PUT …/cloud-identities/aws` with
+   `{"roleArn":"arn:aws:iam::<account id>:role/<name>","region":"<region>","federation":"web_identity"}`.
+   A role saved earlier through `…/aws-role` keeps its external ID and keeps
+   working; saving it here with `web_identity` switches it.
+
+### Azure
+
+1. Create an app registration (or a user-assigned managed identity) in the
+   tenant.
+2. Add a federated credential to it: issuer = the issuer, subject
+   `workspace:<workspace id>`, audience `api://AzureADTokenExchange`
+   (Entra's "Other issuer" scenario, or
+   `az ad app federated-credential create` /
+   `az identity federated-credential create`).
+3. Grant it Azure RBAC roles on exactly what agents may use, for example
+   Reader on a resource group, or Key Vault Secrets User on one key vault.
+4. `PUT …/cloud-identities/azure` with
+   `{"tenantId":"<tenant id>","clientId":"<application or managed identity client id>","subscriptionId":"<optional>"}`.
+
+### Google Cloud
+
+1. Create a workload identity pool and an OIDC provider in it: issuer URI =
+   the issuer, allowed audiences left at the default (the provider's own
+   name), attribute mapping `google.subject=assertion.sub`, and an attribute
+   condition that accepts only the workspaces you mean, such as
+   `assertion.sub == 'workspace:<workspace id>'`. Without a condition the
+   pool accepts every workspace in the organization, so never grant a
+   `principalSet://…/*` of such a pool; grant the single `principal://…`
+   below.
+2. Either grant roles directly to
+   `principal://iam.googleapis.com/projects/<project number>/locations/global/workloadIdentityPools/<pool>/subject/workspace:<workspace id>`,
+   or create a service account, grant it the roles, and grant that principal
+   Workload Identity User (`roles/iam.workloadIdentityUser`) on it.
+3. `PUT …/cloud-identities/gcp` with
+   `{"workloadIdentityProvider":"projects/<project number>/locations/global/workloadIdentityPools/<pool>/providers/<provider>","serviceAccountEmail":"<optional>","projectId":"<optional>"}`.
+
+Each workspace has its own subject, so a trust written for one workspace never
+accepts another's token, even inside the same organization. Opengeni's own
+platform identities (an instance's managed identity, a GKE service account)
+are never handed to workspaces: one platform identity serves every
+workspace, so a per-workspace subject is the only boundary a cloud can check.
+
+### Private installs: a static issuer
+
+AWS and Azure fetch the issuer's discovery document and keys from the
+internet. An install on a private network publishes those two documents to a
+public bucket (S3, Azure Blob Storage or Google Cloud Storage) and names that
+bucket as its issuer. Only public keys go there; the signing key stays in
+Opengeni's database, encrypted.
+
+1. Create a bucket (or Blob container) that anyone can read, for example
+   `gcloud storage buckets add-iam-policy-binding gs://<bucket>
+   --member=allUsers --role=roles/storage.objectViewer`, an S3 bucket policy
+   allowing `s3:GetObject` to `*`, or a container with blob-level public
+   access. Only the issuer documents go in it.
+2. Give Opengeni's file storage identity (the one `OPENGENI_OBJECT_STORAGE_*`
+   configures; it must be the same backend) permission to write objects in
+   that bucket. If Opengeni's file storage is elsewhere, skip this and leave
+   `OPENGENI_IDENTITY_ISSUER_BUCKET` unset: copy the documents yourself (step 4).
+3. Set, on the API:
+
+   ```bash
+   OPENGENI_IDENTITY_ISSUER_URL=https://storage.googleapis.com/<bucket>   # or https://<bucket>.s3.<region>.amazonaws.com, https://<account>.blob.core.windows.net/<container>
+   OPENGENI_IDENTITY_ISSUER_BUCKET=<bucket or container>
+   ```
+
+   and the same `OPENGENI_IDENTITY_ISSUER_URL` on the worker, which names the
+   issuer in its tokens and messages.
+4. Without a bucket setting, copy the documents by hand after the first save
+   and before each rotation: fetch this deployment's own
+   `/v1/organizations/<organization id>/identity/jwks.json` and
+   `…/identity/.well-known/openid-configuration` and upload them to the same
+   paths under `OPENGENI_IDENTITY_ISSUER_URL`. Rotation refuses until the
+   public `jwks.json` lists the next key, then waits a day.
+
+The issuer is then `<OPENGENI_IDENTITY_ISSUER_URL>/v1/organizations/<organization id>/identity`,
+and Opengeni writes `…/jwks.json`, `…/.well-known/openid-configuration` and
+`…/.well-known/oauth-authorization-server` under it whenever a workspace
+cloud identity is saved and whenever the key rotates. `GET …/cloud-identities`
+shows the issuer to trust. If a write fails the save still succeeds and the
+API logs why; `POST /v1/organizations/<id>/identity/publish` (organization
+owners and admins; `publishOrganizationIdentityIssuer` in the SDK) writes the
+documents again and answers with what to fix. Outside apps trusting
+[auto-connect](mcp-surfaces.md) tokens use the same issuer.
+
+Changing `OPENGENI_IDENTITY_ISSUER_URL` changes every organization's issuer,
+so every cloud trust must be updated; set it before the first trust.
+
+### Rotating the signing key
+
+`POST /v1/organizations/<id>/identity/rotate` (organization owners and admins;
+`rotateOrganizationIdentityIssuer` in the SDK) rotates without a moment when a
+cloud lacks a key: the issuer always publishes the next key ahead of time, so
+rotation makes it the signing key, keeps the old one published as the
+previous key (tokens it signed stay valid for their hour), adds a new next
+key and publishes the documents again. An issuer created before rotation
+existed has no next key yet: its first rotation only publishes one
+(`"promoted": false`); rotate again after clouds have refetched the keys.
+
+Clouds and bucket caches keep fetched keys for a while, so the next key
+starts signing only a day after it was published: a rotate before then
+answers 409 with the time to rotate after, so a repeated or retried rotate
+never signs with a key a cloud has not fetched. With
+`OPENGENI_IDENTITY_ISSUER_URL`, the next key counts as published once the
+public `jwks.json` there lists it: rotate checks that copy first, writes the
+current keys when Opengeni has the bucket (refusing if the write fails),
+and starts the day again if the copy had lost the next key or could not be
+read. Every write (rotate, publish, a save) does the same, and a partial
+write leaves the next key unpublished until a complete one. Without a
+bucket the operator copies the documents, and rotate says which key is
+missing until they do; a copy restored later starts its day again only if a
+rotate saw it missing, so after restoring one wait a day before rotating.
+Google Cloud providers that were given uploaded keys
+(`--jwk-json-path`) need the new `jwks.json` uploaded after each rotation and
+before the next one; providers that fetch the issuer need nothing.
+
 ## AWS IAM roles
 
 Agents can work in AWS through an IAM role in the customer's account, with no
@@ -176,8 +396,13 @@ otherwise an agent installs it when needed or uses an SDK.
 ### 1. Operator: turn it on and give the worker an identity
 
 Set `OPENGENI_AWS_ROLE_CREDENTIALS_ENABLED=true` on the API and the worker
-(off by default). Give the worker an AWS identity whose only extra permission
-is assuming the agent roles you list by ARN. This policy is the guard that
+(off by default). It turns on only roles with an external ID; web identity
+roles ([Cloud identities](#cloud-identities)) never need it, and do nothing
+until a customer's AWS account trusts the issuer. Give the worker an AWS
+identity whose only extra permission is assuming the agent roles you list by
+ARN. The API needs the same permission when it reads
+[AWS Secrets Manager](external-vaults.md#cloud-secret-stores) through an
+external-ID role or checks a role with `…/verify`. This policy is the guard that
 limits which roles a workspace admin can point Opengeni at: AWS ignores the
 external ID when a role's trust policy does not require it, so never allow
 `sts:AssumeRole` on a wildcard.

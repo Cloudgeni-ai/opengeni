@@ -301,11 +301,12 @@ index f09c61c7e998f411560b95c9a8e1ed6a97972c11..4287d1983f30568c9ca7653b5d4c7bfe
        c.queue === full
          ? queue.push(q)
          : c.execute(q) || move(c, full)
-@@ -236,13 +248,17 @@ function Postgres(a, b) {
+@@ -236,14 +248,24 @@ function Postgres(a, b) {
      const queries = Queue()
      let savepoints = 0
        , connection
 +      , connectionError = null
++      , closeHandler = null
        , prepare = null
  
      try {
@@ -313,14 +314,20 @@ index f09c61c7e998f411560b95c9a8e1ed6a97972c11..4287d1983f30568c9ca7653b5d4c7bfe
        return await Promise.race([
          scope(connection, fn),
 -        new Promise((_, reject) => connection.onclose = reject)
-+        new Promise((_, reject) => connection.onclose = err => {
++        new Promise((_, reject) => connection.onclose = closeHandler = err => {
 +          connectionError = err
 +          reject(err)
 +        })
        ])
      } catch (error) {
        throw error
-@@ -289,6 +305,9 @@ function Postgres(a, b) {
++    } finally {
++      // The transaction is over. Its close handler closes over the caller's
++      // callback; left on the pooled connection it would keep everything that
++      // callback reaches alive until the connection's next transaction.
++      connection && connection.onclose === closeHandler && (connection.onclose = null)
+     }
+@@ -289,6 +311,9 @@ function Postgres(a, b) {
        }
  
        function handler(q) {
@@ -330,7 +337,7 @@ index f09c61c7e998f411560b95c9a8e1ed6a97972c11..4287d1983f30568c9ca7653b5d4c7bfe
          q.catch(e => uncaughtError || (uncaughtError = e))
          c.queue === full
            ? queries.push(q)
-@@ -330,8 +349,14 @@ function Postgres(a, b) {
+@@ -330,8 +355,14 @@ function Postgres(a, b) {
      if (ending)
        return query.reject(Errors.connection('CONNECTION_ENDED', options, options))
  
@@ -346,7 +353,7 @@ index f09c61c7e998f411560b95c9a8e1ed6a97972c11..4287d1983f30568c9ca7653b5d4c7bfe
  
      if (closed.length)
        return connect(closed.shift(), query)
-@@ -492,6 +517,7 @@ function parseOptions(a, b) {
+@@ -492,6 +523,7 @@ function parseOptions(a, b) {
      onnotify        : o.onnotify,
      onclose         : o.onclose,
      onparameter     : o.onparameter,
@@ -719,11 +726,12 @@ index c7fba3dace20173f4cb13f3f138bb6d213b43683..47fb78d03426d9229685b8c136ad67f4
        c.queue === full
          ? queue.push(q)
          : c.execute(q) || move(c, full)
-@@ -236,13 +248,17 @@ function Postgres(a, b) {
+@@ -236,14 +248,24 @@ function Postgres(a, b) {
      const queries = Queue()
      let savepoints = 0
        , connection
 +      , connectionError = null
++      , closeHandler = null
        , prepare = null
  
      try {
@@ -731,14 +739,20 @@ index c7fba3dace20173f4cb13f3f138bb6d213b43683..47fb78d03426d9229685b8c136ad67f4
        return await Promise.race([
          scope(connection, fn),
 -        new Promise((_, reject) => connection.onclose = reject)
-+        new Promise((_, reject) => connection.onclose = err => {
++        new Promise((_, reject) => connection.onclose = closeHandler = err => {
 +          connectionError = err
 +          reject(err)
 +        })
        ])
      } catch (error) {
        throw error
-@@ -289,6 +305,9 @@ function Postgres(a, b) {
++    } finally {
++      // The transaction is over. Its close handler closes over the caller's
++      // callback; left on the pooled connection it would keep everything that
++      // callback reaches alive until the connection's next transaction.
++      connection && connection.onclose === closeHandler && (connection.onclose = null)
+     }
+@@ -289,6 +311,9 @@ function Postgres(a, b) {
        }
  
        function handler(q) {
@@ -748,7 +762,7 @@ index c7fba3dace20173f4cb13f3f138bb6d213b43683..47fb78d03426d9229685b8c136ad67f4
          q.catch(e => uncaughtError || (uncaughtError = e))
          c.queue === full
            ? queries.push(q)
-@@ -330,8 +349,14 @@ function Postgres(a, b) {
+@@ -330,8 +355,14 @@ function Postgres(a, b) {
      if (ending)
        return query.reject(Errors.connection('CONNECTION_ENDED', options, options))
  
@@ -764,7 +778,7 @@ index c7fba3dace20173f4cb13f3f138bb6d213b43683..47fb78d03426d9229685b8c136ad67f4
  
      if (closed.length)
        return connect(closed.shift(), query)
-@@ -492,6 +517,7 @@ function parseOptions(a, b) {
+@@ -492,6 +523,7 @@ function parseOptions(a, b) {
      onnotify        : o.onnotify,
      onclose         : o.onclose,
      onparameter     : o.onparameter,

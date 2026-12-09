@@ -37,11 +37,7 @@ import {
   scheduledTaskPolicyDriftLines,
   visibleScheduledTaskPolicyDrift,
 } from "@/lib/scheduled-tasks";
-import type {
-  ScheduledTask,
-  ScheduledTaskAccessAttention,
-  ScheduledTaskRun,
-} from "@opengeni/react/app/types";
+import type { ScheduledTask, ScheduledTaskAccessAttention } from "@opengeni/react/app/types";
 
 import {
   automationWhenWords,
@@ -52,6 +48,7 @@ import {
   scheduleTemplates,
   sortSchedulesForList,
   templateCadenceLabel,
+  type LastRun,
 } from "./schedule-model";
 import {
   LastRunValue,
@@ -96,7 +93,7 @@ const SCHEDULES_POLL_MS = 30_000;
  */
 type ScheduleListSnapshot = {
   tasks: ScheduledTask[];
-  lastRuns: Record<string, ScheduledTaskRun | null>;
+  lastRuns: Record<string, LastRun | null>;
   /** Schedules whose latest run could not use a connector, or cannot start (owner-only). */
   attention: Record<string, ScheduledTaskAccessAttention>;
 };
@@ -211,17 +208,28 @@ export function SchedulesListPage({
       try {
         const [next, attention] = await Promise.all([
           targetSessionId
-            ? loadSessionSchedules(client, workspaceId, targetSessionId)
-            : client.listScheduledTasks(workspaceId),
+            ? loadSessionSchedules(client, workspaceId, targetSessionId, {
+                include: ["runSummary"],
+              })
+            : client.listScheduledTasks(workspaceId, { include: ["runSummary"] }),
           // Advisory: a failed read only hides the notices until the next poll.
           client.listScheduledTaskAccessAttention(workspaceId).catch(() => null),
         ]);
         setLoadError(null);
-        // One newest-run probe per schedule answers both Last run and nothing
-        // else; full history stays on each schedule's page.
-        type LastRunProbe = readonly [string, ScheduledTaskRun | null];
+        // Each schedule's run summary names its newest run. A server that
+        // predates summaries leaves it out and gets one newest-run probe per
+        // schedule instead; a summary that couldn't be read (null) leaves Last
+        // run unknown until the next poll rather than add load. Full history
+        // stays on each schedule's page.
+        type LastRunProbe = readonly [string, LastRun | null];
+        const summarized: LastRunProbe[] = [];
+        const unsummarized: ScheduledTask[] = [];
+        for (const task of next) {
+          if (task.runSummary) summarized.push([task.id, task.runSummary.lastRun]);
+          else if (task.runSummary === undefined) unsummarized.push(task);
+        }
         const probes = await mapWithConcurrency<ScheduledTask, LastRunProbe | null>(
-          next,
+          unsummarized,
           RUN_PROBE_CONCURRENCY,
           async (task) => {
             try {
@@ -238,9 +246,10 @@ export function SchedulesListPage({
         setHeldOrder((held) => (held && sameIds(held, next) ? held : null));
         setList({
           tasks: next,
-          lastRuns: Object.fromEntries(
-            probes.filter((entry): entry is LastRunProbe => entry !== null),
-          ),
+          lastRuns: Object.fromEntries([
+            ...summarized,
+            ...probes.filter((entry): entry is LastRunProbe => entry !== null),
+          ]),
           attention: Array.isArray(attention)
             ? Object.fromEntries(attention.map((item) => [item.taskId, item]))
             : {},

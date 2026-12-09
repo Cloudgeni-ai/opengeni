@@ -15,7 +15,6 @@ import {
   createDb,
   createScheduledTask,
   createSession,
-  enqueueSessionTurn,
   ensureManagedAccessForUser,
   getOrCreateSessionSystemUpdateOutbox,
   getScheduledTaskSubscriptionAuthority,
@@ -25,6 +24,7 @@ import {
   updateScheduledTask,
   type DbClient,
 } from "../src";
+import { enqueueSessionTurnForTest } from "../src/session-turn-fixtures";
 import { rawRows } from "../src/database";
 import { encryptEnvironmentValue } from "../src/environment-crypto";
 
@@ -206,7 +206,7 @@ async function acceptedTurn(
   v2: unknown,
 ): Promise<string> {
   const turn = await withSessionRlsActorContext({ subjectId: human }, () =>
-    enqueueSessionTurn(client!.db, {
+    enqueueSessionTurnForTest(client!.db, {
       accountId: org.accountId,
       workspaceId,
       sessionId,

@@ -386,7 +386,8 @@ message EnrollmentCredentials {
   // the agent passes this as the auth-token; nats-server issues an authorization
   // request to the control-plane's callout responder, which validates the bearer
   // and returns a SIGNED user JWT scoping the connection to pub/sub ONLY
-  // `agent.<ws>.>` (+ `_INBOX.>`). That per-subject scope IS the per-workspace
+  // its own `agent.<ws>.<agent>.connection.<instance>.>` subtree, answering
+  // requests through a one-reply response permission. That per-subject scope IS the per-workspace
   // tenancy boundary — there is NO per-machine creds file to ship. (Field name kept
   // for proto stability; it now carries the bearer, not an operator creds-file body.)
   string nats_credentials = 3;
@@ -412,6 +413,12 @@ message EnrollmentCredentials {
   // enrollment minted before the relay-token plane is configured (the agent then
   // presents an empty token the relay rejects, surfacing the gap loudly).
   string relay_token = 9;
+  // Ed25519 public keys (base64url of the raw 32 bytes) the control plane signs
+  // control requests with. When non-empty, the agent refuses a control request
+  // whose `Opengeni-Control-Signature` header is missing or does not verify
+  // against one of them. Learned over HTTPS (enrollment and credential renewal),
+  // never over NATS. Empty for a deployment that does not enforce signatures.
+  repeated string control_verification_keys = 10;
 }
 
 // =============================================================================

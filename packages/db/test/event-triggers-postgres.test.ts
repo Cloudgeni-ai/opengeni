@@ -11,6 +11,7 @@ import {
 } from "@opengeni/contracts";
 import {
   appendSessionEvents,
+  BODY_HASH_DEDUPE_WINDOW_MS,
   bootstrapWorkspace,
   bindGitHubInstallationRepositories,
   claimEventTriggerDispatch,
@@ -22,7 +23,6 @@ import {
   createSession,
   createWorkspace,
   deleteEventSource,
-  enqueueSessionTurn,
   eventOccurrenceProducerKey,
   eventProducerOwnerOnly,
   eventSummariesForReader,
@@ -64,6 +64,7 @@ import {
   type EventTriggerMatcher,
   type StoredEventInput,
 } from "../src";
+import { enqueueSessionTurnForTest } from "../src/session-turn-fixtures";
 import { rawRows } from "../src/database";
 import { migrate } from "../src/migrate";
 
@@ -214,6 +215,15 @@ async function settings(space: Space, taskId: string) {
     ),
   );
   return row;
+}
+
+/** Due again only by the claim's start deadline: a minute, unless its runs start. */
+async function expectStartDeadline(space: Space, taskId: string) {
+  const due = (await settings(space, taskId))?.dispatch_due_at;
+  expect(due).toBeTruthy();
+  const inMs = new Date(due!).getTime() - Date.now();
+  expect(inMs).toBeGreaterThan(50_000);
+  expect(inMs).toBeLessThanOrEqual(61_000);
 }
 
 async function makeDue(space: Space, taskId: string) {
@@ -816,6 +826,68 @@ describe("deliveries and matching", () => {
   });
 });
 
+describe("body digests (webhooks without a delivery id)", () => {
+  async function age(space: Space, deliveryId: string) {
+    await withWorkspaceRls(client.db, space.workspaceId, (scoped) =>
+      scoped.execute(
+        sql`update event_deliveries set received_at = now() - interval '25 hours'
+          where id = ${deliveryId}`,
+      ),
+    );
+  }
+
+  test("the same body is a retry within the window and a new event after it", async () => {
+    const space = await workspace();
+    const source = await webhookSource(space);
+    const body = new TextEncoder().encode('{"status":"green"}');
+    const digest = createHash("sha256").update(body).digest("hex");
+    const send = () =>
+      recordEventDelivery(client.db, {
+        accountId: space.accountId,
+        workspaceId: space.workspaceId,
+        sourceId: source.id,
+        status: "accepted",
+        reason: null,
+        dedupeKey: `sha256:${digest}`,
+        dedupeWindowMs: BODY_HASH_DEDUPE_WINDOW_MS,
+        body,
+        bodyBytes: body.byteLength,
+        bodySha256: digest,
+        headers: {},
+        events: [event("status")],
+        match,
+        settleMs: 0,
+      });
+    const first = await send();
+    expect(first.duplicate).toBe(false);
+    expect(first.eventIds).toHaveLength(1);
+    const retry = await send();
+    expect(retry).toMatchObject({ duplicate: true, eventIds: [] });
+    expect(retry.delivery.id).toBe(first.delivery.id);
+    // A day later the same body is a new event, recorded once more.
+    await age(space, first.delivery.id);
+    const later = await send();
+    expect(later.duplicate).toBe(false);
+    expect(later.delivery.id).not.toBe(first.delivery.id);
+    expect(later.eventIds).toHaveLength(1);
+    expect((await send()).duplicate).toBe(true);
+    const listed = await listEventDeliveries(client.db, space.workspaceId, source.id, {
+      limit: 10,
+    });
+    expect(listed.deliveries).toHaveLength(2);
+  });
+
+  test("a sender's own delivery id stays the same delivery however late it repeats", async () => {
+    const space = await workspace();
+    const source = await webhookSource(space);
+    const first = await deliver(space, source.id, [event("a")], "webhook-id:fixed");
+    await age(space, first.delivery.id);
+    const repeated = await deliver(space, source.id, [event("a")], "webhook-id:fixed");
+    expect(repeated.duplicate).toBe(true);
+    expect(repeated.delivery.id).toBe(first.delivery.id);
+  });
+});
+
 describe("dispatch", () => {
   async function armed(space: Space, policy: { maxRunsPerHour?: number; once?: boolean } = {}) {
     const source = await webhookSource(space);
@@ -842,7 +914,7 @@ describe("dispatch", () => {
     expect(dispatch.start).toHaveLength(1);
     const occurrenceId = dispatch.start[0]!.id;
     expect(await inboxStatuses(space, automation.id)).toEqual(["batched", "batched"]);
-    expect((await settings(space, automation.id))?.dispatch_due_at).toBeNull();
+    await expectStartDeadline(space, automation.id);
     // Nothing more to do until another event arrives.
     expect(await claimEventTriggerDispatch(client.db, space.workspaceId, automation.id)).toEqual({
       start: [],
@@ -887,6 +959,103 @@ describe("dispatch", () => {
     await makeDue(space, automation.id);
     const retry = await claimEventTriggerDispatch(client.db, space.workspaceId, automation.id);
     expect(retry.start).toEqual([{ ...occurrence!, startAttempts: 1 }]);
+  });
+
+  test("a dispatcher that dies before starting its claimed run leaves it to the next claim", async () => {
+    const space = await workspace();
+    const { source, automation } = await armed(space);
+    await deliver(space, source.id, [event("a")]);
+    const claimed = await claimEventTriggerDispatch(client.db, space.workspaceId, automation.id);
+    expect(claimed.start).toHaveLength(1);
+    // The dispatcher crashes here: no start, no recorded failure. A minute later
+    // the automation is due again by itself and the same run comes back.
+    await withWorkspaceRls(client.db, space.workspaceId, (scoped) =>
+      scoped.execute(
+        sql`update scheduled_task_event_settings
+          set dispatch_due_at = dispatch_due_at - interval '61 seconds'
+          where task_id = ${automation.id}`,
+      ),
+    );
+    expect(
+      (await listDueEventTriggerTasks(client.db, 500)).some((due) => due.taskId === automation.id),
+    ).toBe(true);
+    const again = await claimEventTriggerDispatch(client.db, space.workspaceId, automation.id);
+    expect(again.start.map((entry) => entry.id)).toEqual([claimed.start[0]!.id]);
+    // Once it starts, the deadline only costs one empty claim.
+    await markEventOccurrenceStarted(client.db, space.workspaceId, claimed.start[0]!.id);
+    await makeDue(space, automation.id);
+    expect(
+      (await claimEventTriggerDispatch(client.db, space.workspaceId, automation.id)).start,
+    ).toEqual([]);
+    expect((await settings(space, automation.id))?.dispatch_due_at).toBeNull();
+  });
+
+  test("a dispatcher that loses the claim leaves the winner's start deadline alone", async () => {
+    const space = await workspace();
+    const { source, automation } = await armed(space);
+    await deliver(space, source.id, [event("a")]);
+    const deadline = async () =>
+      (
+        await withWorkspaceRls(client.db, space.workspaceId, (scoped) =>
+          rawRows<{ at: Date | null }>(
+            scoped,
+            sql`select dispatch_start_deadline_at as at from scheduled_task_event_settings
+              where task_id = ${automation.id}`,
+          ),
+        )
+      )[0]?.at ?? null;
+    // Two dispatchers listed the automation as due; one claims its run.
+    const won = await claimEventTriggerDispatch(client.db, space.workspaceId, automation.id);
+    expect(won.start).toHaveLength(1);
+    const marked = await deadline();
+    expect(marked).not.toBeNull();
+    // The other finds it no longer due (or locked) and claims nothing.
+    expect(
+      (await claimEventTriggerDispatch(client.db, space.workspaceId, automation.id)).start,
+    ).toEqual([]);
+    expect(await deadline()).toEqual(marked);
+    // So a new event still makes the automation due at once.
+    await deliver(space, source.id, [event("b")]);
+    const due = (await settings(space, automation.id))?.dispatch_due_at;
+    expect(new Date(due!).getTime()).toBeLessThanOrEqual(Date.now() + 1_000);
+  });
+
+  test("the start deadline never holds new events back", async () => {
+    const space = await workspace();
+    const { source, automation } = await armed(space);
+    await deliver(space, source.id, [event("a")]);
+    const [first] = (await claimEventTriggerDispatch(client.db, space.workspaceId, automation.id))
+      .start;
+    await markEventOccurrenceStarted(client.db, space.workspaceId, first!.id);
+    await deliver(space, source.id, [event("b")]);
+    const due = (await settings(space, automation.id))?.dispatch_due_at;
+    expect(new Date(due!).getTime()).toBeLessThanOrEqual(Date.now() + 1_000);
+    const next = await claimEventTriggerDispatch(client.db, space.workspaceId, automation.id);
+    expect(next.start).toHaveLength(1);
+  });
+
+  test("a failed start waits out its backoff, not the start deadline", async () => {
+    const space = await workspace();
+    const { source, automation } = await armed(space);
+    await deliver(space, source.id, [event("a")]);
+    const [occurrence] = (
+      await claimEventTriggerDispatch(client.db, space.workspaceId, automation.id)
+    ).start;
+    for (let attempt = 1; attempt <= 5; attempt += 1) {
+      await recordEventOccurrenceStartFailure(
+        client.db,
+        space.workspaceId,
+        occurrence!.id,
+        "Temporal unavailable",
+      );
+      if (attempt === 5) break;
+      await makeDue(space, automation.id);
+      const retry = await claimEventTriggerDispatch(client.db, space.workspaceId, automation.id);
+      expect(retry.start.map((entry) => entry.id)).toEqual([occurrence!.id]);
+    }
+    // Five failures back off 160 seconds, past the one-minute start deadline.
+    const due = new Date((await settings(space, automation.id))!.dispatch_due_at!).getTime();
+    expect(due).toBeGreaterThan(Date.now() + 120_000);
   });
 
   test("the storm guard holds events back and the next run carries them together", async () => {
@@ -1222,7 +1391,7 @@ describe("one run per subject, after a quiet period (migration 1873)", () => {
       "batched",
       "batched",
     ]);
-    expect((await settings(space, automation.id))?.dispatch_due_at).toBeNull();
+    await expectStartDeadline(space, automation.id);
   });
 
   test("without the policy every subject still shares one run", async () => {
@@ -1334,7 +1503,7 @@ describe("one run per subject, after a quiet period (migration 1873)", () => {
     const after = await claimEventTriggerDispatch(client.db, space.workspaceId, automation.id);
     expect(after.start).toHaveLength(1);
     expect(await subjectsOf(space, after.start[0]!.id)).toEqual([["acme/api#1", "synchronize"]]);
-    expect((await settings(space, automation.id))?.dispatch_due_at).toBeNull();
+    await expectStartDeadline(space, automation.id);
   });
 
   test("an automation that continues one chat never holds a subject for that chat", async () => {
@@ -1410,8 +1579,17 @@ describe("one run per subject, after a quiet period (migration 1873)", () => {
     const dispatch = await claimEventTriggerDispatch(client.db, space.workspaceId, automation.id);
     expect(dispatch.start).toHaveLength(2);
     expect(await inboxStatuses(space, automation.id)).toEqual(["batched", "batched", "pending"]);
+    expect((await settings(space, automation.id))?.throttled_since).toBeTruthy();
+    // The two runs must start within a minute; once they have, the rest
+    // wait for the hour.
+    await expectStartDeadline(space, automation.id);
+    for (const started of dispatch.start) {
+      await markEventOccurrenceStarted(client.db, space.workspaceId, started.id);
+    }
+    await makeDue(space, automation.id);
+    const held = await claimEventTriggerDispatch(client.db, space.workspaceId, automation.id);
+    expect(held.start).toEqual([]);
     const state = await settings(space, automation.id);
-    expect(state?.throttled_since).toBeTruthy();
     expect(new Date(state!.dispatch_due_at!).getTime()).toBeGreaterThan(Date.now() + 3_000_000);
   });
 
@@ -1578,7 +1756,7 @@ describe("Opengeni's own events (migration 1105)", () => {
       subjectId: owner,
       createdBy: { kind: "subject", subjectId: owner },
     } as Parameters<typeof createSession>[1]);
-    const turn = await enqueueSessionTurn(client.db, {
+    const turn = await enqueueSessionTurnForTest(client.db, {
       accountId: space.accountId,
       workspaceId: space.workspaceId,
       sessionId: session.id,
@@ -1667,7 +1845,7 @@ describe("Opengeni's own events (migration 1105)", () => {
       workspaceId: space.workspaceId,
       sourceId,
       subjectId,
-      since: new Date(Date.now() - 10 * 60_000),
+      position: { since: new Date(Date.now() - 10 * 60_000), afterXact: "0", legacySince: null },
       limit: 100,
     });
     return read.events;
@@ -1990,7 +2168,7 @@ describe("Opengeni's own events (migration 1105)", () => {
       workspaceId: space.workspaceId,
       sourceId: source.id,
       subjectId: space.subjectId,
-      since: new Date(Date.now() - 10 * 60_000),
+      position: { since: new Date(Date.now() - 10 * 60_000), afterXact: "0", legacySince: null },
       limit: 100,
     });
     const sharedOf = new Map(

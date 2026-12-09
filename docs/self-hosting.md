@@ -99,13 +99,19 @@ Run these on the VM, as a user that can use `sudo`.
    If the ClusterIssuer is refused with a webhook error, cert-manager is still
    starting: wait a minute and apply it again.
 
-3. Download the chart. It contains the profiles used below.
+3. Download the newest chart. It contains the profiles used below.
 
    ```bash
-   printf 'Opengeni release version (for example 0.23.26): '; read -r OPENGENI_VERSION
    helm pull oci://ghcr.io/cloudgeni-ai/charts/opengeni/opengeni \
-     --version "$OPENGENI_VERSION" --untar --untardir "opengeni-$OPENGENI_VERSION"
+     --untar --untardir opengeni-chart
+   CHART=opengeni-chart/opengeni
+   helm show chart "$CHART" | grep '^version'   # note it for upgrades
+   ls "$CHART/values.self-host.yaml"
    ```
+
+   If `values.self-host.yaml` is missing, that release predates this guide:
+   delete `opengeni-chart` and pull again with `--devel`, which takes the
+   newest canary chart (built from the main branch) instead.
 
 4. Write your settings to `my-values.yaml`. These two are the only required
    ones:
@@ -124,7 +130,6 @@ Run these on the VM, as a user that can use `sudo`.
 5. Install:
 
    ```bash
-   CHART="opengeni-$OPENGENI_VERSION/opengeni"
    helm upgrade --install opengeni "$CHART" \
      --namespace opengeni --create-namespace \
      -f "$CHART/values.single-node.example.yaml" \
@@ -210,8 +215,8 @@ Add or change a secret value, then restart Opengeni to pick it up:
 ```bash
 kubectl -n opengeni patch secret opengeni-runtime --type merge \
   -p '{"stringData":{"OPENGENI_OPENAI_API_KEY":"sk-..."}}'
-kubectl -n opengeni rollout restart deploy/opengeni-api deploy/opengeni-web \
-  deploy/opengeni-worker-turns deploy/opengeni-worker-control
+kubectl -n opengeni rollout restart deployment \
+  -l 'app.kubernetes.io/component in (api,web,worker-turns,worker-control)'
 ```
 
 The chart never overwrites keys you add to this Secret.
@@ -253,6 +258,10 @@ aws ec2 modify-instance-metadata-options --instance-id <instance id> \
 ```
 
 On EKS, use IRSA or EKS Pod Identity as in [Amazon Bedrock](amazon-bedrock.md).
+With IRSA the chart gives the pod role one stable STS session name (the
+release's full name; `config.AWS_ROLE_SESSION_NAME` changes it). To see each
+person's Bedrock costs in AWS billing, see
+[per-user cost attribution](amazon-bedrock.md#per-user-cost-attribution).
 
 More providers (Azure OpenAI, OpenRouter, your own OpenAI-compatible server):
 [model providers](model-providers.md).
@@ -306,13 +315,19 @@ until you request production access in the SES console. Optional:
 ARN to the policy's resources), and `OPENGENI_SES_ENDPOINT_URL` for a VPC
 endpoint.
 
+**Your own SMTP relay.** Set `OPENGENI_MANAGED_EMAIL_DELIVERY: smtp`,
+`OPENGENI_SMTP_HOST` and `OPENGENI_EMAIL_FROM` in `config`, and add
+`OPENGENI_SMTP_PASSWORD` (when the relay needs one) to the Secret. See
+[Email delivery over SMTP](deployment.md#email-delivery-over-smtp) for the TLS
+and port settings.
+
 **Resend.** Set `OPENGENI_MANAGED_EMAIL_DELIVERY: resend` and
 `OPENGENI_EMAIL_FROM` (a sender on a domain verified in Resend) and
 `OPENGENI_MANAGED_AUTH_REQUIRE_EMAIL_VERIFICATION: "true"` in `config`, and
 add `OPENGENI_RESEND_API_KEY` to the Secret.
 
 A failed email is logged by the API with the provider's error and what to
-change: `kubectl -n opengeni logs deploy/opengeni-api | grep ManagedEmail`.
+change: `kubectl -n opengeni logs -l app.kubernetes.io/component=api --tail=-1 | grep ManagedEmail`.
 
 ### Sign in with Microsoft / Entra ID
 
@@ -348,12 +363,26 @@ can connect its Entra ID tenant for single sign-on.
    the new Secret values:
 
    ```bash
-   kubectl -n opengeni rollout restart deploy/opengeni-api deploy/opengeni-web \
-     deploy/opengeni-worker-turns deploy/opengeni-worker-control
+   kubectl -n opengeni rollout restart deployment \
+     -l 'app.kubernetes.io/component in (api,web,worker-turns,worker-control)'
    ```
 
    The sign-in page then offers **Sign in with Microsoft**. New accounts still
-   need an address in `OPENGENI_ALLOWED_USER_EMAILS`.
+   need an address in `OPENGENI_ALLOWED_USER_EMAILS`. To let everyone at your
+   company sign up instead, list its domain (an exact match); Microsoft proves
+   they own the address with a work account of your company. A personal
+   Microsoft account made with a work address can't sign up by domain, since
+   it keeps working after its owner leaves. You can also make Microsoft the
+   only way to create an account:
+
+   ```yaml
+   config:
+     OPENGENI_ALLOWED_USER_EMAIL_DOMAINS: example.com
+     OPENGENI_MANAGED_AUTH_SIGNUP_MICROSOFT_ONLY: "true"
+   ```
+
+   Your own first account still uses the setup code, and people who already
+   have an account sign in as before.
 
 3. Optional, single sign-on: an organization admin opens **Settings →
    Organization → Security & data → Single sign-on**, chooses **Connect** next
@@ -367,9 +396,20 @@ can connect its Entra ID tenant for single sign-on.
 
 The GitHub **Install** button in Opengeni installs a GitHub App that calls
 back to this deployment, so create your own App once (the hosted Opengeni App
-calls back to the hosted service and can't be used). On GitHub, open
-**Settings → Developer settings → GitHub Apps → New GitHub App** (under your
-organization's settings for an organization App) and set:
+calls back to the hosted service and can't be used).
+
+The quick way, as an organization owner or admin: in a chat's composer, open
+the repository picker, type your GitHub organization's login under
+**Organization** (leave it empty for an App on your own GitHub account) and
+choose **Create app**. GitHub opens with every setting filled in; create it,
+and Opengeni shows a command that adds the App to the `opengeni-runtime`
+Secret and restarts Opengeni. Run it, reload Opengeni and choose
+**Install** in the same picker. The button is there only until an App is set
+up (`OPENGENI_GITHUB_APP_MANIFEST_SETUP_ENABLED`, on in the self-host profile).
+
+To create it by hand instead, open **Settings → Developer settings → GitHub
+Apps → New GitHub App** on GitHub (under your organization's settings for an
+organization App) and set:
 
 | Field | Value |
 | --- | --- |
@@ -393,14 +433,54 @@ kubectl -n opengeni patch secret opengeni-runtime --type merge -p "$(jq -n \
   '{stringData: {OPENGENI_GITHUB_APP_ID: $id, OPENGENI_GITHUB_CLIENT_ID: $client,
     OPENGENI_GITHUB_CLIENT_SECRET: $secret, OPENGENI_GITHUB_APP_SLUG: $slug,
     OPENGENI_GITHUB_WEBHOOK_SECRET: $hook, OPENGENI_GITHUB_APP_PRIVATE_KEY: $key}}')"
-kubectl -n opengeni rollout restart deploy/opengeni-api deploy/opengeni-web \
-  deploy/opengeni-worker-turns deploy/opengeni-worker-control
+kubectl -n opengeni rollout restart deployment \
+  -l 'app.kubernetes.io/component in (api,web,worker-turns,worker-control)'
 ```
 
 Then open the repository picker in a chat's composer, expand **GitHub App**
 and choose **Connect GitHub** to install the App on the repositories you
 choose. Make the App public only if accounts outside its owner should
 install it.
+
+### Slack on a self-hosted install
+
+The Opengeni Slack bot needs your own Slack app, which calls back to this
+deployment. Slack must be able to reach `https://opengeni.example.com/v1/integrations/slack/`
+from the internet (the VM stacks limited to `allowed_cidrs` can't use it).
+
+1. Turn on integrations in `my-values.yaml` and run the install command
+   (step 5) again; the chart adds the key it needs to the Secret:
+
+   ```yaml
+   config:
+     OPENGENI_INTEGRATIONS_ENABLED: "true"
+   ```
+
+2. Create the app. The quick way, as a workspace admin who also
+   administers the organization: open **Capabilities → Connections → Slack** and choose
+   **Create Slack app**. Slack opens with this deployment's manifest filled
+   in (or choose **Copy manifest** and paste it under **Create New App → From
+   a manifest** on <https://api.slack.com/apps>). By hand, run
+   `OPENGENI_PUBLIC_BASE_URL=https://opengeni.example.com bun run slack:manifest`
+   in a checkout of this repository and paste its output instead. Slack
+   warns that the Request URL isn't verified yet; that's expected.
+3. On the app's **Basic Information** page, copy the **Client ID**,
+   **Client Secret** and **Signing Secret** into the Secret and restart:
+
+   ```bash
+   kubectl -n opengeni patch secret opengeni-runtime --type merge -p "$(jq -n \
+     --arg id '<Client ID>' --arg secret '<Client Secret>' --arg signing '<Signing Secret>' \
+     '{stringData: {OPENGENI_SLACK_CLIENT_ID: $id, OPENGENI_SLACK_CLIENT_SECRET: $secret,
+       OPENGENI_SLACK_SIGNING_SECRET: $signing}}')"
+   kubectl -n opengeni rollout restart deployment \
+     -l 'app.kubernetes.io/component in (api,web,worker-turns,worker-control)'
+   ```
+
+4. In Slack, open **Event Subscriptions** and choose **Retry** next to the
+   Request URL. Then choose **Add Slack workspace** on Opengeni's Slack page to
+   install the bot in your Slack workspace. **Create Slack app** goes away once the
+   app is set (`OPENGENI_SLACK_APP_MANIFEST_SETUP_ENABLED`, on in the
+   self-host profile).
 
 ### Sandboxes
 
@@ -473,10 +553,13 @@ Before an upgrade, read the release notes for the new version on the
 [releases page](https://github.com/Cloudgeni-ai/opengeni/releases), and
 [back up](#back-up).
 
-1. Download the new chart (step 3 of the install, with the new version).
-2. Run the same install command (step 5) with the new `CHART` path. Always
-   pass all three values files, in the same order: the chart refuses an
-   upgrade that would leave out the profile and delete the database.
+1. Delete `opengeni-chart` and download the new chart (step 3 of the
+   install; `--version <version>` picks a given one). If you installed a
+   canary chart with `--devel`, pass `--devel` again until a stable release
+   has the profile.
+2. Run the same install command (step 5). Always pass all three values
+   files, in the same order: the chart refuses an upgrade that would leave
+   out the profile and delete the database.
 3. Run the [check](#check-that-it-works).
 
 Database changes run before the new version starts, and almost all of them
@@ -518,7 +601,7 @@ On a cloud VM, scheduled disk snapshots cover Postgres and files together.
 | The browser warns about the certificate | `kubectl -n opengeni describe certificate`. Let's Encrypt needs the DNS record to point at the machine and port 80 to be open. |
 | Pods keep restarting long after the install | `kubectl -n opengeni get pods`, then `kubectl -n opengeni logs <pod>`. A setting error in the log names the variable to fix. |
 | Sign-up says the address is not allowed | Add it to `OPENGENI_ALLOWED_USER_EMAILS` and run the install again. |
-| Emails don't arrive | `kubectl -n opengeni logs deploy/opengeni-api \| grep ManagedEmail` names the error and the fix. With SES in the sandbox, verify the recipient or request production access. |
+| Emails don't arrive | `kubectl -n opengeni logs -l app.kubernetes.io/component=api --tail=-1 \| grep ManagedEmail` names the error and the fix. With SES in the sandbox, verify the recipient or request production access. |
 | Bedrock chats fail with "could not get AWS credentials" | On EC2, set the metadata hop limit to 2 (see [Models](#models)) and check the instance role. |
 | A chat waits for a sandbox | Connect a machine under **Settings → Machines**, or set `OPENGENI_SANDBOX_BACKEND: none`. |
 | Right after an install with compute, chats fail with "no such image: opengeni" | The first sandbox image is still being built on the host. Wait a few minutes and try again. |

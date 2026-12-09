@@ -74,6 +74,10 @@ import {
   type ProjectAudience,
 } from "../components/rail/channel-create-dialog";
 import { ConsoleComposer, useDraftAttachments } from "../components/Composer";
+import {
+  PendingFirstMessageView,
+  type PendingFirstMessage,
+} from "../components/session/pending-first-message";
 import { NewSessionStarters } from "../components/new-session-starters";
 import { NewSessionDraftSyncNotice } from "../components/new-session-draft-sync-notice";
 import { WorkspaceComposerPlus as ComposerMobilePlus } from "../components/workspace-composer-plus";
@@ -252,6 +256,7 @@ import { ComposerAgentChip } from "../components/agents/composer-agent-chip";
 import { agentAvatar } from "../lib/agent-avatar";
 import { useAgents } from "../lib/agents";
 import { AGENT_ONLY_ME_CHAT, useComposerAgent } from "../lib/composer-agent";
+import { composerAgentModelStep } from "../lib/composer-agent-model";
 import { useWindowBarTitle } from "../../ui/window-bar-title";
 
 const useCommitSynchronousEffect = typeof window === "undefined" ? useEffect : useLayoutEffect;
@@ -677,6 +682,8 @@ function SessionsIndexRouteContent({
     context.setSelectedCapabilityToolIds(selection.mcpServerIds);
   };
   const [submitting, setSubmitting] = useState(false);
+  // The message just sent, shown in the chat layout while the chat is created.
+  const [pendingFirstMessage, setPendingFirstMessage] = useState<PendingFirstMessage | null>(null);
   // The new chat's usage limit: local to this composer (never the synced
   // draft or a remembered default), and only offered when the server can
   // enforce it.
@@ -1220,6 +1227,49 @@ function SessionsIndexRouteContent({
     setModel,
     setReasoningEffort,
   ]);
+  // A chat started with an agent that has its own model or reasoning level
+  // shows them until the person chooses another; leaving the agent returns
+  // to the workspace default (see composerAgentModelStep).
+  const agentModelAppliedRef = useRef(false);
+  const composerAgentOwnModel = composerAgent.agent?.model ?? null;
+  const composerAgentOwnEffort = composerAgent.agent?.reasoningEffort ?? null;
+  useEffect(() => {
+    if (modelCatalog.loading || newSessionDraft.loading) return;
+    const step = composerAgentModelStep({
+      agent:
+        composerAgentOwnModel || composerAgentOwnEffort
+          ? { model: composerAgentOwnModel, reasoningEffort: composerAgentOwnEffort }
+          : null,
+      agentLoading: composerAgent.loading,
+      modelProvided,
+      rows: modelCatalog.rows,
+      current: { model: context.model, effort: context.reasoningEffort },
+      defaultSelection: modelCatalog.defaultSelection,
+      applied: agentModelAppliedRef.current,
+    });
+    agentModelAppliedRef.current = step.applied;
+    if (!step.set) return;
+    setModel(step.set.row.id);
+    setReasoningEffort(step.set.effort);
+    // Keep the speed only where the model runs it, as any other swap does.
+    const fitted = coveredModelChoice(step.set.row, step.set.effort, context.latencyMode);
+    if (fitted?.latencyMode) setLatencyMode(fitted.latencyMode);
+  }, [
+    composerAgent.loading,
+    composerAgentOwnEffort,
+    composerAgentOwnModel,
+    context.latencyMode,
+    context.model,
+    context.reasoningEffort,
+    modelCatalog.defaultSelection,
+    modelCatalog.loading,
+    modelCatalog.rows,
+    modelProvided,
+    newSessionDraft.loading,
+    setLatencyMode,
+    setModel,
+    setReasoningEffort,
+  ]);
   const codexConnected = modelCatalog.models.some(
     (candidate) =>
       candidate.provider === "codex-subscription" &&
@@ -1379,8 +1429,9 @@ function SessionsIndexRouteContent({
         }
       };
       setSubmitting(true);
+      let opened = false;
       try {
-        return await runNewSessionRouteSubmission({
+        opened = await runNewSessionRouteSubmission({
           authority: createdSessionAuthority,
           onAuthorityChange: setCreatedSessionAuthority,
           create: async () => {
@@ -1477,6 +1528,12 @@ function SessionsIndexRouteContent({
             }
 
             const submittedResources = submittedSnapshot.resources;
+            // The message shows at once, as the chat will show it.
+            setPendingFirstMessage({
+              text,
+              resources: submittedResources,
+              sentAt: new Date().toISOString(),
+            });
             // Send carries the clicked snapshot. Saving it first only keeps
             // the draft in step; the server clears the draft afterwards only
             // if nothing newer replaced it on another device.
@@ -1608,6 +1665,8 @@ function SessionsIndexRouteContent({
             setUsageLimitSendBlocked(false);
             return {
               sessionId: created.id,
+              // Nothing typed here since Send: open the chat, then settle.
+              settlesAfterOpening: () => newSessionDraft.isCurrentSignature(visibleSignature),
               settleDraft: async () => {
                 const acknowledged = await newSessionDraft.acknowledgeConsumed(
                   flushed,
@@ -1681,7 +1740,10 @@ function SessionsIndexRouteContent({
             }
           },
         });
+        return opened;
       } finally {
+        // A chat that didn't open brings the form back, message and all.
+        if (!opened) setPendingFirstMessage(null);
         setSubmitting(false);
       }
     },
@@ -1985,11 +2047,37 @@ function SessionsIndexRouteContent({
       />
     ) : null;
 
-  return createElement(
-    LightboxProvider,
-    null,
-    // The canvas parent is overflow-hidden, so this route owns its scrolling —
-    // without it the page clips (recent sessions were unreachable below the fold).
+  // Sent: the message shows in the chat layout while the chat is created.
+  // The composer below it is the chat's, empty and inert until it opens.
+  const pendingFirstMessageView = pendingFirstMessage ? (
+    <PendingFirstMessageView
+      message={pendingFirstMessage}
+      renderComposer={(placeholder) => (
+        <ConsoleComposer
+          workspaceId={workspaceId}
+          composer={{
+            ...createComposer,
+            value: "",
+            setValue: () => {},
+            hasDraftContent: () => false,
+            send: async () => false,
+            steer: async () => false,
+            canSend: false,
+            sending: false,
+            error: null,
+          }}
+          attachments={{ ...attachments, attachments: [] }}
+          fileUploadsEnabled={context.clientConfig.fileUploads.enabled === true}
+          disabled
+          placeholder={placeholder}
+        />
+      )}
+    />
+  ) : null;
+
+  // The canvas parent is overflow-hidden, so this route owns its scrolling —
+  // without it the page clips (recent sessions were unreachable below the fold).
+  const newChatForm = (
     <div
       data-workspace-scroll-owner="self-managed"
       data-window-top-page
@@ -2453,7 +2541,13 @@ function SessionsIndexRouteContent({
         }}
         onSubmit={() => void createProject()}
       />
-    </div>,
+    </div>
+  );
+  return createElement(
+    LightboxProvider,
+    null,
+    // One route-level lightbox for whichever view shows.
+    pendingFirstMessageView ?? newChatForm,
   );
 }
 

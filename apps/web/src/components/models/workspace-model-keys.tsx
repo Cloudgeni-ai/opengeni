@@ -246,6 +246,7 @@ export function WorkspaceModelKeyRows({
                             ? "Choose the model it serves."
                             : "Choose the model it serves, if it’s one of these."
                       }
+                      azureDeployment={spec.provider === "azure_openai"}
                       scope={client}
                       cacheKey={["model-settings", "workspace-model-keys", workspaceId]}
                       loadPriceBasisModelIds={async () =>

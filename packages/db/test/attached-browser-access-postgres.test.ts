@@ -6,6 +6,7 @@ import {
   ATTACHED_BROWSER_SESSION_CAPABILITIES,
   activateBrowserSession,
   activateComputerSession,
+  AttachedBrowserInventoryConflictError,
   AttachedBrowserDeviceNotFoundError,
   completeBrowserSessionEnd,
   createDb,
@@ -103,13 +104,14 @@ async function machine(
   org: Org,
   scope: "workspace" | "organization" | "user",
   workspaceId = org.workspaceId,
+  subjectId = org.owner,
 ) {
   const pubkey = `ed25519:browser-${crypto.randomUUID()}`;
   const row = (await app.begin(async (tx) => {
     await tx`select
       set_config('opengeni.account_id', ${org.accountId}, true),
       set_config('opengeni.workspace_id', ${workspaceId}, true),
-      set_config('opengeni.subject_id', ${org.owner}, true)`;
+      set_config('opengeni.subject_id', ${subjectId}, true)`;
     const [created] = await tx<Array<{ enrollmentId: string }>>`
       select enrollment_id as "enrollmentId"
       from finalize_scoped_enrollment(
@@ -347,6 +349,150 @@ describe("attached browsers follow their machine's audience", () => {
       ).state,
     ).toBe("disconnected");
   });
+
+  test("a profile on a machine that stopped without a goodbye is disconnected until it is back", async () => {
+    const org = await organization();
+    const personal = await machine(org, "user");
+    const asOwner = viewer(org, org.owner);
+    // The machine was turned off or reinstalled: its lease ran out and it
+    // never said goodbye, so nothing marked its profiles disconnected.
+    await shared.admin`
+      update enrollments set connection_lease_expires_at = now() - interval '10 days'
+      where id = ${personal.enrollmentId}`;
+
+    const live = await listAttachedBrowserDevices(client.db, asOwner);
+    expect(live.devices).toEqual([]);
+    expect(live.bridges).toEqual([
+      expect.objectContaining({
+        enrollmentId: personal.enrollmentId,
+        state: "offline",
+        connectedProfileCount: 0,
+      }),
+    ]);
+    const history = await listAttachedBrowserDevices(client.db, {
+      ...asOwner,
+      includeDisconnected: true,
+    });
+    expect(history.devices).toEqual([
+      expect.objectContaining({ id: personal.deviceId, state: "disconnected" }),
+    ]);
+    expect(history.devices[0]!.disconnectedAt).not.toBeNull();
+    const device = await getAttachedBrowserDevice(client.db, {
+      ...asOwner,
+      deviceId: personal.deviceId,
+    });
+    expect(device.state).toBe("disconnected");
+    expect(Date.parse(device.disconnectedAt!)).toBeGreaterThanOrEqual(
+      Date.parse(device.lastSeenAt),
+    );
+
+    // A machine that said goodbye reads the same.
+    await shared.admin`
+      update enrollments set connection_instance_id = null, connection_lease_expires_at = null,
+        went_offline_at = now()
+      where id = ${personal.enrollmentId}`;
+    expect(
+      (await getAttachedBrowserDevice(client.db, { ...asOwner, deviceId: personal.deviceId }))
+        .state,
+    ).toBe("disconnected");
+
+    // Back online, the same profile is connected again with nothing rewritten.
+    await shared.admin`
+      update enrollments set connection_instance_id = 'connection-2',
+        connection_lease_expires_at = now() + interval '1 hour', went_offline_at = null
+      where id = ${personal.enrollmentId}`;
+    const back = await listAttachedBrowserDevices(client.db, asOwner);
+    expect(back.devices).toEqual([
+      expect.objectContaining({ id: personal.deviceId, state: "connected", disconnectedAt: null }),
+    ]);
+  });
+
+  test("a person's computer set up again takes over its Chrome profile once the old one is offline", async () => {
+    const org = await organization();
+    const asOwner = viewer(org, org.owner);
+    const before = await machine(org, "user");
+    // A reinstall enrolls the same computer again under a new key.
+    const after = await machine(org, "user");
+    const announce = async (enrollmentId: string, generation: string) =>
+      await reconcileAttachedBrowserInventory(client.db, {
+        accountId: org.accountId,
+        workspaceId: org.workspaceId,
+        enrollmentId,
+        snapshot: {
+          bridgeGeneration: `bridge-${generation}`,
+          revision: 2,
+          devices: [profile(before.deviceId, generation, 2)],
+        },
+      });
+
+    // While the old one is still connected, it keeps its profile.
+    await expect(announce(after.enrollmentId, "extension-after")).rejects.toBeInstanceOf(
+      AttachedBrowserInventoryConflictError,
+    );
+
+    await shared.admin`
+      update enrollments set connection_lease_expires_at = now() - interval '10 days'
+      where id = ${before.enrollmentId}`;
+    // A heartbeat renewing the old machine's lease right now keeps the
+    // profile there: the move waits for a snapshot after it.
+    await shared.admin
+      .begin(async (heartbeat) => {
+        await heartbeat`
+        update enrollments set connection_lease_expires_at = now() + interval '1 hour'
+        where id = ${before.enrollmentId}`;
+        await expect(announce(after.enrollmentId, "extension-after")).rejects.toBeInstanceOf(
+          AttachedBrowserInventoryConflictError,
+        );
+        throw new Error("rolled back");
+      })
+      .catch((error: unknown) => {
+        if (!(error instanceof Error) || error.message !== "rolled back") throw error;
+      });
+    expect(await announce(after.enrollmentId, "extension-after")).toMatchObject({
+      accepted: true,
+      changed: true,
+    });
+    expect(
+      await getAttachedBrowserDevice(client.db, { ...asOwner, deviceId: before.deviceId }),
+    ).toMatchObject({
+      enrollmentId: after.enrollmentId,
+      state: "connected",
+      connectionGeneration: "extension-after",
+    });
+    const listed = await listAttachedBrowserDevices(client.db, asOwner);
+    expect(listed.devices.map((device) => [device.id, device.enrollmentId])).toContainEqual([
+      before.deviceId,
+      after.enrollmentId,
+    ]);
+  });
+
+  test("another person's computer never takes over a profile, even from an offline one", async () => {
+    const org = await organization();
+    const owners = await machine(org, "user");
+    const members = await machine(org, "user", org.workspaceId, org.member);
+    const team = await machine(org, "workspace");
+    await shared.admin`
+      update enrollments set connection_lease_expires_at = now() - interval '10 days'
+      where id = ${owners.enrollmentId}`;
+    for (const claimant of [members, team]) {
+      await expect(
+        reconcileAttachedBrowserInventory(client.db, {
+          accountId: org.accountId,
+          workspaceId: org.workspaceId,
+          enrollmentId: claimant.enrollmentId,
+          snapshot: {
+            bridgeGeneration: "bridge-claim",
+            revision: 2,
+            devices: [profile(owners.deviceId, "extension-claim", 2)],
+          },
+        }),
+      ).rejects.toBeInstanceOf(AttachedBrowserInventoryConflictError);
+    }
+    const [owned] = await shared.admin<Array<{ enrollmentId: string }>>`
+      select enrollment_id as "enrollmentId" from attached_browser_devices
+      where id = ${owners.deviceId}`;
+    expect(owned?.enrollmentId).toBe(owners.enrollmentId);
+  });
 });
 
 describe("ending a browser whose controller can never be reached again", () => {
@@ -372,6 +518,13 @@ describe("ending a browser whose controller can never be reached again", () => {
       update enrollments set connection_lease_expires_at = now() - interval '1 minute'
       where id = ${team.enrollmentId}`;
     expect(await interactionControllerGone(client.db, asOwner, managed)).toBe(false);
+    // Nor is a profile whose machine's lease merely ran out, though it reads
+    // disconnected: the machine may come back still holding a computer
+    // session's native helper, which only ending it there tears down.
+    expect(await interactionControllerGone(client.db, asOwner, attached)).toBe(false);
+    expect(
+      (await getAttachedBrowserDevice(client.db, { ...asOwner, deviceId: team.deviceId })).state,
+    ).toBe("disconnected");
 
     await revokeEnrollment(client.db, {
       accountId: org.accountId,
@@ -1213,5 +1366,58 @@ describe("a profile id announced by more than one machine", () => {
     expect(
       await getAttachedBrowserDevice(client.db, { ...asMember, deviceId: organizationDevice }),
     ).toMatchObject({ enrollmentId: everyone.enrollmentId, workspaceId: personalWorkspaceId });
+  });
+
+  test("discovery and open agree on a computer whose personal connection ended while its shared one is live", async () => {
+    const org = await organization();
+    const personalWorkspaceId = await personalWorkspaceOf(org, org.owner);
+    const deviceId = crypto.randomUUID();
+    const personal = await enrolledAs(org, {
+      subjectId: org.owner,
+      scope: "user",
+      workspaceId: personalWorkspaceId,
+      deviceId,
+      connectionGeneration: "extension-1",
+    });
+    await enrolledAs(org, {
+      subjectId: org.owner,
+      scope: "workspace",
+      workspaceId: org.workspaceId,
+      pubkey: personal.pubkey,
+      deviceId,
+      connectionGeneration: "extension-1",
+    });
+    const asOwner = viewer(org, org.owner);
+    const agree = async () => {
+      const opened = await getAttachedBrowserDevice(client.db, { ...asOwner, deviceId });
+      expect(opened).toMatchObject({ enrollmentId: personal.enrollmentId, state: "disconnected" });
+      expect(
+        (await listAttachedBrowserDevices(client.db, asOwner)).devices.filter(
+          (device) => device.id === deviceId,
+        ),
+      ).toEqual([]);
+      expect(
+        (
+          await listAttachedBrowserDevices(client.db, { ...asOwner, includeDisconnected: true })
+        ).devices.filter((device) => device.id === deviceId),
+      ).toEqual([
+        expect.objectContaining({ enrollmentId: personal.enrollmentId, state: "disconnected" }),
+      ]);
+    };
+
+    // Only the personal enrollment's lease ran out.
+    await shared.admin`
+      update enrollments set connection_lease_expires_at = now() - interval '1 hour'
+      where id = ${personal.enrollmentId}`;
+    await agree();
+
+    // The same when the personal copy recorded its disconnect.
+    await shared.admin`
+      update enrollments set connection_lease_expires_at = now() + interval '1 hour'
+      where id = ${personal.enrollmentId}`;
+    await shared.admin`
+      update attached_browser_devices set disconnected_at = now()
+      where id = ${deviceId} and enrollment_id = ${personal.enrollmentId}`;
+    await agree();
   });
 });

@@ -273,7 +273,11 @@ Products do not need to implement the capture contract by hand.
   can share it (Chromium on desktop), a tab's or the system's audio, each as
   its own track, with `MediaRecorder` chunks every 5 seconds, input levels for
   a meter, pause and resume, a screen wake lock on phones and an extra flush
-  when the page is hidden.
+  when the page is hidden. A microphone whose device goes away is opened
+  again and records on in the same track. So is one whose `MediaRecorder`
+  fails (`error`) or hands over no audio for six timeslices (30 seconds by
+  default) without any event saying so: its input is let go first, and a
+  recorder that does not report stopped within 5 seconds is given up on.
 
 `@opengeni/react/recordings` builds on it with hooks: `useRecorder` (capture
 plus background upload; recovers leftovers on mount), `useRecordings` (list
@@ -461,10 +465,10 @@ Meet, Zoom, Microsoft Teams or Webex link, skipping declined, cancelled and
 all-day events: `{ calendar: "connected" | "none", complete, meetings: [{ id,
 provider, title, private, startsAt, endsAt, joinUrl, service, unanswered }] }`.
 `complete` is false when a calendar couldn't be read in time, so the list may
-miss meetings; the desktop then keeps the ones it knew. About a minute
-before one starts, the card says "<title> · Starts in 1 min · Google Meet"
-with Join and start recording and Not now. Join opens the link and starts a
-recording with that `calendarEvent`, named after it (after the service for a
+miss meetings; the desktop then keeps the ones it knew. 30 seconds before
+one starts, the card says "<title> · Starting now · Google Meet" with Join
+and start recording and Not now. Join opens the link and starts a recording
+with that `calendarEvent`, named after it (after the service for a
 private event). While another meeting is being recorded the button is Join
 and record this one, which stops and keeps that recording first; a recording
 started up to ten minutes before the meeting counts as joining it, so there is
@@ -839,8 +843,9 @@ that recognises the person in later recordings, from 3D-Speaker CAM++
 "common advanced" (Apache-2.0, about 200,000 speakers) over up to two
 minutes of their speech alone: that model tells voices apart best on our
 phone and laptop meetings (below), and voiceprints stay in its space. The
-worker image ships the executable in `/opt/opengeni/speakers` with the
-models, the PLDA and their licenses, pinned by checksum. Without
+worker image ships the executable in `/opt/opengeni/speakers`; the models,
+the PLDA and their licenses are pinned by checksum and fetched by the control
+worker (below). Without
 `diarization-embedding.onnx` and the PLDA (`xvec_transform.npz`,
 `plda.npz`) in the models directory, the executable clusters CAM++ vectors
 with an average-linkage cut at 0.55 as before. Elsewhere, set
@@ -848,23 +853,48 @@ with an average-linkage cut at 0.55 as before. Elsewhere, set
 `OPENGENI_RECORDING_SPEAKER_MODELS_DIR`; without them only the model's own
 diarization is available.
 
-The release workflows also publish the same pinned files as one OCI artifact,
+#### Speaker models in the worker image
+
+The worker image leaves the 427 MB of models out (they were 335 MB of each
+compressed image, pulled by every turn worker that never uses them). The
+release workflows publish the pinned files as one OCI artifact,
 `ghcr.io/cloudgeni-ai/opengeni-speaker-models@sha256:<manifest digest>`
 (`OPENGENI_RECORDING_SPEAKER_MODELS_ARTIFACT`, defaulting to the pinned
 digest; the files are listed in `apps/worker/src/speaker-models/artifact.ts`).
 A control worker whose models directory lacks them fetches that digest in the
 background at startup, rejects any file whose sha256 or size differs from its
 pin, and moves the complete copy into
-`OPENGENI_RECORDING_SPEAKER_MODELS_CACHE_DIR` in one rename. Until then, and
-while a failed fetch retries with growing, jittered delays, recordings run
-without our speaker models; the worker logs each failure and counts it in
+`OPENGENI_RECORDING_SPEAKER_MODELS_CACHE_DIR` (`/var/cache/opengeni/speaker-models`
+in the image) in one rename. The chart mounts a size-limited volume there
+(`worker.control.speakerModelsCache`, 1 GiB, with the same ephemeral-storage
+request), so a restarted container reuses its copy; copies of other digests
+that no running worker has used for a day are removed (a worker marks its copy
+hourly). A failed fetch retries with growing, jittered delays and never stops
+the worker. Meanwhile a meeting transcript that would use the models (our
+speaker detection, voiceprints, or a text-only model's word timings) waits for
+them, up to ten minutes per attempt, and is then retried by Temporal, perhaps
+on a worker that has them: it never quietly loses our speakers or its word
+timings. When too little of its time budget is left for another retry, it
+fails as `speaker_models_unavailable`, which the person sees and can retry.
+Meetings whose model tells speakers apart and times its words go ahead at
+once, as do dictations. Live speaker scans skip their rounds until then. The worker logs each
+failure and counts it in
 `opengeni_recording_speaker_models_fetches_total`, and
 `opengeni_recording_speaker_models_available` says whether the models are
-baked, fetched or missing. A baked copy always wins, and turn workers never
-fetch.
+baked, fetched or missing; `OpenGeniRecordingSpeakerModelsUnavailable` fires
+when a control worker has had none for 30 minutes. A baked copy always wins,
+and turn workers never fetch.
+
+To bake the models into the image again (for a cluster that can't reach any
+registry, or to roll back), build with
+`--build-arg OPENGENI_WORKER_SPEAKER_MODELS=baked`, or change that argument's
+default in `docker/opengeni.Dockerfile`. With `networkPolicy.egress` on, the
+chart lets control workers reach GitHub's published addresses for ghcr.io and
+pkg-containers.githubusercontent.com on port 443
+(`worker.control.speakerModelsEgress`); replace them for a mirror.
 
 Workers pull anonymously, so the ghcr package `opengeni-speaker-models` must
-be public (the publish job warns while it is not). For a cluster without
+be public (the publish job fails while it is not). For a cluster without
 internet access, copy the artifact into your own registry with
 `oras copy ghcr.io/cloudgeni-ai/opengeni-speaker-models@sha256:<digest> <registry>/<repository>`
 and point the setting at `<registry>/<repository>@sha256:<digest>`: the
@@ -1420,6 +1450,52 @@ checklist with each owner and due date when one was said, in the names,
 terms and language people used, without small talk. Speakers and people are
 written as the mentions above, with the labels and ids `meeting_read` gives.
 
+## Images
+
+A meeting can hold pictures pinned to moments of its recording: a screenshot
+of what was on screen, a photo of a whiteboard, a file someone added. Each one
+shows in the transcript where it was taken, as a tick on the player, and in
+the meeting's Images list. The person who recorded the meeting adds and
+removes them; everyone who can read the meeting sees them.
+
+On the meeting's page they are added with the image button beside Pause and
+Stop while it records (at the recorded time), with **Add image** afterwards
+(at the playback position), or by pasting a screenshot anywhere outside a
+text field. In the desktop app, the app-shot shortcut adds the window in front
+to the meeting while this computer records one: the app's window stays where
+it is, a system notification says when in the meeting it landed, and clicking
+it moves the screenshot to a chat instead. A screenshot keeps its app, window
+title, window text and page address with it.
+
+Adding one is the same three steps as audio: reserve it, `PUT` its bytes to
+the presigned URL, confirm.
+
+```http
+POST   …/recordings/:recordingId/images                    { imageId, positionMilliseconds, capturedAt, source, mimeType, byteLength, sha256, width?, height?, context? }
+POST   …/recordings/:recordingId/images/:imageId/complete
+GET    …/recordings/:recordingId/images
+DELETE …/recordings/:recordingId/images/:imageId
+```
+
+- `imageId` is chosen by the device, so a retry after a lost connection
+  returns the same image.
+- `positionMilliseconds` is recorded time; paused time doesn't count.
+- `source` is `camera`, `screenshot` or `upload`.
+- Images are JPEG, PNG or WebP, at most 20 MB each and 500 a meeting.
+- `context` is `{ app?, title?, text?, textTruncated?, url? }`; `text` keeps
+  at most 32,000 characters.
+- Listing returns them in recording order with links that last a few
+  minutes; ask again for fresh ones.
+
+The SDK's `addRecordingImage({ client, workspaceId, recordingId, image,
+positionMilliseconds, source })` does all three steps. In React,
+`useRecordingImages(recordingId)` returns `images`, `add` and `remove`, and
+refreshes every open view of the meeting when one is added or removed.
+
+Each change is a `recording.images.updated` event with `imageId`,
+`imageChange` (`added` or `removed`) and `imageCount`. Deleting the meeting
+deletes its images.
+
 ## Recognizing people by voice
 
 Off by default. A workspace admin turns it on with
@@ -1481,9 +1557,10 @@ Recording events go out through the existing signed
 [workspace and organization webhooks](workspace-integrations.md#webhooks):
 `recording.started`, `recording.finished`, `recording.transcript.ready`,
 `recording.transcript.failed`, `recording.transcript.current_changed`,
-`recording.speakers.updated`, `recording.notes.updated` and
-`recording.deleted`. The payload carries ids and states (plus the product's
-own `externalRef`), never a title, audio, transcript or note text. A
+`recording.speakers.updated`, `recording.notes.updated`,
+`recording.images.updated` and `recording.deleted`. The payload carries ids
+and states (plus the product's own `externalRef`), never a title, audio,
+transcript, note text or image. A
 `recording.transcript.failed` whose `errorCode` is `superseded` is a version
 someone replaced on purpose, not a failure to retry:
 

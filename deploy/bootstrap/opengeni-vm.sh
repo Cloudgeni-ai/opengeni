@@ -3,9 +3,12 @@
 # adapter at /etc/opengeni/cloud.sh). Idempotent: run it again to finish an
 # interrupted install.
 # Steps: tools, the hosts' authority and each host's first certificate,
-# k3s, Secrets, the chart (single-node profile + compute-control), Caddy.
+# k3s, Secrets, the chart (single-node and self-host profiles +
+# compute-control), Caddy.
+# Sign-in: people have their own accounts; ADMIN_EMAIL may create the first
+# one, with the setup code kept in SETUP_CODE_SECRET.
 # REFRESH=1 (the sync timer, when nothing changed) only refreshes the hosts'
-# first certificates, unless the access key changed in its secret.
+# first certificates, unless the setup code changed in its secret.
 set -euo pipefail
 # One run at a time: a second run waits for the first.
 exec 9>/run/opengeni-stack-init.lock
@@ -15,6 +18,13 @@ install -d -m 700 /root/stack
 exec >>/var/log/opengeni-stack-init.log 2>&1
 log() { printf '[stack %s] %s\n' "$(date -u +%T)" "$*"; }
 mark() { echo "$1 $(date +%s)" >>/var/log/opengeni-init.times; }
+trim() { sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//'; }
+# The setup code the app accepts: 16 or more printable ASCII characters, no
+# spaces (stricter than the app, so the app never refuses it at startup).
+valid_setup_code() {
+  local LC_ALL=C
+  [[ $1 =~ ^[!-~]{16,}$ ]]
+}
 # The chart values on stdin with APP_CONFIG (a JSON object of app
 # configuration from the deployment's root, such as a model provider that
 # signs in with the machine's identity; empty for none) over their config.
@@ -33,6 +43,10 @@ CC_IMAGE=ghcr.io/cloudgeni-ai/opengeni-compute-control:$CC_TAG
 ns=opengeni release=og full=og-opengeni
 app=opengeni.$DOMAIN relay=relay.$DOMAIN files=files.$DOMAIN nats=nats.$DOMAIN
 ha=/root/stack/ha sec=/root/stack/secrets
+[ -n "${ADMIN_EMAIL:-}" ] && [ -n "${SETUP_CODE_SECRET:-}" ] || {
+  log "the settings have no ADMIN_EMAIL or SETUP_CODE_SECRET: apply the Terraform root again (or wait for the next sync)"
+  exit 1
+}
 
 # The hosts' authority, made here so its key never leaves this machine, and
 # each host's first certificate, handed over in the host's own secret. A
@@ -67,9 +81,12 @@ issue_certificates() {
 
 if [ -n "${REFRESH:-}" ]; then
   issue_certificates
-  key=$(secret_get "$ACCESS_SECRET")
-  [ -n "$key" ] && [ "$key" != "$(cat "$sec/access-key" 2>/dev/null)" ] || exit 0
-  log "the access key changed in its secret"
+  # Any new value, a blank one included, runs the full bootstrap, which
+  # applies it or, if the app would refuse it, puts the current code back in
+  # the secret. A rotation that failed part way runs again.
+  code=$(secret_get "$SETUP_CODE_SECRET" | trim)
+  [ -e "$sec/setup-code.pending" ] || [ "$code" != "$(cat "$sec/setup-code" 2>/dev/null)" ] || exit 0
+  log "the setup code changed in its secret"
 fi
 
 mark start
@@ -115,6 +132,10 @@ if [ ! -s /root/stack/src/.ref ] || [ "$(cat /root/stack/src/.ref)" != "$OPENGEN
       '*/deploy/helm/opengeni/*' '*/deploy/stacks/k3s-source.lock' '*/scripts/operator/bootstrap-opensandbox-k3s.sh'
   echo "$OPENGENI_REF" >/root/stack/src/.ref
 fi
+[ -s /root/stack/src/deploy/helm/opengeni/values.self-host.yaml ] || {
+  log "opengeni_ref $OPENGENI_REF predates the chart's values.self-host.yaml: pin a newer commit"
+  exit 1
+}
 # Until the bootstrap has finished once (it writes the kubeconfig last). A
 # k3s that has just started may not have registered its node yet, which
 # fails the bootstrap at older refs: try again.
@@ -138,31 +159,56 @@ log secrets
 install -d -m 700 "$sec"
 umask 077
 gen() { [ -s "$sec/$1" ] || openssl rand -hex 32 >"$sec/$1"; }
-for n in postgres app-db compute-db delegation stream relay enrollment nats-control nats-callout compute-opengeni-key compute-operator-key; do gen "$n"; done
+for n in postgres app-db compute-db delegation stream relay enrollment nats-control nats-callout nats-api nats-worker nats-outbox compute-opengeni-key compute-operator-key; do gen "$n"; done
 [ -s "$sec/environments-key" ] || openssl rand -base64 32 >"$sec/environments-key"
 [ -s "$sec/garage-key-id" ] || echo "GK$(openssl rand -hex 16)" >"$sec/garage-key-id"
 for n in garage-secret garage-rpc; do gen "$n"; done
 [ -s "$sec/link.pem" ] || openssl genpkey -algorithm ed25519 -out "$sec/link.pem" 2>/dev/null
-# The deployment access key lives in its secret: a new install generates
-# it, and a value the operator puts there replaces it (the app restarts). A
-# failed read fails the run (sync retries), so it can't undo a rotation.
-key=$(secret_get "$ACCESS_SECRET")
+gen better-auth
+# The setup code lives in its secret: a new install generates it (as the
+# chart does), and a value the operator puts there replaces it (the app
+# restarts). A failed read fails the run (sync retries), so it can't undo a
+# change. A value the app would refuse is replaced by the current code (or a
+# new one on a fresh install), so the app always starts.
+code=$(secret_get "$SETUP_CODE_SECRET" | trim)
+if [ -n "$code" ] && ! valid_setup_code "$code"; then
+  log "the setup code in its secret isn't 16 or more letters, digits or symbols without spaces: ignoring it"
+  code=""
+fi
+# A new code reaches the app only once the pods restart; until then the
+# marker makes every run (refreshes included) finish the rotation.
 rotated=""
-if [ -n "$key" ]; then
-  if [ "$key" != "$(cat "$sec/access-key" 2>/dev/null)" ]; then
-    [ -s "$sec/access-key" ] && rotated=1
-    printf %s "$key" >"$sec/access-key"
+[ -e "$sec/setup-code.pending" ] && rotated=1
+if [ -n "$code" ]; then
+  if [ "$code" != "$(cat "$sec/setup-code" 2>/dev/null)" ]; then
+    if [ -s "$sec/setup-code" ]; then
+      rotated=1
+      touch "$sec/setup-code.pending"
+    fi
+    printf %s "$code" >"$sec/setup-code"
   fi
 else
-  [ -s "$sec/access-key" ] || openssl rand -hex 32 | tr -d '\n' >"$sec/access-key"
-  secret_put "$ACCESS_SECRET" "$sec/access-key"
+  [ -s "$sec/setup-code" ] || openssl rand -hex 12 | tr -d '\n' >"$sec/setup-code"
+  secret_put "$SETUP_CODE_SECRET" "$sec/setup-code"
 fi
+# The shared access key earlier versions used; nothing reads it any more.
+rm -f "$sec/access-key"
 if [ ! -s "$sec/nats-seed" ]; then
   docker run --rm --network none natsio/nats-box:0.20.0@sha256:d2f04223f40e016f77922a8115d34b0cd5fad2ec10b19b39316ae92d07f3d295 nk -gen account -pubout >"$sec/nats-keys"
   sed -n 1p "$sec/nats-keys" >"$sec/nats-seed"
   sed -n 2p "$sec/nats-keys" >"$sec/nats-public"
   rm -f "$sec/nats-keys"
 fi
+# The auth callout's curve key pair (seed, then public key): nats-server seals
+# authorization requests to it.
+if [ ! -s "$sec/nats-xkey-seed" ]; then
+  docker run --rm --network none natsio/nats-box:0.20.0@sha256:d2f04223f40e016f77922a8115d34b0cd5fad2ec10b19b39316ae92d07f3d295 nk -gen curve -pubout >"$sec/nats-xkeys"
+  sed -n 1p "$sec/nats-xkeys" >"$sec/nats-xkey-seed"
+  sed -n 2p "$sec/nats-xkeys" >"$sec/nats-xkey-public"
+  rm -f "$sec/nats-xkeys"
+fi
+# The key the API and workers sign Connected Machine control requests with.
+[ -s "$sec/control-signing.pem" ] || openssl genpkey -algorithm ed25519 -out "$sec/control-signing.pem" 2>/dev/null
 svc=$full-compute-control.$ns.svc
 if [ ! -s "$sec/api.pem" ]; then
   openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 3650 -keyout "$sec/api-ca.key" \
@@ -178,12 +224,19 @@ if [ -n "$MODEL_SECRET" ]; then
   model_key=$(secret_get "$MODEL_SECRET")
   [ -n "$model_key" ] || { log "the model key secret has no value"; exit 1; }
 fi
+microsoft_secret=""
+if [ -n "${MICROSOFT_SECRET:-}" ]; then
+  microsoft_secret=$(secret_get "$MICROSOFT_SECRET")
+  [ -n "$microsoft_secret" ] || { log "the Microsoft client secret has no value"; exit 1; }
+fi
 kubectl create namespace "$ns" --dry-run=client -o yaml | kubectl apply -f - >/dev/null
 pg=$full-postgres
 rm -rf "$sec/k8s"
 put() { mkdir -p "$sec/k8s/$1" && printf '%s' "$3" >"$sec/k8s/$1/$2"; }
 put opengeni-runtime OPENGENI_DELEGATION_SECRET "$(cat "$sec/delegation")"
-put opengeni-runtime OPENGENI_ACCESS_KEY "$(cat "$sec/access-key")"
+put opengeni-runtime OPENGENI_BETTER_AUTH_SECRET "$(cat "$sec/better-auth")"
+# Asked for only while no account exists.
+put opengeni-runtime OPENGENI_FIRST_ACCOUNT_SETUP_CODE "$(cat "$sec/setup-code")"
 put opengeni-runtime OPENGENI_STREAM_TOKEN_SECRET "$(cat "$sec/stream")"
 put opengeni-runtime OPENGENI_SELFHOSTED_RELAY_TOKEN_SECRET "$(cat "$sec/relay")"
 put opengeni-runtime OPENGENI_ENROLLMENT_SIGNING_SECRET "$(cat "$sec/enrollment")"
@@ -191,10 +244,17 @@ put opengeni-runtime OPENGENI_SELFHOSTED_NATS_CALLOUT_ACCOUNT_SEED "$(cat "$sec/
 put opengeni-runtime OPENGENI_SELFHOSTED_NATS_CALLOUT_PUBLIC_KEY "$(cat "$sec/nats-public")"
 put opengeni-runtime OPENGENI_SELFHOSTED_NATS_CONTROL_PASSWORD "$(cat "$sec/nats-control")"
 put opengeni-runtime OPENGENI_SELFHOSTED_NATS_CALLOUT_PASSWORD "$(cat "$sec/nats-callout")"
+put opengeni-runtime OPENGENI_SELFHOSTED_NATS_CALLOUT_XKEY_SEED "$(cat "$sec/nats-xkey-seed")"
+put opengeni-runtime OPENGENI_SELFHOSTED_NATS_CALLOUT_XKEY_PUBLIC_KEY "$(cat "$sec/nats-xkey-public")"
+put opengeni-runtime OPENGENI_NATS_API_PASSWORD "$(cat "$sec/nats-api")"
+put opengeni-runtime OPENGENI_NATS_WORKER_PASSWORD "$(cat "$sec/nats-worker")"
+put opengeni-runtime OPENGENI_NATS_ARTIFACT_OUTBOX_PASSWORD "$(cat "$sec/nats-outbox")"
+put opengeni-runtime OPENGENI_SELFHOSTED_CONTROL_SIGNING_KEY "$(cat "$sec/control-signing.pem")"
 put opengeni-runtime OPENGENI_ENVIRONMENTS_ENCRYPTION_KEY "$(cat "$sec/environments-key")"
 put opengeni-runtime OPENGENI_COMPUTE_API_KEY "$(cat "$sec/compute-opengeni-key")"
 put opengeni-runtime OPENGENI_DATABASE_URL "postgres://opengeni_app:$(cat "$sec/app-db")@$pg:5432/opengeni"
 [ -n "$model_key" ] && put opengeni-runtime OPENGENI_OPENAI_API_KEY "$model_key"
+[ -n "$microsoft_secret" ] && put opengeni-runtime OPENGENI_MANAGED_AUTH_MICROSOFT_CLIENT_SECRET "$microsoft_secret"
 put opengeni-migrations OPENGENI_MIGRATIONS_DATABASE_URL "postgres://opengeni:$(cat "$sec/postgres")@$pg:5432/opengeni"
 put opengeni-migrations OPENGENI_APP_DATABASE_PASSWORD "$(cat "$sec/app-db")"
 put opengeni-migrations OPENGENI_APP_DATABASE_USER opengeni_app
@@ -248,16 +308,23 @@ log "chart values"
 # Bedrock and workspace AWS roles use the instance role from the api and
 # worker pods (IMDSv2, hop limit 2), in AWS_REGION unless set otherwise.
 # The adapter's cloud_env reaches the app and compute-control (archives).
-jq -n --arg app "$app" --arg relay "$relay" --arg files "$files" --arg nats "$nats" --arg ogtag "$OG_TAG" \
+# values.self-host.yaml comes before these: Caddy (below) stays the TLS
+# front instead of the profile's Ingress, and this script makes the Secrets
+# instead of the chart.
+stack_values() {
+  jq -n --arg app "$app" --arg relay "$relay" --arg files "$files" --arg nats "$nats" --arg ogtag "$OG_TAG" \
   --arg cctag "$CC_TAG" --arg archive "$ARCHIVE" --arg hosturl "https://$STACK_IP:$HOSTS_PORT" \
   --arg sandbox "$SANDBOX_IMAGE" --arg desktop "$DESKTOP_IMAGE" --argjson port "$HOSTS_PORT" \
   --argjson cloud "$(cloud_env)" --arg murl "$MODEL_URL" --arg mname "$MODEL_NAME" \
   --arg bregion "$BEDROCK_REGION" --arg bmodel "$BEDROCK_MODEL" --arg bmodels "$BEDROCK_MODELS" \
-  --arg roles "$AGENT_ROLES" --arg rsum "$runtime_sum" '
+  --arg roles "$AGENT_ROLES" --arg rsum "$runtime_sum" --arg admin "$ADMIN_EMAIL" \
+  --arg domains "${ALLOWED_EMAIL_DOMAINS:-}" --arg msid "${MICROSOFT_CLIENT_ID:-}" \
+  --arg mstenant "${MICROSOFT_TENANT_ID:-}" --arg msonly "${MICROSOFT_SIGNUP_ONLY:-}" '
   def img($r): {repository: $r, tag: $ogtag, pullPolicy: "IfNotPresent"};
   def pod: {"opengeni.ai/runtime-secret": $rsum};
   {
     global: {imageRegistry: "ghcr.io/cloudgeni-ai"},
+    ingress: {enabled: false}, generatedSecrets: {enabled: false},
     secret: {existingSecret: "opengeni-runtime"},
     migrations: {image: img("opengeni-api"), secret: {existingSecret: "opengeni-migrations"}},
     api: {image: img("opengeni-api"), podAnnotations: pod}, worker: {image: img("opengeni-worker"), podAnnotations: pod},
@@ -269,15 +336,21 @@ jq -n --arg app "$app" --arg relay "$relay" --arg files "$files" --arg nats "$na
     garage: {enabled: true, publicEndpoint: "https://\($files)", sandboxEndpoint: "https://\($files)"},
     selfhosted: {enabled: true, relayUrl: "wss://\($relay)", natsUrl: "wss://\($nats)"},
     config: ({
-      OPENGENI_AUTH_REQUIRED: "true",
       OPENGENI_SANDBOX_BACKEND: "compute",
       OPENGENI_SANDBOX_OWNERSHIP_ENABLED: "true",
       OPENGENI_SANDBOX_LAZY_PROVISION: "true",
       OPENGENI_RIG_VERIFICATION_LEASE_OWNERSHIP_ENABLED: "false",
       OPENGENI_SANDBOX_PREPARATION_PROFILES: "none",
       OPENGENI_PUBLIC_BASE_URL: "https://\($app)", OPENGENI_WEB_BASE_URL: "https://\($app)", OPENGENI_WEB_ALLOWED_HOSTS: $app,
-      OPENGENI_COMPUTE_IMAGE: "opengeni", OPENGENI_COMPUTE_DESKTOP_IMAGE: "opengeni-desktop"
-    } + (if $mname != "" then {
+      OPENGENI_COMPUTE_IMAGE: "opengeni", OPENGENI_COMPUTE_DESKTOP_IMAGE: "opengeni-desktop",
+      OPENGENI_ALLOWED_USER_EMAILS: $admin,
+      # Slack must reach /v1/integrations/slack/*, which only allowed_cidrs
+      # may, so the stack does not offer "Create Slack app".
+      OPENGENI_SLACK_APP_MANIFEST_SETUP_ENABLED: "false",
+      # Caddy is the one proxy in front, and it sets X-Forwarded-For.
+      OPENGENI_API_TRUSTED_PROXY_HOPS: "1"
+    }
+    + (if $mname != "" then {
       OPENGENI_OPENAI_PROVIDER: "openai", OPENGENI_OPENAI_BASE_URL: $murl, OPENGENI_OPENAI_MODEL: $mname,
       OPENGENI_OPENAI_ALLOWED_MODELS: $mname, OPENGENI_OPENAI_RESPONSES_WEBSOCKET_ENABLED: "false"
     } else {} end)
@@ -286,7 +359,12 @@ jq -n --arg app "$app" --arg relay "$relay" --arg files "$files" --arg nats "$na
       OPENGENI_BEDROCK_REGION: $bregion, OPENGENI_OPENAI_MODEL: "bedrock/\($bmodel)",
       OPENGENI_OPENAI_ALLOWED_MODELS: "bedrock/\($bmodel)"
     } + (if $bmodels != "" then {OPENGENI_BEDROCK_MODELS: $bmodels} else {} end) else {} end)
-    + (if $roles == "true" then {OPENGENI_AWS_ROLE_CREDENTIALS_ENABLED: "true"} else {} end)),
+    + (if $roles == "true" then {OPENGENI_AWS_ROLE_CREDENTIALS_ENABLED: "true"} else {} end)
+    + (if $domains != "" then {OPENGENI_ALLOWED_USER_EMAIL_DOMAINS: $domains} else {} end)
+    + (if $msid != "" then {OPENGENI_MANAGED_AUTH_MICROSOFT_CLIENT_ID: $msid}
+      + (if $mstenant != "" then {OPENGENI_MANAGED_AUTH_MICROSOFT_TENANT_ID: $mstenant} else {} end)
+      + (if $msonly == "true" then {OPENGENI_MANAGED_AUTH_SIGNUP_MICROSOFT_ONLY: "true"} else {} end)
+    else {} end)),
     computeControl: {
       enabled: true,
       image: {repository: "opengeni-compute-control", tag: $cctag, pullPolicy: "IfNotPresent"},
@@ -299,12 +377,15 @@ jq -n --arg app "$app" --arg relay "$relay" --arg files "$files" --arg nats "$na
       hostsService: {type: "NodePort", nodePort: $port},
       extraEnv: ($cloud | to_entries | map({name: .key, value: .value}))
     }
-  }' | with_app_config >/root/stack/values.json
+  }'
+}
+stack_values | with_app_config >/root/stack/values.json
 
 log "helm upgrade --install"
 chart=/root/stack/src/deploy/helm/opengeni
 profile=()
 [ -s "$chart/values.single-node.example.yaml" ] && profile=(-f "$chart/values.single-node.example.yaml")
+profile+=(-f "$chart/values.self-host.yaml")
 # A run cut off during an upgrade (a reboot, the timeout) leaves the release
 # pending, which refuses every later upgrade: go back to the last good one.
 case "$(helm status "$release" -n "$ns" -o json 2>/dev/null | jq -r .info.status)" in
@@ -313,7 +394,10 @@ case "$(helm status "$release" -n "$ns" -o json 2>/dev/null | jq -r .info.status
 esac
 helm upgrade --install "$release" "$chart" -n "$ns" "${profile[@]}" -f /root/stack/values.json --timeout 25m
 [ -z "$rotated" ] || k rollout restart deploy
-for d in $(k get deploy -o name); do k rollout status "$d" --timeout 15m; done
+# An assignment, so a failed list stops the run (set -e) and keeps the marker.
+deployments=$(k get deploy -o name)
+for d in $deployments; do k rollout status "$d" --timeout 15m; done
+rm -f "$sec/setup-code.pending"
 mark chart
 
 log Caddy
@@ -331,7 +415,9 @@ $app {
 	@link path /v1/compute/agent-link /v1/compute/agent-link/*
 	@identity path /v1/organizations/*/identity/.well-known/openid-configuration /v1/organizations/*/identity/.well-known/oauth-authorization-server /v1/organizations/*/identity/jwks.json /.well-known/oauth-authorization-server/v1/organizations/*/identity
 	@outside not remote_ip $ADMIN_CIDRS
-	@api path /v1/* /healthz /install.sh /agent/* /.well-known/*
+	# The API's paths: keep in step with ingress.hosts in the chart's values.yaml
+	# and the MCP OAuth paths in templates/ingress.yaml.
+	@api path /v1/* /healthz /install.sh /install.ps1 /uninstall.sh /opengeni-agent-minisign.pub /agent /agent/* /desktop /desktop/* /.well-known/* /oauth/register /oauth/authorize /oauth/token
 	route {
 		reverse_proxy @link $(ip "$full-api"):$(port "$full-api" http)
 		reverse_proxy @identity $(ip "$full-api"):$(port "$full-api" http)
@@ -364,7 +450,7 @@ API=http://$(ip "$full-api"):$(port "$full-api" http)
 EOF
 if health; then
   mark ready
-  log "Opengeni is at https://$app"
+  log "Opengeni is at https://$app: create the account for $ADMIN_EMAIL with the setup code (terraform output setup_code_command)"
 else
   log "https://$app/healthz does not answer yet (certificate or DNS); see journalctl -u caddy"
 fi

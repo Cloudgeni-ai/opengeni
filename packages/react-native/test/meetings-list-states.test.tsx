@@ -23,6 +23,20 @@ class AnimatedValue {
 }
 const idle = () => ({ start: () => {}, stop: () => {} });
 
+// Photos from the camera are not what these tests are about.
+mock.module(new URL("../src/meetings/meeting-photos.ts", import.meta.url).pathname, () => ({
+  meetingPhotoQueue: () => ({
+    photos: () => [],
+    subscribe: () => () => undefined,
+    add: async () => {
+      throw new Error("no camera in tests");
+    },
+    send: async () => true,
+  }),
+  meetingPhotoSender: () => null,
+  forgetMeetingPhotos: () => undefined,
+  takeMeetingPhoto: async () => ({ kind: "cancelled" }),
+}));
 mock.module("react-native", () => ({
   View: host("div"),
   Text: host("span"),

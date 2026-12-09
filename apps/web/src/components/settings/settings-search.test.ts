@@ -269,7 +269,7 @@ describe("settings search", () => {
             items: [
               {
                 id: "workspace:access",
-                label: "People",
+                label: "Who has access",
                 icon: SlidersHorizontalIcon,
                 link: link({ section: "access" }),
               },
@@ -286,7 +286,7 @@ describe("settings search", () => {
     ];
     const first = (query: string) =>
       searchSettings(settingsSearchEntries(renamed), query)[0]?.label;
-    expect(first("Access")).toBe("People");
+    expect(first("Access")).toBe("Who has access");
     expect(first("Available here")).toBe("What agents can use");
   });
 

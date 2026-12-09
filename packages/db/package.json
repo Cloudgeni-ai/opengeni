@@ -51,6 +51,10 @@
       "types": "./src/workspace-tool-defaults.ts",
       "default": "./src/workspace-tool-defaults.ts"
     },
+    "./session-turn-fixtures": {
+      "types": "./src/session-turn-fixtures.ts",
+      "default": "./src/session-turn-fixtures.ts"
+    },
     ".": {
       "types": "./src/index.ts",
       "default": "./src/index.ts"
@@ -121,6 +125,7 @@
     "migrate:plan": "bun src/migrate.ts --plan",
     "provision-roles": "bun src/provision-roles.ts",
     "backfill-lifecycle-facts": "bun src/lifecycle-fact-backfill.ts",
+    "backfill-connection-oauth-clients": "bun src/connection-oauth-client-backfill.ts",
     "compact-session-content": "bun src/session-content-compaction.ts",
     "assert-runtime-posture": "bun src/runtime-posture-cli.ts",
     "typecheck": "tsrs --noEmit",
@@ -135,6 +140,7 @@
     "@opengeni/network": "workspace:*",
     "@opengeni/observability": "workspace:*",
     "@opengeni/subscriptions": "workspace:*",
+    "@opengeni/vaults": "workspace:*",
     "@opengeni/xai-subscription": "workspace:*",
     "drizzle-orm": "^0.45.2",
     "postgres": "^3.4.7"

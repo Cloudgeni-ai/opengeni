@@ -13,7 +13,6 @@ import {
   claimSessionWorkForAttempt,
   createDb,
   createSession,
-  enqueueSessionTurn,
   initializeSessionStartAtomically,
   listOutstandingSessionSystemUpdates,
   listOutstandingSessionSystemUpdatesForAttempt,
@@ -29,6 +28,7 @@ import {
   settleSessionIdleWithParentOutbox,
   type DbClient,
 } from "@opengeni/db";
+import { enqueueSessionTurnForTest } from "@opengeni/db/session-turn-fixtures";
 import type { ApiRouteDeps, SessionWorkflowClient } from "@opengeni/core";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
 import { MemoryEventBus } from "@opengeni/testing/fakes";
@@ -184,7 +184,7 @@ async function childAnswersIntoBusyParent(
 
 /** The parent sends the idle child another task, which the child claims. */
 async function nextChildTask(ws: Workspace, child: Attempt, prompt: string): Promise<Attempt> {
-  await enqueueSessionTurn(client.db, {
+  await enqueueSessionTurnForTest(client.db, {
     accountId: ws.accountId,
     workspaceId: ws.workspaceId,
     sessionId: child.sessionId,
@@ -896,7 +896,7 @@ describe("a result committed after the parent already read the answer", () => {
 
 describe("a held wait and a goal-owned child's continuation", () => {
   async function claimParentQuestion(ws: Workspace, parent: Attempt): Promise<Attempt> {
-    await enqueueSessionTurn(client.db, {
+    await enqueueSessionTurnForTest(client.db, {
       accountId: ws.accountId,
       workspaceId: ws.workspaceId,
       sessionId: parent.sessionId,
@@ -1366,7 +1366,7 @@ describe("a Codemode read whose output reached the model's history", () => {
 
     // A person asks for status; the turn reads the answer through a shell.
     await settleChildAnswer(ws, child, "Sprinkler basis checked: 23 items.");
-    await enqueueSessionTurn(client.db, {
+    await enqueueSessionTurnForTest(client.db, {
       accountId: ws.accountId,
       workspaceId: ws.workspaceId,
       sessionId: parent.sessionId,
