@@ -1,6 +1,10 @@
 import { describe, expect, test } from "bun:test";
 
-import { withoutProviderTracking, withoutProviderTrackingInText } from "../src/citation-urls";
+import {
+  ProviderTrackingStream,
+  withoutProviderTracking,
+  withoutProviderTrackingInText,
+} from "../src/citation-urls";
 
 describe("withoutProviderTracking", () => {
   test("removes the provider source and the search query the hosted search added", () => {
@@ -153,5 +157,50 @@ describe("withoutProviderTrackingInText", () => {
       "[a](https://example.com/a?x=1&utm_source=openai) https://example.com/b?utm_source=openai",
     );
     expect(withoutProviderTrackingInText(once)).toBe(once);
+  });
+});
+
+describe("ProviderTrackingStream", () => {
+  const texts = [
+    "See [the rules](https://www.example.org/permits/apply?utm_source=openai) and https://example.com/p?id=7&utm_source=chatgpt.com&hl=nb.",
+    "Sources:\n- https://example.com/a?_t_q=caf%C3%A9&utm_source=openai#top\n- `https://example.com/code?utm_source=openai`\n\n```\ncurl https://example.com/x?utm_source=openai\n```\nDone https://example.com/end?utm_source=openai",
+    "No links here, just text with a question? And more.",
+  ];
+
+  function streamed(fragments: readonly string[]): string {
+    const stream = new ProviderTrackingStream();
+    return fragments.map((fragment) => stream.push(fragment)).join("");
+  }
+
+  test("joined fragments are the cleaned text, wherever the text is split", () => {
+    for (const text of texts) {
+      const clean = withoutProviderTrackingInText(text);
+      // A link at the very end stays held until something ends it.
+      expect(clean.startsWith(streamed([...text]))).toBe(true);
+      expect(streamed([...text, " "])).toBe(`${clean} `);
+      for (let first = 0; first <= text.length; first += 1) {
+        for (let second = first; second <= text.length; second += 11) {
+          expect(
+            streamed([text.slice(0, first), text.slice(first, second), text.slice(second), "\n"]),
+          ).toBe(`${clean}\n`);
+        }
+      }
+    }
+  });
+
+  test("releases text at once and holds only the query of a link that has not ended", () => {
+    const stream = new ProviderTrackingStream();
+    expect(stream.push("Read https://example.com/guide")).toBe("Read https://example.com/guide");
+    expect(stream.push("?page=2&utm_sou")).toBe("");
+    expect(stream.push("rce=openai")).toBe("");
+    expect(stream.push(") next")).toBe("?page=2) next");
+    expect(stream.push(" and ?utm_source=openai")).toBe(" and ?utm_source=openai");
+  });
+
+  test("stops holding a query that never ends", () => {
+    const stream = new ProviderTrackingStream();
+    expect(stream.push("https://example.com/a?")).toBe("https://example.com/a");
+    const long = "x".repeat(3000);
+    expect(stream.push(long)).toBe(`?${long}`);
   });
 });

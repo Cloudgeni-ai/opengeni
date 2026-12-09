@@ -1003,7 +1003,7 @@ describe("App-safe session events", () => {
   };
   const envelopeKeys = ["id", "sessionId", "sequence", "occurredAt", "type", "turnId", "payload"];
 
-  test("an answer stored with web-search citation handles reaches a viewer without them", () => {
+  test("an answer stored with web-search citation handles and link tracking reaches a viewer without them", () => {
     // The bytes of a handle as a Codex model wrote it, from a stored answer.
     const handle = Buffer.from(
       "ee888063697465ee88827475726e32313132383373656172636830ee8881",
@@ -1013,9 +1013,15 @@ describe("App-safe session events", () => {
       ...base,
       sequence: 4,
       type: "agent.message.completed",
-      payload: { text: `It applies from 1 July. ${handle}`, messageId: "msg_1" },
+      payload: {
+        text: `It applies from 1 July. ${handle} See https://example.org/rules?utm_source=openai&id=4`,
+        messageId: "msg_1",
+      },
     });
-    expect(message?.payload).toEqual({ text: "It applies from 1 July.", messageId: "msg_1" });
+    expect(message?.payload).toEqual({
+      text: "It applies from 1 July. See https://example.org/rules?id=4",
+      messageId: "msg_1",
+    });
   });
 
   test("keeps message text and tool names, never tool arguments, outputs or internal ids", () => {

@@ -19,10 +19,8 @@
  * earlier model request must keep its bytes, and a Responses connection only
  * continues a response whose output comes back unchanged. Everything else is
  * Opengeni's own record of the message, so the handles leave it where it is
- * written: a session event's model-written text
- * ({@link withoutProviderCitationHandlesInEventPayload}) and the text a stream
- * delivers in fragments ({@link ProviderCitationHandleDeltaFilter}). Surfaces
- * that show an answer still remove them with
+ * written, together with the search's link tracking (`provider-answer-text`).
+ * Surfaces that show an answer still remove them with
  * {@link withoutProviderCitationHandles}, for events stored before that.
  * It is its own module so code that only cleans links does not load it.
  */
@@ -59,35 +57,6 @@ function removeHandles(text: string, atEnd: boolean): string {
   return (atEnd ? complete.replace(UNFINISHED_PROVIDER_CITATION_HANDLE, "") : complete)
     .replace(PROVIDER_CITATION_DELIMITER, "")
     .replace(BARE_PROVIDER_CITATION_HANDLE, "");
-}
-
-/** The model-written text fields of the session events that carry an answer. */
-const EVENT_TEXT_FIELDS: Readonly<Record<string, readonly string[]>> = {
-  "agent.message.completed": ["text"],
-  "turn.completed": ["output", "reply"],
-};
-
-/**
- * A session event's payload without citation handles in its model-written
- * text: a completed message's `text`, a completed turn's `output` and
- * `reply`. Every other event type and field, and a payload with nothing to
- * remove, comes back as the same object.
- */
-export function withoutProviderCitationHandlesInEventPayload<T>(type: string, payload: T): T {
-  const fields = EVENT_TEXT_FIELDS[type];
-  if (!fields || payload === null || typeof payload !== "object" || Array.isArray(payload))
-    return payload;
-  const source = payload as Record<string, unknown>;
-  let cleaned: Record<string, unknown> | null = null;
-  for (const field of fields) {
-    const value = source[field];
-    if (typeof value !== "string") continue;
-    const text = withoutProviderCitationHandles(value);
-    if (text === value) continue;
-    cleaned ??= { ...source };
-    cleaned[field] = text;
-  }
-  return (cleaned ?? payload) as T;
 }
 
 /**
@@ -129,47 +98,4 @@ function heldFrom(text: string): number {
       : text.length;
   while (start > 0 && /\s/u.test(text[start - 1]!)) start -= 1;
   return start;
-}
-
-type TextEvent = { type: string; payload?: unknown };
-
-/**
- * Removes citation handles from a stream's `agent.message.delta` events, one
- * {@link ProviderCitationHandleStream} per message. A delta whose text is
- * entirely held back is dropped; one with nothing to remove is kept as the
- * same object. A message's `agent.message.completed` ends its stream. Other
- * events pass through unchanged and in order.
- */
-export class ProviderCitationHandleDeltaFilter {
-  readonly #streams = new Map<string, ProviderCitationHandleStream>();
-
-  filter<T extends TextEvent>(events: readonly T[]): T[] {
-    const out: T[] = [];
-    for (const event of events) {
-      if (event.type === "agent.message.completed") {
-        this.#streams.delete(messageKey(event.payload));
-      } else if (event.type === "agent.message.delta") {
-        const payload = event.payload as { text?: unknown } | null | undefined;
-        if (typeof payload?.text === "string") {
-          const key = messageKey(payload);
-          let stream = this.#streams.get(key);
-          if (!stream) this.#streams.set(key, (stream = new ProviderCitationHandleStream()));
-          const text = stream.push(payload.text);
-          if (text !== payload.text) {
-            if (!text) continue;
-            out.push({ ...event, payload: { ...payload, text } } as T);
-            continue;
-          }
-        }
-      }
-      out.push(event);
-    }
-    return out;
-  }
-}
-
-function messageKey(payload: unknown): string {
-  const id =
-    payload && typeof payload === "object" ? (payload as { messageId?: unknown }).messageId : null;
-  return typeof id === "string" ? id : "";
 }

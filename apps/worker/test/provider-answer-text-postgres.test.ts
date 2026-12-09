@@ -19,17 +19,18 @@ import { createProductionAgentRuntime, type OpenGeniRuntime } from "@opengeni/ru
 import { createActivityTestHarness } from "../src/activities";
 
 // A model that searched the web can end sentences with the provider's private
-// citation handles. They name no page anyone can open. The session's events
-// (what every client, integration and export reads) carry the answer without
-// them, streamed or completed, while model history keeps the provider's exact
-// bytes. Real worker turn path, real PostgreSQL in the production RLS posture,
-// an offline streaming model.
+// citation handles, which name no page anyone can open, and cite links that
+// carry the search's tracking. The session's events (what every client,
+// integration and export reads) carry the answer without either, streamed or
+// completed, while model history keeps the provider's exact bytes. Real worker
+// turn path, real PostgreSQL in the production RLS posture, an offline
+// streaming model.
 setDefaultTimeout(120_000);
 let shared: RestrictedRuntimeTestDatabase;
 let app: ReturnType<typeof createDb>;
 beforeAll(async () => {
-  const acquired = await acquireRestrictedRuntimeTestDatabase("provider-citation-handles");
-  if (!acquired) throw new Error("Native PostgreSQL required for citation handle tests");
+  const acquired = await acquireRestrictedRuntimeTestDatabase("provider-answer-text");
+  if (!acquired) throw new Error("Native PostgreSQL required for provider answer text tests");
   shared = acquired;
   app = createDb(shared.appUrl, { searchPath: shared.schema });
 }, 600_000);
@@ -44,10 +45,11 @@ const HANDLE = Buffer.from(
   "hex",
 ).toString("utf8");
 const GROUPED = "\uE200cite\uE202turn3search1\uE202turn3view0\uE201";
-const ANSWER = `The permit is required from 1 July. ${HANDLE}\n\nApply before the work starts. ${GROUPED} That is all.`;
-const CLEAN = "The permit is required from 1 July.\n\nApply before the work starts. That is all.";
+const ANSWER = `The permit is required from 1 July. ${HANDLE}\n\nApply before the work starts: [form](https://www.example.org/permits/apply?lang=en&utm_source=openai). ${GROUPED} That is all.`;
+const CLEAN =
+  "The permit is required from 1 July.\n\nApply before the work starts: [form](https://www.example.org/permits/apply?lang=en). That is all.";
 
-/** Streams one answer in small fragments that split both handles. */
+/** Streams one answer in small fragments that split both handles and the link. */
 class StreamingAnswerModel implements Model {
   async getResponse(): Promise<ModelResponse> {
     throw new Error("streamed only");
@@ -97,7 +99,7 @@ function offlineRuntime(model: Model): OpenGeniRuntime {
   };
 }
 
-test("events carry the answer without citation handles; model history keeps them", async () => {
+test("events carry the answer without citation handles or link tracking; model history keeps them", async () => {
   const subjectId = `user:citation-handles:${crypto.randomUUID()}`;
   const access = await bootstrapWorkspace(app.db, {
     accountExternalSource: "citation-handles",
@@ -167,9 +169,11 @@ test("events carry the answer without citation handles; model history keeps them
     expect(text("agent.message.delta").join("")).toBe(CLEAN);
     expect(text("agent.message.completed")).toEqual([CLEAN]);
     const completed = events.find((event) => event.type === "turn.completed");
-    expect((completed?.payload as { output?: string }).output).toBe(CLEAN);
+    expect((completed?.payload as { output?: string } | undefined)?.output).toBe(CLEAN);
   }
-  expect(JSON.stringify(stored)).not.toMatch(/[\uE200-\uE202]|turn\d+(?:search|view)\d/u);
+  expect(JSON.stringify(stored)).not.toMatch(
+    /[\uE200-\uE202]|turn\d+(?:search|view)\d|utm_source/u,
+  );
 
   const history = await getActiveSessionHistoryItemsPaged(app.db, workspaceId, session.id);
   const answer = history
