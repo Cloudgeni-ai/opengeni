@@ -40,6 +40,8 @@ export type OrchestratorActivation<R> = {
   readonly active: R | undefined;
   /** Workspaces listed at the last check while the engine was not running. */
   listed(): ReadonlySet<string>;
+  /** The cutover marker existed at the last check. */
+  marker(): boolean;
   /**
    * The last successful check is older than ORCHESTRATOR_LIST_STALE_MS: a
    * move may have been missed.
@@ -47,7 +49,8 @@ export type OrchestratorActivation<R> = {
   stale(): boolean;
   /**
    * Whether Temporal peeks of the workspace's sessions need the
-   * database-only fence while the engine is not running: it is listed. A
+   * database-only fence while the engine is not running: the cutover marker
+   * exists (every workspace) or the workspace is listed. A
    * stale view is read again first (one read shared by every caller, no
    * registration); only a failed read fences every workspace.
    */
@@ -268,11 +271,12 @@ export async function startOrchestratorActivation<R extends { close(): Promise<v
       return active;
     },
     listed: () => listed,
+    marker: () => markerSeen,
     stale,
     fences: (workspaceId) => {
-      if (listed.has(workspaceId)) return true;
+      if (markerSeen || listed.has(workspaceId)) return true;
       if (!stale()) return false;
-      return reread().then((ok) => !ok || listed.has(workspaceId));
+      return reread().then((ok) => !ok || markerSeen || listed.has(workspaceId));
     },
     kick: () => {
       if (active && !activating && input.whileActive) void guarded(input.whileActive);

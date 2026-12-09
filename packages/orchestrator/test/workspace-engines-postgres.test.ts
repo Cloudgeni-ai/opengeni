@@ -20,6 +20,7 @@ import {
   listPostgresOwnedOrchestratorSessions,
   orchestratorCoordinatorStatus,
   orchestratorEngineActivation,
+  recordOrchestratorCutoverMarker,
   registerOrchestratorProcess,
   orchestratorWorkspaceWork,
   requestOrchestratorWorkspaceEngine,
@@ -367,6 +368,35 @@ describe("orchestrator workspace engines", () => {
     } finally {
       performance.now = now;
       await activation.close();
+      await clear();
+    }
+  });
+
+  test("a dormant process whose engine failed to start fences every workspace while the cutover marker exists", async () => {
+    if (!client) return;
+    await clear();
+    const db = client.db;
+    await recordOrchestratorCutoverMarker(db);
+    // The marker starts the engine at the first check; here it fails to start.
+    const activation = await startOrchestratorActivation({
+      db,
+      mode: "marker",
+      recheckMs: 50,
+      where: "this test",
+      open: async () => {
+        throw new Error("engine failed to start");
+      },
+    });
+    try {
+      const deadline = Date.now() + 5_000;
+      while (!activation.marker() && Date.now() < deadline) await Bun.sleep(20);
+      expect(activation.active).toBeUndefined();
+      expect(activation.listed().size).toBe(0);
+      // Not listed, still fenced: the marker covers every workspace.
+      expect(await activation.fences(crypto.randomUUID())).toBe(true);
+    } finally {
+      await activation.close();
+      await shared!.admin.unsafe(`delete from ${shared!.schema}.orchestrator_cutover_marker`);
       await clear();
     }
   });
