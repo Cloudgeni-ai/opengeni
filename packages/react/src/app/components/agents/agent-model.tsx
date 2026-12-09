@@ -11,7 +11,6 @@ import type { Agent, ReasoningEffort, UpdateAgentRequest } from "@opengeni/sdk";
 import { userErrorText } from "../../../ui/api-error";
 import { buttonVariants } from "../../../ui/button";
 import { DetailSection } from "../../../ui/detail-sheet";
-import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "../../../ui/tooltip";
 import { useAppContext } from "../../app-context";
 import { agentErrorCode } from "../../lib/agents";
 import { fittedReasoningEffort } from "../../lib/composer-agent-model";
@@ -81,6 +80,8 @@ export function AgentModel({
     : levelRow && fitted && agent.reasoningEffort && fitted !== agent.reasoningEffort
       ? `${levelRow.label} doesn't offer ${labelReasoningEffort(t, agent.reasoningEffort)}, so it uses ${labelReasoningEffort(t, fitted)}.`
       : "For its chats and automations, unless one chooses another.";
+  // Said in the description, not a tooltip, so phones show it too.
+  const shown = canEdit ? description : `${description} ${AGENT_MODEL_EDITORS_ONLY}`;
 
   const picker = (
     <ModelPicker
@@ -133,30 +134,9 @@ export function AgentModel({
   return (
     <DetailSection
       title="Model"
-      description={description}
+      description={shown}
       actionWidth="select"
-      action={
-        <div data-agent-model="">
-          {canEdit ? (
-            picker
-          ) : (
-            <TooltipProvider delayDuration={300}>
-              <Tooltip>
-                <TooltipTrigger asChild>
-                  {/* Disabled buttons get no pointer events; the span carries the reason. */}
-                  <span
-                    tabIndex={0}
-                    className="block rounded-[10px] outline-hidden focus-visible:ring-2 focus-visible:ring-ring/40"
-                  >
-                    {picker}
-                  </span>
-                </TooltipTrigger>
-                <TooltipContent side="top">{AGENT_MODEL_EDITORS_ONLY}</TooltipContent>
-              </Tooltip>
-            </TooltipProvider>
-          )}
-        </div>
-      }
+      action={<div data-agent-model="">{picker}</div>}
     />
   );
 }

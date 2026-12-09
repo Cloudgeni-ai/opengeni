@@ -541,7 +541,8 @@ function AgentModelField({
         onEffortChange={(next) => {
           const chosen = chosenModel.current;
           chosenModel.current = null;
-          onChange(chosen ?? model ?? (fallback || null), next);
+          // A level alone keeps following the workspace default's model.
+          onChange(chosen ?? model, next);
         }}
         onLatencyModeChange={() => {}}
       />

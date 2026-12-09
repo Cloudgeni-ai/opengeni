@@ -626,6 +626,10 @@ test("Model: read-only for someone who can't edit; a model the workspace dropped
   const row = container.querySelector<HTMLElement>("[data-agent-model]")!;
   expect(row.textContent).toContain("Gone");
   expect(row.closest("section")?.textContent).toContain("doesn't offer this model now");
+  // The reason is in the text, so phones show it too.
+  expect(row.closest("section")?.textContent).toContain(
+    "Only people who can edit this agent can change this.",
+  );
   expect(row.querySelector("button[aria-haspopup='dialog']")?.hasAttribute("disabled")).toBe(true);
 });
 
