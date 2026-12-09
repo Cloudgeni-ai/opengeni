@@ -56,20 +56,39 @@ export function LiveRecorderCard({
         : recorder.state === "starting"
           ? msg("native.meetings.meetingsList.starting")
           : msg("meetings.recorderPanel.recording2");
-  const note = recorder.error ? null : silent ? (
-    <Text style={{ ...fontStyle(theme), fontSize: 13, lineHeight: 18, color: c.danger }}>
-      {msg("native.meetings.meetingsList.noSoundIsReachingTheMicrophone")}
-    </Text>
-  ) : photo.note ? (
-    <Text style={{ ...fontStyle(theme), fontSize: 13, lineHeight: 18, color: c.fg }}>
-      {photo.note}
-    </Text>
-  ) : line || waiting > 0 ? (
-    <Text style={{ ...fontStyle(theme), fontSize: 13, lineHeight: 18, color: c["fg-muted"] }}>
-      {[line, waiting > 0 ? msg("native.meetings.photos.waiting", { count: waiting }) : ""]
-        .filter(Boolean)
-        .join(" ")}
-    </Text>
+  // The microphone warning and the photo line are separate facts, so both
+  // show: a photo taken while the microphone is silent still says it was
+  // added (or is waiting to upload). The general upload line gives way to
+  // the warning.
+  const progress =
+    photo.note ??
+    ([
+      silent ? "" : line,
+      waiting > 0 ? msg("native.meetings.photos.waiting", { count: waiting }) : "",
+    ]
+      .filter(Boolean)
+      .join(" ") ||
+      null);
+  const note = recorder.error ? null : silent || progress ? (
+    <View style={{ gap: 6 }}>
+      {silent ? (
+        <Text style={{ ...fontStyle(theme), fontSize: 13, lineHeight: 18, color: c.danger }}>
+          {msg("native.meetings.meetingsList.noSoundIsReachingTheMicrophone")}
+        </Text>
+      ) : null}
+      {progress ? (
+        <Text
+          style={{
+            ...fontStyle(theme),
+            fontSize: 13,
+            lineHeight: 18,
+            color: photo.note ? c.fg : c["fg-muted"],
+          }}
+        >
+          {progress}
+        </Text>
+      ) : null}
+    </View>
   ) : null;
 
   return (

@@ -570,6 +570,19 @@ export function useMeetingView({
                   </View>
                 ) : (
                   <View style={{ marginTop: 8 }}>
+                    {turns.length === 0 ? (
+                      <Text
+                        style={{
+                          ...fontStyle(theme),
+                          fontSize: 15,
+                          color: c["fg-muted"],
+                          marginTop: 12,
+                          marginBottom: 8,
+                        }}
+                      >
+                        {msg("meetings.detailPage.noSpeechWasFoundIn")}
+                      </Text>
+                    ) : null}
                     {interleaveAtMoments(interleaveUnrecordedMarks(turns, marks), imageEntries).map(
                       (item) =>
                         item.kind === "moment" ? (
