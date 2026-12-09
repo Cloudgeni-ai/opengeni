@@ -1,0 +1,48 @@
+name: Orchestrator fault injection (nightly)
+
+# The short fault-injection profile of the Postgres orchestrator
+# (test/fault-injection/README.md) on main with fresh random seeds. Report-only:
+# no gate requires it. CI runs the same profile with a fixed seed, and only for
+# changes to the orchestrator, its migrations or the harness. A failure prints
+# its seed and a replay command; the timelines are uploaded.
+on:
+  schedule:
+    - cron: "17 2 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: orchestrator-fault-injection-nightly
+  cancel-in-progress: false
+
+jobs:
+  fault-injection:
+    name: Postgres orchestrator fault injection (random seeds)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        run: [1, 2, 3]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version-file: .bun-version
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+      - name: Run the short fault-injection profile
+        run: bun test/fault-injection/run.ts --profile short --services compose --run-dir fault-runs
+      - name: Upload fault-injection timeline and violations
+        if: ${{ failure() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: orchestrator-fault-injection-nightly-${{ matrix.run }}
+          path: fault-runs
+          if-no-files-found: ignore
+          retention-days: 14

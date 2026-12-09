@@ -38,6 +38,12 @@ export type ImpactPlan = {
   e2eTests: string[];
   browserAcceptanceLanes: BrowserAcceptanceLane[];
   artifactRuntimeRequired: boolean;
+  /**
+   * The Postgres orchestrator fault-injection lane runs (and blocks) only for
+   * a change to the orchestrator, its migrations or the harness, or when the
+   * changed-file set is unknown.
+   */
+  faultInjectionRequired: boolean;
   buildPackages: string[];
   exampleBuildProjects: string[];
   guards: string[];
@@ -55,6 +61,7 @@ export function impactPlanConsoleSummary(plan: ImpactPlan, outputPath: string): 
     `e2e=${plan.e2eTests.length}`,
     `browser=${plan.browserAcceptanceLanes.length}`,
     `artifactRuntime=${plan.artifactRuntimeRequired}`,
+    `faultInjection=${plan.faultInjectionRequired}`,
     `build=${plan.buildPackages.length}`,
     `examples=${plan.exampleBuildProjects.length}`,
     `guards=${plan.guards.length}`,
@@ -103,6 +110,13 @@ const PUBLIC_API_WORKSPACES = new Set([
   "@opengeni/sdk",
 ]);
 const MIGRATION_FENCES = [/^packages\/db\/drizzle\//, /^packages\/db\/src\/migrate\.ts$/];
+/** Paths whose change runs the blocking fault-injection lane (test/fault-injection). */
+const ORCHESTRATOR_FAULT_INJECTION_PATHS = [
+  /^packages\/orchestrator\//,
+  /^apps\/[^/]+\/src\/orchestrator\//,
+  /^packages\/db\/drizzle\/\d+_[^/]*orchestrat[^/]*\.sql$/,
+  /^test\/fault-injection\//,
+];
 const DOC_PATTERN = /^(?:docs\/.+\.mdx?|[^/]+\.md|\.changeset\/[^/]+\.md)$/;
 
 export const TEMPORAL_WORKFLOW_INTEGRATION_TESTS = [
@@ -837,6 +851,13 @@ function matchesAny(path: string, patterns: readonly RegExp[]): boolean {
   return patterns.some((pattern) => pattern.test(path));
 }
 
+function faultInjectionRequired(changedFiles: readonly string[]): boolean {
+  return (
+    changedFiles.length === 0 ||
+    changedFiles.some((path) => matchesAny(path, ORCHESTRATOR_FAULT_INJECTION_PATHS))
+  );
+}
+
 function exampleBuildProjects(
   graph: WorkspaceGraph,
   selected: (pkg: WorkspaceGraph["packages"][number]) => boolean = () => true,
@@ -871,6 +892,7 @@ function fullPlan(
     e2eTests: tests.e2e,
     browserAcceptanceLanes: ["accounts", "interaction", "knowledge", "onboarding", "workbench"],
     artifactRuntimeRequired: true,
+    faultInjectionRequired: faultInjectionRequired(changedFiles),
     buildPackages: graph.packages
       .filter((pkg) => isPublishedPackageName(pkg.name) && pkg.packageJson.private !== true)
       .filter((pkg) => !ignoredBuildPackages.has(pkg.name))
@@ -983,6 +1005,7 @@ export function createImpactPlan(
       e2eTests: [],
       browserAcceptanceLanes: [],
       artifactRuntimeRequired: false,
+      faultInjectionRequired: false,
       buildPackages: [],
       exampleBuildProjects: [],
       // The subscription contract is a document, so a docs-only change to it
@@ -1168,6 +1191,7 @@ export function createImpactPlan(
     e2eTests: rootTests(tests.e2e),
     browserAcceptanceLanes: selectedBrowserAcceptanceLanes(graph, affected, changedTests),
     artifactRuntimeRequired: focusedArtifactRuntimeRequired(graph, changedFiles),
+    faultInjectionRequired: faultInjectionRequired(changedFiles),
     buildPackages,
     exampleBuildProjects: examples,
     guards,
@@ -1215,7 +1239,7 @@ export function gitChangedFiles(base: string, head: string): string[] {
 
 function usage(): never {
   throw new Error(
-    "usage: bun scripts/ci/impact.ts [--base <sha> --head <sha> | --files <path> | --full] [--output <json>]",
+    "usage: bun scripts/ci/impact.ts [--base <sha> --head <sha> | --files <path>] [--full] [--output <json>]",
   );
 }
 

@@ -35,10 +35,13 @@ else
 (if $e2e == 0 then ."e2e-shards".result == "skipped" else ."e2e-shards".result == "success" end) and
 (if $artifactRuntime then ."artifact-runtime".result == "success" else ."artifact-runtime".result == "skipped" end) and
 (if $build == 0 then ."package-contracts".result == "skipped" else ."package-contracts".result == "success" end) and
-# The Postgres orchestrator fault-injection lane runs on every non-docs run.
+# The Postgres orchestrator fault-injection lane runs when the plan selects it
+# ($faultInjection; omitted by old callers: every non-docs run). The image
+# gate does not wait for it, so it has no result there.
 ((has("orchestrator-fault-injection") | not) or
- (if $mode == "docs" then ."orchestrator-fault-injection".result == "skipped"
-  else ."orchestrator-fault-injection".result == "success" end)) and
+ (if (if $ARGS.named | has("faultInjection") then $ARGS.named.faultInjection else $mode != "docs" end)
+  then ."orchestrator-fault-injection".result == "success"
+  else ."orchestrator-fault-injection".result == "skipped" end)) and
 (if $mode == "docs" and ($bakeImages | not) then
    ."test-suite".result == "skipped" and
    ."browser-acceptance".result == "skipped" and

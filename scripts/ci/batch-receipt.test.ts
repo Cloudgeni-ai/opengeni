@@ -666,7 +666,8 @@ describe("ci.yml records the batch result", () => {
   test("a batch run plans the full suite and builds every image without pushing", () => {
     const planStep = ci.jobs.plan.steps.find((s: any) => s.id === "plan");
     expect(planStep.run).toMatch(
-      /refs\/heads\/batch\/\* \]\]; then\n(?:\s*#.*\n)*\s*bun scripts\/ci\/impact\.ts --full --output impact-plan\.json/,
+      // Full; the changed files (against main) select only the fault-injection lane.
+      /refs\/heads\/batch\/\* \]\]; then\n(?:\s*#.*\n)*\s*bun scripts\/ci\/impact\.ts --full --base refs\/remotes\/origin\/main --head "\$GITHUB_SHA" --output impact-plan\.json/,
     );
     expect(planStep.run).toContain('[[ "$GITHUB_REF" == refs/heads/batch/* ]]; }; then');
     for (const name of Object.keys(ci.jobs).filter((job) => job.endsWith("-image"))) {

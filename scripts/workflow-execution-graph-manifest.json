@@ -46,7 +46,7 @@
     },
     {
       "path": ".github/workflows/ci.yml",
-      "sha256": "b86d034827bfe03e443b261ce1f1e125e7ccd6fdcfc575bdaf7c416fcc1940b6"
+      "sha256": "0fa17a4285e12a25b516dacac689976e9332f440479a7e7980fb7320235c8b76"
     },
     {
       "path": ".github/workflows/compact-session-view.yml",
@@ -89,12 +89,16 @@
       "sha256": "ec011c2b75f39230a2c0b3b3378a8c675a76a59f82fa5ec872ff8b534f1d6f51"
     },
     {
+      "path": ".github/workflows/orchestrator-fault-injection-nightly.yml",
+      "sha256": "6250bf97ad4b26cfaf9b81a180a3a673de2fbf6d4604ffb35c5915d42575286a"
+    },
+    {
       "path": ".github/workflows/pr-ci-superseded.yml",
       "sha256": "89b35f88bb99976eccbd38ffcee341a141546ae912b9be335bcaf48dee123318"
     },
     {
       "path": ".github/workflows/pr-ci.yml",
-      "sha256": "0bccfeffe18f983ea6c30a8a07ba1e23e0bbdff89fa9775465aa62c334f78dc5"
+      "sha256": "d140c391c4d8e338dd338db469532ce520ea4f7b4c87ec4a9758bd8f15a278de"
     },
     {
       "path": ".github/workflows/production-pr-heads.yml",
@@ -1123,7 +1127,7 @@
       "workflow": ".github/workflows/ci.yml",
       "job": "plan",
       "step": "Build fail-closed impact plan",
-      "sha256": "53096579de0c2091f7c2c7ce6a508e42244c9a6ff2288bab63e22699839bde7c"
+      "sha256": "35a42403ab27cb83e7bbea0752ac44833416fd0ec57fc9641e4c1b0f822e49a3"
     },
     {
       "workflow": ".github/workflows/ci.yml",
@@ -1135,7 +1139,7 @@
       "workflow": ".github/workflows/ci.yml",
       "job": "release-image-validation",
       "step": "Require every non-image CI lane",
-      "sha256": "b0cc0dbc591f57b81c04a923b0a62ab12e59283acbe22e6c75c97000a4052e22"
+      "sha256": "525a6e673a6f6e874838a1bd1c876ba2fc7ffd6445fae59abff57a4752bdd7a2"
     },
     {
       "workflow": ".github/workflows/ci.yml",
@@ -1189,7 +1193,7 @@
       "workflow": ".github/workflows/ci.yml",
       "job": "test",
       "step": "Require every split CI lane",
-      "sha256": "aed0b05bb1764cf3c4a20e9b056211f13f3772b254f059b7a69ed2a594f1716d"
+      "sha256": "c0cc21103b94e30d58613c8c02c10e5bfae1848129f41b4b050ec95b8d70c76f"
     },
     {
       "workflow": ".github/workflows/ci.yml",
@@ -1600,6 +1604,18 @@
       "sha256": "2f3cbebfa070c23adcaf5e3225846728d14008e1c2f007e5863805be2f78241c"
     },
     {
+      "workflow": ".github/workflows/orchestrator-fault-injection-nightly.yml",
+      "job": "fault-injection",
+      "step": "Install dependencies",
+      "sha256": "18f4d691d7c0acc34996ab2508518b1d4e9aaad7d8caa50510abc2ef84769f43"
+    },
+    {
+      "workflow": ".github/workflows/orchestrator-fault-injection-nightly.yml",
+      "job": "fault-injection",
+      "step": "Run the short fault-injection profile",
+      "sha256": "fbece4c333863c063d2e3103f89f97f3ed737a2a6b017630c4decff239b21100"
+    },
+    {
       "workflow": ".github/workflows/pr-ci-superseded.yml",
       "job": "superseded",
       "step": "Cancel only superseded PR heads",
@@ -1663,13 +1679,13 @@
       "workflow": ".github/workflows/pr-ci.yml",
       "job": "plan",
       "step": "Plan all affected files",
-      "sha256": "1c6ea60f258f0ae71d6187cca8f635057c95b0f1fcfd6ae50af9855da9e2a694"
+      "sha256": "18ce54d8a271629ebcacac29bbc0e0b1631f859620761000289a21f449ca4084"
     },
     {
       "workflow": ".github/workflows/pr-ci.yml",
       "job": "ready",
       "step": "Require all selected hosted work",
-      "sha256": "7638475dc4bfd1993a70703dfabdd8c0f501f7efc2102fb0e51ec0d9bc13db82"
+      "sha256": "af8d0ca9844a2ae7986f88b7519f9015f7baf0b855198f1fedc5cde75b1adaee"
     },
     {
       "workflow": ".github/workflows/production-pr-heads.yml",

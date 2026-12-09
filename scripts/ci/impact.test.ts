@@ -1322,6 +1322,7 @@ function requiredResult(
     bakeImages?: boolean;
     preImage?: boolean;
     attested?: boolean | undefined;
+    faultInjection?: boolean;
   },
 ): boolean {
   const result = spawnSync(
@@ -1365,6 +1366,9 @@ function requiredResult(
       ...(options.attested === undefined
         ? []
         : ["--argjson", "attested", String(options.attested)]),
+      ...(options.faultInjection === undefined
+        ? []
+        : ["--argjson", "faultInjection", String(options.faultInjection)]),
       "-f",
       "scripts/ci/required-results.jq",
     ],
@@ -1372,6 +1376,79 @@ function requiredResult(
   );
   return result.status === 0;
 }
+
+describe("orchestrator fault-injection selection", () => {
+  test("only orchestrator, orchestrator migration and harness changes (or an unknown set) require it", () => {
+    for (const path of [
+      "packages/orchestrator/src/sessions/coordinator.ts",
+      "apps/worker/src/orchestrator/runtime.ts",
+      "apps/api/src/orchestrator/workflow-client.ts",
+      "packages/db/drizzle/1895_orchestrator_sessions.sql",
+      "packages/db/drizzle/1897_scheduled_task_orchestration.sql",
+      "test/fault-injection/run.ts",
+    ])
+      expect(createImpactPlan([path]).faultInjectionRequired).toBe(true);
+    for (const path of [
+      "packages/browserd/src/index.ts",
+      "apps/web/src/main.tsx",
+      "docs/postgres-orchestrator.md",
+      // A global fence makes the plan full, but not the fault-injection lane.
+      "bun.lock",
+    ])
+      expect(createImpactPlan([path]).faultInjectionRequired).toBe(false);
+    // A batch or main push: full plan, selected by its changed files.
+    expect(
+      createImpactPlan(["apps/web/src/main.tsx"], { forceFull: true }).faultInjectionRequired,
+    ).toBe(false);
+    expect(
+      createImpactPlan(["packages/orchestrator/src/index.ts"], { forceFull: true })
+        .faultInjectionRequired,
+    ).toBe(true);
+    // No trustworthy change set fails closed.
+    expect(createImpactPlan([], { forceFull: true }).faultInjectionRequired).toBe(true);
+  });
+
+  test("required-results requires the lane only when selected", () => {
+    const lanes = {
+      plan: { result: "success" },
+      "source-contracts": { result: "success" },
+      "unit-shards": { result: "success" },
+      "integration-shards": { result: "success" },
+      "integration-shards-postgres-orchestrator": { result: "success" },
+      "e2e-shards": { result: "success" },
+      "artifact-runtime": { result: "skipped" },
+      "test-suite": { result: "success" },
+      "browser-acceptance": { result: "skipped" },
+      "browserd-real-e2e": { result: "skipped" },
+      "package-contracts": { result: "skipped" },
+      deployment: { result: "success" },
+      images: { result: "skipped" },
+    };
+    const options = {
+      event: "pull_request" as const,
+      mode: "focused" as const,
+      unit: 1,
+      integration: 1,
+      e2e: 1,
+      browser: 0,
+      browserdRealE2e: false,
+      artifactRuntime: false,
+      build: 0,
+      bakeImages: false,
+    };
+    const skipped = { ...lanes, "orchestrator-fault-injection": { result: "skipped" } };
+    const passed = { ...lanes, "orchestrator-fault-injection": { result: "success" } };
+    const failed = { ...lanes, "orchestrator-fault-injection": { result: "failure" } };
+    expect(requiredResult(skipped, { ...options, faultInjection: false })).toBe(true);
+    expect(requiredResult(passed, { ...options, faultInjection: false })).toBe(false);
+    expect(requiredResult(passed, { ...options, faultInjection: true })).toBe(true);
+    expect(requiredResult(skipped, { ...options, faultInjection: true })).toBe(false);
+    expect(requiredResult(failed, { ...options, faultInjection: true })).toBe(false);
+    // An old caller without the argument keeps the every-non-docs rule.
+    expect(requiredResult(passed, options)).toBe(true);
+    expect(requiredResult(skipped, options)).toBe(false);
+  });
+});
 
 describe("workflow fail-closed contracts", () => {
   test("required-results accepts exact selected/skipped topology and rejects missing success", () => {

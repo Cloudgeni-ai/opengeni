@@ -155,12 +155,17 @@ Short (CI, about 10 minutes; the integration suites' compose services):
 bun test/fault-injection/run.ts --profile short --services compose
 ```
 
-CI runs exactly this, seeded with the run id, as a blocking job in both
-lanes: `orchestrator-fault-injection` in Batch CI (`ci.yml`, required by
-the `test` and `release-image-validation` aggregates) and `fault-injection`
-in PR CI (`pr-ci.yml`, required by the `PR CI` aggregate whenever the PR
-has impacted real-service tests). On failure the run directory is uploaded
-as an artifact.
+CI runs exactly this with the fixed seed `--seed 1`, blocking, only for a
+change to the orchestrator, its migrations or this harness
+(`faultInjectionRequired` in `scripts/ci/impact.ts`: `packages/orchestrator`,
+`apps/*/src/orchestrator`, `packages/db/drizzle/*orchestrat*.sql`,
+`test/fault-injection`, or an unknown change set):
+`orchestrator-fault-injection` in Batch CI (`ci.yml`, required by the final
+`test` aggregate; the image gate does not wait for it) and `fault-injection`
+in PR CI (`pr-ci.yml`, required by the `PR CI` aggregate). Random seeds run
+nightly on main, report-only
+(`.github/workflows/orchestrator-fault-injection-nightly.yml`). On failure
+the run directory is uploaded as an artifact.
 
 Long, against services you run (the dev VM uses `fault-pg` on PG17,
 `fault-nats` and `fault-temporal`):

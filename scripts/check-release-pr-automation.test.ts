@@ -5824,6 +5824,7 @@ describe("workflow contracts", () => {
           browserd_real_e2e: "true",
           build_count: "1",
           artifact_runtime_required: "true",
+          fault_injection: "true",
           bake_images: "true",
         },
       },
@@ -5919,8 +5920,11 @@ describe("workflow contracts", () => {
     // checks, and on nothing that depends on an image (no cycle through the
     // final aggregates).
     // The aggregate's batch-receipt need only skips an intermediate batch member.
+    // The orchestrator fault-injection lane gates the final aggregate only,
+    // never the image build (scripts/ci/github-pr-ci-workflow.test.ts).
     const nonImageLanes = (ci.jobs.test.needs as string[]).filter(
-      (need) => need !== "images" && need !== "batch-receipt",
+      (need) =>
+        need !== "images" && need !== "batch-receipt" && need !== "orchestrator-fault-injection",
     );
     expect(gate.needs).toEqual(["automation-admission", ...nonImageLanes]);
     const dependsOnImage = (job: string, seen = new Set<string>()): boolean => {
@@ -6812,6 +6816,7 @@ describe("workflow contracts", () => {
       BROWSER_LANE_COUNT: "${{ needs.plan.outputs.browser_lane_count }}",
       BROWSERD_REAL_E2E: "${{ needs.plan.outputs.browserd_real_e2e }}",
       ARTIFACT_RUNTIME_REQUIRED: "${{ needs.plan.outputs.artifact_runtime_required }}",
+      FAULT_INJECTION_REQUIRED: "${{ needs.plan.outputs.fault_injection }}",
       BAKE_IMAGES: "${{ needs.plan.outputs.bake_images }}",
       BUILD_COUNT: "${{ needs.plan.outputs.build_count }}",
       // Boolean JSON for jq; only a bound exact-tree batch receipt is true.

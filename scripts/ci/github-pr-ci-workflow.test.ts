@@ -94,7 +94,7 @@ test("required aggregate covers docs and every selected job at exact head", () =
     'if [ "$E2E_COUNT" = 0 ]; then test "$E2E" = skipped; else test "$E2E" = success; fi',
     'if [ "$BROWSER_LANE_COUNT" = 0 ]; then test "$BROWSER" = skipped; else test "$BROWSER" = success; fi',
     'if [ "$INTEGRATION_COUNT" = 0 ]; then test "$POSTGRES_ORCHESTRATOR" = skipped; else test "$POSTGRES_ORCHESTRATOR" = success; fi',
-    'if [ "$INTEGRATION_COUNT" = 0 ]; then test "$FAULT_INJECTION" = skipped; else test "$FAULT_INJECTION" = success; fi',
+    'if [ "$FAULT_INJECTION_SELECTED" = true ]; then test "$FAULT_INJECTION" = success; else test "$FAULT_INJECTION" = skipped; fi',
     'if [ "$AGENT_SELECTED" = true ]; then test "$AGENT" = success; else test "$AGENT" = skipped; fi',
   ])
     expect(aggregate).toContain(required);
@@ -284,7 +284,7 @@ test("the Postgres orchestrator real-service shards block PR CI, Batch and main"
   }
 });
 
-test("the short fault-injection profile blocks PR CI, Batch and main", () => {
+test("the short fault-injection profile blocks only orchestrator changes, with a fixed seed", () => {
   const pr = workflow("pr-ci");
   const ci = workflow("ci");
   for (const job of [pr.jobs["fault-injection"], ci.jobs["orchestrator-fault-injection"]]) {
@@ -293,12 +293,31 @@ test("the short fault-injection profile blocks PR CI, Batch and main", () => {
       .run as string;
     expect(run).toContain("--profile short");
     expect(run).toContain("--services compose");
+    // A fixed seed: a failure replays and blames the change, not the draw.
+    expect(run).toMatch(/--seed \d+ /);
   }
-  // PR CI runs it with the impacted real-service tests, like the shards.
-  expect(pr.jobs["fault-injection"].if).toBe(pr.jobs["postgres-orchestrator"].if);
+  // Selected by the impact plan's faultInjectionRequired, not by every run.
+  expect(pr.jobs["fault-injection"].if).toBe("${{ needs.plan.outputs.fault_injection == 'true' }}");
+  expect(ci.jobs["orchestrator-fault-injection"].if).toContain(
+    "needs.plan.outputs.fault_injection == 'true'",
+  );
   expect(pr.jobs["fault-injection"].steps[0].with.ref).toBe("${{ needs.plan.outputs.head }}");
-  for (const aggregate of ["test", "release-image-validation"])
-    expect(ci.jobs[aggregate].needs).toContain("orchestrator-fault-injection");
+  // The final aggregate requires it when selected; the image gate never waits for it.
+  expect(ci.jobs.test.needs).toContain("orchestrator-fault-injection");
+  expect(ci.jobs["release-image-validation"].needs).not.toContain("orchestrator-fault-injection");
+  for (const aggregate of ["test", "release-image-validation"]) {
+    const run = ci.jobs[aggregate].steps.find((s: any) =>
+      (s.run ?? "").includes("required-results.jq"),
+    ).run as string;
+    expect(run).toContain('--argjson faultInjection "$FAULT_INJECTION_REQUIRED"');
+  }
+  // Random seeds run nightly and gate nothing.
+  const nightly = workflow("orchestrator-fault-injection-nightly");
+  expect(Object.keys(nightly.on).sort()).toEqual(["schedule", "workflow_dispatch"]);
+  const nightlyRun = nightly.jobs["fault-injection"].steps.find((s: any) =>
+    (s.run ?? "").includes("test/fault-injection/run.ts"),
+  ).run as string;
+  expect(nightlyRun).not.toContain("--seed");
 });
 
 test("write-capable supersession handler executes trusted base only on a new PR push", () => {
