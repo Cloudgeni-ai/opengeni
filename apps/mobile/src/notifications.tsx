@@ -176,7 +176,7 @@ async function actOnNotification(
   return true;
 }
 
-/** Keeps the app's dismissals from taking a newer alert under the same tag. */
+/** Keeps the app's dismissals from taking a newer alert under the same identifier. */
 const deliveries = deliveryGate();
 
 /**
@@ -214,8 +214,9 @@ export async function syncInboxBadge(
   if (closed.length === 0) return;
   for (const identifier of closed) {
     // A newer alert can have replaced it under the same identifier (a
-    // schedule's tag) meanwhile: checked right before each, and one arriving
-    // during the dismissal waits for it in the handler, so a newer one stays.
+    // schedule's iOS collapse id) meanwhile: checked right before each, and
+    // one arriving during the dismissal waits for it in the handler, so a
+    // newer one stays.
     await deliveries.dismiss(
       identifier,
       readStartedAt,

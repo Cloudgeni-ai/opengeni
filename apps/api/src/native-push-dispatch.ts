@@ -304,7 +304,7 @@ function nativeCallRing(payload: ClaimedNativePushDelivery["payload"]) {
 export type NativeFcmMessage = {
   token: string;
   android: { priority: "HIGH"; collapse_key?: string | undefined; ttl?: string };
-  data: { title?: string; message?: string; body?: string; tag?: string; opengeniCall?: string };
+  data: { title?: string; message?: string; body?: string; opengeniCall?: string };
 };
 
 export function nativeFcmMessage(
@@ -347,9 +347,9 @@ export function nativeFcmMessage(
       title: alert.title,
       message: [alert.subtitle, alert.body].filter(Boolean).join("\n") || alert.title,
       body: JSON.stringify(nativePushData(delivery.payload)),
-      // The app shows data messages itself and keys each by `tag`: a thread's
-      // next note replaces its notification, as the collapse id does on iOS.
-      ...(!ring && delivery.payload.collapseKey ? { tag: delivery.payload.collapseKey } : {}),
+      // No `tag`: each alert keeps its own identifier (the message id), so the
+      // app can dismiss exactly one delivery. It clears a thread's older
+      // alerts itself once a newer one is shown (`thread` in the data).
       ...(ring
         ? { opengeniCall: JSON.stringify({ type: "ring", ...nativeCallRing(delivery.payload) }) }
         : {}),

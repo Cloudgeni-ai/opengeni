@@ -302,11 +302,11 @@ describe("native push presentation", () => {
     expect(nativeApnsGrouping({ ...schedule, sessionId: crypto.randomUUID() })).toEqual(
       nativeApnsGrouping(schedule),
     );
-    // Android: the same, queued (collapse key) and shown (the app keys it by tag).
+    // Android: queued under one collapse key; each alert keeps its own
+    // identifier, so the app dismisses exactly one delivery.
     const android = nativeFcmMessage({ token: "fcm-token-123", payload: schedule });
     expect(android.android.collapse_key).toBe("schedule:task-1");
-    expect(android.data.tag).toBe("schedule:task-1");
-    expect(nativeFcmMessage({ token: "fcm-token-123", payload: base }).data.tag).toBeUndefined();
+    expect("tag" in android.data).toBe(false);
     // The app learns the thread, so a silent repeat doesn't clear the alert.
     expect(nativePushData(schedule).thread).toBe("schedule:task-1");
     expect(JSON.parse(android.data.body!).thread).toBe("schedule:task-1");

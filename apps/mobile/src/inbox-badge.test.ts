@@ -208,3 +208,67 @@ test("an identifier the handler saw since the read began is left to the next rea
   ).toBe(true);
   expect(dismissed).toBe(true);
 });
+
+test("a thread's older alert goes once a newer one of its thread is shown, each by its own identifier", () => {
+  const open = { ...item("run-b", "notification"), thread: { key: "schedule:t" } } as InboxEntry;
+  const alert = (identifier: string, date: number, sessionId: string, subjectId = "user:a") => ({
+    identifier,
+    date,
+    data: { sessionId, subjectId, rule: "agent", thread: "schedule:t" },
+  });
+  const delivered = [
+    alert("message-1", 1_000, "run-a"),
+    alert("message-2", 1_500, "run-b"),
+    // Another signed-in account's alert of the same thread is its own.
+    alert("message-3", 500, "run-a", "user:b"),
+  ];
+  // The thread is open, so only the older alert goes; the newest stands for it.
+  expect(closedNotifications(delivered, [open], "user:a", 2_000)).toEqual(["message-1"]);
+  // A newer alert the read can't judge yet still replaces the older one.
+  expect(
+    closedNotifications(
+      [alert("message-1", 1_000, "run-a"), alert("message-4", 2_500, "run-c")],
+      [open],
+      "user:a",
+      2_000,
+    ),
+  ).toEqual(["message-1"]);
+});
+
+test("a second cleanup of an identifier leaves it to the dismissal in flight", async () => {
+  const gate = deliveryGate(() => 1_000);
+  const events: string[] = [];
+  let finish!: () => void;
+  const first = gate.dismiss(
+    "schedule:t",
+    2_000,
+    async () => true,
+    () =>
+      new Promise<void>((resolve) => {
+        events.push("first dismissing");
+        finish = () => {
+          events.push("first dismissed");
+          resolve();
+        };
+      }),
+  );
+  await Bun.sleep(0);
+  // A second read's cleanup of the same identifier, while the first's
+  // native dismissal is still running, does nothing.
+  expect(
+    await gate.dismiss(
+      "schedule:t",
+      2_000,
+      async () => true,
+      async () => {
+        events.push("second dismissed");
+      },
+    ),
+  ).toBe(false);
+  // A delivery arriving now waits for the first dismissal to finish.
+  const shown = gate.received("schedule:t").then(() => events.push("shown"));
+  await Bun.sleep(0);
+  finish();
+  await Promise.all([first, shown]);
+  expect(events).toEqual(["first dismissing", "first dismissed", "shown"]);
+});

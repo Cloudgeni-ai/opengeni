@@ -1,10 +1,10 @@
 import type { InboxEntry } from "@opengeni/sdk";
 
 /**
- * One tap on one delivered notification. A schedule's alerts share their
- * identifier on Android (its thread is the notification's tag, so each run's
- * alert replaces the last in the tray), so the delivery time tells a later
- * run's alert from a replay of an earlier tap.
+ * One tap on one delivered notification. A schedule's alerts can share their
+ * identifier (its thread is the collapse id on iOS, and older servers tag
+ * Android alerts by it), so the delivery time tells a later run's alert from
+ * a replay of an earlier tap.
  */
 export function notificationTapKey(tap: {
   identifier: string;
@@ -73,7 +73,8 @@ export function deliveryGate(now: () => number = Date.now, maxWaitMs = 1_000) {
       stillClosed: () => Promise<boolean>,
       dismiss: (identifier: string) => Promise<void>,
     ): Promise<boolean> {
-      if (seenSince(identifier, since)) return false;
+      // One dismissal per identifier at a time: another in flight owns it.
+      if (dismissing.has(identifier) || seenSince(identifier, since)) return false;
       let done!: () => void;
       const gate = new Promise<void>((resolve) => {
         done = resolve;
@@ -84,7 +85,7 @@ export function deliveryGate(now: () => number = Date.now, maxWaitMs = 1_000) {
         await dismiss(identifier);
         return true;
       } finally {
-        if (dismissing.get(identifier) === gate) dismissing.delete(identifier);
+        dismissing.delete(identifier);
         done();
       }
     },
@@ -96,9 +97,11 @@ export function deliveryGate(now: () => number = Date.now, maxWaitMs = 1_000) {
  * open: answered, decided or withdrawn here or anywhere else. Another signed-in
  * account's notifications stay; its inbox isn't the one that was read. A
  * schedule's alert stays while its thread has an open note: a repeat that
- * replaced its note sends no push of its own. Only a notification the phone
- * got before the inbox read was sent can be judged by it: a later one may be
- * for a note the read doesn't list yet, so it waits for the next read.
+ * replaced its note sends no push of its own, and goes once a newer alert of
+ * its thread is shown (each Android alert has its own identifier, so the app
+ * replaces them itself). Only a notification the phone got before the inbox
+ * read was sent can be judged by it: a later one may be for a note the read
+ * doesn't list yet, so it waits for the next read.
  */
 export function closedNotifications(
   delivered: readonly DeliveredNotification[],
@@ -111,6 +114,20 @@ export function closedNotifications(
     if (!(date < readStartedAt)) continue;
     if (!data?.sessionId) continue;
     if (data.subjectId && activeSubjectId && data.subjectId !== activeSubjectId) continue;
+    const thread = data.thread;
+    const replaced =
+      thread !== undefined &&
+      delivered.some(
+        (other) =>
+          other.identifier !== identifier &&
+          other.data?.thread === thread &&
+          other.data?.subjectId === data.subjectId &&
+          other.date > date,
+      );
+    if (replaced) {
+      closed.push(identifier);
+      continue;
+    }
     const kinds =
       data.rule === "needs_input"
         ? ["question", "approval", "goal_paused"]
