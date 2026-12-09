@@ -1,7 +1,7 @@
 /* ----------------------------------------------------------------------------
-   <ModelPicker> + ChatComposer's opt-in `models` prop: the provider-grouped
-   dropdown, its controlled value/onChange, and the composer footer wiring that
-   stays backward-compatible when `models` is absent.
+   <ModelPicker> (the select still exported for embedders): its provider-grouped
+   dropdown and controlled value/onChange. ChatComposer's opt-in `models` prop
+   renders the app's model picker, and nothing when `models` is absent.
    -------------------------------------------------------------------------- */
 import { afterEach, describe, expect, test } from "bun:test";
 import { act } from "react";
@@ -238,12 +238,17 @@ describe("ModelPicker", () => {
 });
 
 describe("ChatComposer model picker", () => {
+  const trigger = (container: HTMLElement) =>
+    container.querySelector<HTMLButtonElement>(
+      'button.og-model-policy-trigger[aria-label="Model"]',
+    );
+
   test("with no models prop, no picker renders (backward compatible)", async () => {
     const container = await mount(<ChatComposer composer={makeComposer()} />);
-    expect(picker(container)).toBeNull();
+    expect(trigger(container)).toBeNull();
   });
 
-  test("renders the picker in the footer when models is present", async () => {
+  test("renders the app's model picker in the footer, model only", async () => {
     const container = await mount(
       <ChatComposer
         composer={makeComposer()}
@@ -252,25 +257,26 @@ describe("ChatComposer model picker", () => {
         onSelectModel={() => {}}
       />,
     );
-    expect(picker(container)).toBeTruthy();
-    expect(picker(container)!.value).toBe("gpt-5.6-sol");
+    // One model picker everywhere: the same pill as the app's composer, not a select.
+    expect(picker(container)).toBeNull();
+    const button = trigger(container)!;
+    expect(button).toBeTruthy();
+    expect(button.getAttribute("aria-description")).toBe("GPT-5.6 Sol");
+    expect(button.querySelector(".og-model-policy-effort")).toBeNull();
   });
 
-  test("threads the selection out through onSelectModel", async () => {
-    const chosen: string[] = [];
+  test("follows the composer: disabled with it, and labelled by its messages", async () => {
     const container = await mount(
       <ChatComposer
         composer={makeComposer()}
+        disabled
         models={MODELS}
-        selectedModel="gpt-5.6-sol"
-        onSelectModel={(id) => chosen.push(id)}
+        selectedModel="accounts/fireworks/models/glm-5p2"
+        onSelectModel={() => {}}
       />,
     );
-    const select = picker(container)!;
-    await act(async () => {
-      select.value = "accounts/fireworks/models/glm-5p2";
-      select.dispatchEvent(new Event("change", { bubbles: true }));
-    });
-    expect(chosen).toEqual(["accounts/fireworks/models/glm-5p2"]);
+    const button = trigger(container)!;
+    expect(button.disabled).toBe(true);
+    expect(button.getAttribute("aria-description")).toBe("GLM 5.2");
   });
 });

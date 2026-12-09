@@ -792,10 +792,17 @@ export function createModelHistoryAttachmentProjector(
     MAX_RETAINED_MODEL_ATTACHMENT_BYTES,
     pastedBudget * PASTED_TEXT_HISTORY_BUDGETS,
   );
-  // Pastes the history budget left out this turn. A part of that history
+  // References the history budget left out this turn, by their message (its
+  // content, which carries when it was sent, survives the copies history
+  // projection makes) and their place in it. A part of that history
   // (compaction measuring one message, a prefix or the kept tail) leaves them
-  // out too, without reading them.
+  // out too, without reading them, even when a newer reference to the same
+  // file is shown. The file id only keys the byte cache.
   const pastedLeftOut = new Set<string>();
+  const messageKey = (item: Record<string, unknown>) =>
+    createHash("sha256")
+      .update(JSON.stringify([item.role ?? null, item.content ?? null]))
+      .digest("hex");
 
   return async (items, options = {}) => {
     for (const file of options.inlineFiles ?? []) {
@@ -845,10 +852,11 @@ export function createModelHistoryAttachmentProjector(
     // still sees what is sent.
     const pastedTooLong = new Set<string>();
     const occurrence = (index: number, refIndex: number) => `${index}:${refIndex}`;
-    const pastedFits: Array<{ key: string; file: FileAsset }> = [];
+    const pastedFits: Array<{ key: string; reference: string; file: FileAsset }> = [];
     for (const [index, refs] of refsByIndex) {
       if (items[index]![MODEL_ATTACHMENT_CATALOG_MARKER] === true) continue;
       let messageBytes = 0;
+      let message: string | undefined;
       refs.forEach((ref, refIndex) => {
         const file = fileById.get(ref.fileId);
         if (!file || !inlinesPastedText(file)) return;
@@ -857,7 +865,11 @@ export function createModelHistoryAttachmentProjector(
           return;
         }
         messageBytes += file.sizeBytes;
-        pastedFits.push({ key: occurrence(index, refIndex), file });
+        pastedFits.push({
+          key: occurrence(index, refIndex),
+          reference: `${(message ??= messageKey(items[index]!))}:${refIndex}`,
+          file,
+        });
       });
     }
     // Across the history, newest first, the text shown stays within
@@ -866,14 +878,14 @@ export function createModelHistoryAttachmentProjector(
     // message's pastes always fit, as one message budget is less.
     const pastedToShow = new Map<string, FileAsset>();
     let historyBytes = 0;
-    for (const { key, file } of [...pastedFits].reverse()) {
-      if (pastedLeftOut.has(file.id) && !pastedTextById.has(file.id)) {
+    for (const { key, reference, file } of [...pastedFits].reverse()) {
+      if (pastedLeftOut.has(reference)) {
         pastedTooLong.add(key);
         continue;
       }
       if (historyBytes + file.sizeBytes > pastedHistoryBudget) {
         pastedTooLong.add(key);
-        pastedLeftOut.add(file.id);
+        pastedLeftOut.add(reference);
         continue;
       }
       historyBytes += file.sizeBytes;

@@ -1877,6 +1877,32 @@ describe("pasted text", () => {
     expect(reads).toBe(1);
   });
 
+  test("a repeated paste left out of the history stays out when compaction measures one message or a prefix", async () => {
+    const history = Array.from({ length: 6 }, (_, at) => ({
+      ...user(`Again ${at}`),
+      [MODEL_ATTACHMENT_REFS_FIELD]: [{ kind: "file", fileId: pasted.id }],
+    }));
+    let reads = 0;
+    const projector = createModelHistoryAttachmentProjector(
+      { supportsImageInput: true, inputFileMediaTypes: [], pastedTextBudgetBytes: bytes.length },
+      async () => {
+        reads += 1;
+        return bytes;
+      },
+      async () => [pasted],
+    );
+    const full = await projector(history);
+    for (const [at, item] of history.entries()) {
+      const alone = await projector([item]);
+      expect(JSON.stringify(alone[0])).toBe(JSON.stringify(full[at]));
+    }
+    const prefix = await projector(history.slice(0, 3));
+    expect(prefix.map((item) => JSON.stringify(item))).toEqual(
+      full.slice(0, 3).map((item) => JSON.stringify(item)),
+    );
+    expect(reads).toBe(1);
+  });
+
   test("compaction measuring parts of the history reads nothing new and keeps left-out pastes out", async () => {
     const pastes = Array.from({ length: 6 }, (_, at) => ({
       ...pasted,

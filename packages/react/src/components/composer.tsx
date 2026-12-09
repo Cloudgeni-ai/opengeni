@@ -69,7 +69,7 @@ import type { PickerModelRow } from "../model-policy";
 import { readStoredFilePreviewUrl, useStoredFiles } from "../stored-file-preview";
 import { OPEN_WORKSTREAM_CONTROL_EVENT } from "../workstream-control-event";
 import { CommandPalette as CommandPaletteView } from "./command-palette";
-import { ModelPicker as ModelPickerView } from "./model-picker";
+import { ModelPolicyPicker } from "./model-policy-picker";
 import { TooltipProvider } from "./tooltip";
 import { useOpenGeniText } from "../messages/runtime";
 import { useComposerImageTags } from "../hooks/use-composer-image-tags";
@@ -1846,6 +1846,12 @@ export type ComposerModelPickerProps = {
   codexOnly?: boolean | undefined;
 };
 
+const keepModelOption = () => undefined;
+
+/**
+ * The composer's model choice: the same picker as the app's composer, in its
+ * model-only form (this API chooses a model, not effort or speed).
+ */
 export function ModelPicker({
   models,
   rows,
@@ -1857,13 +1863,21 @@ export function ModelPicker({
 }: ComposerModelPickerProps) {
   const controller = useComposerController();
   return (
-    <ModelPickerView
+    <ModelPolicyPicker
       models={models}
       rows={rows}
-      value={value}
-      onChange={(modelId) => onChange?.(modelId)}
+      // Without a value, show the first model, as the select it replaces did.
+      model={value ?? rows?.find((row) => row.selectable)?.id ?? models?.[0]?.id ?? ""}
+      effort="medium"
+      latencyMode="standard"
+      allowLatencyMode={false}
+      allowModelOptions={false}
+      menuSide="top"
+      onModelChange={(modelId) => onChange?.(modelId)}
+      onEffortChange={keepModelOption}
+      onLatencyModeChange={keepModelOption}
       disabled={controller.disabled}
-      label={label ?? controller.messages.modelLabel}
+      messages={{ label: label ?? controller.messages.modelLabel }}
       className={className}
       codexOnly={codexOnly}
     />
