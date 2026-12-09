@@ -181,8 +181,8 @@ start_engine() {
       # Docker 25 and later (dockerd raises its own to the hard limit, and
       # containers start at 1024) and the out-of-memory score Debian'"'"'s
       # docker.service gives it.
-      ulimit -Hn 524288 2>/dev/null
       ulimit -Sn 1024 2>/dev/null
+      ulimit -Hn 524288 2>/dev/null
       echo -500 >/proc/self/oom_score_adj 2>/dev/null
       echo $$ >"$1"
       exec "$2" --host "unix://$3" --log-level warn
