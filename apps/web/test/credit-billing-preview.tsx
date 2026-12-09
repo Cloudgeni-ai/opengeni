@@ -60,7 +60,7 @@ const identity = {
   principalGeneration: 0,
 };
 const calls: { url: string; method: string }[] = [];
-let threshold = 10_000_000;
+let alerts = { lowBalanceThresholdMicros: 10_000_000, unusualSpendAlertsEnabled: true };
 let topUp = {
   accountId,
   enabled: scenario !== "failed",
@@ -125,8 +125,11 @@ const client = new OpenGeniBrowserClient({
       });
     }
     if (url.pathname === "/v1/billing/alerts") {
-      if (method === "PUT") threshold = JSON.parse(String(init?.body)).lowBalanceThresholdMicros;
-      return Response.json({ accountId, lowBalanceThresholdMicros: threshold });
+      if (method === "PUT") {
+        const { accountId: _account, ...changes } = JSON.parse(String(init?.body));
+        alerts = { ...alerts, ...changes };
+      }
+      return Response.json({ accountId, ...alerts });
     }
     if (url.pathname === "/v1/billing/auto-top-up") {
       if (scenario === "unavailable")
