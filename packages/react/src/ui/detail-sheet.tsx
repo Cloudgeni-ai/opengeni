@@ -475,6 +475,11 @@ export interface DetailSectionProps {
   description?: ReactNode | undefined;
   /** A small action, vertically centred with the title: "Edit", "Add variable". */
   action?: ReactNode | undefined;
+  /**
+   * `select`: the action is a select, 15rem beside the title and the full
+   * width under it on a narrow section, like a setting row's select.
+   */
+  actionWidth?: "auto" | "select" | undefined;
   children?: ReactNode | undefined;
   className?: string | undefined;
 }
@@ -487,6 +492,7 @@ export function DetailSection({
   title,
   description,
   action,
+  actionWidth = "auto",
   children,
   className,
 }: DetailSectionProps) {
@@ -503,7 +509,12 @@ export function DetailSection({
       {title || action ? (
         // On a narrow page a long action wraps under the title instead of
         // squeezing the description into a sliver beside it.
-        <div className="flex min-w-0 flex-wrap items-center justify-between gap-x-4 gap-y-3">
+        <div
+          className={cn(
+            "flex min-w-0 flex-wrap items-center justify-between gap-x-4 gap-y-3",
+            actionWidth === "select" && "@container/detail-section",
+          )}
+        >
           <div className="min-w-0 grow basis-[min(100%,14rem)]">
             {title ? (
               <Heading
@@ -521,7 +532,16 @@ export function DetailSection({
               <p className="mt-1 text-xs leading-4.5 text-fg-muted">{description}</p>
             ) : null}
           </div>
-          {action ? <div className="flex shrink-0 items-center gap-2">{action}</div> : null}
+          {action ? (
+            <div
+              className={cn(
+                "flex shrink-0 items-center gap-2",
+                actionWidth === "select" && "w-full *:w-full @[640px]/detail-section:w-60",
+              )}
+            >
+              {action}
+            </div>
+          ) : null}
         </div>
       ) : null}
       {children ? <div className={cn(title || action ? "mt-3" : null)}>{children}</div> : null}

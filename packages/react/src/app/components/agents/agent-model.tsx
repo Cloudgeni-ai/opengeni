@@ -135,8 +135,9 @@ export function AgentModel({
           ? AGENT_MODEL_UNAVAILABLE
           : "For its chats and triggers, unless one chooses another."
       }
+      actionWidth="select"
       action={
-        <div data-agent-model="" className="w-60 max-w-full">
+        <div data-agent-model="">
           <RowSelect
             aria-label="Model"
             options={agentModelOptions({
