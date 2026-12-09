@@ -26,7 +26,7 @@ import { SelectMenu, type SelectOption } from "../../../ui/select-menu";
 import { SettingRow } from "../../../ui/setting-row";
 import { useAppContext } from "../../app-context";
 import { githubConnectHref, githubConnectedOf } from "../../lib/github-connect";
-import { hasWorkspacePermission } from "../../lib/permissions";
+import { lacksWorkspacePermission } from "../../lib/permissions";
 import { useNavigate } from "../../lib/navigation";
 
 /** A repository from the GitHub catalog, as an agent keeps it. */
@@ -148,7 +148,7 @@ export function AgentRepositories({
   // GitHub has been read and shares no repository with Opengeni here.
   const noneShared = githubCatalogReady !== false && (githubRepos ?? []).length === 0;
   // Why there is nothing to choose, and the one action when there is one.
-  const canUseGitHub = hasWorkspacePermission(accessContext, workspaceId, "github:use");
+  const canUseGitHub = !lacksWorkspacePermission(accessContext, workspaceId, "github:use");
   const githubConnected = githubConnectedOf(githubStatus?.status);
   const offerConnect =
     canEdit && noneShared && repositories.length === 0 && canUseGitHub && githubConnected === false;
