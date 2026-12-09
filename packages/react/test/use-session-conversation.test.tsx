@@ -156,6 +156,31 @@ test("a paste still uploading when the host switches chats comes back with its c
   }
 });
 
+test("a long paste stays text until the chat's visibility is known", async () => {
+  const f = fixture();
+  let loadDetail!: (session: never) => void;
+  f.client.getSession = () =>
+    new Promise((resolve) => {
+      loadDetail = resolve;
+    });
+  const hook = await renderHook(
+    () => useSessionConversation(f.sessionId, { client: f.client, workspaceId: WORKSPACE_ID }),
+    undefined,
+  );
+  try {
+    await flush(30);
+    // No chip yet: a private chat's paste must never become a workspace file.
+    expect(hook.result.current.files.pastedTextFile).toBeUndefined();
+    await actRun(() =>
+      loadDetail({ id: f.sessionId, status: "idle", tenancy: { visibility: "private" } } as never),
+    );
+    await flush(30);
+    expect(typeof hook.result.current.files.pastedTextFile).toBe("function");
+  } finally {
+    await hook.unmount();
+  }
+});
+
 function fixture() {
   const sessionId = crypto.randomUUID();
   const sent: SendMessageInput[] = [];

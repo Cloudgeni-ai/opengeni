@@ -106,11 +106,19 @@ export function useSessionConversation(
   const approvals = useMemo(() => projectPendingApprovals(feed.events), [feed.events]);
   // As in the web app: a private chat's attachments are its owner's alone.
   // A paste still uploading when the host switches chats comes back with its chat.
+  const uploadScope = uploadScopeForSession(detail.session);
   const files = useFileAttachments({
     ...scope,
-    scope: uploadScopeForSession(detail.session),
+    scope: uploadScope,
     draftKey: sessionId ?? undefined,
   });
+  // A long paste becomes a file only once the chat's visibility is known, so a
+  // private chat's paste is never stored for the whole workspace. Until then
+  // it goes into the box as text, as it always did.
+  const composerFiles = useMemo(
+    () => (uploadScope ? files : { ...files, pastedTextFile: undefined }),
+    [files, uploadScope],
+  );
   const clearFiles = files.clear;
   const attachmentSession = useRef(sessionId);
   useLayoutEffect(() => {
@@ -239,7 +247,7 @@ export function useSessionConversation(
     human,
     control,
     approvals,
-    files,
+    files: composerFiles,
     uploadsEnabled,
     composer,
     /** The same live application context for text and durable voice messages. */

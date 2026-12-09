@@ -251,7 +251,11 @@ describe("session-only entry", () => {
     expect(reactSources.some((id) => id.endsWith("/src/lib/subscription-failure-text.ts"))).toBe(
       true,
     );
-    expect(reactSources.length).toBe(72);
+    // Pasted texts still uploading when their chat closes, kept for its return.
+    expect(reactSources.some((id) => id.endsWith("/src/hooks/pastes-left-uploading.ts"))).toBe(
+      true,
+    );
+    expect(reactSources.length).toBe(73);
 
     const chunks = result.output.filter((item) => item.type === "chunk");
     expect(chunks).toHaveLength(1);
