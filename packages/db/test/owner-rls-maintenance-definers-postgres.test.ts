@@ -1414,7 +1414,7 @@ test("one owner-only policy per table and command tests the registry", async () 
   for (const operation of opened) expect(granted).toContain(operation);
 
   // Rerunning this change's migrations, and the later ones that pin their
-  // routines' paths with pg_temp last, redefine one of them or wrap it (1965),
+  // routines' paths with pg_temp last, redefine one of them or wrap it (1968),
   // changes nothing.
   const directory = new URL("../drizzle/", import.meta.url);
   const files = (await readdir(directory))

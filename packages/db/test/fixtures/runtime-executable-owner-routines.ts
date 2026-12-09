@@ -392,7 +392,7 @@ export const RUNTIME_EXECUTABLE_OWNER_DEFINERS: readonly string[] = [
   "opengeni_private.enqueue_native_push_v2(uuid,text,text,text,text,text,jsonb)",
   "opengeni_private.enqueue_native_push_v3(uuid,text,text,text,text,text,jsonb,text,boolean)",
   "opengeni_private.ensure_editable_artifact_scope_authorization_head(uuid,uuid,name)",
-  // Only the activity revision trigger calls it, as the owner, and since 1965 it
+  // Only the activity revision trigger calls it, as the owner, and since 1968 it
   // accepts only a schema whose revisions table has the owner's rights. Older readiness
   // still requires the runtime grant; a later release revokes it.
   "opengeni_private.ensure_workspace_session_activity_revision(text,uuid,uuid)",
