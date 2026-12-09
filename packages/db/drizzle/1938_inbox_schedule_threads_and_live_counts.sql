@@ -19,8 +19,8 @@
 -- (overlapping runs) is listed under the newer note instead, silently,
 -- unless it is time-sensitive. A
 -- repeat keeps the snooze of the note it repeats. A note
--- that repeats the title and message of a replaced note the person has not
--- read alerts no phone, unless it is time-sensitive; any other carries the
+-- that repeats the title and message of the notes it replaces, all unread,
+-- alerts no phone, unless it is time-sensitive; any other carries the
 -- thread as its push `collapseKey`, so the phone shows one notification per
 -- schedule, and its `threadOrder` (from a new sequence, taken under the
 -- thread lock). A thread's push still waiting to be sent (or retried) is
@@ -643,10 +643,13 @@ BEGIN
           RETURNING item.title, item.body, item.seen_version < item.content_version AS unread,
             item.snoozed_until, item.thread_earlier_count, item.thread_run_at
         )
-        SELECT coalesce(bool_or(replaced.unread
+        -- A repeat only when every note it replaces says the same and is
+        -- unread: the phone keeps one alert per thread, the last one sent,
+        -- so a note that repeats only one of several replaced notes alerts.
+        SELECT coalesce(bool_and(replaced.unread
               AND replaced.title = v_item.title AND replaced.body = v_item.body), false),
-            max(replaced.snoozed_until) FILTER (WHERE replaced.snoozed_until > now()
-              AND replaced.title = v_item.title AND replaced.body = v_item.body),
+            CASE WHEN bool_and(replaced.title = v_item.title AND replaced.body = v_item.body)
+              THEN max(replaced.snoozed_until) FILTER (WHERE replaced.snoozed_until > now()) END,
             coalesce(sum(1 + coalesce(replaced.thread_earlier_count, 0)), 0)::integer,
             greatest(max(replaced.thread_run_at), v_newer_run_at)
           INTO v_repeat, v_snooze, v_replaced, v_newer_run_at

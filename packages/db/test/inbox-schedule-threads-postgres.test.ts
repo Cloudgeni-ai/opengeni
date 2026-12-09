@@ -830,6 +830,24 @@ describe("1936-1938 a schedule's notes collapse to one current note", () => {
     expect((await agentPushes(owner)).length).toBe(3);
   });
 
+  test("a note that repeats only one of a run's notes still alerts", async () => {
+    if (!client) return;
+    const owner = await person("repeat-one-of-two");
+    const task = await schedule(owner, "new_session_per_run");
+    const first = await run(owner, task.id, "a");
+    await note(owner, first.chat.id, first.turnId, { key: "ok", title: "Deploys OK" });
+    await note(owner, first.chat.id, first.turnId, { key: "failed", title: "Deploy failed: api" });
+    // The phone shows the failure, the last alert. The next run's recovery
+    // matches only the first note, so it alerts to replace the failure.
+    const second = await run(owner, task.id, "b");
+    await note(owner, second.chat.id, second.turnId, { key: "ok", title: "Deploys OK" });
+    expect((await agentPushes(owner)).map((push) => push.title)).toEqual([
+      "Deploys OK",
+      "Deploy failed: api",
+      "Deploys OK",
+    ]);
+  });
+
   test("runs posting at the same time still leave one open note", async () => {
     if (!client) return;
     const owner = await person("concurrent");
