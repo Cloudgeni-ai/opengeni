@@ -529,7 +529,8 @@ case-insensitive. Usage errors exit 2 (a malformed id prints one line naming
 it, other mistakes the usage), refusals and failures exit 1 with one
 line on stderr; the script uses `OPENGENI_DB_SCHEMA` like the services.
 `status` always ends with the live processes by role (how many run the
-engine, how many run with `DRAIN=false`), their releases, and one line per
+engine, how many run with `DRAIN=false`) and their releases; when the engine
+should run (the marker exists or a workspace is listed), also one line per
 process whose engine is not running. `move … postgres` refuses while no
 process is registered.
 

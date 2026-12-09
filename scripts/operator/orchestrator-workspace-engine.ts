@@ -95,7 +95,9 @@ export async function runWorkspaceEngineCommand(
           ? `Workspace ${workspaceId} is not listed: it runs on the deployment's primary engine.`
           : "No workspace is listed: every workspace runs on the deployment's primary engine.",
       );
-      printProcesses(await listLiveOrchestratorProcesses(db), print);
+      // Without the marker or a listed workspace no process runs the engine:
+      // a line per process would only repeat that.
+      printProcesses(await listLiveOrchestratorProcesses(db), print, marker || rows.length > 0);
       return;
     }
     await printStatus(db, selected, print);
@@ -258,7 +260,7 @@ async function printStatus(
       );
     }
   }
-  printProcesses(processes, print, listed);
+  printProcesses(processes, print, true, listed);
 }
 
 const processLine = (process: OrchestratorProcessRow) =>
@@ -277,10 +279,14 @@ function laggingReason(process: OrchestratorProcessRow, row: OrchestratorWorkspa
     : " list read before the move was visible";
 }
 
-/** The live processes by role, then each one without the Postgres engine not listed already. */
+/**
+ * The live processes by role, then, when the engine should run (`engineExpected`:
+ * the marker exists or a workspace is listed), each one without it not listed already.
+ */
 function printProcesses(
   processes: readonly OrchestratorProcessRow[],
   print: (line: string) => void,
+  engineExpected: boolean,
   listed: ReadonlySet<string> = new Set(),
 ): void {
   if (processes.length === 0) {
@@ -300,6 +306,7 @@ function printProcesses(
   print(
     `processes (seen in the last 90 s): ${roles.join(", ")}; ${releases.length === 1 ? "release" : "releases"} ${releases.join(", ")}`,
   );
+  if (!engineExpected) return;
   for (const process of processes) {
     if (!process.engineRunning && !listed.has(process.processId))
       print(`  ${processLine(process)}`);

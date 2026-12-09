@@ -113,6 +113,14 @@ describe("orchestrator-workspace-engine", () => {
     ).rejects.toThrow(
       "1 live process runs with OPENGENI_ORCHESTRATOR_DRAIN=false and would never start the Postgres engine",
     );
+    // With no marker and nothing listed no engine should run: no line per process.
+    lines.length = 0;
+    await runWorkspaceEngineCommand(operator!.db, ["status"], print);
+    expect(lines).toEqual([
+      "primary: temporal · cutover marker: absent",
+      "No workspace is listed: every workspace runs on the deployment's primary engine.",
+      "processes (seen in the last 90 s): control 1 (engine running 0, drain=false 1); release test",
+    ]);
     await deregisterOrchestratorProcess(db, neverStarts);
     // A dormant process (engine not running yet) is listed as the one the move waits for.
     // Ids are matched in lowercase.
