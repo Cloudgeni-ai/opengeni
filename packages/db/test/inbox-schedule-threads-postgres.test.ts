@@ -1089,6 +1089,63 @@ describe("1946-1949 a schedule's notes collapse to one current note", () => {
     expect(late).toEqual({ status: "resolved", superseded_by_item_id: current!.id });
   });
 
+  test("an older run's note posted while a newer run withdraws its note from before threads stays open", async () => {
+    if (!client) return;
+    const owner = await person("withdraw-legacy");
+    const task = await schedule(owner, "new_session_per_run");
+    const older = await run(owner, task.id, "older");
+    const newer = await run(owner, task.id, "newer");
+    await note(owner, newer.chat.id, newer.turnId, { key: "r", title: "Deploy OK" });
+    const [legacy] = await openNotes(owner);
+    // The newer run posted before 1949 was live: no thread or run time recorded.
+    await owned!.admin`
+      update opengeni_private.inbox_items
+      set thread_key = null, posted_turn_id = null, thread_aware = null,
+        thread_run_at = null, thread_run_id = null
+      where id = ${legacy!.id}`;
+    const waiting = async (count: number) => {
+      for (let attempt = 0; attempt < 200; attempt += 1) {
+        const [row] = await owned!.admin<Array<{ count: number }>>`
+          select count(*)::int as count from pg_locks where not granted`;
+        if (row!.count >= count) return;
+        await Bun.sleep(25);
+      }
+    };
+    // The newer run withdraws its note; its transaction stays open on a
+    // row with the key of the turnless notice it posts next.
+    const barrier = await owned!.admin.reserve();
+    try {
+      await barrier`begin`;
+      await barrier`
+        insert into opengeni_private.inbox_items
+          (account_id, workspace_id, session_id, recipient_subject_id, kind, source_key, title)
+        values (${owner.scope.accountId}, ${owner.scope.workspaceId}, ${newer.chat.id},
+          ${owner.subjectId}, 'notification', 'hold', 'barrier')`;
+      const withdrawal = appendSessionEvents(db(), owner.scope.workspaceId, newer.chat.id, [
+        { type: "session.notification.withdrawn", payload: { key: "r" }, turnId: newer.turnId },
+        {
+          type: "session.notification.posted",
+          payload: { key: "hold", title: "Hold", body: "" },
+          turnId: null,
+        },
+      ]);
+      await waiting(1);
+      // Meanwhile the older run reports late.
+      const late = note(owner, older.chat.id, older.turnId, { key: "r", title: "Deploy failed" });
+      await waiting(2);
+      await barrier`rollback`;
+      await Promise.all([withdrawal, late]);
+    } finally {
+      barrier.release();
+    }
+    // The newer note was withdrawn before the older one was filed, so the
+    // older one isn't hidden under it.
+    expect((await openNotes(owner)).map((open) => open.title).sort()).toEqual([
+      "Deploy failed",
+      "Hold",
+    ]);
+  });
+
   test("every change to a person's inbox hints only them, with no content", async () => {
     if (!client) return;
     const owner = await person("hint");

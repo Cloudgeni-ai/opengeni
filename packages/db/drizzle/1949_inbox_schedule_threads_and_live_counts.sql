@@ -791,13 +791,24 @@ BEGIN
     WHEN 'session.notification.withdrawn' THEN
       -- 1949: a thread's note is withdrawn under its thread's lock, taken
       -- before the note's row as when posting, so a withdrawal and another
-      -- run's note can't deadlock (one of them would be dropped).
+      -- run's note can't deadlock (one of them would be dropped). A note
+      -- from before 1946 in a schedule's run chat takes that schedule's
+      -- lock too: an older run's late post may file itself under it, and
+      -- must see whether it was withdrawn.
       FOR v_thread_lock IN
         SELECT DISTINCT 'inbox-thread:' || item.account_id::text || ':'
-            || item.recipient_subject_id || ':' || item.thread_key
+            || item.recipient_subject_id || ':'
+            || coalesce(item.thread_key, 'schedule:' || legacy_run.task_id::text)
         FROM opengeni_private.inbox_items item
+        LEFT JOIN scheduled_task_runs legacy_run
+          ON item.thread_key IS NULL
+            AND legacy_run.workspace_id = item.workspace_id
+            AND legacy_run.session_id = item.session_id
+            AND legacy_run.trigger_type IN ('scheduled', 'manual', 'initial')
         WHERE item.session_id = NEW.session_id AND item.kind = 'notification'
-          AND item.thread_key IS NOT NULL
+          AND (item.thread_key IS NOT NULL
+            OR (legacy_run.task_id IS NOT NULL AND item.thread_aware IS NULL
+              AND item.posted_turn_id IS NULL))
           AND item.status IN ('open', 'dismissed')
           AND CASE WHEN nullif(NEW.payload ->> 'recipientSubjectId', '') IS NULL
             THEN NEW.payload ->> 'key' IS NULL OR item.source_key = NEW.payload ->> 'key'

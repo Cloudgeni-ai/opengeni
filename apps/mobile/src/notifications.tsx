@@ -204,11 +204,13 @@ export async function syncInboxBadge(
     readStartedAt,
   );
   if (closed.length === 0) return;
-  // A newer alert can have replaced one of them under the same identifier
-  // (a schedule's tag) meanwhile: it stays.
-  const still = new Map((await delivered()).map((each) => [each.identifier, each.date]));
   for (const identifier of closed) {
-    const date = still.get(identifier);
+    // A newer alert can have replaced it under the same identifier (a
+    // schedule's tag) meanwhile, even while an earlier one was dismissed:
+    // checked right before each, so a newer one stays. The system has no way
+    // to dismiss one delivery under a shared tag, so this is as close as the
+    // check can get to the dismissal.
+    const date = (await delivered()).find((each) => each.identifier === identifier)?.date;
     if (date === undefined || !(date < readStartedAt)) continue;
     await Notifications.dismissNotificationAsync(identifier).catch(() => undefined);
   }
