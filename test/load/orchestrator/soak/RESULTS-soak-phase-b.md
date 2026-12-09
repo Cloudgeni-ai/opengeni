@@ -45,7 +45,7 @@ running). This file is updated as the soak goes on.
 | 22:34 | in-cluster move journal started (`soak/move-journal.sh`, `loadtest-tools` pod, table `move_journal`) |
 | 23:22:58 | cycle 5 out on 4afdcca: `lt-tenant-000` → temporal (settled 23:28:26.8) |
 | 23:24–23:28 | document-indexing re-measure on 4afdcca (finding 1) |
-| 23:29:43 | cycle 5 back in on 4afdcca: `lt-tenant-000` → postgres (effective 23:29:51.2) |
+| 23:29:43 | cycle 5 back in on 4afdcca: `lt-tenant-000` → postgres (effective 23:29:51.2, settled 23:52:26.8) |
 
 ## Moves under load (`engine.move` occurrences)
 
@@ -67,7 +67,7 @@ running turns, open waits, pending human-input requests and active schedules.
 | 21:56:51 | lt-tenant-001 | postgres → temporal (4afdcca) | 4.3 | ≤ 462 ¹ | 2, 5, 0, 12 | – | settled |
 | 22:34:59 | lt-tenant-001 | temporal → postgres (4afdcca) | 7.9 ² | 1,256.8 ³ | – | – | settled |
 | 23:22:58 | lt-tenant-000 | postgres → temporal (4afdcca) | 4.1 | 330.2 | 6, 4, 1, 13 | 5, 4, 1, 13 | settled |
-| 23:29:43 | lt-tenant-000 | temporal → postgres (4afdcca) | 8.0 ² | see below | 7, 6, 1, 13 | | |
+| 23:29:43 | lt-tenant-000 | temporal → postgres (4afdcca) | 8.2 ² | 1,363.8 ³ | 7, 6, 1, 13 | – | settled |
 
 ¹ The local watcher was lost to a restart of the machine running it. The
 last Postgres-owned session flipped at 22:04:33 (`orchestrator_sessions.updated_at`)
@@ -79,13 +79,11 @@ right after the move printed `effective=waiting` and listed all 7 live
 processes (api ×2, control ×2, turn ×3, each `release=4afdcca drain=auto
 engine=running`, seen 6–29 s ago). The move became effective after about
 8 s.
-³ Longer than the earlier moves in (282–475 s). The migration sweep moved
-the workspace's sessions in two batches (22:44:57 and 22:55:56, log line
-"Postgres orchestrator migration sweep moved sessions"), and the move
-settled on the second. The doc's rule is that a busy Temporal loop hands
-over only when idle. The workspace's long-lived pool sessions run a turn
-every few seconds at rate 1, so settling waits for their idle gaps. Work
-routed to Postgres from 22:35:07; nothing was lost or doubled.
+³ Much longer than the moves in on 24e6813 (282–475 s): finding 9. Work
+routed to Postgres from `effective_at` (8 s after the move), and nothing was
+lost or doubled; only the moving → settled bookkeeping took longer. The
+settle times come from the in-cluster journal, because the local watchers
+recorded them late or not at all.
 
 On the move out of `lt-tenant-000` on 4afdcca, `status` printed `left on
 Postgres: 654 sessions, 7 turns, 71 schedules, 4 jobs (3 delayed, the first
@@ -311,6 +309,34 @@ both checks (`schedules+jobs`, `sessions:opengeni-runs-ts`) ran every
    mode, an operator's Prometheus would get the same 401, and
    `OpenGeniOrchestratorCoordinatorMissing` could never fire. This is
    worth a line in the chart docs; it is not a PR #8574 change.
+9. **On 4afdcca a move into Postgres takes 21–23 minutes to settle**
+   (scaling, no lost work; reported to the lead 00:07). `lt-tenant-001`
+   was effective at 22:35:07 and settled at 22:55:56. `lt-tenant-000` was
+   effective at 23:29:51 and settled at 23:52:26. On 24e6813 the moves in
+   settled in 4.7–7.9 minutes.
+
+   Root cause: 4afdcca replaced the visibility listing of running Temporal
+   loops with a per-workspace database scan (`sessions/cutover.ts`
+   `handOverWorkspaceLoops`). The scan advances one page of 50 sessions
+   (`limit`) per sweep beat, and a beat comes every 30 s
+   (`startOrchestratorMigrationSweep` `everyMs` default; the worker runtime
+   passes none). Each session in the page costs a Temporal `describe()`.
+
+   The candidate query (`sql/workspaces.ts`
+   `listOrchestratorWorkspaceLoopCandidates`) includes every session that
+   has a `backend = 'temporal'` row in `orchestrator_sessions`, at any age.
+   The earlier heads' peek fence created such rows for every session. That
+   gives 1,000 candidates in `lt-tenant-001` and 1,103 in `lt-tenant-000`,
+   so one pass takes 20–23 beats, about 10–11.5 minutes.
+
+   The first pass after `effective_at` still finds busy loops and asks them
+   to hand over (sweep log at 22:44:57). The move then settles at the end
+   of the second pass (22:55:56), which matches both moves to the minute.
+   Settle time grows linearly with the workspace's session count (N / 50 ×
+   30 s per pass).
+
+   Possible fixes: page several batches per beat within a time budget, or
+   skip idle sessions whose Temporal run was already seen closed.
 
 ## Cost log
 
