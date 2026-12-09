@@ -677,8 +677,10 @@ remote, so that push goes through the broker as the person. A machine Git
 rule for exactly the repository's https URL is the one exception Git config
 can't override: two rules that match equally long go to the one Git read
 first, which is the machine's. An exact machine `pushInsteadOf` therefore
-sends pushes along the machine's route; an exact machine `insteadOf` takes
-over fetches only, and pushes still go through the broker. A process started by a command keeps that command's bearer until it
+sends pushes along the machine's route. An exact machine `insteadOf` takes
+over fetches, and pushes only when the clone has an explicit
+`remote.<name>.pushurl` with that same URL (Git rewrites a push URL with
+`insteadOf`); other pushes still go through the broker. A process started by a command keeps that command's bearer until it
 expires.
 
 When the person's identity can't be used (the connection needs reconnecting,
@@ -689,8 +691,8 @@ connects Your GitHub; Git then stops. A deployment with no public origin sends
 them to a host that never resolves. Apart from the machine-side exceptions
 above (SSH remotes and a machine rule for exactly the repository's URL),
 Git never falls back to the machine's own identity for them. The prompt has
-the agent check, before pushing, that the push URL is a `/v1/git/personal/`
-route.
+the agent check, before pushing, that every push URL of the remote
+(`git remote get-url --push --all <remote>`) is a `/v1/git/personal/` route.
 
 `gh` on a Connected Machine still uses the machine's own login: the agent uses
 the `github_personal__*` tools for pull requests, reviews and other GitHub API
