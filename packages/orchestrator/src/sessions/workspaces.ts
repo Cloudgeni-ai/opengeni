@@ -26,10 +26,11 @@ export type OrchestratorWorkspaceRouting = {
   /**
    * Whether Temporal peeks of the workspace's sessions need the ownership
    * fence: the cutover marker exists, or the workspace is listed (any engine
-   * or state). Always true with a Postgres primary, and for every workspace
-   * while the list has not been read for ORCHESTRATOR_LIST_STALE_MS.
+   * or state). Always true with a Postgres primary. A view older than
+   * ORCHESTRATOR_LIST_STALE_MS is read again first (one read shared by every
+   * caller); only a failed read fences every workspace.
    */
-  fences(workspaceId: string): boolean;
+  fences(workspaceId: string): boolean | Promise<boolean>;
   /** Re-read the table now (it is re-read every few seconds anyway). */
   refresh(): Promise<void>;
   close(): void;
@@ -55,8 +56,9 @@ export const ORCHESTRATOR_WORKSPACE_REFRESH_MS = 5_000;
 export const ORCHESTRATOR_PROCESS_REGISTER_MS = 30_000;
 /**
  * A process whose last successful read of the workspace list (or the
- * dormant check) is older than this fences every workspace: a move it
- * missed must not leave a Temporal peek unfenced.
+ * dormant check) is older than this reads it again before a Temporal peek,
+ * and fences every workspace if that read fails: a move it missed must not
+ * leave a Temporal peek unfenced.
  */
 export const ORCHESTRATOR_LIST_STALE_MS = 60_000;
 
@@ -133,6 +135,17 @@ export async function createOrchestratorWorkspaceRouting(input: {
     readAtMs = performance.now();
   };
   const stale = () => performance.now() - readAtMs > ORCHESTRATOR_LIST_STALE_MS;
+  // One re-read of a stale view for every caller waiting on it; true once read.
+  let rereading: Promise<boolean> | null = null;
+  const reread = () =>
+    (rereading ??= read()
+      .then(
+        () => (recovered(), true),
+        (error: unknown) => (report(error), false),
+      )
+      .finally(() => {
+        rereading = null;
+      }));
   const refresh = async () => {
     try {
       await read();
@@ -159,7 +172,11 @@ export async function createOrchestratorWorkspaceRouting(input: {
       workspaceId && onPostgres(byWorkspace.get(workspaceId)) ? "postgres" : "temporal",
     postgresWorkspaces: () => rows.filter((row) => onPostgres(row)).map((row) => row.workspaceId),
     rows: () => rows,
-    fences: (workspaceId) => marker || byWorkspace.has(workspaceId) || stale(),
+    fences: (workspaceId) => {
+      if (marker || byWorkspace.has(workspaceId)) return true;
+      if (!stale()) return false;
+      return reread().then((ok) => !ok || marker || byWorkspace.has(workspaceId));
+    },
     refresh,
     close: () => {
       closed = true;

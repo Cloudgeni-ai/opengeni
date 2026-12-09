@@ -41,10 +41,17 @@ export type OrchestratorActivation<R> = {
   /** Workspaces listed at the last check while the engine was not running. */
   listed(): ReadonlySet<string>;
   /**
-   * The last successful check is older than ORCHESTRATOR_LIST_STALE_MS: fence
-   * every workspace (fail closed), a move may have been missed.
+   * The last successful check is older than ORCHESTRATOR_LIST_STALE_MS: a
+   * move may have been missed.
    */
   stale(): boolean;
+  /**
+   * Whether Temporal peeks of the workspace's sessions need the
+   * database-only fence while the engine is not running: it is listed. A
+   * stale view is read again first (one read shared by every caller, no
+   * registration); only a failed read fences every workspace.
+   */
+  fences(workspaceId: string): boolean | Promise<boolean>;
   /** Run `whileActive` now when the engine runs and no check is in flight. */
   kick(): void;
   /** Stop checking. The caller closes `active`. */
@@ -237,12 +244,36 @@ export async function startOrchestratorActivation<R extends { close(): Promise<v
     });
   }, recheckMs);
   timer.unref?.();
+  const stale = () => performance.now() - checkedAtMs > ORCHESTRATOR_LIST_STALE_MS;
+  let rereading: Promise<boolean> | null = null;
+  const reread = () =>
+    (rereading ??= orchestratorEngineActivation(db, { warn })
+      .then(
+        (activation) => {
+          listed = new Set(activation.workspaceIds);
+          markerSeen = activation.marker;
+          checkedAtMs = performance.now();
+          return true;
+        },
+        (error: unknown) => {
+          reportFailure("workspace list check", error);
+          return false;
+        },
+      )
+      .finally(() => {
+        rereading = null;
+      }));
   return {
     get active() {
       return active;
     },
     listed: () => listed,
-    stale: () => performance.now() - checkedAtMs > ORCHESTRATOR_LIST_STALE_MS,
+    stale,
+    fences: (workspaceId) => {
+      if (listed.has(workspaceId)) return true;
+      if (!stale()) return false;
+      return reread().then((ok) => !ok || listed.has(workspaceId));
+    },
     kick: () => {
       if (active && !activating && input.whileActive) void guarded(input.whileActive);
     },

@@ -548,10 +548,13 @@ async function createActiveOrchestratorWorkerRuntime(
                       : {}),
                     delayedStarts: {
                       workflows: ORCHESTRATOR_WORKFLOWS,
+                      // For jobs that did not record their starter's queue: the
+                      // Temporal starters run control and turn workflows on the
+                      // base queue (turn workflows send activities to the turn queue).
                       taskQueue: (lane) =>
                         ({
                           control: baseQueue,
-                          turn: turnQueue,
+                          turn: baseQueue,
                           lifecycle: sandboxLifecycleTaskQueue(baseQueue),
                           browser: browserDeadlineCheckpointTaskQueue(baseQueue),
                         })[lane],
@@ -856,13 +859,14 @@ async function createDormantOrchestratorWorkerRuntime(
       if (mode !== "marker") return activities;
       // Fenced by the engine running now (it can stop and start again).
       // While it is not running but workspaces are listed (it failed to
-      // start), their sessions still go through the database-only fence,
-      // and every session does while the check keeps failing (stale).
+      // start), their sessions still go through the database-only fence. A
+      // stale check is re-read first; every session is fenced only while
+      // that read fails.
       const fenced = new WeakMap<OrchestratorWorkerRuntime, typeof activities>();
       const listedOnly = fenceTemporalSessionActivities(activities, {
         db: input.db,
         taskQueue: settings.temporalTaskQueue,
-        fences: (workspaceId) => activation.stale() || activation.listed().has(workspaceId),
+        fences: (workspaceId) => activation.fences(workspaceId),
       });
       return lazilyFencedTemporalSessionActivities(activities, () => {
         const runtime = active();

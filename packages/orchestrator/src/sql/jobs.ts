@@ -89,6 +89,11 @@ export type OrchestratorJobData = {
   policy?: OrchestratorStepPolicy;
   /** Attempts beyond the policy's maximum so a lost last attempt still runs failure handling. */
   extraAttempts?: number;
+  /**
+   * A delayed start's Temporal task queue and id reuse policy as its starter
+   * named them, for a hand-over to Temporal (docs/postgres-orchestrator.md §3.1).
+   */
+  temporalStart?: { taskQueue?: string; reusePolicy: WorkflowIdReusePolicy };
 };
 
 /** The output a workflow's last job completes with. */
@@ -298,6 +303,8 @@ export type OrchestratorWorkflowStart = {
   input: unknown;
   idReusePolicy?: WorkflowIdReusePolicy;
   startAfter?: Date;
+  /** The Temporal task queue the starter named (kept on a delayed start). */
+  taskQueue?: string;
   /** The first step's policy when it depends on the input (a sandbox drain's timeout class). */
   policy?: OrchestratorStepPolicy;
   /** Only for tests and restarts: the run id. */
@@ -384,6 +391,14 @@ export class OrchestratorJobs {
           input: request.input ?? null,
           policy: request.policy ?? found.policy,
           ...(found.extraAttempts ? { extraAttempts: found.extraAttempts } : {}),
+          ...(request.startAfter
+            ? {
+                temporalStart: {
+                  reusePolicy: policy,
+                  ...(request.taskQueue ? { taskQueue: request.taskQueue } : {}),
+                },
+              }
+            : {}),
         } satisfies OrchestratorJobData,
         {
           ...orchestratorStepJobOptions(request.policy ?? found.policy, found.extraAttempts ?? 0),
@@ -648,6 +663,7 @@ export function createOrchestratorWorkflowFacade(
         input: options.args?.[0] ?? null,
         idReusePolicy: reusePolicy(options.workflowIdReusePolicy),
         runId,
+        ...(options.taskQueue ? { taskQueue: options.taskQueue } : {}),
         ...(options.startDelay !== undefined && options.startDelay > 0
           ? { startAfter: new Date(Date.now() + options.startDelay) }
           : {}),

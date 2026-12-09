@@ -32,6 +32,7 @@ import {
   forgetSettledOrchestratorWorkspaces,
   handOverDelayedOrchestratorWorkflowStarts,
   listOrchestratorWorkspaceLoopCandidates,
+  type OrchestratorDelayedWorkflowStart,
   type OrchestratorWorkspaceLoopCandidate,
   orchestratorWorkspaceWork,
   settleOrchestratorWorkspaceEngine,
@@ -88,7 +89,11 @@ export function createTemporalSessionSignalPort(client: TemporalClient): Tempora
  */
 export function fenceTemporalSessionActivities<T extends object>(
   activities: T,
-  input: { db: Database; taskQueue: string; fences?: (workspaceId: string) => boolean },
+  input: {
+    db: Database;
+    taskQueue: string;
+    fences?: (workspaceId: string) => boolean | Promise<boolean>;
+  },
 ): T {
   const record = activities as Record<string, unknown>;
   const peek = record.peekSessionWork;
@@ -106,7 +111,7 @@ export function fenceTemporalSessionActivities<T extends object>(
     if (
       execution &&
       !isPostgresOrchestratorRunId(execution.runId) &&
-      (input.fences?.(peekInput.workspaceId) ?? true)
+      (input.fences ? await input.fences(peekInput.workspaceId) : true)
     ) {
       const allowed = await orchestratorTemporalPeekFence(input.db, {
         sessionId: peekInput.sessionId,
@@ -547,16 +552,21 @@ async function settleWorkspaceMoves(
           workflows: delayedStarts.workflows,
           newStarts: row.engine === "temporal",
           start: async (job) => {
+            // A re-drive first looks for the run an earlier attempt started.
+            if (job.redrive && (await delayedStartOnTemporal(input.temporal, job))) return;
             try {
               await input.temporal.workflow.start(job.workflowType, {
-                taskQueue: delayedStarts.taskQueue(job.lane),
+                taskQueue: job.taskQueue ?? delayedStarts.taskQueue(job.lane),
                 workflowId: job.workflowId,
                 args: job.input === null ? [] : [job.input],
                 startDelay: job.delayMs,
-                // A start that may have happened is never repeated after its run closed.
-                workflowIdReusePolicy: "REJECT_DUPLICATE",
+                // The starter's own policy (Temporal's default for jobs from before it was kept).
+                workflowIdReusePolicy: job.reusePolicy ?? "ALLOW_DUPLICATE",
+                memo: { [DELAYED_JOB_MEMO]: job.jobId },
               });
             } catch (error) {
+              // That policy refused a second run of the id: Temporal's own
+              // dedupe, as the starter would have met it on Temporal.
               if (!(error instanceof WorkflowExecutionAlreadyStartedError)) throw error;
             }
           },
@@ -570,7 +580,10 @@ async function settleWorkspaceMoves(
         if (!pass || pass.onTemporal) continue;
         if (pass.startedAtMs < row.effectiveAtMs + SETTLE_AFTER_EFFECTIVE_MS) continue;
         const work = await orchestratorWorkspaceWork(db, row.workspaceId);
-        if (work.temporalHandovers > 0 || work.temporalSchedules > 0) continue;
+        // A delayed job handed to Temporal before this move keeps it open
+        // until a re-drive starts it there (it never runs on Postgres).
+        if (work.temporalHandovers > 0 || work.temporalSchedules > 0 || work.handedJobs > 0)
+          continue;
       } else {
         const work = await orchestratorWorkspaceWork(db, row.workspaceId);
         if (work.postgresSessions + work.dispatches + work.postgresSchedules + work.jobs > 0)
@@ -584,6 +597,30 @@ async function settleWorkspaceMoves(
   await forgetSettledOrchestratorWorkspaces(db);
   if (settled > 0) await workspaces.refresh();
   return settled;
+}
+
+/** The memo a handed-over delayed job's Temporal run carries: the job's id. */
+const DELAYED_JOB_MEMO = "opengeniOrchestratorJob";
+
+/**
+ * Whether an earlier hand-over attempt already started this job on
+ * Temporal: the workflow id's latest run carries the job's memo, or started
+ * after the job was handed over.
+ */
+async function delayedStartOnTemporal(
+  temporal: TemporalClient,
+  job: OrchestratorDelayedWorkflowStart,
+): Promise<boolean> {
+  try {
+    const run = await temporal.workflow.getHandle(job.workflowId).describe();
+    return (
+      run.memo?.[DELAYED_JOB_MEMO] === job.jobId ||
+      (job.handedAtMs !== undefined && run.startTime.getTime() >= job.handedAtMs)
+    );
+  } catch (error) {
+    if (error instanceof WorkflowNotFoundError) return false;
+    throw error;
+  }
 }
 
 /** Run the migration sweep on a cadence until closed. */

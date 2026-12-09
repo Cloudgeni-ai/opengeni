@@ -27,6 +27,8 @@ our own engine.
 | `OPENGENI_ORCHESTRATOR_DRAIN` | `auto`, `true`, `false` | `auto` |
 | `OPENGENI_ORCHESTRATOR_TURN_LEASE_MS` | 15000–600000 | 60000 |
 | `OPENGENI_ORCHESTRATOR_MAX_SESSION_LOOPS` | 1–10000 | 512 |
+| `OPENGENI_ORCHESTRATOR_CONTROL_POOL_MAX` | 1–100 | 10 |
+| `OPENGENI_ORCHESTRATOR_TURN_POOL_MAX` | 1–100 | 3 |
 
 `resolveOrchestratorEngines()` (packages/config) decides what one process
 runs. `primary` receives work with no recorded owner and is the migration
@@ -158,8 +160,15 @@ Temporal workflow file is unchanged in behaviour.
   and its peek re-derives the same wait. Each claim statement also returns
   the earliest unleased `next_wake_at` of its queue within the next two
   polls (from the same due index), and the coordinator keeps one local timer
-  that claims again at that moment, so a durable timer fires within a few
-  milliseconds instead of at the next 1 s poll. A loop that only waits for its
+  that claims again at that moment (a process that parks a loop arms it
+  itself), so a durable timer fires within tens of milliseconds instead of
+  at the next 1 s poll. Wake claims of one process are at least 50 ms apart
+  plus a per-process jitter of up to 25 ms, and the gap doubles (up to
+  400 ms) while they find nothing, so timers falling due close together share
+  claims: 300 timers 10 ms apart across three control processes cost about
+  0.45 claims a timer, against 4 when every process claimed at every
+  deadline. A loop that ends claims again only when a claim was skipped for
+  lack of a free slot. A loop that only waits for its
   running turn parks after 2 s with a safety-net timer (heartbeat timeout
   plus three turn leases, 5 minutes by default): the turn's settlement bumps
   `dispatch_settled_seq` and makes the session due. The next claim
@@ -511,9 +520,12 @@ ignored (every workspace already runs on Postgres), so there is no
 per-workspace rollback under it.
 
 **Routing.** Each process re-reads the list every 5 s and keeps its last
-view if a read fails. Once its last successful read is more than 60 s old it
-fails closed: the Temporal peeks of every workspace go through the database
-fence, and routing treats every workspace as fenced, until a read succeeds. New work of a workspace whose row has engine
+view if a read fails. Once its last successful read is more than 60 s old, a
+Temporal peek reads the list again first (one read shared by every peek
+waiting on it) and is fenced only if its workspace is listed; only if that
+read fails too does it fail closed, fencing every workspace's peeks until a
+read succeeds. A database blip with nothing listed therefore writes no
+fence rows. New work of a workspace whose row has engine
 `postgres` and `effective_at` in the past goes to Postgres: session starts
 and wakes, turns, background jobs (by the job input's `workspaceId`) and
 user schedules. Everything else goes to Temporal, including deployment-wide
@@ -562,15 +574,22 @@ while Postgres keeps running its queued jobs and their next steps. A
 delayed workflow start (a job at its first step, never attempted, due more
 than a minute later, such as a browser recording's deletion six hours out)
 does not hold the move: the migration sweep hands it to Temporal one job at
-a time. It parks the job in one statement (`start_after` `infinity`, the
-original start time kept in its output), starts the workflow on Temporal
-with the remaining delay on the queue of the workflow's lane (an existing
-run with that id counts as started), then cancels the job. No row lock or
-connection is held across the Temporal call. If the start fails, the job
-stays parked, the failure is logged and reported, and the next pass tries
-it again; other jobs and workspaces carry on. A parked job never runs on
-Postgres, and a process that stops its engine leaves it parked for the next
-one. A delayed later step of a running job workflow stays on Postgres, and
+a time. It parks the job in one statement (`start_after` `infinity`, with
+the original start time, when it was parked and the attempt count kept in
+its output), starts the workflow on Temporal with the remaining delay, the
+task queue and id reuse policy its starter named (kept on the job; older
+jobs use their lane's queue, the base queue for control and turn workflows,
+and Temporal's default `ALLOW_DUPLICATE`) and the job id as memo, then
+cancels the job. A refusal under the starter's own policy is Temporal's own
+deduplication and counts as started, as it would have for the starter. No
+row lock or connection is held across the Temporal call. If the start
+fails, the job stays parked, the failure is logged and reported, and the
+next pass tries it again, first describing the workflow id: a latest run
+with the job's memo, or started after the job was parked, means the earlier
+attempt started it. Other jobs and workspaces carry on. A parked job never
+runs on Postgres, and a process that stops its engine leaves it parked for
+the next one; if the workspace moves to Postgres again first, that move
+stays open until a re-drive has started the job on Temporal. A delayed later step of a running job workflow stays on Postgres, and
 `status` lists it with the time of the first one. The move settles when
 the workspace has no Postgres-owned session, unprocessed turn, schedule or
 job. A settled `temporal` row is deleted two minutes
@@ -605,7 +624,9 @@ while Postgres owns the session, which risks a double run.
 it running until the list is empty and its Postgres-owned work is gone,
 even while the listed workspaces are idle. Measured on PostgreSQL 17 with
 one idle listed workspace, over 120 s: a control worker ran 5.8 statements
-per second on 5 database connections, a turn worker 1.8 per second on 3.
+per second on its engine pool (at most `OPENGENI_ORCHESTRATOR_CONTROL_POOL_MAX`,
+10 connections), a turn worker 1.8 per second on its pool
+(`OPENGENI_ORCHESTRATOR_TURN_POOL_MAX`, 3).
 Per control worker that is the pg-boss lane fetches (1.5 per second over its
 lanes), the schedule tick (1 per second), the coordinator's due scan (about
 1 per second), the routing refresh (every 5 s), the dispatch purge and stale
@@ -737,9 +758,11 @@ last lease interval; one session's failure is logged and counted only.
 (`application_name` `opengeni-orchestrator-listen`, runs only `LISTEN`), and
 the engine's own pool for claims, lease renewals, releases, dispatch insert,
 pickup and completion, sweeps and hint flushes, so they never queue behind
-activities on the shared pool: at most 10 connections in a control worker
-(with 5, the bench's loops queued for it: `wake_to_loop` p50 0.9 s instead of
-9 ms) and 3 in a turn worker (its `dispatch_to_start` is the same as with 10). Its connections open
+activities on the shared pool: at most `OPENGENI_ORCHESTRATOR_CONTROL_POOL_MAX`
+(10) connections in a control worker (with 5, the bench's loops queued for
+it: `wake_to_loop` p50 0.9 s instead of 9 ms) and
+`OPENGENI_ORCHESTRATOR_TURN_POOL_MAX` (3) in a turn worker (its
+`dispatch_to_start` is the same as with 10). Its connections open
 only when the coordinator or turn runner runs and close after 30 s idle.
 pg-boss and activities use the shared pool.
 

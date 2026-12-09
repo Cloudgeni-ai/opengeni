@@ -314,6 +314,63 @@ describe("orchestrator workspace engines", () => {
     }
   });
 
+  test("a dormant process re-reads a stale list before fencing, and fences every workspace only while that read fails", async () => {
+    if (!client) return;
+    await clear();
+    const listedId = crypto.randomUUID();
+    let failing = false;
+    let reads = 0;
+    const flaky = new Proxy(client.db, {
+      get(target, property, receiver) {
+        if (property === "execute") {
+          return async (query: never) => {
+            reads += 1;
+            if (failing) throw new Error("connection lost");
+            return await target.execute(query);
+          };
+        }
+        return Reflect.get(target, property, receiver);
+      },
+    }) as Database;
+    // DRAIN=auto, nothing listed: the engine never starts.
+    const activation = await startOrchestratorActivation({
+      db: flaky,
+      mode: "marker",
+      recheckMs: 3_600_000,
+      where: "this test",
+      open: async () => ({ close: async () => undefined }),
+    });
+    const now = performance.now.bind(performance);
+    try {
+      const other = crypto.randomUUID();
+      expect(await activation.fences(other)).toBe(false);
+      performance.now = () => now() + ORCHESTRATOR_LIST_STALE_MS + 1;
+      // A blip: the re-read fails, every workspace is fenced.
+      failing = true;
+      expect(await activation.fences(other)).toBe(true);
+      // Read again: the workspace listed since is fenced, others are not,
+      // and concurrent callers share one read.
+      failing = false;
+      await requestOrchestratorWorkspaceEngine(operator!.db, {
+        workspaceId: listedId,
+        engine: "postgres",
+      });
+      reads = 0;
+      const answers = await Promise.all([
+        activation.fences(other),
+        activation.fences(other),
+        activation.fences(listedId),
+      ]);
+      expect(answers).toEqual([false, false, true]);
+      expect(reads).toBe(1);
+      expect(activation.listed().has(listedId)).toBe(true);
+    } finally {
+      performance.now = now;
+      await activation.close();
+      await clear();
+    }
+  });
+
   test("a session coordinator is seen while a control process runs the engine, without the cutover marker", async () => {
     if (!client) return;
     await clear();
@@ -367,8 +424,10 @@ describe("orchestrator workspace engines", () => {
     // No live process: the first routing read makes the move effective.
     await requestOrchestratorWorkspaceEngine(operator!.db, { workspaceId, engine: "postgres" });
     let failing = false;
+    let reads = 0;
     const flaky = new Proxy(client.db, {
       get(target, property, receiver) {
+        if (property === "execute") reads += 1;
         if (failing && property === "execute") {
           return async () => {
             throw new Error("connection lost");
@@ -392,13 +451,22 @@ describe("orchestrator workspace engines", () => {
       expect(routing.primaryFor(workspaceId)).toBe("postgres");
       expect(warnings).toHaveLength(1);
       expect(warnings[0]).toContain("connection lost");
-      // Unread for over a minute, it fails closed: every workspace is fenced.
+      // Unread for over a minute, it reads the list again first (one read
+      // for every caller) and fails closed only while that read fails.
       const other = crypto.randomUUID();
-      expect(routing.fences(other)).toBe(false);
+      expect(await routing.fences(other)).toBe(false);
       const now = performance.now.bind(performance);
       performance.now = () => now() + ORCHESTRATOR_LIST_STALE_MS + 1;
       try {
-        expect(routing.fences(other)).toBe(true);
+        expect(await routing.fences(other)).toBe(true);
+        failing = false;
+        reads = 0;
+        // A listed workspace is fenced without a read; the unlisted one is not.
+        expect(await routing.fences(workspaceId)).toBe(true);
+        expect(reads).toBe(0);
+        const answers = await Promise.all([routing.fences(other), routing.fences(other)]);
+        expect(answers).toEqual([false, false]);
+        expect(reads).toBe(1);
       } finally {
         performance.now = now;
       }
@@ -494,6 +562,7 @@ describe("orchestrator workspace engines", () => {
       jobs: 0,
       delayedJobs: 0,
       firstDelayedJobAtMs: null,
+      handedJobs: 0,
     });
     expect((await orchestratorWorkspaceWork(db, other)).postgresSessions).toBe(1);
     expect((await orchestratorWorkspaceWork(db, crypto.randomUUID())).postgresSessions).toBe(0);

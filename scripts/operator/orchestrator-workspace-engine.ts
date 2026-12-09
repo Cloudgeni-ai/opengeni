@@ -180,6 +180,8 @@ async function printStatus(
   print: (line: string) => void,
 ): Promise<void> {
   const processes = await listLiveOrchestratorProcesses(db);
+  // Processes already listed as holding a move back, so the summary skips them.
+  const listed = new Set<string>();
   for (const row of rows) {
     const work = await orchestratorWorkspaceWork(db, row.workspaceId);
     const waiting = !Number.isFinite(row.effectiveAtMs);
@@ -205,14 +207,20 @@ async function printStatus(
           `  waiting for ${laggards.length} of ${count(processes.length, "live process", "live processes")} to run the Postgres engine and read the move:`,
         );
         for (const process of laggards) {
+          listed.add(process.processId);
           print(`    ${processLine(process)}${laggingReason(process, row)}`);
         }
       }
     }
     const moving = row.state === "moving" && !waiting;
+    const handed =
+      work.handedJobs === 0
+        ? ""
+        : ` (${work.handedJobs} being handed to Temporal: a failed start is retried each sweep and logged)`;
     if (row.engine === "postgres") {
+      const jobs = work.handedJobs === 0 ? "" : `, ${count(work.handedJobs, "job")}${handed}`;
       print(
-        `  left on Temporal: ${count(work.temporalHandovers, "session")} handing over, ${count(work.temporalSchedules, "schedule")}${moving ? " (settles after a migration sweep pass that starts 10 s after the move took effect and finds none)" : ""}`,
+        `  left on Temporal: ${count(work.temporalHandovers, "session")} handing over, ${count(work.temporalSchedules, "schedule")}${jobs}${moving ? " (settles after a migration sweep pass that starts 10 s after the move took effect and finds none)" : ""}`,
       );
     } else {
       // Delayed later steps of a running job workflow stay on Postgres until they run.
@@ -227,15 +235,15 @@ async function printStatus(
             ? ` (1 delayed until ${until}; the move settles after it runs)`
             : ` (${work.delayedJobs} delayed, the first until ${until}; the move settles after they run)`;
       const note =
-        moving && !delayed
+        moving && !delayed && !handed
           ? " (settles once all are 0: a running turn or job finishes first, a busy session hands over when idle)"
           : "";
       print(
-        `  left on Postgres: ${count(work.postgresSessions, "session")}, ${count(work.dispatches, "turn")}, ${count(work.postgresSchedules, "schedule")}, ${count(work.jobs, "job")}${delayed}${note}`,
+        `  left on Postgres: ${count(work.postgresSessions, "session")}, ${count(work.dispatches, "turn")}, ${count(work.postgresSchedules, "schedule")}, ${count(work.jobs, "job")}${delayed}${handed}${note}`,
       );
     }
   }
-  printProcesses(processes, print);
+  printProcesses(processes, print, listed);
 }
 
 const processLine = (process: OrchestratorProcessRow) =>
@@ -243,7 +251,10 @@ const processLine = (process: OrchestratorProcessRow) =>
 
 /** Why a process with the engine has not acknowledged the move yet. */
 function laggingReason(process: OrchestratorProcessRow, row: OrchestratorWorkspaceEngineRow) {
-  if (!process.engineRunning) return "";
+  if (!process.engineRunning)
+    return process.drain === "false"
+      ? " (OPENGENI_ORCHESTRATOR_DRAIN=false never starts the engine: set it to auto)"
+      : ' (engine not started: check its "Postgres orchestrator could not start" warnings)';
   if (process.listReadAtMs === null) return " list never read";
   const before = Math.round((row.requestedAtMs - process.listReadAtMs) / 1000);
   return before >= 0
@@ -251,10 +262,11 @@ function laggingReason(process: OrchestratorProcessRow, row: OrchestratorWorkspa
     : " list read before the move was visible";
 }
 
-/** The live processes by role, then each one without the Postgres engine. */
+/** The live processes by role, then each one without the Postgres engine not listed already. */
 function printProcesses(
   processes: readonly OrchestratorProcessRow[],
   print: (line: string) => void,
+  listed: ReadonlySet<string> = new Set(),
 ): void {
   if (processes.length === 0) {
     print("processes (seen in the last 90 s): none registered");
@@ -273,7 +285,10 @@ function printProcesses(
   print(
     `processes (seen in the last 90 s): ${roles.join(", ")}; ${releases.length === 1 ? "release" : "releases"} ${releases.join(", ")}`,
   );
-  for (const process of processes) if (!process.engineRunning) print(`  ${processLine(process)}`);
+  for (const process of processes) {
+    if (!process.engineRunning && !listed.has(process.processId))
+      print(`  ${processLine(process)}`);
+  }
 }
 
 /** The innermost error's message (a failed query wraps the Postgres error in its SQL text). */

@@ -716,6 +716,113 @@ suite("per-workspace engine selection", () => {
       await clearList();
     }
   }, 60_000);
+  test("a handed-over job keeps its starter's queue and reuse policy, survives an earlier closed run of its id, and a re-drive never starts it twice", async () => {
+    const db = client!.db;
+    await clearList();
+    await shared!.admin.unsafe(`delete from ${orchestratorJobsSchema(SCHEMA)}.job`);
+    const { workspaceId } = await workspace("Delayed job re-drive");
+    const input = { workspaceId, objectKeys: ["recording.webm"] };
+    const reused = `transient-object-deletion-${workspaceId}-reused-${crypto.randomUUID()}`;
+    const lost = `transient-object-deletion-${workspaceId}-lost-${crypto.randomUUID()}`;
+    // An earlier Temporal run of the same id, closed before the job is handed over.
+    await temporal!.workflow.start("transientObjectDeletionWorkflow", {
+      taskQueue: TASK_QUEUE,
+      workflowId: reused,
+      args: [input],
+      startDelay: 3_600_000,
+    });
+    await terminate(reused);
+    await requestOrchestratorWorkspaceEngine(operator!.db, { workspaceId, engine: "postgres" });
+    for (const workflowId of [reused, lost]) {
+      // As the starters name them: the base queue, Temporal's default policy.
+      await jobs!.startWorkflow({
+        workflowType: "transientObjectDeletionWorkflow",
+        workflowId,
+        input,
+        startAfter: new Date(Date.now() + 6 * 3_600_000),
+        taskQueue: TASK_QUEUE,
+      });
+    }
+    await requestOrchestratorWorkspaceEngine(operator!.db, { workspaceId, engine: "temporal" });
+    // The start of `lost` reaches Temporal but its reply is lost.
+    let loseReply = true;
+    const real = temporal!.workflow;
+    const workflow = new Proxy(real, {
+      get(target, property) {
+        const value = Reflect.get(target, property, target) as unknown;
+        if (property === "start") {
+          return async (...args: Parameters<typeof real.start>) => {
+            const result = await real.start(...args);
+            if (args[1].workflowId === lost && loseReply) {
+              loseReply = false;
+              throw new Error("reply lost");
+            }
+            return result;
+          };
+        }
+        return typeof value === "function" ? value.bind(target) : value;
+      },
+    });
+    const lossy = new Proxy(temporal!, {
+      get(target, property) {
+        if (property === "workflow") return workflow;
+        const value = Reflect.get(target, property, target) as unknown;
+        return typeof value === "function" ? value.bind(target) : value;
+      },
+    });
+    const routing = await createOrchestratorWorkspaceRouting({
+      db,
+      primary: "temporal",
+      refreshMs: 100,
+    });
+    const sweep = startOrchestratorMigrationSweep({
+      db,
+      primary: "temporal",
+      temporal: lossy,
+      port: {} as never,
+      taskQueue: TASK_QUEUE,
+      everyMs: 3_600_000,
+      workspaces: routing,
+      // Recorded queues win over the lane's.
+      delayedStarts: { workflows: ORCHESTRATOR_WORKFLOWS, taskQueue: () => "not-this-queue" },
+    });
+    const jobId = async (workflowId: string) =>
+      (
+        await shared!.admin.unsafe<{ id: string }[]>(
+          `select id::text as id from ${orchestratorJobsSchema(SCHEMA)}.job where data->>'workflowId' = $1`,
+          [workflowId],
+        )
+      )[0]!.id;
+    try {
+      const first = await sweep.runOnce();
+      expect(first.failures?.join("\n")).toContain("reply lost");
+      expect(first.delayedStartsToTemporal).toBe(1);
+      // Not dropped as "already started" by the closed run: a new run, with the job's memo.
+      const handed = await temporal!.workflow.getHandle(reused).describe();
+      expect(handed.status.name).toBe("RUNNING");
+      expect(handed.taskQueue).toBe(TASK_QUEUE);
+      expect(handed.memo?.opengeniOrchestratorJob).toBe(await jobId(reused));
+      // The lost-reply run closes before the re-drive: starting again would run it twice.
+      const before = await temporal!.workflow.getHandle(lost).describe();
+      await terminate(lost);
+      const second = await sweep.runOnce();
+      expect(second.failures).toBeUndefined();
+      expect(second.delayedStartsToTemporal).toBe(1);
+      const after = await temporal!.workflow.getHandle(lost).describe();
+      expect(after.runId).toBe(before.runId);
+      expect(after.status.name).toBe("TERMINATED");
+      const row = (await listOrchestratorWorkspaceEngines(db)).rows.find(
+        (entry) => entry.workspaceId === workspaceId,
+      );
+      expect(row?.state).not.toBe("moving");
+    } finally {
+      await sweep.close();
+      routing.close();
+      for (const workflowId of [reused, lost]) await terminate(workflowId);
+      await clearList();
+    }
+  }, 60_000);
+
   test("a move of a 1,000-session workspace to Postgres settles within a few sweep beats, and not while a long-parked Temporal run is open", async () => {
     const db = client!.db;
     await clearList();
