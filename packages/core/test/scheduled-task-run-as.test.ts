@@ -9,6 +9,7 @@ import {
   workspaceRunCreatorPermissions,
 } from "../src/domain/scheduled-task-run-as";
 import type { AccessGrantAuthorization } from "../src/access";
+import { scheduledTaskAuthorityUpdateForGrant } from "../src/domain/scheduled-tasks";
 
 const WORKSPACE = "00000000-0000-4000-8000-0000000000aa";
 
@@ -68,6 +69,44 @@ describe("Runs as: The workspace", () => {
 
   test("its creator subject names the task, never a person", () => {
     expect(scheduledTaskWorkspaceRunSubjectId("task-1")).toBe("scheduled-task:task-1");
+  });
+
+  test("an edit by a person or their agent keeps a schedule nobody owns under its own service subject", () => {
+    const ownerless = { id: "task-1", ownerSubjectId: null };
+    const serviceUpdate = {
+      refreshPersonalResourceAuthority: true,
+      authorityUpdatedBy: {
+        kind: "service",
+        subjectId: "scheduled-task:task-1",
+        label: "Ada Berg",
+      },
+      authorityUpdatedByContext: {},
+      authorityUpdatedByActor: null,
+    };
+    const person = grant({ subjectLabel: "Ada Berg" });
+    expect(scheduledTaskAuthorityUpdateForGrant(person, ownerless)).toEqual(serviceUpdate);
+    // Her agent's attempt: recording it would make her the revision's
+    // authority, and the worker refuses every run of an ownerless schedule
+    // whose authority names someone.
+    const agent = grant({
+      subjectLabel: "Ada Berg",
+      metadata: {
+        sessionId: "00000000-0000-4000-8000-0000000000c1",
+        turnId: "00000000-0000-4000-8000-0000000000c2",
+        attemptId: "00000000-0000-4000-8000-0000000000c3",
+        executionGeneration: 1,
+      },
+    });
+    expect(scheduledTaskAuthorityUpdateForGrant(agent, ownerless)).toEqual(serviceUpdate);
+    // An owned schedule still records its editor, person or agent.
+    const owned = { id: "task-1", ownerSubjectId: "user:ada" };
+    expect(scheduledTaskAuthorityUpdateForGrant(person, owned).authorityUpdatedBy).toMatchObject({
+      kind: "subject",
+      subjectId: "user:ada",
+    });
+    expect(
+      scheduledTaskAuthorityUpdateForGrant(agent, owned).authorityUpdatedByActor,
+    ).toMatchObject({ type: "agent_attempt" });
   });
 
   test("only a canonical signed-in session counts as a person", () => {

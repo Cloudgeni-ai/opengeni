@@ -112,6 +112,20 @@ export async function assertWorkspaceRunAllowedHere(
     throw new HTTPException(422, {
       message: `${WORKSPACE_RUN} can't be made in a Personal workspace; its connections are yours.`,
     });
+  await assertOwnerlessRunsWithinMemberAllowance(db, grant, "make");
+}
+
+/**
+ * Runs nobody owns are counted only against the workspace's allowance, so a
+ * member whose own allowance an admin limits can't make, change, turn back on
+ * or run one; that would step around their allowance. Workspace admins can
+ * change their own allowance, so theirs doesn't stop them.
+ */
+export async function assertOwnerlessRunsWithinMemberAllowance(
+  db: Database,
+  grant: AccessGrant,
+  verb: "make" | "change" | "run",
+): Promise<void> {
   if (hasPermission(grant.permissions, "workspace:admin", grant.permissionMode)) return;
   const usage = await getWorkspaceUsage(db, {
     accountId: grant.accountId,
@@ -121,7 +135,7 @@ export async function assertWorkspaceRunAllowedHere(
   });
   if (usage.members.some((member) => member.subjectId === grant.subjectId && member.limit !== null))
     throw new HTTPException(422, {
-      message: `Your usage allowance applies to everything you run, so you can't make ${WORKSPACE_RUN.charAt(0).toLowerCase()}${WORKSPACE_RUN.slice(1)}. Ask a workspace admin.`,
+      message: `Your usage allowance applies to everything you run, so you can't ${verb} ${WORKSPACE_RUN.charAt(0).toLowerCase()}${WORKSPACE_RUN.slice(1)}. Ask a workspace admin.`,
     });
 }
 

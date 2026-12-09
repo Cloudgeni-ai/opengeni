@@ -166,6 +166,7 @@ import {
   type FrozenCreationInitiator,
 } from "./sessions";
 import {
+  assertOwnerlessRunsWithinMemberAllowance,
   assertScheduledTaskFitsWorkspaceRun,
   assertWorkspaceRunAllowedHere,
   assertWorkspaceRunResourceScope,
@@ -365,6 +366,17 @@ async function scheduledTargetIsOnlyMe(
   // Internal readers omit the public tenancy projection.
   return (
     (await getSessionAuthorityProjection(db, workspaceId, target.id))?.visibility === "user_private"
+  );
+}
+
+/** An edit that only renames or pauses a schedule, which drives no runs. */
+function ownerlessLabelOnlyEdit(payload: object): boolean {
+  return Object.entries(payload).every(
+    ([key, value]) =>
+      value === undefined ||
+      key === "name" ||
+      key === "expectedExecutionDigest" ||
+      (key === "status" && value === "paused"),
   );
 }
 
@@ -1379,6 +1391,8 @@ export async function triggerScheduledTaskForGrant(
   workflowClient: SessionWorkflowClient,
   input: Parameters<SessionWorkflowClient["triggerScheduledTask"]>[0],
 ): Promise<void> {
+  if (input.task.ownerSubjectId === null && input.task.action.kind === "agent_turn")
+    await assertOwnerlessRunsWithinMemberAllowance(db, grant, "run");
   const refuseUnrunnable = () => {
     // The worker never runs a paused schedule. Refuse here so the caller is
     // told, instead of accepting a trigger that would silently do nothing.
@@ -1673,18 +1687,19 @@ export function scheduledTaskAuthorityUpdateForGrant(
   | "authorityUpdatedByActor"
 > {
   const writer = scheduledTaskInitiatorForGrant(grant);
-  // A person's edit to a schedule nobody owns keeps it under service
-  // authority, as it was created: runs need the revision's authority to match
-  // the (absent) owner, so recording the editor would stop every later run,
-  // and it must never bring that person's own authority to the runs. The
-  // editor's name stays as the label.
+  // An edit to a schedule nobody owns, by a person or their agent, keeps it
+  // under service authority, as it was created: runs need the revision's
+  // authority to match the (absent) owner, so recording the editor would
+  // stop every later run, and it must never bring that person's own
+  // authority to the runs. The edit itself was already checked against the
+  // caller (`assertScheduledTaskMutationOwner`). The editor's name stays as
+  // the label.
   if (
     existing &&
     existing.ownerSubjectId === null &&
-    !writer.actor &&
-    writer.initiator?.kind === "subject"
+    (writer.actor || writer.initiator?.kind === "subject")
   ) {
-    const label = writer.initiator.label?.trim() || grant.subjectLabel?.trim();
+    const label = writer.initiator?.label?.trim() || grant.subjectLabel?.trim();
     return {
       refreshPersonalResourceAuthority: true,
       authorityUpdatedBy: {
@@ -2585,6 +2600,9 @@ async function validatedScheduledTaskUpdateWithoutAudience(input: {
     });
   }
   if (input.existing.ownerSubjectId === null) {
+    // Changing or turning one back on drives runs nobody owns.
+    if (input.existing.action.kind === "agent_turn" && !ownerlessLabelOnlyEdit(input.payload))
+      await assertOwnerlessRunsWithinMemberAllowance(input.db, input.grant, "change");
     // Nor gain other options that need a person's own authority. Options it
     // already has stay, so an older ownerless schedule still saves.
     const priorRepositories = new Set(
@@ -2646,7 +2664,9 @@ async function validatedScheduledTaskUpdateWithoutAudience(input: {
   }
   Object.assign(update, scheduledTaskAuthorityUpdateForGrant(input.grant, input.existing));
   const linkCapture = prepareExternalLinkTaskAdmission(
-    input.authorization,
+    // A schedule nobody owns carries no editor's linked-account authority, so
+    // revoking one person's link never stops it.
+    input.existing.ownerSubjectId === null ? undefined : input.authorization,
     scheduledTaskInitiatorForGrant(input.grant).actor,
   );
   if (linkCapture) update.captureLinkAuthority = linkCapture;

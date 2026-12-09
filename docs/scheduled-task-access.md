@@ -199,6 +199,15 @@ up. Its runs never get more Opengeni permissions than that person held: when
 they lack some of the defaults, the held ones are frozen as the task's creator
 policy (`firstPartyMcpPermissions`).
 
+An edit by anyone who manages it, a person or their agent, keeps it under
+that service subject: the editor is never recorded as the revision's
+authority (runs of an ownerless schedule are refused when that authority names
+someone), and no editor's linked-account snapshot is attached to it. Someone
+whose member usage allowance has a ceiling, and who isn't a workspace admin,
+can't change, turn back on or run (Run now) any schedule nobody owns, its runs
+being counted only against the workspace allowance; renaming and pausing stay
+open to them. This applies to ownerless schedules keys made as well.
+
 Options that need a person's own authority are refused with 422, at creation
 and when a later edit would add them: Only me, a post into an Only me or
 personal-memory chat, `creatorLocked`, Your GitHub repositories, personal

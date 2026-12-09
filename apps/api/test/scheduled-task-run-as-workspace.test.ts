@@ -19,6 +19,7 @@ import {
 } from "@opengeni/contracts";
 import {
   createValidatedScheduledTask,
+  triggerScheduledTaskForGrant,
   updateScheduledTaskForApi,
   validatedScheduledTaskUpdate,
   type AccessGrantAuthorization,
@@ -493,6 +494,40 @@ describe("Runs as: The workspace", () => {
     // A member without a ceiling of their own may.
     const byMember = await create(signedIn(workspace, workspace.member), request());
     expect(byMember.ownerSubjectId).toBeNull();
+
+    // Nor can that member change, turn back on or run one someone else made;
+    // renaming or pausing it drives no runs, so stays open to them.
+    const capped = signedIn(workspace, workspace.person);
+    const edit = (payload: Record<string, unknown>) =>
+      validatedScheduledTaskUpdate({
+        settings: settings(),
+        db: client.db,
+        objectStorage: null,
+        grant: capped.grant,
+        authorization: capped,
+        existing: byMember,
+        toolsProvided: false,
+        payload: UpdateScheduledTaskRequest.parse(payload),
+      });
+    await expectHttpError(
+      edit({ agentConfig: { ...byMember.agentConfig, prompt: "Spend more" } }),
+      422,
+      "can't change a schedule that runs as the workspace",
+    );
+    await expectHttpError(edit({ status: "active" }), 422, "usage allowance");
+    await edit({ name: "AWS Dev Watch (renamed)" });
+    await edit({ status: "paused" });
+    const workflowClient = new FakeWorkflowClient();
+    await expectHttpError(
+      triggerScheduledTaskForGrant(client.db, capped.grant, workflowClient, {
+        task: byMember,
+        agentRunUsageIdempotencyKey: `run-now-${byMember.id}`,
+        triggerWorkflowId: `run-now-${byMember.id}`,
+        initiator: { kind: "subject", subjectId: workspace.person },
+      }),
+      422,
+      "can't run a schedule that runs as the workspace",
+    );
   }, 60_000);
 
   test("an organization key's schedule is ownerless already; the choice changes nothing", async () => {
