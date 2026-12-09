@@ -42,7 +42,12 @@ the connector default also governs newly discovered tools.
 ## Durable programmatic calls
 
 A capable Codemode client negotiates durable approval, submits an operation ID,
-and receives a compact waiting handle. Arguments remain in protected storage.
+and receives a compact waiting handle. Arguments remain in protected storage and
+out of the program's and the model's context. The session's
+`session.requiresAction` entry for the call carries them like a function call's
+approval, with the display its tool row was created with, while their total in
+one pause fits the run state's pending-approval budget (256 KiB); a call past it
+has `arguments: null` and is described by its saved review.
 Waiting releases the execution claim and dispatcher capacity. The ordinary human
 decision transaction and wake outbox resume the same turn; a current authorized
 attempt adopts the exact operation after checking its executable identity.
