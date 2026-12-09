@@ -570,7 +570,11 @@ page of 50 per beat.
 
 **Moving out (rollback).** `move … temporal` takes effect at once. The
 sweeps hand over Postgres-owned sessions and schedules as they go idle,
-while Postgres keeps running its queued jobs and their next steps. A
+while Postgres keeps running its queued jobs and their next steps. The
+session sweep pages through Postgres-owned sessions within the same 10 s
+per beat (8 sessions at a time), so 1,000 idle sessions flip in one beat
+(2.7 s), where they took 20 beats (about 10 min) with one page of 50 per
+beat; a busy session is asked to hand over and flips on a later pass. A
 delayed workflow start (a job at its first step, never attempted, due more
 than a minute later, such as a browser recording's deletion six hours out)
 does not hold the move: the migration sweep hands it to Temporal one job at
