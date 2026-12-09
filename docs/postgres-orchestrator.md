@@ -775,7 +775,11 @@ only reviewed attribute names, so every orchestrator log line carries its
 ids, counts and error descriptions in the message as `key=value`
 (`orchestratorLogMessage`). A job step's error shows only its class and
 failure code (`error=Error/processing_failed`), since its message can carry
-user or provider content; pg-boss keeps the message on the job.
+user or provider content; pg-boss keeps the message on the job. Other
+errors (in logs, readiness reasons and the operator script) are described
+by `describeOrchestratorError`: the reason PostgreSQL or the driver gave
+plus its SQLSTATE, never a failed statement or its parameters, which can
+carry a turn's encoded failure.
 `packages/orchestrator/test/log-attributes.test.ts` fails on any
 orchestrator log call passing an attribute the projection drops.
 

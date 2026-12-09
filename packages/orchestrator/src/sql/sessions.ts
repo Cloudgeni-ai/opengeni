@@ -1481,14 +1481,35 @@ export async function orchestratorTemporalHistory(
 }
 
 /**
- * An orchestrator failure for a log line: the message and, for a database
- * error, its SQLSTATE. Log lines carry it in the message text, since plain
+ * An orchestrator failure for a log line, a readiness reason or an operator:
+ * the message and, for a database error, its SQLSTATE. Never a statement or
+ * its parameters: Drizzle's own message is `Failed query: <sql> params:
+ * <values>`, and the values can carry user or provider content (a turn's
+ * encoded failure, for one), so a query error is described by its cause, the
+ * reason PostgreSQL or the driver gave. Works on errors and on the plain
+ * copies pg-boss emits. Log lines carry it in the message text, since plain
  * logs print only the message and structured logs drop an `error` attribute.
  */
 export function describeOrchestratorError(error: unknown): string {
-  const message = error instanceof Error ? error.message : String(error);
+  let current = error;
+  for (let depth = 0; depth < 8 && isQueryError(current); depth += 1) {
+    const cause = (current as { cause?: unknown }).cause;
+    if (cause === undefined || cause === null) break;
+    current = cause;
+  }
+  const message = isQueryError(current) ? "database query failed" : errorText(current);
   const state = nestedPostgresSqlState(error);
   return state && !message.includes(state) ? `${message} (SQLSTATE ${state})` : message;
+}
+
+function errorText(error: unknown): string {
+  if (error instanceof Error) return error.message;
+  const message = (error as { message?: unknown } | null)?.message;
+  return typeof message === "string" ? message : String(error);
+}
+
+function isQueryError(error: unknown): boolean {
+  return errorText(error).startsWith("Failed query:");
 }
 
 /**

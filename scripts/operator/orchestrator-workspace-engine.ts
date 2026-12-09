@@ -30,6 +30,7 @@ import {
   type Database,
 } from "@opengeni/db";
 import {
+  describeOrchestratorError,
   listLiveOrchestratorProcesses,
   listOrchestratorWorkspaceEngines,
   orchestratorOwnedWorkText,
@@ -298,15 +299,6 @@ function printProcesses(
   }
 }
 
-/** The innermost error's message (a failed query wraps the Postgres error in its SQL text). */
-function rootMessage(error: unknown): string {
-  let current = error;
-  while (current instanceof Error && current.cause instanceof Error) current = current.cause;
-  const message = current instanceof Error ? current.message : String(current);
-  const state = nestedPostgresSqlState(error);
-  return state && !message.includes(state) ? `${message} (SQLSTATE ${state})` : message;
-}
-
 if (import.meta.main) {
   const argv = process.argv.slice(2);
   if (argv[0] === "--help" || argv[0] === "-h" || argv[0] === "help") {
@@ -327,13 +319,15 @@ if (import.meta.main) {
       console.error(error.message);
       process.exitCode = 2;
     } else {
-      const missing = /relation "([^"]+)" does not exist/.exec(rootMessage(error))?.[1];
+      const missing = /relation "([^"]+)" does not exist/.exec(
+        describeOrchestratorError(error),
+      )?.[1];
       console.error(
         error instanceof OperatorError
           ? error.message
           : nestedPostgresSqlState(error) === "42P01"
             ? `${missing ?? "An orchestrator table"} is missing: run this release's migrations (1898 and 1899) first.`
-            : rootMessage(error),
+            : describeOrchestratorError(error),
       );
       process.exitCode = 1;
     }
