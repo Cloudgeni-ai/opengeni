@@ -365,7 +365,7 @@ function InstructionsSection({
 }) {
   const { client } = useAppContext();
   const [draft, setDraft] = useState<string | null>(null);
-  const [error, setError] = useState<string | undefined>();
+  const [limitError, setLimitError] = useState<string | undefined>();
   const [saving, setSaving] = useState(false);
   const editing = draft !== null;
   const pencil = useReturnFocus(editing);
@@ -379,7 +379,7 @@ function InstructionsSection({
     if (draft === null) return;
     const tooLong = lengthError(draft, AGENT_INSTRUCTIONS_MAX_LENGTH);
     if (tooLong) {
-      setError(tooLong);
+      setLimitError(tooLong);
       return;
     }
     setSaving(true);
@@ -412,7 +412,7 @@ function InstructionsSection({
             label="Edit instructions"
             data-agent-instructions-edit=""
             onClick={() => {
-              setError(undefined);
+              setLimitError(undefined);
               setDraft(agent.instructions);
             }}
           >
@@ -427,25 +427,31 @@ function InstructionsSection({
             <TextArea
               aria-label="Instructions"
               aria-describedby={hintId}
-              aria-invalid={error ? true : undefined}
+              aria-invalid={limitError ? true : undefined}
               rows={8}
               autoFocus
               value={draft}
               placeholder="What it does and how. Applies in every chat."
               onChange={(event) => {
                 setDraft(event.target.value);
-                setError(undefined);
+                setLimitError(undefined);
               }}
             />
             <div className="flex items-start justify-between gap-3 text-sm">
               <p
                 id={hintId}
-                className={error ? "text-danger" : "text-fg-muted"}
+                className={limitError ? "text-danger" : "text-fg-muted"}
                 data-agent-instructions-hint={
-                  error ? "error" : overLimitAsStored ? "over-limit" : long ? "long" : undefined
+                  limitError
+                    ? "error"
+                    : overLimitAsStored
+                      ? "over-limit"
+                      : long
+                        ? "long"
+                        : undefined
                 }
               >
-                {error ??
+                {limitError ??
                   (overLimitAsStored
                     ? INSTRUCTIONS_OVER_LIMIT_HINT
                     : long
@@ -460,7 +466,7 @@ function InstructionsSection({
             unchanged={!changed}
             onCancel={() => {
               setDraft(null);
-              setError(undefined);
+              setLimitError(undefined);
             }}
             onSave={save}
           />
