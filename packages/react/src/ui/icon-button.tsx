@@ -18,26 +18,41 @@ export const IconButton = /* @__PURE__ */ forwardRef<
     variant?: "outline" | "ghost" | undefined;
   }
 >(function IconButton({ label, variant = "outline", className, children, ...props }, ref) {
+  const button = (
+    <Button
+      ref={ref}
+      type="button"
+      variant={variant}
+      size="icon-sm"
+      aria-label={label}
+      className={cn(
+        "pointer-coarse:size-11",
+        variant === "outline" ? "rounded-[10px]" : "text-fg-muted hover:text-fg",
+        className,
+      )}
+      {...props}
+    >
+      {children}
+    </Button>
+  );
   return (
     // Its own provider so it works outside the app shell (embedding).
     <TooltipProvider delayDuration={300}>
       <Tooltip>
         <TooltipTrigger asChild>
-          <Button
-            ref={ref}
-            type="button"
-            variant={variant}
-            size="icon-sm"
-            aria-label={label}
-            className={cn(
-              "pointer-coarse:size-11",
-              variant === "outline" ? "rounded-[10px]" : "text-fg-muted hover:text-fg",
-              className,
-            )}
-            {...props}
-          >
-            {children}
-          </Button>
+          {/* A disabled button gets no pointer events, so a focusable wrapper
+              keeps its name in the tooltip. */}
+          {props.disabled ? (
+            <span
+              tabIndex={0}
+              className="inline-flex rounded-[10px]"
+              data-slot="icon-button-disabled"
+            >
+              {button}
+            </span>
+          ) : (
+            button
+          )}
         </TooltipTrigger>
         <TooltipContent side="top">{label}</TooltipContent>
       </Tooltip>

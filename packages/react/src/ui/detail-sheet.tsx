@@ -473,6 +473,8 @@ export interface DetailSectionProps {
   title?: ReactNode | undefined;
   /** One line under the title. */
   description?: ReactNode | undefined;
+  /** The description's id, for a control that it describes (`aria-describedby`). */
+  descriptionId?: string | undefined;
   /** A small action, vertically centred with the title: "Edit", "Add variable". */
   action?: ReactNode | undefined;
   /**
@@ -491,6 +493,7 @@ export interface DetailSectionProps {
 export function DetailSection({
   title,
   description,
+  descriptionId,
   action,
   actionWidth = "auto",
   children,
@@ -529,7 +532,9 @@ export function DetailSection({
               </Heading>
             ) : null}
             {description ? (
-              <p className="mt-1 text-xs leading-4.5 text-fg-muted">{description}</p>
+              <p id={descriptionId} className="mt-1 text-xs leading-4.5 text-fg-muted">
+                {description}
+              </p>
             ) : null}
           </div>
           {action ? (

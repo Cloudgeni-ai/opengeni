@@ -4,7 +4,7 @@
  * an agent can keep the workspace default model and still reason harder.
  * Without either it follows the workspace default, as agents always did.
  */
-import { useState } from "react";
+import { useId, useState } from "react";
 import type { Agent, ReasoningEffort, UpdateAgentRequest } from "@opengeni/sdk";
 
 import { userErrorText } from "../../../ui/api-error";
@@ -92,6 +92,7 @@ export function AgentModel({
   const { client } = useAppContext();
   const catalog = useWorkspaceModelCatalog(workspaceId);
   const [pending, setPending] = useState(false);
+  const descriptionId = useId();
   const canEdit = agent.viewer.canEdit;
   const row = agent.model ? findPickerRow(catalog.rows, agent.model) : null;
   const dropped = agent.model !== null && !catalog.loading && !catalog.error && row === null;
@@ -135,11 +136,13 @@ export function AgentModel({
           ? AGENT_MODEL_UNAVAILABLE
           : "For its chats and triggers, unless one chooses another."
       }
+      descriptionId={descriptionId}
       actionWidth="select"
       action={
         <div data-agent-model="">
           <RowSelect
             aria-label="Model"
+            aria-describedby={descriptionId}
             options={agentModelOptions({
               rows: catalog.rows,
               defaultModel: catalog.defaultSelection?.model ?? null,

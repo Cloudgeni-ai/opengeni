@@ -498,6 +498,15 @@ test("Model: an agent follows the workspace default until it is given its own mo
   expect(section.querySelector("h2, h3")?.textContent).toBe("Model");
   expect(section.textContent).toContain("For its chats and triggers");
   expect(section.querySelectorAll("[data-slot='setting-row']").length).toBe(1);
+  // The select is named "Model" and described by the section's text.
+  const modelSelect = row().querySelector<HTMLElement>("[aria-label='Model']")!;
+  const describedBy = modelSelect.getAttribute("aria-describedby") ?? "";
+  expect(
+    describedBy
+      .split(" ")
+      .map((id) => container.ownerDocument.getElementById(id)?.textContent ?? "")
+      .join(" "),
+  ).toContain("For its chats and triggers");
   // A reasoning level of its own, still on the workspace default model.
   expect(reasoning().textContent).toContain("Workspace default");
   const levels = await chooseFrom(reasoning(), "Workspace default", "High");
