@@ -22,7 +22,7 @@ import {
 } from "../src/lib/session-detail-read";
 import { createOpenGeniText } from "../src/messages/runtime";
 import { fakeClient, SESSION_ID, WORKSPACE_ID } from "./fake-client";
-import { flush, registerDom, renderHook } from "./render-hook";
+import { actRun, flush, registerDom, renderHook } from "./render-hook";
 
 registerDom();
 
@@ -165,7 +165,7 @@ describe("session detail read ahead", () => {
       expect(hook.result.current.session?.lastSequence).toBe(1);
       expect(reads()).toBe(1);
       expect(starts).toEqual([101]);
-      await hook.result.current.refresh();
+      await actRun(async () => await hook.result.current.refresh());
       expect(reads()).toBe(2);
     } finally {
       await hook.unmount();
