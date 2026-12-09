@@ -72,8 +72,17 @@ const DEFAULT_JOB_LANE_CONCURRENCY: Record<OrchestratorJobLane, number> = {
   turn: 4,
 };
 
-/** DBOS's own queue poll interval (it has no wake-up); also its minimum. */
-const DEFAULT_QUEUE_POLL_MS = 1_000;
+/**
+ * DBOS queue poll interval per lane (DBOS has no wake-up; each poll is about
+ * five statements per process). The lifecycle and browser lanes carry only
+ * periodic maintenance sweeps, so they poll less often.
+ */
+const DEFAULT_QUEUE_POLL_MS: Record<OrchestratorJobLane, number> = {
+  control: 1_000,
+  lifecycle: 5_000,
+  browser: 5_000,
+  turn: 1_000,
+};
 /** A retry backoff up to this long waits in the run; a longer one continues in a delayed run. */
 const IN_RUN_RETRY_MAX_MS = 30_000;
 /** A timed-out attempt gets this long to stop on its cancellation before the run moves on without it. */
@@ -687,7 +696,7 @@ export async function openPostgresJobsRuntime(
             1,
             options.concurrency?.[lane] ?? DEFAULT_JOB_LANE_CONCURRENCY[lane],
           ),
-          minPollingIntervalMs: options.pollMs ?? DEFAULT_QUEUE_POLL_MS,
+          minPollingIntervalMs: options.pollMs ?? DEFAULT_QUEUE_POLL_MS[lane],
           onConflict: "always_update",
         } as never);
       }
