@@ -94,9 +94,8 @@ export function AgentModel({
       disabled={!canEdit || pending}
       messages={{ label: "Model" }}
       triggerStyle="field"
-      triggerMeta={
-        agent.model === null ? (defaultRow?.label ?? null) : row ? modelPayerHint(row) : null
-      }
+      // Following the default, the trigger says so; the menu names its model.
+      triggerMeta={agent.model !== null && row ? modelPayerHint(row) : null}
       inheritOption={{
         label: AGENT_MODEL_INHERIT,
         model: defaultSelection?.model ?? null,

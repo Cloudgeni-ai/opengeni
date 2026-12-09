@@ -511,7 +511,6 @@ function AgentModelField({
   const fallback = catalog.defaultSelection?.model ?? catalog.rows[0]?.id ?? "";
   const shown = model ?? fallback;
   const selected = catalog.rows.find((row) => row.id === shown);
-  const defaultRow = catalog.rows.find((row) => row.id === catalog.defaultSelection?.model);
   return (
     <Field label="Model">
       <ModelPicker
@@ -525,9 +524,7 @@ function AgentModelField({
         disabled={disabled}
         messages={{ label: "Agent model" }}
         triggerStyle="field"
-        triggerMeta={
-          model === null ? (defaultRow?.label ?? null) : selected ? payerShortLabel(selected) : null
-        }
+        triggerMeta={model !== null && selected ? payerShortLabel(selected) : null}
         inheritOption={{
           label: "Workspace default",
           model: catalog.defaultSelection?.model ?? null,
