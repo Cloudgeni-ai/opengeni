@@ -1,5 +1,6 @@
 import { subscriptionConnections } from "./subscription-core-schema";
 import type { StoredSessionAdmissionBlock } from "./session-admission-block";
+import { timeOrderedUuid } from "./time-ordered-uuid";
 import type { StoredApiIntegrationRevision } from "./capability-integrations";
 import type { ConnectionOAuthClient } from "./connection-oauth-client";
 import {
@@ -10538,7 +10539,7 @@ export const sessionImportBatches = opengeniPrivateSchema.table(
 export const sessionEvents = pgTable(
   "session_events",
   {
-    id: uuid("id").primaryKey().defaultRandom(),
+    id: uuid("id").primaryKey().defaultRandom().$defaultFn(timeOrderedUuid),
     accountId: uuid("account_id")
       .notNull()
       .references(() => managedAccounts.id, { onDelete: "cascade" }),
@@ -11006,7 +11007,7 @@ export const sessionHumanInputRequests = pgTable(
 export const sessionHistoryItems = pgTable(
   "session_history_items",
   {
-    id: uuid("id").primaryKey().defaultRandom(),
+    id: uuid("id").primaryKey().defaultRandom().$defaultFn(timeOrderedUuid),
     accountId: uuid("account_id")
       .notNull()
       .references(() => managedAccounts.id, { onDelete: "cascade" }),
@@ -13824,7 +13825,7 @@ export const githubInstallationRepositoryRemovals = pgTable(
 export const usageEvents = pgTable(
   "usage_events",
   {
-    id: uuid("id").primaryKey().defaultRandom(),
+    id: uuid("id").primaryKey().defaultRandom().$defaultFn(timeOrderedUuid),
     accountId: uuid("account_id")
       .notNull()
       .references(() => managedAccounts.id, { onDelete: "cascade" }),
@@ -13986,7 +13987,7 @@ export const modelCallFactReconciliationCandidates = pgTable(
 export const modelCallFacts = pgTable(
   "model_call_facts",
   {
-    id: uuid("id").primaryKey().defaultRandom(),
+    id: uuid("id").primaryKey().defaultRandom().$defaultFn(timeOrderedUuid),
     accountId: uuid("account_id")
       .notNull()
       .references(() => managedAccounts.id, { onDelete: "cascade" }),
