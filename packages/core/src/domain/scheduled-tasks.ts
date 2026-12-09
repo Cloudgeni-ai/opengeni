@@ -166,6 +166,7 @@ import {
   type FrozenCreationInitiator,
 } from "./sessions";
 import {
+  assertOwnerlessEditWithinEditorPermissions,
   assertOwnerlessRunsWithinMemberAllowance,
   assertScheduledTaskFitsWorkspaceRun,
   assertWorkspaceRunAllowedHere,
@@ -369,15 +370,17 @@ async function scheduledTargetIsOnlyMe(
   );
 }
 
-/** An edit that only renames or pauses a schedule, which drives no runs. */
-function ownerlessLabelOnlyEdit(payload: object): boolean {
-  return Object.entries(payload).every(
-    ([key, value]) =>
-      value === undefined ||
-      key === "name" ||
-      key === "expectedExecutionDigest" ||
-      (key === "status" && value === "paused"),
+/**
+ * What an edit to a schedule nobody owns does: only rename or pause it
+ * (drives no runs), also turn it back on (drives runs it already had), or
+ * change what its runs do.
+ */
+function ownerlessEditKind(payload: object): "label" | "resume" | "steer" {
+  const entries = Object.entries(payload).filter(
+    ([key, value]) => value !== undefined && key !== "name" && key !== "expectedExecutionDigest",
   );
+  if (entries.every(([key, value]) => key === "status" && value === "paused")) return "label";
+  return entries.every(([key]) => key === "status") ? "resume" : "steer";
 }
 
 /** Service attribution cannot become a personal schedule execution owner. */
@@ -2600,9 +2603,13 @@ async function validatedScheduledTaskUpdateWithoutAudience(input: {
     });
   }
   if (input.existing.ownerSubjectId === null) {
-    // Changing or turning one back on drives runs nobody owns.
-    if (input.existing.action.kind === "agent_turn" && !ownerlessLabelOnlyEdit(input.payload))
+    // Changing or turning one back on drives runs nobody owns, and changing
+    // what they do steers runs with the permissions frozen when it was made.
+    const editKind = ownerlessEditKind(input.payload);
+    if (input.existing.action.kind === "agent_turn" && editKind !== "label")
       await assertOwnerlessRunsWithinMemberAllowance(input.db, input.grant, "change");
+    if (input.existing.action.kind === "agent_turn" && editKind === "steer")
+      await assertOwnerlessEditWithinEditorPermissions(input.db, input.grant, input.existing.id);
     // Nor gain other options that need a person's own authority. Options it
     // already has stay, so an older ownerless schedule still saves.
     const priorRepositories = new Set(

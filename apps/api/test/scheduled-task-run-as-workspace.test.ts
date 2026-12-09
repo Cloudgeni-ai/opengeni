@@ -436,6 +436,43 @@ describe("Runs as: The workspace", () => {
       422,
       "personal knowledge or memory",
     );
+
+    // Someone holding more set this one up: its runs keep every default
+    // permission, so a member holding fewer can't change what it does, only
+    // rename, pause or resume it.
+    const fuller = await create(
+      signedIn(
+        workspace,
+        workspace.person,
+        {},
+        {
+          permissions: [
+            ...new Set([...MEMBER_PERMISSIONS, ...DEFAULT_FIRST_PARTY_MCP_PERMISSIONS]),
+          ],
+        },
+      ),
+      request({ name: "Fuller" }),
+    );
+    await expectHttpError(
+      update(fuller, { agentConfig: { ...fuller.agentConfig, prompt: "Read every secret" } }),
+      403,
+      "permissions you don't have",
+    );
+    const paused = await updateScheduledTaskForApi(
+      client.db,
+      member.grant,
+      fuller.id,
+      await update(fuller, { name: "Fuller (team)", status: "paused" }),
+    );
+    expect(paused.status).toBe("paused");
+    const resumed = await updateScheduledTaskForApi(
+      client.db,
+      member.grant,
+      fuller.id,
+      await update(paused, { status: "active" }),
+    );
+    expect(resumed.status).toBe("active");
+    expect(resumed.agentConfig.prompt).toBe(fuller.agentConfig.prompt);
   }, 60_000);
 
   test("not in a Personal workspace, nor for a member whose own allowance has a ceiling", async () => {

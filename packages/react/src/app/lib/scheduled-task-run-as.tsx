@@ -11,6 +11,7 @@ import type {
   OpenGeniClient,
   ScheduledTask,
   ScheduledTaskRunAs,
+  Workspace,
 } from "@opengeni/sdk";
 import { Field, useField } from "../../ui/field";
 import { SegmentedControl } from "../../ui/segmented-control";
@@ -29,17 +30,20 @@ const RUNS_AS_OPTIONS = [
 /**
  * Whether to offer the choice: the server accepts it (older servers would
  * quietly make the person the owner), the person may manage automations, the
- * schedule is shared with the workspace, and the caller is not an API key
- * (whose schedules are ownerless already). The server makes the final call:
+ * schedule is shared with the workspace, the caller is not an API key
+ * (whose schedules are ownerless already), and it isn't a Personal workspace,
+ * whose connections are the person's own. The server makes the final call:
  * only a signed-in person may choose it.
  */
 export function canChooseRunsAsWorkspace(input: {
   clientConfig: ClientConfig | null | undefined;
   accessContext: AccessContext | null | undefined;
   workspaceId: string;
+  workspace?: Pick<Workspace, "kind"> | null | undefined;
 }): boolean {
   return (
     input.clientConfig?.scheduledTaskRunAsWorkspace === true &&
+    input.workspace?.kind !== "personal" &&
     !input.accessContext?.credential &&
     hasWorkspacePermission(input.accessContext ?? null, input.workspaceId, "scheduled_tasks:manage")
   );

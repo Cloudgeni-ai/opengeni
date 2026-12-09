@@ -56,6 +56,23 @@ test("Runs as is offered to people who manage automations, on servers that accep
       workspaceId: WORKSPACE,
     }),
   ).toBe(false);
+  // A Personal workspace's connections are the person's own.
+  expect(
+    canChooseRunsAsWorkspace({
+      clientConfig: supported,
+      accessContext: manager,
+      workspaceId: WORKSPACE,
+      workspace: { kind: "personal" },
+    }),
+  ).toBe(false);
+  expect(
+    canChooseRunsAsWorkspace({
+      clientConfig: supported,
+      accessContext: manager,
+      workspaceId: WORKSPACE,
+      workspace: { kind: "shared" } as never,
+    }),
+  ).toBe(true);
 });
 
 test("a schedule an older server made owned is removed again, never left running as the person", async () => {

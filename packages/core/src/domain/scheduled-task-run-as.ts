@@ -19,7 +19,13 @@ import {
   type ResourceRef,
   type ScheduledTaskAgentConfig,
 } from "@opengeni/contracts";
-import { getWorkspaceUsage, recordAuditEvent, requireWorkspace, type Database } from "@opengeni/db";
+import {
+  getScheduledTaskCreatorPolicy,
+  getWorkspaceUsage,
+  recordAuditEvent,
+  requireWorkspace,
+  type Database,
+} from "@opengeni/db";
 import { HTTPException } from "hono/http-exception";
 import {
   hasPermission,
@@ -208,6 +214,28 @@ export function workspaceRunCreatorPermissions(grant: AccessGrant): Permission[]
     hasPermission(grant.permissions, permission, grant.permissionMode),
   );
   return held.length === DEFAULT_FIRST_PARTY_MCP_PERMISSIONS.length ? null : held;
+}
+
+/**
+ * Least privilege on later edits too: whoever changes what a schedule nobody
+ * owns does (its message, tools, agent or where it runs) steers runs that
+ * keep the Opengeni permissions frozen when it was made, so they must hold
+ * those permissions themselves. Renaming, pausing or resuming steers nothing.
+ */
+export async function assertOwnerlessEditWithinEditorPermissions(
+  db: Database,
+  grant: AccessGrant,
+  taskId: string,
+): Promise<void> {
+  const policy = await getScheduledTaskCreatorPolicy(db, grant.workspaceId, taskId);
+  const runs = policy?.firstPartyMcpPermissions ?? DEFAULT_FIRST_PARTY_MCP_PERMISSIONS;
+  const missing = runs.filter(
+    (permission) => !hasPermission(grant.permissions, permission, grant.permissionMode),
+  );
+  if (missing.length > 0)
+    throw new HTTPException(403, {
+      message: `${WORKSPACE_RUN} can use permissions you don't have (${missing.join(", ")}), so you can't change what it does. Ask someone who has them.`,
+    });
 }
 
 /** Who set a workspace-run schedule up, audited in the same transaction. */

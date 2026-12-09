@@ -193,6 +193,7 @@ function AgentTriggerDialogBody({
       clientConfig: context.clientConfig,
       accessContext: context.accessContext,
       workspaceId,
+      workspace: context.workspaces.find((item) => item.id === workspaceId),
     });
   const [runAs, setRunAs] = useState<ScheduledTaskRunAs>("creator");
   const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;

@@ -206,7 +206,11 @@ someone), and no editor's linked-account snapshot is attached to it. Someone
 whose member usage allowance has a ceiling, and who isn't a workspace admin,
 can't change, turn back on or run (Run now) any schedule nobody owns, its runs
 being counted only against the workspace allowance; renaming and pausing stay
-open to them. This applies to ownerless schedules keys made as well.
+open to them. Changing what such a schedule does (anything beyond renaming,
+pausing or resuming it) also needs every Opengeni permission its runs get (its
+frozen `firstPartyMcpPermissions`, or the defaults), or 403, so a manager
+holding fewer can't steer runs that hold more. Both rules apply to ownerless
+schedules keys made as well.
 
 Options that need a person's own authority are refused with 422, at creation
 and when a later edit would add them: Only me, a post into an Only me or

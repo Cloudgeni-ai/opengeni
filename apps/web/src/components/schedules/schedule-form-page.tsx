@@ -1092,6 +1092,7 @@ function AgentScheduleForm({
       clientConfig: context.clientConfig,
       accessContext: context.accessContext,
       workspaceId,
+      workspace: context.workspaces.find((item) => item.id === workspaceId),
     });
   const canRunAsWorkspace = creating && offersRunsAs;
   // Nobody owns it: workspace connections and machines only, and no Only me.
