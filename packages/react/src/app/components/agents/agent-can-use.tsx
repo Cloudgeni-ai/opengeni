@@ -17,6 +17,7 @@ import { AGENT_BUILT_IN_GITHUB_CONNECTOR, GITHUB_REST_TOOL_NAMES } from "@openge
 
 import { Button } from "../../../ui/button";
 import { DetailSection } from "../../../ui/detail-sheet";
+import { IconButton } from "../../../ui/icon-button";
 import { LogoTile } from "../../../ui/logo-tile";
 import { SelectMenu } from "../../../ui/select-menu";
 import { SettingRow, SettingRowSkeleton } from "../../../ui/setting-row";
@@ -431,16 +432,14 @@ export function AgentCanUse({
       description="Ask first or Block applies in this agent's chats. Allow follows the connection's own setting."
       action={
         canEdit && !adding ? (
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
+          <IconButton
+            label="Add rule"
             disabled={catalog === null}
             onClick={() => setAdding(true)}
+            data-agent-can-use-add=""
           >
             <PlusIcon />
-            Add rule
-          </Button>
+          </IconButton>
         ) : undefined
       }
     >

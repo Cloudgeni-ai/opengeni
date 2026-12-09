@@ -493,10 +493,11 @@ test("Model: an agent follows the workspace default until it is given its own mo
   const reasoning = () => container.querySelector<HTMLElement>("[data-agent-reasoning]")!;
   expect(row().textContent).toContain("Workspace default");
   expect(row().textContent).toContain("GPT Luna");
-  // "Model" is said once: the row, with no section title above it.
-  expect(
-    [...container.querySelectorAll("h2, h3")].map((heading) => heading.textContent),
-  ).not.toContain("Model");
+  // "Model" is said once: the section's title, with no "Model" row under it.
+  const section = row().closest("section")!;
+  expect(section.querySelector("h2, h3")?.textContent).toBe("Model");
+  expect(section.textContent).toContain("For its chats and triggers");
+  expect(section.querySelectorAll("[data-slot='setting-row']").length).toBe(1);
   // A reasoning level of its own, still on the workspace default model.
   expect(reasoning().textContent).toContain("Workspace default");
   const levels = await chooseFrom(reasoning(), "Workspace default", "High");
@@ -573,7 +574,7 @@ test("Model: read-only for someone who can't edit; a model the workspace dropped
   await flush();
   const row = container.querySelector<HTMLElement>("[data-agent-model]")!;
   expect(row.textContent).toContain("codex/gone");
-  expect(row.textContent).toContain("doesn't offer this model now");
+  expect(row.closest("section")?.textContent).toContain("doesn't offer this model now");
   expect(row.querySelector("[role='combobox']")?.hasAttribute("disabled")).toBe(true);
 });
 
@@ -3165,7 +3166,9 @@ test("someone who may not add automations sees triggers but no switch to change,
   );
   expect(row.querySelector("[aria-label^='Remove ']")).toBeNull();
   expect(
-    [...container.querySelectorAll("button")].some((b) => b.textContent?.trim() === "Add trigger"),
+    [...container.querySelectorAll("button")].some(
+      (b) => b.getAttribute("aria-label") === "Add trigger",
+    ),
   ).toBe(false);
 });
 

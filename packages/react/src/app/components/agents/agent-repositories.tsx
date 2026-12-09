@@ -10,7 +10,7 @@
  * agent form and a ready-made agent's setup).
  */
 import { useState } from "react";
-import { GitBranchIcon, XIcon } from "lucide-react";
+import { GitBranchIcon, Trash2Icon, XIcon } from "lucide-react";
 import {
   AGENT_REPOSITORIES_MAX,
   type Agent,
@@ -18,7 +18,7 @@ import {
   type GitHubRepository,
 } from "@opengeni/contracts";
 
-import { Button } from "../../../ui/button";
+import { IconButton } from "../../../ui/icon-button";
 import { Field } from "../../../ui/field";
 import { Section } from "../../../ui/section";
 import { SelectMenu, type SelectOption } from "../../../ui/select-menu";
@@ -179,11 +179,9 @@ export function AgentRepositories({
           }
           control={
             canEdit ? (
-              <Button
-                type="button"
+              <IconButton
                 variant="ghost"
-                size="icon-sm"
-                aria-label={`Remove ${repo.fullName}`}
+                label={`Remove ${repo.fullName}`}
                 disabled={saving}
                 onClick={() =>
                   void save(
@@ -193,8 +191,8 @@ export function AgentRepositories({
                   )
                 }
               >
-                <XIcon />
-              </Button>
+                <Trash2Icon />
+              </IconButton>
             ) : undefined
           }
         />

@@ -36,25 +36,6 @@ export const AGENT_MODEL_EDITORS_ONLY = "Only people who can edit this agent can
 export const AGENT_MODEL_UNAVAILABLE =
   "This workspace doesn't offer this model now, so the workspace default is used.";
 
-/** "GPT-6 Sol", or the id of a model the workspace no longer lists. */
-export function agentModelLabel(rows: readonly PickerModelRow[], model: string): string {
-  return findPickerRow([...rows], model)?.label ?? model;
-}
-
-/**
- * What the agent page says under Model: its own model's name or the workspace
- * default, then its own reasoning level when it has one.
- */
-export function agentModelSummary(
-  agent: Pick<Agent, "model" | "reasoningEffort">,
-  rows: readonly PickerModelRow[],
-): string {
-  const model = agent.model ? agentModelLabel(rows, agent.model) : "Workspace default";
-  return agent.reasoningEffort
-    ? `${model} · ${labelReasoningEffort(t, agent.reasoningEffort)}`
-    : model;
-}
-
 /**
  * The reasoning levels to choose from: the ones the model its work runs on
  * offers, and the agent's saved level even when that model doesn't offer it.
@@ -144,20 +125,20 @@ export function AgentModel({
       .finally(() => setPending(false));
   };
 
-  // No section title: the "Model" row already names it.
+  // One title: the section is "Model", with its description under it and the
+  // choice beside it, never a "Model" row repeating the title.
   return (
-    <DetailSection>
-      <SettingRow
-        label="Model"
-        description={
-          dropped
-            ? AGENT_MODEL_UNAVAILABLE
-            : "For its chats and triggers, unless one chooses another."
-        }
-        controlWidth="select"
-        data-agent-model=""
-        control={
+    <DetailSection
+      title="Model"
+      description={
+        dropped
+          ? AGENT_MODEL_UNAVAILABLE
+          : "For its chats and triggers, unless one chooses another."
+      }
+      action={
+        <div data-agent-model="" className="w-60 max-w-full">
           <RowSelect
+            aria-label="Model"
             options={agentModelOptions({
               rows: catalog.rows,
               defaultModel: catalog.defaultSelection?.model ?? null,
@@ -171,8 +152,9 @@ export function AgentModel({
               save({ model: next === AGENT_MODEL_DEFAULT ? null : next });
             }}
           />
-        }
-      />
+        </div>
+      }
+    >
       {levels.length > 0 ? (
         <SettingRow
           label="Reasoning"

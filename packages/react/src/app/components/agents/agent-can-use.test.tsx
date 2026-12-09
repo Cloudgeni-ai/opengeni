@@ -193,7 +193,7 @@ describe("AgentCanUse", () => {
     ).toBe("/assets/tickets.svg");
 
     const add = [...container.querySelectorAll("button")].find(
-      (button) => button.textContent === "Add rule",
+      (button) => button.getAttribute("aria-label") === "Add rule",
     )!;
     await act(async () => add.click());
     await pick("Connection", "Chat");
@@ -267,7 +267,7 @@ describe("AgentCanUse", () => {
     );
     await settle();
     const add = [...container.querySelectorAll("button")].find(
-      (button) => button.textContent === "Add rule",
+      (button) => button.getAttribute("aria-label") === "Add rule",
     )!;
     await act(async () => add.click());
     await pick("Connection", "GitHub");

@@ -433,9 +433,10 @@ one reads neither the agent's model nor its level. A child chat bound to an
 agent (delegation) still inherits its calling turn's model and level, as
 before.
 
-The agent's Settings page has two rows under Instructions, with no section
-title of their own: Model lists
-"Workspace default" first. Reasoning lists the levels of the agent's model,
+The agent's Settings page has a **Model** section: its title, "For its
+chats and triggers, unless one chooses another." under it and the model
+choice beside it (no "Model" row repeating the title), then a Reasoning row.
+The model choice lists "Workspace default" first. Reasoning lists the levels of the agent's model,
 or of the workspace default model when it has none, with that model's or the
 workspace's own level first; it is hidden only when that model offers no
 choice and the agent has no level. A saved level the model doesn't offer
@@ -1142,12 +1143,17 @@ templates** and the Slack agents list; `/bot-templates` redirects there.
   Only me in the form says it stops answering in Slack; a Slack name refusal
   shows at the name.
 - The agent page is one column: its header (name, what it helps with, an Only
-  me chip when private, Settings and Chat), what it still needs (only while a
+  me chip when private, a Settings icon button and Chat), what it still needs (only while a
   required item is missing), When it works, Repositories and Recent work. It
   has no side card and no status badge: who can use and edit it and its model
   are on Settings, and what it cost is in Insights > Usage, which groups and
   filters by **Agent** (see insights-raw-usage-api.md). The `readiness` and
   `worksWellWith` props of `AgentPage` are accepted and unused.
+- Agent pages use one look per action: an icon button with a tooltip and
+  an accessible label, no words beside the icon (`IconButton`,
+  `ui/icon-button.tsx`). Add trigger and Add rule are a plus, Export a
+  download, Edit agent and editing a Memory entry a pencil, and removing a
+  trigger, Memory entry or repository a trash can.
 - Form: icon, name, what it helps with, Instructions, **Remember across
   chats** (a switch, on for a new agent), **Repositories** (shown when the
   workspace's GitHub shares any; see [Repositories](#repositories)), **Starts

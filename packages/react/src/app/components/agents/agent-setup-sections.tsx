@@ -5,7 +5,7 @@
  * connection), Learns (its Memory entries) and Skills. Each saves on its own.
  */
 import { useEffect, useState } from "react";
-import { PlusIcon, Trash2Icon } from "lucide-react";
+import { PencilIcon, PlusIcon, Trash2Icon } from "lucide-react";
 import { slackAgentCallText } from "@opengeni/contracts";
 import type { Agent, AgentTemplate, KnowledgeEntrySummary, ScheduledTask } from "@opengeni/sdk";
 
@@ -14,6 +14,7 @@ import { Button } from "../../../ui/button";
 import { inAppClick } from "../../../ui/in-app-click";
 import { RelativeTime } from "../../../ui/relative-time";
 import { Section } from "../../../ui/section";
+import { IconButton } from "../../../ui/icon-button";
 import { RowButton } from "../../../ui/page-actions";
 import { SettingRow, SettingRowSkeleton } from "../../../ui/setting-row";
 import { Switch } from "../../../ui/switch";
@@ -319,10 +320,9 @@ export function AgentWhenItWorks({
         data-agent-when-it-works=""
         action={
           canAdd ? (
-            <Button type="button" variant="outline" size="sm" onClick={() => setAdding({})}>
+            <IconButton label="Add trigger" onClick={() => setAdding({})} data-agent-add-trigger="">
               <PlusIcon />
-              Add trigger
-            </Button>
+            </IconButton>
           ) : undefined
         }
       >
@@ -386,16 +386,14 @@ export function AgentWhenItWorks({
                     onCheckedChange={(on) => void setOn(task, on)}
                   />
                   {access.canRemove ? (
-                    <Button
-                      type="button"
+                    <IconButton
                       variant="ghost"
-                      size="icon-sm"
-                      aria-label={`Remove ${sentence}`}
+                      label={`Remove ${sentence}`}
                       disabled={busy === task.id}
                       onClick={() => void remove(task)}
                     >
                       <Trash2Icon />
-                    </Button>
+                    </IconButton>
                   ) : null}
                 </div>
               }
@@ -585,19 +583,22 @@ function MemoryEntryRow({
       control={
         canEdit ? (
           <div className="flex items-center gap-1">
-            <RowButton disabled={busy} onClick={() => void startEdit()}>
-              Edit
-            </RowButton>
-            <Button
-              type="button"
+            <IconButton
               variant="ghost"
-              size="icon-sm"
-              aria-label={`Remove ${entry.revision.title}`}
+              label={`Edit ${entry.revision.title}`}
+              disabled={busy}
+              onClick={() => void startEdit()}
+            >
+              <PencilIcon />
+            </IconButton>
+            <IconButton
+              variant="ghost"
+              label={`Remove ${entry.revision.title}`}
               disabled={busy}
               onClick={() => void remove()}
             >
               <Trash2Icon />
-            </Button>
+            </IconButton>
           </div>
         ) : undefined
       }

@@ -22,6 +22,7 @@ import { Section } from "../../../ui/section";
 import { StatusBadge } from "../../../ui/status-badge";
 import { DetailSection, DetailSkeleton } from "../../../ui/detail-sheet";
 import { ErrorMessage } from "../../../ui/error-message";
+import { IconButton } from "../../../ui/icon-button";
 import { inAppClick } from "../../../ui/in-app-click";
 import { ListRow, ListRowSkeleton, RowList } from "../../../ui/list-row";
 import { MetaChip } from "../../../ui/meta-chip";
@@ -523,19 +524,10 @@ export function AgentPage({
         meta={agent.description ? [agent.description] : undefined}
         actions={
           <>
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              className="pointer-coarse:h-11"
-              onClick={settings}
-              data-agent-settings=""
-            >
+            <IconButton label="Settings" onClick={settings} data-agent-settings="">
               <SettingsIcon />
-              Settings
-            </Button>
+            </IconButton>
             <Button type="button" size="sm" className="pointer-coarse:h-11" onClick={chat}>
-              <MessageSquareIcon />
               Chat
             </Button>
           </>
@@ -623,28 +615,13 @@ export function AgentSettingsPage({
         meta={[agent.name]}
         actions={
           <>
-            <Button
-              type="button"
-              variant="outline"
-              size="icon-sm"
-              className="pointer-coarse:size-11"
-              aria-label="Export"
-              title="Export as a file to import in another workspace"
-              onClick={() => downloadAgentFile(agent)}
-            >
+            <IconButton label="Export" onClick={() => downloadAgentFile(agent)}>
               <DownloadIcon />
-            </Button>
+            </IconButton>
             {agent.viewer.canEdit ? (
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                className="pointer-coarse:h-11"
-                onClick={edit}
-              >
+              <IconButton label="Edit agent" onClick={edit} data-agent-edit="">
                 <PencilIcon />
-                Edit
-              </Button>
+              </IconButton>
             ) : null}
           </>
         }
