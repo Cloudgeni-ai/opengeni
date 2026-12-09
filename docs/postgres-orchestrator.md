@@ -569,15 +569,22 @@ while Postgres keeps running its queued jobs and their next steps. A
 delayed workflow start (a job at its first step, never attempted, due more
 than a minute later, such as a browser recording's deletion six hours out)
 does not hold the move: the migration sweep hands it to Temporal one job at
-a time. It parks the job in one statement (`start_after` `infinity`, the
-original start time kept in its output), starts the workflow on Temporal
-with the remaining delay on the queue of the workflow's lane (an existing
-run with that id counts as started), then cancels the job. No row lock or
-connection is held across the Temporal call. If the start fails, the job
-stays parked, the failure is logged and reported, and the next pass tries
-it again; other jobs and workspaces carry on. A parked job never runs on
-Postgres, and a process that stops its engine leaves it parked for the next
-one. A delayed later step of a running job workflow stays on Postgres, and
+a time. It parks the job in one statement (`start_after` `infinity`, with
+the original start time, when it was parked and the attempt count kept in
+its output), starts the workflow on Temporal with the remaining delay, the
+task queue and id reuse policy its starter named (kept on the job; older
+jobs use their lane's queue, the base queue for control and turn workflows,
+and Temporal's default `ALLOW_DUPLICATE`) and the job id as memo, then
+cancels the job. A refusal under the starter's own policy is Temporal's own
+deduplication and counts as started, as it would have for the starter. No
+row lock or connection is held across the Temporal call. If the start
+fails, the job stays parked, the failure is logged and reported, and the
+next pass tries it again, first describing the workflow id: a latest run
+with the job's memo, or started after the job was parked, means the earlier
+attempt started it. Other jobs and workspaces carry on. A parked job never
+runs on Postgres, and a process that stops its engine leaves it parked for
+the next one; if the workspace moves to Postgres again first, that move
+stays open until a re-drive has started the job on Temporal. A delayed later step of a running job workflow stays on Postgres, and
 `status` lists it with the time of the first one. The move settles when
 the workspace has no Postgres-owned session, unprocessed turn, schedule or
 job. A settled `temporal` row is deleted two minutes

@@ -19,6 +19,7 @@ import {
   type OrchestratorJobData,
   type OrchestratorWorkflowCatalogue,
   type OrchestratorWorkflowEntry,
+  type WorkflowIdReusePolicy,
 } from "./jobs";
 
 /**
@@ -429,6 +430,8 @@ export type OrchestratorWorkspaceWork = {
   delayedJobs: number;
   /** When the first delayed job starts (null without one). */
   firstDelayedJobAtMs: number | null;
+  /** Of `jobs`, delayed starts handed to Temporal whose start is not confirmed yet. */
+  handedJobs: number;
 };
 
 export async function orchestratorWorkspaceWork(
@@ -481,6 +484,11 @@ export async function orchestratorWorkspaceWork(
       and start_after > now() and start_after < 'infinity'`,
     { oldestColumn: "start_after" },
   );
+  const handed = await orchestratorJobTableCount(
+    db,
+    sql`${orchestratorWorkspaceLiveJobs(workspaceId, ["created"])}
+      and start_after = 'infinity' and output ? ${HANDED}`,
+  );
   return {
     postgresSessions: Number(row?.postgres_sessions ?? 0),
     temporalHandovers: Number(row?.temporal_handovers ?? 0),
@@ -491,16 +499,25 @@ export async function orchestratorWorkspaceWork(
     delayedJobs: delayed.count,
     // The "oldest age" of a future start is negative: the time until it.
     firstDelayedJobAtMs: delayed.oldestAgeMs === null ? null : Date.now() - delayed.oldestAgeMs,
+    handedJobs: handed.count,
   };
 }
 
 /** A workflow start the Postgres engine has not begun, due `delayMs` from now. */
 export type OrchestratorDelayedWorkflowStart = {
+  jobId: string;
   workflowType: string;
   workflowId: string;
   input: unknown;
   lane: OrchestratorWorkflowEntry["lane"];
   delayMs: number;
+  /** The Temporal task queue and id reuse policy its starter named, when recorded. */
+  taskQueue?: string;
+  reusePolicy?: WorkflowIdReusePolicy;
+  /** An earlier pass already tried to start it: that start may have happened. */
+  redrive: boolean;
+  /** When it was first handed over (epoch ms), when recorded. */
+  handedAtMs?: number;
 };
 
 /**
@@ -510,6 +527,8 @@ export type OrchestratorDelayedWorkflowStart = {
  * `output`. Its later pass re-drives the start.
  */
 const HANDED = sql.raw("'handedToTemporal'");
+const HANDED_AT = sql.raw("'handedAt'");
+const HANDOVER_ATTEMPTS = sql.raw("'handoverAttempts'");
 
 /**
  * Live jobs (pg-boss's job_i14: name, state, blocked, start_after) of the
@@ -536,9 +555,10 @@ export const orchestratorWorkspaceLiveJobs = (
  * a running workflow stay: a workflow never splits across engines.
  *
  * One job at a time and no statement spans a Temporal call: park the job
- * (HANDED), start it, then cancel it. A job whose start fails stays parked,
- * is reported through `failed` and started again by a later pass (`start`
- * must treat an existing workflow id as started); the other jobs go on.
+ * (HANDED, counting the attempt), start it, then cancel it. A job whose
+ * start fails stays parked, is reported through `failed` and re-driven by a
+ * later pass (`redrive`: `start` must first check whether the earlier
+ * attempt started it); the other jobs go on.
  * With `newStarts` false only parked jobs are re-driven (a workspace that
  * moved to Postgres again). Returns how many moved and how many failed.
  */
@@ -570,27 +590,42 @@ export async function handOverDelayedOrchestratorWorkflowStarts(
   for (const row of rows) {
     const entry = input.workflows[row.data.workflowType];
     if (entry?.firstStep !== row.data.step) continue;
-    const job = {
+    const job: OrchestratorDelayedWorkflowStart = {
+      jobId: row.id,
       workflowType: row.data.workflowType,
       workflowId: row.data.workflowId,
       input: row.data.input,
       lane: entry.lane,
       delayMs: 0,
+      ...(row.data.temporalStart?.taskQueue ? { taskQueue: row.data.temporalStart.taskQueue } : {}),
+      ...(row.data.temporalStart ? { reusePolicy: row.data.temporalStart.reusePolicy } : {}),
+      redrive: false,
     };
     const one = sql`name = ${row.name} and id = ${row.id}::uuid and state = 'created'`;
     try {
-      // Park it (or find it parked): the start it had, as epoch ms.
-      const [parked] = await orchestratorJobRows<{ delay_ms: number }>(
+      // Park it (or find it parked) and count this start attempt; `output`
+      // keeps the start it had and when it was parked, as epoch ms.
+      const [parked] = await orchestratorJobRows<{
+        delay_ms: number;
+        attempts: number;
+        handed_at_ms: number | null;
+      }>(
         db,
         (table) => sql`update ${table} set start_after = 'infinity',
-            output = case when start_after = 'infinity' then output
-              else jsonb_build_object(${HANDED}, (extract(epoch from start_after) * 1000)::float8) end
+            output = case when start_after = 'infinity'
+              then output || jsonb_build_object(${HANDOVER_ATTEMPTS},
+                coalesce((output->>${HANDOVER_ATTEMPTS})::int, 1) + 1)
+              else jsonb_build_object(${HANDED}, (extract(epoch from start_after) * 1000)::float8,
+                ${HANDED_AT}, (extract(epoch from now()) * 1000)::float8, ${HANDOVER_ATTEMPTS}, 1) end
           where ${one} and (${fresh} or (start_after = 'infinity' and output ? ${HANDED}))
           returning ((output->>${HANDED})::float8 - extract(epoch from now()) * 1000)::float8
-            as delay_ms`,
+            as delay_ms, (output->>${HANDOVER_ATTEMPTS})::int as attempts,
+            (output->>${HANDED_AT})::float8 as handed_at_ms`,
       );
       if (!parked) continue;
       job.delayMs = Math.max(0, Number(parked.delay_ms));
+      job.redrive = Number(parked.attempts) > 1;
+      if (parked.handed_at_ms !== null) job.handedAtMs = Number(parked.handed_at_ms);
       await input.start(job);
       await orchestratorJobRows(
         db,
