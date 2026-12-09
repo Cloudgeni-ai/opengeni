@@ -32,6 +32,66 @@ export function deliveredAtMs(date: number): number {
 }
 
 /**
+ * Orders the app's own dismissals with the deliveries it shows. While the app
+ * is open, every push passes the notification handler before the phone shows
+ * it, and a dismissal can only name an identifier, which a schedule's alerts
+ * share. So an identifier the handler saw since a read began is left to the
+ * next read, and a delivery arriving while its identifier is being dismissed
+ * is shown only once that dismissal is done: a newer alert never goes with an
+ * older one.
+ */
+export function deliveryGate(now: () => number = Date.now, maxWaitMs = 1_000) {
+  const seenAt = new Map<string, number>();
+  const dismissing = new Map<string, Promise<void>>();
+  const seenSince = (identifier: string, since: number) =>
+    (seenAt.get(identifier) ?? Number.NEGATIVE_INFINITY) >= since;
+  return {
+    /** Called by the notification handler before it lets a delivery show. */
+    async received(identifier: string): Promise<void> {
+      seenAt.delete(identifier);
+      seenAt.set(identifier, now());
+      if (seenAt.size > 200) seenAt.delete(seenAt.keys().next().value!);
+      const pending = dismissing.get(identifier);
+      if (!pending) return;
+      // Bounded: the handler must answer within a few seconds.
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      await Promise.race([
+        pending,
+        new Promise<void>((resolve) => {
+          timer = setTimeout(resolve, maxWaitMs);
+        }),
+      ]);
+      clearTimeout(timer);
+    },
+    /**
+     * Dismisses `identifier` unless a delivery under it was seen since `since`
+     * or `stillClosed` (checked right before) says otherwise. True when it was.
+     */
+    async dismiss(
+      identifier: string,
+      since: number,
+      stillClosed: () => Promise<boolean>,
+      dismiss: (identifier: string) => Promise<void>,
+    ): Promise<boolean> {
+      if (seenSince(identifier, since)) return false;
+      let done!: () => void;
+      const gate = new Promise<void>((resolve) => {
+        done = resolve;
+      });
+      dismissing.set(identifier, gate);
+      try {
+        if (!(await stillClosed()) || seenSince(identifier, since)) return false;
+        await dismiss(identifier);
+        return true;
+      } finally {
+        if (dismissing.get(identifier) === gate) dismissing.delete(identifier);
+        done();
+      }
+    },
+  };
+}
+
+/**
  * The delivered notifications of the active account whose item is no longer
  * open: answered, decided or withdrawn here or anywhere else. Another signed-in
  * account's notifications stay; its inbox isn't the one that was read. A

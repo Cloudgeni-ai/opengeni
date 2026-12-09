@@ -569,45 +569,57 @@ BEGIN
         -- overlap) is history under the newer note: it replaces nothing and
         -- alerts no phone. A time-sensitive one still replaces it and alerts.
         -- A note from before 1946 has no run time: its chat's run gives it.
-        SELECT candidate.id, candidate.run_at INTO v_newer, v_newer_run_at
-        FROM (
-          SELECT item.id, item.thread_run_at AS run_at, item.created_at
-          FROM opengeni_private.inbox_items item
-          WHERE item.account_id = NEW.account_id
-            AND item.recipient_subject_id = v_target
-            AND item.status = 'open'
-            AND item.kind = 'notification'
-            AND item.id <> v_item.id
-            AND item.thread_key = v_thread
-            -- A run's own notes stay side by side, never late.
-            AND item.thread_run_id IS DISTINCT FROM v_thread_run_id
-            AND item.thread_run_at > v_thread_run_at
-          UNION ALL
-          SELECT item.id, legacy_run.run_at, item.created_at
-          FROM opengeni_private.inbox_items item
-          CROSS JOIN LATERAL (
-            SELECT max(run.created_at) AS run_at
-            FROM scheduled_task_runs run
-            WHERE run.workspace_id = item.workspace_id
-              AND run.session_id = item.session_id
-              AND run.task_id = v_thread_task
-              AND run.trigger_type IN ('scheduled', 'manual', 'initial')) legacy_run
-          WHERE v_thread_mode = 'new_session_per_run'
-            AND item.account_id = NEW.account_id
-            AND item.recipient_subject_id = v_target
-            AND item.status = 'open'
-            AND item.kind = 'notification'
-            AND item.sender_subject_id IS NULL
-            AND NOT starts_with(item.source_key, 'connection-card:')
-            AND item.thread_key IS NULL AND item.posted_turn_id IS NULL
-            AND item.thread_aware IS NULL
-            AND item.source_key <> 'schedule-' || v_thread_task::text
-            AND item.session_id IS NOT NULL AND item.session_id <> NEW.session_id
-            AND item.workspace_id = NEW.workspace_id
-            AND legacy_run.run_at > v_thread_run_at
-        ) candidate
-        ORDER BY candidate.run_at DESC, candidate.created_at DESC
-        LIMIT 1;
+        -- The newer note is locked and checked still open before this note
+        -- files under it. A Dismiss (the person's or an agent's) takes no
+        -- thread lock, so one in flight is waited for, and a note it closed
+        -- is passed over for the next newer one: this note never hides
+        -- behind a note that is leaving the inbox.
+        LOOP
+          SELECT candidate.id, candidate.run_at INTO v_newer, v_newer_run_at
+          FROM (
+            SELECT item.id, item.thread_run_at AS run_at, item.created_at
+            FROM opengeni_private.inbox_items item
+            WHERE item.account_id = NEW.account_id
+              AND item.recipient_subject_id = v_target
+              AND item.status = 'open'
+              AND item.kind = 'notification'
+              AND item.id <> v_item.id
+              AND item.thread_key = v_thread
+              -- A run's own notes stay side by side, never late.
+              AND item.thread_run_id IS DISTINCT FROM v_thread_run_id
+              AND item.thread_run_at > v_thread_run_at
+            UNION ALL
+            SELECT item.id, legacy_run.run_at, item.created_at
+            FROM opengeni_private.inbox_items item
+            CROSS JOIN LATERAL (
+              SELECT max(run.created_at) AS run_at
+              FROM scheduled_task_runs run
+              WHERE run.workspace_id = item.workspace_id
+                AND run.session_id = item.session_id
+                AND run.task_id = v_thread_task
+                AND run.trigger_type IN ('scheduled', 'manual', 'initial')) legacy_run
+            WHERE v_thread_mode = 'new_session_per_run'
+              AND item.account_id = NEW.account_id
+              AND item.recipient_subject_id = v_target
+              AND item.status = 'open'
+              AND item.kind = 'notification'
+              AND item.sender_subject_id IS NULL
+              AND NOT starts_with(item.source_key, 'connection-card:')
+              AND item.thread_key IS NULL AND item.posted_turn_id IS NULL
+              AND item.thread_aware IS NULL
+              AND item.source_key <> 'schedule-' || v_thread_task::text
+              AND item.session_id IS NOT NULL AND item.session_id <> NEW.session_id
+              AND item.workspace_id = NEW.workspace_id
+              AND legacy_run.run_at > v_thread_run_at
+          ) candidate
+          ORDER BY candidate.run_at DESC, candidate.created_at DESC
+          LIMIT 1;
+          EXIT WHEN v_newer IS NULL;
+          PERFORM 1 FROM opengeni_private.inbox_items item
+          WHERE item.id = v_newer AND item.status = 'open'
+          FOR NO KEY UPDATE;
+          EXIT WHEN FOUND;
+        END LOOP;
         v_late := v_newer IS NOT NULL AND NOT v_urgent;
       END IF;
       IF v_late THEN
@@ -796,27 +808,38 @@ BEGIN
       -- lock too: an older run's late post may file itself under it, and
       -- must see whether it was withdrawn.
       FOR v_thread_lock IN
-        SELECT DISTINCT 'inbox-thread:' || item.account_id::text || ':'
-            || item.recipient_subject_id || ':'
-            || coalesce(item.thread_key, 'schedule:' || legacy_run.task_id::text)
-        FROM opengeni_private.inbox_items item
-        -- Only a note from before 1946 looks up its chat's schedule runs;
-        -- the withdrawal closes it, so it is looked up once.
-        LEFT JOIN scheduled_task_runs legacy_run
-          ON item.thread_key IS NULL
-            AND item.thread_aware IS NULL AND item.posted_turn_id IS NULL
-            AND legacy_run.workspace_id = item.workspace_id
-            AND legacy_run.session_id = item.session_id
-            AND legacy_run.trigger_type IN ('scheduled', 'manual', 'initial')
-        WHERE item.session_id = NEW.session_id AND item.kind = 'notification'
-          AND (item.thread_key IS NOT NULL
-            OR (legacy_run.task_id IS NOT NULL AND item.thread_aware IS NULL
-              AND item.posted_turn_id IS NULL))
-          AND item.status IN ('open', 'dismissed')
-          AND CASE WHEN nullif(NEW.payload ->> 'recipientSubjectId', '') IS NULL
-            THEN NEW.payload ->> 'key' IS NULL OR item.source_key = NEW.payload ->> 'key'
-            ELSE item.source_key = NEW.payload ->> 'key'
-              AND item.recipient_subject_id = NEW.payload ->> 'recipientSubjectId' END
+        WITH withdrawn AS (
+          SELECT item.account_id, item.recipient_subject_id, item.workspace_id,
+            item.session_id, item.thread_key,
+            item.thread_aware IS NULL AND item.posted_turn_id IS NULL AS legacy
+          FROM opengeni_private.inbox_items item
+          WHERE item.session_id = NEW.session_id AND item.kind = 'notification'
+            AND item.status IN ('open', 'dismissed')
+            AND CASE WHEN nullif(NEW.payload ->> 'recipientSubjectId', '') IS NULL
+              THEN NEW.payload ->> 'key' IS NULL OR item.source_key = NEW.payload ->> 'key'
+              ELSE item.source_key = NEW.payload ->> 'key'
+                AND item.recipient_subject_id = NEW.payload ->> 'recipientSubjectId' END
+        )
+        SELECT 'inbox-thread:' || note.account_id::text || ':'
+            || note.recipient_subject_id || ':' || note.thread
+        FROM (
+          SELECT withdrawn.account_id, withdrawn.recipient_subject_id,
+            withdrawn.thread_key AS thread
+          FROM withdrawn
+          WHERE withdrawn.thread_key IS NOT NULL
+          UNION
+          -- Only a note from before 1946 looks up its chat's schedule runs
+          -- (filtered before the join); the withdrawal closes it, so it is
+          -- looked up once.
+          SELECT withdrawn.account_id, withdrawn.recipient_subject_id,
+            'schedule:' || legacy_run.task_id::text
+          FROM withdrawn
+          JOIN scheduled_task_runs legacy_run
+            ON legacy_run.workspace_id = withdrawn.workspace_id
+              AND legacy_run.session_id = withdrawn.session_id
+              AND legacy_run.trigger_type IN ('scheduled', 'manual', 'initial')
+          WHERE withdrawn.thread_key IS NULL AND withdrawn.legacy
+        ) note
         ORDER BY 1
       LOOP
         PERFORM pg_advisory_xact_lock(hashtextextended(v_thread_lock, 0));

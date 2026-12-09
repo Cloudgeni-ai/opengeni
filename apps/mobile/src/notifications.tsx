@@ -15,7 +15,12 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Linking, Platform } from "react-native";
 import { useAccount } from "@/account";
 import { appSessionPath } from "@/app-links";
-import { closedNotifications, deliveredAtMs, notificationTapKey } from "@/inbox-badge";
+import {
+  closedNotifications,
+  deliveredAtMs,
+  deliveryGate,
+  notificationTapKey,
+} from "@/inbox-badge";
 import type { SettingsSection } from "@/settings-model";
 import {
   useFullScreenRings,
@@ -171,6 +176,9 @@ async function actOnNotification(
   return true;
 }
 
+/** Keeps the app's dismissals from taking a newer alert under the same tag. */
+const deliveries = deliveryGate();
+
 /**
  * Keep the phone in step with the inbox: the app badge counts what waits on
  * the person, and delivered notifications whose item was answered, decided or
@@ -206,13 +214,18 @@ export async function syncInboxBadge(
   if (closed.length === 0) return;
   for (const identifier of closed) {
     // A newer alert can have replaced it under the same identifier (a
-    // schedule's tag) meanwhile, even while an earlier one was dismissed:
-    // checked right before each, so a newer one stays. The system has no way
-    // to dismiss one delivery under a shared tag, so this is as close as the
-    // check can get to the dismissal.
-    const date = (await delivered()).find((each) => each.identifier === identifier)?.date;
-    if (date === undefined || !(date < readStartedAt)) continue;
-    await Notifications.dismissNotificationAsync(identifier).catch(() => undefined);
+    // schedule's tag) meanwhile: checked right before each, and one arriving
+    // during the dismissal waits for it in the handler, so a newer one stays.
+    await deliveries.dismiss(
+      identifier,
+      readStartedAt,
+      async () => {
+        const date = (await delivered()).find((each) => each.identifier === identifier)?.date;
+        return date !== undefined && date < readStartedAt;
+      },
+      (closedIdentifier) =>
+        Notifications.dismissNotificationAsync(closedIdentifier).catch(() => undefined),
+    );
   }
 }
 
@@ -513,6 +526,8 @@ Notifications.setNotificationHandler({
         shouldSetBadge: false,
       };
     }
+    // Shown only after a dismissal under its identifier is done.
+    await deliveries.received(notification.request.identifier);
     const quiet = Boolean(data?.sessionId && data.sessionId === visibleSessionId);
     return {
       shouldShowBanner: !quiet,

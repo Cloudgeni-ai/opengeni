@@ -1,6 +1,11 @@
 import { expect, test } from "bun:test";
 import type { InboxEntry } from "@opengeni/sdk";
-import { closedNotifications, deliveredAtMs, notificationTapKey } from "./inbox-badge";
+import {
+  closedNotifications,
+  deliveredAtMs,
+  deliveryGate,
+  notificationTapKey,
+} from "./inbox-badge";
 
 const item = (sessionId: string, kind: InboxEntry["kind"]) =>
   ({ id: `${sessionId}:${kind}`, sessionId, kind }) as InboxEntry;
@@ -118,4 +123,88 @@ test("a schedule's alert stays while a silent repeat holds its thread open", () 
     "run a, older push",
     "other schedule",
   ]);
+});
+
+test("an alert arriving while its tag is being dismissed shows after the dismissal", async () => {
+  let clock = 1_000;
+  const gate = deliveryGate(() => clock);
+  const events: string[] = [];
+  let checked!: () => void;
+  const checking = new Promise<void>((resolve) => {
+    checked = resolve;
+  });
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  // The read began at 2_000; the tray's alert under the tag is older.
+  clock = 2_500;
+  const dismissal = gate.dismiss(
+    "schedule:t",
+    2_000,
+    async () => {
+      checked();
+      await held;
+      return true;
+    },
+    async () => {
+      events.push("dismissed");
+    },
+  );
+  await checking;
+  // The next run's alert reaches the handler after the last check.
+  const shown = gate.received("schedule:t").then(() => events.push("shown"));
+  release();
+  await Promise.all([dismissal, shown]);
+  // Its delivery was seen, so the old one stays (the new one replaces it).
+  expect(events).toEqual(["shown"]);
+
+  // Seen before the check began: the dismissal goes ahead, then it shows.
+  const later = deliveryGate(() => 1_500);
+  let go!: () => void;
+  const dismissedFirst: string[] = [];
+  const run = later.dismiss(
+    "schedule:t",
+    2_000,
+    () =>
+      new Promise<boolean>((resolve) => {
+        go = () => resolve(true);
+      }),
+    async () => {
+      dismissedFirst.push("dismissed");
+    },
+  );
+  await Bun.sleep(0);
+  go();
+  await Promise.all([run, later.received("schedule:t").then(() => dismissedFirst.push("shown"))]);
+  expect(dismissedFirst).toEqual(["dismissed", "shown"]);
+});
+
+test("an identifier the handler saw since the read began is left to the next read", async () => {
+  const gate = deliveryGate(() => 3_000);
+  await gate.received("schedule:t");
+  let dismissed = false;
+  expect(
+    await gate.dismiss(
+      "schedule:t",
+      2_000,
+      async () => true,
+      async () => {
+        dismissed = true;
+      },
+    ),
+  ).toBe(false);
+  expect(dismissed).toBe(false);
+  // A read that began after it judges it.
+  expect(
+    await gate.dismiss(
+      "schedule:t",
+      4_000,
+      async () => true,
+      async () => {
+        dismissed = true;
+      },
+    ),
+  ).toBe(true);
+  expect(dismissed).toBe(true);
 });

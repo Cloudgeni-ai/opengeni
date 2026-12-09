@@ -1146,6 +1146,45 @@ describe("1946-1949 a schedule's notes collapse to one current note", () => {
     ]);
   });
 
+  test("an older run's note posted while the person dismisses the newer run's note stays open and alerts", async () => {
+    if (!client) return;
+    const owner = await person("dismiss-late");
+    const task = await schedule(owner, "new_session_per_run");
+    const older = await run(owner, task.id, "older");
+    const newer = await run(owner, task.id, "newer");
+    await note(owner, newer.chat.id, newer.turnId, { key: "r", title: "Deploy OK" });
+    const [current] = await openNotes(owner);
+    const waiting = async (count: number) => {
+      for (let attempt = 0; attempt < 200; attempt += 1) {
+        const [row] = await owned!.admin<Array<{ count: number }>>`
+          select count(*)::int as count from pg_locks where not granted`;
+        if (row!.count >= count) return;
+        await Bun.sleep(25);
+      }
+    };
+    // The person dismisses the newer note; its transaction is still open
+    // when the older run reports late.
+    const dismissal = await owned!.admin.reserve();
+    try {
+      await dismissal`begin`;
+      await dismissal`
+        select opengeni_private.update_inbox_item_attention_v1(${current!.id}::uuid,
+          ${owner.scope.accountId}::uuid, ${owner.subjectId}, false, false, null, true)`;
+      const late = note(owner, older.chat.id, older.turnId, { key: "r", title: "Deploy failed" });
+      await waiting(1);
+      await dismissal`commit`;
+      await late;
+    } finally {
+      dismissal.release();
+    }
+    // The newer note left the inbox, so the older one isn't hidden under it.
+    expect((await openNotes(owner)).map((open) => open.title)).toEqual(["Deploy failed"]);
+    expect((await agentPushes(owner)).map((push) => push.title)).toEqual([
+      "Deploy OK",
+      "Deploy failed",
+    ]);
+  });
+
   test("every change to a person's inbox hints only them, with no content", async () => {
     if (!client) return;
     const owner = await person("hint");
