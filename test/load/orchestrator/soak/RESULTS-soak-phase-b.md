@@ -4,9 +4,26 @@ Run label `soak-b`, from 2026-12-08 13:16:44 UTC. Same environment as Phase A
 (`RESULTS-soak-temporal-baseline.md`): `rg-opengeni-pgorch-soak`, AKS 3 ×
 D4s_v4 + sandbox pool, flexible server GP D4ds_v5, fake model only.
 
-Status: **in progress** (numbers to 08:20 UTC on 2026-12-09, over four
-heads: 24e6813, 81bbc2b, 4afdcca and 603c37a; the multi-day timers are still
-running, the first due 14:30 UTC). This file is updated as the soak goes on.
+Status: **done** (2026-12-08 13:16 → 2026-12-09 15:03 UTC, over five heads:
+24e6813, 81bbc2b, 4afdcca, 603c37a and the final 1b32dc6). After that the
+exerciser ran at `SOAK_RATE=0.2` until the AKS cluster and the Postgres server
+were stopped (see "Stopped environment and restart"), on the orchestrator's
+instruction to keep the environment for a DBOS-variant head-to-head.
+
+## Exit criteria
+
+| criterion | result |
+|---|---|
+| every workflow type exercised many times | **met.** 52,908 occurrences of 29 types over 25.8 h. Every workflow type ran on both engines: from 2 (`schedule.calendar_tz` on Postgres, `wait.days` 1 + 1 fired) up to 17,301 (`turn.followup`). Account deletion is not coverable in this deployment (finding 4). |
+| 0 lost and 0 double turns | **met.** 0 double and 0 lost. 52,717 completed, 74 still running at the cut (long timers). 117 failed, all inside the 01:26:34–01:35 operator outage (finding 10): every one is a request that never reached the API (no endpoints), and no accepted work was lost. 43 of them were first recorded as "lost" or "failed (create 0)" and reclassified with `detail.cause` after checking `apiStatus 0`. The model-ledger invariant (one request per directive step) held throughout. |
+| every stuck-work repair root-caused | **met, trivially.** The checker found no stuck work and made no repair on any kind, across 5 heads and 1,153 one-minute samples; all 160 `stuck_work_total` series stayed at 0. |
+| no regression of Postgres workspaces against Temporal | **met on the final heads.** On 603c37a, Postgres is equal or faster on every orchestration measure (table below). The two regressions the soak found on the way were fixed in the PR: job pickup (finding 1, 81bbc2b) and parked-timer lateness (finding 7, 603c37a). Open, not a latency regression: move-settle time on large workspaces (findings 9, fixed, and 12, open). |
+| multi-day timers completed at least once | **met.** The matched 24-hour `wait.days` timers fired at 14:31:00 on 2026-12-09 on both engines: Postgres 3.4 s and Temporal 1.3 s after the deadline, one wake each, 0 double. Both crossed four rolling upgrades (81bbc2b, 4afdcca, 603c37a, plus the 14:06 redeploy), and the Postgres one crossed moves of its workspace. 31 more `wait.days` timers (up to 2026-12-11) were still waiting when the environment stopped. |
+| moves out and back in under load | **met.** 17 recorded moves (8 out, 9 in) under load on 5 heads, including 2 cycles on the final head's predecessor 603c37a and 1 on the final head 1b32dc6. Every move settled and every occurrence spanning a move completed. |
+| rolling redeploy mid-soak | **met.** One same-image rolling redeploy (14:06 on 12-08) and four rolling upgrades under load (81bbc2b, 4afdcca, 603c37a, 1b32dc6). 0 failed occurrences across any of them, except the 603c37a outage the operator caused (finding 10). |
+
+Product findings reported to the lead: 1 (fixed), 7 (fixed), 8 (chart docs),
+9 (fixed), 12 (open, scaling). Outages the operator caused: finding 10.
 
 ## Deployment
 
@@ -53,6 +70,12 @@ running, the first due 14:30 UTC). This file is updated as the soak goes on.
 | 01:53:48 | timer re-measure: 24 one-off 90 s `wait.minutes` timers, 12 Postgres (`lt-tenant-000`), 12 Temporal (`lt-tenant-003`) |
 | 02:02:27 | cycle 8 out on 603c37a: `lt-tenant-000` → temporal (settled 02:06:43.7) |
 | 08:24:49 | cycle 8 back in on 603c37a: `lt-tenant-000` → postgres (effective 08:25:01.2) |
+| 14:31:00 | the matched 24-hour timers fire on both engines (Postgres +3.4 s, Temporal +1.3 s) |
+| 14:39:06–14:41:39 | rolling upgrade 603c37a → **1b32dc6** under load (no migration or grant change; second rolling restart for the runtime Secret). 0 failed occurrences |
+| 14:42:04 | timer re-measure on 1b32dc6: 24 one-off 90 s timers, 12 per engine |
+| 14:42:06 | cycle 9 out on 1b32dc6: `lt-tenant-001` → temporal (settled 14:53:20, finding 12) |
+| 14:54:25 | cycle 9 back in on 1b32dc6: `lt-tenant-001` → postgres (effective 14:54:34, settled 15:00:15.8) |
+| 15:03:24 | exerciser redeployed at `SOAK_RATE=0.2` |
 
 ## Moves under load (`engine.move` occurrences)
 
@@ -79,6 +102,8 @@ running turns, open waits, pending human-input requests and active schedules.
 | 01:52:05 | lt-tenant-001 | temporal → postgres (603c37a) | 7.1 ² | 421 after effective (430.9) ⁴ | 4, 10, 0, 14 | 4, 10, 0, 13 | settled |
 | 02:02:27 | lt-tenant-000 | postgres → temporal (603c37a) | 3.8 | 260.9 | 5, 5, 0, 14 | 4, 5, 0, 14 | settled |
 | 08:24:49 | lt-tenant-000 | temporal → postgres (603c37a) | 12.5 ² | 265.2 (253 after effective) | 3, 6, 1, 12 | 9, 5, 2, 12 | settled |
+| 14:42:06 | lt-tenant-001 | postgres → temporal (1b32dc6) | 4.2 | 676.8 ⁵ | 3, 14, 1, 13 | 4, 14, 0, 13 | settled |
+| 14:54:25 | lt-tenant-001 | temporal → postgres (1b32dc6) | 9.3 ² | 354.9 (341 after effective) | 3, 15, 0, 14 | 4, 17, 0, 14 | settled |
 
 ¹ The local watcher was lost to a restart of the machine running it. The
 last Postgres-owned session flipped at 22:04:33 (`orchestrator_sessions.updated_at`)
@@ -106,6 +131,9 @@ the longest turn that was running on Temporal at `effective_at` finishes,
 as documented ("a busy session hands over when idle"). The scan itself took
 at most one or two beats. Work routed to Postgres from `effective_at`
 throughout.
+⁵ Finding 12: the move out had 1,147 Postgres-owned sessions to hand back
+(`status`: 1,147 → 594 → 244 left), and the rollback sweep hands back one
+page of 50 per 30 s beat.
 
 On the move out of `lt-tenant-000` on 4afdcca, `status` printed `left on
 Postgres: 654 sessions, 7 turns, 71 schedules, 4 jobs (3 delayed, the first
@@ -320,6 +348,40 @@ max): turn workers 0.61 / 0.99, API 0.17 / 0.25, control workers 0.11 /
 0.23, Temporal history 0.30 / 0.45. Memory max: turn workers 4.4 GiB, control
 2.4 GiB, API 2.1 GiB.
 
+## 1b32dc6 rollout and checks (final head)
+
+Head **`1b32dc6cc6d1885917b93d1859bdd1e4f3e441dd`**, tag `1b32dc6`
+(603c37a plus 9 commits: coalesced parked-timer wake claims across
+processes, marker clear flips only unleased rows, turn-lane job handover to
+the base queue, delayed-job handover fixes, stale workspace list re-read
+before fencing, `status` copy, `activation.fences` checks the cutover marker
+first). No migration or grant change, so there was no hand-made schema step.
+
+- **Rollout** 14:39:06–14:41:39, pods only. 0 failed occurrences, 0 double
+  (1,334 completed in 14:20–15:05). The process registry showed `release
+  1b32dc6` for every live process; old turn pods drained their turns.
+- **Connections**: 173 before (`opengeni_app` 85), 196 during the rollout,
+  179 after the old pods were gone (`opengeni_app` 76, `opengeni_temporal` 68).
+- **Parked-timer lateness** (product histogram, Postgres engine, 9 minutes
+  after the burst, n ≈ 14): **2.5 / 4.8 / 5.0 ms**, unchanged from 603c37a.
+  On the burst of 24 × 90 s timers at 14:42, measured by the exerciser
+  (`session.wait.finished` − `deadlineAt`): Postgres 1,440 / 4,736 / 6,398 ms,
+  Temporal 4,997 / 7,339 / 7,403 ms. As before, this includes a shared delay
+  outside the orchestrator stage.
+- **Per engine, 14:42–15:05** (small window, p50 / p95 / p99):
+  - dispatch: Postgres 278 / 750 / 1,396 ms (86), Temporal 404 / 1,438 / 2,374 ms (267);
+  - wake → turn: Postgres 490 / 964 ms (14), Temporal 767 / 1,147 ms (20);
+  - time to first streamed event: 2,261 / 7,169 ms against 2,489 / 7,522 ms;
+  - child dispatch: 422 ms against 487 ms;
+  - schedule fire delay: 3,076 / 7,414 ms against 3,949 / 7,521 ms.
+
+  Postgres server load: 537 transactions/s, 1,753 statements/s, 1,328 KiB/s
+  WAL, 172 connections (194 max), 0 lock waits.
+- **Moves**: one out-and-back on `lt-tenant-001` (moves table). The move in
+  became effective 9.3 s after the command, once all 7 live processes
+  (`release=1b32dc6`) had acknowledged it. It settled 341 s after
+  effective. The move out took 676.8 s to settle (finding 12).
+
 ## Stuck-work checker
 
 Scraped every minute (`opengeni_orchestrator_stuck_work{kind}`,
@@ -492,6 +554,24 @@ found nothing. With no repair, there is nothing to root-cause.
    and 07:04:18; Kubernetes restarted it at once and the other three kept
    serving. No occurrence failed around either restart (0 failed in the
    01:38–08:20 window, which contains the second one).
+12. **A move out of Postgres settles in proportion to the workspace's
+   Postgres-owned sessions** (scaling, no lost work; 1b32dc6; reported to
+   the lead 15:01). `lt-tenant-001` moved out at 14:42:06 (effective
+   14:42:10) with 1,147 Postgres-owned sessions. It settled at 14:53:20
+   (676.8 s). The earlier moves out had 234–654 sessions and took 261–330 s.
+   `status` read 1,147 → 594 → 244 left, about 50 per 30 s.
+
+   Root cause: the Temporal-primary (rollback) half of
+   `runOrchestratorMigrationSweep` (`sessions/cutover.ts`) reads one
+   `listPostgresOwnedOrchestratorSessions` page per beat (`limit` 50,
+   `everyMs` 30 s). It has none of the per-beat time budget that the move-in
+   scan received in 603c37a9. 1,147 / 50 × 30 s ≈ 690 s, which matches.
+
+   Routing switched after 4.2 s, and nothing was lost or doubled. Only the
+   moving → settled bookkeeping, and with it the next move, waits.
+
+   Possible fix: give the rollback paging the same `WORKSPACE_SCAN_BUDGET_MS`
+   loop.
 
 ## Cost log
 
@@ -511,8 +591,81 @@ for Phase B.
 | **Total** | | | | **1.44/hour ≈ $34.50/day** |
 
 Spent to 14:30 UTC: ≈ $7.25 (5.0 hours). Since the environment was created
-(≈ 09:30 UTC), to 23:36 UTC: 14.1 hours, ≈ $20.30; to 08:30 UTC on 12-09:
-23.0 hours, ≈ $33.10. Real-model spend: $0.
+(≈ 09:30 UTC on 12-08), to 23:36 UTC: 14.1 hours, ≈ $20.30; to 08:30 UTC on
+12-09: 23.0 hours, ≈ $33.10; to the stop at ≈ 15:10 UTC on 12-09: **29.7
+hours, ≈ $42.70** (running rate $1.44/hour ≈ $34.50/day). Real-model spend:
+$0. Image builds ran on the shared dev VM, which is not counted here.
+
+**While stopped** (AKS and Postgres stopped, nothing deleted), the group
+still costs about **$0.08/hour ≈ $2.00/day**:
+
+| resource | while stopped | $/day |
+|---|---|---|
+| AKS node OS disks (4 × 128 GiB managed) | kept | ≈ 0.75 |
+| Postgres storage (128 GiB P10) and backups | kept | ≈ 0.55 |
+| ACR Standard (images 17d7fec … 1b32dc6) | kept | 0.67 |
+| egress public IP, storage accounts (incl. `pgorchsoaktfstate`), Key Vault | kept | ≈ 0.15 |
+| AKS control plane (Free tier), nodes, Postgres compute | stopped | 0 |
+
+Azure starts a stopped flexible server again automatically after 7 days;
+stop it again if it is not in use by then.
+
+## Stopped environment and restart
+
+Stopped on 2026-12-09 for the DBOS-variant head-to-head (worker session
+aa32e01d, branch `pgorch/dbos-variant`), which restarts and reuses this
+environment. Kept: the resource group, the node and Postgres disks, all
+databases (`opengeni`, `temporal`, `temporal_visibility`, the `soak`
+ledger with every occurrence), the ACR images, the Terraform state
+(`pgorchsoaktfstate`) and the Helm releases.
+
+State: deployed head `1b32dc6` in mixed mode (Temporal default;
+`lt-tenant-000` edf28a66 and `lt-tenant-001` dfe17eea settled on Postgres).
+The exerciser was at `SOAK_RATE=0.2`.
+
+The harness state directory (`HARNESS_STATE_DIR`: kubeconfig, `env`,
+`tenants.json`, generated values) is on the W4 agent machine under
+`/workspace/.w4/soak/state`. It holds credentials, so it was not copied to
+the shared dev VM. Everything in it can be rebuilt in a new state directory:
+
+- `env` comes from the same vault references as in Phase A (`ARM_*` service
+  principal, `PG_ADMIN_PASSWORD`, `PG_APP_PASSWORD`, `PG_TEMPORAL_PASSWORD`,
+  `OPENGENI_ACCESS_KEY`, `OPENGENI_OPENSANDBOX_API_KEY`);
+- `kubeconfig` comes from `refresh_kubeconfig` (lib/kube.sh);
+- `tenants.json` (8 tenants with their tokens) is kept in the cluster as
+  secret `opengeni-loadtest/loadtest-tenants`;
+- the exerciser's connection strings are kept in secret
+  `opengeni-loadtest/soak-credentials`, and the runtime settings in
+  `opengeni/opengeni-runtime`;
+- `deploy/deploy.sh` regenerates `gen-<tag>/`.
+
+The dev VM keeps `/w/w4/src` (the 1b32dc6 tree used for the builds). The
+W4 BuildKit container, its volume and the `w4-builder` buildx builder were
+removed; `images/build-and-push.sh` creates them again on first use.
+
+Restart, using ARM REST and no az CLI, from any checkout of this branch:
+
+```sh
+source <state>/sh.sh                       # or: set -a; . profiles/soak.env; set +a; . lib/common.sh; . lib/kube.sh; . lib/sql.sh
+arm POST "$PG_PATH/start?api-version=2022-12-01" '{}'      # Postgres first
+arm POST "$AKS_PATH/start?api-version=2024-09-01" '{}'     # then AKS
+arm GET "$PG_PATH?api-version=2022-12-01" | python3 -c 'import sys,json;print(json.load(sys.stdin)["properties"]["state"])'   # Ready
+arm GET "$AKS_PATH?api-version=2024-09-01" | python3 -c 'import sys,json;print(json.load(sys.stdin)["properties"]["powerState"])'  # Running
+refresh_kubeconfig && kubectl get pods -A   # everything comes back by itself; the API waits for Postgres
+soak/engine.sh status                       # both Postgres workspaces settled, release 1b32dc6
+soak/health.sh                              # gauges 0, stuck work 0
+# resume the soak at full rate (or another image: IMAGE_TAG=<tag> SOURCE_REF=<sha> deploy/deploy.sh first)
+SOAK_RUN=soak-b SOAK_RATE=1 ENGINE_SQL=default SOAK_PG_WORKSPACES=lt-tenant-000,lt-tenant-001 \
+  STUCK_PROMQL='sum(max by (kind) (opengeni_orchestrator_stuck_work))' soak/deploy.sh
+# stop again: AKS first, then Postgres
+arm POST "$AKS_PATH/stop?api-version=2024-09-01" '{}'
+arm POST "$PG_PATH/stop?api-version=2022-12-01" '{}'
+```
+
+Waits and schedules that came due while the cluster was stopped fire when
+it comes back, on the engine that owns their workspace. The exerciser checks
+them against their deadline, so expect large lateness for those occurrences.
+Use a new `SOAK_RUN` label for a new comparison so its tables start clean.
 
 ## How to rerun or continue
 
