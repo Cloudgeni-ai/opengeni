@@ -233,8 +233,10 @@ describe("compiled CSS contract", () => {
     // and capability-card stylesheets its components import: ~573 KB; ordinary
     // feature growth since then, with main within a few hundred bytes of the
     // old limit so any styled fix tripped it: ~600 KB; the shared Inbox count
-    // pill for app sidebar badges, with main ~100 bytes under 680 KB: ~680 KB).
-    expect(Buffer.byteLength(compiled)).toBeLessThan(690_000);
+    // pill for app sidebar badges, with main ~100 bytes under 680 KB: ~680 KB;
+    // calm management pages' list header, borderless lists and status lines,
+    // with a batch 10 bytes over 690 KB: ~690 KB).
+    expect(Buffer.byteLength(compiled)).toBeLessThan(700_000);
   });
 
   test("never treats a root named inside :not() as scoping a host-page rule", () => {
