@@ -41,7 +41,7 @@ import {
 // readers run as that owner.
 
 const NIL = "00000000-0000-0000-0000-000000000000";
-const MAINTAIN = "opengeni_private.maintain_insights_usage_charge_rollups_v1(integer)";
+const MAINTAIN = "opengeni_private.maintain_insights_usage_charge_rollups_v1(integer, boolean)";
 
 let shared: RestrictedRuntimeTestDatabase;
 let client: ReturnType<typeof createDb>;
@@ -66,11 +66,16 @@ afterAll(async () => {
   await shared?.release();
 }, 60_000);
 
-/** The worker's maintenance, run as the owner, one transaction per call. */
+/**
+ * One round of the worker's maintenance, run as the owner: a fold pass, then
+ * a backfill step, each its own transaction.
+ */
 async function maintainOnce(maxRows = 5_000, sql: postgres.Sql = owner): Promise<number> {
-  const [row] = await sql<{ units: number }[]>`
-    select opengeni_private.maintain_insights_usage_charge_rollups_v1(${maxRows}::integer) as units`;
-  return row!.units;
+  const [fold] = await sql<{ units: number }[]>`
+    select opengeni_private.maintain_insights_usage_charge_rollups_v1(${maxRows}::integer, false) as units`;
+  const [step] = await sql<{ units: number }[]>`
+    select opengeni_private.maintain_insights_usage_charge_rollups_v1(${maxRows}::integer, true) as units`;
+  return fold!.units + step!.units;
 }
 
 /** Fold every queue and finish every backfill. */
@@ -691,8 +696,9 @@ test("charges and calls never wait for other writers of the workspace or the fol
     await hold(async (tx) => {
       await tx`select set_config('opengeni.session_variable_set_attachments_v1', '1', true)`;
       const [row] = await tx<{ units: number }[]>`
-        select opengeni_private.maintain_insights_usage_charge_rollups_v1(5000) as units`;
+        select opengeni_private.maintain_insights_usage_charge_rollups_v1(5000, false) as units`;
       expect(row!.units).toBeGreaterThan(0);
+      await tx`select opengeni_private.maintain_insights_usage_charge_rollups_v1(5000, true)`;
     }, owner);
     // Every write of the workspace completes meanwhile, the open call's
     // charge included.
@@ -1058,7 +1064,11 @@ test("a backfill step stops at the hour of its debit cap", async () => {
   const top = Math.floor((Date.now() - 2 * DAY) / HOUR) * HOUR;
   for (let hour = 0; hour < 5; hour++) {
     for (const minute of [10, 20, 30]) {
-      await debit(grant, { at: new Date(top - hour * HOUR + minute * MINUTE), micros: 1 + hour, sessionId });
+      await debit(grant, {
+        at: new Date(top - hour * HOUR + minute * MINUTE),
+        micros: 1 + hour,
+        sessionId,
+      });
     }
   }
   await maintain();
@@ -1081,6 +1091,63 @@ test("a backfill step stops at the hour of its debit cap", async () => {
   await expectRollupsExact(accountId, [workspaceId]);
 }, 300_000);
 
+// Fold passes take the scopes with queued rows in turn: a scope with a long
+// backlog gets one batch per pass and the others are folded meanwhile. (Old
+// main had no fold; this PR's first queue design always folded the scope of
+// the oldest queued rows, so the small scope waited for the whole backlog.)
+test("a scope's backlog does not hold up the folds of other scopes", async () => {
+  await maintain();
+  const busy = await workspace();
+  const quiet = await workspace();
+  const busyChat = await chat(busy);
+  const quietChat = await chat(quiet);
+  const at = new Date(Math.floor((Date.now() - DAY) / HOUR) * HOUR + 10 * MINUTE);
+  // The backlog is queued first, so its rows are the oldest.
+  await shared.admin`
+    insert into credit_ledger_entries (account_id, workspace_id, type, amount_micros, source_type,
+      source_id, idempotency_key, occurred_at, metadata)
+    select ${busy.accountId}::uuid, ${busy.workspaceId}::uuid, 'model_usage_debit', -1 - n % 7, 'model_response',
+      'not-a-call-' || gen_random_uuid(), 'charge-rollups-' || gen_random_uuid(), ${at}::timestamptz,
+      jsonb_build_object('sessionId', ${busyChat}::text)
+    from generate_series(1, 300) n`;
+  await debit(quiet, { at, micros: 5, sessionId: quietChat });
+  const fold = async () =>
+    (
+      await owner<{ units: number }[]>`
+        select opengeni_private.maintain_insights_usage_charge_rollups_v1(50, false) as units`
+    )[0]!.units;
+  // Two passes of 50 rows: the quiet scope's turn comes in one of them.
+  expect(await fold()).toBe(50);
+  expect(await fold()).toBe(50);
+  expect(await queued(quiet.accountId)).toBe(0);
+  expect(await queued(busy.accountId)).toBeGreaterThanOrEqual(200);
+  await expectRollupsExact(quiet.accountId, [quiet.workspaceId]);
+  await maintain();
+  await expectRollupsExact(busy.accountId, [busy.workspaceId]);
+}, 300_000);
+
+// A fold pass holds the ledger and the calls against a TRUNCATE until it
+// commits, so one never lands between the fold's reads and writes.
+test("a fold pass keeps a TRUNCATE of the ledger out until it commits", async () => {
+  await maintain();
+  const grant = await workspace();
+  const sessionId = await chat(grant);
+  const at = new Date(Math.floor((Date.now() - DAY) / HOUR) * HOUR + 10 * MINUTE);
+  await debit(grant, { at, micros: 9, sessionId });
+  await owner.begin(async (tx) => {
+    const [row] = await tx<{ units: number }[]>`
+      select opengeni_private.maintain_insights_usage_charge_rollups_v1(5000, false) as units`;
+    expect(row!.units).toBeGreaterThan(0);
+    // What a TRUNCATE needs, without truncating anything.
+    await expect(
+      shared.admin.begin(async (other) => {
+        await other`lock table credit_ledger_entries in access exclusive mode nowait`;
+      }),
+    ).rejects.toThrow(/could not obtain lock/);
+  });
+  await expectRollupsExact(grant.accountId, [grant.workspaceId]);
+}, 300_000);
+
 // The control worker runs the definer as the runtime role once a release
 // grants it; until then it finds it unavailable and does nothing.
 test("the worker's maintenance folds through the runtime role once granted", async () => {
@@ -1097,7 +1164,7 @@ test("the worker's maintenance folds through the runtime role once granted", asy
     const result = await maintainInsightsUsageChargeRollups(client.db, { budgetMs: 10_000 });
     expect(result.units).toBeGreaterThan(0);
     expect(await queued(accountId)).toBe(0);
-    expect(await maintainInsightsUsageChargeRollups(client.db)).toEqual({ calls: 1, units: 0 });
+    expect(await maintainInsightsUsageChargeRollups(client.db)).toEqual({ calls: 2, units: 0 });
   } finally {
     await shared.admin.unsafe(`revoke execute on function ${MAINTAIN} from opengeni_app`);
   }

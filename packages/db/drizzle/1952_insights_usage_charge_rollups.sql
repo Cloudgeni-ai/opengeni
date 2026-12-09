@@ -60,6 +60,14 @@
 -- workspace deletion moves its debits (workspace_id set null) to the
 -- account's unmatched rows, which the ledger trigger queues there.
 --
+-- A fold reads the queue rows it folds and, by index, the other rows of
+-- their call keys, so its cost follows the rows folded, not the length of
+-- the queue. Each worker pass folds the scopes with queued rows in turn
+-- (round robin from where the last pass stopped), so one scope's backlog
+-- never holds up another's. Folds and backfill steps run in separate
+-- transactions and lock the account and workspace rows only to write their
+-- deltas, so sessions that update those rows wait only for that write.
+--
 -- Readiness is per scope (account and workspace, or the account's debits
 -- without a workspace) in insights_usage_charge_rollup_scopes. Under the
 -- trigger locks every existing scope gets a not-ready row and no ledger is
@@ -128,6 +136,9 @@ CREATE TABLE opengeni_private.insights_usage_charge_rollups (
     CONSTRAINT insights_usage_charge_rollups_key UNIQUE NULLS NOT DISTINCT
       (account_id, workspace_id, hour, session_id, provider, model, scheduled_task_id)
 );
+-- A workspace deletion's cascade finds the workspace's rows by this index.
+CREATE INDEX insights_usage_charge_rollups_workspace_idx
+  ON opengeni_private.insights_usage_charge_rollups (workspace_id) WHERE workspace_id IS NOT NULL;
 COMMENT ON TABLE opengeni_private.insights_usage_charge_rollups IS
   'Hourly sums of model_usage_debit charges per call identity, folded from the charge queues (1952); with the unfolded queue rows they equal the debits. Read only for a ready scope.';
 
@@ -141,6 +152,11 @@ CREATE TABLE opengeni_private.insights_usage_charge_rollup_scopes (
     backfilled_from timestamp with time zone,
     CONSTRAINT insights_usage_charge_rollup_scopes_key UNIQUE NULLS NOT DISTINCT (account_id, workspace_id)
 );
+CREATE INDEX insights_usage_charge_rollup_scopes_workspace_idx
+  ON opengeni_private.insights_usage_charge_rollup_scopes (workspace_id) WHERE workspace_id IS NOT NULL;
+-- The scopes still to backfill; empty once every scope is ready.
+CREATE INDEX insights_usage_charge_rollup_scopes_backfill_idx
+  ON opengeni_private.insights_usage_charge_rollup_scopes (account_id) WHERE NOT ready;
 COMMENT ON TABLE opengeni_private.insights_usage_charge_rollup_scopes IS
   'Per account and debit workspace: whether insights_usage_charge_rollups holds every debit (1952).';
 
@@ -162,6 +178,10 @@ CREATE TABLE opengeni_private.insights_usage_charge_pending (
 );
 CREATE INDEX insights_usage_charge_pending_scope_idx
   ON opengeni_private.insights_usage_charge_pending (account_id, workspace_key, id);
+-- A fold finds the queued debits of a call key whose call changed.
+CREATE INDEX insights_usage_charge_pending_key_idx
+  ON opengeni_private.insights_usage_charge_pending (account_id, workspace_key, turn_id, source_key)
+  WHERE turn_id IS NOT NULL;
 COMMENT ON TABLE opengeni_private.insights_usage_charge_pending IS
   'Eligible debits inserted, deleted or moved and not folded into insights_usage_charge_rollups yet (1952).';
 
@@ -180,13 +200,29 @@ CREATE TABLE opengeni_private.insights_usage_charge_call_changes (
 );
 CREATE INDEX insights_usage_charge_call_changes_scope_idx
   ON opengeni_private.insights_usage_charge_call_changes (account_id, workspace_id, id);
+-- A fold finds the first change of a key after the rows it folds.
+CREATE INDEX insights_usage_charge_call_changes_key_idx
+  ON opengeni_private.insights_usage_charge_call_changes (account_id, workspace_id, turn_id, source_key, id);
 COMMENT ON TABLE opengeni_private.insights_usage_charge_call_changes IS
   'Call keys whose call changed, with the identity before the change, not folded into insights_usage_charge_rollups yet (1952).';
+
+-- The scope after which the next fold pass starts, so every scope with
+-- queued rows gets its turn however large another scope's backlog is.
+CREATE TABLE opengeni_private.insights_usage_charge_fold_cursor (
+    singleton boolean PRIMARY KEY DEFAULT true CHECK (singleton),
+    account_id uuid NOT NULL,
+    workspace_key uuid NOT NULL
+);
+INSERT INTO opengeni_private.insights_usage_charge_fold_cursor (account_id, workspace_key)
+VALUES ('00000000-0000-0000-0000-000000000000', '00000000-0000-0000-0000-000000000000');
+COMMENT ON TABLE opengeni_private.insights_usage_charge_fold_cursor IS
+  'Where the last pass of maintain_insights_usage_charge_rollups_v1 stopped folding (1952).';
 
 REVOKE ALL ON TABLE opengeni_private.insights_usage_charge_rollups FROM PUBLIC;
 REVOKE ALL ON TABLE opengeni_private.insights_usage_charge_rollup_scopes FROM PUBLIC;
 REVOKE ALL ON TABLE opengeni_private.insights_usage_charge_pending FROM PUBLIC;
 REVOKE ALL ON TABLE opengeni_private.insights_usage_charge_call_changes FROM PUBLIC;
+REVOKE ALL ON TABLE opengeni_private.insights_usage_charge_fold_cursor FROM PUBLIC;
 
 DO $install$
 DECLARE
@@ -256,7 +292,9 @@ CREATE FUNCTION opengeni_insights_internal.insights_usage_charge_scan(a uuid, w 
   -- [lo, hi). Folding queue rows up to change_through and pending_through
   -- adds exactly this to the rollups; with both at the bigint maximum it is
   -- everything the rollups lack. Stable: it reads in its caller's snapshot,
-  -- and every input is read in that one snapshot.
+  -- and every input is read in that one snapshot. It reads the queue rows up
+  -- to the bounds and, by index, only the other rows of their call keys, so
+  -- a fold costs the rows it folds, however long the scope's queue.
   EXECUTE pg_catalog.format($create$
 CREATE FUNCTION opengeni_insights_internal.insights_usage_charge_unfolded(a uuid, wk uuid, change_through bigint,
     pending_through bigint, lo timestamp with time zone, hi timestamp with time zone)
@@ -266,21 +304,26 @@ CREATE FUNCTION opengeni_insights_internal.insights_usage_charge_unfolded(a uuid
     AS $$
       WITH changes AS MATERIALIZED(
         SELECT c.id,c.turn_id,c.source_key,c.session_id,c.provider,c.model,c.scheduled_task_id
-        FROM opengeni_private.insights_usage_charge_call_changes c WHERE c.account_id=a AND c.workspace_id=wk
+        FROM opengeni_private.insights_usage_charge_call_changes c
+        WHERE c.account_id=a AND c.workspace_id=wk AND c.id<=change_through
       ), moved AS MATERIALIZED(
         -- Keys with folded changes, and the identity they had before them.
         SELECT DISTINCT ON(c.turn_id,c.source_key) c.turn_id,c.source_key,c.session_id,c.provider,c.model,c.scheduled_task_id
-        FROM changes c WHERE c.id<=change_through ORDER BY c.turn_id,c.source_key,c.id
-      ), later AS MATERIALIZED(
-        -- The identity before the first change that is not folded.
-        SELECT DISTINCT ON(c.turn_id,c.source_key) c.turn_id,c.source_key,c.session_id,c.provider,c.model,c.scheduled_task_id
-        FROM changes c WHERE c.id>change_through ORDER BY c.turn_id,c.source_key,c.id
+        FROM changes c ORDER BY c.turn_id,c.source_key,c.id
       ), pending AS MATERIALIZED(
         SELECT p.id,p.hour,p.turn_id,p.source_key,p.metadata_session,p.charged_micros,p.debits
-        FROM opengeni_private.insights_usage_charge_pending p WHERE p.account_id=a AND p.workspace_key=wk
+        FROM opengeni_private.insights_usage_charge_pending p
+        WHERE p.account_id=a AND p.workspace_key=wk AND p.id<=pending_through
       ), keys AS MATERIALIZED(
         SELECT m.turn_id,m.source_key FROM moved m
-        UNION SELECT p.turn_id,p.source_key FROM pending p WHERE p.id<=pending_through AND p.turn_id IS NOT NULL
+        UNION SELECT p.turn_id,p.source_key FROM pending p WHERE p.turn_id IS NOT NULL
+      ), later AS MATERIALIZED(
+        -- The identity before the first change that is not folded.
+        SELECT k.turn_id,k.source_key,l.session_id,l.provider,l.model,l.scheduled_task_id
+        FROM keys k CROSS JOIN LATERAL(SELECT c.session_id,c.provider,c.model,c.scheduled_task_id
+          FROM opengeni_private.insights_usage_charge_call_changes c
+          WHERE c.account_id=a AND c.workspace_id=wk AND c.turn_id=k.turn_id AND c.source_key=k.source_key
+            AND c.id>change_through ORDER BY c.id LIMIT 1) l
       ), after AS MATERIALIZED(
         -- Each key's identity once the folded changes apply.
         SELECT k.turn_id,k.source_key,
@@ -302,8 +345,10 @@ CREATE FUNCTION opengeni_insights_internal.insights_usage_charge_unfolded(a uuid
         JOIN %1$I.credit_ledger_entries c ON c.account_id=a AND c.source_id=s.source_id
         WHERE c.workspace_id=wk AND c.type='model_usage_debit' AND c.source_type='model_response' AND c.amount_micros<0
         UNION ALL
+        -- Every queued row of the key, folded now or later.
         SELECT p.turn_id,p.source_key,p.hour,p.metadata_session,-p.charged_micros,-p.debits::bigint
-        FROM pending p JOIN moved m ON m.turn_id=p.turn_id AND m.source_key=p.source_key
+        FROM moved m JOIN opengeni_private.insights_usage_charge_pending p ON p.account_id=a AND p.workspace_key=wk
+          AND p.turn_id=m.turn_id AND p.source_key=m.source_key
       ), deltas AS(
         SELECT f.hour,coalesce(m.session_id,f.metadata_session) AS session_id,m.provider,m.model,m.scheduled_task_id,
           -f.charged AS charged,-f.n AS n
@@ -314,7 +359,6 @@ CREATE FUNCTION opengeni_insights_internal.insights_usage_charge_unfolded(a uuid
         UNION ALL
         SELECT p.hour,coalesce(af.session_id,p.metadata_session),af.provider,af.model,af.scheduled_task_id,p.charged_micros,p.debits
         FROM pending p LEFT JOIN after af ON af.turn_id=p.turn_id AND af.source_key=p.source_key
-        WHERE p.id<=pending_through
       ) SELECT d.hour,d.session_id,d.provider,d.model,d.scheduled_task_id,sum(d.charged)::bigint,sum(d.n)::bigint
       FROM deltas d WHERE d.hour>=lo AND d.hour<hi
       GROUP BY d.hour,d.session_id,d.provider,d.model,d.scheduled_task_id
@@ -465,6 +509,9 @@ CREATE FUNCTION opengeni_insights_internal.insights_usage_charge_truncated() RET
   -- Returns the queue rows folded or dropped; 0 when it found nothing or the
   -- scope was busy. The caller sets the scope's tenant context. Read
   -- committed only: each statement must see what the previous fold committed.
+  -- The account and workspace rows are locked only once the deltas are
+  -- known, right before they are written, so a session updating the
+  -- workspace row waits for the write, not for the reads.
   EXECUTE pg_catalog.format($create$
 CREATE FUNCTION opengeni_insights_internal.insights_usage_charge_fold_scope(a uuid, wk uuid, max_rows integer) RETURNS integer
     LANGUAGE plpgsql
@@ -481,6 +528,9 @@ CREATE FUNCTION opengeni_insights_internal.insights_usage_charge_fold_scope(a uu
       %2$s
       IF current_setting('transaction_isolation')<>'read committed' THEN
         RAISE EXCEPTION 'Insights charge rollups fold in read committed only' USING ERRCODE='25001'; END IF;
+      -- A TRUNCATE of the ledger or the calls waits for this transaction,
+      -- so it never lands between the statements below.
+      LOCK TABLE %1$I.model_call_facts, %1$I.credit_ledger_entries IN ACCESS SHARE MODE;
       IF NOT pg_try_advisory_xact_lock(opengeni_insights_internal.insights_usage_charge_fold_lock(a,wk)) THEN RETURN 0; END IF;
       SELECT max(q.id) INTO change_bound FROM(SELECT c.id FROM opengeni_private.insights_usage_charge_call_changes c
         WHERE c.account_id=a AND c.workspace_id=wk ORDER BY c.id LIMIT max_rows) q;
@@ -489,20 +539,6 @@ CREATE FUNCTION opengeni_insights_internal.insights_usage_charge_fold_scope(a uu
       change_bound:=coalesce(change_bound,0);
       pending_bound:=coalesce(pending_bound,0);
       IF change_bound=0 AND pending_bound=0 THEN RETURN 0; END IF;
-      -- Rollups need their parents: a deleted scope's queue rows are dropped
-      -- (its rollups went with it), and a live one is kept until commit.
-      PERFORM 1 FROM %1$I.managed_accounts WHERE id=a FOR KEY SHARE;
-      IF FOUND AND w IS NOT NULL THEN
-        PERFORM 1 FROM %1$I.workspaces WHERE id=w AND account_id=a FOR KEY SHARE;
-      END IF;
-      IF NOT FOUND THEN
-        WITH dropped_pending AS(DELETE FROM opengeni_private.insights_usage_charge_pending p
-            WHERE p.account_id=a AND p.workspace_key=wk AND p.id<=pending_bound RETURNING 1),
-          dropped_changes AS(DELETE FROM opengeni_private.insights_usage_charge_call_changes c
-            WHERE c.account_id=a AND c.workspace_id=wk AND c.id<=change_bound RETURNING 1)
-        SELECT(SELECT count(*) FROM dropped_pending),(SELECT count(*) FROM dropped_changes) INTO n_pending,n_changes;
-        RETURN n_pending+n_changes;
-      END IF;
       -- One statement, so the deltas and the deleted rows come from one
       -- snapshot: a row committed meanwhile is neither added nor deleted.
       WITH unfolded AS MATERIALIZED(
@@ -515,7 +551,16 @@ CREATE FUNCTION opengeni_insights_internal.insights_usage_charge_fold_scope(a uu
             u.charged_micros,u.debits)::opengeni_private.insights_usage_charge_rollups),'{}') FROM unfolded u),
         (SELECT count(*) FROM pending_done),(SELECT count(*) FROM changes_done)
       INTO deltas,n_pending,n_changes;
-      IF cardinality(deltas)>0 THEN PERFORM opengeni_insights_internal.insights_usage_charge_apply(deltas); END IF;
+      -- Rollups need their parents: the deltas of a deleted scope are
+      -- dropped with its queue rows (its rollups went with it), and a live
+      -- scope's parents are kept until commit.
+      IF cardinality(deltas)>0 THEN
+        PERFORM 1 FROM %1$I.managed_accounts WHERE id=a FOR KEY SHARE;
+        IF FOUND AND w IS NOT NULL THEN
+          PERFORM 1 FROM %1$I.workspaces WHERE id=w AND account_id=a FOR KEY SHARE;
+        END IF;
+        IF FOUND THEN PERFORM opengeni_insights_internal.insights_usage_charge_apply(deltas); END IF;
+      END IF;
       RETURN n_pending+n_changes;
     END
     $$;
@@ -528,7 +573,9 @@ CREATE FUNCTION opengeni_insights_internal.insights_usage_charge_fold_scope(a uu
   -- hourly groups minus their rollups minus their unfolded part, read in one
   -- snapshot. Records the new start on the scope, ready once it is
   -- -infinity, and returns it; null for a scope deleted, ready or busy. The
-  -- caller sets the scope's tenant context.
+  -- caller sets the scope's tenant context. Like a fold, it locks the
+  -- account and workspace rows only to write, after its reads; the fold
+  -- lock alone keeps other steps and folds of the scope out.
   EXECUTE pg_catalog.format($create$
 CREATE FUNCTION opengeni_insights_internal.insights_usage_charge_backfill_step(a uuid, w uuid, max_debits integer)
     RETURNS timestamp with time zone
@@ -547,15 +594,10 @@ CREATE FUNCTION opengeni_insights_internal.insights_usage_charge_backfill_step(a
       %2$s
       IF current_setting('transaction_isolation')<>'read committed' THEN
         RAISE EXCEPTION 'Insights charge rollups fold in read committed only' USING ERRCODE='25001'; END IF;
+      LOCK TABLE %1$I.model_call_facts, %1$I.credit_ledger_entries IN ACCESS SHARE MODE;
       IF NOT pg_try_advisory_xact_lock(opengeni_insights_internal.insights_usage_charge_fold_lock(a,wk)) THEN RETURN NULL; END IF;
-      PERFORM 1 FROM %1$I.managed_accounts WHERE id=a FOR KEY SHARE;
-      IF NOT FOUND THEN RETURN NULL; END IF;
-      IF w IS NOT NULL THEN
-        PERFORM 1 FROM %1$I.workspaces WHERE id=w AND account_id=a FOR KEY SHARE;
-        IF NOT FOUND THEN RETURN NULL; END IF;
-      END IF;
       SELECT s.backfilled_from INTO done_from FROM opengeni_private.insights_usage_charge_rollup_scopes s
-        WHERE s.account_id=a AND s.workspace_id IS NOT DISTINCT FROM w AND NOT s.ready FOR UPDATE;
+        WHERE s.account_id=a AND s.workspace_id IS NOT DISTINCT FROM w AND NOT s.ready;
       IF NOT FOUND THEN RETURN NULL; END IF;
       hi:=coalesce(done_from,'infinity');
       -- A week before the latest older debit or rollup row, and no further
@@ -618,72 +660,134 @@ CREATE FUNCTION opengeni_insights_internal.insights_usage_charge_backfill_step(a
           FROM opengeni_insights_internal.insights_usage_charge_unfolded(a,wk,9223372036854775807,9223372036854775807,lo,hi) u) x
       GROUP BY x.hour,x.session_id,x.provider,x.model,x.scheduled_task_id
       HAVING sum(x.charged_micros)<>0 OR sum(x.debits)<>0);
+      -- The scope row goes with its account or workspace, so a scope deleted
+      -- since the read above is not found here, and one found stays until
+      -- commit.
+      PERFORM 1 FROM %1$I.managed_accounts WHERE id=a FOR KEY SHARE;
+      IF NOT FOUND THEN RETURN NULL; END IF;
+      IF w IS NOT NULL THEN
+        PERFORM 1 FROM %1$I.workspaces WHERE id=w AND account_id=a FOR KEY SHARE;
+        IF NOT FOUND THEN RETURN NULL; END IF;
+      END IF;
       PERFORM opengeni_insights_internal.insights_usage_charge_apply(deltas);
       UPDATE opengeni_private.insights_usage_charge_rollup_scopes s SET backfilled_from=lo,ready=(lo='-infinity')
-        WHERE s.account_id=a AND s.workspace_id IS NOT DISTINCT FROM w;
+        WHERE s.account_id=a AND s.workspace_id IS NOT DISTINCT FROM w AND NOT s.ready;
+      IF NOT FOUND THEN RAISE EXCEPTION 'Insights charge rollup scope changed during a backfill step' USING ERRCODE='40001'; END IF;
       RETURN lo;
     END
     $$;
   $create$, data_schema, owner_check);
 
-  -- The worker's maintenance entry point: folds the scope of the oldest
-  -- queue rows whose fold lock is free, and takes one backfill step of a
-  -- scope that is not ready and not busy. Returns the queue rows folded or
-  -- dropped plus 1 for a step, 0 when idle; call it again until 0.
-  -- Content-free: it returns a count. Each call is one short transaction,
-  -- and it only try-locks, so concurrent workers take different scopes.
+  -- The worker's maintenance entry point, one short transaction per call.
+  -- With backfill false it folds the scopes with queued rows in turn, from
+  -- where the last pass stopped (at most max_rows queue rows and 64 scopes
+  -- per call), so a scope's backlog never holds up the others, and returns
+  -- the queue rows folded or dropped. With backfill true it takes one step of
+  -- a scope that is not ready, picked at random so a scope whose steps fail
+  -- holds up no other, and returns 1, or 0 when there is none. The worker
+  -- calls both until both return 0; folds and steps are separate
+  -- transactions, so neither holds the other's locks. Content-free: it
+  -- returns a count. It only try-locks scopes, and a pass that finds the
+  -- cursor taken starts at a random scope, so concurrent workers spread out.
   EXECUTE pg_catalog.format($create$
-CREATE FUNCTION opengeni_private.maintain_insights_usage_charge_rollups_v1(max_rows integer) RETURNS integer
+CREATE FUNCTION opengeni_private.maintain_insights_usage_charge_rollups_v1(max_rows integer, backfill boolean) RETURNS integer
     LANGUAGE plpgsql SECURITY DEFINER
     SET search_path TO 'pg_catalog', %1$I, 'pg_temp'
     AS $$
     DECLARE
+      nil constant uuid:='00000000-0000-0000-0000-000000000000';
       batch integer:=greatest(1,least(coalesce(max_rows,5000),50000));
       scope record;
-      folded integer:=0;
+      done integer:=0;
+      visited integer:=0;
       stepped boolean:=false;
+      own_cursor boolean;
+      wrapped boolean:=false;
+      ca uuid;
+      cw uuid;
+      start_a uuid;
+      start_w uuid;
+      next_a uuid;
+      next_w uuid;
       prior_account text:=current_setting('opengeni.account_id',true);
       prior_workspace text:=current_setting('opengeni.workspace_id',true);
     BEGIN
-      FOR scope IN SELECT o.account_id,o.workspace_key,
-            nullif(o.workspace_key,'00000000-0000-0000-0000-000000000000'::uuid) AS workspace_id,false AS backfill,min(o.id) AS first_id
-          FROM((SELECT p.account_id,p.workspace_key,p.id FROM opengeni_private.insights_usage_charge_pending p ORDER BY p.id LIMIT 256)
-            UNION ALL(SELECT c.account_id,c.workspace_id,c.id FROM opengeni_private.insights_usage_charge_call_changes c
-              ORDER BY c.id LIMIT 256)) o
-          GROUP BY o.account_id,o.workspace_key
-        UNION ALL(SELECT s.account_id,coalesce(s.workspace_id,'00000000-0000-0000-0000-000000000000'::uuid),s.workspace_id,true,NULL
-          FROM opengeni_private.insights_usage_charge_rollup_scopes s WHERE NOT s.ready LIMIT 64)
-        ORDER BY 4,5
-      LOOP
-        CONTINUE WHEN(folded>0 AND NOT scope.backfill) OR(stepped AND scope.backfill);
-        -- In this scope's tenant context, with the fact-read capability, the
-        -- owner sees the calls of one workspace, private chats included, as
-        -- insights_usage_hourly_raw does.
-        PERFORM set_config('opengeni.account_id',scope.account_id::text,true),
-          set_config('opengeni.workspace_id',coalesce(scope.workspace_id::text,''),true);
-        IF scope.workspace_id IS NOT NULL THEN
-          INSERT INTO opengeni_private.insights_fact_read_runtime_capabilities
-            (backend_pid,transaction_id,capability_kind,account_id,workspace_id,subject_id,initiating_human_subject_id)
-          VALUES(pg_backend_pid(),pg_current_xact_id(),'model_call_facts',scope.account_id,scope.workspace_id,NULL,NULL)
-          ON CONFLICT(backend_pid,transaction_id,capability_kind) DO UPDATE SET
-            account_id=excluded.account_id,workspace_id=excluded.workspace_id,
-            subject_id=excluded.subject_id,initiating_human_subject_id=excluded.initiating_human_subject_id;
-        END IF;
-        IF scope.backfill THEN
+      LOCK TABLE %1$I.model_call_facts, %1$I.credit_ledger_entries IN ACCESS SHARE MODE;
+      IF coalesce(backfill,false) THEN
+        FOR scope IN SELECT s.account_id,s.workspace_id FROM opengeni_private.insights_usage_charge_rollup_scopes s
+            WHERE NOT s.ready ORDER BY pg_catalog.random() LIMIT 64 LOOP
+          -- In this scope's tenant context, with the fact-read capability,
+          -- the owner sees the calls of one workspace, private chats
+          -- included, as insights_usage_hourly_raw does.
+          PERFORM set_config('opengeni.account_id',scope.account_id::text,true),
+            set_config('opengeni.workspace_id',coalesce(scope.workspace_id::text,''),true);
+          IF scope.workspace_id IS NOT NULL THEN
+            INSERT INTO opengeni_private.insights_fact_read_runtime_capabilities
+              (backend_pid,transaction_id,capability_kind,account_id,workspace_id,subject_id,initiating_human_subject_id)
+            VALUES(pg_backend_pid(),pg_current_xact_id(),'model_call_facts',scope.account_id,scope.workspace_id,NULL,NULL)
+            ON CONFLICT(backend_pid,transaction_id,capability_kind) DO UPDATE SET
+              account_id=excluded.account_id,workspace_id=excluded.workspace_id,
+              subject_id=excluded.subject_id,initiating_human_subject_id=excluded.initiating_human_subject_id;
+          END IF;
           -- A step reads at most ten debits per fold row of the batch (the
           -- worker's 5,000 rows: 50,000 debits, about a second warm).
           stepped:=opengeni_insights_internal.insights_usage_charge_backfill_step(scope.account_id,scope.workspace_id,
             batch*10) IS NOT NULL;
-        ELSE
-          folded:=opengeni_insights_internal.insights_usage_charge_fold_scope(scope.account_id,scope.workspace_key,batch);
+          DELETE FROM opengeni_private.insights_fact_read_runtime_capabilities
+            WHERE backend_pid=pg_backend_pid() AND transaction_id=pg_current_xact_id() AND capability_kind='model_call_facts';
+          EXIT WHEN stepped;
+        END LOOP;
+        PERFORM set_config('opengeni.account_id',coalesce(prior_account,''),true),
+          set_config('opengeni.workspace_id',coalesce(prior_workspace,''),true);
+        RETURN stepped::integer;
+      END IF;
+      SELECT c.account_id,c.workspace_key INTO ca,cw FROM opengeni_private.insights_usage_charge_fold_cursor c
+        FOR UPDATE SKIP LOCKED;
+      own_cursor:=FOUND;
+      IF NOT own_cursor THEN ca:=gen_random_uuid(); cw:=nil; END IF;
+      start_a:=ca;
+      start_w:=cw;
+      LOOP
+        -- The next scope with queued rows after the last one folded.
+        SELECT o.account_id,o.workspace_key INTO next_a,next_w
+        FROM((SELECT p.account_id,p.workspace_key FROM opengeni_private.insights_usage_charge_pending p
+              WHERE(p.account_id,p.workspace_key)>(ca,cw) ORDER BY p.account_id,p.workspace_key LIMIT 1)
+          UNION ALL(SELECT c.account_id,c.workspace_id FROM opengeni_private.insights_usage_charge_call_changes c
+              WHERE(c.account_id,c.workspace_id)>(ca,cw) ORDER BY c.account_id,c.workspace_id LIMIT 1)) o
+        ORDER BY 1,2 LIMIT 1;
+        IF NOT FOUND THEN
+          EXIT WHEN wrapped;
+          wrapped:=true;
+          ca:=nil;
+          cw:=nil;
+          CONTINUE;
         END IF;
+        -- Once around: every scope had its turn in this pass.
+        EXIT WHEN wrapped AND(next_a,next_w)>(start_a,start_w);
+        ca:=next_a;
+        cw:=next_w;
+        visited:=visited+1;
+        PERFORM set_config('opengeni.account_id',ca::text,true),
+          set_config('opengeni.workspace_id',CASE WHEN cw=nil THEN '' ELSE cw::text END,true);
+        IF cw<>nil THEN
+          INSERT INTO opengeni_private.insights_fact_read_runtime_capabilities
+            (backend_pid,transaction_id,capability_kind,account_id,workspace_id,subject_id,initiating_human_subject_id)
+          VALUES(pg_backend_pid(),pg_current_xact_id(),'model_call_facts',ca,cw,NULL,NULL)
+          ON CONFLICT(backend_pid,transaction_id,capability_kind) DO UPDATE SET
+            account_id=excluded.account_id,workspace_id=excluded.workspace_id,
+            subject_id=excluded.subject_id,initiating_human_subject_id=excluded.initiating_human_subject_id;
+        END IF;
+        done:=done+opengeni_insights_internal.insights_usage_charge_fold_scope(ca,cw,batch-done);
         DELETE FROM opengeni_private.insights_fact_read_runtime_capabilities
           WHERE backend_pid=pg_backend_pid() AND transaction_id=pg_current_xact_id() AND capability_kind='model_call_facts';
-        EXIT WHEN stepped;
+        EXIT WHEN done>=batch OR visited>=64;
       END LOOP;
+      IF own_cursor THEN
+        UPDATE opengeni_private.insights_usage_charge_fold_cursor SET account_id=ca,workspace_key=cw;
+      END IF;
       PERFORM set_config('opengeni.account_id',coalesce(prior_account,''),true),
         set_config('opengeni.workspace_id',coalesce(prior_workspace,''),true);
-      RETURN folded+stepped::integer;
+      RETURN done;
     END
     $$;
   $create$, data_schema);
@@ -703,7 +807,7 @@ REVOKE ALL ON FUNCTION opengeni_insights_internal.insights_usage_charge_facts_up
 REVOKE ALL ON FUNCTION opengeni_insights_internal.insights_usage_charge_truncated() FROM PUBLIC;
 REVOKE ALL ON FUNCTION opengeni_insights_internal.insights_usage_charge_fold_scope(uuid, uuid, integer) FROM PUBLIC;
 REVOKE ALL ON FUNCTION opengeni_insights_internal.insights_usage_charge_backfill_step(uuid, uuid, integer) FROM PUBLIC;
-REVOKE ALL ON FUNCTION opengeni_private.maintain_insights_usage_charge_rollups_v1(integer) FROM PUBLIC;
+REVOKE ALL ON FUNCTION opengeni_private.maintain_insights_usage_charge_rollups_v1(integer, boolean) FROM PUBLIC;
 
 CREATE TRIGGER insights_usage_charge_insert AFTER INSERT ON model_call_facts
   REFERENCING NEW TABLE AS added
