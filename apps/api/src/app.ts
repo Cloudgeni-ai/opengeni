@@ -2060,6 +2060,11 @@ export function createAppComposition(
         remoteImageFetch: deps.settings.remoteImageFetchEnabled,
         ...(orgAgentsEnabled ? { orgAgents: true } : {}),
         artifactExport: deps.settings.artifactMaterializerDeployed,
+        mcpRegistryDiscovery: deps.settings.mcpRegistryDiscoveryEnabled,
+        // The /desktop routes answer 404 when the release lookup is off and no
+        // version is pinned, so the console must not link to them then.
+        desktopDownloads:
+          deps.settings.desktopReleaseLookupEnabled || Boolean(deps.settings.desktopStableVersion),
         browserExtension: browserExtension(deps.settings),
         apiContractRevision: OPENGENI_API_CONTRACT_REVISION,
         ...(deps.settings.serverVersion ? { serverVersion: deps.settings.serverVersion } : {}),

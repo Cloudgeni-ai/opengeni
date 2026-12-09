@@ -362,6 +362,16 @@ export const API_CONNECTED_SUBSCRIPTIONS_PASSTHROUGH_ENV: readonly string[] = [
   "OPENGENI_API_CONNECTED_SUBSCRIPTIONS_ENABLED",
 ];
 
+/** Operator switches for the API's two public lookups (both default on in
+ * @opengeni/config): the public MCP registry search and the desktop release
+ * lookup on the release host. valueEnv passthroughs emitted only when set, so
+ * an unset deploy env leaves the defaults. See docs/deployment.md "Outbound
+ * lookups". */
+export const OUTBOUND_LOOKUP_PASSTHROUGH_ENV: readonly string[] = [
+  "OPENGENI_MCP_REGISTRY_DISCOVERY_ENABLED",
+  "OPENGENI_DESKTOP_RELEASE_LOOKUP_ENABLED",
+];
+
 /** Amazon Bedrock (docs/amazon-bedrock.md). None is a secret: AWS credentials
  * come from the pod's identity (IRSA, EKS Pod Identity), never from this env. */
 export const BEDROCK_PASSTHROUGH_ENV: readonly string[] = [
@@ -384,13 +394,14 @@ export const OUTBOUND_FETCH_PASSTHROUGH_ENV: readonly string[] = [
 ];
 
 /** Profiles without Terraform deploy reviewed Helm values files and never
- * render runtime.env, so they forward a set outbound-fetch switch as a Helm
- * `config.` value instead. The value is normalized to `true`/`false` (the
+ * render runtime.env, so they forward a set outbound-fetch or outbound-lookup
+ * switch as a Helm `config.` value instead. The value is normalized to
+ * `true`/`false` (the
  * spellings @opengeni/config accepts) so the generated command stays a plain
  * literal; anything else stops the plan instead of reaching the boot check. */
 function outboundFetchHelmValueArgs(env: Record<string, string | undefined>): string {
   let args = "";
-  for (const key of OUTBOUND_FETCH_PASSTHROUGH_ENV) {
+  for (const key of [...OUTBOUND_FETCH_PASSTHROUGH_ENV, ...OUTBOUND_LOOKUP_PASSTHROUGH_ENV]) {
     const raw = env[key];
     if (raw === undefined || raw.trim() === "") continue;
     const normalized = raw.trim().toLowerCase();
@@ -3314,6 +3325,9 @@ function runtimeEnvValues(
     entries.push(valueEnv(key, env[key]));
   }
   for (const key of API_CONNECTED_SUBSCRIPTIONS_PASSTHROUGH_ENV) {
+    entries.push(valueEnv(key, env[key]));
+  }
+  for (const key of OUTBOUND_LOOKUP_PASSTHROUGH_ENV) {
     entries.push(valueEnv(key, env[key]));
   }
   for (const key of BEDROCK_PASSTHROUGH_ENV) {

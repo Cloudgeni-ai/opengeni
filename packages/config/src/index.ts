@@ -923,6 +923,16 @@ const SettingsSchema = z.object({
     .string()
     .regex(/^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)$/u)
     .optional(),
+  // Whether the API may ask the release host (GitHub by default) which desktop
+  // release is newest. Off, the API never makes that request: with
+  // desktopStableVersion set, /desktop/* serves that release; without it, the
+  // /desktop/* routes answer 404.
+  desktopReleaseLookupEnabled: EnvBoolean.default(true),
+  // Whether Capabilities may search the public MCP registry
+  // (registry.modelcontextprotocol.io) when a person asks for it. Off, the
+  // search answers with no results and the API never contacts the registry;
+  // the stored catalog and configured connections are unaffected.
+  mcpRegistryDiscoveryEnabled: EnvBoolean.default(true),
   // Optional independent beta-channel pointer. When unset, the beta update
   // manifest route is unavailable rather than silently serving stable.
   agentBetaVersion: z
@@ -7195,6 +7205,8 @@ export function getSettings(source: NodeJS.ProcessEnv = process.env): Settings {
     agentStableVersion: optional("OPENGENI_AGENT_STABLE_VERSION"),
     agentBetaVersion: optional("OPENGENI_AGENT_BETA_VERSION"),
     desktopStableVersion: optional("OPENGENI_DESKTOP_STABLE_VERSION"),
+    desktopReleaseLookupEnabled: optional("OPENGENI_DESKTOP_RELEASE_LOOKUP_ENABLED"),
+    mcpRegistryDiscoveryEnabled: optional("OPENGENI_MCP_REGISTRY_DISCOVERY_ENABLED"),
     agentAutoUpdate: optional("OPENGENI_AGENT_AUTO_UPDATE"),
     productAccessMode: optional("OPENGENI_PRODUCT_ACCESS_MODE"),
     billingMode: optional("OPENGENI_BILLING_MODE"),

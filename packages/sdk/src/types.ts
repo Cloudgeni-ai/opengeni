@@ -6626,6 +6626,17 @@ export type ClientConfig = {
    */
   artifactExport?: boolean | undefined;
   /**
+   * Whether people can search the public MCP registry from Capabilities; false
+   * when the operator turned it off, absent on older servers (available).
+   */
+  mcpRegistryDiscovery?: boolean | undefined;
+  /**
+   * Whether this deployment serves the desktop app downloads and installer at
+   * /desktop; false when the operator turned the release lookup off without
+   * pinning a version, absent on older servers (available).
+   */
+  desktopDownloads?: boolean | undefined;
+  /**
    * The Chrome extension people add to connect their own Chrome, and its
    * Chrome Web Store page; absent on older servers (Opengeni Browser).
    */

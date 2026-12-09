@@ -159,8 +159,12 @@ export function registerCapabilityRoutes(app: Hono, deps: ApiRouteDeps): void {
     const workspaceId = c.req.param("workspaceId");
     await requireAccessGrant(c, deps, workspaceId, "workspace:read");
     const query = c.req.query("query");
-    const options: { query?: string; limit?: number } = {
+    // With registry search turned off for the deployment this answers an empty
+    // list, the same shape as a search that matched nothing, so a client needs
+    // no special case and the registry is never contacted.
+    const options: { query?: string; limit?: number; enabled: boolean } = {
       limit: boundedLimit(c.req.query("limit")),
+      enabled: settings.mcpRegistryDiscoveryEnabled,
     };
     if (query) {
       options.query = query;

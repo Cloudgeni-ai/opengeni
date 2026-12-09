@@ -104,6 +104,33 @@ test("interaction viewer origins use a separate exact-origin deployment setting"
   }
 });
 
+describe("outbound lookup settings", () => {
+  test("both lookups stay on unless the operator turns them off", () => {
+    const defaults = withEnv({}, () => getSettings());
+    expect(defaults.mcpRegistryDiscoveryEnabled).toBe(true);
+    expect(defaults.desktopReleaseLookupEnabled).toBe(true);
+
+    const off = withEnv(
+      {
+        OPENGENI_MCP_REGISTRY_DISCOVERY_ENABLED: "false",
+        OPENGENI_DESKTOP_RELEASE_LOOKUP_ENABLED: "false",
+      },
+      () => getSettings(),
+    );
+    expect(off.mcpRegistryDiscoveryEnabled).toBe(false);
+    expect(off.desktopReleaseLookupEnabled).toBe(false);
+  });
+
+  test("a value that is not a boolean stops the boot", () => {
+    for (const name of [
+      "OPENGENI_MCP_REGISTRY_DISCOVERY_ENABLED",
+      "OPENGENI_DESKTOP_RELEASE_LOOKUP_ENABLED",
+    ]) {
+      expect(() => withEnv({ [name]: "sometimes" }, () => getSettings())).toThrow();
+    }
+  });
+});
+
 describe("API use of connected subscriptions", () => {
   test("is off unless the operator sets OPENGENI_API_CONNECTED_SUBSCRIPTIONS_ENABLED", () => {
     expect(withEnv({}, () => getSettings()).apiConnectedSubscriptionsEnabled).toBe(false);

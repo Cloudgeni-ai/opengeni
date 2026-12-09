@@ -5566,8 +5566,19 @@ stable `desktop-v` tag on the `OPENGENI_AGENT_RELEASES_BASE_URL` repository,
 listed over Git's smart HTTP protocol (not the rate-limited REST API, which is
 only a fallback) and cached for ten minutes; set
 `OPENGENI_DESKTOP_STABLE_VERSION` to pin a version, which a release host other
-than GitHub requires. The API needs outbound HTTPS to `github.com`. Route
-`/desktop` to the `api` service in the ingress.
+than GitHub requires. The lookup needs outbound HTTPS from the API to
+`github.com` (and `api.github.com` for the fallback); a pinned version is
+served without it. Route `/desktop` to the `api` service in the ingress.
+
+Set `OPENGENI_DESKTOP_RELEASE_LOOKUP_ENABLED=false` (default `true`) and the
+API never asks the release host which release is newest. With
+`OPENGENI_DESKTOP_STABLE_VERSION` set, the routes keep serving that version,
+redirecting to `OPENGENI_AGENT_RELEASES_BASE_URL`, which can be a mirror you
+host. Without a pin there is no release to serve, so every `/desktop` route,
+the installer included, answers 404. `/v1/config/client` then reports
+`desktopDownloads: false`, and the web app stops offering the desktop app: the
+account menu has no download entries, and connecting a computer uses the
+command, as for a server. See [Outbound lookups](#outbound-lookups).
 
 ### The deployment's own address
 
@@ -5639,12 +5650,15 @@ instead of leaving them to fail:
 | Public Skill search | `skills.sh` | A person browses or searches Skills in Capabilities, an agent calls `skill_search` with scope `all` or `catalog`, or a client calls `GET /v1/workspaces/:workspaceId/skills/search` | `OPENGENI_PUBLIC_SKILL_SOURCES_ENABLED=false` |
 | Public Skill preview, import and repository sync | `api.github.com`, `skills.sh` | A person previews or installs a Skill from a URL, a Plugin with a Skill component is previewed or installed, an agent calls `skill_install` with a URL, or an outside agent calls `skills_sync` with `direction: "repository"` | `OPENGENI_PUBLIC_SKILL_SOURCES_ENABLED=false` |
 | Images for the console | Any public HTTPS host | The console shows an image from outside its allowed origins through `GET /v1/image-proxy` (a picture a chat links to, a model or Plugin logo, a connector's site icon), shows the icon of a link someone added to the sidebar, or stores the icon a custom MCP server advertises when it is connected | `OPENGENI_REMOTE_IMAGE_FETCH_ENABLED=false` |
+| Public MCP registry search | `registry.modelcontextprotocol.io` | A person searches Capabilities and chooses "Search the whole public registry", or a client calls `GET /v1/workspaces/:workspaceId/capabilities/discovery/mcp-registry` | `OPENGENI_MCP_REGISTRY_DISCOVERY_ENABLED=false` |
+| Newest desktop release | `github.com`, then `api.github.com` (the repository of `OPENGENI_AGENT_RELEASES_BASE_URL`) | A request to `/desktop/latest` or `/desktop/latest/<file>` with no pinned version, at most every ten minutes | `OPENGENI_DESKTOP_RELEASE_LOOKUP_ENABLED=false`, or pin `OPENGENI_DESKTOP_STABLE_VERSION` |
 
-Both switches default to `true`, are validated at boot, and need no migration
-or restart order: set them in the chart's `config:` map (or the deploy
+All four switches default to `true`, are validated at boot, and need no
+migration or restart order: set them in the chart's `config:` map (or the deploy
 environment, which every generated stack plan passes through: the Terraform
 profiles into `runtime.env`, `local-kubernetes` and `single-node-kubernetes` as
-Helm `config.` values) and roll the API and the workers.
+Helm `config.` values) and roll the API and the workers. The registry and
+desktop switches are read by the API only.
 
 With `OPENGENI_PUBLIC_SKILL_SOURCES_ENABLED=false` neither `skills.sh` nor
 `api.github.com` is contacted for Skills, by the API or by a worker:
@@ -5691,14 +5705,23 @@ only) and still show such images: the API fetches them with no cookies or
 referrer, refuses private addresses, and serves them inert. Turning it off
 removes the images, not the protection.
 
+With `OPENGENI_MCP_REGISTRY_DISCOVERY_ENABLED=false` the registry is never
+contacted. The search route keeps its response shape and answers an empty
+`items` list, the web app stops offering the registry search, and
+`/v1/config/client` reports `mcpRegistryDiscovery: false`. The stored catalog
+(curated connections and the imported snapshot, including its Community
+entries), custom connections and everything already connected are unaffected.
+
+[Desktop app distribution](#desktop-app-distribution) describes the desktop
+switch.
+
 Other requests to fixed public hosts are described where their feature is:
 the [breached-password check](#breached-password-check)
 (`api.pwnedpasswords.com`, `OPENGENI_MANAGED_AUTH_BREACHED_PASSWORD_CHECK`),
-[desktop app distribution](#desktop-app-distribution) (the newest desktop
-release on the `OPENGENI_AGENT_RELEASES_BASE_URL` host, unless
-`OPENGENI_DESKTOP_STABLE_VERSION` pins one), the Connected Machine agent
-release check on the same host, and the catalog import job's logo downloads
-(off by default, `catalogImport.skipLogos`). A Plugin manifest, a custom MCP
+the Connected Machine agent release check on the
+`OPENGENI_AGENT_RELEASES_BASE_URL` host (pin `OPENGENI_AGENT_STABLE_VERSION`
+to skip it), and the catalog import job's logo downloads (off by default,
+`catalogImport.skipLogos`). A Plugin manifest, a custom MCP
 server and an API integration are fetched from the address the person enters.
 
 ## Security Boundary
