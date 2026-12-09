@@ -31,6 +31,7 @@ import {
   markEventOccurrenceStarted,
   markSiteToolData,
   recordEventDelivery,
+  withWorkspaceRls,
   type DbClient,
 } from "@opengeni/db";
 import { insertSessionTurnRowForTest } from "@opengeni/db/session-turn-fixtures";
@@ -484,6 +485,91 @@ test("a personal sync fills only the opted-in person's own records", async () =>
   expect(optOut.json).toEqual({ syncId, optedIn: false, account: null });
   await runAppSyncNow(f.deps, f.owner.grant, f.siteId, syncId, fake.callTool);
   expect(fake.calls).toHaveLength(1);
+});
+
+test("a paused sync runs when someone runs it now, and its schedule stays off", async () => {
+  const f = await fixture();
+  await f.request(f.owner, "PUT", `/${f.siteId}/data/collections/orders`, {
+    accessMode: "shared_read",
+  });
+  const created = await f.request(f.owner, "POST", `/${f.siteId}/syncs`, {
+    name: "Orders",
+    collection: "orders",
+    tool,
+    key: "id",
+    schedule: { type: "interval", everySeconds: 900 },
+  });
+  expect(created.status, JSON.stringify(created.json)).toBe(201);
+  const syncId = String(created.json.id);
+  const paused = await f.request(f.owner, "PATCH", `/${f.siteId}/syncs/${syncId}`, {
+    status: "paused",
+  });
+  expect(paused.status, JSON.stringify(paused.json)).toBe(200);
+  expect((await getScheduledTask(f.deps.db, f.workspace.id, syncId))?.status).toBe("paused");
+
+  // Trying a sync out before turning it on: run now works while it is paused.
+  const fake = fakeTool(() => ({ items: [{ id: "a" }, { id: "b" }] }));
+  const run = await runAppSyncNow(f.deps, f.owner.grant, f.siteId, syncId, fake.callTool);
+  expect(run.lastRun).toMatchObject({ status: "succeeded", error: null, summary: { written: 2 } });
+  expect(fake.calls).toHaveLength(1);
+  const [settled] = await listScheduledTaskRuns(f.deps.db, f.workspace.id, syncId);
+  expect(settled).toMatchObject({ status: "succeeded", triggerType: "manual" });
+  expect((await getScheduledTask(f.deps.db, f.workspace.id, syncId))?.status).toBe("paused");
+
+  // An installed sync arrives paused and can be tried the same way.
+  const [definition] = await listAppSyncDefinitions(f.deps, f.owner.grant, f.siteId);
+  const installed = await createAppSyncFromDefinition(f.deps, f.owner.grant, f.siteId, {
+    ...definition!,
+    name: "Orders (installed)",
+  });
+  expect(installed.status).toBe("paused");
+  const tried = await runAppSyncNow(f.deps, f.owner.grant, f.siteId, installed.id, fake.callTool);
+  expect(tried.lastRun.status).toBe("succeeded");
+
+  // The paused schedule itself still can't start a run, and a deleted sync
+  // can't be run at all.
+  for (const triggerType of ["scheduled", "event"] as const) {
+    const refused = await createScheduledTaskRun(f.deps.db, {
+      workspaceId: f.workspace.id,
+      taskId: syncId,
+      triggerType,
+      producerKey: `test-fire:${crypto.randomUUID()}`,
+    }).catch((error: unknown) => error);
+    expect(refused).toBeInstanceOf(Error);
+  }
+  const removed = await f.request(f.owner, "DELETE", `/${f.siteId}/syncs/${syncId}`);
+  expect(removed.status, JSON.stringify(removed.json)).toBe(200);
+  const gone = await runAppSyncNow(f.deps, f.owner.grant, f.siteId, syncId, fake.callTool).catch(
+    (error: unknown) => error,
+  );
+  expect(gone).toBeInstanceOf(SiteDataError);
+  expect(fake.calls).toHaveLength(2);
+  expect(await listScheduledTaskRuns(f.deps.db, f.workspace.id, syncId)).toHaveLength(1);
+
+  // A paused automation's agent still can't be started by a manual run row.
+  const automation = await createScheduledTask(f.deps.db, {
+    accountId: f.accountId,
+    workspaceId: f.workspace.id,
+    name: "Paused automation",
+    status: "paused",
+    schedule: { type: "manual" },
+    temporalScheduleId: `paused-automation-${crypto.randomUUID()}`,
+    runMode: "new_session",
+    overlapPolicy: "skip",
+    agentConfig: { prompt: "Check", resources: [], tools: [], metadata: {} },
+    createdBy: { kind: "service", subjectId: "scheduler" },
+    metadata: {},
+  });
+  const agentRun: unknown = await withWorkspaceRls(f.deps.db, f.workspace.id, (tx) =>
+    tx.execute(dbSql`insert into scheduled_task_runs
+      (account_id, workspace_id, task_id, trigger_type, status, action_kind, accepted_execution_snapshot)
+      values (${f.accountId}::uuid, ${f.workspace.id}::uuid, ${automation.id}::uuid,
+        'manual', 'queued', 'agent_turn', '{}'::jsonb)`),
+  ).catch((error: unknown) => error);
+  const refusal = agentRun as { message?: string; cause?: { message?: string; code?: string } };
+  expect(`${refusal.message} ${refusal.cause?.message}`).toContain(
+    "lifecycle changed during admission",
+  );
 });
 
 test("queued runs from the worker execute; syncs export and install paused", async () => {
