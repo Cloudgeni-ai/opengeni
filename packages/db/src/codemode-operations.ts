@@ -16,6 +16,15 @@ import { and, eq, sql } from "drizzle-orm";
 import { loadVerifiedAttemptToolCatalogTx } from "./attempt-tool-catalogs";
 import type { Database } from "./database";
 import { withRlsContext } from "./database";
+import {
+  fromPostgresLosslessJson,
+  fromPostgresLosslessText,
+  hasPostgresIncompatibleJsonStrings,
+  isPostgresSafeString,
+  LOSSLESS_CONTENT_CODEC_VERSION,
+  toPostgresLosslessJson,
+  toPostgresLosslessText,
+} from "./lossless-json";
 import { runIdempotentPersistenceTransaction } from "./persistence-errors";
 import * as schema from "./schema";
 
@@ -549,8 +558,11 @@ export async function cancelQueuedCodemodeOperationsForAttempt(
         .update(schema.sessionAttemptCodemodeCalls)
         .set({
           state: "cancelled",
-          errorCode: "attempt_ended",
-          errorMessage: boundedText(input.reason, 4_096),
+          ...encodeCodemodeOutcome({
+            result: null,
+            errorCode: "attempt_ended",
+            errorMessage: boundedText(input.reason, 4_096),
+          }),
           completedAt: now,
           updatedAt: now,
         })
@@ -574,20 +586,44 @@ type CodemodeCompletionAuthority = {
   claimId: string;
 };
 
+type CodemodeOutcome = {
+  result: AttemptToolResultValue | null;
+  errorCode: string | null;
+  errorMessage: string | null;
+};
+
+/** Keep all previously representable values literal for rolling readers. */
+function encodeCodemodeOutcome(outcome: CodemodeOutcome) {
+  const { result, errorCode, errorMessage } = outcome;
+  if (
+    !hasPostgresIncompatibleJsonStrings(result) &&
+    (errorCode === null || isPostgresSafeString(errorCode)) &&
+    (errorMessage === null || isPostgresSafeString(errorMessage))
+  ) {
+    return { ...outcome, outcomeCodecVersion: null };
+  }
+  return {
+    result: toPostgresLosslessJson(result) as AttemptToolResultValue | null,
+    errorCode: errorCode === null ? null : toPostgresLosslessText(errorCode),
+    errorMessage: errorMessage === null ? null : toPostgresLosslessText(errorMessage),
+    outcomeCodecVersion: LOSSLESS_CONTENT_CODEC_VERSION,
+  };
+}
+
 async function settleClaimedCodemodeOperationInTransaction(
   tx: Database,
   input: CodemodeCompletionAuthority,
-  settlement: {
-    state: "completed" | "failed" | "outcome_unknown";
-    result: AttemptToolResultValue | null;
-    errorCode: string | null;
-    errorMessage: string | null;
-  },
+  settlement: CodemodeOutcome & { state: "completed" | "failed" | "outcome_unknown" },
 ): Promise<boolean> {
   const now = new Date();
   const rows = await tx
     .update(schema.sessionAttemptCodemodeCalls)
-    .set({ ...settlement, completedAt: now, updatedAt: now })
+    .set({
+      state: settlement.state,
+      ...encodeCodemodeOutcome(settlement),
+      completedAt: now,
+      updatedAt: now,
+    })
     .where(
       and(
         eq(schema.sessionAttemptCodemodeCalls.operationId, input.operationId),
@@ -663,9 +699,15 @@ export function mapCodemodeOperation(
     state: row.state,
     ...(row.durableApproval ? { durableApproval: true } : {}),
     ...(row.approvalRequestId ? { approvalRequestId: row.approvalRequestId } : {}),
-    result: row.result,
-    errorCode: row.errorCode,
-    errorMessage: row.errorMessage,
+    result: fromPostgresLosslessJson(row.result, row.outcomeCodecVersion),
+    errorCode:
+      row.errorCode === null
+        ? null
+        : fromPostgresLosslessText(row.errorCode, row.outcomeCodecVersion),
+    errorMessage:
+      row.errorMessage === null
+        ? null
+        : fromPostgresLosslessText(row.errorMessage, row.outcomeCodecVersion),
     createdAt: row.createdAt.toISOString(),
     claimedAt: row.claimedAt?.toISOString() ?? null,
     executionStartedAt: row.executionStartedAt?.toISOString() ?? null,

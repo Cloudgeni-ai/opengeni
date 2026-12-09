@@ -230,8 +230,9 @@ const DIRECT_TABLES: readonly DirectTableSpec[] = [
     session: { column: "session_id" },
     cells: [
       { column: "arguments", kind: "jsonb" },
-      { column: "result", kind: "jsonb" },
-      { column: "error_message", kind: "text" },
+      { column: "result", kind: "jsonb", codec: "outcome_codec_version" },
+      { column: "error_code", kind: "text", codec: "outcome_codec_version" },
+      { column: "error_message", kind: "text", codec: "outcome_codec_version" },
     ],
   },
   {
