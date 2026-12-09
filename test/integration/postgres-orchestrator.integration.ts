@@ -1872,6 +1872,69 @@ describe("Postgres orchestrator", () => {
   );
 
   test(
+    "a loop parked while its turn runs gets a deadline on the database clock when the app clock is behind",
+    async () => {
+      // Review finding (four-way review, P3 #5): park deadlines are compared
+      // with the database's now(). Written from an app clock 2 minutes behind,
+      // the safety-net deadline was already due and the loop was reclaimed
+      // about every claim poll while its turn ran.
+      const taskQueue = `pg-orch-${crypto.randomUUID()}`;
+      let started = false;
+      let release: () => void = () => undefined;
+      const gate = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      const realNow = Date.now;
+      Date.now = () => realNow() - 120_000;
+      const worker = postgresTestWorker(
+        database,
+        taskQueue,
+        {
+          peekSessionWork: async () => (started ? { kind: "idle" } : { kind: "runnable" }),
+          markSessionIdle: async () => undefined,
+          failSessionAttempt: async () => undefined,
+          settleSessionInterruptions: async () => ({ action: "continue" }),
+          runAgentTurn: async (input: { attemptId: string }) => {
+            started = true;
+            await gate;
+            return { status: "idle", turnId: "t", attemptId: input.attemptId };
+          },
+        },
+        { parkTurnAfterMs: 200 },
+      );
+      const run = worker.run();
+      try {
+        const client = postgresSessionClient(database.db);
+        const s = { ...scope(), workflowId: `session-${crypto.randomUUID()}` };
+        const handle = await client.workflow.start("sessionWorkflow", {
+          taskQueue,
+          workflowId: s.workflowId,
+          args: [s],
+        });
+        await waitFor(() => started);
+        const parked = async () => {
+          const row = await readOrchestratorSession(database.db, s.sessionId);
+          return row?.leaseOwner === null && row.nextWakeAtMs !== null ? row : null;
+        };
+        await waitFor(async () => (await parked()) !== null);
+        const row = (await parked())!;
+        // Not due on the database clock: nothing claims it until the turn settles.
+        expect(row.nextWakeAtMs!).toBeGreaterThan(row.nowMs + 30_000);
+        await new Promise((resolve) => setTimeout(resolve, 1_500));
+        expect((await readOrchestratorSession(database.db, s.sessionId))?.epoch).toBe(row.epoch);
+        release();
+        await handle.result();
+      } finally {
+        Date.now = realNow;
+        release();
+        worker.shutdown();
+        await run;
+      }
+    },
+    testTimeoutMs,
+  );
+
+  test(
     "a Pause during a parked running turn wakes the session and cancels the turn promptly",
     async () => {
       const taskQueue = `pg-orch-${crypto.randomUUID()}`;

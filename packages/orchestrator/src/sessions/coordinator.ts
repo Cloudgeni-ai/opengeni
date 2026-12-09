@@ -294,6 +294,12 @@ export class PostgresSessionCoordinator {
   private started = false;
   private stopping = false;
   private lastError: { atMs: number; message: string } | null = null;
+  /**
+   * The database clock minus this process's clock, from the last session row
+   * read (claims and renewals return the database's now()). Loop time and
+   * park deadlines use the database clock, which judges when they are due.
+   */
+  private clockOffsetMs = 0;
   private renewing: Promise<void> | null = null;
   private renewRetry: ReturnType<typeof setTimeout> | undefined;
   /**
@@ -684,6 +690,7 @@ export class PostgresSessionCoordinator {
     row: OrchestratorSessionRow & { takeover?: boolean },
     leaseValidUntilMs: number,
   ): Promise<void> {
+    this.observeDbClock(row);
     const abandon = (delayMs?: number) =>
       abandonOrchestratorSessionLease(this.db, {
         sessionId: row.sessionId,
@@ -862,7 +869,17 @@ export class PostgresSessionCoordinator {
   // -------------------------------------------------------------------------
   // Counters
 
+  private observeDbClock(row: Pick<OrchestratorSessionRow, "nowMs">): void {
+    if (Number.isFinite(row.nowMs)) this.clockOffsetMs = row.nowMs - Date.now();
+  }
+
+  /** Now on the database clock (see clockOffsetMs). */
+  private dbNow(): number {
+    return Date.now() + this.clockOffsetMs;
+  }
+
   private applyRow(state: LoopState, row: OrchestratorSessionRow): void {
+    this.observeDbClock(row);
     if (row.epoch !== state.epoch || row.leaseOwner !== this.owner || row.backend !== "postgres") {
       this.stopLoop(state, "lease lost");
       return;
@@ -1378,7 +1395,7 @@ export class PostgresSessionCoordinator {
       ...(attached ? { attached } : {}),
       holdUntilMs: row.holdUntilMs,
       ...(resumedByTimerAtMs !== undefined ? { resumedByTimerAtMs } : {}),
-      now: () => Date.now(),
+      now: () => this.dbNow(),
       random: this.config.random ?? Math.random,
       warn: (message, fields) =>
         this.config.observability?.warn?.(message, {
@@ -1402,7 +1419,8 @@ export class PostgresSessionCoordinator {
     if (timeoutMs !== undefined && timeoutMs <= 0) return false;
     if (options?.park && (timeoutMs === undefined || timeoutMs > this.options.parkAfterMs)) {
       // No deadline: parked until the next signal ('infinity' is never due by time).
-      const deadline = timeoutMs === undefined ? Number.POSITIVE_INFINITY : Date.now() + timeoutMs;
+      const deadline =
+        timeoutMs === undefined ? Number.POSITIVE_INFINITY : this.dbNow() + timeoutMs;
       // A failed compare-and-set means a signal landed: re-read and decide
       // again. Bounded, then wait in memory (the renewal keeps the counters fresh).
       for (let attempt = 0; attempt < 5; attempt += 1) {
@@ -1466,7 +1484,7 @@ export class PostgresSessionCoordinator {
                 epoch: state.epoch,
                 owner: this.owner,
                 counters: state.row.counters,
-                nextWakeAtMs: Date.now() + this.options.parkedTurnRecheckMs,
+                nextWakeAtMs: this.dbNow() + this.options.parkedTurnRecheckMs,
                 holdUntilMs: null,
                 whileTurnRuns: {
                   dispatchId: parkTurn.dispatchId,

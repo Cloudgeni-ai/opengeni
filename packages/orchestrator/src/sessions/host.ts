@@ -97,6 +97,7 @@ export type SessionLoopHost<T extends SessionWorkflowTypes = SessionWorkflowType
    * was set): the deadline it fired at.
    */
   resumedByTimerAtMs?: number;
+  /** Now on the database clock (durable deadlines are compared with its now()). */
   now(): number;
   random(): number;
   warn(message: string, fields?: Record<string, unknown>): void;

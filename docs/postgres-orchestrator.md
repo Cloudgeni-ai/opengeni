@@ -180,6 +180,11 @@ Temporal workflow file is unchanged in behaviour.
   re-attaches to the turn with the baseline counters stored in its dispatch
   row, so a Pause or Steer that arrived while parked still cancels the turn.
   The loop cap therefore bounds sessions being decided, not running turns.
+  Deadlines are compared with the database's `now()`, so the loop's clock
+  (`host.now()`) and every park deadline it writes use the database clock:
+  the coordinator keeps the offset from `now()` that each claim and renewal
+  returns, and an app clock that runs behind never writes a deadline that is
+  already due.
 - **Runs.** continueAsNew has no equivalent and is not needed. Every claim
   starts a new `pg:` run id. A `TemporalFailure` escaping the loop closes
   the run as failed; the next signal starts a fresh run.
