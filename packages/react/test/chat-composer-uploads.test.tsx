@@ -913,6 +913,42 @@ describe("ChatComposer attachments", () => {
       expect([textarea.selectionStart, textarea.selectionEnd]).toEqual([0, 3]);
     });
 
+    test("a restore that finishes after the composer closed changes nothing", async () => {
+      const values: string[] = [];
+      const removed: string[] = [];
+      let release = () => {};
+      const slowText = new Promise<string>((resolve) => {
+        release = () => resolve(log);
+      });
+      const container = await mount(
+        <ChatComposer
+          composer={makeComposer({ value: "Why? ", setValue: (next) => values.push(next) })}
+          attachments={makeAttachments({
+            attachments: [pastedChip("ready")],
+            remove: (id) => removed.push(id),
+            pastedTextFile: () =>
+              Object.assign(new File([log], "Pasted text.txt", { type: "text/plain" }), {
+                text: () => slowText,
+              }),
+          })}
+        />,
+      );
+      await act(async () => {
+        editButton(container)!.click();
+        await Promise.resolve();
+      });
+      // Another chat opens.
+      await act(async () => mounted!.root.unmount());
+      mounted = null;
+      container.remove();
+      await act(async () => {
+        release();
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      });
+      expect(removed).toEqual([]);
+      expect(values.filter((value) => value.includes("line 31"))).toEqual([]);
+    });
+
     test("Edit as text and a failed upload at the same moment put the text back once", async () => {
       const values: string[] = [];
       const removed: string[] = [];

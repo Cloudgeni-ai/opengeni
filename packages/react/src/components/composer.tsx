@@ -880,8 +880,10 @@ export function useChatComposerController({
     }
   }, [messages.queuedPromptAlreadySent, placeCaretAtEnd, queuedRecall, t]);
 
-  // A key only a hardware keyboard sends: Enter sends where a screen keyboard can't be measured.
-  const hardwareKeyboardSeen = useRef(false);
+  // The visible page height when a key only a hardware keyboard sends was
+  // last pressed. It counts only while the page keeps that height: a screen
+  // keyboard rising later (the hardware one put away) changes it.
+  const hardwareKeyHeight = useRef<number | null>(null);
   // The page's height before a screen keyboard opens: on mount, and as focus
   // arrives, before the keyboard has risen.
   useEffect(() => {
@@ -910,8 +912,14 @@ export function useChatComposerController({
         void recallQueued();
         return;
       }
-      if (isHardwareKeyboardKey(event)) hardwareKeyboardSeen.current = true;
-      const mode = composerKeySubmitMode(event, returnAddsNewLine(hardwareKeyboardSeen.current));
+      const visibleHeight = window.visualViewport
+        ? window.visualViewport.height * window.visualViewport.scale
+        : -1;
+      if (isHardwareKeyboardKey(event)) hardwareKeyHeight.current = visibleHeight;
+      const hardwareKeyboard =
+        hardwareKeyHeight.current !== null &&
+        Math.abs(hardwareKeyHeight.current - visibleHeight) < 1;
+      const mode = composerKeySubmitMode(event, returnAddsNewLine(hardwareKeyboard));
       if (!mode) return;
       event.preventDefault();
       void submit(mode);
@@ -987,8 +995,11 @@ export function useChatComposerController({
         restoringPastes.current.delete(attachmentId);
         return;
       }
-      // The chip may have been removed, or the draft changed, meanwhile.
-      if (!attachmentListRef.current?.some((attachment) => attachment.id === attachmentId)) {
+      // The chip may be gone, or this composer (another chat now shows).
+      if (
+        !mountedRef.current ||
+        !attachmentListRef.current?.some((attachment) => attachment.id === attachmentId)
+      ) {
         restoringPastes.current.delete(attachmentId);
         return;
       }
