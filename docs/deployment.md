@@ -5373,10 +5373,13 @@ and credential renewal and refuse unsigned requests.
    the chart adds them before anything starts. Otherwise an upgrade never
    fails for lack of them, and the `helm upgrade` notes name what is missing:
    without the three passwords every component stays on the shared `control`
-   login (now restricted); without the xkey pair or the signing key the
-   release stops at step 2. The next upgrade after you add them moves on. The
+   login (now restricted); without the xkey pair the release stops at step 2;
+   without the signing key the API and workers send unsigned control
+   requests and agents are never told to refuse them, while everything else
+   moves on. The next upgrade after you add them moves on. The
    render fails, naming the keys, on a fresh install, when the release already
-   uses what a key enables, when a setting below is forced on, or when the
+   uses what a key enables (for the signing key: when its agents already
+   refuse unsigned requests), when a setting below is forced on, or when the
    shared `control` login is missing too. Renders without cluster access can't
    see the Secret, so there the keys must exist before the first sync. A
    setting turned off (`xkey: false`, `controlSignatures: false`) needs no key.
@@ -5395,21 +5398,24 @@ and credential renewal and refuse unsigned requests.
    worker, worker-turns and artifact outbox dispatcher Deployments, and no
    older pod still terminating), `helm upgrade` again with the same values.
    The chart sees that every client pod runs this release, drops the shared
-   login, turns on `xkey` and tells agents
-   to enforce signatures; machines pick up the key at their next credential
-   renewal or enrollment. Later upgrades stay in this state. Earlier chart
-   versions marked every release on NATS you run yourself as being in this
-   state without checking for the signing key, so those pods may never have
-   signed. Such a release upgrades even without the key, and once the key
-   exists it goes through steps 2 and 3 again.
+   login, turns on `xkey` and, once every pod holds the signing key, tells
+   agents to enforce signatures; machines pick up the key at their next
+   credential renewal or enrollment. Later upgrades stay in this state.
+   Signatures wait for pods that hold the signing key whatever
+   `controlSignatures` was: a key added later, or a release that ran with
+   `controlSignatures: false`, takes one upgrade to roll out pods that sign
+   and the next to enforce. Earlier chart versions marked releases as being
+   in this state without the signing key (on NATS you run yourself, or with
+   `controlSignatures: false`), so those pods may never have signed; only a
+   release whose agents already enforce signatures needs the key to upgrade.
 4. Optionally delete `OPENGENI_SELFHOSTED_NATS_CONTROL_PASSWORD` from the
    runtime Secret.
 
 The chart decides between steps 2 and 3 by looking up the live Deployments,
-their pods and the runtime Secret (`nats.authCallout.legacyControlUser`,
+their pods, the runtime Secret and its own ConfigMap (`nats.authCallout.legacyControlUser`,
 `nats.authCallout.xkey` and `selfhosted.controlSignatures`, all `auto`), so
-the identity running `helm upgrade` needs to get Secrets and Deployments and
-list Pods in the namespace. Renders without cluster access
+the identity running `helm upgrade` needs to get Secrets, ConfigMaps and
+Deployments and list Pods in the namespace. Renders without cluster access
 (`helm template`, Argo CD, Flux with offline rendering) look like a fresh
 install, so set `legacyControlUser: true`, `xkey: false` and
 `controlSignatures: false` for the first sync and, after it has rolled out,
