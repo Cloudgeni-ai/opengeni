@@ -987,6 +987,60 @@ describe("1945-1948 a schedule's notes collapse to one current note", () => {
     expect(after!.title).toBe("Checked: all good");
   });
 
+  test("a run withdrawing a note while the next run replaces it loses neither", async () => {
+    if (!client) return;
+    const owner = await person("withdraw-order");
+    const task = await schedule(owner, "new_session_per_run");
+    const first = await run(owner, task.id, "a");
+    await note(owner, first.chat.id, first.turnId, { key: "ok", title: "Deploys OK" });
+    await note(owner, first.chat.id, first.turnId, { key: "failed", title: "Deploy failed" });
+    const second = await run(owner, task.id, "b");
+    const waiting = async (count: number) => {
+      for (let attempt = 0; attempt < 200; attempt += 1) {
+        const [row] = await owned!.admin<Array<{ count: number }>>`
+          select count(*)::int as count from pg_locks where not granted`;
+        if (row!.count >= count) return;
+        await Bun.sleep(25);
+      }
+    };
+    // A row with the next run's key, not yet committed: its note takes the
+    // thread lock, then waits on this row.
+    const barrier = await owned!.admin.reserve();
+    try {
+      await barrier`begin`;
+      await barrier`
+        insert into opengeni_private.inbox_items
+          (account_id, workspace_id, session_id, recipient_subject_id, kind, source_key, title)
+        values (${owner.scope.accountId}, ${owner.scope.workspaceId}, ${second.chat.id},
+          ${owner.subjectId}, 'notification', 'ok', 'barrier')`;
+      const next = note(owner, second.chat.id, second.turnId, { key: "ok", title: "Deploys OK" });
+      await waiting(1);
+      // Meanwhile the first run withdraws its failure and posts again.
+      const earlier = appendSessionEvents(db(), owner.scope.workspaceId, first.chat.id, [
+        { type: "session.notification.withdrawn", payload: { key: "failed" }, turnId: first.turnId },
+        {
+          type: "session.notification.posted",
+          payload: { key: "late", title: "Also checked", body: "" },
+          turnId: first.turnId,
+        },
+      ]);
+      await waiting(2);
+      await barrier`rollback`;
+      await Promise.all([next, earlier]);
+    } finally {
+      barrier.release();
+    }
+    // Neither note was lost to a deadlock: the next run's is current, and
+    // the first run's late one is listed under it.
+    const [current] = await openNotes(owner);
+    expect(current!.title).toBe("Deploys OK");
+    expect(current!.sessionId).toBe(second.chat.id);
+    const [late] = await owned!.admin<Array<{ status: string; superseded_by_item_id: string }>>`
+      select status, superseded_by_item_id from opengeni_private.inbox_items
+      where session_id = ${first.chat.id} and source_key = 'late'`;
+    expect(late).toEqual({ status: "resolved", superseded_by_item_id: current!.id });
+  });
+
   test("every change to a person's inbox hints only them, with no content", async () => {
     if (!client) return;
     const owner = await person("hint");

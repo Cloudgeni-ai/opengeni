@@ -96,6 +96,7 @@ DECLARE
   v_prior_title text;
   v_prior_body text;
   v_prior_alerted boolean;
+  v_thread_lock text;
   v_urgent boolean;
   v_snooze timestamptz;
   v_replaced integer;
@@ -776,6 +777,24 @@ BEGIN
           v_target = v_recipient OR coalesce(v_shared, false));
       END IF;
     WHEN 'session.notification.withdrawn' THEN
+      -- 1948: a thread's note is withdrawn under its thread's lock, taken
+      -- before the note's row as when posting, so a withdrawal and another
+      -- run's note can't deadlock (one of them would be dropped).
+      FOR v_thread_lock IN
+        SELECT DISTINCT 'inbox-thread:' || item.account_id::text || ':'
+            || item.recipient_subject_id || ':' || item.thread_key
+        FROM opengeni_private.inbox_items item
+        WHERE item.session_id = NEW.session_id AND item.kind = 'notification'
+          AND item.thread_key IS NOT NULL
+          AND item.status IN ('open', 'dismissed')
+          AND CASE WHEN nullif(NEW.payload ->> 'recipientSubjectId', '') IS NULL
+            THEN NEW.payload ->> 'key' IS NULL OR item.source_key = NEW.payload ->> 'key'
+            ELSE item.source_key = NEW.payload ->> 'key'
+              AND item.recipient_subject_id = NEW.payload ->> 'recipientSubjectId' END
+        ORDER BY 1
+      LOOP
+        PERFORM pg_advisory_xact_lock(hashtextextended(v_thread_lock, 0));
+      END LOOP;
       IF nullif(NEW.payload ->> 'recipientSubjectId', '') IS NULL THEN
         PERFORM opengeni_private.close_inbox_items_v1(
           NEW.session_id, ARRAY['notification'], NEW.payload ->> 'key', 'withdrawn');
