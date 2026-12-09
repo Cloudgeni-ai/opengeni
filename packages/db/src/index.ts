@@ -33998,14 +33998,15 @@ export type SessionCreateInput = {
   archivedImport?: true;
   /**
    * `beforeCreateCommit` reauthorizes under the organization membership
-   * lifecycle lock, which reauthorization holds exclusively (external
-   * continuation authority). The create then takes that lock exclusively
-   * before any workspace or session lock, whatever its visibility, so the
-   * callback never upgrades a shared hold: two creates each holding it shared
-   * and then waiting to upgrade would deadlock. Other creates hold it shared
-   * (private and Site creates) or not at all.
+   * lifecycle lock (external continuation authority). The create then takes
+   * that lock before any workspace or session lock, whatever its visibility,
+   * in the mode the callback uses: "exclusive" for a callback that takes it
+   * exclusively, so it never upgrades a shared hold (two creates each holding
+   * it shared and then waiting to upgrade would deadlock), or "shared" for a
+   * callback that only reads under it in shared mode. Private and Site
+   * creates without a callback hold it shared; others not at all.
    */
-  organizationMembershipFence?: "exclusive";
+  organizationMembershipFence?: "shared" | "exclusive";
   /** Trusted, transaction-local linkage run after the exact session row and
    * MCP metadata exist but before either can commit. It must perform database
    * work only; throwing rolls the complete create/replay transaction back. */
@@ -34725,7 +34726,11 @@ async function createSessionInTransaction(
     await tx.execute(
       sql`select pg_advisory_xact_lock(hashtextextended(${`organization-membership:${input.accountId}`}, 0))`,
     );
-  } else if (createRequestedVisibility === "user_private" || sessionMetadata._opengeniSiteOrigin) {
+  } else if (
+    input.organizationMembershipFence === "shared" ||
+    createRequestedVisibility === "user_private" ||
+    sessionMetadata._opengeniSiteOrigin
+  ) {
     // Private creation later proves the owner's live organization membership
     // and, for a fresh top-level organization session, reads the mutable
     // owner/admin enablement setting. Serialize both checks with organization
