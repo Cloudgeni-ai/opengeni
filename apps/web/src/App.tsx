@@ -1743,6 +1743,7 @@ function SessionView() {
     <LazySessionRoute
       workspaceId={workspaceId}
       sessionId={sessionId}
+      followOwnSend={false}
       launch={launch}
       realtimeAutostartModel={launch.realtime}
       searchTarget={launch}
