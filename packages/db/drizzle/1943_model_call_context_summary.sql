@@ -10,4 +10,4 @@ SET LOCAL lock_timeout = '5s';
 ALTER TABLE model_call_facts
   ADD COLUMN IF NOT EXISTS context_summary jsonb;
 COMMENT ON COLUMN model_call_facts.context_summary IS
-  'Content-free ModelContextUsageSummary of the call''s request (context window, compaction threshold, estimated parts) and the provider-reported input tokens it pairs with. Null for calls recorded before 1931.';
+  'Content-free ModelContextUsageSummary of the call''s request (context window, compaction threshold, estimated parts) and the provider-reported input tokens it pairs with. Null for calls recorded before 1943.';

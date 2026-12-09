@@ -13894,7 +13894,7 @@ export const modelCallFacts = pgTable(
       jsonb("context_contributions").$type<readonly ModelContextContributionSummary[]>(),
     /**
      * Content-free ModelContextUsageSummary of the call's request, paired with
-     * the input tokens the provider reported for it (1931); null for calls of
+     * the input tokens the provider reported for it (1943); null for calls of
      * earlier releases and calls without one. Parsed leniently by readers.
      */
     contextSummary: jsonb("context_summary").$type<unknown>(),

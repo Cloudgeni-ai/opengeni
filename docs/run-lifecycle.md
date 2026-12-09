@@ -6307,7 +6307,7 @@ the server cannot know honestly is null.
   listed largest first. An unpaired result (its summary lands just after the
   count) is cached for 2 seconds only. A body that continues server-side state
   (`previous_response_id`, `conversation`), an unavailable body and calls
-  recorded before migration 1931 have no parts.
+  recorded before migration 1943 have no parts.
 - `connections` counts the chat's effective connectors (built-in Opengeni
   servers excluded) and those with an account of the reader, or a shared one,
   that needs reconnecting, using the same pairing as the turn's reconnect
