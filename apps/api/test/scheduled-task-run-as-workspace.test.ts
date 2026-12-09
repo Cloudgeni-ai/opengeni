@@ -424,6 +424,12 @@ describe("Runs as: The workspace", () => {
 
     // A run in an existing chat uses that chat's permissions, so a chat that
     // can do more than the person is refused; one within them is fine.
+    // Posting into a chat needs sessions:control.
+    const posterPermissions: Permission[] = [...MEMBER_PERMISSIONS, "sessions:control"];
+    const poster = signedIn(workspace, workspace.person, {}, { permissions: posterPermissions });
+    const posterHeld = DEFAULT_FIRST_PARTY_MCP_PERMISSIONS.filter((permission) =>
+      posterPermissions.includes(permission),
+    );
     const chat = async (firstPartyMcpPermissions: Permission[]) =>
       await createSession(client.db, {
         accountId: workspace.accountId,
@@ -442,13 +448,13 @@ describe("Runs as: The workspace", () => {
       });
     const broad = await chat([...DEFAULT_FIRST_PARTY_MCP_PERMISSIONS]);
     await expectHttpError(
-      create(authorization, request({ runMode: "existing_session", targetSessionId: broad.id })),
+      create(poster, request({ runMode: "existing_session", targetSessionId: broad.id })),
       422,
       "can't post into this chat",
     );
-    const narrow = await chat(held);
+    const narrow = await chat(posterHeld);
     const posted = await create(
-      authorization,
+      poster,
       request({ runMode: "existing_session", targetSessionId: narrow.id }),
     );
     expect(posted.ownerSubjectId).toBeNull();
@@ -460,8 +466,8 @@ describe("Runs as: The workspace", () => {
         settings: settings(),
         db: client.db,
         objectStorage: null,
-        grant: authorization.grant,
-        authorization,
+        grant: poster.grant,
+        authorization: poster,
         existing: posted,
         toolsProvided: false,
         payload: UpdateScheduledTaskRequest.parse({ targetSessionId: broad.id }),
