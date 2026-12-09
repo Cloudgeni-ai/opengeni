@@ -44,6 +44,7 @@ import {
   eventSourceStatusBadge,
   isAppWebhookChoice,
   eventSourceSubjectOfChoice,
+  pastedWebhookSecretIssue,
   type EventSourceChoice,
   type EventSourceChoiceMeta,
 } from "../../../components/automations/event-source-model";
@@ -387,8 +388,9 @@ export type AgentTriggerPick =
  * What a new kind of source takes before its events can start the agent:
  * Opengeni adds a GitHub, Slack or This workspace source right here
  * (`create`), a webhook is created here and shows its URL (`create_webhook`),
- * a Linear, Sentry or Tailscale webhook is created here, shows its URL and
- * takes the secret that app shows (`create_pasted`), GitHub first needs
+ * a Linear, Sentry, Tailscale or Azure Monitor webhook is created here, shows
+ * its URL and takes the secret that app shows, or for an app that can't sign
+ * the one the person added to the URL (`create_pasted`), GitHub first needs
  * connecting to the workspace (`connect_github`), and any other kind (a
  * connection or server to pick, or a kind this client doesn't know) is added
  * on the Add a source page (`add_source`).
@@ -629,9 +631,9 @@ export function agentTriggerCanPasteSecret(
 /** Why a pasted secret can't be saved, or undefined when it can. */
 export function agentTriggerSecretIssue(
   value: string,
-  setup: { app: string; secretName: string },
+  setup: { app: string; secretName: string; ownSecret?: true | undefined },
 ): string | undefined {
-  return value.trim().length < 8 ? `Paste the ${setup.secretName} ${setup.app} shows.` : undefined;
+  return pastedWebhookSecretIssue(value, setup);
 }
 
 /**

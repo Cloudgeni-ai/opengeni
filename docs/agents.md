@@ -572,9 +572,10 @@ whole.
   optional conditions; picking a kind not added yet shows its setup step in
   place: Opengeni adds GitHub, Slack or This workspace right there, a
   webhook is created right there and shows its URL and signing secret, a
-  webhook from an app (Linear, Sentry, Tailscale or another app) is created
-  right there and then shows its URL with one field for the secret that app
-  shows and **Save <secret>** (sent once with `updateEventSource`, stored
+  webhook from an app (Linear, Sentry, Tailscale, Azure Monitor or another app)
+  is created right there and then shows its URL with one field for the secret
+  that app shows (for an app that can't sign, such as Azure Monitor, the secret
+  the person added to the URL) and **Save <secret>** (sent once with `updateEventSource`, stored
   encrypted on the source like the Add a source page does, never returned or
   shown again; afterwards the dialog says only "<secret> set." with
   **Replace**, which only the source's owner or an admin sees; a webhook

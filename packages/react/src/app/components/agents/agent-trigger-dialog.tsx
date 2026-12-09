@@ -7,7 +7,8 @@
  * kind they can still add. A kind not added yet shows its setup step right
  * here: Opengeni adds GitHub, Slack or This workspace in place, a webhook is
  * created in place and shows its URL, an app's webhook (Linear, Sentry,
- * Tailscale or another app) is created in place and takes the secret that app shows (one field, kept
+ * Tailscale, Azure Monitor or another app) is created in place and takes the secret that app shows,
+ * or for an app that can't sign the one the person added to the URL (one field, kept
  * only on the server and never shown again), GitHub not yet connected makes
  * Connect GitHub the one action, and any other kind (Gmail's mailbox, an MCP
  * server) opens Add a source. A suggested
@@ -41,6 +42,7 @@ import {
   createEventSourceRequest,
   eventSourceAddLabel,
   eventSourceChoiceName,
+  eventSourceChoiceSecretIsOwn,
   eventSourceChoices,
   pastedWebhookSetup,
   type EventSourceChoice,
@@ -662,7 +664,11 @@ function AgentTriggerDialogBody({
           />
         ) : null}
         {!picked ? null : setup && !setupReady ? (
-          <SetupStep setup={setup} name={setupName} />
+          <SetupStep
+            setup={setup}
+            name={setupName}
+            ownSecret={setupChoice ? eventSourceChoiceSecretIsOwn(setupChoice) : false}
+          />
         ) : awaitingSecret && pickedSource && pasted ? (
           <div data-agent-trigger-secret="" className="min-w-0">
             <PastedWebhookSteps
@@ -831,7 +837,16 @@ function AgentTriggerDialogBody({
 }
 
 /** A kind of source not added yet, and what adding it takes, in one line. */
-function SetupStep({ setup, name }: { setup: AgentTriggerSetup; name: string }) {
+function SetupStep({
+  setup,
+  name,
+  ownSecret,
+}: {
+  setup: AgentTriggerSetup;
+  name: string;
+  /** The app can't sign: the person adds a secret of their own to the URL. */
+  ownSecret: boolean;
+}) {
   if (setup === "connect_github") {
     return (
       <div data-agent-trigger-setup={setup}>
@@ -845,7 +860,9 @@ function SetupStep({ setup, name }: { setup: AgentTriggerSetup; name: string }) 
       : setup === "create_webhook"
         ? "Opengeni creates a URL that apps can send events to."
         : setup === "create_pasted"
-          ? `Opengeni creates a webhook URL for ${name}, then takes the secret ${name} shows.`
+          ? ownSecret
+            ? `Opengeni creates a webhook URL for ${name}, then takes the secret you add to it.`
+            : `Opengeni creates a webhook URL for ${name}, then takes the secret ${name} shows.`
           : `Add ${name} first.`;
   return (
     <p data-agent-trigger-setup={setup} className="m-0 text-sm leading-5 text-fg-muted">

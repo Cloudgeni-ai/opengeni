@@ -16,7 +16,8 @@ export type EventTypeFamily =
   | "gmail"
   | "linear"
   | "sentry"
-  | "tailscale";
+  | "tailscale"
+  | "azure-monitor";
 
 export const EVENT_TYPE_NAMES: Readonly<Record<EventTypeFamily, Readonly<Record<string, string>>>> =
   {
@@ -124,6 +125,10 @@ export const EVENT_TYPE_NAMES: Readonly<Record<EventTypeFamily, Readonly<Record<
       webhookDeleted: "Webhook deleted",
       test: "Test event",
     },
+    "azure-monitor": {
+      Fired: "Alert fired",
+      Resolved: "Alert resolved",
+    },
   };
 
 /**
@@ -193,7 +198,12 @@ export function eventTypeFamily(
               adapter: source.adapter as WebhookEventAdapter,
               preset: source.format?.preset ?? source.preset,
             }).preset;
-      return preset === "linear" || preset === "sentry" || preset === "tailscale" ? preset : null;
+      return preset === "linear" ||
+        preset === "sentry" ||
+        preset === "tailscale" ||
+        preset === "azure-monitor"
+        ? preset
+        : null;
     }
     default:
       return null;
