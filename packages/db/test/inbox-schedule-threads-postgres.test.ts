@@ -685,7 +685,10 @@ describe("1936-1938 a schedule's notes collapse to one current note", () => {
     } finally {
       await listener.end();
     }
-    expect(wakes.map((wake) => JSON.parse(wake))).toContainEqual({ queue: "native_push", in: 1000 });
+    expect(wakes.map((wake) => JSON.parse(wake))).toContainEqual({
+      queue: "native_push",
+      in: 1000,
+    });
     // A send whose lease ran out (the dispatcher has given up on it) holds nothing.
     await owned!.admin`
       update opengeni_private.native_push_deliveries set claimed_until = now() - interval '1 second'
