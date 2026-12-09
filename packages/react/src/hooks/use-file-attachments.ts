@@ -165,6 +165,26 @@ export function uploadScopeForSession(
 
 let fallbackAttachmentId = 0;
 
+/**
+ * Whether a chat's upload scope can be trusted for an upload nobody asked for
+ * (a long paste becoming a file): its detail is this visit's own read of that
+ * chat, not a copy kept from an earlier visit, and no visibility change has
+ * happened since that read. Until then a long paste stays text.
+ */
+export function sessionUploadScopeCurrent(
+  sessionId: string | null | undefined,
+  detail: { session: { id: string; lastSequence: number } | null; readRevision: number },
+  events: readonly { type: string; sequence: number }[] | undefined,
+): boolean {
+  const session = detail.session;
+  if (!sessionId || !session || session.id !== sessionId || detail.readRevision === 0) {
+    return false;
+  }
+  return !(events ?? []).some(
+    (event) => event.type === "session.visibility.changed" && event.sequence > session.lastSequence,
+  );
+}
+
 function createAttachmentId(): string {
   const cryptoSource = globalThis.crypto;
   if (typeof cryptoSource?.randomUUID === "function") return cryptoSource.randomUUID();

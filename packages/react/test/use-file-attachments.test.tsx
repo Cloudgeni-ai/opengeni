@@ -16,12 +16,34 @@ import { createRoot } from "react-dom/client";
 import { storedFileAttachment } from "../src/components/attachment-chips";
 import { useDraftAttachments } from "../src/app/components/Composer";
 import { OpenGeniProvider } from "../src";
-import { useFileAttachments } from "../src/hooks/use-file-attachments";
+import { sessionUploadScopeCurrent, useFileAttachments } from "../src/hooks/use-file-attachments";
 import { forgetSignedOutBrowserData } from "../src/sign-out-browser-data";
 import { fakeClient, WORKSPACE_ID } from "./fake-client";
 import { flush, registerDom, renderHook } from "./render-hook";
 
 registerDom();
+
+describe("sessionUploadScopeCurrent", () => {
+  const read = { session: { id: "chat-a", lastSequence: 10 }, readRevision: 1 };
+  test("only this visit's own read of the chat counts", () => {
+    expect(sessionUploadScopeCurrent("chat-a", read, [])).toBe(true);
+    // A copy kept from an earlier visit (no read yet on this one).
+    expect(sessionUploadScopeCurrent("chat-a", { ...read, readRevision: 0 }, [])).toBe(false);
+    // Another chat's detail, still showing after an in-place switch.
+    expect(sessionUploadScopeCurrent("chat-b", read, [])).toBe(false);
+    expect(sessionUploadScopeCurrent("chat-a", { session: null, readRevision: 1 }, [])).toBe(false);
+    expect(sessionUploadScopeCurrent(null, read, [])).toBe(false);
+  });
+
+  test("a visibility change after that read waits for the next read", () => {
+    const changed = (sequence: number) => [{ type: "session.visibility.changed", sequence }];
+    expect(sessionUploadScopeCurrent("chat-a", read, changed(11))).toBe(false);
+    expect(sessionUploadScopeCurrent("chat-a", read, changed(10))).toBe(true);
+    expect(
+      sessionUploadScopeCurrent("chat-a", read, [{ type: "user.message", sequence: 12 }]),
+    ).toBe(true);
+  });
+});
 
 /** Run a callback inside act-flushed microtasks so state updates settle. */
 async function flushing(run: () => Promise<void> | void): Promise<void> {

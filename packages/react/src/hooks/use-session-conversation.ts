@@ -14,7 +14,11 @@ import {
 import { useWorkspaceModelCatalog } from "./use-available-models";
 import { useClientConfigFlags } from "./use-client-config-flags";
 import { useComposer, type UseComposerOptions } from "./use-composer";
-import { uploadScopeForSession, useFileAttachments } from "./use-file-attachments";
+import {
+  sessionUploadScopeCurrent,
+  uploadScopeForSession,
+  useFileAttachments,
+} from "./use-file-attachments";
 import { useHumanInputRequests } from "./use-human-input";
 import { useSession } from "./use-session";
 import { useSessionControl } from "./use-session-control";
@@ -112,12 +116,13 @@ export function useSessionConversation(
     scope: uploadScope,
     draftKey: sessionId ?? undefined,
   });
-  // A long paste becomes a file only once the chat's visibility is known, so a
-  // private chat's paste is never stored for the whole workspace. Until then
-  // it goes into the box as text, as it always did.
+  // A long paste becomes a file only once this visit has read who can see the
+  // chat, so a private chat's paste is never stored for the whole workspace.
+  // Until then it goes into the box as text, as it always did.
+  const pasteScopeCurrent = sessionUploadScopeCurrent(sessionId, detail, feed.events);
   const composerFiles = useMemo(
-    () => (uploadScope ? files : { ...files, pastedTextFile: undefined }),
-    [files, uploadScope],
+    () => (pasteScopeCurrent ? files : { ...files, pastedTextFile: undefined }),
+    [files, pasteScopeCurrent],
   );
   const clearFiles = files.clear;
   const attachmentSession = useRef(sessionId);

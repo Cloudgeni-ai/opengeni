@@ -83,6 +83,8 @@ function isSessionDetailEvent(event: Pick<SessionEvent, "type" | "payload">): bo
     event.type.startsWith("session.command.") ||
     event.type.startsWith("session.wait.") ||
     event.type === "session.status.changed" ||
+    // Who can see the chat changed (shared or Only me).
+    event.type === "session.visibility.changed" ||
     event.type === "system.update.pending"
   );
 }

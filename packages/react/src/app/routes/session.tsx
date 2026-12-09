@@ -122,6 +122,7 @@ import {
 } from "../../session-status-model";
 import { useSessionSecrets } from "../../hooks/use-vaults";
 import { useQueuedPromptRecall } from "../../hooks/use-queued-prompt-recall";
+import { sessionUploadScopeCurrent } from "../../hooks/use-file-attachments";
 import type { WorkspaceTab } from "../../components/workspace-dock";
 import { initialWorkspaceTab, WORKBENCH_TAB_CHANGES } from "../../components/sandbox-workspace";
 import {
@@ -1802,6 +1803,11 @@ export function SessionRoute({
       onJumpToSequence={jumpToSequence}
       initialLoading={initialLoading}
       historyReady={dockHistoryReady}
+      pasteScopeCurrent={sessionUploadScopeCurrent(
+        sessionId,
+        { session: fetchedSession, readRevision: sessionReadRevision },
+        events,
+      )}
       historyReloadFailed={hasObservedHistory && events.length === 0 && !!streamError}
       launch={launch}
       realtimeAutostartModel={realtimeAutostartModel}
@@ -2661,6 +2667,11 @@ function SessionChatPane(props: {
    * the loaded window waits for this.
    */
   historyReady: boolean;
+  /**
+   * Who can see the chat comes from this visit's own read and hasn't changed
+   * since, so a long paste may upload as a file; until then it stays text.
+   */
+  pasteScopeCurrent: boolean;
   historyReloadFailed: boolean;
   launch?: ComposerLaunchSearch | undefined;
   realtimeAutostartModel?: SessionRealtimeModel | undefined;
@@ -3118,6 +3129,10 @@ function SessionChatPane(props: {
     // A paste still uploading when the person opens another chat comes back here.
     draftKey: props.session.id,
   });
+  const composerAttachments = useMemo(
+    () => (props.pasteScopeCurrent ? attachments : { ...attachments, pastedTextFile: undefined }),
+    [attachments, props.pasteScopeCurrent],
+  );
   const repositories = useFollowUpRepositories(props.session, props.onConnectGitHubApp);
   const firstPartyToolOptions = firstPartySessionToolOptionsFor(
     clientFirstPartyMcpToolPolicy(context.clientConfig).allowed,
@@ -5299,7 +5314,7 @@ function SessionChatPane(props: {
                 workspaceId={props.session.workspaceId}
                 usageRefreshKey={props.session.status}
                 composer={composerDelivery}
-                attachments={attachments}
+                attachments={composerAttachments}
                 effectiveControl={composer.effectiveControl}
                 queuedAheadCount={props.queue.queue.length}
                 queuedRecall={queuedRecall}
