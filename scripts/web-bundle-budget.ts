@@ -60,13 +60,17 @@ export type PageGraph = Readonly<{
  * recordings contract and the desktop app-shot route that sends a shortcut's
  * screenshot to the meeting being recorded add about 6.5 KB raw (1.2 KB gzip)
  * on main's 2.32 MB and 2.34 MB raw then.
+ * A chat opened directly was measured again on 9 Dec 2026 for agents with
+ * several repositories, their one-column page and the composer's model picker
+ * with a "Workspace default" choice (#8729): about 48 KB raw, 16 KB gzip and
+ * 4 files more.
  */
 export const PAGE_GRAPHS: readonly PageGraph[] = [
   { name: "first load", routes: [], measured: { raw: 2_326_921, gzip: 619_335, files: 53 } },
   {
     name: "chat opened directly",
     routes: ["src/routes/workspace.tsx", "src/routes/session-route.tsx"],
-    measured: { raw: 5_158_274, gzip: 1_516_418, files: 144 },
+    measured: { raw: 5_206_253, gzip: 1_532_180, files: 148 },
   },
   {
     name: "new chat in a workspace",
