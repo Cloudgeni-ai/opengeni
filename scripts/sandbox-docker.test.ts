@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { chmod, lstat, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
@@ -44,24 +44,32 @@ async function engine(mode: "serve" | "crash" = "serve"): Promise<string> {
 }
 
 /**
- * A stand-in Docker CLI: `version` answers when an engine listens on the
- * socket it names; every other command is recorded.
+ * A stand-in Docker CLI. A command naming another engine (a flag, DOCKER_HOST
+ * or DOCKER_CONTEXT) is recorded and succeeds; any other is recorded and,
+ * like the real CLI, succeeds only when an engine listens on the local
+ * socket.
  */
 async function cli(): Promise<string> {
   const program = join(dir, "cli.js");
   await writeFile(
     program,
     `const args = process.argv.slice(2);\n` +
-      `if (args.includes("version")) {\n` +
-      `  const host = args[args.indexOf("--host") + 1] ?? "";\n` +
-      `  try {\n` +
-      `    const socket = await Bun.connect({ unix: host.replace("unix://", ""), socket: { data() {} } });\n` +
-      `    socket.end();\n` +
-      `    process.exit(0);\n` +
-      `  } catch { process.exit(1); }\n` +
+      `const local = ${JSON.stringify(`unix://${join(runDir, "docker.sock")}`)};\n` +
+      `const flag = args.findIndex((arg) => /^(-H|--host|-c|--context)/.test(arg));\n` +
+      `const host = args[args.indexOf("--host") + 1];\n` +
+      `const remote = (flag >= 0 && host !== local) || (process.env.DOCKER_HOST && process.env.DOCKER_HOST !== local) || process.env.DOCKER_CONTEXT;\n` +
+      `if (!args.includes("version")) {\n` +
+      `  require("node:fs").appendFileSync(${JSON.stringify(join(dir, "cli-calls"))}, args.join(" ") + "\\n");\n` +
       `}\n` +
-      `const { appendFileSync } = require("node:fs");\n` +
-      `appendFileSync(${JSON.stringify(join(dir, "cli-calls"))}, args.join(" ") + "\\n");\n`,
+      `if (remote) process.exit(0);\n` +
+      `try {\n` +
+      `  const socket = await Bun.connect({ unix: local.slice("unix://".length), socket: { data() {} } });\n` +
+      `  socket.end();\n` +
+      `  process.exit(0);\n` +
+      `} catch {\n` +
+      `  console.error("Cannot connect to the Docker daemon");\n` +
+      `  process.exit(1);\n` +
+      `}\n`,
   );
   const path = join(dir, "docker-cli");
   await writeFile(path, `#!${SH}\nexec ${BUN} ${program} "$@"\n`);
@@ -172,6 +180,37 @@ describe("docker on the headless sandbox image", () => {
     );
   });
 
+  test("a command that comes while the engine starts waits for it", async () => {
+    const dockerd = await engine();
+    const first = docker(["ps"], dockerd);
+    // The engine has recorded its pid but listens only 0.3 s after it starts.
+    for (let i = 0; i < 50 && (await enginePid().catch(() => 0)) === 0; i++) await Bun.sleep(10);
+    const second = docker(["images"], dockerd);
+    expect(await Promise.all([first, second])).toEqual([
+      { code: 0, stderr: "" },
+      { code: 0, stderr: "" },
+    ]);
+    expect(await lines("engine-starts")).toEqual(["started"]);
+  });
+
+  test("a socket nothing answers on, with no engine recorded, is replaced", async () => {
+    const dockerd = await engine();
+    // An engine started by hand and killed left its socket behind.
+    const byHand = Bun.spawn([dockerd, "--host", `unix://${join(runDir, "docker.sock")}`], {
+      stdout: "ignore",
+      stderr: "ignore",
+    });
+    await Bun.sleep(600);
+    byHand.kill("SIGKILL");
+    await byHand.exited;
+    expect((await lstat(join(runDir, "docker.sock"))).isSocket()).toBe(true);
+
+    expect(await docker(["ps"], dockerd)).toEqual({ code: 0, stderr: "" });
+    // By hand once, then ours.
+    expect(await lines("engine-starts")).toEqual(["started", "started"]);
+    expect(alive(await enginePid())).toBe(true);
+  });
+
   test("an engine that stopped is started again", async () => {
     const dockerd = await engine();
     expect((await docker(["ps"], dockerd)).code).toBe(0);
@@ -220,11 +259,10 @@ describe("docker on the headless sandbox image", () => {
 
   test("version, help or another engine named any way leave the local engine alone", async () => {
     const dockerd = await engine();
+    for (const args of [["--version"], ["-v"], ["--help"], [], ["compose", "version"]]) {
+      expect((await docker(args, dockerd)).code, args.join(" ")).not.toBe(127);
+    }
     for (const args of [
-      ["--version"],
-      ["-v"],
-      ["--help"],
-      [],
       ["-H", "tcp://10.0.0.5:2375", "ps"],
       ["--host=ssh://box", "ps"],
       ["--context", "remote", "ps"],
@@ -237,15 +275,17 @@ describe("docker on the headless sandbox image", () => {
     expect((await docker(["ps"], dockerd, { DOCKER_CONTEXT: "remote" })).code).toBe(0);
     await mkdir(join(dir, ".docker"));
     await writeFile(join(dir, ".docker", "config.json"), `{"currentContext": "remote"}`);
-    expect((await docker(["ps"], dockerd)).code).toBe(0);
+    await docker(["ps"], dockerd);
     expect(await lines("engine-starts")).toEqual([]);
-    // The default context is the local engine.
+    // The default context and DOCKER_HOST naming the local socket are the local engine.
     await writeFile(join(dir, ".docker", "config.json"), `{"currentContext": "default"}`);
-    expect((await docker(["ps"], dockerd)).code).toBe(0);
+    const local = { DOCKER_HOST: `unix://${join(runDir, "docker.sock")}` };
+    expect(await docker(["ps"], dockerd, local)).toEqual({ code: 0, stderr: "" });
     expect(await lines("engine-starts")).toEqual(["started"]);
   });
 
   test("a caller that cannot start the engine runs the CLI as it is", async () => {
+    // The CLI's own error, not the wrapper's.
     const dockerd = await engine();
     if (process.getuid?.() === 0) {
       // As an unprivileged user, as compute's agent is not but others are.
@@ -253,11 +293,11 @@ describe("docker on the headless sandbox image", () => {
       await writeFile(join(dir, "cli-calls"), "");
       await chmod(join(dir, "cli-calls"), 0o666);
       const nobody = ["setpriv", "--reuid=65534", "--regid=65534", "--clear-groups"];
-      expect((await docker(["ps"], dockerd, {}, nobody)).code).toBe(0);
+      expect((await docker(["ps"], dockerd, {}, nobody)).stderr).toContain("Cannot connect");
     } else {
       await chmod(runDir, 0o555);
       try {
-        expect((await docker(["ps"], dockerd)).code).toBe(0);
+        expect((await docker(["ps"], dockerd)).stderr).toContain("Cannot connect");
       } finally {
         await chmod(runDir, 0o755);
       }
@@ -274,6 +314,17 @@ test("the headless image installs Docker Engine with this file in front of its C
   );
   expect(dockerfile).toContain("COPY --chmod=0755 docker/opengeni-docker /usr/local/bin/docker\n");
   expect(dockerfile).toContain('test "$(command -v docker)" = /usr/local/bin/docker; \\\n');
+  // The source file is copied with the image's other source files, after the
+  // toolchain layers, so editing it rebuilds none of them.
+  expect(dockerfile.indexOf("COPY --chmod=0755 docker/opengeni-docker")).toBeGreaterThan(
+    dockerfile.indexOf("COPY docker/opengeni-git-askpass"),
+  );
+  expect(dockerfile.indexOf("COPY --chmod=0755 docker/opengeni-docker")).toBeGreaterThan(
+    dockerfile.indexOf("COPY --from=checkov-runtime"),
+  );
+  expect(dockerfile).toContain(
+    `printf '#!/bin/sh\\nexec /usr/local/bin/docker compose "$@"\\n' >/usr/local/bin/docker-compose; \\\n`,
+  );
   // The image's last step still proves every default command after Docker's layer.
   expect(dockerfile.lastIndexOf("check-default-commands.sh")).toBeGreaterThan(
     dockerfile.indexOf("docker/opengeni-docker"),

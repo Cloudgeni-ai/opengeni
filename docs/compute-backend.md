@@ -443,11 +443,15 @@ Compose and Buildx. A sandbox has no service manager, and a daemon an agent
 starts with `dockerd &` ends with that command, so `docker/opengeni-docker`
 (installed as `/usr/local/bin/docker`, ahead of the CLI) starts the engine on
 the first docker command that needs it, in a session of its own with a clean
-environment, and later commands reuse it. Its log is
-`/var/log/opengeni-dockerd.log`. A project's tests that start their own
-containers (Opengeni's PostgreSQL fixtures, `docker compose up`) therefore run
-in a compute sandbox. Images and volumes live on the sandbox's own disk
-(`OPENGENI_COMPUTE_DISK_MIB`). The desktop image does not ship Docker.
+environment, and later commands reuse it. `docker-compose` goes through the
+same wrapper. Commands that need no engine (`docker version`, help) and
+commands aimed at another engine (`DOCKER_HOST`, `-H`, `--context` or a
+current context other than `default`) leave the local engine alone. Its log is
+`/var/log/opengeni-dockerd.log`. Libraries that talk to the socket directly
+(testcontainers, dockerode, the Python Docker SDK) do not start the engine;
+run any docker command, such as `docker info`, first. Images and volumes live
+on the sandbox's own disk (`OPENGENI_COMPUTE_DISK_MIB`). The desktop image
+does not ship Docker.
 
 ## Configuration
 

@@ -12,10 +12,15 @@
 # only), from /, with no descriptor of the caller's beyond its log, so
 # per-command secrets never reach the long-lived daemon and a caller reading
 # a pipe is never held open by it. Nothing is started when the command names
-# another engine (DOCKER_HOST, DOCKER_CONTEXT, -H/--host, -c/--context, or a
-# current context other than the default), when the CLI only prints its own
+# another engine (DOCKER_HOST other than the local socket, DOCKER_CONTEXT,
+# -H/--host, -c/--context, or a current context other than the default), when the CLI only prints its own
 # version or help, or when the caller cannot write the engine's run directory
 # (dockerd needs root); the CLI then runs as it would without this file.
+#
+# `docker-compose` is a shim to `docker compose`, so it starts the engine
+# too. Programs that talk to the socket themselves (testcontainers, the
+# Docker SDKs) find it once any docker command has run, such as
+# `docker info`.
 #
 # Where the engine cannot run (an unprivileged container, a kernel without
 # the features it needs), the command fails at once with the engine's own
@@ -42,12 +47,21 @@ run_cli() {
   exit 127
 }
 
-case "${1:-}" in
-  "" | -v | --version | -h | --help | help | completion) run_cli "$@" ;;
+case "${1:-} ${2:-}" in
+  " " | "-v "* | "--version "* | "-h "* | "--help "* | "help "* | "completion "* | "context "* | \
+    "compose version" | "compose --version" | "buildx version") run_cli "$@" ;;
 esac
-if [ -n "${DOCKER_HOST:-}" ] || [ -n "${DOCKER_CONTEXT:-}" ] || [ ! -x "$dockerd" ] || [ ! -w "$run_dir" ]; then
+if [ ! -x "$dockerd" ] || [ ! -w "$run_dir" ]; then
   run_cli "$@"
 fi
+case "${DOCKER_HOST:-}" in
+  "" | "unix://$socket") ;;
+  *) run_cli "$@" ;;
+esac
+case "${DOCKER_CONTEXT:-}" in
+  "" | default) ;;
+  *) run_cli "$@" ;;
+esac
 # Global options come before the command; a target named there is not ours.
 names_other_engine() {
   while [ "$#" -gt 0 ]; do
@@ -85,19 +99,45 @@ engine_answers() {
   [ -S "$socket" ] && "$cli" --host "unix://$socket" version >/dev/null 2>&1
 }
 
-# The steady state: the engine this file started is running, or another one
-# (started by hand) already owns the socket.
-if engine_alive || { [ -S "$socket" ] && [ ! -e "$pidfile" ]; }; then
+# The steady state: the engine this file started runs and listens, or, with
+# none of ours recorded, an engine started by hand answers on the socket.
+if engine_alive && [ -S "$socket" ]; then
+  run_cli "$@"
+fi
+if [ ! -e "$pidfile" ] && engine_answers; then
   run_cli "$@"
 fi
 
+# Waits for the engine to answer; fails at once if it stopped.
+engine_ready() {
+  waited=0
+  while :; do
+    if engine_answers; then
+      return 0
+    fi
+    if [ -s "$pidfile" ] && ! kill -0 "$(cat "$pidfile")" 2>/dev/null; then
+      rm -f "$pidfile"
+      echo "docker: the Docker Engine could not start in this sandbox. Its last log lines ($log):" >&2
+      tail -n 20 "$log" >&2 2>/dev/null
+      return 1
+    fi
+    if [ "$waited" -ge "$((wait_seconds * 5))" ]; then
+      echo "docker: the Docker Engine did not answer within ${wait_seconds}s; see $log" >&2
+      return 1
+    fi
+    sleep 0.2
+    waited=$((waited + 1))
+  done
+}
+
 start_engine() {
-  # Another docker command may have started it meanwhile.
+  # Another docker command started it, and may have stopped waiting for it.
   if engine_alive; then
-    return 0
+    engine_ready
+    return
   fi
-  # The engine this file started has stopped. An engine started by hand
-  # since may own the socket now; otherwise the socket is stale.
+  # No engine of ours runs. One started by hand may own the socket; a
+  # socket nothing answers on is stale.
   rm -f "$pidfile"
   if engine_answers; then
     return 0
@@ -124,31 +164,14 @@ start_engine() {
         [ "$fd" -gt 2 ] 2>/dev/null && eval "exec $fd>&-" 2>/dev/null
       done
       # Not the caller'"'"'s limits: as many open files as the system allows
-      # and an ordinary out-of-memory score.
+      # and the out-of-memory score Debian'"'"'s docker.service gives it.
       ulimit -n "$(cat /proc/sys/fs/nr_open 2>/dev/null || echo 1048576)" 2>/dev/null ||
         ulimit -n "$(ulimit -Hn)" 2>/dev/null
-      echo 0 >/proc/self/oom_score_adj 2>/dev/null
+      echo -500 >/proc/self/oom_score_adj 2>/dev/null
       echo $$ >"$1"
       exec "$2" --host "unix://$3" --log-level warn
     ' opengeni-dockerd "$pidfile" "$dockerd" "$socket" </dev/null >>"$log" 2>&1 9>&- &
-  waited=0
-  while :; do
-    if engine_answers; then
-      return 0
-    fi
-    if [ -s "$pidfile" ] && ! kill -0 "$(cat "$pidfile")" 2>/dev/null; then
-      rm -f "$pidfile"
-      echo "docker: the Docker Engine could not start in this sandbox. Its last log lines ($log):" >&2
-      tail -n 20 "$log" >&2 2>/dev/null
-      return 1
-    fi
-    if [ "$waited" -ge "$((wait_seconds * 5))" ]; then
-      echo "docker: the Docker Engine did not answer within ${wait_seconds}s; see $log" >&2
-      return 1
-    fi
-    sleep 0.2
-    waited=$((waited + 1))
-  done
+  engine_ready
 }
 
 (

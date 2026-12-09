@@ -588,8 +588,9 @@ RUN set -eux; \
 # containers (test databases, `docker compose up`) inside its box. The box is
 # a microVM on compute, so the engine runs there as on any Linux machine. The
 # engine is not started at boot: docker/opengeni-docker, installed ahead of
-# the CLI as /usr/local/bin/docker, starts it on the first docker command that
-# needs it, so boxes that never use it pay only disk.
+# the CLI as /usr/local/bin/docker with the source files below, starts it on
+# the first docker command that needs it, so boxes that never use it pay only
+# disk.
 RUN set -eux; \
     packages="docker.io docker-cli docker-compose docker-buildx"; \
     for attempt in 1 2 3; do \
@@ -608,11 +609,6 @@ RUN set -eux; \
     /usr/bin/docker --version; \
     /usr/bin/docker compose version; \
     /usr/bin/docker buildx version
-COPY --chmod=0755 docker/opengeni-docker /usr/local/bin/docker
-RUN set -eux; \
-    sh -n /usr/local/bin/docker; \
-    test "$(command -v docker)" = /usr/local/bin/docker; \
-    test "$(docker --version)" = "$(/usr/bin/docker --version)"
 
 RUN set -eux; \
     arch="${TARGETARCH:-$(dpkg --print-architecture)}"; \
@@ -762,6 +758,7 @@ COPY --from=browserd-build /out/SHA256SUMS /usr/local/share/opengeni/browserd-SH
 COPY docker/browserd-THIRD-PARTY-NOTICES /usr/local/share/opengeni/browserd-THIRD-PARTY-NOTICES
 COPY --from=browserd-build /out/codemode-runtime /opt/opengeni/codemode-runtime
 COPY docker/opengeni-git-askpass /usr/local/bin/opengeni-git-askpass
+COPY --chmod=0755 docker/opengeni-docker /usr/local/bin/docker
 COPY packages/ogtool/package.json  /opt/opengeni/ogtool/package.json
 COPY --from=browserd-build /src/packages/ogtool/dist/bin/ogtool.cjs /opt/opengeni/ogtool/bin/ogtool.cjs
 COPY docker/desktop/opengeni-terminal-up.sh   /usr/local/bin/opengeni-terminal-up
@@ -788,6 +785,12 @@ RUN set -eux; \
     bash -n /usr/local/bin/opengeni-browserd-up; \
     bash -n /usr/local/bin/opengeni-browserd-down; \
     chromium --version; \
+    sh -n /usr/local/bin/docker; \
+    test "$(command -v docker)" = /usr/local/bin/docker; \
+    test "$(docker --version)" = "$(/usr/bin/docker --version)"; \
+    printf '#!/bin/sh\nexec /usr/local/bin/docker compose "$@"\n' >/usr/local/bin/docker-compose; \
+    chmod 0755 /usr/local/bin/docker-compose; \
+    test "$(command -v docker-compose)" = /usr/local/bin/docker-compose; \
     sha256sum -c /usr/local/share/opengeni/browserd-SHA256SUMS
 
 # Last build step: every default command an agent may reach for is present
