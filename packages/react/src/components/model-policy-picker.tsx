@@ -129,7 +129,9 @@ export type ModelPolicyPickerProps = {
    * default", for settings that can inherit. While `selected`, the trigger
    * shows its label and no model is checked; `model` and `effort` still name
    * what it resolves to, so the reasoning choice applies to that model.
-   * Choosing a model, even the same one, leaves it.
+   * Choosing a model, even the same one, leaves it. With it set, a model row
+   * click always calls `onModelChange` (even for the current model) before
+   * `onEffortChange`, so the host can tell it from a Thinking choice.
    */
   inheritOption?: ModelPolicyPickerInheritOption | undefined;
   messages?: Partial<ModelPolicyPickerMessages> | undefined;

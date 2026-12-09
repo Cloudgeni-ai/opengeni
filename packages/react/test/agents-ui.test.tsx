@@ -616,6 +616,53 @@ test("Model: Default thinking clears only the level and keeps the agent's model"
   ]);
 });
 
+test("Model: clicking the agent's own model row keeps a level that follows the default", async () => {
+  const agent = makeAgent({ model: "codex/sol", reasoningEffort: null });
+  const client = fakeAgentsClient([agent], {
+    modelCatalog: {
+      models: [catalogModel("codex/sol", "GPT Sol", ["medium", "high"])],
+      defaultSelection: { model: "codex/sol", reasoningEffort: "medium", source: "subscription" },
+    },
+  });
+  const container = await render(
+    <AgentsTestHost context={appContext(client)}>
+      <AgentSettingsPage workspaceId={WORKSPACE_ID} agentId={agent.id} />
+    </AgentsTestHost>,
+  );
+  await flush();
+  const picker = await openAgentModel(container);
+  await act(async () => picker.choice("codex/sol").click());
+  await flush();
+  expect(client.calls.filter(([name]) => name === "updateAgent")).toEqual([]);
+});
+
+test("Model: switching to a model without levels saves no level", async () => {
+  const agent = makeAgent({ model: "codex/sol", reasoningEffort: "high" });
+  const client = fakeAgentsClient([agent], {
+    modelCatalog: {
+      models: [
+        catalogModel("codex/sol", "GPT Sol", ["medium", "high"]),
+        catalogModel("codex/plain", "Plain"),
+      ],
+    },
+  });
+  const container = await render(
+    <AgentsTestHost context={appContext(client)}>
+      <AgentSettingsPage workspaceId={WORKSPACE_ID} agentId={agent.id} />
+    </AgentsTestHost>,
+  );
+  await flush();
+  const picker = await openAgentModel(container);
+  await act(async () => picker.choice("codex/plain").click());
+  await flush();
+  expect(client.calls).toContainEqual([
+    "updateAgent",
+    WORKSPACE_ID,
+    agent.id,
+    { expectedVersion: 1, model: "codex/plain", reasoningEffort: null },
+  ]);
+});
+
 test("Model: pinning the level the default already uses saves it", async () => {
   const agent = makeAgent();
   const client = fakeAgentsClient([agent], {

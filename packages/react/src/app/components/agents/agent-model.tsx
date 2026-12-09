@@ -28,6 +28,19 @@ export const AGENT_MODEL_UNAVAILABLE =
   "This workspace doesn't offer this model now, so the workspace default is used.";
 export const AGENT_MODEL_INHERIT = "Workspace default";
 
+/**
+ * The level to save with a model: none when that model has no levels to
+ * choose, where the picker only shows a placeholder the server would refuse.
+ */
+export function agentLevelForModel(
+  rows: Parameters<typeof findPickerRow>[0],
+  model: string,
+  effort: ReasoningEffort,
+): ReasoningEffort | null {
+  const efforts = findPickerRow(rows, model)?.catalog.capabilities?.reasoning.efforts;
+  return efforts && efforts.length > 0 ? effort : null;
+}
+
 export function AgentModel({
   agent,
   workspaceId,
@@ -126,9 +139,14 @@ export function AgentModel({
         const model = chosenModel.current;
         chosenModel.current = null;
         if (model !== null) {
+          // A click on the current model's own row changes nothing.
           if (model === agent.model) return;
           // A level that follows the default keeps following it on the new model.
-          save(agent.reasoningEffort === null ? { model } : { model, reasoningEffort: next });
+          save(
+            agent.reasoningEffort === null
+              ? { model }
+              : { model, reasoningEffort: agentLevelForModel(catalog.rows, model, next) },
+          );
           return;
         }
         // Against the saved level, so pinning the level the default uses

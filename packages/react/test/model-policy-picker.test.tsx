@@ -1735,6 +1735,11 @@ describe("Models settings presentation", () => {
     await act(async () => mounted!.root.render(render(false)));
     expect(own.querySelector('[aria-label="Selected"]')).not.toBeNull();
     expect(inherit.querySelector('[aria-label="Selected"]')).toBeNull();
+    // A click on the current row still names it, so the host can tell it from
+    // a Thinking choice.
+    calls.length = 0;
+    await act(async () => own.click());
+    expect(calls).toEqual([`model:${MODELS[0]!.id}`, "effort:medium"]);
     await act(async () => inherit.click());
     expect(calls.at(-1)).toBe("inherit");
   });

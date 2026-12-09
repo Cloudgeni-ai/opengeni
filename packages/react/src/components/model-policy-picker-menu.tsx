@@ -46,9 +46,10 @@ export function ModelPolicyPickerMenu(props: ModelPolicyPickerProps) {
     if (props.disabled) return;
     const choice = modelPickerChoice(props, row);
     if (!choice) return;
-    // While inheriting, `model` is what the default resolves to; choosing
-    // that same model still makes it the setting's own.
-    const model = choice.model ?? (inheriting ? row.id : null);
+    // A setting that can inherit always hears which row was chosen, even the
+    // current one: while inheriting it makes that model the setting's own,
+    // and otherwise it tells a row click apart from a Thinking choice.
+    const model = choice.model ?? (inherit ? row.id : null);
     if (model !== null) props.onModelChange(model);
     // Hosts may commit the combined model/effort draft through this callback.
     props.onEffortChange(choice.effort);

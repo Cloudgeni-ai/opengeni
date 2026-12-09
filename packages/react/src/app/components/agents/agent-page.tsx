@@ -566,7 +566,8 @@ function AgentIdentitySection({
     toast.error(title, { description: agentSaveErrorText(error) ?? userErrorText(error) });
 
   const save = () => {
-    if (!draft) return;
+    // Never alongside an icon save: both would send the same version.
+    if (!draft || busy) return;
     const name = draft.name.trim();
     const description = draft.description.trim();
     const nameError = name ? lengthError(name, AGENT_NAME_MAX_LENGTH) : "Give it a name.";
@@ -720,8 +721,10 @@ function AgentIdentitySection({
             </FieldStack>
             <InlineEditActions
               saving={saving}
+              // Waits for an icon save, then saves against its new version.
               unchanged={
-                draft.name.trim() === agent.name && draft.description.trim() === agent.description
+                iconSaving ||
+                (draft.name.trim() === agent.name && draft.description.trim() === agent.description)
               }
               onCancel={() => {
                 setDraft(null);

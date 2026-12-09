@@ -21,6 +21,7 @@ import { toast } from "sonner";
 
 import { useAppContext } from "@opengeni/react/app/app-context";
 import { AgentCapabilityPicker } from "@opengeni/react/app/components/agent/agent-capability-picker";
+import { agentLevelForModel } from "@opengeni/react/app/components/agents/agent-model";
 import { payerShortLabel } from "@opengeni/react/app/components/models/models-ui";
 import { ModelPicker } from "@opengeni/react/app/components/pickers";
 import { WorkspaceChecklist } from "@opengeni/react/app/components/workspace-reach";
@@ -547,8 +548,12 @@ function AgentModelField({
         onEffortChange={(next) => {
           const chosen = chosenModel.current;
           chosenModel.current = null;
-          // A level alone keeps following the workspace default's model.
-          onChange(chosen ?? model, next);
+          // A click on the current model's own row changes nothing.
+          if (chosen !== null && chosen === model) return;
+          const target = chosen ?? model;
+          // A level alone keeps following the workspace default's model; a
+          // model without levels saves none instead of the picker's placeholder.
+          onChange(target, target ? agentLevelForModel(catalog.rows, target, next) : next);
         }}
         onLatencyModeChange={() => {}}
       />
