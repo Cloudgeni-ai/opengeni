@@ -1996,7 +1996,11 @@ describe("Postgres orchestrator", () => {
         expect(cancelToStopMs).toBeLessThan(2_000);
         expect(String((reason as { message?: string })?.message ?? reason)).toContain("CANCELLED");
         await handle.result();
-        expect(stages.some((entry) => entry.stage === "cancel_to_stop")).toBe(true);
+        // Recorded once the turn runner's completion returns, which can come
+        // after the paused loop has closed.
+        await waitFor(() => stages.some((entry) => entry.stage === "cancel_to_stop"), {
+          timeoutMs: 10_000,
+        });
       } finally {
         control.shutdown();
         turns.shutdown();
