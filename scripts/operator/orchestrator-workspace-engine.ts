@@ -218,7 +218,10 @@ async function printStatus(
         ? ""
         : ` (${work.handedJobs} being handed to Temporal: a failed start is retried each sweep and logged)`;
     if (row.engine === "postgres") {
-      const jobs = work.handedJobs === 0 ? "" : `, ${count(work.handedJobs, "job")}${handed}`;
+      const jobs =
+        work.handedJobs === 0
+          ? ""
+          : `, ${count(work.handedJobs, "job")} being handed over (a failed start is retried each sweep and logged)`;
       print(
         `  left on Temporal: ${count(work.temporalHandovers, "session")} handing over, ${count(work.temporalSchedules, "schedule")}${jobs}${moving ? " (settles after a migration sweep pass that starts 10 s after the move took effect and finds none)" : ""}`,
       );

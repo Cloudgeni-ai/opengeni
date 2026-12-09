@@ -11,6 +11,7 @@ import {
   orchestratorEngineActivation,
   signalOrchestratorSession,
 } from "@opengeni/orchestrator";
+import { createOrchestratorPgBoss, OrchestratorJobs } from "@opengeni/orchestrator/jobs";
 import { requestOrchestratorWorkspaceEngine } from "@opengeni/orchestrator/operator";
 import {
   recordOrchestratorCutoverMarker,
@@ -215,6 +216,64 @@ describe("orchestrator-workspace-engine", () => {
       "orchestrator_workspace_engines is missing: run this release's migrations (1898 and 1899) first.",
     );
   }, 60_000);
+
+  test("a job being handed to Temporal is counted once on a move to Postgres", async () => {
+    if (!client) return;
+    const db = client.db;
+    const { workspaceId } = await workspace();
+    const workflowId = `transient-object-deletion-${crypto.randomUUID()}`;
+    const boss = createOrchestratorPgBoss({ db, dbSchema: shared!.schema, role: "api" });
+    await boss.start();
+    try {
+      const jobs = new OrchestratorJobs(boss, db, {
+        dbSchema: shared!.schema,
+        workflows: {
+          transientObjectDeletionWorkflow: {
+            lane: "control",
+            firstStep: "delete",
+            policy: {
+              startToCloseSeconds: 120,
+              maximumAttempts: 50,
+              initialIntervalSeconds: 30,
+              maximumIntervalSeconds: 3600,
+            },
+          },
+        },
+      });
+      await jobs.startWorkflow({
+        workflowType: "transientObjectDeletionWorkflow",
+        workflowId,
+        input: { workspaceId, objectKeys: ["recording.webm"] },
+        startAfter: new Date(Date.now() + 6 * 3_600_000),
+      });
+      // Parked as handed to Temporal (its start not confirmed yet), then the
+      // workspace moves to Postgres again.
+      await shared!.admin.unsafe(
+        `update ${jobs.schema}.job set start_after = 'infinity',
+          output = jsonb_build_object('handedToTemporal', 0) where singleton_key = $1`,
+        [workflowId],
+      );
+      await requestOrchestratorWorkspaceEngine(operator!.db, { workspaceId, engine: "postgres" });
+      const lines: string[] = [];
+      await runWorkspaceEngineCommand(operator!.db, ["status", workspaceId], (line) =>
+        lines.push(line),
+      );
+      expect(lines.find((line) => line.startsWith("  left on Temporal"))).toBe(
+        "  left on Temporal: 0 sessions handing over, 0 schedules, 1 job being handed over (a failed start is retried each sweep and logged)",
+      );
+    } finally {
+      await boss.stop({ graceful: false, close: false } as never).catch(() => undefined);
+      // Neither may hold the marker clear below.
+      await shared!.admin.unsafe(
+        `delete from ${shared!.schema}_jobs.job where singleton_key = $1`,
+        [workflowId],
+      );
+      await shared!.admin.unsafe(
+        `delete from ${shared!.schema}.orchestrator_workspace_engines where workspace_id = $1`,
+        [workspaceId],
+      );
+    }
+  });
 
   test("marker clear refuses while Postgres is primary or owns work, then clears", async () => {
     if (!client) return;
