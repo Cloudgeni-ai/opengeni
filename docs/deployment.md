@@ -80,9 +80,9 @@ for each page, as the complete list always has. Grant it in a rolling
 migration once a release containing 1917 is the pinned previous release
 ([expand/contract](migrations-expand-contract.md)). No configuration is needed.
 
-## Owner routines and the caller's temporary schema (1866, 1867, 1868, 1931)
+## Owner routines and the caller's temporary schema (1866, 1867, 1868, 1931, 1968)
 
-All four migrations are rolling. Routines the migration owner owns run as the
+All five migrations are rolling. Routines the migration owner owns run as the
 owner, and PostgreSQL searches the calling session's temporary schema first
 for tables, views and types unless the routine's `search_path` lists `pg_temp`
 last. `1866_owner_routines_temp_schema_last.sql` lists it last on every owner
@@ -108,6 +108,25 @@ second pass. On an install whose data schema is `public` this includes any
 function there that the migration owner owns and that pins a path. After it,
 every owner routine that pins a path lists `pg_temp` last. It too logs
 `left alone` for a routine it skips.
+
+`1968_runtime_role_owner_trigger_execute.sql` (rolling) revokes EXECUTE from
+PUBLIC and the application roles on the trigger functions the migration owner
+owns in the data schema and the `opengeni_` schemas. Triggers fire without
+it. Readiness up to @opengeni/db 6.47.0 still requires the grant on some
+private trigger functions, so those keep it for now (role provisioning keeps
+exactly those too); a later release revokes them. Every SECURITY DEFINER
+trigger function the migration owner owns now first refuses to run for a
+table whose owner lacks its rights (only the owner itself, a member of it or
+a superuser has them), so a grant left in place or restored later
+lends no owner rights. One it cannot change that way (not PL/pgSQL, or
+attached to another role's table) is left as it is with a warning and loses
+its grants. `opengeni_private.ensure_workspace_session_activity_revision`,
+whose runtime grant older readiness also requires, now writes only to a
+schema whose revisions table has such an owner. Readiness from @opengeni/db
+6.15.0 on reports a revoked grant it expects as degraded and pods keep
+serving; an install still on an older release should drain its old pods
+before this migration runs. On a `public` install the revoke covers every
+trigger function the migration owner owns in that schema.
 
 `1868_subscription_connection_lifecycle_policies_name_routine_by_schema.sql`
 makes two `subscription_connections` policies look up the lifecycle routine

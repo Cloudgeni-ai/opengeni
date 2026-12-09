@@ -10,6 +10,7 @@ import {
 import { bootstrapWorkspace, createDb, createScheduledTask, type DbClient } from "../src/index";
 import { migrate } from "../src/migrate";
 import { provisionRoles } from "../src/provision-roles";
+import { OWNER_TRIGGER_GUARD_PREFIX } from "../src/runtime-posture";
 
 // Contract: the billing-origin migration runs after main's 1115 creator lock
 // on every database that already applied it (the migrator applies pending
@@ -33,6 +34,21 @@ let client: DbClient | null = null;
 let directory: string | null = null;
 let ours = "";
 let beforeOurs = new Map<string, string>();
+
+/**
+ * A definition without the owner check a later migration wraps around every
+ * owner SECURITY DEFINER trigger body (guard, trimmed body ending in `;`,
+ * END), and with the whitespace and final `;` before the closing dollar
+ * quote trimmed.
+ */
+function unwrapped(definition: string): string {
+  const body = definition.includes(OWNER_TRIGGER_GUARD_PREFIX)
+    ? definition
+        .replace(OWNER_TRIGGER_GUARD_PREFIX, "")
+        .replace(/\nEND\n(\$[A-Za-z_]*\$)\s*$/u, "$1\n")
+    : definition;
+  return body.replace(/\s*;?\s*(\$[A-Za-z_]*\$)\s*$/u, "\n$1\n");
+}
 
 async function definitions(): Promise<Map<string, string>> {
   const rows = await owned!.admin<{ name: string; definition: string }[]>`
@@ -90,7 +106,7 @@ test("upgrading after 1115 adds billing_origin to each exclusion list and keeps 
     expect(current).toContain("'billing_origin'");
     // Only the inserted name differs: 1115's creator_locked and the rest of
     // main's current body survive.
-    expect(current.replaceAll(", 'billing_origin'", "")).toBe(previous);
+    expect(unwrapped(current).replaceAll(", 'billing_origin'", "")).toBe(unwrapped(previous));
   }
   for (const digest of ["scheduled_task_execution_digest", "set_scheduled_task_execution_digest"]) {
     expect(after.get(digest)).toContain("'creator_locked'");
