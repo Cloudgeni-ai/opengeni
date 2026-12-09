@@ -3448,7 +3448,13 @@ function groupReadableTurns(
   const seenTurns = new Set<string>();
   const settlements = new Map<
     string,
-    { endedAt: string; outcome?: Work["outcome"]; failureText?: string; failureDetail?: string }
+    {
+      endedAt: string;
+      outcome?: Work["outcome"];
+      stopped?: true;
+      failureText?: string;
+      failureDetail?: string;
+    }
   >();
   const compactionTurns = new Map<ContextCompactionItem, string>();
   // Turns that handed over to a Steer instead of finishing.
@@ -3539,6 +3545,7 @@ function groupReadableTurns(
         if (settlement) {
           group.work!.endedAt = settlement.endedAt;
           if (settlement.outcome) group.outcome = settlement.outcome;
+          if (settlement.stopped) group.stopped = true;
           if (settlement.failureText) group.failureText = settlement.failureText;
           if (settlement.failureDetail) group.failureDetail = settlement.failureDetail;
         }
@@ -3602,6 +3609,7 @@ function groupReadableTurns(
         settlements.set(key, {
           endedAt: item.occurredAt,
           outcome: item.outcome,
+          ...(item.stopped ? { stopped: true as const } : {}),
           ...(item.failureText ? { failureText: item.failureText } : {}),
           ...(item.failureDetail ? { failureDetail: item.failureDetail } : {}),
         });
@@ -3616,6 +3624,7 @@ function groupReadableTurns(
           continue;
         }
         group.outcome = item.outcome;
+        if (item.stopped) group.stopped = true;
         if (item.failureText) group.failureText = item.failureText;
         if (item.failureDetail) group.failureDetail = item.failureDetail;
         group.work.endedAt = item.occurredAt;
@@ -4277,6 +4286,7 @@ function applyTurnOutcome(
     (item) => "status" in item && item.status === "cancelled",
   );
   group.outcome = hasFailed ? "failed" : hasInterrupted ? "cancelled" : "complete";
+  if (group.outcome === "cancelled" && turnEnd.stopped) group.stopped = true;
   if (turnEnd.failureText && hasFailed) {
     group.failureText = turnEnd.failureText;
     if (turnEnd.failureDetail) group.failureDetail = turnEnd.failureDetail;

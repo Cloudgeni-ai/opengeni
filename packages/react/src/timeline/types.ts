@@ -825,6 +825,8 @@ export type TimelineGroup =
       id: string;
       items: ActivityItem[];
       outcome?: TurnOutcome;
+      /** The person stopped this turn (Stop or Escape); it reads "stopped", not "interrupted". */
+      stopped?: true;
       failureText?: string;
       /** The recorded diagnostic text `failureText` replaced, for a Details disclosure. */
       failureDetail?: string;
