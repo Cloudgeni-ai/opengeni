@@ -35,4 +35,4 @@ COMMENT ON COLUMN opengeni_private.inbox_items.thread_run_id IS
 COMMENT ON COLUMN opengeni_private.inbox_items.thread_aware IS
   'True for items written since inbox threads (1945); null for older items.';
 COMMENT ON COLUMN opengeni_private.inbox_items.thread_alerted_version IS
-  'For a thread''s note: the content version the phone''s last alert for the thread shows (1947), set when the note alerts or silently repeats notes that did. An update in place moves past it, so only a note whose current content was alerted counts as repeated. Null otherwise.';
+  'For a thread''s note: the content version the phone''s last alert for the thread shows (1947), set when the note alerts or silently repeats notes that did. An update in place moves past it, so only a note whose current content was alerted counts as repeated. On a note that left the inbox without being replaced, its alert may still show: no repeat is silent until a later alert of the thread clears it. Null otherwise.';

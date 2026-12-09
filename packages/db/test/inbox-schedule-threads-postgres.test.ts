@@ -883,6 +883,34 @@ describe("1945-1947 a schedule's notes collapse to one current note", () => {
     expect((await agentPushes(owner)).map((push) => push.title)).toEqual(["Deploys OK"]);
   });
 
+  test("a repeat alerts when the run's latest alert was withdrawn", async () => {
+    if (!client) return;
+    const owner = await person("withdrawn-latest");
+    const task = await schedule(owner, "new_session_per_run");
+    const first = await run(owner, task.id, "a");
+    await note(owner, first.chat.id, first.turnId, { key: "ok", title: "Deploys OK" });
+    await note(owner, first.chat.id, first.turnId, { key: "failed", title: "Deploy failed: api" });
+    // The run takes the failure back; the phone still shows its alert.
+    await appendSessionEvents(db(), owner.scope.workspaceId, first.chat.id, [
+      {
+        type: "session.notification.withdrawn",
+        payload: { key: "failed" },
+        turnId: first.turnId,
+      },
+    ]);
+    // The next run repeats the open note, and alerts to replace the failure.
+    const second = await run(owner, task.id, "b");
+    await note(owner, second.chat.id, second.turnId, { key: "ok", title: "Deploys OK" });
+    // That alert replaced the failure on the phone: a repeat of it is silent.
+    const third = await run(owner, task.id, "c");
+    await note(owner, third.chat.id, third.turnId, { key: "ok", title: "Deploys OK" });
+    expect((await agentPushes(owner)).map((push) => push.title)).toEqual([
+      "Deploys OK",
+      "Deploy failed: api",
+      "Deploys OK",
+    ]);
+  });
+
   test("runs posting at the same time still leave one open note", async () => {
     if (!client) return;
     const owner = await person("concurrent");

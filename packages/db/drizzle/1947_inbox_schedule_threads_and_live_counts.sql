@@ -95,6 +95,7 @@ DECLARE
   v_prior_title text;
   v_prior_body text;
   v_prior_alerted boolean;
+  v_sessions uuid[];
   v_urgent boolean;
   v_snooze timestamptz;
   v_replaced integer;
@@ -560,6 +561,7 @@ BEGIN
       v_late := false;
       v_newer := NULL;
       v_newer_run_at := NULL;
+      v_sessions := ARRAY[NEW.session_id];
       IF v_thread IS NOT NULL AND v_item.status = 'open' THEN
         -- A note from an older run posted after a newer run's note (runs may
         -- overlap) is history under the newer note: it replaces nothing and
@@ -660,7 +662,7 @@ BEGIN
             item.seen_version < item.content_version
               AND item.thread_alerted_version IS NOT DISTINCT FROM item.content_version
               AS repeatable,
-            item.snoozed_until, item.thread_earlier_count, item.thread_run_at
+            item.snoozed_until, item.thread_earlier_count, item.thread_run_at, item.session_id
         )
         -- A repeat only when every note it replaces says the same, is unread
         -- and still shows what the phone was alerted with: the phone keeps
@@ -672,9 +674,27 @@ BEGIN
             CASE WHEN bool_and(replaced.title = v_item.title AND replaced.body = v_item.body)
               THEN max(replaced.snoozed_until) FILTER (WHERE replaced.snoozed_until > now()) END,
             coalesce(sum(1 + coalesce(replaced.thread_earlier_count, 0)), 0)::integer,
-            greatest(max(replaced.thread_run_at), v_newer_run_at)
-          INTO v_repeat, v_snooze, v_replaced, v_newer_run_at
+            greatest(max(replaced.thread_run_at), v_newer_run_at),
+            v_sessions || coalesce(array_agg(DISTINCT replaced.session_id), '{}')
+          INTO v_repeat, v_snooze, v_replaced, v_newer_run_at, v_sessions
         FROM replaced;
+        -- Nor while the phone may show a newer alert of a note that left
+        -- the inbox without being replaced (withdrawn or dismissed): only
+        -- notes of the same run stay open beside it, so it is in this
+        -- chat or a replaced note's. A statement of its own, so a
+        -- withdrawal the replace above waited for is seen.
+        IF v_repeat AND EXISTS (
+          SELECT 1 FROM opengeni_private.inbox_items stranded
+          WHERE stranded.session_id = ANY (v_sessions)
+            AND stranded.kind = 'notification'
+            AND stranded.recipient_subject_id = v_target
+            AND stranded.thread_key = v_thread
+            AND stranded.status <> 'open'
+            AND stranded.superseded_by_item_id IS NULL
+            AND stranded.thread_alerted_version IS NOT NULL
+        ) THEN
+          v_repeat := false;
+        END IF;
         -- A repeat keeps the snooze of the note it repeats; a changed or
         -- time-sensitive note breaks through.
         IF v_urgent THEN
@@ -720,6 +740,18 @@ BEGIN
         UPDATE opengeni_private.inbox_items item
         SET thread_alerted_version = item.content_version
         WHERE item.id = v_item.id;
+      END IF;
+      -- This alert replaces any left behind by notes that left the inbox.
+      IF v_push AND v_thread IS NOT NULL THEN
+        UPDATE opengeni_private.inbox_items stranded
+        SET thread_alerted_version = NULL
+        WHERE stranded.session_id = ANY (v_sessions)
+          AND stranded.kind = 'notification'
+          AND stranded.recipient_subject_id = v_target
+          AND stranded.thread_key = v_thread
+          AND stranded.status <> 'open'
+          AND stranded.superseded_by_item_id IS NULL
+          AND stranded.thread_alerted_version IS NOT NULL;
       END IF;
       IF v_push THEN
         PERFORM opengeni_private.enqueue_native_push_v3(
