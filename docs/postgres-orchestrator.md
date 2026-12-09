@@ -608,8 +608,11 @@ page of 50 per beat.
 
 **Moving out (rollback).** `move … temporal` takes effect 10 s later, at
 the same moment in every process (at once when it cancels a move to
-Postgres not in effect yet); until then the sweeps leave the workspace
-alone. The
+Postgres that is still waiting for acknowledgements); until then the sweeps
+leave the workspace alone. A move to the other engine while the current
+one's switch time is still ahead is refused with one line, `retry after
+<time>`: processes that read the move switch at that time, so changing it
+then would let them switch at different moments. The
 sweeps hand over Postgres-owned sessions and schedules as they go idle,
 while Postgres keeps running its queued jobs and their next steps. The
 session sweep pages through Postgres-owned sessions within the same 10 s

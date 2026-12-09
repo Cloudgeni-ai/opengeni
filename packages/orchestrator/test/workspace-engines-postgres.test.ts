@@ -23,6 +23,7 @@ import {
   recordOrchestratorCutoverMarker,
   registerOrchestratorProcess,
   orchestratorWorkspaceWork,
+  OrchestratorWorkspaceMoveSwitchPending,
   requestOrchestratorWorkspaceEngine,
   settleOrchestratorWorkspaceEngine,
   signalOrchestratorSession,
@@ -194,6 +195,81 @@ describe("orchestrator workspace engines", () => {
     } finally {
       routing.close();
     }
+  });
+
+  // Regression (system design re-review, PR #8574): a new target before the
+  // current move's switch time used to apply at once (a cancel) or reset
+  // effective_at to 'infinity', while processes that had read the move still
+  // switched at the old time. It is refused until that time.
+  test("a new target is refused until the current move has switched; the same target and an unacknowledged move are not", async () => {
+    if (!client) return;
+    await clear();
+    const db = client.db;
+    const workspaceId = crypto.randomUUID();
+    const refusal = async (engine: "postgres" | "temporal") => {
+      const error = await requestOrchestratorWorkspaceEngine(operator!.db, {
+        workspaceId,
+        engine,
+      }).catch((caught: unknown) => caught);
+      expect(error).toBeInstanceOf(OrchestratorWorkspaceMoveSwitchPending);
+      return (error as Error).message;
+    };
+    const row = async () => (await listOrchestratorWorkspaceEngines(db)).rows[0]!;
+
+    // Not acknowledged yet ('infinity'): a move back cancels it at once.
+    await requestOrchestratorWorkspaceEngine(operator!.db, { workspaceId, engine: "postgres" });
+    const cancelled = await requestOrchestratorWorkspaceEngine(operator!.db, {
+      workspaceId,
+      engine: "temporal",
+    });
+    expect(cancelled.engine).toBe("temporal");
+    expect(cancelled.effectiveAtMs).toBeLessThanOrEqual(
+      (await listOrchestratorWorkspaceEngines(db)).nowMs,
+    );
+
+    // Acknowledged (switches in 10 s): a move back is refused until then.
+    await requestOrchestratorWorkspaceEngine(operator!.db, { workspaceId, engine: "postgres" });
+    const api = proc("api");
+    const routing = await createOrchestratorWorkspaceRouting({
+      db,
+      primary: "temporal",
+      process: api,
+      refreshMs: 60_000,
+    });
+    routing.close();
+    const listed = await listOrchestratorWorkspaceEngines(db);
+    const acknowledged = listed.rows[0]!;
+    expect(acknowledged.effectiveAtMs - listed.nowMs).toBeGreaterThan(9_000);
+    const at = new Date(acknowledged.effectiveAtMs).toISOString();
+    expect(await refusal("temporal")).toBe(
+      `Workspace ${workspaceId} switches to Postgres at ${at}: retry after ${at}.`,
+    );
+    expect(await row()).toEqual(acknowledged);
+    // The same target changes nothing and is not refused.
+    expect(
+      await requestOrchestratorWorkspaceEngine(operator!.db, { workspaceId, engine: "postgres" }),
+    ).toEqual(acknowledged);
+
+    // Once switched, the move back is accepted, and the move to Postgres again
+    // is refused until that one switched too (it would reset effective_at to
+    // 'infinity' and split routing).
+    await reachEffective(workspaceId);
+    const back = await requestOrchestratorWorkspaceEngine(operator!.db, {
+      workspaceId,
+      engine: "temporal",
+    });
+    expect(back.effectiveAtMs - back.requestedAtMs).toBeCloseTo(10_000, -1);
+    expect(await refusal("postgres")).toContain(
+      `retry after ${new Date(back.effectiveAtMs).toISOString()}`,
+    );
+    expect(await row()).toEqual(back);
+    await reachEffective(workspaceId);
+    const again = await requestOrchestratorWorkspaceEngine(operator!.db, {
+      workspaceId,
+      engine: "postgres",
+    });
+    expect(again.effectiveAtMs).toBe(Infinity);
+    await clear();
   });
 
   test("a process acknowledges a move only by having read it, not by the time of its read", async () => {

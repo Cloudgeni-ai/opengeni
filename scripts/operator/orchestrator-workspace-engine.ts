@@ -42,6 +42,7 @@ import {
 import {
   clearOrchestratorCutoverMarker,
   orchestratorPostgresPrimarySeen,
+  OrchestratorWorkspaceMoveSwitchPending,
   requestOrchestratorWorkspaceEngine,
 } from "@opengeni/orchestrator/operator";
 
@@ -145,7 +146,13 @@ async function move(
       );
     }
   }
-  const row = await requestOrchestratorWorkspaceEngine(db, { workspaceId, engine });
+  const row = await requestOrchestratorWorkspaceEngine(db, { workspaceId, engine }).catch(
+    (error: unknown) => {
+      throw error instanceof OrchestratorWorkspaceMoveSwitchPending
+        ? new OperatorError(error.message)
+        : error;
+    },
+  );
   print(
     engine === "postgres"
       ? `Workspace ${workspaceId} moves to Postgres. New work routes there once every live API and worker process runs its Postgres engine and has read the move ("status" lists the ones still missing). Running Temporal sessions and schedules hand over as they go idle.`

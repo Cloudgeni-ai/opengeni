@@ -94,7 +94,10 @@ export class OperatorWorkspaceMover implements WorkspaceMover {
       new Response(proc.stderr).text(),
       proc.exited,
     ]);
-    const refused = code !== 0 && `${stdout}${stderr}`.includes("ignores per-workspace moves");
+    // Refusals: a Postgres-primary deployment, or the previous move of the
+    // workspace has not switched yet ("retry after").
+    const refused =
+      code !== 0 && /ignores per-workspace moves|retry after/.test(`${stdout}${stderr}`);
     if (code === 0) this.moves += 1;
     else if (refused) this.refused += 1;
     else this.failures += 1;

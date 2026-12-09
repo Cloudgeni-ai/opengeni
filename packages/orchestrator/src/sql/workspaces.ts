@@ -106,6 +106,10 @@ export const orchestratorWorkspaceMoveWaiting = (row: OrchestratorWorkspaceEngin
  * ORCHESTRATOR_MOVE_SWITCH_DELAY_MS ahead). A move back to Temporal from a
  * workspace on Postgres is effective that far ahead, when every process
  * switches; one that cancels a move to Postgres not in effect yet, at once.
+ * A new target while the current move's switch time is still ahead (a finite
+ * effective_at after now) is refused with OrchestratorWorkspaceMoveSwitchPending:
+ * processes that read the move switch at that time, so changing it would let
+ * them switch at different moments.
  * Operator-only (@opengeni/orchestrator/operator): the runtime role cannot
  * insert.
  */
@@ -129,9 +133,29 @@ export async function requestOrchestratorWorkspaceEngine(
           else excluded.effective_at end,
         settled_at = case when o.engine = excluded.engine then o.settled_at else null end,
         updated_at = now()
+      where o.engine = excluded.engine or not isfinite(o.effective_at) or o.effective_at <= now()
       returning ${COLUMNS}`,
   );
-  return workspaceRow(row!);
+  if (row) return workspaceRow(row);
+  const [current] = await rawRows<WorkspaceSqlRow>(
+    db,
+    sql`select ${COLUMNS} from orchestrator_workspace_engines
+      where workspace_id = ${input.workspaceId}::uuid`,
+  );
+  // Removed meanwhile (retention): request again.
+  if (!current) return requestOrchestratorWorkspaceEngine(db, input);
+  throw new OrchestratorWorkspaceMoveSwitchPending(workspaceRow(current));
+}
+
+/** A move request refused while the workspace's current move has not switched yet. */
+export class OrchestratorWorkspaceMoveSwitchPending extends Error {
+  constructor(readonly current: OrchestratorWorkspaceEngineRow) {
+    const at = new Date(current.effectiveAtMs).toISOString();
+    super(
+      `Workspace ${current.workspaceId} switches to ${current.engine === "postgres" ? "Postgres" : "Temporal"} at ${at}: retry after ${at}.`,
+    );
+    this.name = "OrchestratorWorkspaceMoveSwitchPending";
+  }
 }
 
 /** Every listed workspace, whether the cutover marker exists, and the database clock. */

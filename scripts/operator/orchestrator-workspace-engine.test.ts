@@ -165,6 +165,26 @@ describe("orchestrator-workspace-engine", () => {
     lines.length = 0;
     await runWorkspaceEngineCommand(operator!.db, ["status", workspaceId.toUpperCase()], print);
     expect(lines).toHaveLength(4);
+    // Moving it to Postgres again before a move back switched is refused in
+    // one line (every process that read the move switches at that time). This
+    // move back cancelled a move not in effect yet, so it switched at once:
+    // make it one from an effective move, switching 10 s after its request.
+    await shared!.admin.unsafe(
+      `update ${shared!.schema}.orchestrator_workspace_engines
+        set effective_at = requested_at + interval '10 seconds' where workspace_id = $1`,
+      [workspaceId],
+    );
+    const [back] = (await listOrchestratorWorkspaceEngines(db)).rows;
+    const switchAt = new Date(back!.effectiveAtMs).toISOString();
+    const live = process("auto");
+    await orchestratorEngineActivation(db, { process: live });
+    await expect(
+      runWorkspaceEngineCommand(operator!.db, ["move", workspaceId, "postgres"], print),
+    ).rejects.toThrow(
+      `Workspace ${workspaceId} switches to Temporal at ${switchAt}: retry after ${switchAt}.`,
+    );
+    expect((await listOrchestratorWorkspaceEngines(db)).rows).toEqual([back!]);
+    await deregisterOrchestratorProcess(db, live);
     // Under a deployment-wide Postgres primary the list is ignored: refuse.
     await recordOrchestratorCutoverMarker(db);
     await recordOrchestratorPostgresPrimarySeen(db);
