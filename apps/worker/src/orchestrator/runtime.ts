@@ -548,10 +548,13 @@ async function createActiveOrchestratorWorkerRuntime(
                       : {}),
                     delayedStarts: {
                       workflows: ORCHESTRATOR_WORKFLOWS,
+                      // For jobs that did not record their starter's queue: the
+                      // Temporal starters run control and turn workflows on the
+                      // base queue (turn workflows send activities to the turn queue).
                       taskQueue: (lane) =>
                         ({
                           control: baseQueue,
-                          turn: turnQueue,
+                          turn: baseQueue,
                           lifecycle: sandboxLifecycleTaskQueue(baseQueue),
                           browser: browserDeadlineCheckpointTaskQueue(baseQueue),
                         })[lane],
