@@ -1049,6 +1049,38 @@ test("backfill steps stay on UTC hours across a fractional daylight-saving chang
   await expectRollupsExact(accountId, [workspaceId]);
 }, 300_000);
 
+// A backfill step reads a bounded number of debits however busy the scope:
+// ten per fold row of the call's batch, rounded out to whole UTC hours.
+test("a backfill step stops at the hour of its debit cap", async () => {
+  const grant = await workspace();
+  const { accountId, workspaceId } = grant;
+  const sessionId = await chat(grant);
+  const top = Math.floor((Date.now() - 2 * DAY) / HOUR) * HOUR;
+  for (let hour = 0; hour < 5; hour++) {
+    for (const minute of [10, 20, 30]) {
+      await debit(grant, { at: new Date(top - hour * HOUR + minute * MINUTE), micros: 1 + hour, sessionId });
+    }
+  }
+  await maintain();
+  await shared.admin`delete from opengeni_private.insights_usage_charge_rollups
+    where account_id = ${accountId}::uuid`;
+  await shared.admin`update opengeni_private.insights_usage_charge_rollup_scopes
+    set ready = (account_id <> ${accountId}::uuid or workspace_id is null), backfilled_from = null`;
+  const scope = async () =>
+    (
+      await shared.admin<{ ready: boolean; from: Date | null }[]>`
+        select ready, backfilled_from as from from opengeni_private.insights_usage_charge_rollup_scopes
+        where account_id = ${accountId}::uuid and workspace_id = ${workspaceId}::uuid`
+    )[0]!;
+  // A batch of 1 caps the step at 10 debits: the 10th latest is in the
+  // fourth hour from the top, so the step covers four whole hours.
+  expect(await maintainOnce(1)).toBe(1);
+  expect(await scope()).toEqual({ ready: false, from: new Date(top - 3 * HOUR) });
+  expect(await maintainOnce(1)).toBe(1);
+  expect((await scope()).ready).toBe(true);
+  await expectRollupsExact(accountId, [workspaceId]);
+}, 300_000);
+
 // The control worker runs the definer as the runtime role once a release
 // grants it; until then it finds it unavailable and does nothing.
 test("the worker's maintenance folds through the runtime role once granted", async () => {

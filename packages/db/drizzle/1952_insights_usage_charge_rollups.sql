@@ -63,10 +63,11 @@
 -- Readiness is per scope (account and workspace, or the account's debits
 -- without a workspace) in insights_usage_charge_rollup_scopes. Under the
 -- trigger locks every existing scope gets a not-ready row and no ledger is
--- read. The worker then backfills a scope newest first, about a week of its
--- debits per step under the scope's fold lock: the raw sums minus the
--- rollups minus the unfolded part of a range of hours, read in one snapshot,
--- added to the rollups. It records how far back the scope is complete and
+-- read. The worker then backfills a scope newest first, at most a week and
+-- about 50,000 of its debits per step under the scope's fold lock: the raw
+-- sums minus the rollups minus the unfolded part of a range of hours, read
+-- in one snapshot, added to the rollups. It records how far back the scope
+-- is complete and
 -- marks it ready when nothing older remains. Folds and steps only add, so
 -- they commute with each other and with writers. A scope without a row was
 -- created later, so the fold creates it ready. Readers use the rollups only
@@ -522,13 +523,14 @@ CREATE FUNCTION opengeni_insights_internal.insights_usage_charge_fold_scope(a uu
 
   -- One backfill step of one scope, under its fold lock: the hours below
   -- where it is complete and from about a week before its latest older debit
-  -- or rollup (all of them when nothing older is left) get their debits'
+  -- or rollup, or fewer hours when they hold more than max_debits debits
+  -- (all of them when nothing older is left), get their debits'
   -- hourly groups minus their rollups minus their unfolded part, read in one
   -- snapshot. Records the new start on the scope, ready once it is
   -- -infinity, and returns it; null for a scope deleted, ready or busy. The
   -- caller sets the scope's tenant context.
   EXECUTE pg_catalog.format($create$
-CREATE FUNCTION opengeni_insights_internal.insights_usage_charge_backfill_step(a uuid, w uuid)
+CREATE FUNCTION opengeni_insights_internal.insights_usage_charge_backfill_step(a uuid, w uuid, max_debits integer)
     RETURNS timestamp with time zone
     LANGUAGE plpgsql
     SET search_path TO 'pg_catalog', %1$I, 'opengeni_private', 'pg_temp'
@@ -539,6 +541,7 @@ CREATE FUNCTION opengeni_insights_internal.insights_usage_charge_backfill_step(a
       hi timestamp with time zone;
       lo timestamp with time zone;
       top timestamp with time zone;
+      nth timestamp with time zone;
       deltas opengeni_private.insights_usage_charge_rollups[];
     BEGIN
       %2$s
@@ -555,11 +558,13 @@ CREATE FUNCTION opengeni_insights_internal.insights_usage_charge_backfill_step(a
         WHERE s.account_id=a AND s.workspace_id IS NOT DISTINCT FROM w AND NOT s.ready FOR UPDATE;
       IF NOT FOUND THEN RETURN NULL; END IF;
       hi:=coalesce(done_from,'infinity');
-      -- A week before the latest older debit or rollup row, so the scan of a
-      -- step stays short however long the scope's history, and an idle
-      -- stretch costs no step; all of the rest once nothing is older. Both
-      -- bounds are UTC hours (168 hours, not 7 days, whatever the session's
-      -- time zone), so the debits of the range are exactly the debits of its
+      -- A week before the latest older debit or rollup row, and no further
+      -- back than the hour of the max_debits-th latest older debit, so a
+      -- step reads a bounded number of debits however busy or long the
+      -- scope's history (one hour is the smallest step), and an idle stretch
+      -- costs no step; all of the rest once nothing is older. Both bounds
+      -- are UTC hours (168 hours, not 7 days, whatever the session's time
+      -- zone), so the debits of the range are exactly the debits of its
       -- rollup hours. Each kind of scope has its own queries, so the indexes
       -- find the scope's workspace in every plan.
       IF w IS NULL THEN
@@ -568,6 +573,10 @@ CREATE FUNCTION opengeni_insights_internal.insights_usage_charge_backfill_step(a
           (SELECT max(r.hour) FROM opengeni_private.insights_usage_charge_rollups r
             WHERE r.account_id=a AND r.workspace_id IS NULL AND r.hour<hi));
         lo:=(date_trunc('hour',top AT TIME ZONE 'UTC') AT TIME ZONE 'UTC')-interval '168 hours';
+        nth:=(SELECT c.occurred_at FROM %1$I.credit_ledger_entries c WHERE c.account_id=a AND c.workspace_id IS NULL
+            AND c.type='model_usage_debit' AND c.source_type='model_response' AND c.amount_micros<0 AND c.occurred_at<hi
+          ORDER BY c.occurred_at DESC OFFSET greatest(max_debits,1)-1 LIMIT 1);
+        lo:=greatest(lo,date_trunc('hour',nth AT TIME ZONE 'UTC') AT TIME ZONE 'UTC');
         IF top IS NULL OR(NOT EXISTS(SELECT 1 FROM %1$I.credit_ledger_entries c WHERE c.account_id=a AND c.workspace_id IS NULL
               AND c.type='model_usage_debit' AND c.source_type='model_response' AND c.amount_micros<0 AND c.occurred_at<lo)
             AND NOT EXISTS(SELECT 1 FROM opengeni_private.insights_usage_charge_rollups r
@@ -580,6 +589,10 @@ CREATE FUNCTION opengeni_insights_internal.insights_usage_charge_backfill_step(a
           (SELECT max(r.hour) FROM opengeni_private.insights_usage_charge_rollups r
             WHERE r.account_id=a AND r.workspace_id=w AND r.hour<hi));
         lo:=(date_trunc('hour',top AT TIME ZONE 'UTC') AT TIME ZONE 'UTC')-interval '168 hours';
+        nth:=(SELECT c.occurred_at FROM %1$I.credit_ledger_entries c WHERE c.account_id=a AND c.workspace_id=w
+            AND c.type='model_usage_debit' AND c.source_type='model_response' AND c.amount_micros<0 AND c.occurred_at<hi
+          ORDER BY c.occurred_at DESC OFFSET greatest(max_debits,1)-1 LIMIT 1);
+        lo:=greatest(lo,date_trunc('hour',nth AT TIME ZONE 'UTC') AT TIME ZONE 'UTC');
         IF top IS NULL OR(NOT EXISTS(SELECT 1 FROM %1$I.credit_ledger_entries c WHERE c.account_id=a AND c.workspace_id=w
               AND c.type='model_usage_debit' AND c.source_type='model_response' AND c.amount_micros<0 AND c.occurred_at<lo)
             AND NOT EXISTS(SELECT 1 FROM opengeni_private.insights_usage_charge_rollups r
@@ -657,7 +670,10 @@ CREATE FUNCTION opengeni_private.maintain_insights_usage_charge_rollups_v1(max_r
             subject_id=excluded.subject_id,initiating_human_subject_id=excluded.initiating_human_subject_id;
         END IF;
         IF scope.backfill THEN
-          stepped:=opengeni_insights_internal.insights_usage_charge_backfill_step(scope.account_id,scope.workspace_id) IS NOT NULL;
+          -- A step reads at most ten debits per fold row of the batch (the
+          -- worker's 5,000 rows: 50,000 debits, about a second warm).
+          stepped:=opengeni_insights_internal.insights_usage_charge_backfill_step(scope.account_id,scope.workspace_id,
+            batch*10) IS NOT NULL;
         ELSE
           folded:=opengeni_insights_internal.insights_usage_charge_fold_scope(scope.account_id,scope.workspace_key,batch);
         END IF;
@@ -686,7 +702,7 @@ REVOKE ALL ON FUNCTION opengeni_insights_internal.insights_usage_charge_facts_de
 REVOKE ALL ON FUNCTION opengeni_insights_internal.insights_usage_charge_facts_update() FROM PUBLIC;
 REVOKE ALL ON FUNCTION opengeni_insights_internal.insights_usage_charge_truncated() FROM PUBLIC;
 REVOKE ALL ON FUNCTION opengeni_insights_internal.insights_usage_charge_fold_scope(uuid, uuid, integer) FROM PUBLIC;
-REVOKE ALL ON FUNCTION opengeni_insights_internal.insights_usage_charge_backfill_step(uuid, uuid) FROM PUBLIC;
+REVOKE ALL ON FUNCTION opengeni_insights_internal.insights_usage_charge_backfill_step(uuid, uuid, integer) FROM PUBLIC;
 REVOKE ALL ON FUNCTION opengeni_private.maintain_insights_usage_charge_rollups_v1(integer) FROM PUBLIC;
 
 CREATE TRIGGER insights_usage_charge_insert AFTER INSERT ON model_call_facts
