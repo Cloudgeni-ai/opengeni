@@ -552,9 +552,12 @@ whose template sets `setup.repository`. When the template's repository is
 `required` and the agent has none (added from its preview page or
 Capabilities rather than Enable), the section reads "Choose at least one: it
 needs a repository to work on."; Enable itself won't finish without one.
-When GitHub shares no repository yet, editors of such an agent still see the
-section: "It needs a repository to work on. Share one with Opengeni on GitHub
-first." with **Connect GitHub**, which opens the GitHub connection. The
+When there is no repository to choose, editors of such an agent still see
+the section, saying why: GitHub isn't connected ("Connect GitHub to choose
+one.", with **Connect GitHub**, which opens the GitHub connection), it is
+connected but shares none ("GitHub doesn't share any with Opengeni yet."), or
+they lack `github:use` here. A person who re-attaches a removed repository
+clears every removal record of it, under its GitHub id or its URI. The
 agent form has the same picker (before Starts when), and Enable has a
 **Repositories** row.
 

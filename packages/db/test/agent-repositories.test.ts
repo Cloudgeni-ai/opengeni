@@ -106,6 +106,19 @@ describe("an agent's repositories in its chats", () => {
         requester: "person",
       }),
     ).toEqual({ removedRepositories: [], changed: true });
+    // Records under both names (removed, re-added under the new one, removed
+    // again) are all cleared by a person's re-attach.
+    const twice = [
+      ...removed,
+      { resource: agentRepositoryResource(api) },
+    ] as unknown as SessionRemovedRepository[];
+    expect(
+      admitRequestedRepositories({
+        removedRepositories: twice,
+        requested: [agentRepositoryResource(api)],
+        requester: "person",
+      }),
+    ).toEqual({ removedRepositories: [], changed: true });
   });
 });
 

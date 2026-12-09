@@ -25,7 +25,8 @@ import { Section } from "../../../ui/section";
 import { SelectMenu, type SelectOption } from "../../../ui/select-menu";
 import { SettingRow } from "../../../ui/setting-row";
 import { useAppContext } from "../../app-context";
-import { githubConnectHref } from "../../lib/github-connect";
+import { githubConnectHref, githubConnectedOf } from "../../lib/github-connect";
+import { hasWorkspacePermission } from "../../lib/permissions";
 import { useNavigate } from "../../lib/navigation";
 
 /** A repository from the GitHub catalog, as an agent keeps it. */
@@ -139,13 +140,23 @@ export function AgentRepositories({
   /** Its ready-made template needs at least one repository to work on. */
   required?: boolean | undefined;
 }) {
-  const { client, githubRepos, githubCatalogReady } = useAppContext();
+  const { client, githubRepos, githubCatalogReady, githubStatus, accessContext } = useAppContext();
   const navigate = useNavigate();
   const [saving, setSaving] = useState(false);
   const repositories = agent.repositories ?? [];
   const canEdit = agent.viewer.canEdit;
   // GitHub has been read and shares no repository with Opengeni here.
   const noneShared = githubCatalogReady !== false && (githubRepos ?? []).length === 0;
+  // Why there is nothing to choose, and the one action when there is one.
+  const canUseGitHub = hasWorkspacePermission(accessContext, workspaceId, "github:use");
+  const githubConnected = githubConnectedOf(githubStatus?.status);
+  const offerConnect =
+    canEdit && noneShared && repositories.length === 0 && canUseGitHub && githubConnected === false;
+  const noneSharedWords = !canUseGitHub
+    ? "It needs a repository to work on. You need GitHub access in this workspace to choose one."
+    : offerConnect
+      ? "It needs a repository to work on. Connect GitHub to choose one."
+      : "It needs a repository to work on. GitHub doesn't share any with Opengeni yet.";
   const save = async (next: AgentRepository[]) => {
     setSaving(true);
     try {
@@ -169,7 +180,7 @@ export function AgentRepositories({
         repositories.length > 0
           ? "Every new chat and run opens these."
           : required && noneShared
-            ? "It needs a repository to work on. Share one with Opengeni on GitHub first."
+            ? noneSharedWords
             : required
               ? "Choose at least one: it needs a repository to work on."
               : "Choose what it works on. Every new chat and run opens them."
@@ -211,7 +222,7 @@ export function AgentRepositories({
           }
         />
       ))}
-      {canEdit && noneShared && repositories.length === 0 ? (
+      {offerConnect ? (
         <SettingRow
           label={
             <Button
@@ -225,7 +236,7 @@ export function AgentRepositories({
             </Button>
           }
         />
-      ) : canEdit ? (
+      ) : canEdit && !(noneShared && repositories.length === 0 && required) ? (
         <SettingRow
           label={
             <AddRepository

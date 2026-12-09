@@ -1749,33 +1749,57 @@ test("a ready-made agent that needs a repository says so while it has none", asy
   expect(section.textContent).toContain("Choose at least one: it needs a repository to work on.");
 });
 
-test("a ready-made agent that needs a repository says how to share one when GitHub shares none", async () => {
+test("a ready-made agent that needs a repository says why it has none to choose, and the one action", async () => {
   const scanner = makeAgent({ name: "CVE scanner", templateKey: "cve-scanner" });
   const client = fakeAgentsClient([scanner], {
     eventSources: [GITHUB_SOURCE],
     templates: [{ ...TRIAGE_TEMPLATE, key: "cve-scanner", setup: { repository: "required" } }],
   });
-  const container = await render(
-    <AgentsTestHost
-      context={appContext(client, {
-        githubStatus: { status: "bound" },
-        githubCatalogReady: true,
-        githubRepos: [],
-      })}
-    >
-      <AgentPage workspaceId={WORKSPACE_ID} agentId={scanner.id} />
-    </AgentsTestHost>,
+  const grants = (permissions: string[]) => ({
+    subjectId: "user-me",
+    subjectLabel: "Maja",
+    workspaceGrants: [{ workspaceId: WORKSPACE_ID, subjectId: "user-me", permissions }],
+    accountGrants: [],
+  });
+  const section = async (status: string, permissions: string[]) => {
+    if (mounted) {
+      await act(async () => mounted!.unmount());
+      mounted = null;
+    }
+    const container = await render(
+      <AgentsTestHost
+        context={appContext(client, {
+          githubStatus: { status },
+          githubCatalogReady: true,
+          githubRepos: [],
+          accessContext: grants(permissions),
+        })}
+      >
+        <AgentPage workspaceId={WORKSPACE_ID} agentId={scanner.id} />
+      </AgentsTestHost>,
+    );
+    await flush();
+    const found = container.querySelector<HTMLElement>("[data-agent-repositories]")!;
+    // Never an empty list to pick from.
+    expect(found.querySelector("[aria-label='Add a repository']")).toBeNull();
+    return found;
+  };
+  // GitHub isn't connected: Connect GitHub.
+  let shown = await section("unbound", ["scheduled_tasks:manage", "github:use"]);
+  expect(shown.textContent).toContain(
+    "It needs a repository to work on. Connect GitHub to choose one.",
   );
-  await flush();
-  const section = container.querySelector<HTMLElement>("[data-agent-repositories]")!;
-  expect(section.textContent).toContain(
-    "It needs a repository to work on. Share one with Opengeni on GitHub first.",
-  );
-  // One clear action instead of an empty list.
-  expect(section.querySelector("[data-agent-repositories-connect]")?.textContent).toBe(
+  expect(shown.querySelector("[data-agent-repositories-connect]")?.textContent).toBe(
     "Connect GitHub",
   );
-  expect(section.querySelector("[aria-label='Add a repository']")).toBeNull();
+  // Connected, but GitHub shares none: no Connect button.
+  shown = await section("bound", ["scheduled_tasks:manage", "github:use"]);
+  expect(shown.textContent).toContain("GitHub doesn't share any with Opengeni yet.");
+  expect(shown.querySelector("[data-agent-repositories-connect]")).toBeNull();
+  // Without GitHub access here the catalog is empty for them: say so instead.
+  shown = await section("unbound", ["scheduled_tasks:manage"]);
+  expect(shown.textContent).toContain("You need GitHub access in this workspace to choose one.");
+  expect(shown.querySelector("[data-agent-repositories-connect]")).toBeNull();
 });
 
 test("the agent page's triggers and suggestions; Settings' Can use, Memory entries and Skills", async () => {
