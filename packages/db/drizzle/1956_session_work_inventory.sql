@@ -79,11 +79,20 @@
 --     one of the previous release's two repairs wakes it (an idle, goalless
 --     parent with a pending child result, or a recovering turn its original
 --     quiescence inventory still selects: one stranded after the cutover, or
---     already marked expired or directly paused). At worst one old fire
+--     directly paused). At worst one old fire
 --     runs late as the session's own work. Dropping the fires here
 --     instead would need a FORCE-RLS owner window on session_system_updates
 --     and scheduled_task_runs and a SQL copy of
 --     transition_scheduled_agent_run.
+--     Accepted rolling-window case for recoveries, of the same kind: a page
+--     of candidates the previous release's quiescence repair read before
+--     this migration commits is processed by that worker in its own later
+--     transactions, which do not know the cutover. A stranded recovery in
+--     such a page can be woken once and resume. Only a session the
+--     original inventory selected at that moment is affected, which is
+--     exactly one the previous release would wake anyway; after the commit
+--     neither release's repair lists it again. A write-side fence on the
+--     wake outbox for one lap of the old binary is not worth it.
 -- Queued prompts and other pending inputs stay where they are, visible and
 -- recallable; the session's next wake (a new message, Resume, an unblocking
 -- transaction) runs them as
@@ -98,10 +107,10 @@
 -- opengeni.session_work_inventory = 'v2' for its listing transaction. The
 -- previous release calls the same signature without it and gets its exact
 -- original candidates (the last branch), so its quiescence repair behaves as
--- before while the deployment rolls, except that it no longer lists a turn
--- the settlement owns (stranded before the cutover, not directly paused, not
--- yet marked expired): its wake would postdate the cutover and let the turn
--- resume. Its child-result scanner keeps its unchanged inventory. Each
+-- before while the deployment rolls, except that it no longer lists a
+-- session the settlement owns (stranded before the cutover, not directly
+-- paused): its wake would postdate the cutover and let the turn resume, or
+-- stop a marked turn and then admit a weeks-old queued message. Its child-result scanner keeps its unchanged inventory. Each
 -- attempt waits at most 300 ms for a
 -- lock and retries a busy catalog after a short random pause. Every table the
 -- three selections read already admits the 'wakes' maintenance claim
@@ -479,15 +488,15 @@ CREATE OR REPLACE FUNCTION opengeni_private.list_quiescence_receipt_wake_repairs
             AND (attempt.quiesced_at IS NULL AND session.status = 'recovering'
               OR attempt.quiesced_at IS NOT NULL AND session.status NOT IN ('failed', 'cancelled'))
             AND attempt.closed_at < now() - interval '2 minutes'
-            -- Except what this release's one-time settlement owns: a turn
-            -- stranded before the cutover, not directly paused and not yet
-            -- marked expired for this execution. Waking it would make its
-            -- wake newer than the cutover, so the settlement would never
-            -- select it and the next wake would resume it. Once marked, both
-            -- releases' claims stop it instead of running it.
-            AND NOT (%3$s AND session.direct_control_state IS DISTINCT FROM 'paused'
-              AND (turn.metadata -> 'workerLossResumeExpired' ->> 'executionGeneration')
-                IS DISTINCT FROM turn.execution_generation::text)
+            -- Except a session this release's one-time settlement owns:
+            -- stranded before the cutover and not directly paused, marked
+            -- expired or not. Waking an unmarked one would make its wake newer
+            -- than the cutover, so the settlement would never select it and
+            -- the next wake would resume it; waking a marked one would stop
+            -- the turn and then admit a weeks-old queued message. This
+            -- release's reconciler wakes such a session only when that is
+            -- safe.
+            AND NOT (%3$s AND session.direct_control_state IS DISTINCT FROM 'paused')
             AND (EXISTS (
               SELECT 1 FROM %1$I.session_attempt_interruptions interruption
               WHERE interruption.workspace_id = session.workspace_id AND interruption.session_id = session.id

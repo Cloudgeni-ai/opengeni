@@ -1476,6 +1476,9 @@ describe("session-work reconciler", () => {
     expect((await wakeOf(owed.sessionId)).pending).toBe(false);
     const marked = await expiryMarker(owed.sessionId);
     expect(marked?.marker).toEqual({ executionGeneration: marked!.generation });
+    // The previous release's repair must not wake it either: its claim would
+    // stop the marked turn and then admit the weeks-old message.
+    expect(await discovered(owed.sessionId, { previousRelease: true })).toBe(false);
   });
 
   test("an interrupted attempt's missing receipt is settlement work, even under Pause", async () => {
