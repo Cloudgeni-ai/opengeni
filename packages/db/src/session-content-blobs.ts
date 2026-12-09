@@ -457,6 +457,96 @@ export async function writeSessionContentBlobs(
 }
 
 /**
+ * Hold the workspace's content lock shared until the transaction ends. The
+ * workspace content collector takes it exclusively (and only when free), so a
+ * transaction holding it can rely on a shared value it found or stored staying
+ * until it commits the session row that names it.
+ */
+export async function lockWorkspaceContentShared(
+  tx: Pick<Database, "execute">,
+  workspaceId: string,
+): Promise<void> {
+  await tx.execute(
+    sql`select pg_advisory_xact_lock_shared(hashtextextended(${`workspace-content-blobs:${workspaceId}`}, 0))`,
+  );
+}
+
+/**
+ * Like `writeSessionContentBlobs`, but store each value the session does not
+ * hold yet once per workspace (`workspace_content_blobs`), sending only the
+ * values the workspace does not hold yet, and give the session a reference row
+ * (NULL value) naming it. For values most sessions of a workspace repeat, such
+ * as tool catalog entries. Idempotent and race-safe; must run in the
+ * transaction that writes the row referring to them.
+ */
+export async function writeWorkspaceSharedContentBlobs(
+  tx: BlobWriter,
+  scope: SessionContentScope,
+  blobs: ReadonlyMap<string, unknown>,
+): Promise<{ sessionRows: number; sharedValues: number }> {
+  const digests = [...blobs.keys()];
+  const written = { sessionRows: 0, sharedValues: 0 };
+  if (digests.length === 0) return written;
+  await lockSessionContentShared(tx, scope.sessionId);
+  await lockWorkspaceContentShared(tx, scope.workspaceId);
+  for (let offset = 0; offset < digests.length; offset += BLOB_STATEMENT_BATCH) {
+    const batch = digests.slice(offset, offset + BLOB_STATEMENT_BATCH);
+    const present = await tx
+      .select({ digest: schema.sessionContentBlobs.digest })
+      .from(schema.sessionContentBlobs)
+      .where(
+        and(
+          eq(schema.sessionContentBlobs.workspaceId, scope.workspaceId),
+          eq(schema.sessionContentBlobs.sessionId, scope.sessionId),
+          anyOf(schema.sessionContentBlobs.digest, batch),
+        ),
+      );
+    const known = new Set(present.map((row) => row.digest));
+    const missing = batch.filter((digest) => !known.has(digest));
+    if (missing.length === 0) continue;
+    const sharedPresent = await tx
+      .select({ digest: schema.workspaceContentBlobs.digest })
+      .from(schema.workspaceContentBlobs)
+      .where(
+        and(
+          eq(schema.workspaceContentBlobs.workspaceId, scope.workspaceId),
+          anyOf(schema.workspaceContentBlobs.digest, missing),
+        ),
+      );
+    const shared = new Set(sharedPresent.map((row) => row.digest));
+    const unshared = missing.filter((digest) => !shared.has(digest));
+    if (unshared.length > 0) {
+      await tx
+        .insert(schema.workspaceContentBlobs)
+        .values(
+          unshared.map((digest) => ({
+            accountId: scope.accountId,
+            workspaceId: scope.workspaceId,
+            digest,
+            value: blobs.get(digest),
+          })),
+        )
+        .onConflictDoNothing();
+      written.sharedValues += unshared.length;
+    }
+    await tx
+      .insert(schema.sessionContentBlobs)
+      .values(
+        missing.map((digest) => ({
+          accountId: scope.accountId,
+          workspaceId: scope.workspaceId,
+          sessionId: scope.sessionId,
+          digest,
+          value: sql`null`,
+        })),
+      )
+      .onConflictDoNothing();
+    written.sessionRows += missing.length;
+  }
+  return written;
+}
+
+/**
  * Load exact referenced values, from the session's own rows or, for a row that
  * is a reference, the workspace's shared value. A missing blob is corruption,
  * never an empty value.
