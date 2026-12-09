@@ -1132,7 +1132,9 @@ before users move to compute from Modal:
   alone), so a host of many large, mostly empty disks fits fewer sandboxes
   than its free space suggests. Writes outside the agent (logs, other
   programs on the volume) are not booked: keep `--disk-reserve-mib` above
-  them and alert on free space early, for example below 20 %.
+  them and above 3% of the disk, where `OpenGeniComputeHostDiskLow` judges
+  raw available space (below). Available space alone is not a shortage:
+  relief keeps the disk full of cache.
   A sleeping sandbox's disk holds little more than its files use: the guest
   trims its file system's free runs of 1 MiB or more before every pause, so
   space it freed comes back to the volume
