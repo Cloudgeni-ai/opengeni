@@ -208,7 +208,7 @@ test("only its owner switches and removes a trigger; an admin may only switch a 
   ).toMatchObject({ canToggle: false, canRemove: false });
 });
 
-test("Add trigger's outcomes save as GitHub triggers, and the confirmation says who and whose access", () => {
+test("Add automation's outcomes save as GitHub triggers, and the confirmation says who and whose access", () => {
   const labelled = agentTriggerOutcomeSuggestion("issue_labelled", { ...context, label: "p1" })!;
   expect(labelled.triggers[0]).toMatchObject({
     source: { kind: "github" },

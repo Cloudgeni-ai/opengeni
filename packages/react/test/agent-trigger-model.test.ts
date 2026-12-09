@@ -752,7 +752,7 @@ test("after a rename, the PR mention for the new name is offered again", () => {
   expect(offered("Critic")).toContain("mentioned_on_pull_request");
 });
 
-test("a schedule isn't offered to every agent; Add trigger's On a schedule sets one up", () => {
+test("a schedule isn't offered to every agent; Add automation's On a schedule sets one up", () => {
   const offered = (usesGitHub: boolean) =>
     agentTriggerOffers({ templateSuggestions: [], usesGitHub, tasks: [] }).map(
       (offer) => offer.common,

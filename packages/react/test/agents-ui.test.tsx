@@ -496,7 +496,7 @@ test("Model: an agent follows the workspace default until it is given its own mo
   // "Model" is said once: the section's title, with no "Model" row under it.
   const section = row().closest("section")!;
   expect(section.querySelector("h2, h3")?.textContent).toBe("Model");
-  expect(section.textContent).toContain("For its chats and triggers");
+  expect(section.textContent).toContain("For its chats and automations");
   expect(section.querySelectorAll("[data-slot='setting-row']").length).toBe(1);
   // A reasoning level of its own, still on the workspace default model.
   expect(reasoning().textContent).toContain("Workspace default");
@@ -1933,7 +1933,7 @@ async function openAgentTrigger(
     )!;
     await act(async () => button(row, "Set up").click());
   } else {
-    await act(async () => button(container, "Add trigger").click());
+    await act(async () => button(container, "Add automation").click());
   }
   await flush();
   const dialog = document.body.querySelector<HTMLElement>("[role='dialog']")!;
@@ -1956,7 +1956,7 @@ test("a suggested trigger is set up in place: its source is filled in and no mes
   expect(dialog.textContent).toContain("Acme GitHub");
   // The message is optional and starts at the suggestion's.
   expect(dialog.querySelector("textarea")!.value).toBe("Triage it.");
-  await act(async () => button(dialog, "Add trigger").click());
+  await act(async () => button(dialog, "Add automation").click());
   await flush();
   const request = createdTask(client)!;
   expect(request.name).toBe("Triage: When a GitHub issue opens");
@@ -1989,7 +1989,7 @@ test("a suggestion's GitHub source is added on save once GitHub is connected", a
   expect(dialog.querySelector("[data-agent-trigger-setup='create']")?.textContent).toContain(
     "GitHub",
   );
-  await act(async () => button(dialog, "Add trigger").click());
+  await act(async () => button(dialog, "Add automation").click());
   await flush();
   const added = client.calls.find((call) => call[0] === "createEventSource");
   expect(added?.[2]).toEqual({ kind: "github" });
@@ -2031,7 +2031,7 @@ test("a blank trigger on a schedule saves with the default message, Only me like
   });
   expect(dialog.textContent).toContain("Each run starts a new chat with Triage. Only you see it.");
   expect(dialog.querySelector("[role='radiogroup']")).toBeNull();
-  await act(async () => button(dialog, "Add trigger").click());
+  await act(async () => button(dialog, "Add automation").click());
   await flush();
   const request = createdTask(client)!;
   expect(request.visibility).toBe("private");
@@ -2040,7 +2040,7 @@ test("a blank trigger on a schedule saves with the default message, Only me like
   expect(request.name).toStartWith("Triage: ");
 });
 
-/** Add trigger starts at a few outcomes; every source and kind is behind Other events. */
+/** Add automation starts at a few outcomes; every source and kind is behind Other events. */
 async function showOtherEvents(dialog: HTMLElement) {
   const other = dialog.querySelector<HTMLButtonElement>("[data-agent-trigger-other]");
   if (other) await act(async () => other.click());
@@ -2053,7 +2053,7 @@ async function pickTrigger(dialog: HTMLElement, key: string) {
   return act(async () => tile.click());
 }
 
-test("Add trigger starts at outcomes; Other events lists the person's sources and every kind", async () => {
+test("Add automation starts at outcomes; Other events lists the person's sources and every kind", async () => {
   const { client, dialog } = await openAgentTrigger({ eventSources: [GITHUB_SOURCE] });
   // A few outcomes first, no raw event types.
   expect(dialog.querySelector("[data-agent-trigger-option]")).toBeNull();
@@ -2073,7 +2073,7 @@ test("Add trigger starts at outcomes; Other events lists the person's sources an
   }
   // Nothing is picked yet; saving says so.
   expect(dialog.querySelector("textarea")).toBeNull();
-  await act(async () => button(dialog, "Add trigger").click());
+  await act(async () => button(dialog, "Add automation").click());
   await flush();
   expect(createdTask(client)).toBeUndefined();
   expect(dialog.textContent).toContain("Choose what starts it.");
@@ -2081,7 +2081,7 @@ test("Add trigger starts at outcomes; Other events lists the person's sources an
   await pickTrigger(dialog, "source:source-gh");
   await flush();
   expect(dialog.querySelector("textarea")?.placeholder).toBe("Handle this event.");
-  await act(async () => button(dialog, "Add trigger").click());
+  await act(async () => button(dialog, "Add automation").click());
   await flush();
   expect(createdTask(client)).toBeUndefined();
 });
@@ -2101,7 +2101,7 @@ test("Create a webhook makes its URL right there, then its events start the agen
   ].map((input) => input.value);
   expect(shown).toEqual([expect.stringContaining("https://hooks.example.com/"), "whsec_test"]);
   expect(document.body.querySelector("[role='dialog']")).not.toBeNull();
-  expect(button(dialog, "Add trigger")).toBeTruthy();
+  expect(button(dialog, "Add automation")).toBeTruthy();
 });
 
 test("Linear's webhook is made in place and takes its secret in one field, never shown again", async () => {
@@ -2139,7 +2139,7 @@ test("Linear's webhook is made in place and takes its secret in one field, never
   expect(dialog.querySelector("[data-agent-trigger-secret-set]")?.textContent).toContain(
     "Signing secret set.",
   );
-  expect(button(dialog, "Add trigger")).toBeTruthy();
+  expect(button(dialog, "Add automation")).toBeTruthy();
   // Replace opens an empty field again, and Keep current goes back.
   await act(async () => button(dialog, "Replace").click());
   await flush();
@@ -2187,7 +2187,7 @@ test("a waiting webhook can be picked to paste its secret, then added as a trigg
   expect(dialog.querySelector("[data-agent-trigger-secret-set] [role='status']")?.textContent).toBe(
     "Signing secret set.",
   );
-  expect(button(dialog, "Add trigger")).toBeTruthy();
+  expect(button(dialog, "Add automation")).toBeTruthy();
 });
 
 test("someone who may only use a waiting webhook can't pick it to paste its secret", async () => {
@@ -2260,7 +2260,7 @@ test("a GitHub trigger covers every repository, or only the chosen ones; runs op
   expect(offered).toEqual(["acme/web", "acme/docs"]);
   await act(async () => button(dialog, "Remove acme/web").click());
   await chooseFrom(dialog, "Add a repository", "acme/docs");
-  await act(async () => button(dialog, "Add trigger").click());
+  await act(async () => button(dialog, "Add automation").click());
   await flush();
   const request = createdTask(client)!;
   // No repository is cloned for every run; the condition chooses them.
@@ -2283,10 +2283,10 @@ test("a GitHub trigger that continues one chat keeps its chosen repositories ope
     suggestion: "When a GitHub issue opens",
     githubRepos: [repo(1, "acme/api"), repo(2, "acme/web")],
   });
-  await chooseFrom(dialog, "New chat each run", "One chat for this trigger");
+  await chooseFrom(dialog, "New chat each run", "One chat for this automation");
   await chooseFrom(dialog, "All repositories", "acme/web");
   expect(dialog.textContent).toContain("Fires for these, and the chat opens them.");
-  await act(async () => button(dialog, "Add trigger").click());
+  await act(async () => button(dialog, "Add automation").click());
   await flush();
   const request = createdTask(client)!;
   expect(request.runMode).toBe("reusable_session");
@@ -2316,13 +2316,13 @@ test("a continued chat opens at most 5 repositories; more chosen wait for some t
   });
   await chooseFrom(dialog, "All repositories", "acme/r1");
   for (const id of [2, 3, 4, 5, 6]) await chooseFrom(dialog, "Add a repository", `acme/r${id}`);
-  await chooseFrom(dialog, "New chat each run", "One chat for this trigger");
+  await chooseFrom(dialog, "New chat each run", "One chat for this automation");
   expect(dialog.textContent).toContain("A chat opens at most 5. Remove 1.");
-  await act(async () => button(dialog, "Add trigger").click());
+  await act(async () => button(dialog, "Add automation").click());
   await flush();
   expect(createdTask(client)).toBeUndefined();
   await act(async () => button(dialog, "Remove acme/r6").click());
-  await act(async () => button(dialog, "Add trigger").click());
+  await act(async () => button(dialog, "Add automation").click());
   await flush();
   expect(createdTask(client)!.agentConfig.resources).toHaveLength(5);
 });
@@ -2340,7 +2340,7 @@ test("a trigger's runs start a new chat by default, or continue one of this agen
   expect(dialog.textContent).toContain("Each run starts a new chat with Triage");
   await chooseFrom(dialog, "New chat each run", "An existing chat");
   // Only chats with this agent are offered, and one must be picked.
-  await act(async () => button(dialog, "Add trigger").click());
+  await act(async () => button(dialog, "Add automation").click());
   await flush();
   expect(createdTask(client)).toBeUndefined();
   expect(dialog.textContent).toContain("Choose a chat.");
@@ -2348,7 +2348,7 @@ test("a trigger's runs start a new chat by default, or continue one of this agen
     expect.stringContaining("Weekly triage"),
   ]);
   expect(dialog.textContent).toContain("Each run continues a chat with Triage");
-  await act(async () => button(dialog, "Add trigger").click());
+  await act(async () => button(dialog, "Add automation").click());
   await flush();
   const request = createdTask(client)!;
   expect(request.runMode).toBe("existing_session");
@@ -2365,7 +2365,7 @@ test("a shared trigger the person may not add says so in the dialog", async () =
     suggestion: "When a GitHub issue opens",
     createTaskError: forbidden,
   });
-  await act(async () => button(dialog, "Add trigger").click());
+  await act(async () => button(dialog, "Add automation").click());
   await flush();
   expect(dialog.textContent).toContain(AGENT_TRIGGER_SHARED_DENIED);
   expect(document.body.querySelector("[role='dialog']")).not.toBeNull();
@@ -2380,7 +2380,7 @@ test("a suggestion's source that can't be added says why, not the shared-automat
     githubStatus: "bound",
     createSourceError: forbidden,
   });
-  await act(async () => button(dialog, "Add trigger").click());
+  await act(async () => button(dialog, "Add automation").click());
   await flush();
   expect(client.calls.some((call) => call[0] === "createEventSource")).toBe(true);
   expect(createdTask(client)).toBeUndefined();
@@ -2983,7 +2983,7 @@ test("a schedule trigger asks for no repository: its runs open the agent's", asy
   // An outcome shows only what it needs: no note, no chat choice.
   expect(dialog.querySelector("textarea")).toBeNull();
   expect(dialog.textContent).not.toContain("Existing chat");
-  await act(async () => button(dialog, "Add trigger").click());
+  await act(async () => button(dialog, "Add automation").click());
   await flush();
   const request = createdTask(client)!;
   expect(request.schedule.type).toBe("calendar");
@@ -3042,7 +3042,7 @@ test("an agent with repositories: its GitHub trigger starts in them, or in some 
   // Narrowing offers only the agent's own.
   const offered = await chooseFrom(dialog, "The agent's repositories", "acme/docs");
   expect(offered).toEqual(["acme/api", "acme/docs"]);
-  await act(async () => button(dialog, "Add trigger").click());
+  await act(async () => button(dialog, "Add automation").click());
   await flush();
   expect(createdTask(client)!.events.triggers[0].conditions).toEqual([
     { field: "data.repository.full_name", op: "equals", value: "acme/docs" },
@@ -3064,7 +3064,7 @@ test("an issue-label outcome asks only for the label and confirms who can start 
   expect(confirmation).toContain("Anyone who can label issues there can start it.");
   expect(confirmation).toContain("uses your GitHub access");
   expect(dialog.textContent).not.toContain("issues.labeled");
-  await act(async () => button(dialog, "Add trigger").click());
+  await act(async () => button(dialog, "Add automation").click());
   await flush();
   const trigger = createdTask(client)!.events.triggers[0];
   expect(trigger.eventTypes).toEqual(["issues.labeled"]);
@@ -3129,7 +3129,7 @@ test("each trigger row says whose access it runs as and when it last ran; only i
   expect(client.calls).toContainEqual(["deleteScheduledTask", WORKSPACE_ID, "task-mine"]);
 });
 
-test("someone who may not add automations sees triggers but no switch to change, remove or Add trigger", async () => {
+test("someone who may not add automations sees triggers but no switch to change, remove or Add automation", async () => {
   const agent = makeAgent({ name: "Triage" });
   const task = {
     id: "task-mine",
@@ -3167,7 +3167,7 @@ test("someone who may not add automations sees triggers but no switch to change,
   expect(row.querySelector("[aria-label^='Remove ']")).toBeNull();
   expect(
     [...container.querySelectorAll("button")].some(
-      (b) => b.getAttribute("aria-label") === "Add trigger",
+      (b) => b.getAttribute("aria-label") === "Add automation",
     ),
   ).toBe(false);
 });

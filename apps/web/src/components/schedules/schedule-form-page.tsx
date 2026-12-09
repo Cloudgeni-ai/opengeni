@@ -140,12 +140,12 @@ export type ScheduleFormMode =
       agentCommonTrigger?: CommonAgentTrigger["key"] | undefined;
       /** Cancel and Save go back to the agent's page (its "Starts when"). */
       returnTo?: "agent";
-      /** What Add trigger had when it opened this form: its note, chat choice and repositories. */
+      /** What Add automation had when it opened this form: its note, chat choice and repositories. */
       agentTriggerStart?: AgentTriggerStart;
     }
   | { kind: "edit"; scheduleId: string };
 
-/** Add trigger's note, chat choice and chosen repositories, carried into the full form. */
+/** Add automation's note, chat choice and chosen repositories, carried into the full form. */
 export type AgentTriggerStart = {
   note?: string | undefined;
   chat?:
@@ -217,7 +217,7 @@ type SavedTemplate =
 
 /**
  * The agent whose page Cancel and Save go back to: a new automation opened
- * from an agent's page ("Open full form" on Add trigger) returns there.
+ * from an agent's page ("Open full form" on Add automation) returns there.
  */
 export function scheduleFormReturnAgent(mode: ScheduleFormMode): string | undefined {
   return mode.kind === "create" && mode.returnTo === "agent" ? mode.agentId : undefined;
@@ -653,7 +653,7 @@ function AgentScheduleForm({
   const [initial] = useState<ScheduleDraft>(() => {
     const base = initialDraft();
     // An agent's trigger starts a new chat with the agent on every run,
-    // unless Add trigger chose another chat; its note is the message.
+    // unless Add automation chose another chat; its note is the message.
     const start = mode.kind === "create" ? mode.agentTriggerStart : undefined;
     const note = start?.note?.trim();
     return agent
@@ -824,7 +824,7 @@ function AgentScheduleForm({
       return events === current.events ? current : { ...current, events };
     });
   }, [formSources]);
-  // Opened from Add trigger with repositories chosen: each GitHub trigger
+  // Opened from Add automation with repositories chosen: each GitHub trigger
   // starts narrowed to them, when it comes onto GitHub. The condition shows
   // on the trigger, and removing it there covers every repository. Changing
   // the trigger's source clears its conditions, so on another GitHub source,

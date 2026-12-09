@@ -334,7 +334,7 @@ function AgentEnable({
       ? "This ready-made agent isn't offered here."
       : // Without its triggers, Turn on could add a second one.
         triggersUnknown
-        ? "Couldn't check its triggers."
+        ? "Couldn't check its automations."
         : turnOnBlocker({
             readiness,
             canAdd,
@@ -477,7 +477,7 @@ function AgentEnable({
     ...(suggestion
       ? [
           {
-            label: "Trigger",
+            label: "Automation",
             description: `${suggestion.name}. ${
               data?.trigger.kind === "paused" ? data.trigger.runsAs : "Runs as you"
             }.`,
@@ -507,7 +507,7 @@ function AgentEnable({
           (data?.readinessFailed
             ? "Couldn't check its connections."
             : triggersUnknown
-              ? "Couldn't check its triggers."
+              ? "Couldn't check its automations."
               : null)
         }
         onRetry={reload}

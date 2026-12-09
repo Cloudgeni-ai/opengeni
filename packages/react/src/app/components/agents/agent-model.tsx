@@ -133,7 +133,7 @@ export function AgentModel({
       description={
         dropped
           ? AGENT_MODEL_UNAVAILABLE
-          : "For its chats and triggers, unless one chooses another."
+          : "For its chats and automations, unless one chooses another."
       }
       actionWidth="select"
       action={

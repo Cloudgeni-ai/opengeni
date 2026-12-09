@@ -2,7 +2,7 @@
  * An agent's triggers in words (docs/agents.md, When it works): each trigger
  * as one readable sentence ("When an issue in acme/api gets the label bug"),
  * whose access it runs with ("Runs as you"), who may switch or remove it, and
- * the outcome-first choices of Add trigger with the sentence that confirms
+ * the outcome-first choices of Add automation with the sentence that confirms
  * one. Raw event names stay in the details (`agentTriggerDetails`). Pure.
  */
 import type {
@@ -332,7 +332,7 @@ export function agentTriggerAccess(
 }
 
 /* ----------------------------------------------------------------------------
-   Add trigger: outcomes first.
+   Add automation: outcomes first.
    -------------------------------------------------------------------------- */
 
 export const AGENT_TRIGGER_OUTCOMES = [

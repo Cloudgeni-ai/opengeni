@@ -434,7 +434,7 @@ agent (delegation) still inherits its calling turn's model and level, as
 before.
 
 The agent's Settings page has a **Model** section: its title, "For its
-chats and triggers, unless one chooses another." under it and the model
+chats and automations, unless one chooses another." under it and the model
 choice beside it (no "Model" row repeating the title), then a Reasoning row.
 The model choice lists "Workspace default" first. Reasoning lists the levels of the agent's model,
 or of the workspace default model when it has none, with that model's or the
@@ -691,7 +691,10 @@ whole.
   storm guard or a known blocker, then the oldest), and one left with none of
   the delivery's events records a skipped run with reason
   `duplicate_agent_run`, once per streak. The page lists the automations with
-  an on/off switch (pause/resume) and remove. **Add trigger** opens a small
+  an on/off switch (pause/resume) and remove. The agent pages, form and
+  Enable flow call them automations, the Automations page's word; "trigger"
+  stays in code names and for a GitHub event inside an automation.
+  **Add automation** opens a small
   dialog on the page (`agent-trigger-dialog.tsx`, the picker in
   `agent-trigger-picker.tsx`, pure parts in `agent-trigger-model.ts`). Its
   picker is built from the source catalog the Add a source page uses
@@ -976,7 +979,7 @@ a ready-made app (`?app=<key>`) or a Get started setup (`get-started?setup=<key>
    until the required connections are on, and off when its triggers can't be
    read (so it never adds a second one). It adds the agent if needed, turns
    on the trigger (a one-click suggestion at once, a paused one resumed,
-   anything else through the agent page's Add trigger dialog), then starts an
+   anything else through the agent page's Add automation dialog), then starts an
    ordinary chat with the agent's `setup.firstMessage` so it introduces
    itself (only for a new trigger, not a resumed one). The page ends with
    **Open chat** and one suggested first job
@@ -1151,7 +1154,7 @@ templates** and the Slack agents list; `/bot-templates` redirects there.
   `worksWellWith` props of `AgentPage` are accepted and unused.
 - Agent pages use one look per action: an icon button with a tooltip and
   an accessible label, no words beside the icon (`IconButton`,
-  `ui/icon-button.tsx`). Add trigger and Add rule are a plus, Export a
+  `ui/icon-button.tsx`). Add automation and Add rule are a plus, Export a
   download, Edit agent and editing a Memory entry a pencil, and removing a
   trigger, Memory entry or repository a trash can.
 - Form: icon, name, what it helps with, Instructions, **Remember across
