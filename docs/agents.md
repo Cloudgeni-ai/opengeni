@@ -707,7 +707,9 @@ whole.
   storm guard or a known blocker, then the oldest), and one left with none of
   the delivery's events records a skipped run with reason
   `duplicate_agent_run`, once per streak. The page lists the automations with
-  an on/off switch (pause/resume) and remove. **Add trigger** opens a small
+  an on/off switch (pause/resume) and remove, then the ready-made ones not
+  added yet, in one flat list on the page (no box, no "Suggested" label), the
+  ones that are on first. **Add trigger** opens a small
   dialog on the page (`agent-trigger-dialog.tsx`, the picker in
   `agent-trigger-picker.tsx`, pure parts in `agent-trigger-model.ts`). Its
   picker is built from the source catalog the Add a source page uses
@@ -883,13 +885,13 @@ the ones not added here yet under the workspace's agents, as **Ready-made**
 agent** offers the same. A new ready-made agent
 is one more content file; the only product code that names any of them is the
 guided setups on the Get started page ([Guided setups](#guided-setups)). Suggested triggers are
-never created on add: the agent page offers each with **Set up**, which
-opens the same dialog filled in from the suggestion (its events,
+never created on add: the agent page lists each, off, with a switch;
+switching one on opens the same dialog filled in from the suggestion (its events,
 conditions, note and name) so the person only picks the source and, for
 GitHub, the repositories, then saves; a GitHub, Slack or This workspace source
 it lacks is added on save. Its **Open full form** opens the automation form
 at the suggestion (`?agent=<id>&agentTrigger=<n>&returnTo=agent`). A
-suggestion marked `oneClick` needs no choices and shows **Add** instead: it
+suggestion marked `oneClick` needs no choices: switching it on
 saves at once on the person's GitHub source (added first when GitHub is
 connected), or opens the same dialog when anything else is missing. PR
 reviewer's **Review when mentioned on a PR** is one: it listens for

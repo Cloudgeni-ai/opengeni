@@ -15,7 +15,6 @@ import { inAppClick } from "../../../ui/in-app-click";
 import { RelativeTime } from "../../../ui/relative-time";
 import { Section } from "../../../ui/section";
 import { IconButton } from "../../../ui/icon-button";
-import { RowButton } from "../../../ui/page-actions";
 import { SettingRow, SettingRowSkeleton } from "../../../ui/setting-row";
 import { Switch } from "../../../ui/switch";
 import { Textarea } from "../../../ui/textarea";
@@ -141,6 +140,15 @@ function useEventDescriptions(workspaceId: string, sourceIds: readonly string[])
     };
   }, [client, key, workspaceId]);
   return (sourceId: string, eventType: string) => described.get(`${sourceId} ${eventType}`);
+}
+
+/** The agent's automations with the ones that are on first, otherwise in order. */
+function onFirst<T extends { status: string }>(tasks: readonly T[] | null): T[] {
+  if (!tasks) return [];
+  return [
+    ...tasks.filter((task) => task.status === "active"),
+    ...tasks.filter((task) => task.status !== "active"),
+  ];
 }
 
 /**
@@ -313,7 +321,10 @@ export function AgentWhenItWorks({
     <>
       <Section
         title="When it works"
-        variant="group"
+        // One flat list on the page, never in a box: its automations and the
+        // ready-made ones alike, a switch each, the ones that are on first.
+        variant="open"
+        divided
         // The page body's rhythm (DetailSection's py-8), so the heading and Add
         // trigger keep clear of the header above and Recent work below.
         className="py-8"
@@ -338,7 +349,7 @@ export function AgentWhenItWorks({
             description={`Runs as the person who mentions it · ${slackAgentCallText(agent.name)}`}
           />
         ) : null}
-        {tasks?.map((task) => {
+        {onFirst(tasks).map((task) => {
           const shape = agentTriggerShapeOfTask(task, sources);
           const sentence = agentTriggerSentence(t, shape, {
             agentName: agent.name,
@@ -400,6 +411,8 @@ export function AgentWhenItWorks({
             />
           );
         })}
+        {/* Ready-made ones follow, off, in the same rows: switching one on adds
+            it, or opens its setup when it needs a choice first. */}
         {canAdd
           ? offers.map((offer) => (
               <SettingRow
@@ -409,22 +422,20 @@ export function AgentWhenItWorks({
                 label={offer.suggestion.name}
                 description={
                   // A ready-made agent's own mention trigger gets the hint too.
-                  suggestionMentionHint(offer.suggestion, productName, githubMention) ?? "Suggested"
+                  suggestionMentionHint(offer.suggestion, productName, githubMention) ?? undefined
                 }
                 control={
-                  offer.suggestion.oneClick ? (
-                    <Switch
-                      aria-label={`${offer.suggestion.name} on`}
-                      checked={false}
-                      pending={busy === offer.key}
-                      disabled={busy !== null && busy !== offer.key}
-                      onCheckedChange={(on) => {
-                        if (on) void addNow(offer);
-                      }}
-                    />
-                  ) : (
-                    <RowButton onClick={() => setAdding({ offer })}>Set up</RowButton>
-                  )
+                  <Switch
+                    aria-label={`${offer.suggestion.name} on`}
+                    checked={false}
+                    pending={busy === offer.key}
+                    disabled={busy !== null && busy !== offer.key}
+                    onCheckedChange={(on) => {
+                      if (!on) return;
+                      if (offer.suggestion.oneClick) void addNow(offer);
+                      else setAdding({ offer });
+                    }}
+                  />
                 }
               />
             ))
