@@ -78,9 +78,7 @@ describe("billing inbox state", () => {
     store.patchItems((items) => [...items]);
     expect(store.snapshot.data).toEqual(response());
     expect(railRows(store.snapshot.data)).toBe(1);
-    expect(
-      railRows({ ...response(), billingNotifications: [{ ...notice, read: true }] }),
-    ).toBe(0);
+    expect(railRows({ ...response(), billingNotifications: [{ ...notice, read: true }] })).toBe(0);
     expect(railRows({ items: [], unreadCount: 0, needsYouCount: 0 })).toBe(0);
     const reply = {
       id: "chat-reply",

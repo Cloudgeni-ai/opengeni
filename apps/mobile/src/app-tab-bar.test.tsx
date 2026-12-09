@@ -1,0 +1,93 @@
+import { expect, mock, test } from "bun:test";
+import type { InboxEntry } from "@opengeni/sdk";
+import * as React from "../../../packages/react/node_modules/react";
+import * as JsxDevRuntime from "../../../packages/react/node_modules/react/jsx-dev-runtime";
+import * as JsxRuntime from "../../../packages/react/node_modules/react/jsx-runtime";
+import { registerDom, renderComponent } from "../../../packages/react/test/render-hook";
+
+/*
+ * The tab bar's Inbox shows a number for what waits on the person and a dot,
+ * with no number, for unread updates only.
+ */
+mock.module("react", () => React);
+mock.module("react/jsx-dev-runtime", () => JsxDevRuntime);
+mock.module("react/jsx-runtime", () => JsxRuntime);
+type Style = { width?: number; backgroundColor?: string };
+mock.module("react-native", () => ({
+  AppState: { currentState: "active", addEventListener: () => ({ remove: () => {} }) },
+  Platform: { OS: "ios" },
+  StyleSheet: { hairlineWidth: 1 },
+  Pressable: ({ accessibilityLabel, children }: { accessibilityLabel: string; children: never }) =>
+    React.createElement("button", { "aria-label": accessibilityLabel }, children),
+  Text: ({ children }: { children: never }) => React.createElement("span", null, children),
+  View: ({ style, children }: { style?: Style; children?: never }) =>
+    React.createElement(
+      "div",
+      { "data-dot": style?.width === 8 ? style.backgroundColor : undefined },
+      children,
+    ),
+}));
+const { nativeInboxAttentionCount, nativeInboxHasUpdates } =
+  await import("../../../packages/react-native/src/timeline/inbox-state");
+mock.module("@opengeni/react-native/timeline", () => ({
+  BAR_MAX_FONT_SCALE: 1.2,
+  fontStyle: () => ({}),
+  Icon: () => null,
+  nativeInboxAttentionCount,
+  nativeInboxHasUpdates,
+  useNativeTimelineTheme: () => ({
+    scheme: "light",
+    colors: { danger: "danger", "status-waiting": "waiting" },
+  }),
+}));
+mock.module("expo-haptics", () => ({ selectionAsync: async () => {} }));
+mock.module("expo-router", () => ({ router: {}, useFocusEffect: () => {} }));
+mock.module("react-native-gesture-handler", () => ({ GestureDetector: () => null }));
+mock.module("react-native-safe-area-context", () => ({
+  useSafeAreaInsets: () => ({ bottom: 0 }),
+}));
+let items: InboxEntry[] = [];
+mock.module("@/inbox-store", () => ({
+  useAppInbox: () => ({ data: { items, notices: [] }, refresh: async () => {} }),
+}));
+mock.module("@/meetings", () => ({ isCapturing: () => false, useMeetingRecorder: () => null }));
+mock.module("@/navigation", () => ({ dismissToHome: () => {} }));
+mock.module("@/sessions-drawer", () => ({
+  drawerEdgeSwipe: () => null,
+  openSessionsDrawer: () => {},
+}));
+mock.module("@/use-sidebar-layout", () => ({ useSidebarHiddenEntries: () => [] }));
+const { AppTabBar } = await import("./app-tab-bar");
+registerDom();
+
+const entry = (id: string, kind: InboxEntry["kind"], unread: boolean) =>
+  ({ id, kind, sourceKey: id, unread, snoozedUntil: null, status: "open" }) as InboxEntry;
+
+test("Inbox shows a number for what waits on the person and a dot for unread updates", async () => {
+  const notes = [entry("note-1", "notification", true), entry("note-2", "notification", true)];
+  items = [entry("question", "question", false), ...notes];
+  const tree = () => React.createElement(AppTabBar, { current: "chats" });
+  const view = await renderComponent(tree());
+  const inbox = () => view.container.querySelector('button[aria-label^="Inbox"]')!;
+  try {
+    // A read question and two unread notes: 1, not 3, and no dot.
+    expect(inbox().getAttribute("aria-label")).toBe("Inbox, 1 waiting");
+    expect(inbox().textContent).toContain("1");
+    expect(inbox().querySelector("[data-dot]")).toBeNull();
+
+    // Only unread notes: a dot and no number.
+    items = notes;
+    await view.rerender(tree());
+    expect(inbox().getAttribute("aria-label")).toBe("Inbox, unread updates");
+    expect(inbox().querySelector("[data-dot]")?.getAttribute("data-dot")).toBe("waiting");
+    expect(inbox().textContent).toBe("Inbox");
+
+    // Nothing unread: neither.
+    items = notes.map((note) => ({ ...note, unread: false }));
+    await view.rerender(tree());
+    expect(inbox().getAttribute("aria-label")).toBe("Inbox");
+    expect(inbox().querySelector("[data-dot]")).toBeNull();
+  } finally {
+    await view.unmount();
+  }
+});

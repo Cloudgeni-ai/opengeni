@@ -3,7 +3,11 @@ import type { ReactNode } from "react";
 import type { InboxItem, ListInboxResponse } from "@opengeni/sdk";
 import { AppContext, type AppContextValue } from "@opengeni/react/app/app-context";
 import { inboxStoreFor } from "@opengeni/react/app/lib/inbox";
-import { actRun, registerDom, renderComponent } from "../../../../../packages/react/test/render-hook";
+import {
+  actRun,
+  registerDom,
+  renderComponent,
+} from "../../../../../packages/react/test/render-hook";
 
 /*
  * The rail's Inbox number counts only what waits on the person, read or not;
@@ -103,10 +107,12 @@ test("the number counts what waits on the person; unread updates are a dot", asy
     expect(link().getAttribute("aria-label")).toBe("Inbox, 1 waiting");
 
     // Answered: nothing waits and nothing is unread.
-    items = items.filter((entry) => entry.kind !== "question").map((entry) => ({
-      ...entry,
-      unread: false,
-    }));
+    items = items
+      .filter((entry) => entry.kind !== "question")
+      .map((entry) => ({
+        ...entry,
+        unread: false,
+      }));
     await actRun(() => inboxStoreFor(context).refresh());
     expect(link().getAttribute("aria-label")).toBe("Inbox");
     expect(badge()).toBeUndefined();

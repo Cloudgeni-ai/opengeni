@@ -41260,6 +41260,7 @@
       "inboxBadgeCount": "value",
       "InboxEntry": "type",
       "inboxEntryNeedsYou": "value",
+      "inboxHasUpdates": "value",
       "InboxItem": "type",
       "InboxItemChoice": "type",
       "InboxItemFact": "type",
@@ -43267,6 +43268,7 @@
       "InboxAttention": "type",
       "inboxBadgeCount": "value",
       "inboxEntryNeedsYou": "value",
+      "inboxHasUpdates": "value",
       "inboxResponseAttention": "value"
     },
     "@opengeni/sdk/insights-usage": {
