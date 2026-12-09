@@ -792,14 +792,16 @@ export function createModelHistoryAttachmentProjector(
     MAX_RETAINED_MODEL_ATTACHMENT_BYTES,
     pastedBudget * PASTED_TEXT_HISTORY_BUDGETS,
   );
-  // References the history budget left out this turn, by their message (its
-  // content, which carries when it was sent, survives the copies history
-  // projection makes), their place in it and their file. A part of that
+  // The history budget's decision for each reference this turn, keyed by its
+  // message (its content, which carries when it was sent, survives the copies
+  // history projection makes), its place in it and its file. A part of that
   // history (compaction measuring one message, a prefix or the kept tail)
-  // leaves them out too, without reading them, even when a newer reference to
-  // the same file is shown. A reference identical to one shown newer in the
-  // same projection is never recorded, so a resent message keeps its paste.
+  // repeats the decision without reading anything new: left out stays out,
+  // even when a newer reference to the same file is shown, and shown stays
+  // shown. A message resent unchanged has the same key, so all its copies
+  // follow the newest one and every projection of them agrees.
   const pastedLeftOut = new Set<string>();
+  const pastedShown = new Set<string>();
   const messageKey = (item: Record<string, unknown>) =>
     createHash("sha256")
       .update(JSON.stringify([item.role ?? null, item.content ?? null]))
@@ -876,22 +878,22 @@ export function createModelHistoryAttachmentProjector(
     // Across the history, newest first, the text shown stays within
     // `pastedHistoryBudget`, each repeat counted; older pastes past it keep
     // their file receipt, so newer pastes can push older ones out. The newest
-    // message's pastes always fit, as one message budget is less.
+    // message's pastes always fit, as one message budget is less. Copies of a
+    // message resent unchanged are shown with its newest copy.
     const pastedToShow = new Map<string, FileAsset>();
-    const shownReferences = new Set<string>();
     let historyBytes = 0;
     for (const { key, reference, file } of [...pastedFits].reverse()) {
       if (pastedLeftOut.has(reference)) {
         pastedTooLong.add(key);
         continue;
       }
-      if (historyBytes + file.sizeBytes > pastedHistoryBudget) {
+      if (!pastedShown.has(reference) && historyBytes + file.sizeBytes > pastedHistoryBudget) {
         pastedTooLong.add(key);
-        if (!shownReferences.has(reference)) pastedLeftOut.add(reference);
+        pastedLeftOut.add(reference);
         continue;
       }
       historyBytes += file.sizeBytes;
-      shownReferences.add(reference);
+      pastedShown.add(reference);
       pastedToShow.set(file.id, file);
     }
 

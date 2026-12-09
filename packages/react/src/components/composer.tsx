@@ -1862,12 +1862,14 @@ export function ModelPicker({
   codexOnly,
 }: ComposerModelPickerProps) {
   const controller = useComposerController();
+  // Empty catalog rows (still loading) fall back to `models`, as the select did.
+  const catalogRows = rows?.length ? rows : undefined;
   return (
     <ModelPolicyPicker
       models={models}
-      rows={rows}
+      rows={catalogRows}
       // Without a value, show the first model, as the select it replaces did.
-      model={value ?? rows?.find((row) => row.selectable)?.id ?? models?.[0]?.id ?? ""}
+      model={value ?? catalogRows?.find((row) => row.selectable)?.id ?? models?.[0]?.id ?? ""}
       effort="medium"
       latencyMode="standard"
       allowLatencyMode={false}

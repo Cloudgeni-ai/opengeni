@@ -7,6 +7,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { act } from "react";
 import type { ClientModel } from "@opengeni/sdk";
 import { createRoot, type Root } from "react-dom/client";
+import * as Composer from "../src/composer";
 import { ChatComposer } from "../src/components/chat-composer";
 import { ModelPicker } from "../src/components/model-picker";
 import type { ComposerState } from "../src/hooks/use-composer";
@@ -278,5 +279,23 @@ describe("ChatComposer model picker", () => {
     const button = trigger(container)!;
     expect(button.disabled).toBe(true);
     expect(button.getAttribute("aria-description")).toBe("GLM 5.2");
+  });
+
+  test("empty catalog rows fall back to the models list, as the select did", async () => {
+    function Host() {
+      const controller = Composer.useChatComposerController({ delivery: makeComposer() });
+      return (
+        <Composer.Root controller={controller}>
+          <Composer.ModelPicker
+            models={MODELS}
+            rows={[]}
+            value="accounts/fireworks/models/glm-5p2"
+          />
+        </Composer.Root>
+      );
+    }
+    const container = await mount(<Host />);
+    // The models list names it; without a row it would show the raw id.
+    expect(trigger(container)!.getAttribute("aria-description")).toBe("GLM 5.2");
   });
 });

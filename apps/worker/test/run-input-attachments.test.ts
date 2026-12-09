@@ -1903,7 +1903,7 @@ describe("pasted text", () => {
     expect(reads).toBe(1);
   });
 
-  test("an older message reading the same as the newest never pushes the newest paste out on a later call", async () => {
+  test("a message reading the same as an older one keeps its paste, and every projection agrees", async () => {
     const pastes = Array.from({ length: 6 }, (_, at) => ({
       ...pasted,
       id: `00000000-0000-4000-8000-0000000007${String(at).padStart(2, "0")}`,
@@ -1926,6 +1926,19 @@ describe("pasted text", () => {
       const second = await projector(history);
       expect(partTexts(first[5]!).at(-1)).toEndWith("[End of pasted text]");
       expect(second.map((item) => JSON.stringify(item))).toEqual(
+        first.map((item) => JSON.stringify(item)),
+      );
+      // Compaction measuring one message, a prefix, then the full send again.
+      for (const [at, item] of history.entries()) {
+        const alone = await projector([item]);
+        expect(JSON.stringify(alone[0])).toBe(JSON.stringify(first[at]));
+      }
+      const prefix = await projector(history.slice(0, 5));
+      expect(prefix.map((item) => JSON.stringify(item))).toEqual(
+        first.slice(0, 5).map((item) => JSON.stringify(item)),
+      );
+      const again = await projector(history);
+      expect(again.map((item) => JSON.stringify(item))).toEqual(
         first.map((item) => JSON.stringify(item)),
       );
     }
