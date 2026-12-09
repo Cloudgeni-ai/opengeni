@@ -15,7 +15,6 @@ import { scheduledTaskSessionTitle } from "./scheduled-task-title";
 export { scheduledTaskSessionTitle } from "./scheduled-task-title";
 import { PERSONAL_GITHUB_CONNECTION_SURFACE_ID } from "@opengeni/contracts/personal-github";
 import {
-  agentRepositoriesFrom,
   AUTOMATIC_SESSION_TITLE_FALLBACK,
   DEFAULT_FIRST_PARTY_MCP_PERMISSIONS,
   FIRST_PARTY_MCP_TOOL_CAPABILITIES,
@@ -175,6 +174,7 @@ import {
 import {
   attachScheduledEventRepositories,
   attachesEventRepositories,
+  continuedAgentChatRepositoryResources,
   eventRepositoryLookup,
   scheduledEventRepositoryResources,
   sessionResourcesMatchEventRun,
@@ -1648,6 +1648,9 @@ export function createScheduledTaskActivities(services: () => Promise<ControlAct
             eventRepositoryLookup(settings),
           )
         : [];
+      // A run that continues a chat of the agent opens the agent's
+      // repositories it lacks, read now like the event's.
+      const agentRepositoryResources = await continuedAgentChatRepositoryResources(db, task);
       const executeDispatch = async (dispatchDb: Database, deferPublications: boolean) => {
         const admittedRunId = crypto.randomUUID();
         const generatedFirstPartyAdditions = [
@@ -2106,6 +2109,22 @@ export function createScheduledTaskActivities(services: () => Promise<ControlAct
                   "scheduled alert occurrence Opengeni Slack bot binding does not match its canonical session",
                 );
               }
+              if (session.agentId === task.agentConfig.agentId) {
+                const attached = await attachScheduledEventRepositories(
+                  { db: dispatchDb, bus },
+                  {
+                    workspaceId: task.workspaceId,
+                    runId: run.id,
+                    sessionId: session.id,
+                    deferPublication: deferPublications,
+                    resources: agentRepositoryResources,
+                  },
+                );
+                if (attached.session) session = attached.session;
+                if (deferPublications && attached.events.length > 0) {
+                  deferredEvents.push({ sessionId: session.id, events: attached.events });
+                }
+              }
             }
             // An agent's GitHub event run checks out the repositories its
             // events are about, offered by the workspace's GitHub App
@@ -2421,6 +2440,31 @@ export function createScheduledTaskActivities(services: () => Promise<ControlAct
             // Slack routing remains bound to the reusable chat; execution
             // attachments come from its accepted target snapshot.
             assertReusableSessionBindingMatches(session, task);
+            // A chat of the agent opens the agent's repositories it lacks.
+            if (session.agentId === task.agentConfig.agentId) {
+              const attached = await attachScheduledEventRepositories(
+                { db: dispatchDb, bus },
+                {
+                  workspaceId: task.workspaceId,
+                  runId: run.id,
+                  sessionId: session.id,
+                  deferPublication: deferPublications,
+                  resources: agentRepositoryResources,
+                },
+              );
+              if (attached.events.length > 0) {
+                if (deferPublications) {
+                  deferredEvents.push({ sessionId: session.id, events: attached.events });
+                } else {
+                  await publishDurableSessionEvents(
+                    bus,
+                    task.workspaceId,
+                    session.id,
+                    attached.events,
+                  );
+                }
+              }
+            }
             const bundled = await addSessionSystemUpdateWithSourceMutation(
               dispatchDb,
               {
@@ -3317,20 +3361,6 @@ async function recoverBoundScheduledTaskDispatch(input: {
         ).map((repository) => repository.id)
       : [],
   );
-  // Every chat of an agent also opens the agent's own repositories.
-  const recoveredAgentRepositoryIds = new Set<number>(
-    task.agentConfig.agentId
-      ? agentRepositoriesFrom(
-          (
-            await getAgent(
-              input.db,
-              { accountId: task.accountId, workspaceId: task.workspaceId },
-              task.agentConfig.agentId,
-            )
-          )?.repositories ?? [],
-        ).map((repository) => repository.githubRepositoryId)
-      : [],
-  );
   let session: Awaited<ReturnType<typeof createSession>>;
   if (input.run.sessionId) {
     session = await requireSession(input.db, task.workspaceId, input.run.sessionId);
@@ -3627,7 +3657,7 @@ async function recoverBoundScheduledTaskDispatch(input: {
         sessionResources: session.resources,
         taskResources: task.agentConfig.resources,
         eventRepositoryIds: recoveredEventRepositoryIds,
-        agentRepositoryIds: recoveredAgentRepositoryIds,
+        agentRun: Boolean(task.agentConfig.agentId),
       }) ||
       stableJson(session.tools) !== stableJson(input.acceptedExecution.resolvedTools) ||
       stableJson(session.firstPartyMcpTools) !==

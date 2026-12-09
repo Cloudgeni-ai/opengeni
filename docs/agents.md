@@ -475,10 +475,11 @@ agent needs Only me chats enabled in the organization to be used.
 An agent can have GitHub repositories of its own (`agents.repositories`,
 migration 1949, a jsonb list defaulting to empty, so the column add is
 rolling-safe and old agents have none). They are chosen once on the agent,
-and every chat of the agent opens all of them: chats people start with it,
-scheduled and event runs of its triggers, Slack chats and delegated chats. A
-job that spans several repositories needs one trigger, not one per
-repository.
+and every new chat of the agent opens all of them: chats people start with
+it, scheduled and event runs of its triggers, Slack chats and delegated
+chats. A run that continues a chat of the agent (one chat for the trigger, or
+an existing chat) attaches the ones the chat lacks before its turn. A job
+that spans several repositories needs one trigger, not one per repository.
 
 - API: `repositories` on create, template add and `PATCH /agents/:id` (which
   replaces the list) takes `{ githubRepositoryId, githubInstallationId }`
@@ -491,6 +492,14 @@ repository.
   already has is kept as stored even when the connection no longer lists it,
   so an unrelated change never fails on it. Otherwise the save is refused
   (422) naming the missing ones (`apps/api/src/agent-repositories.ts`).
+  Whenever a save reads the connection (it adds a repository), every
+  repository the connection lists is rewritten with GitHub's current name and
+  default branch, so a renamed one catches up. Adding a repository needs
+  `github:use`, as the repository picker does (403); keeping or removing one
+  doesn't. A GitHub outage while reading the connection answers 502, and an
+  installation GitHub no longer grants 409, as the repository list does. The
+  web app sends `repositories` on create only when some are chosen, so a new
+  client still creates agents on an older server.
 - Chats: when a chat is created bound to the agent, the agent's repositories
   are added after the chat's own resources in the same transaction
   (`agent-session-repositories.ts`), each as the repository picker binds one
@@ -498,31 +507,47 @@ repository.
   clone leaves the chat going). Only those the workspace's GitHub allowlist
   offers now through the installation saved with them are added, with the
   same installation authority check the attach uses. One the chat already has
-  (any ref), one a parent chat removed, and one whose folder another resource
-  uses are skipped. Someone can still remove one from a chat.
+  (any ref, or the same GitHub repository id under another name), one a
+  parent chat removed, and one whose folder another resource uses are
+  skipped. Someone can still remove one from a chat.
+- Continued chats: a scheduled or event run that continues a chat of the
+  agent attaches the agent's repositories the chat lacks before its turn,
+  as the scheduler (`continuedAgentChatRepositoryResources`,
+  `attachScheduledEventRepositories`): the allowlist is checked again, one a
+  person removed from the chat stays removed, and one the chat has under
+  another name is not added twice. Messages in an ongoing chat (a Slack
+  thread, say) don't add any; a new chat does.
 - GitHub triggers: a GitHub trigger of an agent with repositories that names
   no repositories itself (no `equals`, `in` or `contains` condition on
   `data.repository.full_name`) starts only for events about one of them, by
   GitHub repository id (`agent-trigger-repositories.ts`, in
   `queueMatchingEvents`); an event about no repository is never held back. A
   trigger that names its own keeps them, and an agent without repositories
-  starts in every repository, as before. The event's own repository is still
-  checked out as above.
+  starts in every repository, as before. A trigger with only a `not_in`
+  condition (an older release's exclusions) keeps it and is also held to the
+  agent's repositories. The event's own repository is still checked out as
+  above, and is skipped when the chat already has it under another name.
 - Schedules ask for no repository; the run's chat opens the agent's. The
-  worker's recovery check accepts a run chat that also holds the agent's
-  repositories (`sessionResourcesMatchEventRun`).
+  worker's recovery check accepts, for an agent's run, any repository
+  attached the agent's way (optional, GitHub App bound, default folder), since
+  the agent's list may change between creating the chat and recovering it
+  (`sessionResourcesMatchEventRun`).
 - Older data: nothing is migrated. A schedule saved with a repository keeps
-  opening it (plus the agent's), and a trigger narrowed with `equals`, `in`
-  or `not_in` keeps its condition; an agent without repositories behaves
-  exactly as before.
+  opening it (plus the agent's), and a trigger narrowed with `equals`, `in`,
+  `contains` or `not_in` keeps its condition; an agent without repositories
+  behaves exactly as before.
 
 In the app, the agent page's **Repositories** section (`agent-repositories.tsx`,
 after Starts when) lists them, one row each with a remove button, and an add
 picker over the repositories the workspace's GitHub shares; each change saves
 at once. It shows when the agent has repositories, or when the viewer may edit
 it, GitHub shares some and it is either made from scratch or a ready-made one
-whose template sets `setup.repository`. The agent form has the same picker
-(before Starts when), and Enable has a **Repositories** row.
+whose template sets `setup.repository`. When the template's repository is
+`required` and the agent has none (added from its preview page or
+Capabilities rather than Enable), the section reads "Choose at least one: it
+needs a repository to work on."; Enable itself won't finish without one. The
+agent form has the same picker (before Starts when), and Enable has a
+**Repositories** row.
 
 ### Memory
 
@@ -1152,7 +1177,9 @@ templates** and the Slack agents list; `/bot-templates` redirects there.
 - Agent chats show the agent's icon and name beside the title and a source
   line such as "Started in Slack by Kari". **Make this an agent** in the chat
   header's ⋯ menu opens a new agent prefilled from the chat's name, icon,
-  description, instructions and its GitHub repositories.
+  description, instructions and its GitHub repositories: those the
+  workspace's GitHub still shares, up to 10, with a note under Repositories
+  saying how many were left out.
 
 ## Release plan
 

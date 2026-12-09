@@ -7,8 +7,9 @@
  * effort (`optional`), so one GitHub can no longer clone leaves the chat
  * going. Only repositories the workspace's GitHub allowlist offers now, through
  * the installation saved with them, are attached (`allowed`). A repository the
- * chat already has (any ref), one a parent chat removed, and one whose folder
- * another resource already uses are left as they are.
+ * chat already has (any ref, or the same GitHub repository under another
+ * name), one a parent chat removed, and one whose folder another resource
+ * already uses are left as they are.
  */
 import {
   agentRepositoriesFrom,
@@ -58,6 +59,20 @@ export function agentRepositoriesToAttach(stored: readonly unknown[]): AgentRepo
   });
 }
 
+/** Whether these resources already hold this GitHub repository, under any name. */
+export function resourcesIncludeGitHubRepositoryId(
+  resources: readonly unknown[],
+  githubRepositoryId: number,
+): boolean {
+  return resources.some(
+    (resource) =>
+      Boolean(resource) &&
+      typeof resource === "object" &&
+      (resource as Partial<RepositoryResourceRef>).kind === "repository" &&
+      (resource as Partial<RepositoryResourceRef>).githubRepositoryId === githubRepositoryId,
+  );
+}
+
 /** The chat's resources with the agent's allowed repositories added after them. */
 export function withAgentRepositoryResources(
   resources: readonly ResourceRef[],
@@ -73,6 +88,7 @@ export function withAgentRepositoryResources(
     if (!allowed.has(agentRepositoryAllowKey(repository))) continue;
     const resource = agentRepositoryResource(repository);
     if (resourcesIncludeRepository(out, resource.uri)) continue;
+    if (resourcesIncludeGitHubRepositoryId(out, repository.githubRepositoryId)) continue;
     if (findSessionRemovedRepository(removed, resource.uri)) continue;
     const folder = resourceMountPathCollisionKey(resourceMountPath(resource));
     if (folders.has(folder)) continue;

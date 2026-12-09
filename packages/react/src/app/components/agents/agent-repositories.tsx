@@ -121,11 +121,14 @@ export function AgentRepositories({
   workspaceId,
   onSaved,
   onError,
+  required = false,
 }: {
   agent: Agent;
   workspaceId: string;
   onSaved: (agent: Agent) => void;
   onError: (error: unknown) => void;
+  /** Its ready-made template needs at least one repository to work on. */
+  required?: boolean | undefined;
 }) {
   const { client, githubRepos, githubCatalogReady } = useAppContext();
   const [saving, setSaving] = useState(false);
@@ -152,8 +155,10 @@ export function AgentRepositories({
       title="Repositories"
       description={
         repositories.length > 0
-          ? "Every chat and run opens these. GitHub triggers start only in them."
-          : "Choose what it works on. Every chat and run opens them."
+          ? "Every new chat and run opens these."
+          : required
+            ? "Choose at least one: it needs a repository to work on."
+            : "Choose what it works on. Every new chat and run opens them."
       }
       // A list: on the page, never in a box.
       variant="open"
@@ -263,15 +268,21 @@ export function AgentRepositoryPicker({
 export function AgentRepositoriesField({
   value,
   onChange,
+  note,
 }: {
   value: readonly AgentRepository[];
   onChange: (value: AgentRepository[]) => void;
+  /** Said instead of the usual hint, such as what was left out. */
+  note?: string | undefined;
 }) {
   return (
     <Field
       label="Repositories"
       optional
-      hint={value.length >= AGENT_REPOSITORIES_MAX ? FULL : "Every chat and run opens them."}
+      hint={
+        note ??
+        (value.length >= AGENT_REPOSITORIES_MAX ? FULL : "Every new chat and run opens them.")
+      }
     >
       <AgentRepositoryPicker value={value} onChange={onChange} />
     </Field>

@@ -6,7 +6,11 @@
  * A repository the agent already has is kept as it is, even when the GitHub
  * connection no longer lists it (it is skipped when a chat starts instead),
  * so an unrelated change to the list never fails on it. A new one must be in
- * the connection; the error names the ones that aren't.
+ * the connection; the error names the ones that aren't. Whenever the
+ * connection is read, every repository it lists takes GitHub's current name
+ * and default branch, so a renamed repository catches up on the next save.
+ *
+ * Adding a repository needs `github:use`, as the repository picker does.
  */
 import {
   agentRepositoriesFrom,
@@ -15,12 +19,18 @@ import {
 } from "@opengeni/contracts";
 import type { ApiRouteDeps } from "@opengeni/core";
 
-import { listWorkspaceGitHubRepositories } from "./github-access";
+import { githubRepositoryListRouteError, listWorkspaceGitHubRepositories } from "./github-access";
 import { ApiHttpError } from "./http/api-error";
 
 /** The workspace's GitHub repositories, as the save checks them. */
 export function workspaceRepositoryCatalog(deps: ApiRouteDeps, workspaceId: string) {
-  return () => listWorkspaceGitHubRepositories(deps, workspaceId);
+  return async () => {
+    try {
+      return await listWorkspaceGitHubRepositories(deps, workspaceId);
+    } catch (error) {
+      throw githubRepositoryListRouteError(error);
+    }
+  };
 }
 
 type CatalogRepository = Awaited<ReturnType<typeof listWorkspaceGitHubRepositories>>[number];
@@ -31,6 +41,8 @@ export async function agentRepositoriesForSave(
   requested: readonly AgentRepositoryInput[],
   /** The agent's stored list, when it already exists. */
   current: readonly unknown[] = [],
+  /** Whether the caller may add repositories (`github:use`). */
+  canAdd = true,
 ): Promise<AgentRepository[]> {
   const kept = new Map(
     agentRepositoriesFrom(current).map((repository) => [repositoryKey(repository), repository]),
@@ -42,6 +54,13 @@ export async function agentRepositoriesForSave(
     return true;
   });
   const added = wanted.filter((repository) => !kept.has(repositoryKey(repository)));
+  if (added.length > 0 && !canAdd) {
+    throw new ApiHttpError(403, {
+      code: "forbidden",
+      message: "Adding repositories to an agent needs access to this workspace's GitHub.",
+      retryable: false,
+    });
+  }
   const offered =
     added.length > 0
       ? new Map(
@@ -55,22 +74,17 @@ export async function agentRepositoriesForSave(
   const saved: AgentRepository[] = [];
   for (const repository of wanted) {
     const key = repositoryKey(repository);
+    const found = offered.get(key);
     const existing = kept.get(key);
     if (existing) {
-      saved.push(existing);
+      saved.push(found ? catalogRepository(found) : existing);
       continue;
     }
-    const found = offered.get(key);
     if (!found) {
       missing.push(repository.fullName?.trim() || `#${repository.githubRepositoryId}`);
       continue;
     }
-    saved.push({
-      fullName: found.fullName,
-      githubRepositoryId: found.id,
-      githubInstallationId: found.installationId,
-      defaultBranch: found.defaultBranch,
-    });
+    saved.push(catalogRepository(found));
   }
   if (missing.length > 0) {
     throw new ApiHttpError(422, {
@@ -80,6 +94,15 @@ export async function agentRepositoriesForSave(
     });
   }
   return saved;
+}
+
+function catalogRepository(found: CatalogRepository): AgentRepository {
+  return {
+    fullName: found.fullName,
+    githubRepositoryId: found.id,
+    githubInstallationId: found.installationId,
+    defaultBranch: found.defaultBranch,
+  };
 }
 
 function repositoryKey(repository: {

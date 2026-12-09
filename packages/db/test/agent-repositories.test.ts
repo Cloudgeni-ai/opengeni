@@ -62,6 +62,18 @@ describe("an agent's repositories in its chats", () => {
     } as ResourceRef;
     expect(withAgentRepositoryResources([folder], [web], allowed, [])).toEqual([folder]);
   });
+
+  test("a repository the chat has under an older name is not added twice", () => {
+    const renamed: ResourceRef = {
+      ...agentRepositoryResource(api),
+      uri: "https://github.com/acme/api-old.git",
+      mountPath: "repos/github.com/acme/api-old",
+    } as ResourceRef;
+    expect(withAgentRepositoryResources([renamed], [api, web], allowed, [])).toEqual([
+      renamed,
+      agentRepositoryResource(web),
+    ]);
+  });
 });
 
 describe("which repositories an agent's GitHub trigger starts in", () => {

@@ -642,7 +642,12 @@ export function AgentPage({
           catalogSize: githubRepos?.length ?? 0,
           templateRepository: templateFacts?.repository,
         }) ? (
-          <AgentRepositories agent={agent} workspaceId={workspaceId} onSaved={saved} />
+          <AgentRepositories
+            agent={agent}
+            workspaceId={workspaceId}
+            onSaved={saved}
+            required={templateFacts?.repository === "required"}
+          />
         ) : null}
         <AgentChats agent={agent} workspaceId={workspaceId} title="Recent work" />
       </DetailPageBody>

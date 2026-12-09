@@ -92,4 +92,61 @@ describe("an agent's repositories as they are saved", () => {
     expect(await agentRepositoriesForSave(counted, [], [stored])).toEqual([]);
     expect(reads).toBe(0);
   });
+
+  test("when the catalog is read, kept repositories take GitHub's current name and branch", async () => {
+    const renamed = {
+      fullName: "acme/api-old",
+      githubRepositoryId: 11,
+      githubInstallationId: 7,
+      defaultBranch: "master",
+    };
+    expect(
+      await agentRepositoriesForSave(
+        async () => catalog,
+        [
+          { githubRepositoryId: 11, githubInstallationId: 7 },
+          { githubRepositoryId: 12, githubInstallationId: 7 },
+        ],
+        [renamed],
+      ),
+    ).toEqual([
+      {
+        fullName: "acme/api",
+        githubRepositoryId: 11,
+        githubInstallationId: 7,
+        defaultBranch: "main",
+      },
+      {
+        fullName: "acme/web",
+        githubRepositoryId: 12,
+        githubInstallationId: 7,
+        defaultBranch: "trunk",
+      },
+    ]);
+  });
+
+  test("adding a repository needs GitHub access; keeping or removing doesn't", async () => {
+    const stored = {
+      fullName: "acme/api",
+      githubRepositoryId: 11,
+      githubInstallationId: 7,
+      defaultBranch: "main",
+    };
+    const refused = await agentRepositoriesForSave(
+      async () => catalog,
+      [{ githubRepositoryId: 12, githubInstallationId: 7 }],
+      [stored],
+      false,
+    ).catch((error: unknown) => error);
+    expect((refused as ApiHttpError).status).toBe(403);
+    expect(
+      await agentRepositoriesForSave(
+        async () => catalog,
+        [{ githubRepositoryId: 11, githubInstallationId: 7 }],
+        [stored],
+        false,
+      ),
+    ).toEqual([stored]);
+    expect(await agentRepositoriesForSave(async () => catalog, [], [stored], false)).toEqual([]);
+  });
 });

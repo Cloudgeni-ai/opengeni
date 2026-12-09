@@ -163,7 +163,11 @@ export function agentChanges(agent: Agent, values: AgentFormValues): UpdateAgent
   return change;
 }
 
-/** A chat's GitHub repositories, as a new agent made from it keeps them. */
+/**
+ * A chat's GitHub repositories, as a new agent made from it keeps them: all
+ * of them here; the form keeps those the workspace's GitHub still shares, up
+ * to the limit (`sharedAgentRepositories`).
+ */
 export function agentRepositoriesOfResources(resources: readonly ResourceRef[]): AgentRepository[] {
   const out: AgentRepository[] = [];
   for (const resource of resources) {
@@ -182,7 +186,18 @@ export function agentRepositoriesOfResources(resources: readonly ResourceRef[]):
       defaultBranch: resource.ref,
     });
   }
-  return out.slice(0, AGENT_REPOSITORIES_MAX);
+  return out;
+}
+
+/** The repositories the workspace's GitHub still shares, up to the limit. */
+export function sharedAgentRepositories(
+  repositories: readonly AgentRepository[],
+  catalog: readonly { id: number; installationId: number }[],
+): AgentRepository[] {
+  const shared = new Set(catalog.map((repo) => `${repo.installationId}:${repo.id}`));
+  return repositories
+    .filter((repo) => shared.has(`${repo.githubInstallationId}:${repo.githubRepositoryId}`))
+    .slice(0, AGENT_REPOSITORIES_MAX);
 }
 
 function optionalError<K extends keyof FormErrors>(
@@ -245,8 +260,22 @@ function AgentForm({
   const [memoryEnabled, setMemoryEnabled] = useState(initial.memoryEnabled);
   const [visibility, setVisibility] = useState<AgentVisibility>(initial.visibility);
   const [repositories, setRepositories] = useState<AgentRepository[]>(initial.repositories);
+  // Made from a chat: keep the chat's repositories GitHub still shares, up to
+  // the limit, once the catalog is known, and say how many were left out.
+  const [repositoriesLeftOut, setRepositoriesLeftOut] = useState(0);
+  const [repositoriesChecked, setRepositoriesChecked] = useState(
+    agent !== undefined || initial.repositories.length === 0,
+  );
+  useEffect(() => {
+    if (repositoriesChecked || context.githubCatalogReady === false) return;
+    const kept = sharedAgentRepositories(initial.repositories, context.githubRepos ?? []);
+    setRepositories(kept);
+    setRepositoriesLeftOut(initial.repositories.length - kept.length);
+    setRepositoriesChecked(true);
+  }, [context.githubCatalogReady, context.githubRepos, initial.repositories, repositoriesChecked]);
   // Offered when GitHub shares repositories with Opengeni, or it already has some.
-  const showRepositories = (context.githubRepos?.length ?? 0) > 0 || repositories.length > 0;
+  const showRepositories =
+    (context.githubRepos?.length ?? 0) > 0 || repositories.length > 0 || repositoriesLeftOut > 0;
   // New agents: the common triggers it can use, each off until picked.
   const githubConnected = githubConnectedOf(context.githubStatus?.status);
   const commonTriggers = agent
@@ -341,7 +370,10 @@ function AgentForm({
         memoryEnabled: current.memoryEnabled,
         sourceSessionId: sourceSessionId ?? null,
         toolPermissions: [...NEW_AGENT_DEFAULT_TOOL_PERMISSIONS],
-        repositories: agentRepositoriesRequest(current.repositories),
+        // Sent only when chosen, so an older server still takes the rest.
+        ...(current.repositories.length > 0
+          ? { repositories: agentRepositoriesRequest(current.repositories) }
+          : {}),
       });
       onSaved(created, await addPickedTriggers(created));
       return true;
@@ -510,7 +542,15 @@ function AgentForm({
           }
         />
         {showRepositories ? (
-          <AgentRepositoriesField value={repositories} onChange={setRepositories} />
+          <AgentRepositoriesField
+            value={repositories}
+            onChange={setRepositories}
+            note={
+              repositoriesLeftOut > 0
+                ? `${repositoriesLeftOut} of the chat's repositories left out: not shared with ${productName} on GitHub, or over ${AGENT_REPOSITORIES_MAX}.`
+                : undefined
+            }
+          />
         ) : null}
         {commonTriggers.length > 0 ? (
           <Field label="Starts when" group>

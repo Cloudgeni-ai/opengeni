@@ -713,6 +713,7 @@ export function AgentRepositories(props: {
   agent: Agent;
   workspaceId: string;
   onSaved: (agent: Agent) => void;
+  required?: boolean | undefined;
 }) {
   return (
     <AgentRepositoriesSection

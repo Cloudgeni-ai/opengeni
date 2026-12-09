@@ -93,6 +93,7 @@ import {
   setupReadinessFor,
   setupReadinessForMany,
   templateTriggerUsesGitHubEvents,
+  hasPermission,
 } from "@opengeni/core";
 import type { Context, Hono } from "hono";
 import { z } from "zod";
@@ -614,6 +615,8 @@ export function registerAgentRoutes(app: Hono, deps: ApiRouteDeps): void {
         ? await agentRepositoriesForSave(
             workspaceRepositoryCatalog(deps, home.workspaceId),
             request.repositories,
+            [],
+            hasPermission(grant.permissions, "github:use"),
           )
         : [];
     let created: AgentRecord;
@@ -722,6 +725,7 @@ export function registerAgentRoutes(app: Hono, deps: ApiRouteDeps): void {
             workspaceRepositoryCatalog(deps, home.workspaceId),
             request.repositories,
             current.repositories,
+            hasPermission(grant.permissions, "github:use"),
           )
         : undefined;
     const outcome = await updateAgent(db, home, {

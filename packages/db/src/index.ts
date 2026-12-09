@@ -1,4 +1,9 @@
 export * from "./billing-credit-notifications";
+export {
+  agentRepositoriesToAttach,
+  agentRepositoryResource,
+  resourcesIncludeGitHubRepositoryId,
+} from "./agent-session-repositories";
 export * from "./account-denial";
 export * from "./session-secret-output-redactions";
 export * from "./session-turn-creation";
@@ -6826,41 +6831,71 @@ export async function listAllowedGitHubRepositoryIdsForWorkspace(
   const requestedIds = [...new Set(repositoryIds)];
   if (requestedIds.length === 0) return [];
   return await withWorkspaceRls(db, workspaceId, async (scopedDb) => {
-    const [installation] = await scopedDb
+    const allowedIds =
+      (
+        await allowedGitHubRepositoryIdsByInstallation(
+          scopedDb,
+          workspaceId,
+          [installationId],
+          requestedIds,
+        )
+      ).get(installationId) ?? new Set<number>();
+    return requestedIds.filter((id) => allowedIds.has(id));
+  });
+}
+
+/**
+ * The requested repository ids each of these installations offers this
+ * workspace now, read in the caller's workspace-scoped transaction: only
+ * installations of the workspace with auditable authority count.
+ */
+async function allowedGitHubRepositoryIdsByInstallation(
+  scopedDb: Database,
+  workspaceId: string,
+  installationIds: readonly number[],
+  repositoryIds: readonly number[],
+): Promise<Map<number, Set<number>>> {
+  const allowed = new Map<number, Set<number>>();
+  if (installationIds.length === 0 || repositoryIds.length === 0) return allowed;
+  const [installations, rows] = await Promise.all([
+    scopedDb
       .select()
       .from(schema.githubInstallations)
       .where(
         and(
           eq(schema.githubInstallations.workspaceId, workspaceId),
-          eq(schema.githubInstallations.installationId, installationId),
+          inArray(schema.githubInstallations.installationId, [...installationIds]),
         ),
-      )
-      .limit(1);
-    if (!installation) {
-      return [];
-    }
-    const allowed = await scopedDb
+      ),
+    scopedDb
       .select({
+        installationId: schema.githubInstallationRepositories.installationId,
         repositoryId: schema.githubInstallationRepositories.repositoryId,
       })
       .from(schema.githubInstallationRepositories)
       .where(
         and(
           eq(schema.githubInstallationRepositories.workspaceId, workspaceId),
-          eq(schema.githubInstallationRepositories.installationId, installationId),
-          inArray(schema.githubInstallationRepositories.repositoryId, requestedIds),
+          inArray(schema.githubInstallationRepositories.installationId, [...installationIds]),
+          inArray(schema.githubInstallationRepositories.repositoryId, [...repositoryIds]),
         ),
-      );
+      ),
+  ]);
+  for (const installation of installations) {
+    const ids = rows
+      .filter((row) => row.installationId === installation.installationId)
+      .map((row) => row.repositoryId);
     if (
       !hasAuditableGitHubInstallationAuthority({
         ...mapGitHubInstallation(installation),
-        repositoryIds: allowed.map((row) => row.repositoryId),
+        repositoryIds: ids,
       })
-    )
-      return [];
-    const allowedIds = new Set(allowed.map((row) => row.repositoryId));
-    return requestedIds.filter((id) => allowedIds.has(id));
-  });
+    ) {
+      continue;
+    }
+    allowed.set(installation.installationId, new Set(ids));
+  }
+  return allowed;
 }
 
 export async function deleteGitHubInstallationBinding(
@@ -34727,53 +34762,18 @@ async function sessionResourcesWithAgentRepositories(
 ): Promise<ResourceRef[]> {
   const repositories = agentRepositoriesToAttach(stored);
   if (repositories.length === 0) return resources;
-  const installationIds = [
-    ...new Set(repositories.map((repository) => repository.githubInstallationId)),
-  ];
-  const [installations, rows] = await Promise.all([
-    tx
-      .select()
-      .from(schema.githubInstallations)
-      .where(
-        and(
-          eq(schema.githubInstallations.workspaceId, workspaceId),
-          inArray(schema.githubInstallations.installationId, installationIds),
-        ),
-      ),
-    tx
-      .select({
-        installationId: schema.githubInstallationRepositories.installationId,
-        repositoryId: schema.githubInstallationRepositories.repositoryId,
-      })
-      .from(schema.githubInstallationRepositories)
-      .where(
-        and(
-          eq(schema.githubInstallationRepositories.workspaceId, workspaceId),
-          inArray(schema.githubInstallationRepositories.installationId, installationIds),
-          inArray(
-            schema.githubInstallationRepositories.repositoryId,
-            repositories.map((repository) => repository.githubRepositoryId),
-          ),
-        ),
-      ),
-  ]);
+  const byInstallation = await allowedGitHubRepositoryIdsByInstallation(
+    tx,
+    workspaceId,
+    [...new Set(repositories.map((repository) => repository.githubInstallationId))],
+    repositories.map((repository) => repository.githubRepositoryId),
+  );
   const allowed = new Set<string>();
-  for (const installation of installations) {
-    const repositoryIds = rows
-      .filter((row) => row.installationId === installation.installationId)
-      .map((row) => row.repositoryId);
-    if (
-      !hasAuditableGitHubInstallationAuthority({
-        ...mapGitHubInstallation(installation),
-        repositoryIds,
-      })
-    ) {
-      continue;
-    }
+  for (const [installationId, repositoryIds] of byInstallation) {
     for (const repositoryId of repositoryIds) {
       allowed.add(
         agentRepositoryAllowKey({
-          githubInstallationId: installation.installationId,
+          githubInstallationId: installationId,
           githubRepositoryId: repositoryId,
         }),
       );

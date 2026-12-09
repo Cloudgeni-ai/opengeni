@@ -631,6 +631,15 @@ test("Make this an agent starts from the chat's name and links the new agent to 
           githubRepositoryId: 1,
           githubInstallationId: 9,
         },
+        // No longer shared with Opengeni on GitHub: left out, and said so.
+        {
+          kind: "repository",
+          uri: "https://github.com/acme/gone.git",
+          ref: "main",
+          provider: "github",
+          githubRepositoryId: 2,
+          githubInstallationId: 9,
+        },
         // Not GitHub through Opengeni's App: not the agent's.
         { kind: "repository", uri: "https://gitlab.com/acme/x.git", ref: "main" },
       ],
@@ -638,11 +647,28 @@ test("Make this an agent starts from the chat's name and links the new agent to 
   });
   let path = "";
   const container = await render(
-    <AgentsTestHost context={appContext(client)} onLocation={(location) => (path = location.href)}>
+    <AgentsTestHost
+      context={appContext(client, {
+        githubCatalogReady: true,
+        githubRepos: [
+          {
+            id: 1,
+            installationId: 9,
+            fullName: "acme/api",
+            cloneUrl: "https://github.com/acme/api.git",
+            defaultBranch: "main",
+          },
+        ],
+      })}
+      onLocation={(location) => (path = location.href)}
+    >
       <NewAgentPage workspaceId={WORKSPACE_ID} sourceSessionId={sessionId} />
     </AgentsTestHost>,
   );
+  await flush();
   expect(container.querySelector("h1")?.textContent).toBe("Make this an agent");
+  expect(container.textContent).toContain("1 of the chat's repositories left out");
+  expect(container.querySelector("[data-agent-repository-chip='acme/gone']")).toBeNull();
   const name = container.querySelector<HTMLInputElement>("input[placeholder='Release manager']")!;
   expect(name.value).toBe("Release check");
   const instructions = container.querySelectorAll<HTMLTextAreaElement>("textarea")[0]!;
@@ -667,6 +693,25 @@ test("Make this an agent starts from the chat's name and links the new agent to 
   });
   expect(container.querySelector("[data-agent-repository-chip='acme/api']")).not.toBeNull();
   expect(path).toMatch(new RegExp(`/workspaces/${WORKSPACE_ID}/agents/[0-9a-f-]{36}$`));
+});
+
+test("a new agent with no repositories doesn't send them, so an older server still creates it", async () => {
+  const client = fakeAgentsClient([]);
+  const container = await render(
+    <AgentsTestHost context={appContext(client)}>
+      <NewAgentPage workspaceId={WORKSPACE_ID} />
+    </AgentsTestHost>,
+  );
+  const name = container.querySelector<HTMLInputElement>("input[placeholder='Release manager']")!;
+  await act(async () => setValue(name, "Standup"));
+  await act(async () => button(container, "Create agent").click());
+  await flush();
+  const created = client.calls.find((call) => call[0] === "createAgent")?.[2] as Record<
+    string,
+    unknown
+  >;
+  expect(created).toBeDefined();
+  expect("repositories" in created).toBe(false);
 });
 
 test("a new agent remembers by default, with a switch to turn Memory off", async () => {
@@ -1571,7 +1616,7 @@ test("the agent page's Repositories: chosen once on the agent, each change saved
       row.getAttribute("data-agent-repository"),
     ),
   ).toEqual(["acme/web", "acme/api"]);
-  expect(section().textContent).toContain("GitHub triggers start only in them.");
+  expect(section().textContent).toContain("Every new chat and run opens these.");
   await act(async () => button(section(), "Remove acme/web").click());
   await flush();
   const last = client.calls.filter((call) => call[0] === "updateAgent").at(-1)![3] as {
@@ -1622,6 +1667,34 @@ test("the agent page shows Repositories only when it has some or GitHub shares s
   expect(section.querySelector("[data-agent-repository='acme/api']")).not.toBeNull();
   expect(section.querySelector("[aria-label='Remove acme/api']")).toBeNull();
   expect(section.querySelector("[aria-label='Add a repository']")).toBeNull();
+});
+
+test("a ready-made agent that needs a repository says so while it has none", async () => {
+  const scanner = makeAgent({ name: "CVE scanner", templateKey: "cve-scanner" });
+  const client = fakeAgentsClient([scanner], {
+    eventSources: [GITHUB_SOURCE],
+    templates: [
+      {
+        ...TRIAGE_TEMPLATE,
+        key: "cve-scanner",
+        setup: { repository: "required" },
+      },
+    ],
+  });
+  const container = await render(
+    <AgentsTestHost
+      context={appContext(client, {
+        githubStatus: { status: "bound" },
+        githubCatalogReady: true,
+        githubRepos: [{ id: 1, installationId: 9, fullName: "acme/api", defaultBranch: "main" }],
+      })}
+    >
+      <AgentPage workspaceId={WORKSPACE_ID} agentId={scanner.id} />
+    </AgentsTestHost>,
+  );
+  await flush();
+  const section = container.querySelector<HTMLElement>("[data-agent-repositories]")!;
+  expect(section.textContent).toContain("Choose at least one: it needs a repository to work on.");
 });
 
 test("the agent page's triggers and suggestions; Settings' Can use, Memory entries and Skills", async () => {

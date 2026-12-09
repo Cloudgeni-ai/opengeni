@@ -53,7 +53,7 @@ export function AgentTriggerRepositories({
           ? `Up to ${max}.${newChatPerRun ? ` Remove them all to cover ${all}.` : ""}`
           : newChatPerRun
             ? ofAgent
-              ? "Each run opens the agent's repositories."
+              ? "Each run opens the agent's repositories and the one its event is about."
               : "Each run opens the one its event is about."
             : value.length === 0
               ? `Fires for ${all}. Choose some for the chat to open them.`
