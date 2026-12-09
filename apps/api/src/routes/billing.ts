@@ -1460,12 +1460,20 @@ export function requireSelectedAccount(
  * The organization whose unusual-spend switch this caller changes: anyone who
  * manages its billing, or its owner or an admin as the organization's own
  * settings decide it (holdsOrganizationAdministration). billing:manage itself
- * is not widened.
+ * is not widened. A refusal names account:admin, the permission an admin's
+ * agent is missing, rather than billing, which only owners hold.
  */
 function requireAlertSwitchAccount(context: AccessContext, requested: string | undefined): string {
   const accountId = requested ?? context.defaultAccountId ?? undefined;
   if (accountId && holdsOrganizationAdministration(context, accountId)) return accountId;
-  return requireSelectedAccount(context, requested, "billing:manage");
+  try {
+    return requireSelectedAccount(context, requested, "billing:manage");
+  } catch (error) {
+    if (error instanceof HTTPException && error.status === 403) {
+      throw organizationPermissionRefusal(context, "account:admin");
+    }
+    throw error;
+  }
 }
 
 export function stripeClient(deps: ApiRouteDeps): Stripe {

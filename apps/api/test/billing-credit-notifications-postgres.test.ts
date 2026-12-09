@@ -170,14 +170,13 @@ test("real billing HTTP settings require current organization billing authority 
   ])
     expect((await call("PUT", "/v1/billing/alerts", asAdministrator, body)).status).toBe(403);
   // Without account:admin in the agent's access setting, the admin's role doesn't count.
-  expect(
-    (
-      await call("PUT", "/v1/billing/alerts", adminPermissions, {
-        accountId: org.accountId,
-        unusualSpendAlertsEnabled: false,
-      })
-    ).status,
-  ).toBe(403);
+  const withoutAdmin = await call("PUT", "/v1/billing/alerts", adminPermissions, {
+    accountId: org.accountId,
+    unusualSpendAlertsEnabled: false,
+  });
+  expect(withoutAdmin.status).toBe(403);
+  // The refusal names the permission that agent is missing, not billing.
+  expect(await withoutAdmin.text()).toContain("manage this organization");
   // An admin of one organization changes nothing in another.
   expect(
     (
