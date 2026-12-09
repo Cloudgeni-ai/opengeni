@@ -14309,11 +14309,21 @@ export class OpenGeniClient {
     );
   }
 
-  /** Live independently-settled quota + reset-credit overview for every account. */
-  async codexOverview(workspaceId: string): Promise<CodexOverviewResponse> {
+  /**
+   * Independently-settled quota + reset-credit overview for every account.
+   * By default it reads the provider live. `source: "stored"` answers at once
+   * from each account's last saved usage reading and reset count, with no
+   * provider call (reset details are then `count_only`, or `unknown` with no
+   * saved count, and nothing is actionable): show it first, then replace it
+   * with the live overview.
+   */
+  async codexOverview(
+    workspaceId: string,
+    options: { source?: "stored" | "live" } = {},
+  ): Promise<CodexOverviewResponse> {
     return await this.requestJson<CodexOverviewResponse>(
       "GET",
-      `/v1/workspaces/${workspaceId}/codex/overview`,
+      `/v1/workspaces/${workspaceId}/codex/overview${options.source === "stored" ? "?source=stored" : ""}`,
     );
   }
 
