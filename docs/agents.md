@@ -510,9 +510,10 @@ that spans several repositories needs one trigger, not one per repository.
   (any ref, or the same GitHub repository id under another name), one a
   parent chat removed, and one whose folder another resource uses are
   skipped. Someone can still remove one from a chat.
-- Continued chats: a scheduled or event run that continues a chat of the
-  agent attaches the agent's repositories the chat lacks before its turn,
-  as the scheduler (`continuedAgentChatRepositoryResources`,
+- Continued chats: once a scheduled or event run that continues a chat of
+  the agent is admitted (a busy or paused chat that refuses it gains
+  nothing), the agent's repositories the chat lacks are attached before the
+  run's turn starts, as the scheduler (`continuedAgentChatRepositoryResources`,
   `attachScheduledEventRepositories`): the allowlist is checked again, one a
   person removed from the chat stays removed, and one the chat has under
   another name is not added twice. Messages in an ongoing chat (a Slack

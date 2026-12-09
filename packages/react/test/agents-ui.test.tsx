@@ -714,6 +714,37 @@ test("a new agent with no repositories doesn't send them, so an older server sti
   expect("repositories" in created).toBe(false);
 });
 
+test("Make this an agent never sends more than 10 repositories, even before GitHub's list loads", async () => {
+  const client = fakeAgentsClient([], {
+    session: {
+      title: "Monorepo sweep",
+      resources: Array.from({ length: 12 }, (_, index) => ({
+        kind: "repository",
+        uri: `https://github.com/acme/r${index + 1}.git`,
+        ref: "main",
+        provider: "github",
+        githubRepositoryId: index + 1,
+        githubInstallationId: 9,
+      })),
+    },
+  });
+  const container = await render(
+    <AgentsTestHost context={appContext(client, { githubCatalogReady: false, githubRepos: [] })}>
+      <NewAgentPage
+        workspaceId={WORKSPACE_ID}
+        sourceSessionId="dddddddd-dddd-4ddd-8ddd-000000000010"
+      />
+    </AgentsTestHost>,
+  );
+  await flush();
+  await act(async () => button(container, "Create agent").click());
+  await flush();
+  const created = client.calls.find((call) => call[0] === "createAgent")?.[2] as {
+    repositories: unknown[];
+  };
+  expect(created.repositories).toHaveLength(10);
+});
+
 test("a new agent remembers by default, with a switch to turn Memory off", async () => {
   const client = fakeAgentsClient([]);
   const container = await render(

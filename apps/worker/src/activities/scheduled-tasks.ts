@@ -1653,6 +1653,30 @@ export function createScheduledTaskActivities(services: () => Promise<ControlAct
       const agentRepositoryResources = await continuedAgentChatRepositoryResources(db, task);
       const executeDispatch = async (dispatchDb: Database, deferPublications: boolean) => {
         const admittedRunId = crypto.randomUUID();
+        // Once a run that continues a chat of the agent is admitted, the chat
+        // gets the agent's repositories it lacks before the run's turn starts
+        // (the workflow is signalled after this dispatch).
+        const attachAgentRepositoriesToContinuedChat = async (
+          continued: { id: string; agentId?: string | null | undefined },
+          runId: string,
+        ) => {
+          if (agentRepositoryResources.length === 0) return;
+          if (continued.agentId !== task.agentConfig.agentId) return;
+          const attached = await attachScheduledEventRepositories(
+            { db: dispatchDb, bus },
+            {
+              workspaceId: task.workspaceId,
+              runId,
+              sessionId: continued.id,
+              deferPublication: deferPublications,
+              resources: agentRepositoryResources,
+            },
+          );
+          // Published by the attach itself unless publication is deferred.
+          if (deferPublications && attached.events.length > 0) {
+            deferredEvents.push({ sessionId: continued.id, events: attached.events });
+          }
+        };
         const generatedFirstPartyAdditions = [
           ...new Set([
             ...(scheduledSlackBotConnectionId(task.agentConfig)
@@ -2109,22 +2133,6 @@ export function createScheduledTaskActivities(services: () => Promise<ControlAct
                   "scheduled alert occurrence Opengeni Slack bot binding does not match its canonical session",
                 );
               }
-              if (session.agentId === task.agentConfig.agentId) {
-                const attached = await attachScheduledEventRepositories(
-                  { db: dispatchDb, bus },
-                  {
-                    workspaceId: task.workspaceId,
-                    runId: run.id,
-                    sessionId: session.id,
-                    deferPublication: deferPublications,
-                    resources: agentRepositoryResources,
-                  },
-                );
-                if (attached.session) session = attached.session;
-                if (deferPublications && attached.events.length > 0) {
-                  deferredEvents.push({ sessionId: session.id, events: attached.events });
-                }
-              }
             }
             // An agent's GitHub event run checks out the repositories its
             // events are about, offered by the workspace's GitHub App
@@ -2395,6 +2403,7 @@ export function createScheduledTaskActivities(services: () => Promise<ControlAct
                 run: { ...run, status: "skipped" as const, error },
               };
             }
+            if (!sessionCreated) await attachAgentRepositoriesToContinuedChat(session, run.id);
             if (scheduledUpdate.added) {
               recordUserMessageAccepted(baseService.observability, { surface: "scheduled" });
             }
@@ -2440,31 +2449,6 @@ export function createScheduledTaskActivities(services: () => Promise<ControlAct
             // Slack routing remains bound to the reusable chat; execution
             // attachments come from its accepted target snapshot.
             assertReusableSessionBindingMatches(session, task);
-            // A chat of the agent opens the agent's repositories it lacks.
-            if (session.agentId === task.agentConfig.agentId) {
-              const attached = await attachScheduledEventRepositories(
-                { db: dispatchDb, bus },
-                {
-                  workspaceId: task.workspaceId,
-                  runId: run.id,
-                  sessionId: session.id,
-                  deferPublication: deferPublications,
-                  resources: agentRepositoryResources,
-                },
-              );
-              if (attached.events.length > 0) {
-                if (deferPublications) {
-                  deferredEvents.push({ sessionId: session.id, events: attached.events });
-                } else {
-                  await publishDurableSessionEvents(
-                    bus,
-                    task.workspaceId,
-                    session.id,
-                    attached.events,
-                  );
-                }
-              }
-            }
             const bundled = await addSessionSystemUpdateWithSourceMutation(
               dispatchDb,
               {
@@ -2574,6 +2558,7 @@ export function createScheduledTaskActivities(services: () => Promise<ControlAct
                 run: { ...run, status: "skipped" as const, error },
               };
             }
+            await attachAgentRepositoriesToContinuedChat(session, run.id);
             if (bundled.added) {
               recordUserMessageAccepted(baseService.observability, { surface: "scheduled" });
             }

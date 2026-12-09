@@ -330,7 +330,9 @@ function AgentForm({
     instructions,
     memoryEnabled,
     visibility,
-    repositories,
+    // Never more than the limit, even when the catalog never loaded to trim a
+    // chat's list; the server names any it doesn't share.
+    repositories: repositories.slice(0, AGENT_REPOSITORIES_MAX),
   });
 
   function validate(): boolean {
