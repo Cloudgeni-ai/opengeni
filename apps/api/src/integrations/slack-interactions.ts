@@ -199,6 +199,7 @@ import {
   type SlackMessageBlock,
   SlackBotOperationConflictError,
   SlackBotProviderError,
+  safeSlackWebUrl,
   slackHistoryRateLimited,
   slackMessageBotName,
   slackMessageText,
@@ -450,8 +451,7 @@ const SLACK_FILE_CONTEXT_GUIDANCE =
  * are guaranteed on top of the defaults a Slack session follows; ordinary
  * interaction messages remain owned by the durable delivery pump.
  */
-export const SLACK_TASK_FIRST_PARTY_MCP_TOOLS = [
-  ...DEFAULT_FIRST_PARTY_MCP_TOOLS,
+const SLACK_TASK_READ_FIRST_PARTY_MCP_TOOLS = [
   "slack_bot_list_channels",
   "slack_bot_channel_history",
   "slack_bot_thread_replies",
@@ -460,6 +460,11 @@ export const SLACK_TASK_FIRST_PARTY_MCP_TOOLS = [
   "slack_bot_file_info",
   "slack_bot_file_content",
   "slack_bot_upload_file",
+] satisfies readonly FirstPartyMcpToolName[];
+
+export const SLACK_TASK_FIRST_PARTY_MCP_TOOLS = [
+  ...DEFAULT_FIRST_PARTY_MCP_TOOLS,
+  ...SLACK_TASK_READ_FIRST_PARTY_MCP_TOOLS,
 ] satisfies readonly FirstPartyMcpToolName[];
 
 /**
@@ -490,9 +495,13 @@ export function slackRequestMentionsAgents(text: string): boolean {
   return /\bagents?\b/iu.test(text);
 }
 
-/** The Slack task tools that are not already default built-in tools. */
+/**
+ * The Slack task tools added on top of whatever defaults the chat follows. A
+ * workspace's own defaults may omit tools the deployment default has, so none
+ * are subtracted here; the selection is deduplicated where it is applied.
+ */
 export const SLACK_TASK_ADDITIONAL_FIRST_PARTY_MCP_TOOLS: readonly FirstPartyMcpToolName[] =
-  SLACK_TASK_FIRST_PARTY_MCP_TOOLS.filter((tool) => !DEFAULT_FIRST_PARTY_MCP_TOOLS.includes(tool));
+  SLACK_TASK_READ_FIRST_PARTY_MCP_TOOLS;
 
 /**
  * The workspace's default first-party selection (or the deployment default)
@@ -8835,17 +8844,7 @@ function slackSessionUrl(
 }
 
 function safeSlackActionUrl(deps: ApiRouteDeps, pathname: string): string | null {
-  const base = deps.settings.webBaseUrl ?? deps.settings.publicBaseUrl;
-  if (!base) return null;
-  try {
-    const url = new URL(pathname, base);
-    if ((url.protocol !== "https:" && url.protocol !== "http:") || url.username || url.password) {
-      return null;
-    }
-    return url.toString();
-  } catch {
-    return null;
-  }
+  return safeSlackWebUrl(deps.settings, pathname);
 }
 
 function slackAppHomeLinkUrl(

@@ -126,6 +126,7 @@ import {
   secretsCapabilityEnabled,
   type AttemptVaultAccess,
 } from "./secret-resolver";
+import { attemptSecretOutputRedaction } from "./secret-output-redaction";
 
 export type BuildTurnAgentDeps = {
   /** Connected-vault providers and the shared read budget for this attempt. */
@@ -866,19 +867,23 @@ export async function buildTurnAgent(deps: BuildTurnAgentDeps) {
       : undefined;
   // One resolver per attempt, shared by exec references and the credential
   // profile so approvals, audit and caching stay consistent.
-  const attemptResolver = createAttemptSecretResolver({
-    db,
-    bus,
-    settings: eventing.modelRunSettings,
-    accountId: input.accountId,
-    workspaceId: input.workspaceId,
-    sessionId: input.sessionId,
-    turnId: turn.id,
-    attemptId: input.attemptId,
-    executionGeneration: turn.executionGeneration,
-    agent: session.agent,
-    vaultAccess: deps.vaultAccess,
-  });
+  // Every value it delivers is hidden in later tool results.
+  const secretOutputRedaction = attemptSecretOutputRedaction(eventing, db, input);
+  const attemptResolver = secretOutputRedaction.wrapResolver(
+    createAttemptSecretResolver({
+      db,
+      bus,
+      settings: eventing.modelRunSettings,
+      accountId: input.accountId,
+      workspaceId: input.workspaceId,
+      sessionId: input.sessionId,
+      turnId: turn.id,
+      attemptId: input.attemptId,
+      executionGeneration: turn.executionGeneration,
+      agent: session.agent,
+      vaultAccess: deps.vaultAccess,
+    }),
+  );
   // Prompt text only: the repositories module names the person's login for
   // repositories mounted as them in a managed sandbox. Best effort and never
   // an authority; a failed read only drops the login from that turn's prompt.
@@ -966,6 +971,7 @@ export async function buildTurnAgent(deps: BuildTurnAgentDeps) {
           : {}),
         ...(preparedTools.inputWaitYield ? { inputWaitYield: preparedTools.inputWaitYield } : {}),
         modelToolResultStore: toolResultStore,
+        toolOutputSecretRedaction: secretOutputRedaction,
         ...(session.agent
           ? {
               agentConfig: session.agent,
@@ -1055,13 +1061,17 @@ export async function buildTurnAgent(deps: BuildTurnAgentDeps) {
         ...(eventing.modelRunSettings.sandboxBackend !== "none"
           ? {
               commandCompletionDelivery: new CommandCompletionDelivery({
+                // Stored results already hide the session's stored entries;
+                // this adds values only this attempt knows.
                 take: async ({ maxBytes }) =>
-                  await claimPendingBackgroundCommandResults(db, {
-                    accountId: input.accountId,
-                    workspaceId: input.workspaceId,
-                    sessionId: input.sessionId,
-                    maxBytes,
-                  }),
+                  (
+                    await claimPendingBackgroundCommandResults(db, {
+                      accountId: input.accountId,
+                      workspaceId: input.workspaceId,
+                      sessionId: input.sessionId,
+                      maxBytes,
+                    })
+                  ).map((result) => secretOutputRedaction.redactKnown(result)),
                 maxTextBytes: () =>
                   modelToolTextBudgetBytes(
                     eventing.modelRunSettings.modelToolOutputTruncationTokens,

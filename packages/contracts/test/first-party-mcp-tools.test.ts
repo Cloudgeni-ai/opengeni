@@ -41,7 +41,6 @@ const EXPLICIT_ONLY_CONNECTOR_TOOLS = [
   "slack_bot_search",
   "slack_bot_channel_history",
   "slack_bot_thread_replies",
-  "slack_bot_list_users",
   "slack_bot_list_files",
   "slack_bot_file_info",
   "slack_bot_file_content",
@@ -93,6 +92,7 @@ describe("first-party MCP tool-name contract", () => {
     expect(DEFAULT_FIRST_PARTY_MCP_TOOLS).toEqual(
       expect.arrayContaining([
         "slack_bot_list_channels",
+        "slack_bot_list_users",
         "slack_bot_prepare_message",
         "slack_bot_send_prepared_message",
       ]),

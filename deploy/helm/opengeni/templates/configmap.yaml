@@ -34,10 +34,15 @@ data:
   with allowed domains it means "no single addresses": the API refuses an
   empty value, so it is left out. */}}
   {{- $omitAllowlist := and $selfHost.enabled (or $selfHost.openSignup $allowedDomains) (not (trim (toString (index .Values.config "OPENGENI_ALLOWED_USER_EMAILS" | default "")))) }}
+  {{- $awsRoleSessionName := include "opengeni.awsRoleSessionName" . }}
   {{- range $key, $value := .Values.config }}
-  {{- if and (or (ne $key "OPENGENI_MODAL_IMAGE_REF") (not $desktopImageRef)) (or (ne $key "OPENGENI_ALLOWED_USER_EMAILS") (not $omitAllowlist)) }}
+  {{- if and (or (ne $key "OPENGENI_MODAL_IMAGE_REF") (not $desktopImageRef)) (or (ne $key "OPENGENI_ALLOWED_USER_EMAILS") (not $omitAllowlist)) (ne $key "AWS_ROLE_SESSION_NAME") }}
   {{ $key }}: {{ $value | quote }}
   {{- end }}
+  {{- end }}
+  {{- if $awsRoleSessionName }}
+  # The pod role's STS session name with IRSA (opengeni.awsRoleSessionName).
+  AWS_ROLE_SESSION_NAME: {{ $awsRoleSessionName | quote }}
   {{- end }}
   {{- if $desktopImageRef }}
   OPENGENI_MODAL_IMAGE_REF: {{ $desktopImageRef | quote }}

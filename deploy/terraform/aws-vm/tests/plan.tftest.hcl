@@ -185,6 +185,37 @@ run "hosts_upgrade_in_place_from_the_bucket" {
     condition     = contains(flatten([for s in jsondecode(aws_iam_role_policy.host[0].policy).Statement : s.Resource]), "${aws_s3_bucket.main.arn}/hosts/opengeni-host-1.env") && !contains(flatten([for s in jsondecode(aws_iam_role_policy.host[0].policy).Statement : s.Resource]), "${aws_s3_bucket.main.arn}/hosts/opengeni-host-2.env")
     error_message = "a host reads only its own settings"
   }
+  assert {
+    condition     = !strcontains(aws_s3_object.host_env[0].content, "HOST_ARGS")
+    error_message = "without host_args the hosts get no HOST_ARGS"
+  }
+}
+
+run "host_args_reach_every_host" {
+  command = apply
+  variables {
+    host_args = "--reach sts.eu-west-1.amazonaws.com:443 --reach secretsmanager.eu-west-1.amazonaws.com:443"
+  }
+  assert {
+    condition     = alltrue([for o in aws_s3_object.host_env : endswith(o.content, "export HOST_ARGS='--reach sts.eu-west-1.amazonaws.com:443 --reach secretsmanager.eu-west-1.amazonaws.com:443'\n")])
+    error_message = "every host's settings carry host_args as HOST_ARGS"
+  }
+}
+
+run "refuses_host_args_with_shell_characters" {
+  command = plan
+  variables {
+    host_args = "--reach x:443'; reboot; '"
+  }
+  expect_failures = [var.host_args]
+}
+
+run "refuses_host_args_repeating_an_install_flag" {
+  command = plan
+  variables {
+    host_args = "--reach sts.eu-west-1.amazonaws.com:443 --memory-profile bare-metal"
+  }
+  expect_failures = [var.host_args]
 }
 
 run "a_new_model_key_reaches_the_stack" {
@@ -195,8 +226,21 @@ run "a_new_model_key_reaches_the_stack" {
   }
 
   assert {
-    condition     = strcontains(aws_s3_object.stack_env[0].content, "export MODEL_SECRET_VERSION='${aws_secretsmanager_secret_version.model[0].version_id}'")
+    condition     = strcontains(aws_s3_object.stack_env[0].content, "export MODEL_SECRET_VERSION='${aws_secretsmanager_secret_version.model[0].secret_string_wo_version}'")
     error_message = "the key's version is in the stack's settings, so a new key is applied"
+  }
+}
+
+run "a_changed_model_key_is_known_at_plan" {
+  command = plan
+
+  variables {
+    model = { base_url = "https://models.example/v1", name = "m", api_key = "k2" }
+  }
+
+  assert {
+    condition     = strcontains(aws_s3_object.stack_env[0].content, "export MODEL_SECRET_VERSION='${parseint(substr(sha256("k2"), 0, 8), 16)}'")
+    error_message = "a new key's settings are known at plan, so one apply converges"
   }
 }
 
@@ -213,12 +257,25 @@ run "company_domain_and_microsoft_sign_up_reach_the_stack" {
     error_message = "the domains and Microsoft settings are in the stack's settings"
   }
   assert {
-    condition     = strcontains(aws_s3_object.stack_env[0].content, "export MICROSOFT_SECRET_VERSION='${aws_secretsmanager_secret_version.microsoft[0].version_id}'") && !strcontains(aws_s3_object.stack_env[0].content, "'s'")
+    condition     = strcontains(aws_s3_object.stack_env[0].content, "export MICROSOFT_SECRET_VERSION='${aws_secretsmanager_secret_version.microsoft[0].secret_string_wo_version}'") && !strcontains(aws_s3_object.stack_env[0].content, "'s'")
     error_message = "the client secret stays in its secret; its version is in the settings, so a new one is applied"
   }
   assert {
     condition     = length([for s in jsondecode(aws_iam_role_policy.stack[0].policy).Statement : s if try(s.Sid, "") == "Microsoft"]) == 1
     error_message = "the stack reads the Microsoft client secret"
+  }
+}
+
+run "a_changed_microsoft_secret_is_known_at_plan" {
+  command = plan
+
+  variables {
+    microsoft_sign_in = { client_id = "00000000-0000-0000-0000-000000000001", client_secret = "s2" }
+  }
+
+  assert {
+    condition     = strcontains(aws_s3_object.stack_env[0].content, "export MICROSOFT_SECRET_VERSION='${parseint(substr(sha256("s2"), 0, 8), 16)}'")
+    error_message = "a new client secret's settings are known at plan, so one apply converges"
   }
 }
 

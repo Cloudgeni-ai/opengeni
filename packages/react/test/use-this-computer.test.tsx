@@ -4,6 +4,7 @@ import { useThisComputer } from "../src/components/this-computer/use-this-comput
 import { actRun, flush, registerDom, renderHook, renderComponent } from "./render-hook";
 import { ThisComputerCard } from "../src/components/this-computer/this-computer-card";
 import { ThisComputerSetup } from "../src/components/this-computer/this-computer-setup";
+import { ThisComputerPanel } from "../src/components/this-computer/this-computer-status";
 import type { UseThisComputerResult } from "../src/components/this-computer/use-this-computer";
 
 registerDom();
@@ -676,5 +677,150 @@ test("turning on asks for each missing permission in turn, and stops when the pe
   } finally {
     setSystemTime();
     await hook.unmount();
+  }
+});
+
+test("a failed read is tried again until one succeeds, and the reading then shows", async () => {
+  const { host } = fakeHost([connected]);
+  const answers: Array<"refuse" | "answer"> = ["refuse", "refuse", "answer"];
+  let reads = 0;
+  host.status = async () => {
+    const answer = answers[Math.min(reads++, answers.length - 1)];
+    if (answer === "refuse") throw new Error("Not available here yet");
+    return { ...connected };
+  };
+  const hook = await renderHook(
+    () => useThisComputer(host, "workspace", { readRetryMs: 40 }),
+    undefined,
+  );
+  try {
+    await flush();
+    expect(reads).toBe(1);
+    expect(hook.result.current.status).toBeNull();
+    // The first new read waits 40 ms, the next 80 ms.
+    await flush(60);
+    expect(reads).toBe(2);
+    expect(hook.result.current.status).toBeNull();
+    await flush(100);
+    expect(reads).toBe(3);
+    expect(hook.result.current.status?.state).toBe("connected");
+    // A read that succeeds ends the retrying.
+    await flush(200);
+    expect(reads).toBe(3);
+  } finally {
+    await hook.unmount();
+  }
+});
+
+test("a failed read stops being tried once the hook is gone", async () => {
+  const { host } = fakeHost([connected]);
+  let reads = 0;
+  host.status = async () => {
+    reads += 1;
+    throw new Error("Not available here yet");
+  };
+  const hook = await renderHook(
+    () => useThisComputer(host, "workspace", { readRetryMs: 5 }),
+    undefined,
+  );
+  await flush();
+  await hook.unmount();
+  const after = reads;
+  await flush(40);
+  expect(reads).toBe(after);
+});
+
+test("in the app, the card waits for its first reading instead of offering the app", async () => {
+  const noop = async () => undefined;
+  let reads = 0;
+  const computer: UseThisComputerResult = {
+    status: null,
+    acting: false,
+    actionError: null,
+    canDisconnect: true,
+    pending: null,
+    asking: null,
+    allowPermissions: () => undefined,
+    refresh: () => {
+      reads += 1;
+    },
+    connect: async () => null,
+    turnOn: async () => null,
+    turnOff: noop,
+    pause: noop,
+    resume: noop,
+    disconnect: noop,
+    requestPermission: noop,
+  };
+  const view = await renderComponent(
+    <ThisComputerCard
+      productName="Acme"
+      rationale="Use the files on your computer."
+      computer={computer}
+    />,
+  );
+  try {
+    expect(view.container.textContent).toContain("Use the files on your computer.");
+    expect(view.container.textContent).not.toContain("Acme");
+    expect(view.container.querySelector(".og-tc-spinner")).not.toBeNull();
+    expect(view.container.querySelector("button")).toBeNull();
+    // Appearing without a reading asks for one.
+    expect(reads).toBe(1);
+  } finally {
+    await view.unmount();
+  }
+});
+
+test("in the app, the settings panel waits for its first reading instead of showing nothing", async () => {
+  const noop = async () => undefined;
+  let reads = 0;
+  const computer = (status: ThisComputerStatus | null): UseThisComputerResult => ({
+    status,
+    acting: false,
+    actionError: null,
+    canDisconnect: true,
+    pending: null,
+    asking: null,
+    allowPermissions: () => undefined,
+    refresh: () => {
+      reads += 1;
+    },
+    connect: async () => null,
+    turnOn: async () => null,
+    turnOff: noop,
+    pause: noop,
+    resume: noop,
+    disconnect: noop,
+    requestPermission: noop,
+  });
+  const view = await renderComponent(
+    <ThisComputerPanel computer={computer(null)} platform="windows" onSetup={() => undefined} />,
+  );
+  try {
+    expect(view.container.querySelector(".og-tc-panel")).not.toBeNull();
+    expect(view.container.querySelector(".og-tc-spinner")).not.toBeNull();
+    expect(view.container.querySelector("button")).toBeNull();
+    expect(reads).toBe(1);
+    // The first reading brings its control.
+    await view.rerender(
+      <ThisComputerPanel
+        computer={computer({ state: "not_connected", busy: false, error: null, machineName: "PC" })}
+        platform="windows"
+        onSetup={() => undefined}
+      />,
+    );
+    expect(view.container.querySelector(".og-tc-spinner")).toBeNull();
+    expect(view.container.querySelector("button")).not.toBeNull();
+    // A host that says computer use is unavailable here still hides it.
+    await view.rerender(
+      <ThisComputerPanel
+        computer={computer({ state: "unavailable", busy: false, error: null, machineName: "" })}
+        platform="windows"
+        onSetup={() => undefined}
+      />,
+    );
+    expect(view.container.querySelector(".og-tc-panel")).toBeNull();
+  } finally {
+    await view.unmount();
   }
 });

@@ -249,6 +249,11 @@ export const workspaces = pgTable(
   },
   (table) => ({
     account: index("workspaces_account_idx").on(table.accountId),
+    accountCreated: index("workspaces_account_created_idx").on(
+      table.accountId,
+      table.createdAt,
+      table.id,
+    ),
     accountSlug: uniqueIndex("workspaces_account_slug_idx")
       .on(table.accountId, table.slug)
       .where(sql`${table.slug} is not null`),
@@ -5707,6 +5712,14 @@ export const sessions = pgTable(
     // NULL is a legacy chat (instructions already in `instructions`): never
     // add the agent layer to it.
     agentPromptRevision: integer("agent_prompt_revision"),
+    // Migration 1924: the automation this chat is a run of, derived by the
+    // sessions_scheduled_task_id trigger from metadata.scheduledTaskId when
+    // the scheduler started the chat (its creator provenance names the same
+    // automation), on every insert and on every update of those columns.
+    // Never written directly. A plain
+    // column so lookups by automation are leakproof index conditions under
+    // row-level security, which `metadata ->> ...` is not.
+    scheduledTaskId: text("scheduled_task_id"),
     // Migration 1505: the organization agent version this chat runs (with
     // agentId), the version whose Instructions are in its system prompt (NULL:
     // no agent layer, a worker without shared Instructions) and what the chat
@@ -5876,6 +5889,13 @@ export const sessions = pgTable(
     agent: index("sessions_agent_idx")
       .on(table.workspaceId, table.agentId, table.createdAt.desc())
       .where(sql`${table.agentId} is not null`),
+    // Migration 1928 (concurrent): runs of one automation, newest first, for
+    // folds in creation order and for reading one automation's runs. Folds in
+    // activity order walk runs on the event cursor row instead
+    // (session_event_cursors_scheduled_task_activity_idx).
+    scheduledTaskCreated: index("sessions_scheduled_task_created_idx")
+      .on(table.workspaceId, table.scheduledTaskId, table.createdAt.desc(), table.id.desc())
+      .where(sql`${table.scheduledTaskId} is not null`),
     // Migration 1244 (NOT VALID; enforced for new and changed rows).
     agentPromptRevisionValid: check(
       "sessions_agent_prompt_revision_check",
@@ -6017,6 +6037,57 @@ export const deletedSessionTurns = pgTable(
       foreignColumns: [deletedSessions.workspaceId, deletedSessions.sessionId],
     }).onDelete("cascade"),
     sessionIdx: index("deleted_session_turns_session_idx").on(table.workspaceId, table.sessionId),
+  }),
+);
+
+/**
+ * Keyed fingerprints of saved secrets a session resolved (migration 1921),
+ * never a value: a 128-bit HMAC of each value and of its encoded forms, and
+ * its length, anchor and tail hash sealed with AES-256-GCM, both keyed from
+ * the server key (`key_id` names which). Command output and tool results
+ * replace matches with `[redacted secret: label]` (docs/secrets.md, "Secret
+ * values in tool output"). Rows are immutable and leave with their session.
+ */
+export const sessionSecretRedactions = pgTable(
+  "session_secret_redactions",
+  {
+    accountId: uuid("account_id").notNull(),
+    workspaceId: uuid("workspace_id").notNull(),
+    sessionId: uuid("session_id").notNull(),
+    mac: text("mac").notNull(),
+    keyId: text("key_id").notNull(),
+    sealed: text("sealed").notNull(),
+    label: text("label").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => ({
+    pk: primaryKey({
+      name: "session_secret_redactions_pkey",
+      columns: [table.workspaceId, table.sessionId, table.mac],
+    }),
+    workspaceAccount: foreignKey({
+      name: "session_secret_redactions_workspace_account_fk",
+      columns: [table.workspaceId, table.accountId],
+      foreignColumns: [workspaces.id, workspaces.accountId],
+    }).onDelete("cascade"),
+    session: foreignKey({
+      name: "session_secret_redactions_session_fk",
+      columns: [table.workspaceId, table.sessionId],
+      foreignColumns: [sessions.workspaceId, sessions.id],
+    }).onDelete("cascade"),
+    macValid: check("session_secret_redactions_mac_check", sql`${table.mac} ~ '^[0-9a-f]{32}$'`),
+    keyIdValid: check(
+      "session_secret_redactions_key_id_check",
+      sql`${table.keyId} ~ '^[0-9a-f]{16}$'`,
+    ),
+    sealedValid: check(
+      "session_secret_redactions_sealed_check",
+      sql`char_length(${table.sealed}) BETWEEN 1 AND 256`,
+    ),
+    labelValid: check(
+      "session_secret_redactions_label_check",
+      sql`char_length(${table.label}) BETWEEN 1 AND 512`,
+    ),
   }),
 );
 
@@ -10241,6 +10312,10 @@ export const sessionEventCursors = pgTable(
     activityXid: customType<{ data: string; driverData: string }>({
       dataType: () => "xid8",
     })("activity_xid"),
+    // Migration 1924: sessions.scheduled_task_id of this session (the
+    // automation it is a run of), set when the cursor is created and copied
+    // by a sessions trigger on every change. Never written directly.
+    scheduledTaskId: text("scheduled_task_id"),
   },
   (table) => ({
     workspaceAccount: foreignKey({
@@ -10268,6 +10343,19 @@ export const sessionEventCursors = pgTable(
       table.activityAt.desc(),
       table.sessionId.desc(),
     ),
+    // Migration 1929 (concurrent): runs of one automation, newest activity
+    // first. A session list that folds runs in activity order walks each
+    // automation's runs here to its first matching run. Runs only, so an
+    // ordinary chat's activity write never touches it.
+    scheduledTaskActivity: index("session_event_cursors_scheduled_task_activity_idx")
+      .on(
+        table.workspaceId,
+        table.scheduledTaskId,
+        table.activityXid.desc(),
+        table.activityAt.desc(),
+        table.sessionId.desc(),
+      )
+      .where(sql`${table.scheduledTaskId} is not null`),
     sequenceValid: check("session_event_cursors_sequence_check", sql`${table.lastSequence} >= 0`),
     meaningfulSequenceValid: check(
       "session_event_cursors_meaningful_sequence_check",

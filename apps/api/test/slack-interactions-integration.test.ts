@@ -140,6 +140,13 @@ test("Slack context selection deduplicates defaults and respects the deployment 
   expect(selected.filter((tool) => tool === "slack_bot_list_channels")).toHaveLength(1);
   expect(selected).not.toContain("slack_bot_post_message");
   expect(selected).not.toContain("slack_bot_delete_message");
+  // A workspace's own defaults may leave out tools the deployment default has;
+  // a chat started from Slack still gets its whole read surface.
+  expect(
+    slackTaskFirstPartyMcpTools(testSettings(), {
+      sessionToolDefaults: { firstPartyMcpTools: ["sessions_list"] },
+    }),
+  ).toEqual(["sessions_list", ...SLACK_READ_ONLY_CONTEXT_TOOLS]);
 
   const restricted = slackTaskFirstPartyMcpTools(
     testSettings({
@@ -1882,11 +1889,7 @@ describe("Slack-to-Opengeni real PostgreSQL acceptance", () => {
       // the Slack read tools are guaranteed on top rather than frozen in.
       expect(session!.tool_policy.firstPartyMode).toBe("workspace_default");
       expect(session!.tool_policy.firstPartyAdditions).toEqual(
-        trigger === "reaction"
-          ? undefined
-          : SLACK_READ_ONLY_CONTEXT_TOOLS.filter(
-              (tool) => !DEFAULT_FIRST_PARTY_MCP_TOOLS.includes(tool),
-            ),
+        trigger === "reaction" ? undefined : [...SLACK_READ_ONLY_CONTEXT_TOOLS],
       );
       // An explicitly chosen model narrows nothing and still carries over.
       expect(session!.reasoning_effort).toBe("high");

@@ -19,7 +19,8 @@ import {
   type VaultRow,
 } from "@opengeni/db";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
-import { createSecretResolver } from "../src/domain/vaults";
+import { createVaultProviderRegistry } from "@opengeni/vaults";
+import { createSecretResolver, createVaultService } from "../src/domain/vaults";
 
 setDefaultTimeout(180_000);
 
@@ -218,6 +219,52 @@ describe.skipIf(!process.env.OPENGENI_TEST_PG_URL && process.env.OPENGENI_REQUIR
       }
       expect(isSecretReferenceError(denied) && denied.failures[0]!.code).toBe("denied");
       expect(file.id).toBeTruthy();
+    });
+
+    test("an empty text value and a zero-byte file save, reveal and resolve", async () => {
+      if (!client) return;
+      const w = await world();
+      const team = await createVault(w.db, w.context, { name: "Team", ownerKind: "workspace" });
+      const service = createVaultService({
+        db: w.db,
+        encryptionKey: key,
+        providers: createVaultProviderRegistry({}),
+      });
+      const actor = { grant: w.grant, accountAdmin: false };
+      const blank = await service.createItem(actor, w.grant.workspaceId, team.id, {
+        name: "BLANK",
+        type: "api_key",
+        fields: [{ name: "value", kind: "concealed", value: "" }],
+      });
+      const empty = await service.createItem(actor, w.grant.workspaceId, team.id, {
+        name: "Empty file",
+        type: "file",
+        fields: [{ name: "file", kind: "file", fileBase64: "", fileName: "empty.txt" }],
+      });
+      expect(
+        await service.revealField(actor, w.grant.workspaceId, blank.fields[0]!.id, {
+          itemId: blank.id,
+        }),
+      ).toMatchObject({ value: "", encoding: "utf8" });
+      expect(
+        await service.revealField(actor, w.grant.workspaceId, empty.fields[0]!.id, {
+          itemId: empty.id,
+        }),
+      ).toMatchObject({ value: "", encoding: "base64" });
+
+      const resolver = createSecretResolver({ db: w.db, encryptionKey: key }, w.principal, {
+        capabilityEnabled: true,
+      });
+      const references = [
+        ["{{secret", "BLANK}}"].join(":"),
+        ["{{secretfile", "Empty file}}"].join(":"),
+      ].map(parseSecretReference);
+      const resolved = [...(await resolver.resolve(references, use)).values()].map(
+        (entry) => entry.material,
+      );
+      expect(resolved).toContainEqual({ type: "text", value: "" });
+      const bytes = resolved.find((material) => material.type === "bytes");
+      expect(bytes?.type === "bytes" && bytes.value.byteLength).toBe(0);
     });
   },
 );

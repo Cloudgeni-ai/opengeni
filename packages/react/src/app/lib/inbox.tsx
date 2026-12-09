@@ -10,12 +10,18 @@ import type {
   ListInboxResponse,
   OpenGeniClient,
 } from "@opengeni/sdk";
-import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { toast } from "./toast";
 
 import { useAppContext, type AppContextValue } from "../app-context";
 import { userErrorText } from "../../ui/api-error";
-import { inboxBillingAccountIds } from "./inbox-billing";
+import {
+  billingNoticesDismissedWith,
+  currentBillingNotices,
+  groupBillingNotices,
+  inboxBillingAccountIds,
+  type BillingNoticeGroup,
+} from "./inbox-billing";
 import { MOUNT_READ_REUSE_MS } from "../../lib/mount-read-reuse";
 import { appViewerKey } from "./viewer-key";
 
@@ -44,7 +50,12 @@ type InboxState = {
 };
 
 type InboxClient = Pick<ChatClient<OpenGeniClient>, "listInbox"> &
-  Partial<Pick<ChatClient<OpenGeniClient>, "markBillingCreditNotificationRead">>;
+  Partial<
+    Pick<
+      ChatClient<OpenGeniClient>,
+      "markBillingCreditNotificationRead" | "dismissBillingCreditNotification"
+    >
+  >;
 
 const EMPTY: InboxState = { data: null, error: null, loading: true };
 const NO_INBOX: InboxState = { data: null, error: null, loading: false };
@@ -87,6 +98,8 @@ export class InboxStore {
   private readsStarted = 0;
   private billingReads = new Map<string, Promise<void>>();
   private readBillingIds = new Set<string>();
+  /** Notices dismissed here; a read that started before the server applied it can't bring them back. */
+  private dismissedBillingIds = new Set<string>();
 
   constructor(private readonly client: InboxClient) {}
 
@@ -126,7 +139,7 @@ export class InboxStore {
           this.set({ error: new Error("The inbox response had no items."), loading: false });
           return null;
         }
-        this.set({ data: this.withBillingReads(inboxView(data)), error: null, loading: false });
+        this.set({ data: this.withBillingState(inboxView(data)), error: null, loading: false });
         this.loadedAt = Date.now();
         // Only the page load's first read, while no later read has started.
         if (this.readsStarted === 1) this.loadRead = { path, items: data.items, at: Date.now() };
@@ -198,13 +211,13 @@ export class InboxStore {
     this.state = EMPTY;
   }
 
-  private withBillingReads(data: InboxView): InboxView {
+  private withBillingState(data: InboxView): InboxView {
     if (!data.billingNotifications) return data;
     return {
       ...data,
-      billingNotifications: data.billingNotifications.map((notice) =>
-        this.readBillingIds.has(notice.id) ? { ...notice, read: true } : notice,
-      ),
+      billingNotifications: data.billingNotifications
+        .filter((notice) => !this.dismissedBillingIds.has(notice.id))
+        .map((notice) => (this.readBillingIds.has(notice.id) ? { ...notice, read: true } : notice)),
     };
   }
 
@@ -222,11 +235,55 @@ export class InboxStore {
         if (!result.ok) throw new Error("The notification could not be marked read.");
         if (!this.active) return;
         this.readBillingIds.add(notice.id);
-        if (this.state.data) this.set({ data: this.withBillingReads(this.state.data) });
+        if (this.state.data) this.set({ data: this.withBillingState(this.state.data) });
       })
       .finally(() => this.billingReads.delete(notice.id));
     this.billingReads.set(notice.id, request);
     return request;
+  };
+
+  /**
+   * Dismisses a row of repeated notices at once: they leave now, and the
+   * server dismisses the latest with every earlier one of its kind and every
+   * earlier one it resolved. A failure brings them back.
+   */
+  dismissBilling = async (notices: BillingCreditNotification[]): Promise<void> => {
+    const latest = notices[0];
+    if (!this.active || !latest) return;
+    const client = this.client;
+    if (!client.dismissBillingCreditNotification)
+      throw new Error("Billing notifications are unavailable.");
+    const shownBefore = this.state.data?.billingNotifications ?? [];
+    const hidden = [
+      ...notices,
+      ...billingNoticesDismissedWith(latest, shownBefore).filter(
+        (notice) => !notices.some((each) => each.id === notice.id),
+      ),
+    ];
+    for (const notice of hidden) this.dismissedBillingIds.add(notice.id);
+    if (this.state.data) this.set({ data: this.withBillingState(this.state.data) });
+    try {
+      const result = await client.dismissBillingCreditNotification(latest.id, {
+        accountId: latest.accountId,
+      });
+      if (!result.ok) throw new Error("The notification could not be dismissed.");
+    } catch (error) {
+      for (const notice of hidden) this.dismissedBillingIds.delete(notice.id);
+      if (this.active) {
+        // Put them back now rather than wait on a refresh that may fail too.
+        const data = this.state.data;
+        if (data?.billingNotifications) {
+          const shown = new Set(data.billingNotifications.map((notice) => notice.id));
+          const restored = [
+            ...data.billingNotifications,
+            ...hidden.filter((notice) => !shown.has(notice.id)),
+          ].sort((a, b) => b.createdAt.localeCompare(a.createdAt) || b.id.localeCompare(a.id));
+          this.set({ data: this.withBillingState({ ...data, billingNotifications: restored }) });
+        }
+        void this.refresh();
+      }
+      throw error;
+    }
   };
 
   /** Apply a local change at once (an answered item leaves) before the server confirms. */
@@ -314,21 +371,31 @@ export function useInbox(
   const accountId = workspaces.find((workspace) => workspace.id === options.workspaceId)?.accountId;
   const billingAllowed = accountId && inboxBillingAccountIds(accessContext).includes(accountId);
   // The personal inbox remains cross-workspace. Billing is shown only for the
-  // active organization, never inferred from a workspace viewer's grants.
-  const data = state.data
-    ? {
-        ...state.data,
-        billingNotifications: billingAllowed
-          ? (state.data.billingNotifications?.filter((notice) => notice.accountId === accountId) ??
-            [])
-          : [],
-      }
-    : null;
+  // active organization, never inferred from a workspace viewer's grants. The
+  // view changes only with the store's data, so readers can depend on it. Only
+  // current notices show: each read (polls, focus) drops the ones that passed.
+  const data = useMemo(
+    () =>
+      state.data
+        ? {
+            ...state.data,
+            billingNotifications: billingAllowed
+              ? currentBillingNotices(
+                  state.data.billingNotifications?.filter(
+                    (notice) => notice.accountId === accountId,
+                  ) ?? [],
+                )
+              : [],
+          }
+        : null,
+    [state.data, billingAllowed, accountId],
+  );
   return {
     ...(person ? { ...state, data } : NO_INBOX),
     refresh,
     patchItems,
     markBillingRead: store.markBillingRead,
+    dismissBilling: store.dismissBilling,
   };
 }
 
@@ -362,8 +429,15 @@ export function inboxLinkAppPath(url: string, origin: string): string | null {
   }
 }
 
-/** Rail attention only; API chat counts keep their historical meaning. */
-export function inboxAttentionCount(data: InboxView | ListInboxResponse | null): number {
+/**
+ * Rail attention only; API chat counts keep their historical meaning. A row
+ * of repeated billing notices counts once: while unread, or always when it
+ * needs the person (see billingGroupNeedsYou), as what needs them does.
+ */
+export function inboxAttentionCount(
+  data: InboxView | ListInboxResponse | null,
+  billingNeedsYou: (group: BillingNoticeGroup) => boolean = (group) => group.blocking,
+): number {
   if (!data) return 0;
   const now = Date.now();
   return (
@@ -371,7 +445,10 @@ export function inboxAttentionCount(data: InboxView | ListInboxResponse | null):
       (item) =>
         (item.snoozedUntil === null || Date.parse(item.snoozedUntil) <= now) &&
         (isNeedsYouKind(item.kind) || item.unread),
-    ).length + (data.billingNotifications?.filter((notice) => !notice.read).length ?? 0)
+    ).length +
+    groupBillingNotices(data.billingNotifications ?? []).filter(
+      (group) => group.unread || billingNeedsYou(group),
+    ).length
   );
 }
 

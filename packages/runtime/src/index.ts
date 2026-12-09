@@ -33,6 +33,12 @@ export {
   type CommandCompletionSource,
 } from "./command-completion-delivery";
 import { installRepeatedToolCallGuard } from "./repeated-tool-call-guard";
+import {
+  installToolOutputSecretRedaction,
+  redactingAttemptToolDefinitions,
+  secretRedactingExecute,
+  type ToolOutputSecretRedaction,
+} from "./tool-output-secret-redaction";
 import { agentToolViewResolver } from "./agent-tool-view";
 import {
   commandCompletionModelCallFilter,
@@ -46,6 +52,13 @@ import {
   dropSandboxSetupNotices,
 } from "./sandbox-setup-notices";
 export { queueSandboxSetupNotice, takeSandboxSetupNotices } from "./sandbox-setup-notices";
+export {
+  installToolOutputSecretRedaction,
+  isPlaintextSecretReadTool,
+  secretRedactingTool,
+  type ToolOutputSecretRedaction,
+  type ToolOutputSecretRedactionCall,
+} from "./tool-output-secret-redaction";
 import {
   isRetryableSetupFileWriteFailure,
   SOFT_SETUP_FAILURE_NOTICE_PREFIX,
@@ -139,6 +152,17 @@ import {
 } from "@opengeni/contracts";
 export { RunMcpCredentials, RunMcpCredentialError } from "./mcp-run-credentials";
 export { AnthropicRequestError } from "./anthropic-request-error";
+export {
+  PROVIDER_SAFETY_REFUSAL_CODE,
+  classifyModelProviderFailure,
+  isTransientModelProviderFailure,
+  modelProviderHttpStatus,
+  providerErrorFields,
+  type ModelProviderFailure,
+  type ModelProviderFailureClass,
+  type ModelProviderFailureEvidence,
+} from "./model-provider-failure";
+import { providerErrorFields } from "./model-provider-failure";
 export { currentBedrockCaller, startBedrockModelDiscovery, withBedrockCaller } from "./bedrock";
 export {
   assumeAwsRole,
@@ -3259,6 +3283,12 @@ export type BuildAgentOptions = {
    */
   modelToolResultStore?: ModelToolResultStore | null;
   /**
+   * Hides saved secret values the session resolved in every tool result
+   * before the model, the stored events or the oversized-result store see it
+   * (tool-output-secret-redaction.ts). Omitted: results are kept as produced.
+   */
+  toolOutputSecretRedaction?: ToolOutputSecretRedaction | null;
+  /**
    * Receives each sandbox setup notice appended to a tool result
    * (sandbox-setup-notices.ts), so audit views can show the tool's own output.
    */
@@ -4543,6 +4573,9 @@ export function buildOpenGeniAgent(
       );
     }
     installToolPreflightContainment(agent as unknown as ApprovalCapableAgent);
+    if (options.toolOutputSecretRedaction) {
+      installToolOutputSecretRedaction(agent, options.toolOutputSecretRedaction);
+    }
     installRepeatedToolCallGuard(agent);
     if (options.modelToolResultStore) {
       installModelToolResultStore(agent, options.modelToolResultStore);
@@ -4713,6 +4746,9 @@ export function buildOpenGeniAgent(
     );
   }
   installToolPreflightContainment(agent as unknown as ApprovalCapableAgent);
+  if (options.toolOutputSecretRedaction) {
+    installToolOutputSecretRedaction(agent, options.toolOutputSecretRedaction);
+  }
   installRepeatedToolCallGuard(agent);
   if (options.modelToolResultStore) {
     installModelToolResultStore(agent, options.modelToolResultStore);
@@ -6819,6 +6855,12 @@ export type PrepareToolsOptions = {
    */
   modelToolResultStore?: ModelToolResultStore;
   /**
+   * Hides saved secret values the session resolved in every attempt tool's
+   * result and errors, for model and Codemode callers alike, before the
+   * result store sees them (tool-output-secret-redaction.ts).
+   */
+  toolOutputSecretRedaction?: ToolOutputSecretRedaction | null;
+  /**
    * The current model's tool-output truncation policy in tokens, read for each
    * call so a mid-attempt model change is honoured. Local bridge projections
    * size their model-visible copy to it. Defaults to the settings value.
@@ -7224,7 +7266,10 @@ export async function prepareAgentTools(
     throw new Error("in-process attempt tools require exact attempt scope");
   }
   const attemptToolDefinitions = wrapAttemptToolDefinitions(
-    options.attemptToolDefinitions ?? [],
+    redactingAttemptToolDefinitions(
+      options.attemptToolDefinitions ?? [],
+      options.toolOutputSecretRedaction,
+    ),
     options.modelToolResultStore,
   );
   const registry = new Map(settings.mcpServers.map((server) => [server.id, server]));
@@ -8231,7 +8276,12 @@ async function prepareAttemptToolEnvironment(
           return {
             ...definition,
             execute: wrapAttemptToolExecute(
-              async (argumentsValue, context) => await definition.execute(argumentsValue, context),
+              secretRedactingExecute(
+                async (argumentsValue: Parameters<typeof definition.execute>[0], context) =>
+                  await definition.execute(argumentsValue, context),
+                options.toolOutputSecretRedaction,
+                definition.identity,
+              ),
               options.modelToolResultStore,
               definition.identity,
               server?.hasModelToolResultProjection()
@@ -8242,7 +8292,10 @@ async function prepareAttemptToolEnvironment(
           };
         }),
       ...wrapAttemptToolDefinitions(
-        options.attemptToolDefinitions ?? [],
+        redactingAttemptToolDefinitions(
+          options.attemptToolDefinitions ?? [],
+          options.toolOutputSecretRedaction,
+        ),
         options.modelToolResultStore,
       ),
     ],
@@ -10584,6 +10637,30 @@ export function isMcpServiceUnavailableError(error: unknown): boolean {
  */
 export function isMcpRequestTimeoutError(error: unknown, seen = new WeakSet<object>()): boolean {
   return inspectMcpTransportError(error, seen).hasRequestTimeout;
+}
+
+const MCP_TIMEOUT_WORDING =
+  /(?:request\s+timed\s+out|request\s+timeout|\btimed\s+out\b|\btimeout\b|ETIMEDOUT)/i;
+
+/**
+ * An MCP transport/request timeout that escaped the SDK's per-tool error
+ * boundary: the SDK's own typed timeout, or MCP-qualified timeout text in the
+ * MCP error format (connect, tools/list or next-loop transport work can
+ * reject after a prior tool output was published). An unrelated sandbox or
+ * model timeout and MCP's application-defined "Authentication required"
+ * signal never match. Returns the matched MCP text, if any, as evidence.
+ */
+export function classifyMcpTransportTimeout(error: unknown): { evidence?: string } | null {
+  const fields = providerErrorFields(error);
+  const matchedText = fields.find(
+    (value) =>
+      /\bmcp\b/i.test(value) &&
+      MCP_TIMEOUT_WORDING.test(value) &&
+      !/authentication\s+required/i.test(value),
+  );
+  if (!matchedText && !isMcpRequestTimeoutError(error)) return null;
+  const matched = matchedText ?? fields.find((value) => /\bmcp\b/i.test(value));
+  return matched ? { evidence: matched } : {};
 }
 
 function markFirstPartyMcpSetupFailure(error: object, options: McpTransportErrorOptions): void {

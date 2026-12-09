@@ -417,7 +417,7 @@ describe("maintenance work probes", () => {
         volatility: "s",
         public_execute: false,
         app_execute: true,
-        config: ["search_path=pg_catalog"],
+        config: ["search_path=pg_catalog, pg_temp"],
       });
     }
   });

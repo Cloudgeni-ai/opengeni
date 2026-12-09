@@ -228,6 +228,14 @@ export const CHILD_LIFECYCLE_NOTICES_PASSTHROUGH_ENV: readonly string[] = [
   "OPENGENI_CHILD_LIFECYCLE_NOTICES_ENABLED",
 ];
 
+/** Stored command output redaction (API + both workers). Default off in
+ * @opengeni/config; a valueEnv passthrough emitted only when set. Enable only
+ * once no image from before secret output redaction can run or be rolled
+ * back to (it rejects a replayed frame a newer image stored redacted). */
+export const STORED_COMMAND_OUTPUT_REDACTION_PASSTHROUGH_ENV: readonly string[] = [
+  "OPENGENI_STORED_COMMAND_OUTPUT_REDACTION_ENABLED",
+];
+
 /** Per-task usage limit producer flag (API + both workers). Default
  * off in @opengeni/config; a valueEnv passthrough emitted only when set.
  * Persisted limits are enforced regardless; enable only after every consumer
@@ -1938,6 +1946,7 @@ function createdResourceClasses(contract: DeploymentContract): string[] {
       "Azure Key Vault",
       "Azure Blob container",
       "optional Azure Database for PostgreSQL",
+      "optional virtual network, private endpoints, and private DNS zones",
     );
   } else if (contract.runtime.cloud === "aws" && contract.profile === "aws-managed") {
     out.unshift(
@@ -3084,6 +3093,9 @@ function runtimeEnvValues(
     entries.push(valueEnv(key, env[key]));
   }
   for (const key of CHILD_LIFECYCLE_NOTICES_PASSTHROUGH_ENV) {
+    entries.push(valueEnv(key, env[key]));
+  }
+  for (const key of STORED_COMMAND_OUTPUT_REDACTION_PASSTHROUGH_ENV) {
     entries.push(valueEnv(key, env[key]));
   }
   for (const key of SESSION_USAGE_LIMITS_PASSTHROUGH_ENV) {

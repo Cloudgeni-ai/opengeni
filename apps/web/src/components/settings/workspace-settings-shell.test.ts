@@ -225,7 +225,7 @@ describe("settings rail", () => {
       const workspaceSection = view.section("workspace");
       expect(workspaceSection?.firstElementChild?.textContent).toBe("Workspace");
       expect(workspaceSection?.textContent).not.toContain("Design preview");
-      // Usage holds Your usage, Spend and Activity; Machines holds Sandbox
+      // Usage holds Spend, Activity and Your usage; Machines holds Sandbox
       // environments: each is one row whose pages open as tabs.
       expect(linkLabels(workspaceSection)).toEqual([
         "General",
@@ -234,6 +234,12 @@ describe("settings rail", () => {
         "Secrets",
         "Machines",
       ]);
+      // The Usage row opens Spend.
+      const usageRow = Array.from(workspaceSection?.querySelectorAll("a") ?? []).find(
+        (link) => link.textContent === "Usage",
+      );
+      expect(usageRow?.getAttribute("href")).toBe(`${base}/insights`);
+      expect(JSON.parse(usageRow?.getAttribute("data-search") ?? "null")).toEqual({});
       // The scope header is the only heading in a section: two unlabeled groups,
       // the workspace's settings and dashboards, then its runtime.
       for (const retired of ["Activity", "Runtime", "Workspace activity"]) {
@@ -360,6 +366,11 @@ describe("settings rail", () => {
       // Usage is open to a member: their own usage. Spend and Activity need workspace admin.
       expect(linkLabels(view.section("workspace"))).toContain("Usage");
       expect(view.rail().textContent).not.toContain("Spend");
+      // So the Usage row opens Your usage.
+      const usageRow = Array.from(view.section("workspace")?.querySelectorAll("a") ?? []).find(
+        (link) => link.textContent === "Usage",
+      );
+      expect(usageRow?.getAttribute("href")).toBe(`${base}/settings`);
     } finally {
       await view.unmount();
     }
@@ -699,7 +710,7 @@ describe("settings rail", () => {
       const tabs = view.container.querySelector<HTMLElement>(
         '[data-probe] nav[aria-label="Usage"]',
       );
-      expect(linkLabels(tabs)).toEqual(["Your usage", "Spend", "Activity"]);
+      expect(linkLabels(tabs)).toEqual(["Spend", "Activity", "Your usage"]);
       expect(tabs?.querySelector('[aria-current="page"]')?.textContent).toBe("Activity");
     } finally {
       await view.unmount();
@@ -710,6 +721,8 @@ describe("settings rail", () => {
     workspacePermissions = ["workspace:admin"];
     const cases: [WorkspaceManagementLocation, string, string][] = [
       [{ kind: "page", target: "/workspaces/$workspaceId/insights" }, "Usage", "Spend"],
+      // An explicit link to Your usage still opens it, under Usage.
+      [{ kind: "settings", section: "usage" }, "Usage", "Your usage"],
       [
         { kind: "page", target: "/workspaces/$workspaceId/rigs" },
         "Machines",
@@ -794,6 +807,69 @@ describe("settings rail", () => {
       expect(tabSearch(usage, "Activity")).toEqual({ view: "activity" });
     } finally {
       await usage.unmount();
+    }
+  });
+
+  test("settings search finds Usage (it opens Spend) and Your usage, each by its own name", async () => {
+    workspacePermissions = ["workspace:admin"];
+    const search = async (view: Awaited<ReturnType<typeof renderShell>>, value: string) => {
+      await act(async () => {
+        const input = view.container.querySelector<HTMLInputElement>(
+          'input[placeholder="Search settings"]',
+        )!;
+        Object.getOwnPropertyDescriptor(Object.getPrototypeOf(input), "value")?.set?.call(
+          input,
+          value,
+        );
+        // React's change handler, as the sidebar tests drive it in this DOM.
+        const propsKey = Object.keys(input).find((name) => name.startsWith("__reactProps$"));
+        const props = propsKey
+          ? (input as unknown as Record<string, { onChange?: (event: unknown) => void }>)[propsKey]
+          : undefined;
+        props?.onChange?.({ target: input });
+        await Promise.resolve();
+      });
+      return Array.from(
+        view.container.querySelectorAll<HTMLAnchorElement>("[data-settings-search-result]"),
+      )
+        .filter((result) => result.textContent?.includes("Workspace"))
+        .map((result) => ({
+          label: result.querySelector("span.truncate")?.textContent,
+          href: result.getAttribute("href"),
+        }));
+    };
+    const view = await renderShell({ kind: "settings", section: "general" });
+    try {
+      expect(await search(view, "your usage")).toEqual([
+        { label: "Your usage", href: `${base}/settings` },
+      ]);
+      // Spend is the Usage row; the budget words find Your usage.
+      expect((await search(view, "spend"))[0]).toEqual({
+        label: "Usage",
+        href: `${base}/insights`,
+      });
+      expect((await search(view, "spend")).map((result) => result.label)).not.toContain(
+        "Your usage",
+      );
+      expect(await search(view, "budget")).toContainEqual({
+        label: "Your usage",
+        href: `${base}/settings`,
+      });
+    } finally {
+      await view.unmount();
+    }
+    // A member has no Spend: their Usage row is Your usage, found by the same words.
+    workspacePermissions = ["sessions:create"];
+    const member = await renderShell({ kind: "settings", section: "general" });
+    try {
+      for (const word of ["spend", "cost", "budget"]) {
+        expect(await search(member, word)).toContainEqual({
+          label: "Usage",
+          href: `${base}/settings`,
+        });
+      }
+    } finally {
+      await member.unmount();
     }
   });
 });

@@ -279,6 +279,10 @@ const retiredDeadWebComponentMethods = [
   "saveOrganizationSkill",
 ];
 
+// SDK callers read one page of the workspace list; the web reads the whole
+// list through listWorkspaces(). Remove it when a browser consumer lands.
+const workspacePageMethods = ["listWorkspacesPage"];
+
 function countIdentifier(source: string, identifier: string): number {
   const escaped = identifier.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   return source.match(new RegExp(`\\b${escaped}\\b`, "g"))?.length ?? 0;
@@ -364,6 +368,7 @@ describe("browser client runtime surface", () => {
         ...chatShareLinkMethods,
         ...sessionLinkApiMethods,
         ...retiredDeadWebComponentMethods,
+        ...workspacePageMethods,
       ].sort(),
     );
   });

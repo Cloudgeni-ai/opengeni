@@ -32,6 +32,7 @@ import {
   type EventTriggersIssues,
 } from "@opengeni/react/automations";
 
+import { agentTriggerStartRepositoryEvents } from "@opengeni/react/app/components/agents/agent-trigger-repositories";
 import { ConnectionAccountPicker } from "@opengeni/react/app/components/capabilities/connection-account-picker";
 import { selectedConnectionAccounts } from "@opengeni/react/app/components/capabilities/session-connection-accounts";
 import { useConnectionAccounts } from "@opengeni/react/app/components/capabilities/use-connection-accounts";
@@ -139,18 +140,20 @@ export type ScheduleFormMode =
       agentCommonTrigger?: CommonAgentTrigger["key"] | undefined;
       /** Cancel and Save go back to the agent's page (its "Starts when"). */
       returnTo?: "agent";
-      /** What Add trigger had when it opened this form: its note and chat choice. */
+      /** What Add trigger had when it opened this form: its note, chat choice and repositories. */
       agentTriggerStart?: AgentTriggerStart;
     }
   | { kind: "edit"; scheduleId: string };
 
-/** Add trigger's note and chat choice, carried into the full form. */
+/** Add trigger's note, chat choice and chosen repositories, carried into the full form. */
 export type AgentTriggerStart = {
   note?: string | undefined;
   chat?:
     | { mode: "new_session_per_run" | "reusable_session" }
     | { mode: "existing_session"; sessionId: string }
     | undefined;
+  /** `owner/name`s the form's GitHub triggers start narrowed to. */
+  repositories?: readonly string[] | undefined;
 };
 
 /** The agent a new automation starts chats with, and its suggested trigger. */
@@ -821,6 +824,37 @@ function AgentScheduleForm({
       return events === current.events ? current : { ...current, events };
     });
   }, [formSources]);
+  // Opened from Add trigger with repositories chosen: each GitHub trigger
+  // starts narrowed to them, when it comes onto GitHub. The condition shows
+  // on the trigger, and removing it there covers every repository. Changing
+  // the trigger's source clears its conditions, so on another GitHub source,
+  // or back on GitHub after another kind, it is narrowed again.
+  const startRepositories =
+    mode.kind === "create" && agent ? mode.agentTriggerStart?.repositories : undefined;
+  const narrowedTriggers = useRef<ReadonlyMap<string, string>>(new Map());
+  useEffect(() => {
+    if (!startRepositories?.length) return;
+    const onGitHub = (trigger: ScheduleDraft["events"]["triggers"][number]) =>
+      !trigger.sourceId
+        ? trigger.templateSource?.kind === "github"
+        : formSources
+          ? formSources.find((source) => source.id === trigger.sourceId)?.kind === "github"
+          : null;
+    const before = narrowedTriggers.current;
+    const started = agentTriggerStartRepositoryEvents(
+      draft.events,
+      onGitHub,
+      startRepositories,
+      before,
+    );
+    narrowedTriggers.current = started.seeded;
+    if (started.events === draft.events) return;
+    setDraft((current) => ({
+      ...current,
+      events: agentTriggerStartRepositoryEvents(current.events, onGitHub, startRepositories, before)
+        .events,
+    }));
+  }, [draft.events, formSources, startRepositories]);
 
   // Keep following the default as the catalog resolves it: the model of the
   // agent the automation runs with when it has one, else the workspace's.

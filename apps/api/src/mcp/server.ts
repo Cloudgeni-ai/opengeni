@@ -3667,12 +3667,15 @@ function registerSlackBotTools(
     "slack_bot_prepare_message",
     {
       description:
-        "Prepare a message as the workspace Slack bot, never as a personal Slack account. Supply channelId and, if multiple bots are available, connectionId. Scheduled and interactive work use the same capability. Older schedules may omit both to use their saved destination. Nothing is sent until slack_bot_send_prepared_message is called with the returned messageId. Reuse that messageId for retries. Bot membership and organization sharing are checked when sending.",
+        "Prepare a message as the workspace Slack bot, never as a personal Slack account. Supply channelId (a person's user ID sends them a direct message) and, if multiple bots are available, connectionId. Scheduled and interactive work use the same capability. Older schedules may omit both to use their saved destination. Nothing is sent until slack_bot_send_prepared_message is called with the returned messageId. Reuse that messageId for retries. Bot membership and organization sharing are checked when sending.",
       inputSchema: {
         connectionId: z4.string().uuid().optional(),
+        // Person ids share channelId so that a server on the previous release,
+        // which allows only C/G here, refuses a direct message instead of
+        // dropping an unknown field and using a schedule's saved channel.
         channelId: z4
           .string()
-          .regex(/^[CG][A-Z0-9]{2,63}$/)
+          .regex(/^[CGUW][A-Z0-9]{2,63}$/)
           .optional(),
         text: z4.string().min(1).max(40_000),
         threadTimestamp: z4
@@ -3683,13 +3686,23 @@ function registerSlackBotTools(
     },
     async ({ text, threadTimestamp, channelId, connectionId }) => {
       await authorizeBotPost();
+      const userId = channelId && /^[UW]/.test(channelId) ? channelId : undefined;
       return json(
         await prepareSlackBotPost({
           db: deps.db,
           grant,
           sessionId,
           text,
-          ...(channelId ? { channelId } : {}),
+          ...(userId
+            ? {
+                userId,
+                settings: deps.settings,
+                ...(deps.slackFetch ? { slackFetch: deps.slackFetch } : {}),
+                authorizeProviderRequest: authorizeBotPost,
+              }
+            : channelId
+              ? { channelId }
+              : {}),
           ...(connectionId ? { connectionId } : {}),
           ...(threadTimestamp ? { threadTimestamp } : {}),
         }),
@@ -3705,17 +3718,18 @@ function registerSlackBotTools(
     },
     async ({ messageId }) => {
       await authorizeBotPost();
-      return json(
-        await sendSlackBotPost({
-          db: deps.db,
-          settings: deps.settings,
-          grant,
-          sessionId,
-          messageId,
-          ...(deps.slackFetch ? { slackFetch: deps.slackFetch } : {}),
-          authorizeProviderRequest: authorizeBotPost,
-        }),
-      );
+      const { channelId, ...sent } = await sendSlackBotPost({
+        db: deps.db,
+        settings: deps.settings,
+        grant,
+        sessionId,
+        messageId,
+        ...(deps.slackFetch ? { slackFetch: deps.slackFetch } : {}),
+        authorizeProviderRequest: authorizeBotPost,
+      });
+      // A direct message is reported by the person's id; never pass on a
+      // conversation id that names one.
+      return json(channelId?.startsWith("D") ? sent : { channelId, ...sent });
     },
   );
 

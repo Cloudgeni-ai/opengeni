@@ -7,7 +7,10 @@ import type {
   TeamsConversationProof,
 } from "@opengeni/db";
 import type { BillingOrigin, SessionPromptDelivery } from "@opengeni/contracts";
-import { sessionAgentFieldNamesOrgAgent } from "@opengeni/contracts";
+import {
+  sessionAgentFieldNamesOrgAgent,
+  WORKSPACE_KEY_ACCOUNT_LITERAL_PERMISSIONS,
+} from "@opengeni/contracts";
 import {
   assertOrgAgentApprovalPolicyNarrows,
   prepareOrgAgentSessionCreate,
@@ -29,6 +32,7 @@ import {
 } from "@opengeni/contracts/claude-subscription-model-ids";
 import {
   authorizationHoldsOrganizationPermission,
+  hasLiteralPermission,
   requireAgentOrganizationPermissionsHeld,
   requireExplicitPermissionDelegation,
 } from "../access";
@@ -4092,12 +4096,16 @@ async function createSessionForRequestInFileScope(
   // A worker-signed creator may itself carry less authority than its parent
   // session (for example a narrowly delegated spawn token). Inherit the
   // intersection in the shared canonical default order so null/default parent
-  // policies cannot expand when runtime signing resolves them.
+  // policies cannot expand when runtime signing resolves them. Organization
+  // powers are inherited only when the token carries them literally, so a
+  // narrowed token leaves them out instead of refusing the child.
   let firstPartyMcpPermissions =
     payload.firstPartyMcpPermissions ??
     (parentFirstPartyMcpPermissions
       ? parentFirstPartyMcpPermissions.filter((permission) =>
-          hasPermission(grant.permissions, permission),
+          WORKSPACE_KEY_ACCOUNT_LITERAL_PERMISSIONS.includes(permission)
+            ? hasLiteralPermission(grant.permissions, permission)
+            : hasPermission(grant.permissions, permission),
         )
       : grant.permissionMode === "explicit"
         ? DEFAULT_FIRST_PARTY_MCP_PERMISSIONS.filter((permission) =>
@@ -4114,12 +4122,16 @@ async function createSessionForRequestInFileScope(
   }
   requireExplicitPermissionDelegation(grant, firstPartyMcpPermissions ?? []);
   // A child keeps what its parent's agent literally holds (that was checked
-  // when the parent got it); anything else needs the caller's own grant.
+  // when the parent got it) and the token creating it still carries literally;
+  // anything else needs the caller's own grant. A token narrowed below its
+  // chat's set never hands a child back what it lacks.
   requireAgentOrganizationPermissionsHeld(
     authorization ?? requestOptions.organizationAuthority,
     grant,
     (firstPartyMcpPermissions ?? []).filter(
-      (permission) => !parentFirstPartyMcpPermissions?.includes(permission),
+      (permission) =>
+        !parentFirstPartyMcpPermissions?.includes(permission) ||
+        !hasLiteralPermission(grant.permissions, permission),
     ),
   );
   for (const permission of firstPartyMcpPermissions ?? []) {

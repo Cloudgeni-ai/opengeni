@@ -1155,6 +1155,24 @@ export function registerConnectionRoutes(app: Hono, deps: ApiRouteDeps): void {
               message: "use the dedicated personal GitHub reconnect flow to update this connection",
             });
           }
+          // Rows written by a verified connect flow change only through that
+          // flow (renames go above), as the incoming metadata checks require
+          // for new values.
+          if (existing && hasReservedPersonalGitHubMetadata(existing.metadata)) {
+            throw new HTTPException(422, {
+              message: "use the dedicated personal GitHub reconnect flow to update this connection",
+            });
+          }
+          if (existing && hasReservedFikenMetadata(existing.metadata)) {
+            throw new HTTPException(422, {
+              message: "use the verified Fiken connect flow to update this connection",
+            });
+          }
+          if (existing?.metadata.credentialRole === ONEPASSWORD_CREDENTIAL_ROLE) {
+            throw new HTTPException(422, {
+              message: "use the verified 1Password install flow to update this connection",
+            });
+          }
           if (existing) {
             const providerDomain = canonicalProviderDomain(
               payload.providerDomain ?? existing.providerDomain,

@@ -34,6 +34,7 @@ import {
 import { HTTPException } from "hono/http-exception";
 import { scheduledTaskAccess, type ScheduledTaskViewer } from "../scheduled-task-audience";
 import {
+  bodyDigestDedupe,
   readDelivery,
   retainedSourceHeaders,
   sha256Hex,
@@ -308,11 +309,12 @@ function secretHolder(origin: BillingOrigin | undefined): { secretBillingOrigin?
   return origin === "api" ? { secretBillingOrigin: "api" } : {};
 }
 
-/** Apps whose preset names them in the "paste the secret" reason. */
+/** Apps whose preset names them in the reason a source waits for its secret. */
 const PRESET_APP_NAMES: Record<string, string> = {
   linear: "Linear",
   sentry: "Sentry",
   tailscale: "Tailscale",
+  "azure-monitor": "Azure Monitor",
 };
 
 /** Why a pasted webhook waits: the sending app's secret or key is not pasted yet. */
@@ -330,7 +332,9 @@ function awaitingSecretReason(format: WebhookFormat | null): EventStatusReason {
   if (format?.signature.scheme === "url_token") {
     return eventStatusReason(
       "awaiting_secret",
-      "Set the secret the address carries. Until then its deliveries are refused.",
+      app
+        ? `Set the secret the address you give ${app} carries. Until then its deliveries are refused.`
+        : "Set the secret the address carries. Until then its deliveries are refused.",
     );
   }
   return eventStatusReason(
@@ -725,10 +729,9 @@ export async function receiveEventWebhook(input: {
     ...base,
     ...keptBody,
     ...outcome,
-    dedupeKey:
-      verification.deliveryKey && !(secret && verification.deliveryKey.includes(secret))
-        ? verification.deliveryKey
-        : `sha256:${keptBody.bodySha256 ?? bodySha256}`,
+    ...(verification.deliveryKey && !(secret && verification.deliveryKey.includes(secret))
+      ? { dedupeKey: verification.deliveryKey }
+      : bodyDigestDedupe(keptBody.bodySha256 ?? bodySha256)),
     body,
     headers: retainedSourceHeaders(source, headers),
     // The secret and its holder come from the same row: a delivery verified

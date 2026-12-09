@@ -49,6 +49,8 @@ receipt; normal shutdown drains it and database failures retry without inference
 
 In production, use managed services or official charts for Postgres, Temporal, NATS, and object storage. The chart's built-in copies are for local and smoke testing.
 
+Before you plan a cluster install, read [Self-host requirements](/guides/self-host-requirements): what you provide, resource requests, every outbound connection and how to avoid it, inbound endpoints, and what stays off until you enable it.
+
 ## Install with Helm
 
 Charts are published as OCI artifacts under `ghcr.io/cloudgeni-ai`. Each release's BOM lists the chart reference and image digests. Pin the chart to the version you run and keep secrets in a Kubernetes Secret:
@@ -83,6 +85,21 @@ helm upgrade --install opengeni "$OPENGENI_CHART_OCI" \
 ```
 
 Pass the profile on every upgrade, first, before your own values files; anything your values set (replicas, disruption budgets, autoscaling) overrides it.
+
+## Verify images and the chart
+
+Release images and the Helm chart carry signed build provenance (GitHub artifact attestations, keyless through Sigstore), bound to their exact digests. Take the digests from the release BOM (`release-bom.json`), then verify each one before you deploy or mirror it:
+
+```bash
+gh attestation verify \
+  oci://ghcr.io/cloudgeni-ai/opengeni-api@sha256:<digest> \
+  --repo Cloudgeni-ai/opengeni \
+  --signer-workflow Cloudgeni-ai/opengeni/.github/workflows/release-candidate.yml
+```
+
+Only versions published with a release BOM are attested; canary images and charts are not. A release can reuse the sandbox, relay or desktop image that main CI built; those keep main CI's provenance, so verify them with `--signer-workflow Cloudgeni-ai/opengeni/.github/workflows/ci.yml`. The release's `release-candidate-reuse.json` lists which ones.
+
+The same check works on a copy in your own registry, such as Azure Container Registry, as long as the copy kept the digest (`az acr import`, `oras cp`, or `crane copy`). To verify with cosign, from the mirror alone, or without access to GitHub, follow [Verifying release images and the chart](https://github.com/Cloudgeni-ai/opengeni/blob/main/docs/deployment.md#verifying-release-images-and-the-chart).
 
 ## Reference infrastructure
 
@@ -161,4 +178,4 @@ For link previews in Slack and other chat tools, set `OPENGENI_PUBLIC_BASE_URL` 
 
 ## Going deeper
 
-The [deployment guide](https://github.com/Cloudgeni-ai/opengeni/blob/main/docs/deployment.md) covers Helm values, Terraform outputs, Connected Machine relay setup, observability, and cloud-specific notes.
+[Self-host requirements](/guides/self-host-requirements) lists what you provide and what the deployment connects to. The [deployment guide](https://github.com/Cloudgeni-ai/opengeni/blob/main/docs/deployment.md) covers Helm values, Terraform outputs, Connected Machine relay setup, observability, and cloud-specific notes.

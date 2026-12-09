@@ -1,5 +1,6 @@
 export * from "./billing-credit-notifications";
 export * from "./account-denial";
+export * from "./session-secret-output-redactions";
 import {
   recoverProviderClockAfterDependencyWait,
   PROVIDER_RECOVERY_SUSPENDED_AT,
@@ -30,6 +31,7 @@ export * from "./setup-connection-requests";
 export * from "./app-server";
 export * from "./site-tool-data";
 export * from "./app-package-exports";
+export * from "./workspace-deletion-cleanup";
 export * from "./app-package-installs";
 export * from "./organization-connectors";
 import {
@@ -38,6 +40,10 @@ import {
 } from "./organization-connectors";
 import { siteSessionAccessFilter } from "./site-session-access";
 import { terminalTurnContentPayload, withTurnUsage } from "./turn-credit-usage";
+import {
+  recordWorkspaceDeletionCleanups,
+  type WorkspaceDeletionCleanupClaim,
+} from "./workspace-deletion-cleanup";
 export { turnUsageByTurn, withTurnUsage } from "./turn-credit-usage";
 import {
   decodeActivityXid,
@@ -1270,6 +1276,7 @@ import {
   or,
   Param,
   sql,
+  type AnyColumn,
   type SQL,
   type SQLWrapper,
 } from "drizzle-orm";
@@ -2669,7 +2676,10 @@ export async function turnWorkspaceSettingsAccess(
   return allowed ? authority.kind : null;
 }
 
-export { allAccountPermissions } from "./organization-role-permissions";
+export {
+  accountPermissionsForOrganizationRole,
+  allAccountPermissions,
+} from "./organization-role-permissions";
 
 export type BootstrapWorkspaceInput = {
   accountExternalSource: string;
@@ -3611,6 +3621,228 @@ export async function listSharedWorkspacesForAccount(
   return await mapWorkspaceProjections(db, rows, async (row) =>
     mapWorkspace(row, await workspaceControlProjection(db, row.id), "shared"),
   );
+}
+
+/** The most workspaces one list page holds. */
+export const WORKSPACE_PAGE_MAX_LIMIT = 200;
+/** A list page's size when the caller names none. */
+export const WORKSPACE_PAGE_DEFAULT_LIMIT = 100;
+
+/**
+ * Which workspaces a list page draws from: a subject's shared workspace
+ * memberships, an organization's shared workspaces (optionally narrowed to
+ * an API key's scope), or exact ids already granted to the caller.
+ */
+export type WorkspacePageSource =
+  | { kind: "subject"; subjectId: string }
+  | { kind: "organization"; accountId: string; workspaceIds?: readonly string[] | null }
+  | { kind: "ids"; workspaceIds: readonly string[] };
+
+export type WorkspacePage = { workspaces: Workspace[]; nextCursor: string | null };
+
+export class WorkspacePageCursorError extends Error {
+  constructor() {
+    super("cursor is not a workspace list cursor");
+    this.name = "WorkspacePageCursorError";
+  }
+}
+
+const WORKSPACE_PAGE_CURSOR_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}Z$/u;
+const WORKSPACE_PAGE_CURSOR_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
+
+function encodeWorkspacePageCursor(createdAt: string, id: string): string {
+  return Buffer.from(JSON.stringify([createdAt, id]), "utf8").toString("base64url");
+}
+
+/** A real calendar time (no 30 February or 25 o'clock) PostgreSQL can read; microseconds kept. */
+function isWorkspacePageCursorTime(text: string): boolean {
+  if (!WORKSPACE_PAGE_CURSOR_TIME.test(text) || text.startsWith("0000")) return false;
+  const millis = `${text.slice(0, 23)}Z`;
+  const parsed = new Date(millis);
+  return !Number.isNaN(parsed.getTime()) && parsed.toISOString() === millis;
+}
+
+function decodeWorkspacePageCursor(cursor: string): { createdAt: string; id: string } {
+  let value: unknown;
+  try {
+    value =
+      cursor.length <= 256 ? JSON.parse(Buffer.from(cursor, "base64url").toString("utf8")) : null;
+  } catch {
+    value = null;
+  }
+  if (
+    !Array.isArray(value) ||
+    value.length !== 2 ||
+    typeof value[0] !== "string" ||
+    typeof value[1] !== "string" ||
+    !isWorkspacePageCursorTime(value[0]) ||
+    !WORKSPACE_PAGE_CURSOR_ID.test(value[1])
+  )
+    throw new WorkspacePageCursorError();
+  return { createdAt: value[0], id: value[1] };
+}
+
+const ORGANIZATION_WORKSPACE_PAGE_ROUTINE =
+  "opengeni_private.list_organization_workspace_page_v1(uuid,timestamptz,uuid,uuid[],integer)";
+
+/**
+ * One page of workspaces, newest first (creation time, then id), with an
+ * opaque cursor for the next page. Only the page's rows are projected, so a
+ * caller with many workspaces does bounded work per request.
+ */
+export async function listWorkspacePage(
+  db: Database,
+  input: { source: WorkspacePageSource; limit?: number | undefined; cursor?: string | null },
+): Promise<WorkspacePage> {
+  const limit = Math.max(
+    1,
+    Math.min(WORKSPACE_PAGE_MAX_LIMIT, Math.trunc(input.limit ?? WORKSPACE_PAGE_DEFAULT_LIMIT)),
+  );
+  const after = input.cursor ? decodeWorkspacePageCursor(input.cursor) : null;
+  const workspaces = schema.workspaces;
+  const keyset = after
+    ? sql`(${workspaces.createdAt}, ${workspaces.id}) < (${after.createdAt}::timestamptz, ${after.id}::uuid)`
+    : undefined;
+  // Microsecond-exact and zone-free, so the cursor resumes exactly after its row.
+  const cursorCreatedAt = sql<string>`to_char(${workspaces.createdAt} at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`;
+  const order = [desc(workspaces.createdAt), desc(workspaces.id)] as const;
+  const source = input.source;
+  let rows: Array<{ workspace: typeof workspaces.$inferSelect; cursorCreatedAt: string }>;
+  if (source.kind === "subject") {
+    rows = await db
+      .select({ workspace: workspaces, cursorCreatedAt })
+      .from(schema.workspaceMemberships)
+      .innerJoin(workspaces, eq(schema.workspaceMemberships.workspaceId, workspaces.id))
+      .where(
+        and(
+          eq(schema.workspaceMemberships.subjectId, source.subjectId),
+          joinedWorkspaceIsNotPersonal(),
+          keyset,
+        ),
+      )
+      .orderBy(...order)
+      .limit(limit + 1);
+  } else if (source.kind === "organization") {
+    if (source.workspaceIds && source.workspaceIds.length === 0)
+      return { workspaces: [], nextCursor: null };
+    const scope = source.workspaceIds ? [...new Set(source.workspaceIds)] : null;
+    rows = await withRlsContext(
+      db,
+      { accountId: source.accountId, workspaceId: null },
+      async (scopedDb) => {
+        // A separate statement: EXECUTE is checked when a statement starts.
+        const [page] = await rawRows<{ granted: boolean | null }>(
+          scopedDb,
+          sql`select has_function_privilege(to_regprocedure(${ORGANIZATION_WORKSPACE_PAGE_ROUTINE})::oid, 'EXECUTE')
+            as granted`,
+        );
+        // Migration 1917 creates the page capability withheld; a later
+        // migration grants it. Until then each page reads the inventory.
+        const inventory =
+          page?.granted === true
+            ? sql`${workspaces.id} in (
+                select workspace_id from opengeni_private.list_organization_workspace_page_v1(
+                  ${source.accountId}::uuid,
+                  ${after?.createdAt ?? null}::timestamptz,
+                  ${after?.id ?? null}::uuid,
+                  ${
+                    scope
+                      ? sql`array[${sql.join(
+                          scope.map((id) => sql`${id}::uuid`),
+                          sql`, `,
+                        )}]::uuid[]`
+                      : sql`null::uuid[]`
+                  },
+                  ${limit + 1}::integer
+                )
+              )`
+            : and(
+                sql`${workspaces.id} in (
+                  select workspace_id from list_organization_workspace_ids(${source.accountId}::uuid)
+                )`,
+                scope ? inArray(workspaces.id, scope) : undefined,
+                keyset,
+              );
+        return await scopedDb
+          .select({ workspace: workspaces, cursorCreatedAt })
+          .from(workspaces)
+          .where(and(eq(workspaces.accountId, source.accountId), inventory))
+          .orderBy(...order)
+          .limit(limit + 1);
+      },
+    );
+  } else {
+    if (source.workspaceIds.length === 0) return { workspaces: [], nextCursor: null };
+    rows = await db
+      .select({ workspace: workspaces, cursorCreatedAt })
+      .from(workspaces)
+      .where(and(inArray(workspaces.id, [...new Set(source.workspaceIds)]), keyset))
+      .orderBy(...order)
+      .limit(limit + 1);
+  }
+  const pageRows = rows.slice(0, limit);
+  const projected = await mapWorkspaceProjections(db, pageRows, async ({ workspace }) => {
+    if (source.kind === "organization")
+      return mapWorkspace(workspace, await workspaceControlProjection(db, workspace.id), "shared");
+    // One workspace-scoped transaction reads both projections.
+    const mapped = await withWorkspaceRls(db, workspace.id, async (scopedDb) => {
+      const control = await readWorkspaceControlProjection(scopedDb, workspace.id);
+      if (!control) return null;
+      return mapWorkspace(
+        workspace,
+        control,
+        await readWorkspaceKindProjection(scopedDb, workspace),
+      );
+    });
+    if (!mapped) throw new Error(`Workspace ${workspace.id} has no inference control`);
+    return mapped;
+  });
+  const last = pageRows.at(-1);
+  return {
+    workspaces: projected,
+    nextCursor:
+      rows.length > limit && last
+        ? encodeWorkspacePageCursor(last.cursorCreatedAt, last.workspace.id)
+        : null,
+  };
+}
+
+/**
+ * Page a list the caller already holds (a small, already bounded inventory)
+ * in the same order and with the same cursor shape as `listWorkspacePage`.
+ */
+export function pageWorkspaceList(
+  list: readonly Workspace[],
+  input: { limit?: number | undefined; cursor?: string | null },
+): WorkspacePage {
+  const limit = Math.max(
+    1,
+    Math.min(WORKSPACE_PAGE_MAX_LIMIT, Math.trunc(input.limit ?? WORKSPACE_PAGE_DEFAULT_LIMIT)),
+  );
+  const after = input.cursor ? decodeWorkspacePageCursor(input.cursor) : null;
+  // Workspace timestamps carry milliseconds; pad them to the cursor's microseconds.
+  const key = (workspace: Workspace) => ({
+    createdAt: `${new Date(workspace.createdAt).toISOString().slice(0, 23)}000Z`,
+    id: workspace.id.toLowerCase(),
+  });
+  const descending = (a: string, b: string) => (a === b ? 0 : a > b ? -1 : 1);
+  const newerFirst = (a: { createdAt: string; id: string }, b: { createdAt: string; id: string }) =>
+    descending(a.createdAt, b.createdAt) || descending(a.id, b.id);
+  const sorted = [...new Map(list.map((workspace) => [workspace.id, workspace])).values()]
+    .map((workspace) => ({ workspace, key: key(workspace) }))
+    .sort((a, b) => newerFirst(a.key, b.key));
+  const remaining = after
+    ? sorted.filter((entry) => newerFirst({ ...after, id: after.id.toLowerCase() }, entry.key) < 0)
+    : sorted;
+  const page = remaining.slice(0, limit);
+  const last = page.at(-1);
+  return {
+    workspaces: page.map((entry) => entry.workspace),
+    nextCursor:
+      remaining.length > limit && last
+        ? encodeWorkspacePageCursor(last.key.createdAt, last.key.id)
+        : null,
+  };
 }
 
 /** Ids of the organization's shared workspaces, newest first; no projections. */
@@ -4673,6 +4905,8 @@ export type DeleteWorkspaceIfQuiescentResult =
   | {
       status: "deleted";
       temporalScheduleCleanups: TemporalScheduleCleanupClaim[];
+      /** The workspace's objects outside Postgres, claimed for the caller to remove. */
+      externalCleanups: WorkspaceDeletionCleanupClaim[];
     }
   | {
       status:
@@ -4707,7 +4941,8 @@ export type WorkspaceDeleteInventoryKind =
   | "unsettled_sandbox_admissions"
   | "active_retained_processes"
   | "open_ptys"
-  | "temporal_schedules";
+  | "temporal_schedules"
+  | "external_objects";
 
 export type WorkspaceDeleteObservation = {
   phase: WorkspaceDeletePhase;
@@ -4796,6 +5031,8 @@ export async function deleteWorkspaceIfQuiescent(
     /** Internal closure only; checked against the locked account row. */
     accountDeletionRequestId?: string;
     beforeClosureCascade?: (tx: Database) => Promise<unknown>;
+    /** The configured object storage bucket; stored files are recorded for cleanup in it. */
+    objectBucket?: string | null;
   },
 ): Promise<DeleteWorkspaceIfQuiescentResult> {
   const transactionStartedAt = performance.now();
@@ -5241,11 +5478,31 @@ export async function deleteWorkspaceIfQuiescent(
               ${input.workspaceId}::uuid
             )
           `);
+          // The workspace row is locked against new children, so this is
+          // every object outside Postgres the cascade below orphans. An
+          // account deletion's closure records the same objects in its own
+          // inventory (beforeClosureCascade) and removes them itself.
+          const closureCascade = Boolean(
+            input.beforeClosureCascade &&
+            input.accountDeletionRequestId &&
+            account.closedByDeletion === input.accountDeletionRequestId,
+          );
+          const externalCleanups = closureCascade
+            ? []
+            : await recordWorkspaceDeletionCleanups(tx, {
+                accountId: input.accountId,
+                workspaceId: input.workspaceId,
+                objectBucket: input.objectBucket ?? null,
+                claimId: cleanupClaimId,
+              });
           observeWorkspaceDeletePhase(input.observer, {
             phase: "external_cleanup",
             outcome: "ok",
             durationSeconds: workspaceDeletePhaseDuration(externalCleanupStartedAt),
-            inventory: { temporal_schedules: schedules.length },
+            inventory: {
+              temporal_schedules: schedules.length,
+              external_objects: externalCleanups.length,
+            },
           });
           // Variable-set attachment guards intentionally prevent deleting a set
           // while any session still selects it. A workspace cascade owns both
@@ -5288,10 +5545,7 @@ export async function deleteWorkspaceIfQuiescent(
           // cascade, not between rows. Activity and retention constraint
           // triggers stay immediate.
           await tx.execute(sql`select opengeni_private.defer_workspace_cascade_foreign_keys()`);
-          if (
-            input.accountDeletionRequestId &&
-            account.closedByDeletion === input.accountDeletionRequestId
-          ) {
+          if (closureCascade) {
             await input.beforeClosureCascade?.(tx);
           }
           const deleted = await tx
@@ -5322,6 +5576,7 @@ export async function deleteWorkspaceIfQuiescent(
               ...cleanup,
               claimId: cleanupClaimId,
             })),
+            externalCleanups,
           };
         }),
     );
@@ -18893,6 +19148,12 @@ export async function claimSlackBotDeleteOperation(
     requestDigest: string;
     claimHolderId: string;
     claimLeaseMs: number;
+    /**
+     * A row whose principal, tool, channel and timestamp all match is the same
+     * request whatever its digest. The digest hashes those same fields plus the
+     * operationId's spelling, which a UUID key does not distinguish.
+     */
+    matchRequestFields?: boolean;
   },
 ): Promise<ClaimSlackBotDeleteOperationResult> {
   if (input.toolName !== "slack_bot_delete_message") {
@@ -18971,7 +19232,7 @@ export async function claimSlackBotDeleteOperation(
           existing.toolName !== input.toolName ||
           existing.channelId !== input.channelId ||
           existing.messageTimestamp !== input.messageTimestamp ||
-          existing.requestDigest !== input.requestDigest
+          (!input.matchRequestFields && existing.requestDigest !== input.requestDigest)
         ) {
           return { kind: "conflict" } as const;
         }
@@ -37017,16 +37278,31 @@ export type SessionListFilterOptions = {
    * narrows the caller's ordinary authorized list and never widens it.
    */
   sessionIds?: readonly string[];
+  /** Only runs of this automation: chats the scheduler started for it (migration 1924). */
+  scheduledTaskId?: string;
 };
 
 /** Upper bound for the session-list `sessionIds` filter. */
 export const SESSION_LIST_MAX_SESSION_IDS = 200;
+
+/** A folded automation row counts at most this many runs; beyond it the count is a lower bound. */
+export const SESSION_LIST_SCHEDULED_RUN_COUNT_LIMIT = 100;
 
 export type ListSessionsForSubjectOptions = ListSessionsOptions &
   SessionListFilterOptions & {
     subjectId: string;
     /** Complete metadata totals, independent of pagination. Root or global pin pages. */
     includeTotals?: boolean;
+    /**
+     * `group`: runs of one automation that match the page's filters are one
+     * row, the automation's first run in the page's order (its newest in
+     * activity and creation order), carrying `scheduledRuns` and placed by
+     * its own sort key. Only chats the scheduler started are runs. The cursor pages by those rows, so every
+     * page holds new rows however many runs come before the next one.
+     * Presentation only: every run still passes the same filters and access
+     * checks before it is counted.
+     */
+    scheduledRuns?: "group" | undefined;
     cursor?: SessionListCursor | undefined;
     search?: string | undefined;
     /** Return only the complete personal pin projection; never scan/snapshot ordinary rows. */
@@ -39144,6 +39420,7 @@ function sessionFilters(
     | "contentArchivedOnly"
     | "mineOnly"
     | "sessionIds"
+    | "scheduledTaskId"
   >,
   openingSearch?: SQL,
 ): SQL[] {
@@ -39262,7 +39539,303 @@ function sessionFilters(
     // An empty selection matches nothing, never everything.
     filters.push(anyOf(schema.sessions.id, [...new Set(options.sessionIds)]));
   }
+  if (options.scheduledTaskId !== undefined) {
+    filters.push(sql`${sessionScheduledTaskIdSql} = ${options.scheduledTaskId}::text`);
+  }
   return filters;
+}
+
+/**
+ * The automation a session is a run of: metadata.scheduledTaskId, kept in a
+ * plain column by a trigger (migration 1924) so that comparing it is a
+ * leakproof index condition under row-level security
+ * (`sessions_scheduled_task_created_idx`, migration 1928). The session's event
+ * cursor row carries a copy, next to its activity
+ * (`session_event_cursors_scheduled_task_activity_idx`, migration 1929).
+ */
+const sessionScheduledTaskIdSql = schema.sessions.scheduledTaskId;
+
+/**
+ * One sort key of an ordinary page, written against the unaliased `sessions`
+ * (and, in activity order, the unaliased `session_event_cursors`).
+ */
+type SessionListSortKey = { value: SQL | AnyColumn; direction: "asc" | "desc" };
+
+/**
+ * Where a fold subquery reads sessions. In activity order the keys live on the
+ * event cursor row (1878), so each subquery joins it under its own unaliased
+ * name and the keys and filters bind to the subquery's own rows. Ordinary
+ * chats and each automation's runs are classified by the cursor's copy of the
+ * automation, so a walk in activity order skips runs on the narrow cursor row.
+ */
+function scheduledRunFoldSource(activity: boolean) {
+  if (!activity) {
+    return {
+      from: sql`${schema.sessions}`,
+      workspaceId: schema.sessions.workspaceId,
+      taskId: sessionScheduledTaskIdSql,
+    };
+  }
+  return {
+    from: sql`${schema.sessionEventCursors} inner join ${schema.sessions}
+      on ${schema.sessions.workspaceId} = ${schema.sessionEventCursors.workspaceId}
+      and ${schema.sessions.id} = ${schema.sessionEventCursors.sessionId}`,
+    workspaceId: schema.sessionEventCursors.workspaceId,
+    taskId: schema.sessionEventCursors.scheduledTaskId,
+  };
+}
+
+/**
+ * Sessions in event cursor activity order: the cursor index drives, and each
+ * cursor row looks its session up by primary key (`limit 1` keeps the lookup
+ * lateral). The lateral row takes the name `sessions`, so filters written
+ * against the unaliased table bind to it. Both tables keep row-level security.
+ */
+function scheduledRunFoldActivityFirstSource(): SQL {
+  return sql`${schema.sessionEventCursors} cross join lateral (
+      select ${schema.sessions}.* from ${schema.sessions}
+      where ${schema.sessions.workspaceId} = ${schema.sessionEventCursors.workspaceId}
+        and ${schema.sessions.id} = ${schema.sessionEventCursors.sessionId}
+      limit 1
+    ) as ${schema.sessions}`;
+}
+
+/**
+ * The ids of one folded page, in the page's order: ordinary chats merged with
+ * one row per automation, its first matching run in the page's own order. Each
+ * automation is one row at a position only its own runs' sort keys decide, so
+ * a keyset cursor pages by rows: activity in an older run never moves the row
+ * in a creation or name sort. `matching` must be the page's complete row
+ * predicate (filters and pin exclusion, never the cursor): a run is hidden
+ * only behind another run the caller would see in this same list.
+ *
+ * Ordinary chats come from the page's own index (the event cursor's activity
+ * index in activity order); the last of a full page bounds the runs, since a
+ * run beyond that chat cannot make the page. Without a selective filter, a
+ * skip scan visits each automation once and walks its runs in the page's
+ * order (`session_event_cursors_scheduled_task_activity_idx` /
+ * `sessions_scheduled_task_created_idx`; name order sorts one automation's
+ * runs) to the first matching run or the bound, so hidden runs are never read.
+ * A selective filter takes heads from the runs it matches instead
+ * ({@link scheduledRunMatchingHeads}), about what an unfolded page reads.
+ * Every comparison on those indexes is a plain column comparison, which
+ * row-level security allows as an index condition. The predicates reuse
+ * filters written against the unaliased `sessions`; each subquery binds them
+ * to its own rows by shadowing that name, and never refers to the outer row.
+ * The caller's statement reads the returned ids in the same snapshot, so it
+ * need not repeat the filters.
+ */
+function scheduledRunFoldPage(input: {
+  workspaceId: string;
+  matching: SQL;
+  /**
+   * The predicate narrows rows beyond the list's shape (a person, a date,
+   * search, ids): heads come from the matching runs, so the cost follows the
+   * matches rather than every run of every automation.
+   */
+  selective: boolean;
+  /** The keys are the event cursor's activity (activity order). */
+  activity: boolean;
+  /**
+   * Walk ordinary chats down the event cursor's activity index, looking each
+   * session up by key, as an unfiltered unfolded page does (and also under an
+   * activity window, which `walkBound` checks on the cursor row). A join lets
+   * the planner drive from sessions and sort the whole workspace instead.
+   */
+  activityFirst: boolean;
+  /**
+   * Plain column bounds `matching` already implies (a date window): the walks
+   * apply them on their own, so an index skips rows they exclude before any
+   * row-level check.
+   */
+  walkBound?: SQL | undefined;
+  keys: readonly SessionListSortKey[];
+  /** The keyset boundary, written against the unaliased `sessions`. */
+  cursor: SQL | undefined;
+  limit: number;
+}): SQL {
+  const source = scheduledRunFoldSource(input.activity);
+  const order = input.keys.map((key) =>
+    key.direction === "asc" ? asc(key.value) : desc(key.value),
+  );
+  const columns = sql.join(
+    input.keys.map((key, index) => sql`${key.value} as ${sql.raw(`fold_key_${index}`)}`),
+    sql`, `,
+  );
+  const keyNames = (alias: string) =>
+    sql.raw(input.keys.map((_, index) => `${alias}.fold_key_${index}`).join(", "));
+  const keyOrder = (alias: string) =>
+    sql.raw(
+      input.keys.map((key, index) => `${alias}.fold_key_${index} ${key.direction}`).join(", "),
+    );
+  // Every key of one sort runs the same way, so one row comparison orders them.
+  const notAfter = input.keys[0]!.direction === "asc" ? sql.raw("<=") : sql.raw(">=");
+  const cursor = input.cursor ?? sql`true`;
+  // The last ordinary chat a full page could show; no bound on a short page.
+  const withinPage = sql`coalesce((${sql.join(
+    input.keys.map((key) => sql`${key.value}`),
+    sql`, `,
+  )}) ${notAfter} (select ${keyNames("fold_bound")} from fold_bound), true)`;
+  // `= any(array(...))`: each id list is computed once and read by primary
+  // key, never joined against an ordered scan of the whole workspace.
+  return sql`${schema.sessions.id} = any(array(
+    with fold_ordinary as materialized (
+      select ${schema.sessions.id} as id, ${columns}
+      from ${input.activity && input.activityFirst ? scheduledRunFoldActivityFirstSource() : source.from}
+      where ${source.workspaceId} = ${input.workspaceId}::uuid
+        and ${source.taskId} is null
+        and ${input.walkBound ?? sql`true`}
+        and ${input.matching}
+        and ${cursor}
+      order by ${sql.join(order, sql`, `)}
+      limit ${input.limit}
+    ), fold_bound as materialized (
+      select ${keyNames("fold_ordinary")}
+      from fold_ordinary
+      order by ${keyOrder("fold_ordinary")}
+      offset ${input.limit - 1}
+      limit 1
+    )
+    select fold_page.id from (
+      select fold_ordinary.id, ${keyNames("fold_ordinary")} from fold_ordinary
+      union all
+      (select ${schema.sessions.id} as id, ${columns}
+        from ${source.from}
+        where ${source.workspaceId} = ${input.workspaceId}::uuid
+          and ${schema.sessions.id} = any(array(${
+            input.selective
+              ? scheduledRunMatchingHeads({ ...input, source, order, withinPage })
+              : scheduledRunFoldHeads({ ...input, source, order, withinPage })
+          }))
+          and ${cursor}
+        order by ${sql.join(order, sql`, `)}
+        limit ${input.limit})
+    ) fold_page
+    order by ${keyOrder("fold_page")}
+    limit ${input.limit}
+  ))`;
+}
+
+/**
+ * The same heads as {@link scheduledRunFoldHeads}, found from the matching
+ * runs themselves: each automation's first matching run in `order`, kept when
+ * `withinPage` admits it (runs are in page order, so an automation whose first
+ * matching run lies beyond the page has none within it).
+ */
+function scheduledRunMatchingHeads(input: {
+  workspaceId: string;
+  source: ReturnType<typeof scheduledRunFoldSource>;
+  matching: SQL;
+  order: readonly SQL[];
+  withinPage: SQL;
+}): SQL {
+  return sql`
+    select distinct on (${input.source.taskId}) ${schema.sessions.id}
+    from ${input.source.from}
+    where ${input.source.workspaceId} = ${input.workspaceId}::uuid
+      and ${input.source.taskId} is not null
+      and ${input.matching}
+      and ${input.withinPage}
+    order by ${input.source.taskId}, ${sql.join([...input.order], sql`, `)}`;
+}
+
+/**
+ * Each automation's first run matching `matching` in `order` that `withinPage`
+ * admits. A walk stops at the first run that matches or lies beyond the page,
+ * and keeps it only when it is within the page (so it matched).
+ */
+function scheduledRunFoldHeads(input: {
+  workspaceId: string;
+  source: ReturnType<typeof scheduledRunFoldSource>;
+  matching: SQL;
+  walkBound?: SQL | undefined;
+  order: readonly SQL[];
+  withinPage: SQL;
+}): SQL {
+  return sql`
+    with recursive fold_task(task_id) as (
+      (select fold_first.scheduled_task_id
+        from ${schema.sessions} fold_first
+        where fold_first.workspace_id = ${input.workspaceId}::uuid
+          and fold_first.scheduled_task_id is not null
+        order by fold_first.scheduled_task_id
+        limit 1)
+      union all
+      select (
+        select fold_next.scheduled_task_id
+        from ${schema.sessions} fold_next
+        where fold_next.workspace_id = ${input.workspaceId}::uuid
+          and fold_next.scheduled_task_id > fold_task.task_id
+        order by fold_next.scheduled_task_id
+        limit 1)
+      from fold_task
+      where fold_task.task_id is not null
+    )
+    select fold_head.id
+    from fold_task
+    cross join lateral (
+      select ${schema.sessions.id} as id, ${input.withinPage} as within_page
+      from ${input.source.from}
+      where ${input.source.workspaceId} = ${input.workspaceId}::uuid
+        and ${input.source.taskId} = fold_task.task_id
+        and ${input.walkBound ?? sql`true`}
+        and (not ${input.withinPage} or ${input.matching})
+      order by ${sql.join([...input.order], sql`, `)}
+      limit 1
+    ) fold_head
+    where fold_task.task_id is not null and fold_head.within_page`;
+}
+
+/**
+ * Runs each folded automation row stands for, under the same row predicate as
+ * its page, counted up to {@link SESSION_LIST_SCHEDULED_RUN_COUNT_LIMIT}.
+ */
+async function scheduledRunCounts(
+  tx: Database,
+  input: {
+    workspaceId: string;
+    matching: SQL;
+    taskIds: readonly string[];
+    /**
+     * The page's activity window as plain `session_event_cursors` conditions.
+     * With one, runs are counted from the cursor's runs index (1929), which
+     * checks it in the index, instead of looking up each run's activity.
+     */
+    activityWindow?: SQL | undefined;
+  },
+): Promise<Map<string, { count: number; truncated?: true }>> {
+  const counts = new Map<string, { count: number; truncated?: true }>();
+  if (input.taskIds.length === 0) return counts;
+  const taskRuns = input.activityWindow
+    ? sql`select 1
+        from ${scheduledRunFoldActivityFirstSource()}
+        where ${schema.sessionEventCursors.workspaceId} = ${input.workspaceId}::uuid
+          and ${schema.sessionEventCursors.scheduledTaskId} = fold_task.task_id
+          and ${input.activityWindow}
+          and ${input.matching}`
+    : sql`select 1
+        from ${schema.sessions}
+        where ${sessionScheduledTaskIdSql} = fold_task.task_id
+          and ${input.matching}`;
+  const rows = await tx.execute<{ task_id: string; runs: number }>(sql`
+    select fold_task.task_id, (
+      select count(*)::integer from (
+        ${taskRuns}
+        limit ${SESSION_LIST_SCHEDULED_RUN_COUNT_LIMIT + 1}
+      ) counted
+    ) as runs
+    from unnest(${new Param([...new Set(input.taskIds)])}::text[]) as fold_task(task_id)`);
+  for (const row of rows) {
+    const runs = Number(row.runs);
+    counts.set(
+      row.task_id,
+      runs > SESSION_LIST_SCHEDULED_RUN_COUNT_LIMIT
+        ? { count: SESSION_LIST_SCHEDULED_RUN_COUNT_LIMIT, truncated: true }
+        : // The row itself matched; a concurrent change cannot make it fewer.
+          { count: Math.max(1, runs) },
+    );
+  }
+  return counts;
 }
 
 /**
@@ -39496,7 +40069,8 @@ function sessionListFilterIdentity(options: SessionListFilterOptions): string {
     !options.needsYouOnly &&
     !options.contentArchivedOnly &&
     !options.mineOnly &&
-    !options.sessionIds
+    !options.sessionIds &&
+    options.scheduledTaskId === undefined
   ) {
     return "all";
   }
@@ -39517,6 +40091,12 @@ function sessionListFilterIdentity(options: SessionListFilterOptions): string {
     ...(options.needsYouOnly ? [["needsYouOnly", true]] : []),
     ...(options.contentArchivedOnly ? [["contentArchivedOnly", true]] : []),
     ...(options.mineOnly ? [["mineOnly", true]] : []),
+    ...(options.scheduledTaskId !== undefined
+      ? [["scheduledTaskId", options.scheduledTaskId]]
+      : []),
+    // Not the fold (scheduledRuns): folded and unfolded pages share one keyset
+    // order, so a cursor carries over between them, and between API versions
+    // during a rollout. A reader that folds groups whatever runs it is given.
     // A digest keeps continuation cursors short for a 200-id selection.
     ...(options.sessionIds
       ? [
@@ -39984,6 +40564,7 @@ async function readSessionListForSubject(
         if (options.includeTotals && options.parentSessionId !== null && !options.pinsOnly)
           throw new SessionListCursorError("Attention totals require root or global pin pages");
         const groupSites = options.siteConversations === "group";
+        const foldRuns = options.scheduledRuns === "group";
         if (
           groupSites &&
           (options.parentSessionId !== null ||
@@ -40054,16 +40635,25 @@ async function readSessionListForSubject(
           archiveMode === "active"
             ? sql<string>`null`
             : sql<string>`to_char(${archiveSortAt} at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`;
-        const ordinaryOrder =
+        const ordinaryKeys: SessionListSortKey[] =
           sortBy === "name"
-            ? [asc(ordinarySortAt), asc(schema.sessions.id)]
+            ? [
+                { value: ordinarySortAt, direction: "asc" },
+                { value: schema.sessions.id, direction: "asc" },
+              ]
             : sortBy === "updatedAt"
               ? [
-                  desc(schema.sessionEventCursors.activityXid),
-                  desc(ordinarySortAt),
-                  desc(schema.sessionEventCursors.sessionId),
+                  { value: schema.sessionEventCursors.activityXid, direction: "desc" },
+                  { value: ordinarySortAt, direction: "desc" },
+                  { value: schema.sessionEventCursors.sessionId, direction: "desc" },
                 ]
-              : [desc(ordinarySortAt), desc(schema.sessions.id)];
+              : [
+                  { value: ordinarySortAt, direction: "desc" },
+                  { value: schema.sessions.id, direction: "desc" },
+                ];
+        const ordinaryOrder = ordinaryKeys.map((key) =>
+          key.direction === "asc" ? asc(key.value) : desc(key.value),
+        );
         // Activity lives on the compact event cursor row (1878). For a browse
         // page in activity order, drive the query from its ordered index and
         // qualify each candidate against the live session before the limit.
@@ -40076,7 +40666,9 @@ async function readSessionListForSubject(
         // A specific session, branch, project or indexed text search can be
         // much sparser than the workspace's activity. A short literal with no
         // usable trigram instead walks activity in order and stops at one page.
-        const cursorFirst =
+        // An activity window ("Older") also walks activity in order when it is
+        // the only narrowing: a fold applies it as a plain cursor condition.
+        const activityWindowOnly =
           sortBy === "updatedAt" &&
           (archiveMode === "active" || (archiveMode === "all" && searchWords.length > 0)) &&
           !options.authorizationScope &&
@@ -40089,12 +40681,28 @@ async function readSessionListForSubject(
           !options.createdBy &&
           !options.createdFrom &&
           !options.createdBefore &&
-          !options.updatedFrom &&
-          !options.updatedBefore &&
           !options.scopeSubjectId &&
           !options.mineOnly &&
           !options.needsYouOnly &&
           !options.contentArchivedOnly;
+        const activityFirst = activityWindowOnly && !options.updatedFrom && !options.updatedBefore;
+        // A folded page selects its ids in a subquery, which walks the same
+        // index for its ordinary chats.
+        const cursorFirst = activityFirst && !foldRuns;
+        // The activity window as plain cursor conditions (implied by the
+        // filters, which read activity through a per-row lookup), so a walk on
+        // a cursor index checks it in the index.
+        const activityWindow =
+          sortBy === "updatedAt"
+            ? and(
+                options.updatedFrom
+                  ? gte(schema.sessionEventCursors.activityAt, options.updatedFrom)
+                  : undefined,
+                options.updatedBefore
+                  ? lt(schema.sessionEventCursors.activityAt, options.updatedBefore)
+                  : undefined,
+              )
+            : undefined;
         const listFilter = sessionListFilterIdentity(options);
         const now = new Date();
 
@@ -40115,11 +40723,70 @@ async function readSessionListForSubject(
         if (
           options.cursor &&
           ((options.cursor.kind === "snapshot" &&
-            (sortBy !== "updatedAt" || archiveMode !== "active")) ||
+            (sortBy !== "updatedAt" || archiveMode !== "active" || foldRuns)) ||
             (options.cursor.kind === "keyset" && (options.cursor.sortBy ?? "updatedAt") !== sortBy))
         ) {
           throw new SessionListCursorExpiredError();
         }
+        // Every run passes the page's own predicate before it can hide or count.
+        // The fold reads sessions alone, so a pin is a per-row probe rather
+        // than a join that would keep an automation's runs from an ordered
+        // index walk.
+        const foldMatching = and(
+          ...filters,
+          archiveMode === "archived"
+            ? sql`true`
+            : sql`not exists (
+                select 1 from ${schema.sessionPins} fold_pin
+                where fold_pin.workspace_id = ${schema.sessions.workspaceId}
+                  and fold_pin.subject_id = ${options.subjectId}
+                  and fold_pin.session_id = ${schema.sessions.id}
+                  and fold_pin.pinned)`,
+        )!;
+        // Filters few runs pass (a person, search, ids) find heads from the
+        // matching runs; a walk down each automation's newest runs would step
+        // over all of them. A date window keeps the walk: a recent one ("from")
+        // matches the newest runs, which the walk reaches first, and an upper
+        // bound ("before") skips the newer runs inside the run index.
+        const foldSelective = Boolean(
+          options.mineOnly ||
+          options.needsYouOnly ||
+          options.search?.trim() ||
+          options.createdBy ||
+          options.sessionIds ||
+          options.originSiteId ||
+          options.siteAccessId ||
+          // A scoped caller sees few runs: take heads from those, not from
+          // every automation row security lets the walk visit.
+          options.authorizationScope?.kind === "scoped" ||
+          options.authorizationScope?.agentAccessViewer,
+        );
+        // A folded page selects its ids in a subquery of the same statement,
+        // which applies the filters; an ordinary page applies them directly.
+        const ordinaryPageFilter = (cursor: SQL | undefined, pageLimit: number) =>
+          foldRuns
+            ? and(
+                eq(schema.sessions.workspaceId, workspaceId),
+                scheduledRunFoldPage({
+                  workspaceId,
+                  matching: foldMatching,
+                  selective: foldSelective,
+                  activity: sortBy === "updatedAt",
+                  activityFirst: activityWindowOnly,
+                  walkBound: and(
+                    // Activity is a plain column only where the walk reads the
+                    // event cursor row (activity order).
+                    activityWindow,
+                    options.createdBefore
+                      ? lt(schema.sessions.createdAt, options.createdBefore)
+                      : undefined,
+                  ),
+                  keys: ordinaryKeys,
+                  cursor,
+                  limit: pageLimit,
+                }),
+              )
+            : and(...filters, ordinaryPinFilter, cursor);
 
         // Configuration is never exposed by the summary branch. SQL substitutes
         // typed placeholders before transfer, so large JSON/prompt fields do not
@@ -40202,9 +40869,7 @@ async function readSessionListForSubject(
             .where(
               and(
                 ...(cursorFirst ? [eq(schema.sessionEventCursors.workspaceId, workspaceId)] : []),
-                ...filters,
-                ordinaryPinFilter,
-                boundary,
+                ordinaryPageFilter(boundary, pageSize),
               ),
             )
             .orderBy(...ordinaryOrder)
@@ -40445,6 +41110,30 @@ async function readSessionListForSubject(
           const row = ordinaryById.get(id);
           return row ? [row] : [];
         });
+        // Pins are never folded; only an ordinary row stands for its runs.
+        const scheduledRunsBySessionId = new Map<string, { count: number; truncated?: true }>();
+        if (foldRuns) {
+          const taskIdByRow = new Map<string, string>();
+          for (const row of pageRows) {
+            const taskId = row.session.scheduledTaskId;
+            if (taskId) taskIdByRow.set(row.session.id, taskId);
+          }
+          const counts = await scheduledRunCounts(tx, {
+            workspaceId,
+            matching: foldMatching,
+            taskIds: [...taskIdByRow.values()],
+            activityWindow: and(
+              options.updatedFrom
+                ? gte(schema.sessionEventCursors.activityAt, options.updatedFrom)
+                : undefined,
+              options.updatedBefore
+                ? lt(schema.sessionEventCursors.activityAt, options.updatedBefore)
+                : undefined,
+            ),
+          });
+          for (const [sessionId, taskId] of taskIdByRow)
+            scheduledRunsBySessionId.set(sessionId, counts.get(taskId) ?? { count: 1 });
+        }
         const ids = [
           ...pinnedRows.map((row) => row.session.id),
           ...pageRows.map((row) => row.session.id),
@@ -40531,6 +41220,9 @@ async function readSessionListForSubject(
                   ? { createdAt: exactOrdinaryTimestamps.get(session.id)! }
                   : {}),
                 treeStats: treeStats.get(session.id) ?? EMPTY_SESSION_TREE_STATS,
+                ...(scheduledRunsBySessionId.has(session.id)
+                  ? { scheduledRuns: scheduledRunsBySessionId.get(session.id)! }
+                  : {}),
               },
               requiresActionSince,
             ),
@@ -40539,6 +41231,9 @@ async function readSessionListForSubject(
         };
         const listEntry = (row: (typeof pinnedRows)[number] | (typeof pageRows)[number]) => ({
           ...sessionListEntry(mapListSession(row)),
+          // A folded page names an automation only on its runs (the column),
+          // so a chat whose metadata merely names it is never grouped in.
+          ...(foldRuns ? { scheduledTaskId: row.session.scheduledTaskId ?? null } : {}),
           latestTurn: latestTurns.get(row.session.id) ?? null,
         });
         if (summary)
@@ -40552,6 +41247,7 @@ async function readSessionListForSubject(
             ...(options.siteConversations ? { siteConversations: options.siteConversations } : {}),
             ...(siteGroups ? { siteGroups } : {}),
             ...(siteGroupsTruncated ? { siteGroupsTruncated: true } : {}),
+            ...(foldRuns ? { scheduledRuns: "group" as const } : {}),
             pinned: pinnedRows.map(listEntry),
             pinnedTruncated,
             sessions: pageRows.map(listEntry),
@@ -40568,6 +41264,7 @@ async function readSessionListForSubject(
           ...(options.siteConversations ? { siteConversations: options.siteConversations } : {}),
           ...(siteGroups ? { siteGroups } : {}),
           ...(siteGroupsTruncated ? { siteGroupsTruncated: true } : {}),
+          ...(foldRuns ? { scheduledRuns: "group" as const } : {}),
           pinned: pinnedRows.map(mapListSession),
           pinnedTruncated,
           sessions: pageRows.map(mapListSession),
@@ -102707,6 +103404,12 @@ export type SettleCodemodeOperationWithOutputInput = {
   operationId: string;
   claimId: string;
   producerId: string;
+  /**
+   * What the stored `agent.toolCall.output` event shows, when it differs from
+   * what the program reads back (saved secret values redacted for the
+   * timeline; the operation keeps the real result).
+   */
+  eventOutput?: AttemptToolResult;
   settlement:
     | { state: "completed"; result: AttemptToolResult }
     | {
@@ -102767,28 +103470,34 @@ export async function adoptCodemodeApprovalWithOutput(
   return { operation, events };
 }
 
+/** The tool output a settled Codemode call's `agent.toolCall.output` event shows. */
+export function codemodeSettlementOutput(
+  settlement: SettleCodemodeOperationWithOutputInput["settlement"],
+): AttemptToolResult {
+  return settlement.state === "completed"
+    ? settlement.result
+    : {
+        content: [
+          {
+            type: "text",
+            text: settlement.errorMessage.slice(0, 4_096),
+          },
+        ],
+        isError: true,
+        _meta: {
+          codemodeState: settlement.state,
+          errorCode: settlement.errorCode.slice(0, 128),
+        },
+      };
+}
+
 export async function settleCodemodeOperationWithOutput(
   db: Database,
   input: SettleCodemodeOperationWithOutputInput,
 ): Promise<{ committed: boolean; events: SessionEvent[]; accepted: boolean }> {
   const settlement = input.settlement;
   const failed = settlement.state !== "completed";
-  const output: AttemptToolResult =
-    settlement.state === "completed"
-      ? settlement.result
-      : {
-          content: [
-            {
-              type: "text",
-              text: settlement.errorMessage.slice(0, 4_096),
-            },
-          ],
-          isError: true,
-          _meta: {
-            codemodeState: settlement.state,
-            errorCode: settlement.errorCode.slice(0, 128),
-          },
-        };
+  const output = codemodeSettlementOutput(settlement);
   const result = await mutateAndAppendSessionEventsForTurnAttempt(
     db,
     input.workspaceId,
@@ -102805,7 +103514,7 @@ export async function settleCodemodeOperationWithOutput(
         producerId: input.producerId,
         payload: {
           id: input.operationId,
-          output,
+          output: input.eventOutput ?? output,
           ...(failed ? { error: true } : {}),
           origin: "codemode",
           subjectId: input.producerId,
@@ -104928,6 +105637,7 @@ export * from "./governed-learning-activation";
 export * from "./event-triggers";
 export * from "./mcp-event-subscriptions";
 export * from "./event-source-feeds";
+export * from "./github-webhook-reconciliations";
 export * from "./automation-templates";
 export * from "./organization-model-providers";
 export * from "./organization-compatible-model-endpoints";

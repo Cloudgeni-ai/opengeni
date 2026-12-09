@@ -669,9 +669,10 @@ const GENERIC_SDK_NAMES = new Set([
 
 /**
  * SDK methods that read a route through an opt-in query variant. The route's
- * plain method names the action: `findGoal` is `getGoal` with `?absent=null`.
+ * plain method names the action: `findGoal` is `getGoal` with `?absent=null`,
+ * and `listWorkspacesPage` is one page of `listWorkspaces`.
  */
-const QUERY_VARIANT_SDK_NAMES = new Set(["findGoal"]);
+const QUERY_VARIANT_SDK_NAMES = new Set(["findGoal", "listWorkspacesPage"]);
 
 type ManifestRoute = {
   method: string;

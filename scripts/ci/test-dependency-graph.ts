@@ -29,7 +29,7 @@ export type FileDependencyGraph = {
 };
 
 const DIRECTORY_REFERENCE_LIMIT = 64;
-const TEST_FILE = /\.(?:test\.tsx?|integration\.ts|e2e\.ts)$/;
+export const TEST_FILE = /\.(?:test\.tsx?|integration\.ts|e2e\.ts)$/;
 const SOURCE_PATTERN = /\.(?:[cm]?[jt]sx?)$/;
 const RESOLVE_SUFFIXES = [
   "",

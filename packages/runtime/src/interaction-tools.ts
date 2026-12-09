@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import {
+  ATTACHED_BROWSER_UNAVAILABLE_CODE,
   OPENGENI_BROWSER_EXTENSION_URL,
   CUA_DESKTOP_TOOLS,
   cuaDesktopToolVariants,
@@ -5021,8 +5022,8 @@ function chooseAttachedProfile(
   if (!chosen) {
     throw new OpenGeniApiError(
       409,
-      `Their own Chrome isn't connected yet, so you can't use it. The person needs to connect their computer for agents, then add the browser extension to their Chrome: ${extensionUrl}`,
-      { code: "attached_browser_unavailable", retryable: false },
+      `Their own Chrome isn't connected right now, so you can't use it. The person needs to connect their computer for agents, then add the browser extension to their Chrome: ${extensionUrl}`,
+      { code: ATTACHED_BROWSER_UNAVAILABLE_CODE, retryable: false },
     );
   }
   return { chosen, others: usable.filter((device) => device !== chosen), machines };
