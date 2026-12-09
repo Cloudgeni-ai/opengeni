@@ -4522,33 +4522,35 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
           mode === "monitoring" ? 40 : 500,
         );
     const dbPayloadMode = resultMode === "compact" ? ("full" as const) : payloadMode;
-    const dbPage = await listSessionEventPage(db, workspaceId, sessionId, {
-      after,
-      ...(before !== undefined ? { before } : {}),
-      limit,
-      direction,
-      payloadMode: dbPayloadMode,
-      includeTypes,
-      excludeTypes,
-      includeClasses: latestClass ? [latestClass] : includeClasses,
-      excludeClasses,
-      ...(retainPresentedToolCalls && !latestClass ? { retainPresentedToolCalls: true } : {}),
-      ...(toolOutputPreview && !latestClass ? { toolOutputPreview: true } : {}),
-      ...(mode === "monitoring" ? { defaultExcludeTypes: SESSION_EVENT_RAW_DELTA_TYPES } : {}),
-      ...(latestClass ? { authoritativeLatest: true } : {}),
-    });
     const retainsPresented =
       retainPresentedToolCalls &&
       !latestClass &&
       !!excludeTypes?.includes("agent.toolCall.created");
     // A conversation read that also excludes turn bookkeeping keeps the rows
     // its startup phases draw and those of turns without other steps.
-    const bookkeeping =
+    const keepsBookkeeping =
       retainsPresented &&
       !includeTypes?.length &&
       !includeClasses?.length &&
       !excludeClasses?.length &&
-      SESSION_EVENT_BOOKKEEPING_STEP_TYPES.every((type) => excludeTypes!.includes(type))
+      SESSION_EVENT_BOOKKEEPING_STEP_TYPES.every((type) => excludeTypes!.includes(type));
+    const readPage = async () => {
+      const dbPage = await listSessionEventPage(db, workspaceId, sessionId, {
+        after,
+        ...(before !== undefined ? { before } : {}),
+        limit,
+        direction,
+        payloadMode: dbPayloadMode,
+        includeTypes,
+        excludeTypes,
+        includeClasses: latestClass ? [latestClass] : includeClasses,
+        excludeClasses,
+        ...(retainPresentedToolCalls && !latestClass ? { retainPresentedToolCalls: true } : {}),
+        ...(toolOutputPreview && !latestClass ? { toolOutputPreview: true } : {}),
+        ...(mode === "monitoring" ? { defaultExcludeTypes: SESSION_EVENT_RAW_DELTA_TYPES } : {}),
+        ...(latestClass ? { authoritativeLatest: true } : {}),
+      });
+      const bookkeeping = keepsBookkeeping
         ? await conversationBookkeeping(db, workspaceId, sessionId, dbPage, {
             after,
             before,
@@ -4556,6 +4558,23 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
             payloadMode: dbPayloadMode,
           })
         : [];
+      return { dbPage, bookkeeping };
+    };
+    // Once the caller has gone, nobody reads this page: cancel its PostgreSQL
+    // statements (the driver joins the protocol cancel before the connection
+    // returns to the pool) and answer 499 with an empty body, as the session
+    // list does for a superseded request.
+    const signal = c.req.raw.signal;
+    let read: Awaited<ReturnType<typeof readPage>>;
+    try {
+      signal.throwIfAborted();
+      read = await withDatabaseQueryCancellation(db, signal, readPage);
+    } catch (error) {
+      if (signal.aborted) return new Response(null, { status: 499 });
+      throw error;
+    }
+    if (signal.aborted) return new Response(null, { status: 499 });
+    const { dbPage, bookkeeping } = read;
     const events =
       bookkeeping.length > 0 ? mergeBySequence(dbPage.events, bookkeeping) : dbPage.events;
     if (resultMode === "compact") {

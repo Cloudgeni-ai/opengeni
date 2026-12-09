@@ -43778,18 +43778,16 @@ const APP_ACTION_CALL_NAME_PATTERNS = [SESSION_EVENT_APP_ACTION_CALL_LEAF].flatM
   return [literal, `%\\_\\_${literal}`];
 });
 
-function sessionEventExcludeTypesFilter(
-  excludeTypes: readonly SessionEventType[],
-  options: Pick<ListSessionEventsOptions, "retainPresentedToolCalls">,
-): SQL {
-  const excluded = notInArray(schema.sessionEvents.type, [...excludeTypes]);
-  if (!options.retainPresentedToolCalls || !excludeTypes.includes("agent.toolCall.created")) {
-    return excluded;
-  }
-  // The name check reads only created rows (never tool outputs) and uses the
-  // trigger-filled tool_name column (migration 0889), so it never detoasts a
-  // call's arguments. Rows written before 0889 keep a NULL column; only they
-  // fall back to the payload name, which classifies them exactly as before.
+/**
+ * The SQL pieces that classify a presented `agent.toolCall.created` row, as
+ * isPresentedSessionToolCall does: its name matches `namePatterns`, or it
+ * matches `appActionPatterns` and `actionIdPresented` holds.
+ */
+function presentedToolCallSql(): {
+  namePatterns: SQL;
+  appActionPatterns: SQL;
+  actionIdPresented: SQL;
+} {
   const patterns = sql.join(
     PRESENTED_TOOL_NAME_PATTERNS.map((pattern) => sql`${pattern}::text`),
     sql`, `,
@@ -43798,7 +43796,6 @@ function sessionEventExcludeTypesFilter(
     APP_ACTION_CALL_NAME_PATTERNS.map((pattern) => sql`${pattern}::text`),
     sql`, `,
   );
-  const toolName = sql`coalesce(${schema.sessionEvents.toolName}, ${schema.sessionEvents.payload} ->> 'name')`;
   // An app action call's arguments are an object or its JSON text; only their
   // top-level "id" counts, trimmed and matched exactly as presentedAppActionId does.
   // Text is read as json (not jsonb) and skipped if it escapes a NUL, which
@@ -43815,21 +43812,174 @@ function sessionEventExcludeTypesFilter(
     SESSION_EVENT_PRESENTED_APP_ACTION_NAMES.map((name) => sql`${name}::text`),
     sql`, `,
   );
+  return {
+    namePatterns: patterns,
+    appActionPatterns,
+    actionIdPresented: sql`${actionId} = any (array[${presentedActions}])`,
+  };
+}
+
+function sessionEventExcludeTypesFilter(
+  excludeTypes: readonly SessionEventType[],
+  options: Pick<ListSessionEventsOptions, "retainPresentedToolCalls">,
+): SQL {
+  const excluded = notInArray(schema.sessionEvents.type, [...excludeTypes]);
+  if (!options.retainPresentedToolCalls || !excludeTypes.includes("agent.toolCall.created")) {
+    return excluded;
+  }
+  // The name check reads only created rows (never tool outputs) and uses the
+  // trigger-filled tool_name column (migration 0889), so it never detoasts a
+  // call's arguments. Rows written before 0889 keep a NULL column; only they
+  // fall back to the payload name, which classifies them exactly as before.
+  const presented = presentedToolCallSql();
+  const toolName = sql`coalesce(${schema.sessionEvents.toolName}, ${schema.sessionEvents.payload} ->> 'name')`;
   return or(
     excluded,
     and(
       eq(schema.sessionEvents.type, "agent.toolCall.created"),
       or(
-        sql`${toolName} like any (array[${patterns}])`,
+        sql`${toolName} like any (array[${presented.namePatterns}])`,
         // Payment pages: only app action calls (whose payload is their short
         // arguments) are read past the name, for the action id.
         and(
-          sql`${toolName} like any (array[${appActionPatterns}])`,
-          sql`${actionId} = any (array[${presentedActions}])`,
+          sql`${toolName} like any (array[${presented.appActionPatterns}])`,
+          presented.actionIdPresented,
         ),
       ),
     ),
   )!;
+}
+
+/**
+ * The step types session_events_conversation_page_idx leaves out (migration
+ * 1944), equal to SESSION_EVENT_STEP_TYPES when it was built. The index
+ * predicate spells these literals and so does the query that uses it:
+ * PostgreSQL proves a partial index only from literals, never from the bind
+ * parameters of a generic plan.
+ */
+export const SESSION_EVENT_CONVERSATION_PAGE_INDEX_EXCLUDED_TYPES = [
+  "agent.toolCall.created",
+  "agent.toolCall.output",
+  "agent.reasoning.delta",
+  "sandbox.command.output.delta",
+  "terminal.pty.output.delta",
+  "agent.model.request",
+  "agent.model.usage",
+] as const satisfies readonly SessionEventType[];
+
+const CONVERSATION_PAGE_INDEX_EXCLUDED_TYPE_LITERALS = sql.raw(
+  SESSION_EVENT_CONVERSATION_PAGE_INDEX_EXCLUDED_TYPES.map((type) => `'${type}'`).join(", "),
+);
+
+/**
+ * Whether a page read is conversation-first: it keeps presented tool calls,
+ * excludes `agent.toolCall.created`, and selects no positive type. Such a
+ * read plans its candidates with conversationCandidateRows.
+ */
+function isConversationCandidateRead(
+  typeFilters: {
+    includeTypes: readonly SessionEventType[];
+    excludeTypes: readonly SessionEventType[];
+  },
+  options: Pick<ListSessionEventsOptions, "retainPresentedToolCalls" | "authoritativeLatest">,
+): boolean {
+  return (
+    options.retainPresentedToolCalls === true &&
+    options.authoritativeLatest !== true &&
+    typeFilters.includeTypes.length === 0 &&
+    typeFilters.excludeTypes.includes("agent.toolCall.created")
+  );
+}
+
+/**
+ * The ids and sequences of the first `limit` rows of a conversation-first
+ * read, in page order: exactly the rows `scope` and
+ * sessionEventExcludeTypesFilter keep, found by scans that only visit rows
+ * the page can return. One scan of (workspace_id, session_id, sequence) had
+ * to fetch the heap row of every skipped step to read its type and apply
+ * row-level security, so a page late in a long agent run cost the tool
+ * calls it skipped, not the rows it returned. Instead, each branch below is
+ * an ordered, limited index scan, and the outer query merges them:
+ *
+ * - conversation rows from session_events_conversation_page_idx, which holds
+ *   no step rows, and each step type the reader still wants, by type;
+ * - presented calls by name: the session's distinct tool names are walked in
+ *   session_events_tool_name_page_idx (one probe each, a handful per session)
+ *   and only the presented ones are scanned for this page's rows;
+ * - calls whose name is not in that index (NULL before migration 0889, or
+ *   over 2048 bytes) from their fallback index, classified on the payload as
+ *   sessionEventExcludeTypesFilter does.
+ *
+ * Every branch keeps the scope, cursor and row-level security filters. The
+ * type, name and byte predicates are literals so a generic plan can still
+ * use each partial index, and the name and cursor comparisons are leakproof
+ * so row-level security leaves them as index conditions.
+ */
+function conversationCandidateRows(input: {
+  workspaceId: string;
+  sessionId: string;
+  scope: readonly SQL[];
+  excludeTypes: readonly SessionEventType[];
+  descending: boolean;
+  limit: number;
+}): SQL {
+  const event = schema.sessionEvents;
+  const order = input.descending ? sql`desc` : sql`asc`;
+  const scope = and(...input.scope)!;
+  const limit = sql`${input.limit}::int`;
+  const branch = (where: SQL) =>
+    sql`(select ${event.id} as id, ${event.sequence} as sequence from ${event}
+      where ${scope} and ${where} order by ${event.sequence} ${order} limit ${limit})`;
+  const branches: SQL[] = [
+    branch(
+      sql`${event.type} not in (${CONVERSATION_PAGE_INDEX_EXCLUDED_TYPE_LITERALS})
+        and ${notInArray(event.type, [...input.excludeTypes])}`,
+    ),
+  ];
+  for (const type of SESSION_EVENT_CONVERSATION_PAGE_INDEX_EXCLUDED_TYPES) {
+    if (input.excludeTypes.includes(type)) continue;
+    branches.push(branch(sql`${event.type} = ${sql.raw(`'${type}'`)}`));
+  }
+  const indexedName = sql`${event.type} = 'agent.toolCall.created'
+    and ${event.toolName} is not null and octet_length(${event.toolName}) <= 2048`;
+  const presented = presentedToolCallSql();
+  const callsNamed = (names: SQL, extra: SQL) =>
+    sql`(select named.id, named.sequence from ${names} as wanted cross join lateral (
+      select ${event.id} as id, ${event.sequence} as sequence from ${event}
+      where ${scope} and ${indexedName} and ${event.toolName} = wanted.tool_name and ${extra}
+      order by ${event.sequence} ${order} limit ${limit}
+    ) as named)`;
+  branches.push(
+    callsNamed(sql`conversation_presented_names`, sql`true`),
+    callsNamed(sql`conversation_app_action_names`, presented.actionIdPresented),
+    branch(
+      sql`${event.type} = 'agent.toolCall.created'
+        and (${event.toolName} is null or octet_length(${event.toolName}) > 2048)
+        and ${sessionEventExcludeTypesFilter(["agent.toolCall.created"], { retainPresentedToolCalls: true })}`,
+    ),
+  );
+  const session = sql`${event.workspaceId} = ${input.workspaceId}
+    and ${event.sessionId} = ${input.sessionId} and ${indexedName}`;
+  return sql`with recursive conversation_tool_names(tool_name) as (
+      (select ${event.toolName} from ${event} where ${session}
+        order by ${event.toolName} limit 1)
+      union all
+      select (select ${event.toolName} from ${event}
+          where ${session} and ${event.toolName} > conversation_tool_names.tool_name
+          order by ${event.toolName} limit 1)
+        from conversation_tool_names where conversation_tool_names.tool_name is not null
+    ),
+    conversation_presented_names as materialized (
+      select tool_name from conversation_tool_names
+      where tool_name like any (array[${presented.namePatterns}])
+    ),
+    conversation_app_action_names as materialized (
+      select tool_name from conversation_tool_names
+      where tool_name like any (array[${presented.appActionPatterns}])
+        and not tool_name like any (array[${presented.namePatterns}])
+    )
+    select id, sequence from (${sql.join(branches, sql` union all `)}) as conversation_candidates
+    order by sequence ${order} limit ${limit}`;
 }
 
 export type ListSessionEventPageOptions = ListSessionEventsOptions & {
@@ -43992,6 +44142,8 @@ export async function listSessionEventPage(
     Math.min(256, normalizeEventLimit(options.batchSize, defaultBatchSize)),
   );
 
+  const conversationRead = isConversationCandidateRead(typeFilters, options);
+
   return await withWorkspaceRls(db, workspaceId, async (scopedDb) => {
     const events: SessionEvent[] = [];
     let bytes = 2; // []
@@ -44035,9 +44187,6 @@ export async function listSessionEventPage(
       if (typeFilters.includeTypes.length > 0) {
         filters.push(inArray(schema.sessionEvents.type, typeFilters.includeTypes));
       }
-      if (typeFilters.excludeTypes.length > 0) {
-        filters.push(sessionEventExcludeTypesFilter(typeFilters.excludeTypes, options));
-      }
       if (direction === "before") {
         if (cursor !== undefined && cursor <= POSTGRES_INT_MAX) {
           filters.push(lt(schema.sessionEvents.sequence, cursor));
@@ -44048,11 +44197,30 @@ export async function listSessionEventPage(
       if (direction === "after" && before !== undefined && before <= POSTGRES_INT_MAX) {
         filters.push(lt(schema.sessionEvents.sequence, before));
       }
+      // Everything but the type exclusion: a conversation read applies that
+      // per candidate branch instead of to one scan.
+      const scope = [...filters];
+      if (typeFilters.excludeTypes.length > 0) {
+        filters.push(sessionEventExcludeTypesFilter(typeFilters.excludeTypes, options));
+      }
 
       const ordering =
         options.authoritativeLatest || direction === "before"
           ? desc(schema.sessionEvents.sequence)
           : asc(schema.sessionEvents.sequence);
+      // The ids and sequences of the next `queryLimit` rows, in page order.
+      const candidateRows = conversationRead
+        ? conversationCandidateRows({
+            workspaceId,
+            sessionId,
+            scope,
+            excludeTypes: typeFilters.excludeTypes,
+            descending: direction === "before",
+            limit: queryLimit,
+          })
+        : sql`select ${schema.sessionEvents.id}, ${schema.sessionEvents.sequence}
+            from ${schema.sessionEvents}
+            where ${and(...filters)} order by ${ordering} limit ${queryLimit}`;
       let rows: SessionEventProjectionRow[];
       let sourceRowCount: number;
       let sourceRowsFullyConsumed = true;
@@ -44078,13 +44246,7 @@ export async function listSessionEventPage(
           // count/byte target is reached. IDs still provide exact continuation.
           const selection = sql`(
             with recursive
-            candidates as materialized (
-              select ${schema.sessionEvents.id}, ${schema.sessionEvents.sequence}
-              from ${schema.sessionEvents}
-              where ${and(...filters)}
-              order by ${ordering}
-              limit ${queryLimit}
-            ),
+            candidates as materialized (${candidateRows}),
             ordered as materialized (
               select id, row_number() over (order by ${candidateOrdering})::int as row_number
               from candidates
@@ -44144,11 +44306,7 @@ export async function listSessionEventPage(
             SessionEventProjectionMetadataRow & { sourceRowCount: number }
           >(
             scopedDb,
-            sql`with recursive candidates as materialized (
-                select ${schema.sessionEvents.id}, ${schema.sessionEvents.sequence}
-                from ${schema.sessionEvents}
-                where ${and(...filters)} order by ${ordering} limit ${queryLimit}
-              ), ordered as materialized (
+            sql`with recursive candidates as materialized (${candidateRows}), ordered as materialized (
                 select array_agg(id order by ${
                   options.authoritativeLatest || direction === "before"
                     ? sql`sequence desc`
@@ -44237,7 +44395,14 @@ export async function listSessionEventPage(
         rows = await scopedDb
           .select(sessionEventProjectionSelect(payloadMode))
           .from(schema.sessionEvents)
-          .where(and(...filters))
+          .where(
+            conversationRead
+              ? and(
+                  ...filters,
+                  sql`${schema.sessionEvents.id} in (select id from (${candidateRows}) as page_candidates)`,
+                )
+              : and(...filters),
+          )
           .orderBy(ordering)
           .limit(queryLimit);
         sourceRowCount = rows.length;
