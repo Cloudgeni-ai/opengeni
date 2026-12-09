@@ -54,7 +54,9 @@ export async function signalDbosSessionRow(
     ? `${input.proof.attemptId}:${input.proof.workflowRunId}:${input.proof.activityId}`
     : "";
   const proofEntry = input.proof ? JSON.stringify([{ ...input.proof, key }]) : "[]";
-  const clearsHold = input.kind === "userMessage" || input.kind === "queueChanged" ||
+  const clearsHold =
+    input.kind === "userMessage" ||
+    input.kind === "queueChanged" ||
     input.kind === "sessionControl";
   const bump =
     input.kind === "sessionAttemptQuiesced"
@@ -171,7 +173,15 @@ export async function failDbosSession(
 export async function dbosOrphanedSessions(
   db: Database,
   input: { taskQueue: string; graceMs: number; limit: number; schema: string },
-): Promise<Array<{ sessionId: string; accountId: string; workspaceId: string; workflowId: string; generation: number }>> {
+): Promise<
+  Array<{
+    sessionId: string;
+    accountId: string;
+    workspaceId: string;
+    workflowId: string;
+    generation: number;
+  }>
+> {
   const rows = await rawRows<{
     session_id: string;
     account_id: string;

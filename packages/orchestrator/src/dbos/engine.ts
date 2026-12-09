@@ -111,10 +111,19 @@ export type DbosEngineOptions = {
   turnRecovery?: "lost" | "rerun";
   /** A turn worker stops its turns once it could not heartbeat for an executor timeout. */
   selfFence?: boolean;
+  /**
+   * A turn that has not heartbeated for this long is reported lost (Temporal's
+   * heartbeat timeout; DBOS steps have none). Default 120 000 ms.
+   */
+  heartbeatTimeoutMs?: number;
   logLevel?: string;
   warn?: (message: string, fields?: Record<string, unknown>) => void;
   /** Test/bench hook: time when a turn step starts and ends. */
-  onTurnEvent?: (event: { kind: "start" | "end" | "cancelled"; dispatchId: string; atMs: number }) => void;
+  onTurnEvent?: (event: {
+    kind: "start" | "end" | "cancelled";
+    dispatchId: string;
+    atMs: number;
+  }) => void;
 };
 
 export const DBOS_SESSION_WORKFLOW = "opengeniSessionLoop";
@@ -128,6 +137,16 @@ export function dbosSessionQueue(taskQueue: string): string {
 }
 export function dbosTurnQueue(taskQueue: string): string {
   return `pgo-t-${taskQueue}`;
+}
+
+/** Create the DBOS system schema (owner URL), granting the runtime role. */
+export async function migrateDbosSchema(adminUrl: string, schema = SCHEMA_DEFAULT): Promise<void> {
+  await DBOS.migrate(adminUrl, { schemaName: schema, applicationRole: "opengeni_app" });
+}
+
+/** Re-enqueue the PENDING workflows of executors declared dead (DBOS.recoverWorkflows). */
+export async function recoverDbosExecutors(executorIds: string[]): Promise<number> {
+  return (await DBOS.recoverWorkflows(executorIds)).length;
 }
 
 type LoopInput = {
@@ -229,13 +248,21 @@ export class DbosSessionEngine {
   private launched = false;
   readonly schema: string;
   /** Counters for the bench: recoveries, orphan re-enqueues, self-fenced turns. */
-  readonly stats = { recoveredExecutors: 0, recoveredWorkflows: 0, orphansEnqueued: 0, selfFenced: 0 };
+  readonly stats = {
+    recoveredExecutors: 0,
+    recoveredWorkflows: 0,
+    orphansEnqueued: 0,
+    selfFenced: 0,
+  };
 
   constructor(private readonly options: DbosEngineOptions) {
     this.schema = options.schema ?? SCHEMA_DEFAULT;
   }
 
-  private opt<K extends keyof DbosEngineOptions>(key: K, fallback: NonNullable<DbosEngineOptions[K]>) {
+  private opt<K extends keyof DbosEngineOptions>(
+    key: K,
+    fallback: NonNullable<DbosEngineOptions[K]>,
+  ) {
     return (this.options[key] ?? fallback) as NonNullable<DbosEngineOptions[K]>;
   }
 
@@ -273,17 +300,14 @@ export class DbosSessionEngine {
         await admin.close();
       }
     }
-    const engine = this;
     this.sessionWorkflow = DBOS.registerWorkflow(
-      async function opengeniSessionLoop(input: LoopInput): Promise<void> {
-        await engine.runLoop(input);
+      async (input: LoopInput): Promise<void> => {
+        await this.runLoop(input);
       },
       { name: DBOS_SESSION_WORKFLOW },
     );
     this.turnWorkflow = DBOS.registerWorkflow(
-      async function opengeniTurn(input: TurnInput): Promise<EncodedOutcome> {
-        return await engine.runTurnWorkflow(input);
-      },
+      async (input: TurnInput): Promise<EncodedOutcome> => await this.runTurnWorkflow(input),
       { name: DBOS_TURN_WORKFLOW },
     );
     DBOS.setConfig({
@@ -304,6 +328,11 @@ export class DbosSessionEngine {
     await this.heartbeat();
     const beat = this.opt("heartbeatEveryMs", 5_000);
     this.timers.push(setInterval(() => void this.heartbeat(), beat));
+    if (this.options.selfFence && this.options.roles.includes("turn")) {
+      // A heartbeat that hangs (a black-holed network) never fails: check the
+      // age of the last successful one on a timer of its own.
+      this.timers.push(setInterval(() => this.maybeSelfFence(), 1_000));
+    }
     if (this.options.roles.includes("control")) {
       this.timers.push(setInterval(() => void this.recoverDeadExecutors(), beat));
       this.timers.push(
@@ -403,7 +432,11 @@ export class DbosSessionEngine {
       await registration.workflow(host as unknown as SessionLoopHost);
     } catch (error) {
       if (isDbosControlFlow(error)) throw error;
-      registration.onRunFailed?.({ workflowId: input.workflowId, sessionId: input.sessionId, error });
+      registration.onRunFailed?.({
+        workflowId: input.workflowId,
+        sessionId: input.sessionId,
+        error,
+      });
       await DBOS.runStep(() => failDbosSession(this.options.db, input), { name: "failSession" });
       throw error;
     }
@@ -434,9 +467,18 @@ export class DbosSessionEngine {
       // running the turn again (recoverDispatch starts a new attempt).
       const status = await DBOS.getWorkflowStatus(dispatchId);
       if ((status?.recoveryAttempts ?? 1) > 1) {
-        return { kind: "failure", failure: { kind: "timeout", message: "activity Heartbeat timeout", timeoutType: "HEARTBEAT" } };
+        return {
+          kind: "failure",
+          failure: {
+            kind: "timeout",
+            message: "activity Heartbeat timeout",
+            timeoutType: "HEARTBEAT",
+          },
+        };
       }
     }
+    const heartbeatTimeoutMs = this.opt("heartbeatTimeoutMs", 120_000);
+    let lastHeartbeatMs = performance.now();
     const execution = createOrchestratorActivityExecution(
       {
         activityId: dispatchId,
@@ -446,10 +488,14 @@ export class DbosSessionEngine {
         workflowRunId: input.runId,
         workflowType: "sessionWorkflow",
         attempt: 1,
-        heartbeatTimeoutMs: 120_000,
+        heartbeatTimeoutMs,
         startToCloseTimeoutMs: 30 * 24 * 60 * 60_000,
       },
-      { heartbeat: () => undefined },
+      {
+        heartbeat: () => {
+          lastHeartbeatMs = performance.now();
+        },
+      },
     );
     const cancelSignal = DBOS.stepStatus?.cancelSignal;
     const onCancel = () => {
@@ -459,17 +505,43 @@ export class DbosSessionEngine {
     cancelSignal?.addEventListener("abort", onCancel, { once: true });
     this.runningTurns.set(dispatchId, execution);
     this.options.onTurnEvent?.({ kind: "start", dispatchId, atMs: Date.now() });
+    // Our heartbeat watchdog: DBOS has no step heartbeat.
+    let watchdog: ReturnType<typeof setInterval> | undefined;
+    const heartbeatLost = new Promise<EncodedOutcome>((resolve) => {
+      watchdog = setInterval(
+        () => {
+          if (performance.now() - lastHeartbeatMs <= heartbeatTimeoutMs) return;
+          execution.cancel("TIMED_OUT");
+          resolve({
+            kind: "failure",
+            failure: {
+              kind: "timeout",
+              message: "activity Heartbeat timeout",
+              timeoutType: "HEARTBEAT",
+            },
+          });
+        },
+        Math.min(1_000, heartbeatTimeoutMs),
+      );
+    });
     try {
       if (!registration?.turn) throw new Error("runAgentTurn is not registered on this worker");
       const turn = registration.turn;
-      const result = await runInOrchestratorActivityContext(execution, () => turn(input.start.turn));
-      return { kind: "result", result: result ?? null };
+      const ran = runInOrchestratorActivityContext(execution, () => turn(input.start.turn)).then(
+        (result): EncodedOutcome => ({ kind: "result", result: result ?? null }),
+      );
+      // The hung turn's late rejection is ignored once the watchdog reported it lost.
+      ran.catch(() => undefined);
+      return await Promise.race([ran, heartbeatLost]);
     } catch (error) {
       return {
         kind: "failure",
-        failure: encodeActivityFailure(error, { cancelRequested: execution.cancelReason() !== undefined }),
+        failure: encodeActivityFailure(error, {
+          cancelRequested: execution.cancelReason() !== undefined,
+        }),
       };
     } finally {
+      clearInterval(watchdog);
       cancelSignal?.removeEventListener("abort", onCancel);
       this.runningTurns.delete(dispatchId);
       this.options.onTurnEvent?.({ kind: "end", dispatchId, atMs: Date.now() });
@@ -499,7 +571,9 @@ function isDbosControlFlow(error: unknown): boolean {
   return name === "DBOSWorkflowConflictError" || name === "DBOSWorkflowCancelledError";
 }
 
-type StepResult<T> = { ok: true; v: T; t: number } | { ok: false; e: EncodedControlError; t: number };
+type StepResult<T> =
+  | { ok: true; v: T; t: number }
+  | { ok: false; e: EncodedControlError; t: number };
 
 /**
  * The `SessionLoopHost` of a DBOS loop run. Everything that is not
@@ -614,7 +688,9 @@ class DbosLoopHost {
               message.outcome.failure.kind === "timeout" &&
               message.outcome.failure.timeoutType === "HEARTBEAT"
                 ? lostTurnActivityFailure(message.dispatchId)
-                : decodeTurnActivityFailure(message.outcome.failure, { activityId: message.dispatchId }),
+                : decodeTurnActivityFailure(message.outcome.failure, {
+                    activityId: message.dispatchId,
+                  }),
           };
     this.settled.set(message.dispatchId, outcome);
     const waiter = this.outcomeWaiters.get(message.dispatchId);
@@ -831,7 +907,11 @@ export async function createDbosSignaller(options: {
         return { delivered: true };
       }
       try {
-        await client.send<WakeMessage>(workflowID, { kind: "signal", atMs: Date.now() }, WAKE_TOPIC);
+        await client.send<WakeMessage>(
+          workflowID,
+          { kind: "signal", atMs: Date.now() },
+          WAKE_TOPIC,
+        );
       } catch (error) {
         // The open generation has no workflow yet (its signaller died before
         // enqueueing): enqueue it now.

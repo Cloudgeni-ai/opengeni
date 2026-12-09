@@ -3,6 +3,8 @@ export {
   createDbosSignaller,
   dbosSessionQueue,
   dbosTurnQueue,
+  migrateDbosSchema,
+  recoverDbosExecutors,
   DBOS_SESSION_WORKFLOW,
   DBOS_TURN_WORKFLOW,
   type DbosEngineOptions,

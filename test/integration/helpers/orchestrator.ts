@@ -30,6 +30,7 @@ import {
 import { jobStepDefinition } from "../../../apps/worker/src/orchestrator/jobs/definitions";
 import { runSessionLoop } from "../../../apps/worker/src/orchestrator/session-loop";
 import { turnTaskQueue } from "../../../apps/worker/src/workflows/activities";
+import type { DbosSessionEngine, DbosSignaller } from "@opengeni/orchestrator/dbos";
 
 /**
  * Runs the session-workflow integration scenarios against the Postgres
@@ -44,6 +45,80 @@ export type OrchestratorTestBackend = "temporal" | "postgres";
 
 export function orchestratorTestBackend(): OrchestratorTestBackend {
   return process.env.OPENGENI_ORCHESTRATOR?.trim() === "postgres" ? "postgres" : "temporal";
+}
+
+/**
+ * Spike (docs/dbos-session-spike.md): with OPENGENI_SESSION_ENGINE=dbos the
+ * Postgres backend runs session loops and turns on DBOS Transact instead of
+ * the coordinator and turn runner. DBOS is a process-wide singleton: one
+ * engine (control and turn roles) serves every test worker of the process,
+ * and per-worker options (owner, roles, outage pools, leases) do not apply.
+ */
+export function sessionEngineBackend(): "ours" | "dbos" {
+  return process.env.OPENGENI_SESSION_ENGINE?.trim() === "dbos" ? "dbos" : "ours";
+}
+
+let dbosTest:
+  | {
+      appUrl: string;
+      adminUrl: string;
+      engine?: DbosSessionEngine;
+      launched?: Promise<DbosSessionEngine>;
+      signaller?: Promise<DbosSignaller>;
+    }
+  | undefined;
+
+async function dbosTestSignaller(): Promise<DbosSignaller> {
+  if (!dbosTest) throw new Error("the DBOS session engine needs acquireOrchestratorTestDatabase");
+  const state = dbosTest;
+  state.signaller ??= (async () => {
+    await dbosTestLaunched();
+    const { createDbosSignaller } = await import("@opengeni/orchestrator/dbos");
+    return await createDbosSignaller({ appUrl: state.appUrl });
+  })();
+  return await state.signaller;
+}
+
+async function dbosTestLaunched(): Promise<DbosSessionEngine> {
+  const state = dbosTest!;
+  state.launched ??= (async () => {
+    const { DbosSessionEngine } = await import("@opengeni/orchestrator/dbos");
+    const pool = createDb(state.appUrl, { max: 10 });
+    const engine = new DbosSessionEngine({
+      appUrl: state.appUrl,
+      adminUrl: state.adminUrl,
+      db: pool.db,
+      executorId: `test-${process.pid}`,
+      roles: ["control", "turn"],
+      queuePollMs: 50,
+      recvPollMs: 1_000,
+      heartbeatEveryMs: 1_000,
+      executorTimeoutMs: 6_000,
+      orphanSweepMs: 1_000,
+      warn: (message, fields) => {
+        if (process.env.OPENGENI_TEST_VERBOSE === "1") console.warn(message, fields);
+      },
+    });
+    state.engine = engine;
+    const close = engine.shutdown.bind(engine);
+    engine.shutdown = async (options) => {
+      await close(options);
+      await pool.close();
+    };
+    await engine.launch();
+    return engine;
+  })();
+  return await state.launched;
+}
+
+async function closeDbosTest(): Promise<void> {
+  const state = dbosTest;
+  dbosTest = undefined;
+  if (!state) return;
+  const signaller = await state.signaller?.catch(() => undefined);
+  await signaller?.close();
+  await state.launched?.catch(() => undefined);
+  await state.engine?.shutdown();
 }
 
 export type OrchestratorTestDatabase = {
@@ -68,6 +143,9 @@ export async function acquireOrchestratorTestDatabase(
 ): Promise<OrchestratorTestDatabase> {
   const shared = await acquireSharedTestDatabase(label);
   if (!shared) throw new Error("the Postgres orchestrator tests need a real PostgreSQL database");
+  if (sessionEngineBackend() === "dbos") {
+    dbosTest = { appUrl: shared.appUrl, adminUrl: shared.adminUrl };
+  }
   const client = createDb(shared.appUrl, { max: 20 });
   const operator = createDb(shared.adminUrl, { max: 2 });
   const sources: OrchestratorNotificationSource[] = [];
@@ -85,6 +163,7 @@ export async function acquireOrchestratorTestDatabase(
       return source;
     },
     close: async () => {
+      await closeDbosTest();
       await Promise.allSettled(sources.map((source) => source.close()));
       await client.close();
       await operator.close();
@@ -204,6 +283,32 @@ export function postgresTestWorker(
   };
   const { runAgentTurn, ...controlActivities } = defaults;
   const roles = options.roles ?? ["control", "turn"];
+  if (sessionEngineBackend() === "dbos") {
+    let release: () => void = () => undefined;
+    const stopped = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let running: Promise<void> | undefined;
+    return {
+      run: () => {
+        running ??= (async () => {
+          const engine = await dbosTestLaunched();
+          await engine.register({
+            taskQueue,
+            workflow: runSessionLoop as never,
+            activities: controlActivities as never,
+            ...(runAgentTurn ? { turn: runAgentTurn as never } : {}),
+            turnSlots: 8,
+            capacityWakeJitterMaxMs: options.capacityWakeJitterMaxMs ?? 0,
+            onRunFailed: ({ workflowId, error }) => failedRuns.push({ workflowId, error }),
+          });
+          await stopped;
+        })();
+        return running;
+      },
+      shutdown: () => release(),
+    };
+  }
   const notifications = options.withoutNotifications ? undefined : database.notifications();
   const coordinator = roles.includes("control")
     ? new PostgresSessionCoordinator({
@@ -378,7 +483,7 @@ export function postgresSessionClient(db: Database, options: { resultPollMs?: nu
     const identity = identities.get(workflowId);
     if (!identity) throw new WorkflowNotFoundError("workflow not found", workflowId, undefined);
     const kind = signalKind(name);
-    const delivered = await signalOrchestratorSession(db, {
+    const signalInput = {
       ...identity,
       workflowId,
       kind,
@@ -386,7 +491,11 @@ export function postgresSessionClient(db: Database, options: { resultPollMs?: nu
         ? { proof: args[0] as OrchestratorQuiescenceProof }
         : {}),
       start,
-    });
+    };
+    if (sessionEngineBackend() === "dbos") {
+      return (await (await dbosTestSignaller()).signal(db, signalInput)).delivered;
+    }
+    const delivered = await signalOrchestratorSession(db, signalInput);
     return delivered.delivered;
   };
   // Temporal's run id of a started handle: the live run, or the run the

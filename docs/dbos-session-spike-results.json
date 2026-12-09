@@ -1,0 +1,3368 @@
+{
+  "cancel-dbos": {
+    "engine": "dbos",
+    "scenario": "cancel",
+    "label": "cancel-dbos",
+    "leaseMs": 15000,
+    "sessions": 10,
+    "cancelToSettleMs": {
+      "n": 10,
+      "p50": 17,
+      "p95": 24,
+      "max": 24
+    },
+    "cancelToTurnAbortMs": {
+      "n": 10,
+      "p50": 354,
+      "p95": 583,
+      "max": 583
+    },
+    "childStats": [
+      {
+        "worker": "turn",
+        "stats": {
+          "recoveredExecutors": 0,
+          "recoveredWorkflows": 0,
+          "orphansEnqueued": 0,
+          "selfFenced": 0
+        }
+      },
+      {
+        "worker": "control",
+        "stats": {
+          "recoveredExecutors": 0,
+          "recoveredWorkflows": 0,
+          "orphansEnqueued": 0,
+          "selfFenced": 0
+        }
+      }
+    ]
+  },
+  "cancel-ours": {
+    "engine": "ours",
+    "scenario": "cancel",
+    "label": "cancel-ours",
+    "leaseMs": 15000,
+    "sessions": 10,
+    "cancelToSettleMs": {
+      "n": 10,
+      "p50": 9,
+      "p95": 11,
+      "max": 11
+    },
+    "cancelToTurnAbortMs": {
+      "n": 10,
+      "p50": 16,
+      "p95": 21,
+      "max": 21
+    },
+    "childStats": [
+      {
+        "worker": "turn"
+      },
+      {
+        "worker": "control"
+      }
+    ]
+  },
+  "false-dbos-lost": {
+    "engine": "dbos",
+    "scenario": "falserecovery",
+    "label": "false-dbos-lost",
+    "leaseMs": 15000,
+    "sessions": 3,
+    "turnMs": 15000,
+    "dbos": {
+      "turnRecovery": "lost",
+      "selfFence": false
+    },
+    "faultToNewAttemptStartMs": {
+      "n": 3,
+      "p50": 182,
+      "p95": 182,
+      "max": 182
+    },
+    "victimFirstAttempt": [
+      {
+        "atMs": 12985,
+        "how": "write-fenced"
+      },
+      {
+        "atMs": 12977,
+        "how": "write-fenced"
+      },
+      {
+        "atMs": 12992,
+        "how": "write-fenced"
+      }
+    ],
+    "victimWritesAfterFault": [
+      {
+        "committed": false,
+        "atMs": 12977
+      },
+      {
+        "committed": false,
+        "atMs": 12985
+      },
+      {
+        "committed": false,
+        "atMs": 12992
+      },
+      {
+        "committed": true,
+        "atMs": 15185
+      },
+      {
+        "committed": true,
+        "atMs": 15185
+      },
+      {
+        "committed": true,
+        "atMs": 15186
+      }
+    ],
+    "perMessage": [
+      {
+        "session": "59ed799b",
+        "messages": 1,
+        "modelCalls": 2,
+        "replies": 1,
+        "attempts": 2
+      },
+      {
+        "session": "d24f0b34",
+        "messages": 1,
+        "modelCalls": 2,
+        "replies": 1,
+        "attempts": 2
+      },
+      {
+        "session": "2e0e07bb",
+        "messages": 1,
+        "modelCalls": 2,
+        "replies": 1,
+        "attempts": 2
+      }
+    ],
+    "recoverDispatchCalls": 3,
+    "noopTurns": 0,
+    "falseRecovered": [3],
+    "childStats": [
+      {
+        "worker": "victim",
+        "stats": {
+          "recoveredExecutors": 0,
+          "recoveredWorkflows": 0,
+          "orphansEnqueued": 0,
+          "selfFenced": 0
+        }
+      },
+      {
+        "worker": "control",
+        "stats": {
+          "recoveredExecutors": 0,
+          "recoveredWorkflows": 0,
+          "orphansEnqueued": 0,
+          "selfFenced": 0
+        }
+      }
+    ]
+  },
+  "false-dbos-rerun": {
+    "engine": "dbos",
+    "scenario": "falserecovery",
+    "label": "false-dbos-rerun",
+    "leaseMs": 15000,
+    "sessions": 3,
+    "turnMs": 15000,
+    "dbos": {
+      "turnRecovery": "rerun",
+      "selfFence": false
+    },
+    "faultToNewAttemptStartMs": {
+      "n": 3,
+      "p50": 221,
+      "p95": 224,
+      "max": 224
+    },
+    "victimFirstAttempt": [
+      {
+        "atMs": 12979,
+        "how": "committed"
+      },
+      {
+        "atMs": 12980,
+        "how": "committed"
+      },
+      {
+        "atMs": 12977,
+        "how": "committed"
+      }
+    ],
+    "victimWritesAfterFault": [
+      {
+        "committed": true,
+        "atMs": 12977
+      },
+      {
+        "committed": true,
+        "atMs": 12979
+      },
+      {
+        "committed": true,
+        "atMs": 12980
+      },
+      {
+        "committed": true,
+        "atMs": 15230
+      },
+      {
+        "committed": true,
+        "atMs": 15231
+      },
+      {
+        "committed": true,
+        "atMs": 15231
+      }
+    ],
+    "perMessage": [
+      {
+        "session": "48b1d98d",
+        "messages": 1,
+        "modelCalls": 2,
+        "replies": 2,
+        "attempts": 1
+      },
+      {
+        "session": "6a987af3",
+        "messages": 1,
+        "modelCalls": 2,
+        "replies": 2,
+        "attempts": 1
+      },
+      {
+        "session": "df39d78d",
+        "messages": 1,
+        "modelCalls": 2,
+        "replies": 2,
+        "attempts": 1
+      }
+    ],
+    "recoverDispatchCalls": 0,
+    "noopTurns": 0,
+    "falseRecovered": [3],
+    "childStats": [
+      {
+        "worker": "victim",
+        "stats": {
+          "recoveredExecutors": 0,
+          "recoveredWorkflows": 0,
+          "orphansEnqueued": 0,
+          "selfFenced": 0
+        }
+      },
+      {
+        "worker": "control",
+        "stats": {
+          "recoveredExecutors": 0,
+          "recoveredWorkflows": 0,
+          "orphansEnqueued": 0,
+          "selfFenced": 0
+        }
+      }
+    ]
+  },
+  "false-ours": {
+    "engine": "ours",
+    "scenario": "falserecovery",
+    "label": "false-ours",
+    "leaseMs": 15000,
+    "sessions": 3,
+    "turnMs": 15000,
+    "faultToNewAttemptStartMs": {
+      "n": 3,
+      "p50": 49,
+      "p95": 50,
+      "max": 50
+    },
+    "victimFirstAttempt": [
+      {
+        "atMs": 3614,
+        "how": "aborted"
+      },
+      {
+        "atMs": 3614,
+        "how": "aborted"
+      },
+      {
+        "atMs": 3614,
+        "how": "aborted"
+      }
+    ],
+    "victimWritesAfterFault": [
+      {
+        "committed": false,
+        "atMs": 3614
+      },
+      {
+        "committed": false,
+        "atMs": 3616
+      },
+      {
+        "committed": false,
+        "atMs": 3616
+      },
+      {
+        "committed": true,
+        "atMs": 15056
+      },
+      {
+        "committed": true,
+        "atMs": 15059
+      },
+      {
+        "committed": true,
+        "atMs": 15084
+      }
+    ],
+    "perMessage": [
+      {
+        "session": "2615b0bf",
+        "messages": 1,
+        "modelCalls": 2,
+        "replies": 1,
+        "attempts": 2
+      },
+      {
+        "session": "5e676472",
+        "messages": 1,
+        "modelCalls": 2,
+        "replies": 1,
+        "attempts": 2
+      },
+      {
+        "session": "fb472a1e",
+        "messages": 1,
+        "modelCalls": 2,
+        "replies": 1,
+        "attempts": 2
+      }
+    ],
+    "recoverDispatchCalls": 3,
+    "noopTurns": 0,
+    "falseRecovered": [],
+    "childStats": [
+      {
+        "worker": "victim"
+      },
+      {
+        "worker": "control"
+      }
+    ]
+  },
+  "kill-dbos-lost": {
+    "engine": "dbos",
+    "scenario": "kill",
+    "label": "kill-dbos-lost",
+    "leaseMs": 15000,
+    "sessions": 3,
+    "turnMs": 20000,
+    "dbos": {
+      "turnRecovery": "lost",
+      "selfFence": false
+    },
+    "faultToNewAttemptStartMs": {
+      "n": 3,
+      "p50": 17926,
+      "p95": 17930,
+      "max": 17930
+    },
+    "victimFirstAttempt": [],
+    "victimWritesAfterFault": [],
+    "perMessage": [
+      {
+        "session": "0d9f2694",
+        "messages": 1,
+        "modelCalls": 2,
+        "replies": 1,
+        "attempts": 2
+      },
+      {
+        "session": "e81e0787",
+        "messages": 1,
+        "modelCalls": 2,
+        "replies": 1,
+        "attempts": 2
+      },
+      {
+        "session": "22b48b00",
+        "messages": 1,
+        "modelCalls": 2,
+        "replies": 1,
+        "attempts": 2
+      }
+    ],
+    "recoverDispatchCalls": 3,
+    "noopTurns": 0,
+    "falseRecovered": [],
+    "childStats": [
+      {
+        "worker": "control",
+        "stats": {
+          "recoveredExecutors": 1,
+          "recoveredWorkflows": 3,
+          "orphansEnqueued": 0,
+          "selfFenced": 0
+        }
+      },
+      {
+        "worker": "rescuer",
+        "stats": {
+          "recoveredExecutors": 0,
+          "recoveredWorkflows": 0,
+          "orphansEnqueued": 0,
+          "selfFenced": 0
+        }
+      }
+    ]
+  },
+  "kill-dbos-rerun": {
+    "engine": "dbos",
+    "scenario": "kill",
+    "label": "kill-dbos-rerun",
+    "leaseMs": 15000,
+    "sessions": 3,
+    "turnMs": 20000,
+    "dbos": {
+      "turnRecovery": "rerun",
+      "selfFence": false
+    },
+    "faultToNewAttemptStartMs": {
+      "n": 3,
+      "p50": 17851,
+      "p95": 17866,
+      "max": 17866
+    },
+    "victimFirstAttempt": [],
+    "victimWritesAfterFault": [],
+    "perMessage": [
+      {
+        "session": "faa40c15",
+        "messages": 1,
+        "modelCalls": 2,
+        "replies": 1,
+        "attempts": 1
+      },
+      {
+        "session": "7623203c",
+        "messages": 1,
+        "modelCalls": 2,
+        "replies": 1,
+        "attempts": 1
+      },
+      {
+        "session": "77f9cac7",
+        "messages": 1,
+        "modelCalls": 2,
+        "replies": 1,
+        "attempts": 1
+      }
+    ],
+    "recoverDispatchCalls": 0,
+    "noopTurns": 0,
+    "falseRecovered": [],
+    "childStats": [
+      {
+        "worker": "control",
+        "stats": {
+          "recoveredExecutors": 1,
+          "recoveredWorkflows": 3,
+          "orphansEnqueued": 0,
+          "selfFenced": 0
+        }
+      },
+      {
+        "worker": "rescuer",
+        "stats": {
+          "recoveredExecutors": 0,
+          "recoveredWorkflows": 0,
+          "orphansEnqueued": 0,
+          "selfFenced": 0
+        }
+      }
+    ]
+  },
+  "kill-ours": {
+    "engine": "ours",
+    "scenario": "kill",
+    "label": "kill-ours",
+    "leaseMs": 15000,
+    "sessions": 3,
+    "turnMs": 20000,
+    "faultToNewAttemptStartMs": {
+      "n": 3,
+      "p50": 17727,
+      "p95": 17728,
+      "max": 17728
+    },
+    "victimFirstAttempt": [],
+    "victimWritesAfterFault": [],
+    "perMessage": [
+      {
+        "session": "9c5723ae",
+        "messages": 1,
+        "modelCalls": 2,
+        "replies": 1,
+        "attempts": 2
+      },
+      {
+        "session": "24dc0788",
+        "messages": 1,
+        "modelCalls": 2,
+        "replies": 1,
+        "attempts": 2
+      },
+      {
+        "session": "e54ff23b",
+        "messages": 1,
+        "modelCalls": 2,
+        "replies": 1,
+        "attempts": 2
+      }
+    ],
+    "recoverDispatchCalls": 3,
+    "noopTurns": 0,
+    "falseRecovered": [],
+    "childStats": [
+      {
+        "worker": "control"
+      },
+      {
+        "worker": "rescuer"
+      }
+    ]
+  },
+  "lat-dbos-q100": {
+    "engine": "dbos",
+    "scenario": "load",
+    "label": "lat-dbos-q100",
+    "leaseMs": 15000,
+    "sessions": 20,
+    "turns": 200,
+    "elapsedSeconds": 8.7,
+    "perTurn": {
+      "statements": 107.33,
+      "walBytes": 18486,
+      "walBytesAllSources": 19760,
+      "rowsLocked": 14.9,
+      "rowsWritten": 23.6,
+      "notifyStatements": 0
+    },
+    "latencyMs": {
+      "msgToTurnStart": {
+        "n": 200,
+        "p50": 171,
+        "p95": 355,
+        "max": 442
+      },
+      "turnEndToLoop": {
+        "n": 200,
+        "p50": 22,
+        "p95": 82,
+        "max": 147
+      }
+    },
+    "idleStatementsPerSecond": {
+      "turnOnly": 57.1,
+      "turnAndControl": 111.9,
+      "afterLoad": 112.6
+    },
+    "idleWalBytesPerSecond": 76,
+    "idleTop": [
+      {
+        "perSecond": 25.7,
+        "query": "COMMIT"
+      },
+      {
+        "perSecond": 24.6,
+        "query": "BEGIN"
+      },
+      {
+        "perSecond": 24.6,
+        "query": "(SELECT version_id, version_name, version_timestamp, created_at, application_name FROM \"dbos\".applic"
+      },
+      {
+        "perSecond": 24.6,
+        "query": "SELECT workflow_uuid FROM \"dbos\".workflow_status WHERE $5 AND status = $1 AND queue_name = $2 AND (a"
+      },
+      {
+        "perSecond": 2.3,
+        "query": "BEGIN ISOLATION LEVEL READ COMMITTED"
+      },
+      {
+        "perSecond": 2.3,
+        "query": "SELECT name, concurrency, worker_concurrency, rate_limit_max, rate_limit_period_sec, partition_concu"
+      }
+    ],
+    "connections": {
+      "turn": 9,
+      "control": 11
+    },
+    "topStatementsPerTurn": [
+      {
+        "calls": 23,
+        "walBytes": 6,
+        "query": "SELECT status FROM \"dbos\".workflow_status WHERE workflow_uuid = $1"
+      },
+      {
+        "calls": 14.09,
+        "walBytes": 0,
+        "query": "COMMIT"
+      },
+      {
+        "calls": 13.11,
+        "walBytes": 0,
+        "query": "BEGIN ISOLATION LEVEL READ COMMITTED"
+      },
+      {
+        "calls": 13,
+        "walBytes": 0,
+        "query": "SELECT output, error, child_workflow_id, function_name, serialization FROM \"dbos\".operation_outputs "
+      },
+      {
+        "calls": 12,
+        "walBytes": 8358,
+        "query": "INSERT INTO \"dbos\".operation_outputs (workflow_uuid, function_id, output, error, function_name, chil"
+      },
+      {
+        "calls": 12,
+        "walBytes": 653,
+        "query": "SELECT owner_xid FROM \"dbos\".workflow_status WHERE workflow_uuid = $1 FOR NO KEY UPDATE"
+      }
+    ],
+    "childStats": [
+      {
+        "worker": "turn",
+        "stats": {
+          "recoveredExecutors": 0,
+          "recoveredWorkflows": 0,
+          "orphansEnqueued": 0,
+          "selfFenced": 0
+        }
+      },
+      {
+        "worker": "control",
+        "stats": {
+          "recoveredExecutors": 0,
+          "recoveredWorkflows": 0,
+          "orphansEnqueued": 0,
+          "selfFenced": 0
+        }
+      }
+    ]
+  },
+  "lat-dbos": {
+    "engine": "dbos",
+    "scenario": "load",
+    "label": "lat-dbos",
+    "leaseMs": 15000,
+    "sessions": 20,
+    "turns": 200,
+    "elapsedSeconds": 19.6,
+    "perTurn": {
+      "statements": 104.41,
+      "walBytes": 18245,
+      "walBytesAllSources": 20348,
+      "rowsLocked": 14.81,
+      "rowsWritten": 24.88,
+      "notifyStatements": 0
+    },
+    "latencyMs": {
+      "msgToTurnStart": {
+        "n": 200,
+        "p50": 1344,
+        "p95": 2001,
+        "max": 2140
+      },
+      "turnEndToLoop": {
+        "n": 200,
+        "p50": 72,
+        "p95": 403,
+        "max": 488
+      }
+    },
+    "idleStatementsPerSecond": {
+      "turnOnly": 16.7,
+      "turnAndControl": 32.7,
+      "afterLoad": 31.9
+    },
+    "idleWalBytesPerSecond": 64,
+    "idleTop": [
+      {
+        "perSecond": 5.7,
+        "query": "COMMIT"
+      },
+      {
+        "perSecond": 4.5,
+        "query": "BEGIN"
+      },
+      {
+        "perSecond": 4.5,
+        "query": "(SELECT version_id, version_name, version_timestamp, created_at, application_name FROM \"dbos\".applic"
+      },
+      {
+        "perSecond": 4.5,
+        "query": "SELECT workflow_uuid FROM \"dbos\".workflow_status WHERE $5 AND status = $1 AND queue_name = $2 AND (a"
+      },
+      {
+        "perSecond": 2.3,
+        "query": "SELECT name, concurrency, worker_concurrency, rate_limit_max, rate_limit_period_sec, partition_concu"
+      },
+      {
+        "perSecond": 2.3,
+        "query": "BEGIN ISOLATION LEVEL READ COMMITTED"
+      }
+    ],
+    "connections": {
+      "turn": 8,
+      "control": 13
+    },
+    "topStatementsPerTurn": [
+      {
+        "calls": 22.93,
+        "walBytes": 3,
+        "query": "SELECT status FROM \"dbos\".workflow_status WHERE workflow_uuid = $1"
+      },
+      {
+        "calls": 13.5,
+        "walBytes": 0,
+        "query": "COMMIT"
+      },
+      {
+        "calls": 13.18,
+        "walBytes": 0,
+        "query": "BEGIN ISOLATION LEVEL READ COMMITTED"
+      },
+      {
+        "calls": 13.04,
+        "walBytes": 0,
+        "query": "SELECT output, error, child_workflow_id, function_name, serialization FROM \"dbos\".operation_outputs "
+      },
+      {
+        "calls": 11.97,
+        "walBytes": 8330,
+        "query": "INSERT INTO \"dbos\".operation_outputs (workflow_uuid, function_id, output, error, function_name, chil"
+      },
+      {
+        "calls": 11.97,
+        "walBytes": 650,
+        "query": "SELECT owner_xid FROM \"dbos\".workflow_status WHERE workflow_uuid = $1 FOR NO KEY UPDATE"
+      }
+    ],
+    "childStats": [
+      {
+        "worker": "turn",
+        "stats": {
+          "recoveredExecutors": 0,
+          "recoveredWorkflows": 0,
+          "orphansEnqueued": 0,
+          "selfFenced": 0
+        }
+      },
+      {
+        "worker": "control",
+        "stats": {
+          "recoveredExecutors": 0,
+          "recoveredWorkflows": 0,
+          "orphansEnqueued": 0,
+          "selfFenced": 0
+        }
+      }
+    ]
+  },
+  "lat-ours": {
+    "engine": "ours",
+    "scenario": "load",
+    "label": "lat-ours",
+    "leaseMs": 15000,
+    "sessions": 20,
+    "turns": 200,
+    "elapsedSeconds": 7.5,
+    "perTurn": {
+      "statements": 16.11,
+      "walBytes": 5549,
+      "walBytesAllSources": 6371,
+      "rowsLocked": 2.1,
+      "rowsWritten": 8.15,
+      "notifyStatements": 2.47
+    },
+    "latencyMs": {
+      "msgToTurnStart": {
+        "n": 200,
+        "p50": 26,
+        "p95": 85,
+        "max": 149
+      },
+      "turnEndToLoop": {
+        "n": 200,
+        "p50": 8,
+        "p95": 30,
+        "max": 95
+      }
+    },
+    "idleStatementsPerSecond": {
+      "turnOnly": 1.2,
+      "turnAndControl": 2.5,
+      "afterLoad": 2.6
+    },
+    "idleWalBytesPerSecond": 0,
+    "idleTop": [
+      {
+        "perSecond": 1.2,
+        "query": "with next as ( select id from orchestrator_turn_dispatches where state = 'queued' and task_queue = $"
+      },
+      {
+        "perSecond": 1,
+        "query": "with unleased as ( select session_id, next_wake_at as due_at from orchestrator_sessions where backen"
+      },
+      {
+        "perSecond": 0.2,
+        "query": "delete from orchestrator_turn_dispatches where id in ( select id from orchestrator_turn_dispatches w"
+      },
+      {
+        "perSecond": 0.2,
+        "query": "with up as ( update orchestrator_turn_dispatches d set state = $1, finished_at = now(), worker_lease"
+      }
+    ],
+    "connections": {
+      "turn": 8,
+      "control": 13
+    },
+    "topStatementsPerTurn": [
+      {
+        "calls": 3,
+        "walBytes": 8,
+        "query": "select (epoch = $1 and lease_owner = $2 and backend = $4) as holds, (handover_requested_at is not nu"
+      },
+      {
+        "calls": 2.59,
+        "walBytes": 1227,
+        "query": "with next as ( select id from orchestrator_turn_dispatches where state = 'queued' and task_queue = $"
+      },
+      {
+        "calls": 2.47,
+        "walBytes": 0,
+        "query": "select set_config($2, $3, $4) as commit_mode, pg_notify(h->>$5, ((h->$6) || jsonb_build_object($7, c"
+      },
+      {
+        "calls": 2.02,
+        "walBytes": 38,
+        "query": "select d.id, d.attempt_id, d.session_id, d.account_id, d.workspace_id, d.workflow_id, d.workflow_run"
+      },
+      {
+        "calls": 1,
+        "walBytes": 490,
+        "query": "with up as ( insert into orchestrator_sessions as orchestrator_sessions ( session_id, account_id, wo"
+      },
+      {
+        "calls": 1,
+        "walBytes": 1166,
+        "query": "with up as ( update orchestrator_turn_dispatches set state = $1, result = $2::jsonb, failure = $3::j"
+      }
+    ],
+    "childStats": [
+      {
+        "worker": "turn"
+      },
+      {
+        "worker": "control"
+      }
+    ]
+  },
+  "load-dbos-q100": {
+    "engine": "dbos",
+    "scenario": "load",
+    "label": "load-dbos-q100",
+    "leaseMs": 15000,
+    "sessions": 200,
+    "turns": 1000,
+    "elapsedSeconds": 11.4,
+    "perTurn": {
+      "statements": 74.18,
+      "walBytes": 13292,
+      "walBytesAllSources": 15740,
+      "rowsLocked": 10.27,
+      "rowsWritten": 19.29,
+      "notifyStatements": 0
+    },
+    "latencyMs": {
+      "msgToTurnStart": {
+        "n": 1000,
+        "p50": 1819,
+        "p95": 2154,
+        "max": 3869
+      },
+      "turnEndToLoop": {
+        "n": 1000,
+        "p50": 1696,
+        "p95": 2168,
+        "max": 3843
+      }
+    },
+    "idleStatementsPerSecond": {
+      "turnOnly": 53.4,
+      "turnAndControl": 103.75,
+      "afterLoad": 102.85
+    },
+    "idleWalBytesPerSecond": 68,
+    "idleTop": [
+      {
+        "perSecond": 23.7,
+        "query": "COMMIT"
+      },
+      {
+        "perSecond": 22.6,
+        "query": "BEGIN"
+      },
+      {
+        "perSecond": 22.6,
+        "query": "(SELECT version_id, version_name, version_timestamp, created_at, application_name FROM \"dbos\".applic"
+      },
+      {
+        "perSecond": 22.6,
+        "query": "SELECT workflow_uuid FROM \"dbos\".workflow_status WHERE $5 AND status = $1 AND queue_name = $2 AND (a"
+      },
+      {
+        "perSecond": 2.15,
+        "query": "SELECT name, concurrency, worker_concurrency, rate_limit_max, rate_limit_period_sec, partition_concu"
+      },
+      {
+        "perSecond": 2.15,
+        "query": "BEGIN ISOLATION LEVEL READ COMMITTED"
+      }
+    ],
+    "connections": {
+      "turn": 9,
+      "control": 12
+    },
+    "topStatementsPerTurn": [
+      {
+        "calls": 14.63,
+        "walBytes": 5,
+        "query": "SELECT status FROM \"dbos\".workflow_status WHERE workflow_uuid = $1"
+      },
+      {
+        "calls": 10.03,
+        "walBytes": 0,
+        "query": "SELECT output, error, child_workflow_id, function_name, serialization FROM \"dbos\".operation_outputs "
+      },
+      {
+        "calls": 9.5,
+        "walBytes": 0,
+        "query": "COMMIT"
+      },
+      {
+        "calls": 9.3,
+        "walBytes": 0,
+        "query": "BEGIN ISOLATION LEVEL READ COMMITTED"
+      },
+      {
+        "calls": 8.27,
+        "walBytes": 451,
+        "query": "SELECT owner_xid FROM \"dbos\".workflow_status WHERE workflow_uuid = $1 FOR NO KEY UPDATE"
+      },
+      {
+        "calls": 8.27,
+        "walBytes": 5813,
+        "query": "INSERT INTO \"dbos\".operation_outputs (workflow_uuid, function_id, output, error, function_name, chil"
+      }
+    ],
+    "childStats": [
+      {
+        "worker": "turn",
+        "stats": {
+          "recoveredExecutors": 0,
+          "recoveredWorkflows": 0,
+          "orphansEnqueued": 0,
+          "selfFenced": 0
+        }
+      },
+      {
+        "worker": "control",
+        "stats": {
+          "recoveredExecutors": 0,
+          "recoveredWorkflows": 0,
+          "orphansEnqueued": 0,
+          "selfFenced": 0
+        }
+      }
+    ]
+  },
+  "load-dbos": {
+    "engine": "dbos",
+    "scenario": "load",
+    "label": "load-dbos",
+    "leaseMs": 15000,
+    "sessions": 200,
+    "turns": 1000,
+    "elapsedSeconds": 12.8,
+    "perTurn": {
+      "statements": 85.81,
+      "walBytes": 14879,
+      "walBytesAllSources": 16264,
+      "rowsLocked": 11.76,
+      "rowsWritten": 20.15,
+      "notifyStatements": 0
+    },
+    "latencyMs": {
+      "msgToTurnStart": {
+        "n": 1000,
+        "p50": 1687,
+        "p95": 2681,
+        "max": 2928
+      },
+      "turnEndToLoop": {
+        "n": 1000,
+        "p50": 780,
+        "p95": 1896,
+        "max": 2201
+      }
+    },
+    "idleStatementsPerSecond": {
+      "turnOnly": 15.6,
+      "turnAndControl": 30.5,
+      "afterLoad": 29.05
+    },
+    "idleWalBytesPerSecond": 54,
+    "idleTop": [
+      {
+        "perSecond": 5.3,
+        "query": "COMMIT"
+      },
+      {
+        "perSecond": 4.25,
+        "query": "BEGIN"
+      },
+      {
+        "perSecond": 4.25,
+        "query": "(SELECT version_id, version_name, version_timestamp, created_at, application_name FROM \"dbos\".applic"
+      },
+      {
+        "perSecond": 4.25,
+        "query": "SELECT workflow_uuid FROM \"dbos\".workflow_status WHERE $5 AND status = $1 AND queue_name = $2 AND (a"
+      },
+      {
+        "perSecond": 2.2,
+        "query": "SELECT name, concurrency, worker_concurrency, rate_limit_max, rate_limit_period_sec, partition_concu"
+      },
+      {
+        "perSecond": 2.1,
+        "query": "BEGIN ISOLATION LEVEL READ COMMITTED"
+      }
+    ],
+    "connections": {
+      "turn": 8,
+      "control": 9
+    },
+    "topStatementsPerTurn": [
+      {
+        "calls": 18.05,
+        "walBytes": 7,
+        "query": "SELECT status FROM \"dbos\".workflow_status WHERE workflow_uuid = $1"
+      },
+      {
+        "calls": 11.55,
+        "walBytes": 0,
+        "query": "SELECT output, error, child_workflow_id, function_name, serialization FROM \"dbos\".operation_outputs "
+      },
+      {
+        "calls": 10.82,
+        "walBytes": 0,
+        "query": "COMMIT"
+      },
+      {
+        "calls": 10.78,
+        "walBytes": 0,
+        "query": "BEGIN ISOLATION LEVEL READ COMMITTED"
+      },
+      {
+        "calls": 9.75,
+        "walBytes": 6847,
+        "query": "INSERT INTO \"dbos\".operation_outputs (workflow_uuid, function_id, output, error, function_name, chil"
+      },
+      {
+        "calls": 9.75,
+        "walBytes": 532,
+        "query": "SELECT owner_xid FROM \"dbos\".workflow_status WHERE workflow_uuid = $1 FOR NO KEY UPDATE"
+      }
+    ],
+    "childStats": [
+      {
+        "worker": "turn",
+        "stats": {
+          "recoveredExecutors": 0,
+          "recoveredWorkflows": 0,
+          "orphansEnqueued": 0,
+          "selfFenced": 0
+        }
+      },
+      {
+        "worker": "control",
+        "stats": {
+          "recoveredExecutors": 0,
+          "recoveredWorkflows": 0,
+          "orphansEnqueued": 0,
+          "selfFenced": 0
+        }
+      }
+    ]
+  },
+  "load-ours": {
+    "engine": "ours",
+    "scenario": "load",
+    "label": "load-ours",
+    "leaseMs": 15000,
+    "sessions": 200,
+    "turns": 1000,
+    "elapsedSeconds": 4,
+    "perTurn": {
+      "statements": 10.88,
+      "walBytes": 5107,
+      "walBytesAllSources": 6062,
+      "rowsLocked": 1.54,
+      "rowsWritten": 7.04,
+      "notifyStatements": 1.1
+    },
+    "latencyMs": {
+      "msgToTurnStart": {
+        "n": 1000,
+        "p50": 284,
+        "p95": 706,
+        "max": 897
+      },
+      "turnEndToLoop": {
+        "n": 1000,
+        "p50": 26,
+        "p95": 110,
+        "max": 196
+      }
+    },
+    "idleStatementsPerSecond": {
+      "turnOnly": 1.15,
+      "turnAndControl": 2.45,
+      "afterLoad": 2.7
+    },
+    "idleWalBytesPerSecond": 0,
+    "idleTop": [
+      {
+        "perSecond": 1.05,
+        "query": "with next as ( select id from orchestrator_turn_dispatches where state = 'queued' and task_queue = $"
+      },
+      {
+        "perSecond": 1.05,
+        "query": "with unleased as ( select session_id, next_wake_at as due_at from orchestrator_sessions where backen"
+      },
+      {
+        "perSecond": 0.25,
+        "query": "delete from orchestrator_turn_dispatches where id in ( select id from orchestrator_turn_dispatches w"
+      },
+      {
+        "perSecond": 0.25,
+        "query": "with up as ( update orchestrator_turn_dispatches d set state = $1, finished_at = now(), worker_lease"
+      },
+      {
+        "perSecond": 0.1,
+        "query": "select (select count(*) from orchestrator_sessions where backend = $4 and task_queue = $1 and lease_"
+      }
+    ],
+    "connections": {
+      "turn": 6,
+      "control": 6
+    },
+    "topStatementsPerTurn": [
+      {
+        "calls": 2.56,
+        "walBytes": 7,
+        "query": "select (epoch = $1 and lease_owner = $2 and backend = $4) as holds, (handover_requested_at is not nu"
+      },
+      {
+        "calls": 1.34,
+        "walBytes": 26,
+        "query": "select d.id, d.attempt_id, d.session_id, d.account_id, d.workspace_id, d.workflow_id, d.workflow_run"
+      },
+      {
+        "calls": 1.1,
+        "walBytes": 0,
+        "query": "select set_config($2, $3, $4) as commit_mode, pg_notify(h->>$5, ((h->$6) || jsonb_build_object($7, c"
+      },
+      {
+        "calls": 1,
+        "walBytes": 504,
+        "query": "with up as ( insert into orchestrator_sessions as orchestrator_sessions ( session_id, account_id, wo"
+      },
+      {
+        "calls": 1,
+        "walBytes": 355,
+        "query": "with up as ( update orchestrator_turn_dispatches d set outcome_processed_at = now(), updated_at = no"
+      },
+      {
+        "calls": 1,
+        "walBytes": 1181,
+        "query": "with up as ( update orchestrator_turn_dispatches set state = $1, result = $2::jsonb, failure = $3::j"
+      }
+    ],
+    "childStats": [
+      {
+        "worker": "turn"
+      },
+      {
+        "worker": "control"
+      }
+    ]
+  },
+  "netcut-long-dbos-lost-fence": {
+    "engine": "dbos",
+    "scenario": "netcut",
+    "label": "dbos-netcut",
+    "leaseMs": 15000,
+    "sessions": 3,
+    "turnMs": 6000,
+    "cut": "long",
+    "cutMs": 35000,
+    "dbos": {
+      "turnRecovery": "lost",
+      "selfFence": true
+    },
+    "faultToNewAttemptStartMs": {
+      "n": 3,
+      "p50": 17869,
+      "p95": 17869,
+      "max": 17869
+    },
+    "victimFirstAttempt": [
+      {
+        "atMs": 13521,
+        "how": "aborted"
+      },
+      {
+        "atMs": 13522,
+        "how": "aborted"
+      },
+      {
+        "atMs": 13521,
+        "how": "aborted"
+      }
+    ],
+    "victimWritesAfterFault": [
+      {
+        "committed": false,
+        "atMs": 38963
+      },
+      {
+        "committed": false,
+        "atMs": 38965
+      },
+      {
+        "committed": false,
+        "atMs": 38966
+      }
+    ],
+    "perMessage": [
+      {
+        "session": "66e0468c",
+        "messages": 1,
+        "modelCalls": 2,
+        "replies": 1,
+        "attempts": 2
+      },
+      {
+        "session": "5cace4a7",
+        "messages": 1,
+        "modelCalls": 2,
+        "replies": 1,
+        "attempts": 2
+      },
+      {
+        "session": "32046196",
+        "messages": 1,
+        "modelCalls": 2,
+        "replies": 1,
+        "attempts": 2
+      }
+    ],
+    "recoverDispatchCalls": 3,
+    "noopTurns": 0,
+    "falseRecovered": [],
+    "childStats": [
+      {
+        "worker": "victim",
+        "stats": {
+          "recoveredExecutors": 0,
+          "recoveredWorkflows": 0,
+          "orphansEnqueued": 0,
+          "selfFenced": 3
+        }
+      },
+      {
+        "worker": "control",
+        "stats": {
+          "recoveredExecutors": 1,
+          "recoveredWorkflows": 3,
+          "orphansEnqueued": 0,
+          "selfFenced": 0
+        }
+      },
+      {
+        "worker": "rescuer",
+        "stats": {
+          "recoveredExecutors": 0,
+          "recoveredWorkflows": 0,
+          "orphansEnqueued": 0,
+          "selfFenced": 0
+        }
+      }
+    ]
+  },
+  "netcut-long-dbos-lost-fence.v1": {
+    "engine": "dbos",
+    "scenario": "netcut",
+    "label": "netcut-long-dbos-lost-fence",
+    "leaseMs": 15000,
+    "sessions": 3,
+    "turnMs": 6000,
+    "cut": "long",
+    "cutMs": 35000,
+    "dbos": {
+      "turnRecovery": "lost",
+      "selfFence": true
+    },
+    "faultToNewAttemptStartMs": {
+      "n": 3,
+      "p50": 17991,
+      "p95": 17991,
+      "max": 17991
+    },
+    "victimFirstAttempt": [
+      {
+        "atMs": 39347,
+        "how": "write-fenced"
+      },
+      {
+        "atMs": 39348,
+        "how": "write-fenced"
+      },
+      {
+        "atMs": 39355,
+        "how": "write-fenced"
+      }
+    ],
+    "victimWritesAfterFault": [
+      {
+        "committed": false,
+        "atMs": 39347
+      },
+      {
+        "committed": false,
+        "atMs": 39348
+      },
+      {
+        "committed": false,
+        "atMs": 39355
+      }
+    ],
+    "perMessage": [
+      {
+        "session": "8a2299dd",
+        "messages": 1,
+        "modelCalls": 2,
+        "replies": 1,
+        "attempts": 2
+      },
+      {
+        "session": "6b7d6380",
+        "messages": 1,
+        "modelCalls": 2,
+        "replies": 1,
+        "attempts": 2
+      },
+      {
+        "session": "e32d0264",
+        "messages": 1,
+        "modelCalls": 2,
+        "replies": 1,
+        "attempts": 2
+      }
+    ],
+    "recoverDispatchCalls": 3,
+    "noopTurns": 0,
+    "falseRecovered": [],
+    "childStats": [
+      {
+        "worker": "victim",
+        "stats": {
+          "recoveredExecutors": 0,
+          "recoveredWorkflows": 0,
+          "orphansEnqueued": 0,
+          "selfFenced": 0
+        }
+      },
+      {
+        "worker": "control",
+        "stats": {
+          "recoveredExecutors": 1,
+          "recoveredWorkflows": 3,
+          "orphansEnqueued": 0,
+          "selfFenced": 0
+        }
+      },
+      {
+        "worker": "rescuer",
+        "stats": {
+          "recoveredExecutors": 0,
+          "recoveredWorkflows": 0,
+          "orphansEnqueued": 0,
+          "selfFenced": 0
+        }
+      }
+    ]
+  },
+  "netcut-long-dbos-lost": {
+    "engine": "dbos",
+    "scenario": "netcut",
+    "label": "netcut-long-dbos-lost",
+    "leaseMs": 15000,
+    "sessions": 3,
+    "turnMs": 6000,
+    "cut": "long",
+    "cutMs": 35000,
+    "dbos": {
+      "turnRecovery": "lost",
+      "selfFence": false
+    },
+    "faultToNewAttemptStartMs": {
+      "n": 3,
+      "p50": 17971,
+      "p95": 17976,
+      "max": 17976
+    },
+    "victimFirstAttempt": [
+      {
+        "atMs": 38861,
+        "how": "write-fenced"
+      },
+      {
+        "atMs": 38863,
+        "how": "write-fenced"
+      },
+      {
+        "atMs": 38864,
+        "how": "write-fenced"
+      }
+    ],
+    "victimWritesAfterFault": [
+      {
+        "committed": false,
+        "atMs": 38861
+      },
+      {
+        "committed": false,
+        "atMs": 38863
+      },
+      {
+        "committed": false,
+        "atMs": 38864
+      }
+    ],
+    "perMessage": [
+      {
+        "session": "df3baf26",
+        "messages": 1,
+        "modelCalls": 2,
+        "replies": 1,
+        "attempts": 2
+      },
+      {
+        "session": "3d17c10d",
+        "messages": 1,
+        "modelCalls": 2,
+        "replies": 1,
+        "attempts": 2
+      },
+      {
+        "session": "6a4e8cb2",
+        "messages": 1,
+        "modelCalls": 2,
+        "replies": 1,
+        "attempts": 2
+      }
+    ],
+    "recoverDispatchCalls": 3,
+    "noopTurns": 0,
+    "falseRecovered": [],
+    "childStats": [
+      {
+        "worker": "victim",
+        "stats": {
+          "recoveredExecutors": 0,
+          "recoveredWorkflows": 0,
+          "orphansEnqueued": 0,
+          "selfFenced": 0
+        }
+      },
+      {
+        "worker": "control",
+        "stats": {
+          "recoveredExecutors": 1,
+          "recoveredWorkflows": 3,
+          "orphansEnqueued": 0,
+          "selfFenced": 0
+        }
+      },
+      {
+        "worker": "rescuer",
+        "stats": {
+          "recoveredExecutors": 0,
+          "recoveredWorkflows": 0,
+          "orphansEnqueued": 0,
+          "selfFenced": 0
+        }
+      }
+    ]
+  },
+  "netcut-long-dbos-rerun": {
+    "engine": "dbos",
+    "scenario": "netcut",
+    "label": "netcut-long-dbos-rerun",
+    "leaseMs": 15000,
+    "sessions": 3,
+    "turnMs": 6000,
+    "cut": "long",
+    "cutMs": 35000,
+    "dbos": {
+      "turnRecovery": "rerun",
+      "selfFence": false
+    },
+    "faultToNewAttemptStartMs": {
+      "n": 3,
+      "p50": 17850,
+      "p95": 17850,
+      "max": 17850
+    },
+    "victimFirstAttempt": [
+      {
+        "atMs": 39134,
+        "how": "committed"
+      },
+      {
+        "atMs": 39137,
+        "how": "committed"
+      },
+      {
+        "atMs": 39140,
+        "how": "committed"
+      }
+    ],
+    "victimWritesAfterFault": [
+      {
+        "committed": true,
+        "atMs": 39134
+      },
+      {
+        "committed": true,
+        "atMs": 39137
+      },
+      {
+        "committed": true,
+        "atMs": 39140
+      }
+    ],
+    "perMessage": [
+      {
+        "session": "66f2f944",
+        "messages": 1,
+        "modelCalls": 2,
+        "replies": 2,
+        "attempts": 1
+      },
+      {
+        "session": "f04150b7",
+        "messages": 1,
+        "modelCalls": 2,
+        "replies": 2,
+        "attempts": 1
+      },
+      {
+        "session": "461c6403",
+        "messages": 1,
+        "modelCalls": 2,
+        "replies": 2,
+        "attempts": 1
+      }
+    ],
+    "recoverDispatchCalls": 0,
+    "noopTurns": 0,
+    "falseRecovered": [],
+    "childStats": [
+      {
+        "worker": "victim",
+        "stats": {
+          "recoveredExecutors": 0,
+          "recoveredWorkflows": 0,
+          "orphansEnqueued": 0,
+          "selfFenced": 0
+        }
+      },
+      {
+        "worker": "control",
+        "stats": {
+          "recoveredExecutors": 1,
+          "recoveredWorkflows": 3,
+          "orphansEnqueued": 0,
+          "selfFenced": 0
+        }
+      },
+      {
+        "worker": "rescuer",
+        "stats": {
+          "recoveredExecutors": 0,
+          "recoveredWorkflows": 0,
+          "orphansEnqueued": 0,
+          "selfFenced": 0
+        }
+      }
+    ]
+  },
+  "netcut-long-ours": {
+    "engine": "ours",
+    "scenario": "netcut",
+    "label": "netcut-long-ours",
+    "leaseMs": 15000,
+    "sessions": 3,
+    "turnMs": 6000,
+    "cut": "long",
+    "cutMs": 35000,
+    "faultToNewAttemptStartMs": {
+      "n": 3,
+      "p50": 17523,
+      "p95": 17523,
+      "max": 17523
+    },
+    "victimFirstAttempt": [
+      {
+        "atMs": 28228,
+        "how": "aborted"
+      },
+      {
+        "atMs": 28228,
+        "how": "aborted"
+      },
+      {
+        "atMs": 28228,
+        "how": "aborted"
+      }
+    ],
+    "victimWritesAfterFault": [
+      {
+        "committed": false,
+        "atMs": 40213
+      },
+      {
+        "committed": false,
+        "atMs": 40213
+      },
+      {
+        "committed": false,
+        "atMs": 40214
+      }
+    ],
+    "perMessage": [
+      {
+        "session": "3b3de2b2",
+        "messages": 1,
+        "modelCalls": 2,
+        "replies": 1,
+        "attempts": 2
+      },
+      {
+        "session": "89647068",
+        "messages": 1,
+        "modelCalls": 2,
+        "replies": 1,
+        "attempts": 2
+      },
+      {
+        "session": "36ad1884",
+        "messages": 1,
+        "modelCalls": 2,
+        "replies": 1,
+        "attempts": 2
+      }
+    ],
+    "recoverDispatchCalls": 3,
+    "noopTurns": 0,
+    "falseRecovered": [],
+    "childStats": [
+      {
+        "worker": "victim"
+      },
+      {
+        "worker": "control"
+      },
+      {
+        "worker": "rescuer"
+      }
+    ]
+  },
+  "netcut-short-dbos-lost-fence": {
+    "engine": "dbos",
+    "scenario": "netcut",
+    "label": "netcut-short-dbos-lost-fence",
+    "leaseMs": 15000,
+    "sessions": 3,
+    "turnMs": 15000,
+    "cut": "short",
+    "cutMs": 5000,
+    "dbos": {
+      "turnRecovery": "lost",
+      "selfFence": true
+    },
+    "faultToNewAttemptStartMs": {
+      "n": 0,
+      "p50": null,
+      "p95": null,
+      "max": null
+    },
+    "victimFirstAttempt": [
+      {
+        "atMs": 12989,
+        "how": "committed"
+      },
+      {
+        "atMs": 12991,
+        "how": "committed"
+      },
+      {
+        "atMs": 12990,
+        "how": "committed"
+      }
+    ],
+    "victimWritesAfterFault": [
+      {
+        "committed": true,
+        "atMs": 12989
+      },
+      {
+        "committed": true,
+        "atMs": 12990
+      },
+      {
+        "committed": true,
+        "atMs": 12991
+      }
+    ],
+    "perMessage": [
+      {
+        "session": "3985044b",
+        "messages": 1,
+        "modelCalls": 1,
+        "replies": 1,
+        "attempts": 1
+      },
+      {
+        "session": "b3ca50e5",
+        "messages": 1,
+        "modelCalls": 1,
+        "replies": 1,
+        "attempts": 1
+      },
+      {
+        "session": "00578f04",
+        "messages": 1,
+        "modelCalls": 1,
+        "replies": 1,
+        "attempts": 1
+      }
+    ],
+    "recoverDispatchCalls": 0,
+    "noopTurns": 0,
+    "falseRecovered": [],
+    "childStats": [
+      {
+        "worker": "victim",
+        "stats": {
+          "recoveredExecutors": 0,
+          "recoveredWorkflows": 0,
+          "orphansEnqueued": 0,
+          "selfFenced": 0
+        }
+      },
+      {
+        "worker": "control",
+        "stats": {
+          "recoveredExecutors": 0,
+          "recoveredWorkflows": 0,
+          "orphansEnqueued": 0,
+          "selfFenced": 0
+        }
+      },
+      {
+        "worker": "rescuer",
+        "stats": {
+          "recoveredExecutors": 0,
+          "recoveredWorkflows": 0,
+          "orphansEnqueued": 0,
+          "selfFenced": 0
+        }
+      }
+    ]
+  },
+  "netcut-short-dbos-lost": {
+    "engine": "dbos",
+    "scenario": "netcut",
+    "label": "netcut-short-dbos-lost",
+    "leaseMs": 15000,
+    "sessions": 3,
+    "turnMs": 15000,
+    "cut": "short",
+    "cutMs": 5000,
+    "dbos": {
+      "turnRecovery": "lost",
+      "selfFence": false
+    },
+    "faultToNewAttemptStartMs": {
+      "n": 0,
+      "p50": null,
+      "p95": null,
+      "max": null
+    },
+    "victimFirstAttempt": [
+      {
+        "atMs": 12987,
+        "how": "committed"
+      },
+      {
+        "atMs": 12989,
+        "how": "committed"
+      },
+      {
+        "atMs": 12988,
+        "how": "committed"
+      }
+    ],
+    "victimWritesAfterFault": [
+      {
+        "committed": true,
+        "atMs": 12987
+      },
+      {
+        "committed": true,
+        "atMs": 12988
+      },
+      {
+        "committed": true,
+        "atMs": 12989
+      }
+    ],
+    "perMessage": [
+      {
+        "session": "6a01c05d",
+        "messages": 1,
+        "modelCalls": 1,
+        "replies": 1,
+        "attempts": 1
+      },
+      {
+        "session": "a5703a26",
+        "messages": 1,
+        "modelCalls": 1,
+        "replies": 1,
+        "attempts": 1
+      },
+      {
+        "session": "edfef0e2",
+        "messages": 1,
+        "modelCalls": 1,
+        "replies": 1,
+        "attempts": 1
+      }
+    ],
+    "recoverDispatchCalls": 0,
+    "noopTurns": 0,
+    "falseRecovered": [],
+    "childStats": [
+      {
+        "worker": "victim",
+        "stats": {
+          "recoveredExecutors": 0,
+          "recoveredWorkflows": 0,
+          "orphansEnqueued": 0,
+          "selfFenced": 0
+        }
+      },
+      {
+        "worker": "control",
+        "stats": {
+          "recoveredExecutors": 0,
+          "recoveredWorkflows": 0,
+          "orphansEnqueued": 0,
+          "selfFenced": 0
+        }
+      },
+      {
+        "worker": "rescuer",
+        "stats": {
+          "recoveredExecutors": 0,
+          "recoveredWorkflows": 0,
+          "orphansEnqueued": 0,
+          "selfFenced": 0
+        }
+      }
+    ]
+  },
+  "netcut-short-dbos-rerun": {
+    "engine": "dbos",
+    "scenario": "netcut",
+    "label": "netcut-short-dbos-rerun",
+    "leaseMs": 15000,
+    "sessions": 3,
+    "turnMs": 15000,
+    "cut": "short",
+    "cutMs": 5000,
+    "dbos": {
+      "turnRecovery": "rerun",
+      "selfFence": false
+    },
+    "faultToNewAttemptStartMs": {
+      "n": 0,
+      "p50": null,
+      "p95": null,
+      "max": null
+    },
+    "victimFirstAttempt": [
+      {
+        "atMs": 13033,
+        "how": "committed"
+      },
+      {
+        "atMs": 13059,
+        "how": "committed"
+      },
+      {
+        "atMs": 13067,
+        "how": "committed"
+      }
+    ],
+    "victimWritesAfterFault": [
+      {
+        "committed": true,
+        "atMs": 13033
+      },
+      {
+        "committed": true,
+        "atMs": 13059
+      },
+      {
+        "committed": true,
+        "atMs": 13067
+      }
+    ],
+    "perMessage": [
+      {
+        "session": "1d949091",
+        "messages": 1,
+        "modelCalls": 1,
+        "replies": 1,
+        "attempts": 1
+      },
+      {
+        "session": "c2038259",
+        "messages": 1,
+        "modelCalls": 1,
+        "replies": 1,
+        "attempts": 1
+      },
+      {
+        "session": "37740632",
+        "messages": 1,
+        "modelCalls": 1,
+        "replies": 1,
+        "attempts": 1
+      }
+    ],
+    "recoverDispatchCalls": 0,
+    "noopTurns": 0,
+    "falseRecovered": [],
+    "childStats": [
+      {
+        "worker": "victim",
+        "stats": {
+          "recoveredExecutors": 0,
+          "recoveredWorkflows": 0,
+          "orphansEnqueued": 0,
+          "selfFenced": 0
+        }
+      },
+      {
+        "worker": "control",
+        "stats": {
+          "recoveredExecutors": 0,
+          "recoveredWorkflows": 0,
+          "orphansEnqueued": 0,
+          "selfFenced": 0
+        }
+      },
+      {
+        "worker": "rescuer",
+        "stats": {
+          "recoveredExecutors": 0,
+          "recoveredWorkflows": 0,
+          "orphansEnqueued": 0,
+          "selfFenced": 0
+        }
+      }
+    ]
+  },
+  "netcut-short-ours": {
+    "engine": "ours",
+    "scenario": "netcut",
+    "label": "netcut-short-ours",
+    "leaseMs": 15000,
+    "sessions": 3,
+    "turnMs": 15000,
+    "cut": "short",
+    "cutMs": 5000,
+    "faultToNewAttemptStartMs": {
+      "n": 0,
+      "p50": null,
+      "p95": null,
+      "max": null
+    },
+    "victimFirstAttempt": [
+      {
+        "atMs": 12988,
+        "how": "committed"
+      },
+      {
+        "atMs": 12986,
+        "how": "committed"
+      },
+      {
+        "atMs": 12988,
+        "how": "committed"
+      }
+    ],
+    "victimWritesAfterFault": [
+      {
+        "committed": true,
+        "atMs": 12986
+      },
+      {
+        "committed": true,
+        "atMs": 12988
+      },
+      {
+        "committed": true,
+        "atMs": 12988
+      }
+    ],
+    "perMessage": [
+      {
+        "session": "80150438",
+        "messages": 1,
+        "modelCalls": 1,
+        "replies": 1,
+        "attempts": 1
+      },
+      {
+        "session": "31de3e6b",
+        "messages": 1,
+        "modelCalls": 1,
+        "replies": 1,
+        "attempts": 1
+      },
+      {
+        "session": "fee2b26e",
+        "messages": 1,
+        "modelCalls": 1,
+        "replies": 1,
+        "attempts": 1
+      }
+    ],
+    "recoverDispatchCalls": 0,
+    "noopTurns": 0,
+    "falseRecovered": [],
+    "childStats": [
+      {
+        "worker": "victim"
+      },
+      {
+        "worker": "control"
+      },
+      {
+        "worker": "rescuer"
+      }
+    ]
+  },
+  "netcut-zombie-dbos-lost-fence": {
+    "engine": "dbos",
+    "scenario": "netcut",
+    "label": "dbos-netcut",
+    "leaseMs": 15000,
+    "sessions": 3,
+    "turnMs": 60000,
+    "cut": "zombie",
+    "cutMs": 35000,
+    "dbos": {
+      "turnRecovery": "lost",
+      "selfFence": true
+    },
+    "faultToNewAttemptStartMs": {
+      "n": 3,
+      "p50": 17822,
+      "p95": 17822,
+      "max": 17822
+    },
+    "victimFirstAttempt": [
+      {
+        "atMs": 14001,
+        "how": "aborted"
+      },
+      {
+        "atMs": 14001,
+        "how": "aborted"
+      },
+      {
+        "atMs": 14001,
+        "how": "aborted"
+      }
+    ],
+    "victimWritesAfterFault": [
+      {
+        "committed": false,
+        "atMs": 14001
+      },
+      {
+        "committed": false,
+        "atMs": 14004
+      },
+      {
+        "committed": false,
+        "atMs": 14004
+      }
+    ],
+    "perMessage": [
+      {
+        "session": "9b2ec1b7",
+        "messages": 1,
+        "modelCalls": 2,
+        "replies": 1,
+        "attempts": 2
+      },
+      {
+        "session": "1669b367",
+        "messages": 1,
+        "modelCalls": 2,
+        "replies": 1,
+        "attempts": 2
+      },
+      {
+        "session": "ea197449",
+        "messages": 1,
+        "modelCalls": 2,
+        "replies": 1,
+        "attempts": 2
+      }
+    ],
+    "recoverDispatchCalls": 3,
+    "noopTurns": 0,
+    "falseRecovered": [],
+    "childStats": [
+      {
+        "worker": "victim",
+        "stats": {
+          "recoveredExecutors": 0,
+          "recoveredWorkflows": 0,
+          "orphansEnqueued": 0,
+          "selfFenced": 3
+        }
+      },
+      {
+        "worker": "control",
+        "stats": {
+          "recoveredExecutors": 1,
+          "recoveredWorkflows": 3,
+          "orphansEnqueued": 0,
+          "selfFenced": 0
+        }
+      },
+      {
+        "worker": "rescuer",
+        "stats": {
+          "recoveredExecutors": 0,
+          "recoveredWorkflows": 0,
+          "orphansEnqueued": 0,
+          "selfFenced": 0
+        }
+      }
+    ]
+  },
+  "netcut-zombie-dbos-lost-fence.v1": {
+    "engine": "dbos",
+    "scenario": "netcut",
+    "label": "netcut-zombie-dbos-lost-fence",
+    "leaseMs": 15000,
+    "sessions": 3,
+    "turnMs": 60000,
+    "cut": "zombie",
+    "cutMs": 35000,
+    "dbos": {
+      "turnRecovery": "lost",
+      "selfFence": true
+    },
+    "faultToNewAttemptStartMs": {
+      "n": 3,
+      "p50": 17909,
+      "p95": 17910,
+      "max": 17910
+    },
+    "victimFirstAttempt": [
+      {
+        "atMs": 38625,
+        "how": "aborted"
+      },
+      {
+        "atMs": 38625,
+        "how": "aborted"
+      },
+      {
+        "atMs": 38625,
+        "how": "aborted"
+      }
+    ],
+    "victimWritesAfterFault": [
+      {
+        "committed": false,
+        "atMs": 38625
+      },
+      {
+        "committed": false,
+        "atMs": 38629
+      },
+      {
+        "committed": false,
+        "atMs": 38631
+      }
+    ],
+    "perMessage": [
+      {
+        "session": "d495c180",
+        "messages": 1,
+        "modelCalls": 2,
+        "replies": 1,
+        "attempts": 2
+      },
+      {
+        "session": "14cb7474",
+        "messages": 1,
+        "modelCalls": 2,
+        "replies": 1,
+        "attempts": 2
+      },
+      {
+        "session": "213f3eb7",
+        "messages": 1,
+        "modelCalls": 2,
+        "replies": 1,
+        "attempts": 2
+      }
+    ],
+    "recoverDispatchCalls": 3,
+    "noopTurns": 0,
+    "falseRecovered": [],
+    "childStats": [
+      {
+        "worker": "victim",
+        "stats": {
+          "recoveredExecutors": 0,
+          "recoveredWorkflows": 0,
+          "orphansEnqueued": 0,
+          "selfFenced": 3
+        }
+      },
+      {
+        "worker": "control",
+        "stats": {
+          "recoveredExecutors": 1,
+          "recoveredWorkflows": 3,
+          "orphansEnqueued": 0,
+          "selfFenced": 0
+        }
+      },
+      {
+        "worker": "rescuer",
+        "stats": {
+          "recoveredExecutors": 0,
+          "recoveredWorkflows": 0,
+          "orphansEnqueued": 0,
+          "selfFenced": 0
+        }
+      }
+    ]
+  },
+  "netcut-zombie-dbos-lost": {
+    "engine": "dbos",
+    "scenario": "netcut",
+    "label": "netcut-zombie-dbos-lost",
+    "leaseMs": 15000,
+    "sessions": 3,
+    "turnMs": 60000,
+    "cut": "zombie",
+    "cutMs": 35000,
+    "dbos": {
+      "turnRecovery": "lost",
+      "selfFence": false
+    },
+    "faultToNewAttemptStartMs": {
+      "n": 3,
+      "p50": 17849,
+      "p95": 17849,
+      "max": 17849
+    },
+    "victimFirstAttempt": [
+      {
+        "atMs": 57959,
+        "how": "write-fenced"
+      },
+      {
+        "atMs": 57985,
+        "how": "write-fenced"
+      },
+      {
+        "atMs": 57988,
+        "how": "write-fenced"
+      }
+    ],
+    "victimWritesAfterFault": [
+      {
+        "committed": false,
+        "atMs": 57959
+      },
+      {
+        "committed": false,
+        "atMs": 57985
+      },
+      {
+        "committed": false,
+        "atMs": 57988
+      }
+    ],
+    "perMessage": [
+      {
+        "session": "74130c50",
+        "messages": 1,
+        "modelCalls": 2,
+        "replies": 1,
+        "attempts": 2
+      },
+      {
+        "session": "ed56d057",
+        "messages": 1,
+        "modelCalls": 2,
+        "replies": 1,
+        "attempts": 2
+      },
+      {
+        "session": "a004a9e3",
+        "messages": 1,
+        "modelCalls": 2,
+        "replies": 1,
+        "attempts": 2
+      }
+    ],
+    "recoverDispatchCalls": 3,
+    "noopTurns": 0,
+    "falseRecovered": [],
+    "childStats": [
+      {
+        "worker": "victim",
+        "stats": {
+          "recoveredExecutors": 0,
+          "recoveredWorkflows": 0,
+          "orphansEnqueued": 0,
+          "selfFenced": 0
+        }
+      },
+      {
+        "worker": "control",
+        "stats": {
+          "recoveredExecutors": 1,
+          "recoveredWorkflows": 3,
+          "orphansEnqueued": 0,
+          "selfFenced": 0
+        }
+      },
+      {
+        "worker": "rescuer",
+        "stats": {
+          "recoveredExecutors": 0,
+          "recoveredWorkflows": 0,
+          "orphansEnqueued": 0,
+          "selfFenced": 0
+        }
+      }
+    ]
+  },
+  "netcut-zombie-dbos-rerun": {
+    "engine": "dbos",
+    "scenario": "netcut",
+    "label": "netcut-zombie-dbos-rerun",
+    "leaseMs": 15000,
+    "sessions": 3,
+    "turnMs": 60000,
+    "cut": "zombie",
+    "cutMs": 35000,
+    "dbos": {
+      "turnRecovery": "rerun",
+      "selfFence": false
+    },
+    "faultToNewAttemptStartMs": {
+      "n": 3,
+      "p50": 17740,
+      "p95": 17747,
+      "max": 17747
+    },
+    "victimFirstAttempt": [
+      {
+        "atMs": 57911,
+        "how": "committed"
+      },
+      {
+        "atMs": 57913,
+        "how": "committed"
+      },
+      {
+        "atMs": 57988,
+        "how": "committed"
+      }
+    ],
+    "victimWritesAfterFault": [
+      {
+        "committed": true,
+        "atMs": 57911
+      },
+      {
+        "committed": true,
+        "atMs": 57913
+      },
+      {
+        "committed": true,
+        "atMs": 57988
+      }
+    ],
+    "perMessage": [
+      {
+        "session": "c7f844c4",
+        "messages": 1,
+        "modelCalls": 2,
+        "replies": 1,
+        "attempts": 1
+      },
+      {
+        "session": "6f9a6336",
+        "messages": 1,
+        "modelCalls": 2,
+        "replies": 1,
+        "attempts": 1
+      },
+      {
+        "session": "7e08ded8",
+        "messages": 1,
+        "modelCalls": 2,
+        "replies": 1,
+        "attempts": 1
+      }
+    ],
+    "recoverDispatchCalls": 0,
+    "noopTurns": 0,
+    "falseRecovered": [],
+    "childStats": [
+      {
+        "worker": "victim",
+        "stats": {
+          "recoveredExecutors": 0,
+          "recoveredWorkflows": 0,
+          "orphansEnqueued": 0,
+          "selfFenced": 0
+        }
+      },
+      {
+        "worker": "control",
+        "stats": {
+          "recoveredExecutors": 1,
+          "recoveredWorkflows": 3,
+          "orphansEnqueued": 0,
+          "selfFenced": 0
+        }
+      },
+      {
+        "worker": "rescuer",
+        "stats": {
+          "recoveredExecutors": 0,
+          "recoveredWorkflows": 0,
+          "orphansEnqueued": 0,
+          "selfFenced": 0
+        }
+      }
+    ]
+  },
+  "netcut-zombie-ours": {
+    "engine": "ours",
+    "scenario": "netcut",
+    "label": "netcut-zombie-ours",
+    "leaseMs": 15000,
+    "sessions": 3,
+    "turnMs": 60000,
+    "cut": "zombie",
+    "cutMs": 35000,
+    "faultToNewAttemptStartMs": {
+      "n": 3,
+      "p50": 17917,
+      "p95": 17917,
+      "max": 17917
+    },
+    "victimFirstAttempt": [
+      {
+        "atMs": 29962,
+        "how": "aborted"
+      },
+      {
+        "atMs": 29962,
+        "how": "aborted"
+      },
+      {
+        "atMs": 29962,
+        "how": "aborted"
+      }
+    ],
+    "victimWritesAfterFault": [
+      {
+        "committed": false,
+        "atMs": 29963
+      },
+      {
+        "committed": false,
+        "atMs": 29963
+      },
+      {
+        "committed": false,
+        "atMs": 29963
+      }
+    ],
+    "perMessage": [
+      {
+        "session": "775fb0d1",
+        "messages": 1,
+        "modelCalls": 2,
+        "replies": 1,
+        "attempts": 2
+      },
+      {
+        "session": "e2822692",
+        "messages": 1,
+        "modelCalls": 2,
+        "replies": 1,
+        "attempts": 2
+      },
+      {
+        "session": "81306355",
+        "messages": 1,
+        "modelCalls": 2,
+        "replies": 1,
+        "attempts": 2
+      }
+    ],
+    "recoverDispatchCalls": 3,
+    "noopTurns": 0,
+    "falseRecovered": [],
+    "childStats": [
+      {
+        "worker": "victim"
+      },
+      {
+        "worker": "control"
+      },
+      {
+        "worker": "rescuer"
+      }
+    ]
+  },
+  "parked1k-dbos-recv60": {
+    "engine": "dbos",
+    "scenario": "parked",
+    "label": "parked1k-dbos-recv60",
+    "leaseMs": 15000,
+    "sessions": 1000,
+    "expiryS": 150,
+    "parkedInSeconds": 3.6,
+    "parkedPerSessionPerMinute": {
+      "statements": 6.092,
+      "walBytes": 3,
+      "walBytesAllSources": 5,
+      "rowsWritten": 0.024
+    },
+    "parkedStatementsPerSecond": 101.5,
+    "parkedTop": [
+      {
+        "perSecond": 23.57,
+        "query": "COMMIT"
+      },
+      {
+        "perSecond": 22.5,
+        "query": "BEGIN"
+      },
+      {
+        "perSecond": 22.5,
+        "query": "(SELECT version_id, version_name, version_timestamp, created_at, application_name FROM \"dbos\".applic"
+      },
+      {
+        "perSecond": 22.5,
+        "query": "SELECT workflow_uuid FROM \"dbos\".workflow_status WHERE $5 AND status = $1 AND queue_name = $2 AND (a"
+      },
+      {
+        "perSecond": 2.13,
+        "query": "BEGIN ISOLATION LEVEL READ COMMITTED"
+      },
+      {
+        "perSecond": 2.1,
+        "query": "SELECT name, concurrency, worker_concurrency, rate_limit_max, rate_limit_period_sec, partition_concu"
+      }
+    ],
+    "controlMemoryMB": {
+      "rssBefore": 326,
+      "rssParked": 377,
+      "heapBefore": 104,
+      "heapParked": 109,
+      "rssPerParkedSessionKB": 51,
+      "heapPerParkedSessionKB": 5.3
+    },
+    "connections": {
+      "before": {
+        "turn": 5,
+        "control": 5
+      },
+      "parked": {
+        "turn": 5,
+        "control": 10
+      }
+    },
+    "wakeLatencyMs": {
+      "n": 50,
+      "p50": 14,
+      "p95": 36,
+      "max": 67
+    },
+    "timerLatenessMs": {
+      "n": 950,
+      "p50": 444,
+      "p95": 596,
+      "max": 714
+    },
+    "childStats": [
+      {
+        "worker": "turn",
+        "stats": {
+          "recoveredExecutors": 0,
+          "recoveredWorkflows": 0,
+          "orphansEnqueued": 0,
+          "selfFenced": 0
+        }
+      },
+      {
+        "worker": "control",
+        "stats": {
+          "recoveredExecutors": 0,
+          "recoveredWorkflows": 0,
+          "orphansEnqueued": 0,
+          "selfFenced": 0
+        }
+      }
+    ]
+  },
+  "parked1k-dbos": {
+    "engine": "dbos",
+    "scenario": "parked",
+    "label": "parked1k-dbos",
+    "leaseMs": 15000,
+    "sessions": 1000,
+    "expiryS": 150,
+    "parkedInSeconds": 3.6,
+    "parkedPerSessionPerMinute": {
+      "statements": 18.064,
+      "walBytes": 3,
+      "walBytesAllSources": 5,
+      "rowsWritten": 0.024
+    },
+    "parkedStatementsPerSecond": 301.1,
+    "parkedTop": [
+      {
+        "perSecond": 100,
+        "query": "SELECT topic FROM \"dbos\".notifications WHERE destination_uuid = $2 AND topic=$1 AND consumed = $3"
+      },
+      {
+        "perSecond": 100,
+        "query": "SELECT status FROM \"dbos\".workflow_status WHERE workflow_uuid = $1"
+      },
+      {
+        "perSecond": 23.47,
+        "query": "COMMIT"
+      },
+      {
+        "perSecond": 22.4,
+        "query": "SELECT workflow_uuid FROM \"dbos\".workflow_status WHERE $5 AND status = $1 AND queue_name = $2 AND (a"
+      },
+      {
+        "perSecond": 22.4,
+        "query": "(SELECT version_id, version_name, version_timestamp, created_at, application_name FROM \"dbos\".applic"
+      },
+      {
+        "perSecond": 22.4,
+        "query": "BEGIN"
+      }
+    ],
+    "controlMemoryMB": {
+      "rssBefore": 328,
+      "rssParked": 383,
+      "heapBefore": 104,
+      "heapParked": 109,
+      "rssPerParkedSessionKB": 55,
+      "heapPerParkedSessionKB": 5
+    },
+    "connections": {
+      "before": {
+        "turn": 5,
+        "control": 6
+      },
+      "parked": {
+        "turn": 5,
+        "control": 14
+      }
+    },
+    "wakeLatencyMs": {
+      "n": 50,
+      "p50": 12,
+      "p95": 80,
+      "max": 93
+    },
+    "timerLatenessMs": {
+      "n": 950,
+      "p50": 397,
+      "p95": 577,
+      "max": 617
+    },
+    "childStats": [
+      {
+        "worker": "turn",
+        "stats": {
+          "recoveredExecutors": 0,
+          "recoveredWorkflows": 0,
+          "orphansEnqueued": 0,
+          "selfFenced": 0
+        }
+      },
+      {
+        "worker": "control",
+        "stats": {
+          "recoveredExecutors": 0,
+          "recoveredWorkflows": 0,
+          "orphansEnqueued": 0,
+          "selfFenced": 0
+        }
+      }
+    ]
+  },
+  "parked1k-ours": {
+    "engine": "ours",
+    "scenario": "parked",
+    "label": "parked1k-ours",
+    "leaseMs": 15000,
+    "sessions": 1000,
+    "expiryS": 150,
+    "parkedInSeconds": 2.5,
+    "parkedPerSessionPerMinute": {
+      "statements": 0.156,
+      "walBytes": 0,
+      "walBytesAllSources": 0,
+      "rowsWritten": 0
+    },
+    "parkedStatementsPerSecond": 2.6,
+    "parkedTop": [
+      {
+        "perSecond": 1.07,
+        "query": "with next as ( select id from orchestrator_turn_dispatches where state = 'queued' and task_queue = $"
+      },
+      {
+        "perSecond": 1.07,
+        "query": "with unleased as ( select session_id, next_wake_at as due_at from orchestrator_sessions where backen"
+      },
+      {
+        "perSecond": 0.2,
+        "query": "delete from orchestrator_turn_dispatches where id in ( select id from orchestrator_turn_dispatches w"
+      },
+      {
+        "perSecond": 0.2,
+        "query": "with up as ( update orchestrator_turn_dispatches d set state = $1, finished_at = now(), worker_lease"
+      },
+      {
+        "perSecond": 0.07,
+        "query": "select (select count(*) from orchestrator_sessions where backend = 'postgres' and task_queue = $1 an"
+      }
+    ],
+    "controlMemoryMB": {
+      "rssBefore": 323,
+      "rssParked": 317,
+      "heapBefore": 102,
+      "heapParked": 96,
+      "rssPerParkedSessionKB": -5.6,
+      "heapPerParkedSessionKB": -6.1
+    },
+    "connections": {
+      "before": {
+        "turn": 2,
+        "control": 3
+      },
+      "parked": {
+        "turn": 2,
+        "control": 6
+      }
+    },
+    "wakeLatencyMs": {
+      "n": 50,
+      "p50": 12,
+      "p95": 16,
+      "max": 33
+    },
+    "timerLatenessMs": {
+      "n": 950,
+      "p50": 30,
+      "p95": 53,
+      "max": 107
+    },
+    "childStats": [
+      {
+        "worker": "turn"
+      },
+      {
+        "worker": "control"
+      }
+    ]
+  },
+  "parked5k-dbos-recv60-pool40": {
+    "engine": "dbos",
+    "scenario": "parked",
+    "label": "dbos-parked",
+    "leaseMs": 15000,
+    "sessions": 5000,
+    "expiryS": 150,
+    "parkedInSeconds": 13,
+    "parkedPerSessionPerMinute": {
+      "statements": 2.218,
+      "walBytes": 1,
+      "walBytesAllSources": 1,
+      "rowsWritten": 0.005
+    },
+    "parkedStatementsPerSecond": 184.8,
+    "parkedTop": [
+      {
+        "perSecond": 43.1,
+        "query": "SELECT status FROM \"dbos\".workflow_status WHERE workflow_uuid = $1"
+      },
+      {
+        "perSecond": 43.1,
+        "query": "SELECT topic FROM \"dbos\".notifications WHERE destination_uuid = $2 AND topic=$1 AND consumed = $3"
+      },
+      {
+        "perSecond": 22.9,
+        "query": "COMMIT"
+      },
+      {
+        "perSecond": 21.87,
+        "query": "(SELECT version_id, version_name, version_timestamp, created_at, application_name FROM \"dbos\".applic"
+      },
+      {
+        "perSecond": 21.87,
+        "query": "BEGIN"
+      },
+      {
+        "perSecond": 21.87,
+        "query": "SELECT workflow_uuid FROM \"dbos\".workflow_status WHERE $5 AND status = $1 AND queue_name = $2 AND (a"
+      }
+    ],
+    "controlMemoryMB": {
+      "rssBefore": 327,
+      "rssParked": 501,
+      "heapBefore": 104,
+      "heapParked": 154,
+      "rssPerParkedSessionKB": 34.8,
+      "heapPerParkedSessionKB": 10.1
+    },
+    "connections": {
+      "before": {
+        "turn": 5,
+        "control": 5
+      },
+      "parked": {
+        "turn": 5,
+        "control": 8
+      }
+    },
+    "wakeLatencyMs": {
+      "n": 50,
+      "p50": 11,
+      "p95": 32,
+      "max": 59
+    },
+    "timerLatenessMs": {
+      "n": 4950,
+      "p50": 1138,
+      "p95": 1508,
+      "max": 2109
+    },
+    "childStats": [
+      {
+        "worker": "turn",
+        "stats": {
+          "recoveredExecutors": 0,
+          "recoveredWorkflows": 0,
+          "orphansEnqueued": 0,
+          "selfFenced": 0
+        }
+      },
+      {
+        "worker": "control",
+        "stats": {
+          "recoveredExecutors": 0,
+          "recoveredWorkflows": 0,
+          "orphansEnqueued": 0,
+          "selfFenced": 0
+        }
+      }
+    ]
+  },
+  "parked5k-dbos-recv60": {
+    "engine": "dbos",
+    "scenario": "parked",
+    "label": "parked5k-dbos-recv60",
+    "leaseMs": 15000,
+    "sessions": 5000,
+    "expiryS": 150,
+    "parkedInSeconds": 14.3,
+    "parkedPerSessionPerMinute": {
+      "statements": 5.189,
+      "walBytes": 1,
+      "walBytesAllSources": 1,
+      "rowsWritten": 0.005
+    },
+    "parkedStatementsPerSecond": 432.4,
+    "parkedTop": [
+      {
+        "perSecond": 166,
+        "query": "SELECT topic FROM \"dbos\".notifications WHERE destination_uuid = $2 AND topic=$1 AND consumed = $3"
+      },
+      {
+        "perSecond": 166,
+        "query": "SELECT status FROM \"dbos\".workflow_status WHERE workflow_uuid = $1"
+      },
+      {
+        "perSecond": 23.27,
+        "query": "COMMIT"
+      },
+      {
+        "perSecond": 22.17,
+        "query": "(SELECT version_id, version_name, version_timestamp, created_at, application_name FROM \"dbos\".applic"
+      },
+      {
+        "perSecond": 22.17,
+        "query": "BEGIN"
+      },
+      {
+        "perSecond": 20.13,
+        "query": "SELECT workflow_uuid FROM \"dbos\".workflow_status WHERE TRUE AND status = $1 AND queue_name = $2 AND "
+      }
+    ],
+    "controlMemoryMB": {
+      "rssBefore": 331,
+      "rssParked": 507,
+      "heapBefore": 104,
+      "heapParked": 154,
+      "rssPerParkedSessionKB": 35.2,
+      "heapPerParkedSessionKB": 10
+    },
+    "connections": {
+      "before": {
+        "turn": 5,
+        "control": 5
+      },
+      "parked": {
+        "turn": 5,
+        "control": 10
+      }
+    },
+    "wakeLatencyMs": {
+      "n": 50,
+      "p50": 11,
+      "p95": 17,
+      "max": 60
+    },
+    "timerLatenessMs": {
+      "n": 4950,
+      "p50": 8628,
+      "p95": 14457,
+      "max": 15032
+    },
+    "childStats": [
+      {
+        "worker": "turn",
+        "stats": {
+          "recoveredExecutors": 0,
+          "recoveredWorkflows": 0,
+          "orphansEnqueued": 0,
+          "selfFenced": 0
+        }
+      },
+      {
+        "worker": "control",
+        "stats": {
+          "recoveredExecutors": 0,
+          "recoveredWorkflows": 0,
+          "orphansEnqueued": 0,
+          "selfFenced": 0
+        }
+      }
+    ]
+  },
+  "parked5k-dbos": {
+    "engine": "dbos",
+    "scenario": "parked",
+    "label": "parked5k-dbos",
+    "leaseMs": 15000,
+    "sessions": 5000,
+    "expiryS": 150,
+    "parkedInSeconds": 13.8,
+    "parkedPerSessionPerMinute": {
+      "statements": 14.785,
+      "walBytes": 1,
+      "walBytesAllSources": 1,
+      "rowsWritten": 0.005
+    },
+    "parkedStatementsPerSecond": 1232.1,
+    "parkedTop": [
+      {
+        "perSecond": 566.33,
+        "query": "SELECT status FROM \"dbos\".workflow_status WHERE workflow_uuid = $1"
+      },
+      {
+        "perSecond": 566.3,
+        "query": "SELECT topic FROM \"dbos\".notifications WHERE destination_uuid = $2 AND topic=$1 AND consumed = $3"
+      },
+      {
+        "perSecond": 23.3,
+        "query": "COMMIT"
+      },
+      {
+        "perSecond": 22.23,
+        "query": "SELECT workflow_uuid FROM \"dbos\".workflow_status WHERE $5 AND status = $1 AND queue_name = $2 AND (a"
+      },
+      {
+        "perSecond": 22.23,
+        "query": "(SELECT version_id, version_name, version_timestamp, created_at, application_name FROM \"dbos\".applic"
+      },
+      {
+        "perSecond": 22.23,
+        "query": "BEGIN"
+      }
+    ],
+    "controlMemoryMB": {
+      "rssBefore": 328,
+      "rssParked": 498,
+      "heapBefore": 104,
+      "heapParked": 154,
+      "rssPerParkedSessionKB": 34.1,
+      "heapPerParkedSessionKB": 10
+    },
+    "connections": {
+      "before": {
+        "turn": 5,
+        "control": 5
+      },
+      "parked": {
+        "turn": 5,
+        "control": 13
+      }
+    },
+    "wakeLatencyMs": {
+      "n": 50,
+      "p50": 11,
+      "p95": 18,
+      "max": 70
+    },
+    "timerLatenessMs": {
+      "n": 4950,
+      "p50": 7549,
+      "p95": 15380,
+      "max": 16049
+    },
+    "childStats": [
+      {
+        "worker": "turn",
+        "stats": {
+          "recoveredExecutors": 0,
+          "recoveredWorkflows": 0,
+          "orphansEnqueued": 0,
+          "selfFenced": 0
+        }
+      },
+      {
+        "worker": "control",
+        "stats": {
+          "recoveredExecutors": 0,
+          "recoveredWorkflows": 0,
+          "orphansEnqueued": 0,
+          "selfFenced": 0
+        }
+      }
+    ]
+  },
+  "parked5k-ours": {
+    "engine": "ours",
+    "scenario": "parked",
+    "label": "parked5k-ours",
+    "leaseMs": 15000,
+    "sessions": 5000,
+    "expiryS": 150,
+    "parkedInSeconds": 5.6,
+    "parkedPerSessionPerMinute": {
+      "statements": 0.031,
+      "walBytes": 0,
+      "walBytesAllSources": 0,
+      "rowsWritten": 0
+    },
+    "parkedStatementsPerSecond": 2.6,
+    "parkedTop": [
+      {
+        "perSecond": 1.07,
+        "query": "with next as ( select id from orchestrator_turn_dispatches where state = 'queued' and task_queue = $"
+      },
+      {
+        "perSecond": 1.07,
+        "query": "with unleased as ( select session_id, next_wake_at as due_at from orchestrator_sessions where backen"
+      },
+      {
+        "perSecond": 0.2,
+        "query": "delete from orchestrator_turn_dispatches where id in ( select id from orchestrator_turn_dispatches w"
+      },
+      {
+        "perSecond": 0.2,
+        "query": "with up as ( update orchestrator_turn_dispatches d set state = $1, finished_at = now(), worker_lease"
+      },
+      {
+        "perSecond": 0.07,
+        "query": "select (select count(*) from orchestrator_sessions where backend = 'postgres' and task_queue = $1 an"
+      }
+    ],
+    "controlMemoryMB": {
+      "rssBefore": 323,
+      "rssParked": 319,
+      "heapBefore": 102,
+      "heapParked": 96,
+      "rssPerParkedSessionKB": -0.8,
+      "heapPerParkedSessionKB": -1.2
+    },
+    "connections": {
+      "before": {
+        "turn": 2,
+        "control": 3
+      },
+      "parked": {
+        "turn": 2,
+        "control": 6
+      }
+    },
+    "wakeLatencyMs": {
+      "n": 50,
+      "p50": 13,
+      "p95": 20,
+      "max": 46
+    },
+    "timerLatenessMs": {
+      "n": 4950,
+      "p50": 39,
+      "p95": 66,
+      "max": 361
+    },
+    "childStats": [
+      {
+        "worker": "turn"
+      },
+      {
+        "worker": "control"
+      }
+    ]
+  },
+  "timer5-dbos": {
+    "engine": "dbos",
+    "scenario": "parked",
+    "label": "timer5-dbos",
+    "leaseMs": 15000,
+    "sessions": 100,
+    "expiryS": 5,
+    "parkedInSeconds": 0.8,
+    "parkedPerSessionPerMinute": {
+      "statements": 24.94,
+      "walBytes": 1852,
+      "walBytesAllSources": 6,
+      "rowsWritten": 0.02
+    },
+    "parkedStatementsPerSecond": 41.6,
+    "parkedTop": [
+      {
+        "perSecond": 7.73,
+        "query": "SELECT status FROM \"dbos\".workflow_status WHERE workflow_uuid = $1"
+      },
+      {
+        "perSecond": 6.33,
+        "query": "COMMIT"
+      },
+      {
+        "perSecond": 4.57,
+        "query": "SELECT output, error, child_workflow_id, function_name, serialization FROM \"dbos\".operation_outputs "
+      },
+      {
+        "perSecond": 4.5,
+        "query": "BEGIN ISOLATION LEVEL READ COMMITTED"
+      },
+      {
+        "perSecond": 4.43,
+        "query": "SELECT owner_xid FROM \"dbos\".workflow_status WHERE workflow_uuid = $1 FOR NO KEY UPDATE"
+      },
+      {
+        "perSecond": 4.43,
+        "query": "INSERT INTO \"dbos\".operation_outputs (workflow_uuid, function_id, output, error, function_name, chil"
+      }
+    ],
+    "controlMemoryMB": {
+      "rssBefore": 329,
+      "rssParked": 343,
+      "heapBefore": 104,
+      "heapParked": 104,
+      "rssPerParkedSessionKB": 141.5,
+      "heapPerParkedSessionKB": -3.8
+    },
+    "connections": {
+      "before": {
+        "turn": 5,
+        "control": 5
+      },
+      "parked": {
+        "turn": 5,
+        "control": 18
+      }
+    },
+    "wakeLatencyMs": {
+      "n": 0,
+      "p50": null,
+      "p95": null,
+      "max": null
+    },
+    "timerLatenessMs": {
+      "n": 100,
+      "p50": 91,
+      "p95": 105,
+      "max": 131
+    },
+    "childStats": [
+      {
+        "worker": "turn",
+        "stats": {
+          "recoveredExecutors": 0,
+          "recoveredWorkflows": 0,
+          "orphansEnqueued": 0,
+          "selfFenced": 0
+        }
+      },
+      {
+        "worker": "control",
+        "stats": {
+          "recoveredExecutors": 0,
+          "recoveredWorkflows": 0,
+          "orphansEnqueued": 0,
+          "selfFenced": 0
+        }
+      }
+    ]
+  },
+  "timer5-ours": {
+    "engine": "ours",
+    "scenario": "parked",
+    "label": "timer5-ours",
+    "leaseMs": 15000,
+    "sessions": 100,
+    "expiryS": 5,
+    "parkedInSeconds": 0.4,
+    "parkedPerSessionPerMinute": {
+      "statements": 0.1,
+      "walBytes": 0,
+      "walBytesAllSources": 2,
+      "rowsWritten": 0
+    },
+    "parkedStatementsPerSecond": 0.2,
+    "parkedTop": [
+      {
+        "perSecond": 0.1,
+        "query": "with unleased as ( select session_id, next_wake_at as due_at from orchestrator_sessions where backen"
+      },
+      {
+        "perSecond": 0.07,
+        "query": "with next as ( select id from orchestrator_turn_dispatches where state = 'queued' and task_queue = $"
+      }
+    ],
+    "controlMemoryMB": {
+      "rssBefore": 320,
+      "rssParked": 321,
+      "heapBefore": 102,
+      "heapParked": 99,
+      "rssPerParkedSessionKB": 11.9,
+      "heapPerParkedSessionKB": -23
+    },
+    "connections": {
+      "before": {
+        "turn": 2,
+        "control": 3
+      },
+      "parked": {
+        "turn": 2,
+        "control": 8
+      }
+    },
+    "wakeLatencyMs": {
+      "n": 0,
+      "p50": null,
+      "p95": null,
+      "max": null
+    },
+    "timerLatenessMs": {
+      "n": 100,
+      "p50": 1,
+      "p95": 6,
+      "max": 37
+    },
+    "childStats": [
+      {
+        "worker": "turn"
+      },
+      {
+        "worker": "control"
+      }
+    ]
+  }
+}
