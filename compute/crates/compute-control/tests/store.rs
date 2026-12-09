@@ -92,6 +92,7 @@ fn sandbox(owner: HostId) -> SandboxRow {
             image: "base".into(),
             config: SandboxConfig {
                 disk_mib: None,
+                scratch_disk: false,
                 reach: Vec::new(),
                 vcpus: 1,
                 memory_mib: 256,

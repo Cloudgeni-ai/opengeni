@@ -20,7 +20,10 @@ use crate::spec::{Drive, VmSpec};
 /// which the VMM answers by syncing the drive's file, so what the guest
 /// made durable survives its host losing power (ADR 47). Firecracker's
 /// default, `Unsafe`, which a read-only drive keeps, offers no flush: a
-/// guest's `fsync` ended in the host's page cache. The host's check for
+/// guest's `fsync` ends in the host's page cache. A scratch drive keeps it
+/// too (ADR 48): nothing on it needs to survive its host losing power, and
+/// work that syncs often, such as an image build syncing each layer, would
+/// otherwise wait for the host's disk on every sync. The host's check for
 /// lost writes around a snapshot syncs through an open file description
 /// of its own, and the kernel reports a writeback error to every
 /// description open before it, so the VMM's own syncs take none from it.
@@ -40,7 +43,7 @@ pub(super) fn drive_config(drive: &Drive, path: &Path) -> Value {
         "path_on_host": path,
         "is_root_device": drive.root,
         "is_read_only": drive.read_only,
-        "cache_type": if drive.read_only { "Unsafe" } else { "Writeback" },
+        "cache_type": if drive.read_only || drive.scratch { "Unsafe" } else { "Writeback" },
         "discard": !drive.read_only,
     })
 }
@@ -109,6 +112,7 @@ mod tests {
             path: PathBuf::from("/srv/vm/disk"),
             root: true,
             read_only,
+            scratch: false,
         };
         assert_eq!(
             grown(&drive(false), Path::new("/disk")),
