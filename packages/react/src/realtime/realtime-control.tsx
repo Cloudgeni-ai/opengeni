@@ -68,7 +68,12 @@ import {
   useSessionRealtime,
 } from "./session-realtime";
 import { type MicrophoneAccess, useMicrophoneAccess } from "./microphone-access";
-import { realtimeErrorText } from "./microphone-failure-text";
+import {
+  realtimeErrorText,
+  realtimeFailureText,
+  realtimeMicrophoneFailureCode,
+  realtimeMicrophoneFailureText,
+} from "./microphone-failure-text";
 import { useOpenGeniText, type OpenGeniText } from "../messages/runtime";
 import { errorMessage } from "@opengeni/contracts/values";
 import { isRegionRestricted, regionRestrictedText } from "../inference-region";
@@ -92,6 +97,8 @@ export type {
   SessionRealtimeControllerFactory,
 } from "./session-realtime";
 export type { MicrophoneAccess } from "./microphone-access";
+
+type RealtimeVoiceMenuMode = "split" | "split-desktop" | "settings-only" | "none";
 
 /** Short status label for a credit/availability refusal (shared with the model menu). */
 function realtimeRefusalLabel(
@@ -190,10 +197,11 @@ export function SessionRealtimeControl(props: {
    * `split` attaches the model chevron at every breakpoint (public default).
    * `split-desktop` hides it below `sm` when the host owns mobile selection.
    * Inside a container-responsive Composer.Root, `sm` follows that composer.
+   * `settings-only` keeps language and call actions without naming models or providers.
    * `none` never attaches a model menu to the bar button.
    */
-  modelMenu?: "split" | "split-desktop" | "none" | undefined;
-  /** Explicitly expose low-level controller diagnostics; disabled by default. */
+  modelMenu?: RealtimeVoiceMenuMode | undefined;
+  /** Expose controller diagnostics; disabled by default and ignored in `settings-only`. */
   showDiagnostics?: boolean | undefined;
   /**
    * Voice settings for this session's voice (voice, language, turn eagerness),
@@ -333,9 +341,10 @@ type NewSessionRealtimeControlProps = {
    * `split` attaches the model chevron at every breakpoint (public default).
    * `split-desktop` hides it below `sm` when the host owns mobile selection (e.g. “+”).
    * Inside a container-responsive Composer.Root, `sm` follows that composer.
+   * `settings-only` keeps language and call actions without naming models or providers.
    * `none` never attaches a model menu to the bar button.
    */
-  modelMenu?: "split" | "split-desktop" | "none" | undefined;
+  modelMenu?: RealtimeVoiceMenuMode | undefined;
 };
 
 type NewSessionRealtimeSelection = {
@@ -446,9 +455,12 @@ export function RealtimeVoiceControl(props: {
    * `split` = start + model chevron at every breakpoint (public SDK default).
    * `split-desktop` = chevron from `sm` up; below that the host owns selection.
    * Inside a container-responsive Composer.Root, `sm` follows that composer.
+   * `settings-only` = language (when supported) and call actions, without
+   * provider or model names in the control, its menu, or its failure feedback.
    * `none` = start button only.
    */
-  modelMenu?: "split" | "split-desktop" | "none" | undefined;
+  modelMenu?: RealtimeVoiceMenuMode | undefined;
+  /** Ignored in `settings-only` because diagnostics can include provider details. */
   showDiagnostics?: boolean | undefined;
   /** Extra classes on the in-bar mute cluster (e.g. `max-sm:hidden` when mutes live in “+”). */
   muteControlsClassName?: string | undefined;
@@ -470,6 +482,8 @@ export function RealtimeVoiceControl(props: {
   const t = useOpenGeniText();
   const reduceMotion = useReducedMotion();
   const showPurchasePrompts = useShowPurchasePrompts();
+  const modelMenu = props.modelMenu ?? "split";
+  const settingsOnly = modelMenu === "settings-only";
   const selectedModel = props.selectedModel ?? {
     ...CODEX_LIVE_MODEL(t),
     available: props.modelAvailable,
@@ -483,6 +497,9 @@ export function RealtimeVoiceControl(props: {
   // Until the catalog is known, the list holds only a placeholder Codex Live;
   // list it only once it is real or usable.
   const modelsKnown = (props.loadState ?? "ready") === "ready" || props.modelAvailable;
+  const errorText = settingsOnly
+    ? voiceSettingsErrorText(t, props.snapshot, showPurchasePrompts)
+    : realtimeErrorText(t, props.snapshot, "browser");
   const status = statusContent(
     t,
     props.snapshot,
@@ -493,6 +510,8 @@ export function RealtimeVoiceControl(props: {
     props.loadState ?? "ready",
     microphone,
     showPurchasePrompts,
+    settingsOnly,
+    errorText,
   );
   const modeOwned = props.snapshot.mode?.state === "active";
   const retryConnection =
@@ -535,10 +554,16 @@ export function RealtimeVoiceControl(props: {
       : modeOwned
         ? props.onStop
         : props.onStart;
-  const diagnosticsVisible = props.showDiagnostics ?? false;
-  const modelMenu = props.modelMenu ?? "split";
-  const showAttachedModelMenu = modelMenu === "split" || modelMenu === "split-desktop";
+  const diagnosticsVisible = !settingsOnly && props.showDiagnostics;
+  const showAttachedModelMenu = modelMenu !== "none";
   const desktopOnlyModelMenu = modelMenu === "split-desktop";
+  const menuLabel = t(
+    settingsOnly
+      ? "realtime.realtimeControl.voiceSettings"
+      : "realtime.realtimeControl.chooseVoiceModelAndOptions",
+  );
+  const languages = modelsKnown ? selectedModel.languages : undefined;
+  const showLanguage = settingsOnly && !!languages?.length;
   const [pickerOpen, setPickerOpen] = useState(false);
   const [pickerProvider, setPickerProvider] = useState<RealtimeModelProvider | null>(
     selectedModel.provider,
@@ -746,13 +771,13 @@ export function RealtimeVoiceControl(props: {
             <DropdownMenuTrigger asChild>
               <button
                 type="button"
-                aria-label={t("realtime.realtimeControl.chooseVoiceModelAndOptions")}
+                aria-label={menuLabel}
                 title={
-                  modelsKnown
+                  !settingsOnly && modelsKnown
                     ? t("realtime.realtimeControl.voiceModelLabel", {
                         label: selectedModel.label,
                       })
-                    : t("realtime.realtimeControl.chooseVoiceModelAndOptions")
+                    : menuLabel
                 }
                 disabled={props.selectionDisabled}
                 className={cn(
@@ -773,10 +798,18 @@ export function RealtimeVoiceControl(props: {
               align="end"
               sideOffset={8}
               collisionPadding={12}
-              className="og-realtime-menu flex w-72 max-h-[min(20rem,var(--radix-dropdown-menu-content-available-height))] flex-col overflow-hidden"
-              onCloseAutoFocus={(event) => event.preventDefault()}
+              className={cn(
+                "og-realtime-menu flex max-h-[min(20rem,var(--radix-dropdown-menu-content-available-height))] flex-col overflow-hidden",
+                settingsOnly
+                  ? "w-60 max-w-(--radix-dropdown-menu-content-available-width)"
+                  : "w-72",
+              )}
+              onCloseAutoFocus={settingsOnly ? undefined : (event) => event.preventDefault()}
             >
-              {modelsKnown ? (
+              {showLanguage ? (
+                <RealtimeVoiceLanguageMenu model={selectedModel} codes={languages} />
+              ) : null}
+              {!settingsOnly && modelsKnown ? (
                 <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
                   <RealtimeModelPickerMenu
                     models={models}
@@ -798,15 +831,16 @@ export function RealtimeVoiceControl(props: {
                 </div>
               ) : null}
 
-              {status.phase !== "idle" &&
+              {(settingsOnly || status.phase !== "idle") &&
               // Say it once: the selected model's row already carries its reason.
-              !(
-                status.phase === "unavailable" &&
-                pickerProvider === selectedModel.provider &&
-                (selectedModel.unavailableReason === status.detail || !status.detail)
-              ) ? (
+              (settingsOnly ||
+                !(
+                  status.phase === "unavailable" &&
+                  pickerProvider === selectedModel.provider &&
+                  (selectedModel.unavailableReason === status.detail || !status.detail)
+                )) ? (
                 <>
-                  {modelsKnown ? <DropdownMenuSeparator /> : null}
+                  {(settingsOnly ? showLanguage : modelsKnown) ? <DropdownMenuSeparator /> : null}
                   <div className="px-2.5 py-2" role="status" aria-live="polite">
                     <div className="flex items-center gap-2 text-og-sm font-medium text-og-fg">
                       <RealtimeStatusDot
@@ -856,12 +890,72 @@ export function RealtimeVoiceControl(props: {
       <span className="sr-only" role="status" aria-live="polite">
         {status.detail ? `${status.label}. ${status.detail}` : status.label}
       </span>
-      {props.snapshot.error ? (
+      {errorText ? (
         <span className="sr-only" role="alert">
-          {realtimeErrorText(t, props.snapshot, "browser")}
+          {errorText}
         </span>
       ) : null}
     </div>
+  );
+}
+
+function RealtimeVoiceLanguageMenu({
+  model,
+  codes,
+}: {
+  model: RealtimeModelOption;
+  codes: readonly string[];
+}) {
+  const t = useOpenGeniText();
+  const [expanded, setExpanded] = useState(false);
+  const { language, setLanguage } = useRealtimeLanguagePreference();
+  const automatic = model.workspaceVoiceSettings?.language ?? realtimeAppLanguage(t.locale);
+  const automaticLabel = automatic
+    ? t("realtime.realtimeControl.voiceLanguageAutomaticValue", {
+        language: languageDisplayName(baseLanguage(automatic), t.locale),
+      })
+    : t("realtime.realtimeControl.voiceLanguageAutomatic");
+  const options = [{ code: null, name: automaticLabel }, ...sortedLanguages(codes, t.locale)];
+
+  return (
+    <>
+      <DropdownMenuItem
+        aria-expanded={expanded}
+        onSelect={(event) => {
+          event.preventDefault();
+          setExpanded((value) => !value);
+        }}
+      >
+        <LanguagesIcon aria-hidden />
+        {t("realtime.realtimeControl.voiceLanguage")}
+        <ChevronDownIcon aria-hidden className={cn("ml-auto", expanded && "rotate-180")} />
+      </DropdownMenuItem>
+      {expanded ? (
+        <div
+          role="group"
+          aria-label={t("realtime.realtimeControl.voiceLanguage")}
+          className="min-h-0 max-h-44 overflow-y-auto overscroll-contain"
+        >
+          <p className="px-2.5 py-1 text-og-xs text-og-fg-muted">
+            {t("realtime.realtimeControl.usedWhenYouStartA")}
+          </p>
+          {options.map(({ code, name }) => (
+            <DropdownMenuItem
+              key={code ?? "automatic"}
+              role="menuitemradio"
+              aria-checked={language === code}
+              onSelect={() => setLanguage(code)}
+            >
+              <CheckIcon
+                aria-hidden
+                className={cn(MENU_CHECK_CLASS, language !== code && "invisible")}
+              />
+              {name}
+            </DropdownMenuItem>
+          ))}
+        </div>
+      ) : null}
+    </>
   );
 }
 
@@ -1271,16 +1365,42 @@ type RealtimeVisualPhase =
   | "elsewhere"
   | "stopping";
 
+/** Use only structured failure data here: host and service strings can name providers. */
+function voiceSettingsErrorText(
+  t: OpenGeniText,
+  snapshot: SessionRealtimeControllerSnapshot,
+  showPurchasePrompts: boolean,
+): string | null {
+  const microphone = realtimeMicrophoneFailureCode(snapshot.microphone);
+  if (microphone) return realtimeMicrophoneFailureText(t, microphone, "browser");
+  switch (snapshot.failureCode) {
+    case "incompatible":
+    case "entitlement_denied":
+    case "subscription_disabled":
+    case "reconnect_required":
+    case "credential_unavailable":
+    case "voice_unavailable":
+      return t("realtime.startFailure.voiceUnavailable");
+    case null:
+    case undefined:
+      return snapshot.status === "error" ? t("realtime.startFailure.generic") : null;
+    default:
+      return realtimeFailureText(t, snapshot.failureCode, showPurchasePrompts ? "browser" : "app");
+  }
+}
+
 function statusContent(
   t: OpenGeniText,
   snapshot: SessionRealtimeControllerSnapshot,
   modelAvailable: boolean,
   canStart: boolean,
   admissionBlocker: string | null,
-  unavailableCode: string | null = null,
-  loadState: RealtimeLoadState = "ready",
-  microphone: MicrophoneAccess = "unknown",
-  showPurchasePrompts = true,
+  unavailableCode: string | null,
+  loadState: RealtimeLoadState,
+  microphone: MicrophoneAccess,
+  showPurchasePrompts: boolean,
+  settingsOnly: boolean,
+  errorText: string | null,
 ): { phase: RealtimeVisualPhase; label: string; detail: string } {
   if (snapshot.audibleOutput === "blocked" && !snapshot.outputMuted) {
     return {
@@ -1333,9 +1453,7 @@ function statusContent(
       return {
         phase: "reconnecting",
         label: t("realtime.realtimeControl.reconnecting"),
-        detail:
-          realtimeErrorText(t, snapshot, "browser") ??
-          t("realtime.realtimeControl.keepingThisVoiceConversationConnected"),
+        detail: errorText ?? t("realtime.realtimeControl.keepingThisVoiceConversationConnected"),
       };
     case "lost_owner":
       return {
@@ -1350,20 +1468,19 @@ function statusContent(
           label:
             realtimeRefusalLabel(t, snapshot.refusal.code, showPurchasePrompts) ??
             t("realtime.realtimeControl.voiceUnavailable"),
-          detail:
-            !showPurchasePrompts && snapshot.refusal.code === "insufficient_credits"
+          detail: settingsOnly
+            ? (errorText ?? t("realtime.startFailure.voiceUnavailable"))
+            : !showPurchasePrompts && snapshot.refusal.code === "insufficient_credits"
               ? t("realtime.sessionRealtime.thisVoiceModelIsUnavailable")
               : snapshot.failureCode
-                ? (realtimeErrorText(t, snapshot, "browser") ?? snapshot.refusal.message)
+                ? (errorText ?? snapshot.refusal.message)
                 : snapshot.refusal.message,
         };
       }
       return {
         phase: "error",
         label: t("realtime.realtimeControl.voiceUnavailable"),
-        detail:
-          realtimeErrorText(t, snapshot, "browser") ??
-          t("realtime.realtimeControl.theConnectionCouldNotBe"),
+        detail: errorText ?? t("realtime.realtimeControl.theConnectionCouldNotBe"),
       };
     case "idle":
       if (microphone !== "unknown") {
@@ -1382,7 +1499,7 @@ function statusContent(
         return {
           phase: "checking",
           label: t("realtime.realtimeControl.checkingVoice"),
-          detail: t("realtime.realtimeControl.findingTheVoiceModelsYou"),
+          detail: settingsOnly ? "" : t("realtime.realtimeControl.findingTheVoiceModelsYou"),
         };
       }
       if (loadState === "failed" && !modelAvailable) {
@@ -1394,6 +1511,13 @@ function statusContent(
       }
       if (!modelAvailable) {
         const refusal = realtimeRefusalLabel(t, unavailableCode, showPurchasePrompts);
+        if (settingsOnly) {
+          return {
+            phase: "unavailable",
+            label: refusal ?? t("realtime.realtimeControl.voiceUnavailable"),
+            detail: "",
+          };
+        }
         const detail = admissionBlocker ?? t("realtime.realtimeControl.chooseAnotherVoiceModel");
         return {
           phase: "unavailable",
@@ -1403,16 +1527,20 @@ function statusContent(
             refusal !== null && (detail === refusal || isRegionRestricted(detail)) ? "" : detail,
         };
       }
-      if (!canStart && admissionBlocker) {
+      if (!canStart && (admissionBlocker || settingsOnly)) {
         return {
           phase: "unavailable",
           label: t("realtime.realtimeControl.voiceUnavailable"),
-          detail: admissionBlocker,
+          detail: settingsOnly ? "" : (admissionBlocker ?? ""),
         };
       }
       return {
         phase: "idle",
-        label: t("realtime.realtimeControl.startVoice"),
+        label: t(
+          settingsOnly
+            ? "realtime.realtimeControl.voiceReady"
+            : "realtime.realtimeControl.startVoice",
+        ),
         detail: t("realtime.realtimeControl.talkLiveWithTheAgent"),
       };
   }
