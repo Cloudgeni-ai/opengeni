@@ -175,7 +175,7 @@ export async function createOrchestratorWorkspaceRouting(input: {
     fences: (workspaceId) => {
       if (marker || byWorkspace.has(workspaceId)) return true;
       if (!stale()) return false;
-      return reread().then((read) => !read || marker || byWorkspace.has(workspaceId));
+      return reread().then((ok) => !ok || marker || byWorkspace.has(workspaceId));
     },
     refresh,
     close: () => {

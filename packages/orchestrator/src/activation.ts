@@ -272,7 +272,7 @@ export async function startOrchestratorActivation<R extends { close(): Promise<v
     fences: (workspaceId) => {
       if (listed.has(workspaceId)) return true;
       if (!stale()) return false;
-      return reread().then((read) => !read || listed.has(workspaceId));
+      return reread().then((ok) => !ok || listed.has(workspaceId));
     },
     kick: () => {
       if (active && !activating && input.whileActive) void guarded(input.whileActive);
