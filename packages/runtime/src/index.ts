@@ -873,7 +873,8 @@ export {
 import {
   joinPersistentAgentInstructionLayers,
   buildModelContextSnapshotFromRequest,
-  buildProviderRequestSnapshot,
+  buildProviderRequestCapture,
+  type ModelVisibleContextCapture,
   type PersistentAgentInstructionInspection,
   type PersistentAgentInstructionLayerDraft,
 } from "./model-context-inspector";
@@ -1066,8 +1067,11 @@ export {
 export {
   buildModelContextSnapshot,
   buildModelContextSnapshotFromRequest,
+  buildProviderRequestCapture,
   createModelVisibleContextCaptureFilter,
   joinPersistentAgentInstructionLayers,
+  type ModelContextParts,
+  type ModelVisibleContextCapture,
   type PersistentAgentInstructionInspection,
   type PersistentAgentInstructionLayerDraft,
 } from "./model-context-inspector";
@@ -13124,6 +13128,8 @@ export type RunAgentStreamOptions = {
    */
   onModelVisibleContext?: (
     snapshot: import("@opengeni/contracts").ModelContextSnapshot,
+    /** Provider-request captures only: the content-free breakdown of its context. */
+    capture?: ModelVisibleContextCapture,
   ) => void | Promise<void>;
 };
 
@@ -13257,16 +13263,15 @@ function bindModelVisibleContextCapture(
   };
   capture.nextProviderRequestIndex = () => nextModelContextCaptureIndex(agent);
   capture.onProviderRequest = async (provider, body, unavailableReason, index) => {
-    await onCapture(
-      buildProviderRequestSnapshot({
-        provider,
-        body,
-        ...(unavailableReason ? { unavailableReason } : {}),
-        requestIndex: index ?? nextModelContextCaptureIndex(agent),
-        persistentLayers: persistentAgentInstructionInspectionFor(agent).layers,
-        genesisTitleDirective: GENESIS_TITLE_DIRECTIVE,
-      }),
-    );
+    const { snapshot, contextParts } = buildProviderRequestCapture({
+      provider,
+      body,
+      ...(unavailableReason ? { unavailableReason } : {}),
+      requestIndex: index ?? nextModelContextCaptureIndex(agent),
+      persistentLayers: persistentAgentInstructionInspectionFor(agent).layers,
+      genesisTitleDirective: GENESIS_TITLE_DIRECTIVE,
+    });
+    await onCapture(snapshot, { contextParts });
   };
   agentModelContextCaptures.set(agent, capture);
   return capture;

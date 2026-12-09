@@ -6287,6 +6287,59 @@ Find, and preserve full content for copying. New captures wait for an
 explicit Load latest action while a user inspects an existing request. This is the
 last captured model request, not an archive of the entire session.
 
+### Chat details summary
+
+`GET /v1/workspaces/:workspaceId/sessions/:sessionId/details` (SDK
+`getSessionDetails`) feeds the chat Details panel from stored data, with no
+model calls, and is readable by exactly those who can read the chat. Each value
+the server cannot know honestly is null.
+
+- `context.usedTokens` is the session's `lastInputTokens`: the provider-reported
+  input tokens (cached included) of the latest terminal model response. Null
+  before the first response and after a context transition clears it.
+- When the worker captures a provider request it keeps a content-free summary
+  of it (`ModelContextUsageSummary`): the run's context window, its effective
+  auto-compaction threshold and the request's local estimates by part
+  (instructions, tools, skills, conversation, tool results, files, other),
+  from the one parse the snapshot already makes. Items the text estimate
+  cannot measure get a nominal size (images and documents a typical size,
+  on every provider's block types, encrypted reasoning by its length).
+  Reasoning from turns before the latest user message is left out when the
+  model does not render it (`reasoning.context: "current_turn"`, or OpenAI
+  reasoning models before GPT-5.6 without `all_turns`). Tool definitions
+  loaded by tool search count as tools, and a Chat Completions system
+  message's skill catalog counts as skills. Parts are stored as a number array in a fixed id order
+  (`SESSION_CONTEXT_PART_IDS`); readers ignore trailing values they don't
+  know. The summary is recorded on that response's
+  `model_call_facts.context_summary` together with the provider-reported input
+  tokens that become `lastInputTokens`, in the same usage write.
+- The read takes the latest fact row with a summary, one small row by the
+  (workspace, session, occurred) index. Window, threshold, parts and
+  `capturedAt` come from it only when its recorded input tokens equal
+  `usedTokens`, so they never describe another request or model; parts are
+  then scaled to `usedTokens` exactly, every part by the same ratio, and
+  listed largest first. An unpaired result (its summary lands just after the
+  count) is cached for 2 seconds only. A body that continues server-side state
+  (`previous_response_id`, `conversation`), an unavailable body and calls
+  recorded before migration 1943 have no parts.
+- `connections` counts the chat's effective connectors (built-in Opengeni
+  servers excluded) and those with an account of the reader, or a shared one,
+  that needs reconnecting, using the same pairing as the turn's reconnect
+  notice (`mcpAccountsNeedingReconnect`).
+- `instructions.active` counts the workspace instruction-policy layers (or the
+  legacy workspace instructions) the latest recorded model call applied, plus
+  the chat's own instructions.
+- `knowledge.scopes` lists what the chat's agent can search: none without
+  `knowledge_search` among its resolved tools (through the opengeni server with
+  the documents:search permission, or the docs server, as a new chat is given
+  it), otherwise organization and workspace Knowledge, plus the owner's
+  personal Knowledge in an Only me chat. `knowledge.active` is the number of
+  scopes.
+
+The API memoizes a computed summary per reader for ten seconds, keyed also by
+the latest input tokens and tool-policy version; authorization is checked on
+every request before the memo is consulted.
+
 ### Operational notice and attachment replay stability
 
 Runtime internal context is labeled as an Opengeni turn-scoped operational notice.

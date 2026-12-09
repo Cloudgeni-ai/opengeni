@@ -699,6 +699,9 @@ export type {
   ModelContextTokenCounts,
   ModelContextTool,
   ModelContextToolVisibility,
+  SessionContextPartId,
+  SessionDetailsKnowledgeScope,
+  SessionDetailsResponse,
   SessionModelContextResponse,
 } from "./model-context";
 export {

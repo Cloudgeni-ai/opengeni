@@ -4816,6 +4816,16 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     ]
   },
   {
+    "id": "getSessionDetails",
+    "method": "GET",
+    "path": "/v1/workspaces/:workspaceId/sessions/:sessionId/details",
+    "request": [],
+    "response": [
+      "SessionDetailsResponse"
+    ],
+    "permission": "sessions:read"
+  },
+  {
     "id": "getSessionInboxMute",
     "method": "GET",
     "path": "/v1/workspaces/:workspaceId/sessions/:sessionId/inbox-mute",

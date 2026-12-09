@@ -162,6 +162,7 @@ import {
   modelCallProcessingResidency,
   OPEN_SUFFIX_RUN_STATE_BLOB,
   approvalIdentifier,
+  encodeContextParts,
   resolveWorkspaceAgentHumanInputEnabled,
   withPublicApprovalFields,
   type RetainedArtifactMetadata,
@@ -219,6 +220,7 @@ import {
   processModelResponseTerminalEvent,
   processSessionTitleModelUsageEvent,
   settleRecordedModelUsage,
+  type ModelCallContextSummaryDraft,
   type ResponseItemsCommit,
   emitModelCallUsage,
   recordModelUsageAndDebitCredits,
@@ -1181,6 +1183,9 @@ export async function runTurnStreamAttempt(
     // for the previous response's settlement, so the response being settled
     // always belongs to the latest dispatched request (as for streamTiming).
     let latestPromptCacheRequest: Promise<PromptCacheRequestFingerprint | null> | null = null;
+    // Content-free summary of the latest main request, recorded with its
+    // response's usage (same pairing as latestPromptCacheRequest).
+    let latestContextSummary: ModelCallContextSummaryDraft | null = null;
     let fallbackProviderRequestStartedAt: number | null = null;
     let fallbackProviderRequestLifecycleStartedAt: number | null = null;
     let fallbackProviderRequestIsStartup = true;
@@ -1405,7 +1410,17 @@ export async function runTurnStreamAttempt(
           sandboxEnvironment,
           // Settled by turn input above; the same for every model call of the run.
           searchRecordForm: searchRecords.form,
-          onModelVisibleContext: async (snapshot) => {
+          onModelVisibleContext: async (snapshot, capture) => {
+            const requestSettings = eventing.modelRunSettings;
+            latestContextSummary = {
+              v: 1,
+              windowTokens:
+                requestSettings.contextWindowTokens > 0
+                  ? requestSettings.contextWindowTokens
+                  : null,
+              compactAtTokens: compactionThresholdTokens(requestSettings) || null,
+              parts: capture?.contextParts ? encodeContextParts(capture.contextParts) : null,
+            };
             await persistModelContextSnapshot(db, {
               accountId: input.accountId,
               workspaceId: input.workspaceId,
@@ -1803,6 +1818,11 @@ export async function runTurnStreamAttempt(
             : {}),
           contextContributions: eventing.companyBrainContextContributions,
           responseTiming: () => streamTiming.completeResponse(),
+          contextSummary: () => {
+            const summary = latestContextSummary;
+            latestContextSummary = null;
+            return summary;
+          },
           promptCacheRequest: () => {
             const request = latestPromptCacheRequest;
             latestPromptCacheRequest = null;

@@ -85,6 +85,9 @@ import {
 import {
   freezeSessionRealtimeConnectionAccounts,
   managedSessionGroupBackend,
+  readSessionDetails,
+  SessionDetailsCache,
+  sessionDetailsContextUnpaired,
 } from "@opengeni/core";
 import {
   createRealtimeVoiceBilling,
@@ -604,6 +607,8 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
       workflowClient.wakeSessionWorkflow(input),
   };
   const workspaceCaptureManifestCache = new WorkspaceCaptureManifestCache();
+  const sessionDetailsCache = new SessionDetailsCache();
+  const PARTIAL_DETAILS_TTL_MS = 2_000;
   const realtimeVoiceBilling = createRealtimeVoiceBilling({ db, settings });
   /** Credit refusal / unavailable deployment voice as an HTTP response, else null. */
   const realtimeVoiceRefusalResponse = async (
@@ -1740,6 +1745,53 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
         sessionId,
       }),
     );
+  });
+
+  // The chat's Details panel: a cheap summary from stored data, no model calls.
+  app.get("/v1/workspaces/:workspaceId/sessions/:sessionId/details", async (c) => {
+    const workspaceId = c.req.param("workspaceId");
+    const grant = await requireAccessGrant(c, deps, workspaceId, "sessions:read");
+    const sessionId = c.req.param("sessionId");
+    if (!z.string().uuid().safeParse(sessionId).success) {
+      throw new HTTPException(404, { message: "session not found" });
+    }
+    const session = await getSessionForSubject(
+      db,
+      workspaceId,
+      sessionId,
+      grant.subjectId,
+      relatedSessionAccessFor(c),
+      "omit",
+    );
+    if (!session) {
+      throw new HTTPException(404, { message: "session not found" });
+    }
+    c.header("Cache-Control", "private, no-store");
+    const input = {
+      accountId: grant.accountId,
+      workspaceId,
+      subjectId: grant.subjectId,
+      session,
+    };
+    const cacheKey = sessionDetailsCache.key(input);
+    const cached = sessionDetailsCache.get(cacheKey);
+    if (cached) return c.json(cached);
+    let complete = true;
+    const details = await readSessionDetails(deps, input, (part, error) => {
+      complete = false;
+      deps.observability?.warn("session details part unavailable", {
+        part,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    });
+    // A part that failed, or a context whose summary has not landed yet, is
+    // retried soon, without every panel open rerunning all parts.
+    sessionDetailsCache.set(
+      cacheKey,
+      details,
+      complete && !sessionDetailsContextUnpaired(details) ? undefined : PARTIAL_DETAILS_TTL_MS,
+    );
+    return c.json(details);
   });
 
   app.get("/v1/workspaces/:workspaceId/sessions/:sessionId/background-commands", async (c) => {
@@ -6822,6 +6874,7 @@ export function sessionAuthorizationOperationForHttp(
   if (suffix === "/lineage" && verb === "GET") return "session.lineage.read";
   if (suffix === "/background-commands" && verb === "GET") return "session.read";
   if (suffix === "/model-context" && verb === "GET") return "session.read";
+  if (suffix === "/details" && verb === "GET") return "session.read";
   if (suffix === "/configuration" && verb === "GET") return "session.tool_policy.write";
   if (/^\/tool-reviews\/[^/]+(?:\/details)?$/.test(suffix) && verb === "GET") return "session.read";
   if (suffix === "/codex-accounts" && verb === "GET") return "session.read";

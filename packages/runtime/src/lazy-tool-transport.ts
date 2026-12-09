@@ -83,7 +83,7 @@ import {
 /** Provider-contained progressive-disclosure strategy for one resolved turn. */
 export type LazyToolTransport = "codex_native" | "openai_native" | "generic_dispatch";
 
-const TOOL_SEARCH_NAME = "tool_search";
+export const TOOL_SEARCH_NAME = "tool_search";
 const TOOL_LIST_NAME = "tool_list";
 const TOOL_INVOKE_NAME = "tool_invoke";
 /** How deep each keyword ranking reaches when it is fused with a meaning ranking. */
