@@ -27,6 +27,10 @@
       "types": "./src/jobs/index.ts",
       "default": "./src/jobs/index.ts"
     },
+    "./dbos": {
+      "types": "./src/dbos/index.ts",
+      "default": "./src/dbos/index.ts"
+    },
     "./operator": {
       "types": "./src/operator.ts",
       "default": "./src/operator.ts"
@@ -50,6 +54,7 @@
     "prepublishOnly": "bash ../../scripts/prepublish-guard"
   },
   "dependencies": {
+    "@dbos-inc/dbos-sdk": "5.7.0",
     "@opengeni/config": "workspace:*",
     "@opengeni/contracts": "workspace:*",
     "@opengeni/db": "workspace:*",

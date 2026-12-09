@@ -122,7 +122,7 @@ export function encodeActivityFailure(
   };
 }
 
-function decodeCause(encoded: EncodedFailure): Error {
+export function decodeCause(encoded: EncodedFailure): Error {
   switch (encoded.kind) {
     case "application":
       return new ApplicationFailure(

@@ -604,7 +604,7 @@ export async function runSessionLoop(host: SessionLoopHost): Promise<void> {
       wakeups: preDispatchRetryWakeBaseline.wakeups,
       capacityWakeups: preDispatchRetryWakeBaseline.capacityWakeups,
     };
-    const attemptId = reattach?.attemptId ?? randomUUID();
+    const attemptId = reattach?.attemptId ?? host.randomUUID?.() ?? randomUUID();
     let interruptionBaseline = preDispatchRetryWakeBaseline.interruptionWakeups;
     const workflowId = host.workflowId;
     const dispatchId =

@@ -99,6 +99,8 @@ export type SessionLoopHost<T extends SessionWorkflowTypes = SessionWorkflowType
   resumedByTimerAtMs?: number;
   now(): number;
   random(): number;
+  /** A deterministic engine (DBOS replay) supplies the loop's ids; others use crypto. */
+  randomUUID?(): string;
   warn(message: string, fields?: Record<string, unknown>): void;
 };
 
