@@ -227,6 +227,9 @@ export class PostgresTurnRunner {
     };
     armPoll();
     every(this.options.renewEveryMs, () => void this.renew());
+    // On their own timer: a renewal that hangs (packets dropped, no reset)
+    // must not hold back the lease and heartbeat deadlines.
+    every(this.options.renewRetryMs, () => this.checkDeadlines());
     this.kick();
   }
 
@@ -240,16 +243,19 @@ export class PostgresTurnRunner {
     if (this.stopping) return;
     this.stopping = true;
     clearTimeout(this.hintPickupTimer);
-    await this.picking?.catch(() => undefined);
+    // Each wait is bounded: a statement that hangs (a partition without a
+    // reset) must not hang the shutdown.
+    await settleWithin(
+      this.picking?.catch(() => undefined),
+      this.renewTimeoutMs(),
+    );
     const settled = () => Promise.allSettled([...this.running.values()].map((turn) => turn.done));
-    const within = (ms: number) =>
-      Promise.race([settled(), new Promise((resolve) => setTimeout(resolve, ms).unref?.())]);
-    await within(this.options.shutdownGraceMs);
+    await settleWithin(settled(), this.options.shutdownGraceMs);
     for (const turn of this.running.values()) turn.execution.cancel("WORKER_SHUTDOWN");
-    await within(this.options.shutdownForceMs);
+    await settleWithin(settled(), this.options.shutdownForceMs);
     for (const timer of this.timers) clearInterval(timer);
     clearTimeout(this.renewRetry);
-    await flushOrchestratorHints(this.config.db);
+    await settleWithin(flushOrchestratorHints(this.config.db), this.renewTimeoutMs());
     // Last: cancel notifications must reach turns until they settle.
     this.unsubscribe?.();
   }
@@ -500,11 +506,16 @@ export class PostgresTurnRunner {
     this.renewRetry.unref?.();
   }
 
-  private async renewOnce(): Promise<void> {
-    const turns = [...this.running.values()].filter((turn) => !turn.lost);
-    if (turns.length === 0) return;
+  /** A renewal that takes longer than half a lease counts as failed. */
+  private renewTimeoutMs(): number {
+    return Math.floor(this.options.leaseMs / 2);
+  }
+
+  /** Stop turns whose lease or heartbeat deadline passed (every `renewRetryMs`). */
+  private checkDeadlines(): void {
     const now = performance.now();
-    for (const turn of turns) {
+    for (const turn of this.running.values()) {
+      if (turn.lost) continue;
       // Renewals kept failing for a lease past the last one confirmed. A
       // worker cut off alone is declared lost about one lease after its last
       // renewal and the session runs the turn again, so stop it here: the two
@@ -523,25 +534,29 @@ export class PostgresTurnRunner {
       // reported lost (TimeoutFailure HEARTBEAT) and cancelled here.
       if (now - turn.lastHeartbeatAtMs > this.options.heartbeatTimeoutMs) {
         turn.lost = true;
-        try {
-          await completeOrchestratorTurnDispatch(this.config.db, {
+        void settleWithin(
+          completeOrchestratorTurnDispatch(this.config.db, {
             id: turn.row.id,
             sessionId: turn.row.sessionId,
             owner: this.owner,
             state: "lost",
-          });
-        } catch (error) {
-          this.recordError("Postgres turn heartbeat-timeout report failed", error);
-        }
-        turn.execution.cancel("TIMED_OUT");
+          }).catch((error: unknown) => {
+            this.recordError("Postgres turn heartbeat-timeout report failed", error);
+          }),
+          this.renewTimeoutMs(),
+        ).finally(() => turn.execution.cancel("TIMED_OUT"));
       }
     }
-    const live = turns.filter((turn) => !turn.lost);
+  }
+
+  private async renewOnce(): Promise<void> {
+    this.checkDeadlines();
+    const live = [...this.running.values()].filter((turn) => !turn.lost);
     if (live.length === 0) return;
     const heartbeated = new Set(live.filter((turn) => turn.heartbeatSinceRenewal));
     const requestedAtMs = performance.now();
     try {
-      const held = await renewOrchestratorTurnDispatchLeases(this.config.db, {
+      const renewal = renewOrchestratorTurnDispatchLeases(this.config.db, {
         owner: this.owner,
         leaseMs: this.options.leaseMs,
         dispatches: live.map((turn) => {
@@ -556,6 +571,9 @@ export class PostgresTurnRunner {
           };
         }),
       });
+      const held = await settleWithin(renewal, this.renewTimeoutMs(), () => {
+        throw new Error(`no answer within ${this.renewTimeoutMs()} ms`);
+      });
       const byId = new Map(held.map((row) => [row.id, row]));
       for (const turn of live) {
         const row = byId.get(turn.row.id);
@@ -564,7 +582,10 @@ export class PostgresTurnRunner {
           turn.lost = true;
           turn.execution.cancel("TIMED_OUT");
         } else {
-          turn.leaseValidUntilMs = requestedAtMs + this.options.leaseMs;
+          turn.leaseValidUntilMs = Math.max(
+            turn.leaseValidUntilMs,
+            requestedAtMs + this.options.leaseMs,
+          );
           if (row.cancelRequested) turn.execution.cancel("CANCELLED");
         }
       }
@@ -576,5 +597,28 @@ export class PostgresTurnRunner {
       this.recordError("Postgres turn lease renewal failed", error);
       this.scheduleRenewRetry();
     }
+  }
+}
+
+/**
+ * `promise`'s value, or after `ms` the value of `late()` (undefined by
+ * default); a rejection of `promise` propagates. The promise keeps running.
+ */
+async function settleWithin<T, L = undefined>(
+  promise: Promise<T> | null | undefined,
+  ms: number,
+  late?: () => L,
+): Promise<T | L> {
+  if (!promise) return undefined as L;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<"late">((resolve) => {
+    timer = setTimeout(() => resolve("late"), ms);
+    timer.unref?.();
+  });
+  try {
+    const first = await Promise.race([promise.then((value) => ({ value })), timeout]);
+    return first === "late" ? (late ? late() : (undefined as L)) : first.value;
+  } finally {
+    clearTimeout(timer);
   }
 }

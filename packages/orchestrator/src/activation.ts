@@ -8,6 +8,7 @@ import {
   orchestratorPostgresOwnedWork,
   type OrchestratorPostgresOwnedWork,
 } from "./sql/sessions";
+import { ORCHESTRATOR_LIST_STALE_MS } from "./sessions/workspaces";
 import {
   orchestratorEngineActivation,
   registerOrchestratorProcess,
@@ -39,6 +40,11 @@ export type OrchestratorActivation<R> = {
   readonly active: R | undefined;
   /** Workspaces listed at the last check while the engine was not running. */
   listed(): ReadonlySet<string>;
+  /**
+   * The last successful check is older than ORCHESTRATOR_LIST_STALE_MS: fence
+   * every workspace (fail closed), a move may have been missed.
+   */
+  stale(): boolean;
   /** Run `whileActive` now when the engine runs and no check is in flight. */
   kick(): void;
   /** Stop checking. The caller closes `active`. */
@@ -88,6 +94,7 @@ export async function startOrchestratorActivation<R extends { close(): Promise<v
   let consecutiveFailures = 0;
   let listed: ReadonlySet<string> = new Set(input.listed ?? []);
   let markerSeen = false;
+  let checkedAtMs = performance.now();
   const warn = (message: string) => observability?.warn?.(message, attributes);
   const reportNotRunning = () =>
     observability?.setGauge?.({
@@ -142,6 +149,7 @@ export async function startOrchestratorActivation<R extends { close(): Promise<v
       try {
         const activation = await orchestratorEngineActivation(db, { warn });
         consecutiveFailures = 0;
+        checkedAtMs = performance.now();
         listed = new Set(activation.workspaceIds);
         markerSeen = activation.marker;
         if (
@@ -177,6 +185,7 @@ export async function startOrchestratorActivation<R extends { close(): Promise<v
         });
         listed = new Set(activation.workspaceIds);
         markerSeen = activation.marker;
+        checkedAtMs = performance.now();
       } else {
         if (input.process) {
           await registerOrchestratorProcess(db, input.process, {
@@ -233,6 +242,7 @@ export async function startOrchestratorActivation<R extends { close(): Promise<v
       return active;
     },
     listed: () => listed,
+    stale: () => performance.now() - checkedAtMs > ORCHESTRATOR_LIST_STALE_MS,
     kick: () => {
       if (active && !activating && input.whileActive) void guarded(input.whileActive);
     },

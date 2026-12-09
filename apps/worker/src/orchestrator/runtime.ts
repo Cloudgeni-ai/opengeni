@@ -72,6 +72,8 @@ import { createPostgresTurnTaskQueueStatsReader } from "../turn-task-queue-reade
 import { combineWorkerRunTargets, type WorkerRunTarget } from "../worker-service-lifecycle";
 import { resolveWorkerShutdownTiming, type WorkerShutdownTiming } from "../worker-shutdown";
 import { turnTaskQueue } from "../workflows/activities";
+import { browserDeadlineCheckpointTaskQueue } from "../browser-deadline-checkpoint-contract";
+import { sandboxLifecycleTaskQueue } from "../sandbox-reaper-contract";
 import { runSessionLoop } from "./session-loop";
 
 /** Cadence of the transitional processes' liveness record and drain gauge. */
@@ -89,12 +91,16 @@ const ORCHESTRATOR_MARKER_RECHECK_MS = 30_000;
  * shared pool. The coordinator's loops need about 10 in the bench (500
  * sessions): with 5 its wake_to_loop p50 grows from 9 ms to 0.9 s, with 3 to
  * 1.8 s. The turn runner's dispatch_to_start is unchanged with 3. Each
- * connection counts against max_connections, so the turn role keeps 3.
+ * connection counts against max_connections, so the turn role defaults to 3.
  */
-export const ORCHESTRATOR_CONTROL_POOL_MAX: Record<OrchestratorWorkerRole, number> = {
-  control: 10,
-  turn: 3,
-};
+export function orchestratorEnginePoolMax(
+  settings: Pick<Settings, "orchestratorControlPoolMax" | "orchestratorTurnPoolMax">,
+  role: OrchestratorWorkerRole,
+): number {
+  return role === "control"
+    ? settings.orchestratorControlPoolMax
+    : settings.orchestratorTurnPoolMax;
+}
 /** Temporal's heartbeat timeout for session turns (workflows/session.ts). */
 const TEMPORAL_TURN_HEARTBEAT_TIMEOUT_MS = 2 * 60_000;
 const ORCHESTRATOR_TEMPORAL_OWNED_WORK_METRIC = "opengeni_orchestrator_temporal_owned_work";
@@ -335,7 +341,7 @@ async function createActiveOrchestratorWorkerRuntime(
   const baseQueue = settings.temporalTaskQueue;
   const turnQueue = turnTaskQueue(baseQueue);
   // Opens its connections only when the coordinator or turn runner runs.
-  const controlPool = dedicatedDatabasePoolFor(db, ORCHESTRATOR_CONTROL_POOL_MAX[role]);
+  const controlPool = dedicatedDatabasePoolFor(db, orchestratorEnginePoolMax(settings, role));
   const controlDb = controlPool?.db ?? db;
 
   // One LISTEN connection per process. Through a transaction pooler LISTEN
@@ -402,9 +408,27 @@ async function createActiveOrchestratorWorkerRuntime(
         labels: { state },
         value,
       });
+    const work = (kind: string, value: number) =>
+      setGauge({
+        name: ORCHESTRATOR_TEMPORAL_OWNED_WORK_METRIC,
+        help: "Work Temporal still owns besides session loops (the drain check: remove Temporal only when every kind is 0): scheduled-task Temporal Schedules, schedule rows recorded as Temporal's or mid-handover, and running Temporal workflows of any type.",
+        labels: { kind },
+        value,
+      });
+    let leading = false;
     const drainGauge = async () => {
       try {
-        if (input.process && !(await orchestratorProcessLeads(db, input.process))) return;
+        if (input.process && !(await orchestratorProcessLeads(db, input.process))) {
+          // No longer the leader: leave no stale values behind (the
+          // dashboard takes the max per state, which skips NaN).
+          if (leading) {
+            for (const state of ["start_owed", "handover_pending", "running"]) emit(state, NaN);
+            for (const kind of ["schedule_rows", "schedules", "workflows"]) work(kind, NaN);
+          }
+          leading = false;
+          return;
+        }
+        leading = true;
         const counts = await orchestratorTemporalDrainCounts(db, { taskQueue: baseQueue });
         emit("start_owed", counts.startOwed);
         emit("handover_pending", counts.handoverPending);
@@ -414,13 +438,6 @@ async function createActiveOrchestratorWorkerRuntime(
         emit("running", running.count);
         // Schedules and every other Temporal workflow (scheduled runs,
         // background jobs): removing Temporal needs these at 0 too.
-        const work = (kind: string, value: number) =>
-          setGauge({
-            name: ORCHESTRATOR_TEMPORAL_OWNED_WORK_METRIC,
-            help: "Work Temporal still owns besides session loops (the drain check: remove Temporal only when every kind is 0): scheduled-task Temporal Schedules, schedule rows recorded as Temporal's or mid-handover, and running Temporal workflows of any type.",
-            labels: { kind },
-            value,
-          });
         work("schedule_rows", await orchestratorTemporalScheduleDrainCount(db));
         let schedules = 0;
         for await (const summary of client.schedule.list({ pageSize: 100 })) {
@@ -526,7 +543,19 @@ async function createActiveOrchestratorWorkerRuntime(
                     port,
                     taskQueue: baseQueue,
                     workspaces: routing,
-                    workflows: ORCHESTRATOR_WORKFLOWS,
+                    ...(input.process
+                      ? { leads: () => orchestratorProcessLeads(db, input.process!) }
+                      : {}),
+                    delayedStarts: {
+                      workflows: ORCHESTRATOR_WORKFLOWS,
+                      taskQueue: (lane) =>
+                        ({
+                          control: baseQueue,
+                          turn: turnQueue,
+                          lifecycle: sandboxLifecycleTaskQueue(baseQueue),
+                          browser: browserDeadlineCheckpointTaskQueue(baseQueue),
+                        })[lane],
+                    },
                     ...(observability ? { observability } : {}),
                   })
                 : undefined;
@@ -827,16 +856,19 @@ async function createDormantOrchestratorWorkerRuntime(
       if (mode !== "marker") return activities;
       // Fenced by the engine running now (it can stop and start again).
       // While it is not running but workspaces are listed (it failed to
-      // start), their sessions still go through the database-only fence.
+      // start), their sessions still go through the database-only fence,
+      // and every session does while the check keeps failing (stale).
       const fenced = new WeakMap<OrchestratorWorkerRuntime, typeof activities>();
       const listedOnly = fenceTemporalSessionActivities(activities, {
         db: input.db,
         taskQueue: settings.temporalTaskQueue,
-        fences: (workspaceId) => activation.listed().has(workspaceId),
+        fences: (workspaceId) => activation.stale() || activation.listed().has(workspaceId),
       });
       return lazilyFencedTemporalSessionActivities(activities, () => {
         const runtime = active();
-        if (!runtime) return activation.listed().size > 0 ? listedOnly : undefined;
+        if (!runtime) {
+          return activation.listed().size > 0 || activation.stale() ? listedOnly : undefined;
+        }
         let current = fenced.get(runtime);
         if (!current) {
           current = runtime.worker.fenceTemporalActivities(activities);

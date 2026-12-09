@@ -600,6 +600,75 @@ describe("Postgres orchestrator", () => {
   );
 
   test(
+    "parked durable timers fire on time, not at the next claim poll",
+    async () => {
+      // Production claim poll (1 s, jittered): before the local wake timer a
+      // parked deadline waited for the next poll (soak: 416/722 ms p50/p95).
+      const taskQueue = `pg-orch-${crypto.randomUUID()}`;
+      const startedAt = Date.now();
+      const deadlines = new Map<string, number>();
+      const expiries = new Map<string, number>();
+      const { observability, stages } = recordingObservability();
+      const worker = postgresTestWorker(
+        database,
+        taskQueue,
+        {
+          peekSessionWork: async (input: { sessionId: string }) =>
+            expiries.has(input.sessionId)
+              ? { kind: "idle" }
+              : {
+                  kind: "approval-wait",
+                  humanInputRequestId: "request-1",
+                  expiresAt: new Date(deadlines.get(input.sessionId)!).toISOString(),
+                },
+          markSessionIdle: async () => undefined,
+          failSessionAttempt: async () => undefined,
+          expireSessionHumanInput: async (input: { sessionId: string }) => {
+            if (!expiries.has(input.sessionId)) expiries.set(input.sessionId, Date.now());
+            return { action: "expired" };
+          },
+          runAgentTurn: async () => ({ status: "unclaimed", reason: "no-work" }),
+        },
+        { parkAfterMs: 500, claimPollMs: 1_000, observability },
+      );
+      const run = worker.run();
+      try {
+        const client = postgresSessionClient(database.db);
+        const handles = [];
+        for (let i = 0; i < 12; i += 1) {
+          const s = { ...scope(), workflowId: `session-${crypto.randomUUID()}` };
+          deadlines.set(s.sessionId, startedAt + 3_000 + i * 230);
+          handles.push(
+            await client.workflow.start("sessionWorkflow", {
+              taskQueue,
+              workflowId: s.workflowId,
+              args: [s],
+            }),
+          );
+        }
+        await Promise.all(handles.map((handle) => handle.result()));
+        const late = [...deadlines].map(([sessionId, at]) => expiries.get(sessionId)! - at);
+        const timers = stages
+          .filter((entry) => entry.stage === "timer_lateness")
+          .map((entry) => Math.round(entry.seconds * 1000))
+          .sort((a, b) => a - b);
+        const p95 = timers[Math.ceil(0.95 * timers.length) - 1]!;
+        console.log(
+          `timer_lateness ms p50 ${timers[Math.floor(timers.length / 2)]} p95 ${p95} max ${timers.at(-1)}; expiry after deadline ms max ${Math.max(...late)}`,
+        );
+        expect(timers.length).toBeGreaterThanOrEqual(deadlines.size);
+        expect(p95).toBeLessThan(200);
+        expect(Math.min(...late)).toBeGreaterThanOrEqual(-50);
+        expect(Math.max(...late)).toBeLessThan(400);
+      } finally {
+        worker.shutdown();
+        await run;
+      }
+    },
+    testTimeoutMs,
+  );
+
+  test(
     "an approval wait with no deadline parks until the signal, then resumes",
     async () => {
       const taskQueue = `pg-orch-${crypto.randomUUID()}`;

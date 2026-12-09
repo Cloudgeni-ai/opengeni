@@ -4,6 +4,7 @@ import { describeOrchestratorError, type OrchestratorBackend } from "../sql/sess
 import {
   acknowledgeOrchestratorWorkspaceMoves,
   listOrchestratorWorkspaceEngines,
+  orchestratorWorkspaceMoveWaiting,
   registerOrchestratorProcess,
   type OrchestratorProcess,
   type OrchestratorWorkspaceEngineRow,
@@ -25,7 +26,8 @@ export type OrchestratorWorkspaceRouting = {
   /**
    * Whether Temporal peeks of the workspace's sessions need the ownership
    * fence: the cutover marker exists, or the workspace is listed (any engine
-   * or state). Always true with a Postgres primary.
+   * or state). Always true with a Postgres primary, and for every workspace
+   * while the list has not been read for ORCHESTRATOR_LIST_STALE_MS.
    */
   fences(workspaceId: string): boolean;
   /** Re-read the table now (it is re-read every few seconds anyway). */
@@ -51,6 +53,12 @@ export function fixedOrchestratorRouting(
 export const ORCHESTRATOR_WORKSPACE_REFRESH_MS = 5_000;
 /** How often it registers in orchestrator_processes (every refresh while a move waits). */
 export const ORCHESTRATOR_PROCESS_REGISTER_MS = 30_000;
+/**
+ * A process whose last successful read of the workspace list (or the
+ * dormant check) is older than this fences every workspace: a move it
+ * missed must not leave a Temporal peek unfenced.
+ */
+export const ORCHESTRATOR_LIST_STALE_MS = 60_000;
 
 /**
  * The process's cached view of the workspace list, re-read every
@@ -89,9 +97,13 @@ export async function createOrchestratorWorkspaceRouting(input: {
     });
   };
   let registeredAtMs = 0;
-  const register = async (listReadAtMs: number | "now") => {
+  const register = async (listReadAtMs: number | "now", movesSeen: readonly string[] = []) => {
     if (!process) return;
-    await registerOrchestratorProcess(db, process, { engineRunning: true, listReadAtMs });
+    await registerOrchestratorProcess(db, process, {
+      engineRunning: true,
+      listReadAtMs,
+      movesSeen,
+    });
     registeredAtMs = Date.now();
   };
   const registerDue = () => Date.now() - registeredAtMs >= ORCHESTRATOR_PROCESS_REGISTER_MS;
@@ -120,14 +132,16 @@ export async function createOrchestratorWorkspaceRouting(input: {
     dbNowMs = listed.nowMs;
     readAtMs = performance.now();
   };
+  const stale = () => performance.now() - readAtMs > ORCHESTRATOR_LIST_STALE_MS;
   const refresh = async () => {
     try {
       await read();
-      const waiting = rows.some(
-        (row) => row.engine === "postgres" && !Number.isFinite(row.effectiveAtMs),
-      );
-      if (waiting || registerDue()) await register(dbNowMs);
-      if (waiting && (await acknowledgeOrchestratorWorkspaceMoves(db)).length > 0) await read();
+      // Acknowledge exactly the waiting moves this read saw.
+      const waiting = rows.filter(orchestratorWorkspaceMoveWaiting).map((row) => row.moveKey);
+      if (waiting.length > 0 || registerDue()) await register(dbNowMs, waiting);
+      if (waiting.length > 0 && (await acknowledgeOrchestratorWorkspaceMoves(db)).length > 0) {
+        await read();
+      }
       recovered();
     } catch (error) {
       report(error);
@@ -145,7 +159,7 @@ export async function createOrchestratorWorkspaceRouting(input: {
       workspaceId && onPostgres(byWorkspace.get(workspaceId)) ? "postgres" : "temporal",
     postgresWorkspaces: () => rows.filter((row) => onPostgres(row)).map((row) => row.workspaceId),
     rows: () => rows,
-    fences: (workspaceId) => marker || byWorkspace.has(workspaceId),
+    fences: (workspaceId) => marker || byWorkspace.has(workspaceId) || stale(),
     refresh,
     close: () => {
       closed = true;

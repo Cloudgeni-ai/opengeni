@@ -35,6 +35,7 @@ import {
   orchestratorOwnedWorkText,
   orchestratorProcessAcknowledged,
   orchestratorWorkspaceWork,
+  type OrchestratorProcessRow,
   type OrchestratorWorkspaceEngineRow,
 } from "@opengeni/orchestrator";
 import {
@@ -88,6 +89,7 @@ export async function runWorkspaceEngineCommand(
           ? `Workspace ${workspaceId} is not listed: it runs on the deployment's primary engine.`
           : "No workspace is listed: every workspace runs on the deployment's primary engine.",
       );
+      printProcesses(await listLiveOrchestratorProcesses(db), print);
       return;
     }
     await printStatus(db, selected, print);
@@ -123,12 +125,18 @@ async function move(
     return;
   }
   if (engine === "postgres") {
-    const neverStarts = (await listLiveOrchestratorProcesses(db)).filter(
+    const live = await listLiveOrchestratorProcesses(db);
+    if (live.length === 0) {
+      throw new OperatorError(
+        `Refusing to move workspace ${workspaceId} to Postgres: no API or worker process of this release is registered. Roll out this release with OPENGENI_ORCHESTRATOR_DRAIN=auto first (docs/postgres-orchestrator.md §3.1).`,
+      );
+    }
+    const neverStarts = live.filter(
       (process) => process.drain === "false" && !process.engineRunning,
     );
     if (neverStarts.length > 0) {
       throw new OperatorError(
-        `Refusing to move workspace ${workspaceId} to Postgres: ${count(neverStarts.length, "live process", "live processes")} ${neverStarts.length === 1 ? "runs" : "run"} with OPENGENI_ORCHESTRATOR_DRAIN=false and would never start the Postgres engine, so the move could not take effect (${neverStarts.map((process) => `${process.role} ${process.processId}`).join(", ")}). Set OPENGENI_ORCHESTRATOR_DRAIN=auto on them first.`,
+        `Refusing to move workspace ${workspaceId} to Postgres: ${count(neverStarts.length, "live process", "live processes")} ${neverStarts.length === 1 ? "runs" : "run"} with OPENGENI_ORCHESTRATOR_DRAIN=false and would never start the Postgres engine, so the move could not take effect (${neverStarts.map((process) => `${process.role} ${process.processId}`).join(", ")}). Set OPENGENI_ORCHESTRATOR_DRAIN=auto on these processes first.`,
       );
     }
   }
@@ -156,7 +164,11 @@ async function clearMarker(db: Database, print: (line: string) => void): Promise
   throw new OperatorError(
     result.reason === "postgres_primary"
       ? `Refusing to clear the cutover marker: a process ran with OPENGENI_ORCHESTRATOR=postgres in the last 2 minutes. Roll out OPENGENI_ORCHESTRATOR=temporal everywhere first ("Rollback" in docs/postgres-orchestrator.md §3).`
-      : `Refusing to clear the cutover marker: Postgres still owns ${orchestratorOwnedWorkText(result.owned)}. Wait until the Postgres-owned drain check reads 0 (docs/postgres-orchestrator.md §3).`,
+      : `Refusing to clear the cutover marker: Postgres still owns ${orchestratorOwnedWorkText(result.owned)}. Wait until the Postgres-owned drain check reads 0 (docs/postgres-orchestrator.md §3).${
+          (await listOrchestratorWorkspaceEngines(db)).rows.some((row) => row.engine === "postgres")
+            ? " Workspaces listed on Postgres count too: move them back to Temporal first (§3.1)."
+            : ""
+        }`,
   );
 }
 
@@ -178,15 +190,23 @@ async function printStatus(
     );
     if (waiting) {
       const laggards = processes.filter(
-        (process) => !orchestratorProcessAcknowledged(process, row.requestedAtMs),
+        (process) => !orchestratorProcessAcknowledged(process, row.moveKey),
       );
-      print(
-        `  waiting for ${laggards.length} of ${count(processes.length, "live process", "live processes")} to run the Postgres engine and read the move:`,
-      );
-      for (const process of laggards) {
+      if (processes.length === 0) {
         print(
-          `    ${process.role} ${process.processId} release=${process.release} drain=${process.drain} engine=${process.engineRunning ? "running" : "not running"} seen ${Math.round(process.seenAgeMs / 1000)} s ago`,
+          "  no API or worker process of this release is registered: roll out this release with OPENGENI_ORCHESTRATOR_DRAIN=auto (docs/postgres-orchestrator.md §3.1)",
         );
+      } else if (laggards.length === 0) {
+        print(
+          "  every live process has read the move; it takes effect at the next routing refresh (within 5 s)",
+        );
+      } else {
+        print(
+          `  waiting for ${laggards.length} of ${count(processes.length, "live process", "live processes")} to run the Postgres engine and read the move:`,
+        );
+        for (const process of laggards) {
+          print(`    ${processLine(process)}${laggingReason(process, row)}`);
+        }
       }
     }
     const moving = row.state === "moving" && !waiting;
@@ -196,15 +216,64 @@ async function printStatus(
       );
     } else {
       // Delayed later steps of a running job workflow stay on Postgres until they run.
+      const until =
+        work.firstDelayedJobAtMs === null
+          ? ""
+          : `${new Date(work.firstDelayedJobAtMs).toISOString().slice(0, 16)}Z`;
       const delayed =
-        work.delayedJobs > 0 && work.firstDelayedJobAtMs !== null
-          ? ` (${work.delayedJobs} delayed, the first at ${new Date(work.firstDelayedJobAtMs).toISOString()})`
+        work.delayedJobs === 0
+          ? ""
+          : work.delayedJobs === 1
+            ? ` (1 delayed until ${until}; the move settles after it runs)`
+            : ` (${work.delayedJobs} delayed, the first until ${until}; the move settles after they run)`;
+      const note =
+        moving && !delayed
+          ? " (settles once all are 0: a running turn or job finishes first, a busy session hands over when idle)"
           : "";
       print(
-        `  left on Postgres: ${count(work.postgresSessions, "session")}, ${count(work.dispatches, "turn")}, ${count(work.postgresSchedules, "schedule")}, ${count(work.jobs, "job")}${delayed}${moving ? " (settles once all are 0: a running turn or job finishes first, a busy session hands over when idle)" : ""}`,
+        `  left on Postgres: ${count(work.postgresSessions, "session")}, ${count(work.dispatches, "turn")}, ${count(work.postgresSchedules, "schedule")}, ${count(work.jobs, "job")}${delayed}${note}`,
       );
     }
   }
+  printProcesses(processes, print);
+}
+
+const processLine = (process: OrchestratorProcessRow) =>
+  `${process.role} ${process.processId} release=${process.release} drain=${process.drain} engine=${process.engineRunning ? "running" : "not running"}`;
+
+/** Why a process with the engine has not acknowledged the move yet. */
+function laggingReason(process: OrchestratorProcessRow, row: OrchestratorWorkspaceEngineRow) {
+  if (!process.engineRunning) return "";
+  if (process.listReadAtMs === null) return " list never read";
+  const before = Math.round((row.requestedAtMs - process.listReadAtMs) / 1000);
+  return before >= 0
+    ? ` list read ${before} s before the move`
+    : " list read before the move was visible";
+}
+
+/** The live processes by role, then each one without the Postgres engine. */
+function printProcesses(
+  processes: readonly OrchestratorProcessRow[],
+  print: (line: string) => void,
+): void {
+  if (processes.length === 0) {
+    print("processes (seen in the last 90 s): none registered");
+    return;
+  }
+  const roles = (["api", "control", "turn"] as const).flatMap((role) => {
+    const of = processes.filter((process) => process.role === role);
+    if (of.length === 0) return [];
+    const running = of.filter((process) => process.engineRunning).length;
+    const drainOff = of.filter((process) => process.drain === "false").length;
+    return [
+      `${role} ${of.length} (engine running ${running}${drainOff ? `, drain=false ${drainOff}` : ""})`,
+    ];
+  });
+  const releases = [...new Set(processes.map((process) => process.release))].sort();
+  print(
+    `processes (seen in the last 90 s): ${roles.join(", ")}; ${releases.length === 1 ? "release" : "releases"} ${releases.join(", ")}`,
+  );
+  for (const process of processes) if (!process.engineRunning) print(`  ${processLine(process)}`);
 }
 
 /** The innermost error's message (a failed query wraps the Postgres error in its SQL text). */

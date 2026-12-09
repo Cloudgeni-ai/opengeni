@@ -7,6 +7,9 @@ describe("orchestrator settings", () => {
     expect(settings.orchestrator).toBe("temporal");
     expect(settings.orchestratorDrain).toBe("auto");
     expect(settings.temporalHostConfigured).toBe(false);
+    expect([settings.orchestratorControlPoolMax, settings.orchestratorTurnPoolMax]).toEqual([
+      10, 3,
+    ]);
     expect(resolveOrchestratorEngines(settings)).toEqual({
       primary: "temporal",
       temporal: true,
@@ -67,5 +70,12 @@ describe("orchestrator settings", () => {
 
   test("unknown values are rejected", () => {
     expect(() => getSettings({ OPENGENI_ORCHESTRATOR: "dbos" })).toThrow();
+    expect(
+      getSettings({
+        OPENGENI_ORCHESTRATOR_CONTROL_POOL_MAX: "4",
+        OPENGENI_ORCHESTRATOR_TURN_POOL_MAX: "2",
+      }),
+    ).toMatchObject({ orchestratorControlPoolMax: 4, orchestratorTurnPoolMax: 2 });
+    expect(() => getSettings({ OPENGENI_ORCHESTRATOR_CONTROL_POOL_MAX: "0" })).toThrow();
   });
 });

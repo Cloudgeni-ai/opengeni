@@ -7,12 +7,15 @@ import { bootstrapWorkspace, createDb, type DbClient } from "@opengeni/db";
 import { sql } from "drizzle-orm";
 import {
   deregisterOrchestratorProcess,
+  listOrchestratorWorkspaceEngines,
   orchestratorEngineActivation,
   signalOrchestratorSession,
 } from "@opengeni/orchestrator";
+import { requestOrchestratorWorkspaceEngine } from "@opengeni/orchestrator/operator";
 import {
   recordOrchestratorCutoverMarker,
   recordOrchestratorPostgresPrimarySeen,
+  registerOrchestratorProcess,
 } from "@opengeni/orchestrator/testing";
 import { runWorkspaceEngineCommand, UsageError } from "./orchestrator-workspace-engine";
 
@@ -73,6 +76,7 @@ describe("orchestrator-workspace-engine", () => {
     await runWorkspaceEngineCommand(operator!.db, ["status"], print);
     expect(lines).toEqual([
       "No workspace is listed: every workspace runs on the deployment's primary engine.",
+      "processes (seen in the last 90 s): none registered",
     ]);
     lines.length = 0;
     // An unknown id (a typo, another environment) is refused, nothing listed.
@@ -86,6 +90,13 @@ describe("orchestrator-workspace-engine", () => {
     await runWorkspaceEngineCommand(operator!.db, ["move", workspaceId, "temporal"], print);
     expect(lines).toEqual([`Workspace ${workspaceId} is not listed: it already runs on Temporal.`]);
     lines.length = 0;
+    // No process of this release is registered yet: the move could take
+    // effect as soon as the first one starts, so it is refused.
+    await expect(
+      runWorkspaceEngineCommand(operator!.db, ["move", workspaceId, "postgres"], print),
+    ).rejects.toThrow(
+      `Refusing to move workspace ${workspaceId} to Postgres: no API or worker process of this release is registered. Roll out this release with OPENGENI_ORCHESTRATOR_DRAIN=auto first (docs/postgres-orchestrator.md §3.1).`,
+    );
     // A live process with DRAIN=false would never acknowledge a move to Postgres.
     const process = (drain: string) => ({
       processId: crypto.randomUUID(),
@@ -97,7 +108,9 @@ describe("orchestrator-workspace-engine", () => {
     await orchestratorEngineActivation(db, { process: neverStarts });
     await expect(
       runWorkspaceEngineCommand(operator!.db, ["move", workspaceId, "postgres"], print),
-    ).rejects.toThrow("1 live process runs with OPENGENI_ORCHESTRATOR_DRAIN=false");
+    ).rejects.toThrow(
+      "1 live process runs with OPENGENI_ORCHESTRATOR_DRAIN=false and would never start the Postgres engine",
+    );
     await deregisterOrchestratorProcess(db, neverStarts);
     // A dormant process (engine not running yet) is listed as the one the move waits for.
     // Ids are matched in lowercase.
@@ -108,24 +121,47 @@ describe("orchestrator-workspace-engine", () => {
       ["move", workspaceId.toUpperCase(), "postgres"],
       print,
     );
+    // An API whose engine runs but has not read the list since the move says so.
+    const api = { ...process("auto"), role: "api" as const };
+    await registerOrchestratorProcess(db, api, { engineRunning: true, listReadAtMs: null });
+    lines.length = 0;
+    await runWorkspaceEngineCommand(operator!.db, ["status", workspaceId], print);
     expect(lines).toEqual([
-      expect.stringContaining(`Workspace ${workspaceId} moves to Postgres`),
       expect.stringContaining(`${workspaceId} engine=postgres state=moving effective=waiting`),
-      "  waiting for 1 of 1 live process to run the Postgres engine and read the move:",
-      expect.stringMatching(new RegExp(`^    control ${dormant.processId} .*engine=not running`)),
+      "  waiting for 2 of 2 live processes to run the Postgres engine and read the move:",
+      `    api ${api.processId} release=test drain=auto engine=running list never read`,
+      `    control ${dormant.processId} release=test drain=auto engine=not running`,
       "  left on Temporal: 0 sessions handing over, 0 schedules",
+      "processes (seen in the last 90 s): api 1 (engine running 1), control 1 (engine running 0); release test",
+      `  control ${dormant.processId} release=test drain=auto engine=not running`,
     ]);
+    // Both read the move: it waits only for the next routing refresh.
+    const { rows } = await listOrchestratorWorkspaceEngines(db);
+    for (const each of [api, dormant]) {
+      await registerOrchestratorProcess(db, each, {
+        engineRunning: true,
+        listReadAtMs: Date.now(),
+        movesSeen: rows.map((row) => row.moveKey),
+      });
+    }
+    lines.length = 0;
+    await runWorkspaceEngineCommand(operator!.db, ["status", workspaceId], print);
+    expect(lines[1]).toBe(
+      "  every live process has read the move; it takes effect at the next routing refresh (within 5 s)",
+    );
     await deregisterOrchestratorProcess(db, dormant);
+    await deregisterOrchestratorProcess(db, api);
     lines.length = 0;
     await runWorkspaceEngineCommand(operator!.db, ["move", workspaceId, "temporal"], print);
     expect(lines).toEqual([
       expect.stringContaining(`Workspace ${workspaceId} moves back to Temporal`),
       expect.stringContaining("engine=temporal state=moving"),
       "  left on Postgres: 1 session, 0 turns, 0 schedules, 0 jobs (settles once all are 0: a running turn or job finishes first, a busy session hands over when idle)",
+      "processes (seen in the last 90 s): none registered",
     ]);
     lines.length = 0;
     await runWorkspaceEngineCommand(operator!.db, ["status", workspaceId.toUpperCase()], print);
-    expect(lines).toHaveLength(2);
+    expect(lines).toHaveLength(3);
     // Under a deployment-wide Postgres primary the list is ignored: refuse.
     await recordOrchestratorCutoverMarker(db);
     await recordOrchestratorPostgresPrimarySeen(db);
@@ -153,7 +189,7 @@ describe("orchestrator-workspace-engine", () => {
     if (!client) return;
     const script = `${import.meta.dir}/orchestrator-workspace-engine.ts`;
     const run = (argv: string[], schema = shared!.schema) => {
-      const result = Bun.spawnSync(["bun", script, ...argv], {
+      const result = Bun.spawnSync([process.execPath, script, ...argv], {
         env: {
           ...process.env,
           OPENGENI_MAINTENANCE_DATABASE_URL: shared!.adminUrl,
@@ -211,6 +247,18 @@ describe("orchestrator-workspace-engine", () => {
     await expect(
       runWorkspaceEngineCommand(operator!.db, ["marker", "clear"], print),
     ).rejects.toThrow("Postgres still owns 1 session.");
+    // While workspaces are listed on Postgres, waiting cannot help: say so.
+    const { workspaceId: listedId } = await workspace();
+    await requestOrchestratorWorkspaceEngine(operator!.db, {
+      workspaceId: listedId,
+      engine: "postgres",
+    });
+    await expect(
+      runWorkspaceEngineCommand(operator!.db, ["marker", "clear"], print),
+    ).rejects.toThrow(
+      "Workspaces listed on Postgres count too: move them back to Temporal first (§3.1).",
+    );
+    await admin(`delete from $schema.orchestrator_workspace_engines`);
     // The runtime role cannot delete the marker.
     await expect(
       (async () => await db.execute(sql`delete from orchestrator_cutover_marker`))(),

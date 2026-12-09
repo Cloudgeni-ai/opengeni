@@ -6,6 +6,8 @@ import {
 import { sql } from "drizzle-orm";
 import { createDb, type Database, type DbClient } from "@opengeni/db";
 import {
+  ORCHESTRATOR_LIST_STALE_MS,
+  acknowledgeOrchestratorWorkspaceMoves,
   createOrchestratorWorkspaceRouting,
   deregisterOrchestratorProcess,
   listLiveOrchestratorProcesses,
@@ -96,8 +98,6 @@ describe("orchestrator workspace engines", () => {
       workspaceIds: [workspaceId],
     });
 
-    // A read within a second of the request does not count as an acknowledgement.
-    await Bun.sleep(1_100);
     const api = proc("api");
     const routing = await createOrchestratorWorkspaceRouting({
       db,
@@ -114,7 +114,7 @@ describe("orchestrator workspace engines", () => {
       const live = await listLiveOrchestratorProcesses(db);
       expect(
         live
-          .filter((row) => !orchestratorProcessAcknowledged(row, first.requestedAtMs))
+          .filter((row) => !orchestratorProcessAcknowledged(row, first.moveKey))
           .map((row) => row.processId),
       ).toEqual([dormant.processId]);
       expect(live.find((row) => row.processId === api.processId)).toMatchObject({
@@ -174,6 +174,62 @@ describe("orchestrator workspace engines", () => {
     }
   });
 
+  test("a process acknowledges a move only by having read it, not by the time of its read", async () => {
+    if (!client) return;
+    await clear();
+    const db = client.db;
+    const workspaceId = crypto.randomUUID();
+    const move = await requestOrchestratorWorkspaceEngine(operator!.db, {
+      workspaceId,
+      engine: "postgres",
+    });
+    // A read later than the request that did not contain the move (the
+    // insert was not visible to it yet) does not count.
+    const blind = proc("api");
+    await registerOrchestratorProcess(db, blind, {
+      engineRunning: true,
+      listReadAtMs: Date.now() + 60_000,
+      movesSeen: [],
+    });
+    expect(await acknowledgeOrchestratorWorkspaceMoves(db)).toEqual([]);
+    // Nor does a read of an earlier move of the same workspace.
+    await registerOrchestratorProcess(db, blind, {
+      engineRunning: true,
+      listReadAtMs: Date.now(),
+      movesSeen: [`${workspaceId}@1`],
+    });
+    expect(await acknowledgeOrchestratorWorkspaceMoves(db)).toEqual([]);
+    await registerOrchestratorProcess(db, blind, {
+      engineRunning: true,
+      listReadAtMs: Date.now(),
+      movesSeen: [move.moveKey],
+    });
+    expect(await acknowledgeOrchestratorWorkspaceMoves(db)).toEqual([workspaceId]);
+    await clear();
+  });
+
+  test("the runtime role can neither start a move nor change its target or request time", async () => {
+    if (!client) return;
+    await clear();
+    const db = client.db;
+    const workspaceId = crypto.randomUUID();
+    const denied = { cause: { code: "42501" } };
+    await expect(
+      requestOrchestratorWorkspaceEngine(db, { workspaceId, engine: "postgres" }),
+    ).rejects.toMatchObject(denied);
+    await requestOrchestratorWorkspaceEngine(operator!.db, { workspaceId, engine: "postgres" });
+    for (const assignment of ["engine = 'temporal'", "requested_at = now()"]) {
+      await expect(
+        (async () =>
+          await db.execute(sql.raw(`update orchestrator_workspace_engines set ${assignment}`)))(),
+      ).rejects.toMatchObject(denied);
+    }
+    await db.execute(
+      sql`update orchestrator_workspace_engines
+        set state = state, effective_at = effective_at, settled_at = settled_at, updated_at = now()`,
+    );
+  });
+
   test("the activation check falls back while the runtime role lacks grants (42501), with a warning, except for the marker", async () => {
     if (!client) return;
     await clear();
@@ -214,7 +270,9 @@ describe("orchestrator workspace engines", () => {
     } finally {
       await shared!.admin.unsafe(
         `grant select, insert, update, delete on ${table} to opengeni_app;
-         grant select, update, delete on ${shared!.schema}.orchestrator_workspace_engines to opengeni_app;
+         grant select, delete on ${shared!.schema}.orchestrator_workspace_engines to opengeni_app;
+         grant update (state, effective_at, settled_at, updated_at)
+           on ${shared!.schema}.orchestrator_workspace_engines to opengeni_app;
          grant select, insert, update on ${shared!.schema}.orchestrator_cutover_marker to opengeni_app`,
       );
     }
@@ -286,8 +344,8 @@ describe("orchestrator workspace engines", () => {
     const first = proc("control");
     const second = proc("control");
     const api = proc("api");
-    // Not registered yet: it reports (as every process did before the registry).
-    expect(await orchestratorProcessLeads(db, first)).toBe(true);
+    // Not registered (its registration failed): it does not report.
+    expect(await orchestratorProcessLeads(db, first)).toBe(false);
     await registerOrchestratorProcess(db, first, { engineRunning: true, listReadAtMs: "now" });
     await Bun.sleep(20);
     await registerOrchestratorProcess(db, second, { engineRunning: true, listReadAtMs: "now" });
@@ -334,6 +392,16 @@ describe("orchestrator workspace engines", () => {
       expect(routing.primaryFor(workspaceId)).toBe("postgres");
       expect(warnings).toHaveLength(1);
       expect(warnings[0]).toContain("connection lost");
+      // Unread for over a minute, it fails closed: every workspace is fenced.
+      const other = crypto.randomUUID();
+      expect(routing.fences(other)).toBe(false);
+      const now = performance.now.bind(performance);
+      performance.now = () => now() + ORCHESTRATOR_LIST_STALE_MS + 1;
+      try {
+        expect(routing.fences(other)).toBe(true);
+      } finally {
+        performance.now = now;
+      }
     } finally {
       routing.close();
     }

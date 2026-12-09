@@ -2,9 +2,10 @@
 -- Processes that can run the Postgres orchestrator (docs/postgres-orchestrator.md
 -- §3.1). Every API and worker process of this release upserts its row at
 -- startup and every 30 s (every 5 s while a workspace move waits): whether its
--- Postgres engine runs and when it last read orchestrator_workspace_engines.
--- A move to Postgres becomes effective only once every process seen in the
--- last 90 s runs its engine and read the list after the move was requested.
+-- Postgres engine runs and which waiting moves its last read of
+-- orchestrator_workspace_engines contained. A move to Postgres becomes
+-- effective only once every process seen in the last 90 s runs its engine and
+-- has read the move.
 -- A process deletes its row when it shuts down; rows unseen for a day are
 -- deleted by the next registration.
 --
@@ -14,6 +15,11 @@
 --   drain           OPENGENI_ORCHESTRATOR_DRAIN (false: never starts the engine)
 --   engine_running  the Postgres engine runs in this process
 --   list_read_at    database time of the last read of the workspace list
+--   moves_seen      the moves to Postgres still waiting in that read, as
+--                   '<workspace_id>@<requested_at in microseconds>' ('*' for a
+--                   process with a Postgres primary, which routes every
+--                   workspace to Postgres); a move is acknowledged by the
+--                   processes whose moves_seen holds it, not by a clock
 --   started_at      first registration; the oldest live control process with
 --                   the engine reports the Temporal drain gauge
 --
@@ -31,6 +37,7 @@ CREATE TABLE orchestrator_processes (
   drain text NOT NULL,
   engine_running boolean NOT NULL,
   list_read_at timestamptz,
+  moves_seen text[] NOT NULL DEFAULT '{}',
   seen_at timestamptz NOT NULL DEFAULT now(),
   started_at timestamptz NOT NULL DEFAULT now()
 ) WITH (fillfactor = 50);

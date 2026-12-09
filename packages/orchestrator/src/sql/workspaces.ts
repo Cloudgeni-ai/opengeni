@@ -14,7 +14,12 @@ import {
   orchestratorJobTableCount,
   type OrchestratorBackend,
 } from "./sessions";
-import type { OrchestratorJobData, OrchestratorWorkflowCatalogue } from "./jobs";
+import {
+  ORCHESTRATOR_JOB_QUEUE_NAMES,
+  type OrchestratorJobData,
+  type OrchestratorWorkflowCatalogue,
+  type OrchestratorWorkflowEntry,
+} from "./jobs";
 
 /**
  * Per-workspace engine selection (migration 1898, docs/postgres-orchestrator.md
@@ -34,6 +39,8 @@ export type OrchestratorWorkspaceEngineRow = {
    */
   effectiveAtMs: number;
   settledAtMs: number | null;
+  /** The move's identity in orchestrator_processes.moves_seen (workspace and request time). */
+  moveKey: string;
 };
 
 /**
@@ -50,12 +57,20 @@ type WorkspaceSqlRow = {
   requested_ms: number;
   effective_ms: number;
   settled_ms: number | null;
+  move_key: string;
 };
+
+/** A move's key: workspace and request time in microseconds (exact, unlike float ms). */
+const moveKey = (alias = "") =>
+  sql.raw(
+    `(${alias}workspace_id::text || '@' || (extract(epoch from ${alias}requested_at) * 1000000)::bigint::text)`,
+  );
 
 const COLUMNS = sql`workspace_id::text as workspace_id, engine, state,
   (extract(epoch from requested_at) * 1000)::float8 as requested_ms,
   (extract(epoch from effective_at) * 1000)::float8 as effective_ms,
-  (extract(epoch from settled_at) * 1000)::float8 as settled_ms`;
+  (extract(epoch from settled_at) * 1000)::float8 as settled_ms,
+  ${moveKey()} as move_key`;
 
 function workspaceRow(row: WorkspaceSqlRow): OrchestratorWorkspaceEngineRow {
   return {
@@ -65,8 +80,13 @@ function workspaceRow(row: WorkspaceSqlRow): OrchestratorWorkspaceEngineRow {
     requestedAtMs: Number(row.requested_ms),
     effectiveAtMs: Number(row.effective_ms),
     settledAtMs: row.settled_ms === null ? null : Number(row.settled_ms),
+    moveKey: row.move_key,
   };
 }
+
+/** Whether a move to Postgres still waits for every live process to read it. */
+export const orchestratorWorkspaceMoveWaiting = (row: OrchestratorWorkspaceEngineRow) =>
+  row.engine === "postgres" && !Number.isFinite(row.effectiveAtMs);
 
 /**
  * Move a workspace to `engine`. Requesting the engine it already targets
@@ -153,8 +173,16 @@ export function orchestratorProcess(
 /** How long a process counts as live after its last registration. */
 export const ORCHESTRATOR_PROCESS_LIVE_MS = 90_000;
 
-/** `listReadAtMs` "now": a Postgres-primary process, which routes every workspace to Postgres. */
-type ProcessState = { engineRunning: boolean; listReadAtMs: number | null | "now" };
+/**
+ * `listReadAtMs` "now": a Postgres-primary process, which routes every
+ * workspace to Postgres (it acknowledges every move). `movesSeen`: the
+ * waiting moves (moveKey) in the list read at `listReadAtMs`.
+ */
+type ProcessState = {
+  engineRunning: boolean;
+  listReadAtMs: number | null | "now";
+  movesSeen?: readonly string[];
+};
 
 function registration(process: OrchestratorProcess, state: ProcessState) {
   const listReadAt =
@@ -163,13 +191,20 @@ function registration(process: OrchestratorProcess, state: ProcessState) {
       : state.listReadAtMs === "now"
         ? sql`now()`
         : sql`to_timestamp(${state.listReadAtMs}::float8 / 1000)`;
+  const seen = state.listReadAtMs === "now" ? ["*"] : (state.movesSeen ?? []);
+  const movesSeen = seen.length
+    ? sql`array[${sql.join(
+        seen.map((key) => sql`${key}`),
+        sql`, `,
+      )}]::text[]`
+    : sql`'{}'::text[]`;
   return sql`insert into orchestrator_processes as p
-      (process_id, role, release, drain, engine_running, list_read_at, seen_at)
+      (process_id, role, release, drain, engine_running, list_read_at, moves_seen, seen_at)
     values (${process.processId}, ${process.role}, ${process.release}, ${process.drain},
-      ${state.engineRunning}, ${listReadAt}, now())
+      ${state.engineRunning}, ${listReadAt}, ${movesSeen}, now())
     on conflict (process_id) do update set role = excluded.role, release = excluded.release,
       drain = excluded.drain, engine_running = excluded.engine_running,
-      list_read_at = excluded.list_read_at, seen_at = now()`;
+      list_read_at = excluded.list_read_at, moves_seen = excluded.moves_seen, seen_at = now()`;
 }
 
 /** Rows unseen for a day (a process that died without deregistering). */
@@ -212,27 +247,35 @@ export async function deregisterOrchestratorProcess(
 /**
  * Whether `process` is the oldest live control process running the engine,
  * the one that reports deployment-wide gauges. Sticky: a newer process never
- * takes over from a live one, so no other process keeps a stale value. True
- * when the process is not registered yet (or before migration 1899).
+ * takes over from a live one. False while the process is not registered (its
+ * registration failed); true for every process before migration 1899.
  */
 export async function orchestratorProcessLeads(
   db: Database,
   process: OrchestratorProcess,
 ): Promise<boolean> {
-  const [row] = await rawRows<{ leads: boolean }>(
-    db,
-    sql`select not exists (select 1 from orchestrator_processes p, orchestrator_processes me
-        where me.process_id = ${process.processId}
-          and p.role = 'control' and p.engine_running and p.process_id <> me.process_id
-          and p.seen_at > now() - make_interval(secs => ${ORCHESTRATOR_PROCESS_LIVE_MS}::float8 / 1000)
-          and (p.started_at, p.process_id) < (me.started_at, me.process_id)) as leads`,
-  );
-  return row?.leads !== false;
+  try {
+    const [row] = await rawRows<{ leads: boolean }>(
+      db,
+      sql`select me.process_id is not null and not exists (select 1 from orchestrator_processes p
+          where p.role = 'control' and p.engine_running and p.process_id <> me.process_id
+            and p.seen_at > now() - make_interval(secs => ${ORCHESTRATOR_PROCESS_LIVE_MS}::float8 / 1000)
+            and (p.started_at, p.process_id) < (me.started_at, me.process_id)) as leads
+        from (select 1) one
+        left join orchestrator_processes me on me.process_id = ${process.processId}`,
+    );
+    return row?.leads === true;
+  } catch (error) {
+    if (nestedPostgresSqlState(error) !== "42P01") throw error;
+    return true;
+  }
 }
 
 export type OrchestratorProcessRow = OrchestratorProcess & {
   engineRunning: boolean;
   listReadAtMs: number | null;
+  /** The waiting moves its last list read contained ('*': all). */
+  movesSeen: string[];
   seenAgeMs: number;
 };
 
@@ -247,10 +290,11 @@ export async function listLiveOrchestratorProcesses(
     drain: string;
     engine_running: boolean;
     list_read_ms: number | null;
+    moves_seen: string[];
     seen_age_ms: number;
   }>(
     db,
-    sql`select process_id, role, release, drain, engine_running,
+    sql`select process_id, role, release, drain, engine_running, moves_seen,
         (extract(epoch from list_read_at) * 1000)::float8 as list_read_ms,
         (extract(epoch from now() - seen_at) * 1000)::float8 as seen_age_ms
       from orchestrator_processes
@@ -264,24 +308,21 @@ export async function listLiveOrchestratorProcesses(
     drain: row.drain,
     engineRunning: row.engine_running,
     listReadAtMs: row.list_read_ms === null ? null : Number(row.list_read_ms),
+    movesSeen: row.moves_seen,
     seenAgeMs: Number(row.seen_age_ms),
   }));
 }
 
 /**
- * Whether a live process acknowledged a move to Postgres requested at
- * `requestedAtMs`: its engine runs (peek fence and routing) and it read the
- * workspace list at least a second after the request (a read that started
- * while the request committed could miss it). The same rule as
- * acknowledgeOrchestratorWorkspaceMoves.
+ * Whether a live process acknowledged a waiting move to Postgres: its engine
+ * runs (peek fence and routing) and the last list it read contained the move
+ * (its `moveKey`). The same rule as acknowledgeOrchestratorWorkspaceMoves.
  */
 export function orchestratorProcessAcknowledged(
-  row: Pick<OrchestratorProcessRow, "engineRunning" | "listReadAtMs">,
-  requestedAtMs: number,
+  row: Pick<OrchestratorProcessRow, "engineRunning" | "movesSeen">,
+  key: string,
 ): boolean {
-  return (
-    row.engineRunning && row.listReadAtMs !== null && row.listReadAtMs >= requestedAtMs + 1_000
-  );
+  return row.engineRunning && (row.movesSeen.includes("*") || row.movesSeen.includes(key));
 }
 
 /**
@@ -297,8 +338,8 @@ export async function acknowledgeOrchestratorWorkspaceMoves(db: Database): Promi
       where o.engine = 'postgres' and o.effective_at = 'infinity'
         and not exists (select 1 from orchestrator_processes p
           where p.seen_at > now() - make_interval(secs => ${ORCHESTRATOR_PROCESS_LIVE_MS}::float8 / 1000)
-            and (not p.engine_running or p.list_read_at is null
-              or p.list_read_at < o.requested_at + interval '1 second'))
+            and not (p.engine_running
+              and ('*' = any(p.moves_seen) or ${moveKey("o.")} = any(p.moves_seen))))
       returning workspace_id::text as workspace_id`,
   );
   return rows.map((row) => row.workspace_id);
@@ -429,14 +470,15 @@ export async function orchestratorWorkspaceWork(
     if (error instanceof WorkspaceNotFoundError) return [{ n: 0 }];
     throw error;
   });
-  const ofWorkspace = sql`data->'input'->>'workspaceId' = ${workspaceId}`;
   const jobs = await orchestratorJobTableCount(
     db,
-    sql`state in ('created', 'retry', 'active') and ${ofWorkspace}`,
+    orchestratorWorkspaceLiveJobs(workspaceId, ["created", "retry", "active"]),
   );
+  // Jobs parked while handed to Temporal (start_after 'infinity') count as jobs only.
   const delayed = await orchestratorJobTableCount(
     db,
-    sql`state in ('created', 'retry') and start_after > now() and ${ofWorkspace}`,
+    sql`${orchestratorWorkspaceLiveJobs(workspaceId, ["created", "retry"])}
+      and start_after > now() and start_after < 'infinity'`,
     { oldestColumn: "start_after" },
   );
   return {
@@ -457,18 +499,48 @@ export type OrchestratorDelayedWorkflowStart = {
   workflowType: string;
   workflowId: string;
   input: unknown;
+  lane: OrchestratorWorkflowEntry["lane"];
   delayMs: number;
 };
+
+/**
+ * A job handed to Temporal is parked until its Temporal start is confirmed:
+ * still 'created' (so the workspace's move cannot settle) but with
+ * start_after 'infinity', so no lane fetches it, and its original start in
+ * `output`. Its later pass re-drives the start.
+ */
+const HANDED = sql.raw("'handedToTemporal'");
+
+/**
+ * Live jobs (pg-boss's job_i14: name, state, blocked, start_after) of the
+ * workspace on the engine's queues, so the read never touches retained
+ * history. `states` must be live states.
+ */
+export const orchestratorWorkspaceLiveJobs = (
+  workspaceId: string,
+  states: readonly ("created" | "retry" | "active")[],
+) =>
+  sql`name in (${sql.join(
+    ORCHESTRATOR_JOB_QUEUE_NAMES.map((name) => sql`${name}`),
+    sql`, `,
+  )}) and state in (${sql.join(
+    states.map((state) => sql`${state}`),
+    sql`, `,
+  )}) and data->'input'->>'workspaceId' = ${workspaceId}`;
 
 /**
  * On a move back to Temporal (§3.1), hand the workspace's delayed workflow
  * starts to `start` (Temporal, with the remaining delay) instead of keeping
  * the move open until they run: jobs at their workflow's first step, never
- * attempted and due more than `minDelayMs` from now. One transaction locks
- * them (a lane cannot fetch them meanwhile), starts each and cancels them, so
- * a failed start leaves them on Postgres. Delayed later steps of a running
- * workflow stay: a workflow never splits across engines. Returns how many
- * moved.
+ * attempted and due more than `minDelayMs` from now. Delayed later steps of
+ * a running workflow stay: a workflow never splits across engines.
+ *
+ * One job at a time and no statement spans a Temporal call: park the job
+ * (HANDED), start it, then cancel it. A job whose start fails stays parked,
+ * is reported through `failed` and started again by a later pass (`start`
+ * must treat an existing workflow id as started); the other jobs go on.
+ * With `newStarts` false only parked jobs are re-driven (a workspace that
+ * moved to Postgres again). Returns how many moved and how many failed.
  */
 export async function handOverDelayedOrchestratorWorkflowStarts(
   db: Database,
@@ -476,49 +548,62 @@ export async function handOverDelayedOrchestratorWorkflowStarts(
     workspaceId: string;
     workflows: OrchestratorWorkflowCatalogue;
     start: (job: OrchestratorDelayedWorkflowStart) => Promise<void>;
+    failed?: (job: OrchestratorDelayedWorkflowStart, error: unknown) => void;
+    newStarts?: boolean;
     minDelayMs?: number;
   },
-): Promise<number> {
+): Promise<{ moved: number; failed: number }> {
   const minDelayMs = input.minDelayMs ?? 60_000;
-  return await db.transaction(async (tx) => {
-    const rows = await orchestratorJobRows<{
-      id: string;
-      data: OrchestratorJobData;
-      delay_ms: number;
-    }>(
-      tx,
-      (table) => sql`select id::text as id, data,
-          (extract(epoch from (start_after - now())) * 1000)::float8 as delay_ms
-        from ${table}
-        where state = 'created' and retry_count = 0
-          and start_after > now() + ${minDelayMs} * interval '1 millisecond'
-          and data->'input'->>'workspaceId' = ${input.workspaceId}
-        order by start_after limit 100
-        for update skip locked`,
-    );
-    const starts = rows.filter(
-      (row) => input.workflows[row.data.workflowType]?.firstStep === row.data.step,
-    );
-    for (const row of starts) {
-      await input.start({
-        workflowType: row.data.workflowType,
-        workflowId: row.data.workflowId,
-        input: row.data.input,
-        delayMs: Math.max(0, Number(row.delay_ms)),
-      });
+  const fresh =
+    input.newStarts === false
+      ? sql`false`
+      : sql`(retry_count = 0 and start_after < 'infinity'
+          and start_after > now() + ${minDelayMs} * interval '1 millisecond')`;
+  const rows = await orchestratorJobRows<{ id: string; name: string; data: OrchestratorJobData }>(
+    db,
+    (table) => sql`select id::text as id, name, data from ${table}
+      where ${orchestratorWorkspaceLiveJobs(input.workspaceId, ["created"])}
+        and (${fresh} or (start_after = 'infinity' and output ? ${HANDED}))
+      order by start_after limit 100`,
+  );
+  const result = { moved: 0, failed: 0 };
+  for (const row of rows) {
+    const entry = input.workflows[row.data.workflowType];
+    if (entry?.firstStep !== row.data.step) continue;
+    const job = {
+      workflowType: row.data.workflowType,
+      workflowId: row.data.workflowId,
+      input: row.data.input,
+      lane: entry.lane,
+      delayMs: 0,
+    };
+    const one = sql`name = ${row.name} and id = ${row.id}::uuid and state = 'created'`;
+    try {
+      // Park it (or find it parked): the start it had, as epoch ms.
+      const [parked] = await orchestratorJobRows<{ delay_ms: number }>(
+        db,
+        (table) => sql`update ${table} set start_after = 'infinity',
+            output = case when start_after = 'infinity' then output
+              else jsonb_build_object(${HANDED}, (extract(epoch from start_after) * 1000)::float8) end
+          where ${one} and (${fresh} or (start_after = 'infinity' and output ? ${HANDED}))
+          returning ((output->>${HANDED})::float8 - extract(epoch from now()) * 1000)::float8
+            as delay_ms`,
+      );
+      if (!parked) continue;
+      job.delayMs = Math.max(0, Number(parked.delay_ms));
+      await input.start(job);
+      await orchestratorJobRows(
+        db,
+        (table) => sql`update ${table} set state = 'cancelled', completed_on = now()
+          where ${one} and start_after = 'infinity' returning id`,
+      );
+      result.moved += 1;
+    } catch (error) {
+      result.failed += 1;
+      input.failed?.(job, error);
     }
-    if (starts.length === 0) return 0;
-    const ids = sql.join(
-      starts.map((row) => sql`${row.id}::uuid`),
-      sql`, `,
-    );
-    await orchestratorJobRows(
-      tx,
-      (table) => sql`update ${table} set state = 'cancelled', completed_on = now()
-        where id in (${ids}) and state = 'created' returning id`,
-    );
-    return starts.length;
-  });
+  }
+  return result;
 }
 
 /**
@@ -550,6 +635,11 @@ export type OrchestratorWorkspaceLoopCandidate = {
   createdAt: string;
   /** Already asked to hand over (its Temporal run has not closed yet). */
   handoverRequested: boolean;
+  /**
+   * Changes whenever the session or a Temporal run of it shows activity (the
+   * session row's update time and the fence's last Temporal peek).
+   */
+  activity: string;
 };
 
 /**
@@ -577,12 +667,14 @@ export async function listOrchestratorWorkspaceLoopCandidates(
       workflow_id: string;
       created_at: string;
       handover_requested: boolean;
+      activity: string;
     }>(
       scoped,
       sql`select s.id::text as session_id, s.account_id::text as account_id,
         coalesce(s.temporal_workflow_id, 'session-' || s.id::text) as workflow_id,
         s.created_at::text as created_at,
-        o.handover_requested_at is not null as handover_requested
+        o.handover_requested_at is not null as handover_requested,
+        s.updated_at::text || '/' || coalesce(o.temporal_seen_at::text, '') as activity
       from sessions s
       left join orchestrator_sessions o on o.session_id = s.id
       where s.workspace_id = ${input.workspaceId}::uuid ${before}
@@ -602,14 +694,21 @@ export async function listOrchestratorWorkspaceLoopCandidates(
     workflowId: row.workflow_id,
     createdAt: row.created_at,
     handoverRequested: row.handover_requested === true,
+    activity: row.activity,
   }));
 }
 
 /**
  * Run `work` only if no other process sweeps the task queue now (a
  * transaction-scoped advisory lock held while it runs on the pool); null
- * when another process holds it.
+ * when another process holds it. The lock's transaction sits idle while
+ * `work` runs, so the server ends it after ORCHESTRATOR_SWEEPER_IDLE_MS: a
+ * process cut off mid-sweep cannot hold the lock beyond that (a sweep that
+ * outlives it may overlap the next one, which is safe: every move it makes
+ * is a compare-and-set).
  */
+export const ORCHESTRATOR_SWEEPER_IDLE_MS = 2 * 60_000;
+
 export async function asOrchestratorMigrationSweeper<T>(
   db: Database,
   taskQueue: string,
@@ -617,6 +716,9 @@ export async function asOrchestratorMigrationSweeper<T>(
 ): Promise<T | null> {
   let result: T | null = null;
   await db.transaction(async (tx) => {
+    await tx.execute(
+      sql.raw(`set local idle_in_transaction_session_timeout = ${ORCHESTRATOR_SWEEPER_IDLE_MS}`),
+    );
     const [row] = await rawRows<{ elected: boolean }>(
       tx,
       sql`select pg_try_advisory_xact_lock(hashtext('opengeni_orchestrator_migration_sweep'),

@@ -18,9 +18,10 @@
 --
 -- Like orchestrator_cutover_marker it is content-free, deployment-wide
 -- coordination state that every process reads, so its policy admits every
--- row to the runtime role. The runtime only settles (UPDATE) and forgets
--- (DELETE) moves; starting one (INSERT) is the operator's, on the maintenance
--- connection. Rolling: a new table that the previous release never reads, and
+-- row to the runtime role. The runtime only makes moves effective and settles
+-- them (UPDATE of state, effective_at, settled_at and updated_at) and forgets
+-- them (DELETE); starting one (INSERT, or changing engine or requested_at) is
+-- the operator's, on the maintenance connection. Rolling: a new table that the previous release never reads, and
 -- with an empty table no binary does anything new.
 SET LOCAL lock_timeout = '5s';
 SET LOCAL statement_timeout = '1min';
@@ -57,7 +58,10 @@ BEGIN
     -- Older databases can still have default grants for newly created tables.
     EXECUTE format('REVOKE ALL ON TABLE orchestrator_workspace_engines FROM %I', application_role);
     EXECUTE format(
-      'GRANT SELECT, UPDATE, DELETE ON TABLE orchestrator_workspace_engines TO %I',
+      'GRANT SELECT, DELETE ON TABLE orchestrator_workspace_engines TO %I',
+      application_role);
+    EXECUTE format(
+      'GRANT UPDATE (state, effective_at, settled_at, updated_at) ON TABLE orchestrator_workspace_engines TO %I',
       application_role);
   END LOOP;
 END

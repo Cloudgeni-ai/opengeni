@@ -1215,12 +1215,15 @@ Temporal remains the default everywhere; nothing changes until you set:
 | `OPENGENI_ORCHESTRATOR_DRAIN` | `orchestrator.drain` | `auto`, `true`, `false` | `auto` |
 | `OPENGENI_ORCHESTRATOR_TURN_LEASE_MS` | (environment) | 15000–600000 | 60000 |
 | `OPENGENI_ORCHESTRATOR_MAX_SESSION_LOOPS` | (environment) | 1–10000 | 512 |
+| `OPENGENI_ORCHESTRATOR_CONTROL_POOL_MAX` | (environment) | 1–100 | 10 |
+| `OPENGENI_ORCHESTRATOR_TURN_POOL_MAX` | (environment) | 1–100 | 3 |
 
 With the defaults, the only new work a worker or API process does is one
 statement at startup and every 30 s that checks the one-row
 `orchestrator_cutover_marker` table and the per-workspace list
 `orchestrator_workspace_engines`; while both are empty everything runs
-exactly as before. If the marker appears (another process ran the Postgres
+exactly as before. It also records the process in `orchestrator_processes`
+(one row per process, updated every 30 s, removed on shutdown). If the marker appears (another process ran the Postgres
 engine on this database), the process starts the Postgres engine in place to
 fence and drain it: its session engine, and on workers its job lanes and the
 user schedule tick. A workspace on the list starts the same engine for that
@@ -1233,7 +1236,11 @@ and recovered. `OPENGENI_ORCHESTRATOR_MAX_SESSION_LOOPS` caps the session loops
 one control worker runs at once; a loop whose turn is running gives its slot
 back, so it does not cap running turns. When
 `opengeni_orchestrator_due_sessions` or `opengeni_orchestrator_oldest_due_seconds`
-stays high, add control workers or raise the cap. An API running the Postgres
+stays high, add control workers or raise the cap.
+`OPENGENI_ORCHESTRATOR_CONTROL_POOL_MAX` and `OPENGENI_ORCHESTRATOR_TURN_POOL_MAX`
+size the engine's own connection pool in a control and a turn worker (opened
+on demand, on top of the shared pool); each connection counts against
+`max_connections`. An API running the Postgres
 engine logs an error while sessions wait and no control worker runs it
 (`opengeni_orchestrator_coordinator_seen_seconds`).
 
@@ -1419,13 +1426,15 @@ Rolling the image back below the release that added the Postgres engine
 (after step 3) needs that first: a release before it runs nothing Postgres
 owns. Set `orchestrator.backend=temporal` with drain `auto`, wait until the
 check above reads 0, then roll the image back. That older release's
-`db:provision-roles` revokes the runtime role's grants on the five tables it
+`db:provision-roles` revokes the runtime role's grants on the seven tables it
 does not know (`orchestrator_sessions`, `orchestrator_turn_dispatches`,
 `orchestrator_cutover_marker`, `scheduled_task_orchestration`,
-`scheduled_task_orchestration_claims`). When you roll forward again, this
-release's pods report 503 on readiness until this release's
-`db:provision-roles` runs, which grants them again; run it with the
-migrations as usual.
+`scheduled_task_orchestration_claims`, `orchestrator_workspace_engines`,
+`orchestrator_processes`). When you roll forward again, this release's pods
+report 503 on readiness until this release's `db:provision-roles` runs,
+which grants them again; run it with the migrations as usual. Until then
+every process warns every 30 s that it cannot read the process registry and
+the workspace list.
 
 #### Postgres sizing and autovacuum
 
