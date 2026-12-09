@@ -16,7 +16,11 @@ import { createRoot } from "react-dom/client";
 import { storedFileAttachment } from "../src/components/attachment-chips";
 import { useDraftAttachments } from "../src/app/components/Composer";
 import { OpenGeniProvider } from "../src";
-import { sessionUploadScopeCurrent, useFileAttachments } from "../src/hooks/use-file-attachments";
+import {
+  sessionUploadScopeCurrent,
+  useFileAttachments,
+  usePasteChips,
+} from "../src/hooks/use-file-attachments";
 import { forgetSignedOutBrowserData } from "../src/sign-out-browser-data";
 import { fakeClient, WORKSPACE_ID } from "./fake-client";
 import { flush, registerDom, renderHook } from "./render-hook";
@@ -24,14 +28,17 @@ import { flush, registerDom, renderHook } from "./render-hook";
 registerDom();
 
 describe("sessionUploadScopeCurrent", () => {
-  const read = { session: { id: "chat-a", lastSequence: 10 }, readRevision: 1 };
+  const read = { session: { id: "chat-a", lastSequence: 10 }, ownReadRevision: 1 };
   test("only this visit's own read of the chat counts", () => {
     expect(sessionUploadScopeCurrent("chat-a", read, [])).toBe(true);
-    // A copy kept from an earlier visit (no read yet on this one).
-    expect(sessionUploadScopeCurrent("chat-a", { ...read, readRevision: 0 }, [])).toBe(false);
+    // A copy kept from an earlier visit, or a read started on hover before
+    // the open (no read of this visit's own yet).
+    expect(sessionUploadScopeCurrent("chat-a", { ...read, ownReadRevision: 0 }, [])).toBe(false);
     // Another chat's detail, still showing after an in-place switch.
     expect(sessionUploadScopeCurrent("chat-b", read, [])).toBe(false);
-    expect(sessionUploadScopeCurrent("chat-a", { session: null, readRevision: 1 }, [])).toBe(false);
+    expect(sessionUploadScopeCurrent("chat-a", { session: null, ownReadRevision: 1 }, [])).toBe(
+      false,
+    );
     expect(sessionUploadScopeCurrent(null, read, [])).toBe(false);
   });
 
@@ -42,6 +49,26 @@ describe("sessionUploadScopeCurrent", () => {
     expect(
       sessionUploadScopeCurrent("chat-a", read, [{ type: "user.message", sequence: 12 }]),
     ).toBe(true);
+  });
+});
+
+describe("usePasteChips", () => {
+  test("a long paste stays text until who can see the chat is known", async () => {
+    const client = fakeClient({});
+    const hook = await renderHook(
+      ({ known }: { known: boolean }) => {
+        const files = useFileAttachments({ client, workspaceId: WORKSPACE_ID });
+        return { files, composer: usePasteChips(files, known) };
+      },
+      { known: false },
+    );
+    expect(hook.result.current.files.pastedTextFile).toBeDefined();
+    expect(hook.result.current.composer.pastedTextFile).toBeUndefined();
+    expect(hook.result.current.composer.addFiles).toBe(hook.result.current.files.addFiles);
+
+    await hook.rerender({ known: true });
+    expect(hook.result.current.composer).toBe(hook.result.current.files);
+    await hook.unmount();
   });
 });
 

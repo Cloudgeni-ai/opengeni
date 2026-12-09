@@ -122,7 +122,7 @@ import {
 } from "../../session-status-model";
 import { useSessionSecrets } from "../../hooks/use-vaults";
 import { useQueuedPromptRecall } from "../../hooks/use-queued-prompt-recall";
-import { sessionUploadScopeCurrent } from "../../hooks/use-file-attachments";
+import { sessionUploadScopeCurrent, usePasteChips } from "../../hooks/use-file-attachments";
 import type { WorkspaceTab } from "../../components/workspace-dock";
 import { initialWorkspaceTab, WORKBENCH_TAB_CHANGES } from "../../components/sandbox-workspace";
 import {
@@ -643,6 +643,7 @@ export function SessionRoute({
     session: fetchedSession,
     error: loadError,
     readRevision: sessionReadRevision,
+    ownReadRevision: sessionOwnReadRevision,
     readGeneration: sessionReadGeneration,
     refresh: refreshSession,
   } = useSession(sessionId, {
@@ -1805,7 +1806,7 @@ export function SessionRoute({
       historyReady={dockHistoryReady}
       pasteScopeCurrent={sessionUploadScopeCurrent(
         sessionId,
-        { session: fetchedSession, readRevision: sessionReadRevision },
+        { session: fetchedSession, ownReadRevision: sessionOwnReadRevision },
         events,
       )}
       historyReloadFailed={hasObservedHistory && events.length === 0 && !!streamError}
@@ -3129,10 +3130,7 @@ function SessionChatPane(props: {
     // A paste still uploading when the person opens another chat comes back here.
     draftKey: props.session.id,
   });
-  const composerAttachments = useMemo(
-    () => (props.pasteScopeCurrent ? attachments : { ...attachments, pastedTextFile: undefined }),
-    [attachments, props.pasteScopeCurrent],
-  );
+  const composerAttachments = usePasteChips(attachments, props.pasteScopeCurrent);
   const repositories = useFollowUpRepositories(props.session, props.onConnectGitHubApp);
   const firstPartyToolOptions = firstPartySessionToolOptionsFor(
     clientFirstPartyMcpToolPolicy(context.clientConfig).allowed,

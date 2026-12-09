@@ -1,6 +1,6 @@
 import type { ChatClient } from "@opengeni/sdk";
 import type { AppShotCapture, FileAsset, FileResourceRef } from "@opengeni/sdk";
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   useEmbeddedFileAttachments,
   type EmbeddedFileAttachmentClientOverride,
@@ -166,18 +166,34 @@ export function uploadScopeForSession(
 let fallbackAttachmentId = 0;
 
 /**
+ * `files` for a composer, where a long paste becomes a file only when
+ * `pasteChips` is true (who can see the chat is known). Otherwise the paste
+ * goes into the box as text, as it always did.
+ */
+export function usePasteChips(
+  files: UseFileAttachmentsResult,
+  pasteChips: boolean,
+): UseFileAttachmentsResult {
+  return useMemo(
+    () => (pasteChips ? files : { ...files, pastedTextFile: undefined }),
+    [files, pasteChips],
+  );
+}
+
+/**
  * Whether a chat's upload scope can be trusted for an upload nobody asked for
- * (a long paste becoming a file): its detail is this visit's own read of that
- * chat, not a copy kept from an earlier visit, and no visibility change has
- * happened since that read. Until then a long paste stays text.
+ * (a long paste becoming a file): its detail is a read this visit started
+ * itself, not a copy kept from an earlier visit or a read started on hover
+ * before the open, and no visibility change has happened since that read.
+ * Until then a long paste stays text.
  */
 export function sessionUploadScopeCurrent(
   sessionId: string | null | undefined,
-  detail: { session: { id: string; lastSequence: number } | null; readRevision: number },
+  detail: { session: { id: string; lastSequence: number } | null; ownReadRevision: number },
   events: readonly { type: string; sequence: number }[] | undefined,
 ): boolean {
   const session = detail.session;
-  if (!sessionId || !session || session.id !== sessionId || detail.readRevision === 0) {
+  if (!sessionId || !session || session.id !== sessionId || detail.ownReadRevision === 0) {
     return false;
   }
   return !(events ?? []).some(

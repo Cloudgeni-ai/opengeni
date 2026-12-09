@@ -184,11 +184,16 @@ export function readFreshSessionDetail(
   client: SessionDetailSource,
   workspaceId: string,
   sessionId: string,
-  options: Omit<GetSessionOptions, "fresh"> & { opening?: boolean } = {},
+  options: Omit<GetSessionOptions, "fresh"> & {
+    opening?: boolean;
+    /** Called when the read takes one started ahead of the open (on hover). */
+    onAdoptedPrefetch?: () => void;
+  } = {},
 ): Promise<Session> {
-  const { opening, ...readOptions } = options;
+  const { opening, onAdoptedPrefetch, ...readOptions } = options;
   const readNow = () => client.getSession(workspaceId, sessionId, { ...readOptions, fresh: true });
   const ahead = opening ? takePrefetchedSessionDetail(client, workspaceId, sessionId) : null;
+  if (ahead) onAdoptedPrefetch?.();
   const promise = ahead ? adoptPrefetchedDetail(ahead, readOptions, readNow) : readNow();
   const read: DetailRead = { promise, ordinal: ++lastOrdinal };
   let scoped = reads.get(client);

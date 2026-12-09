@@ -162,11 +162,46 @@ describe("session detail read ahead", () => {
     );
     try {
       await flush(10);
-      expect(hook.result.current.session?.lastSequence).toBe(1);
-      expect(reads()).toBe(1);
-      expect(starts).toEqual([101]);
-      await actRun(async () => await hook.result.current.refresh());
+      // The read ahead (started at 101) draws the chat; one read of the
+      // open's own confirms it in the background, and only that one may
+      // decide uploads.
+      expect(starts).toEqual([101, 102]);
+      expect(hook.result.current.session?.lastSequence).toBe(2);
       expect(reads()).toBe(2);
+      expect(hook.result.current.readRevision).toBeGreaterThan(0);
+      expect(hook.result.current.ownReadRevision).toBeGreaterThan(0);
+      await actRun(async () => await hook.result.current.refresh());
+      expect(reads()).toBe(3);
+    } finally {
+      await hook.unmount();
+    }
+  });
+
+  test("a read taken from the read ahead is not the open's own", async () => {
+    let finishConfirm!: (value: Session) => void;
+    let calls = 0;
+    const client = fakeClient({
+      getSession: (async () => {
+        calls += 1;
+        if (calls === 1) return session(1);
+        return await new Promise<Session>((resolve) => {
+          finishConfirm = resolve;
+        });
+      }) as never,
+    });
+    prefetchSessionDetail(client, WORKSPACE_ID, SESSION_ID);
+    const hook = await renderHook(
+      () => useSession(SESSION_ID, { client, workspaceId: WORKSPACE_ID, events: [] }),
+      undefined,
+    );
+    try {
+      await flush(10);
+      expect(hook.result.current.session?.lastSequence).toBe(1);
+      expect(hook.result.current.ownReadRevision).toBe(0);
+      await actRun(async () => finishConfirm(session(2)));
+      await flush(10);
+      expect(hook.result.current.session?.lastSequence).toBe(2);
+      expect(hook.result.current.ownReadRevision).toBeGreaterThan(0);
     } finally {
       await hook.unmount();
     }

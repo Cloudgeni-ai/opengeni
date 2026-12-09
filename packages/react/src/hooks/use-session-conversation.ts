@@ -18,6 +18,7 @@ import {
   sessionUploadScopeCurrent,
   uploadScopeForSession,
   useFileAttachments,
+  usePasteChips,
 } from "./use-file-attachments";
 import { useHumanInputRequests } from "./use-human-input";
 import { useSession } from "./use-session";
@@ -118,11 +119,9 @@ export function useSessionConversation(
   });
   // A long paste becomes a file only once this visit has read who can see the
   // chat, so a private chat's paste is never stored for the whole workspace.
-  // Until then it goes into the box as text, as it always did.
-  const pasteScopeCurrent = sessionUploadScopeCurrent(sessionId, detail, feed.events);
-  const composerFiles = useMemo(
-    () => (pasteScopeCurrent ? files : { ...files, pastedTextFile: undefined }),
-    [files, pasteScopeCurrent],
+  const composerFiles = usePasteChips(
+    files,
+    sessionUploadScopeCurrent(sessionId, detail, feed.events),
   );
   const clearFiles = files.clear;
   const attachmentSession = useRef(sessionId);
