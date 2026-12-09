@@ -149,7 +149,7 @@ export class Cluster {
       OPENGENI_DATABASE_URL: this.databaseUrlFor(process),
       OPENGENI_NATS_URL: services.natsUrl,
       OPENGENI_TEMPORAL_TASK_QUEUE: this.config.taskQueue,
-      OPENGENI_TEMPORAL_NAMESPACE: "default",
+      OPENGENI_TEMPORAL_NAMESPACE: services.temporalNamespace,
       OPENGENI_ORCHESTRATOR: process.primary,
       OPENGENI_ORCHESTRATOR_TURN_LEASE_MS: String(this.config.turnLeaseMs),
       OPENGENI_PRODUCT_ACCESS_MODE: "local",
