@@ -3,21 +3,56 @@
 // the "+" menu, the setup row, the model picker, the privacy button and the
 // voice button. Nothing is sent.
 // Open: http://127.0.0.1:3000/dev/home-composer?state=empty&theme=dark
-//   state = empty | typing | long | plus | more | connectors | privacy | voice | running
+//   state = empty | typing | long | plus | repos | connectors | search | runs-on | more
+//           | capabilities | secrets | usage-limit | settings | privacy | voice | running | chat
 //   theme = dark | light
 //   lines = 5 | 9   (the message box's line cap; 9 is today's height)
 import { ChatComposer, MessageTimeline, type ComposerState } from "@opengeni/react";
 import { NewChatLayout } from "@opengeni/react/app/components/new-chat-layout";
+import { AppContext, useAppContext, type AppContextValue } from "@opengeni/react/app/app-context";
 import { ComposerMobilePlus } from "@opengeni/react/app/components/composer-mobile-plus";
+import type { Panel } from "@opengeni/react/app/components/composer-mobile-plus-panel";
+import { RepositoryContextMenuBody } from "@opengeni/react/app/components/repository-picker";
+import {
+  SessionSecretsMenuBody,
+  sessionSecretsSummary,
+} from "@opengeni/react/app/components/secrets/session-secrets-panel";
+import {
+  RunsOnMenuBody,
+  UsageLimitMenuBody,
+  runsOnSummary,
+  type RunsOnChoices,
+} from "@opengeni/react/app/components/session/new-session-settings-menu";
+import { SessionTenancyControl } from "@opengeni/react/app/components/session/session-tenancy-control";
+import {
+  capabilityAvailability,
+  draftFromRequest,
+  type AgentCapabilityDraft,
+} from "@opengeni/react/app/lib/agent-capabilities";
+import { emptySessionDraft } from "@opengeni/react/app/lib/session-create";
+import { sessionTenancyOperationController } from "@opengeni/react/app/lib/session-tenancy-operation-controller";
+import {
+  NO_SESSION_USAGE_LIMIT,
+  sessionUsageLimitDraftSummary,
+  type SessionUsageLimitDraft,
+} from "@opengeni/react/app/lib/session-usage-limit";
+import { StatusDot } from "@opengeni/react/ui/status-dot";
 import { ModelPicker } from "@opengeni/react/app/components/pickers";
 import { ComposerPrivacyButton } from "@opengeni/react/app/components/session/composer-privacy-button";
 import { SessionSetupStrip } from "@opengeni/react/app/components/session/new-session-setup-strip";
-import type { IntelligenceEffort } from "@opengeni/react/app/lib/session-tools";
+import {
+  groupRepositories,
+  type IntelligenceEffort,
+  type McpServerOption,
+} from "@opengeni/react/app/lib/session-tools";
 import { RealtimeVoiceControl, type RealtimeModelOption } from "@opengeni/react/realtime";
-import { DropdownMenuItem } from "@opengeni/react/ui/dropdown-menu";
 import { labScenarios } from "@opengeni/react/testing";
-import type { ClientVoiceInputConfig } from "@opengeni/sdk";
-import { BoxIcon, LaptopIcon } from "lucide-react";
+import type {
+  AgentLearningOverrides,
+  ClientVoiceInputConfig,
+  GitHubRepository,
+  VaultPolicy,
+} from "@opengeni/sdk";
 import { useEffect, useMemo, useState, type CSSProperties } from "react";
 
 import {
@@ -29,29 +64,48 @@ import {
   idleComposer,
 } from "@/dev/composer-chrome-fixtures";
 import { previewAttachments, usePreviewTheme } from "@/routes/composer-stack/preview-fixtures";
+import driveLogo from "@/assets/integration-logos/google-drive.png";
+import slackLogo from "@/assets/integration-logos/slack.png";
 
-type HomePreviewState =
-  | "empty"
-  | "typing"
-  | "long"
-  | "plus"
-  | "more"
-  | "connectors"
-  | "privacy"
-  | "voice"
-  | "running";
+import linearLogo from "../../../../../data/catalog/logos/linear-app-4b4a9f349c60.png";
+import notionLogo from "../../../../../data/catalog/logos/notion-com-3b56ae2f8166.png";
+import posthogLogo from "../../../../../data/catalog/logos/posthog-com-bc08ccdbe582.jpg";
+import sentryLogo from "../../../../../data/catalog/logos/sentry-io-2bcd2164011c.svg";
 
-const STATES: readonly HomePreviewState[] = [
+const STATES = [
   "empty",
   "typing",
   "long",
   "plus",
-  "more",
+  "repos",
   "connectors",
+  "search",
+  "runs-on",
+  "more",
+  "capabilities",
+  "secrets",
+  "usage-limit",
+  "settings",
   "privacy",
   "voice",
   "running",
-];
+  "chat",
+] as const;
+type HomePreviewState = (typeof STATES)[number];
+
+/** Which "+" level each menu state opens. */
+const PLUS_PANEL: Partial<Record<HomePreviewState, Panel>> = {
+  plus: "root",
+  repos: "repos",
+  connectors: "tools",
+  search: "tools",
+  "runs-on": "runs-on",
+  more: "more",
+  capabilities: "capabilities",
+  secrets: "secrets",
+  "usage-limit": "usage-limit",
+  settings: "settings",
+};
 
 const ONE_LINE = "Summarize what changed in the billing service this week";
 const LONG_TEXT = [
@@ -68,23 +122,61 @@ const LONG_TEXT = [
   "Link the dashboards you used at the end.",
 ].join("\n");
 
-const CONNECTORS = [
-  { id: "github", name: "GitHub" },
-  { id: "linear", name: "Linear" },
-  { id: "slack", name: "Slack" },
-  { id: "gmail", name: "Gmail" },
-  { id: "google-drive", name: "Google Drive" },
-  { id: "posthog", name: "PostHog" },
+const CONNECTORS: McpServerOption[] = [
+  { id: "github", name: "GitHub", logoSrc: "/capability-logos/github.svg" },
+  { id: "linear", name: "Linear", logoSrc: linearLogo },
+  { id: "slack", name: "Slack", logoSrc: slackLogo },
+  { id: "gmail", name: "Gmail", logoSrc: "/capability-logos/gmail.ico" },
+  { id: "google-drive", name: "Google Drive", logoSrc: driveLogo },
+  { id: "notion", name: "Notion", logoSrc: notionLogo },
+  { id: "posthog", name: "PostHog", logoSrc: posthogLogo },
+  { id: "sentry", name: "Sentry", logoSrc: sentryLogo, connectionStatus: "connect" },
 ];
 
-/** Sample rows in Home's Recent sessions markup (the phone shows chats above the composer). */
+const REPOSITORIES: GitHubRepository[] = ["web-app", "billing-service", "mobile", "infra"].map(
+  (name, index) => ({
+    id: 100 + index,
+    installationId: 1,
+    fullName: `acme/${name}`,
+    name,
+    private: true,
+    htmlUrl: `https://github.com/acme/${name}`,
+    cloneUrl: `https://github.com/acme/${name}.git`,
+    defaultBranch: "main",
+    accountLogin: "acme",
+    accountType: "Organization",
+  }),
+);
+
+const MACHINES = [
+  {
+    sandboxId: "sandbox-mac",
+    name: "Bendik's MacBook",
+    state: "online",
+    os: "macos",
+    arch: "arm64",
+  },
+  { sandboxId: "sandbox-build", name: "build-01", state: "online", os: "linux", arch: "x86_64" },
+] as never[];
+const RIGS = [
+  { id: "rig-node", name: "Node 22", scope: "workspace" },
+  { id: "rig-python", name: "Python 3.13", scope: "workspace" },
+] as never[];
+
+const VAULTS = [
+  { id: "vault-shared", name: "Shared", selected: true, selectable: true },
+  { id: "vault-mine", name: "Personal", selected: true, selectable: true },
+  { id: "vault-ops", name: "Operations", selected: false, selectable: true },
+] as never[];
+
+/** Sample rows in Home's Recent sessions markup (RecentSessionRow: status, title, model, time). */
 const SAMPLE_CHATS = [
-  ["Fix checkout tests after currency change", "2m"],
-  ["Weekly product analytics summary", "1h"],
-  ["Draft reply to Nordic Bank security review", "3h"],
-  ["Plan the onboarding email sequence", "Yesterday"],
-  ["Compare voice models for support calls", "Yesterday"],
-  ["Clean up staging test accounts", "Mon"],
+  ["Fix checkout tests after currency change", "Opus 5.5 · acme/web-app", "2m", "running"],
+  ["Weekly product analytics summary", "Opus 5.5", "1h", "idle"],
+  ["Draft reply to Nordic Bank security review", "GPT-6", "3h", "idle"],
+  ["Plan the onboarding email sequence", "Opus 5.5", "Yesterday", "waiting"],
+  ["Compare voice models for support calls", "Sonnet 5", "Yesterday", "idle"],
+  ["Clean up staging test accounts", "Opus 5.5 · acme/infra", "Mon", "idle"],
 ] as const;
 
 function SampleChats() {
@@ -94,10 +186,22 @@ function SampleChats() {
         Recent sessions
       </h2>
       <ul className="flex min-w-0 flex-col divide-y divide-border/60">
-        {SAMPLE_CHATS.map(([title, time]) => (
-          <li key={title} className="flex min-h-11 min-w-0 items-center gap-3 px-0.5 py-2">
-            <span className="min-w-0 flex-1 truncate text-sm text-fg">{title}</span>
-            <span className="shrink-0 text-xs text-fg-subtle">{time}</span>
+        {SAMPLE_CHATS.map(([title, meta, time, status]) => (
+          <li key={title} className="min-w-0">
+            <a
+              href="#chat"
+              className="group flex items-center gap-3 rounded-md px-1 py-2.5 transition-colors hover:bg-hover"
+            >
+              <StatusDot
+                tone={status === "running" ? "running" : status === "waiting" ? "waiting" : "idle"}
+                pulse={status === "running"}
+              />
+              <span className="min-w-0 flex-1">
+                <span className="block truncate text-sm text-fg">{title}</span>
+                <span className="mt-0.5 block truncate text-2xs text-fg-subtle">{meta}</span>
+              </span>
+              <span className="shrink-0 text-2xs tabular-nums text-fg-subtle">{time}</span>
+            </a>
           </li>
         ))}
       </ul>
@@ -139,22 +243,6 @@ const fixtureClient = {
   },
 };
 
-/** A sample Runs on menu: the real one needs the workspace's machines and rigs. */
-function sampleRunsOnMenu(close: () => void) {
-  return (
-    <>
-      <DropdownMenuItem onSelect={close}>
-        <BoxIcon />
-        Sandbox
-      </DropdownMenuItem>
-      <DropdownMenuItem onSelect={close}>
-        <LaptopIcon />
-        This computer
-      </DropdownMenuItem>
-    </>
-  );
-}
-
 function previewState(): HomePreviewState {
   const value = new URLSearchParams(window.location.search).get("state");
   return (STATES as readonly string[]).includes(value ?? "")
@@ -162,21 +250,59 @@ function previewState(): HomePreviewState {
     : "empty";
 }
 
+/** A stand-in client for the few drill-ins that read settings (Chat settings). */
+function previewContext(): AppContextValue {
+  const client = new Proxy(
+    {
+      getAgentLearningSettings: async () => ({
+        ownerKey: "preview",
+        contextKey: "preview",
+        version: 1,
+        settings: {},
+      }),
+    } as Record<string, unknown>,
+    {
+      get: (target, key) =>
+        typeof key === "string" && !(key in target) ? async () => ({}) : target[key as string],
+    },
+  );
+  return {
+    client,
+    authSession: null,
+    clientConfig: {},
+    workspaces: [],
+    accessContext: { subjectId: "user:preview", accountGrants: [], workspaceGrants: [] },
+  } as unknown as AppContextValue;
+}
+
 export function HomeComposerPreviewRoute() {
+  const context = useMemo(previewContext, []);
+  return (
+    <AppContext.Provider value={context}>
+      <HomeComposerPreview />
+    </AppContext.Provider>
+  );
+}
+
+function HomeComposerPreview() {
   usePreviewTheme();
+  const appClient = useAppContext().client;
   const state = previewState();
   const maxLines = new URLSearchParams(window.location.search).get("lines") === "9" ? 9 : 5;
   const running = state === "running";
-  // The working scenario moved to now, so its clock reads a couple of minutes.
-  const workingEvents = useMemo(() => {
-    const events = labScenarios().find((entry) => entry.id === "working")!.events;
+  const inChat = running || state === "chat";
+  // The scenarios moved to now, so their clocks read a couple of minutes.
+  const chatEvents = useMemo(() => {
+    const events = labScenarios().find(
+      (entry) => entry.id === (running ? "working" : "answer"),
+    )!.events;
     const started = events.find((event) => event.type === "turn.started") ?? events[0]!;
     const shift = Date.now() - 134_000 - Date.parse(started.occurredAt);
     return events.map((event) => ({
       ...event,
       occurredAt: new Date(Date.parse(event.occurredAt) + shift).toISOString(),
     }));
-  }, []);
+  }, [running]);
   const [value, setValue] = useState(
     state === "typing" ? ONE_LINE : state === "long" ? LONG_TEXT : "",
   );
@@ -193,49 +319,69 @@ export function HomeComposerPreviewRoute() {
   );
   const attachments = useMemo(() => previewAttachments(false), []);
   const [visibility, setVisibility] = useState<"private" | "workspace">("workspace");
+  const [project, setProject] = useState<string | null>(null);
   const [model, setModel] = useState("opper/aws/claude-opus-5-5");
   const [effort, setEffort] = useState<IntelligenceEffort>("high");
   const [toolSelection, setToolSelection] = useState(() => ({
     ...galleryToolSelection,
-    mcpServerIds: new Set(CONNECTORS.map((server) => server.id)),
+    mcpServerIds: new Set(
+      CONNECTORS.filter((server) => server.id !== "sentry" && server.id !== "notion").map(
+        (server) => server.id,
+      ),
+    ),
   }));
+  const [connectorsCustomizing, setConnectorsCustomizing] = useState(false);
+  const [capabilities, setCapabilities] = useState<AgentCapabilityDraft | null>(null);
+  const workspaceCapabilities = useMemo(() => draftFromRequest(undefined), []);
+  const availability = useMemo(() => capabilityAvailability(null), []);
+  const [sessionDraft, setSessionDraft] = useState(() => emptySessionDraft());
+  const [selectedRepoIds, setSelectedRepoIds] = useState(() => new Set<number>([100]));
+  const [vaultPolicy, setVaultPolicy] = useState<VaultPolicy>({ mode: "all" });
+  const [usageLimit, setUsageLimit] = useState<SessionUsageLimitDraft>(NO_SESSION_USAGE_LIMIT);
+  const [learning, setLearning] = useState<AgentLearningOverrides>({});
   const [voiceModel, setVoiceModel] = useState<string>(VOICE_MODELS[0]!.id);
-  const plusPanel =
-    state === "plus" ? "root" : state === "more" ? "more" : state === "connectors" ? "tools" : null;
+  const plusPanel = PLUS_PANEL[state] ?? null;
+  const runsOnChoices = {
+    draft: sessionDraft,
+    machines: MACHINES,
+    rigs: RIGS,
+    workspaceDefaultRigId: "rig-node",
+    selfhostedPrimary: false,
+    fleetLoadFailed: false,
+    selectedChannelId: project,
+    selectionHistory: { projects: [] },
+  } as RunsOnChoices;
 
   // The voice state opens the voice menu the way a person does: right-click
-  // (or a long press) on the voice button.
+  // (or a long press) on the voice button. Search types into Connectors.
   useEffect(() => {
-    if (state !== "voice") return;
+    if (state !== "voice" && state !== "search") return;
     const timer = window.setTimeout(() => {
-      document
-        .querySelector<HTMLElement>('[data-testid="realtime-primary-action"]')
-        ?.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
-    }, 400);
+      if (state === "voice") {
+        document
+          .querySelector<HTMLElement>('[data-testid="realtime-primary-action"]')
+          ?.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
+        return;
+      }
+      const input = document.querySelector<HTMLInputElement>(
+        'input[aria-label="Search connectors"]',
+      );
+      if (!input) return;
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "go");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+      input.focus();
+    }, 600);
     return () => window.clearTimeout(timer);
   }, [state]);
 
   const voice = (
     <RealtimeVoiceControl
-      snapshot={{
-        status: "idle",
-        realtimeId: null,
-        mode: null,
-        bridge: null,
-        microphone: "inactive",
-        inputMuted: false,
-        audibleOutput: "inactive",
-        outputMuted: false,
-        connectionGeneration: 0,
-        reconnectAttempt: 0,
-        diagnostic: null,
-        error: null,
-      }}
+      snapshot={IDLE_VOICE}
       canStart
       modelAvailable
-      menuSide={running ? "top" : "top"}
+      menuSide="top"
       modelMenu="context"
-      primary
+      primary={inChat ? "when-empty" : true}
       selectedModel={VOICE_MODELS.find((entry) => entry.id === voiceModel)}
       models={VOICE_MODELS}
       onSelectModel={setVoiceModel}
@@ -248,13 +394,116 @@ export function HomeComposerPreviewRoute() {
     />
   );
 
+  const capabilityDraft = capabilities ?? workspaceCapabilities;
+  const plus = (
+    <ComposerMobilePlus
+      fileUploadsEnabled
+      servers={CONNECTORS}
+      firstPartyTools={galleryFirstPartyTools}
+      selection={toolSelection}
+      onToolSelectionChange={setToolSelection}
+      connectorCustomizing={connectorsCustomizing}
+      onConnectorCustomizingChange={setConnectorsCustomizing}
+      onManageConnectors={() => {}}
+      menuSide="top"
+      repositories={{
+        selectedCount: selectedRepoIds.size,
+        panel: (
+          <RepositoryContextMenuBody
+            setupMode="platform"
+            configured
+            status="bound"
+            installUrl={null}
+            linkUrl={null}
+            installations={[]}
+            repositories={REPOSITORIES}
+            groups={groupRepositories(REPOSITORIES)}
+            selectedRepoIds={selectedRepoIds}
+            selectedRepoRefs={{}}
+            manualRepos={[]}
+            manualOpen={false}
+            org=""
+            pending={false}
+            repoBusy={false}
+            githubAppBusy={false}
+            onRefresh={async () => {}}
+            onToggleRepo={(repo) =>
+              setSelectedRepoIds((current) => {
+                const next = new Set(current);
+                if (next.has(repo.id)) next.delete(repo.id);
+                else next.add(repo.id);
+                return next;
+              })
+            }
+            onRefChange={() => {}}
+            onManualOpenChange={() => {}}
+            onManualAdd={() => {}}
+            onManualUpdate={() => {}}
+            onManualRemove={() => {}}
+            onOrgChange={() => {}}
+            onStartGitHubApp={() => {}}
+            onConnectWorkspaceApp={() => {}}
+          />
+        ),
+      }}
+      {...(inChat
+        ? {}
+        : {
+            runsOn: {
+              summary: runsOnSummary(runsOnChoices),
+              panel: (
+                <RunsOnMenuBody
+                  {...runsOnChoices}
+                  disabled={false}
+                  onChange={setSessionDraft}
+                  onComputeChange={setSessionDraft}
+                  onRetryMachines={() => {}}
+                />
+              ),
+            },
+          })}
+      agentCapabilities={{
+        customized: capabilities !== null,
+        draft: capabilityDraft,
+        availability,
+        onCustomizedChange: (customized) =>
+          setCapabilities(customized ? workspaceCapabilities : null),
+        onChange: setCapabilities,
+      }}
+      usageLimit={{
+        summary: sessionUsageLimitDraftSummary(usageLimit),
+        panel: <UsageLimitMenuBody value={usageLimit} disabled={false} onChange={setUsageLimit} />,
+      }}
+      secrets={{
+        summary: sessionSecretsSummary(vaultPolicy, VAULTS),
+        panel: (
+          <SessionSecretsMenuBody
+            vaults={VAULTS}
+            policy={vaultPolicy}
+            narrowedByParent={false}
+            canEdit
+            onPolicyChange={setVaultPolicy}
+            onManage={() => {}}
+          />
+        ),
+      }}
+      draftChatSettings={{
+        workspaceId: GALLERY_WORKSPACE_ID,
+        scope: "workspace",
+        value: learning,
+        onChange: setLearning,
+      }}
+      {...(plusPanel ? { openRequest: { panel: plusPanel, nonce: 1 } } : {})}
+    />
+  );
+
   const composerElement = (
     <ChatComposer
       responsiveBasis="container"
       composer={composer}
       effectiveControl={gallerySession().effectiveControl}
       canControlWorkspace
-      placeholder={running ? "Send a follow-up…" : "Ask anything"}
+      placeholder={inChat ? "Send a follow-up…" : "Ask anything"}
       attachments={attachments}
       attachButtonClassName="hidden"
       running={running}
@@ -265,50 +514,7 @@ export function HomeComposerPreviewRoute() {
         capability: VOICE_CAPABILITY,
         workspaceEnabled: true,
       }}
-      controlsLeading={
-        <>
-          <ComposerMobilePlus
-            fileUploadsEnabled
-            servers={CONNECTORS}
-            firstPartyTools={galleryFirstPartyTools}
-            selection={toolSelection}
-            onToolSelectionChange={setToolSelection}
-            menuSide="top"
-            repositories={{
-              selectedCount: 1,
-              panel: <div className="p-3 text-sm text-fg-muted">Repositories</div>,
-            }}
-            // Only the More row's "Default" summary reads this in the preview.
-            agentCapabilities={{
-              customized: false,
-              draft: { values: {} } as never,
-              availability: {} as never,
-              onCustomizedChange: () => {},
-              onChange: () => {},
-            }}
-            usageLimit={{
-              summary: "No limit",
-              panel: <div className="p-3 text-sm text-fg-muted">Usage limit</div>,
-            }}
-            secrets={{
-              summary: "All",
-              panel: <div className="p-3 text-sm text-fg-muted">Secrets</div>,
-            }}
-            draftChatSettings={{
-              workspaceId: GALLERY_WORKSPACE_ID,
-              scope: "workspace",
-              value: {},
-              onChange: () => {},
-            }}
-            {...(plusPanel ? { openRequest: { panel: plusPanel, nonce: 1 } } : {})}
-          />
-          <ComposerPrivacyButton
-            value={visibility}
-            defaultOpen={state === "privacy"}
-            onChange={setVisibility}
-          />
-        </>
-      }
+      controlsLeading={plus}
       controlsStart={
         <div className="@container/model-controls flex min-w-0 flex-1 items-center gap-1.5">
           <ModelPicker
@@ -323,23 +529,58 @@ export function HomeComposerPreviewRoute() {
           />
         </div>
       }
-      idleAction={voice}
+      // Home: voice takes Send's place. An open chat: voice stays beside Send
+      // (a live voice session keeps its control) and Send hides when empty.
+      {...(inChat ? { actionsEnd: voice, idleAction: null } : { idleAction: voice })}
     />
   );
 
-  if (running) {
+  if (inChat) {
+    const session = gallerySession({
+      tenancy: { visibility, authorityEpoch: 1, ownedByCurrentUser: true, fork: null },
+    });
     return (
-      <main className="flex h-dvh w-full flex-col overflow-hidden bg-bg text-fg">
+      <main
+        className="flex h-dvh w-full flex-col overflow-hidden bg-bg text-fg"
+        style={{ "--og-composer-max-lines": maxLines } as CSSProperties}
+      >
         <div className="min-h-0 min-w-0 flex-1">
           <MessageTimeline
             className="h-full"
-            events={workingEvents}
-            status="running"
-            turnSummary={{ rolling: true }}
+            events={chatEvents}
+            status={running ? "running" : "idle"}
+            turnSummary={{ rolling: running }}
           />
         </div>
         <div className="shrink-0 px-4 pb-4 sm:px-6">
-          <div className="mx-auto w-full max-w-3xl">{composerElement}</div>
+          <div className="mx-auto w-full max-w-3xl">
+            {/* The open chat's quiet row: who can see it, as on Home. */}
+            <div
+              role="group"
+              aria-label="Chat setup"
+              className="flex min-h-8 min-w-0 items-center gap-0.5 px-1.5 pb-1.5"
+            >
+              <SessionTenancyControl
+                session={session}
+                variant="composer"
+                client={appClient}
+                managedSession
+                canForkPrivately
+                scopeLabel="Acme"
+                captureWorkspaceInvocation={() => ({ revision: 1 }) as never}
+                ownsWorkspaceInvocation={() => true}
+                operationController={sessionTenancyOperationController}
+                operationScope={{
+                  principalId: "user:preview",
+                  workspaceId: GALLERY_WORKSPACE_ID,
+                  sessionId: session.id,
+                  workspaceTransitionRevision: 1,
+                }}
+                onOpenSession={() => {}}
+              />
+            </div>
+            {composerElement}
+          </div>
         </div>
       </main>
     );
@@ -362,19 +603,20 @@ export function HomeComposerPreviewRoute() {
             placement="above"
             disabled={false}
             project={{
-              channels: [],
-              selectedChannelId: null,
-              onChange: () => {},
+              channels: PROJECTS,
+              selectedChannelId: project,
+              onChange: setProject,
               onCreate: () => {},
             }}
-            runsOn={{
-              label: "Runs on",
-              summary: "Sandbox",
-              icon: <BoxIcon className="size-3.5" />,
-              disabled: false,
-              renderMenu: sampleRunsOnMenu,
-            }}
+            runsOn={null}
             visibility={null}
+            trailing={
+              <ComposerPrivacyButton
+                value={visibility}
+                defaultOpen={state === "privacy"}
+                onChange={setVisibility}
+              />
+            }
           />
         }
         composer={composerElement}
@@ -382,3 +624,23 @@ export function HomeComposerPreviewRoute() {
     </main>
   );
 }
+
+const IDLE_VOICE = {
+  status: "idle",
+  realtimeId: null,
+  mode: null,
+  bridge: null,
+  microphone: "inactive",
+  inputMuted: false,
+  audibleOutput: "inactive",
+  outputMuted: false,
+  connectionGeneration: 0,
+  reconnectAttempt: 0,
+  diagnostic: null,
+  error: null,
+} as const;
+
+const PROJECTS = [
+  { id: "project-growth", name: "Growth", visibility: "workspace" },
+  { id: "project-billing", name: "Billing", visibility: "workspace" },
+] as never[];

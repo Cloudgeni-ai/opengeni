@@ -2222,7 +2222,7 @@ function SessionsIndexRouteContent({
         </>
       }
       setupRow={
-        chatList || agentChip || runsOnSetup ? (
+        chatList || agentChip || visibilitySetup ? (
           <SessionSetupStrip
             placement="above"
             disabled={busy || newSessionDraft.loading}
@@ -2242,8 +2242,18 @@ function SessionsIndexRouteContent({
                   }
                 : null
             }
-            runsOn={runsOnSetup}
+            runsOn={null}
             visibility={null}
+            trailing={
+              visibilitySetup ? (
+                <ComposerPrivacyButton
+                  value={draft.visibility}
+                  disabled={setupDisabled}
+                  workspaceUnavailable={composerAgent.onlyMe ? AGENT_ONLY_ME_CHAT : null}
+                  onChange={changeVisibility}
+                />
+              ) : null
+            }
           />
         ) : undefined
       }
@@ -2274,7 +2284,30 @@ function SessionsIndexRouteContent({
                       disabled: busy || newSessionDraft.loading,
                     },
                   }}
-                  menuSide="bottom"
+                  menuSide="top"
+                  onManageConnectors={() =>
+                    void navigate({
+                      to: "/workspaces/$workspaceId/plugins",
+                      params: { workspaceId },
+                    })
+                  }
+                  {...(runsOnSetup
+                    ? {
+                        runsOn: {
+                          summary: runsOnSetup.summary,
+                          disabled: runsOnSetup.disabled,
+                          panel: (
+                            <RunsOnMenuBody
+                              {...runsOnChoices}
+                              disabled={setupDisabled}
+                              onChange={setDraft}
+                              onComputeChange={setExplicitComputeDraft}
+                              onRetryMachines={() => void fleet.refresh()}
+                            />
+                          ),
+                        },
+                      }
+                    : {})}
                   agentCapabilities={{
                     ...composerAgentCapabilities,
                     disabled: busy || newSessionDraft.loading,
@@ -2390,14 +2423,6 @@ function SessionsIndexRouteContent({
                         nonce: (current?.nonce ?? 0) + 1,
                       }))
                     }
-                  />
-                ) : null}
-                {visibilitySetup ? (
-                  <ComposerPrivacyButton
-                    value={draft.visibility}
-                    disabled={setupDisabled}
-                    workspaceUnavailable={composerAgent.onlyMe ? AGENT_ONLY_ME_CHAT : null}
-                    onChange={changeVisibility}
                   />
                 ) : null}
               </>
@@ -2790,7 +2815,7 @@ function SessionModelControl({
       disabled={disabled}
       loading={modelCatalog.loading}
       error={modelCatalog.error ?? policyError}
-      menuSide="bottom"
+      menuSide="top"
       connectModelsHref={`/workspaces/${encodeURIComponent(workspaceId)}/settings?section=models`}
       claudeSubscriptionAvailable={context.clientConfig.claudeSubscriptionEnabled === true}
       onModelChange={(model) => {

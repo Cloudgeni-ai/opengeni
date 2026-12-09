@@ -86,9 +86,12 @@ export type ChatComposerProps = {
   actionsStart?: ReactNode | undefined;
   /**
    * Takes Send's place while there is nothing to send and nothing runs, so the
-   * composer ends in one round primary button (for example voice).
+   * composer ends in one round primary button (for example voice). `null`
+   * hides Send then, for a host that puts voice in `actionsEnd`.
    */
   idleAction?: ReactNode | undefined;
+  /** After dictation, right before Stop and Send (a voice control that must stay mounted). */
+  actionsEnd?: ReactNode | undefined;
   /** Extra classes for the built-in attach control (e.g. `max-sm:hidden`). */
   attachButtonClassName?: string | undefined;
   /** Provider-neutral speech capability. Provider configuration stays in workspace settings. */
@@ -157,6 +160,7 @@ export function ChatComposer({
   controlsStart,
   actionsStart,
   idleAction,
+  actionsEnd,
   attachButtonClassName,
   transcription,
   transcriptionClassName,
@@ -296,6 +300,7 @@ export function ChatComposer({
                           .join(" ")}
                       />
                     ) : null}
+                    {actionsEnd}
                     <PauseButton />
                     <StopButton />
                     <AlternateSendButton />

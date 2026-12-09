@@ -193,8 +193,12 @@ export function SessionRealtimeControl(props: {
    * `none` never attaches a model menu to the bar button.
    */
   modelMenu?: "split" | "split-desktop" | "context" | "none" | undefined;
-  /** The composer's primary button: filled and round, like Send. */
-  primary?: boolean | undefined;
+  /**
+   * The composer's primary button: filled and round, like Send. `when-empty`:
+   * filled only while the composer has nothing to send, so Send stays the one
+   * filled button once there is.
+   */
+  primary?: boolean | "when-empty" | undefined;
   /** Explicitly expose low-level controller diagnostics; disabled by default. */
   showDiagnostics?: boolean | undefined;
   /**
@@ -339,8 +343,12 @@ type NewSessionRealtimeControlProps = {
    * `none` never attaches a model menu to the bar button.
    */
   modelMenu?: "split" | "split-desktop" | "context" | "none" | undefined;
-  /** The composer's primary button: filled and round, like Send. */
-  primary?: boolean | undefined;
+  /**
+   * The composer's primary button: filled and round, like Send. `when-empty`:
+   * filled only while the composer has nothing to send, so Send stays the one
+   * filled button once there is.
+   */
+  primary?: boolean | "when-empty" | undefined;
 };
 
 type NewSessionRealtimeSelection = {
@@ -455,8 +463,12 @@ export function RealtimeVoiceControl(props: {
    * `none` = start button only.
    */
   modelMenu?: "split" | "split-desktop" | "context" | "none" | undefined;
-  /** The composer's primary button: filled and round, like Send. */
-  primary?: boolean | undefined;
+  /**
+   * The composer's primary button: filled and round, like Send. `when-empty`:
+   * filled only while the composer has nothing to send, so Send stays the one
+   * filled button once there is.
+   */
+  primary?: boolean | "when-empty" | undefined;
   showDiagnostics?: boolean | undefined;
   /** Extra classes on the in-bar mute cluster (e.g. `max-sm:hidden` when mutes live in “+”). */
   muteControlsClassName?: string | undefined;
@@ -781,9 +793,12 @@ export function RealtimeVoiceControl(props: {
               (desktopOnlyModelMenu
                 ? "sm:rounded-l-og-md sm:rounded-r-none"
                 : "rounded-l-og-md rounded-r-none"),
-            props.primary && status.phase === "idle"
+            props.primary === true && status.phase === "idle"
               ? "border border-og-primary-border bg-og-primary text-og-primary-fg hover:bg-og-primary-hover"
               : voiceButtonTone(status.phase),
+            props.primary === "when-empty" &&
+              status.phase === "idle" &&
+              "in-data-[og-composer-empty]:border in-data-[og-composer-empty]:border-og-primary-border in-data-[og-composer-empty]:bg-og-primary in-data-[og-composer-empty]:text-og-primary-fg in-data-[og-composer-empty]:hover:bg-og-primary-hover",
           )}
         >
           <RealtimeActionGlyph

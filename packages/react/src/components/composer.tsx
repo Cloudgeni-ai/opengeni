@@ -1393,6 +1393,13 @@ export const Surface = forwardRef<HTMLDivElement, ComposerSurfaceProps>(function
   return (
     <div
       data-og-composer-surface=""
+      // Nothing to send and nothing running: a voice control styled
+      // `primary="when-empty"` becomes the one filled button.
+      data-og-composer-empty={
+        controller.submitBlocker === "empty" && !controller.working && !controller.running
+          ? ""
+          : undefined
+      }
       {...props}
       ref={ref}
       onDragOver={controller.attachments ? controller.handleDragOver : undefined}
@@ -2060,7 +2067,11 @@ export type ComposerSendButtonProps = Omit<
   ButtonHTMLAttributes<HTMLButtonElement>,
   OwnedButtonProps
 > & {
-  /** Shown in Send's place while there is nothing to send and nothing runs (for example voice). */
+  /**
+   * Shown in Send's place while there is nothing to send and nothing runs (for
+   * example voice). `null`: Send just hides then, for a host whose voice
+   * control already sits beside it.
+   */
   idleAction?: ReactNode | undefined;
 };
 
@@ -2152,7 +2163,7 @@ export const SendButton = forwardRef<HTMLButtonElement, ComposerSendButtonProps>
     // With nothing to send and nothing running, the host's idle action (voice)
     // takes Send's place: one round primary button, as in a pill composer.
     if (
-      idleAction &&
+      idleAction !== undefined &&
       controller.submitBlocker === "empty" &&
       !controller.working &&
       !controller.running
@@ -2161,7 +2172,7 @@ export const SendButton = forwardRef<HTMLButtonElement, ComposerSendButtonProps>
     }
     // The same single-button mode while it runs: Stop (or Pause) is the one
     // primary button until there is something to send.
-    if (idleAction && controller.submitBlocker === "empty") return null;
+    if (idleAction !== undefined && controller.submitBlocker === "empty") return null;
     const tip =
       title ??
       (controller.submitBlocker === "annotations"

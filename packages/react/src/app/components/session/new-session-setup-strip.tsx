@@ -54,6 +54,7 @@ export function SessionSetupStrip({
   project,
   runsOn,
   visibility,
+  trailing,
   placement = "inside",
 }: {
   disabled: boolean;
@@ -69,6 +70,8 @@ export function SessionSetupStrip({
   } | null;
   runsOn: SessionSetupSetting | null;
   visibility: SessionSetupSetting | null;
+  /** After the chips: who can see the chat, as its icon. */
+  trailing?: ReactNode | undefined;
   /**
    * `inside`: a strip at the top of the composer. `above`: a quiet row just
    * above it, outside the box, so the composer holds only the message.
@@ -99,6 +102,7 @@ export function SessionSetupStrip({
       ) : null}
       {runsOn ? <SessionSetupChip setting={runsOn} /> : null}
       {visibility ? <SessionSetupChip setting={visibility} /> : null}
+      {trailing}
       {agentError ? (
         <p
           role="alert"

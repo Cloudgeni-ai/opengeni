@@ -510,6 +510,12 @@ const LazySessionEditableArtifactsWorkspace = lazy(() =>
   ),
 );
 
+const LazySessionAccessControl = lazy(() =>
+  import("../components/session/session-tenancy-control").then((module) => ({
+    default: module.SessionTenancyRouteControl,
+  })),
+);
+
 const LazyCodexRealtimeControl = lazy(() =>
   import("../../realtime").then(({ SessionRealtimeControl }) => ({
     default: SessionRealtimeControl,
@@ -5308,6 +5314,23 @@ function SessionChatPane(props: {
                 disabled={terminal || composer.sending}
                 compact
               />
+              {props.session.tenancy ? (
+                // The quiet row above the composer, as on Home: who can see
+                // this chat, as its icon.
+                <div
+                  role="group"
+                  aria-label="Chat setup"
+                  className="flex min-h-8 min-w-0 items-center gap-0.5 px-1.5 pb-1.5"
+                >
+                  <LazyPart onLoadFailure="hide" fallback={null}>
+                    <LazySessionAccessControl
+                      session={props.session}
+                      events={props.events}
+                      variant="composer"
+                    />
+                  </LazyPart>
+                </div>
+              ) : null}
               <ConsoleComposer
                 workspaceId={props.session.workspaceId}
                 usageRefreshKey={props.session.status}
@@ -5495,7 +5518,7 @@ function SessionChatPane(props: {
                     />
                   </>
                 }
-                actions={
+                actionsEnd={
                   !terminal ? (
                     <LazyPart onLoadFailure="hide" fallback={null}>
                       <LazyCodexRealtimeControl
@@ -5512,10 +5535,16 @@ function SessionChatPane(props: {
                         realtimeAutostartModel={props.realtimeAutostartModel}
                         onRealtimeAutostartConsumed={props.onRealtimeAutostartConsumed}
                         onVoiceActiveChange={onVoiceActiveChange}
+                        modelMenu="context"
+                        primary="when-empty"
                       />
                     </LazyPart>
                   ) : null
                 }
+                // Voice sits beside Send (so a live voice session keeps its
+                // control); with nothing to send, Send hides and voice is the
+                // one filled button, as on Home.
+                idleAction={terminal ? undefined : null}
                 placeholder={chatComposerPlaceholder({
                   archived: readOnlyArchive !== null,
                   cancelled,

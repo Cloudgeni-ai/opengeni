@@ -94,6 +94,8 @@ export type ComposerPlusProps = {
       >
     | undefined;
   onOpenConnectors?: (() => void) | undefined;
+  /** "Manage connectors" at the foot of Connectors: the workspace's connectors page. */
+  onManageConnectors?: (() => void) | undefined;
   /** Centered composers need viewport-sized panels rather than trigger-side space. */
   expandedPanelPresentation?: "menu" | "dialog" | undefined;
   /** Anchor below a centered new-chat composer and above a docked composer. */
@@ -239,7 +241,6 @@ export function ComposerMobilePlusPanel(
   const hasMore = Boolean(
     agentCapabilities ||
     props.secrets ||
-    props.runsOn ||
     props.visibility ||
     props.usageLimit ||
     voiceModel ||
@@ -309,6 +310,16 @@ export function ComposerMobilePlusPanel(
             </DropdownMenuMeta>
             <ChevronRightIcon className={MENU_CHEVRON_CLASS} />
           </DropdownMenuItem>
+          {props.runsOn ? (
+            <SettingRowItem
+              panel="runs-on"
+              icon={<ServerIcon className="size-4" />}
+              label="Runs on"
+              setting={props.runsOn}
+              disabled={props.disabled}
+              onOpen={() => setPanel("runs-on")}
+            />
+          ) : null}
           {hasMore ? (
             <>
               <DropdownMenuSeparator />
@@ -363,15 +374,6 @@ export function ComposerMobilePlusPanel(
               setting={props.secrets}
               disabled={props.disabled}
               onOpen={() => setPanel("secrets")}
-            />
-          ) : null}
-          {props.runsOn ? (
-            <SettingRowItem
-              icon={<ServerIcon className="size-4" />}
-              label="Runs on"
-              setting={props.runsOn}
-              disabled={props.disabled}
-              onOpen={() => setPanel("runs-on")}
             />
           ) : null}
           {props.visibility ? (
@@ -462,6 +464,14 @@ export function ComposerMobilePlusPanel(
           customizing={props.connectorCustomizing}
           onCustomizingChange={props.onConnectorCustomizingChange}
           onChange={props.onToolSelectionChange}
+          onManage={
+            props.onManageConnectors
+              ? () => {
+                  setOpen(false);
+                  props.onManageConnectors?.();
+                }
+              : undefined
+          }
           leading={toolsFrom.current === "capabilities" ? backToCapabilities : backButton}
         />
       ) : panel === "repos" && repositories ? (
@@ -473,7 +483,7 @@ export function ComposerMobilePlusPanel(
         })
       ) : panel === "runs-on" && props.runsOn ? (
         cloneElement(props.runsOn.panel, {
-          leading: backToMore,
+          leading: backButton,
           presentation: dialogOpen ? "dialog" : "menu",
         })
       ) : panel === "visibility" && props.visibility ? (

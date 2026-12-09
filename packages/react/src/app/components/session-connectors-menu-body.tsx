@@ -1,9 +1,11 @@
 import {
-  CheckIcon,
+  ArrowUpRightIcon,
   ChevronLeftIcon,
   PlugIcon,
   RefreshCwIcon,
   Loader2Icon,
+  RotateCcwIcon,
+  SearchIcon,
   Settings2Icon,
 } from "lucide-react";
 import { useState, type ReactNode } from "react";
@@ -17,19 +19,20 @@ import {
 } from "./capabilities/session-connection-accounts";
 import type { ConnectionMetadata } from "@opengeni/sdk";
 import type { FirstPartyMcpToolName } from "@opengeni/contracts";
-import { CapabilityLogo } from "./capabilities/capability-logo";
+import { LogoTile } from "../../ui/logo-tile";
+import { capabilityMonogram } from "../lib/capabilities";
 import { ConnectorAction } from "../../ui/composer-menu-action";
 import {
   ComposerMenuHeader,
-  ComposerMenuSwitch,
   ComposerMenuSwitchIndicator,
   ComposerMenuRowsSkeleton,
 } from "../../ui/composer-menu";
 import {
   MENU_BACK_BUTTON_CLASS,
-  MENU_CHECK_CLASS,
+  MENU_BACK_HEADER_CLASS,
   MENU_LABEL_CLASS,
   MENU_NOTE_CLASS,
+  MENU_SEPARATOR_CLASS,
 } from "../../ui/menu-styles";
 import { cn } from "../lib/utils";
 import type { SessionToolSelection } from "./pickers";
@@ -41,7 +44,10 @@ export type SessionConnectorsMenuProps = {
   firstPartyTools: ReadonlyArray<{ id: FirstPartyMcpToolName; name: string }>;
   selection: SessionToolSelection;
   onChange: (selection: SessionToolSelection) => void;
-  /** Header switch. Off = read-only workspace list; on = row toggles. */
+  /**
+   * The chat has its own connector choices. Every row is a switch; turning one
+   * starts customizing, and "Use workspace defaults" goes back.
+   */
   customizing?: boolean | undefined;
   onCustomizingChange?: ((customizing: boolean) => void) | undefined;
   leading?: ReactNode | undefined;
@@ -51,13 +57,19 @@ export type SessionConnectorsMenuProps = {
   error?: string | null | undefined;
   busyId?: string | null | undefined;
   accountControls?: ConnectionAccountControls | undefined;
+  /** "Manage connectors": opens the workspace's connectors page. */
+  onManage?: (() => void) | undefined;
 };
+
+/** Above this many connectors the header becomes a search field. */
+const SEARCH_THRESHOLD = 5;
 
 /** Connected apps for one chat. Built-in tools follow the agent's capabilities (+ > Capabilities). */
 export function SessionConnectorsMenuBody(props: SessionConnectorsMenuProps) {
   const connectors = props.servers.filter(isComposerConnector);
   const customizing = props.customizing === true;
   const [settingsId, setSettingsId] = useState<string | null>(null);
+  const [search, setSearch] = useState("");
   const settingsServer = connectors.find((server) => server.id === settingsId);
   const accounts = props.accountControls;
   const changeConnector = (serverId: string, enabled: boolean) => {
@@ -131,42 +143,41 @@ export function SessionConnectorsMenuBody(props: SessionConnectorsMenuProps) {
       </>
     );
   }
+  const query = search.trim().toLowerCase();
+  const shown = query
+    ? connectors.filter((server) => server.name.toLowerCase().includes(query))
+    : connectors;
   return (
     <>
-      <ComposerMenuHeader
-        title="Connectors"
-        leading={props.leading}
-        trailing={
-          <div className="flex items-center gap-2">
-            <span aria-hidden className="text-xs text-fg-muted">
-              Customize
-            </span>
-            {props.presentation === "dialog" ? (
-              <ComposerMenuSwitch
-                label="Customize connectors"
-                checked={customizing}
-                onCheckedChange={(next) => props.onCustomizingChange?.(next)}
-              />
-            ) : (
-              // Inside a menu the toggle is a checkable menu item.
-              <ConnectorAction
-                presentation="menu"
-                keepOpen
-                checked={customizing}
-                label="Customize connectors"
-                className="inline-flex size-9 shrink-0 items-center justify-end rounded-md p-0 pointer-coarse:size-11"
-                onAction={() => props.onCustomizingChange?.(!customizing)}
-              >
-                <ComposerMenuSwitchIndicator checked={customizing} />
-              </ConnectorAction>
-            )}
-          </div>
-        }
-      />
+      {connectors.length > SEARCH_THRESHOLD ? (
+        <div className={cn(MENU_BACK_HEADER_CLASS, !props.leading && "pl-2.5")}>
+          {props.leading}
+          <label className="flex min-w-0 flex-1 items-center gap-2 pr-1.5">
+            <SearchIcon aria-hidden className="size-4 shrink-0 text-fg-subtle" />
+            <input
+              type="search"
+              value={search}
+              aria-label="Search connectors"
+              placeholder="Search connectors"
+              className="h-8 min-w-0 flex-1 bg-transparent text-sm text-fg outline-hidden placeholder:text-fg-subtle [&::-webkit-search-cancel-button]:hidden"
+              onChange={(event) => setSearch(event.target.value)}
+              // Typing stays in the field: the menu would otherwise jump to
+              // the row whose name starts with the typed letter.
+              onKeyDown={(event) => {
+                if (event.key !== "Escape" && event.key !== "ArrowDown" && event.key !== "Tab") {
+                  event.stopPropagation();
+                }
+              }}
+            />
+          </label>
+        </div>
+      ) : (
+        <ComposerMenuHeader title="Connectors" leading={props.leading} />
+      )}
       <div
         role="group"
-        tabIndex={0}
-        className="min-h-0 shrink overflow-y-auto overscroll-contain focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-brand/55"
+        aria-label="Connectors"
+        className="min-h-0 shrink overflow-y-auto overscroll-contain"
       >
         {accounts?.error ? (
           <p role="alert" className={cn(MENU_NOTE_CLASS, "text-status-failed")}>
@@ -174,12 +185,15 @@ export function SessionConnectorsMenuBody(props: SessionConnectorsMenuProps) {
           </p>
         ) : null}
         {props.loading && !connectors.length ? (
-          <ComposerMenuRowsSkeleton rows={4} size="tile" label="Loading connectors" />
+          <ComposerMenuRowsSkeleton rows={4} label="Loading connectors" />
         ) : null}
         {!props.loading && !connectors.length ? (
           <p className={MENU_NOTE_CLASS}>Connect an app to use it in your conversations.</p>
         ) : null}
-        {connectors.map((server) => {
+        {connectors.length && !shown.length ? (
+          <p className={MENU_NOTE_CLASS}>No connectors match.</p>
+        ) : null}
+        {shown.map((server) => {
           const selected = props.selection.mcpServerIds.has(server.id);
           const accountGroup = accounts?.groups.find((group) => group.serverId === server.id);
           // An account this chat would use stopped working: it keeps being
@@ -191,104 +205,114 @@ export function SessionConnectorsMenuBody(props: SessionConnectorsMenuProps) {
           const repair = server.connectionStatus === "reconnect" || lapsed !== null;
           const connect = server.connectionStatus === "connect";
           const unavailable = server.connectionStatus === "unavailable";
+          const needsSetup = connect || repair || unavailable;
           const busy = props.busyId === server.id;
-          const setupAction = (connect || repair || unavailable) && !(customizing && selected);
+          // Off and not usable yet: the row sets it up. On: the row turns it
+          // off, and a small control beside it repairs it.
+          const setupAction = needsSetup && !selected;
           const setupLabel = connect
             ? `Connect your ${server.name} account`
             : repair
               ? `Reconnect ${server.name}`
               : `${server.name} unavailable`;
+          const setupText = connect ? "Connect" : repair ? "Reconnect" : "Unavailable";
+          const recover = () => {
+            if (lapsed) props.onReconnect?.(server.id, lapsed);
+            else props.onReconnect?.(server.id);
+          };
+          const hasAccounts = Boolean(
+            accounts &&
+            accountGroup &&
+            (accountGroup.accounts.length > 0 || (accounts.choices[server.id]?.length ?? 0) > 0),
+          );
           return (
-            <div
-              key={server.id}
-              className="flex min-h-14 items-center gap-1 rounded-[10px] py-1.5 pl-2.5"
-            >
-              <div className="flex min-w-0 flex-1 items-center gap-3 pr-2">
-                <CapabilityLogo
+            <div key={server.id} className="group/connector flex min-w-0 items-center gap-0.5">
+              <ConnectorAction
+                presentation={props.presentation}
+                keepOpen
+                checked={setupAction ? undefined : selected}
+                label={setupAction ? setupLabel : server.name}
+                disabled={busy || accounts?.disabled || (!selected && accounts?.loading)}
+                className="connector-control flex min-h-9 min-w-0 flex-1 items-center gap-2.5 rounded-[10px] px-2.5 py-1.5 pointer-coarse:min-h-11"
+                onAction={() => {
+                  if (setupAction) {
+                    recover();
+                    return;
+                  }
+                  if (!selected && accounts?.choices[server.id]?.length === 0) {
+                    accounts.onChoose(
+                      server.id,
+                      accountGroup ? defaultConnectionAccountIds(accountGroup) : [],
+                    );
+                  }
+                  changeConnector(server.id, !selected);
+                }}
+              >
+                <LogoTile
                   src={server.logoSrc ?? null}
                   name={server.name}
                   size="sm"
-                  className="size-8 rounded-lg [&_img]:p-1"
+                  monogram={capabilityMonogram(server.name)}
+                  className="size-5 rounded-[5px] text-[9px]"
                 />
-                <span className="min-w-0 flex-1">
-                  <span className="block truncate text-sm font-medium">{server.name}</span>
-                  {server.detail ? (
-                    <span className="mt-1 block truncate text-xs text-fg-muted">
-                      {server.detail}
-                    </span>
-                  ) : null}
-                  {connect || repair || unavailable ? (
-                    <span className="block text-2xs text-status-waiting">
-                      {connect
-                        ? "No connected account"
-                        : repair
-                          ? "Reconnect required"
-                          : "Unavailable"}
-                    </span>
-                  ) : null}
-                  {server.connectionStatus === "unknown" ? (
-                    <span className="block text-2xs text-fg-subtle">Status unavailable</span>
-                  ) : null}
+                <span
+                  className={cn(
+                    "min-w-0 flex-1 truncate text-sm",
+                    needsSetup && !selected ? "text-fg-muted" : "text-fg",
+                  )}
+                >
+                  {server.name}
                 </span>
-              </div>
-              <span className="flex size-11 shrink-0 items-center justify-center">
-                {accounts &&
-                accountGroup &&
-                (accountGroup.accounts.length > 0 ||
-                  (accounts.choices[server.id]?.length ?? 0) > 0) ? (
-                  <ConnectorAction
-                    presentation={props.presentation}
-                    keepOpen
-                    label={`${server.name} account settings`}
-                    disabled={busy || accounts.disabled}
-                    className="connector-control flex size-11 shrink-0 items-center justify-center rounded-md p-2"
-                    onAction={() => setSettingsId(server.id)}
-                  >
-                    <Settings2Icon className="size-4 text-fg-muted" />
-                  </ConnectorAction>
+                {needsSetup && selected ? (
+                  <span className="shrink-0 text-xs text-status-waiting">
+                    {connect
+                      ? "No connected account"
+                      : repair
+                        ? "Reconnect required"
+                        : "Unavailable"}
+                  </span>
                 ) : null}
-              </span>
-              {customizing || setupAction ? (
+                {server.connectionStatus === "unknown" ? (
+                  <span className="shrink-0 text-xs text-fg-subtle">Status unavailable</span>
+                ) : null}
+                {busy ? (
+                  <Loader2Icon className="size-4 animate-spin" />
+                ) : setupAction ? (
+                  <span className="shrink-0 text-xs text-status-waiting">{setupText}</span>
+                ) : (
+                  <ComposerMenuSwitchIndicator checked={selected} />
+                )}
+              </ConnectorAction>
+              {needsSetup && selected ? (
                 <ConnectorAction
                   presentation={props.presentation}
                   keepOpen
-                  checked={setupAction ? undefined : selected}
-                  label={setupAction ? setupLabel : server.name}
-                  disabled={busy || accounts?.disabled || (!selected && accounts?.loading)}
-                  className="connector-control flex size-11 shrink-0 items-center justify-center rounded-md p-2"
-                  onAction={() => {
-                    if (setupAction) {
-                      if (lapsed) props.onReconnect?.(server.id, lapsed);
-                      else props.onReconnect?.(server.id);
-                      return;
-                    }
-                    if (!selected && accounts?.choices[server.id]?.length === 0) {
-                      accounts.onChoose(
-                        server.id,
-                        accountGroup ? defaultConnectionAccountIds(accountGroup) : [],
-                      );
-                    }
-                    changeConnector(server.id, !selected);
-                  }}
+                  label={setupLabel}
+                  disabled={busy}
+                  className="connector-control flex size-9 shrink-0 items-center justify-center rounded-[10px] p-0 pointer-coarse:size-11"
+                  onAction={recover}
                 >
-                  {busy ? (
-                    <Loader2Icon className="size-4 animate-spin" />
-                  ) : setupAction ? (
-                    connect ? (
-                      <PlugIcon className="size-4 text-fg-muted" />
-                    ) : (
-                      <RefreshCwIcon className="size-4 text-fg-muted" />
-                    )
+                  {connect ? (
+                    <PlugIcon className="size-4 text-status-waiting" />
                   ) : (
-                    <ComposerMenuSwitchIndicator checked={selected} />
+                    <RefreshCwIcon className="size-4 text-status-waiting" />
                   )}
                 </ConnectorAction>
-              ) : (
-                <span className="flex size-11 shrink-0 items-center justify-center">
-                  {selected ? <CheckIcon className={MENU_CHECK_CLASS} aria-hidden /> : null}
-                  <span className="sr-only">{`${server.name}, ${selected ? "on" : "off"} for this session`}</span>
-                </span>
-              )}
+              ) : null}
+              {hasAccounts && accounts ? (
+                // Accounts are a rare change: the gear stays quiet until the
+                // row is hovered or focused (always shown on touch).
+                <ConnectorAction
+                  presentation={props.presentation}
+                  keepOpen
+                  label={`${server.name} account settings`}
+                  disabled={busy || accounts.disabled}
+                  className="connector-control flex size-9 shrink-0 items-center justify-center rounded-[10px] p-0 pointer-coarse:size-11 [@media(hover:hover)]:opacity-0 [@media(hover:hover)]:group-hover/connector:opacity-100 [@media(hover:hover)]:focus-visible:opacity-100 [@media(hover:hover)]:data-[highlighted]:opacity-100"
+                  onAction={() => setSettingsId(server.id)}
+                >
+                  <Settings2Icon className="size-4 text-fg-muted" />
+                </ConnectorAction>
+              ) : null}
             </div>
           );
         })}
@@ -301,6 +325,31 @@ export function SessionConnectorsMenuBody(props: SessionConnectorsMenuProps) {
       {accounts?.error && !accounts.accessDenied && accounts.onRefresh ? (
         <ConnectorAction presentation={props.presentation} keepOpen onAction={accounts.onRefresh}>
           Retry accounts
+        </ConnectorAction>
+      ) : null}
+      {customizing || props.onManage ? <div aria-hidden className={MENU_SEPARATOR_CLASS} /> : null}
+      {customizing ? (
+        <ConnectorAction
+          presentation={props.presentation}
+          keepOpen
+          label="Use workspace defaults"
+          className="flex min-h-8 items-center gap-2.5 rounded-[10px] px-2.5 py-1.5 text-sm text-fg-muted pointer-coarse:min-h-11"
+          onAction={() => props.onCustomizingChange?.(false)}
+        >
+          <RotateCcwIcon aria-hidden className="size-4 text-fg-muted" />
+          Use workspace defaults
+        </ConnectorAction>
+      ) : null}
+      {props.onManage ? (
+        <ConnectorAction
+          presentation={props.presentation}
+          label="Manage connectors"
+          className="flex min-h-8 items-center gap-2.5 rounded-[10px] px-2.5 py-1.5 text-sm text-fg-muted pointer-coarse:min-h-11"
+          onAction={props.onManage}
+        >
+          <PlugIcon aria-hidden className="size-4 text-fg-muted" />
+          <span className="flex-1">Manage connectors</span>
+          <ArrowUpRightIcon aria-hidden className="size-4 text-fg-subtle" />
         </ConnectorAction>
       ) : null}
     </>
