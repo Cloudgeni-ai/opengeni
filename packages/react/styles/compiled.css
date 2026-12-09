@@ -12042,6 +12042,19 @@
       visibility: hidden;
     }
   }
+:where(.og-root).pointer-coarse\:sr-only,:where(.og-root) .pointer-coarse\:sr-only {
+    @media (pointer: coarse) {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      padding: 0;
+      margin: -1px;
+      overflow: hidden;
+      clip-path: inset(50%);
+      white-space: nowrap;
+      border-width: 0;
+    }
+  }
 :where(.og-root).pointer-coarse\:static,:where(.og-root) .pointer-coarse\:static {
     @media (pointer: coarse) {
       position: static;
@@ -12592,6 +12605,20 @@
       &::after {
         --tw-content: '';
         content: var(--tw-content);
+      }
+    }
+  }
+:where(.og-root).pointer-coarse\:focus-within\:not-sr-only,:where(.og-root) .pointer-coarse\:focus-within\:not-sr-only {
+    @media (pointer: coarse) {
+      &:focus-within {
+        position: static;
+        width: auto;
+        height: auto;
+        padding: 0;
+        margin: 0;
+        overflow: visible;
+        clip-path: none;
+        white-space: normal;
       }
     }
   }

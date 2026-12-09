@@ -252,6 +252,15 @@ describe("production session conditional loading", () => {
           viewport: { width, height: 900 },
           reducedMotion: "reduce",
         });
+        // Once idle, the app fetches other pages' code ahead of a visit, and
+        // that can include these panels. Ask to save data, which turns that
+        // off, so this checks only what opening a chat loads.
+        await context.addInitScript(() => {
+          Object.defineProperty(navigator, "connection", {
+            configurable: true,
+            value: { saveData: true },
+          });
+        });
         const page = await context.newPage();
         const errors: string[] = [];
         const consoleErrors: string[] = [];
