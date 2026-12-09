@@ -133,6 +133,9 @@ test("one that runs as the workspace is made paused and turned on only once nobo
   const requests: Record<string, unknown>[] = [];
   let owner: string | null = null;
   let resumeFails = false;
+  // What the server holds after a failed resume: it may have turned on with
+  // only the answer lost.
+  let storedStatus = "paused";
   const client = {
     createScheduledTask: async (_workspaceId: string, request: Record<string, unknown>) => {
       calls.push("create");
@@ -156,6 +159,15 @@ test("one that runs as the workspace is made paused and turned on only once nobo
       if (resumeFails) throw new Error("network");
       return { id: "task-1", ownerSubjectId: null, status: "active" } as unknown as ScheduledTask;
     },
+    getScheduledTask: async () => {
+      calls.push("read");
+      return {
+        id: "task-1",
+        name: "AWS Dev Watch",
+        ownerSubjectId: null,
+        status: storedStatus,
+      } as unknown as ScheduledTask;
+    },
   } as unknown as Parameters<typeof createScheduledTaskRunningAs>[0];
   const request = { name: "AWS Dev Watch" } as unknown as Parameters<
     typeof createScheduledTaskRunningAs
@@ -174,13 +186,32 @@ test("one that runs as the workspace is made paused and turned on only once nobo
   ).rejects.toThrow(RUNS_AS_UNSUPPORTED_MESSAGE);
   expect(calls).toEqual(["create", "delete"]);
 
-  // Turning it on failed: it stays paused and the message names it.
+  // Turning it on failed: the schedule is still returned (so a retried Save
+  // can't make a second one), read back, and reported when it stayed paused.
   calls.length = 0;
   owner = null;
   resumeFails = true;
-  await expect(
-    createScheduledTaskRunningAs(client, WORKSPACE, request, "workspace"),
-  ).rejects.toThrow(runsAsNotStartedMessage("AWS Dev Watch"));
+  const notStarted: string[] = [];
+  const paused = await createScheduledTaskRunningAs(
+    client,
+    WORKSPACE,
+    request,
+    "workspace",
+    (task) => notStarted.push(runsAsNotStartedMessage(task.name)),
+  );
+  expect(paused.status).toBe("paused");
+  expect(calls).toEqual(["create", "resume", "read"]);
+  expect(notStarted).toEqual([runsAsNotStartedMessage("AWS Dev Watch")]);
+  // The answer was lost but it did turn on: nothing to report.
+  calls.length = 0;
+  notStarted.length = 0;
+  storedStatus = "active";
+  const on = await createScheduledTaskRunningAs(client, WORKSPACE, request, "workspace", (task) =>
+    notStarted.push(task.name),
+  );
+  expect(on.status).toBe("active");
+  expect(notStarted).toEqual([]);
+  resumeFails = false;
 
   // You: created as asked, in one call.
   calls.length = 0;

@@ -65,10 +65,12 @@ import { useAppContext } from "../../app-context";
 import { t } from "../../lib/console-text";
 import { githubConnectedOf, githubConnectHref } from "../../lib/github-connect";
 import { useNavigate } from "../../lib/navigation";
+import { toast } from "../../lib/toast";
 import {
   canChooseRunsAsWorkspace,
   createScheduledTaskRunningAs,
   RunsAsField,
+  runsAsNotStartedMessage,
   type ScheduledTaskRunAs,
 } from "../../lib/scheduled-task-run-as";
 import {
@@ -516,6 +518,7 @@ function AgentTriggerDialogBody({
           runAs: chosenRunAs,
         }),
         chosenRunAs,
+        (task) => toast.error(runsAsNotStartedMessage(task.name)),
       );
       onCreated(created);
       return true;

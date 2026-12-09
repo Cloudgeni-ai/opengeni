@@ -255,14 +255,22 @@ export async function assertOwnerlessEditWithinEditorPermissions(
  * permissions stay within the schedule's own (`ceiling`; null is the
  * defaults). Otherwise the chat would lift its runs past the person.
  */
+export function workspaceRunTargetExceedsCeiling(
+  target: { firstPartyMcpPermissions?: readonly Permission[] | null } | null | undefined,
+  ceiling: readonly Permission[] | null,
+): boolean {
+  if (!target) return false;
+  const allowed = new Set(ceiling ?? DEFAULT_FIRST_PARTY_MCP_PERMISSIONS);
+  const chat = target.firstPartyMcpPermissions ?? DEFAULT_FIRST_PARTY_MCP_PERMISSIONS;
+  return chat.some((permission) => !allowed.has(permission));
+}
+
+/** Refuses a chat {@link workspaceRunTargetExceedsCeiling} rules out, when saving. */
 export function assertWorkspaceRunTargetWithinCeiling(
   target: { firstPartyMcpPermissions?: readonly Permission[] | null } | null | undefined,
   ceiling: readonly Permission[] | null,
 ): void {
-  if (!target) return;
-  const allowed = new Set(ceiling ?? DEFAULT_FIRST_PARTY_MCP_PERMISSIONS);
-  const chat = target.firstPartyMcpPermissions ?? DEFAULT_FIRST_PARTY_MCP_PERMISSIONS;
-  if (chat.some((permission) => !allowed.has(permission)))
+  if (workspaceRunTargetExceedsCeiling(target, ceiling))
     throw new HTTPException(422, {
       message: `${WORKSPACE_RUN} can't post into this chat: it can do things you don't have permission to do. Choose another chat or a new chat each run.`,
     });

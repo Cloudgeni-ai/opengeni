@@ -58,6 +58,7 @@ import {
   canChooseRunsAsWorkspace,
   createScheduledTaskRunningAs,
   RunsAsField,
+  runsAsNotStartedMessage,
 } from "@opengeni/react/app/lib/scheduled-task-run-as";
 import { SelectMenu, type SelectOption } from "@opengeni/react/ui/select-menu";
 import { useAppContext } from "@opengeni/react/app/app-context";
@@ -1537,6 +1538,7 @@ function AgentScheduleForm({
       go.detail(task.id, { replace: true });
       return true;
     }
+    const turnedOn = { ok: true };
     const created = await withFriendlyError(
       "Couldn't create the automation.",
       createScheduledTaskRunningAs(
@@ -1547,31 +1549,39 @@ function AgentScheduleForm({
           learningScope: scheduledLearningScope(submitted, sessions),
         }),
         submitted.runAs,
+        () => {
+          turnedOn.ok = false;
+        },
       ),
     );
     const first = nextRunOf(created, new Date());
-    toast.success("Automation created", {
-      description: first
-        ? `First run ${runTimeLabel(first, new Date())}.`
-        : hasEventTriggers(created)
-          ? "It runs when a matching event arrives."
-          : undefined,
-      action:
-        access.canRun && created.status === "active"
-          ? {
-              label: "Run once now",
-              onClick: () =>
-                void client
-                  .triggerScheduledTask(workspaceId, created.id)
-                  .then(() => toast.success(`Started ${created.name}`))
-                  .catch((error: unknown) =>
-                    toast.error("Couldn't start a run", {
-                      description: userErrorText(error),
-                    }),
-                  ),
-            }
-          : undefined,
-    });
+    if (!turnedOn.ok)
+      toast.error("Automation created but paused", {
+        description: runsAsNotStartedMessage(created.name),
+      });
+    else
+      toast.success("Automation created", {
+        description: first
+          ? `First run ${runTimeLabel(first, new Date())}.`
+          : hasEventTriggers(created)
+            ? "It runs when a matching event arrives."
+            : undefined,
+        action:
+          access.canRun && created.status === "active"
+            ? {
+                label: "Run once now",
+                onClick: () =>
+                  void client
+                    .triggerScheduledTask(workspaceId, created.id)
+                    .then(() => toast.success(`Started ${created.name}`))
+                    .catch((error: unknown) =>
+                      toast.error("Couldn't start a run", {
+                        description: userErrorText(error),
+                      }),
+                    ),
+              }
+            : undefined,
+      });
     if (onCreated) onCreated(created);
     else go.detail(created.id, { replace: true });
     return true;

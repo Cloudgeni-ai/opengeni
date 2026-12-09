@@ -95,16 +95,23 @@ type CreateScheduledTaskRequestOf = Parameters<OpenGeniClient["createScheduledTa
  * Creates a schedule, and one that runs as the workspace safely: it is made
  * paused, so nothing runs until the server's answer shows nobody owns it (an
  * older server would have made the person the owner, and an event could
- * otherwise start a run as them first), and only then turned on.
+ * otherwise start a run as them first), and only then turned on. Once made,
+ * it is always returned, never an error, so a retried Save can't make a
+ * second one; `onNotStarted` hears when it stayed paused.
  */
 export async function createScheduledTaskRunningAs(
   client: Pick<
     OpenGeniClient,
-    "createScheduledTask" | "deleteScheduledTask" | "pauseScheduledTask" | "resumeScheduledTask"
+    | "createScheduledTask"
+    | "deleteScheduledTask"
+    | "getScheduledTask"
+    | "pauseScheduledTask"
+    | "resumeScheduledTask"
   >,
   workspaceId: string,
   request: CreateScheduledTaskRequestOf,
   runAs: ScheduledTaskRunAs | undefined,
+  onNotStarted?: (task: ScheduledTask) => void,
 ): Promise<ScheduledTask> {
   if (runAs !== "workspace") return await client.createScheduledTask(workspaceId, request);
   const turnOn = (request.status ?? "active") === "active";
@@ -115,9 +122,14 @@ export async function createScheduledTaskRunningAs(
     runAs,
   );
   if (!turnOn) return created;
-  return await client.resumeScheduledTask(workspaceId, created.id).catch((error: unknown) => {
-    throw new Error(runsAsNotStartedMessage(created.name), { cause: error });
-  });
+  try {
+    return await client.resumeScheduledTask(workspaceId, created.id);
+  } catch {
+    // It may have turned on with the answer lost: read it back.
+    const current = await client.getScheduledTask(workspaceId, created.id).catch(() => created);
+    if (current.status !== "active") onNotStarted?.(current);
+    return current;
+  }
 }
 
 /** The one control, with its line when The workspace is chosen. */

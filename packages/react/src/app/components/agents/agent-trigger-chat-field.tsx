@@ -85,9 +85,10 @@ export function AgentTriggerChatField({
               onChange({
                 mode: "existing_session",
                 sessionId,
-                onlyMe:
-                  chats?.find((session) => session.sessionId === sessionId)?.visibility ===
-                  "private",
+                ...(chats?.find((session) => session.sessionId === sessionId)?.visibility ===
+                "private"
+                  ? { onlyMe: true }
+                  : {}),
               })
             }
             placeholder="Choose a chat"

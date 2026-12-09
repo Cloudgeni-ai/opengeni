@@ -479,7 +479,9 @@ export function AgentWhenItWorks({
             onCreated={(task) => {
               setTasks((list) => [...(list ?? []).filter((row) => row.id !== task.id), task]);
               setAdding(null);
-              toast.success("Trigger added", { description: task.name });
+              // One that couldn't be turned on was already reported as paused.
+              if (task.status === "active")
+                toast.success("Trigger added", { description: task.name });
             }}
             onOpenFullForm={(start) => openFullForm(adding?.offer, start)}
             onAddSource={addSource}
