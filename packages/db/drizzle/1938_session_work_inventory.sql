@@ -73,9 +73,10 @@
 --     keeps its turn unmarked for the person's Resume.
 --     Accepted rolling-window case: until every worker runs this release, a
 --     claim of the previous release still delivers such a fire if that
---     exact session is claimed meanwhile (say its person messages it); the
---     previous release's repair never wakes these sessions. At worst one old
---     fire runs late as the session's own work. Dropping the fires here
+--     exact session is claimed meanwhile, whether its person messages it or
+--     the previous release's child-result repair wakes it (an idle, goalless
+--     parent with a pending child result). At worst one old fire runs late
+--     as the session's own work. Dropping the fires here
 --     instead would need a FORCE-RLS owner window on session_system_updates
 --     and scheduled_task_runs and a SQL copy of
 --     transition_scheduled_agent_run.
@@ -279,7 +280,8 @@ CREATE OR REPLACE FUNCTION opengeni_private.list_quiescence_receipt_wake_repairs
         OR row_security_active('%1$I.session_workflow_wake_outbox'::pg_catalog.regclass)
         OR row_security_active('%1$I.session_attempt_interruptions'::pg_catalog.regclass)
         OR row_security_active('%1$I.session_system_updates'::pg_catalog.regclass)
-        OR row_security_active('%1$I.session_events'::pg_catalog.regclass);
+        OR row_security_active('%1$I.session_events'::pg_catalog.regclass)
+        OR row_security_active('%1$I.subscription_capacity_waiters'::pg_catalog.regclass);
     BEGIN
       IF p_limit < 1 OR p_limit > 100 THEN RAISE EXCEPTION 'invalid session work batch'; END IF;
       IF (p_after_workspace_id IS NULL) <> (p_after_session_id IS NULL) THEN

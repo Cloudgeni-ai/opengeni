@@ -1839,7 +1839,9 @@ settles, so it empties after the first laps. The settlement:
   session before the settlement lap does not deliver one. A fire that was
   pending at the cutover only because a turn was still running is dropped the
   same way (one run of that schedule is skipped); during the rolling window a
-  claim of the previous release delivers such a fire as before;
+  claim of the previous release delivers such a fire as before, whether the
+  session was claimed for a new message or woken by that release's
+  child-result repair;
 - stops an active turn that is recovering, waiting for capacity with no live
   subscription capacity waiter (a live waiter's own capacity transaction
   resumes its turn, so it is left to it), or in `requires_action` with its
