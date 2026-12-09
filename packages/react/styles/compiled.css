@@ -846,6 +846,10 @@
     container-type: inline-size;
     container-name: detail;
   }
+:where(.og-root).\@container\/detail-section,:where(.og-root) .\@container\/detail-section {
+    container-type: inline-size;
+    container-name: detail-section;
+  }
 :where(.og-root).\@container\/diff,:where(.og-root) .\@container\/diff {
     container-type: inline-size;
     container-name: diff;
@@ -11434,6 +11438,11 @@
 :where(.og-root).\@\[640px\]\/list\:hidden,:where(.og-root) .\@\[640px\]\/list\:hidden {
     @container list (width >= 640px) {
       display: none;
+    }
+  }
+:where(.og-root).\@\[640px\]\/detail-section\:w-60,:where(.og-root) .\@\[640px\]\/detail-section\:w-60 {
+    @container detail-section (width >= 640px) {
+      width: calc(var(--spacing) * 60);
     }
   }
 :where(.og-root).\@\[640px\]\/setting-row\:w-48,:where(.og-root) .\@\[640px\]\/setting-row\:w-48 {
