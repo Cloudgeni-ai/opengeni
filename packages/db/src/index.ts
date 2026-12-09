@@ -27965,12 +27965,19 @@ export async function backfillOrganizationSessionOwnership(
   );
 }
 
-async function lockOrganizationMembershipLifecycle(
+/**
+ * The organization membership lifecycle fence in shared mode. Every lifecycle
+ * writer takes this key exclusively, so none can commit while a holder acts
+ * on what it read, but holders do not wait for each other: reads of one
+ * organization's different subscription accounts run side by side. Take it
+ * first in the transaction and never ask for it exclusively afterwards.
+ */
+async function lockOrganizationMembershipLifecycleShared(
   scopedDb: Database,
   accountId: string,
 ): Promise<void> {
   await scopedDb.execute(
-    sql`select pg_advisory_xact_lock(hashtextextended(${`organization-membership:${accountId}`}, 0))`,
+    sql`select pg_advisory_xact_lock_shared(hashtextextended(${`organization-membership:${accountId}`}, 0))`,
   );
 }
 
@@ -27993,10 +28000,12 @@ async function withOrganizationCodexAdministrator<T>(
     { accountId: input.organizationId, workspaceId: null },
     async (scopedDb) => {
       // Shared-workspace creation and every organization membership lifecycle
-      // writer use this canonical prefix. Hold it before the administration
-      // overview and before any Codex workspace inventory so a new workspace
-      // cannot commit after the source snapshot was captured.
-      await lockOrganizationMembershipLifecycle(scopedDb, input.organizationId);
+      // writer take this canonical prefix exclusively. Hold it (shared) before
+      // the administration overview and before any Codex workspace inventory
+      // so a new workspace cannot commit after the source snapshot was
+      // captured. Shared: administrator reads of the organization's accounts
+      // never queue behind each other, only behind a lifecycle writer.
+      await lockOrganizationMembershipLifecycleShared(scopedDb, input.organizationId);
       // An account administrator the request proved (for example the
       // deployment's configured key) has no organization membership for the
       // overview to find; its recorded authority is the check instead.
