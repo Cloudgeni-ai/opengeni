@@ -380,11 +380,18 @@ test("the agent page is a job card; its setup sections are one click away in Set
     </AgentsTestHost>,
   );
   expect(card.querySelector("h1")?.textContent).toBe("Data team");
-  for (const text of ["When it works", "Recent work", "Weekly signups", "People in Platform"]) {
+  for (const text of ["When it works", "Recent work", "Weekly signups"]) {
     expect(card.textContent).toContain(text);
   }
-  // The setup sections live in Settings, one click away.
-  for (const text of ["Remember across chats", "Can use", "Delete agent", "First message"]) {
+  // One column: no side card. Who can use it and its setup sections live in
+  // Settings, one click away.
+  for (const text of [
+    "People in Platform",
+    "Remember across chats",
+    "Can use",
+    "Delete agent",
+    "First message",
+  ]) {
     expect(card.textContent).not.toContain(text);
   }
   expect(card.querySelector("[data-agent-chat-source='slack']")).not.toBeNull();
@@ -486,6 +493,10 @@ test("Model: an agent follows the workspace default until it is given its own mo
   const reasoning = () => container.querySelector<HTMLElement>("[data-agent-reasoning]")!;
   expect(row().textContent).toContain("Workspace default");
   expect(row().textContent).toContain("GPT Luna");
+  // "Model" is said once: the row, with no section title above it.
+  expect(
+    [...container.querySelectorAll("h2, h3")].map((heading) => heading.textContent),
+  ).not.toContain("Model");
   // A reasoning level of its own, still on the workspace default model.
   expect(reasoning().textContent).toContain("Workspace default");
   const levels = await chooseFrom(reasoning(), "Workspace default", "High");
@@ -3158,7 +3169,7 @@ test("someone who may not add automations sees triggers but no switch to change,
   ).toBe(false);
 });
 
-test("the readiness check shows as its status and what's missing, with Finish setup", async () => {
+test("the readiness check shows what's missing once, with Finish setup, and no status badge", async () => {
   const agent = makeAgent({ name: "Product analyst" });
   let finished = 0;
   const container = await render(
@@ -3175,7 +3186,8 @@ test("the readiness check shows as its status and what's missing, with Finish se
       />
     </AgentsTestHost>,
   );
-  expect(container.querySelector("[data-agent-status]")?.textContent).toBe("Needs PostHog");
+  // One column: no status badge repeating the readiness list.
+  expect(container.querySelector("[data-agent-status]")).toBeNull();
   const readiness = container.querySelector<HTMLElement>("[data-agent-readiness]")!;
   expect(readiness.textContent).toContain("0 of 1 required ready");
   expect(readiness.querySelector("[data-agent-readiness-item='posthog']")?.textContent).toContain(
@@ -3257,7 +3269,7 @@ test("the server's readiness check shows on the list row and the agent's page", 
       <AgentPage workspaceId={WORKSPACE_ID} agentId={agent.id} />
     </AgentsTestHost>,
   );
-  expect(page.querySelector("[data-agent-status]")?.textContent).toBe("Needs PostHog");
+  expect(page.querySelector("[data-agent-status]")).toBeNull();
   expect(page.querySelector("[data-agent-readiness-item='posthog.com']")?.textContent).toContain(
     "Connect PostHog to turn this on.",
   );
@@ -3273,5 +3285,5 @@ test("an agent with no ready-made setup isn't checked, and is never blocked by a
   );
   expect(client.calls.some((call) => call[0] === "getAgentReadiness")).toBe(false);
   expect(page.querySelector("[data-agent-readiness]")).toBeNull();
-  expect(page.querySelector("[data-agent-status]")?.textContent).toBe("On call");
+  expect(page.querySelector("[data-agent-status]")).toBeNull();
 });

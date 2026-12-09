@@ -433,13 +433,13 @@ one reads neither the agent's model nor its level. A child chat bound to an
 agent (delegation) still inherits its calling turn's model and level, as
 before.
 
-The agent's Settings page has a **Model** section with two rows. Model lists
+The agent's Settings page has two rows under Instructions, with no section
+title of their own: Model lists
 "Workspace default" first. Reasoning lists the levels of the agent's model,
 or of the workspace default model when it has none, with that model's or the
 workspace's own level first; it is hidden only when that model offers no
 choice and the agent has no level. A saved level the model doesn't offer
-stays listed and the row says which level is used. The agent page names the
-model and the level in its side panel. The new-chat composer shows the
+stays listed and the row says which level is used. The new-chat composer shows the
 agent's model and level when a chat starts with it, until the person chooses
 another, and returns to the workspace default when they go back to Opengeni.
 An automation that follows the default shows its agent's model and level in
@@ -1141,16 +1141,13 @@ templates** and the Slack agents list; `/bot-templates` redirects there.
   workspaces at once. Controls follow the agent's `viewer` access. Choosing
   Only me in the form says it stops answering in Slack; a Slack name refusal
   shows at the name.
-- Agent page cost: people who may see Insights > Usage (workspace settings
-  authority) see it in the header's meta line, "Last 30 days: $12.40 · $0.31
-  per run", or "No runs in the last 30 days" (`agent-cost.tsx`). It reads
-  `.../insights/usage?range=30d&agentId=<id>&groupBy=rootSession`: the spend is
-  the Usage page's (credits charged plus the list-price estimate of usage paid
-  by plans or your own keys), a run is one root chat, and workers count toward
-  their root chat's agent. Only usage the viewer can see in Usage counts;
-  others' Only me chats stay in their private amounts. Without access, on an
-  older server or on an error it shows nothing. Insights > Usage also groups
-  and filters by **Agent** (see insights-raw-usage-api.md).
+- The agent page is one column: its header (name, what it helps with, an Only
+  me chip when private, Settings and Chat), what it still needs (only while a
+  required item is missing), When it works, Repositories and Recent work. It
+  has no side card and no status badge: who can use and edit it and its model
+  are on Settings, and what it cost is in Insights > Usage, which groups and
+  filters by **Agent** (see insights-raw-usage-api.md). The `readiness` and
+  `worksWellWith` props of `AgentPage` are accepted and unused.
 - Form: icon, name, what it helps with, Instructions, **Remember across
   chats** (a switch, on for a new agent), **Repositories** (shown when the
   workspace's GitHub shares any; see [Repositories](#repositories)), **Starts

@@ -1,6 +1,6 @@
 /**
- * One agent as a job card (docs/agents.md): what it does in one line, its
- * status, When it works (each trigger as a sentence, with whose access it
+ * One agent as a job card (docs/agents.md), in one column: what it does in
+ * one line, what it still needs (only when something is missing), When it works (each trigger as a sentence, with whose access it
  * runs and when it last ran) and its recent work. Its setup (Instructions,
  * Can use, Learns, who can use and edit it, Skills) is on its Settings page,
  * one click away. The host renders the Slack rows (`renderSlack`), which need
@@ -17,13 +17,7 @@ import {
 
 import { apiErrorDetails, userErrorText } from "../../../ui/api-error";
 import { Button } from "../../../ui/button";
-import {
-  DetailAside,
-  DetailAsideItem,
-  DetailPage,
-  DetailPageBody,
-  DetailPageHeader,
-} from "../../../ui/detail-page";
+import { DetailPage, DetailPageBody, DetailPageHeader } from "../../../ui/detail-page";
 import { Section } from "../../../ui/section";
 import { StatusBadge } from "../../../ui/status-badge";
 import { DetailSection, DetailSkeleton } from "../../../ui/detail-sheet";
@@ -46,10 +40,8 @@ import { forgetSessionAgent } from "../../lib/session-agent";
 import { toast } from "../../lib/toast";
 import { slackLogo } from "../new-session-starter-logos";
 import { SessionAvatar } from "../session/session-avatar";
-import { useWorkspaceModelCatalog } from "../../lib/use-workspace-model-catalog";
 import { DestructiveConfirm } from "../ui/destructive-confirm";
-import { useAgentCostText } from "./agent-cost";
-import { AgentModel, agentModelSummary } from "./agent-model";
+import { AgentModel } from "./agent-model";
 import { agentRepositoriesShown } from "./agent-repositories";
 import {
   AgentCanUse,
@@ -59,13 +51,8 @@ import {
   AgentWhenItWorks,
   useAgentTriggerTasks,
 } from "./agent-setup-sections";
-import { agentStatus, type AgentReadinessItem, type AgentReadinessSummary } from "./agent-status";
-import {
-  agentReadinessItems,
-  agentReadinessSummary,
-  useAgentsActivity,
-  useAgentsReadiness,
-} from "./agent-readiness";
+import { type AgentReadinessItem, type AgentReadinessSummary } from "./agent-status";
+import { agentReadinessItems, useAgentsReadiness } from "./agent-readiness";
 
 export type AgentSlackSlot = (props: {
   agent: Agent;
@@ -438,20 +425,16 @@ export function AgentReadinessSection({
 }
 
 /**
- * What its ready-made template says about it: the one agent it works well
- * with, by name (display only), and whether it works on repositories.
- * Undefined while the templates are read.
+ * Whether its ready-made template needs a repository ("required") or can use
+ * one ("optional"). Undefined while the templates are read.
  */
-const NO_TEMPLATE_FACTS = { worksWellWith: null, repository: null } as const;
-
-function useTemplateFacts(
+function useTemplateRepository(
   workspaceId: string,
   templateKey: string | null,
-): { worksWellWith: string | null; repository: "required" | "optional" | null } | undefined {
+): "required" | "optional" | null | undefined {
   const { client } = useAppContext();
   const [facts, setFacts] = useState<{
     key: string;
-    worksWellWith: string | null;
     repository: "required" | "optional" | null;
   } | null>(null);
   useEffect(() => {
@@ -460,46 +443,36 @@ function useTemplateFacts(
     client.listAgentTemplates(workspaceId).then(
       (list) => {
         const template = list.find((entry) => entry.key === templateKey);
-        const partner = template?.setup?.worksWellWith;
-        if (live)
-          setFacts({
-            key: templateKey,
-            worksWellWith: partner
-              ? (list.find((entry) => entry.key === partner)?.name ?? null)
-              : null,
-            repository: template?.setup?.repository ?? null,
-          });
+        if (live) setFacts({ key: templateKey, repository: template?.setup?.repository ?? null });
       },
-      () => live && setFacts({ key: templateKey, ...NO_TEMPLATE_FACTS }),
+      () => live && setFacts({ key: templateKey, repository: null }),
     );
     return () => {
       live = false;
     };
   }, [client, templateKey, workspaceId]);
-  if (!templateKey) return NO_TEMPLATE_FACTS;
-  return facts?.key === templateKey ? facts : undefined;
+  if (!templateKey) return null;
+  return facts?.key === templateKey ? facts.repository : undefined;
 }
 
 export function AgentPage({
   workspaceId,
   agentId,
-  readiness,
   readinessItems,
-  worksWellWith,
   onFinishSetup,
 }: {
   workspaceId: string;
   agentId: string;
-  /** The server's readiness check, summarised; absent when unknown. */
+  /** Unused since the page is one column; kept so existing hosts compile. */
   readiness?: AgentReadinessSummary | null | undefined;
   /** Its readiness check, item by item. */
   readinessItems?: readonly AgentReadinessItem[] | undefined;
-  /** At most one agent it works well with ("PR reviewer"); never required. */
+  /** Unused since the page is one column; kept so existing hosts compile. */
   worksWellWith?: string | null | undefined;
   /** Opens its setup page (Enable) to finish what is missing. */
   onFinishSetup?: ((agent: Agent) => void) | undefined;
 }) {
-  const { workspaces, accessContext, githubRepos } = useAppContext();
+  const { githubRepos } = useAppContext();
   const navigate = useNavigate();
   const toList = () =>
     void navigate({ to: "/workspaces/$workspaceId/agents", params: { workspaceId } });
@@ -509,34 +482,19 @@ export function AgentPage({
     "Agents",
     toList,
   );
-  // What it cost, for people who may see Usage; read before the agent loads.
-  const costText = useAgentCostText({ id: agentId }, workspaceId);
   const triggers = useAgentTriggerTasks(workspaceId, agentId);
   // The server's readiness check, unless the host passed its own.
   const checked = useAgentsReadiness(workspaceId, agent ? [agent] : undefined).get(agentId);
-  const activity = useAgentsActivity(workspaceId, [agentId]).get(agentId);
-  const templateFacts = useTemplateFacts(workspaceId, agent?.templateKey ?? null);
-  // Only an agent with its own model needs the catalog, to name that model.
-  const modelCatalog = useWorkspaceModelCatalog(agent?.model ? workspaceId : null);
+  const templateRepository = useTemplateRepository(workspaceId, agent?.templateKey ?? null);
   if (!agent) return <>{fallback}</>;
-  const summary = readiness ?? (checked ? agentReadinessSummary(checked) : null);
+  // One column: what it does, when it works and its recent work. Who can use
+  // and edit it, its model and what it cost are on Settings and Usage; what it
+  // still needs shows once, as the readiness list, not again as a badge.
   const items = readinessItems ?? (checked ? agentReadinessItems(checked) : undefined);
-  const partnerName = worksWellWith ?? templateFacts?.worksWellWith ?? null;
   const saved = (next: Agent) => {
     state.set(next);
     forgetSessionAgent(workspaceId, next.id);
   };
-  const workspace = workspaces.find((row) => row.id === agent.workspaceId);
-  const organizationName = workspace
-    ? orgName(workspace.accountId, accessContext.accountGrants)
-    : null;
-  const inSlack = agent.visibility !== "private" && agent.slack.length > 0;
-  const status = agentStatus({
-    triggers: triggers.tasks,
-    inSlack,
-    readiness: summary,
-    working: activity?.working,
-  });
   const chat = () =>
     void navigate({
       to: "/workspaces/$workspaceId/sessions",
@@ -561,16 +519,7 @@ export function AgentPage({
           />
         }
         title={agent.name}
-        chips={
-          <>
-            {status ? (
-              <span data-agent-status={status.key} className="inline-flex">
-                <StatusBadge tone={status.tone}>{status.label}</StatusBadge>
-              </span>
-            ) : null}
-            {agent.visibility === "private" ? <MetaChip variant="soft">Only me</MetaChip> : null}
-          </>
-        }
+        chips={agent.visibility === "private" ? <MetaChip variant="soft">Only me</MetaChip> : null}
         meta={agent.description ? [agent.description] : undefined}
         actions={
           <>
@@ -592,39 +541,7 @@ export function AgentPage({
           </>
         }
       />
-      <DetailPageBody
-        aside={
-          <DetailAside>
-            {costText ? (
-              <DetailAsideItem label="Cost">
-                <span className="tabular-nums" data-agent-cost="">
-                  {costText}
-                </span>
-              </DetailAsideItem>
-            ) : null}
-            {partnerName ? (
-              <DetailAsideItem label="Works well with">
-                <span data-agent-works-well-with="">{partnerName}</span>
-              </DetailAsideItem>
-            ) : null}
-            <DetailAsideItem label="Who can use it">
-              {agentAudienceLabel(agent.visibility, {
-                workspaceName: workspace?.name ?? null,
-                organizationName,
-              })}
-            </DetailAsideItem>
-            <DetailAsideItem label="Model">
-              <span data-agent-model-summary="">{agentModelSummary(agent, modelCatalog.rows)}</span>
-            </DetailAsideItem>
-            {agent.visibility !== "private" ? (
-              <DetailAsideItem label="Who can edit">
-                {AGENT_EDIT_ACCESS_OPTIONS.find((option) => option.value === agent.editAccess)
-                  ?.label ?? "Creator and admins"}
-              </DetailAsideItem>
-            ) : null}
-          </DetailAside>
-        }
-      >
+      <DetailPageBody>
         {items ? (
           <AgentReadinessSection
             items={items}
@@ -640,13 +557,13 @@ export function AgentPage({
         {agentRepositoriesShown({
           agent,
           catalogSize: githubRepos?.length ?? 0,
-          templateRepository: templateFacts?.repository,
+          templateRepository,
         }) ? (
           <AgentRepositories
             agent={agent}
             workspaceId={workspaceId}
             onSaved={saved}
-            required={templateFacts?.repository === "required"}
+            required={templateRepository === "required"}
           />
         ) : null}
         <AgentChats agent={agent} workspaceId={workspaceId} title="Recent work" />

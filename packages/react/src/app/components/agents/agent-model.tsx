@@ -144,8 +144,9 @@ export function AgentModel({
       .finally(() => setPending(false));
   };
 
+  // No section title: the "Model" row already names it.
   return (
-    <DetailSection title="Model">
+    <DetailSection>
       <SettingRow
         label="Model"
         description={
