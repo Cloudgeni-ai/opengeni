@@ -17,6 +17,8 @@ export function notificationTapKey(tap: {
 /** What a delivered notification says about where it came from. */
 export type DeliveredNotification = {
   identifier: string;
+  /** When the phone got it (ms since the epoch, the device clock). */
+  date: number;
   data: { sessionId?: string; subjectId?: string; rule?: string; thread?: string } | undefined;
 };
 
@@ -25,15 +27,19 @@ export type DeliveredNotification = {
  * open: answered, decided or withdrawn here or anywhere else. Another signed-in
  * account's notifications stay; its inbox isn't the one that was read. A
  * schedule's alert stays while its thread has an open note: a repeat that
- * replaced its note sends no push of its own.
+ * replaced its note sends no push of its own. Only a notification the phone
+ * got before the inbox read was sent can be judged by it: a later one may be
+ * for a note the read doesn't list yet, so it waits for the next read.
  */
 export function closedNotifications(
   delivered: readonly DeliveredNotification[],
   items: readonly InboxEntry[],
   activeSubjectId: string | null,
+  readStartedAt: number,
 ): string[] {
   const closed: string[] = [];
-  for (const { identifier, data } of delivered) {
+  for (const { identifier, date, data } of delivered) {
+    if (!(date < readStartedAt)) continue;
     if (!data?.sessionId) continue;
     if (data.subjectId && activeSubjectId && data.subjectId !== activeSubjectId) continue;
     const kinds =

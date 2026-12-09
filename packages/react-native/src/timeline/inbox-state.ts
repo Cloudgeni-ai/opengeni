@@ -30,6 +30,11 @@ const LIVE_RECONNECT_REREAD_JITTER_MS = 5_000;
  */
 export type NativeInboxView = Omit<ListInboxResponse, "items" | "notices"> & {
   items: InboxEntry[];
+  /**
+   * When this read was sent, by the device clock: what reached the phone
+   * after it may be missing from it.
+   */
+  readStartedAt?: number;
 };
 
 type InboxState = { data: NativeInboxView | null; error: unknown; loading: boolean };
@@ -99,6 +104,7 @@ export function useNativeInbox(
     if (!enabled) return;
     const request = ++generation.current;
     try {
+      const readStartedAt = Date.now();
       const listed = await client.listInbox();
       const { notices, ...rest } = listed;
       const data: NativeInboxView = {
@@ -106,6 +112,7 @@ export function useNativeInbox(
         items: [...listed.items, ...(notices ?? [])]
           .map(normalizeInboxItem)
           .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)),
+        readStartedAt,
       };
       if (request === generation.current) setHeld({ client, data, error: null, loading: false });
     } catch (error) {

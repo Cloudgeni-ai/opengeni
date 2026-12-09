@@ -180,6 +180,8 @@ export async function syncInboxBadge(
   inbox: {
     items: readonly InboxEntry[];
     notices?: readonly InboxEntry[] | undefined;
+    /** When the read was sent (device clock); without it nothing is cleared. */
+    readStartedAt?: number | undefined;
   },
   activeSubjectId: string | null = null,
 ): Promise<void> {
@@ -187,16 +189,27 @@ export async function syncInboxBadge(
   // billing notices, which the app does not show, are left out.
   const count = inboxBadgeCount(inboxAttention([...inbox.items, ...(inbox.notices ?? [])]));
   await Notifications.setBadgeCountAsync(count).catch(() => undefined);
-  const presented = await Notifications.getPresentedNotificationsAsync().catch(() => []);
-  const closed = closedNotifications(
-    presented.map((notification) => ({
+  const readStartedAt = inbox.readStartedAt;
+  if (readStartedAt === undefined) return;
+  const delivered = async () =>
+    (await Notifications.getPresentedNotificationsAsync().catch(() => [])).map((notification) => ({
       identifier: notification.request.identifier,
+      date: notification.date,
       data: notification.request.content.data as PushData | undefined,
-    })),
+    }));
+  const closed = closedNotifications(
+    await delivered(),
     inbox.items,
     activeSubjectId,
+    readStartedAt,
   );
+  if (closed.length === 0) return;
+  // A newer alert can have replaced one of them under the same identifier
+  // (a schedule's tag) meanwhile: it stays.
+  const still = new Map((await delivered()).map((each) => [each.identifier, each.date]));
   for (const identifier of closed) {
+    const date = still.get(identifier);
+    if (date === undefined || !(date < readStartedAt)) continue;
     await Notifications.dismissNotificationAsync(identifier).catch(() => undefined);
   }
 }
@@ -575,8 +588,9 @@ export function NotificationRouting() {
             return;
           }
           await Notifications.dismissNotificationAsync(id).catch(() => undefined);
+          const readStartedAt = Date.now();
           const inbox = await clientRef.current.listInbox().catch(() => null);
-          if (inbox) await syncInboxBadge(inbox, subjectRef.current);
+          if (inbox) await syncInboxBadge({ ...inbox, readStartedAt }, subjectRef.current);
         })
         .catch(() => openRef.current(data));
       return;
@@ -779,6 +793,7 @@ export async function markSessionInboxRead(
   client: ChatClient<OpenGeniClient>,
   sessionId: string,
 ): Promise<void> {
+  const readStartedAt = Date.now();
   const inbox = await client.listInbox().catch(() => null);
   if (!inbox) return;
   const unread = inbox.items.filter(
@@ -793,6 +808,7 @@ export async function markSessionInboxRead(
   );
   await syncInboxBadge({
     ...inbox,
+    readStartedAt,
     items: inbox.items.map((item) =>
       unread.some((each) => each.id === item.id) ? { ...item, unread: false } : item,
     ),
@@ -835,8 +851,9 @@ export function useSessionRepliesMute(
         repliesMuted: !muted,
       });
       setMuted(value.repliesMuted);
+      const readStartedAt = Date.now();
       const inbox = await client.listInbox().catch(() => null);
-      if (inbox) await syncInboxBadge(inbox);
+      if (inbox) await syncInboxBadge({ ...inbox, readStartedAt });
       return value.repliesMuted;
     } catch {
       return null;

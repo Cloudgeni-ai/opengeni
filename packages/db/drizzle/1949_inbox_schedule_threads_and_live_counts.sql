@@ -509,10 +509,12 @@ BEGIN
       IF v_thread IS NOT NULL THEN
         PERFORM pg_advisory_xact_lock(hashtextextended(
           'inbox-thread:' || NEW.account_id::text || ':' || v_target || ':' || v_thread, 0));
-        -- What this key's note said, and whether the phone showed it, before
-        -- this post updates it in place (null when there is none).
+        -- What this key's note said, and whether the phone showed it still
+        -- unread, before this post updates it in place (null when there is
+        -- none). An alert the person already read is no longer on the phone.
         SELECT item.title, item.body,
-            item.thread_alerted_version IS NOT DISTINCT FROM item.content_version
+            item.seen_version < item.content_version
+              AND item.thread_alerted_version IS NOT DISTINCT FROM item.content_version
           INTO v_prior_title, v_prior_body, v_prior_alerted
         FROM opengeni_private.inbox_items item
         WHERE item.session_id = NEW.session_id AND item.kind = 'notification'
@@ -664,13 +666,14 @@ BEGIN
               AS repeatable,
             item.snoozed_until, item.thread_earlier_count, item.thread_run_at
         )
-        -- A repeat only when every note it replaces says the same, is unread
-        -- and still shows what the phone was alerted with: the phone keeps
-        -- one alert per thread, the last one sent, so a note that repeats
-        -- only one of several replaced notes, or a note its run changed in
-        -- place without an alert, alerts.
-        SELECT coalesce(bool_and(replaced.repeatable
-              AND replaced.title = v_item.title AND replaced.body = v_item.body), false),
+        -- A repeat only when every note it replaces says the same and one of
+        -- them is the thread's last alert, unread and unchanged since: the
+        -- phone keeps one alert per thread, the last one sent, and only that
+        -- note carries `thread_alerted_version` (each push clears the
+        -- others'). So a note that repeats only one of several replaced
+        -- notes, or a note its run changed in place without an alert, alerts.
+        SELECT coalesce(bool_and(replaced.title = v_item.title AND replaced.body = v_item.body)
+              AND bool_or(replaced.repeatable), false),
             CASE WHEN bool_and(replaced.title = v_item.title AND replaced.body = v_item.body)
               THEN max(replaced.snoozed_until) FILTER (WHERE replaced.snoozed_until > now()) END,
             coalesce(sum(1 + coalesce(replaced.thread_earlier_count, 0)), 0)::integer,
@@ -739,8 +742,9 @@ BEGIN
         SET thread_alerted_version = item.content_version
         WHERE item.id = v_item.id;
       END IF;
-      -- This alert replaces any the thread's notes that left the inbox
-      -- left on the phone.
+      -- This alert replaces the thread's last one on the phone, whichever
+      -- note it came from: open (the same run's other note) or one that left
+      -- the inbox since.
       IF v_push AND v_thread IS NOT NULL THEN
         UPDATE opengeni_private.inbox_items stranded
         SET thread_alerted_version = NULL
@@ -751,6 +755,14 @@ BEGIN
           AND stranded.superseded_by_item_id IS NULL
           AND stranded.status <> 'open'
           AND stranded.thread_alerted_version IS NOT NULL;
+        UPDATE opengeni_private.inbox_items sibling
+        SET thread_alerted_version = NULL
+        WHERE sibling.account_id = NEW.account_id
+          AND sibling.recipient_subject_id = v_target
+          AND sibling.status = 'open'
+          AND sibling.thread_key = v_thread
+          AND sibling.thread_alerted_version IS NOT NULL
+          AND sibling.id <> v_item.id;
       END IF;
       IF v_push THEN
         PERFORM opengeni_private.enqueue_native_push_v3(

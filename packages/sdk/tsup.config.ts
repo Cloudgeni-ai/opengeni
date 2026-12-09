@@ -66,6 +66,7 @@ export default defineConfig({
     "src/model-picker-order.ts",
     "src/model-display.ts",
     "src/secret-use-approval.ts",
+    "src/inbox-attention.ts",
   ],
   format: ["esm"],
   target: "es2022",
@@ -94,5 +95,6 @@ export default defineConfig({
     "@opengeni/contracts/tool-review-presentation",
     "@opengeni/contracts/message-time-zone",
     "@opengeni/contracts/values",
+    "@opengeni/contracts/inbox-attention",
   ],
 });

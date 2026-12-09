@@ -903,6 +903,50 @@ describe("1946-1949 a schedule's notes collapse to one current note", () => {
     expect((await agentPushes(owner)).map((push) => push.title)).toEqual(["Deploys OK"]);
   });
 
+  test("a note read and then posted again unchanged alerts on the next run", async () => {
+    if (!client) return;
+    const owner = await person("repost-after-read");
+    const task = await schedule(owner, "new_session_per_run");
+    const first = await run(owner, task.id, "a");
+    await note(owner, first.chat.id, first.turnId, { key: "status", title: "Deploys OK" });
+    const sent = (await openNotes(owner))[0]!;
+    // The person reads it, so its alert leaves the phone; the run then sends
+    // it again unchanged, which makes it unread without an alert.
+    await owned!.admin`
+      update opengeni_private.inbox_items set seen_version = content_version
+      where id = ${sent.id}`;
+    await note(owner, first.chat.id, first.turnId, { key: "status", title: "Deploys OK" });
+    const second = await run(owner, task.id, "b");
+    await note(owner, second.chat.id, second.turnId, { key: "status", title: "Deploys OK" });
+    expect((await agentPushes(owner)).map((push) => push.title)).toEqual([
+      "Deploys OK",
+      "Deploys OK",
+    ]);
+  });
+
+  test("withdrawing a note whose alert a later one replaced keeps the repeat silent", async () => {
+    if (!client) return;
+    const owner = await person("withdrawn-earlier");
+    const task = await schedule(owner, "new_session_per_run");
+    const first = await run(owner, task.id, "a");
+    await note(owner, first.chat.id, first.turnId, { key: "failed", title: "Deploy failed: api" });
+    await note(owner, first.chat.id, first.turnId, { key: "ok", title: "Deploys OK" });
+    // The recovery's alert already replaced the failure's on the phone.
+    await appendSessionEvents(db(), owner.scope.workspaceId, first.chat.id, [
+      {
+        type: "session.notification.withdrawn",
+        payload: { key: "failed" },
+        turnId: first.turnId,
+      },
+    ]);
+    const second = await run(owner, task.id, "b");
+    await note(owner, second.chat.id, second.turnId, { key: "ok", title: "Deploys OK" });
+    expect((await agentPushes(owner)).map((push) => push.title)).toEqual([
+      "Deploy failed: api",
+      "Deploys OK",
+    ]);
+  });
+
   test("a repeat alerts when the run's latest alert was withdrawn", async () => {
     if (!client) return;
     const owner = await person("withdrawn-latest");

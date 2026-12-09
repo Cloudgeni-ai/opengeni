@@ -22,16 +22,48 @@ test("a schedule's later alert under the same Android tag opens; a replayed tap 
 
 test("only the active account's notifications whose item closed leave Notification Center", () => {
   const delivered = [
-    { identifier: "answered", data: { sessionId: "s1", subjectId: "user:a", rule: "needs_input" } },
-    { identifier: "open", data: { sessionId: "s2", subjectId: "user:a", rule: "agent" } },
-    { identifier: "other account", data: { sessionId: "s9", subjectId: "user:b", rule: "agent" } },
-    { identifier: "no account", data: { sessionId: "s3", rule: "agent" } },
-    { identifier: "reply", data: { sessionId: "s4", subjectId: "user:a", rule: "reply_ready" } },
+    {
+      identifier: "answered",
+      date: 1_000,
+      data: { sessionId: "s1", subjectId: "user:a", rule: "needs_input" },
+    },
+    {
+      identifier: "open",
+      date: 1_000,
+      data: { sessionId: "s2", subjectId: "user:a", rule: "agent" },
+    },
+    {
+      identifier: "other account",
+      date: 1_000,
+      data: { sessionId: "s9", subjectId: "user:b", rule: "agent" },
+    },
+    { identifier: "no account", date: 1_000, data: { sessionId: "s3", rule: "agent" } },
+    {
+      identifier: "reply",
+      date: 1_000,
+      data: { sessionId: "s4", subjectId: "user:a", rule: "reply_ready" },
+    },
   ];
-  expect(closedNotifications(delivered, [item("s2", "notification")], "user:a")).toEqual([
+  expect(closedNotifications(delivered, [item("s2", "notification")], "user:a", 2_000)).toEqual([
     "answered",
     "no account",
   ]);
+});
+
+test("an alert that arrived after the inbox read was sent stays until a later read", () => {
+  // The read went out at 2 000, before the run posted its first note; the
+  // note's push reached the phone at 2 500, so the read can't list it.
+  const delivered = [
+    {
+      identifier: "schedule:t",
+      date: 2_500,
+      data: { sessionId: "run-b", rule: "agent", thread: "schedule:t" },
+    },
+    { identifier: "withdrawn", date: 1_500, data: { sessionId: "s1", rule: "agent" } },
+  ];
+  expect(closedNotifications(delivered, [], null, 2_000)).toEqual(["withdrawn"]);
+  // A read sent after it arrived and still without its note clears it.
+  expect(closedNotifications(delivered, [], null, 3_000)).toEqual(["schedule:t", "withdrawn"]);
 });
 
 test("a schedule's alert stays while a silent repeat holds its thread open", () => {
@@ -53,17 +85,22 @@ test("a schedule's alert stays while a silent repeat holds its thread open", () 
     },
   } as InboxEntry;
   const delivered = [
-    { identifier: "run a", data: { sessionId: "run-a", rule: "agent", thread: "schedule:t" } },
+    {
+      identifier: "run a",
+      date: 1_000,
+      data: { sessionId: "run-a", rule: "agent", thread: "schedule:t" },
+    },
     // From before pushes carried their thread: found in the thread's history.
-    { identifier: "run a, older push", data: { sessionId: "run-a", rule: "agent" } },
+    { identifier: "run a, older push", date: 1_000, data: { sessionId: "run-a", rule: "agent" } },
     {
       identifier: "other schedule",
+      date: 1_000,
       data: { sessionId: "run-x", rule: "agent", thread: "schedule:x" },
     },
   ];
-  expect(closedNotifications(delivered, [current], null)).toEqual(["other schedule"]);
+  expect(closedNotifications(delivered, [current], null, 2_000)).toEqual(["other schedule"]);
   // Once the thread's note is closed too, the alert goes.
-  expect(closedNotifications(delivered, [], null)).toEqual([
+  expect(closedNotifications(delivered, [], null, 2_000)).toEqual([
     "run a",
     "run a, older push",
     "other schedule",
