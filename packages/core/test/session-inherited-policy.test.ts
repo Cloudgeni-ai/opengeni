@@ -1,12 +1,7 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { resolveTurnExecutionPolicyV1 } from "@opengeni/config";
-import {
-  appendSessionEvents,
-  bootstrapWorkspace,
-  createDb,
-  createSession,
-  enqueueSessionTurn,
-} from "@opengeni/db";
+import { appendSessionEvents, bootstrapWorkspace, createDb, createSession } from "@opengeni/db";
+import { enqueueSessionTurnForTest } from "@opengeni/db/session-turn-fixtures";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
 import { MemoryEventBus } from "@opengeni/testing/fakes";
 import { testSettings } from "@opengeni/testing/settings";
@@ -62,7 +57,7 @@ test("follow-up gate and accepted turn retain one frozen policy when a different
   });
   // Another previously queued turn starts on B before the final prompt gate.
   // B is deliberately unavailable here: validating B would reject accepted A.
-  const other = await enqueueSessionTurn(client.db, {
+  const other = await enqueueSessionTurnForTest(client.db, {
     accountId: owner.accountId,
     workspaceId,
     sessionId: session.id,

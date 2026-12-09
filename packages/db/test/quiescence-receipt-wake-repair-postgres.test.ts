@@ -6,7 +6,6 @@ import {
   claimSessionWorkForAttempt,
   createDb,
   createSession,
-  enqueueSessionTurn,
   getSessionAttemptActivityRef,
   initializeSessionStartAtomically,
   markSessionAttemptQuiesced,
@@ -25,6 +24,7 @@ import {
   withWorkspaceSessionActivityRls,
   withWorkspaceSubjectSessionActivityRls,
 } from "../src/index";
+import { enqueueSessionTurnForTest } from "../src/session-turn-fixtures";
 import {
   classifyQuiescenceReceiptWakeRepairFailure,
   repairMissingQuiescenceReceiptWakesWith,
@@ -591,7 +591,7 @@ describe("missing quiescence-receipt wake repair", () => {
     subjectId: string;
     sessionId: string;
   }) {
-    await enqueueSessionTurn(client.db, {
+    await enqueueSessionTurnForTest(client.db, {
       accountId: target.accountId,
       workspaceId: target.workspaceId,
       sessionId: target.sessionId,

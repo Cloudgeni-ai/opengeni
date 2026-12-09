@@ -48,12 +48,12 @@ const {
   createManagedOrganization,
   createOrganizationWorkspace,
   createSession,
-  enqueueSessionTurn,
   ensureManagedAccessForUser,
   readSubscriptionCoreTurnIdentity,
   subscriptionCorePersonalConnections,
   withSessionRlsActorContext,
 } = await import("@opengeni/db");
+const { enqueueSessionTurnForTest } = await import("@opengeni/db/session-turn-fixtures");
 const { stampDelegatedHumanAuthorization } = await import("@opengeni/core");
 const { readXaiCoreStatus } = await import("../src/xai-subscription-core");
 const { createApp } = await import("../src/app");
@@ -299,7 +299,7 @@ async function acceptedTurn(
     } as never),
   );
   const turn = await withSessionRlsActorContext({ subjectId: initiator }, () =>
-    enqueueSessionTurn(client.db, {
+    enqueueSessionTurnForTest(client.db, {
       accountId: org.accountId,
       workspaceId,
       sessionId: session.id,
