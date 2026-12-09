@@ -208,7 +208,10 @@ older server that ignored the choice never starts a run as the person. If
 the server refuses to turn it on (for example an agent's setup isn't
 finished), the paused schedule is removed and that reason shown, as at
 creation; if the answer is lost, the saved schedule is read back and shown
-rather than offering Save again.
+rather than offering Save again. During a rolling deploy, turning it on
+through an API replica from before this change records the person as the
+revision's authority; its runs are then refused (they never run as that
+person) until it is turned off and on again on an updated replica.
 
 An edit by anyone who manages it, a person or their agent, keeps it under
 that service subject: the editor is never recorded as the revision's

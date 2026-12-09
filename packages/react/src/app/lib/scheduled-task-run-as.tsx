@@ -53,9 +53,14 @@ export function canChooseRunsAsWorkspace(input: {
 export const RUNS_AS_UNSUPPORTED_MESSAGE =
   "This server can't make an automation run as the workspace yet, so nothing was saved. Try again in a few minutes.";
 
-/** It was made as the workspace but couldn't be turned on. */
-export function runsAsNotStartedMessage(name: string): string {
-  return `"${name}" was saved but couldn't be turned on, so it's paused.`;
+/** It was made as the workspace but couldn't be turned on, with the server's reason if known. */
+export function runsAsNotStartedMessage(name: string, reason?: string): string {
+  return `"${name}" was saved but couldn't be turned on, so it's paused.${reason ? ` ${reason}` : ""}`;
+}
+
+/** Turning it on got no answer, and reading it back failed too. */
+export function runsAsUnconfirmedMessage(name: string): string {
+  return `"${name}" was saved, but it couldn't be confirmed as turned on.`;
 }
 
 /** The older server's schedule couldn't be removed again. */
@@ -98,7 +103,8 @@ type CreateScheduledTaskRequestOf = Parameters<OpenGeniClient["createScheduledTa
  * older server would have made the person the owner, and an event could
  * otherwise start a run as them first), and only then turned on. Once made,
  * it is returned rather than an error, so a retried Save can't make a second
- * one; `onNotStarted` hears when it stayed paused. When the server refuses to
+ * one; `onNotStarted` gets the message to show when it isn't known to be on.
+ * When the server refuses to
  * turn it on (for example an agent's setup isn't finished), it is removed
  * again and that refusal thrown, as if it had been refused at creation.
  */
@@ -114,7 +120,7 @@ export async function createScheduledTaskRunningAs(
   workspaceId: string,
   request: CreateScheduledTaskRequestOf,
   runAs: ScheduledTaskRunAs | undefined,
-  onNotStarted?: (task: ScheduledTask) => void,
+  onNotStarted?: (message: string) => void,
 ): Promise<ScheduledTask> {
   if (runAs !== "workspace") return await client.createScheduledTask(workspaceId, request);
   const turnOn = (request.status ?? "active") === "active";
@@ -128,7 +134,8 @@ export async function createScheduledTaskRunningAs(
   try {
     return await client.resumeScheduledTask(workspaceId, created.id);
   } catch (error) {
-    if (definiteRefusal(error)) {
+    const refused = definiteRefusal(error);
+    if (refused) {
       const removed = await client.deleteScheduledTask(workspaceId, created.id).then(
         () => true,
         () => false,
@@ -136,8 +143,18 @@ export async function createScheduledTaskRunningAs(
       if (removed) throw error;
     }
     // It may have turned on with the answer lost: read it back.
-    const current = await client.getScheduledTask(workspaceId, created.id).catch(() => created);
-    if (current.status !== "active") onNotStarted?.(current);
+    const current = await client.getScheduledTask(workspaceId, created.id).catch(() => null);
+    if (!current) {
+      onNotStarted?.(runsAsUnconfirmedMessage(created.name));
+      return created;
+    }
+    if (current.status !== "active")
+      onNotStarted?.(
+        runsAsNotStartedMessage(
+          current.name,
+          refused ? apiErrorFacts(error).serverMessage : undefined,
+        ),
+      );
     return current;
   }
 }

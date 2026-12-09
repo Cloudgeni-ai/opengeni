@@ -70,7 +70,6 @@ import {
   canChooseRunsAsWorkspace,
   createScheduledTaskRunningAs,
   RunsAsField,
-  runsAsNotStartedMessage,
   type ScheduledTaskRunAs,
 } from "../../lib/scheduled-task-run-as";
 import {
@@ -518,7 +517,7 @@ function AgentTriggerDialogBody({
           runAs: chosenRunAs,
         }),
         chosenRunAs,
-        (task) => toast.error(runsAsNotStartedMessage(task.name)),
+        (message) => toast.error(message),
       );
       onCreated(created);
       return true;

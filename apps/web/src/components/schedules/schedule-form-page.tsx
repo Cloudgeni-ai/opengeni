@@ -58,7 +58,6 @@ import {
   canChooseRunsAsWorkspace,
   createScheduledTaskRunningAs,
   RunsAsField,
-  runsAsNotStartedMessage,
 } from "@opengeni/react/app/lib/scheduled-task-run-as";
 import { SelectMenu, type SelectOption } from "@opengeni/react/ui/select-menu";
 import { useAppContext } from "@opengeni/react/app/app-context";
@@ -1538,7 +1537,7 @@ function AgentScheduleForm({
       go.detail(task.id, { replace: true });
       return true;
     }
-    const turnedOn = { ok: true };
+    const notStarted: { message?: string } = {};
     const created = await withFriendlyError(
       "Couldn't create the automation.",
       createScheduledTaskRunningAs(
@@ -1549,13 +1548,13 @@ function AgentScheduleForm({
           learningScope: scheduledLearningScope(submitted, sessions),
         }),
         submitted.runAs,
-        () => {
-          turnedOn.ok = false;
+        (message) => {
+          notStarted.message = message;
         },
       ),
     );
     const first = nextRunOf(created, new Date());
-    if (!turnedOn.ok) toast.error(runsAsNotStartedMessage(created.name));
+    if (notStarted.message) toast.error(notStarted.message);
     else
       toast.success("Automation created", {
         description: first

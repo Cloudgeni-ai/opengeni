@@ -8,6 +8,7 @@ import {
   RUNS_AS_UNSUPPORTED_MESSAGE,
   runsAsLeftoverMessage,
   runsAsNotStartedMessage,
+  runsAsUnconfirmedMessage,
 } from "../src/app/lib/scheduled-task-run-as";
 
 const WORKSPACE = "00000000-0000-4000-8000-0000000000aa";
@@ -138,6 +139,8 @@ test("one that runs as the workspace is made paused and turned on only once nobo
   // What the server holds after a failed resume: it may have turned on with
   // only the answer lost.
   let storedStatus = "paused";
+  let readFails = false;
+  let deleteFails = false;
   const client = {
     createScheduledTask: async (_workspaceId: string, request: Record<string, unknown>) => {
       calls.push("create");
@@ -151,6 +154,7 @@ test("one that runs as the workspace is made paused and turned on only once nobo
     },
     deleteScheduledTask: async () => {
       calls.push("delete");
+      if (deleteFails) throw new Error("network");
     },
     pauseScheduledTask: async () => {
       calls.push("pause");
@@ -165,6 +169,7 @@ test("one that runs as the workspace is made paused and turned on only once nobo
     },
     getScheduledTask: async () => {
       calls.push("read");
+      if (readFails) throw new Error("network");
       return {
         id: "task-1",
         name: "AWS Dev Watch",
@@ -201,7 +206,7 @@ test("one that runs as the workspace is made paused and turned on only once nobo
     WORKSPACE,
     request,
     "workspace",
-    (task) => notStarted.push(runsAsNotStartedMessage(task.name)),
+    (message) => notStarted.push(message),
   );
   expect(paused.status).toBe("paused");
   expect(calls).toEqual(["create", "resume", "read"]);
@@ -210,11 +215,23 @@ test("one that runs as the workspace is made paused and turned on only once nobo
   calls.length = 0;
   notStarted.length = 0;
   storedStatus = "active";
-  const on = await createScheduledTaskRunningAs(client, WORKSPACE, request, "workspace", (task) =>
-    notStarted.push(task.name),
+  const on = await createScheduledTaskRunningAs(
+    client,
+    WORKSPACE,
+    request,
+    "workspace",
+    (message) => notStarted.push(message),
   );
   expect(on.status).toBe("active");
   expect(notStarted).toEqual([]);
+  // Reading it back failed too: it says so, never that it's paused.
+  readFails = true;
+  await createScheduledTaskRunningAs(client, WORKSPACE, request, "workspace", (message) =>
+    notStarted.push(message),
+  );
+  expect(notStarted).toEqual([runsAsUnconfirmedMessage("AWS Dev Watch")]);
+  readFails = false;
+  storedStatus = "paused";
   resumeFails = false;
 
   // The server refused to turn it on: it is removed again and its reason
@@ -225,6 +242,18 @@ test("one that runs as the workspace is made paused and turned on only once nobo
     createScheduledTaskRunningAs(client, WORKSPACE, request, "workspace"),
   ).rejects.toThrow("Finish setting up this agent first.");
   expect(calls).toEqual(["create", "resume", "delete"]);
+  // It couldn't be removed: shown paused, with the server's reason.
+  calls.length = 0;
+  notStarted.length = 0;
+  deleteFails = true;
+  await createScheduledTaskRunningAs(client, WORKSPACE, request, "workspace", (message) =>
+    notStarted.push(message),
+  );
+  expect(calls).toEqual(["create", "resume", "delete", "read"]);
+  expect(notStarted).toEqual([
+    runsAsNotStartedMessage("AWS Dev Watch", "Finish setting up this agent first."),
+  ]);
+  deleteFails = false;
   resumeRefused = false;
 
   // You: created as asked, in one call.
