@@ -430,6 +430,8 @@ function InstructionsSection({
               aria-invalid={limitError ? true : undefined}
               rows={8}
               autoFocus
+              // Fixed while saving, so nothing typed after Save is dropped.
+              readOnly={saving}
               value={draft}
               placeholder="What it does and how. Applies in every chat."
               onChange={(event) => {
@@ -688,6 +690,7 @@ function AgentIdentitySection({
               >
                 <TextInput
                   value={draft.name}
+                  readOnly={saving}
                   autoFocus
                   autoComplete="off"
                   placeholder="Release manager"
@@ -705,6 +708,7 @@ function AgentIdentitySection({
               >
                 <TextInput
                   value={draft.description}
+                  readOnly={saving}
                   autoComplete="off"
                   placeholder="Plans and checks our weekly releases"
                   onChange={(event) => {

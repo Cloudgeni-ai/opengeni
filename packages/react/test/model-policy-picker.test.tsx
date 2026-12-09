@@ -1802,4 +1802,36 @@ describe("Models settings presentation", () => {
     expect(fallback?.getAttribute("aria-checked")).toBe("true");
     expect(container.querySelectorAll("[role='radio'][aria-checked='true']")).toHaveLength(1);
   });
+
+  test("a level of its own can go back to Default even when its model left the catalog", async () => {
+    const calls: string[] = [];
+    const container = await mount(
+      <ModelPolicyPickerMenu
+        models={MODELS}
+        model="codex/gone"
+        effort="high"
+        latencyMode="standard"
+        inheritOption={{
+          label: "Workspace default",
+          model: MODELS[0]!.id,
+          selected: false,
+          onSelect: () => calls.push("inherit"),
+          effort: {
+            label: "Default",
+            selected: false,
+            onSelect: () => calls.push("effort:default"),
+          },
+        }}
+        onModelChange={() => {}}
+        onEffortChange={() => {}}
+        onLatencyModeChange={() => {}}
+      />,
+    );
+    const fallback = container.querySelector<HTMLButtonElement>(
+      '[data-testid="model-picker-effort-inherit"]',
+    );
+    expect(fallback).not.toBeNull();
+    await act(async () => fallback!.click());
+    expect(calls).toEqual(["effort:default"]);
+  });
 });

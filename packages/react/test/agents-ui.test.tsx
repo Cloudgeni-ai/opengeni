@@ -846,6 +846,43 @@ test("Settings: focus goes back to the pencil after Cancel and after Save", asyn
   expect(document.activeElement).toBe(button(identity(), "Edit name and description"));
 });
 
+test("Settings: the fields can't change while their save is on its way", async () => {
+  const agent = makeAgent({ instructions: "Check the open pull requests." });
+  const client = fakeAgentsClient([agent]);
+  let finish: (() => void) | undefined;
+  const update = client.updateAgent.bind(client);
+  client.updateAgent = (...args: Parameters<typeof update>) =>
+    new Promise((resolve, reject) => {
+      finish = () => void update(...args).then(resolve, reject);
+    });
+  const container = await render(
+    <AgentsTestHost context={appContext(client)}>
+      <AgentSettingsPage workspaceId={WORKSPACE_ID} agentId={agent.id} />
+    </AgentsTestHost>,
+  );
+  await act(async () => button(container, "Edit instructions").click());
+  const area = container.querySelector<HTMLTextAreaElement>(
+    "[data-agent-instructions-editor] textarea",
+  )!;
+  await act(async () => setValue(area, "Something else"));
+  await act(async () => button(container, "Save").click());
+  expect(area.readOnly).toBe(true);
+  await act(async () => finish?.());
+  await flush();
+  expect(container.textContent).toContain("Something else");
+
+  const identity = () => container.querySelector<HTMLElement>("[data-agent-identity]")!;
+  await act(async () => button(identity(), "Edit name and description").click());
+  await act(async () =>
+    setValue(identity().querySelector<HTMLInputElement>("input")!, "Release desk"),
+  );
+  await act(async () => button(identity(), "Save").click());
+  for (const input of identity().querySelectorAll<HTMLInputElement>("input"))
+    expect(input.readOnly).toBe(true);
+  await act(async () => finish?.());
+  await flush();
+});
+
 test("Settings: Instructions say what the form says, and too-long text is refused before saving", async () => {
   const long = "x".repeat(AGENT_INSTRUCTIONS_MAX_LENGTH + 5);
   const agent = makeAgent({ instructions: long });

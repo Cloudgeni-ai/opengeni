@@ -119,6 +119,12 @@ export function ModelPolicyPickerMenu(props: ModelPolicyPickerProps) {
       />
     </section>
   ) : null;
+  // A level of its own can always go back to Default, even when its model
+  // dropped out of the catalog or offers no level to choose.
+  const levelPinnedWithoutChoices =
+    props.allowModelOptions !== false &&
+    inherit?.effort?.selected === false &&
+    !(selected && view.thinking?.showThinking);
   return (
     <div
       data-testid="model-picker-menu"
@@ -240,16 +246,21 @@ export function ModelPolicyPickerMenu(props: ModelPolicyPickerProps) {
           </>
         )}
       </div>
-      {view.anySelectable &&
-      selected &&
-      (view.unsupportedAttachments || (props.allowModelOptions !== false && view.thinking)) ? (
+      {(view.anySelectable &&
+        selected &&
+        (view.unsupportedAttachments || (props.allowModelOptions !== false && view.thinking))) ||
+      levelPinnedWithoutChoices ? (
         <div className="border-t border-og-border px-2.5 py-2.5">
-          {view.unsupportedAttachments ? (
+          {view.unsupportedAttachments && selected ? (
             <p className="pb-1.5 text-og-control leading-relaxed text-og-fg-subtle">
               {messages.unsupportedAttachments}
             </p>
           ) : null}
-          {props.allowModelOptions !== false ? <ModelThinkingControls {...props} /> : null}
+          {props.allowModelOptions === false ? null : selected && view.thinking ? (
+            <ModelThinkingControls {...props} />
+          ) : (
+            <EffortDefaultOnly {...props} />
+          )}
         </div>
       ) : null}
     </div>
@@ -431,6 +442,8 @@ function ModelThinkingControls(props: ModelPolicyPickerProps) {
             </RadioGroup.Item>
           ))}
         </RadioGroup.Root>
+      ) : effortInherit && !effortInherit.selected ? (
+        <EffortDefaultOnly {...props} />
       ) : null}
       {speeds && selectedSpeed ? (
         <div className="space-y-2 pt-1" data-testid="model-picker-speed">
@@ -471,6 +484,42 @@ function ModelThinkingControls(props: ModelPolicyPickerProps) {
           </RadioGroup.Root>
         </div>
       ) : null}
+    </div>
+  );
+}
+
+/**
+ * Thinking with only its Default choice, for a level of its own whose model
+ * has no levels to show (dropped from the catalog, or offering no choice).
+ */
+function EffortDefaultOnly(props: ModelPolicyPickerProps) {
+  const t = useOpenGeniText();
+  const effortInherit = props.inheritOption?.effort;
+  if (!effortInherit || effortInherit.selected) return null;
+  const messages = modelPickerMenuView(t, props, "").messages;
+  return (
+    <div className="space-y-2 text-og-control" data-testid="model-picker-reasoning-default">
+      <div className="flex min-h-7 items-center">
+        <span className="text-og-fg-subtle">{messages.thinking}</span>
+      </div>
+      <RadioGroup.Root
+        aria-label={messages.thinkingEffort}
+        value=""
+        disabled={props.disabled}
+        onValueChange={() => effortInherit.onSelect()}
+        orientation="horizontal"
+        className="flex flex-wrap gap-0.5 rounded-og-md bg-og-surface-2 p-0.5"
+      >
+        <RadioGroup.Item
+          value="inherit"
+          aria-label={effortInherit.label}
+          title={effortInherit.label}
+          data-testid="model-picker-effort-inherit"
+          className="min-h-8 min-w-10 flex-1 cursor-pointer whitespace-nowrap rounded-og-sm px-1.5 text-og-control text-og-fg-muted outline-hidden transition-colors hover:text-og-fg focus-visible:ring-2 focus-visible:ring-og-accent/40 disabled:cursor-not-allowed disabled:opacity-50"
+        >
+          {effortInherit.label}
+        </RadioGroup.Item>
+      </RadioGroup.Root>
     </div>
   );
 }
