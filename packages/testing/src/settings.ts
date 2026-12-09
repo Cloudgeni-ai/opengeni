@@ -424,6 +424,7 @@ export function testSettings(overrides: Partial<Settings> = {}): Settings {
     modalUnpaidOutboundCidrAllowlist: "",
     modalUnpaidOutboundDomainAllowlist: "",
     sandboxResourceClass: "standard",
+    sandboxSize: "standard",
     modalTokenId: undefined,
     modalTokenSecret: undefined,
     modalEnvironment: undefined,

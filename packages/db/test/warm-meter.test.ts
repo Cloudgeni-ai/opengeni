@@ -20,6 +20,8 @@ import {
   SandboxOrganizationBoxLimitError,
   SandboxPaidComputeAdmissionError,
   resolveSandboxPlanTier,
+  warmBillingForSandboxSize,
+  warmSandboxSizeForGroup,
   withRlsContext,
   heartbeatLeaseHolderStatus,
   type Database,
@@ -103,6 +105,7 @@ async function warmGroup(
   holders: { kind: "turn" | "viewer" | "direct" | "interaction"; holderId: string }[],
   warmBilling?: { mode: "usage_only" | "shadow" | "credits"; rateMicrosPerSecond: number },
   attribution: CreditDebitAttribution = { kind: "service" },
+  sandboxSize?: { size: "standard" | "large"; warmRateFactor: number },
 ): Promise<number> {
   for (const h of holders) {
     await withCreditDebitAttribution(attribution, () =>
@@ -125,6 +128,7 @@ async function warmGroup(
     sandboxGroupId: ids.groupId,
     expectedEpoch: 0,
     instanceId: "box",
+    ...(sandboxSize ? { sandboxSize } : {}),
     leaseTtlMs: 90_000,
   });
   return committed.lease!.leaseEpoch;
@@ -451,6 +455,95 @@ describe("P2.1 warm-time metering (real packages/db + RLS)", () => {
       ).accrued,
     ).toBe(false);
   }, 60_000);
+
+  test("a large box is charged at the admitted rate times its size; a standard box is unchanged", async () => {
+    if (!available) return;
+    const paid = { mode: "credits" as const, rateMicrosPerSecond: 400 };
+    const large = await freshWorkspace();
+    await seedBalance(large.accountId, 100_000);
+    const largeEpoch = await warmGroup(large, [{ kind: "turn", holderId: "t1" }], paid, undefined, {
+      size: "large",
+      warmRateFactor: 2,
+    });
+    expect(await warmSandboxSizeForGroup(db, { ...large, sandboxGroupId: large.groupId })).toBe(
+      "large",
+    );
+    await backdateWarmStart(large.workspaceId, large.groupId, 3);
+    const largeTick = await accrueWarmSeconds(db, {
+      ...large,
+      sandboxGroupId: large.groupId,
+      expectedEpoch: largeEpoch,
+      billingMode: "credits",
+      warmRateMicrosPerSecond: 400,
+    });
+    expect(largeTick.seconds).toBeGreaterThanOrEqual(3);
+    expect(largeTick.costMicros).toBe(largeTick.seconds * 800);
+    const [seconds] = await admin<{ initiator_context: Record<string, unknown> }[]>`
+      select initiator_context from usage_events
+      where workspace_id = ${large.workspaceId} and event_type = 'sandbox.warm_seconds'`;
+    expect(seconds!.initiator_context).toEqual({ sandboxSize: "large" });
+
+    // A large request that fell back to the standard size pays the standard
+    // rate, as does every box whose spawner reports no size.
+    for (const sandboxSize of [{ size: "standard" as const, warmRateFactor: 1 }, undefined]) {
+      const standard = await freshWorkspace();
+      await seedBalance(standard.accountId, 100_000);
+      const epoch = await warmGroup(
+        standard,
+        [{ kind: "turn", holderId: "t1" }],
+        paid,
+        undefined,
+        sandboxSize,
+      );
+      expect(
+        await warmSandboxSizeForGroup(db, { ...standard, sandboxGroupId: standard.groupId }),
+      ).toBe("standard");
+      await backdateWarmStart(standard.workspaceId, standard.groupId, 3);
+      const tick = await accrueWarmSeconds(db, {
+        ...standard,
+        sandboxGroupId: standard.groupId,
+        expectedEpoch: epoch,
+        billingMode: "credits",
+        warmRateMicrosPerSecond: 400,
+      });
+      expect(tick.costMicros).toBe(tick.seconds * 400);
+      const [event] = await admin<{ initiator_context: Record<string, unknown> }[]>`
+        select initiator_context from usage_events
+        where workspace_id = ${standard.workspaceId} and event_type = 'sandbox.warm_seconds'`;
+      expect(event!.initiator_context).toEqual({});
+    }
+    // A group with no warm box has no size to report.
+    const cold = await freshWorkspace();
+    expect(await warmSandboxSizeForGroup(db, { ...cold, sandboxGroupId: cold.groupId })).toBe(null);
+  }, 60_000);
+
+  test("pricing a warm-billing snapshot for its box size is idempotent and reversible", () => {
+    const admitted = {
+      mode: "credits",
+      rateMicrosPerSecond: 300,
+      accountId: "a",
+      workspaceId: "w",
+    };
+    const large = warmBillingForSandboxSize(admitted, { size: "large", warmRateFactor: 2.5 });
+    expect(large).toEqual({
+      ...admitted,
+      rateMicrosPerSecond: 750,
+      standardRateMicrosPerSecond: 300,
+      sandboxSize: "large",
+    });
+    // Applying it again never compounds the factor.
+    expect(warmBillingForSandboxSize(large, { size: "large", warmRateFactor: 2.5 })).toEqual(large);
+    // A standard box (a fallback, or a later box of the same group) restores the admitted rate.
+    expect(warmBillingForSandboxSize(large, { size: "standard", warmRateFactor: 1 })).toEqual(
+      admitted,
+    );
+    // An older caller that reports no size leaves the snapshot as admitted.
+    expect(warmBillingForSandboxSize(admitted, undefined)).toBe(admitted);
+    // A bogus factor never lowers the rate.
+    expect(
+      warmBillingForSandboxSize(admitted, { size: "large", warmRateFactor: 0.5 }),
+    ).toMatchObject({ rateMicrosPerSecond: 300 });
+  });
 
   test("usage_only rollback stops an old paid lease's charge and funding fence", async () => {
     if (!available) return;

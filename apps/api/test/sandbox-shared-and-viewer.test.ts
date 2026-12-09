@@ -769,6 +769,73 @@ describe("P1.4 shared-sandbox create resolution (real createSessionForRequest + 
     ).rejects.toMatchObject({ status: 422 });
   }, 60_000);
 
+  test("a large sandbox: only sessions that ask get it, children share by size, and a create never fails over it", async () => {
+    if (!available) return;
+    const { accountId, workspaceId } = await freshWorkspace();
+    const bus = new MemoryEventBus();
+    const compute = testSettings({
+      ...settings,
+      sandboxBackend: "compute",
+      computeLargeMemoryMib: 16_384,
+    });
+    const offered = { ...deps(bus), settings: compute } as ApiRouteDeps;
+    const create = (
+      parent: string | undefined,
+      request: Record<string, unknown>,
+      routeDeps: ApiRouteDeps = offered,
+    ) =>
+      createSessionForRequest(routeDeps, grant(accountId, workspaceId, parent), workspaceId, {
+        initialMessage: "work",
+        ...request,
+      });
+
+    // The default is unchanged: nothing asked, nothing large.
+    const plain = await create(undefined, {});
+    expect(plain.sandboxSize).toBeUndefined();
+    const large = await create(undefined, { sandboxSize: "large" });
+    expect(large.sandboxSize).toBe("large");
+    expect(large.sandboxGroupId).toBe(large.id);
+
+    // A child that omits the size shares its creator's box and its size.
+    const sharer = await create(large.id, {});
+    expect(sharer.sandboxGroupId).toBe(large.sandboxGroupId);
+    expect(sharer.sandboxSize).toBe("large");
+    // A child asking for a size its creator's box does not have gets its own box.
+    const bigger = await create(plain.id, { sandboxSize: "large" });
+    expect(bigger.sandboxGroupId).toBe(bigger.id);
+    expect(bigger.sandboxSize).toBe("large");
+    const smaller = await create(large.id, { sandboxSize: "standard" });
+    expect(smaller.sandboxGroupId).toBe(smaller.id);
+    expect(smaller.sandboxSize).toBeUndefined();
+    // A child asking for the size its creator's box has shares it.
+    const same = await create(large.id, { sandboxSize: "large" });
+    expect(same.sandboxGroupId).toBe(large.sandboxGroupId);
+    // An explicit join keeps the box's size whatever was asked.
+    const joined = await create(undefined, {
+      sandbox: { groupId: plain.sandboxGroupId },
+      sandboxSize: "large",
+    });
+    expect(joined.sandboxGroupId).toBe(plain.sandboxGroupId);
+    expect(joined.sandboxSize).toBeUndefined();
+    const joinedLarge = await create(undefined, { sandbox: { groupId: large.sandboxGroupId } });
+    expect(joinedLarge.sandboxSize).toBe("large");
+
+    // Where the deployment has no large size, the session is created at the
+    // standard size, and a child keeps sharing its creator's box.
+    const notOffered = {
+      ...deps(bus),
+      settings: testSettings({ ...settings, sandboxBackend: "compute" }),
+    } as ApiRouteDeps;
+    const unavailable = await create(undefined, { sandboxSize: "large" }, notOffered);
+    expect(unavailable.sandboxSize).toBeUndefined();
+    const unavailableChild = await create(plain.id, { sandboxSize: "large" }, notOffered);
+    expect(unavailableChild.sandboxGroupId).toBe(plain.sandboxGroupId);
+    expect(unavailableChild.sandboxSize).toBeUndefined();
+    // A boxless session is never large.
+    const boxless = await create(undefined, { sandboxSize: "large", sandboxBackend: "none" });
+    expect(boxless.sandboxSize).toBeUndefined();
+  }, 60_000);
+
   test("{groupId} explicit join (I13/OD-S5) ⇒ same group as the sibling", async () => {
     if (!available) return;
     const { accountId, workspaceId } = await freshWorkspace();

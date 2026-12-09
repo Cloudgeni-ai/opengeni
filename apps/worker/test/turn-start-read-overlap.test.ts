@@ -155,14 +155,20 @@ function historyStage(
     "ports",
     "backend",
     `const { getSandboxRecoveryDiscontinuity, readSandboxReducedSave, readUnseenSandboxStop,
-      reducedWorkspaceSaveNote, unseenSandboxStopNote, safeErrorDiagnostic } = ports;
+      reducedWorkspaceSaveNote, unseenSandboxStopNote, safeErrorDiagnostic,
+      warmSandboxSizeForGroup, STANDARD_SIZE_SANDBOX_NOTE, largeSandboxGroupId } = ports;
     const db = {}, observability = { warn: ports.warn };
-    const input = { workspaceId: "workspace", sessionId: "session" };
+    const input = { accountId: "account", workspaceId: "workspace", sessionId: "session" };
     const activeSandboxBackend = backend, groupBoxBackend = "none";
     const turn = { source: "user" };
     return (async () => {
       ${transpiler.transformSync(history.block)}
-      return { workspaceRecoveryNote, workspaceSaveNote, sandboxStopNote };
+      return {
+        workspaceRecoveryNote,
+        workspaceSaveNote,
+        sandboxStopNote,
+        ...(sandboxSizeNote ? { sandboxSizeNote } : {}),
+      };
     })();`,
   )(ports, backend) as Promise<Record<string, unknown>>;
 }
@@ -177,7 +183,44 @@ const notes = {
   unseenSandboxStopNote: (stop: unknown) => `stop:${String(stop)}`,
   safeErrorDiagnostic: () => ({}),
   warn: () => undefined,
+  STANDARD_SIZE_SANDBOX_NOTE: "size:standard",
+  warmSandboxSizeForGroup: async () => {
+    throw new Error("a chat that did not ask for a large sandbox reads no box size");
+  },
 };
+
+test("a chat that asked for a large sandbox is told only when its box is standard", async () => {
+  const quiet = {
+    getSandboxRecoveryDiscontinuity: async () => null,
+    readSandboxReducedSave: async () => null,
+    readUnseenSandboxStop: async () => null,
+  };
+  const sizeNote = async (size: unknown) => {
+    const reads: unknown[] = [];
+    const result = await historyStage({
+      ...notes,
+      ...quiet,
+      largeSandboxGroupId: "group" as never,
+      warmSandboxSizeForGroup: async (_db: unknown, ids: unknown) => {
+        reads.push(ids);
+        if (size instanceof Error) throw size;
+        return size;
+      },
+    });
+    expect(reads).toEqual([
+      { accountId: "account", workspaceId: "workspace", sandboxGroupId: "group" },
+    ]);
+    return result.sandboxSizeNote;
+  };
+  expect(await sizeNote("standard")).toBe("size:standard");
+  expect(await sizeNote("large")).toBeUndefined();
+  // No warm box yet (it is created during the turn): nothing to tell.
+  expect(await sizeNote(null)).toBeUndefined();
+  // Optional: a failed read never fails the turn.
+  expect(await sizeNote(new Error("read"))).toBeUndefined();
+  // A chat that did not ask reads nothing (the default port throws).
+  expect((await historyStage({ ...notes, ...quiet })).sandboxSizeNote).toBeUndefined();
+});
 
 test("history preparation starts its optional recovery reads together", async () => {
   const reads = historyReaders.map(() => deferred());

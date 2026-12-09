@@ -2438,6 +2438,9 @@ export function createRunAgentTurnActivity(services: () => Promise<ActivityServi
               fileAuthoritySubjectId,
               activeSandboxBackend,
               groupBoxBackend,
+              ...(session.sandboxSize === "large"
+                ? { largeSandboxGroupId: session.sandboxGroupId }
+                : {}),
               turnExecutionPolicy,
               turn,
               trigger,

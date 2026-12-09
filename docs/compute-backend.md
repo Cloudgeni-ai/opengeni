@@ -445,6 +445,8 @@ change to compute.
 | `OPENGENI_COMPUTE_IMAGE`, `OPENGENI_COMPUTE_DESKTOP_IMAGE` | Headless and desktop image refs (control service default when unset) |
 | `OPENGENI_COMPUTE_VCPUS`, `OPENGENI_COMPUTE_MEMORY_MIB` | Shape; optional `..._MEMORY_REQUEST_MIB` (all of the memory when unset) and `..._CPU_REQUEST_MILLIS` (a tenth of each vCPU when unset), what each sandbox is guaranteed while awake |
 | `OPENGENI_COMPUTE_DISK_MIB` | How long each new sandbox's disk is (its image's length when unset). Its host books the whole length while the sandbox runs; at rest the disk holds only what its files use. Sandboxes made before a change keep their length |
+| `OPENGENI_COMPUTE_LARGE_MEMORY_MIB` | Offers the large size (below) with this much memory. Unset: no large size, and nothing else changes |
+| `OPENGENI_COMPUTE_LARGE_VCPUS`, `..._LARGE_MEMORY_REQUEST_MIB`, `..._LARGE_CPU_REQUEST_MILLIS`, `..._LARGE_DISK_MIB` | The rest of the large shape; each one unset keeps its standard value |
 | `OPENGENI_COMPUTE_AGENT_READY_TIMEOUT_MS` | How long create and wake wait for the agent |
 
 Defaults are unchanged. Boot fails with a list of the missing settings only
@@ -453,6 +455,45 @@ the same way when a session selects compute. When the API and link URLs are
 set but something else is missing, the gateway logs
 `compute_gateway_misconfigured` and stays off. Compute also needs the relay
 and NATS like Connected Machines.
+
+## Sandbox sizes
+
+Every compute sandbox has the standard shape above unless its session asked
+for the large one. A session asks with `sandboxSize: "large"` on create (the
+REST API, the SDK and the `session_create` tool), for heavy work such as a
+full typecheck of a large repository or database-backed test suites. The
+standard shape stays the default for everyone; only sessions that ask get the
+large one and pay for it.
+
+- **Offered.** Only where `OPENGENI_COMPUTE_LARGE_MEMORY_MIB` is set, and only
+  for compute. The `session_create` tool advertises `sandboxSize` only then. A
+  Free or unpaid organization's sandbox is always standard.
+- **Never refused.** A session asking where the large size is not offered is
+  created at the standard size; the `session_create` receipt says so. A large
+  create the control service refuses (`invalid`) or cannot place
+  (`no_capacity`, after its retries) is made again at the standard shape, as a
+  new request on a new enrollment, and the chat is told each turn, while that
+  sandbox lasts, that it has the standard size. Because sandboxes are created
+  lazily, a chat whose sandbox fell back during a turn is told from its next
+  turn.
+- **Shared sandboxes.** A size belongs to a sandbox for its whole life, and
+  every session sharing one carries its size (`sessions.sandbox_size`, null for
+  standard). A child that omits `sandbox` shares its creator's sandbox and its
+  size, unless it asks for a size that sandbox does not have, which gives it
+  its own sandbox. A child naming `sandbox` (`shared` or `{groupId}`) joins and
+  keeps that sandbox's size. `sandbox: "new"` without a size is standard.
+- **Billing.** Admission freezes the backend's standard warm rate as always.
+  When the spawner publishes a large sandbox warm, it prices that snapshot at
+  the standard rate times how many standard sandboxes the large one counts as:
+  the larger of its processor and memory ratios (16 GiB and 8 processors
+  against 8 GiB and 4 count as 2). Its `sandbox.warm_seconds` usage carries
+  `sandboxSize: "large"`. A large request that fell back is billed as
+  standard. Nothing changes for sessions that do not ask.
+- **Rollout.** The column is nullable and additive (migration 1952), and every
+  part tolerates the others being older: an older API stores no size, an older
+  worker or API creates standard sandboxes and leaves the warm price as
+  admitted, and the control service already accepts any shape within its
+  limits. Set the large settings on the API and the workers together.
 
 ## Switching new chats between backends
 

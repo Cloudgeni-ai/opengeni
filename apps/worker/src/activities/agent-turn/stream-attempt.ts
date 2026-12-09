@@ -17,6 +17,7 @@ import {
   getSandboxRecoveryDiscontinuity,
   readSandboxReducedSave,
   readUnseenSandboxStop,
+  warmSandboxSizeForGroup,
   getHumanInputResumeForEvent,
   getSessionHumanInputRequest,
   getWorkspace,
@@ -101,6 +102,7 @@ import { type MintedRunGitCredentials, type MintedSandboxCodemodeToken } from ".
 import { withFirstPartyTools } from "../goals";
 import {
   reducedWorkspaceSaveNote,
+  STANDARD_SIZE_SANDBOX_NOTE,
   turnExecutionInterrupted,
   turnInput,
   unseenSandboxStopNote,
@@ -367,6 +369,9 @@ export type TurnStreamAttemptDeps = {
   fileAuthoritySubjectId: string | null;
   activeSandboxBackend: Settings["sandboxBackend"] | undefined;
   groupBoxBackend: Settings["sandboxBackend"];
+  /** The group of a chat that asked for a large sandbox: its box's size is
+   * read to tell the model when the box is standard after all. */
+  largeSandboxGroupId?: string;
   turnExecutionPolicy: TurnExecutionPolicyV1;
   turn: Pick<SessionTurn, "initiator" | "initiatorContext" | "resources"> & {
     initiatingHumanSubjectId: string | null;
@@ -532,6 +537,7 @@ export async function runTurnStreamAttempt(
     fileAuthoritySubjectId,
     activeSandboxBackend,
     groupBoxBackend,
+    largeSandboxGroupId,
     turnExecutionPolicy,
     turn,
     trigger,
@@ -757,11 +763,26 @@ export async function runTurnStreamAttempt(
               },
             )
           : null;
+      // A chat that asked for a large sandbox but whose box is standard (the
+      // large size was unavailable when the box was created) is told so while
+      // that box lasts. Optional: never fails a turn.
+      const sandboxSizeRead =
+        largeSandboxGroupId !== undefined && turn.source !== "compaction"
+          ? warmSandboxSizeForGroup(db, {
+              accountId: input.accountId,
+              workspaceId: input.workspaceId,
+              sandboxGroupId: largeSandboxGroupId,
+            }).catch(() => null)
+          : null;
       const workspaceRecoveryNote = await workspaceRecoveryNoteRead;
       const reducedSave = await reducedSaveRead;
       const workspaceSaveNote = reducedSave ? reducedWorkspaceSaveNote(reducedSave) : undefined;
       const unseenStop = unseenStopRead ? await unseenStopRead : null;
       const sandboxStopNote = unseenStop ? unseenSandboxStopNote(unseenStop) : undefined;
+      const sandboxSizeNote =
+        (sandboxSizeRead ? await sandboxSizeRead : null) === "standard"
+          ? STANDARD_SIZE_SANDBOX_NOTE
+          : undefined;
       const prepared = await turnInput(db, runtime, agent, trigger, {
         turnId: activeTurnId,
         fileAuthority: {
@@ -772,6 +793,7 @@ export async function runTurnStreamAttempt(
         ...(workspaceRecoveryNote ? { workspaceRecoveryNote } : {}),
         ...(workspaceSaveNote ? { workspaceSaveNote } : {}),
         ...(sandboxStopNote ? { sandboxStopNote } : {}),
+        ...(sandboxSizeNote ? { sandboxSizeNote } : {}),
         programmaticApprovalAcknowledged,
         ...(codemodeContinuationNote ? { codemodeContinuationNote } : {}),
         ...(unavailableSandboxFilesNote ? { unavailableSandboxFilesNote } : {}),

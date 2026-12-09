@@ -116,6 +116,9 @@ export interface ComputeSessionState {
   environment: Record<string, string>;
   workspacePersistence: "tar";
   workspaceReady: boolean;
+  /** Set when the sandbox was created at the large shape. A box keeps the
+   * size it was created with; absent means standard. */
+  sandboxSize?: "large";
 }
 
 /** The live `state` a compute session exposes: the agent session's slice
@@ -1379,6 +1382,35 @@ export async function discardComputeCreate(
   return true;
 }
 
+/** The resources a compute create asks the control service for. */
+export type ComputeCreateShape = {
+  vcpus: number;
+  memoryMib: number;
+  memoryRequestMib?: number;
+  cpuRequestMillis?: number;
+  /** How long a new sandbox's disk is; omitted, its image's length. */
+  diskMib?: number;
+};
+
+/** A large create the control service refused or could not place: the box is
+ * created at the standard shape instead. */
+function largeShapeUnavailable(error: unknown): boolean {
+  return (
+    error instanceof ComputeControlError &&
+    (error.kind === "no_capacity" || error.kind === "invalid")
+  );
+}
+
+/** The size a compute box was created at, from its live or persisted state:
+ * "large" only for a box created at the large shape. */
+export function computeSandboxSizeOf(state: unknown): "standard" | "large" {
+  return state !== null &&
+    typeof state === "object" &&
+    (state as { sandboxSize?: unknown }).sandboxSize === "large"
+    ? "large"
+    : "standard";
+}
+
 export interface ComputeSandboxClientOptions {
   control: ComputeControlClient;
   /** Resolved lazily: the registry builds clients before the host installs it. */
@@ -1399,6 +1431,10 @@ export interface ComputeSandboxClientOptions {
   cpuRequestMillis?: number;
   /** How long a new sandbox's disk is; omitted, its image's length. */
   diskMib?: number;
+  /** Set when the shape above is the large size a session asked for: the
+   * standard shape a create falls back to when the control service refuses
+   * the large one or has no host with room for it. */
+  standardShape?: ComputeCreateShape;
   /** Start the agent with its own virtual desktop (the desktop image). */
   desktop: boolean;
   readyTimeoutMs: number;
@@ -1487,17 +1523,7 @@ export class ComputeSandboxClient {
       ...(await manifest.resolveEnvironment()),
     };
     const plane = this.options.plane();
-    const template = this.options.template ?? null;
-    let created: { view: ComputeSandboxView; enrollmentId: string };
-    try {
-      created = await this.createSandbox(identity, environment, template);
-    } catch (error) {
-      // A template is only an optimization: one deleted since it was chosen
-      // boots the plain image, whose environment setup then runs as usual.
-      if (!template || !isComputeTemplateGone(error)) throw error;
-      created = await this.createSandbox(identity, environment, null);
-    }
-    const { view, enrollmentId } = created;
+    const { view, enrollmentId, large } = await this.createSized(identity, environment);
     const state: ComputeLiveState = {
       stateVersion: COMPUTE_STATE_VERSION,
       sandboxId: view.id,
@@ -1511,6 +1537,7 @@ export class ComputeSandboxClient {
       environment,
       workspacePersistence: "tar",
       workspaceReady: false,
+      ...(large ? { sandboxSize: "large" as const } : {}),
       agentId: enrollmentId,
       instanceId: view.id,
     };
@@ -1531,6 +1558,42 @@ export class ComputeSandboxClient {
     return session;
   }
 
+  /** Create at the configured shape. A large shape the control service
+   * refuses or cannot place falls back to the standard one: a session that
+   * asked for more never goes without a sandbox. Each attempt is a new
+   * enrollment and request id, so no request id is reused with another body. */
+  private async createSized(
+    identity: ComputeCreateIdentity,
+    environment: Record<string, string>,
+  ): Promise<{ view: ComputeSandboxView; enrollmentId: string; large: boolean }> {
+    const standard = this.options.standardShape;
+    if (!standard) {
+      return { ...(await this.createShaped(identity, environment, this.options)), large: false };
+    }
+    try {
+      return { ...(await this.createShaped(identity, environment, this.options)), large: true };
+    } catch (error) {
+      if (!largeShapeUnavailable(error)) throw error;
+    }
+    return { ...(await this.createShaped(identity, environment, standard)), large: false };
+  }
+
+  private async createShaped(
+    identity: ComputeCreateIdentity,
+    environment: Record<string, string>,
+    shape: ComputeCreateShape,
+  ): Promise<{ view: ComputeSandboxView; enrollmentId: string }> {
+    const template = this.options.template ?? null;
+    try {
+      return await this.createSandbox(identity, environment, template, shape);
+    } catch (error) {
+      // A template is only an optimization: one deleted since it was chosen
+      // boots the plain image, whose environment setup then runs as usual.
+      if (!template || !isComputeTemplateGone(error)) throw error;
+      return await this.createSandbox(identity, environment, null, shape);
+    }
+  }
+
   /** Make one enrollment and ask the control service for its sandbox, from
    * `template` when given, else from the image. A failed create is undone
    * before the error is thrown. */
@@ -1538,6 +1601,7 @@ export class ComputeSandboxClient {
     identity: ComputeCreateIdentity,
     environment: Record<string, string>,
     template: string | null,
+    shape: ComputeCreateShape,
   ): Promise<{ view: ComputeSandboxView; enrollmentId: string }> {
     const plane = this.options.plane();
     const enrollmentId = randomUUID();
@@ -1553,15 +1617,15 @@ export class ComputeSandboxClient {
     const body: ComputeCreateRequest = {
       request_id: requestId,
       ...(template ? { template } : this.options.image ? { image: this.options.image } : {}),
-      vcpus: this.options.vcpus,
-      memory_mib: this.options.memoryMib,
-      ...(this.options.memoryRequestMib !== undefined
-        ? { memory_request_mib: this.options.memoryRequestMib }
+      vcpus: shape.vcpus,
+      memory_mib: shape.memoryMib,
+      ...(shape.memoryRequestMib !== undefined
+        ? { memory_request_mib: shape.memoryRequestMib }
         : {}),
-      ...(this.options.cpuRequestMillis !== undefined
-        ? { cpu_request_millis: this.options.cpuRequestMillis }
+      ...(shape.cpuRequestMillis !== undefined
+        ? { cpu_request_millis: shape.cpuRequestMillis }
         : {}),
-      ...(this.options.diskMib !== undefined ? { disk_mib: this.options.diskMib } : {}),
+      ...(shape.diskMib !== undefined ? { disk_mib: shape.diskMib } : {}),
       metadata: {
         [COMPUTE_METADATA.gateway]: this.options.gateway,
         [COMPUTE_METADATA.workspaceId]: identity.workspaceId,
@@ -1652,6 +1716,7 @@ export class ComputeSandboxClient {
       environment: serializeRuntimeEnvironmentForPersistence(state.manifest, state.environment),
       workspacePersistence: "tar",
       workspaceReady: state.workspaceReady,
+      ...(state.sandboxSize === "large" ? { sandboxSize: "large" } : {}),
     };
   }
 
@@ -1694,6 +1759,7 @@ export class ComputeSandboxClient {
       ),
       workspacePersistence: "tar",
       workspaceReady: value.workspaceReady === true,
+      ...(value.sandboxSize === "large" ? { sandboxSize: "large" as const } : {}),
     };
   }
 }

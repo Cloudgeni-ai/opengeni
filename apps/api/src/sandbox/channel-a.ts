@@ -23,6 +23,7 @@ import {
   hasGitCredentialRepositorySelection,
   sandboxLifecycleTransitionWaitMs,
   settingsForSandboxPlanTier,
+  settingsForSandboxSize,
   sandboxWarmRateMicrosPerSecond,
   stableSandboxEnvironmentForRun,
   type Settings,
@@ -1312,10 +1313,14 @@ async function withChannelAOperation<T>(
         );
         const result = await establishApiSandboxSpawner({
           db,
-          // A Free or unpaid organization's box gets the unpaid ceilings.
-          settings: settingsForSandboxPlanTier(providerSettings, acquired.sandboxPlanTier, {
-            paidHistory: acquired.sandboxPaidHistory,
-          }),
+          // A Free or unpaid organization's box gets the unpaid ceilings; a
+          // session that asked for the large size gets it where offered.
+          settings: settingsForSandboxSize(
+            settingsForSandboxPlanTier(providerSettings, acquired.sandboxPlanTier, {
+              paidHistory: acquired.sandboxPaidHistory,
+            }),
+            session.sandboxSize,
+          ),
           accountId,
           workspaceId,
           sandboxGroupId,

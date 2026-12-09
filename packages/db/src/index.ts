@@ -33972,6 +33972,8 @@ export type SessionCreateInput = {
 
   sandboxGroupId?: string | null;
   sandboxOs?: SandboxOs;
+  /** "large": the session asked for the larger sandbox. Omitted or null: standard. */
+  sandboxSize?: "standard" | "large" | null;
   /** Exact accepted generated-session compaction policy; internal lifecycle callers only. */
   frozenCodexCompactionMode?: Session["codexCompactionMode"];
   /** Exact accepted root-session depth policy; internal lifecycle callers only. */
@@ -35073,6 +35075,7 @@ async function createSessionInTransaction(
         latencyMode: input.latencyMode,
         sandboxBackend: input.sandboxBackend,
         sandboxOs: input.sandboxOs ?? "linux",
+        sandboxSize: input.sandboxSize === "large" ? "large" : null,
         sandboxGroupId: input.sandboxGroupId ?? id,
         rigId: input.rigId ?? null,
         rigVersionId: input.rigVersionId ?? null,
@@ -54126,7 +54129,81 @@ type SandboxWarmBillingSnapshot = {
   workspaceId: string;
   attribution?: CreditDebitAttribution;
   stopChargeAt?: string;
+  /** Set on a box created at the large size: `rateMicrosPerSecond` is the
+   * admitted standard rate times how much larger it is. */
+  sandboxSize?: "large";
+  /** The admitted standard rate a large box's rate was scaled from. */
+  standardRateMicrosPerSecond?: number;
 };
+
+/** How big a box a spawner established, for its warm-billing snapshot. */
+export type EstablishedSandboxSizeBilling = {
+  size: "standard" | "large";
+  /** How many standard boxes a large one counts as (>= 1). */
+  warmRateFactor: number;
+};
+
+/** The warm-billing snapshot admitted at cold->warming, priced for the size of
+ * the box actually established. Admission always freezes the standard rate; a
+ * large box scales it, and a standard box (including a large request that fell
+ * back) keeps or restores it. Idempotent, and `size` omitted (an older caller)
+ * leaves the snapshot as admitted. */
+export function warmBillingForSandboxSize(
+  value: unknown,
+  size: EstablishedSandboxSizeBilling | undefined,
+): unknown {
+  if (!size || !value || typeof value !== "object" || Array.isArray(value)) return value;
+  const {
+    sandboxSize: _size,
+    standardRateMicrosPerSecond,
+    ...admitted
+  } = value as Record<string, unknown>;
+  const base =
+    typeof standardRateMicrosPerSecond === "number"
+      ? standardRateMicrosPerSecond
+      : admitted.rateMicrosPerSecond;
+  if (typeof base !== "number" || !Number.isFinite(base) || base < 0) return value;
+  if (size.size !== "large") return { ...admitted, rateMicrosPerSecond: base };
+  const factor =
+    Number.isFinite(size.warmRateFactor) && size.warmRateFactor >= 1 ? size.warmRateFactor : 1;
+  return {
+    ...admitted,
+    rateMicrosPerSecond: Math.round(base * factor),
+    standardRateMicrosPerSecond: base,
+    sandboxSize: "large",
+  };
+}
+
+/** The size of a group's warm box, from its warm-billing snapshot: "large"
+ * only once a spawner established a large box. Null when the group has no
+ * warm box or its box carries no snapshot. */
+export async function warmSandboxSizeForGroup(
+  db: Database,
+  input: { accountId: string; workspaceId: string; sandboxGroupId: string },
+): Promise<"standard" | "large" | null> {
+  return await withRlsContext(
+    db,
+    { accountId: input.accountId, workspaceId: input.workspaceId },
+    async (scopedDb) => {
+      const rows = await (scopedDb as unknown as Database).execute<{
+        liveness: string;
+        billed: boolean;
+        size: string | null;
+      }>(sql`
+        select liveness,
+          coalesce(resume_state ? 'opengeniWarmBilling', false) as billed,
+          resume_state #>> '{opengeniWarmBilling,sandboxSize}' as size
+        from sandbox_leases
+        where workspace_id = ${input.workspaceId}
+          and sandbox_group_id = ${input.sandboxGroupId}
+        limit 1
+      `);
+      const row = rows[0];
+      if (!row || row.liveness !== "warm" || !row.billed) return null;
+      return row.size === "large" ? "large" : "standard";
+    },
+  );
+}
 
 export class SandboxDebitAttributionUnavailableError extends SandboxPaidComputeAdmissionError {
   readonly code = "credit_debit_attribution_unavailable";
@@ -59542,6 +59619,10 @@ export async function commitWarmingToWarm(
      * fulfils. Required while such a decision is pending; exclusive with
      * archive hydration and provider continuity. */
     freshWorkspace?: { operationId: string };
+    /** The size of the box this spawner established. Prices the admitted
+     * warm-billing snapshot for it (warmBillingForSandboxSize); omitted
+     * keeps the snapshot as admitted. */
+    sandboxSize?: EstablishedSandboxSizeBilling;
     leaseTtlMs: number;
   },
 ): Promise<{
@@ -59770,7 +59851,12 @@ export async function commitWarmingToWarm(
           {
             ...(withArchives ?? {}),
             ...(row.resume_state?.opengeniWarmBilling
-              ? { opengeniWarmBilling: row.resume_state.opengeniWarmBilling }
+              ? {
+                  opengeniWarmBilling: warmBillingForSandboxSize(
+                    row.resume_state.opengeniWarmBilling,
+                    input.sandboxSize,
+                  ),
+                }
               : {}),
             ...(automaticVerified
               ? {
@@ -78968,7 +79054,11 @@ export async function accrueWarmSeconds(
            'sandbox.warm_seconds', ${elapsedS}, 'seconds',
            'sandbox_lease', ${`${input.sandboxGroupId}:${input.expectedEpoch}`},
            ${`usage:sandbox.warm_seconds:${input.sandboxGroupId}:${input.expectedEpoch}:${tick}`},
-           ${JSON.stringify(mode === "shadow" ? { warmCostShadowMicros: costMicros } : {})}::jsonb, now())
+           ${JSON.stringify({
+             ...(mode === "shadow" ? { warmCostShadowMicros: costMicros } : {}),
+             // A large box's seconds are told apart from standard ones.
+             ...(snapshot?.sandboxSize === "large" ? { sandboxSize: "large" } : {}),
+           })}::jsonb, now())
         on conflict (idempotency_key) do nothing
       `);
 
@@ -104699,6 +104789,7 @@ function mapSessionFields(
     latencyMode: row.latencyMode as LatencyMode,
     sandboxBackend: row.sandboxBackend as SandboxBackend,
     sandboxOs: row.sandboxOs as SandboxOs,
+    ...(row.sandboxSize === "large" ? { sandboxSize: "large" as const } : {}),
     sandboxGroupId: row.sandboxGroupId,
     // The first-class swappable-sandbox pointer (M2). null == use the group
     // sandbox; active_epoch is the swap fence. Defensive Number() coercion keeps

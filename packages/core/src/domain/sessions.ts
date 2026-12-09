@@ -107,6 +107,7 @@ import {
   resolveSessionFirstPartyMcpTools,
   deploymentUnavailableFirstPartyMcpTools,
   sandboxBackendServed,
+  sandboxSizeOffered,
   unservedSandboxBackendMessage,
   resolveFirstPartyMcpToolPolicy,
   policyChargesCreditsForModel,
@@ -1327,6 +1328,8 @@ export async function createAndStartSessionWithOutcome(input: {
   // targeted machine's enrollment OS is threaded in so the row + resume path +
   // OS-labeling surfaces honestly reflect the machine.
   sandboxOs?: Session["sandboxOs"];
+  /** "large": the session's box is the larger size. Omitted: standard. */
+  sandboxSize?: Session["sandboxSize"];
   // Create-time machine targeting (A-2a, RACE-FREE): the enrolled machine (a
   // sandbox id) to run this session on. When set, target liveness is preflighted
   // before insertion, then the active-sandbox pointer is authority-checked and
@@ -1558,6 +1561,7 @@ export async function createAndStartSessionWithOutcome(input: {
           selectedInstalledSkillIds: input.selectedInstalledSkillIds ?? [],
           sandboxGroupId: input.sandboxGroupId ?? null,
           ...(input.sandboxOs ? { sandboxOs: input.sandboxOs } : {}),
+          ...(input.sandboxSize ? { sandboxSize: input.sandboxSize } : {}),
           mcpServers: input.mcpServers ?? [],
           mcpApprovalPolicies: input.mcpApprovalPolicies ?? {},
           personalConnectionDelegations: input.personalConnectionDelegations ?? [],
@@ -1689,6 +1693,7 @@ export async function createAndStartSessionWithOutcome(input: {
           : {}),
         sandboxGroupId: input.sandboxGroupId ?? null,
         ...(input.sandboxOs ? { sandboxOs: input.sandboxOs } : {}),
+        ...(input.sandboxSize ? { sandboxSize: input.sandboxSize } : {}),
         mcpServers: input.mcpServers ?? [],
         mcpApprovalPolicies: input.mcpApprovalPolicies ?? {},
         personalConnectionDelegations: input.personalConnectionDelegations ?? [],
@@ -4342,6 +4347,14 @@ async function createSessionForRequestInFileScope(
   let sandboxGroupId: string | null = null;
   let inheritedBackend: Session["sandboxBackend"] | undefined;
   let inheritedSandboxOs: Session["sandboxOs"] | undefined;
+  // The size of the box a shared spawn joins. A box keeps the size it was
+  // created with, so every session of a group carries the group's size.
+  let inheritedSandboxSize: NonNullable<Session["sandboxSize"]> | undefined;
+  // Whether this deployment can give a session on `backend` the large size.
+  const largeSizeOffered = (backend: Session["sandboxBackend"]): boolean => {
+    const managed = managedSessionGroupBackend(settings.sandboxBackend, backend);
+    return managed !== null && sandboxSizeOffered(settings, managed, "large");
+  };
   let inheritedActiveTarget: {
     sandboxId: string;
     workingDir: string | null;
@@ -4372,6 +4385,17 @@ async function createSessionForRequestInFileScope(
     }
     const parent = parentSession;
     const parentBoxed = parent.sandboxBackend !== "none";
+    const parentSize = parent.sandboxSize ?? "standard";
+    // An omitted `sandbox` with a size the creator's box does not have, which
+    // an own box could have, means an own box at that size. A child naming
+    // `sandbox` explicitly joins and keeps the box's size.
+    const sizeSplit =
+      payload.sandbox === undefined &&
+      parentBoxed &&
+      payload.sandboxSize !== undefined &&
+      payload.sandboxSize !== parentSize &&
+      (payload.sandboxSize === "standard" ||
+        largeSizeOffered(payload.sandboxBackend ?? settings.sandboxBackend));
     let rigMismatch = parentBoxed && !rigVersionMatchesGroup(parent.rigVersionId ?? null);
     if (parentBoxed && !rigMismatch) {
       const memberRigVersionIds = await listDistinctRigVersionIdsInGroup(
@@ -4396,10 +4420,11 @@ async function createSessionForRequestInFileScope(
       // conflict — the worker gets its own box (resolved like a top-level
       // create: payload.sandboxBackend, else the deployment default) and its
       // turn runs.
-    } else {
+    } else if (!sizeSplit) {
       sandboxGroupId = parent.sandboxGroupId;
       inheritedBackend = parent.sandboxBackend;
       inheritedSandboxOs = parent.sandboxOs;
+      inheritedSandboxSize = parentSize;
       // A Connected Machine route is session-local even when two sessions share
       // one logical sandbox group. Copy the trusted parent's exact active route
       // so an omitted child sandbox really does share the creator's current box
@@ -4440,6 +4465,7 @@ async function createSessionForRequestInFileScope(
     sandboxGroupId = sandboxChoice.groupId;
     inheritedBackend = member.sandboxBackend;
     inheritedSandboxOs = member.sandboxOs;
+    inheritedSandboxSize = member.sandboxSize ?? "standard";
     // Naming the creator's own group is the explicit spelling of "shared".
     // The machine route is session-local, so copy the trusted parent's exact
     // route as the omitted default does; otherwise the child lands on the
@@ -4538,6 +4564,13 @@ async function createSessionForRequestInFileScope(
   const effectiveSandboxBackend =
     inheritedBackend ?? machineHomeBackend ?? payload.sandboxBackend ?? settings.sandboxBackend;
   const effectiveSandboxOs = inheritedSandboxOs ?? machineHomeOs;
+  // Never refuses a create: a size this deployment does not offer for the
+  // session's box is the standard size.
+  const effectiveSandboxSize =
+    inheritedSandboxSize ??
+    (payload.sandboxSize === "large" && largeSizeOffered(effectiveSandboxBackend)
+      ? "large"
+      : "standard");
   const effectiveSeedTarget = payload.targetSandboxId
     ? {
         sandboxId: payload.targetSandboxId,
@@ -4709,6 +4742,7 @@ async function createSessionForRequestInFileScope(
       // Mirror the backend relabel on the OS axis: a machine-targeted own-box
       // create carries a derived OS; shared spawns inherit the exact parent box.
       ...(effectiveSandboxOs ? { sandboxOs: effectiveSandboxOs } : {}),
+      ...(effectiveSandboxSize === "large" ? { sandboxSize: effectiveSandboxSize } : {}),
       sandboxGroupId,
       metadata: creationMetadata ?? {},
       ...(beforeCreateCommit ? { beforeCreateCommit } : {}),

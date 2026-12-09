@@ -1,11 +1,16 @@
 // Opengeni compute: managed microVMs run by Opengeni itself, each
 // running the Connected Machine agent. See docs/compute-backend.md.
 
-import { computeSettingsIssues, type Settings } from "@opengeni/config";
+import {
+  computeSandboxShape,
+  computeSettingsIssues,
+  type ComputeSandboxShape,
+  type Settings,
+} from "@opengeni/config";
 import { CAPABILITY_DESCRIPTORS } from "../capabilities";
 import { ComputeControlClient, ComputeControlError } from "../compute/control";
 import { getComputeAgentPlane } from "../compute/plane";
-import { ComputeSandboxClient } from "../compute/session";
+import { ComputeSandboxClient, type ComputeCreateShape } from "../compute/session";
 import { SandboxConfigError } from "../errors";
 import { resolveRelayConfig } from "./selfhosted";
 import {
@@ -17,6 +22,11 @@ import {
 /** A request window that outlasts a wake from disk (the host holds a message
  * for up to 120 s) plus the agent's reply. */
 export const COMPUTE_MIN_REQUEST_TIMEOUT_MS = 130_000;
+
+function createShape(shape: ComputeSandboxShape): ComputeCreateShape {
+  const { size: _size, ...resources } = shape;
+  return resources;
+}
 
 /** The image new compute sandboxes boot, as `build` chooses it: the desktop
  * image on a desktop deployment when one is configured, else the image. Null
@@ -202,6 +212,10 @@ export const computeProvider: ProviderRegistration = {
     // The desktop tier starts the agent with its own virtual desktop, from the
     // desktop image when one is configured.
     const desktop = settings.sandboxDesktopEnabled === true;
+    // A session that asked for the large size gets the large shape, falling
+    // back to the standard one when the control service cannot place it.
+    const shape = computeSandboxShape(settings);
+    const standard = computeSandboxShape(settings, "standard");
     return new ComputeSandboxClient({
       control: new ComputeControlClient({
         baseUrl: settings.computeApiUrl!,
@@ -213,15 +227,8 @@ export const computeProvider: ProviderRegistration = {
       image: computeSourceImage(settings),
       ...(settings.computeTemplate ? { template: settings.computeTemplate } : {}),
       desktop,
-      vcpus: settings.computeVcpus,
-      memoryMib: settings.computeMemoryMib,
-      ...(settings.computeMemoryRequestMib !== undefined
-        ? { memoryRequestMib: settings.computeMemoryRequestMib }
-        : {}),
-      ...(settings.computeCpuRequestMillis !== undefined
-        ? { cpuRequestMillis: settings.computeCpuRequestMillis }
-        : {}),
-      ...(settings.computeDiskMib !== undefined ? { diskMib: settings.computeDiskMib } : {}),
+      ...createShape(shape),
+      ...(shape.size === "large" ? { standardShape: createShape(standard) } : {}),
       readyTimeoutMs: settings.computeAgentReadyTimeoutMs,
       // The first request after idle takes the sandbox's wake: its host holds
       // the message for up to 120 s while the sandbox wakes and its agent

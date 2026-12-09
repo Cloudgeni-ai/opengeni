@@ -19774,6 +19774,7 @@
         "$.sandbox|2": "object",
         "$.sandbox|2.groupId": "string!",
         "$.sandboxBackend": "ref(SandboxBackend)?",
+        "$.sandboxSize": "ref(SandboxSize)?",
         "$.scopeSubjectId": "unknown?",
         "$.skills": "array?",
         "$.skills[]": "ref(SessionSkill)",
@@ -19895,6 +19896,7 @@
         "$.sandboxBackend": "ref(SandboxBackend)!",
         "$.sandboxGroupId": "string!",
         "$.sandboxOs": "ref(SandboxOs)!",
+        "$.sandboxSize": "ref(SandboxSize)?",
         "$.scheduledRuns": "object?",
         "$.scheduledRuns.count": "integer!",
         "$.scheduledRuns.truncated": "const?=[\"true\"]",
@@ -31024,6 +31026,15 @@
         "$.workspaceGeneration": "integer!"
       }
     },
+    "SandboxSize": {
+      "io": [
+        "input",
+        "output"
+      ],
+      "shape": {
+        "$": "enum=[\"\\\"large\\\"\",\"\\\"standard\\\"\"]"
+      }
+    },
     "SaveAtlassianSourcesRequest": {
       "io": [
         "input"
@@ -31875,6 +31886,7 @@
         "$.sandboxBackend": "ref(SandboxBackend)!",
         "$.sandboxGroupId": "string!",
         "$.sandboxOs": "ref(SandboxOs)!",
+        "$.sandboxSize": "ref(SandboxSize)?",
         "$.scheduledRuns": "object?",
         "$.scheduledRuns.count": "integer!",
         "$.scheduledRuns.truncated": "const?=[\"true\"]",

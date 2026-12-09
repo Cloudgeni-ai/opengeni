@@ -501,6 +501,13 @@ export type SandboxProviderContinuityRecovery = {
 export const SandboxOs = /* @__PURE__ */ defineSchema(() => z.enum(["linux", "macos", "windows"]));
 export type SandboxOs = z.infer<typeof SandboxOs>;
 
+// How big a session's managed sandbox is. `standard` is the deployment's
+// ordinary shape; `large` is the larger shape a deployment may offer for heavy
+// work (Opengeni compute: OPENGENI_COMPUTE_LARGE_*), charged at a rate that
+// scales with it. A box keeps the size it was created with.
+export const SandboxSize = /* @__PURE__ */ defineSchema(() => z.enum(["standard", "large"]));
+export type SandboxSize = z.infer<typeof SandboxSize>;
+
 // The five surfaceable sandbox capabilities (PascalCase, the canonical names).
 export const SandboxCapabilityName = /* @__PURE__ */ defineSchema(() =>
   z.enum([
@@ -18116,6 +18123,10 @@ export const Session = /* @__PURE__ */ defineSkillContractSchema(() =>
     sandboxBackend: SandboxBackend,
     // The OS the session's box runs. Defaults to 'linux' (today's only OS).
     sandboxOs: SandboxOs,
+    // Present only when the session asked for a larger sandbox (`large`);
+    // omitted means the standard size. Its box may still be standard when the
+    // large size was unavailable at creation.
+    sandboxSize: SandboxSize.optional(),
     // The shared-sandbox group the session's box belongs to. Equals the session's
     // own id for a singleton group (today's 1:1 default); equals the parent's
     // group when spawned shared (both sessions run in ONE box).
@@ -22088,6 +22099,14 @@ export const CreateSessionRequest = /* @__PURE__ */ defineSkillContractSchema(()
         reasoningEffort: ReasoningEffort.optional(),
         latencyMode: LatencyMode.optional(),
         sandboxBackend: SandboxBackend.optional(),
+        // A larger managed sandbox (more memory, processors and disk) for heavy
+        // work, charged at a rate that scales with it. Omitted: a child sharing
+        // its creator's box takes that box's size, any other session the
+        // standard size. A child asking for a size its creator's box does not
+        // have gets its own box unless it names `sandbox` explicitly, in which
+        // case it joins and keeps that box's size. Never refuses a create: where
+        // the size is unavailable the session gets the standard size.
+        sandboxSize: SandboxSize.optional(),
         // The enrolled machine (a sandbox id) to run this session on; seeds the
         // active-sandbox pointer at creation so the FIRST turn routes to the chosen
         // machine (race-free: the pointer is committed before the worker turn

@@ -34,6 +34,7 @@ import {
   deploymentSandboxBackend,
   hostSandboxBackendRefused,
   parseExposedPorts,
+  sandboxSizeWarmRateFactor,
 } from "@opengeni/config";
 export type { WorkspaceArchiveSpool, VerifiedHostWorkspaceArchive } from "./archive-spool";
 export {
@@ -147,7 +148,7 @@ import { normalizeProtocolJsonValue } from "../protocol-json";
 import { sandboxCommandExitCode, sandboxCommandStillRunning } from "./command-result";
 import { parseExecBannerSessionId } from "./exec-banner";
 import type { ExposedPortEndpoint } from "./stream-port";
-import type { ComputeCreateIdentity } from "./compute/session";
+import { computeSandboxSizeOf, type ComputeCreateIdentity } from "./compute/session";
 import { errorMessage, isRecord } from "@opengeni/contracts/values";
 
 // Re-export the config-owned environment/port helpers from the leaf so the
@@ -788,9 +789,11 @@ export {
   ComputeSandboxSession,
   ComputeWakeGate,
   ComputeWakingControlRpc,
+  computeSandboxSizeOf,
   deleteComputeBox,
   wakeComputeSandboxOnNoResponders,
   type ComputeCreateIdentity,
+  type ComputeCreateShape,
   type ComputeSessionState,
   type ComputeTurnDeps,
   type UnresponsiveComputeMachine,
@@ -1500,6 +1503,22 @@ export type EstablishedSandboxSession = {
   /** Exact durable archive revision verified byte-for-byte after hydration. */
   restoredArchive?: WorkspaceArchiveDescriptor;
 };
+
+/** The size of the box a spawner established, and how its warm time is
+ * priced: a large compute box counts as `warmRateFactor` standard boxes.
+ * Every other box, including a large request that fell back, is standard. */
+export function establishedSandboxSizeBilling(
+  settings: Parameters<typeof sandboxSizeWarmRateFactor>[0],
+  established: Pick<EstablishedSandboxSession, "backendId" | "sessionState" | "session">,
+): { size: "standard" | "large"; warmRateFactor: number } {
+  const large =
+    established.backendId === "compute" &&
+    (computeSandboxSizeOf(established.sessionState) === "large" ||
+      computeSandboxSizeOf((established.session as { state?: unknown } | null)?.state) === "large");
+  return large
+    ? { size: "large", warmRateFactor: sandboxSizeWarmRateFactor(settings) }
+    : { size: "standard", warmRateFactor: 1 };
+}
 
 /**
  * Terminate an SDK-managed provider session through the declared sandbox

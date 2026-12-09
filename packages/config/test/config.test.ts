@@ -47,6 +47,10 @@ import {
   requiredSandboxEnvForBackend,
   computeGatewayConfigured,
   computeSettingsIssues,
+  computeSandboxShape,
+  sandboxSizeOffered,
+  sandboxSizeWarmRateFactor,
+  settingsForSandboxSize,
   resolveStreamTokenSecret,
   retryStartupDependency,
   SANDBOX_REQUIRED_ENV,
@@ -3458,6 +3462,90 @@ describe("backend-gated sandbox required-credential validation", () => {
     );
     // Modal stays the default and compute is never required by default.
     expect(computeGatewayConfigured(withEnv({}, () => getSettings()))).toBe(false);
+  });
+
+  test("the large compute size is offered only when configured and keeps the default unchanged", () => {
+    const ready = {
+      OPENGENI_SANDBOX_BACKEND: "compute",
+      OPENGENI_COMPUTE_API_URL: "http://compute.test:8080",
+      OPENGENI_COMPUTE_API_KEY: "k",
+      OPENGENI_COMPUTE_LINK_URL: "wss://opengeni.test/v1/compute/agent-link",
+      OPENGENI_SELFHOSTED_RELAY_URL: "wss://relay.opengeni.test",
+      OPENGENI_DELEGATION_SECRET: "delegation-secret",
+      OPENGENI_COMPUTE_VCPUS: "4",
+      OPENGENI_COMPUTE_MEMORY_MIB: "8192",
+      OPENGENI_COMPUTE_MEMORY_REQUEST_MIB: "4096",
+      OPENGENI_COMPUTE_CPU_REQUEST_MILLIS: "64",
+    };
+    const plain = withEnv(ready, () => getSettings());
+    expect(plain.sandboxSize).toBe("standard");
+    expect(sandboxSizeOffered(plain, "compute", "large")).toBe(false);
+    expect(sandboxSizeOffered(plain, "compute", "standard")).toBe(true);
+    // Not configured: a large request gets the standard shape, unchanged.
+    const standard = {
+      size: "standard",
+      vcpus: 4,
+      memoryMib: 8192,
+      memoryRequestMib: 4096,
+      cpuRequestMillis: 64,
+    };
+    expect(computeSandboxShape(plain)).toEqual(standard);
+    expect(computeSandboxShape(settingsForSandboxSize(plain, "large"))).toEqual(standard);
+    expect(sandboxSizeWarmRateFactor(plain)).toBe(1);
+
+    const offered = withEnv(
+      {
+        ...ready,
+        OPENGENI_COMPUTE_LARGE_VCPUS: "8",
+        OPENGENI_COMPUTE_LARGE_MEMORY_MIB: "16384",
+        OPENGENI_COMPUTE_LARGE_MEMORY_REQUEST_MIB: "8192",
+      },
+      () => getSettings(),
+    );
+    expect(computeSettingsIssues(offered)).toEqual([]);
+    expect(sandboxSizeOffered(offered, "compute", "large")).toBe(true);
+    // Only compute has a large shape.
+    expect(sandboxSizeOffered(offered, "modal", "large")).toBe(false);
+    // The default stays the standard shape for every box that does not ask.
+    expect(computeSandboxShape(offered)).toEqual(standard);
+    expect(computeSandboxShape(settingsForSandboxSize(offered, null))).toEqual(standard);
+    expect(computeSandboxShape(settingsForSandboxSize(offered, "large"))).toEqual({
+      size: "large",
+      vcpus: 8,
+      memoryMib: 16_384,
+      memoryRequestMib: 8192,
+      // Unset large knobs keep the standard value.
+      cpuRequestMillis: 64,
+    });
+    // A Free or unpaid organization's box is never large.
+    expect(
+      computeSandboxShape({
+        ...settingsForSandboxSize(offered, "large"),
+        sandboxResourceClass: "unpaid",
+      }).size,
+    ).toBe("standard");
+    // Warm time is priced by the larger of the processor and memory ratios.
+    expect(sandboxSizeWarmRateFactor(offered)).toBe(2);
+    expect(
+      sandboxSizeWarmRateFactor({
+        ...offered,
+        computeLargeVcpus: 16,
+        computeLargeMemoryMib: 12_288,
+      }),
+    ).toBe(4);
+    expect(settingsForSandboxSize(offered, "standard")).toBe(offered);
+
+    // A large memory request is capped at the large memory, and is checked.
+    expect(() =>
+      withEnv(
+        {
+          ...ready,
+          OPENGENI_COMPUTE_LARGE_MEMORY_MIB: "16384",
+          OPENGENI_COMPUTE_LARGE_MEMORY_REQUEST_MIB: "32768",
+        },
+        () => getSettings(),
+      ),
+    ).toThrow("OPENGENI_COMPUTE_LARGE_MEMORY_REQUEST_MIB must not exceed");
   });
 
   test("SANDBOX_REQUIRED_ENV + requiredSandboxEnvForBackend agree", () => {

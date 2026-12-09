@@ -5614,6 +5614,9 @@ export const sessions = pgTable(
     // every existing + new row is a behavior-preserving no-op). CHECK-constrained
     // to the SandboxOs enum (linux|macos|windows) in migration 0018.
     sandboxOs: text("sandbox_os").notNull().default("linux"),
+    // NULL: the standard size. 'large': the session asked for the larger
+    // sandbox, and so does every session sharing its box (1952).
+    sandboxSize: text("sandbox_size"),
     // The shared-sandbox group this session's box belongs to. Defaults to the
     // session's OWN id (a singleton group: group === session — today's 1:1
     // behavior). When spawned shared via session_create, set to the PARENT's
