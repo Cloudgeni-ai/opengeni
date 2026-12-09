@@ -13,7 +13,6 @@ import {
   FolderOpenIcon,
   GitBranchIcon,
   PlugIcon,
-  RotateCcwIcon,
   TriangleAlertIcon,
   XIcon,
 } from "lucide-react";
@@ -445,7 +444,7 @@ export function ComposerField({
   const followed = draft.modelFollowsDefault ? defaultModelSelection : null;
   const selectedRow = modelRows.find((row) => row.id === (followed?.model ?? draft.model));
   const payer = selectedRow ? modelPayerHint(selectedRow) : null;
-  const modelMeta = draft.modelFollowsDefault ? (payer ? `Default · ${payer}` : null) : payer;
+  const modelMeta = draft.modelFollowsDefault ? (selectedRow?.label ?? null) : payer;
 
   const showRigChip =
     !inheritsChatSettings && canUseRigs && (rigOptions.length > 0 || rigs.loading);
@@ -535,40 +534,11 @@ export function ComposerField({
         {/* The simplified interface has one model policy, so a schedule has no model to pick. */}
         {!inheritsChatSettings && !simplified ? (
           <div className="ml-auto flex min-w-0 items-center gap-1">
-            {!draft.modelFollowsDefault ? (
-              <Tooltip>
-                <TooltipTrigger asChild>
-                  <button
-                    type="button"
-                    aria-label="Use the workspace default model"
-                    disabled={disabled}
-                    onClick={() =>
-                      update({
-                        modelFollowsDefault: true,
-                        ...(defaultModelSelection
-                          ? {
-                              model: defaultModelSelection.model,
-                              reasoningEffort: defaultModelSelection.reasoningEffort,
-                            }
-                          : {}),
-                      })
-                    }
-                    className={cn(
-                      "grid size-7 shrink-0 place-items-center rounded-full text-fg-subtle transition-colors duration-[120ms] hover:bg-surface-2 hover:text-fg",
-                      TOUCH_TARGET,
-                    )}
-                  >
-                    <RotateCcwIcon aria-hidden="true" className="size-3.5" />
-                  </button>
-                </TooltipTrigger>
-                <TooltipContent>Use the workspace default</TooltipContent>
-              </Tooltip>
-            ) : null}
             <ModelPicker
               rows={modelRows}
               // Following a default the client can't resolve to a runnable model:
               // name the policy instead of printing a raw model id.
-              model={draft.modelFollowsDefault && !selectedRow ? "Workspace default" : draft.model}
+              model={followed?.model ?? draft.model}
               effort={draft.reasoningEffort}
               latencyMode="standard"
               allowLatencyMode={false}
@@ -578,6 +548,21 @@ export function ComposerField({
               messages={{ label: "Model and reasoning" }}
               triggerStyle="field"
               triggerMeta={modelMeta}
+              inheritOption={{
+                label: "Workspace default",
+                model: defaultModelSelection?.model ?? null,
+                selected: draft.modelFollowsDefault === true,
+                onSelect: () =>
+                  update({
+                    modelFollowsDefault: true,
+                    ...(defaultModelSelection
+                      ? {
+                          model: defaultModelSelection.model,
+                          reasoningEffort: defaultModelSelection.reasoningEffort,
+                        }
+                      : {}),
+                  }),
+              }}
               className={cn(
                 "inline-flex h-7 max-w-full min-w-0 shrink items-center gap-1.5 rounded-full border border-border bg-surface pr-2 pl-2.5 text-xs text-fg transition-colors duration-[120ms] hover:border-border-strong pointer-coarse:h-8",
                 TOUCH_TARGET,

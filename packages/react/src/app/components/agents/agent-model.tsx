@@ -1,84 +1,33 @@
 /**
  * "Model" in an agent's Settings: the model and the reasoning level its chats
- * and triggers run on unless one chooses another. Each is its own setting, so
- * an agent can keep the workspace default model and still reason harder.
- * Without either it follows the workspace default, as agents always did.
+ * and automations run on unless one chooses another. It is the composer's
+ * model picker, with "Workspace default" first. Without a model of its own the
+ * agent follows the workspace default, as agents always did, and it can still
+ * reason at its own level on that model.
  */
-import { useState } from "react";
+import { useRef, useState } from "react";
 import type { Agent, ReasoningEffort, UpdateAgentRequest } from "@opengeni/sdk";
 
 import { userErrorText } from "../../../ui/api-error";
+import { buttonVariants } from "../../../ui/button";
 import { DetailSection } from "../../../ui/detail-sheet";
-import type { SelectOption } from "../../../ui/select-menu";
-import { SettingRow } from "../../../ui/setting-row";
+import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "../../../ui/tooltip";
 import { useAppContext } from "../../app-context";
 import { agentErrorCode } from "../../lib/agents";
-import { EFFORT_ORDER, fittedReasoningEffort } from "../../lib/composer-agent-model";
+import { fittedReasoningEffort } from "../../lib/composer-agent-model";
 import { t } from "../../lib/console-text";
 import { modelPayerHint } from "../../lib/model-payer";
-import {
-  defaultEffortForModel,
-  effortOptionsForModel,
-  findPickerRow,
-  labelReasoningEffort,
-  modelOffersEffortChoice,
-  type PickerModelRow,
-} from "../../../model-policy";
+import { cn } from "../../lib/utils";
+import { defaultEffortForModel, findPickerRow, labelReasoningEffort } from "../../../model-policy";
 import { toast } from "../../lib/toast";
 import { useWorkspaceModelCatalog } from "../../lib/use-workspace-model-catalog";
-import { RowSelect } from "../settings/row-select";
-
-/** The select's value for "no model of its own". */
-export const AGENT_MODEL_DEFAULT = "default";
+import { ModelPicker } from "../pickers";
 
 const VERSION_CONFLICT = "This agent changed. Refresh and try again.";
 export const AGENT_MODEL_EDITORS_ONLY = "Only people who can edit this agent can change this.";
 export const AGENT_MODEL_UNAVAILABLE =
   "This workspace doesn't offer this model now, so the workspace default is used.";
-
-/**
- * The reasoning levels to choose from: the ones the model its work runs on
- * offers, and the agent's saved level even when that model doesn't offer it.
- */
-export function agentReasoningLevels(
-  row: PickerModelRow | null,
-  saved: ReasoningEffort | null,
-): ReasoningEffort[] {
-  const offered =
-    row && modelOffersEffortChoice(row.catalog) ? effortOptionsForModel(row.catalog) : [];
-  if (!saved || offered.includes(saved)) return offered;
-  return EFFORT_ORDER.filter((effort) => effort === saved || offered.includes(effort));
-}
-
-/** The models to choose from: the workspace default first, then the catalog. */
-export function agentModelOptions(input: {
-  rows: readonly PickerModelRow[];
-  defaultModel: string | null;
-  /** The agent's saved model, kept in the list even when the catalog dropped it. */
-  saved: string | null;
-}): SelectOption[] {
-  const defaultRow = input.defaultModel ? findPickerRow([...input.rows], input.defaultModel) : null;
-  const options: SelectOption[] = [
-    {
-      value: AGENT_MODEL_DEFAULT,
-      label: "Workspace default",
-      ...(defaultRow ? { meta: defaultRow.label } : {}),
-    },
-    ...input.rows.map((row) => ({
-      value: row.id,
-      label: row.label,
-      meta: modelPayerHint(row),
-      group: row.billingClassLabel,
-      ...(row.selectable || row.id === input.saved
-        ? {}
-        : { disabled: true, disabledReason: row.unavailableReason ?? "Not available here." }),
-    })),
-  ];
-  if (input.saved && !findPickerRow([...input.rows], input.saved)) {
-    options.push({ value: input.saved, label: input.saved, meta: "Not available" });
-  }
-  return options;
-}
+export const AGENT_MODEL_INHERIT = "Workspace default";
 
 export function AgentModel({
   agent,
@@ -92,14 +41,15 @@ export function AgentModel({
   const { client } = useAppContext();
   const catalog = useWorkspaceModelCatalog(workspaceId);
   const [pending, setPending] = useState(false);
+  // The picker reports a model choice and then its fitted level; both are one save.
+  const chosenModel = useRef<string | null>(null);
   const canEdit = agent.viewer.canEdit;
   const row = agent.model ? findPickerRow(catalog.rows, agent.model) : null;
   const dropped = agent.model !== null && !catalog.loading && !catalog.error && row === null;
-  // The model its reasoning level is for: its own, or the workspace default.
+  // The model its work runs on: its own, or the workspace default.
   const defaultSelection = catalog.defaultSelection;
-  const levelRow =
-    row ?? (defaultSelection ? findPickerRow(catalog.rows, defaultSelection.model) : null);
-  const levels = agentReasoningLevels(levelRow, agent.reasoningEffort);
+  const defaultRow = defaultSelection ? findPickerRow(catalog.rows, defaultSelection.model) : null;
+  const levelRow = row ?? defaultRow;
   const followed = row
     ? defaultEffortForModel(row.catalog)
     : (defaultSelection?.reasoningEffort ?? null);
@@ -107,6 +57,7 @@ export function AgentModel({
     levelRow && agent.reasoningEffort && followed
       ? fittedReasoningEffort(levelRow, agent.reasoningEffort, followed)
       : agent.reasoningEffort;
+  const effort: ReasoningEffort = fitted ?? followed ?? "medium";
 
   const save = (change: Pick<UpdateAgentRequest, "model" | "reasoningEffort">) => {
     setPending(true);
@@ -125,73 +76,88 @@ export function AgentModel({
       .finally(() => setPending(false));
   };
 
+  const description = dropped
+    ? AGENT_MODEL_UNAVAILABLE
+    : levelRow && fitted && agent.reasoningEffort && fitted !== agent.reasoningEffort
+      ? `${levelRow.label} doesn't offer ${labelReasoningEffort(t, agent.reasoningEffort)}, so it uses ${labelReasoningEffort(t, fitted)}.`
+      : "For its chats and automations, unless one chooses another.";
+
+  const picker = (
+    <ModelPicker
+      rows={catalog.rows}
+      model={agent.model ?? defaultSelection?.model ?? ""}
+      effort={effort}
+      latencyMode="standard"
+      allowLatencyMode={false}
+      loading={catalog.loading}
+      error={catalog.error}
+      disabled={!canEdit || pending}
+      messages={{ label: "Model" }}
+      triggerStyle="field"
+      triggerMeta={
+        agent.model === null ? (defaultRow?.label ?? null) : row ? modelPayerHint(row) : null
+      }
+      inheritOption={{
+        label: AGENT_MODEL_INHERIT,
+        model: defaultSelection?.model ?? null,
+        selected: agent.model === null,
+        // Back to the workspace default: its model and its reasoning level.
+        onSelect: () => {
+          if (agent.model !== null || agent.reasoningEffort !== null)
+            save({ model: null, reasoningEffort: null });
+        },
+      }}
+      className={cn(
+        buttonVariants({ variant: "outline", size: "sm" }),
+        "w-full max-w-full min-w-[180px] justify-start gap-2 rounded-[10px] px-2.5 pointer-coarse:h-11",
+      )}
+      onModelChange={(next) => {
+        chosenModel.current = next;
+      }}
+      onEffortChange={(next) => {
+        const model = chosenModel.current;
+        chosenModel.current = null;
+        if (model !== null) {
+          if (model === agent.model) return;
+          // A level that follows the default keeps following it on the new model.
+          save(agent.reasoningEffort === null ? { model } : { model, reasoningEffort: next });
+          return;
+        }
+        if (next !== effort) save({ reasoningEffort: next });
+      }}
+      onLatencyModeChange={() => {}}
+    />
+  );
+
   // One title: the section is "Model", with its description under it and the
-  // choice beside it, never a "Model" row repeating the title.
+  // picker beside it, never a "Model" row repeating the title.
   return (
     <DetailSection
       title="Model"
-      description={
-        dropped
-          ? AGENT_MODEL_UNAVAILABLE
-          : "For its chats and automations, unless one chooses another."
-      }
+      description={description}
       actionWidth="select"
       action={
         <div data-agent-model="">
-          <RowSelect
-            aria-label="Model"
-            options={agentModelOptions({
-              rows: catalog.rows,
-              defaultModel: catalog.defaultSelection?.model ?? null,
-              saved: agent.model,
-            })}
-            value={agent.model ?? AGENT_MODEL_DEFAULT}
-            disabled={!canEdit || pending}
-            {...(canEdit ? {} : { disabledReason: AGENT_MODEL_EDITORS_ONLY })}
-            onValueChange={(next) => {
-              if (next === (agent.model ?? AGENT_MODEL_DEFAULT)) return;
-              save({ model: next === AGENT_MODEL_DEFAULT ? null : next });
-            }}
-          />
+          {canEdit ? (
+            picker
+          ) : (
+            <TooltipProvider delayDuration={300}>
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  {/* Disabled buttons get no pointer events; the span carries the reason. */}
+                  <span
+                    tabIndex={0}
+                    className="block rounded-[10px] outline-hidden focus-visible:ring-2 focus-visible:ring-ring/40"
+                  >
+                    {picker}
+                  </span>
+                </TooltipTrigger>
+                <TooltipContent side="top">{AGENT_MODEL_EDITORS_ONLY}</TooltipContent>
+              </Tooltip>
+            </TooltipProvider>
+          )}
         </div>
       }
-    >
-      {levels.length > 0 ? (
-        <SettingRow
-          label="Reasoning"
-          {...(levelRow && fitted && fitted !== agent.reasoningEffort
-            ? {
-                description: `${levelRow.label} doesn't offer this level, so it uses ${labelReasoningEffort(t, fitted)}.`,
-              }
-            : {})}
-          controlWidth="select"
-          data-agent-reasoning=""
-          control={
-            <RowSelect
-              options={[
-                {
-                  value: AGENT_MODEL_DEFAULT,
-                  label: row ? "Model default" : "Workspace default",
-                  ...(followed ? { meta: labelReasoningEffort(t, followed) } : {}),
-                },
-                ...levels.map((effort) => ({
-                  value: effort as string,
-                  label: labelReasoningEffort(t, effort),
-                })),
-              ]}
-              value={agent.reasoningEffort ?? AGENT_MODEL_DEFAULT}
-              disabled={!canEdit || pending}
-              {...(canEdit ? {} : { disabledReason: AGENT_MODEL_EDITORS_ONLY })}
-              onValueChange={(next) => {
-                if (next === (agent.reasoningEffort ?? AGENT_MODEL_DEFAULT)) return;
-                save({
-                  reasoningEffort: next === AGENT_MODEL_DEFAULT ? null : (next as ReasoningEffort),
-                });
-              }}
-            />
-          }
-        />
-      ) : null}
-    </DetailSection>
+    />
   );
 }

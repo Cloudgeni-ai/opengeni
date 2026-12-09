@@ -44632,6 +44632,7 @@
       "ModelPickerProps": "type",
       "ModelPolicyPicker": "value",
       "ModelPolicyPickerGroupPresentation": "type",
+      "ModelPolicyPickerInheritOption": "type",
       "ModelPolicyPickerMenu": "value",
       "ModelPolicyPickerMessages": "type",
       "ModelPolicyPickerProps": "type",
@@ -45709,6 +45710,7 @@
       "ModelPicker": "value",
       "ModelPolicyPicker": "value",
       "ModelPolicyPickerGroupPresentation": "type",
+      "ModelPolicyPickerInheritOption": "type",
       "ModelPolicyPickerMenu": "value",
       "ModelPolicyPickerMessages": "type",
       "ModelPolicyPickerProps": "type",
@@ -47583,6 +47585,9 @@
       "HoverCard": "value",
       "HoverCardContent": "value",
       "HoverCardTrigger": "value"
+    },
+    "@opengeni/react/ui/icon-button": {
+      "IconButton": "value"
     },
     "@opengeni/react/ui/in-app-click": {
       "inAppClick": "value"

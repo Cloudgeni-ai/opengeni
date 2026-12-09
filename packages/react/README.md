@@ -1774,6 +1774,14 @@ Use `allowModelOptions={false}` for policies that save only a model identity,
 such as a fallback order. This hides effort and speed controls without changing
 the catalog, payment-source labels, or model eligibility.
 
+Settings that can inherit a model pass `inheritOption` (type
+`ModelPolicyPickerInheritOption`): a first choice such as "Workspace default",
+named with the model it resolves to. While it is `selected`, the trigger shows
+its label and no model is checked; `model` and `effort` still describe what it
+resolves to, so the thinking controls apply to that model. Choosing any model,
+even the inherited one, calls `onModelChange`; choosing the inheriting row calls
+its `onSelect`.
+
 The trigger renders immediately; the searchable popover loads when opened. Hosts
 can translate its search, current-selection, empty-result, attachment-warning, and
 thinking labels through `messages`, and override payment descriptions through
