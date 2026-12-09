@@ -319,6 +319,58 @@ export function agentTriggerRepositoryEvents(
   };
 }
 
+/**
+ * The full form opened from Add trigger with repositories chosen: each GitHub
+ * trigger is narrowed to them when it comes onto a GitHub source (`seeded`
+ * holds, by trigger key, the source each was narrowed on), so a trigger whose
+ * source is picked later is narrowed too, and a condition the person removes
+ * afterwards stays removed. Changing a trigger's source clears its
+ * conditions, so one that leaves GitHub is forgotten and one moved to another
+ * GitHub source counts as new: both are narrowed again. A template's trigger
+ * seen before it had a source keeps its conditions when it is given one, so
+ * that is the same trigger. `onGitHub` answers null while the trigger's
+ * source isn't known yet; that keeps what was seen. A trigger that already
+ * names repositories keeps its own condition.
+ */
+export function agentTriggerStartRepositoryEvents(
+  events: EventTriggersDraft,
+  onGitHub: (trigger: EventTriggerDraft) => boolean | null,
+  repositories: readonly string[],
+  seeded: ReadonlyMap<string, string>,
+): { events: EventTriggersDraft; seeded: ReadonlyMap<string, string> } {
+  if (repositories.length === 0) return { events, seeded };
+  const next = new Map<string, string>();
+  const narrow = new Set<string>();
+  for (const trigger of events.triggers) {
+    const there = onGitHub(trigger);
+    const source = seeded.get(trigger.key);
+    if (there === null) {
+      if (source !== undefined) next.set(trigger.key, source);
+      continue;
+    }
+    if (!there) continue;
+    next.set(trigger.key, trigger.sourceId);
+    const seen = source !== undefined && (source === "" || source === trigger.sourceId);
+    if (
+      !seen &&
+      !trigger.conditions.some(
+        (condition) => condition.field.trim() === AGENT_TRIGGER_REPOSITORY_FIELD,
+      )
+    ) {
+      narrow.add(trigger.key);
+    }
+  }
+  const same =
+    next.size === seeded.size && [...next].every(([key, source]) => seeded.get(key) === source);
+  return {
+    events:
+      narrow.size > 0
+        ? agentTriggerRepositoryEvents(events, (trigger) => narrow.has(trigger.key), repositories)
+        : events,
+    seeded: same ? seeded : next,
+  };
+}
+
 const NAME_MAX_LENGTH = 200;
 
 /**
