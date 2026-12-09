@@ -1622,7 +1622,8 @@ function UserMessageRow({ item, context }: { item: UserMessageItem; context: Gro
   const text = displayedUserMessageText(t, item);
   // Copy and time appear on a tap; a failed send always says so below.
   const [revealed, setRevealed] = useState(false);
-  const shown = revealed || context.screenReader === true;
+  // Only attachments: there is no body to tap, so the row stays.
+  const shown = revealed || context.screenReader === true || (!text && annotations.length === 0);
   return (
     <Animated.View entering={FadeIn.duration(180)} style={{ alignItems: "flex-end" }}>
       <View style={{ maxWidth: "85%", alignItems: "flex-end", gap: 6 }}>

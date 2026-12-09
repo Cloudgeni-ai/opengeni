@@ -882,6 +882,35 @@ describe("ChatComposer attachments", () => {
       expect(document.activeElement).not.toBe(container.querySelector("textarea"));
     });
 
+    test("a failed upload never replaces words the person has selected", async () => {
+      const values: string[] = [];
+      let release = () => {};
+      const slowText = new Promise<string>((resolve) => {
+        release = () => resolve(log);
+      });
+      const container = await mount(
+        <ChatComposer
+          composer={makeComposer({ value: "Why? ", setValue: (next) => values.push(next) })}
+          attachments={makeAttachments({
+            attachments: [pastedChip("failed")],
+            remove: () => {},
+            pastedTextFile: () =>
+              Object.assign(new File([log], "Pasted text.txt", { type: "text/plain" }), {
+                text: () => slowText,
+              }),
+          })}
+        />,
+      );
+      const textarea = container.querySelector("textarea")!;
+      await act(async () => {
+        textarea.focus();
+        textarea.setSelectionRange(0, 3);
+        release();
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      });
+      expect(values.at(-1)).toBe(`Why? ${log}`);
+    });
+
     test("a chip whose text this page no longer holds (a restored draft) is plain", async () => {
       const { container } = await setup("ready", false);
       expect(editButton(container)).toBeNull();

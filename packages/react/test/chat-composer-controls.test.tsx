@@ -1141,6 +1141,21 @@ describe("Return on a phone's screen keyboard", () => {
     expect(await enter({})).toEqual({ sends: ["send"], prevented: true });
   });
 
+  test("a screen keyboard that shrinks the whole page (an app's web view) still adds a new line", async () => {
+    pointers("coarse", false);
+    const fullHeight = window.innerHeight;
+    viewport(0);
+    expect(await enter({})).toEqual({ sends: ["send"], prevented: true });
+    // `interactive-widget=resizes-content`: the keyboard shrinks both heights.
+    Object.defineProperty(window, "innerHeight", { configurable: true, value: fullHeight - 300 });
+    try {
+      viewport(0);
+      expect(await enter({})).toEqual({ sends: [], prevented: false });
+    } finally {
+      Object.defineProperty(window, "innerHeight", { configurable: true, value: fullHeight });
+    }
+  });
+
   test("where the screen keyboard can't be measured, a key only hardware sends switches Enter to send", async () => {
     pointers("coarse", false);
     delete (window as { visualViewport?: unknown }).visualViewport;

@@ -1,6 +1,11 @@
 import { desktopBridge } from "./desktop";
 
-type WarmablePage = { preload?: (() => unknown) | undefined };
+type WarmablePage = {
+  /** The page module's own import. */
+  load: () => Promise<unknown>;
+  /** The router's lazy page, handed the module once it has loaded. */
+  page: { preload?: (() => unknown) | undefined };
+};
 
 const QUIET_MS = 1_500;
 const INPUT_EVENTS = ["pointerdown", "touchstart", "scroll", "wheel", "keydown"] as const;
@@ -64,14 +69,15 @@ export function warmAppPages(
   const warm = (index: number) => {
     const page = pages[index];
     if (!page) return;
-    let loading: Promise<unknown>;
-    try {
-      loading = Promise.resolve(page.preload?.());
-    } catch {
-      // A page that fails to load now loads (and reports) on its first visit.
-      loading = Promise.resolve();
-    }
-    void loading.catch(() => undefined).then(() => host.whenIdle(() => warm(index + 1)));
+    // Fetch through the module's own import first: the router's lazy page
+    // keeps a failed load and throws it on the first visit, so it is only
+    // asked once the code is here. A page that fails now loads (and reports)
+    // on its first visit.
+    void Promise.resolve()
+      .then(page.load)
+      .then(() => page.page.preload?.())
+      .catch(() => undefined)
+      .then(() => host.whenIdle(() => warm(index + 1)));
   };
   host.whenIdle(() => warm(0));
 }

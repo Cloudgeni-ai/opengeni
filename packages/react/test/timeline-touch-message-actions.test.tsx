@@ -73,7 +73,7 @@ function footerOf(container: HTMLElement, text: string): HTMLElement {
   return frame!.querySelector<HTMLElement>("[data-og-message-footer]")!;
 }
 
-const foldedOnTouch = (footer: HTMLElement) => footer.className.includes("pointer-coarse:hidden");
+const foldedOnTouch = (footer: HTMLElement) => footer.className.includes("pointer-coarse:sr-only");
 
 test("on touch only the latest reply shows its actions; a tap shows another's, a second tap hides it", async () => {
   pointer("coarse");
@@ -86,6 +86,11 @@ test("on touch only the latest reply shows its actions; a tap shows another's, a
     expect(foldedOnTouch(footerOf(view.container, "First answer"))).toBe(true);
     expect(foldedOnTouch(footerOf(view.container, "First question"))).toBe(true);
     expect(foldedOnTouch(footerOf(view.container, "Second question"))).toBe(true);
+    // Folded out of sight, not out of reach: a keyboard or screen reader
+    // still gets to an older reply's actions, and the row shows on focus.
+    const folded = footerOf(view.container, "First answer");
+    expect(folded.className).toContain("pointer-coarse:focus-within:not-sr-only");
+    expect(folded.querySelector("button")!.tabIndex).toBe(0);
 
     const first = () =>
       [...view.container.querySelectorAll("p")].find(

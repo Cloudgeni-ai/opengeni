@@ -287,8 +287,8 @@ export const MAX_RETAINED_MODEL_ATTACHMENT_BYTES = 64 * 1024 * 1024;
  * never more than the longest message the box can send as text (the API's
  * request ceiling). A longer paste stays a file the agent reads with its tools,
  * where typed text that long would overflow the model.
- * The pastes of a conversation share this budget, oldest first, so a later
- * paste never changes how an earlier one renders.
+ * The pastes of one message share this budget in order, so how a paste renders
+ * depends only on its own message and never changes on a later turn.
  */
 export const MAX_INLINE_PASTED_TEXT_BYTES = API_MAX_REQUEST_BODY_BYTES;
 // Logs, code, JSON and non-English text run nearer 3 bytes a token than 4.
@@ -819,21 +819,27 @@ export function createModelHistoryAttachmentProjector(
       modelAttachmentDescriptor(file.contentType)?.kind === "image" ||
       (heifFileIds.has(file.id) && (item === undefined || convertsHeifAttachments(item)));
 
-    // Pasted texts share the model's budget, oldest first; one that doesn't
-    // fit stays a file. The split depends only on the ordered history, so an
-    // earlier paste renders the same on every later turn.
+    // Each message's pastes share the budget in order, like that much typed
+    // text; one that doesn't fit stays a file. The split depends only on the
+    // message itself, so a paste renders the same on every later turn and an
+    // older paste never hides a new one. History as a whole is measured with
+    // the text inlined, so compaction still sees what is sent.
     const pastedTooLong = new Set<string>();
-    const pastedToShow: FileAsset[] = [];
-    let pastedBytes = 0;
-    for (const id of orderedFileIds) {
-      const file = fileById.get(id);
-      if (!file || !inlinesPastedText(file)) continue;
-      if (pastedBytes + file.sizeBytes > pastedBudget) {
-        pastedTooLong.add(file.id);
-        continue;
-      }
-      pastedBytes += file.sizeBytes;
-      pastedToShow.push(file);
+    const pastedToShow = new Map<string, FileAsset>();
+    const occurrence = (index: number, refIndex: number) => `${index}:${refIndex}`;
+    for (const [index, refs] of refsByIndex) {
+      if (items[index]![MODEL_ATTACHMENT_CATALOG_MARKER] === true) continue;
+      let messageBytes = 0;
+      refs.forEach((ref, refIndex) => {
+        const file = fileById.get(ref.fileId);
+        if (!file || !inlinesPastedText(file)) return;
+        if (messageBytes + file.sizeBytes > pastedBudget) {
+          pastedTooLong.add(occurrence(index, refIndex));
+          return;
+        }
+        messageBytes += file.sizeBytes;
+        pastedToShow.set(file.id, file);
+      });
     }
 
     if (readFileBytes) {
@@ -904,7 +910,7 @@ export function createModelHistoryAttachmentProjector(
       for (const attachment of content) contentById.set(attachment.fileId, attachment);
       // A pasted text reaches every model as text in its message, like typed
       // text, whatever the model's image or file support.
-      const pasted = pastedToShow.filter((file) => !pastedTextById.has(file.id));
+      const pasted = [...pastedToShow.values()].filter((file) => !pastedTextById.has(file.id));
       const pastedTexts = await Promise.all(
         pasted.map(async (file) => await readPastedText(file, readFileBytes)),
       );
@@ -938,9 +944,10 @@ export function createModelHistoryAttachmentProjector(
       const existingContent = Array.isArray(original.content)
         ? [...original.content]
         : [{ type: "input_text", text: String(original.content ?? "") }];
-      const attachmentParts = refs.flatMap((ref) => {
+      const attachmentParts = refs.flatMap((ref, refIndex) => {
         const catalog = original[MODEL_ATTACHMENT_CATALOG_MARKER] === true;
         const currentFile = catalog ? undefined : fileById.get(ref.fileId);
+        const tooLong = pastedTooLong.has(occurrence(index, refIndex));
         // Only an authority lookup that actually ran can exclude a reference.
         // Legacy callers without a resolver and compacted catalogs, which never
         // look up authority, keep the reference-only receipt.
@@ -956,14 +963,11 @@ export function createModelHistoryAttachmentProjector(
         const appShot = currentFile?.appShot
           ? [{ type: "input_text", text: renderAppShotForModel(ref.fileId, currentFile.appShot) }]
           : [];
-        const pastedText =
-          currentFile && !pastedTooLong.has(ref.fileId)
-            ? pastedTextById.get(ref.fileId)
-            : undefined;
+        const pastedText = currentFile && !tooLong ? pastedTextById.get(ref.fileId) : undefined;
         if (typeof pastedText === "string") {
           return [{ type: "input_text", text: pastedTextForModel(ref, pastedText) }, ...appShot];
         }
-        if (currentFile && pastedTooLong.has(ref.fileId)) {
+        if (currentFile && tooLong) {
           return [{ type: "input_text", text: pastedTextTooLongReceiptText(ref) }, ...appShot];
         }
         if (

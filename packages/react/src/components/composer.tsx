@@ -161,6 +161,10 @@ const HARDWARE_KEYBOARD_KEY =
 // A screen keyboard takes far more of the page than this; a hardware
 // keyboard's shortcut bar (iPad) or rounding takes less.
 const SCREEN_KEYBOARD_MIN_HEIGHT = 120;
+// The tallest the page has been at each width: where a screen keyboard
+// resizes the whole page (an app's web view, `interactive-widget=
+// resizes-content`), it still shows as height lost from that.
+const tallestViewportByWidth = new Map<number, number>();
 
 /** Whether this key press could only come from a hardware keyboard. */
 export function isHardwareKeyboardKey(event: {
@@ -175,7 +179,7 @@ export function isHardwareKeyboardKey(event: {
 }
 
 /**
- * Whether a screen keyboard covers part of the page now, or null where that
+ * Whether a screen keyboard covers or shrinks the page now, or null where that
  * can't be measured (no visual viewport, or inside another page's frame).
  */
 function screenKeyboardShown(): boolean | null {
@@ -186,7 +190,19 @@ function screenKeyboardShown(): boolean | null {
   } catch {
     return null;
   }
-  return window.innerHeight - viewport.height * viewport.scale > SCREEN_KEYBOARD_MIN_HEIGHT;
+  const visible = viewport.height * viewport.scale;
+  const width = window.innerWidth;
+  const tallest = Math.max(tallestViewportByWidth.get(width) ?? 0, window.innerHeight);
+  tallestViewportByWidth.set(width, tallest);
+  return tallest - visible > SCREEN_KEYBOARD_MIN_HEIGHT;
+}
+
+/** Note the page's height before a screen keyboard can shrink it. */
+function noteViewportHeight(): void {
+  if (typeof window === "undefined") return;
+  const width = window.innerWidth;
+  const height = Math.max(window.innerHeight, window.visualViewport?.height ?? 0);
+  if (height > (tallestViewportByWidth.get(width) ?? 0)) tallestViewportByWidth.set(width, height);
 }
 
 /**
@@ -848,6 +864,13 @@ export function useChatComposerController({
 
   // A key only a hardware keyboard sends: Enter sends where a screen keyboard can't be measured.
   const hardwareKeyboardSeen = useRef(false);
+  // The page's height before a screen keyboard opens: on mount, and as focus
+  // arrives, before the keyboard has risen.
+  useEffect(() => {
+    noteViewportHeight();
+    window.addEventListener("focusin", noteViewportHeight);
+    return () => window.removeEventListener("focusin", noteViewportHeight);
+  }, []);
   const handleKeyDown = useCallback(
     (event: KeyboardEvent<HTMLTextAreaElement>) => {
       if (paletteEnabled && paletteMounted && palette.onKeyDown(event)) return;
@@ -922,7 +945,9 @@ export function useChatComposerController({
       // Where the paste was: the box keeps its caret while a chip has focus.
       const textarea = textareaRef.current;
       const current = liveValueRef.current;
-      const caret = textarea !== null && textarea.value === current;
+      // A failed upload restores on its own, after the person may have
+      // selected other words: it goes at the end, never over a selection.
+      const caret = focus && textarea !== null && textarea.value === current;
       const start = caret ? textarea.selectionStart : current.length;
       const end = caret ? textarea.selectionEnd : current.length;
       setComposerValue(current.slice(0, start) + text + current.slice(end));

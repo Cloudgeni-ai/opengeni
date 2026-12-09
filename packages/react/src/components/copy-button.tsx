@@ -178,7 +178,11 @@ export function CopyHoverFrame({
         className={cn(
           "flex h-6 items-center gap-1.5 pointer-coarse:h-11",
           align === "end" ? "justify-end" : "justify-start",
-          touchActions === "tap" && !revealed && "pointer-coarse:hidden",
+          // Folded out of sight only: a keyboard or screen reader still
+          // reaches its actions, and the row shows while one has focus.
+          touchActions === "tap" &&
+            !revealed &&
+            "pointer-coarse:sr-only pointer-coarse:focus-within:not-sr-only",
         )}
       >
         <CopyButton

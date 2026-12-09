@@ -984,13 +984,19 @@ test("a message sent with only attachments shows them, not the stand-in text", a
     event("user.message", { text: "(see attached context)" }, null),
   ];
   const view = await renderComponent(
-    <MessageTimeline events={events} renderUserAttachments={() => <p>attachment</p>} />,
+    <MessageTimeline
+      events={events}
+      renderUserAttachments={() => <p>attachment</p>}
+      renderMessageActions={() => <p>actions</p>}
+    />,
   );
   try {
     const text = view.container.textContent ?? "";
     expect(text).toContain("attachment");
     // The message without attachments keeps its words.
     expect(text.split("(see attached context)").length - 1).toBe(1);
+    // With no body to tap, the attachments-only message keeps its row.
+    expect(text.split("actions").length - 1).toBe(1);
   } finally {
     await view.unmount();
   }

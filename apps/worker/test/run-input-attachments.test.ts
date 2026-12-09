@@ -1792,7 +1792,7 @@ describe("pasted text", () => {
     expect(reads).toBe(0);
   });
 
-  test("pastes share the budget oldest first, so a new paste never changes an earlier one", async () => {
+  test("each message has its own budget, so old pastes never hide a new one", async () => {
     const second: FileAsset = { ...pasted, id: "00000000-0000-4000-8000-000000000403" };
     const later = {
       ...user("And this one?"),
@@ -1813,7 +1813,34 @@ describe("pasted text", () => {
     const after = await turn([message, later]);
     expect(JSON.stringify(after[0])).toBe(JSON.stringify(before[0]));
     expect(texts(after)[1]).toContain("[End of pasted text]");
-    expect(partTexts(after[1]).at(-1)).toContain("too long to show here in full");
+    expect(partTexts(after[1]).at(-1)).toContain("[End of pasted text]");
+  });
+
+  test("a message's pastes share its budget in order, each repeat counted", async () => {
+    let reads = 0;
+    const twice = {
+      ...user("Compare these"),
+      [MODEL_ATTACHMENT_REFS_FIELD]: [
+        { kind: "file", fileId: pasted.id },
+        { kind: "file", fileId: pasted.id },
+      ],
+    };
+    const projected = await createModelHistoryAttachmentProjector(
+      {
+        supportsImageInput: true,
+        inputFileMediaTypes: [],
+        pastedTextBudgetBytes: bytes.length + 10,
+      },
+      async () => {
+        reads++;
+        return bytes;
+      },
+      async () => [pasted],
+    )([twice]);
+    const parts = partTexts(projected[0]);
+    expect(parts.at(-2)).toContain("[End of pasted text]");
+    expect(parts.at(-1)).toContain("too long to show here in full");
+    expect(reads).toBe(1);
   });
 
   test("an ordinary text file and bad bytes keep the file receipt", async () => {
