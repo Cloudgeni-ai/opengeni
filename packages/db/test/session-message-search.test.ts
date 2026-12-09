@@ -802,9 +802,12 @@ test("searches read bounded windows and resume exactly across window boundaries"
   // pick plans that exceed the request's statement timeout, so analyze now
   // instead of depending on autovacuum timing.
   await shared.admin`analyze sessions, session_events, session_turns, session_message_search_texts`;
-  // Every candidate is visited: all of the first and third sessions, none of
-  // the second.
-  const total = span + 1 + SESSION_MESSAGE_SEARCH_WINDOW;
+  // Workspace order: chats by creation (oldest) or activity (newest), here
+  // both first, second, third.
+  await pinTimes([first!, second!, third!], [10, 20, 30], [10, 20, 30]);
+  // Workspace search counts the searchable messages it visited: the
+  // never-claimed prompts are left out in the database.
+  const total = 3;
   const every = await collect({ query: "window-needle" }, authority);
   expect(every.matches.map((m) => [m.sessionId, m.sequence])).toEqual([
     [first!.id, 1],
@@ -812,10 +815,20 @@ test("searches read bounded windows and resume exactly across window boundaries"
     [third!.id, SESSION_MESSAGE_SEARCH_WINDOW],
   ]);
   expect(every.page.scannedMessages).toBe(total);
-  const grouped = await collect({ query: "window-needle", groupBy: "session" }, authority);
+  const grouped = await collect(
+    { query: "window-needle", groupBy: "session", order: "oldest" },
+    authority,
+  );
   expect(grouped.matches.map((m) => [m.sessionId, m.sequence])).toEqual([
     [first!.id, 1],
     [third!.id, SESSION_MESSAGE_SEARCH_WINDOW],
+  ]);
+  // Grouped search defaults to the most recently active chat first, each with
+  // its newest hit.
+  const groupedNewest = await collect({ query: "window-needle", groupBy: "session" }, authority);
+  expect(groupedNewest.matches.map((m) => [m.sessionId, m.sequence])).toEqual([
+    [third!.id, SESSION_MESSAGE_SEARCH_WINDOW],
+    [first!.id, span + 1],
   ]);
   // One hit per page still resumes after each window without repeating or
   // skipping a hit, and a grouped session stays skipped past its window.
@@ -826,7 +839,7 @@ test("searches read bounded windows and resume exactly across window boundaries"
     SESSION_MESSAGE_SEARCH_WINDOW,
   ]);
   const pagedGroups = await collect(
-    { query: "window-needle", groupBy: "session", limit: 1 },
+    { query: "window-needle", groupBy: "session", order: "oldest", limit: 1 },
     authority,
   );
   expect(pagedGroups.matches.map((m) => m.sessionId)).toEqual([first!.id, third!.id]);
@@ -873,6 +886,8 @@ test("workspace grouping skips prolific sessions in both buffered results and co
   await insert(second!.id, 1, "agent.message.completed", {
     text: "group-token group-token",
   });
+  // The first chat is the more recently active one.
+  await pinTimes([first!, second!], [20, 10], [10, 20]);
   // Both identities fit one batch: only the first occurrence of each is returned.
   const together = await collect({ query: "group-token", groupBy: "session" }, authority);
   expect(together.matches.map((m) => [m.sessionId, m.sequence, m.messageMatchOffset])).toEqual([
@@ -882,8 +897,9 @@ test("workspace grouping skips prolific sessions in both buffered results and co
   expect(together.page.matchedMessageCount).toBe(2);
   expect(together.page.matchedOccurrenceCount).toBe(2);
   expect(together.page.scannedMessages).toBe(2);
-  // Fill the first session beyond the candidate batch. Continuation must use
-  // session-id > boundary, not scan its 80 remaining messages or 999 occurrences.
+  // Fill the first session beyond the candidate batch (which also keeps it the
+  // most recently active). Continuation must skip the whole session, not scan
+  // its 80 remaining messages or 999 occurrences.
   for (let sequence = 2; sequence <= 81; sequence++)
     await insert(first!.id, sequence, "user.message", { text: "group-token" });
   const request = {
@@ -897,7 +913,7 @@ test("workspace grouping skips prolific sessions in both buffered results and co
   const next = await searchSessionMessagesForSubject(
     client.db,
     workspaceId,
-    { ...request, cursor: page.nextCursor! },
+    { ...request, limit: 2, cursor: page.nextCursor! },
     authority,
   );
   expect(next.matches.map((m) => m.sessionId)).toEqual([second!.id]);
@@ -921,7 +937,7 @@ test("workspace grouping skips prolific sessions in both buffered results and co
     );
     expect(grouped.matches.map((m) => m.sessionId)).toEqual([first!.id, second!.id]);
     expect(grouped.matchedOccurrenceCount).toBe(2);
-    expect(grouped.scannedMessages).toBe(82);
+    expect(grouped.scannedMessages).toBe(2);
     expect(grouped.countIsExact).toBe(true);
     expect(grouped.hasMore).toBe(false);
   }
@@ -983,7 +999,8 @@ test("grouping a prolific session finishes in one request at any message count",
     expect(first.hasMore).toBe(false);
     expect(first.nextCursor).toBeNull();
     expect(first.countIsExact).toBe(true);
-    expect(first.scannedMessages).toBe(messageCount);
+    // Only the hit is read: the rest of a grouped session is never visited.
+    expect(first.scannedMessages).toBe(1);
     expect(first.matchedMessageCount).toBe(1);
     expect(first.matchedOccurrenceCount).toBe(1);
   }
@@ -1015,9 +1032,14 @@ test("grouping returns a full batch of sessions per request, and encoded text ne
       rootSessionIds: [],
     },
   };
+  // Creation and activity both follow the sorted order.
+  const times = sessions.map((_, index) => index);
+  await pinTimes(sessions, times, times);
+  // Oldest first meets the encoded message before each first chat's hit.
   const request = {
     query: "MANY-session-token",
     groupBy: "session" as const,
+    order: "oldest" as const,
     limit: 50,
   };
   const first = await searchSessionMessagesForSubject(client.db, workspaceId, request, authority);
@@ -1037,9 +1059,17 @@ test("grouping returns a full batch of sessions per request, and encoded text ne
   );
   expect(rest.hasMore).toBe(false);
   expect(rest.matchedMessageCount).toBe(40);
-  // Filler is never a candidate, and the first request's last matched session
-  // skips its two later messages: 40 * 3 hits + 1 encoded - 2.
-  expect(rest.scannedMessages).toBe(119);
+  // Filler is never a candidate and a grouped session is left at its hit:
+  // 40 hits + 1 encoded.
+  expect(rest.scannedMessages).toBe(41);
+  // Newest first (the default) takes each chat's latest message, most
+  // recently active chat first, with the same per-request batch.
+  const { order: _, ...newestRequest } = request;
+  const newest = await collect(newestRequest, authority);
+  expect(newest.matches.map((m) => [m.sessionId, m.sequence])).toEqual(
+    [...sessions].reverse().map((s) => [s.id, 4]),
+  );
+  expect(newest.pages).toBe(2);
 }, 180_000);
 
 test("grouped workspace counts still exclude sessions outside authorization scope", async () => {
@@ -1134,11 +1164,12 @@ test("cursor binding canonicalizes authorization scope id order", async () => {
   );
   expect(page.matches).toHaveLength(1);
   expect(page.nextCursor).not.toBeNull();
-  // Same semantic scope, different id order across pages: still one traversal.
+  // Same semantic scope, different id order across pages: still one traversal
+  // (a larger page lets it reach the end).
   const next = await searchSessionMessagesForSubject(
     client.db,
     workspaceId,
-    { query: "order-canonical-token", limit: 1, cursor: page.nextCursor! },
+    { query: "order-canonical-token", limit: 2, cursor: page.nextCursor! },
     { subjectId, authorizationScope: descending },
   );
   expect(next.matches).toHaveLength(1);
@@ -1263,4 +1294,222 @@ test("cross-account workspaces are fenced before any message is scanned", async 
     { subjectId: foreignSubject },
   );
   expect(theirs.matches.map((m) => m.sessionId)).toEqual([foreignSession.id]);
+}, 180_000);
+
+const scopedTo = (sessions: Array<{ id: string }>) => ({
+  subjectId,
+  authorizationScope: {
+    kind: "scoped" as const,
+    sessionIds: sessions.map((s) => s.id).sort(),
+    rootSessionIds: [] as string[],
+  },
+});
+/** Pins each session's recency (activity) and creation time. */
+async function pinTimes(sessions: Array<{ id: string }>, activity: number[], created: number[]) {
+  const base = Date.parse("2026-01-01T00:00:00.000Z");
+  for (const [index, session] of sessions.entries()) {
+    await shared.admin`update session_event_cursors
+      set activity_at = ${new Date(base + activity[index]! * 60_000).toISOString()}::timestamptz
+      where session_id = ${session.id}`;
+    await shared.admin`update sessions
+      set created_at = ${new Date(base + created[index]! * 60_000).toISOString()}::timestamptz
+      where id = ${session.id}`;
+  }
+}
+
+test("the workspace picker returns the most recently active matching chats first", async () => {
+  const sessions = await Promise.all(Array.from({ length: 5 }, () => makeSession()));
+  for (const [index, session] of sessions.entries()) {
+    if (index === 4) {
+      await insert(session.id, 1, "user.message", { text: "nothing to see" });
+      continue;
+    }
+    await insert(session.id, 1, "user.message", { text: "first recent-chat-token" });
+    await insert(session.id, 2, "agent.message.completed", { text: "unrelated", messageId: "a" });
+    await insert(session.id, 3, "agent.message.completed", {
+      text: "latest recent-chat-token",
+      messageId: "b",
+    });
+  }
+  // Activity: 2 newest, then 0, 4 (no match), 3, 1. Creation: 3, 1, 4, 0, 2.
+  await pinTimes(sessions, [40, 10, 50, 20, 30], [40, 20, 50, 10, 30]);
+  const byActivity = [2, 0, 3, 1].map((index) => sessions[index]!.id);
+  const byCreation = [3, 1, 0, 2].map((index) => sessions[index]!.id);
+  const authority = scopedTo(sessions);
+  // ⌘K sends groupBy without an order; the API also accepts it explicitly.
+  // "recent-chat-token" is rare (ranked from the index); "ch" has no trigram
+  // and walks chats in chunks. Both give the same exact order.
+  for (const query of ["recent-chat-token", "ch"])
+    for (const request of [
+      { query, groupBy: "session" as const },
+      { query, groupBy: "session" as const, order: "newest" as const },
+    ]) {
+      const first = await searchSessionMessagesForSubject(
+        client.db,
+        workspaceId,
+        { ...request, limit: 2 },
+        authority,
+      );
+      expect(first.matches.map((m) => m.sessionId)).toEqual(byActivity.slice(0, 2));
+      expect(first.matches.map((m) => m.sequence)).toEqual([3, 3]);
+      expect(first.hasMore).toBe(true);
+      const all = await collect(request, authority);
+      expect(all.matches.map((m) => [m.sessionId, m.sequence])).toEqual(
+        byActivity.map((id) => [id, 3]),
+      );
+      const paged = await collect({ ...request, limit: 1 }, authority);
+      expect(paged.matches.map((m) => m.sessionId)).toEqual(byActivity);
+    }
+  for (const query of ["recent-chat-token", "ch"]) {
+    const oldestGroups = await collect({ query, groupBy: "session", order: "oldest" }, authority);
+    expect(oldestGroups.matches.map((m) => [m.sessionId, m.sequence])).toEqual(
+      byCreation.map((id) => [id, 1]),
+    );
+    const newest = await collect({ query, order: "newest", limit: 3 }, authority);
+    expect(newest.matches.map((m) => [m.sessionId, m.sequence])).toEqual(
+      byActivity.flatMap((id) => [
+        [id, 3],
+        [id, 1],
+      ]),
+    );
+    const oldest = await collect({ query, limit: 3 }, authority);
+    expect(oldest.matches.map((m) => [m.sessionId, m.sequence])).toEqual(
+      byCreation.flatMap((id) => [
+        [id, 1],
+        [id, 3],
+      ]),
+    );
+  }
+}, 180_000);
+
+test("common literals walk chats in bounded chunks and still reach every match exactly", async () => {
+  const [recent, big, old] = await Promise.all([makeSession(), makeSession(), makeSession()]);
+  // More candidates than one exact ranking reads, in a chat longer than one
+  // chunk's span, so the walk splits it across statements.
+  const bigCount = 4_500;
+  await shared.admin`insert into session_events (account_id, workspace_id, session_id, sequence, type, payload)
+    select ${accountId}, ${workspaceId}, ${big!.id}, n, 'user.message',
+      jsonb_build_object('text', case when n % 3 = 0 then 'filler ' || n else 'dense-token ' || n end)
+    from generate_series(1, ${bigCount}::int) n`;
+  await insert(recent!.id, 1, "user.message", { text: "dense-token a" });
+  await insert(recent!.id, 2, "user.message", { text: "dense-token b" });
+  // Encoded text that does not contain the literal is a candidate the walk
+  // must step past without losing the chat's real hit.
+  await insert(old!.id, 1, "user.message", { text: "dense-token old" });
+  await insert(old!.id, 2, "user.message", toPostgresLosslessJson({ text: "\u0000none" }), {
+    codec: 1,
+  });
+  await pinTimes([recent!, big!, old!], [30, 20, 10], [30, 20, 10]);
+  await shared.admin`analyze sessions, session_events, session_event_cursors, session_message_search_texts`;
+  const authority = scopedTo([recent!, big!, old!]);
+  const bigHits = Array.from({ length: bigCount }, (_, i) => i + 1).filter((n) => n % 3 !== 0);
+  const newest = await collect({ query: "dense-token", order: "newest", limit: 50 }, authority);
+  expect(newest.matches.map((m) => [m.sessionId, m.sequence])).toEqual([
+    [recent!.id, 2],
+    [recent!.id, 1],
+    ...[...bigHits].reverse().map((n) => [big!.id, n]),
+    [old!.id, 1],
+  ]);
+  expect(newest.page.scannedMessages).toBe(2 + bigHits.length + 2);
+  const oldest = await collect({ query: "dense-token", limit: 50 }, authority);
+  expect(oldest.matches.map((m) => [m.sessionId, m.sequence])).toEqual([
+    [old!.id, 1],
+    ...bigHits.map((n) => [big!.id, n]),
+    [recent!.id, 1],
+    [recent!.id, 2],
+  ]);
+  for (const order of ["newest", "oldest"] as const) {
+    const grouped = await collect({ query: "dense-token", groupBy: "session", order }, authority);
+    expect(grouped.matches.map((m) => [m.sessionId, m.sequence])).toEqual(
+      order === "newest"
+        ? [
+            [recent!.id, 2],
+            [big!.id, bigHits.at(-1)!],
+            [old!.id, 1],
+          ]
+        : [
+            [old!.id, 1],
+            [big!.id, 1],
+            [recent!.id, 1],
+          ],
+    );
+    expect(grouped.pages).toBe(1);
+  }
+  // Without three consecutive letters or digits the literal has no usable
+  // trigram: the same walk, the same result.
+  const short = await collect({ query: "e-t", groupBy: "session" }, authority);
+  expect(short.matches.map((m) => m.sessionId)).toEqual([recent!.id, big!.id, old!.id]);
+}, 300_000);
+
+test("workspace cursors from before the recency order still finish in session id order", async () => {
+  const sessions = await Promise.all([makeSession(), makeSession(), makeSession()]);
+  for (const session of sessions)
+    await insert(session.id, 1, "user.message", { text: "legacy-cursor-token" });
+  const authority = scopedTo(sessions);
+  const binding = new Bun.CryptoHasher("sha256")
+    .update(
+      JSON.stringify([
+        workspaceId,
+        [subjectId, authority.authorizationScope],
+        "legacy-cursor-token",
+        null,
+        "active",
+      ]),
+    )
+    .digest("hex");
+  // A v1 cursor positioned before every session id: what an older server
+  // returned for a traversal that has not yet passed any session.
+  const legacy = Buffer.from(
+    JSON.stringify({
+      version: 1,
+      binding,
+      position: {
+        sessionId: "00000000-0000-4000-8000-000000000000",
+        sequence: 1,
+        offset: 0,
+        utf16Offset: 0,
+        minimumMatchOffset: 0,
+        matched: false,
+        done: true,
+      },
+      scanned: 0,
+      matched: 0,
+      occurrences: 0,
+    }),
+  ).toString("base64url");
+  const ids: string[] = [];
+  let cursor: string | undefined = legacy;
+  while (cursor) {
+    const page = await searchSessionMessagesForSubject(
+      client.db,
+      workspaceId,
+      { query: "legacy-cursor-token", limit: 1, cursor },
+      authority,
+    );
+    ids.push(...page.matches.map((m) => m.sessionId));
+    if (page.nextCursor)
+      expect(JSON.parse(Buffer.from(page.nextCursor, "base64url").toString()).version).toBe(1);
+    cursor = page.nextCursor ?? undefined;
+  }
+  expect(ids).toEqual(sessions.map((s) => s.id).sort());
+  // A recency cursor is bound to its order and grouping.
+  const grouped = await searchSessionMessagesForSubject(
+    client.db,
+    workspaceId,
+    { query: "legacy-cursor-token", groupBy: "session", limit: 1 },
+    authority,
+  );
+  for (const changed of [
+    { groupBy: "session" as const, order: "oldest" as const },
+    { order: "newest" as const },
+    {},
+  ])
+    await expect(
+      searchSessionMessagesForSubject(
+        client.db,
+        workspaceId,
+        { query: "legacy-cursor-token", limit: 1, ...changed, cursor: grouped.nextCursor! },
+        authority,
+      ),
+    ).rejects.toThrow("cursor");
 }, 180_000);

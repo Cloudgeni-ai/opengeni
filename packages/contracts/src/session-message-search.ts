@@ -9,8 +9,10 @@ export const SessionMessageSearchRequest = /* @__PURE__ */ defineSchema(() =>
       query: z.string().min(1).max(200),
       sessionId: primitives.optionalUuid,
       groupBy: z.literal("session").optional(),
-      /** Traversal direction. `newest` visits messages newest first; the
-       * occurrences inside one message stay in text order. */
+      /** Traversal direction. `newest` visits messages newest first (and,
+       * workspace-wide, the most recently active sessions first); the
+       * occurrences inside one message stay in text order. Default `newest`
+       * with groupBy=session, otherwise `oldest`. */
       order: z.enum(["oldest", "newest"]).optional(),
       archiveStatus: z.enum(["active", "archived", "all"]).optional(),
       limit: z.number().int().min(1).max(50).optional(),
@@ -20,10 +22,6 @@ export const SessionMessageSearchRequest = /* @__PURE__ */ defineSchema(() =>
     .refine((request) => !request.groupBy || !request.sessionId, {
       message: "groupBy=session is only supported for workspace search without sessionId",
       path: ["groupBy"],
-    })
-    .refine((request) => !request.groupBy || request.order !== "newest", {
-      message: "groupBy=session only supports order=oldest",
-      path: ["order"],
     }),
 );
 export type SessionMessageSearchRequest = z.infer<typeof SessionMessageSearchRequest>;

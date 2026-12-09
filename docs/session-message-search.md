@@ -10,7 +10,8 @@ SDK mirrors are checked for parity.
 
 The request takes `query` (1–200 UTF-16 code units), optional `sessionId`,
 `archiveStatus` (`active`, `archived`, `all`; default `active`), `order`
-(`oldest` or `newest`; default `oldest`), `limit` (1–50; default 20), and an
+(`oldest` or `newest`; default `newest` with `groupBy: "session"`, otherwise
+`oldest`), `limit` (1–50; default 20), and an
 opaque `cursor`. Whitespace is significant. The query is a
 literal substring, not a regexp, SQL wildcard, token query, or relevance query.
 Matching uses ECMAScript Unicode simple case folding (`iu`); it does not apply
@@ -53,18 +54,31 @@ surrogate pairs. Use `(sessionId, eventId, messageMatchOffset)` as an occurrence
 key. The per-session event sequence is the durable navigation reference;
 provider `messageId` is supplemental and is not always present.
 
-Ordering is session UUID ascending, then event sequence ascending, then match
-offset ascending. This is stable traversal order, not relevance ranking.
-`order: "newest"` walks the same key backwards (session UUID descending, then
-event sequence descending), so a session's latest messages come first; the
-occurrences inside one message stay in ascending offset order, and a message
-cut by the page limit continues on the next page. Conversation Find uses it to
-start at the latest match without paging through older history. It cannot be
-combined with `groupBy` (HTTP 400), and the order is bound to the cursor.
+Ordering is traversal order, not relevance ranking. The occurrences inside one
+message always stay in ascending offset order, and a message cut by the page
+limit continues on the next page. The order is bound to the cursor.
+
+- **Inside one session** (`sessionId`): event sequence ascending, or descending
+  with `order: "newest"`. Conversation Find uses `newest` to start at the
+  latest match without paging through older history.
+- **Workspace-wide, `newest`** (the default with `groupBy: "session"`): the most
+  recently active sessions first, each session's messages newest first. The
+  picker's first page therefore shows the most recent matching chats.
+- **Workspace-wide, `oldest`** (the default without `groupBy`): sessions in
+  creation order, each session's messages oldest first.
+
+Workspace order is a live traversal over session activity: a session that
+becomes active after the traversal passed its place moves ahead of the cursor
+and is not revisited until the search restarts. Nothing behind the cursor is
+skipped. Workspace cursors issued before this order existed (session UUID
+order) still continue to the end in that order.
 `matchedMessageCount` and `matchedOccurrenceCount` are cumulative counts for this
 traversal. `scannedMessages` counts distinct visited candidate messages (those
 the index could not rule out, see below), including a large message still being
-scanned; messages the index rules out are never visited or counted. `countIsExact` is true only at exhaustion.
+scanned; messages the index rules out are never visited or counted. Workspace
+search also leaves out candidates that are not searchable messages (for example
+never-claimed prompts) and, with `groupBy: "session"`, the rest of a session
+after its hit. `countIsExact` is true only at exhaustion.
 With `groupBy: "session"`, both matched counters count returned **session
 representatives**, not full message or occurrence totals within those sessions.
 The skipped history is intentionally not counted. Grouped clients should label
@@ -105,11 +119,24 @@ session-visibility policies still apply, and every candidate is joined back to
 its canonical event under that table's policies and the ordinary list filters.
 
 That makes the trigram index (`pg_trgm`, with `btree_gin` for the workspace
-column) usable: a rare literal is found directly, while a common one walks the
-primary key in traversal order and stops after one window. PostgreSQL chooses
-per query. Literals shorter than three characters have no trigrams and fall
-back to that ordered walk. The `pg_trgm` and `btree_gin` extensions must be
-allowed on managed services with an extension allowlist (see
+column) usable. Workspace search picks one of two exact strategies per page:
+
+- **Rare literal.** A bounded probe asks the trigram index for at most 2,001
+  candidates under a 250 ms statement timeout. When the workspace has at most
+  2,000, one statement ranks them all by session recency.
+- **Common literal**, a literal without three consecutive letters or digits
+  (too few trigrams), or a probe that times out. Sessions are walked in
+  traversal order in chunks: each chunk statement reads a bounded range of
+  sessions' primary-key rows (at most one candidate per session when grouped),
+  so its cost follows the chunk size rather than how many messages match.
+  Chunk sizes adapt to measured statement time, and the walk stops as soon as
+  the page is full. The cursor remembers the strategy.
+
+A GIN index returns no order, so ranking every candidate of a common literal
+would read the workspace's whole match set before the first result; the
+chunked walk avoids that. Find inside one session walks that session's primary
+key in windows of 2,000 candidates. The `pg_trgm` and `btree_gin` extensions
+must be allowed on managed services with an extension allowlist (see
 [deployment](deployment.md)).
 
 ## Bounded scanning and cancellation
@@ -119,8 +146,8 @@ displaying provisional counts/searching state. Never treat an empty page, page
 size, or an arbitrary number of requests as complete. There is no overall
 history cutoff.
 
-Each statement reads at most 2,000 candidates in traversal order. Each request
-reads one batch of at most 33 message identities/bounded small scalars,
+Each statement reads a bounded set of candidates (see above) and returns at
+most 33 message identities/bounded small scalars. Each request
 processes at most 32 message/scalar windows, returns at most 50 hits,
 and checks a roughly 1.5-second processing budget between windows. That budget
 cannot interrupt a statement already running: any single SQL statement may run

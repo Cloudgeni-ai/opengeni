@@ -40356,6 +40356,35 @@ export async function searchSessionMessagesForSubject(
   );
 }
 
+/** Find inside one session for a caller that has already authorized reading
+ * its events (the agent session_events tool): the same reader, under the same
+ * workspace row security as that event read, and no wider. Each matching
+ * message is returned once, at its first occurrence. */
+export async function searchSessionMessagesInReadableSession(
+  db: Database,
+  workspaceId: string,
+  sessionId: string,
+  request: Pick<SessionMessageSearchRequest, "query" | "order" | "limit" | "cursor">,
+  options: { signal?: AbortSignal | undefined } = {},
+): Promise<SessionMessageSearchResponse> {
+  const parsed = SessionMessageSearchRequest.parse({
+    query: request.query,
+    sessionId,
+    archiveStatus: "all",
+    ...(request.order ? { order: request.order } : {}),
+    ...(request.limit ? { limit: request.limit } : {}),
+    ...(request.cursor ? { cursor: request.cursor } : {}),
+  });
+  options.signal?.throwIfAborted();
+  return withDatabaseStatementTimeout(db, 5_000, (boundedDb) =>
+    withWorkspaceRls(boundedDb, workspaceId, (tx) =>
+      scanSessionMessages(tx, workspaceId, parsed, [], ["readable-session"], options.signal, {
+        firstHitPerMessage: true,
+      }),
+    ),
+  );
+}
+
 /** Console projection over live commands, with the same membership and audience
  * boundary as ordinary chat discovery. Archived chats may still own live work. */
 export async function listWorkspaceBackgroundCommandsForSubject(

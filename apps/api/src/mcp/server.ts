@@ -6855,6 +6855,14 @@ function registerWorkspaceOrchestrationTools(
         inputSchema: {
           sessionId: z4.string().uuid(),
           view: z4.enum(["conversation", "results", "tools", "debug"]).optional(),
+          query: z4
+            .string()
+            .min(1)
+            .max(200)
+            .optional()
+            .describe(
+              "Find user/assistant messages containing this literal text, case-insensitive, newest first: each hit's sequence and a snippet. Read around a hit with before/after; for more hits pass cursor=nextCursor with the same query.",
+            ),
           cursor: z4.string().max(4096).optional(),
           callId: z4.string().max(512).optional(),
           toolName: z4
@@ -6925,6 +6933,7 @@ function registerWorkspaceOrchestrationTools(
           {
             sessionId,
             view,
+            query,
             cursor,
             callId,
             toolName,
@@ -6961,6 +6970,36 @@ function registerWorkspaceOrchestrationTools(
             throw new ToolArgumentError("resultMode=compact requires latest");
           }
           await requireSession(deps.db, grant.workspaceId, sessionId);
+          if (query !== undefined) {
+            const { searchSessionMessagesInReadableSession, SessionMessageSearchCursorError } =
+              await import("@opengeni/db");
+            const found = await searchSessionMessagesInReadableSession(
+              deps.db,
+              grant.workspaceId,
+              sessionId,
+              {
+                query,
+                order: requestedDirection === "after" ? "oldest" : "newest",
+                limit: Math.min(50, limit ?? 10),
+                ...(cursor !== undefined ? { cursor } : {}),
+              },
+              { signal: extra.signal },
+            ).catch((error: unknown) => {
+              if (error instanceof SessionMessageSearchCursorError)
+                throw new ToolArgumentError(
+                  "cursor is not a nextCursor of this query search; repeat it without cursor.",
+                );
+              throw error;
+            });
+            return json({
+              matches: found.matches.map((match) => ({
+                sequence: match.sequence,
+                role: match.role,
+                snippet: match.snippet.text,
+              })),
+              nextCursor: found.nextCursor,
+            });
+          }
           const auditRequested = [
             requestedMode,
             requestedPayloadMode,
