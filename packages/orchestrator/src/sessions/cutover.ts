@@ -89,7 +89,11 @@ export function createTemporalSessionSignalPort(client: TemporalClient): Tempora
  */
 export function fenceTemporalSessionActivities<T extends object>(
   activities: T,
-  input: { db: Database; taskQueue: string; fences?: (workspaceId: string) => boolean },
+  input: {
+    db: Database;
+    taskQueue: string;
+    fences?: (workspaceId: string) => boolean | Promise<boolean>;
+  },
 ): T {
   const record = activities as Record<string, unknown>;
   const peek = record.peekSessionWork;
@@ -107,7 +111,7 @@ export function fenceTemporalSessionActivities<T extends object>(
     if (
       execution &&
       !isPostgresOrchestratorRunId(execution.runId) &&
-      (input.fences?.(peekInput.workspaceId) ?? true)
+      (input.fences ? await input.fences(peekInput.workspaceId) : true)
     ) {
       const allowed = await orchestratorTemporalPeekFence(input.db, {
         sessionId: peekInput.sessionId,

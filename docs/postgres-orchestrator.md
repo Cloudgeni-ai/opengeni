@@ -520,9 +520,12 @@ ignored (every workspace already runs on Postgres), so there is no
 per-workspace rollback under it.
 
 **Routing.** Each process re-reads the list every 5 s and keeps its last
-view if a read fails. Once its last successful read is more than 60 s old it
-fails closed: the Temporal peeks of every workspace go through the database
-fence, and routing treats every workspace as fenced, until a read succeeds. New work of a workspace whose row has engine
+view if a read fails. Once its last successful read is more than 60 s old, a
+Temporal peek reads the list again first (one read shared by every peek
+waiting on it) and is fenced only if its workspace is listed; only if that
+read fails too does it fail closed, fencing every workspace's peeks until a
+read succeeds. A database blip with nothing listed therefore writes no
+fence rows. New work of a workspace whose row has engine
 `postgres` and `effective_at` in the past goes to Postgres: session starts
 and wakes, turns, background jobs (by the job input's `workspaceId`) and
 user schedules. Everything else goes to Temporal, including deployment-wide
