@@ -7,7 +7,7 @@ import { dirname, extname, join, relative } from "node:path";
 // the native app every contract schema. This walks the import graph the way Metro does,
 // without tree shaking, so a single import of the root fails here.
 
-const repoRoot = realpathSync(join(import.meta.dir, ".."));
+const repoRoot = realpathSync(join(import.meta.dir, "../../.."));
 const contractsRoot = join(repoRoot, "packages/contracts");
 const contractsIndex = join(contractsRoot, "src/index.ts");
 const mobileRoot = join(repoRoot, "apps/mobile");
