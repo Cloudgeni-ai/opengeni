@@ -461,6 +461,23 @@ describe("Runs as: The workspace", () => {
     expect(posted.ownerSubjectId).toBeNull();
     expect(posted.targetSessionId).toBe(narrow.id);
 
+    // Create checks the chat against the limit it stores, the one every run
+    // is checked against, so a narrowed schedule can't be saved into a chat
+    // it could never run in. (The API contract refuses this payload shape;
+    // the domain check holds for any caller.)
+    const narrowed = request({ runMode: "existing_session", targetSessionId: narrow.id });
+    await expectHttpError(
+      create(poster, {
+        ...narrowed,
+        agentConfig: {
+          ...narrowed.agentConfig,
+          firstPartyMcpPermissions: posterHeld.filter((permission) => permission !== "files:read"),
+        },
+      } as typeof narrowed),
+      422,
+      "can't post into this chat",
+    );
+
     // Moving it to the broader chat later is refused the same way.
     await expectHttpError(
       validatedScheduledTaskUpdate({

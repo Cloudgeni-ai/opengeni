@@ -584,7 +584,6 @@ export async function createValidatedScheduledTask(input: {
       visibility: "visibility" in input.payload ? input.payload.visibility : undefined,
       privateChat: await scheduledTargetIsOnlyMe(input.db, input.grant.workspaceId, target),
     });
-    assertWorkspaceRunTargetWithinCeiling(target, workspaceRunCreatorPermissions(input.grant));
   }
   await validateScheduledTaskMachineTarget({
     settings: input.settings,
@@ -726,6 +725,9 @@ export async function createValidatedScheduledTask(input: {
     goal: agentConfig.goal !== undefined,
     workspaceRun,
   });
+  // The same limit edits and every run check against: the stored one.
+  if (workspaceRun)
+    assertWorkspaceRunTargetWithinCeiling(target, creatorPolicy?.firstPartyMcpPermissions ?? null);
   const xaiProviderAccountAuthoritySnapshot: XaiProviderAccountAuthoritySnapshotV1 =
     creationInitiator.actor
       ? await getSessionTurnXaiProviderAccountAuthoritySnapshot(
