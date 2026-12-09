@@ -16078,6 +16078,21 @@ img:where(.og-root)[data-og-logo-ink="pending"],:where(.og-root) img[data-og-log
 :where(.og-root).og-capability-catalog-status-line,:where(.og-root) .og-capability-catalog-status-line {
   color: var(--og-color-fg-muted, inherit);
 }
+:where(.og-root).og-capability-catalog-copy > .og-capability-catalog-status-line[data-detail],:where(.og-root) .og-capability-catalog-copy > .og-capability-catalog-status-line[data-detail] {
+  display: flex;
+  align-items: baseline;
+  gap: 4px;
+  min-width: 0;
+  white-space: nowrap;
+}
+:where(.og-root).og-capability-catalog-status-detail,:where(.og-root) .og-capability-catalog-status-detail {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+:where(.og-root).og-capability-catalog-status-text,:where(.og-root) .og-capability-catalog-status-text {
+  flex-shrink: 0;
+}
 :where(.og-root).og-capability-catalog-row[data-row-status="added"] .og-capability-catalog-status-line,:where(.og-root) .og-capability-catalog-row[data-row-status="added"] .og-capability-catalog-status-line {
   color: var(--og-color-status-idle, var(--og-color-fg-muted, inherit));
 }

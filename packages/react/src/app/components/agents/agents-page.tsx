@@ -186,9 +186,11 @@ export function AgentsPage({
   );
   // While nothing is here yet the empty state holds the one create action,
   // and there is nothing to filter. Until the list loads nothing is offered,
-  // so no action shows and then disappears.
-  const loaded = agents !== undefined;
-  const noAgents = filter === "all" && loaded && agents.length === 0;
+  // so no action shows and then disappears. Switching All/Yours keeps the
+  // last list shown (`listed`), so the header and the filter stay put and
+  // keep keyboard focus while the other list loads.
+  const loaded = listed.value !== undefined;
+  const noAgents = listedFilter === "all" && loaded && listed.value?.length === 0;
   const headerActions = state.supported && canAdd && loaded && !noAgents;
 
   // The notes show only while the moved agents are here to see.

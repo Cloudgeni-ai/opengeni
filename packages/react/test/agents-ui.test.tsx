@@ -330,6 +330,39 @@ test("Yours asks for the reader's own agents and New agent opens the form", asyn
   expect(path).toBe(`/workspaces/${WORKSPACE_ID}/agents/new`);
 });
 
+test("switching to Yours keeps the filter and New agent in place while it loads", async () => {
+  const client = fakeAgentsClient([makeAgent({ name: "Mine" })]);
+  const listAgents = client.listAgents.bind(client);
+  let release: () => void = () => undefined;
+  client.listAgents = async (workspaceId: string, request: { filter?: string } = {}) => {
+    if (request.filter === "yours") await new Promise<void>((resolve) => (release = resolve));
+    return listAgents(workspaceId, request);
+  };
+  const container = await render(
+    <AgentsTestHost context={canCreate(client)}>
+      <AgentsPage workspaceId={WORKSPACE_ID} />
+    </AgentsTestHost>,
+  );
+  await flush();
+  const option = (label: string) =>
+    [...container.querySelectorAll<HTMLElement>("[role='radio'], button")].find(
+      (element) => element.textContent?.trim() === label,
+    );
+  const yours = option("Yours")!;
+  yours.focus();
+  await act(async () => yours.click());
+  await flush();
+  // The Yours request is still pending: the same control is mounted and focused.
+  expect(option("Yours")).toBe(yours);
+  expect(yours.isConnected).toBe(true);
+  expect(document.activeElement).toBe(yours);
+  expect(button(container, "New agent")).toBeTruthy();
+  await act(async () => release());
+  await flush();
+  expect(container.textContent).toContain("Mine");
+  expect(option("Yours")).toBe(yours);
+});
+
 test("without sessions:create the Agents page offers no way to add one", async () => {
   const container = await render(
     <AgentsTestHost context={appContext(fakeAgentsClient([makeAgent({ name: "Theirs" })]))}>

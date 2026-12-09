@@ -182,6 +182,18 @@ function AppsPage({
   const packageActions = canPublish && actions ? actions : null;
   const extras = (item: ArtifactCatalogItem) =>
     appPackageExtras(status.apps.get(item.id), packageActions);
+  // With no apps yet the first-run state holds the create actions. Until the
+  // list first loads nothing is offered, so no action shows and then moves.
+  const [noApps, setNoApps] = useState(false);
+  const [loadedOnce, setLoadedOnce] = useState(false);
+  if (!loadedOnce && !catalog.loading) setLoadedOnce(true);
+  const createActions =
+    newAppButton || canPublish ? (
+      <>
+        {newAppButton}
+        {canPublish ? <InstallAppButton workspaceId={workspaceId} inMenu /> : null}
+      </>
+    ) : null;
   // Ready-made apps sit under the search bar (which filters them too), not
   // while showing archived ones.
   const showReadyMade = canPublish && filters.status === "active";
@@ -191,17 +203,13 @@ function AppsPage({
         icon={<AppWindowIcon />}
         title="Apps"
         description="Your team's apps, and ready-made ones to add"
-        actions={
-          <>
-            {newAppButton}
-            {canPublish ? <InstallAppButton workspaceId={workspaceId} inMenu /> : null}
-          </>
-        }
+        actions={loadedOnce && !noApps ? createActions : null}
       />
       <div ref={scrollRef} className="flex min-w-0 flex-col pt-6">
         <ArtifactLibrary
           workspaceId={workspaceId}
           sessionId={fromSession}
+          baseKind="site"
           browseSearch={artifactLibrarySearch(filters, fromSession, true)}
           items={catalog.items}
           filters={filters}
@@ -229,6 +237,10 @@ function AppsPage({
               ? "Add a ready-made app, or ask an agent to make one."
               : "Ask an agent to make one.",
           }}
+          emptyAction={
+            createActions ? <div className="flex items-center gap-2">{createActions}</div> : null
+          }
+          onEmptyChange={setNoApps}
           itemExtras={extras}
           onPin={
             canPublish

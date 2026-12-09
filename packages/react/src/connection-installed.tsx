@@ -18,7 +18,8 @@ export type ConnectionInstalledItem = {
   needsAttention?: boolean;
   /**
    * Tells apart items that share a name, such as the address of the account
-   * each one uses. It leads the status line.
+   * each one uses. It leads the status line and is cut short first, so the
+   * status always shows.
    */
   detail?: string | undefined;
   /**
@@ -63,7 +64,7 @@ export function ConnectionInstalled({
       ) : null}
       <div className="og-connection-catalog" data-columns="2">
         {items.map((item) => {
-          const statusLine = item.detail ? `${item.detail} · ${item.status}` : item.status;
+          const fullStatus = item.detail ? `${item.detail} · ${item.status}` : item.status;
           const row = (
             <CapabilityCatalogRow
               key={item.id}
@@ -73,11 +74,12 @@ export function ConnectionInstalled({
               statusLabel={
                 item.needsAttention ? t("connectionInstalled.needsAttention") : undefined
               }
-              statusLine={statusLine}
+              statusLine={item.status}
+              statusDetail={item.detail}
               hideIndicator={Boolean(item.action)}
               onOpen={item.onOpen}
               disabled={item.disabled}
-              title={statusLine}
+              title={fullStatus}
               data-status-tone={item.statusTone === "description" ? "description" : undefined}
             />
           );
