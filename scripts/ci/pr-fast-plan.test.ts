@@ -13,11 +13,15 @@ import {
   PR_DIRECT_TEST_FAN_IN,
   PR_DIRECT_UNIT_CAP,
   PR_DIRECT_UNIT_SECONDS,
+  PR_SHARED_SHARD_CAP,
+  PR_SHARED_SHARD_SECONDS,
+  PR_SHARED_TEST_FAN_IN,
   PR_UNIT_FILE_CAP,
   PR_UNIT_MENTION_CAP,
   PR_UNIT_SAMPLE_SECONDS,
   PR_UNIT_SECONDS,
   browserLaneMatrix,
+  changedTestDependents,
   changedTestFanIn,
   changedManifestWorkspaces,
   closureSuiteTests,
@@ -33,6 +37,7 @@ import {
   repositoryHelperImports,
   selectPrBrowserE2e,
   selectPrFastPlan,
+  selectPrSharedTests,
   shardMatrix,
   type PrBrowserE2eContext,
   type PrSelectionSignals,
@@ -204,7 +209,8 @@ test("a changed module's own few tests run beyond the sample; a hub's stay with 
     "packages/b/test/mixed-added.test.ts",
   ];
   const unitInventory = [...graph.dependencies.keys()].filter((path) => path.endsWith(".test.ts"));
-  const fanIn = changedTestFanIn(graph, changedFiles, unitInventory);
+  const dependents = changedTestDependents(graph, changedFiles, unitInventory);
+  const fanIn = changedTestFanIn(graph, dependents);
   // Only unit test files count, not a source file or the PR's own tests.
   expect(fanIn("packages/a/test/own.test.ts")).toBe(1);
   expect(fanIn("packages/b/test/hub0.test.ts")).toBe(PR_DIRECT_TEST_FAN_IN + 2);
@@ -229,6 +235,24 @@ test("a changed module's own few tests run beyond the sample; a hub's stay with 
   ]);
   expect(selected.unitTests.filter((path) => path.includes("/hub"))).toHaveLength(1);
   expect(selected.prAdmissionUnits).toMatchObject({ directCount: 1, directDeferredCount: 0 });
+  // The hub's other direct tests run in the shared-module job (#8591); its
+  // direct tests outside Batch's impacted set (mixed) do not.
+  const shared = selectPrSharedTests(
+    { mode: "full", unitTests },
+    selected.unitTests,
+    { directTestDependents: dependents },
+    () => 1,
+  );
+  expect(shared.unitTests).toEqual(hubTests.filter((path) => !selected.unitTests.includes(path)));
+  expect(shared.unitTests).toHaveLength(PR_DIRECT_TEST_FAN_IN);
+  expect(shared.matrix).toEqual(shardMatrix(1));
+  expect(shared.summary.deferred).toEqual([]);
+  const signals = { directTestDependents: dependents };
+  expect(selectPrSharedTests({ mode: "docs", unitTests }, [], signals).unitTests).toEqual([]);
+  expect(selectPrSharedTests({ mode: "full", unitTests }, [], undefined)).toMatchObject({
+    unitTests: [],
+    matrix: [],
+  });
   // Without the signal the sample alone decides, as before.
   const sampleOnly = selectPrFastPlan(
     { ...plan, mode: "full", changedFiles, unitTests },
@@ -262,6 +286,43 @@ test("a changed module's own few tests run beyond the sample; a hub's stay with 
     directCount: 4,
     directDeferredCount: many.length - 4,
   });
+});
+test("shared-module tests leave mega-hubs to Batch and defer past the shard cap, least shared module first", () => {
+  const tests = (area: string, count: number) =>
+    Array.from(
+      { length: count },
+      (_, i) => `packages/${area}/test/t${String(i).padStart(3, "0")}.test.ts`,
+    );
+  const narrow = tests("narrow", 10);
+  const wide = tests("wide", PR_SHARED_TEST_FAN_IN);
+  const mega = tests("mega", PR_SHARED_TEST_FAN_IN + 1);
+  const signals = {
+    directTestDependents: new Map([
+      ["packages/x/src/wide.ts", wide],
+      ["packages/x/src/mega.ts", mega],
+      ["packages/x/src/narrow.ts", narrow],
+    ]),
+  };
+  const unitTests = [...narrow, ...wide, ...mega];
+  const cheap = selectPrSharedTests({ mode: "full", unitTests }, [], signals, () => 1);
+  expect(cheap.unitTests).toEqual([...narrow, ...wide]);
+  expect(cheap.summary.modules).toEqual([
+    { path: "packages/x/src/narrow.ts", directTests: narrow.length },
+    { path: "packages/x/src/wide.ts", directTests: wide.length },
+  ]);
+  expect(cheap.matrix).toEqual(
+    shardMatrix(Math.ceil((narrow.length + wide.length) / PR_SHARED_SHARD_SECONDS)),
+  );
+  // Twenty slow files fill every shard: the narrow module's first.
+  const slow = selectPrSharedTests(
+    { mode: "full", unitTests },
+    [],
+    signals,
+    () => (PR_SHARED_SHARD_CAP * PR_SHARED_SHARD_SECONDS) / 20,
+  );
+  expect(slow.unitTests).toEqual([...narrow, ...wide.slice(0, 10)]);
+  expect(slow.summary.deferred).toEqual(wide.slice(10));
+  expect(slow.matrix).toEqual(shardMatrix(PR_SHARED_SHARD_CAP));
 });
 test("a unit file's cost follows how the shard runner runs it", () => {
   expect(estimatedUnitSeconds("packages/a/test/x.test.ts", "test('x', () => {});")).toBe(
