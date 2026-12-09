@@ -11,6 +11,8 @@ test.each(["toString", "constructor", "__proto__", "hasOwnProperty", "valueOf"])
       "?view=page&limit=4&parentSessionId=null&projection=summary&channelId=null&sortBy=updatedAt&archiveStatus=active&includePinned=false",
       "?view=page&limit=1&projection=summary&pinsOnly=true&siteConversations=include",
       "?view=page&limit=4&parentSessionId=null&projection=summary&sortBy=updatedAt&archiveStatus=active&includeTotals=true&includePinned=false&siteConversations=group",
+      "?view=page&limit=4&parentSessionId=null&projection=summary&sortBy=updatedAt&archiveStatus=active&scheduledRuns=group&includeTotals=true&includePinned=false&siteConversations=group",
+      "?view=page&limit=4&parentSessionId=null&projection=summary&channelId=null&scheduledRuns=group&sortBy=updatedAt&archiveStatus=active&includePinned=false",
     ]) {
       expect(exactLogoutAllSessionListSearch(search)).toBe(true);
       const params = new URLSearchParams(search);
@@ -160,6 +162,14 @@ test("logout-all fence admits the current rail reads that carry Site conversatio
     "?view=page&limit=4&parentSessionId=null&projection=summary&sortBy=updatedAt&archiveStatus=active&includeTotals=true&includePinned=false&siteConversations=group";
   for (const search of [pinPage, rootPage, rootPage.replace("limit=4", "limit=50")])
     expect(exactLogoutAllSessionListSearch(search)).toBe(true);
+  // The rail folds an automation's runs into one row (#8504).
+  expect(exactLogoutAllSessionListSearch(`${rootPage}&scheduledRuns=group`)).toBe(true);
+  for (const search of [
+    `${rootPage}&scheduledRuns=include`,
+    `${rootPage}&scheduledRuns=group&scheduledRuns=group`,
+    `${pinPage}&scheduledRuns=group`,
+  ])
+    expect(exactLogoutAllSessionListSearch(search)).toBe(false);
 
   for (const search of [
     // Wrong value for the read, repeated key, or a pin read without the summary projection.

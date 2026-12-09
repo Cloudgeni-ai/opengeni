@@ -629,6 +629,7 @@ export function createLocalDiarizer(config: RecordingSpeakersConfig): RecordingD
             : options.maxSpeakers
               ? ["--max-speakers", String(options.maxSpeakers)]
               : []),
+          ...(options.callAudio ? ["--audio", "call"] : []),
         ],
         options.signal,
         // Windows scanned while the meeting was recorded are not scanned again.

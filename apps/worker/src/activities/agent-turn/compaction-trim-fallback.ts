@@ -1,10 +1,10 @@
 import {
   CompactionProviderResponseError,
   EmptyCompactionSummaryError,
+  PROVIDER_SAFETY_REFUSAL_CODE,
   compactionProviderRejection,
 } from "@opengeni/runtime";
 import {
-  PROVIDER_SAFETY_REFUSAL_CODE,
   classifyProviderQuotaExhaustionError,
   isCompactionSummaryFailure,
   shouldRecoverCompactionProviderFailure,

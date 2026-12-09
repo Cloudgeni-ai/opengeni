@@ -33,6 +33,7 @@ import { toast } from "sonner";
 import { userErrorText } from "../ui/api-error";
 import type {
   RecordingPerson,
+  RecordingImage,
   RecordingSpeaker,
   RecordingTrack,
   RecordingTranscriptSegment,
@@ -57,6 +58,7 @@ import { cn } from "../app/lib/utils";
 import {
   formatClock,
   groupTranscriptTurns,
+  interleaveAtMoments,
   interleaveUnrecordedMarks,
   speakerColorSlots,
   speakerDisplayName,
@@ -68,8 +70,15 @@ import {
   type TranscriptUnrecordedMark,
 } from "../recordings";
 import { MeetingsOverlayScope } from "./overlay-scope";
+import {
+  MeetingImageLine,
+  PendingMeetingImageTile,
+  type PendingMeetingImage,
+} from "./meeting-images";
 
 const defaultText = createOpenGeniText();
+const NO_IMAGES: readonly RecordingImage[] = [];
+const NO_PENDING_IMAGES: readonly PendingMeetingImage[] = [];
 
 /** The chart palette, one hue per voice. */
 const SPEAKER_DOT: Record<number, string> = {
@@ -601,6 +610,9 @@ function MeetingTranscriptContent({
   actions,
   onSeek,
   readOnly = false,
+  images = NO_IMAGES,
+  pendingImages = NO_PENDING_IMAGES,
+  onDeleteImage,
 }: {
   segments: readonly RecordingTranscriptSegment[];
   speakers: readonly RecordingSpeaker[];
@@ -618,22 +630,46 @@ function MeetingTranscriptContent({
   onSeek: ((milliseconds: number) => void) | null;
   /** Shared from someone's Personal workspace: names and words can't be changed. */
   readOnly?: boolean;
+  /** The meeting's images, shown where they were taken. */
+  images?: readonly RecordingImage[];
+  /** Pictures still being added. */
+  pendingImages?: readonly PendingMeetingImage[];
+  /** Remove an image; only for the person who recorded the meeting. */
+  onDeleteImage?: ((image: RecordingImage) => void) | undefined;
 }) {
   const msg = useOpenGeniText();
   const length =
     durationMilliseconds ?? Math.max(0, ...tracks.map((track) => track.durationMilliseconds));
   const marks = useMemo(() => transcriptUnrecordedMarks(tracks, length), [tracks, length]);
-  // No turn runs across a stretch without audio, so its line sits between them.
+  const moments = useMemo(
+    () => [
+      ...images.map((image) => ({
+        positionMilliseconds: image.positionMilliseconds,
+        image,
+        pending: null,
+      })),
+      ...pendingImages.map((pending) => ({
+        positionMilliseconds: pending.positionMilliseconds,
+        image: null,
+        pending,
+      })),
+    ],
+    [images, pendingImages],
+  );
+  // No turn runs across a stretch without audio or an image's moment, so its
+  // line or picture sits between them.
   const turns = useMemo(
     () =>
-      groupTranscriptTurns(
-        segments,
-        undefined,
-        marks.map((mark) => mark.startMilliseconds),
-      ),
-    [segments, marks],
+      groupTranscriptTurns(segments, undefined, [
+        ...marks.map((mark) => mark.startMilliseconds),
+        ...moments.map((moment) => moment.positionMilliseconds),
+      ]),
+    [segments, marks, moments],
   );
-  const items = useMemo(() => interleaveUnrecordedMarks(turns, marks), [turns, marks]);
+  const items = useMemo(
+    () => interleaveAtMoments(interleaveUnrecordedMarks(turns, marks), moments),
+    [turns, marks, moments],
+  );
   const slots = useMemo(() => speakerColorSlots(segments), [segments]);
   const labels = useMemo(() => [...slots.keys()], [slots]);
   const [naming, setNaming] = useState<string | null>(null);
@@ -669,6 +705,25 @@ function MeetingTranscriptContent({
     <>
       <ol ref={listRef} className="grid gap-6" aria-label={msg("meetings.transcript.transcript")}>
         {items.map((item) => {
+          if (item.kind === "moment") {
+            const { image, pending } = item.entry;
+            return image ? (
+              <MeetingImageLine
+                key={`image-${image.id}`}
+                image={image}
+                onSeek={onSeek}
+                onDelete={onDeleteImage ? () => onDeleteImage(image) : undefined}
+              />
+            ) : pending ? (
+              <li
+                key={`pending-${pending.key}`}
+                data-meeting-image=""
+                className="max-w-[72ch] min-w-0"
+              >
+                <PendingMeetingImageTile image={pending} />
+              </li>
+            ) : null;
+          }
           if (item.kind === "unrecorded") {
             return (
               <UnrecordedLine
