@@ -465,6 +465,30 @@
     "./capability-connect-inputs": {
       "types": "./src/capability-connect-inputs.ts",
       "default": "./src/capability-connect-inputs.ts"
+    },
+    "./account-deletion": {
+      "types": "./src/account-deletion.ts",
+      "default": "./src/account-deletion.ts"
+    },
+    "./ai-processing-consent": {
+      "types": "./src/ai-processing-consent.ts",
+      "default": "./src/ai-processing-consent.ts"
+    },
+    "./desktop-app": {
+      "types": "./src/desktop-app.ts",
+      "default": "./src/desktop-app.ts"
+    },
+    "./integration-capability-id": {
+      "types": "./src/integration-capability-id.ts",
+      "default": "./src/integration-capability-id.ts"
+    },
+    "./recordings": {
+      "types": "./src/recordings.ts",
+      "default": "./src/recordings.ts"
+    },
+    "./repository-paths": {
+      "types": "./src/repository-paths.ts",
+      "default": "./src/repository-paths.ts"
     }
   },
   "publishConfig": {
