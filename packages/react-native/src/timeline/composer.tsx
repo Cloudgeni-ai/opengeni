@@ -293,24 +293,25 @@ export function SessionComposer(props: SessionComposerProps) {
   // neighbours (Material); iOS keeps 44 pt targets packed edge to edge.
   const touchGap = platformTouchGap();
   const spaced = touchGap > 0;
+  const { focusRef, inputRef } = props;
   const assignInput = useCallback(
     (input: ComponentRef<typeof TextInput> | null) => {
-      const cleanFocus = typeof props.focusRef === "function" ? props.focusRef(input) : undefined;
-      if (props.focusRef && typeof props.focusRef !== "function") props.focusRef.current = input;
-      const cleanInput = typeof props.inputRef === "function" ? props.inputRef(input) : undefined;
-      if (props.inputRef && typeof props.inputRef !== "function") props.inputRef.current = input;
+      const cleanFocus = typeof focusRef === "function" ? focusRef(input) : undefined;
+      if (focusRef && typeof focusRef !== "function") focusRef.current = input;
+      const cleanInput = typeof inputRef === "function" ? inputRef(input) : undefined;
+      if (inputRef && typeof inputRef !== "function") inputRef.current = input;
       if (input && (cleanFocus || cleanInput)) {
         return () => {
           cleanFocus?.();
           cleanInput?.();
-          if (!cleanFocus && typeof props.focusRef === "function") props.focusRef(null);
-          if (!cleanInput && typeof props.inputRef === "function") props.inputRef(null);
-          if (props.focusRef && typeof props.focusRef !== "function") props.focusRef.current = null;
-          if (props.inputRef && typeof props.inputRef !== "function") props.inputRef.current = null;
+          if (!cleanFocus && typeof focusRef === "function") focusRef(null);
+          if (!cleanInput && typeof inputRef === "function") inputRef(null);
+          if (focusRef && typeof focusRef !== "function") focusRef.current = null;
+          if (inputRef && typeof inputRef !== "function") inputRef.current = null;
         };
       }
     },
-    [props.focusRef, props.inputRef],
+    [focusRef, inputRef],
   );
   const fieldBounds = (inline: boolean) => {
     const { height, minHeight, maxHeight } = composerFieldSize({
@@ -436,10 +437,12 @@ export function SessionComposer(props: SessionComposerProps) {
           paddingTop: 6,
           gap: 8,
           backgroundColor: seeThrough ? "transparent" : c.bg,
+          // Inline hosts also need a finite budget: approval content should
+          // shrink before the editor, not push it through the keyboard.
+          maxHeight: "100%",
+          ...(floating ? null : { flexShrink: 1 }),
         },
-        // Never taller than the room under the chat header: the keyboard's
-        // padding comes out of it, and `above` gives up height to fit.
-        floating ? { position: "absolute", left: 0, right: 0, bottom: 0, maxHeight: "100%" } : null,
+        floating ? { position: "absolute", left: 0, right: 0, bottom: 0 } : null,
       ]}
     >
       {seeThrough ? <ScrollEdgeFade color={c.bg} /> : null}
@@ -449,7 +452,7 @@ export function SessionComposer(props: SessionComposerProps) {
         </View>
       ) : null}
       <ComposerSurface
-        radius={compact ? 26 : 28}
+        radius={ios ? 30 : compact ? 26 : 28}
         style={
           Platform.OS === "android" ? { padding: 4, backgroundColor: c["surface-1"] } : undefined
         }
@@ -494,9 +497,9 @@ export function SessionComposer(props: SessionComposerProps) {
             style={{
               flexDirection: "row",
               alignItems: "flex-end",
-              paddingHorizontal: 5,
-              paddingVertical: 5,
-              gap: spaced ? touchGap : 2,
+              paddingHorizontal: ios ? 8 : 5,
+              paddingVertical: ios ? 8 : 5,
+              gap: ios ? 4 : touchGap,
             }}
           >
             {leading ? <ToolbarRow>{leading}</ToolbarRow> : null}
@@ -531,14 +534,14 @@ export function SessionComposer(props: SessionComposerProps) {
               style={{
                 flexDirection: "row",
                 alignItems: "center",
-                paddingLeft: 6,
+                paddingLeft: ios ? 8 : 6,
                 paddingRight: 8,
                 // On Android the buttons' 48 dp frames keep 8 dp from the
                 // field's frame above and reach the surface's bottom edge.
-                paddingTop: spaced ? touchGap : 0,
+                paddingTop: spaced ? touchGap : 4,
                 paddingBottom: spaced ? 0 : 8,
                 minHeight: 44,
-                gap: spaced ? touchGap : 2,
+                gap: spaced ? touchGap : 4,
               }}
             >
               {leading ? <ToolbarRow>{leading}</ToolbarRow> : null}
@@ -721,12 +724,8 @@ function ScrollEdgeFade({ color }: { color: string }) {
   );
 }
 
-/** Apple's smallest touch target, in points. */
-const TOOLBAR_TOUCH_TARGET = 44;
 /** The visible circle of a {@link ToolbarButton} (shown while pressed). */
 const TOOLBAR_CIRCLE = 36;
-/** How far a toolbar button's touch target reaches past its circle on each side. */
-const TOOLBAR_REACH = (TOOLBAR_TOUCH_TARGET - TOOLBAR_CIRCLE) / 2;
 
 /**
  * The pressable around a round control smaller than the platform's touch
@@ -747,12 +746,7 @@ function touchTarget(size: number): ViewStyle {
   };
 }
 
-/**
- * The composer's leading toolbar buttons. On iOS each button takes only its
- * circle's room in the row, so they sit far enough apart (and clear of the
- * field) for every 44 pt target to be whole rather than shared with a
- * neighbour. On Android each takes its whole 48 dp frame, 8 dp apart.
- */
+/** Whole touch frames sit inside the capsule, with platform spacing between them. */
 function ToolbarRow({ children }: { children: ReactNode }) {
   const touchGap = platformTouchGap();
   return (
@@ -760,8 +754,7 @@ function ToolbarRow({ children }: { children: ReactNode }) {
       style={{
         flexDirection: "row",
         alignItems: "center",
-        gap: touchGap > 0 ? touchGap : 2 * TOOLBAR_REACH,
-        marginRight: touchGap > 0 ? 0 : TOOLBAR_REACH - 2,
+        gap: touchGap > 0 ? touchGap : 4,
       }}
     >
       {children}
@@ -780,10 +773,8 @@ const TOOLBAR_MAX_TEXT_SCALE = 1.5;
 /**
  * A quiet round toolbar button (the web composer's leading actions), exported
  * as `ComposerToolbarButton` so a host's own leading buttons (`renderLeading`)
- * look and grow the same. The pressable itself is a 44 pt square, the touch
- * target and accessibility frame, around the 36 pt circle people see; negative
- * margins give it the circle's room in the row. At larger text sizes the glyph
- * and its circle grow with the text, up to 1.5×, and the touch target with them.
+ * look and grow the same. The 36 pt circle sits inside its full touch frame.
+ * At larger text sizes the glyph and touch frame grow with the text, up to 1.5×.
  */
 export function ToolbarButton({
   icon,
@@ -799,9 +790,6 @@ export function ToolbarButton({
   const scale = Math.max(1, textScale(fontScale, TOOLBAR_MAX_TEXT_SCALE));
   const circle = Math.round(TOOLBAR_CIRCLE * scale);
   const target = Math.max(platformTouchTarget(), circle);
-  // On iOS the row spaces buttons for the default circle; a grown one keeps
-  // that room. On Android the whole frame is the button's room.
-  const reach = (target - circle) / 2;
   return (
     <PlatformButton
       label={accessibilityLabel}
@@ -810,7 +798,7 @@ export function ToolbarButton({
       target={target}
       appearance="tonal"
       onPress={onPress}
-      style={{ margin: platformTouchGap() > 0 ? 0 : -reach }}
+      style={{ width: target, height: target }}
       fallback={
         <Pressable
           accessibilityRole="button"
@@ -819,7 +807,6 @@ export function ToolbarButton({
           style={{
             width: target,
             height: target,
-            margin: platformTouchGap() > 0 ? 0 : -reach,
             alignItems: "center",
             justifyContent: "center",
           }}
@@ -1146,7 +1133,7 @@ function TrailingAction(props: SessionComposerProps & { messages: ChatComposerMe
       label={label}
       icon={icon}
       target={platformTouchTarget()}
-      style={touchTarget(34)}
+      style={{ width: platformTouchTarget(), height: platformTouchTarget() }}
       appearance={lit ? "primary" : "tonal"}
       disabled={disabled}
       busy={busy}
@@ -1158,7 +1145,12 @@ function TrailingAction(props: SessionComposerProps & { messages: ChatComposerMe
           accessibilityState={{ disabled, busy: Boolean(busy) }}
           disabled={disabled || busy}
           onPress={onPress}
-          style={touchTarget(34)}
+          style={{
+            width: platformTouchTarget(),
+            height: platformTouchTarget(),
+            alignItems: "center",
+            justifyContent: "center",
+          }}
         >
           {({ pressed }) => (
             <View
@@ -1311,7 +1303,7 @@ function CallAction({ call, messages }: { call: ComposerCall; messages: NativeTi
       label={active ? messages.returnToCall : messages.startCall}
       icon="audio-lines"
       target={platformTouchTarget()}
-      style={touchTarget(34)}
+      style={{ width: platformTouchTarget(), height: platformTouchTarget() }}
       appearance="primary"
       disabled={disabled}
       busy={busy}
@@ -1323,7 +1315,12 @@ function CallAction({ call, messages }: { call: ComposerCall; messages: NativeTi
           accessibilityState={{ disabled, busy }}
           disabled={disabled || busy}
           onPress={call.onPress}
-          style={touchTarget(34)}
+          style={{
+            width: platformTouchTarget(),
+            height: platformTouchTarget(),
+            alignItems: "center",
+            justifyContent: "center",
+          }}
         >
           {({ pressed }) => (
             <View

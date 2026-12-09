@@ -71,6 +71,8 @@ function host(kind: "view" | "text" | "button" | "input" | "scroll") {
   };
 }
 const WINDOW = { width: 390, height: 844 };
+let platform: "ios" | "android" = "ios";
+let keyboardMetrics: { height: number; screenY: number } | undefined;
 mock.module("react-native", () => ({
   View: host("view"),
   Text: host("text"),
@@ -99,13 +101,15 @@ mock.module("react-native", () => ({
     isReduceTransparencyEnabled: async () => false,
     addEventListener: () => ({ remove: () => {} }),
   },
-  Keyboard: { metrics: () => undefined, addListener: () => ({ remove: () => {} }) },
+  Keyboard: { metrics: () => keyboardMetrics, addListener: () => ({ remove: () => {} }) },
   NativeModules: {},
   StatusBar: { currentHeight: 0 },
   TurboModuleRegistry: { get: () => null },
   useWindowDimensions: () => ({ ...WINDOW, fontScale: 1 }),
   Platform: {
-    OS: "ios",
+    get OS() {
+      return platform;
+    },
     constants: { reactNativeVersion: { major: 0, minor: 86 } },
     select: (options: Record<string, unknown>) => options.ios ?? options.default,
   },
@@ -177,7 +181,7 @@ mock.module(attachmentsPath, () => ({ NativeMessageAttachments: () => null }));
 const { NativeSessionScreen } = await import("../src/timeline/session-screen");
 const { NativeKeyboardFrameProvider, keyboardLiftMargin } =
   await import("../src/timeline/keyboard-frame");
-const { composerRestingBottom } = await import("../src/timeline/composer");
+const { composerRestingBottom, SessionComposer } = await import("../src/timeline/composer");
 const { useSessionControl } = await import("../../react/src/hooks/use-session-control");
 
 // ---------------------------------------------------------------- layout ---
@@ -254,7 +258,7 @@ function measureText(element: Element, style: Style) {
   };
 }
 
-type Box = { top: number; bottom: number; height: number };
+type Box = { top: number; bottom: number; height: number; left: number; right: number };
 function layOutTree(root: Element, width: number, height: number): Map<Element, Box> {
   // React Native lays out with Yoga's classic errata.
   const config = Yoga.Config.create();
@@ -280,11 +284,20 @@ function layOutTree(root: Element, width: number, height: number): Map<Element, 
   yogaRoot.calculateLayout(width, height);
   const boxes = new Map<Element, Box>();
   const offsets: number[] = [];
+  const horizontalOffsets: number[] = [];
   for (const { node, element, parent } of laid) {
     const top = (parent >= 0 ? offsets[parent]! : 0) + node.getComputedTop();
     offsets.push(top);
+    const left = (parent >= 0 ? horizontalOffsets[parent]! : 0) + node.getComputedLeft();
+    horizontalOffsets.push(left);
     const nodeHeight = node.getComputedHeight();
-    boxes.set(element, { top, bottom: top + nodeHeight, height: nodeHeight });
+    boxes.set(element, {
+      top,
+      bottom: top + nodeHeight,
+      height: nodeHeight,
+      left,
+      right: left + node.getComputedWidth(),
+    });
   }
   yogaRoot.freeRecursive();
   config.free();
@@ -428,6 +441,74 @@ async function layOut(keyboard: number, offset = 0) {
 }
 
 describe("chat screen with the keyboard", () => {
+  test("iOS fits both full action frames evenly inside the glass capsule", async () => {
+    const View = host("view");
+    for (const stacked of [false, true]) {
+      const rendered = await renderComponent(
+        <View style={{ width: WINDOW.width, height: WINDOW.height }}>
+          <SessionComposer
+            value="A reply"
+            canSend
+            onChangeText={() => {}}
+            onSend={() => {}}
+            onAttach={() => {}}
+            {...(stacked ? { options: <View style={{ width: 70, height: 32 }} /> } : {})}
+          />
+        </View>,
+      );
+      try {
+        const field = rendered.container.querySelector('[data-kind="input"]')!;
+        const surface = field.closest('[data-kind="view"][data-style*="borderRadius"]')!;
+        const boxes = layOutTree(
+          rendered.container.firstElementChild!,
+          WINDOW.width,
+          WINDOW.height,
+        );
+        const glass = boxes.get(surface)!;
+        const attach = boxes.get(rendered.container.querySelector('[aria-label="Attach files"]')!)!;
+        const send = boxes.get(rendered.container.querySelector('[aria-label="Send message"]')!)!;
+        expect(attach.left - glass.left).toBe(8);
+        expect(glass.right - send.right).toBe(8);
+        expect(attach.bottom).toBeLessThanOrEqual(glass.bottom - 8);
+        expect(send.bottom).toBeLessThanOrEqual(glass.bottom - 8);
+      } finally {
+        await rendered.unmount();
+      }
+    }
+  });
+
+  test("Android inline composer keeps its field above the keyboard when a tall review is also visible", async () => {
+    platform = "android";
+    const keyboardTop = 470;
+    keyboardMetrics = { height: WINDOW.height - keyboardTop, screenY: keyboardTop };
+    const View = host("view");
+    try {
+      const rendered = await renderComponent(
+        <View style={{ width: WINDOW.width, height: WINDOW.height }}>
+          <View style={{ height: HEADER }} />
+          <View style={{ flex: 1 }}>
+            <View style={{ flex: 1 }} />
+            <SessionComposer
+              value="A reply"
+              canSend
+              onChangeText={() => {}}
+              onSend={() => {}}
+              above={<View style={{ height: 520, flexShrink: 1 }} />}
+            />
+          </View>
+        </View>,
+      );
+      unmount = rendered.unmount;
+      const boxes = layOutTree(rendered.container.firstElementChild!, WINDOW.width, WINDOW.height);
+      const field = boxes.get(rendered.container.querySelector('[data-kind="input"]')!)!;
+      expect(field.bottom).toBeLessThan(keyboardTop);
+      expect(field.height).toBeGreaterThanOrEqual(48);
+    } finally {
+      platform = "ios";
+      keyboardMetrics = undefined;
+    }
+  });
+
   test("keyboard up: the whole composer sits right on the keyboard, with no band above it", async () => {
     const screen = await layOut(336);
     // The composer's surface ends 8 points above the keyboard…

@@ -27,6 +27,8 @@ export interface NativeTimelineFonts {
 
 export interface NativeTimelineTheme {
   scheme: "light" | "dark";
+  /** Optional host tint for prominent iOS controls. Defaults to the system tint. */
+  iosControlTint?: string | undefined;
   colors: NativeTimelineColors;
   size: {
     xs: number;
@@ -40,6 +42,7 @@ export interface NativeTimelineTheme {
 }
 
 export interface NativeTimelineThemeOverrides {
+  iosControlTint?: string | undefined;
   light?: Partial<NativeTimelineColors> | undefined;
   dark?: Partial<NativeTimelineColors> | undefined;
   fonts?: NativeTimelineFonts | undefined;
@@ -52,6 +55,7 @@ export function createNativeTimelineTheme(
   const base = scheme === "dark" ? webColorsDark : webColorsLight;
   return {
     scheme,
+    iosControlTint: overrides.iosControlTint,
     colors: { ...base, ...(scheme === "dark" ? overrides.dark : overrides.light) },
     size: {
       xs: webLengths["font-size-xs"],

@@ -318,13 +318,7 @@ test("the composer's toolbar buttons each have a whole 44 pt touch target", asyn
         expect(hitSlop).toBeUndefined();
         expect(style.width).toBeGreaterThanOrEqual(44);
         expect(style.height).toBeGreaterThanOrEqual(44);
-        // It takes only the visible 36 pt circle's room in the row.
-        expect(style.width! + 2 * style.margin!).toBe(36);
-        // Neighbours sit far enough apart that the two targets don't overlap.
-        const row = viewStyles.find(
-          (view) => view.gap !== undefined && view.gap >= -2 * style.margin!,
-        );
-        expect(row).toBeDefined();
+        expect(style.margin ?? 0).toBe(0);
       }
       // The visible circle is unchanged.
       expect(viewStyles.filter((view) => view.width === 36 && view.height === 36)).toHaveLength(2);
@@ -356,7 +350,7 @@ test("at the largest text size the toolbar buttons grow with the text, up to 1.5
       );
       return toolbar.map(({ style }) => ({
         target: style.width,
-        room: style.width! + 2 * style.margin!,
+        room: style.width! + 2 * (style.margin ?? 0),
       }));
     } finally {
       await rendered.unmount();
@@ -365,8 +359,8 @@ test("at the largest text size the toolbar buttons grow with the text, up to 1.5
   };
   // The default size is unchanged: a 44 pt target around a 36 pt circle.
   expect(await circles(1)).toEqual([
-    { target: 44, room: 36 },
-    { target: 44, room: 36 },
+    { target: 44, room: 44 },
+    { target: 44, room: 44 },
   ]);
   // At AX5 (about 3.1×) the circle stops at 1.5 times: 54 pt, its own target.
   expect(await circles(3.12)).toEqual([
@@ -433,10 +427,16 @@ test("the composer's round send, call and dictation buttons each have a whole 44
         expect(hitSlop).toBeUndefined();
         expect(style.width).toBe(44);
         expect(style.height).toBe(44);
-        // ...and takes only its visible circle's room, so the layout is unchanged.
-        const room = style.width! + 2 * style.margin!;
-        expect(circle === 0 ? [34, 36] : [circle]).toContain(room);
-        expect(viewStyles.some((view) => view.width === room && view.height === room)).toBe(true);
+        // Toolbar controls keep their complete frame inside the capsule.
+        if (circle !== 0) expect(style.margin ?? 0).toBe(0);
+        expect(
+          viewStyles.some((view) => {
+            const size = view.width;
+            return (
+              size === view.height && (circle === 0 ? size === 34 || size === 36 : size === circle)
+            );
+          }),
+        ).toBe(true);
       }
     } finally {
       await rendered.unmount();

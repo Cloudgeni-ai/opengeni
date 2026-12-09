@@ -30,7 +30,7 @@ const symbols: Partial<Record<NativeIconName, SymbolName>> = {
 };
 
 export function PlatformButton(props: PlatformButtonProps) {
-  const { colors, scheme } = useNativeTimelineTheme();
+  const { colors, iosControlTint, scheme } = useNativeTimelineTheme();
   const glass = useLiquidGlass();
   const icon = props.icon && symbols[props.icon];
   const primary = props.appearance === "primary" || props.appearance === "danger";
@@ -44,12 +44,13 @@ export function PlatformButton(props: PlatformButtonProps) {
         ? "glass"
         : "bordered";
   const color =
-    props.appearance === "danger" ? colors["danger-fill"] : primary ? colors.accent : colors.fg;
+    props.appearance === "danger" ? colors["danger-fill"] : primary ? iosControlTint : colors.fg;
   const target = props.target;
   return (
     <Host
       matchContents={target || props.stretch ? { vertical: true } : true}
       colorScheme={scheme}
+      {...(color === undefined ? {} : { seedColor: color })}
       ignoreSafeArea="all"
       style={[props.style, target ? { width: target, height: target } : undefined]}
     >
@@ -60,7 +61,7 @@ export function PlatformButton(props: PlatformButtonProps) {
           buttonStyle(style),
           buttonBorderShape(target ? "circle" : "capsule"),
           controlSize(target ? "regular" : "large"),
-          tint(color),
+          ...(color === undefined ? [] : [tint(color)]),
           disabled(Boolean(props.disabled || props.busy || !props.onPress)),
           accessibilityLabel(props.accessibilityLabel ?? props.label),
         ]}
@@ -79,7 +80,7 @@ export function PlatformButton(props: PlatformButtonProps) {
             <Image systemName={icon} size={props.iconSize ?? 16} />
           ) : props.icon ? (
             <RNHostView matchContents>
-              <Icon name={props.icon} size={props.iconSize ?? 16} color={color} />
+              <Icon name={props.icon} size={props.iconSize ?? 16} color={color ?? colors.fg} />
             </RNHostView>
           ) : null}
           {!target ? (
