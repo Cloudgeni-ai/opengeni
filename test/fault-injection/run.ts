@@ -126,6 +126,23 @@ export function parseDuration(text: string): number {
   return Math.round(value * { ms: 1, s: 1_000, m: 60_000, h: 3_600_000 }[unit]!);
 }
 
+/**
+ * `--processes api=1,control=2,turn=1` overrides the profile's process counts
+ * (for smaller machines); kinds not named keep the profile's count.
+ */
+export function parseProcesses(
+  text: string,
+  base: Record<ProcessKind, number>,
+): Record<ProcessKind, number> {
+  const result = { ...base };
+  for (const part of text.split(",")) {
+    const match = /^(api|control|turn)=([1-9]\d*)$/u.exec(part.trim());
+    if (!match) throw new Error(`invalid --processes entry ${part}`);
+    result[match[1] as ProcessKind] = Number(match[2]);
+  }
+  return result;
+}
+
 async function portAllocator(range: string | undefined): Promise<() => Promise<number>> {
   if (!range) return freePort;
   const [low, high] = range.split("-").map(Number) as [number, number];
@@ -148,8 +165,11 @@ async function main(): Promise<number> {
   const seed = Number(argument("seed") ?? Math.floor(Math.random() * 2 ** 31));
   const scenario = argument("scenario") ?? "chaos";
   const profileName = argument("profile") ?? "short";
-  const profile = PROFILES[profileName];
-  if (!profile) throw new Error(`unknown profile ${profileName}`);
+  const baseProfile = PROFILES[profileName];
+  if (!baseProfile) throw new Error(`unknown profile ${profileName}`);
+  const profile: Profile = argument("processes")
+    ? { ...baseProfile, processes: parseProcesses(argument("processes")!, baseProfile.processes) }
+    : baseProfile;
   const durationMs = argument("duration")
     ? parseDuration(argument("duration")!)
     : profile.durationMs;
@@ -169,6 +189,7 @@ async function main(): Promise<number> {
     "bun test/fault-injection/run.ts",
     `--seed ${seed} --scenario ${scenario} --profile ${profileName} --duration ${durationMs}ms`,
     `--turn-lease-ms ${turnLeaseMs}`,
+    argument("processes") ? `--processes ${argument("processes")}` : "",
     cutover ? "--cutover" : "",
     moves ? "--moves" : "",
     argument("faults") ? `--faults ${argument("faults")}` : "",

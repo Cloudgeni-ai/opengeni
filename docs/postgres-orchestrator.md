@@ -16,8 +16,8 @@ schedules are started.
 The engine is the package `@opengeni/orchestrator` (`packages/orchestrator`,
 §4). The worker and the API only define workflows on top of it. This guide is
 for reviewers and operators: §2 is the design and its invariants, §3 the
-switch between engines, §4 the interface, §5 operations, §6 why we built
-our own engine.
+switch between engines, §4 the interface, §5 operations, §6 why the session
+side is our own engine and where DBOS Transact fits.
 
 ## 1. Settings and engines
 
@@ -322,13 +322,24 @@ or preemptive cancel (§6).
   may start while a stalled run is still active. Temporal overlaps too, and
   every dispatch claims outbox rows through the fenced claim path, so a
   wake is delivered by one claim.
-- **Latency.** DBOS dequeues by polling only (no NOTIFY): every queue is
-  polled once a second per process. A job started by the API or by another
-  lane waits for the next poll: measured on PostgreSQL 17, start to handler
-  ranges from about 0.25 s to 1.1 s depending on the poll phase (p50 about
-  0.55 s), against 13/34 ms p50/p95 with the previous NOTIFY-hinted queue.
-  Every job here is background work (indexing, reapers, wake dispatch,
-  lifecycle), not on a user's turn path.
+- **Latency and idle cost.** DBOS dequeues by polling only (no NOTIFY,
+  no wake-up API): the control and turn queues are polled every second,
+  the lifecycle and browser queues (maintenance sweeps only) every 5 s, and
+  each poll is about five statements per process. A job started by the API
+  or by another lane waits for the next poll. Measured on PostgreSQL 17 (4
+  vCPU) with one control worker and an API starter, production defaults:
+  start to handler p50/p95/max 543/863/960 ms against 8/14/16 ms with the
+  previous NOTIFY-hinted pg-boss queue; a user schedule's one-shot fire
+  p50 about 0.95 s on an idle worker. Every job here is background work
+  (indexing, reapers, wake dispatch, lifecycle, schedule fires), not on a
+  user's turn path.
+- **Recovery time.** Measured with a wake-dispatcher step (15 s heartbeat
+  timeout) whose worker is killed: its retry starts 93 s after the kill
+  (the 90 s liveness window plus the 10 s check), against 36 s with pg-boss
+  (heartbeat timeout plus its 30 s monitor pass). A step without a
+  heartbeat timeout is recovered after the same ~100 s, where pg-boss
+  waited for its start-to-close timeout. A graceful stop hands a running
+  step over after its 30 s grace and 5 s to settle (35 s; pg-boss: 60 s).
 - **Crons.** The internal Temporal Schedules (file-upload reaper, session
   storage maintenance) become DBOS schedules (`DBOS.applySchedules`, UTC
   cron with the same ids and periods) when Postgres is primary; each tick
@@ -670,13 +681,17 @@ one idle listed workspace, over 120 s: a control worker ran 5.8 statements
 per second on its engine pool (at most `OPENGENI_ORCHESTRATOR_CONTROL_POOL_MAX`,
 10 connections), a turn worker 1.8 per second on its pool
 (`OPENGENI_ORCHESTRATOR_TURN_POOL_MAX`, 3).
-Per control worker that is the pg-boss lane fetches (1.5 per second over its
-lanes), the schedule tick (1 per second), the coordinator's due scan (about
+Per control worker that is the schedule tick (1 per second), the coordinator's due scan (about
 1 per second), the routing refresh (every 5 s), the dispatch purge and stale
 dispatch checks, and the 30 s registration, owned and overdue work and
 marker checks; the 60 s stuck-work checker and the 30 s migration sweep
 (one process at a time, under its advisory lock) come on top. A turn worker
-polls its turn dispatches (1 per second), its pg-boss lane and the routing.
+polls its turn dispatches (1 per second) and the routing. On top of this
+pool, DBOS's own pool runs the job queues: measured idle, a control
+worker's job lanes run 16.6 statements per second (pg-boss: 4.1) and a
+turn worker's 15.1 (pg-boss: 0.5): one queue polled every second plus
+DBOS's once-a-second maintenance statements (queue and schedule refresh,
+delayed-run promotion, deadline sweep, application version check).
 Each process also keeps one Temporal connection and one LISTEN connection,
 and a worker's engine pool holds at most 10 connections in a control worker
 and 3 in a turn worker, opened on demand
@@ -1012,7 +1027,7 @@ measured on PostgreSQL 17 on a 4 vCPU host):
 
 | Area | Engine | Why |
 | --- | --- | --- |
-| Jobs and multi-step background workflows | DBOS | Its queues, per-step journal, recovery of in-flight steps, delayed runs, deduplication and schedules replace the pg-boss runtime, its schema, the job NOTIFY hints and the supervisor path. We add executor liveness (DBOS does not detect dead executors), the Temporal retry and timeout semantics, id reuse policies and the hand-over to Temporal. |
+| Jobs and multi-step background workflows | DBOS on this branch (verdict below) | Its queues, per-step journal, recovery of in-flight steps, delayed runs, deduplication and schedules replace the pg-boss runtime, its schema, the job NOTIFY hints and the supervisor path. We add executor liveness (DBOS does not detect dead executors), the Temporal retry and timeout semantics, id reuse policies and the hand-over to Temporal. |
 | Internal crons | DBOS | `DBOS.applySchedules` with the same ids and periods. |
 | User schedules | ours | Temporal-compatible intervals with phase, start and end times, run-once, catch-up windows and the SKIP, BUFFER_ONE and ALLOW_ALL overlap policies are checked against a Temporal oracle; DBOS schedules are cron strings with a time zone and backfill, which cannot express phases, intervals that do not divide a day, end times or buffered overlap. The fire itself is a DBOS job. |
 | Session loops, wakes, timers, turn dispatch and cancel | ours | A sibling spike ran the unchanged session loop on DBOS: 6.5–8 times the statements and about 3 times the WAL per turn, message to turn start p50/p95 1,344/2,001 ms against 26/85 ms, timer lateness with 5,000 parked sessions 7.5 s against 39 ms, cancel 354 ms against 16 ms, and two replies after a long network cut or a false recovery of a live executor where ours gave one. A turn is one step lasting minutes to hours: DBOS has no step heartbeat, lease, fencing token or preemptive cancel (5.7 fences journal writes by owner, which does not stop the old step's side effects), and its journal and deterministic replay add writes to a loop that restarts cleanly from Postgres state. |
@@ -1020,16 +1035,42 @@ measured on PostgreSQL 17 on a 4 vCPU host):
 | Admission, autoscaling metrics, stuck work | ours | DBOS has no memory-aware admission or backlog metrics; the stuck-work checker now reads DBOS's tables for jobs. |
 | Cutover and rollback | ours | DBOS has no notion of a second engine; the job hand-over parks and cancels DBOS runs by SQL. |
 
-**What DBOS costs here.** Dequeue is polling only, once a second per queue
-and process: an idle control worker with its three job queues runs about
-12 more statements per second than with pg-boss, and a job started from
-another process waits for the next poll (p50 about 0.5 s instead of 13 ms).
-A step checkpoint is about 4 statements. DBOS adds its own node-postgres
-pool per process (up to 4 connections in a worker, 2 in the API). DBOS is
-one launch per process. A recovered attempt re-runs, so its side effects
-can happen twice (as with Temporal's heartbeat-timeout retry). We depend on
-DBOS's schema shape (version 136, replayed by migration 1896): a DBOS
-upgrade that migrates the schema needs a new expand-only migration.
+**Jobs on DBOS against pg-boss, measured** (PostgreSQL 17, 4 vCPU, one
+control worker with production defaults and an API starter; the bench
+starts 200 single-step jobs, 40 jobs at random poll phases, then kills and
+stops the worker running a heartbeating step):
+
+| | pg-boss (before) | DBOS |
+| --- | --- | --- |
+| Statements / WAL bytes per job | 2.8 / 3,090 | 15.1 / 5,223 |
+| Idle control worker job lanes, statements / WAL bytes per second | 4.1 / 97 | 16.6 / 24 |
+| Idle turn worker job lanes, statements per second | 0.5 | 15.1 |
+| API start to handler p50 / p95 / max | 8 / 14 / 16 ms | 543 / 863 / 960 ms |
+| Worker killed mid-step to retry (15 s heartbeat step) | 36 s | 93 s |
+| Graceful stop mid-step to retry | 60 s | 35 s |
+| Connections, worker idle / peak; API | 4 / 11; 2–3 | 4 / 14; 1–2 |
+| Product lines, jobs area (runtime, steps, SQL, starts) | 1,708 | 1,891 |
+| Job schema migration lines | 574 | 798 |
+
+Beyond the numbers: DBOS is one launch per process (an embedder's own
+DBOS cannot share the worker process); a recovered attempt re-runs, so its
+side effects can happen twice (as with a pg-boss expiry or a Temporal
+heartbeat-timeout retry); and we depend on DBOS's schema shape (version
+136, replayed by migration 1896), so a DBOS upgrade that migrates the
+schema needs a new expand-only migration and a review of the SQL that reads
+DBOS's tables (stuck work, cutover, drain checks).
+
+**Verdict for jobs.** DBOS works here (the job, cutover, stuck-work and
+fault-injection suites pass on it) but does not make the code smaller or
+the system cheaper: it adds executor liveness, the self-fence and the
+recovery guard, which pg-boss's job expiry gave us, while costing about
+5 times the statements per job, 4 times the idle statements in a control
+worker (30 times in a turn worker), and a poll's
+worth of start latency. Its gains are a journal of each attempt, bounded
+recovery for steps without a heartbeat timeout, and a faster graceful
+hand-over. On these measurements pg-boss remains the better fit for our
+jobs; this branch keeps DBOS for jobs so the soak can confirm or refute
+that at production scale.
 
 At code level:
 

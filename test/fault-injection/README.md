@@ -175,6 +175,10 @@ bun test/fault-injection/run.ts --profile long --duration 8h --moves --cutover \
 `--moves --faults workspace_move` runs moves alone, a move every few seconds
 with no fault: every stuck-work repair is then a violation.
 
+`--processes api=1,control=2,turn=1` overrides the profile's process counts
+on a machine too small for them (each process with Temporal needs about
+600 MB).
+
 Each run provisions the cluster-wide `opengeni_app` login role with its own
 password, so do not point other suites at the same PostgreSQL server while
 a run is live: the shared test harness (`@opengeni/testing/shared-pg`) sets
