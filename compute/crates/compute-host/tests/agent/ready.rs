@@ -19,11 +19,7 @@ use compute_host::{HostConfig, PoolConfig, Shape};
 use super::{Delays, Lab, NEVER, World, id};
 
 /// The shape [`Lab::create`] gives every sandbox.
-const SHAPE: Shape = Shape {
-    image: None,
-    vcpus: 1,
-    memory_mib: 256,
-};
+const SHAPE: Shape = Shape::new(1, 256);
 
 fn keeping(ready: u32) -> impl FnOnce(&mut HostConfig) {
     keeping_for(ready, PoolConfig::UNUSED_AFTER)

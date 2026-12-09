@@ -102,6 +102,8 @@ struct World {
     live: Mutex<HashSet<String>>,
     violations: Mutex<Vec<String>>,
     boots: AtomicUsize,
+    /// Boots whose writable drive is scratch, offering its guest no flush.
+    scratch_boots: AtomicUsize,
     restores: AtomicUsize,
     /// Restores still to refuse as a VMM does when it cannot load an image
     /// (with a memory-lost error), whatever the image holds.
@@ -837,6 +839,9 @@ impl Engine for Fake {
         sleep(self.delays.boot).await;
         self.world.booting.fetch_sub(1, Ordering::SeqCst);
         self.world.boots.fetch_add(1, Ordering::Relaxed);
+        if spec.drives.iter().any(|drive| drive.scratch) {
+            self.world.scratch_boots.fetch_add(1, Ordering::Relaxed);
+        }
         if self.world.stuck_boots.load(Ordering::SeqCst) {
             return Err(EngineError::new(
                 ErrorKind::Fatal,
