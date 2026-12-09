@@ -170,9 +170,6 @@ CREATE TABLE orchestrator_cutover_marker (
   last_postgres_start_at timestamptz NOT NULL DEFAULT now(),
   -- Refreshed by processes that run both engines; null until one ran.
   temporal_engine_seen_at timestamptz,
-  -- Refreshed by running session coordinators, so the API can tell whether
-  -- any coordinator is alive while Postgres-owned sessions are due.
-  coordinator_seen_at timestamptz,
   -- Refreshed by the schedule handover sweep of Postgres-primary APIs; a
   -- Temporal-primary sweep defers while it is recent, so the two never move
   -- schedules back and forth.
