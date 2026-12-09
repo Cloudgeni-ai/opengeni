@@ -18308,6 +18308,14 @@
         "$.label": "string!"
       }
     },
+    "ConnectedModelAzureDeployment": {
+      "io": [
+        "input"
+      ],
+      "shape": {
+        "$": "enum=[\"\\\"data_zone_eu\\\"\",\"\\\"data_zone_us\\\"\",\"\\\"global\\\"\",\"\\\"regional\\\"\"]"
+      }
+    },
     "ConnectedModelListPrice": {
       "io": [
         "input",
@@ -18316,6 +18324,7 @@
       "shape": {
         "$": "union=[\"basis=custom\",\"basis=model\"]",
         "$|basis=model": "object",
+        "$|basis=model.azureDeployment": "ref(ConnectedModelAzureDeployment)?",
         "$|basis=model.basis": "const!=[\"\\\"model\\\"\"]",
         "$|basis=model.modelId": "string!",
         "$|basis=custom": "object",
@@ -40744,6 +40753,7 @@
       "ConfigureOrganizationRecoveryPolicyRequest": "type",
       "ConfirmBillingCardVerificationRequest": "type",
       "ConfirmExternalIdentityLinkRequest": "type",
+      "ConnectedModelAzureDeployment": "type",
       "ConnectedModelListPrice": "type",
       "ConnectedModelListPricing": "type",
       "ConnectionCredentialPlacement": "type",

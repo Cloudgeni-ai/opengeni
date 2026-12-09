@@ -113,6 +113,8 @@ import {
   type FirstPartyMcpToolName as FirstPartyMcpToolNameType,
   type Session,
   ModelResidencyDeclaration,
+  CONNECTED_MODEL_AZURE_DEPLOYMENTS,
+  type ConnectedModelAzureDeployment,
   ModelResidencyV1,
   EU_AWS_REGIONS,
   UNKNOWN_MODEL_RESIDENCY,
@@ -4583,6 +4585,12 @@ const RegistryModelSchema = z
     // the definition digest and changing it never strands an accepted turn.
     listPricingModelId: z.string().min(1).max(256).optional(),
     listPricing: ModelPricingSchema.optional(),
+    // An Azure OpenAI deployment priced from `listPricingModelId`: how it is
+    // deployed, which sets its rate (see `azureDeploymentPriceBps`). It wins
+    // over the deployment type of the route's residency declaration; absent,
+    // that declaration decides, and without one the deployment is priced as
+    // Global Standard.
+    listPricingAzureDeployment: z.enum(CONNECTED_MODEL_AZURE_DEPLOYMENTS).optional(),
     // Where this route processes data, overriding the provider's declaration.
     // Only operator registry providers may declare it; see docs/eu-only-inference.md.
     residency: ModelResidencyDeclaration.optional(),
@@ -5213,6 +5221,7 @@ const DeploymentRegistryModelSchema = RegistryModelSchema.safeExtend({
   pricing: z.never().optional(),
   listPricingModelId: z.never().optional(),
   listPricing: z.never().optional(),
+  listPricingAzureDeployment: z.never().optional(),
 }).strict();
 
 const DeploymentRegistryProviderSchema = RegistryProviderSchema.safeExtend({
@@ -12564,6 +12573,220 @@ function claudeSubscriptionPolicyForm(
 }
 
 /**
+ * Azure list prices of the Standard deployment types, relative to Global
+ * Standard, in basis points, by base model and data zone. Global Standard is
+ * the catalogue rate for every model listed here (the same rate as the
+ * OpenAI API list price), so a Global deployment is priced at the catalogue
+ * rate unchanged.
+ *
+ * Reviewed 2026-12-09 against the Azure Retail Prices API
+ * (https://prices.azure.com/api/retail/prices, serviceName 'Foundry Models',
+ * products "Azure OpenAI GPT6", "Azure OpenAI GPT5" and "Azure OpenAI
+ * Embedding"; the same meters as
+ * https://azure.microsoft.com/pricing/details/cognitive-services/openai-service/).
+ * Every Standard "DZ" meter is its "Gl" meter times the factor below, for
+ * input, cached input, cache writes and output alike, in both the short and
+ * long context tiers. The US data zone is +10% for every model. The EU data
+ * zone is +20% for the GPT-6 family and +10% for GPT-5.6 and the embedding
+ * models.
+ *
+ * Not listed means not verified, and an unverified price stays unknown
+ * rather than borrowing another one:
+ * - Regional Standard: Azure publishes no Regional meter for these chat
+ *   models, and the embedding models' Regional price differs by region.
+ * - Data zones other than the US and the EU (the residency record has no
+ *   finer geography than `other`).
+ */
+const AZURE_GPT6_DATA_ZONE_BPS = Object.freeze({ us: 11_000, eu: 12_000 });
+const AZURE_DATA_ZONE_TEN_PERCENT_BPS = Object.freeze({ us: 11_000, eu: 11_000 });
+export const reviewedAzureDataZonePriceBps: Readonly<
+  Record<string, Readonly<Partial<Record<"us" | "eu", number>>>>
+> = Object.freeze({
+  "gpt-6-astra": AZURE_GPT6_DATA_ZONE_BPS,
+  "gpt-6-luna": AZURE_GPT6_DATA_ZONE_BPS,
+  "gpt-6-sol": AZURE_GPT6_DATA_ZONE_BPS,
+  "gpt-6.1-sol": AZURE_GPT6_DATA_ZONE_BPS,
+  "gpt-6.1-terra": AZURE_GPT6_DATA_ZONE_BPS,
+  "gpt-6.2-astra": AZURE_GPT6_DATA_ZONE_BPS,
+  "gpt-6.2-sol": AZURE_GPT6_DATA_ZONE_BPS,
+  "gpt-5.6-luna": AZURE_DATA_ZONE_TEN_PERCENT_BPS,
+  "gpt-5.6-sol": AZURE_DATA_ZONE_TEN_PERCENT_BPS,
+  "gpt-5.6-terra": AZURE_DATA_ZONE_TEN_PERCENT_BPS,
+  "text-embedding-3-large": AZURE_DATA_ZONE_TEN_PERCENT_BPS,
+  "text-embedding-3-small": AZURE_DATA_ZONE_TEN_PERCENT_BPS,
+});
+
+/**
+ * The price of an Azure deployment of `baseModelId` relative to its Global
+ * Standard catalogue rate, in basis points, from the deployment type its
+ * residency record declares; null when that price is not verified.
+ *
+ * The default is explicit: an Azure deployment that declares no deployment
+ * type (`unknown`) is priced as Global Standard, the deployment type Azure
+ * creates by default and its lowest Standard rate. Declare the type
+ * (`OPENGENI_BUILTIN_MODEL_RESIDENCY_JSON` for built-in models, the
+ * provider's or model's `residency` for registry providers) to price a Data
+ * Zone or Regional deployment by its own rate.
+ */
+export function azureDeploymentPriceBps(
+  baseModelId: string,
+  residency: Pick<ModelResidencyV1, "deploymentType" | "geography">,
+): number | null {
+  switch (residency.deploymentType) {
+    case "azure_global":
+    case "unknown":
+      return 10_000;
+    case "azure_data_zone": {
+      const zone =
+        residency.geography === "us" || residency.geography === "eu" ? residency.geography : null;
+      return zone ? (reviewedAzureDataZonePriceBps[baseModelId]?.[zone] ?? null) : null;
+    }
+    default:
+      // Regional Standard, and any non-Azure type on an Azure route.
+      return null;
+  }
+}
+
+function scaledModelPricing(pricing: ModelPricing, bps: number): ModelPricing {
+  const scale = (micros: number) => Math.round((micros * bps) / 10_000);
+  return {
+    ...pricing,
+    inputMicrosPerMillionTokens: scale(pricing.inputMicrosPerMillionTokens),
+    ...(pricing.cachedInputMicrosPerMillionTokens === undefined
+      ? {}
+      : { cachedInputMicrosPerMillionTokens: scale(pricing.cachedInputMicrosPerMillionTokens) }),
+    ...(pricing.cacheWriteMicrosPerMillionTokens === undefined
+      ? {}
+      : { cacheWriteMicrosPerMillionTokens: scale(pricing.cacheWriteMicrosPerMillionTokens) }),
+    outputMicrosPerMillionTokens: scale(pricing.outputMicrosPerMillionTokens),
+  };
+}
+
+/** A connected deployment's declared type, in the residency record's terms. */
+function connectedAzureDeploymentType(
+  deployment: ConnectedModelAzureDeployment,
+): Pick<ModelResidencyV1, "deploymentType" | "geography"> {
+  switch (deployment) {
+    case "global":
+      return { deploymentType: "azure_global", geography: "global" };
+    case "data_zone_us":
+      return { deploymentType: "azure_data_zone", geography: "us" };
+    case "data_zone_eu":
+      return { deploymentType: "azure_data_zone", geography: "eu" };
+    case "regional":
+      return { deploymentType: "azure_regional", geography: "unknown" };
+  }
+}
+
+/**
+ * Whether an Azure deployment priced from `modelId` under `deployment` has a
+ * known rate: the operator's own explicit rate for that model, or a reviewed
+ * Azure price for that deployment type.
+ */
+export function connectedAzureDeploymentPriceKnown(
+  settings: Settings,
+  modelId: string,
+  deployment: ConnectedModelAzureDeployment,
+): boolean {
+  if (parseModelPricingJson(settings.modelPricingJson)[modelId] !== undefined) return true;
+  return azureDeploymentPriceBps(modelId, connectedAzureDeploymentType(deployment)) !== null;
+}
+
+type AzureCatalogueBasis = {
+  /** The catalogue model whose Global Standard rate the model's rate is. */
+  modelId: string;
+  /** A connected deployment's own declared type, which wins over residency. */
+  azureDeployment?: ConnectedModelAzureDeployment | null | undefined;
+};
+
+function scaledModelPricingSchedule(
+  schedule: ModelPricingScheduleV1,
+  bps: number,
+): ModelPricingScheduleV1 {
+  if (bps === 10_000) return schedule;
+  return {
+    ...schedule,
+    default: scaledModelPricing(schedule.default, bps),
+    ...(schedule.inputTokenTiers
+      ? {
+          inputTokenTiers: schedule.inputTokenTiers.map((tier) => ({
+            ...tier,
+            pricing: scaledModelPricing(tier.pricing, bps),
+          })),
+        }
+      : {}),
+  };
+}
+
+/**
+ * Re-prices the Azure-served models of `schedules` whose rate is a catalogue
+ * model's Global Standard rate at the rate of the deployment type that serves
+ * them. `catalogueBasis` names the catalogue model a model's rate came from,
+ * or null when the rate is the operator's or admin's own (an explicit rate
+ * already is that deployment's price and is never changed). A model whose
+ * deployment-type price is not verified loses its rate: its usage has no
+ * estimate instead of the wrong one.
+ *
+ * Pricing only. A built-in model's definition keeps its catalogue schedule;
+ * the deployment type that changes the price is already part of a declared
+ * model's definition version, so accepted turns keep running unchanged.
+ */
+function withAzureDeploymentPricing(
+  settings: Settings,
+  schedules: Record<string, ModelPricingScheduleV1>,
+  catalogueBasis: (model: ConfiguredModel) => AzureCatalogueBasis | null,
+): Record<string, ModelPricingScheduleV1> {
+  const azureProviders = new Set(
+    configuredProviders(settings)
+      .filter((provider) => provider.wireProfile === "azure-openai")
+      .map((provider) => provider.id),
+  );
+  if (azureProviders.size === 0) return schedules;
+  const served = { ...schedules };
+  for (const model of configuredModels(settings)) {
+    if (!azureProviders.has(model.providerId)) continue;
+    const schedule = served[model.id];
+    const basis = schedule ? catalogueBasis(model) : null;
+    if (!schedule || basis === null) continue;
+    const bps = azureDeploymentPriceBps(
+      basis.modelId,
+      basis.azureDeployment ? connectedAzureDeploymentType(basis.azureDeployment) : model.residency,
+    );
+    if (bps === null) delete served[model.id];
+    else served[model.id] = scaledModelPricingSchedule(schedule, bps);
+  }
+  return served;
+}
+
+function registryModelsById(
+  settings: Settings,
+): Map<string, InternalRegistryProvider["models"][number]> {
+  return new Map(
+    configuredRegistryProviders(settings).flatMap((provider) =>
+      provider.models.map((model) => [model.id, model] as const),
+    ),
+  );
+}
+
+/**
+ * The pricing schedules usage is charged and estimated with: the configured
+ * schedules, with every Azure deployment priced by its deployment type (see
+ * `azureDeploymentPriceBps`). `configuredModelPricingSchedules` stays the
+ * catalogue/definition view.
+ */
+export function servedModelPricingSchedules(
+  settings: Settings,
+): Record<string, ModelPricingScheduleV1> {
+  const schedules = configuredModelPricingSchedules(settings);
+  const explicit = parseModelPricingJson(settings.modelPricingJson);
+  const registry = registryModelsById(settings);
+  return withAzureDeploymentPricing(settings, schedules, (model) => {
+    if (explicit[model.id] !== undefined || registry.get(model.id)?.pricing) return null;
+    return defaultModelPricing[model.id] !== undefined ? { modelId: model.id } : null;
+  });
+}
+
+/**
  * Effective per-model pricing schedules. Merge order (later wins): built-in
  * flat defaults → registry model flat/scheduled pricing → explicit
  * OPENGENI_MODEL_PRICING_JSON. Explicit entries may be legacy flat prices or a
@@ -12639,7 +12862,28 @@ export function configuredModelListPricingSchedules(
       if (reviewed) prices[model.id] = reviewed;
     }
   }
-  return prices;
+  // An Azure deployment priced from a catalogue model (a built-in model's
+  // default rate, or a connected deployment's base model) is priced by its
+  // deployment type. Explicit rates are that deployment's own price.
+  const registry = registryModelsById(settings);
+  const builtinId = builtinProviderId(settings);
+  return withAzureDeploymentPricing(settings, prices, (model) => {
+    const entry = registry.get(model.id);
+    if (configured[model.id] !== undefined || entry?.pricing) return null;
+    if (model.providerId !== builtinId) {
+      if (!entry || entry.listPricing || !entry.listPricingModelId) return null;
+      return configured[entry.listPricingModelId] === undefined
+        ? {
+            modelId: entry.listPricingModelId,
+            azureDeployment: entry.listPricingAzureDeployment,
+          }
+        : null;
+    }
+    return defaultModelPricing[model.id] !== undefined ||
+      reviewedModelListPricing[model.id] !== undefined
+      ? { modelId: model.id }
+      : null;
+  });
 }
 
 /**
@@ -12650,27 +12894,40 @@ export function configuredModelListPricingSchedules(
 export type ConnectedModelListPrice = {
   listPricingModelId?: string | null | undefined;
   listPricing?: ModelPricing | null | undefined;
+  /** Azure OpenAI only, with `listPricingModelId`: how the deployment is deployed. */
+  listPricingAzureDeployment?: ConnectedModelAzureDeployment | null | undefined;
 };
 
 function connectedModelListPriceFields(model: ConnectedModelListPrice): {
   listPricingModelId?: string;
   listPricing?: ModelPricing;
+  listPricingAzureDeployment?: ConnectedModelAzureDeployment;
 } {
   if (model.listPricing) return { listPricing: model.listPricing };
-  if (model.listPricingModelId) return { listPricingModelId: model.listPricingModelId };
+  if (model.listPricingModelId)
+    return {
+      listPricingModelId: model.listPricingModelId,
+      ...(model.listPricingAzureDeployment
+        ? { listPricingAzureDeployment: model.listPricingAzureDeployment }
+        : {}),
+    };
   return {};
 }
 
 /** A workspace model key's stored price, in the shape its connection carries. */
 export type WorkspaceModelKeyListPrice =
-  | { basis: "model"; modelId: string }
+  | { basis: "model"; modelId: string; azureDeployment?: ConnectedModelAzureDeployment | undefined }
   | { basis: "custom"; pricing: ModelPricing };
 
 function workspaceModelKeyListPriceFields(
   price: WorkspaceModelKeyListPrice | null | undefined,
 ): ConnectedModelListPrice {
   if (price?.basis === "custom") return { listPricing: price.pricing };
-  if (price?.basis === "model") return { listPricingModelId: price.modelId };
+  if (price?.basis === "model")
+    return {
+      listPricingModelId: price.modelId,
+      listPricingAzureDeployment: price.azureDeployment ?? null,
+    };
   return {};
 }
 
@@ -12743,7 +13000,7 @@ export function organizationConnectedModelListPrice(
   model: { upstreamModelId: string } & ConnectedModelListPrice,
 ): {
   listPrice:
-    | { basis: "model"; modelId: string }
+    | { basis: "model"; modelId: string; azureDeployment?: ConnectedModelAzureDeployment }
     | { basis: "custom"; pricing: ModelPricing }
     | null;
   listPriceKnown: boolean;
@@ -12752,7 +13009,13 @@ export function organizationConnectedModelListPrice(
   const listPrice = stored.listPricing
     ? { basis: "custom" as const, pricing: stored.listPricing }
     : stored.listPricingModelId
-      ? { basis: "model" as const, modelId: stored.listPricingModelId }
+      ? {
+          basis: "model" as const,
+          modelId: stored.listPricingModelId,
+          ...(stored.listPricingAzureDeployment
+            ? { azureDeployment: stored.listPricingAzureDeployment }
+            : {}),
+        }
       : null;
   const entry = { upstreamModelId: model.upstreamModelId, ...stored };
   const endpointId = "00000000-0000-4000-8000-000000000000";
@@ -13071,7 +13334,7 @@ export function calculateModelUsageCostBreakdown(
   usage: ModelUsageInput,
   options?: { latencyMode?: LatencyMode },
 ): ModelUsageCostBreakdown {
-  const schedule = configuredModelPricingSchedules(settings)[model];
+  const schedule = servedModelPricingSchedules(settings)[model];
   return calculateUsageCostBreakdown(settings, model, usage, schedule, options);
 }
 
@@ -16371,13 +16634,15 @@ export function validateModelCatalogSettings(
   }
 
   if (settings.billingMode === "stripe" || settings.usageLimitsMode === "managed") {
-    const pricing = configuredModelPricing(settings);
+    // Charged at the served price: an Azure deployment whose deployment-type
+    // price is not verified needs an explicit rate rather than a guessed one.
+    const pricing = servedModelPricingSchedules(settings);
     const missing = models
       .filter((model) => model.cost === "credits" && !pricing[model.id])
       .map((model) => model.id);
     if (missing.length > 0) {
       throw new Error(
-        `Missing model pricing for managed billing model(s): ${missing.join(", ")}. Set OPENGENI_MODEL_PRICING_JSON.`,
+        `Missing model pricing for managed billing model(s): ${missing.join(", ")}. Set OPENGENI_MODEL_PRICING_JSON (an Azure Regional, or Data Zone outside the US and EU, deployment has no reviewed rate).`,
       );
     }
   }

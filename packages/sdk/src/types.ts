@@ -5442,8 +5442,19 @@ export type ConnectedModelListPricing = {
  * shares, such as an Azure deployment's base model, or an explicit rate.
  */
 export type ConnectedModelListPrice =
-  | { basis: "model"; modelId: string }
+  | {
+      basis: "model";
+      modelId: string;
+      /**
+       * Azure OpenAI deployments only: how the deployment is deployed, which
+       * sets its price. Global Standard is the catalogue rate; Data Zone
+       * Standard costs more; Regional Standard has no verified rate for most
+       * models. Absent means Global Standard.
+       */
+      azureDeployment?: ConnectedModelAzureDeployment | undefined;
+    }
   | { basis: "custom"; pricing: ConnectedModelListPricing };
+export type ConnectedModelAzureDeployment = "global" | "data_zone_us" | "data_zone_eu" | "regional";
 export type OrganizationProviderCustomModel = WorkspaceGatewayCustomModel & {
   /** `chat` or (OpenAI and Azure OpenAI only) `embedding`. */
   kind?: OrganizationCustomModelKind | undefined;
