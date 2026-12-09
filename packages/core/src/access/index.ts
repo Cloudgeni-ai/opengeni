@@ -1,4 +1,3 @@
-// TEMPORARY PR CI shard-timing trial; reverted in the next commit.
 import { resolveFirstPartyDelegationVerificationSecrets, type Settings } from "@opengeni/config";
 import {
   ExternalActorSelection,
