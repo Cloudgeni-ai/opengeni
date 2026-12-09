@@ -125,3 +125,98 @@ test("a catalog refresh on the empty Apps page keeps the install dialog open", a
     Date.now = now;
   }
 });
+
+const ARCHIVED_APP = {
+  kind: "site",
+  id: "a1111111-1111-4111-8111-111111111111",
+  title: "Old tracker",
+  status: "archived",
+  visibility: "workspace_shared",
+  createdAt: "2026-11-01T09:00:00.000Z",
+  updatedAt: "2026-11-02T09:00:00.000Z",
+  pinned: false,
+  sourceSessionId: null,
+  versionId: null,
+};
+
+async function mountApps(permissions: string[]) {
+  const client = Object.assign(fakeAgentsClient([]), {
+    async listArtifactCatalog(_workspace: string, query: { status?: string } = {}) {
+      return { items: query.status === "archived" ? [ARCHIVED_APP] : [], nextCursor: null };
+    },
+    async listAppPackageStatus() {
+      return [];
+    },
+    async listAppTemplates() {
+      return [];
+    },
+    async installAppPackage() {
+      throw new Error("not in this test");
+    },
+  });
+  const ctx = appContext(client, {
+    accessContext: {
+      subjectId: "user-me",
+      subjectLabel: "Maja",
+      workspaceGrants: [
+        {
+          workspaceId: WORKSPACE_ID,
+          subjectId: "user-me",
+          principalKind: "human_session",
+          permissions,
+        },
+      ],
+      accountGrants: [],
+    },
+  });
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  mounted = { root, container };
+  await act(async () =>
+    root.render(
+      <AgentsTestHost context={ctx} path={`/workspaces/${WORKSPACE_ID}/apps`}>
+        <TooltipProvider>
+          <AppsRoute workspaceId={WORKSPACE_ID} />
+        </TooltipProvider>
+      </AgentsTestHost>,
+    ),
+  );
+  await flush();
+  return container;
+}
+
+const byText = (root: ParentNode, selector: string, text: string) =>
+  [...root.querySelectorAll<HTMLElement>(selector)].find(
+    (each) => each.textContent?.trim() === text,
+  );
+
+test("with no active apps, the empty Apps page's ⋯ still reaches archived ones", async () => {
+  const container = await mountApps([
+    "sessions:read",
+    "sessions:create",
+    "artifacts:read",
+    "artifacts:publish",
+  ]);
+  expect(container.textContent).toContain("No apps yet");
+  const more = container.querySelector<HTMLButtonElement>("button[aria-label='More app actions']")!;
+  await act(async () => {
+    more.dispatchEvent(
+      new PointerEvent("pointerdown", { bubbles: true, button: 0, pointerType: "mouse" }),
+    );
+  });
+  await flush();
+  const archived = byText(document, "[role='menuitem']", "Archived apps")!;
+  expect(archived).toBeTruthy();
+  await act(async () => archived.click());
+  await flush();
+  expect(container.textContent).toContain("Old tracker");
+});
+
+test("without publish, the empty Apps page links to archived apps", async () => {
+  const container = await mountApps(["sessions:read", "artifacts:read"]);
+  expect(container.textContent).toContain("No apps yet");
+  await act(async () => byText(container, "button", "Archived apps")!.click());
+  await flush();
+  expect(container.textContent).toContain("Old tracker");
+});

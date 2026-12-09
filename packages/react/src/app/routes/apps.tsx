@@ -4,7 +4,7 @@
  * Installing, updating and going back follow docs/app-packages.md.
  */
 import type { AppPackageStatus, ArtifactCatalogItem } from "@opengeni/sdk";
-import { AppWindowIcon, ArrowUpCircleIcon, PlusIcon, UndoIcon } from "lucide-react";
+import { AppWindowIcon, ArchiveIcon, ArrowUpCircleIcon, PlusIcon, UndoIcon } from "lucide-react";
 import { useState } from "react";
 
 import {
@@ -32,6 +32,7 @@ import { userErrorText } from "../../ui/api-error";
 import { Button } from "../../ui/button";
 import { ContentPage } from "../../ui/content-layout";
 import { DropdownMenuItem } from "../../ui/dropdown-menu";
+import { EmptyStateLink } from "../../ui/empty-state";
 import { PageHeader } from "../../ui/page-header";
 import { StatusBadge } from "../../ui/status-badge";
 
@@ -190,11 +191,24 @@ function AppsPage({
   // list first loads nothing is offered, so no action shows and then moves.
   // Install from file's dialog stays mounted here, wherever its ⋯ is, so a
   // catalog refresh that swaps the empty state never closes it mid-install.
-  const install = useInstallAppFromFile(workspaceId);
-  const installMenu = canPublish && install ? <InstallAppMenu onChoose={install.choose} /> : null;
   const [noApps, setNoApps] = useState(false);
   const [loadedOnce, setLoadedOnce] = useState(false);
   if (!loadedOnce && !catalog.loading) setLoadedOnce(true);
+  // No active apps can still mean archived ones: the empty state keeps a way
+  // to them, since its toolbar (and Archived filter) is hidden.
+  const showArchived = () => setFilters({ ...filters, status: "archived" });
+  const install = useInstallAppFromFile(workspaceId);
+  const installMenu =
+    canPublish && install ? (
+      <InstallAppMenu onChoose={install.choose}>
+        {noApps ? (
+          <DropdownMenuItem onSelect={showArchived}>
+            <ArchiveIcon />
+            Archived apps
+          </DropdownMenuItem>
+        ) : null}
+      </InstallAppMenu>
+    ) : null;
   const createActions =
     newAppButton || installMenu ? (
       <>
@@ -246,7 +260,14 @@ function AppsPage({
               : "Ask an agent to make one.",
           }}
           emptyAction={
-            createActions ? <div className="flex items-center gap-2">{createActions}</div> : null
+            installMenu ? (
+              <div className="flex items-center gap-2">{createActions}</div>
+            ) : (
+              <div className="flex items-center gap-3">
+                {newAppButton}
+                <EmptyStateLink onClick={showArchived}>Archived apps</EmptyStateLink>
+              </div>
+            )
           }
           onEmptyChange={setNoApps}
           itemExtras={extras}

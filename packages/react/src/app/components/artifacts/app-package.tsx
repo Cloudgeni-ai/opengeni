@@ -498,13 +498,21 @@ export function useInstallAppFromFile(
 }
 
 /** The ⋯ menu that offers "Install from file" (see `useInstallAppFromFile`). */
-export function InstallAppMenu({ onChoose }: { onChoose: () => void }) {
+export function InstallAppMenu({
+  onChoose,
+  children,
+}: {
+  onChoose: () => void;
+  /** More entries after Install from file (the empty Apps page's Archived apps). */
+  children?: ReactNode;
+}) {
   return (
     <MoreMenu label="More app actions" size="md">
       <DropdownMenuItem onSelect={onChoose}>
         <UploadIcon />
         Install from file
       </DropdownMenuItem>
+      {children}
     </MoreMenu>
   );
 }
