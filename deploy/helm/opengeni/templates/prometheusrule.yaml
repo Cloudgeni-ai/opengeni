@@ -1885,6 +1885,23 @@ spec:
             next_step: 'Check worker logs for memory-guard errors and that host/cgroup memory files are readable.'
             description: The hard headroom protection is degraded. Restore readable host/cgroup memory signals and the graceful worker lifecycle before admitting sustained turn load.
             runbook_url: https://github.com/Cloudgeni-ai/opengeni/blob/main/docs/launch-monitoring.md#alert--first-action
+        {{- if ne (default "" (index .Values.config "OPENGENI_RECORDING_SPEAKER_MODELS_ARTIFACT") | trim) "none" }}
+        # A control worker without baked speaker models fetches them at start,
+        # in seconds to a minute; meeting transcripts wait for it meanwhile.
+        - alert: OpenGeniRecordingSpeakerModelsUnavailable
+          expr: |
+            max by (component, pod) (opengeni_recording_speaker_models_available{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},source="none"}) > 0
+          for: 30m
+          labels:
+            severity: warning
+          annotations:
+            summary: 'A control worker has had no recording speaker models for 30 minutes (pod {{ "{{ $labels.pod }}" }}).'
+            headline: 'Meeting speaker models missing on a control worker'
+            user_impact: 'Meeting transcripts that reach this worker wait for the models and are retried on another worker; if every control worker lacks them, new meeting transcripts stay in Transcribing and then fail.'
+            next_step: 'Read the worker log "recording speaker models fetch failed": check the registry is reachable (ghcr.io and pkg-containers.githubusercontent.com on 443) and the cache volume has room. To roll back, build the worker with OPENGENI_WORKER_SPEAKER_MODELS=baked.'
+            description: opengeni_recording_speaker_models_available{source="none"} has stayed at 1. The worker retries the fetch with backoff and never stops for it; fetch outcomes are in opengeni_recording_speaker_models_fetches_total.
+            runbook_url: https://github.com/Cloudgeni-ai/opengeni/blob/main/docs/recordings.md#speaker-models-in-the-worker-image
+        {{- end }}
         # ── Opengeni-hosting node pressure ───────────────────────────────────
         - alert: OpenGeniNodeMemoryPressureStalled
           expr: |

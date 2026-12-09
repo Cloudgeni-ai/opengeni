@@ -42,7 +42,7 @@
     },
     {
       "path": ".github/workflows/ci.yml",
-      "sha256": "d585e6b430d20e36f1b764ceb8aaf33db71851b19fb57153e5839c9213414105"
+      "sha256": "4bd42644ca7c805213a869d148fac3c1d526d74c14a73b9db084ee15f9f717a0"
     },
     {
       "path": ".github/workflows/compact-session-view.yml",
@@ -110,7 +110,7 @@
     },
     {
       "path": ".github/workflows/publish-canary.yml",
-      "sha256": "2a09647a9c8f9d1e66a0d34f6dad23de35857160788f3cba1b517a97e074d345"
+      "sha256": "7505dff2cdaaeaeffc030219c2d5b1478519aed8cb88bdb1cafe338a963282a1"
     },
     {
       "path": ".github/workflows/publish-cli.yml",
@@ -126,11 +126,11 @@
     },
     {
       "path": ".github/workflows/publish-speaker-models.yml",
-      "sha256": "b19ec78c51b3bbf33ca514e36bd64a56fbd84be690716befc5f9be8f20d98fe2"
+      "sha256": "3db12208c185423264a6ee2e5241377ab3aea82eb1ffc38cd2cd4bd6282c7950"
     },
     {
       "path": ".github/workflows/publish-stable.yml",
-      "sha256": "d403da6026bd6a9899eb897bf66c6f701ac375d1a45430e3ffc1ccc518464f5c"
+      "sha256": "c0360c749c1bf0cd60faff684eae3de6567579a11646c4d2036d407cadf80c70"
     },
     {
       "path": ".github/workflows/reconcile-canary-publication.yml",
@@ -150,7 +150,7 @@
     },
     {
       "path": ".github/workflows/release-candidate.yml",
-      "sha256": "edc3ad8111f837429b926a02b98d84ef9f03a343b28b0a61973720ab003bdfc5"
+      "sha256": "98e462ec1209fafc4293179f716a5215f8da6de93d97fece4aacdc8b02d2885c"
     },
     {
       "path": ".github/workflows/release-embedded.yml",
@@ -1915,13 +1915,19 @@
       "workflow": ".github/workflows/publish-speaker-models.yml",
       "job": "publish",
       "step": "Check a worker can pull it without credentials",
-      "sha256": "64228de770ad4631c5baaa932bac6721edb0925999dd0fcaa280c169c4f329ec"
+      "sha256": "28f74a35eb76fd0a5c457cefb3982a3b29021033323275b85d5396cfe6c7d47e"
     },
     {
       "workflow": ".github/workflows/publish-speaker-models.yml",
       "job": "publish",
       "step": "Check whether the digest is already published",
       "sha256": "3e99383c7292dd2adce216386166777d6d4290099807db6e13c72ab89bbdd0bc"
+    },
+    {
+      "workflow": ".github/workflows/publish-speaker-models.yml",
+      "job": "publish",
+      "step": "Fetch every file without credentials, as a worker does",
+      "sha256": "a48b92ed77bb8278eac6a8b3e0f9e6b1bad1b4dc01ae4b55aad1397813ecaf62"
     },
     {
       "workflow": ".github/workflows/publish-speaker-models.yml",

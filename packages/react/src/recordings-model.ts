@@ -348,6 +348,8 @@ export function transcriptErrorText(
       return msg("meetings.recordings.errorTimedOut");
     case "worker_stopped":
       return msg("meetings.recordings.errorWorkerStopped");
+    case "speaker_models_unavailable":
+      return msg("meetings.recordings.errorSpeakerModelsUnavailable");
     case "superseded":
       return msg("meetings.recordings.errorSuperseded");
     default:
