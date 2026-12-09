@@ -181,6 +181,16 @@ export function usePasteChips(
 }
 
 /**
+ * Whether New Chat knows who will see the chat, so a long paste may become a
+ * file before Send. Not while the workspace's default is loading, and not when
+ * reading it failed: the fallback audience is a guess, and an Only me default
+ * must never get a shared file. The paste then stays text in the box.
+ */
+export function newChatUploadScopeKnown(capabilities: { reason: string } | null): boolean {
+  return capabilities !== null && capabilities.reason !== "unavailable";
+}
+
+/**
  * Whether a chat's upload scope can be trusted for an upload nobody asked for
  * (a long paste becoming a file): its detail is a read this visit started
  * itself, not a copy kept from an earlier visit or a read started on hover

@@ -74,7 +74,7 @@ import {
   type ProjectAudience,
 } from "../components/rail/channel-create-dialog";
 import { ConsoleComposer, useDraftAttachments } from "../components/Composer";
-import { usePasteChips } from "../../hooks/use-file-attachments";
+import { newChatUploadScopeKnown, usePasteChips } from "../../hooks/use-file-attachments";
 import {
   PendingFirstMessageView,
   type PendingFirstMessage,
@@ -470,7 +470,10 @@ function SessionsIndexRouteContent({
   // A long paste becomes a file only once this workspace's default for who can
   // see a new chat has loaded, so an Only me chat's paste is never stored for
   // the whole workspace.
-  const composerAttachments = usePasteChips(attachments, tenancyCapabilities !== null);
+  const composerAttachments = usePasteChips(
+    attachments,
+    newChatUploadScopeKnown(tenancyCapabilities),
+  );
   // Whether the person picked who can see this new chat. Until they do, it
   // starts with the organization's default.
   const visibilityChosenRef = useRef(false);

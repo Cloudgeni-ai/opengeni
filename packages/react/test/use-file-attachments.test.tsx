@@ -17,6 +17,7 @@ import { storedFileAttachment } from "../src/components/attachment-chips";
 import { useDraftAttachments } from "../src/app/components/Composer";
 import { OpenGeniProvider } from "../src";
 import {
+  newChatUploadScopeKnown,
   sessionUploadScopeCurrent,
   useFileAttachments,
   usePasteChips,
@@ -69,6 +70,15 @@ describe("usePasteChips", () => {
     await hook.rerender({ known: true });
     expect(hook.result.current.composer).toBe(hook.result.current.files);
     await hook.unmount();
+  });
+
+  test("New Chat keeps a long paste as text until its audience loads, and when loading it failed", () => {
+    expect(newChatUploadScopeKnown(null)).toBe(false);
+    // A failed read falls back to a guessed audience: never a shared file.
+    expect(newChatUploadScopeKnown({ reason: "unavailable" })).toBe(false);
+    expect(newChatUploadScopeKnown({ reason: "available" })).toBe(true);
+    expect(newChatUploadScopeKnown({ reason: "not_activated" })).toBe(true);
+    expect(newChatUploadScopeKnown({ reason: "managed_session_required" })).toBe(true);
   });
 });
 
