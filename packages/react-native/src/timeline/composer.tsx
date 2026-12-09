@@ -1201,7 +1201,7 @@ export type ComposerPillProps = {
   /** Shown before the label (the web picker's maker mark). */
   leading?: ReactNode;
   /** Wrap the non-interactive label in the platform's own menu trigger. */
-  renderTrigger?: ((label: ReactNode) => ReactNode) | undefined;
+  renderTrigger?: ((label: ReactNode, accessibilityLabel: string) => ReactNode) | undefined;
 };
 
 export function ComposerPill({
@@ -1281,13 +1281,13 @@ export function ComposerPill({
       {renderTrigger(
         <View
           key={layoutKey}
-          accessible
-          accessibilityRole="button"
-          accessibilityLabel={accessibilityLabel}
+          accessibilityElementsHidden
+          importantForAccessibility="no-hide-descendants"
           style={style}
         >
           {contents}
         </View>,
+        accessibilityLabel,
       )}
     </>
   ) : (

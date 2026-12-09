@@ -4,6 +4,7 @@ import type { ReactNode } from "react";
 export type ModelMenuAction = MenuAction;
 
 export type ModelPickerTriggerProps = {
+  accessibilityLabel: string;
   actions: ModelMenuAction[];
   onAction: (id: string) => void;
   children: ReactNode;

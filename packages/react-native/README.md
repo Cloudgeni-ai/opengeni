@@ -19,7 +19,8 @@ For a custom attachment menu, keep passing `composer.renderLeading` (or
 `SessionComposer.renderLeading`). `ComposerMenuTrigger` is a non-interactive
 surface for the menu’s own trigger. Use `ComposerModelPicker` in the composer's
 `options` slot for the system menu on iOS and Material 3 dropdown on Android.
-The menu links to the searchable catalog. Pass `renderPicker` to replace the
+Search is first on both platforms. The menu includes thinking levels only for
+models that support multiple levels. Choose Search for the full catalog or pass `renderPicker` to replace the
 menu and catalog with your own surface; it receives the same catalog,
 selection callbacks, open state, and `onClose`. `ModelPickerSheet` remains
 available for a separately managed, searchable picker.
@@ -28,6 +29,8 @@ When the timeline extends behind a transparent navigation header, pass its
 overlap as `pinnedHeadingInsetTop` on `MessageTimeline` or `NativeSessionScreen`.
 It defaults to zero. This offsets only the pinned work heading, not the scroll
 content; set `contentInsetTop` separately for the first row's resting position.
+The host still owns the header background: e.g. iOS system blur, or an opaque
+Material surface over scrolling content on Android.
 
 For composer focus, prefer `focusRef`: it works with the platform editor and
 has a single `focus()` method. Existing `inputRef` callers still get a React

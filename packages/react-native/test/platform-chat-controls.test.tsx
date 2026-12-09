@@ -1,5 +1,6 @@
 import { expect, mock, test } from "bun:test";
-import { act, createElement, type ReactNode } from "react";
+import { act, createElement, useState, type ReactNode } from "react";
+import type { ClientModel, ReasoningEffort } from "@opengeni/sdk";
 import { registerDom, renderComponent } from "../../react/test/render-hook";
 import type { MessageMenuSurfaceProps } from "../src/timeline/message-menu-surface";
 import type { ModelPickerContentProps } from "../src/timeline/model-picker";
@@ -18,11 +19,12 @@ mock.module("../src/timeline/model-picker-trigger", () => ({
   },
 }));
 mock.module("../src/timeline/composer", () => ({
-  ComposerPill({ onPress, renderTrigger }: ComposerPillProps) {
+  ComposerPill({ label, detail, onPress, renderTrigger }: ComposerPillProps) {
+    const name = [label, detail].filter(Boolean).join(", ");
     return renderTrigger ? (
-      renderTrigger(<span>Model</span>)
+      renderTrigger(<span>{name}</span>, name)
     ) : (
-      <button onClick={onPress}>Model</button>
+      <button onClick={onPress}>{name}</button>
     );
   },
 }));
@@ -188,5 +190,69 @@ test("the composer presents the native menu and routes model actions through the
     );
   } finally {
     await hosted.unmount();
+  }
+});
+
+test("native model menus show search first, then model choices and checked, selectable reasoning levels", async () => {
+  const support = { upstream: "supported", runnable: true } as const;
+  const plain: ClientModel = {
+    id: "plain",
+    label: "Plain model",
+    provider: "example",
+    providerLabel: "Example",
+    api: "responses",
+  };
+  const capable: ClientModel = {
+    ...plain,
+    id: "capable",
+    label: "Capable model",
+    capabilities: {
+      reasoning: {
+        ...support,
+        efforts: ["low", "medium", "high"],
+        defaultEffort: "medium",
+        required: false,
+      },
+      functionCalling: support,
+      structuredOutput: support,
+      hostedTools: { webSearch: support, xSearch: support, codeExecution: support },
+      inputModalities: ["text"],
+      outputModalities: ["text"],
+      transports: { sse: support, responsesWebSocket: support, realtimeAudio: support },
+      latencyModes: [],
+    },
+  };
+  function Fixture() {
+    const [model, setModel] = useState(capable.id);
+    const [effort, setEffort] = useState<ReasoningEffort>("medium");
+    const current = model === capable.id ? capable : plain;
+    return (
+      <ComposerModelPicker
+        models={[capable, plain]}
+        model={model}
+        effort={effort}
+        latencyMode="standard"
+        onModelChange={setModel}
+        onEffortChange={setEffort}
+        onLatencyModeChange={() => {}}
+        pill={{ label: current.label, detail: current === capable ? effort : undefined }}
+      />
+    );
+  }
+  const rendered = await renderComponent(<Fixture />);
+  try {
+    const actionIds = () => pickerTrigger?.actions.map((action) => action.id);
+    expect(actionIds()).toEqual(["catalog", "model:capable", "model:plain", "thinking"]);
+    const reasoning = () => pickerTrigger?.actions.find(({ id }) => id === "thinking");
+    expect(reasoning()?.displayInline).toBe(true);
+    expect(reasoning()?.subactions?.find(({ state }) => state === "on")?.id).toBe("effort:medium");
+    await act(() => pickerTrigger?.onAction("effort:high"));
+    expect(rendered.container.textContent).toBe("Capable model, high");
+    expect(reasoning()?.subactions?.find(({ state }) => state === "on")?.id).toBe("effort:high");
+    await act(() => pickerTrigger?.onAction("model:plain"));
+    expect(rendered.container.textContent).toBe("Plain model");
+    expect(reasoning()).toBeUndefined();
+  } finally {
+    await rendered.unmount();
   }
 });

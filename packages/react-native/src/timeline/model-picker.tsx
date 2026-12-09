@@ -102,6 +102,10 @@ export function ComposerModelPicker({
     props.onSelectionFeedback?.();
   };
   if (!hosted && !props.disabled) {
+    actions.push({
+      ...action("catalog", t("modelPickerModel.searchModelsOrProviders"), openCatalog),
+      image: "magnifyingglass",
+    });
     if (props.loading) actions.push(action("loading", messages.loading));
     if (props.error) actions.push(action("error", props.error));
     if (!props.loading && !props.error && groups.length === 0)
@@ -129,7 +133,8 @@ export function ComposerModelPicker({
     if (thinking?.showThinking) {
       actions.push({
         id: "thinking",
-        title: messages.thinking,
+        title: messages.thinkingEffort ?? messages.thinking,
+        displayInline: true,
         subactions: thinking.efforts.map((effort) =>
           action(
             `effort:${effort}`,
@@ -167,10 +172,6 @@ export function ComposerModelPicker({
     }
     if (view.unsupportedAttachments && messages.unsupportedAttachments)
       actions.push(action("attachments", messages.unsupportedAttachments));
-    actions.push({
-      ...action("catalog", t("modelPickerModel.searchModelsOrProviders"), openCatalog),
-      image: "magnifyingglass",
-    });
   }
   return (
     <>
@@ -179,8 +180,12 @@ export function ComposerModelPicker({
       ) : (
         <ComposerPill
           {...pill}
-          renderTrigger={(label) => (
-            <ModelPickerTrigger actions={actions} onAction={(id) => callbacks.get(id)?.()}>
+          renderTrigger={(label, accessibilityLabel) => (
+            <ModelPickerTrigger
+              accessibilityLabel={accessibilityLabel}
+              actions={actions}
+              onAction={(id) => callbacks.get(id)?.()}
+            >
               {label}
             </ModelPickerTrigger>
           )}
