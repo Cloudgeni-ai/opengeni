@@ -1,0 +1,131 @@
+import type { Settings } from "@opengeni/config";
+import {
+  gitCredentialBindingIdForRepository,
+  gitRemoteIdentity,
+  type ConnectionCredentialsPort,
+  type ResourceRef,
+} from "@opengeni/contracts";
+import {
+  getSessionResourcesForAuthority,
+  getSessionRootId,
+  getSessionTurnForAttempt,
+  type Database,
+  type SessionTurnForExecution,
+} from "@opengeni/db";
+import {
+  connectedMachinePersonalGitBrokerOrigin,
+  createPersonalGitExecEnvironment,
+  personalGitHubSetupUrl,
+  personalRepositoryUrisForMachine,
+} from "./connected-machine-personal-git";
+import { buildPersonalGitHubGitCredentials } from "./personal-github-git-credentials";
+import {
+  gitCredentialAuthorityForTurn,
+  mintPersonalGitHubRunGitCredentials,
+} from "./run-git-credentials";
+
+export type AttemptPersonalGitEnvironmentInput = {
+  db: Database;
+  settings: Settings;
+  accountId: string;
+  workspaceId: string;
+  sessionId: string;
+  /** The exact agent attempt the command runs for. */
+  attemptId: string;
+  /** Defaults to the deployment's own personal GitHub Git broker consumer. */
+  personalGitHubCredentials?: ConnectionCredentialsPort["gitCredentials"] | null;
+  onError?: (error: unknown) => void;
+};
+
+/**
+ * The chat's Your GitHub repositories one exact attempt may use as the person:
+ * those its turn accepted that are still attached to the chat, each under the
+ * same binding the turn accepted it with.
+ */
+export function acceptedPersonalRepositoriesForAttempt(
+  turn: Pick<SessionTurnForExecution, "personalConnectionDelegations">,
+  liveResources: readonly ResourceRef[] | null | undefined,
+): ResourceRef[] {
+  const accepted = new Map<string, string>();
+  for (const delegation of turn.personalConnectionDelegations ?? []) {
+    const selection = delegation.personalGitHubRepositorySelection;
+    if (!selection) continue;
+    for (const repository of selection.repositories) {
+      accepted.set(
+        gitRemoteIdentity(repository.canonicalUrl, "github"),
+        selection.credentialBindingId,
+      );
+    }
+  }
+  if (accepted.size === 0) return [];
+  return (liveResources ?? []).filter(
+    (resource) =>
+      resource.kind === "repository" &&
+      resource.connectionType === "github_personal" &&
+      accepted.get(gitRemoteIdentity(resource.uri, "github")) ===
+        gitCredentialBindingIdForRepository(resource, "github"),
+  );
+}
+
+/**
+ * The per-command Your GitHub environment one exact agent attempt's command
+ * gets on a Connected Machine outside its turn's own sandbox route (`run_on`):
+ * the same pass, Git rules and gh gateway request an agent-turn command gets
+ * there, minted for that attempt's accepted repositories that are still
+ * attached to the chat, and never more. The minter rechecks the attempt, the
+ * connection and the accepted repository set itself.
+ *
+ * Undefined when the attempt has no Your GitHub repositories (the command
+ * then runs exactly as before).
+ */
+export async function personalGitExecEnvironmentForAttempt(
+  input: AttemptPersonalGitEnvironmentInput,
+): Promise<Readonly<Record<string, string>> | undefined> {
+  const turn = await getSessionTurnForAttempt(
+    input.db,
+    input.workspaceId,
+    input.sessionId,
+    input.attemptId,
+  );
+  if (!turn) return undefined;
+  const acceptsAny = (turn.personalConnectionDelegations ?? []).some(
+    (delegation) => (delegation.personalGitHubRepositorySelection?.repositories.length ?? 0) > 0,
+  );
+  if (!acceptsAny) return undefined;
+  const resources = acceptedPersonalRepositoriesForAttempt(
+    turn,
+    await getSessionResourcesForAuthority(input.db, input.workspaceId, input.sessionId),
+  );
+  const repositoryUris = personalRepositoryUrisForMachine(resources);
+  if (repositoryUris.length === 0) return undefined;
+  const brokerOrigin = connectedMachinePersonalGitBrokerOrigin(input.settings);
+  const provider = createPersonalGitExecEnvironment({
+    mint: async () => {
+      const rootSessionId = await getSessionRootId(input.db, input.workspaceId, input.sessionId);
+      if (!rootSessionId) {
+        throw new Error("personal GitHub Git credential authority is no longer current");
+      }
+      const personalGitHubCredentials =
+        input.personalGitHubCredentials === undefined
+          ? buildPersonalGitHubGitCredentials(input.db, input.settings)
+          : input.personalGitHubCredentials;
+      return await mintPersonalGitHubRunGitCredentials(input.settings, resources, {
+        scope: { accountId: input.accountId, workspaceId: input.workspaceId },
+        authority: gitCredentialAuthorityForTurn({
+          sessionId: input.sessionId,
+          rootSessionId,
+          attemptId: input.attemptId,
+          turn,
+        }),
+        personalGitHubCredentials: personalGitHubCredentials ?? undefined,
+        ...(brokerOrigin ? { personalGitBrokerOrigin: brokerOrigin } : {}),
+      });
+    },
+    repositoryUris,
+    brokerOrigin,
+    setupUrl: personalGitHubSetupUrl(input.settings, input.workspaceId),
+    githubGateway: true,
+    ...(input.onError ? { onError: input.onError } : {}),
+  });
+  return await provider();
+}

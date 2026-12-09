@@ -121,7 +121,9 @@ act as the person on personal repositories, through the
 [gh gateway](#gh-in-managed-sandboxes); on a Connected Machine it lists each
 personal repository by its https remote, where git acts as the person
 ([Git on Connected Machines](#git-on-connected-machines)), and the agent uses
-the `github_personal__*` tools for pull requests and other GitHub API work.
+the `github_personal__*` tools for pull requests and other GitHub API work, or
+`gh` where the workspace layout says it acts as the person
+([gh on Connected Machines](#gh-on-connected-machines)).
 
 The session repository picker is for picking. With your GitHub connected, each
 switched-on repository says who it acts as: **Acts as You (@login)** or **Acts as
@@ -694,10 +696,73 @@ Git never falls back to the machine's own identity for them. The prompt has
 the agent check, before pushing, that every push URL of the remote
 (`git remote get-url --push --all <remote>`) is a `/v1/git/personal/` route.
 
-`gh` on a Connected Machine still uses the machine's own login: the agent uses
-the `github_personal__*` tools for pull requests, reviews and other GitHub API
-work on these repositories. `run_on` one-off commands carry no personal Git
-values.
+A `run_on` exec from an exact agent attempt carries the same values as that
+attempt's commands on its own machine, minted for the attempt's accepted
+repositories that are still attached to the chat, never more. A `run_on`
+without an exact attempt (a direct API caller) carries none.
+
+## gh on Connected Machines
+
+On a machine whose agent advertises `Capabilities.github_gateway_proxy`, `gh`
+in a chat with repositories attached as the person acts as the person
+through the same [gh gateway](#gh-in-managed-sandboxes) as a managed sandbox,
+with the same per-request authority, repository allowlist and action policy.
+No Node.js or Bun is needed on the machine.
+
+Each such command's `ExecRequest.github_gateway` names the gateway origin
+(the same public https origin as the Git routes) and the variable that holds
+the command's broker bearer (`OPENGENI_PERSONAL_GIT_PASS_<n>`); the bearer
+itself travels only in the command's environment. For that command alone the
+agent:
+
+- starts a proxy in its own process, listening on a Unix socket in a new
+  `0700` temporary directory (owned by the command's run-as user, when one is
+  set; Windows 10 and later support Unix sockets and `gh`'s
+  `http_unix_socket`);
+- writes `config.yml` there (`http_unix_socket`, `git_protocol: https`,
+  `prompt: disabled`) and points the command's `GH_CONFIG_DIR` at it; it sets
+  `GH_PROMPT_DISABLED` and the update-notifier variables and removes
+  `GH_HOST`, in that command's environment only;
+- links the machine's own `hosts.yml` into that directory when it lists a
+  login, else sets `GH_TOKEN` to a placeholder (unless the command already
+  has `GH_TOKEN` or `GITHUB_TOKEN`), so `gh` starts. Whatever token `gh`
+  sends, the proxy drops it;
+- forwards `api.github.com` and `uploads.github.com` requests to the gateway
+  with the bearer, without hop-by-hop or credential headers, streaming both
+  ways, without following redirects. Requests for any other host (log and
+  archive downloads GitHub redirects to) are fetched directly over https
+  without `Authorization` or cookies;
+- stops the proxy and removes the directory when the command ends, is killed,
+  times out or is cancelled. A command handed to a restarted agent loses its
+  proxy, so `gh` in it fails.
+
+`gh` never falls back to the machine's own login in such a chat. When the
+person's identity can't be used (reconnect needed, repository detached, no
+public origin), the proxy answers every GitHub request with the same reason
+and link as Git. A chat with repositories from more than one Your GitHub
+account can't pick one for `gh`, so `gh` fails with that reason; if the proxy
+cannot start, `gh` gets a configuration directory that does not exist and a
+placeholder token, and fails.
+
+Git that `gh` runs (`gh repo clone`, `gh pr checkout`) follows
+[Git on Connected Machines](#git-on-connected-machines): the chat's personal
+repositories go through the Git broker as the person, and other repositories
+use the machine's own Git credentials (including `gh`'s own credential helper,
+which reads the linked login). Unlike a managed sandbox, Git is not rewritten
+to the gateway's Git route: on a machine the environment applies to every
+program the command runs, so that would change Git for the machine's
+unrelated repositories. Because Git rewrites the remote of a personal
+repository's clone to its broker route, `gh` can't tell the repository from
+the clone; the agent passes `--repo <owner>/<repo>` and pushes with git
+before `gh pr create --head <branch>`.
+
+Raw GitHub API calls (`curl`) are not proxied. Commands running as the same
+operating-system account can read each other's environment and sockets, as
+with Git; commands with different run-as users each get a directory only
+their user can open. On an older agent, `github_gateway` is not sent, `gh`
+uses the machine's own login, and the workspace layout says so. The system
+prompt text is the same either way; the layout item (a history item, added
+again only when it changes) says which applies.
 
 ## Durable propagation
 

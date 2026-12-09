@@ -3294,6 +3294,9 @@ impl<P: Platform + 'static> Supervisor<P> {
             run_as: link.platform.run_as_supported(),
             // OpRelease is served: a release is confirmed in its answer.
             op_release: true,
+            // ExecRequest.github_gateway is honored: gh in that one command
+            // reaches GitHub through a private proxy to the Opengeni gateway.
+            github_gateway_proxy: true,
         }
     }
 

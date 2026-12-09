@@ -1212,6 +1212,10 @@ pub struct ContainedExec {
     /// The lifecycle handle (anchored process group on Unix / Job Object on Windows).
     /// Its `Drop` terminates the group.
     group: ExecProcessGroup,
+    /// The command's private GitHub gateway proxy, when it asked for one. Its
+    /// `Drop` (exit, kill, timeout, cancel or handover) stops the proxy and
+    /// removes its directory.
+    github_gateway: Option<crate::GitHubGatewayGuard>,
 }
 
 impl ContainedExec {
@@ -1314,6 +1318,7 @@ impl ContainedExec {
             stdout,
             stderr,
             group,
+            github_gateway: None,
         })
     }
 }
@@ -1376,6 +1381,7 @@ fn spawn_contained_with_policy(
         stdout,
         stderr,
         group,
+        github_gateway: None,
     })
 }
 
@@ -1525,6 +1531,22 @@ impl Platform for NativePlatform {
         for (k, v) in &req.env {
             cmd.env(k, v);
         }
+        // gh acts as the person through Your GitHub, through a proxy private
+        // to this command (Capabilities.github_gateway_proxy).
+        let github_gateway = req.github_gateway.as_ref().map(|request| {
+            let gateway = crate::github_gateway::prepare(
+                request,
+                &req.env,
+                run_as.as_ref().map(|run_as| &run_as.identity),
+            );
+            for name in gateway.remove {
+                cmd.env_remove(name);
+            }
+            for (name, value) in gateway.set {
+                cmd.env(name, value);
+            }
+            gateway.guard
+        });
         if let Some(email) = crate::default_git_email(req.env.keys()) {
             cmd.env("EMAIL", email);
         }
@@ -1554,6 +1576,10 @@ impl Platform for NativePlatform {
             requested_policy,
             run_as.as_ref(),
         )
+        .map(|mut contained| {
+            contained.github_gateway = github_gateway.flatten();
+            contained
+        })
         .map_err(|e| {
             // Quoted, so the runtime can tell a program name (which may hold
             // spaces or backslashes) from an older agent's command text.

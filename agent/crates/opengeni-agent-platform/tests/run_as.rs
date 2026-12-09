@@ -74,6 +74,37 @@ fn the_capability_matches_the_process() {
 }
 
 #[tokio::test]
+async fn a_github_gateway_proxy_belongs_to_the_command_s_user() {
+    if identity().is_none() {
+        return;
+    }
+    let dir = shared_dir();
+    let platform = NativePlatform::with_root(dir.path());
+    let reply = platform
+        .exec(&v1::ExecRequest {
+            command: vec![
+                "d=\"$GH_CONFIG_DIR\"; [ -O \"$d\" ] && [ -r \"$d/config.yml\" ] && [ -w \"$d/gh.sock\" ] && echo \"$d\""
+                    .to_string(),
+            ],
+            shell: true,
+            run_as: USER.to_string(),
+            timeout_ms: 30_000,
+            github_gateway: Some(v1::GitHubGatewayProxy {
+                unavailable_message: "x".to_string(),
+                ..Default::default()
+            }),
+            ..Default::default()
+        })
+        .await
+        .expect("exec");
+    assert_eq!(reply.exit_code, 0, "stderr: {:?}", reply.stderr);
+    let directory = String::from_utf8_lossy(&reply.stdout).trim().to_string();
+    assert_ne!(directory, "");
+    // Gone with the command, so it never outlives it as the user's.
+    assert!(!Path::new(&directory).exists());
+}
+
+#[tokio::test]
 async fn exec_runs_with_the_users_ids_groups_and_login_environment() {
     let Some(user) = identity() else { return };
     let dir = shared_dir();

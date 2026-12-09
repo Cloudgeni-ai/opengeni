@@ -1230,6 +1230,7 @@ function runOnOperationAdmission(
       enrollment.agentCapabilities.transactionalFsWriteMachine === true,
     browserControlHttpSupported: enrollment.agentCapabilities.browserControlHttp === true,
     runAsSupported: enrollment.agentCapabilities.runAs === true,
+    githubGatewayProxySupported: enrollment.agentCapabilities.githubGatewayProxy === true,
   };
 }
 

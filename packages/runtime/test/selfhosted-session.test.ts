@@ -9,6 +9,7 @@ import {
   SelfhostedSandboxClient,
   SelfhostedSession,
   agentErrorToControlError,
+  githubGatewayRequestEnvironment,
   isProviderSandboxNotFoundError,
   offlineControlResponse,
   parseExecBannerExitCode,
@@ -2154,5 +2155,57 @@ describe("SelfhostedSession — on-demand transient values", () => {
     );
     expect(env.GIT_CONFIG_VALUE_2).toBe("https://github.com/octocat/private");
     expect(env.OPENGENI_PERSONAL_GIT_PASS_0).toBe("broker-pass");
+  });
+
+  test("a runner with the GitHub gateway proxy gets the request as a field, never as env", async () => {
+    const mock = new MockAgentResponder();
+    const session = sessionWith(mock, 0, undefined, {
+      githubGatewayProxySupported: true,
+      transientExecEnvironment: async () => ({
+        OPENGENI_PERSONAL_GIT_PASS_0: "broker-pass",
+        ...githubGatewayRequestEnvironment({
+          origin: "https://api.example.test",
+          passEnv: "OPENGENI_PERSONAL_GIT_PASS_0",
+        }),
+      }),
+    });
+    await session.exec({ cmd: "gh api user" });
+    const exec = streamedExecRequest(mock);
+    expect(exec.env).toEqual({ OPENGENI_PERSONAL_GIT_PASS_0: "broker-pass" });
+    expect(exec.githubGateway).toEqual({
+      origin: "https://api.example.test",
+      passEnv: "OPENGENI_PERSONAL_GIT_PASS_0",
+      unavailableMessage: "",
+    });
+  });
+
+  test("an unavailable identity still gets a proxy, so gh never uses the machine's login", async () => {
+    const mock = new MockAgentResponder();
+    const session = sessionWith(mock, 0, undefined, {
+      githubGatewayProxySupported: true,
+      transientExecEnvironment: async () =>
+        githubGatewayRequestEnvironment({ unavailableMessage: "Reconnect Your GitHub." }),
+    });
+    await session.exec({ cmd: "gh api user" });
+    const exec = streamedExecRequest(mock);
+    expect(exec.env).toEqual({});
+    expect(exec.githubGateway?.unavailableMessage).toBe("Reconnect Your GitHub.");
+  });
+
+  test("an older runner receives exactly the environment it did before", async () => {
+    const mock = new MockAgentResponder();
+    const session = sessionWith(mock, 0, undefined, {
+      transientExecEnvironment: async () => ({
+        OPENGENI_PERSONAL_GIT_PASS_0: "broker-pass",
+        ...githubGatewayRequestEnvironment({
+          origin: "https://api.example.test",
+          passEnv: "OPENGENI_PERSONAL_GIT_PASS_0",
+        }),
+      }),
+    });
+    await session.exec({ cmd: "gh api user" });
+    const exec = streamedExecRequest(mock);
+    expect(exec.env).toEqual({ OPENGENI_PERSONAL_GIT_PASS_0: "broker-pass" });
+    expect(exec.githubGateway).toBeUndefined();
   });
 });

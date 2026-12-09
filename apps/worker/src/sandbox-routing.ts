@@ -1672,6 +1672,7 @@ export type SelfhostedTurnSessionArgs = {
   transactionalFsWriteMachineSupported?: boolean;
   browserControlHttpSupported?: boolean;
   runAsSupported?: boolean;
+  githubGatewayProxySupported?: boolean;
   /** The active pointer's epoch — the control-op fence echoed to the agent. */
   epoch: number;
   /** The run's declared sandbox environment (the SAME object fed to buildAgent +
@@ -1764,6 +1765,7 @@ export function connectionBindingFor(
       enrollment.agentCapabilities.transactionalFsWriteMachine === true,
     browserControlHttpSupported: enrollment.agentCapabilities.browserControlHttp === true,
     runAsSupported: enrollment.agentCapabilities.runAs === true,
+    githubGatewayProxySupported: enrollment.agentCapabilities.githubGatewayProxy === true,
   };
 }
 
@@ -1883,6 +1885,7 @@ export async function establishSelfhostedTurnSession(
     transactionalFsWriteMachineSupported: args.transactionalFsWriteMachineSupported === true,
     browserControlHttpSupported: args.browserControlHttpSupported === true,
     runAsSupported: args.runAsSupported === true,
+    githubGatewayProxySupported: args.githubGatewayProxySupported === true,
     resolveOperationAdmission: async () => {
       // The machine's audience can change in place during a turn. Read the
       // current scope on every admitted operation: a machine that is Only me now

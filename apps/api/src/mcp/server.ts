@@ -705,7 +705,8 @@ import {
   withOrganizationIntegrationPolicyFence,
 } from "@opengeni/db/organization-integration-policy";
 import { registerEditableArtifactAgentTools } from "./editable-artifacts";
-import { mintSandboxCodemodeToken } from "@opengeni/runtime/sandbox";
+import { mergeGitConfigEnvironment, mintSandboxCodemodeToken } from "@opengeni/runtime/sandbox";
+import { personalGitExecEnvironmentForAttempt } from "@opengeni/core/git-credentials";
 import { deleteScheduledTaskWithDurableCleanup } from "../scheduled-task-deletion";
 import { scheduleTimeZoneFacts, withAgentScheduleTimeZone } from "../scheduled-task-time-zone";
 import { observeWorkDiscovery, summarizeWorkDiscoveryRows } from "../work-discovery-observability";
@@ -5538,6 +5539,28 @@ function registerFleetTools(
     };
   };
 
+  // An exact agent attempt's run_on exec also carries the same Your GitHub
+  // environment an agent-turn command gets on a Connected Machine: Git (and gh,
+  // on agents that support it) act as the person for that attempt's accepted
+  // repositories. Without them, the command runs as before.
+  const oneOffExecEnvironment = async (
+    op: RunOnOp,
+    target: string,
+  ): Promise<Readonly<Record<string, string>> | undefined> => {
+    const codemode = await oneOffCodemodeEnvironment(op, target);
+    const claims = op.kind === "exec" ? exactAgentAttemptClaims(grant) : null;
+    if (!claims || claims.sessionId !== sessionId) return codemode;
+    const personal = await personalGitExecEnvironmentForAttempt({
+      db: deps.db,
+      settings: deps.settings,
+      accountId: grant.accountId,
+      workspaceId: grant.workspaceId,
+      sessionId,
+      attemptId: claims.attemptId,
+    }).catch(() => undefined);
+    return personal ? mergeGitConfigEnvironment(codemode ?? {}, personal) : codemode;
+  };
+
   // A refusal the person can fix themselves (USER_SETUP_BLOCKERS, for example
   // the owner not having allowed this chat to use their machine yet) posts the
   // setup card right away, in the agent's own turn, so the person sees the fix
@@ -5664,7 +5687,7 @@ function registerFleetTools(
     async ({ target, op }) => {
       try {
         const typedOp = op as RunOnOp;
-        const transientExecEnvironment = await oneOffCodemodeEnvironment(typedOp, target);
+        const transientExecEnvironment = await oneOffExecEnvironment(typedOp, target);
         // W1 (DL-9): an exact agent attempt resolves `{{secret:…}}` references.
         const claims = exactAgentAttemptClaims(grant);
         const secretResolver =

@@ -7,6 +7,7 @@ import {
   timeoutAgentError,
   agentErrorToControlError,
   type ControlRpc,
+  githubGatewayRequestEnvironment,
 } from "@opengeni/runtime/sandbox";
 import {
   executeRunOnSelfhostedMachine,
@@ -394,6 +395,55 @@ describe("run_on Connected Machine exec receipts", () => {
       OPENGENI_CODEMODE_URL: "https://control.example/v1/workspaces/test/codemode",
       OPENGENI_CODEMODE_TOKEN: "attempt-bearer",
     });
+  });
+
+  test("the person's gh gateway request reaches only a runner that supports it", async () => {
+    const environment = {
+      OPENGENI_PERSONAL_GIT_PASS_0: "broker-pass",
+      ...githubGatewayRequestEnvironment({
+        origin: "https://api.example.test",
+        passEnv: "OPENGENI_PERSONAL_GIT_PASS_0",
+      }),
+    };
+    const execOn = async (githubGatewayProxySupported: boolean) => {
+      const runner = new InMemoryMachineRunner({ "gh api user": { durationMs: 1, exitCode: 0 } });
+      const result = await executeRunOnSelfhostedMachine(
+        {
+          workspaceId: WORKSPACE,
+          agentId: AGENT,
+          connectionInstanceId: CONNECTION_INSTANCE,
+          workspaceRoot: "/home/user/project",
+          controlRpc: runner,
+          opStream: runner.opStream,
+          relay: { host: "relay.test", tls: true },
+          controlTimeoutMs: 30_000,
+          execTimeoutMs: 120_000,
+          transientExecEnvironment: environment,
+          resolveOperationAdmission: async () => ({
+            workspaceId: WORKSPACE,
+            connectionInstanceId: CONNECTION_INSTANCE,
+            workspaceRoot: "/home/user/project",
+            opStream: runner.opStream,
+            githubGatewayProxySupported,
+          }),
+        },
+        TARGET,
+        { kind: "exec", cmd: "gh api user" },
+      );
+      expect(result.ok).toBe(true);
+      return runner.opRunner.starts[0]?.exec;
+    };
+
+    const supported = await execOn(true);
+    expect(supported?.env).toEqual({ OPENGENI_PERSONAL_GIT_PASS_0: "broker-pass" });
+    expect(supported?.githubGateway).toEqual({
+      origin: "https://api.example.test",
+      passEnv: "OPENGENI_PERSONAL_GIT_PASS_0",
+      unavailableMessage: "",
+    });
+    const older = await execOn(false);
+    expect(older?.env).toEqual({ OPENGENI_PERSONAL_GIT_PASS_0: "broker-pass" });
+    expect(older?.githubGateway).toBeUndefined();
   });
 
   test("<deadline exit 0 and nonzero preserve exact terminal status", async () => {
