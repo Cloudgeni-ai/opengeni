@@ -1,4 +1,4 @@
-import { describe, expect, mock, test } from "bun:test";
+import { describe, expect, jest, mock, test } from "bun:test";
 import { EventEmitter } from "node:events";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -25,12 +25,19 @@ import {
   type MicrophoneUser,
 } from "../src/main/meeting-detection";
 import {
+  CalendarReminders,
   JOIN_LATE_MS,
+  JOINED_NEXT_MS,
   parseUpcomingMeetings,
+  POLL_MS,
+  POLL_SOON_MS,
   RECHECK_CALENDAR_MS,
   REMIND_BEFORE_MS,
+  REMINDER_TICK_MS,
+  reminderDue,
   type CalendarMeeting,
   type JoinReminder,
+  type UpcomingMeetings,
 } from "../src/main/meeting-detection/reminders";
 
 const START = Date.parse("2026-11-03T10:00:00Z");
@@ -104,12 +111,13 @@ describe("the reminder's card", () => {
   test("names the meeting, when it starts and its service, with one action", () => {
     expect(promptText(joinPrompt(reminder()))).toEqual({
       question: "Weekly sync",
-      reason: "Starts in 1 min · Google Meet",
+      reason: "Starting now · Google Meet",
       action: "Join and start recording",
       dismiss: "Not now",
     });
-    expect(promptText(joinPrompt(reminder({ shownAt: START - 10_000 }))).reason).toBe(
-      "Starting now · Google Meet",
+    // Only a card shown over 30 s before the start, which reminders no longer do, counts minutes.
+    expect(promptText(joinPrompt(reminder({ shownAt: START - MINUTE }))).reason).toBe(
+      "Starts in 1 min · Google Meet",
     );
     expect(promptText(joinPrompt(reminder({ shownAt: START + 3 * MINUTE + 5_000 }))).reason).toBe(
       "Started 3 min ago · Google Meet",
@@ -302,7 +310,7 @@ function reminders(
 }
 
 describe("reminders before calendar meetings", () => {
-  test("a minute before, the card offers to join; choosing it opens the link and starts its recording", async () => {
+  test("30 seconds before, the card offers to join; choosing it opens the link and starts its recording", async () => {
     const run = reminders();
     const page = new FakePage(1);
     run.subject.listen(page, true);
@@ -313,7 +321,7 @@ describe("reminders before calendar meetings", () => {
     await run.at(START - REMIND_BEFORE_MS);
     expect(run.shown()).toHaveLength(1);
     const card = run.shown()[0]!;
-    expect(promptText(card.prompt).reason).toBe("Starts in 1 min · Google Meet");
+    expect(promptText(card.prompt).reason).toBe("Starting now · Google Meet");
     // It stays until a few minutes after the start, unless dismissed.
     expect(card.prompt.kind === "join" && card.prompt.reminder.timeoutMs).toBe(
       REMIND_BEFORE_MS + JOIN_LATE_MS,
@@ -366,7 +374,7 @@ describe("reminders before calendar meetings", () => {
     run.shown()[0]!.done("dismissed");
     await run.at(START + MINUTE);
     expect(run.shown()).toHaveLength(0);
-    await run.at(START + 29 * MINUTE);
+    await run.at(START + 30 * MINUTE - REMIND_BEFORE_MS);
     expect(run.shown().map((card) => promptText(card.prompt).question)).toEqual(["Next"]);
     expect(run.opened).toEqual([]);
     run.subject.shutdown();
@@ -859,11 +867,203 @@ describe("a meeting tab left on the microphone", () => {
     }
     const asked = run.cards.at(-1)!;
     expect(asked.prompt).toMatchObject({ kind: "stop", calendar: true });
-    await run.at(end + CALENDAR_OVERRUN_MS + MINUTE);
+    await run.at(end + CALENDAR_OVERRUN_MS + 2 * MINUTE - REMIND_BEFORE_MS);
     // The reminder takes the card's place.
     expect(run.log.at(-1)).toBe("Meeting detection: the question timed out (chrome).");
     expect(run.cards.at(-1)!.prompt.kind).toBe("join");
     expect(run.shown().map((card) => promptText(card.prompt).question)).toEqual(["Next"]);
     run.subject.shutdown();
+  });
+});
+
+describe("when the reminder shows", () => {
+  /** The reminders on fake timers and clock from `from`, with `meetings` on the calendar. */
+  function timed(from: number, meetings: CalendarMeeting[] = [meeting()]) {
+    jest.useFakeTimers({ now: from });
+    const reads: number[] = [];
+    const shown: JoinReminder[] = [];
+    const answers: Array<(outcome: MeetingPromptOutcome) => void> = [];
+    let account = "account-a";
+    let enabled = true;
+    const subject = new CalendarReminders({
+      account: () => ({ id: account }),
+      upcoming: async (): Promise<UpcomingMeetings> => {
+        reads.push(Date.now());
+        return { calendar: "connected", complete: true, meetings };
+      },
+      enabled: () => enabled,
+      recordingSince: () => null,
+      busy: () => false,
+      present: (offer, done) => {
+        shown.push(offer);
+        answers.push(done);
+        return { close() {} };
+      },
+      join: () => {},
+      log: () => {},
+    });
+    subject.start();
+    return {
+      subject,
+      reads,
+      shown,
+      /** The person answers the latest card. */
+      answer: (outcome: MeetingPromptOutcome) => answers.at(-1)!(outcome),
+      setAccount: (id: string) => {
+        account = id;
+      },
+      setEnabled: (on: boolean) => {
+        enabled = on;
+      },
+      /** Move the clock forward by `ms`, running the timers due on the way. */
+      advance: async (ms: number) => {
+        for (let index = 0; index < 5; index += 1) await Promise.resolve();
+        jest.advanceTimersByTime(ms);
+        for (let index = 0; index < 5; index += 1) await Promise.resolve();
+      },
+      done: () => {
+        subject.stop();
+        jest.useRealTimers();
+      },
+    };
+  }
+
+  test("due 30 seconds before the start, not a moment earlier", () => {
+    expect(REMIND_BEFORE_MS).toBe(30_000);
+    expect(reminderDue(meeting(), START - 31_000)).toBe(false);
+    expect(reminderDue(meeting(), START - 30_001)).toBe(false);
+    expect(reminderDue(meeting(), START - 30_000)).toBe(true);
+    expect(reminderDue(meeting(), START + JOIN_LATE_MS - 1)).toBe(true);
+    expect(reminderDue(meeting(), START + JOIN_LATE_MS)).toBe(false);
+  });
+
+  test("the card shows at 30 seconds, on time between ticks: not a tick early or late", async () => {
+    // Ticks run 7 s off the due moment: at 37 s before the start, then 22 s.
+    const run = timed(START - 2 * MINUTE - 7_000);
+    try {
+      await run.advance(90_000);
+      expect(Date.now()).toBe(START - 37_000);
+      expect(run.shown).toHaveLength(0);
+      await run.advance(6_000);
+      // 31 s before: not yet.
+      expect(run.shown).toHaveLength(0);
+      await run.advance(999);
+      expect(run.shown).toHaveLength(0);
+      await run.advance(1);
+      expect(run.shown.map((offer) => offer.shownAt)).toEqual([START - REMIND_BEFORE_MS]);
+      expect(run.shown[0]!.timeoutMs).toBe(REMIND_BEFORE_MS + JOIN_LATE_MS);
+      await run.advance(REMINDER_TICK_MS);
+      expect(run.shown).toHaveLength(1);
+    } finally {
+      run.done();
+    }
+  });
+
+  test("stopped, turned off or another account before the due moment: no card", async () => {
+    const from = START - 2 * MINUTE - 7_000;
+    const stopped = timed(from);
+    try {
+      await stopped.advance(90_000);
+      // The run and the card's own timer.
+      expect(jest.getTimerCount()).toBe(2);
+      stopped.subject.stop();
+      expect(jest.getTimerCount()).toBe(0);
+      await stopped.advance(MINUTE);
+      expect(stopped.shown).toHaveLength(0);
+    } finally {
+      stopped.done();
+    }
+    const off = timed(from);
+    try {
+      await off.advance(90_000);
+      expect(jest.getTimerCount()).toBe(2);
+      off.setEnabled(false);
+      off.subject.tick();
+      // Only the run is left.
+      expect(jest.getTimerCount()).toBe(1);
+      await off.advance(MINUTE);
+      expect(off.shown).toHaveLength(0);
+    } finally {
+      off.done();
+    }
+    const switched = timed(from);
+    try {
+      await switched.advance(90_000);
+      switched.setAccount("account-b");
+      switched.subject.accountChanged();
+      await switched.advance(6_999);
+      // The new account's calendar has the meeting too: offered for it, on time.
+      expect(switched.shown).toHaveLength(0);
+      await switched.advance(1);
+      expect(switched.shown.map((offer) => offer.accountId)).toEqual(["account-b"]);
+    } finally {
+      switched.done();
+    }
+  });
+
+  test("two meetings a few seconds apart: one card, and the next on time once it's answered", async () => {
+    const later = meeting({ id: "evt-later", title: "Later", startsAt: START + 5_000 });
+    const run = timed(START - 2 * MINUTE - 7_000, [meeting(), later]);
+    try {
+      await run.advance(97_000);
+      expect(run.shown.map((offer) => offer.meeting.id)).toEqual(["evt-sync"]);
+      await run.advance(5_000);
+      // Its card is up: the later one waits.
+      expect(run.shown).toHaveLength(1);
+      run.answer("dismissed");
+      // Due by then, it was offered with the first: Not now means not now.
+      await run.advance(REMINDER_TICK_MS);
+      expect(run.shown).toHaveLength(1);
+    } finally {
+      run.done();
+    }
+    // Answered at once, before the next is due: it shows on time, not at the next tick (22 s before).
+    const apart = meeting({ id: "evt-apart", title: "Apart", startsAt: START + 5_000 });
+    const next = timed(START - 2 * MINUTE - 7_000, [meeting(), apart]);
+    try {
+      await next.advance(97_000);
+      next.answer("dismissed");
+      await next.advance(4_999);
+      expect(next.shown).toHaveLength(1);
+      await next.advance(1);
+      expect(next.shown.map((offer) => offer.shownAt)).toEqual([
+        START - REMIND_BEFORE_MS,
+        START + 5_000 - REMIND_BEFORE_MS,
+      ]);
+    } finally {
+      next.done();
+    }
+  });
+
+  test("reads the calendar every minute from four minutes before a meeting, as before", async () => {
+    const run = timed(START - 10 * MINUTE);
+    try {
+      await run.advance(5 * MINUTE + 1);
+      expect(run.reads).toEqual([START - 10 * MINUTE, START - 5 * MINUTE]);
+      expect(POLL_MS).toBe(5 * MINUTE);
+      await run.advance(MINUTE - REMINDER_TICK_MS);
+      expect(run.reads).toHaveLength(2);
+      await run.advance(REMINDER_TICK_MS);
+      expect(run.reads.at(-1)).toBe(START - 4 * MINUTE);
+      await run.advance(POLL_SOON_MS);
+      expect(run.reads.at(-1)).toBe(START - 4 * MINUTE + POLL_SOON_MS);
+    } finally {
+      run.done();
+    }
+  });
+
+  test("a recording started up to two minutes before the next meeting, during one before it, is of the next", async () => {
+    const earlier = meeting({ id: "evt-before", startsAt: START - 30 * MINUTE, endsAt: START });
+    const run = timed(START - 5 * MINUTE, [earlier, meeting()]);
+    try {
+      await run.advance(0);
+      expect(JOINED_NEXT_MS).toBe(2 * MINUTE);
+      expect(run.subject.meetingRecorded(START - 30_000)?.id).toBe("evt-sync");
+      expect(run.subject.meetingRecorded(START - 90_000)?.id).toBe("evt-sync");
+      expect(run.subject.meetingRecorded(START - JOINED_NEXT_MS)?.id).toBe("evt-sync");
+      expect(run.subject.meetingRecorded(START - JOINED_NEXT_MS - 1)?.id).toBe("evt-before");
+    } finally {
+      run.done();
+    }
   });
 });

@@ -51,6 +51,8 @@ export interface MeetingWords {
   /**
    * A reminder before a calendar meeting. Added later, so an app's own words
    * may lack them and the English is shown. When it starts: `{minutes}`.
+   * Reminders show 30 seconds before the start, so the card says
+   * `startingNow`; `startsIn` is no longer shown.
    */
   startsIn?: string;
   startingNow?: string;

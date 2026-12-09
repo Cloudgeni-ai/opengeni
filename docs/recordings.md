@@ -465,10 +465,10 @@ Meet, Zoom, Microsoft Teams or Webex link, skipping declined, cancelled and
 all-day events: `{ calendar: "connected" | "none", complete, meetings: [{ id,
 provider, title, private, startsAt, endsAt, joinUrl, service, unanswered }] }`.
 `complete` is false when a calendar couldn't be read in time, so the list may
-miss meetings; the desktop then keeps the ones it knew. About a minute
-before one starts, the card says "<title> · Starts in 1 min · Google Meet"
-with Join and start recording and Not now. Join opens the link and starts a
-recording with that `calendarEvent`, named after it (after the service for a
+miss meetings; the desktop then keeps the ones it knew. 30 seconds before
+one starts, the card says "<title> · Starting now · Google Meet" with Join
+and start recording and Not now. Join opens the link and starts a recording
+with that `calendarEvent`, named after it (after the service for a
 private event). While another meeting is being recorded the button is Join
 and record this one, which stops and keeps that recording first; a recording
 started up to ten minutes before the meeting counts as joining it, so there is
