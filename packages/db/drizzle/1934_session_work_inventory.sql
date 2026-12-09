@@ -52,12 +52,14 @@
 -- resume it. It selects quiet sessions only, and only what the reconciler
 -- settles, so it empties:
 --   * a current turn stranded before the cutover that would run again
---     (recovering, waiting for capacity, or requiring action with an answer
---     since its current pause; an unanswered one waits for its person and is
---     not selected), with no direct Pause and no worker-loss expiry marker
---     for its execution. Under no Pause it gets the marker and is stopped
---     with the existing worker-loss outcome (the marker also ends the
---     selection when the stop's own recheck declines); while
+--     (recovering, waiting for capacity without a live subscription capacity
+--     waiter, whose own capacity transaction resumes it, or requiring action
+--     with an answer since its current pause; an unanswered one waits for
+--     its person and is not selected), with no direct Pause and no
+--     worker-loss expiry marker for its execution. Under no Pause it is
+--     stopped with the existing worker-loss outcome; a stop that declines
+--     only because the attempt still owes a writer records the marker in
+--     its own transaction, and a stop that fails is retried next lap; while
 --     its attempt still owes its quiescence receipt, or while an ancestor's
 --     or the workspace's Pause holds it, it gets the expiry marker instead
 --     (both releases' claims stop a marked recovering turn instead of running
@@ -145,9 +147,10 @@ CREATE FUNCTION opengeni_private.session_work_cutover_v1() RETURNS timestamp wit
 
       -- The current release's one-time settlement selection, over quiet
       -- sessions: those stranded before the cutover whose current turn would
-      -- run again (recovering, waiting for capacity, or requiring action with
-      -- an answer; no direct Pause; no worker-loss expiry marker for its
-      -- execution yet), and any with a schedule fire from before the
+      -- run again (recovering, waiting for capacity with no live capacity
+      -- waiter, or requiring action with an answer; no direct Pause; no
+      -- worker-loss expiry marker for its execution yet), and any with a
+      -- schedule fire from before the
       -- cutover, stranded or not, paused or not. The
       -- inventory returns it instead of its ordinary candidates only when its
       -- caller set opengeni.session_work_cutover_settlement for the
@@ -229,7 +232,13 @@ CREATE FUNCTION opengeni_private.session_work_cutover_v1() RETURNS timestamp wit
               SELECT 1 FROM %1$I.session_turns current_turn
               WHERE current_turn.workspace_id = session.workspace_id
                 AND current_turn.id = session.active_turn_id
-                AND (current_turn.status IN ('recovering', 'waiting_capacity')
+                AND (current_turn.status = 'recovering'
+                  -- A turn parked on a live subscription capacity waiter is
+                  -- resumed by that waiter's own capacity transaction.
+                  OR (current_turn.status = 'waiting_capacity' AND NOT EXISTS (
+                    SELECT 1 FROM %1$I.subscription_capacity_waiters waiter
+                    WHERE waiter.workspace_id = session.workspace_id
+                      AND waiter.session_id = session.id))
                   -- Answered since its current pause; an answer to an
                   -- earlier pause of the same turn does not count.
                   OR (current_turn.status = 'requires_action' AND EXISTS (

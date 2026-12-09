@@ -1840,16 +1840,18 @@ settles, so it empties after the first laps. The settlement:
   pending at the cutover only because a turn was still running is dropped the
   same way (one run of that schedule is skipped); during the rolling window a
   claim of the previous release delivers such a fire as before;
-- stops an active turn that is recovering or waiting for capacity, or one in
-  `requires_action` whose approval or human input was answered since its
-  current pause (an answer to an earlier pause of the same turn does not
-  count), with the existing worker-loss outcome (`stopStrandedBeforeCutover`,
-  ancestors first so a stopped parent is not woken by its child's result),
-  under no Pause, so the person sees it ended and can resume it. The
-  worker-loss expiry marker is set before the stop is handed over, so a stop
-  whose own recheck declines (a subscription capacity waiter keeps its durable
-  wait) still leaves the settlement selection. An approval still unanswered
-  waits for its person and is not selected;
+- stops an active turn that is recovering, waiting for capacity with no live
+  subscription capacity waiter (a live waiter's own capacity transaction
+  resumes its turn, so it is left to it), or in `requires_action` with its
+  approval or human input answered since its current pause (an answer to an
+  earlier pause of the same turn does not count), with the existing
+  worker-loss outcome (`stopStrandedBeforeCutover`, ancestors first so a
+  stopped parent is not woken by its child's result), under no Pause, so the
+  person sees it ended and can resume it. A stop that fails or is interrupted
+  records nothing and is retried on the next lap; one that declines only
+  because the attempt still owes a writer records the worker-loss expiry
+  marker in its own transaction. An approval still unanswered waits for its
+  person and is not selected;
 - when such a turn cannot be stopped yet, because its attempt still owes its
   quiescence receipt or an ancestor's or the workspace's Pause holds it, sets
   the existing worker-loss expiry marker (`workerLossResumeExpired` for its

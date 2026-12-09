@@ -1538,6 +1538,7 @@ import {
   reconcileSessionWorkWith,
   supersedeScheduledFiresBeforeCutover,
   workerLossResumeExpiredFromTurnMetadata,
+  WORKER_LOSS_RESUME_EXPIRED_METADATA_KEY,
   WORKER_LOST_STOPPED_ERROR,
   type ExpiredWorkerLoss,
   type SessionWorkReason,
@@ -92764,16 +92765,11 @@ async function settleSessionWorkBeforeAttemptClaim(
           )
             return { action: "stale", turnId: null, events: [] } as const;
           const cutoverAt = sql`${strandedBeforeCutover.cutoverAt.toISOString()}::timestamptz`;
-          const [proof] = await rawRows<{ safe: boolean }>(
+          const [proof] = await rawRows<{ settle: boolean; writers_open: boolean }>(
             tx as unknown as Database,
             sql`
             select ${strandedBeforeCutoverSql(workspaceId, session.id, cutoverAt)}
-            and not exists (
-              select 1 from session_turn_attempts attempt
-              where attempt.workspace_id = ${workspaceId} and attempt.session_id = ${session.id}
-                and attempt.id in ${sessionPendingWriterAttemptIdsSql({ workspaceId, sessionId: session.id })}
-                and ${sessionAttemptPendingWritersSql(sql`attempt`)}
-            ) and (${turn.status} <> 'requires_action' or exists (
+            and (${turn.status} <> 'requires_action' or exists (
               -- Answered since its current pause (pauseResponseTrigger's rule):
               -- an answer to an earlier pause of the same turn does not count.
               select 1 from session_events answer
@@ -92784,9 +92780,31 @@ async function settleSessionWorkBeforeAttemptClaim(
                   select paused.sequence from session_events paused
                   where paused.workspace_id = ${workspaceId} and paused.session_id = ${session.id}
                     and paused.id = ${turn.triggerEventId})
-            )) as safe`,
+            )) as settle,
+            exists (
+              select 1 from session_turn_attempts attempt
+              where attempt.workspace_id = ${workspaceId} and attempt.session_id = ${session.id}
+                and attempt.id in ${sessionPendingWriterAttemptIdsSql({ workspaceId, sessionId: session.id })}
+                and ${sessionAttemptPendingWritersSql(sql`attempt`)}
+            ) as writers_open`,
           );
-          if (!proof?.safe) return { action: "stale", turnId: null, events: [] } as const;
+          if (!proof?.settle) return { action: "stale", turnId: null, events: [] } as const;
+          if (proof.writers_open) {
+            // The attempt still owes a writer, so the turn cannot be stopped
+            // yet. Record the worker-loss expiry marker in this transaction
+            // instead: it ends the cutover settlement, and every release's
+            // claim stops a marked recovering turn rather than run it. A stop
+            // that fails or is interrupted writes nothing and is retried.
+            await tx.execute(sql`
+              update session_turns set
+                metadata = coalesce(metadata, '{}'::jsonb) || jsonb_build_object(
+                  ${WORKER_LOSS_RESUME_EXPIRED_METADATA_KEY}::text,
+                  jsonb_build_object('executionGeneration', execution_generation)),
+                version = version + 1, updated_at = now()
+              where workspace_id = ${workspaceId} and session_id = ${session.id}
+                and id = ${turn.id} and execution_generation = ${turn.executionGeneration}`);
+            return { action: "stale", turnId: null, events: [] } as const;
+          }
         }
         const now = new Date();
         let sequence = session.lastSequence;

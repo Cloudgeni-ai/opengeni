@@ -364,14 +364,19 @@ async function reconcileCandidate(
       const temporalWorkflowId = session.temporalWorkflowId ?? `session-${session.id}`;
       if (stranded) {
         // The current turn would run again and the cutover has not settled
-        // this execution of it yet.
+        // this execution of it yet. A turn parked on a live subscription
+        // capacity waiter is not stranded: that waiter's own capacity
+        // transaction resumes it (as `sessionHasWork` leaves it to), so the
+        // cutover neither stops nor marks it.
         const wouldRun =
           turn !== null &&
           turn !== undefined &&
           (turn.status === "recovering" ||
             turn.status === "waiting_capacity" ||
             turn.status === "requires_action") &&
-          workerLossResumeExpiredFromTurnMetadata(turn.metadata) !== turn.executionGeneration;
+          workerLossResumeExpiredFromTurnMetadata(turn.metadata) !== turn.executionGeneration &&
+          (turn.status !== "waiting_capacity" ||
+            !(await hasCapacityWaiter(tx as unknown as Database, candidate)));
         const control = await evaluateSessionControl(
           tx as unknown as Database,
           candidate.workspaceId,
@@ -414,11 +419,10 @@ async function reconcileCandidate(
           }
           // Stop it, so the person sees it ended and continues it themselves.
           if (reason !== "control_settlement") {
-            // The marker ends the settlement even when the stop's own
-            // recheck declines (a subscription capacity waiter, a pending
-            // writer the peek does not report): such a turn keeps its durable
-            // wait, and the claim never runs a marked recovering turn.
-            await markWorkerLossResumeExpired(tx as unknown as Database, candidate, turn);
+            // No marker here: a stop that fails or is interrupted leaves the
+            // turn selected for the next lap. The stop writes the marker in
+            // its own transaction when it declines only for a writer the
+            // attempt still owes.
             outcome.stop = {
               kind: "stranded_before_cutover",
               stranded: {
@@ -572,6 +576,21 @@ async function markWorkerLossResumeExpired(
         eq(schema.sessionTurns.id, turn.id),
       ),
     );
+}
+
+/** Whether the session's turn is parked on a subscription capacity waiter,
+ * which its own capacity transaction resumes. */
+async function hasCapacityWaiter(tx: Database, candidate: Candidate): Promise<boolean> {
+  const [row] = await rawRows<{ waiting: boolean }>(
+    tx,
+    sql`
+    select exists (
+      select 1 from subscription_capacity_waiters waiter
+      where waiter.workspace_id = ${candidate.workspaceId}
+        and waiter.session_id = ${candidate.sessionId}
+    ) as waiting`,
+  );
+  return row?.waiting === true;
 }
 
 /**

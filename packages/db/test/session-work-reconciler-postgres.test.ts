@@ -1033,25 +1033,109 @@ describe("session-work reconciler", () => {
     expect(await expiryMarker(sessionId)).toBeNull();
   });
 
-  test("a stranded turn whose stop is declined still leaves the settlement selection", async () => {
-    const declined = await idleRecovery();
-    await strandBeforeCutover(declined.sessionId);
-    expect(await selectedForSettlement(declined.sessionId)).toBe(true);
-    // The stop's own recheck declines it (as for a subscription capacity
-    // waiter): the marker still ends the settlement.
+  test("a stop that fails leaves the stranded turn selected, and the next lap stops it", async () => {
+    const failing = await idleRecovery();
+    await strandBeforeCutover(failing.sessionId);
+    expect(await selectedForSettlement(failing.sessionId)).toBe(true);
+    // The stop's own transaction hits a lock timeout (or its worker exits).
     const lap = await reconcileSessionWorkWith(
       sessionHasWork,
       client.db,
       100,
       null,
       undefined,
-      async () => false,
+      async () => {
+        throw Object.assign(new Error("canceling statement due to lock timeout"), {
+          code: "55P03",
+        });
+      },
     );
     expect(lap.failed).toBe(0);
-    const marked = await expiryMarker(declined.sessionId);
+    // Nothing recorded it as settled: the next lap retries the stop.
+    expect(await expiryMarker(failing.sessionId)).toBeNull();
+    expect(await selectedForSettlement(failing.sessionId)).toBe(true);
+    await repairAll();
+    await stoppedAsWorkerLost(failing.sessionId);
+    expect(await selectedForSettlement(failing.sessionId)).toBe(false);
+  });
+
+  test("a stop declined for a writer its attempt still owes records the marker in that transaction", async () => {
+    const owing = await idleRecovery();
+    // A sandbox request of the attempt is still unsettled.
+    await shared.admin.begin(async (tx) => {
+      await tx`set local session_replication_role = replica`;
+      await tx`insert into sandbox_workspace_mutation_admissions (
+          id, account_id, workspace_id, lease_id, sandbox_group_id, session_id, actor_kind,
+          actor_id, turn_id, attempt_id, execution_generation, holder_kind, holder_id, lease_epoch,
+          provider_backend, provider_instance_id, route_kind, route_epoch, workspace_generation,
+          operation)
+        select gen_random_uuid(), attempt.account_id, attempt.workspace_id, gen_random_uuid(),
+          gen_random_uuid(), attempt.session_id, 'turn', attempt.id, attempt.turn_id, attempt.id,
+          attempt.execution_generation, 'turn', 'turn:' || attempt.turn_id, 0, 'local',
+          'test-instance', 'active', 0, 1, 'terminalExec'
+        from session_turn_attempts attempt where attempt.id = ${owing.attemptId}`;
+    });
+    await strandBeforeCutover(owing.sessionId);
+    const [turn] = await shared.admin<{ id: string; generation: number }[]>`
+      select turn.id::text, turn.execution_generation::int as generation
+      from sessions session join session_turns turn on turn.id = session.active_turn_id
+      where session.id = ${owing.sessionId}`;
+    expect(
+      await stopStrandedBeforeCutover(client.db, {
+        accountId: owing.accountId,
+        workspaceId: owing.workspaceId,
+        sessionId: owing.sessionId,
+        workflowId: `session-${owing.sessionId}`,
+        turnId: turn!.id,
+        executionGeneration: turn!.generation,
+        cutoverAt: await cutover(),
+        parentSessionId: null,
+      }),
+    ).toBe(false);
+    // Not stopped while the writer is open, but settled for the cutover: the
+    // claim stops the marked recovering turn instead of running it.
+    expect(await statusOf(owing.sessionId)).toMatchObject({ turn_status: "recovering" });
+    const marked = await expiryMarker(owing.sessionId);
     expect(marked?.marker).toEqual({ executionGeneration: marked!.generation });
-    expect(await selectedForSettlement(declined.sessionId)).toBe(false);
-    expect((await wakeOf(declined.sessionId)).pending).toBe(false);
+    expect(await selectedForSettlement(owing.sessionId)).toBe(false);
+  });
+
+  test("a turn parked on a live capacity waiter is left to its waiter, and runs when capacity frees", async () => {
+    const parked = await idleRecovery();
+    await shared.admin.begin(async (tx) => {
+      await tx`set local session_replication_role = replica`;
+      await tx`update session_turns turn set status = 'waiting_capacity'
+        from sessions session
+        where session.id = ${parked.sessionId} and turn.id = session.active_turn_id`;
+      await tx`update sessions set status = 'waiting_capacity' where id = ${parked.sessionId}`;
+      await tx`insert into subscription_capacity_waiters (
+          account_id, workspace_id, session_id, turn_id, provider, wait_reason,
+          blocked_turn_generation, updated_at)
+        select session.account_id, session.workspace_id, session.id, turn.id, 'codex',
+          'no_eligible_capacity', turn.execution_generation, now()
+        from sessions session join session_turns turn on turn.id = session.active_turn_id
+        where session.id = ${parked.sessionId}`;
+    });
+    await strandBeforeCutover(parked.sessionId);
+    expect(await selectedForSettlement(parked.sessionId)).toBe(false);
+    await repairAll();
+    // Its waiter's own capacity transaction resumes it: no stop, no marker.
+    expect(await expiryMarker(parked.sessionId)).toBeNull();
+    expect(await statusOf(parked.sessionId)).toEqual({
+      session_status: "waiting_capacity",
+      turn_status: "waiting_capacity",
+    });
+    // Capacity frees: the waiter's transaction moves the turn back to
+    // recovering (same execution generation) and wakes it; it then runs.
+    await shared.admin.begin(async (tx) => {
+      await tx`set local session_replication_role = replica`;
+      await tx`delete from subscription_capacity_waiters where session_id = ${parked.sessionId}`;
+      await tx`update session_turns turn set status = 'recovering'
+        from sessions session
+        where session.id = ${parked.sessionId} and turn.id = session.active_turn_id`;
+      await tx`update sessions set status = 'recovering' where id = ${parked.sessionId}`;
+    });
+    expect((await claimNext(parked)).action).toBe("claimed");
   });
 
   test("a directly paused recovery with an old schedule fire keeps its turn for Resume", async () => {
@@ -1252,6 +1336,12 @@ describe("session-work reconciler", () => {
       from sessions session join session_turns turn on turn.id = session.active_turn_id
       where session.id = ${sessionId}`;
     return turn!.marker === null ? null : turn!;
+  }
+
+  async function cutover(): Promise<Date> {
+    const [row] = await shared.admin<{ at: Date }[]>`
+      select opengeni_private.session_work_cutover_v1() as at`;
+    return new Date(row!.at);
   }
 
   test("a paused recovery stranded before the cutover is woken only to settle its missing receipt", async () => {
