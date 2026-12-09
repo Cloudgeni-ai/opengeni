@@ -10636,16 +10636,21 @@ export const sessionEvents = pgTable(
       .where(
         sql`${table.type} not in ('agent.message.delta', 'agent.reasoning.delta', 'sandbox.command.output.delta', 'terminal.pty.output.delta')`,
       ),
-    // Conversation-first pages (migration 1944). A long agent run is almost
-    // all step rows, and the session's sequence index holds them too, so a
-    // backward conversation page fetched the heap row of every step it
-    // skipped. This index holds only the rows such a page returns (presented
-    // calls come from the tool-name index), so a page costs what it returns.
+    // Conversation-first pages (migration 1945, replacing 1944's index). A
+    // long agent run is almost all step rows, and the session's sequence
+    // index holds them too, so a backward conversation page fetched the heap
+    // row of every step it skipped. This index holds only the rows such a page
+    // returns (presented calls come from the tool-name index), so a page costs
+    // what it returns.
     // Its literal list equals SESSION_EVENT_CONVERSATION_PAGE_INDEX_EXCLUDED_TYPES.
-    conversationPage: index("session_events_conversation_page_idx")
+    // The predicate compares under COLLATE "C" so that only a query spelling
+    // it the same way can use the index. A plain `type = 'turn.started'`
+    // implies `type not in (<steps>)`, and the planner could then walk this
+    // index by sequence, filtering type, instead of seeking the type index.
+    conversationPage: index("session_events_conversation_page_v2_idx")
       .on(table.workspaceId, table.sessionId, table.sequence)
       .where(
-        sql`${table.type} not in ('agent.toolCall.created', 'agent.toolCall.output', 'agent.reasoning.delta', 'sandbox.command.output.delta', 'terminal.pty.output.delta', 'agent.model.request', 'agent.model.usage')`,
+        sql`(${table.type} collate "C") not in ('agent.toolCall.created', 'agent.toolCall.output', 'agent.reasoning.delta', 'sandbox.command.output.delta', 'terminal.pty.output.delta', 'agent.model.request', 'agent.model.usage')`,
       ),
     duplicateOfEvent: index("session_events_duplicate_of_event_idx").on(table.duplicateOfEventId),
     typeBytes: check(
