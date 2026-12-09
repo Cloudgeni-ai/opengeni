@@ -511,6 +511,20 @@ NATS and workspace-control fanout plus the immediate Temporal wake attempt are
 scheduled only after commit and are not response-holding; durable event replay
 and the wake outbox recover their failures.
 
+Turn creation goes through one writer that requires the resolved source and
+frozen initiator and account authority. The caller still authenticates the
+specific trigger; neither replay nor recovery fills in authority from whoever
+currently controls the session. The database checks attribution shape without
+inventing authority for historical unattributed turns.
+
+The control worker reconciles missing workflow wakes separately from dispatch.
+It inventories only identifiers for durable work, then rechecks each candidate
+under its normal workspace and session fences with the workflow's admission
+rules. An already outstanding wake is never duplicated. Deferred notices,
+paused branches, and work still held by a live attempt do not start an idle
+workflow. The same interrupted-attempt grace period and writer proof apply
+before recovery resumes an existing logical turn.
+
 One narrow Send exception prevents a conversational answer from getting stuck
 behind a wait that has no live attempt. When the active, unpaused branch is in
 `requires_action` or `waiting_capacity` (a turn parked on a used-up

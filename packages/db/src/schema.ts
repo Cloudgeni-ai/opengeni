@@ -5871,6 +5871,9 @@ export const sessions = pgTable(
       table.updatedAt.desc(),
       table.id.desc(),
     ),
+    waitOrCompactionWork: index("sessions_wait_or_compaction_work_idx")
+      .on(table.workspaceId, table.id)
+      .where(sql`${table.compactRequested} or ${table.inputWaitUntil} is not null`),
     ownerOrganizationMembership: foreignKey({
       name: "sessions_owner_organization_membership_fk",
       columns: [table.ownerOrganizationMembershipId, table.accountId],
@@ -8364,6 +8367,14 @@ export const sessionTurns = pgTable(
       table.workspaceId,
       table.id,
     ),
+    creationAttribution: check(
+      "session_turns_creation_attribution_chk",
+      sql`${table.source} is not null
+        and ${table.source} in ('user', 'scheduled_task', 'api', 'goal', 'system', 'compaction')
+        and ${table.initiatorKind} is not null and ${table.initiatorKind} in ('subject', 'service')
+        and ${table.initiatorSubjectId} is not null and btrim(${table.initiatorSubjectId}) <> ''
+        and ${table.initiatorContext} is not null and jsonb_typeof(${table.initiatorContext}) = 'object'`,
+    ),
     queue: index("session_turns_workspace_queue_idx").on(
       table.workspaceId,
       table.sessionId,
@@ -10217,6 +10228,11 @@ export const sessionGoals = pgTable(
       table.sessionId,
     ),
     status: index("session_goals_workspace_status_idx").on(table.workspaceId, table.status),
+    armedWork: index("session_goals_armed_work_idx")
+      .on(table.workspaceId, table.sessionId)
+      .where(
+        sql`${table.status} = 'active' and ${table.continuationWakeRevision} > ${table.continuationObservedRevision}`,
+      ),
     continuationRevisionValid: check(
       "session_goals_continuation_revision_check",
       sql`${table.continuationWakeRevision} >= 0 and ${table.continuationObservedRevision} >= 0 and ${table.continuationObservedRevision} <= ${table.continuationWakeRevision} and ${table.continuationWakeRevision} <= 9007199254740991 and ${table.continuationObservedRevision} <= 9007199254740991`,

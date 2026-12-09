@@ -262,6 +262,44 @@ async function pauseTarget(ctx: Awaited<ReturnType<typeof fixture>>, sessionId: 
     where workspace_id = ${ctx.grant.workspaceId!}`;
 }
 
+test("reaper finds an armed goal with nothing yet enqueued without materializing a turn", async () => {
+  const ctx = await fixture();
+  const before = await wakeRow(ctx.parent.id);
+  await shared.admin`insert into session_goals
+    (account_id, workspace_id, session_id, text, status, continuation_wake_revision)
+    values (${ctx.grant.accountId}, ${ctx.grant.workspaceId!}, ${ctx.parent.id}, 'armed', 'active', 1)`;
+  const svc = services([]);
+  await repairMissedSessionWorkflowWakes(svc);
+  await repairMissedSessionWorkflowWakes(svc);
+  expect(await wakeRow(ctx.parent.id)).toEqual({
+    wake_revision: before.wake_revision + 1,
+    delivered_revision: before.delivered_revision,
+  });
+  expect(
+    await shared.admin`select continuation_observed_revision::int as seen
+    from session_goals where session_id = ${ctx.parent.id}`,
+  ).toEqual([{ seen: 0 }]);
+});
+
+test("reaper restores a lost goal backoff wake at the original deadline", async () => {
+  const ctx = await fixture();
+  const [scheduled] = await shared.admin.begin(async (tx) => {
+    await tx`insert into session_goals (account_id, workspace_id, session_id, text, status, continuation_wake_revision)
+      values (${ctx.grant.accountId}, ${ctx.grant.workspaceId!}, ${ctx.parent.id}, 'armed', 'active', 1)`;
+    return tx`update session_workflow_wake_outbox set reason = 'goal_idle_backoff',
+      next_attempt_at = now() + interval '1 hour' where session_id = ${ctx.parent.id}
+      returning next_attempt_at, wake_revision::int`;
+  });
+  await repairMissedSessionWorkflowWakes(services([]));
+  const [repaired] = await shared.admin`select reason, next_attempt_at, wake_revision::int
+    from session_workflow_wake_outbox where session_id = ${ctx.parent.id}`;
+  expect(repaired).toEqual({
+    reason: "goal_idle_backoff",
+    next_attempt_at: scheduled!.next_attempt_at,
+    wake_revision: scheduled!.wake_revision + 1,
+  });
+});
+
 test("reaper discovers an authentic no-goal child result behind a fully ACKed ended-wait wake", async () => {
   const ctx = await fixture();
   const updateId = await pendingResult(ctx);
@@ -320,6 +358,37 @@ test("coalesces multiple already-pending child results into one repair revision"
   await reconcilePendingSessionWorkflowWakes(services(signals), 1000);
   expect(signals.filter((wake) => wake.sessionId === ctx.parent.id)).toHaveLength(1);
   expect((await wakeRow(ctx.parent.id)).wake_revision).toBe(before.wake_revision + 1);
+});
+
+test("re-arms a missing wake for a runnable prompt without inventing another turn", async () => {
+  const { child, grant } = await fixture();
+  const { turn } = await initializeSessionStartAtomically(client.db, {
+    accountId: grant.accountId,
+    workspaceId: grant.workspaceId!,
+    sessionId: child.id,
+    reasoningEffortFallback: "low",
+    createdEventPayload: {},
+  });
+  await shared.admin`update session_workflow_wake_outbox
+    set delivered_revision = wake_revision where session_id = ${child.id}`;
+  const before = await wakeRow(child.id);
+
+  const svc = services([]);
+  await repairMissedSessionWorkflowWakes(svc);
+  await repairMissedSessionWorkflowWakes(svc);
+  expect(await wakeRow(child.id)).toEqual({
+    wake_revision: before.wake_revision + 1,
+    delivered_revision: before.delivered_revision,
+  });
+  const claimed = await claimSessionWorkForAttempt(client.db, grant.workspaceId!, {
+    sessionId: child.id,
+    workflowId: `session-${child.id}`,
+    workflowRunId: crypto.randomUUID(),
+    attemptId: crypto.randomUUID(),
+    dispatchId: crypto.randomUUID(),
+    trigger: { kind: "next" },
+  });
+  expect(claimed).toMatchObject({ action: "claimed", turn: { id: turn.id } });
 });
 
 for (const scenario of [
@@ -429,7 +498,6 @@ test("a child result newer than a compaction failure still repairs the parent wa
 test("content-free discovery inherits only the existing wake dispatcher owner and runtime ACL", async () => {
   const [posture] = await shared.admin`
     select repair.proowner = wake.proowner as same_owner, repair.prosecdef as definer,
-      -- 1671 adds plan reuse settings; search_path stays pinned.
       repair.proconfig = array['search_path=pg_catalog, pg_temp', 'plan_cache_mode=force_generic_plan',
         'join_collapse_limit=1']::text[] as safe_path,
       has_function_privilege('opengeni_app', repair.oid, 'EXECUTE') as app_execute,

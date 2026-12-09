@@ -410,6 +410,7 @@ describe("internal maintenance jobs", () => {
 
   test("blocked recovery discovery cannot block the committed-wake cadence", async () => {
     const blocked = deferred<never[]>();
+    const discoveryStarted = deferred<void>();
     const queries: string[] = [];
     const signals: unknown[] = [];
     const db = {
@@ -417,19 +418,21 @@ describe("internal maintenance jobs", () => {
         const text = new PgDialect().sqlToQuery(query).sql;
         queries.push(text);
         if (text.includes("list_pending_child_terminal_wake_repairs_v1")) {
+          discoveryStarted.resolve();
           return await blocked.promise;
         }
         if (text.includes("session_workflow_wakes_due_v1")) return [{ due: true }];
         return [];
       },
-    } as never;
+      transaction: async (run: (tx: typeof db) => Promise<unknown>) => await run(db),
+    };
     const obs = observability();
     const cadences = startMaintenanceCadences({
       autoStart: false,
       observability: obs,
       cadences: await internalMaintenanceCadences({
         settings,
-        db,
+        db: db as never,
         observability: obs,
         jobs: ["session-workflow-wake-dispatcher", "session-workflow-wake-maintenance"],
         workflow: {
@@ -442,6 +445,7 @@ describe("internal maintenance jobs", () => {
     });
     const maintenance = cadences.tick("session-workflow-wake-maintenance");
     try {
+      await discoveryStarted.promise;
       expect(await cadences.tick("session-workflow-wake-dispatcher")).toBe("started");
       expect(signals).toHaveLength(1);
       expect(queries.some((q) => q.includes("list_pending_child_terminal_wake_repairs_v1"))).toBe(

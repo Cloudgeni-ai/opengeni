@@ -12,13 +12,7 @@ test("each failed quiescence repair row logs its error class and SQLSTATE only",
     { db: {} as Database, observability: observability as never, settings: {} as never },
     100,
     {
-      repairPendingChildTerminalResultWakes: async () => ({
-        examined: 0,
-        registered: 0,
-        failed: 0,
-        cursor: null,
-      }),
-      repairMissingQuiescenceReceiptWakes: async () => ({
+      reconcileMissingSessionWorkWakes: async () => ({
         examined: 3,
         registered: 1,
         stopped: 0,
@@ -33,15 +27,15 @@ test("each failed quiescence repair row logs its error class and SQLSTATE only",
   );
   expect(logs).toEqual([
     {
-      message: "Missing quiescence-receipt wake repair failed",
+      message: "Missing session work wake reconciliation failed",
       attributes: { examined: 3, registered: 1, failed: 2 },
     },
     {
-      message: "Missing quiescence-receipt wake repair row failed",
+      message: "Missing session work wake reconciliation row failed",
       attributes: { errorName: "DrizzleQueryError", sqlState: "40P01", sqlStateClass: "40" },
     },
     {
-      message: "Missing quiescence-receipt wake repair row failed",
+      message: "Missing session work wake reconciliation row failed",
       attributes: { errorName: "TypeError", sqlState: null, sqlStateClass: null },
     },
   ]);

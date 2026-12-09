@@ -1285,6 +1285,10 @@ import { anyOf } from "./sql-arrays";
 import { unionAll, type PgTransactionConfig } from "drizzle-orm/pg-core";
 import { getLiveSessionAttemptTurn } from "./live-session-attempt";
 import {
+  insertSessionTurnInTransaction,
+  SessionTurnCompatibilityReceiptError,
+} from "./session-turn-creation";
+import {
   contextForCausalTurn,
   contextWithFrozenCredentialRestrictions,
   creatorColumns,
@@ -1491,7 +1495,7 @@ import {
 
 export { sql as dbSql } from "drizzle-orm";
 export * from "./child-lifecycle-notices";
-export * from "./child-terminal-wake-repair";
+import { hasAcceptedChildTerminalWakeInput } from "./child-terminal-wake-repair";
 export type {
   QuiescenceReceiptWakeRepairCursor,
   QuiescenceReceiptWakeRepairFailure,
@@ -1505,11 +1509,14 @@ export {
   workerLossResumeWindowMs,
 } from "./quiescence-receipt-wake-repair";
 import {
+  classifyQuiescenceReceiptWakeRepairFailure,
+  repairSessionRecoveryWakeCandidate,
   repairMissingQuiescenceReceiptWakesWith,
   workerLossResumeExpiredFromTurnMetadata,
   WORKER_LOST_STOPPED_ERROR,
   type ExpiredWorkerLoss,
   type QuiescenceReceiptWakeRepairCursor,
+  type SessionWakeRepairCandidate,
 } from "./quiescence-receipt-wake-repair";
 export * from "./maintenance-work-probes";
 export { configureCodeSearchDeploymentPolicy } from "./code-search-policy";
@@ -83601,66 +83608,50 @@ export async function initializeSessionStartAtomically(
                         creatorHumanSubjectId ?? onlyMeMeetingSummaryOwner(session),
                     },
                   );
-          [turn] = await tx
-            .insert(schema.sessionTurns)
-            .values(
-              withLosslessContentWriteVersion(
-                {
-                  accountId: session.accountId,
-                  workspaceId: input.workspaceId,
-                  sessionId: session.id,
-                  triggerEventId: userEvent.id,
-                  temporalWorkflowId,
-                  status: "queued",
-                  source: "user",
-                  surface: input.surface ?? null,
-                  billingOrigin: input.billingOrigin ?? null,
-                  promptRouting: runnable ? "accepted_for_execution" : "queued_for_execution",
-                  position: queueTailPosition,
-                  prompt: canonicalInitialMessage,
-                  modelContext: session.initialModelContext ?? null,
-                  resources: session.resources,
-                  tools: session.tools,
-                  toolsProvided: session.toolPolicy?.mode === "explicit",
-                  model: session.model,
-                  reasoningEffort: session.reasoningEffort,
-                  latencyMode: input.turnExecutionPolicy?.latencyMode ?? session.latencyMode,
-                  sandboxBackend: session.sandboxBackend,
-                  sandboxOs: session.sandboxOs,
-                  metadata: input.turnExecutionPolicy
-                    ? metadataWithTurnExecutionPolicyV1(
-                        initialTurnMetadata(input),
-                        input.turnExecutionPolicy,
-                      )
-                    : initialTurnMetadata(input),
-                  lineage: {},
-                  ...initiatorColumns(creator),
-                  initiatingHumanSubjectId: initialTurnInitiatingHumanSubjectId,
-                  personalConnectionDelegations: initialPersonalConnectionDelegations,
-                  mcpAccountBindings: parseAcceptedMcpAccountBindings(
-                    session.initialMcpAccountBindings,
-                  ),
-                  connectionAccountIntent: parseConnectionAccountIntent(
-                    session.initialConnectionAccountIntent,
-                  ),
-                  xaiProviderAccountAuthoritySnapshot:
-                    session.initialXaiProviderAccountAuthoritySnapshot,
-                  claudeProviderAccountAuthoritySnapshot:
-                    session.initialClaudeProviderAccountAuthoritySnapshot,
-                  subscriptionAuthority: initialSubscriptionAuthority,
-                  createdAt: acceptedAt,
-                  updatedAt: acceptedAt,
-                },
-                "prompt",
-                "promptCodecVersion",
-              ),
-            )
-            .returning();
-          if (!turn) throw new Error("Failed to create initial session turn");
+          turn = await insertSessionTurnInTransaction(tx, {
+            accountId: session.accountId,
+            workspaceId: input.workspaceId,
+            sessionId: session.id,
+            triggerEventId: userEvent.id,
+            temporalWorkflowId,
+            status: "queued",
+            source: "user",
+            surface: input.surface ?? null,
+            billingOrigin: input.billingOrigin ?? null,
+            promptRouting: runnable ? "accepted_for_execution" : "queued_for_execution",
+            position: queueTailPosition,
+            prompt: canonicalInitialMessage,
+            modelContext: session.initialModelContext ?? null,
+            resources: session.resources,
+            tools: session.tools,
+            toolsProvided: session.toolPolicy?.mode === "explicit",
+            model: session.model,
+            reasoningEffort: session.reasoningEffort,
+            latencyMode: input.turnExecutionPolicy?.latencyMode ?? session.latencyMode,
+            sandboxBackend: session.sandboxBackend,
+            sandboxOs: session.sandboxOs,
+            metadata: input.turnExecutionPolicy
+              ? metadataWithTurnExecutionPolicyV1(
+                  initialTurnMetadata(input),
+                  input.turnExecutionPolicy,
+                )
+              : initialTurnMetadata(input),
+            lineage: {},
+            initiator: creator,
+            initiatingHumanSubjectId: initialTurnInitiatingHumanSubjectId,
+            personalConnectionDelegations: initialPersonalConnectionDelegations,
+            mcpAccountBindings: parseAcceptedMcpAccountBindings(session.initialMcpAccountBindings),
+            connectionAccountIntent: parseConnectionAccountIntent(
+              session.initialConnectionAccountIntent,
+            ),
+            xaiProviderAccountAuthoritySnapshot: session.initialXaiProviderAccountAuthoritySnapshot,
+            claudeProviderAccountAuthoritySnapshot:
+              session.initialClaudeProviderAccountAuthoritySnapshot,
+            subscriptionAuthority: initialSubscriptionAuthority,
+            createdAt: acceptedAt,
+            updatedAt: acceptedAt,
+          });
           insertedTurn = true;
-          await copySubscriptionAuthorityCompatInTransaction(tx as unknown as Database, [
-            { kind: "session_turn", workspaceId: input.workspaceId, id: turn.id },
-          ]);
         }
         await lockSessionEventWriteRows(tx as unknown as Database, {
           rowProjection: "event",
@@ -83949,71 +83940,57 @@ export async function enqueueSessionTurn(
                 input.workspaceId,
               )
             : null;
-        const [row] = await tx
-          .insert(schema.sessionTurns)
-          .values(
-            withLosslessContentWriteVersion(
-              {
-                accountId: input.accountId,
-                workspaceId: input.workspaceId,
-                sessionId: input.sessionId,
-                triggerEventId: input.triggerEventId,
-                temporalWorkflowId: input.temporalWorkflowId,
-                status: "queued",
-                source: input.source,
-                surface: input.surface ?? null,
-                billingOrigin: input.billingOrigin ?? null,
-                promptRouting: "queued_for_execution",
-                position,
-                prompt: input.prompt,
-                modelContext: input.modelContext ?? null,
-                resources: input.resources,
-                tools: input.tools,
-                toolsProvided: input.toolsProvided ?? false,
-                model: input.model,
-                reasoningEffort: input.reasoningEffort,
-                latencyMode: input.latencyMode ?? "standard",
-                sandboxBackend: input.sandboxBackend,
-                sandboxOs: input.sandboxOs ?? null,
-                metadata: input.metadata,
-                lineage: input.lineage ?? {},
-                ...initiatorColumns({
-                  initiator: input.initiator,
-                  context: input.initiatorContext ?? {},
-                }),
-                initiatingHumanSubjectId,
-                personalConnectionDelegations: input.personalConnectionDelegations ?? [],
-                mcpAccountBindings: parseAcceptedMcpAccountBindings(input.mcpAccountBindings),
-                xaiProviderAccountAuthoritySnapshot:
-                  input.xaiProviderAccountAuthoritySnapshot ?? sharedTurnPool!.xai,
-                claudeProviderAccountAuthoritySnapshot:
-                  input.claudeProviderAccountAuthoritySnapshot ?? sharedTurnPool!.claude,
-                // This exported low-level enqueue is also an acceptance boundary.
-                // Freeze the named human (or empty service authority) exactly once,
-                // just like the canonical prompt path; never leave postcutover NULL.
-                subscriptionAuthority: await coreSubscriptionAuthorityV2ForAcceptanceInTransaction(
-                  tx as unknown as Database,
-                  {
-                    accountId: input.accountId,
-                    workspaceId: input.workspaceId,
-                    sessionId: input.sessionId,
-                    acceptingSubjectId: initiatingHumanSubjectId,
-                  },
-                ),
-                createdAt: acceptedAt,
-                updatedAt: acceptedAt,
-              },
-              "prompt",
-              "promptCodecVersion",
-            ),
-          )
-          .returning();
-        if (!row) {
-          throw new Error("Failed to enqueue session turn");
-        }
-        await copySubscriptionAuthorityCompatInTransaction(tx as unknown as Database, [
-          { kind: "session_turn", workspaceId: input.workspaceId, id: row.id },
-        ]);
+        const row = await insertSessionTurnInTransaction(tx, {
+          accountId: input.accountId,
+          workspaceId: input.workspaceId,
+          sessionId: input.sessionId,
+          triggerEventId: input.triggerEventId,
+          temporalWorkflowId: input.temporalWorkflowId,
+          status: "queued",
+          source: input.source,
+          surface: input.surface ?? null,
+          billingOrigin: input.billingOrigin ?? null,
+          promptRouting: "queued_for_execution",
+          position,
+          prompt: input.prompt,
+          modelContext: input.modelContext ?? null,
+          resources: input.resources,
+          tools: input.tools,
+          toolsProvided: input.toolsProvided ?? false,
+          model: input.model,
+          reasoningEffort: input.reasoningEffort,
+          latencyMode: input.latencyMode ?? "standard",
+          sandboxBackend: input.sandboxBackend,
+          sandboxOs: input.sandboxOs ?? null,
+          metadata: input.metadata,
+          lineage: input.lineage ?? {},
+          initiator: {
+            initiator: input.initiator,
+            context: input.initiatorContext ?? {},
+          },
+          initiatingHumanSubjectId,
+          personalConnectionDelegations: input.personalConnectionDelegations ?? [],
+          mcpAccountBindings: parseAcceptedMcpAccountBindings(input.mcpAccountBindings),
+          connectionAccountIntent: null,
+          xaiProviderAccountAuthoritySnapshot:
+            input.xaiProviderAccountAuthoritySnapshot ?? sharedTurnPool!.xai,
+          claudeProviderAccountAuthoritySnapshot:
+            input.claudeProviderAccountAuthoritySnapshot ?? sharedTurnPool!.claude,
+          // This exported low-level enqueue is also an acceptance boundary.
+          // Freeze the named human (or empty service authority) exactly once,
+          // just like the canonical prompt path; never leave postcutover NULL.
+          subscriptionAuthority: await coreSubscriptionAuthorityV2ForAcceptanceInTransaction(
+            tx as unknown as Database,
+            {
+              accountId: input.accountId,
+              workspaceId: input.workspaceId,
+              sessionId: input.sessionId,
+              acceptingSubjectId: initiatingHumanSubjectId,
+            },
+          ),
+          createdAt: acceptedAt,
+          updatedAt: acceptedAt,
+        });
         await tx
           .update(schema.sessions)
           .set({
@@ -87672,82 +87649,78 @@ export async function claimSessionWorkForAttempt(
               bindings: McpConnectionAccountBinding[];
               metadata: Record<string, unknown>;
             };
-            const insertCompactionTurn = async (writer: typeof tx, accounts: CompactionAccounts) =>
-              await writer
-                .insert(schema.sessionTurns)
-                .values(
-                  withLosslessContentWriteVersion(
-                    {
-                      id: turnId,
-                      accountId: session.accountId,
-                      workspaceId,
-                      sessionId,
-                      triggerEventId,
-                      temporalWorkflowId: workflowId,
-                      status: "running",
-                      executionGeneration: 1,
-                      activeAttemptId: input.attemptId,
-                      source: "compaction",
-                      // Maintenance continues the session's work; keep the
-                      // surface of the turn it compacts after.
-                      surface: sessionTurnSurfaceOrNull(latestStarted?.surface),
-                      position: Number(position),
-                      prompt: "",
-                      resources: [],
-                      tools: [],
-                      model: effectivePolicy!.model,
-                      reasoningEffort: reasoningEffortForMetadata(
-                        { reasoningEffort: effectivePolicy!.reasoningEffort },
-                        session.reasoningEffort as ReasoningEffort,
-                      ),
-                      latencyMode: latencyModeForMetadata(
-                        { latencyMode: effectivePolicy!.latencyMode },
-                        session.latencyMode as LatencyMode,
-                      ),
-                      sandboxBackend: latestStarted?.sandboxBackend ?? session.sandboxBackend,
-                      sandboxOs: latestStarted?.sandboxOs ?? session.sandboxOs,
-                      metadata: metadataWithTurnDispatchAttempt(
-                        {
-                          executionKind: "context_compaction",
-                          ...accounts.metadata,
-                        },
-                        {
-                          id: input.dispatchId,
-                          generation: dispatchGeneration,
-                          triggerEventId,
-                        },
-                      ),
-                      ...initiatorColumns(compactionInitiator),
-                      initiatingHumanSubjectId: compactionInitiatingHumanSubjectId,
-                      personalConnectionDelegations: accounts.delegations,
-                      mcpAccountBindings: accounts.bindings,
-                      // Only a borrowable turn's intent is carried, so later
-                      // work continuing this compaction never resolves accounts
-                      // the compacted turn could not lend.
-                      connectionAccountIntent: compactionIntent,
-                      xaiProviderAccountAuthoritySnapshot:
-                        latestStarted?.xaiProviderAccountAuthoritySnapshot ??
-                        sharedCompactionPool!.xai,
-                      claudeProviderAccountAuthoritySnapshot:
-                        latestStarted?.claudeProviderAccountAuthoritySnapshot ??
-                        sharedCompactionPool!.claude,
-                      // The immutable v2 accepted authority of the turn this
-                      // compacts after (NULL without a Codex cutover, so the
-                      // legacy path is unchanged). A session with no started
-                      // turn has none: shared capacity only.
-                      subscriptionAuthority: latestStarted?.subscriptionAuthority ?? null,
-                      startedAt: now,
-                      createdAt: now,
-                      updatedAt: now,
-                    },
-                    "prompt",
-                    "promptCodecVersion",
+            const insertCompactionTurn = async (
+              writer: typeof tx,
+              accounts: CompactionAccounts,
+              distinguishCompatibilityReceiptError = false,
+            ) =>
+              await insertSessionTurnInTransaction(
+                writer,
+                {
+                  id: turnId,
+                  accountId: session.accountId,
+                  workspaceId,
+                  sessionId,
+                  triggerEventId,
+                  temporalWorkflowId: workflowId,
+                  status: "running",
+                  executionGeneration: 1,
+                  activeAttemptId: input.attemptId,
+                  source: "compaction",
+                  // Maintenance continues the session's work; keep the
+                  // surface of the turn it compacts after.
+                  surface: sessionTurnSurfaceOrNull(latestStarted?.surface),
+                  position: Number(position),
+                  prompt: "",
+                  resources: [],
+                  tools: [],
+                  model: effectivePolicy!.model,
+                  reasoningEffort: reasoningEffortForMetadata(
+                    { reasoningEffort: effectivePolicy!.reasoningEffort },
+                    session.reasoningEffort as ReasoningEffort,
                   ),
-                )
-                .returning();
-            let compactionTurn:
-              | Awaited<ReturnType<typeof insertCompactionTurn>>[number]
-              | undefined;
+                  latencyMode: latencyModeForMetadata(
+                    { latencyMode: effectivePolicy!.latencyMode },
+                    session.latencyMode as LatencyMode,
+                  ),
+                  sandboxBackend: latestStarted?.sandboxBackend ?? session.sandboxBackend,
+                  sandboxOs: latestStarted?.sandboxOs ?? session.sandboxOs,
+                  metadata: metadataWithTurnDispatchAttempt(
+                    {
+                      executionKind: "context_compaction",
+                      ...accounts.metadata,
+                    },
+                    {
+                      id: input.dispatchId,
+                      generation: dispatchGeneration,
+                      triggerEventId,
+                    },
+                  ),
+                  initiator: compactionInitiator,
+                  initiatingHumanSubjectId: compactionInitiatingHumanSubjectId,
+                  personalConnectionDelegations: accounts.delegations,
+                  mcpAccountBindings: accounts.bindings,
+                  // Only a borrowable turn's intent is carried, so later
+                  // work continuing this compaction never resolves accounts
+                  // the compacted turn could not lend.
+                  connectionAccountIntent: compactionIntent,
+                  xaiProviderAccountAuthoritySnapshot:
+                    latestStarted?.xaiProviderAccountAuthoritySnapshot ?? sharedCompactionPool!.xai,
+                  claudeProviderAccountAuthoritySnapshot:
+                    latestStarted?.claudeProviderAccountAuthoritySnapshot ??
+                    sharedCompactionPool!.claude,
+                  // The immutable v2 accepted authority of the turn this
+                  // compacts after (NULL without a Codex cutover, so the
+                  // legacy path is unchanged). A session with no started
+                  // turn has none: shared capacity only.
+                  subscriptionAuthority: latestStarted?.subscriptionAuthority ?? null,
+                  startedAt: now,
+                  createdAt: now,
+                  updatedAt: now,
+                },
+                { distinguishCompatibilityReceiptError },
+              );
+            let compactionTurn: Awaited<ReturnType<typeof insertCompactionTurn>> | undefined;
             if (
               compactionPersonalConnectionDelegations.length > 0 ||
               compactionMcpAccountBindings.length > 0
@@ -87756,7 +87729,7 @@ export async function claimSessionWorkForAttempt(
                 // Acceptance re-checks live authority in the turn's triggers.
                 // A refusal falls back to no accounts instead of failing the
                 // claim, so the pending request can still run.
-                [compactionTurn] = await tx.transaction(async (savepoint) => {
+                compactionTurn = await tx.transaction(async (savepoint) => {
                   if (compactionPersonalConnectionDelegations.length > 0) {
                     // Transaction-local: released with the savepoint, it stays
                     // set for the rest of the claim (as on the internal-update
@@ -87769,13 +87742,18 @@ export async function claimSessionWorkForAttempt(
                       )
                     `);
                   }
-                  return await insertCompactionTurn(savepoint as unknown as typeof tx, {
-                    delegations: compactionPersonalConnectionDelegations,
-                    bindings: compactionMcpAccountBindings,
-                    metadata: compactionConnectionAccountMetadata,
-                  });
+                  return await insertCompactionTurn(
+                    savepoint as unknown as typeof tx,
+                    {
+                      delegations: compactionPersonalConnectionDelegations,
+                      bindings: compactionMcpAccountBindings,
+                      metadata: compactionConnectionAccountMetadata,
+                    },
+                    true,
+                  );
                 });
               } catch (error) {
+                if (error instanceof SessionTurnCompatibilityReceiptError) throw error.cause;
                 compactionTurn = undefined;
                 compactionConnectionAccountMetadata = {
                   connectionAccountsUnresolved: unresolvedConnectionAccountsRecord(
@@ -87785,17 +87763,11 @@ export async function claimSessionWorkForAttempt(
                 };
               }
             }
-            compactionTurn ??= (
-              await insertCompactionTurn(tx, {
-                delegations: [],
-                bindings: [],
-                metadata: compactionConnectionAccountMetadata,
-              })
-            )[0];
-            if (!compactionTurn) throw new Error("Failed to create context compaction execution");
-            await copySubscriptionAuthorityCompatInTransaction(tx as unknown as Database, [
-              { kind: "session_turn", workspaceId, id: compactionTurn.id },
-            ]);
+            compactionTurn ??= await insertCompactionTurn(tx, {
+              delegations: [],
+              bindings: [],
+              metadata: compactionConnectionAccountMetadata,
+            });
             await registerAttempt(compactionTurn);
             const [requestedEvent] = await tx
               .insert(schema.sessionEvents)
@@ -88614,62 +88586,47 @@ export async function claimSessionWorkForAttempt(
             internalSubscriptionAuthority,
           );
           await tx.execute(sql`set local opengeni.session_inference_claim = '1'`);
-          const [internalTurn] = await tx
-            .insert(schema.sessionTurns)
-            .values(
-              withLosslessContentWriteVersion(
-                {
-                  id: turnId,
-                  accountId: session.accountId,
-                  workspaceId,
-                  sessionId,
-                  triggerEventId,
-                  temporalWorkflowId: workflowId,
-                  status: "running",
-                  executionGeneration: 1,
-                  activeAttemptId: input.attemptId,
-                  source: routingGoalUpdate ? "goal" : "system",
-                  surface: internalSurface,
-                  position: Number(position),
-                  prompt: "Process the delivered internal session updates.",
-                  resources: [],
-                  tools,
-                  model,
-                  reasoningEffort,
-                  latencyMode,
-                  sandboxBackend,
-                  sandboxOs,
-                  metadata: metadataWithTurnDispatchAttempt(acceptedInternalTurnMetadata, {
-                    id: input.dispatchId,
-                    generation: 1,
-                    triggerEventId,
-                  }),
-                  ...initiatorColumns(internalInitiator),
-                  initiatingHumanSubjectId,
-                  executionContextTurnId: receiverContext?.id ?? null,
-                  personalConnectionDelegations: acceptedPersonalConnectionDelegations,
-                  mcpAccountBindings: acceptedMcpAccountBindings,
-                  connectionAccountIntent:
-                    continuedConnectionAccountIntent ?? scheduledConnectionAccountIntent,
-                  scheduledTaskRunId,
-                  xaiProviderAccountAuthoritySnapshot: internalXaiAuthority.snapshot,
-                  claudeProviderAccountAuthoritySnapshot: internalClaudeAuthority.snapshot,
-                  subscriptionAuthority: internalSubscriptionAuthority,
-                  startedAt: now,
-                  createdAt: now,
-                  updatedAt: now,
-                },
-                "prompt",
-                "promptCodecVersion",
-              ),
-            )
-            .returning();
-          if (!internalTurn) throw new Error("Failed to create internal update inference");
-          // Its delivered updates already name this turn, so the copy
-          // resolves the delivery path's sources.
-          await copySubscriptionAuthorityCompatInTransaction(tx as unknown as Database, [
-            { kind: "session_turn", workspaceId, id: internalTurn.id },
-          ]);
+          const internalTurn = await insertSessionTurnInTransaction(tx, {
+            id: turnId,
+            accountId: session.accountId,
+            workspaceId,
+            sessionId,
+            triggerEventId,
+            temporalWorkflowId: workflowId,
+            status: "running",
+            executionGeneration: 1,
+            activeAttemptId: input.attemptId,
+            source: routingGoalUpdate ? "goal" : "system",
+            surface: internalSurface,
+            position: Number(position),
+            prompt: "Process the delivered internal session updates.",
+            resources: [],
+            tools,
+            model,
+            reasoningEffort,
+            latencyMode,
+            sandboxBackend,
+            sandboxOs,
+            metadata: metadataWithTurnDispatchAttempt(acceptedInternalTurnMetadata, {
+              id: input.dispatchId,
+              generation: 1,
+              triggerEventId,
+            }),
+            initiator: internalInitiator,
+            initiatingHumanSubjectId,
+            executionContextTurnId: receiverContext?.id ?? null,
+            personalConnectionDelegations: acceptedPersonalConnectionDelegations,
+            mcpAccountBindings: acceptedMcpAccountBindings,
+            connectionAccountIntent:
+              continuedConnectionAccountIntent ?? scheduledConnectionAccountIntent,
+            scheduledTaskRunId,
+            xaiProviderAccountAuthoritySnapshot: internalXaiAuthority.snapshot,
+            claudeProviderAccountAuthoritySnapshot: internalClaudeAuthority.snapshot,
+            subscriptionAuthority: internalSubscriptionAuthority,
+            startedAt: now,
+            createdAt: now,
+            updatedAt: now,
+          });
           const frozenGoalSnapshot = SessionGoalSnapshot.parse(internalTurn.goalSnapshot);
           let goalContinuationHistoryItem: Record<string, unknown> | undefined;
           if (routingGoalUpdate) {
@@ -90613,6 +90570,178 @@ export function repairMissingQuiescenceReceiptWakes(
   );
 }
 
+/** Work already admitted in PostgreSQL must not depend on a one-shot signal.
+ * Discovery yields identities, and may overinclude. The exact check runs with
+ * that session's ordinary admission locks and tenancy, not global authority. */
+export async function reconcileMissingSessionWorkWakes(
+  db: Database,
+  limit = 100,
+  after: QuiescenceReceiptWakeRepairCursor | null = null,
+  options: { workerProcessExitDeadlineMs?: number } = {},
+) {
+  const batchLimit = Math.max(1, Math.min(100, Math.floor(limit)));
+  const rows = await db.transaction(async (tx) => {
+    await tx.execute(sql`select set_config('opengeni.session_work_wake_inventory', '1', true)`);
+    return rawRows<{ account_id: string; workspace_id: string; session_id: string }>(
+      tx,
+      sql`
+    select * from opengeni_private.list_pending_child_terminal_wake_repairs_v1(
+      ${batchLimit}, ${after?.workspaceId ?? null}::uuid, ${after?.sessionId ?? null}::uuid)`,
+    );
+  });
+  const expiry =
+    options.workerProcessExitDeadlineMs === undefined
+      ? undefined
+      : {
+          processExitDeadlineMs: options.workerProcessExitDeadlineMs,
+          stop: stopExpiredWorkerLoss,
+        };
+  // A separate process exit check is not work discovery. It reuses the same
+  // admitted recovery's existing grace, expiry and writer proof.
+  function peekRecovery(scoped: Database, workspaceId: string, sessionId: string) {
+    return observeSessionWork(scoped, workspaceId, sessionId, false, undefined, {
+      requiresMachineWake: false,
+      goalOnly: false,
+    });
+  }
+  let registered = 0;
+  let stopped = 0;
+  const failures: ReturnType<typeof classifyQuiescenceReceiptWakeRepairFailure>[] = [];
+  for (const row of rows) {
+    const candidate = {
+      accountId: row.account_id,
+      workspaceId: row.workspace_id,
+      sessionId: row.session_id,
+    };
+    try {
+      const result = await reconcileMissingSessionWorkWake(db, candidate);
+      if (result === "registered") registered++;
+      if (result === "recovering") {
+        const recovery = await repairSessionRecoveryWakeCandidate(
+          db,
+          peekRecovery,
+          candidate,
+          expiry,
+        );
+        if (recovery.registered) registered++;
+        if (recovery.stop && (await stopExpiredWorkerLoss(db, recovery.stop))) stopped++;
+      }
+    } catch (error) {
+      const failure = classifyQuiescenceReceiptWakeRepairFailure(error);
+      if (failure.sqlState !== "55P03") failures.push(failure);
+    }
+  }
+  const last = rows.at(-1);
+  return {
+    examined: rows.length,
+    registered,
+    stopped,
+    failed: failures.length,
+    failures,
+    cursor:
+      rows.length === batchLimit && last
+        ? { workspaceId: last.workspace_id, sessionId: last.session_id }
+        : null,
+  };
+}
+
+async function reconcileMissingSessionWorkWake(
+  db: Database,
+  candidate: SessionWakeRepairCandidate,
+) {
+  return withSessionActivityRlsContext(db, candidate, async (tx) => {
+    await tx.execute(sql`select set_config('lock_timeout', '100ms', true)`);
+    const { workspaceId, sessionId } = candidate;
+    const {
+      sessions: [session],
+    } = await lockSessionEventWriteRows(tx, {
+      workspaceId,
+      controlLock: "share",
+      sessionIds: [sessionId],
+    });
+    if (
+      !session ||
+      session.accountId !== candidate.accountId ||
+      session.contentArchiveState !== null ||
+      session.importedArchiveImportId !== null ||
+      session.status === "cancelled" ||
+      session.status === "failed"
+    )
+      return "idle";
+    // Recovering turns additionally have a physical activity lease and may
+    // have an expired retry obligation. That discipline belongs to recovery,
+    // never to generic transport or admission.
+    if (session.activeTurnId) {
+      const [turn] = await tx
+        .select({ status: schema.sessionTurns.status })
+        .from(schema.sessionTurns)
+        .where(
+          and(
+            eq(schema.sessionTurns.workspaceId, workspaceId),
+            eq(schema.sessionTurns.sessionId, sessionId),
+            eq(schema.sessionTurns.id, session.activeTurnId),
+          ),
+        )
+        .limit(1);
+      if (turn?.status === "recovering") return "recovering";
+    }
+    const [wake] = await tx
+      .select({
+        revision: schema.sessionWorkflowWakeOutbox.wakeRevision,
+        delivered: schema.sessionWorkflowWakeOutbox.deliveredRevision,
+        reason: schema.sessionWorkflowWakeOutbox.reason,
+        nextAttemptAt: schema.sessionWorkflowWakeOutbox.nextAttemptAt,
+      })
+      .from(schema.sessionWorkflowWakeOutbox)
+      .where(
+        and(
+          eq(schema.sessionWorkflowWakeOutbox.workspaceId, workspaceId),
+          eq(schema.sessionWorkflowWakeOutbox.sessionId, sessionId),
+        ),
+      )
+      .for("update")
+      .limit(1);
+    if (wake && wake.revision > wake.delivered) return "idle";
+    const debt = { requiresMachineWake: false, goalOnly: false };
+    const work = await observeSessionWork(tx, workspaceId, sessionId, false, undefined, debt);
+    const control = work.kind === "interruption-pending" || work.kind === "cancellation-wait";
+    if (
+      !control &&
+      ((await sessionRealtimeIsActiveInTransaction(tx, workspaceId, sessionId)) ||
+        (work.kind !== "runnable" &&
+          work.kind !== "approval-pending" &&
+          !(work.kind === "input-wait" && work.disposition !== "held")))
+    )
+      return "idle";
+    const wakeInput = {
+      ...candidate,
+      temporalWorkflowId: session.temporalWorkflowId ?? `session-${sessionId}`,
+    };
+    if (debt.requiresMachineWake) {
+      await registerInternalUpdateWakeInTransaction(tx, wakeInput);
+      // The ordinary input producer reserves its queue the same way. Keep the
+      // wake pending until the workflow consumes the existing input.
+      await tx
+        .update(schema.sessions)
+        .set({ status: "queued", updatedAt: new Date() })
+        .where(eq(schema.sessions.id, sessionId));
+    } else if (debt.goalOnly && wake?.reason === GOAL_IDLE_BACKOFF_WAKE_REASON) {
+      await enqueueSessionWorkflowWakeInTransaction(tx, {
+        ...wakeInput,
+        reason: wake.reason,
+        notBefore: wake.nextAttemptAt,
+      });
+    } else {
+      await registerSessionWorkflowWakeInTransaction(tx, {
+        ...wakeInput,
+        reason: "session_work_reconciliation",
+        controlRequested: control,
+      });
+    }
+    return "registered";
+  });
+}
+
 /**
  * Stop a worker loss the stranded-chat repair found unresumed past its window,
  * without running it again. Rechecks under the canonical locks that the turn
@@ -90653,12 +90782,13 @@ async function sessionRowExists(
   return row !== undefined;
 }
 
-export async function peekSessionWork(
+async function observeSessionWork(
   db: Database,
   workspaceId: string,
   sessionId: string,
-  includeAdmissionFence = false,
+  includeAdmissionFence: boolean,
   observerAccountId?: string,
+  wakeDebt?: { requiresMachineWake: boolean; goalOnly: boolean },
 ): Promise<SessionWorkPeek> {
   const observe = async (scopedDb: Database): Promise<SessionWorkPeek> => {
     // An observer cannot distinguish absent rows from rows hidden by RLS.
@@ -91063,6 +91193,7 @@ export async function peekSessionWork(
         return candidates[0]?.wait ?? { kind: "approval-wait" };
       }
       if (turn.status === "running") {
+        if (wakeDebt) return { kind: "idle" }; // An existing owner drives the turn.
         if (observerAccountId && turn.activeAttemptId) {
           const [attempt] = await scopedDb
             .select({
@@ -91135,11 +91266,39 @@ export async function peekSessionWork(
         ),
       )
       .limit(1);
-    if (!pendingUpdate) return inputWaitPeek ?? { kind: "idle" };
+    if (!pendingUpdate && !wakeDebt) return inputWaitPeek ?? { kind: "idle" };
     // After a terminal compaction failure, inputs that were already pending
     // saw the unchanged history and stay held; only an Agent Steer or input
     // committed after the failure is new truth that may start one attempt.
     const holdSequence = await compactionFailureHoldSequenceTx(scopedDb, workspaceId, sessionId);
+    const goal = wakeDebt
+      ? (
+          await scopedDb
+            .select({
+              status: schema.sessionGoals.status,
+              armed: sql<boolean>`${schema.sessionGoals.continuationWakeRevision} > ${schema.sessionGoals.continuationObservedRevision}`,
+            })
+            .from(schema.sessionGoals)
+            .where(
+              and(
+                eq(schema.sessionGoals.workspaceId, workspaceId),
+                eq(schema.sessionGoals.sessionId, sessionId),
+              ),
+            )
+            .limit(1)
+        )[0]
+      : undefined;
+    // An armed obligation is not a turn. The workflow still owns its
+    // admission, budget, backoff and suppression decisions. Do not synthesize
+    // an obligation from an active goal alone, or reopen a held/paused goal.
+    const armedGoalWake = () => {
+      if (!inputWaitPeek && holdSequence === null && goal?.status === "active" && goal.armed) {
+        if (wakeDebt) wakeDebt.goalOnly = true;
+        return runnable;
+      }
+      return inputWaitPeek ?? ({ kind: "idle" } as const);
+    };
+    if (!pendingUpdate) return armedGoalWake();
     if (
       holdSequence !== null &&
       (await pendingAgentSteerExistsTx(scopedDb, workspaceId, sessionId))
@@ -91153,13 +91312,94 @@ export async function peekSessionWork(
       pendingAfterSequence: holdSequence,
     });
     if (wakeClasses.immediate || (wakeClasses.command && waitState.disposition === "held")) {
+      if (wakeDebt) {
+        // A workflow already running can consume all admissible inbox input.
+        // Starting one solely for inbox input additionally needs an accepted
+        // reason to wake: a deferred notice or a settled goal is not consent.
+        wakeDebt.requiresMachineWake =
+          (await pendingImmediateSessionWakeInput(scopedDb, {
+            workspaceId,
+            sessionId,
+            goalStatus: goal?.status ?? null,
+            waitingForInput: waitState.disposition === "held",
+            sessionStatus: session.status,
+            pendingAfterSequence: holdSequence,
+          })) ||
+          (session.status === "idle" &&
+            !goal &&
+            (await hasAcceptedChildTerminalWakeInput(
+              scopedDb,
+              {
+                accountId: session.accountId,
+                workspaceId,
+                sessionId,
+              },
+              holdSequence,
+            )));
+        if (!wakeDebt.requiresMachineWake) {
+          return armedGoalWake();
+        }
+      }
       return runnable;
     }
-    return inputWaitPeek ?? (wakeClasses.deferred ? runnable : { kind: "idle" });
+    return wakeDebt
+      ? armedGoalWake()
+      : (inputWaitPeek ?? (wakeClasses.deferred ? runnable : { kind: "idle" }));
   };
   return observerAccountId
     ? await withRlsContext(db, { accountId: observerAccountId, workspaceId }, observe)
     : await withWorkspaceRls(db, workspaceId, observe);
+}
+
+export function peekSessionWork(
+  db: Database,
+  workspaceId: string,
+  sessionId: string,
+  includeAdmissionFence = false,
+  observerAccountId?: string,
+): Promise<SessionWorkPeek> {
+  return observeSessionWork(db, workspaceId, sessionId, includeAdmissionFence, observerAccountId);
+}
+
+/** Wake retention and repair both honor the same accepted immediate inputs. */
+async function pendingImmediateSessionWakeInput(
+  db: Database,
+  input: {
+    workspaceId: string;
+    sessionId: string;
+    goalStatus: string | null;
+    waitingForInput: boolean;
+    sessionStatus: string;
+    pendingAfterSequence: number | null;
+  },
+): Promise<boolean> {
+  const { workspaceId, sessionId, pendingAfterSequence } = input;
+  const rows = await db
+    .selectDistinct({
+      kind: schema.sessionSystemUpdates.kind,
+      passive: passiveCommandNoticeSql(),
+    })
+    .from(schema.sessionSystemUpdates)
+    .where(
+      and(
+        eq(schema.sessionSystemUpdates.workspaceId, workspaceId),
+        eq(schema.sessionSystemUpdates.sessionId, sessionId),
+        eq(schema.sessionSystemUpdates.state, "pending"),
+        pendingAfterSequence === null
+          ? undefined
+          : systemUpdatePendingAfterSequenceSql(db, workspaceId, sessionId, pendingAfterSequence),
+      ),
+    );
+  return rows.some(
+    ({ kind, passive }) =>
+      !passive &&
+      SESSION_SYSTEM_UPDATE_WAKE_CLASS[kind as SessionSystemUpdateKind] === "immediate" &&
+      (kind !== "background_command_result" || input.waitingForInput) &&
+      (!isChildLifecycleSystemUpdateKind(kind as SessionSystemUpdateKind) ||
+        input.goalStatus === "active" ||
+        input.waitingForInput ||
+        input.sessionStatus === "queued"),
+  );
 }
 
 class SessionInputWaitSettlementStaleError extends Error {
@@ -99075,6 +99315,9 @@ export type SessionWorkflowWakeDeliveryResult =
       action: "pending_admission";
       blocker:
         | "pending_agent_steer"
+        | "pending_approval_response"
+        | "pending_compaction"
+        | "pending_goal_continuation"
         | "pending_prompt_turn"
         | "pending_quiescence"
         | "pending_machine_input"
@@ -99136,7 +99379,10 @@ export async function markSessionWorkflowWakeDelivered(
             } as const;
           }
           const [currentWake] = await tx
-            .select({ wakeRevision: schema.sessionWorkflowWakeOutbox.wakeRevision })
+            .select({
+              wakeRevision: schema.sessionWorkflowWakeOutbox.wakeRevision,
+              reason: schema.sessionWorkflowWakeOutbox.reason,
+            })
             .from(schema.sessionWorkflowWakeOutbox)
             .where(
               and(
@@ -99147,15 +99393,14 @@ export async function markSessionWorkflowWakeDelivered(
             .limit(1);
           if (currentWake?.wakeRevision === input.wakeRevision) {
             if (session.activeTurnId !== null) {
-              const [recovering] = await tx
-                .select({ id: schema.sessionTurns.id })
+              const [activeTurn] = await tx
+                .select({ status: schema.sessionTurns.status })
                 .from(schema.sessionTurns)
                 .where(
                   and(
                     eq(schema.sessionTurns.workspaceId, input.workspaceId),
                     eq(schema.sessionTurns.sessionId, input.sessionId),
                     eq(schema.sessionTurns.id, session.activeTurnId),
-                    eq(schema.sessionTurns.status, "recovering"),
                     isNull(schema.sessionTurns.activeAttemptId),
                   ),
                 )
@@ -99164,17 +99409,19 @@ export async function markSessionWorkflowWakeDelivered(
               // closing workflow consumed the recovery. Keep transport debt
               // until the exact logical turn is reclaimed. Use the ordinary
               // peek so setup/capacity/lifecycle blockers remain authoritative.
-              if (
-                recovering &&
-                (
-                  await peekSessionWork(
-                    tx as unknown as Database,
-                    input.workspaceId,
-                    input.sessionId,
-                  )
-                ).kind === "runnable"
-              ) {
-                return { action: "pending_admission", blocker: "pending_prompt_turn" } as const;
+              if (activeTurn?.status === "recovering" || activeTurn?.status === "requires_action") {
+                const work = await peekSessionWork(
+                  tx as unknown as Database,
+                  input.workspaceId,
+                  input.sessionId,
+                );
+                if (work.kind === "runnable")
+                  return { action: "pending_admission", blocker: "pending_prompt_turn" } as const;
+                if (work.kind === "approval-pending")
+                  return {
+                    action: "pending_admission",
+                    blocker: "pending_approval_response",
+                  } as const;
               }
             }
             // A transport ACK is not consumption. The workflow may have already
@@ -99206,29 +99453,14 @@ export async function markSessionWorkflowWakeDelivered(
                 input.workspaceId,
                 input.sessionId,
               );
-              const pending = await tx
-                .selectDistinct({
-                  kind: schema.sessionSystemUpdates.kind,
-                  passive: passiveCommandNoticeSql(),
-                })
-                .from(schema.sessionSystemUpdates)
-                .where(
-                  and(
-                    eq(schema.sessionSystemUpdates.workspaceId, input.workspaceId),
-                    eq(schema.sessionSystemUpdates.sessionId, input.sessionId),
-                    eq(schema.sessionSystemUpdates.state, "pending"),
-                    compactionHoldSequence === null
-                      ? undefined
-                      : systemUpdatePendingAfterSequenceSql(
-                          tx as unknown as Database,
-                          input.workspaceId,
-                          input.sessionId,
-                          compactionHoldSequence,
-                        ),
-                  ),
-                );
+              if (session.compactRequested) {
+                return { action: "pending_admission", blocker: "pending_compaction" } as const;
+              }
               const [goal] = await tx
-                .select({ status: schema.sessionGoals.status })
+                .select({
+                  status: schema.sessionGoals.status,
+                  armed: sql<boolean>`${schema.sessionGoals.continuationWakeRevision} > ${schema.sessionGoals.continuationObservedRevision}`,
+                })
                 .from(schema.sessionGoals)
                 .where(
                   and(
@@ -99237,23 +99469,34 @@ export async function markSessionWorkflowWakeDelivered(
                   ),
                 )
                 .limit(1);
+              // An early wake must not keep an idle-backoff wake at 'now'
+              // while the workflow is rearming a future deadline.
               if (
-                pending.some(
-                  ({ kind, passive }) =>
-                    !passive &&
-                    SESSION_SYSTEM_UPDATE_WAKE_CLASS[kind as SessionSystemUpdateKind] ===
-                      "immediate" &&
-                    (kind !== "background_command_result" || wait.disposition === "held") &&
-                    (!isChildLifecycleSystemUpdateKind(kind as SessionSystemUpdateKind) ||
-                      goal?.status === "active" ||
-                      wait.disposition === "held" ||
-                      session.status === "queued"),
-                )
+                compactionHoldSequence === null &&
+                wait.disposition === "none" &&
+                goal?.status === "active" &&
+                goal.armed &&
+                currentWake.reason !== GOAL_IDLE_BACKOFF_WAKE_REASON
+              ) {
+                return {
+                  action: "pending_admission",
+                  blocker: "pending_goal_continuation",
+                } as const;
+              }
+              if (
+                await pendingImmediateSessionWakeInput(tx, {
+                  workspaceId: input.workspaceId,
+                  sessionId: input.sessionId,
+                  goalStatus: goal?.status ?? null,
+                  waitingForInput: wait.disposition === "held",
+                  sessionStatus: session.status,
+                  pendingAfterSequence: compactionHoldSequence,
+                })
               )
                 return { action: "pending_admission", blocker: "pending_machine_input" } as const;
               // A future hold is explicitly re-armed by settlement. Retaining its
               // early transport revision would coalesce every rearm back to now.
-              if (wait.disposition === "timeout") {
+              if (wait.disposition === "timeout" || wait.disposition === "superseded") {
                 return { action: "pending_admission", blocker: "pending_input_wait" } as const;
               }
             }

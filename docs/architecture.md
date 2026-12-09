@@ -398,6 +398,10 @@ remain separately gated; see [subscription accounts](subscription-accounts.md).
 **Turns** are accepted work; replaceable **attempts** append ordered,
 exactly-once atomic history batches.
 
+One database writer creates each turn from an explicit source and frozen
+authority. The control worker uses workflow admission to reconcile missing
+wakes for durable work; the existing outbox still owns delivery and retries.
+
 Creating a session reserves an idle shell; atomic initial admission installs
 its first queued turn, events and wake together. Skip-overlap schedules may
 admit into an empty stale queued projection only after a locked check of

@@ -38,6 +38,7 @@ const POLICY_MIGRATION = readFileSync(
   ),
   "utf8",
 );
+const WORK_INVENTORY = "opengeni_private.list_pending_child_terminal_wake_repairs_v1";
 const PIN_MIGRATION = readFileSync(
   resolve(import.meta.dir, "../drizzle/1931_owner_routines_catalog_path_temp_last.sql"),
   "utf8",
@@ -150,7 +151,7 @@ for (const schema of ["og_data", "public"]) {
     // Calls each routine from a fresh runtime session that first put a
     // temporary domain, whose CHECK reports who ran it, in place of each type;
     // returns the routines whose call ran it.
-    async function hijacked(calls: string[]): Promise<string[]> {
+    async function hijacked(calls: string[], workInventory = false): Promise<string[]> {
       const app = postgres(database!.appUrl, {
         max: 1,
         onnotice: () => {},
@@ -158,6 +159,9 @@ for (const schema of ["og_data", "public"]) {
       });
       const ran: string[] = [];
       try {
+        if (workInventory) {
+          await app`select set_config('opengeni.session_work_wake_inventory', '1', false)`;
+        }
         await app.unsafe(`create function pg_temp.reveal() returns boolean
           language plpgsql as $$ begin
             raise exception 'ran as %', pg_catalog.current_user();
@@ -186,6 +190,9 @@ for (const schema of ["og_data", "public"]) {
     async function restoreOldBodies(only?: ReadonlySet<string>): Promise<void> {
       const data = (text: string) => text.replaceAll("{{schema}}.", `${schema}.`);
       for (const signature of new Set(EDITS.map((edit) => edit.signature))) {
+        // A later migration rewrote the body; 1867 cannot reconstruct a body
+        // it never installed. Both modes of the new body are checked below.
+        if (signature.startsWith(`${WORK_INVENTORY}(`)) continue;
         if (only && !only.has(signature.replace("{{schema}}.", "<data>."))) continue;
         const resolved = signature.replace("{{schema}}.", `${schema}.`);
         await owner!.begin(async (tx) => {
@@ -227,6 +234,12 @@ for (const schema of ["og_data", "public"]) {
           .map((routine) => routine.call);
         expect(calls.length).toBeGreaterThan(20);
         expect(await hijacked(calls)).toEqual([]);
+        expect(
+          await hijacked(
+            calls.filter((call) => call.startsWith(`${WORK_INVENTORY}(`)),
+            true,
+          ),
+        ).toEqual([]);
         const owners = await owner!<{ name: string }[]>`select current_user as name`;
         const ranAsOwner = `ran as ${owners[0]!.name}`;
 
@@ -243,7 +256,7 @@ for (const schema of ["og_data", "public"]) {
         await restoreOldBodies();
         const old = await routines();
         expect(old.filter((routine, index) => routine.source !== fixed[index]!.source).length).toBe(
-          EDITED.size,
+          EDITED.size - 1,
         );
         const ran = await hijacked(calls);
         expect(ran.every((line) => line.endsWith(`: ${ranAsOwner}`))).toBe(true);
@@ -254,7 +267,6 @@ for (const schema of ["og_data", "public"]) {
           "<data>.site_session_cancellation_capability_active",
           "opengeni_private.knowledge_index_due_v1",
           "opengeni_private.list_exhausted_scheduled_tasks",
-          "opengeni_private.list_pending_child_terminal_wake_repairs_v1",
           "opengeni_private.list_quiescence_receipt_wake_repairs_v1",
           "opengeni_private.list_scheduled_task_schedule_reconciliations",
           "opengeni_private.list_subscription_plan_maintenance_accounts",
