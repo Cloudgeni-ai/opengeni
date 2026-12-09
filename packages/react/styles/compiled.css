@@ -1850,9 +1850,6 @@
 :where(.og-root).max-h-40,:where(.og-root) .max-h-40 {
     max-height: calc(var(--spacing) * 40);
   }
-:where(.og-root).max-h-44,:where(.og-root) .max-h-44 {
-    max-height: calc(var(--spacing) * 44);
-  }
 :where(.og-root).max-h-48,:where(.og-root) .max-h-48 {
     max-height: calc(var(--spacing) * 48);
   }
@@ -2290,9 +2287,6 @@
   }
 :where(.og-root).w-screen,:where(.og-root) .w-screen {
     width: 100vw;
-  }
-:where(.og-root).max-w-\(--radix-dropdown-menu-content-available-width\),:where(.og-root) .max-w-\(--radix-dropdown-menu-content-available-width\) {
-    max-width: var(--radix-dropdown-menu-content-available-width);
   }
 :where(.og-root).max-w-2xl,:where(.og-root) .max-w-2xl {
     max-width: var(--container-2xl);

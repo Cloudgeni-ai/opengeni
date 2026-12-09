@@ -800,10 +800,13 @@ export function RealtimeVoiceControl(props: {
               collisionPadding={12}
               className={cn(
                 "og-realtime-menu flex max-h-[min(20rem,var(--radix-dropdown-menu-content-available-height))] flex-col overflow-hidden",
-                settingsOnly
-                  ? "w-60 max-w-(--radix-dropdown-menu-content-available-width)"
-                  : "w-72",
+                settingsOnly ? "w-60" : "w-72",
               )}
+              style={
+                settingsOnly
+                  ? { maxWidth: "var(--radix-dropdown-menu-content-available-width)" }
+                  : undefined
+              }
               onCloseAutoFocus={settingsOnly ? undefined : (event) => event.preventDefault()}
             >
               {showLanguage ? (
@@ -934,7 +937,7 @@ function RealtimeVoiceLanguageMenu({
         <div
           role="group"
           aria-label={t("realtime.realtimeControl.voiceLanguage")}
-          className="min-h-0 max-h-44 overflow-y-auto overscroll-contain"
+          className="min-h-0 max-h-48 overflow-y-auto overscroll-contain"
         >
           <p className="px-2.5 py-1 text-og-xs text-og-fg-muted">
             {t("realtime.realtimeControl.usedWhenYouStartA")}
