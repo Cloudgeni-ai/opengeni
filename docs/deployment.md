@@ -4,6 +4,14 @@ To install Opengeni for your team on one VM or your own Kubernetes cluster,
 start with the short [self-hosting guide](self-hosting.md). This document is
 the full reference.
 
+Planning a self-hosted install? [Self-host requirements](../docs-site/guides/self-host-requirements.mdx)
+(published at <https://docs.opengeni.ai/guides/self-host-requirements>) lists what
+an operator provides, resource requests, every outbound connection with the
+setting that avoids it, inbound endpoints, features that are off by default,
+and the limits of the in-cluster OpenSandbox backend. A change to a default-on
+network call, an outbound host, or one of those defaults updates that page in
+the same change.
+
 ## Database backup and recovery
 
 The optional standalone [database backup runner](backups.md) provides verified
