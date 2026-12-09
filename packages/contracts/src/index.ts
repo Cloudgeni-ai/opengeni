@@ -6103,6 +6103,7 @@ export type ListSlackUserLinkAccessRequestsResponse = z.infer<
 export * from "./organization-usage";
 export * from "./usage-allowances";
 export * from "./session-usage-limits";
+export * from "./request-limits";
 
 export const UsageEventType = /* @__PURE__ */ defineSchema(() =>
   z.enum([

@@ -2334,7 +2334,7 @@ export const englishMessages = {
   "lib.format.yourOrganizationDoesnTHave":
     "There aren't enough credits for this model. Add credits, or choose another model.",
   "lib.providerRecovery.anImageFromEarlierIn":
-    "An image from earlier in this conversation can't be read from storage",
+    "A file from earlier in this conversation can't be read from storage",
   "lib.providerRecovery.opengeniToolServiceUnavailable":
     "Opengeni’s tool service is temporarily unavailable",
   "lib.providerRecovery.aRequiredMcpServerIs": "A required MCP server is unreachable",

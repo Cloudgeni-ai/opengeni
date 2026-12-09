@@ -1,4 +1,5 @@
 import {
+  API_MAX_REQUEST_BODY_BYTES,
   MAX_INLINE_MODEL_ATTACHMENT_BYTES,
   MODEL_ATTACHMENT_REFS_FIELD,
   MODEL_ATTACHMENT_CATALOG_MARKER,
@@ -279,12 +280,13 @@ export { MAX_INLINE_MODEL_ATTACHMENT_BYTES };
 // This is transport admission, never an instruction to rewrite old messages.
 export const MAX_RETAINED_MODEL_ATTACHMENT_BYTES = 64 * 1024 * 1024;
 /**
- * A text the person pasted into the composer (sent as a "Pasted text" file)
- * up to this size is shown to the model in full inside their message, as the
- * same text typed into the box would be. A larger one stays a file the agent
- * reads from its mount, so one paste cannot fill a model's whole context.
+ * A text the person pasted into the composer (sent as a "Pasted text" file) is
+ * shown to the model in full inside their message, as the same text typed into
+ * the box would be. The bound is the longest message the box can send as text
+ * (the API's request ceiling), so no paste that would have reached the model
+ * as text reaches it as a file instead. Only a larger file stays a file.
  */
-export const MAX_INLINE_PASTED_TEXT_BYTES = 512 * 1024;
+export const MAX_INLINE_PASTED_TEXT_BYTES = API_MAX_REQUEST_BODY_BYTES;
 
 export class RetainedAttachmentTransportLimitError extends Error {
   constructor() {
@@ -582,29 +584,33 @@ function inlinesPastedText(file: FileAsset): boolean {
 
 /**
  * The pasted text's verified UTF-8 content, or null when it stays a file
- * reference: bytes that don't match the file's checksum or aren't UTF-8 text,
- * or a storage read that failed right now (the agent can still open the file
- * from its mount, and the next turn reads it again).
+ * reference because its bytes don't match the file's checksum or aren't UTF-8
+ * text. Both are fixed facts about immutable bytes, so every turn renders the
+ * same. A storage read that fails right now throws
+ * RetainedAttachmentUnavailableError instead: the turn retries rather than
+ * send this turn's history differently from the next one's.
  */
 async function readPastedText(
   file: FileAsset,
   readFileBytes: (file: FileAsset) => Promise<Uint8Array>,
 ): Promise<string | null> {
+  let bytes: Uint8Array;
   try {
-    const bytes = await readFileBytes(file);
-    if (
-      bytes.byteLength !== file.sizeBytes ||
-      createHash("sha256").update(bytes).digest("hex") !== file.sha256?.trim().toLowerCase()
-    ) {
-      console.error("pasted text bytes did not match finalized metadata", { fileId: file.id });
-      return null;
-    }
-    return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+    bytes = await readFileBytes(file);
   } catch (error) {
-    console.error("pasted text could not be read; keeping its file reference", {
-      fileId: file.id,
-      errorType: safeErrorType(error),
-    });
+    throw new RetainedAttachmentUnavailableError([file.id], { cause: error });
+  }
+  if (
+    bytes.byteLength !== file.sizeBytes ||
+    createHash("sha256").update(bytes).digest("hex") !== file.sha256?.trim().toLowerCase()
+  ) {
+    console.error("pasted text bytes did not match finalized metadata", { fileId: file.id });
+    return null;
+  }
+  try {
+    return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+  } catch {
+    console.error("pasted text is not UTF-8; keeping its file reference", { fileId: file.id });
     return null;
   }
 }

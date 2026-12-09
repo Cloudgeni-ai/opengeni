@@ -133,6 +133,7 @@ import {
   type ErrorCode,
   type FirstPartyMcpToolName,
   type Session,
+  API_MAX_REQUEST_BODY_BYTES,
 } from "@opengeni/contracts";
 import {
   createDocumentServices,
@@ -598,7 +599,7 @@ export { workflowIdForSession } from "@opengeni/core";
 import { nangoBackendsFor, nangoReplacedSocialProviders } from "@opengeni/core";
 export { replaySessionEvents, sseSessionStream, sseWorkspaceControlStream } from "./http/sse";
 
-export const API_MAX_REQUEST_BODY_BYTES = 32 * 1024 * 1024;
+export { API_MAX_REQUEST_BODY_BYTES };
 const managedAuthReaperDatabases = new WeakSet<object>();
 const MANAGED_AUTH_REAPER_INTERVAL_MS = 60_000;
 
