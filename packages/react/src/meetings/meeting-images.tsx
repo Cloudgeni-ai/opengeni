@@ -7,30 +7,15 @@
 import { ImageIcon, ImagePlusIcon, LoaderCircleIcon, Trash2Icon } from "lucide-react";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { toast } from "sonner";
-import {
-  type RecordingImage,
-  type RecordingImageContext,
-  type RecordingImageSource,
-} from "@opengeni/contracts";
+import { type RecordingImage, type RecordingImageSource } from "@opengeni/contracts";
 import { prepareMeetingImage } from "./meeting-image-file";
 import { useOpenGeniText, type OpenGeniText } from "../messages/runtime";
 import { Button } from "../ui/button";
 import { cn } from "../app/lib/utils";
 import { isTextEntryTarget } from "../lib/keyboard-targets";
 import { userErrorText } from "../ui/api-error";
-import { formatClock, type AddRecordingImageInput } from "../recordings";
+import { formatClock, meetingImageCaption, type AddRecordingImageInput } from "../recordings";
 import { useLightbox, useLightboxGalleryItem } from "../timeline/screenshot-lightbox";
-
-/** What a screenshot shows, in one line: the app and its window's title. */
-export function meetingImageCaption(
-  context: RecordingImageContext | null | undefined,
-): string | null {
-  if (!context) return null;
-  const app = context.app?.trim();
-  const title = context.title?.trim();
-  if (app && title && title !== app) return `${app} · ${title}`;
-  return app || title || null;
-}
 
 function imageLabel(image: RecordingImage, msg: OpenGeniText): string {
   const caption = meetingImageCaption(image.context);
