@@ -270,6 +270,7 @@ import type {
 } from "./turn-context";
 import { sdkResponseHasMeaningfulOutput } from "./meaningful-output";
 import { subscriptionCoreTurnOf } from "./turn-context";
+import type { PromptEpochBinding } from "./prompt-epoch";
 import { admitIndependentSessionTitle } from "../independent-session-title";
 import {
   requestIdleCompactionAfterCompletedTurn,
@@ -375,6 +376,8 @@ export type TurnStreamAttemptDeps = {
   humanInputResume: Awaited<ReturnType<typeof getHumanInputResumeForEvent>>;
   attachPendingUpdatesAfterOpenSuffix: () => Promise<boolean>;
   agent: ReturnType<ActivityServices["runtime"]["buildAgent"]>;
+  /** The session's prompt epoch (docs/prompt-epochs.md); absent: requests go as rendered. */
+  promptEpoch?: PromptEpochBinding;
   resolvedModel: ReturnType<ActivityServices["runtime"]["resolveTurnModel"]>;
   providerApi: HistoryProviderApi;
   runSettings: Settings;
@@ -531,6 +534,7 @@ export async function runTurnStreamAttempt(
     humanInputResume,
     attachPendingUpdatesAfterOpenSuffix,
     agent,
+    promptEpoch,
     resolvedModel,
     providerApi,
     runSettings,
@@ -1394,6 +1398,9 @@ export async function runTurnStreamAttempt(
             contentlessResponseHandover = true;
           },
           ...(steerWatch ? { modelPreemption: () => steerWatch?.signal() } : {}),
+          // One resolver per model run: a run after compaction settles the
+          // epoch of the new live history.
+          ...(promptEpoch ? { promptEpoch: promptEpoch.resolver() } : {}),
           signal: runtimeCancellationSignal,
           sandboxEnvironment,
           // Settled by turn input above; the same for every model call of the run.

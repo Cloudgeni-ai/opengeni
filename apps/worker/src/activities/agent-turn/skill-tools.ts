@@ -469,20 +469,30 @@ function registrySkillSource(scope: SkillScope): SkillReadOrigin["source"] {
 // Artifacts are immutable, so each digest is computed once per loaded artifact.
 const selectedArtifactDigests = new WeakMap<RuntimeSkillArtifact, string | null>();
 
-function selectedSkillContent(
-  id: string,
-  artifact: RuntimeSkillArtifact,
-): SelectedSkillReadContent {
+/**
+ * The SHA-256 of a session or bundled Skill's files: its read identity, and
+ * the content version that tells the model about an update
+ * (docs/prompt-epochs.md). Null when the files cannot be hashed.
+ */
+export function selectedSkillContentDigest(artifact: RuntimeSkillArtifact): string | null {
   let digest = selectedArtifactDigests.get(artifact);
   if (digest === undefined) {
     try {
       digest = skillArtifactContentSha256(artifact.files);
     } catch {
-      // Telemetry identity only; an unhashable artifact still reads.
+      // An unhashable artifact still reads; it has no version.
       digest = null;
     }
     selectedArtifactDigests.set(artifact, digest);
   }
+  return digest;
+}
+
+function selectedSkillContent(
+  id: string,
+  artifact: RuntimeSkillArtifact,
+): SelectedSkillReadContent {
+  const digest = selectedSkillContentDigest(artifact);
   return {
     files: artifact.files,
     origin: {

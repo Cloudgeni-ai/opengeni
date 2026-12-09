@@ -178,6 +178,7 @@ export {
 } from "./aws-sts";
 export * from "./cloud-identity";
 export * from "./anthropic-request-size";
+export * from "./prompt-epoch";
 import { executeCommandReadWithRefresh } from "./command-read-refresh";
 import {
   captureMcpOperationDispatch,
@@ -13019,6 +13020,12 @@ export type RunAgentStreamOptions = {
   onContentlessModelResponse?: () => void;
   /** Lets a Steer cut the in-flight model request short (see streamWithPreemption). */
   modelPreemption?: ModelCallLifecycle["modelPreemption"];
+  /**
+   * The session's prompt epoch (see `prompt-epoch.ts`, `docs/prompt-epochs.md`):
+   * every model request of the run sends the epoch's system instructions and
+   * tool descriptions instead of a fresh render. Absent: requests go as rendered.
+   */
+  promptEpoch?: ModelCallLifecycle["promptEpoch"];
   /** Abort the provider/tool loop when the owning activity is cancelled. */
   signal?: AbortSignal;
   /** Nonblocking phase measurements for request preparation before provider I/O. */
@@ -13314,6 +13321,7 @@ export async function runAgentStream(
           return overrides.onModelResponse?.(event) ?? Promise.resolve();
         },
         ...(overrides.modelPreemption ? { modelPreemption: overrides.modelPreemption } : {}),
+        ...(overrides.promptEpoch ? { promptEpoch: overrides.promptEpoch } : {}),
       },
       () =>
         withPreparedCompactionRequest(

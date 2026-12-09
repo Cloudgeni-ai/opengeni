@@ -76,8 +76,10 @@ import { SandboxChannelAService } from "@opengeni/runtime/sandbox";
 import { managedCodemodeClientDownload } from "./codemode-client-download";
 import { personalGitHubLoginForTurn } from "./personal-github-login";
 import { withSandboxStartupPhases } from "./sandbox-startup-phase";
+import { promptEpochSkillVersions } from "./prompt-epoch";
 import {
   VideoGenerationRejectedResult,
+  promptEpochModelKey,
   resolveAgentToolFamilies,
   type VideoGenerationPolicy,
 } from "@opengeni/contracts";
@@ -767,6 +769,17 @@ export async function buildTurnAgent(deps: BuildTurnAgentDeps) {
           ? { gitCredentialBindings: sandboxGitCredentialBindings }
           : {}),
       }),
+      // The session's instructions live in its prompt epoch's system prompt;
+      // a change since then (for example through updateSessionAgent) arrives
+      // as one developer item before this turn, and compaction folds it into
+      // the next epoch's system prompt. A Skill whose files changed since the
+      // model was told about it (updateSessionSkills, a saved revision, a
+      // release of a bundled Skill) is named in one developer item.
+      promptEpoch: {
+        modelKey: promptEpochModelKey(turnExecutionPolicy),
+        sessionInstructions: session.instructions ?? null,
+        skills: promptEpochSkillVersions(deps.skillCatalog),
+      },
     },
   );
   // An agent edit made since this chat's system prompt was built reaches the
