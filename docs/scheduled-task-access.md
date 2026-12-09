@@ -204,9 +204,11 @@ creation and when an edit moves it). The chat's permissions can be widened
 later, so each run checks them again and is refused
 (`scheduled_authority_unavailable`) while they go beyond. The web app creates
 it paused and turns it on only after the response shows nobody owns it, so an
-older server that ignored the choice never starts a run as the person; if
-turning it on fails, the saved schedule is shown paused rather than offering
-Save again.
+older server that ignored the choice never starts a run as the person. If
+the server refuses to turn it on (for example an agent's setup isn't
+finished), the paused schedule is removed and that reason shown, as at
+creation; if the answer is lost, the saved schedule is read back and shown
+rather than offering Save again.
 
 An edit by anyone who manages it, a person or their agent, keeps it under
 that service subject: the editor is never recorded as the revision's

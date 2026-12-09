@@ -277,7 +277,14 @@ function fixtureClient(state: State) {
     listScheduledTaskRuns: async () => [],
     listScheduledTaskAccessAttention: async () => [],
     pauseScheduledTask: async () => tasks[0],
-    resumeScheduledTask: async () => tasks[0],
+    // Turns on the one just made, as the server does.
+    resumeScheduledTask: async (_workspaceId: string, id: string) => {
+      const task = (tasks as { id: string; status: string }[]).find(
+        (candidate) => candidate.id === id,
+      );
+      if (task) task.status = "active";
+      return task ?? tasks[0];
+    },
     deleteScheduledTask: async () => ({ deleted: true }),
   };
   // The full form reads more than the dialog; anything else answers empty.

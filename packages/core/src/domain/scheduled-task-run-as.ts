@@ -272,7 +272,7 @@ export function assertWorkspaceRunTargetWithinCeiling(
 ): void {
   if (workspaceRunTargetExceedsCeiling(target, ceiling))
     throw new HTTPException(422, {
-      message: `${WORKSPACE_RUN} can't post into this chat: it can do things you don't have permission to do. Choose another chat or a new chat each run.`,
+      message: `${WORKSPACE_RUN} can't post into this chat: the chat can do more than this automation's runs may. Choose another chat or a new chat each run.`,
     });
 }
 

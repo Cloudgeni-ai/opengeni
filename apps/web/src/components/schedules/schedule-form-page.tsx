@@ -1555,10 +1555,7 @@ function AgentScheduleForm({
       ),
     );
     const first = nextRunOf(created, new Date());
-    if (!turnedOn.ok)
-      toast.error("Automation created but paused", {
-        description: runsAsNotStartedMessage(created.name),
-      });
+    if (!turnedOn.ok) toast.error(runsAsNotStartedMessage(created.name));
     else
       toast.success("Automation created", {
         description: first

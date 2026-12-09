@@ -133,6 +133,8 @@ test("one that runs as the workspace is made paused and turned on only once nobo
   const requests: Record<string, unknown>[] = [];
   let owner: string | null = null;
   let resumeFails = false;
+  // The server's own refusal to turn it on, such as an agent's unfinished setup.
+  let resumeRefused = false;
   // What the server holds after a failed resume: it may have turned on with
   // only the answer lost.
   let storedStatus = "paused";
@@ -156,6 +158,8 @@ test("one that runs as the workspace is made paused and turned on only once nobo
     },
     resumeScheduledTask: async () => {
       calls.push("resume");
+      if (resumeRefused)
+        throw Object.assign(new Error("Finish setting up this agent first."), { status: 409 });
       if (resumeFails) throw new Error("network");
       return { id: "task-1", ownerSubjectId: null, status: "active" } as unknown as ScheduledTask;
     },
@@ -212,6 +216,16 @@ test("one that runs as the workspace is made paused and turned on only once nobo
   expect(on.status).toBe("active");
   expect(notStarted).toEqual([]);
   resumeFails = false;
+
+  // The server refused to turn it on: it is removed again and its reason
+  // shown, as if refused at creation; nothing is left behind.
+  calls.length = 0;
+  resumeRefused = true;
+  await expect(
+    createScheduledTaskRunningAs(client, WORKSPACE, request, "workspace"),
+  ).rejects.toThrow("Finish setting up this agent first.");
+  expect(calls).toEqual(["create", "resume", "delete"]);
+  resumeRefused = false;
 
   // You: created as asked, in one call.
   calls.length = 0;
