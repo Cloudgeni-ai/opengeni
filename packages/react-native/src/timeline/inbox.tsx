@@ -873,18 +873,25 @@ export function NativeInboxList({
                 onBlur={() => setKeyboardMenu((id) => (id === item.id ? null : id))}
                 onPress={() => openMenu(item)}
                 style={{
-                  position: "absolute",
-                  top: 8,
-                  right: 0,
                   width: 32,
                   height: 32,
+                  marginTop: -4,
                   alignItems: "center",
                   justifyContent: "center",
                   borderRadius: 10,
                   backgroundColor: c["surface-3"],
-                  opacity: keyboardMenu === item.id ? 1 : 0,
-                  // Unfocused, a tap there opens the row as before.
-                  pointerEvents: keyboardMenu === item.id ? "auto" : "none",
+                  // Focused, it takes its own slot at the end of the row, so
+                  // the title and time stay visible. Unfocused it takes no room
+                  // and no taps: a tap there opens the row as before.
+                  ...(keyboardMenu === item.id
+                    ? {}
+                    : {
+                        position: "absolute" as const,
+                        top: 8,
+                        right: 0,
+                        opacity: 0,
+                        pointerEvents: "none" as const,
+                      }),
                 }}
               >
                 <Icon name="ellipsis" size={16} color={c.fg} />
