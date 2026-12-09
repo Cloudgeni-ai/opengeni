@@ -9,6 +9,7 @@ import {
   formatClock,
   formatDuration,
   groupTranscriptTurns,
+  interleaveAtMoments,
   interleaveUnrecordedMarks,
   meetingHereStatus,
   meetingPhase,
@@ -22,6 +23,7 @@ import {
   transcriptUnrecordedMarks,
   unrecordedMarkText,
   useRecording,
+  useRecordingImages,
   useRecordingModels,
   useRecordingPeople,
   useTranscript,
@@ -52,10 +54,19 @@ import {
   useNativeTimelineTheme,
 } from "../timeline";
 import { useTextFieldSelectionColors } from "../timeline/theme";
+import { NativeImageViewer } from "../timeline/image-viewer";
 import { LabelText } from "../timeline/label-text";
 import { WholeWordText } from "../timeline/whole-word-text";
+import {
+  MeetingImageRow,
+  meetingViewerImages,
+  meetingViewImages,
+  useMeetingImageLabel,
+  type MeetingViewImage,
+} from "./meeting-view-images";
 import { meetingDateLabel } from "./phone-text";
 import { isCapturing, useMeetingRecorder } from "./recorder";
+import { LiveRecorderCard } from "./recorder-controls";
 import { touchTargetSlop, MIN_TOUCH_TARGET, TEXT_CONTROL_SLOP } from "../timeline/touch-target";
 
 export type MeetingActionId = "rename" | "visibility" | "rerun" | "delete";
@@ -198,15 +209,42 @@ export function useMeetingView({
     () => transcriptUnrecordedMarks(recordingTracks ?? [], length),
     [recordingTracks, length],
   );
-  // No turn runs across a stretch without audio, so its line sits between them.
+  const meetingImages = useRecordingImages(recording?.id ?? null, scope);
+  const phonePhotos = recorder?.photos;
+  const imageEntries = useMemo(
+    () =>
+      recording ? meetingViewImages(meetingImages.images, phonePhotos ?? [], recording.id) : [],
+    [recording, meetingImages.images, phonePhotos],
+  );
+  const imageLabel = useMeetingImageLabel();
+  const viewerImages = useMemo(
+    () => meetingViewerImages(imageEntries, imageLabel),
+    [imageEntries, imageLabel],
+  );
+  const [viewing, setViewing] = useState<number | null>(null);
+  const openImage = (entry: MeetingViewImage): (() => void) | null => {
+    const url = entry.kind === "image" ? entry.image.url : entry.photo.uri;
+    if (!url) return null;
+    const index = viewerImages.findIndex((image) => image.url === url);
+    return index < 0 ? null : () => setViewing(index);
+  };
+  const imageRow = (entry: MeetingViewImage) => (
+    <MeetingImageRow
+      key={entry.kind === "image" ? `image-${entry.image.id}` : `photo-${entry.photo.imageId}`}
+      entry={entry}
+      label={imageLabel(entry)}
+      onOpen={openImage(entry)}
+    />
+  );
+  // No turn runs across a stretch without audio or a picture's moment, so its
+  // line or picture sits between them.
   const turns = useMemo(
     () =>
-      groupTranscriptTurns(
-        transcript.segments,
-        undefined,
-        marks.map((mark) => mark.startMilliseconds),
-      ),
-    [transcript.segments, marks],
+      groupTranscriptTurns(transcript.segments, undefined, [
+        ...marks.map((mark) => mark.startMilliseconds),
+        ...imageEntries.map((entry) => entry.positionMilliseconds),
+      ]),
+    [transcript.segments, marks, imageEntries],
   );
   const tryAgain = msg("native.meetings.meetingView.tryAgainInAMoment");
   const viewerSubjectId = viewer?.subjectId ?? null;
@@ -474,10 +512,10 @@ export function useMeetingView({
             </Pressable>
             <MetaLine recording={recording} />
             {details ? <View style={{ marginTop: 10 }}>{details}</View> : null}
-            {here === "recording" || here === "paused" ? (
-              <PhaseNote
-                text={msg("native.meetings.meetingView.recordingNowTheTranscriptStarts")}
-              />
+            {(here === "recording" || here === "paused") && recorder ? (
+              <View style={{ marginTop: 16 }}>
+                <LiveRecorderCard recorder={recorder} />
+              </View>
             ) : phase?.kind === "uploading" && !transcribingHere ? (
               <PhaseNote
                 spinning
@@ -504,6 +542,9 @@ export function useMeetingView({
             ) : phase?.kind === "no_transcript" ? (
               <PhaseNote text={msg("meetings.detailPage.noTranscriptYet")} />
             ) : null}
+            {!(ready && recording.transcript) && imageEntries.length > 0 ? (
+              <View style={{ marginTop: 12 }}>{imageEntries.map(imageRow)}</View>
+            ) : null}
             {ready && recording.transcript ? (
               <>
                 <TranscriptFacts
@@ -514,7 +555,7 @@ export function useMeetingView({
                 />
                 {transcript.loading && turns.length === 0 ? (
                   <ActivityIndicator style={{ marginTop: 24 }} color={c["fg-muted"]} />
-                ) : turns.length === 0 ? (
+                ) : turns.length === 0 && imageEntries.length === 0 ? (
                   <View style={{ marginTop: 20, gap: 12, alignItems: "flex-start" }}>
                     <Text style={{ ...fontStyle(theme), fontSize: 15, color: c["fg-muted"] }}>
                       {msg("meetings.detailPage.noSpeechWasFoundIn")}
@@ -529,30 +570,46 @@ export function useMeetingView({
                   </View>
                 ) : (
                   <View style={{ marginTop: 8 }}>
-                    {interleaveUnrecordedMarks(turns, marks).map((item) =>
-                      item.kind === "unrecorded" ? (
-                        <UnrecordedLine
-                          key={`unrecorded-${item.mark.key}`}
-                          mark={item.mark}
-                          speakerName={
-                            item.mark.trackNumber === null
-                              ? null
-                              : trackSpeakerName(
-                                  item.mark.trackNumber,
-                                  transcript.segments,
-                                  transcript.speakers,
-                                )
-                          }
-                        />
-                      ) : (
-                        <Turn
-                          key={item.turn.key}
-                          turn={item.turn}
-                          speakers={transcript.speakers}
-                          tracks={tracks}
-                          onSpeaker={(label) => setSheet({ kind: "speaker", label })}
-                        />
-                      ),
+                    {turns.length === 0 ? (
+                      <Text
+                        style={{
+                          ...fontStyle(theme),
+                          fontSize: 15,
+                          color: c["fg-muted"],
+                          marginTop: 12,
+                          marginBottom: 8,
+                        }}
+                      >
+                        {msg("meetings.detailPage.noSpeechWasFoundIn")}
+                      </Text>
+                    ) : null}
+                    {interleaveAtMoments(interleaveUnrecordedMarks(turns, marks), imageEntries).map(
+                      (item) =>
+                        item.kind === "moment" ? (
+                          imageRow(item.entry)
+                        ) : item.kind === "unrecorded" ? (
+                          <UnrecordedLine
+                            key={`unrecorded-${item.mark.key}`}
+                            mark={item.mark}
+                            speakerName={
+                              item.mark.trackNumber === null
+                                ? null
+                                : trackSpeakerName(
+                                    item.mark.trackNumber,
+                                    transcript.segments,
+                                    transcript.speakers,
+                                  )
+                            }
+                          />
+                        ) : (
+                          <Turn
+                            key={item.turn.key}
+                            turn={item.turn}
+                            speakers={transcript.speakers}
+                            tracks={tracks}
+                            onSpeaker={(label) => setSheet({ kind: "speaker", label })}
+                          />
+                        ),
                     )}
                   </View>
                 )}
@@ -600,6 +657,12 @@ export function useMeetingView({
           onDismiss={() => setNote(null)}
         />
       ) : null}
+      <NativeImageViewer
+        images={viewerImages}
+        index={viewing ?? 0}
+        visible={viewing !== null}
+        onClose={() => setViewing(null)}
+      />
     </View>
   );
 

@@ -118,4 +118,55 @@ describe("addRecordingImage", () => {
       addRecordingImage({ ...base, image: new Blob([], { type: "image/png" }), source: "upload" }),
     ).rejects.toThrow("needs an image");
   });
+
+  test("takes raw bytes with their type and the caller's own hash, keeping a chosen image id", async () => {
+    let reserved: CreateRecordingImageRequest | null = null;
+    const hashed: number[][] = [];
+    const client = {
+      async createRecordingImage(_w: string, _r: string, request: CreateRecordingImageRequest) {
+        reserved = request;
+        return {
+          image: image(request.imageId),
+          upload: {
+            uploaded: true,
+            url: null,
+            method: "PUT" as const,
+            headers: {},
+            expiresAt: null,
+          },
+        };
+      },
+      async completeRecordingImage(_w: string, _r: string, imageId: string) {
+        return image(imageId);
+      },
+    };
+    const base = {
+      client,
+      workspaceId: WORKSPACE,
+      recordingId: RECORDING,
+      image: new Uint8Array([4, 5]),
+      positionMilliseconds: 1_500.4,
+      source: "camera" as const,
+    };
+    const added = await addRecordingImage({
+      ...base,
+      mimeType: "image/jpeg",
+      imageId: "33333333-3333-4333-8333-333333333333",
+      sha256: async (bytes) => {
+        hashed.push([...bytes]);
+        return "ab".repeat(32);
+      },
+    });
+    expect(added.id).toBe("33333333-3333-4333-8333-333333333333");
+    expect(hashed).toEqual([[4, 5]]);
+    expect(reserved).toMatchObject({
+      imageId: "33333333-3333-4333-8333-333333333333",
+      mimeType: "image/jpeg",
+      byteLength: 2,
+      sha256: "ab".repeat(32),
+      positionMilliseconds: 1_500,
+    });
+    // Bytes say nothing about their type, so it must be given.
+    await expect(addRecordingImage(base)).rejects.toThrow("needs the image's type");
+  });
 });
