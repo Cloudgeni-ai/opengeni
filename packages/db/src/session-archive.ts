@@ -436,6 +436,21 @@ function idColumnOf(spec: SessionArchiveExportTable): SQL {
 }
 
 /**
+ * The rows a table exports, as `t`. A session content blob row whose value
+ * lives in `workspace_content_blobs` (migration 1951) exports that value, so
+ * the bundle stays self-contained and a restored session holds its own values.
+ */
+function exportSource(spec: SessionArchiveExportTable): SQL {
+  if (spec.table !== "session_content_blobs") return sql`${sql.identifier(spec.table)} t`;
+  return sql`(select blob.account_id, blob.workspace_id, blob.session_id, blob.digest,
+      coalesce(blob.value, shared.value) as value, blob.created_at
+    from session_content_blobs blob
+    left join workspace_content_blobs shared
+      on blob.value is null and shared.workspace_id = blob.workspace_id
+        and shared.digest = blob.digest) t`;
+}
+
+/**
  * The export's page queries, run under the workspace's row-level security
  * context. Exported so tests can check their plans.
  */
@@ -458,7 +473,7 @@ export const sessionArchiveExportSql = {
         )
       : sql`true`;
     return sql`select row_to_json(t)::text as row, ${keyText}
-      from ${sql.identifier(spec.table)} t
+      from ${exportSource(spec)}
       where ${sessionRows(scope)} and ${after}
       order by ${sql.join(keys, sql`, `)}
       limit ${input.limit}`;
