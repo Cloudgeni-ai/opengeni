@@ -164,7 +164,7 @@ spec:
             headline: 'Compute host {{ "{{ $labels.host_name }}" }} running out of disk'
             value: '{{ "{{ $value | humanizePercentage }}" }} free, counting disk the host frees on its own'
             user_impact: 'Sandbox writes and saves may fail if the disk fills before the host frees enough.'
-            next_step: 'Over 10% means under 3% is free right now and relief is behind: check the host''s compute.disk.freed events. Otherwise check what it cannot free: awake sandboxes and copies saved only on the host.'
+            next_step: 'Check filesystem available on the compute dashboard. If it is under 3%, check the host''s compute.disk.freed events. If available plus reclaimable is under 10%, check what the host cannot free: awake sandboxes and copies saved only on the host.'
         - alert: OpenGeniComputePointersWaiting
           expr: |
             max(compute_control_pointers_waiting_hosts{ {{- $scope }}}) > 0
