@@ -17,11 +17,11 @@ mock.module("../src/domain/ready-made-setup-readiness", () => ({
     _deps: unknown,
     checkedAs: { subjectId?: string | null },
     agentId: string | null,
-    options: { ownRepository?: boolean } = {},
+    options: { ownRepository?: () => Promise<boolean> } = {},
   ) => {
     asked.push(agentId);
     askedAs.push(checkedAs.subjectId);
-    askedOwnRepository.push(options.ownRepository);
+    askedOwnRepository.push(options.ownRepository ? await options.ownRepository() : undefined);
     throw new HTTPException(409, {
       message: "Connect GitHub to turn this on.",
       cause: { code: "agent_setup_incomplete", missing: [] },
@@ -154,23 +154,39 @@ test("re-arming a trigger that finished its one run is checked too", async () =>
   expect(asked).toEqual([agentId]);
 });
 
-test("the check knows whether the trigger keeps a repository of its own", async () => {
+test("the check knows whether the trigger's runs have a repository without the agent's", async () => {
   askedOwnRepository.length = 0;
-  const paused = (resources: unknown[]) =>
+  const paused = (resources: unknown[], more: Record<string, unknown> = {}) =>
     ({
       id: "33333333-3333-4333-8333-333333333335",
       workspaceId: grant.workspaceId,
       status: "paused",
       ownerSubjectId: "user:owner",
+      runMode: "new_session_per_run",
+      schedule: { type: "manual" },
       agentConfig: { agentId, resources },
       events: null,
+      ...more,
     }) as never;
-  for (const resources of [[], [{ kind: "repository", uri: "https://github.com/acme/api.git" }]]) {
+  const github = { triggers: [{ sourceId: "github", sourceKind: "github" }] };
+  for (const task of [
+    paused([]),
+    // Saved with its own repository, before agents had repositories.
+    paused([{ kind: "repository", uri: "https://github.com/acme/api.git" }]),
+    // Each GitHub event's run opens the event's repository.
+    paused([], { events: github }),
+    // Not when a schedule starts it too, a chat is reused, or another source starts it.
+    paused([], { events: github, schedule: { type: "interval", everySeconds: 3600 } }),
+    paused([], { events: github, runMode: "reusable_session" }),
+    paused([], {
+      events: { triggers: [...github.triggers, { sourceId: "hook", sourceKind: "webhook" }] },
+    }),
+  ]) {
     await expect(
-      resumeScheduledTaskAsAdmin({} as never, grant, paused(resources), testSettings()),
+      resumeScheduledTaskAsAdmin({} as never, grant, task, testSettings()),
     ).rejects.toMatchObject({ status: 409 });
   }
-  expect(askedOwnRepository).toEqual([false, true]);
+  expect(askedOwnRepository).toEqual([false, true, true, false, false, false]);
 });
 
 test("a template that needs a repository: one of the agent's, or the trigger's own", () => {

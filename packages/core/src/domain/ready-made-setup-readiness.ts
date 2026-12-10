@@ -531,8 +531,8 @@ export function agentTriggerLacksRepository(
  *
  * A template that works only in repositories (`setup.repository`
  * "required") also needs one: the agent's own, or the trigger's (one saved
- * before agents had repositories). Refused the same way, with no missing
- * connection.
+ * before agents had repositories, or the repository each GitHub event is
+ * about). Refused the same way, with no missing connection.
  */
 export async function requireAgentTriggerReady(
   deps: ReadinessDeps,
@@ -542,8 +542,11 @@ export async function requireAgentTriggerReady(
     githubEvents?: () => Promise<boolean>;
     /** Checked as the trigger's owner for someone else (an admin's resume). */
     forOwner?: boolean;
-    /** The trigger keeps a repository of its own. */
-    ownRepository?: boolean;
+    /**
+     * Whether the trigger's runs have a repository without the agent's (its
+     * own, or the one each GitHub event is about). Asked only when it matters.
+     */
+    ownRepository?: () => Promise<boolean>;
   } = {},
 ): Promise<void> {
   if (!agentId) return;
@@ -557,9 +560,9 @@ export async function requireAgentTriggerReady(
       agentId,
     );
     const setup = agent?.templateKey ? agentTemplateByKey(agent.templateKey)?.setup : null;
-    repositoryMissing = agentTriggerLacksRepository(setup, agent?.repositories ?? [], {
-      ownRepository: options.ownRepository === true,
-    });
+    repositoryMissing =
+      agentTriggerLacksRepository(setup, agent?.repositories ?? [], { ownRepository: false }) &&
+      !(options.ownRepository ? await options.ownRepository() : false);
     if (setup && setup.connections.some((connection) => connection.required)) {
       githubEvents =
         setup.connections.some(isGitHub) && options.githubEvents

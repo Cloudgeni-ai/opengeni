@@ -364,10 +364,23 @@ export function AgentWhenItWorks({
           const access = agentTriggerAccess(task, viewer);
           const lastRun = lastRuns.get(task.id);
           // Off, and it would run with nothing to work on: say so on the switch.
+          // As the server: its own repository, or GitHub events only with a new
+          // chat per run (each opens the event's repository), is enough.
+          const triggers = task.events?.triggers ?? [];
+          const onGitHubEventsOnly =
+            task.runMode === "new_session_per_run" &&
+            task.schedule.type === "manual" &&
+            triggers.length > 0 &&
+            triggers.every(
+              (trigger) =>
+                (trigger.sourceKind ??
+                  sources.find((source) => source.id === trigger.sourceId)?.kind) === "github",
+            );
           const needsRepository =
             task.status !== "active" &&
             template?.setup?.repository === "required" &&
             (agent.repositories ?? []).length === 0 &&
+            !onGitHubEventsOnly &&
             !(task.agentConfig.resources ?? []).some((resource) => resource.kind === "repository");
           const href = `/workspaces/${encodeURIComponent(workspaceId)}/automations/${encodeURIComponent(task.id)}`;
           return (

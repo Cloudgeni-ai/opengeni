@@ -4212,8 +4212,19 @@ test("a paused automation of an agent that needs a repository can't be switched 
       resources: [{ kind: "repository", uri: "https://github.com/acme/api.git" }],
     },
   };
+  // On GitHub events only, a new chat per run.
+  const onGitHub = {
+    ...base,
+    id: "task-events",
+    name: "Events",
+    runMode: "new_session_per_run",
+    events: {
+      triggers: [{ sourceId: GITHUB_SOURCE.id, eventTypes: ["issues.labeled"], conditions: [] }],
+    },
+  };
   const client = fakeAgentsClient([agent], {
-    tasks: [{ ...base, id: "task-agent", name: "Agent's" }, legacy],
+    tasks: [{ ...base, id: "task-agent", name: "Agent's" }, legacy, onGitHub],
+    eventSources: [GITHUB_SOURCE],
     templates: [
       { ...TRIAGE_TEMPLATE, key: "dependency-updater", setup: { repository: "required" } },
     ],
@@ -4225,12 +4236,12 @@ test("a paused automation of an agent that needs a repository can't be switched 
   );
   await flush();
   const rows = [...container.querySelectorAll<HTMLElement>("[data-agent-trigger]")];
-  expect(rows).toHaveLength(2);
+  expect(rows).toHaveLength(3);
   const blocked = (row: HTMLElement) => {
     const control = row.querySelector("[role='switch']")!;
     return control.hasAttribute("disabled") || control.getAttribute("aria-disabled") === "true";
   };
-  const [agents, own] = rows as [HTMLElement, HTMLElement];
+  const [agents, own, events] = rows as [HTMLElement, HTMLElement, HTMLElement];
   expect(blocked(agents)).toBe(true);
   expect(agents.querySelector("[data-agent-trigger-meta]")?.textContent).toContain(
     "needs a repository",
@@ -4239,6 +4250,8 @@ test("a paused automation of an agent that needs a repository can't be switched 
   expect(own.querySelector("[data-agent-trigger-meta]")?.textContent).not.toContain(
     "needs a repository",
   );
+  // Each run of a GitHub event opens the repository the event is about.
+  expect(blocked(events)).toBe(false);
 });
 
 test("someone who may not add automations sees triggers but no switch to change, remove or Add automation", async () => {

@@ -800,7 +800,13 @@ export async function createValidatedScheduledTask(input: {
   // private agent's id never earns a readiness message.
   if (input.payload.status !== "paused")
     await requireAgentTriggerReady(input, input.grant, agentConfig.agentId, {
-      ownRepository: keepsOwnRepository(agentConfig),
+      ownRepository: () =>
+        triggerBringsRepository(input.db, input.grant.workspaceId, {
+          runMode: input.payload.runMode,
+          schedule: input.payload.schedule,
+          agentConfig,
+          events: "events" in input.payload ? input.payload.events : undefined,
+        }),
       githubEvents: () =>
         eventTriggersUseGitHub(
           input.db,
@@ -1321,6 +1327,36 @@ export async function pauseScheduledTaskAsAdmin(
 }
 
 /**
+ * Whether a trigger's runs have a repository without the agent's: one saved
+ * with its own (before agents had repositories), or one that only starts on
+ * GitHub events with a new chat per run, which opens the repository each
+ * event is about (the worker's `attachesEventRepositories`).
+ */
+async function triggerBringsRepository(
+  db: Database,
+  workspaceId: string,
+  task: {
+    runMode?: string | null | undefined;
+    schedule?: { type: string } | null | undefined;
+    agentConfig: { resources?: readonly { kind: string }[] | null | undefined };
+    events?:
+      | { triggers?: readonly { sourceId: string; sourceKind?: string | undefined }[] }
+      | null
+      | undefined;
+  },
+): Promise<boolean> {
+  if ((task.agentConfig.resources ?? []).some((resource) => resource.kind === "repository"))
+    return true;
+  const triggers = task.events?.triggers ?? [];
+  if (task.runMode !== "new_session_per_run" || triggers.length === 0) return false;
+  if (task.schedule?.type !== undefined && task.schedule.type !== "manual") return false;
+  for (const trigger of triggers) {
+    if (!(await eventTriggersUseGitHub(db, workspaceId, [trigger]))) return false;
+  }
+  return true;
+}
+
+/**
  * An admin's resume of a schedule they may not edit: the undo of
  * `pauseScheduledTaskAsAdmin`, so turning it off and on needs the same
  * permission. It changes nothing else, so it runs as its owner again, exactly
@@ -1329,11 +1365,6 @@ export async function pauseScheduledTaskAsAdmin(
  * skips the owner's edit checks (such as a target chat still existing): those
  * run under the owner's grant, and every run re-checks them as the owner.
  */
-/** Whether a trigger keeps a repository of its own (one saved before agents had repositories). */
-function keepsOwnRepository(config: { resources?: readonly { kind: string }[] | null }): boolean {
-  return (config.resources ?? []).some((resource) => resource.kind === "repository");
-}
-
 export async function resumeScheduledTaskAsAdmin(
   db: Database,
   grant: AccessGrant,
@@ -1351,7 +1382,7 @@ export async function resumeScheduledTaskAsAdmin(
     existing.ownerSubjectId ? { ...grant, subjectId: existing.ownerSubjectId } : grant,
     existing.agentConfig.agentId,
     {
-      ownRepository: keepsOwnRepository(existing.agentConfig),
+      ownRepository: () => triggerBringsRepository(db, grant.workspaceId, existing),
       githubEvents: () => eventTriggersUseGitHub(db, grant.workspaceId, existing.events?.triggers),
       forOwner: Boolean(existing.ownerSubjectId && existing.ownerSubjectId !== grant.subjectId),
     },
@@ -1872,7 +1903,13 @@ export async function validatedScheduledTaskUpdate(
       (await scheduledTaskFinishedOnce(input.db, input.existing)))
   )
     await requireAgentTriggerReady(input, input.grant, nextAgentId, {
-      ownRepository: keepsOwnRepository(update.agentConfig ?? input.existing.agentConfig),
+      ownRepository: () =>
+        triggerBringsRepository(input.db, input.grant.workspaceId, {
+          runMode,
+          schedule: update.schedule ?? input.existing.schedule,
+          agentConfig: update.agentConfig ?? input.existing.agentConfig,
+          events: input.payload.events ?? input.existing.events,
+        }),
       githubEvents: () =>
         eventTriggersUseGitHub(
           input.db,
