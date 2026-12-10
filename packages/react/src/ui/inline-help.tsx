@@ -89,17 +89,21 @@ export function HelpTip({
   children,
   label = "More information",
   side = "top",
+  role,
 }: {
   /** The explanation. */
   children: ReactNode;
   /** Accessible name for the button. */
   label?: string | undefined;
   side?: "top" | "right" | "bottom" | "left" | undefined;
+  /** "menuitem" when the glyph sits inside a menu, where only menu items may be controls. */
+  role?: "menuitem" | undefined;
 }) {
   return (
     <ReasonTooltip reason={children} side={side}>
       <button
         type="button"
+        role={role}
         aria-label={label}
         className="relative inline-grid size-4 shrink-0 place-items-center rounded-full align-middle text-fg-subtle transition-colors duration-[120ms] hover:text-fg after:absolute after:-inset-1.5 pointer-coarse:after:-inset-3.5"
       >

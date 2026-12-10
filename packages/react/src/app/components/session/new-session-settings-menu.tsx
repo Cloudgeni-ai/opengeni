@@ -605,7 +605,11 @@ export function UsageLimitMenuBody(props: {
           />
         </RadioGroup>
         {value.kind === "limit" ? (
-          <div className="px-2.5 pt-1 pb-1.5">
+          // Inside the "+" menu every control is a menu item; this row holds the field.
+          <div
+            role={presentation === "menu" ? "menuitem" : undefined}
+            className="px-2.5 pt-1 pb-1.5"
+          >
             <label htmlFor={inputId} className="mb-1 block text-xs leading-4.5 text-fg-muted">
               Limit in US dollars
             </label>
@@ -651,7 +655,12 @@ export function UsageLimitMenuBody(props: {
           className={cn(MENU_NOTE_CLASS, "flex items-start gap-1.5 text-xs leading-4.5")}
         >
           <span className="min-w-0 flex-1">{labels.explanation}</span>
-          <HelpTip label="About usage limits">{labels.notYourBill}</HelpTip>
+          <HelpTip
+            label="About usage limits"
+            role={presentation === "menu" ? "menuitem" : undefined}
+          >
+            {labels.notYourBill}
+          </HelpTip>
         </p>
       </div>
     </>

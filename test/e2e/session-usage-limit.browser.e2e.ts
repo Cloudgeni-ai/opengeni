@@ -143,14 +143,21 @@ async function expectNoAxeViolations(include = "main") {
   ).toEqual([]);
 }
 
-async function openNewChatUsageLimit() {
+/** The "+" menu's Usage limit row sits under More and opens in place. */
+async function openNewChatUsageLimitRow() {
   const newChat = page.getByTestId("new-chat");
   await newChat.getByRole("button", { name: "More composer actions" }).click();
-  await page.getByRole("menuitem", { name: /Usage limit/ }).click();
-  // A text field can't live in a menu: the setting opens as a dialog.
-  const dialog = page.getByRole("dialog", { name: "Usage limit" });
-  await dialog.waitFor();
-  return dialog.locator("[data-usage-limit-menu]");
+  await page.getByRole("menuitem", { name: /^More\b/ }).click();
+  const row = page.getByRole("menuitem", { name: /Usage limit/ });
+  await row.waitFor();
+  return row;
+}
+
+async function openNewChatUsageLimit() {
+  await (await openNewChatUsageLimitRow()).click();
+  const panel = page.locator("[role='menu'] [data-usage-limit-menu]");
+  await panel.waitFor();
+  return panel;
 }
 
 test("the sample loads with a visible marker and no errors or axe violations", async () => {
@@ -162,22 +169,22 @@ test("the sample loads with a visible marker and no errors or axe violations", a
 test("a new chat sends the chosen limit, blocks an invalid amount and resets", async () => {
   await load();
   const newChat = page.getByTestId("new-chat");
-  await newChat.getByRole("button", { name: "More composer actions" }).click();
-  const row = page.getByRole("menuitem", { name: /Usage limit/ });
+  const row = await openNewChatUsageLimitRow();
   expect(await row.innerText()).toContain("No limit");
   await row.click();
-  const dialog = page.getByRole("dialog", { name: "Usage limit" });
-  await dialog.waitFor();
-  // No form control inside a menu: the "+" menu closes and a dialog holds a
-  // radio group and the amount field.
-  expect(await page.locator("[role='menu']").count()).toBe(0);
-  const menu = dialog.locator("[data-usage-limit-menu]");
-  expect(await menu.getByRole("radio", { name: /No limit/ }).getAttribute("aria-checked")).toBe(
-    "true",
+  // The setting opens in place inside the "+" menu: no dialog, the choices are
+  // menu radio rows and the amount field sits inline under them.
+  const menu = page.locator("[role='menu'] [data-usage-limit-menu]");
+  await menu.waitFor();
+  expect(await page.getByRole("dialog").count()).toBe(0);
+  expect(
+    await menu.getByRole("menuitemradio", { name: /No limit/ }).getAttribute("aria-checked"),
+  ).toBe("true");
+  await page.waitForFunction(
+    () => document.activeElement?.getAttribute("role") === "menuitemradio",
   );
-  await page.waitForFunction(() => document.activeElement?.getAttribute("role") === "radio");
   expect((await focusedText()).text).toContain("No limit");
-  await expectNoAxeViolations("[role='dialog']");
+  await expectNoAxeViolations("[role='menu']");
   await menu.getByText("Pause at an amount").click();
   const input = menu.getByRole("textbox", { name: "Limit in US dollars" });
   await input.waitFor();
@@ -187,39 +194,27 @@ test("a new chat sends the chosen limit, blocks an invalid amount and resets", a
   expect(await input.getAttribute("aria-invalid")).toBe("true");
   await menu.getByText("Enter dollars with up to 2 decimals, at most $10,000,000.").waitFor();
   // Every state is checked with no rule waived, including the invalid amount.
-  await expectNoAxeViolations("[role='dialog']");
-  await input.fill("25");
+  await expectNoAxeViolations("[role='menu']");
+  await input.fill("2");
+  // Typing stays in the field: the menu's type-ahead must not take the keys.
+  await page.keyboard.type("5");
+  expect(await input.inputValue()).toBe("25");
+  expect(await page.evaluate(() => document.activeElement?.tagName)).toBe("INPUT");
   expect(await input.getAttribute("aria-invalid")).toBeNull();
-  await expectNoAxeViolations("[role='dialog']");
+  await expectNoAxeViolations("[role='menu']");
   await capture("new-chat-usage-limit-menu");
-  // Ordinary Tab order: Shift+Tab back to the choice, Tab to the amount, then
-  // the help, and focus stays in the dialog.
-  await page.keyboard.press("Shift+Tab");
-  expect(await focusedText()).toMatchObject({ role: "radio", text: "Pause at an amount" });
-  await page.keyboard.press("Tab");
-  expect((await focusedText()).tag).toBe("INPUT");
-  await page.keyboard.press("Tab");
-  expect(await page.evaluate(() => document.activeElement?.getAttribute("aria-label") ?? "")).toBe(
-    "About usage limits",
-  );
-  expect(
-    await page.evaluate(() => Boolean(document.activeElement?.closest("[role='dialog']"))),
-  ).toBe(true);
-  // Back returns to the "+" menu on the Usage limit row; Escape closes to "+".
-  await dialog.getByRole("button", { name: "Back" }).click();
-  await page.getByRole("menu").waitFor();
-  await page.waitForFunction(
-    () => document.activeElement?.getAttribute("data-composer-panel") === "usage-limit",
-  );
+  // Back returns to More with the amount kept on the Usage limit row; Escape
+  // closes the menu and returns focus to "+".
+  await page.getByRole("menuitem", { name: "Back", exact: true }).click();
+  expect(await page.getByRole("menuitem", { name: /Usage limit/ }).innerText()).toContain("$25.00");
   await page.getByRole("menuitem", { name: /Usage limit/ }).click();
-  await dialog.waitFor();
+  await menu.waitFor();
   await page.keyboard.press("Escape");
-  await dialog.waitFor({ state: "hidden" });
+  await page.locator("[role='menu']").waitFor({ state: "hidden" });
   await page.waitForFunction(
     () => document.activeElement?.getAttribute("aria-label") === "More composer actions",
   );
-  await newChat.getByRole("button", { name: "More composer actions" }).click();
-  expect(await page.getByRole("menuitem", { name: /Usage limit/ }).innerText()).toContain("$25.00");
+  expect(await (await openNewChatUsageLimitRow()).innerText()).toContain("$25.00");
   await page.keyboard.press("Escape");
   await newChat.getByRole("button", { name: "Send message" }).click();
   await newChat.getByText("Sample chat created · usage limit $25.00").waitFor();
@@ -230,9 +225,9 @@ test("a new chat sends the chosen limit, blocks an invalid amount and resets", a
   // Reset after create; an empty amount blocks Send and says why.
   await newChat.getByRole("textbox").first().fill("Second chat");
   const reopened = await openNewChatUsageLimit();
-  expect(await reopened.getByRole("radio", { name: /No limit/ }).getAttribute("aria-checked")).toBe(
-    "true",
-  );
+  expect(
+    await reopened.getByRole("menuitemradio", { name: /No limit/ }).getAttribute("aria-checked"),
+  ).toBe("true");
   await reopened.getByText("Pause at an amount").click();
   await page.keyboard.press("Escape");
   await newChat.getByRole("button", { name: "Send message" }).click();
@@ -241,8 +236,8 @@ test("a new chat sends the chosen limit, blocks an invalid amount and resets", a
   expect(state.creates).toHaveLength(1);
   const blocked = await openNewChatUsageLimit();
   await blocked.getByText("Enter an amount in US dollars, like 25.").waitFor();
-  await expectNoAxeViolations("[role='dialog']");
-  await blocked.getByRole("radio", { name: /No limit/ }).click();
+  await expectNoAxeViolations("[role='menu']");
+  await blocked.getByRole("menuitemradio", { name: /No limit/ }).click();
   await page.keyboard.press("Escape");
   await newChat.getByRole("button", { name: "Send message" }).click();
   await newChat.getByText("Sample chat created · usage limit No limit").waitFor();
@@ -560,13 +555,16 @@ test("on a touch phone the new-chat setting's controls are at least 44px tall", 
     await phone.getByTestId("sample-data").waitFor();
     const newChat = phone.getByTestId("new-chat");
     await newChat.getByRole("button", { name: "More composer actions" }).tap();
+    await phone.getByRole("menuitem", { name: /^More\b/ }).tap();
     await phone.getByRole("menuitem", { name: /Usage limit/ }).tap();
-    const dialog = phone.getByRole("dialog", { name: "Usage limit" });
-    await dialog.getByText("Pause at an amount").tap();
-    await dialog.getByRole("textbox", { name: "Limit in US dollars" }).waitFor();
-    const heights = await dialog.evaluate((root) =>
+    const panel = phone.locator("[role='menu']");
+    await panel.getByText("Pause at an amount").tap();
+    await panel.getByRole("textbox", { name: "Limit in US dollars" }).waitFor();
+    const heights = await panel.evaluate((root) =>
       [
-        ...root.querySelectorAll<HTMLElement>("input, [role='radio'], button[aria-label='Back']"),
+        ...root.querySelectorAll<HTMLElement>(
+          "input, [role='menuitemradio'], [role='menuitem'][aria-label='Back']",
+        ),
       ].map((node) => ({
         name: node.getAttribute("aria-label") ?? node.textContent?.trim() ?? node.tagName,
         height: Math.round(node.getBoundingClientRect().height),
@@ -597,7 +595,7 @@ for (const theme of ["dark", "light"] as const)
       const menu = await openNewChatUsageLimit();
       await menu.getByText("Pause at an amount").click();
       await menu.getByRole("textbox", { name: "Limit in US dollars" }).fill("25");
-      await expectNoAxeViolations("[role='dialog']");
+      await expectNoAxeViolations("[role='menu']");
       await capture(`${variant}-new-chat-setting`);
       await page.keyboard.press("Escape");
 
