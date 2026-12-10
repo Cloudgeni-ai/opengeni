@@ -23,6 +23,10 @@
       "types": "./src/azure-entra.ts",
       "default": "./src/azure-entra.ts"
     },
+    "./google-service-account": {
+      "types": "./src/google-service-account.ts",
+      "default": "./src/google-service-account.ts"
+    },
     "./responses-replay": {
       "types": "./src/responses-replay.ts",
       "default": "./src/responses-replay.ts"

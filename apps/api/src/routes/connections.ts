@@ -5,6 +5,7 @@ import {
 import { createHash, createHmac } from "node:crypto";
 import {
   assertCompatibleModelBaseUrlAllowed,
+  assertCompatibleModelCredentialAllowed,
   authorizationHoldsOrganizationAdministration,
   discoverCompatibleModelReasoning,
   verifyDirectModelAccess,
@@ -357,8 +358,14 @@ export function registerConnectionRoutes(app: Hono, deps: ApiRouteDeps): void {
       }
       // A direct model key is always workspace-owned: refuse before calling the provider.
       requireWorkspaceIntegrationAdministration(grant);
-      if (config.data.provider === "openai_compatible")
+      if (config.data.provider === "openai_compatible") {
         assertCompatibleModelBaseUrlAllowed(directModelBaseUrl(config.data), settings);
+        // Vertex AI signs in as a Google service account; nothing else does.
+        assertCompatibleModelCredentialAllowed(
+          directModelBaseUrl(config.data),
+          payload.credential.apiKey as string,
+        );
+      }
       payload.metadata = { ...payload.metadata, directModelProvider: config.data };
       if (payload.verifyModelAccess) {
         const modelFetch =

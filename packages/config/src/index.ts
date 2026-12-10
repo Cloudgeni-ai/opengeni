@@ -72,6 +72,7 @@ import {
 } from "@opengeni/contracts/personal-github";
 import {
   directModelConnectionSpec,
+  vertexAiEndpointOf,
   isDirectModelProviderId,
   BillingMode,
   CAPABILITY_DESCRIPTORS,
@@ -8901,8 +8902,20 @@ function gatewayModelCapabilities(
 export function compatibleModelCapabilities(
   settings: Settings,
   reasoning: CompatibleModelReasoning | null | undefined,
+  route?: { baseUrl: string; upstreamModelId: string },
 ): ModelCapabilitiesV1 {
-  const base = openRouterCustomModelCapabilities(settings);
+  const conservative = openRouterCustomModelCapabilities(settings);
+  // Gemini on Google's own Vertex AI endpoint is a known model on a known
+  // host, unlike an arbitrary server: every Gemini model reads images, and
+  // Vertex AI caches a repeated prompt prefix by itself.
+  const base =
+    route && isVertexAiGeminiRoute(route)
+      ? normalizeCapabilities({
+          ...conservative,
+          inputModalities: ["text", "image"],
+          promptCaching: { upstream: "supported", runnable: true, mode: "implicit" },
+        })
+      : conservative;
   if (!reasoning) return base;
   return normalizeCapabilities({
     ...base,
@@ -8914,6 +8927,27 @@ export function compatibleModelCapabilities(
       required: false,
     },
   });
+}
+
+/**
+ * The reasoning levels a Gemini model on Vertex AI starts with when the person
+ * connecting it gives none. Vertex AI lists no levels, but every Gemini model
+ * takes these three as `reasoning_effort`; `minimal` and `xhigh` are refused
+ * by some. `medium` is the default Opengeni gives other routes whose levels it
+ * cannot read.
+ */
+export function vertexAiGeminiReasoning(): CompatibleModelReasoning {
+  return { efforts: ["low", "medium", "high"], defaultEffort: "medium" };
+}
+
+/** Whether a compatible endpoint's model is one of Google's Gemini models on Vertex AI. */
+export function isVertexAiGeminiRoute(route: {
+  baseUrl: string;
+  upstreamModelId: string;
+}): boolean {
+  return (
+    vertexAiEndpointOf(route.baseUrl) !== null && /^google\/gemini-/iu.test(route.upstreamModelId)
+  );
 }
 
 function openRouterCustomModelCapabilities(settings: Settings): ModelCapabilitiesV1 {
@@ -9671,7 +9705,10 @@ export function withDirectModelProviders(
             id: spec.modelId,
             upstreamModelId: spec.model,
             label: spec.model,
-            capabilities: compatibleModelCapabilities(settings, spec.reasoning),
+            capabilities: compatibleModelCapabilities(settings, spec.reasoning, {
+              baseUrl: spec.baseUrl,
+              upstreamModelId: spec.model,
+            }),
             toolOutputTruncationTokens: settings.modelToolOutputTruncationTokens,
             ...connectedModelListPriceFields(
               workspaceModelKeyListPriceFields(connection.listPrice),
@@ -10206,7 +10243,10 @@ export function withOrganizationCompatibleProviders(
         upstreamModelId: model.upstreamModelId,
         aliases: [],
         label: model.label?.trim() || model.upstreamModelId,
-        capabilities: compatibleModelCapabilities(settings, model.reasoning),
+        capabilities: compatibleModelCapabilities(settings, model.reasoning, {
+          baseUrl: endpoint.baseUrl,
+          upstreamModelId: model.upstreamModelId,
+        }),
         toolOutputTruncationTokens: settings.modelToolOutputTruncationTokens,
         ...connectedModelListPriceFields(model),
       });

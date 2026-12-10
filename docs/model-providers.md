@@ -538,6 +538,93 @@ Responses, gets the plain call. Error bodies these endpoints send as a JSON arra
 (`[{"error": {...}}]`) are read for the provider's message and status, so a
 failed turn names the provider's reason.
 
+##### Google Vertex AI
+
+Vertex AI is connected as a compatible endpoint, for a workspace or for the
+organization, from **Connect provider → Google Vertex AI**. Usage is billed
+to the Google Cloud project, so it draws on that project's credits and
+commitments (a Gemini API key from AI Studio is a separate product with its
+own billing). The step asks for a service account key file, the project ID
+(read from the key file), the region (`global` by default) and the first
+model ID, and saves an ordinary compatible endpoint:
+
+- **Base URL**: `vertexAiBaseUrl` builds
+  `https://aiplatform.googleapis.com/v1/projects/<project>/locations/global/endpoints/openapi`,
+  or `https://<region>-aiplatform.googleapis.com/v1/projects/<project>/locations/<region>/endpoints/openapi`
+  for a region, or `aiplatform.<us|eu>.rep.googleapis.com` for the `us` and
+  `eu` multi-regions. The API format is Chat Completions. Current Gemini
+  models are served from `global`, `us` and `eu`; a single region answers 404
+  for a model Google does not offer there.
+- **Key**: the whole JSON key file of a Google service account
+  (`"type": "service_account"`), stored encrypted like any endpoint key and
+  never returned. The service account needs the **Vertex AI User** role
+  (`roles/aiplatform.user`) on the project, and the Vertex AI API must be
+  enabled there.
+- **Model ID**: as Vertex AI names it, with its publisher, such as
+  `google/gemini-3.8-flash`. Vertex AI refuses a bare ID, so the console adds
+  `google/` to one.
+
+The base URL alone decides how the endpoint signs in: there is no separate
+provider kind, connection kind or stored flag. `vertexAiEndpointOf` in
+`packages/contracts/src/direct-model-provider.ts` recognizes exactly the
+addresses above (HTTPS, no port, a host that serves the location in the
+path); anything else on a Google `aiplatform` host is refused when saved.
+
+The key file is never sent to Vertex AI or anywhere else. Opengeni signs a
+short assertion with it, exchanges that at `https://oauth2.googleapis.com/token`
+(a fixed address: the key file's own `token_uri` is ignored) for an access
+token with the `cloud-platform` scope, and sends only that token as the
+request's bearer. Tokens last an hour, are cached per key in the process and
+renewed five minutes before they expire; a 401 from Vertex AI discards the
+token so the next request signs in again. A key Google refuses fails the
+request as a 401 that says to reconnect; a failure to reach Google is retried
+like any transient provider error. `packages/network/src/google-service-account.ts`
+owns the exchange, `compatibleEndpointFetch` in
+`packages/runtime/src/model-provider-client.ts` signs each model request, and
+the setup check in `packages/core/src/domain/direct-model-provider.ts` signs
+in the same way before anything is saved.
+
+Two rules keep the key file from being used as a bearer
+(`compatibleModelCredentialRefusal`, enforced when a connection, endpoint or
+replacement key is saved, and again when a request is built):
+
+- a Vertex AI base URL takes only a service account key file, so it has no
+  keyless form and no **Remove key**;
+- a service account key file is accepted only for a Vertex AI base URL.
+
+Reasoning levels are not read from a model listing for Vertex AI (and the key
+is never sent to one). A Gemini model starts with `low`, `medium` and `high`,
+with `medium` as its default (`vertexAiGeminiReasoning` in
+`packages/config/src/index.ts`): every Gemini model takes those three as
+`reasoning_effort`, while `minimal` and `xhigh` are refused by some, so add
+those only for a model known to take them. An administrator can change the
+levels on the endpoint's page, or remove them so that no reasoning parameter
+is sent and the model's own default thinking applies (a lite model then does
+not think at all). Another publisher's model on Vertex AI starts with no
+levels.
+
+A Gemini model (`google/gemini-…`) on a Vertex AI endpoint is a known model on
+a known host, so it differs from an arbitrary compatible server in three ways:
+it accepts images, its prompt caching is recorded as `implicit` (Vertex AI
+caches a repeated prompt prefix by itself; Opengeni adds no markers and reads
+cached input tokens from `usage.prompt_tokens_details.cached_tokens`), and
+`privacy_facts` describes it with the reviewed Google Vertex (Gemini) row
+instead of `unknown`. Implicit caching is best effort on Google's side: a
+repeated prefix is usually read from the cache, but a request can report no
+cached tokens. Other publishers' models on Vertex AI keep the conservative
+capabilities and the `unknown` row. Residency stays unknown for every Vertex
+AI model, so deployments that require EU-only inference refuse these routes.
+
+Vertex AI counts thinking tokens outside `completion_tokens` (OpenAI counts
+them inside) and adds them to `total_tokens`. `chatOutputTokensWithReasoning`
+in `packages/runtime/src/model-provider-routing.ts` adds them to the output
+count for any Chat Completions server whose own total shows that form, so
+output usage includes thinking.
+
+Not supported yet: signing in without a key file (workload identity, or the
+service account of the machine Opengeni runs on), for Google organizations
+that forbid service account keys.
+
 #### Organization OpenAI and Azure OpenAI
 
 Organization owners/admins can connect **OpenAI** and **Azure OpenAI once for
@@ -756,6 +843,8 @@ credential.
 
 Canonical: `packages/contracts/src/direct-model-provider.ts`,
 `packages/core/src/domain/direct-model-provider.ts` for the setup check,
+`apps/web/src/components/models/vertex-ai-connect.tsx` for the
+[Google Vertex AI](#google-vertex-ai) step,
 `withDirectModelProviders` in `packages/config/src/index.ts`,
 `loadDirectModelProviderConnection` in `packages/db/src/index.ts`, and the direct
 provider form in `apps/web/src/components/direct-model-provider-connection.tsx`

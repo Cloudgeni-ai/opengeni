@@ -2,6 +2,7 @@ import {
   DirectModelProviderMetadata,
   directModelBaseUrl,
   directModelConnectionSpec,
+  vertexAiEndpointOf,
   type DirectModelProvider,
 } from "@opengeni/contracts";
 import type { ChatClient } from "@opengeni/sdk";
@@ -224,7 +225,16 @@ export function WorkspaceModelKeyRows({
         return (
           <ListRow
             key={connection.id}
-            leading={<ProviderTile provider={spec.provider} size="lg" />}
+            leading={
+              <ProviderTile
+                provider={
+                  spec.provider === "openai_compatible" && vertexAiEndpointOf(spec.baseUrl)
+                    ? "google_vertex"
+                    : spec.provider
+                }
+                size="lg"
+              />
+            }
             title={modelKeyTitle(connection)}
             meta={[scope, "API key", spec.model]}
             {...(price ? { description: price } : {})}

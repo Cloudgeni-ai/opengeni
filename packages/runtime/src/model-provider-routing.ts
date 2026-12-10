@@ -230,6 +230,34 @@ function chatInputTokenDetails(usage: unknown): Record<string, unknown> | undefi
   return Object.keys(details).length > 0 ? details : reported;
 }
 
+/**
+ * Output tokens with reasoning included, for a server that counts reasoning
+ * outside `completion_tokens`.
+ *
+ * OpenAI counts reasoning inside `completion_tokens`. Google's OpenAI-compatible
+ * endpoints (Vertex AI among them) report it only in `completion_tokens_details`
+ * and add it to `total_tokens`, and may omit a zero `completion_tokens`. The
+ * server's own total decides: reasoning is added only when prompt, completion
+ * and reasoning sum to it exactly. Returns undefined when nothing changes.
+ */
+export function chatOutputTokensWithReasoning(usage: unknown): number | undefined {
+  if (!usage || typeof usage !== "object") return undefined;
+  const raw = usage as Record<string, unknown>;
+  const details = raw.completion_tokens_details;
+  const reasoning = modelUsageTokenCountOrNull(
+    details && typeof details === "object" && !Array.isArray(details)
+      ? (details as Record<string, unknown>).reasoning_tokens
+      : undefined,
+  );
+  const prompt = modelUsageTokenCountOrNull(raw.prompt_tokens);
+  const total = modelUsageTokenCountOrNull(raw.total_tokens);
+  const completion =
+    raw.completion_tokens === undefined ? 0 : modelUsageTokenCountOrNull(raw.completion_tokens);
+  if (reasoning === null || reasoning === 0 || prompt === null || total === null) return undefined;
+  if (completion === null || prompt + completion + reasoning !== total) return undefined;
+  return completion + reasoning;
+}
+
 function sdkChatInputTokenDetails(details: Record<string, unknown>): Record<string, number> {
   // Runner validates response_done before our telemetry normalizer sees it.
   // Missing/null/malformed details must not fail an otherwise successful turn.
@@ -283,6 +311,8 @@ export class OpenGeniChatCompletionsModel extends OpenAIChatCompletionsModel {
     if (isUnknownFinishReason(chatCompletionFinishReason(response.providerData))) {
       throw new UnknownModelFinishReasonError();
     }
+    const outputTokens = chatOutputTokensWithReasoning(response.providerData?.usage);
+    if (outputTokens !== undefined) response.usage.outputTokens = outputTokens;
     const inputTokensDetails = chatInputTokenDetails(response.providerData?.usage);
     if (inputTokensDetails) {
       response.usage.inputTokensDetails = [sdkChatInputTokenDetails(inputTokensDetails)];
@@ -313,11 +343,15 @@ export class OpenGeniChatCompletionsModel extends OpenAIChatCompletionsModel {
     let reasoningDetails: Record<string, unknown>[] | undefined;
     let reportedCostUsd: string | undefined;
     let inputTokensDetails: Record<string, unknown> | undefined;
+    let outputTokens: number | undefined;
     for await (const event of super.getStreamedResponse(this.request(request))) {
       if (event.type === "model") {
         const rawUsage = (event.event as { usage?: unknown } | undefined)?.usage;
         // Mirror the SDK's last non-null usage snapshot, not a sum of chunks.
-        if (rawUsage) inputTokensDetails = chatInputTokenDetails(rawUsage);
+        if (rawUsage) {
+          inputTokensDetails = chatInputTokenDetails(rawUsage);
+          outputTokens = chatOutputTokensWithReasoning(rawUsage);
+        }
         reportedCostUsd =
           opperReportedCostUsd((event.event as { usage?: unknown } | undefined)?.usage) ??
           reportedCostUsd;
@@ -356,11 +390,14 @@ export class OpenGeniChatCompletionsModel extends OpenAIChatCompletionsModel {
             response: withOpperReportedCost<typeof event.response>(
               {
                 ...event.response,
-                ...(inputTokensDetails
+                ...(inputTokensDetails || outputTokens !== undefined
                   ? {
                       usage: {
                         ...event.response.usage,
-                        inputTokensDetails: sdkChatInputTokenDetails(inputTokensDetails),
+                        ...(outputTokens === undefined ? {} : { outputTokens }),
+                        ...(inputTokensDetails
+                          ? { inputTokensDetails: sdkChatInputTokenDetails(inputTokensDetails) }
+                          : {}),
                       },
                     }
                   : {}),
