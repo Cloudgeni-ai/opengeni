@@ -66,6 +66,8 @@ export type SubscriptionCoreCredentialLoadOf<Loaded> =
   | { kind: "lease_lost" }
   | { kind: "not_visible" }
   | { kind: "needs_relogin" }
+  /** The connection is in a health quarantine; the caller's authority is intact. */
+  | { kind: "source_unavailable" }
   | { kind: "unavailable" };
 
 export type SubscriptionCoreResolverInput<
@@ -102,6 +104,11 @@ export type SubscriptionCoreResolverInput<
     leaseLost(): Error;
     /** The connection, or the turn's authority over it, is no longer usable. */
     accessLost(): Error;
+    /**
+     * The connection is in a health quarantine. Callers without a re-placement
+     * path may leave it out: it then reads as `accessLost`.
+     */
+    sourceUnavailable?(): Error;
   };
 };
 
@@ -160,6 +167,8 @@ export function buildSubscriptionCoreCredentialResolver<
         throw errors.leaseLost();
       case "needs_relogin":
         throw errors.relogin(null);
+      case "source_unavailable":
+        throw errors.sourceUnavailable?.() ?? errors.accessLost();
       default:
         throw errors.accessLost();
     }

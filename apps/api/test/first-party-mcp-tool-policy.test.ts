@@ -593,6 +593,10 @@ describe("first-party MCP tool visibility policy", () => {
     expect(description).toContain(
       "If less than the schema minimum remains or the deadline has passed, a turn that only answered a question and consumed no other machine input may end without a new wait",
     );
+    // Such a turn still gets one deadline wake: the wait stays held.
+    expect(description).toContain(
+      "may end without a new wait, and the deadline still wakes you once to recheck what you were waiting for",
+    );
     expect(description).toContain("say how the deadline changed");
     // Session-specific guidance (goals, children, Steer, Codemode) lives in the
     // prompt modules that render only with those features.

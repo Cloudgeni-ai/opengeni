@@ -1052,7 +1052,9 @@ templates** and the Slack agents list; `/bot-templates` redirects there.
   repeat.
 - Agents page: **Add an agent** lists ready-made agents not yet added here,
   each with **Add**, which opens the new agent's page.
-- Agents page: **Add agent ▾** starts with **Create with chat**. It asks
+- Agents page: the header has one **New agent** button (for people who can
+  start sessions) and a ⋯ menu that starts with **Create with chat**; with no
+  agents yet, both sit in the empty state instead. Create with chat asks
   "What should the agent do?" and opens a new chat with that request
   (`agentChatOpeningMessage`, the dialog in `apps/web` shared with
   automations' Create with Opengeni). The chat follows the bundled `agents`

@@ -1,5 +1,0 @@
----
-"@opengeni/api-router": patch
----
-
-Opengeni's own tools now count a call they refuse as designed as `outcome="rejected"` in `opengeni_mcp_tool_calls_total`, not only a refusal of the caller's arguments. That covers refusals the current state causes (a session whose goal is already active, a recipient who turned notices off, a caller whose turn was replaced, a stale goal revision, a reused operation key, a full task-note tree, an archived session) and an ID that names nothing (API 404/410). Such calls no longer page through `OpenGeniMcpToolFailureRatio`. Missing configuration, unavailable dependencies, missing grants, unknown outcomes and unexpected errors still count as failures; a bare 409 is not treated as a refusal. The classification happens in one place, the shared first-party MCP server, so the files and docs servers follow it too. The result text and `isError` the caller sees are unchanged; the mark is the existing `_meta["opengeni/argumentRejected"]`, which every worker version already reads and removes.

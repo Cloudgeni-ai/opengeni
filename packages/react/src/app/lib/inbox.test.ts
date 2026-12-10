@@ -63,6 +63,101 @@ describe("InboxStore", () => {
     expect(store.snapshot.data).toBe(good);
     expect(store.snapshot.error).toBeInstanceOf(Error);
   });
+
+  test("a live hint re-reads once per change, and a change during a read reads again after it", async () => {
+    let reads = 0;
+    let release!: () => void;
+    let gate: Promise<void> | null = null;
+    const store = new InboxStore({
+      listInbox: async () => {
+        reads += 1;
+        if (gate) await gate;
+        return { items: [], needsYouCount: 0, unreadCount: 0 } as ListInboxResponse;
+      },
+    });
+    await store.refresh();
+    expect(reads).toBe(1);
+    // The revision a reader mounts with is not a change; each new one is, once.
+    expect(store.takeHint(0)).toBe(false);
+    expect(store.takeHint(1)).toBe(true);
+    expect(store.takeHint(1)).toBe(false);
+    store.invalidate();
+    await Bun.sleep(0);
+    expect(reads).toBe(2);
+    // A change hinted while a read is in flight may predate it: one more read follows.
+    gate = new Promise((resolve) => (release = resolve));
+    void store.refresh();
+    await Bun.sleep(0);
+    expect(reads).toBe(3);
+    store.invalidate();
+    store.invalidate();
+    gate = null;
+    release();
+    await Bun.sleep(25);
+    expect(reads).toBe(4);
+  });
+
+  test("the rail counts what the server's attention counts, plus the billing notices it shows", async () => {
+    const response = {
+      items: [
+        { kind: "question", sourceKey: "q", unread: false, snoozedUntil: null },
+        { kind: "notification", sourceKey: "daily", unread: true, snoozedUntil: null },
+        { kind: "notification", sourceKey: "connection-card:x", unread: false, snoozedUntil: null },
+      ],
+      billingNotifications: [{ read: false }],
+      needsYouCount: 1,
+      unreadCount: 1,
+    } as unknown as ListInboxResponse;
+    expect(inboxAttentionCount(response)).toBe(4);
+  });
+
+  test("an item marked read here stays read when a read lands before the server has it", async () => {
+    const item = {
+      id: "note",
+      workspaceId: "w",
+      sessionId: "s",
+      sessionTitle: null,
+      kind: "notification",
+      sourceKey: "daily",
+      title: "Daily",
+      subtitle: "",
+      body: "",
+      facts: [],
+      link: null,
+      eventSequence: null,
+      choices: [],
+      urgency: "normal",
+      status: "open",
+      unread: true,
+      snoozedUntil: null,
+      createdAt: "2026-12-08T00:00:00Z",
+      updatedAt: "2026-12-08T00:00:00Z",
+      resolvedAt: null,
+    };
+    let listed = [item];
+    const store = new InboxStore({
+      listInbox: async () =>
+        ({
+          items: listed,
+          needsYouCount: 0,
+          unreadCount: listed.filter((entry) => entry.unread).length,
+          attention: { needsYou: 0, updates: listed.filter((entry) => entry.unread).length },
+        }) as unknown as ListInboxResponse,
+    });
+    await store.refresh();
+    store.patchItems((items) => items.map((entry) => ({ ...entry, unread: false })));
+    expect(inboxAttentionCount(store.snapshot.data)).toBe(0);
+    // The server has not recorded the read yet: still read here, counts included.
+    await store.refresh();
+    expect(store.snapshot.data!.items[0]!.unread).toBe(false);
+    expect(store.snapshot.data!.unreadCount).toBe(0);
+    expect(inboxAttentionCount(store.snapshot.data)).toBe(0);
+    // The note changed since it was read: unread again.
+    listed = [{ ...item, updatedAt: "2026-12-08T01:00:00Z" }];
+    await store.refresh();
+    expect(store.snapshot.data!.items[0]!.unread).toBe(true);
+    expect(inboxAttentionCount(store.snapshot.data)).toBe(1);
+  });
 });
 
 describe("notices about something other than a chat", () => {
