@@ -345,6 +345,18 @@ test("a schedule's current note counts the earlier runs' notes it replaced, in o
   }
 });
 
+test("one run's two open notes in a schedule's thread count its earlier notes once", async () => {
+  const thread = { key: "schedule:daily-abuse", earlierCount: 3, earlier: [] };
+  const { context } = fixture([item(1, { thread }), item(2, { thread })]);
+  const view = await render(context, () => <InboxRoute workspaceId={workspaceId} />);
+  try {
+    const [row] = rows(view.container, "From your agents");
+    expect(row!.textContent).toContain("5 notes");
+  } finally {
+    await view.unmount();
+  }
+});
+
 test("a note shows two lines, and its whole text and facts are one tap away", async () => {
   const note = item(1, {
     sessionTitle: "Deploys",

@@ -619,8 +619,18 @@ export function InboxRoute({ workspaceId }: { workspaceId: string }) {
     const unread = notes.some((each) => each.unread || unreadThisVisit.current.has(each.id));
     const rowMeta = meta(item);
     // A schedule's note also stands for the earlier runs' notes it replaced
-    // (they stay in their chats), so the row's one count includes them.
-    const count = notes.reduce((sum, each) => sum + 1 + (each.thread?.earlierCount ?? 0), 0);
+    // (they stay in their chats), so the row's one count includes them. Every
+    // open note of a thread carries the whole thread's earlier count: count it
+    // once per thread.
+    const earlier = new Map<string, number>();
+    for (const each of notes) {
+      if (!each.thread) continue;
+      earlier.set(
+        each.thread.key,
+        Math.max(earlier.get(each.thread.key) ?? 0, each.thread.earlierCount),
+      );
+    }
+    const count = notes.length + [...earlier.values()].reduce((sum, value) => sum + value, 0);
     if (count > 1) rowMeta.unshift(`${count} notes`);
     const pending = notes.some((each) => Boolean(busy[each.id]));
     return (
