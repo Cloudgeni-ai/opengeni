@@ -83,6 +83,15 @@ test("a lead without spaces keeps its last characters", () => {
   });
 });
 
+test("a match inside a code fence's language tag is kept", () => {
+  const text = "Plan:\n```typescript\nconst a = 1;\n```";
+  const start = text.indexOf("type");
+  expect(shown(text, start, start + 4)).toEqual({
+    text: "Plan: typescript const a = 1;",
+    match: "type",
+  });
+});
+
 test("wide characters count double in a lead without spaces, and emoji stay whole", () => {
   const text = "我们明天部署到生产环境然后检查日志再deploy";
   const start = text.indexOf("deploy");

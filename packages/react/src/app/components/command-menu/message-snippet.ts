@@ -48,7 +48,8 @@ export function plainMessageSnippet(snippet: {
 const LIST_ITEM = /^[ \t]*(?:[-*+]|\d+[.)])[ \t]+/;
 /** Characters about twice as wide as a Latin letter: CJK, Hangul, full-width
  * forms and emoji. */
-const WIDE = /[\u1100-\u115F\u2E80-\uA4CF\uAC00-\uD7A3\uF900-\uFAFF\uFE30-\uFE4F\uFF00-\uFF60\uFFE0-\uFFE6]|\p{Extended_Pictographic}/u;
+const WIDE =
+  /[\u1100-\u115F\u2E80-\uA4CF\uAC00-\uD7A3\uF900-\uFAFF\uFE30-\uFE4F\uFF00-\uFF60\uFFE0-\uFFE6]|\p{Extended_Pictographic}/u;
 
 /** The end of `text` about LEAD Latin letters wide, whole characters only. */
 function narrowTail(text: string): string {
@@ -74,7 +75,7 @@ function plain(text: string): string {
   for (const [index, raw] of text.split(/\r?\n/).entries()) {
     const item = LIST_ITEM.test(raw);
     const line = raw
-      .replace(/^[ \t]*```\S*/, "")
+      .replace(/^[ \t]*```[^\s\uE000]*/, "")
       .replace(LIST_ITEM, "")
       .replace(/^[ \t]*(?:#{1,6}[ \t]+|>[ \t]*|\/\/[ \t]*)/, "");
     out += index === 0 ? line : `${previousItem && item ? " · " : " "}${line}`;

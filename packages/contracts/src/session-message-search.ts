@@ -15,7 +15,8 @@ export const SessionMessageSearchRequest = /* @__PURE__ */ defineSchema(() =>
        * text order. Default `oldest`. */
       order: z.enum(["oldest", "newest"]).optional(),
       /** Workspace search, `order: "newest"` only: search just the N most
-       * recently active sessions (as they stood on the first page). */
+       * recently active sessions when the search started, and those that
+       * became at least as recent while it paged. */
       recentSessions: z.number().int().min(1).max(500).optional(),
       archiveStatus: z.enum(["active", "archived", "all"]).optional(),
       limit: z.number().int().min(1).max(50).optional(),

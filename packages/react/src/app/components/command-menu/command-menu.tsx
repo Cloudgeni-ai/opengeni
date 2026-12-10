@@ -471,8 +471,9 @@ function useServerMessageSearch(workspaceId: string, query: string, open: boolea
             { signal: controller.signal },
           );
         } catch (error) {
-          // A later page failing keeps what the earlier ones found.
-          if (page === 0) throw error;
+          // A later page failing keeps what the earlier ones found, unless
+          // access was refused.
+          if (page === 0 || isAccessFailure(error)) throw error;
           break;
         }
         for (const match of result.matches)

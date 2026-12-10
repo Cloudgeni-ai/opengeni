@@ -85,7 +85,8 @@ search to that many of the searcher's most recently active sessions that pass
 the list filters. The first page fixes that set's boundary in the cursor, so
 later pages stay inside it. A session of the set that becomes active while the
 search pages is still reached by the changed-session pass, which keeps to
-sessions at least as recent as the boundary. Where the
+sessions at least as recent as the boundary: so a session outside the set that
+becomes that recent while the search pages is searched too. Where the
 searcher sees few of the workspace's sessions, finding them stops after half
 the request budget and the set ends at the sessions found by then. The search
 walks the set without the workspace-wide index probe. ⌘K sends

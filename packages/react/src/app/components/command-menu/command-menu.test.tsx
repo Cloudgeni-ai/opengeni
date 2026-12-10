@@ -756,8 +756,7 @@ describe("messages as you type", () => {
     let asked = 0;
     client.searchSessionMessages = async (_id, request) => {
       asked++;
-      if (request.cursor && fail)
-        throw Object.assign(new Error("Invalid cursor"), { status: 400 });
+      if (request.cursor && fail) throw Object.assign(new Error("Invalid cursor"), { status: 400 });
       const page = request.cursor === "page-3" ? 3 : request.cursor === "page-2" ? 2 : 1;
       return {
         matches: page === 1 ? [match] : page === 2 ? [match, other] : [],
@@ -787,6 +786,31 @@ describe("messages as you type", () => {
     const before = asked;
     await type("deploy n");
     expect(asked).toBeGreaterThan(before);
+  });
+
+  test("a later page refusing access clears the rows and stops asking", async () => {
+    let asked = 0;
+    client.searchSessionMessages = async (_id, request) => {
+      asked++;
+      if (request.cursor) throw Object.assign(new Error("Forbidden"), { status: 403 });
+      return {
+        matches: [match],
+        nextCursor: "page-2",
+        hasMore: true,
+        scannedMessages: 1,
+        matchedMessageCount: 1,
+        matchedOccurrenceCount: 1,
+        countIsExact: false,
+      };
+    };
+    await openMenu();
+    await type("deploy");
+    expect(groups().find((group) => group.label === "Messages")?.options).toEqual([
+      "Search messages for “deploy”",
+    ]);
+    const before = asked;
+    await type("deploy n");
+    expect(asked).toBe(before);
   });
 
   test("a server without the search lists no messages, is not asked again, and the rest still works", async () => {
