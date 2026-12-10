@@ -800,6 +800,7 @@ export async function createValidatedScheduledTask(input: {
   // private agent's id never earns a readiness message.
   if (input.payload.status !== "paused")
     await requireAgentTriggerReady(input, input.grant, agentConfig.agentId, {
+      ownRepository: keepsOwnRepository(agentConfig),
       githubEvents: () =>
         eventTriggersUseGitHub(
           input.db,
@@ -1328,6 +1329,11 @@ export async function pauseScheduledTaskAsAdmin(
  * skips the owner's edit checks (such as a target chat still existing): those
  * run under the owner's grant, and every run re-checks them as the owner.
  */
+/** Whether a trigger keeps a repository of its own (one saved before agents had repositories). */
+function keepsOwnRepository(config: { resources?: readonly { kind: string }[] | null }): boolean {
+  return (config.resources ?? []).some((resource) => resource.kind === "repository");
+}
+
 export async function resumeScheduledTaskAsAdmin(
   db: Database,
   grant: AccessGrant,
@@ -1345,6 +1351,7 @@ export async function resumeScheduledTaskAsAdmin(
     existing.ownerSubjectId ? { ...grant, subjectId: existing.ownerSubjectId } : grant,
     existing.agentConfig.agentId,
     {
+      ownRepository: keepsOwnRepository(existing.agentConfig),
       githubEvents: () => eventTriggersUseGitHub(db, grant.workspaceId, existing.events?.triggers),
       forOwner: Boolean(existing.ownerSubjectId && existing.ownerSubjectId !== grant.subjectId),
     },
@@ -1865,6 +1872,7 @@ export async function validatedScheduledTaskUpdate(
       (await scheduledTaskFinishedOnce(input.db, input.existing)))
   )
     await requireAgentTriggerReady(input, input.grant, nextAgentId, {
+      ownRepository: keepsOwnRepository(update.agentConfig ?? input.existing.agentConfig),
       githubEvents: () =>
         eventTriggersUseGitHub(
           input.db,

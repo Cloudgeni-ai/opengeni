@@ -363,6 +363,12 @@ export function AgentWhenItWorks({
           });
           const access = agentTriggerAccess(task, viewer);
           const lastRun = lastRuns.get(task.id);
+          // Off, and it would run with nothing to work on: say so on the switch.
+          const needsRepository =
+            task.status !== "active" &&
+            template?.setup?.repository === "required" &&
+            (agent.repositories ?? []).length === 0 &&
+            !(task.agentConfig.resources ?? []).some((resource) => resource.kind === "repository");
           const href = `/workspaces/${encodeURIComponent(workspaceId)}/automations/${encodeURIComponent(task.id)}`;
           return (
             <SettingRow
@@ -388,6 +394,7 @@ export function AgentWhenItWorks({
                   ) : (
                     "hasn't run yet"
                   )}
+                  {needsRepository ? " · needs a repository" : null}
                 </span>
               }
               control={
@@ -396,8 +403,13 @@ export function AgentWhenItWorks({
                     aria-label={`${sentence} on`}
                     checked={task.status === "active"}
                     pending={busy === task.id}
-                    disabled={!access.canToggle}
-                    disabledReason={access.reason ?? undefined}
+                    disabled={!access.canToggle || needsRepository}
+                    disabledReason={
+                      access.reason ??
+                      (needsRepository
+                        ? "It needs a repository to work on. Choose one under Repositories."
+                        : undefined)
+                    }
                     onCheckedChange={(on) => void setOn(task, on)}
                   />
                   {access.canRemove ? (

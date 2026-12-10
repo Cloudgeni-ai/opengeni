@@ -385,8 +385,8 @@ function AgentTriggerDialogBody({
   // The agent's own repositories: a GitHub trigger fires for these unless
   // narrowed, and every run opens them. Without any, it fires for every one.
   const agentRepositories = agent.repositories ?? [];
-  // Named as GitHub names them now, so a renamed repository is narrowed to
-  // under its current name; the saved name only when the catalog lacks it.
+  // Named as GitHub names them now (for the schedule sentence, the saved name
+  // when the catalog lacks it).
   const narrowable =
     agentRepositories.length > 0
       ? agentRepositories.map((repo) => ({
@@ -396,9 +396,18 @@ function AgentTriggerDialogBody({
             repo.fullName,
         }))
       : repositories;
-  // Narrowed only once the catalog has loaded: before, a renamed repository
-  // would be narrowed to under its old name, which its events no longer carry.
-  const narrowShown = context.githubCatalogReady !== false && narrowable.length > 0;
+  // A trigger is narrowed by name, so only to a name the loaded catalog
+  // confirms for that repository: a stored name may be an old one its events
+  // no longer carry (before the catalog loads, or for someone who can't read it).
+  const narrowChoices =
+    context.githubCatalogReady === false
+      ? []
+      : agentRepositories.length > 0
+        ? repositories.filter((entry) =>
+            agentRepositories.some((repo) => repo.githubRepositoryId === entry.id),
+          )
+        : repositories;
+  const narrowShown = narrowChoices.length > 0;
   // Chosen `owner/name`s; none covers the agent's repositories, or every one.
   const [chosenRepositories, setChosenRepositories] = useState<string[]>(() => [
     ...(startRepositories ?? []),
@@ -836,7 +845,7 @@ function AgentTriggerDialogBody({
         ) : null}
         {picked && ready && listensOnGitHub && narrowShown ? (
           <AgentTriggerRepositories
-            repositories={narrowable}
+            repositories={narrowChoices}
             ofAgent={agentRepositories.length > 0}
             value={chosenRepositories}
             onChange={setChosenRepositories}

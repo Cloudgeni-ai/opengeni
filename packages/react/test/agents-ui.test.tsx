@@ -4085,6 +4085,29 @@ test("before GitHub's catalog has loaded, an automation isn't narrowed to a save
   ).toBe(false);
 });
 
+test("a repository the loaded catalog doesn't list isn't offered for narrowing", async () => {
+  // Someone who can't read the catalog, or GitHub no longer lists it: its
+  // stored name may be an old one.
+  const { dialog } = await openAgentTrigger({
+    agent: {
+      repositories: [
+        {
+          fullName: "acme/old",
+          githubRepositoryId: 1,
+          githubInstallationId: 9,
+          defaultBranch: "main",
+        },
+      ],
+    },
+    eventSources: [GITHUB_SOURCE],
+    suggestion: "When a GitHub issue opens",
+    githubCatalogReady: true,
+    githubRepos: [],
+  });
+  expect(dialog.textContent).not.toContain("The agent's repositories");
+  expect(dialog.textContent).not.toContain("acme/old");
+});
+
 test("an issue-label outcome asks only for the label and confirms who can start it and whose access", async () => {
   const { client, dialog } = await openAgentTrigger({
     eventSources: [GITHUB_SOURCE],
@@ -4167,6 +4190,55 @@ test("each trigger row says whose access it runs as and when it last ran; only i
   await act(async () => own.querySelector<HTMLButtonElement>("[aria-label^='Remove ']")!.click());
   await flush();
   expect(client.calls).toContainEqual(["deleteScheduledTask", WORKSPACE_ID, "task-mine"]);
+});
+
+test("a paused automation of an agent that needs a repository can't be switched on without one", async () => {
+  const agent = makeAgent({ name: "Updater", templateKey: "dependency-updater" });
+  const base = {
+    status: "paused",
+    schedule: { type: "manual" },
+    visibility: "workspace",
+    creatorLocked: false,
+    ownerSubjectId: "user-me",
+    agentConfig: { agentId: agent.id },
+  };
+  // One saved with its own repository, before agents had repositories, can.
+  const legacy = {
+    ...base,
+    id: "task-legacy",
+    name: "Legacy",
+    agentConfig: {
+      agentId: agent.id,
+      resources: [{ kind: "repository", uri: "https://github.com/acme/api.git" }],
+    },
+  };
+  const client = fakeAgentsClient([agent], {
+    tasks: [{ ...base, id: "task-agent", name: "Agent's" }, legacy],
+    templates: [
+      { ...TRIAGE_TEMPLATE, key: "dependency-updater", setup: { repository: "required" } },
+    ],
+  });
+  const container = await render(
+    <AgentsTestHost context={appContext(client)}>
+      <AgentPage workspaceId={WORKSPACE_ID} agentId={agent.id} />
+    </AgentsTestHost>,
+  );
+  await flush();
+  const rows = [...container.querySelectorAll<HTMLElement>("[data-agent-trigger]")];
+  expect(rows).toHaveLength(2);
+  const blocked = (row: HTMLElement) => {
+    const control = row.querySelector("[role='switch']")!;
+    return control.hasAttribute("disabled") || control.getAttribute("aria-disabled") === "true";
+  };
+  const [agents, own] = rows as [HTMLElement, HTMLElement];
+  expect(blocked(agents)).toBe(true);
+  expect(agents.querySelector("[data-agent-trigger-meta]")?.textContent).toContain(
+    "needs a repository",
+  );
+  expect(blocked(own)).toBe(false);
+  expect(own.querySelector("[data-agent-trigger-meta]")?.textContent).not.toContain(
+    "needs a repository",
+  );
 });
 
 test("someone who may not add automations sees triggers but no switch to change, remove or Add automation", async () => {

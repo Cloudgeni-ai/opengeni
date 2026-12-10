@@ -1043,7 +1043,13 @@ sources decide whether it runs on GitHub events. Creating an active trigger,
 turning one on, or pointing an active one at another agent, when that
 ready-made agent's required connections aren't on, is a 409 with
 `details.code` `agent_setup_incomplete` and `details.missing`. An agent
-without a template is never blocked. A check that can't run doesn't block
+without a template is never blocked. A template whose `setup.repository` is
+`required` also needs a repository: one of the agent's own, or the trigger's
+(an automation saved with its own repository before agents had
+repositories). Without one it is the same 409, with an empty
+`details.missing` and "It needs a repository to work on." On the agent page
+the switch of such a paused automation stays off and its row says "needs a
+repository". A check that can't run doesn't block
 either; it is logged and counted (`opengeni_agent_setup_readiness_unchecked_total`).
 
 ### Keep setup simple

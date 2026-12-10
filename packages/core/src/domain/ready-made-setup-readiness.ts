@@ -35,6 +35,7 @@ import {
 } from "@opengeni/contracts/personal-integration-setup";
 import type { Settings } from "@opengeni/config";
 import {
+  agentRepositoriesToAttach,
   getAgent,
   getEventSource,
   listScheduledTasks,
@@ -505,11 +506,33 @@ export function ownerMissingMessage(
 }
 
 /**
+ * Whether a trigger of a template that works only in repositories
+ * (`setup.repository` "required") would run with none: the agent has none it
+ * can open, and the trigger keeps none of its own.
+ */
+export function agentTriggerLacksRepository(
+  setup: Pick<ReadyMadeSetup, "repository"> | null | undefined,
+  agentRepositories: readonly unknown[],
+  trigger: { ownRepository: boolean },
+): boolean {
+  return (
+    setup?.repository === "required" &&
+    !trigger.ownRepository &&
+    agentRepositoriesToAttach(agentRepositories).length === 0
+  );
+}
+
+/**
  * Keeps a ready-made agent's triggers off until its required connections are
  * on for the person turning one on: refuses with the reason in words (409,
  * `agent_setup_incomplete`). Only the template's required connections count;
  * an agent with no template never blocks. A check that can't run doesn't
  * block either: it is logged and counted.
+ *
+ * A template that works only in repositories (`setup.repository`
+ * "required") also needs one: the agent's own, or the trigger's (one saved
+ * before agents had repositories). Refused the same way, with no missing
+ * connection.
  */
 export async function requireAgentTriggerReady(
   deps: ReadinessDeps,
@@ -519,11 +542,14 @@ export async function requireAgentTriggerReady(
     githubEvents?: () => Promise<boolean>;
     /** Checked as the trigger's owner for someone else (an admin's resume). */
     forOwner?: boolean;
+    /** The trigger keeps a repository of its own. */
+    ownRepository?: boolean;
   } = {},
 ): Promise<void> {
   if (!agentId) return;
-  let readiness: SetupReadiness;
+  let readiness: SetupReadiness | null = null;
   let githubEvents = false;
+  let repositoryMissing = false;
   try {
     const agent = await getAgent(
       deps.db,
@@ -531,17 +557,29 @@ export async function requireAgentTriggerReady(
       agentId,
     );
     const setup = agent?.templateKey ? agentTemplateByKey(agent.templateKey)?.setup : null;
-    if (!setup || !setup.connections.some((connection) => connection.required)) return;
-    githubEvents =
-      setup.connections.some(isGitHub) && options.githubEvents
-        ? await options.githubEvents()
-        : false;
-    readiness = await setupReadinessFor(deps, grant, setup, { githubEvents });
+    repositoryMissing = agentTriggerLacksRepository(setup, agent?.repositories ?? [], {
+      ownRepository: options.ownRepository === true,
+    });
+    if (setup && setup.connections.some((connection) => connection.required)) {
+      githubEvents =
+        setup.connections.some(isGitHub) && options.githubEvents
+          ? await options.githubEvents()
+          : false;
+      readiness = await setupReadinessFor(deps, grant, setup, { githubEvents });
+    }
   } catch (error) {
     recordUncheckedTrigger(agentId, error);
     return;
   }
-  if (readiness.ready) return;
+  if (!readiness || readiness.ready) {
+    if (!repositoryMissing) return;
+    throw new HTTPException(409, {
+      message: options.forOwner
+        ? "It needs a repository to work on. Its owner or an editor can choose one on the agent."
+        : "It needs a repository to work on. Choose one on the agent first.",
+      cause: { code: "agent_setup_incomplete", missing: [] } satisfies AgentSetupIncompleteCause,
+    });
+  }
   const cause: AgentSetupIncompleteCause = {
     code: "agent_setup_incomplete",
     missing: readiness.missing,

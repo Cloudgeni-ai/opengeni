@@ -9,6 +9,7 @@ import { testSettings } from "@opengeni/testing/settings";
 // is covered against a real database (apps/api agent-setup-readiness-postgres).
 const asked: (string | null | undefined)[] = [];
 const askedAs: (string | null | undefined)[] = [];
+const askedOwnRepository: (boolean | undefined)[] = [];
 const actual = await import("../src/domain/ready-made-setup-readiness");
 mock.module("../src/domain/ready-made-setup-readiness", () => ({
   ...actual,
@@ -16,9 +17,11 @@ mock.module("../src/domain/ready-made-setup-readiness", () => ({
     _deps: unknown,
     checkedAs: { subjectId?: string | null },
     agentId: string | null,
+    options: { ownRepository?: boolean } = {},
   ) => {
     asked.push(agentId);
     askedAs.push(checkedAs.subjectId);
+    askedOwnRepository.push(options.ownRepository);
     throw new HTTPException(409, {
       message: "Connect GitHub to turn this on.",
       cause: { code: "agent_setup_incomplete", missing: [] },
@@ -149,4 +152,45 @@ test("re-arming a trigger that finished its one run is checked too", async () =>
     resumeScheduledTaskAsAdmin({} as never, grant, finished, testSettings()),
   ).rejects.toMatchObject({ status: 409 });
   expect(asked).toEqual([agentId]);
+});
+
+test("the check knows whether the trigger keeps a repository of its own", async () => {
+  askedOwnRepository.length = 0;
+  const paused = (resources: unknown[]) =>
+    ({
+      id: "33333333-3333-4333-8333-333333333335",
+      workspaceId: grant.workspaceId,
+      status: "paused",
+      ownerSubjectId: "user:owner",
+      agentConfig: { agentId, resources },
+      events: null,
+    }) as never;
+  for (const resources of [[], [{ kind: "repository", uri: "https://github.com/acme/api.git" }]]) {
+    await expect(
+      resumeScheduledTaskAsAdmin({} as never, grant, paused(resources), testSettings()),
+    ).rejects.toMatchObject({ status: 409 });
+  }
+  expect(askedOwnRepository).toEqual([false, true]);
+});
+
+test("a template that needs a repository: one of the agent's, or the trigger's own", () => {
+  const { agentTriggerLacksRepository } = actual;
+  const repository = {
+    fullName: "acme/api",
+    githubRepositoryId: 1,
+    githubInstallationId: 9,
+    defaultBranch: "main",
+  };
+  const required = { repository: "required" as const };
+  expect(agentTriggerLacksRepository(required, [], { ownRepository: false })).toBe(true);
+  expect(agentTriggerLacksRepository(required, [repository], { ownRepository: false })).toBe(false);
+  expect(agentTriggerLacksRepository(required, [], { ownRepository: true })).toBe(false);
+  // An entry this release can't open doesn't count.
+  expect(agentTriggerLacksRepository(required, [{ fullName: "x" }], { ownRepository: false })).toBe(
+    true,
+  );
+  expect(
+    agentTriggerLacksRepository({ repository: "optional" }, [], { ownRepository: false }),
+  ).toBe(false);
+  expect(agentTriggerLacksRepository(null, [], { ownRepository: false })).toBe(false);
 });
