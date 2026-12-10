@@ -265,7 +265,10 @@ import { ComposerAgentChip } from "../components/agents/composer-agent-chip";
 import { agentAvatar } from "../lib/agent-avatar";
 import { useAgents } from "../lib/agents";
 import { AGENT_ONLY_ME_CHAT, useComposerAgent } from "../lib/composer-agent";
-import { useOnlyMeProjectAudience } from "../lib/only-me-project-audience";
+import {
+  useDeselectMissingProject,
+  useOnlyMeProjectAudience,
+} from "../lib/only-me-project-audience";
 import { composerAgentModelStep } from "../lib/composer-agent-model";
 import { useWindowBarTitle } from "../../ui/window-bar-title";
 
@@ -359,7 +362,9 @@ function SessionsIndexRouteContent({
   );
   const navigate = useNavigate();
   const modelCatalog = useWorkspaceModelCatalog(workspaceId);
-  const channelsQuery = useChannels({ pollIntervalMs: 60_000 });
+  // Read anew: whether a chosen project still exists, and whether it is Only
+  // me, decide who can see the chat.
+  const channelsQuery = useChannels({ pollIntervalMs: 60_000, freshRead: true });
   const launchChannelId = launch.channelId === "default" ? null : launch.channelId;
   const [selectedChannelId, setSelectedChannelId] = useState<string | null>(
     launchChannelId ?? null,
@@ -779,15 +784,12 @@ function SessionsIndexRouteContent({
     selectProject(channelId, launchChannelId !== undefined);
   }, [launchChannelId, recentChannelId, selectProject]);
 
-  useEffect(() => {
-    if (
-      selectedChannelId !== null &&
-      !channelsQuery.loading &&
-      !channelsQuery.channels.some((channel) => channel.id === selectedChannelId)
-    ) {
-      selectProject(null, false);
-    }
-  }, [channelsQuery.channels, channelsQuery.loading, selectedChannelId, selectProject]);
+  useDeselectMissingProject({
+    selectedProjectId: selectedChannelId,
+    listed: channelsQuery.listed,
+    projects: channelsQuery.channels,
+    deselectProject: () => selectProject(null, false),
+  });
   const createProject = useCallback(async () => {
     const name = projectNameDraft.trim();
     if (!name) return;

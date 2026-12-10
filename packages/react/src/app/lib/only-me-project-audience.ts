@@ -3,6 +3,36 @@ import { useEffect, useRef } from "react";
 type Visibility = "private" | "workspace";
 
 /**
+ * A project chosen for a new chat that a read of the project list on this
+ * visit doesn't have (it was deleted) is deselected. A list cached from
+ * earlier never decides that: it may predate the project.
+ */
+export function useDeselectMissingProject({
+  selectedProjectId,
+  listed,
+  projects,
+  deselectProject,
+}: {
+  selectedProjectId: string | null;
+  /** Whether the project list has been read on this visit. */
+  listed: boolean;
+  projects: readonly { id: string }[];
+  deselectProject: () => void;
+}): void {
+  const deselect = useRef(deselectProject);
+  deselect.current = deselectProject;
+  useEffect(() => {
+    if (
+      selectedProjectId !== null &&
+      listed &&
+      !projects.some((project) => project.id === selectedProjectId)
+    ) {
+      deselect.current();
+    }
+  }, [listed, projects, selectedProjectId]);
+}
+
+/**
  * An Only me project holds only Only me chats, so choosing one makes the new
  * chat Only me, also when a saved draft restores a shared audience after the
  * project list has loaded. Where Only me is off, its Only me projects take no

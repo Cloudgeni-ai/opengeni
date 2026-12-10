@@ -17,14 +17,20 @@ export type UseChannelsOptions<Client extends ChatClient = OpenGeniClient> =
   ClientOverride<Client> & {
     pollIntervalMs?: number | undefined;
     enabled?: boolean | undefined;
+    /**
+     * Read the list anew when mounting, joining only a read still in flight,
+     * instead of reusing one that finished moments ago.
+     */
+    freshRead?: boolean | undefined;
   };
 
 export type UseChannelsResult<S extends Session = FullSession> = {
   channels: Channel[];
   loading: boolean;
   /**
-   * Whether this hook's own read of the list has succeeded. `channels` can
-   * show a list cached from earlier before that.
+   * Whether this hook's own read of the list has succeeded (with
+   * `freshRead`, one that started no earlier than a read in flight at
+   * mount). `channels` can show a list cached from earlier before that.
    */
   listed: boolean;
   error: Error | null;
@@ -55,10 +61,11 @@ export function useChannels(
   const snapshot = useSyncExternalStore(cache.subscribe, cache.getSnapshot, cache.getSnapshot);
   // The cache this hook has read once; until then a read may join another's.
   const readOnce = useRef<object | null>(null);
+  const freshRead = options.freshRead === true;
   const load = useCallback(async () => {
     const first = readOnce.current !== cache;
     readOnce.current = cache;
-    const shared = first ? cache.recentLoad(MOUNT_READ_REUSE_MS) : null;
+    const shared = first ? cache.recentLoad(freshRead ? 0 : MOUNT_READ_REUSE_MS) : null;
     if (shared) return (await shared) as Channel[];
     const read = (async () => {
       const ticket = cache.beginLoad();
@@ -68,7 +75,7 @@ export function useChannels(
     })();
     cache.trackLoad(read);
     return await read;
-  }, [cache, client, workspaceId]);
+  }, [cache, client, freshRead, workspaceId]);
   const { data, loading, error, refresh } = usePolledValue(load, {
     pollIntervalMs: options.pollIntervalMs,
     enabled: options.enabled,

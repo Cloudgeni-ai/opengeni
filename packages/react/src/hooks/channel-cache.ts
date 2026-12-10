@@ -18,7 +18,8 @@ export type ChannelCacheStore = Readonly<{
   /**
    * The list read in flight, or one accepted under `maxAgeMs` ago, for a
    * consumer's first read: the rail and the home page mount moments apart and
-   * share it. Polls and refreshes read anew.
+   * share it. Polls and refreshes read anew. With `maxAgeMs` 0, only a read
+   * still in flight.
    */
   recentLoad: (maxAgeMs: number) => Promise<readonly Channel[]> | null;
   trackLoad: (load: Promise<readonly Channel[]>) => void;

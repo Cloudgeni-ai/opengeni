@@ -24,7 +24,10 @@ import { createRoot } from "react-dom/client";
 import { storedFileAttachment } from "../src/components/attachment-chips";
 import { useDraftAttachments } from "../src/app/components/Composer";
 import { newChatVisibilityFromDraft } from "../src/app/lib/session-create";
-import { useOnlyMeProjectAudience } from "../src/app/lib/only-me-project-audience";
+import {
+  useDeselectMissingProject,
+  useOnlyMeProjectAudience,
+} from "../src/app/lib/only-me-project-audience";
 import { OpenGeniProvider } from "../src";
 import {
   newChatPasteUploadsGate,
@@ -903,8 +906,8 @@ describe("useFileAttachments", () => {
             }),
     } as never);
     await parkNewChatPaste(client);
-    // The list cache is warm, without the project, and old enough that New
-    // Chat reads anew.
+    // The list cache is warm, read moments ago (within the reuse window that
+    // other pages share) and without the project.
     const earlier = await renderHook(
       () => useChannels({ client: client as never, workspaceId: WORKSPACE_ID }),
       undefined,
@@ -912,23 +915,38 @@ describe("useFileAttachments", () => {
     await flush();
     expect(earlier.result.current.listed).toBe(true);
     await earlier.unmount();
-    const realNow = Date.now;
-    Date.now = () => realNow() + 60_000;
-    // As New Chat wires it: a shared default, its saved draft read, and an
-    // Only me project chosen from the launch link before the list loads.
+    // As New Chat wires it: a shared default, its saved draft read, an Only
+    // me project chosen from the launch link, and the route's own project
+    // rules (fresh read, deselect a deleted one, Only me).
     function useNewChatProject() {
       const [visibility, setVisibility] = useState<"private" | "workspace">("workspace");
-      const channels = useChannels({ client: client as never, workspaceId: WORKSPACE_ID });
-      const project = channels.channels.find((channel) => channel.id === projectId);
+      const [selected, setSelected] = useState<string | null>(projectId);
+      const channels = useChannels({
+        client: client as never,
+        workspaceId: WORKSPACE_ID,
+        freshRead: true,
+      });
+      useDeselectMissingProject({
+        selectedProjectId: selected,
+        listed: channels.listed,
+        projects: channels.channels,
+        deselectProject: () => setSelected(null),
+      });
+      const project = channels.channels.find((channel) => channel.id === selected);
       const onlyMe = project?.visibility === "private";
-      useEffect(() => {
-        if (onlyMe) setVisibility("private");
-      }, [onlyMe]);
+      useOnlyMeProjectAudience({
+        projectOnlyMe: onlyMe,
+        capabilitiesKnown: true,
+        canCreatePrivate: true,
+        visibility,
+        setVisibility,
+        deselectProject: () => setSelected(null),
+      });
       const ready = newChatPasteUploadsGate(
         { reason: "available" },
         "read",
         newChatProjectAudience({
-          projectChosen: true,
+          projectChosen: selected !== null,
           found: project !== undefined,
           listed: channels.listed,
           failed: channels.error !== null,
@@ -943,14 +961,15 @@ describe("useFileAttachments", () => {
         draftKey: "new-chat",
         pasteUploadsReady: ready,
       });
-      return { files, ready };
+      return { files, ready, selected };
     }
     const hook = await renderHook(() => useNewChatProject(), undefined);
     await flush();
-    Date.now = realNow;
     expect(channelReads).toBe(2);
     // Only the cached list is known, which doesn't have the project: it isn't
-    // taken as deleted. The kept paste waits, nothing uploads.
+    // taken as deleted, so it stays chosen. The kept paste waits, nothing
+    // uploads.
+    expect(hook.result.current.selected).toBe(projectId);
     expect(hook.result.current.ready).toBe(false);
     expect(hook.result.current.files.attachments.map((file) => file.status)).toEqual(["uploading"]);
     expect(scopes).toHaveLength(1);
