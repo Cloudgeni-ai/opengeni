@@ -68,9 +68,12 @@ export function azureCliSignInWrapper(root: string): string {
     '    grep -qF -- "$AZURE_CLIENT_ID" "$opengeni_az_config/azureProfile.json" 2>/dev/null',
     "}",
     "",
-    // This token already failed: repeat why instead of trying again.
+    // This token failed within the last minute: repeat why instead of trying
+    // again on every command. After that it is tried again (a role assignment
+    // may have taken effect).
     "opengeni_az_failed() {",
     '  [ "$(head -n 1 "$opengeni_az_config/.opengeni-sign-in-failed" 2>/dev/null || :)" = "$opengeni_az_stamp" ] || return 1',
+    '  [ -n "$(find "$opengeni_az_config/.opengeni-sign-in-failed" -mmin -1 2>/dev/null)" ] || return 1',
     '  tail -n +2 "$opengeni_az_config/.opengeni-sign-in-failed" >&2',
     "}",
     "",
@@ -160,7 +163,7 @@ export function azureCliSignInWrapper(root: string): string {
     // A sign-in as the workspace's own identity keeps automatic sign-in on;
     // the next command signs in again from the renewed token file.
     '        if [ -n "$opengeni_az_own" ]; then',
-    '          rm -f -- "$opengeni_az_config/.opengeni-sign-in" "$opengeni_az_config/.opengeni-manual-sign-in"',
+    '          rm -f -- "$opengeni_az_config/.opengeni-sign-in" "$opengeni_az_config/.opengeni-sign-in-failed" "$opengeni_az_config/.opengeni-manual-sign-in"',
     "        else",
     '          : > "$opengeni_az_config/.opengeni-manual-sign-in"',
     "        fi",

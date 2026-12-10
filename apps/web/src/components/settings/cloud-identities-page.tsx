@@ -160,14 +160,22 @@ function savedValues(identities: Identities, cloud: WorkspaceCloud): Record<stri
 function cloudApi(client: CloudIdentitiesClient, workspaceId: string) {
   return {
     read: () => getWorkspaceCloudIdentities(client, workspaceId),
-    /** Saving keeps a paused identity paused unless `enabled` says otherwise. */
-    save: (cloud: WorkspaceCloud, values: Record<string, string>, enabled: boolean) => {
+    /**
+     * Saving keeps a paused identity paused unless `enabled` says otherwise.
+     * An AWS role moves to the workspace's token unless `federation` keeps it.
+     */
+    save: (
+      cloud: WorkspaceCloud,
+      values: Record<string, string>,
+      enabled: boolean,
+      federation: "external_id" | "web_identity" = "web_identity",
+    ) => {
       const optional = (key: string) => values[key]?.trim() || null;
       if (cloud === "aws") {
         return putWorkspaceCloudIdentity(client, workspaceId, "aws", {
           roleArn: values.roleArn ?? "",
           region: optional("region"),
-          federation: "web_identity",
+          federation,
           enabled,
         });
       }
@@ -398,7 +406,8 @@ function CloudIdentityForm({
 
   const resume = async () => {
     try {
-      onSaved(await api.save(cloud, initial, true));
+      // Resuming changes nothing else, including how an AWS role signs in.
+      onSaved(await api.save(cloud, initial, true, identities.aws?.federation));
       toast(`${spec.name} identity resumed`);
     } catch (error) {
       toast.error(userErrorText(error, "Couldn't resume it. Try again."));

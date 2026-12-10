@@ -730,23 +730,39 @@ linuxDescribe("run credential sandbox lifecycle — real local box", () => {
     expect(await calls()).toContain("group list");
     expect((await az("group show")).stderr).toContain("AADSTS700213");
     expect(await signIns()).toHaveLength(4);
+    // A minute later it is tried again: a role assignment may have taken effect.
+    await session.exec({
+      cmd: `touch -d '2 minutes ago' ${root}/azure-cli/.opengeni-sign-in-failed`,
+    });
+    expect((await az("group show")).stderr).toContain("AADSTS700213");
+    expect(await signIns()).toHaveLength(5);
 
     // So does a subscription the identity cannot use.
     await renew(azure("token-three", { AZURE_SUBSCRIPTION_ID: "missing" }));
     const noSubscription = await az("group list");
     expect(noSubscription.exitCode).toBe(0);
     expect(noSubscription.stderr).toContain("cannot use subscription missing");
-    expect(await signIns()).toHaveLength(5);
+    expect(await signIns()).toHaveLength(6);
 
-    // An agent's own sign-in as the workspace identity keeps it on: the next
-    // command signs in again from the renewable file.
+    // An agent's own sign-in as the workspace identity keeps it on, and
+    // forgets the failure: the next command signs in again from the file.
     await renew(azure("token-four"));
     expect((await az("account show")).stdout).toBe("signed-in:token-four");
+    await session.exec({
+      cmd: `printf 'stale\\nOpengeni could not sign the Azure CLI in\\n' > ${root}/azure-cli/.opengeni-sign-in-failed`,
+    });
     expect(
       (await az("login --service-principal --username client-a --tenant tenant-a")).exitCode,
     ).toBe(0);
-    expect((await az("account show")).stdout).toBe("signed-in:token-four");
-    expect(await signIns()).toHaveLength(7);
+    expect(
+      (
+        await session.exec({ cmd: `test -e ${root}/azure-cli/.opengeni-sign-in-failed; echo $?` })
+      ).stdout.trim(),
+    ).toBe("1");
+    const afterOwnLogin = await az("account show");
+    expect(afterOwnLogin.stdout).toBe("signed-in:token-four");
+    expect(afterOwnLogin.stderr).toBe("");
+    expect(await signIns()).toHaveLength(8);
 
     // A new identity signs the previous one out first.
     await renew(azure("token-five", { AZURE_CLIENT_ID: "client-b" }));
@@ -762,7 +778,7 @@ linuxDescribe("run credential sandbox lifecycle — real local box", () => {
     await az("login --identity");
     await renew(azure("token-six", { AZURE_CLIENT_ID: "client-b" }));
     await az("group list");
-    expect(await signIns()).toHaveLength(8);
+    expect(await signIns()).toHaveLength(9);
 
     // The sign-in goes with the attempt's credentials, and all of it on clear.
     await clearRunCredentialsForAttempt(session as never, options);
