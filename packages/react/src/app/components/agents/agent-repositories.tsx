@@ -28,6 +28,7 @@ import { useAppContext } from "../../app-context";
 import { githubConnectHref, githubConnectedOf } from "../../lib/github-connect";
 import { lacksWorkspacePermission } from "../../lib/permissions";
 import { useNavigate } from "../../lib/navigation";
+import { useAgentSave } from "./agent-save-queue";
 
 /** A repository from the GitHub catalog, as an agent keeps it. */
 export function agentRepositoryOf(repo: GitHubRepository): AgentRepository {
@@ -140,7 +141,8 @@ export function AgentRepositories({
   /** Its ready-made template needs at least one repository to work on. */
   required?: boolean | undefined;
 }) {
-  const { client, githubRepos, githubCatalogReady, githubStatus, accessContext } = useAppContext();
+  const { githubRepos, githubCatalogReady, githubStatus, accessContext } = useAppContext();
+  const saveAgent = useAgentSave(agent, workspaceId);
   const navigate = useNavigate();
   const [saving, setSaving] = useState(false);
   const repositories = agent.repositories ?? [];
@@ -173,12 +175,7 @@ export function AgentRepositories({
   const save = async (next: AgentRepository[]) => {
     setSaving(true);
     try {
-      onSaved(
-        await client.updateAgent(workspaceId, agent.id, {
-          expectedVersion: agent.version,
-          repositories: agentRepositoriesRequest(next),
-        }),
-      );
+      onSaved(await saveAgent({ repositories: agentRepositoriesRequest(next) }));
     } catch (error) {
       onError(error);
     } finally {
@@ -225,7 +222,9 @@ export function AgentRepositories({
             label={repo.fullName}
             description={
               replacement
-                ? "GitHub shares it again through a new installation. Reconnect it so chats and runs open it."
+                ? canUseGitHub
+                  ? "GitHub shares it again through a new installation. Reconnect it so chats and runs open it."
+                  : "GitHub shares it again through a new installation. Someone with GitHub access here can reconnect it."
                 : unshared(repo)
                   ? "No longer shared with Opengeni on GitHub."
                   : undefined
@@ -233,7 +232,7 @@ export function AgentRepositories({
             control={
               canEdit ? (
                 <div className="flex items-center gap-1">
-                  {replacement ? (
+                  {replacement && canUseGitHub ? (
                     <IconButton
                       variant="ghost"
                       label={`Reconnect ${repo.fullName}`}

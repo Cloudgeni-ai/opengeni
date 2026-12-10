@@ -32,6 +32,7 @@ import {
   type CanUseTool,
   type ListedTool,
 } from "./agent-tool-names";
+import { useAgentSave } from "./agent-save-queue";
 
 /** The rule key a connection is named by: its provider's domain, else its server id. */
 export function agentConnectorKey(
@@ -365,6 +366,7 @@ export function AgentCanUse({
   onError: (error: unknown) => void;
 }) {
   const { client } = useAppContext();
+  const saveAgent = useAgentSave(agent, workspaceId);
   const [catalog, setCatalog] = useState<CapabilityCatalogItem[] | null>(null);
   const [adding, setAdding] = useState(false);
   useEffect(() => {
@@ -411,12 +413,7 @@ export function AgentCanUse({
   const save = async (rules: AgentToolPermissionRule[]) => {
     setSaving(true);
     try {
-      onSaved(
-        await client.updateAgent(workspaceId, agent.id, {
-          expectedVersion: agent.version,
-          toolPermissions: rules,
-        }),
-      );
+      onSaved(await saveAgent({ toolPermissions: rules }));
       return true;
     } catch (error) {
       onError(error);

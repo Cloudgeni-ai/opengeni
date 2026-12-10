@@ -6,17 +6,7 @@
  * one click away. The host renders the Slack rows (`renderSlack`), which need
  * the Slack integration's pieces.
  */
-import {
-  createContext,
-  useCallback,
-  useContext,
-  useEffect,
-  useId,
-  useMemo,
-  useRef,
-  useState,
-  type ReactNode,
-} from "react";
+import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { DownloadIcon, MessageSquareIcon, PencilIcon, SettingsIcon } from "lucide-react";
 import {
   AGENT_DESCRIPTION_MAX_LENGTH,
@@ -70,6 +60,7 @@ import {
 } from "../session/session-avatar-picker";
 import { DestructiveConfirm } from "../ui/destructive-confirm";
 import { AgentModel } from "./agent-model";
+import { AgentSaveQueue, useAgentSave } from "./agent-save-queue";
 import { agentRepositoriesShown } from "./agent-repositories";
 import {
   AgentCanUse,
@@ -297,7 +288,7 @@ function EditAccessRow({
   workspaceId: string;
   onSaved: (agent: Agent) => void;
 }) {
-  const { client } = useAppContext();
+  const saveAgent = useAgentSave(agent, workspaceId);
   const [pending, setPending] = useState<Agent["editAccess"] | null>(null);
   const canManage = agentViewerCanManage(agent);
   return (
@@ -316,11 +307,7 @@ function EditAccessRow({
           onValueChange={(next) => {
             if (next === agent.editAccess) return;
             setPending(next);
-            client
-              .updateAgent(workspaceId, agent.id, {
-                expectedVersion: agent.version,
-                editAccess: next,
-              })
+            saveAgent({ editAccess: next })
               .then(
                 (saved) => onSaved(saved),
                 (error: unknown) =>
@@ -380,8 +367,7 @@ function InstructionsSection({
   workspaceId: string;
   onSaved: (agent: Agent) => void;
 }) {
-  const { client } = useAppContext();
-  const lock = useContext(AgentSaveLockContext);
+  const saveAgent = useAgentSave(agent, workspaceId);
   const [draft, setDraft] = useState<string | null>(null);
   const [limitError, setLimitError] = useState<string | undefined>();
   const [saving, setSaving] = useState(false);
@@ -394,20 +380,14 @@ function InstructionsSection({
     draft !== null && !changed && lengthError(draft, AGENT_INSTRUCTIONS_MAX_LENGTH) !== undefined;
   const long = draft !== null && draft.length > AGENT_INSTRUCTIONS_SOFT_LIMIT;
   const save = () => {
-    if (draft === null || lock.busy) return;
+    if (draft === null || saving) return;
     const tooLong = lengthError(draft, AGENT_INSTRUCTIONS_MAX_LENGTH);
     if (tooLong) {
       setLimitError(tooLong);
       return;
     }
     setSaving(true);
-    lock
-      .track(
-        client.updateAgent(workspaceId, agent.id, {
-          expectedVersion: agent.version,
-          instructions: draft.trim(),
-        }),
-      )
+    saveAgent({ instructions: draft.trim() })
       .then(
         (saved) => {
           onSaved(saved);
@@ -485,8 +465,7 @@ function InstructionsSection({
           </div>
           <InlineEditActions
             saving={saving}
-            // Waits for another save here, then saves against its new version.
-            unchanged={!changed || lock.busy}
+            unchanged={!changed}
             onCancel={() => {
               setDraft(null);
               setLimitError(undefined);
@@ -539,28 +518,6 @@ function InlineEditActions({
 }
 
 /**
- * One save at a time across the parts of agent Settings edited in place.
- * Each saves against the agent's current version, so a second save waits
- * for the first to return the new one instead of failing as if someone else
- * had changed the agent.
- */
-type AgentSaveLock = { busy: boolean; track: <T>(save: Promise<T>) => Promise<T> };
-
-const AgentSaveLockContext = createContext<AgentSaveLock>({
-  busy: false,
-  track: (save) => save,
-});
-
-function useAgentSaveLock(): AgentSaveLock {
-  const [pending, setPending] = useState(0);
-  const track = useCallback(<T,>(save: Promise<T>) => {
-    setPending((count) => count + 1);
-    return save.finally(() => setPending((count) => count - 1));
-  }, []);
-  return useMemo(() => ({ busy: pending > 0, track }), [pending, track]);
-}
-
-/**
  * Its icon as the picker edits it: an image it has stays until another is
  * picked, and an agent without one shows its initials, as everywhere else.
  */
@@ -586,7 +543,6 @@ function AgentIdentitySection({
   workspaceId: string;
   onSaved: (agent: Agent) => void;
 }) {
-  const { client } = useAppContext();
   const canEdit = agent.viewer.canEdit;
   const [draft, setDraft] = useState<{ name: string; description: string } | null>(null);
   const [errors, setErrors] = useState<{ name?: string; description?: string }>({});
@@ -599,15 +555,10 @@ function AgentIdentitySection({
   // What the picker showed when it opened: closing it unchanged saves nothing.
   const iconAtOpen = useRef(icon);
   const editing = draft !== null;
-  // One save at a time on Settings, so two of your own never look like someone else's.
-  const lock = useContext(AgentSaveLockContext);
-  const busy = saving || iconSaving || lock.busy;
+  // One edit at a time here: the name waits for the icon shown beside it.
+  const busy = saving || iconSaving;
   const pencil = useReturnFocus(editing, busy);
-
-  const update = (change: Omit<UpdateAgentRequest, "expectedVersion">) =>
-    lock.track(
-      client.updateAgent(workspaceId, agent.id, { expectedVersion: agent.version, ...change }),
-    );
+  const update = useAgentSave(agent, workspaceId);
   const failed = (title: string, error: unknown) =>
     toast.error(title, { description: agentSaveErrorText(error) ?? userErrorText(error) });
 
@@ -767,7 +718,7 @@ function AgentIdentitySection({
             </FieldStack>
             <InlineEditActions
               saving={saving}
-              // Waits for another save here, then saves against its new version.
+              // Waits for an icon save, then saves after it.
               unchanged={
                 busy ||
                 (draft.name.trim() === agent.name && draft.description.trim() === agent.description)
@@ -795,15 +746,14 @@ function AgentAudienceChoice({
   workspaceId: string;
   onSaved: (agent: Agent) => void;
 }) {
-  const { client } = useAppContext();
+  const saveAgent = useAgentSave(agent, workspaceId);
   const sharing = useAgentSharing(agent.workspaceId);
   const [pending, setPending] = useState<AgentVisibility | null>(null);
   const [confirming, setConfirming] = useState(false);
   const visibility = pending ?? agent.visibility;
   const change = (next: AgentVisibility) => {
     setPending(next);
-    client
-      .updateAgent(workspaceId, agent.id, { expectedVersion: agent.version, visibility: next })
+    saveAgent({ visibility: next })
       .then(onSaved, (error: unknown) =>
         toast.error("Couldn't change who can use it", {
           description: agentSaveErrorText(error) ?? userErrorText(error),
@@ -952,7 +902,7 @@ function MemoryRow({
   workspaceId: string;
   onSaved: (agent: Agent) => void;
 }) {
-  const { client } = useAppContext();
+  const saveAgent = useAgentSave(agent, workspaceId);
   const [pending, setPending] = useState<boolean | null>(null);
   const enabled = pending ?? agent.memory.enabled;
   return (
@@ -974,11 +924,7 @@ function MemoryRow({
           disabledReason="Only whoever made it, or a workspace admin, can change this."
           onCheckedChange={(next) => {
             setPending(next);
-            client
-              .updateAgent(workspaceId, agent.id, {
-                expectedVersion: agent.version,
-                memoryEnabled: next,
-              })
+            saveAgent({ memoryEnabled: next })
               .then(
                 (saved) => onSaved(saved),
                 (error: unknown) =>
@@ -1203,33 +1149,35 @@ export function AgentPage({
           </>
         }
       />
-      <DetailPageBody>
-        {items ? (
-          <AgentReadinessSection
-            items={items}
-            onFinish={onFinishSetup ? () => onFinishSetup(agent) : undefined}
-          />
-        ) : null}
-        <AgentWhenItWorks
-          agent={agent}
-          workspaceId={workspaceId}
-          tasks={triggers.tasks}
-          setTasks={triggers.setTasks}
-        />
-        {agentRepositoriesShown({
-          agent,
-          catalogSize: githubRepos?.length ?? 0,
-          templateRepository,
-        }) ? (
-          <AgentRepositories
+      <AgentSaveQueue agent={agent} workspaceId={workspaceId}>
+        <DetailPageBody>
+          {items ? (
+            <AgentReadinessSection
+              items={items}
+              onFinish={onFinishSetup ? () => onFinishSetup(agent) : undefined}
+            />
+          ) : null}
+          <AgentWhenItWorks
             agent={agent}
             workspaceId={workspaceId}
-            onSaved={saved}
-            required={templateRepository === "required"}
+            tasks={triggers.tasks}
+            setTasks={triggers.setTasks}
           />
-        ) : null}
-        <AgentChats agent={agent} workspaceId={workspaceId} title="Recent work" />
-      </DetailPageBody>
+          {agentRepositoriesShown({
+            agent,
+            catalogSize: githubRepos?.length ?? 0,
+            templateRepository,
+          }) ? (
+            <AgentRepositories
+              agent={agent}
+              workspaceId={workspaceId}
+              onSaved={saved}
+              required={templateRepository === "required"}
+            />
+          ) : null}
+          <AgentChats agent={agent} workspaceId={workspaceId} title="Recent work" />
+        </DetailPageBody>
+      </AgentSaveQueue>
     </DetailPage>
   );
 }
@@ -1252,7 +1200,6 @@ export function AgentSettingsPage({
   const { client, workspaces, accessContext } = useAppContext();
   const navigate = useNavigate();
   const [deleting, setDeleting] = useState(false);
-  const saveLock = useAgentSaveLock();
   const toAgent = () =>
     void navigate({
       to: "/workspaces/$workspaceId/agents/$agentId",
@@ -1285,51 +1232,51 @@ export function AgentSettingsPage({
           </IconButton>
         }
       />
-      <DetailPageBody>
-        <AgentSaveLockContext.Provider value={saveLock}>
+      <AgentSaveQueue agent={agent} workspaceId={workspaceId}>
+        <DetailPageBody>
           <AgentIdentitySection agent={agent} workspaceId={workspaceId} onSaved={saved} />
           <InstructionsSection agent={agent} workspaceId={workspaceId} onSaved={saved} />
-        </AgentSaveLockContext.Provider>
-        <AgentModel agent={agent} workspaceId={workspaceId} onSaved={saved} />
-        <AgentCanUse agent={agent} workspaceId={workspaceId} onSaved={saved} />
-        <DetailSection title="Memory">
-          <MemoryRow agent={agent} workspaceId={workspaceId} onSaved={saved} />
-          <AgentMemoryEntries agent={agent} workspaceId={workspaceId} />
-        </DetailSection>
-        <DetailSection title="Who can use it">
-          {agent.viewer.canEdit ? (
-            <AgentAudienceChoice agent={agent} workspaceId={workspaceId} onSaved={saved} />
-          ) : (
-            <p className="m-0 text-sm text-fg">
-              {agentAudienceLabel(agent.visibility, {
-                workspaceName,
-                organizationName,
-              })}
-            </p>
-          )}
-          {agent.visibility !== "private" ? (
-            <EditAccessRow agent={agent} workspaceId={workspaceId} onSaved={saved} />
+          <AgentModel agent={agent} workspaceId={workspaceId} onSaved={saved} />
+          <AgentCanUse agent={agent} workspaceId={workspaceId} onSaved={saved} />
+          <DetailSection title="Memory">
+            <MemoryRow agent={agent} workspaceId={workspaceId} onSaved={saved} />
+            <AgentMemoryEntries agent={agent} workspaceId={workspaceId} />
+          </DetailSection>
+          <DetailSection title="Who can use it">
+            {agent.viewer.canEdit ? (
+              <AgentAudienceChoice agent={agent} workspaceId={workspaceId} onSaved={saved} />
+            ) : (
+              <p className="m-0 text-sm text-fg">
+                {agentAudienceLabel(agent.visibility, {
+                  workspaceName,
+                  organizationName,
+                })}
+              </p>
+            )}
+            {agent.visibility !== "private" ? (
+              <EditAccessRow agent={agent} workspaceId={workspaceId} onSaved={saved} />
+            ) : null}
+            {/* The host's Slack rows name the app as each Slack workspace knows it. */}
+            {agent.slack.length > 0 && !renderSlack ? (
+              <p className="m-0 text-sm text-fg-muted" data-agent-slack-line="">
+                Ask in Slack:{" "}
+                <code className="rounded-[4px] bg-muted px-1 py-0.5 text-xs text-fg">
+                  {slackAgentCallText(agent.name)}
+                </code>
+              </p>
+            ) : null}
+            {renderSlack ? renderSlack({ agent, onAgentChange: saved }) : null}
+          </DetailSection>
+          <AgentSkills agent={agent} workspaceId={workspaceId} onSaved={saved} />
+          {agentViewerCanManage(agent) ? (
+            <SettingDangerRow
+              label="Delete agent"
+              description="Its chats stay as ordinary chats."
+              onClick={() => setDeleting(true)}
+            />
           ) : null}
-          {/* The host's Slack rows name the app as each Slack workspace knows it. */}
-          {agent.slack.length > 0 && !renderSlack ? (
-            <p className="m-0 text-sm text-fg-muted" data-agent-slack-line="">
-              Ask in Slack:{" "}
-              <code className="rounded-[4px] bg-muted px-1 py-0.5 text-xs text-fg">
-                {slackAgentCallText(agent.name)}
-              </code>
-            </p>
-          ) : null}
-          {renderSlack ? renderSlack({ agent, onAgentChange: saved }) : null}
-        </DetailSection>
-        <AgentSkills agent={agent} workspaceId={workspaceId} onSaved={saved} />
-        {agentViewerCanManage(agent) ? (
-          <SettingDangerRow
-            label="Delete agent"
-            description="Its chats stay as ordinary chats."
-            onClick={() => setDeleting(true)}
-          />
-        ) : null}
-      </DetailPageBody>
+        </DetailPageBody>
+      </AgentSaveQueue>
       <DestructiveConfirm
         open={deleting}
         onOpenChange={setDeleting}

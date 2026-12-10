@@ -1107,7 +1107,7 @@ test("Settings: a name Save waits for an icon save, then saves against its versi
   expect(updates()[1]![3]).toMatchObject({ expectedVersion: 2, name: "Release desk" });
 });
 
-test("Settings: an Instructions Save waits for an icon save, then saves against its version", async () => {
+test("Settings: saves from different parts run one after another, each against the newest version", async () => {
   const agent = makeAgent({ instructions: "Check the open pull requests." });
   const client = fakeAgentsClient([agent]);
   let finish: (() => void) | undefined;
@@ -1140,15 +1140,59 @@ test("Settings: an Instructions Save waits for an icon save, then saves against 
   });
   await flush();
   const updates = () => client.calls.filter(([method]) => method === "updateAgent");
-  expect(button(editor(), "Save").disabled).toBe(true);
+  // Saved while the icon is still on its way: it waits for it, not fails.
+  await act(async () => button(editor(), "Save").click());
+  await flush();
   await act(async () => finish?.());
   await flush();
   expect(updates()).toHaveLength(1);
-  await act(async () => button(editor(), "Save").click());
   await act(async () => finish?.());
   await flush();
   expect(updates()).toHaveLength(2);
   expect(updates()[1]![3]).toMatchObject({ expectedVersion: 2, instructions: "Something else" });
+  expect(container.textContent).toContain("Something else");
+});
+
+test("Settings: Memory switched while Instructions save waits its turn, at the newer version", async () => {
+  const agent = makeAgent({ instructions: "Check the open pull requests." });
+  const client = fakeAgentsClient([agent]);
+  const pending: (() => void)[] = [];
+  const update = client.updateAgent.bind(client);
+  client.updateAgent = (...args: Parameters<typeof update>) =>
+    new Promise((resolve, reject) => {
+      pending.push(() => void update(...args).then(resolve, reject));
+    });
+  const container = await render(
+    <AgentsTestHost context={appContext(client)}>
+      <AgentSettingsPage workspaceId={WORKSPACE_ID} agentId={agent.id} />
+    </AgentsTestHost>,
+  );
+  await act(async () => button(container, "Edit instructions").click());
+  await act(async () =>
+    setValue(
+      container.querySelector<HTMLTextAreaElement>("[data-agent-instructions-editor] textarea")!,
+      "Something else",
+    ),
+  );
+  await act(async () => button(container, "Save").click());
+  await act(async () =>
+    container
+      .querySelector<HTMLButtonElement>("[role='switch'][aria-label='Learn from chats']")!
+      .click(),
+  );
+  await flush();
+  // Only the first is sent; the second waits for its version.
+  expect(pending).toHaveLength(1);
+  await act(async () => pending.shift()!());
+  await flush();
+  expect(pending).toHaveLength(1);
+  await act(async () => pending.shift()!());
+  await flush();
+  const updates = client.calls.filter(([method]) => method === "updateAgent");
+  expect(updates.map((call) => call[3])).toEqual([
+    { expectedVersion: 1, instructions: "Something else" },
+    { expectedVersion: 2, memoryEnabled: true },
+  ]);
 });
 
 test("Settings: Slack refusing the name says so at the name and keeps the text", async () => {
@@ -2333,6 +2377,40 @@ test("a ready-made agent that needs a repository says so while it has none", asy
   expect(section.textContent).toContain("Choose at least one: it needs a repository to work on.");
 });
 
+test("someone without GitHub access sees why a repository needs reconnecting, with no button", async () => {
+  const agent = makeAgent({
+    repositories: [
+      {
+        fullName: "acme/api",
+        githubRepositoryId: 1,
+        githubInstallationId: 9,
+        defaultBranch: "main",
+      },
+    ],
+  });
+  const container = await render(
+    <AgentsTestHost
+      context={appContext(fakeAgentsClient([agent], { eventSources: [GITHUB_SOURCE] }), {
+        githubStatus: { status: "bound" },
+        githubCatalogReady: true,
+        githubRepos: [{ id: 1, installationId: 12, fullName: "acme/api", defaultBranch: "main" }],
+        accessContext: {
+          subjectId: "user-me",
+          subjectLabel: "Maja",
+          workspaceGrants: [{ workspaceId: WORKSPACE_ID, subjectId: "user-me", permissions: [] }],
+          accountGrants: [],
+        },
+      })}
+    >
+      <AgentPage workspaceId={WORKSPACE_ID} agentId={agent.id} />
+    </AgentsTestHost>,
+  );
+  await flush();
+  const row = container.querySelector<HTMLElement>("[data-agent-repository='acme/api']")!;
+  expect(row.textContent).toContain("Someone with GitHub access here can reconnect it.");
+  expect(row.querySelector("[aria-label='Reconnect acme/api']")).toBeNull();
+});
+
 test("a repository GitHub shares again through a new installation can be reconnected", async () => {
   const agent = makeAgent({
     repositories: [
@@ -2351,6 +2429,14 @@ test("a repository GitHub shares again through a new installation can be reconne
         githubStatus: { status: "bound" },
         githubCatalogReady: true,
         githubRepos: [{ id: 1, installationId: 12, fullName: "acme/api", defaultBranch: "main" }],
+        accessContext: {
+          subjectId: "user-me",
+          subjectLabel: "Maja",
+          workspaceGrants: [
+            { workspaceId: WORKSPACE_ID, subjectId: "user-me", permissions: ["github:use"] },
+          ],
+          accountGrants: [],
+        },
       })}
     >
       <AgentPage workspaceId={WORKSPACE_ID} agentId={agent.id} />

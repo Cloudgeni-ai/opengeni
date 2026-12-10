@@ -12,6 +12,7 @@ import { DetailSection } from "../../../ui/detail-sheet";
 import { SelectMenu } from "../../../ui/select-menu";
 import { SettingRow } from "../../../ui/setting-row";
 import { useAppContext } from "../../app-context";
+import { useAgentSave } from "./agent-save-queue";
 import { useNavigate } from "../../lib/navigation";
 import { skillDisplayName, skillShortDescription } from "../../lib/skill-names";
 
@@ -112,6 +113,7 @@ export function AgentSkills({
   onError: (error: unknown) => void;
 }) {
   const { client } = useAppContext();
+  const saveAgent = useAgentSave(agent, workspaceId);
   const navigate = useNavigate();
   const [catalog, setCatalog] = useState<SkillSummary[] | null>(null);
   const [saving, setSaving] = useState(false);
@@ -129,9 +131,7 @@ export function AgentSkills({
   const save = async (skills: AgentSkillRef[]) => {
     setSaving(true);
     try {
-      onSaved(
-        await client.updateAgent(workspaceId, agent.id, { expectedVersion: agent.version, skills }),
-      );
+      onSaved(await saveAgent({ skills }));
     } catch (error) {
       onError(error);
     } finally {

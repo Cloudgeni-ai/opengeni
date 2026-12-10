@@ -11,13 +11,13 @@ import type { Agent, ReasoningEffort, UpdateAgentRequest } from "@opengeni/sdk";
 import { userErrorText } from "../../../ui/api-error";
 import { buttonVariants } from "../../../ui/button";
 import { DetailSection } from "../../../ui/detail-sheet";
-import { useAppContext } from "../../app-context";
 import { agentErrorCode } from "../../lib/agents";
 import { fittedReasoningEffort } from "../../lib/composer-agent-model";
 import { t } from "../../lib/console-text";
 import { modelPayerHint } from "../../lib/model-payer";
 import { cn } from "../../lib/utils";
 import { defaultEffortForModel, findPickerRow, labelReasoningEffort } from "../../../model-policy";
+import { useAgentSave } from "./agent-save-queue";
 import { toast } from "../../lib/toast";
 import { useWorkspaceModelCatalog } from "../../lib/use-workspace-model-catalog";
 import { ModelPicker } from "../pickers";
@@ -65,7 +65,7 @@ export function AgentModel({
   workspaceId: string;
   onSaved: (agent: Agent) => void;
 }) {
-  const { client } = useAppContext();
+  const saveAgent = useAgentSave(agent, workspaceId);
   const catalog = useWorkspaceModelCatalog(workspaceId);
   const [pending, setPending] = useState(false);
   // The picker reports a model choice and then its fitted level; both are one save.
@@ -88,8 +88,7 @@ export function AgentModel({
 
   const save = (change: Pick<UpdateAgentRequest, "model" | "reasoningEffort">) => {
     setPending(true);
-    client
-      .updateAgent(workspaceId, agent.id, { expectedVersion: agent.version, ...change })
+    saveAgent(change)
       .then(
         (saved) => onSaved(saved),
         (error: unknown) =>
