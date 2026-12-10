@@ -4202,7 +4202,9 @@
       "sdk": [
         "deleteWorkspaceCloudIdentity"
       ],
-      "request": [],
+      "request": [
+        "DeleteWorkspaceCloudIdentityRequest"
+      ],
       "response": []
     },
     {
@@ -20240,6 +20242,15 @@
         "$.reason": "string?"
       }
     },
+    "DeleteWorkspaceCloudIdentityRequest": {
+      "io": [
+        "input"
+      ],
+      "shape": {
+        "$": "object",
+        "$.expectedUpdatedAt": "string?"
+      }
+    },
     "DeleteWorkspaceGatewayCustomModelRequest": {
       "io": [
         "input"
@@ -29377,6 +29388,7 @@
         "$": "object",
         "$.durationSeconds": "integer? null",
         "$.enabled": "boolean?",
+        "$.expectedUpdatedAt": "string? null",
         "$.federation": "enum?=[\"\\\"external_id\\\"\",\"\\\"web_identity\\\"\"]",
         "$.region": "string? null",
         "$.roleArn": "string!"
@@ -29390,6 +29402,7 @@
         "$": "object",
         "$.clientId": "string!",
         "$.enabled": "boolean?",
+        "$.expectedUpdatedAt": "string? null",
         "$.subscriptionId": "string? null",
         "$.tenantId": "string!"
       }
@@ -29401,6 +29414,7 @@
       "shape": {
         "$": "object",
         "$.enabled": "boolean?",
+        "$.expectedUpdatedAt": "string? null",
         "$.projectId": "string? null",
         "$.serviceAccountEmail": "string? null",
         "$.workloadIdentityProvider": "string!"
@@ -33016,6 +33030,7 @@
         "$.limit": "integer?",
         "$.order": "enum?=[\"\\\"newest\\\"\",\"\\\"oldest\\\"\"]",
         "$.query": "string!",
+        "$.recentSessions": "integer?",
         "$.sessionId": "string?"
       }
     },
@@ -38389,6 +38404,7 @@
       ],
       "shape": {
         "$": "object",
+        "$.brief": "string? null",
         "$.message": "string! null",
         "$.ok": "boolean!"
       }
@@ -44286,6 +44302,7 @@
       "deleteOrganizationWebhook": "value",
       "deleteWorkspaceAwsRole": "value",
       "deleteWorkspaceCloudIdentity": "value",
+      "DeleteWorkspaceCloudIdentityRequest": "type",
       "getOrganizationCredentialProvider": "value",
       "GetOrganizationCredentialProviderResponse": "type",
       "getOrganizationWebhook": "value",
@@ -44354,6 +44371,7 @@
       "verifyWebhookEvent": "value",
       "verifyWorkspaceCloudIdentity": "value",
       "VerifyWorkspaceCloudIdentityResponse": "type",
+      "WORKSPACE_CLOUD_IDENTITY_CHANGED_CODE": "value",
       "WORKSPACE_WEBHOOK_EVENT_TYPES": "value",
       "WorkspaceAwsRole": "type",
       "WorkspaceCloud": "type",

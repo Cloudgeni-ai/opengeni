@@ -845,32 +845,57 @@ Otherwise, or when the request or `settings.recordings.diarizer` says
 ### Opengeni's speaker diarization
 
 `apps/worker/speakers` is a small Rust executable, `opengeni-speakers`, that
-runs open ONNX models through ONNX Runtime. pyannote segmentation 3.0 (MIT)
-finds who speaks when inside 10 second windows. WeSpeaker ResNet34-LM
-(VoxCeleb, CC-BY-4.0) turns each window's speakers into voice vectors, and
-VBx (Landini et al., 2022) clusters them with the PLDA trained for that
-model by BUT Speech@FIT, the recipe pyannote community-1 uses (CC-BY-4.0):
-an average-linkage cut at a cosine distance of 0.7 starts the clusters,
-and a probabilistic model of voices drops the clusters that a neighbouring
-voice explains as well (Fa 0.1, Fb 0.8). Every frame takes the speakers
-its window found. Each final speaker then gets its voice vector, the one
-that recognises the person in later recordings, from 3D-Speaker CAM++
-"common advanced" (Apache-2.0, about 200,000 speakers) over up to two
-minutes of their speech alone: that model tells voices apart best on our
-phone and laptop meetings (below), and voiceprints stay in its space. The
-worker image ships the executable in `/opt/opengeni/speakers`; the models,
-the PLDA and their licenses are pinned by checksum and fetched by the control
-worker (below). Without
-`diarization-embedding.onnx` and the PLDA (`xvec_transform.npz`,
-`plda.npz`) in the models directory, the executable clusters CAM++ vectors
-with an average-linkage cut at 0.55 as before. Elsewhere, set
+runs open ONNX models through ONNX Runtime, in two steps.
+
+1. NVIDIA's Nemotron 3 Diarization, a Streaming Sortformer for up to eight
+   speakers (OpenMDW-1.1), gives each speaker's probability of talking in
+   every 10 ms. Opengeni runs an fp32 ONNX export of one streaming step
+   (`sortformer.onnx`, pinned to a revision of a public export of the NeMo
+   checkpoint) in the model's offline profile: 27.2 s chunks with 3.2 s of
+   what follows, and the model's memory of the recording so far, a speaker
+   cache of the frames that best stand for each voice and a queue of the
+   latest ones. The mel features and the update of that memory between
+   steps (NeMo's asynchronous cache update and compression, with the
+   checkpoint's filterbank and learned silence embedding) are reimplemented
+   in Rust. Because the model remembers voices across the whole recording,
+   there is no separate clustering step that has to guess how many people
+   spoke.
+2. 3D-Speaker CAM++ "common advanced" (Apache-2.0, about 200,000 speakers)
+   embeds each speaker's clean speech, where the model is sure that speaker
+   talks alone (above 0.7 while everyone else is at most 0.3, for at least a
+   second), up to five minutes per speaker taken evenly from across the
+   recording. Over a long meeting the model sometimes starts a second
+   speaker for a voice it already knows, so speakers whose voices are alike
+   (cosine above 0.8) are joined, unless the request gives the number of
+   speakers. With `speakers` or `maxSpeakers`, the likest voices are joined
+   until that many are left, speakers with no clean speech first. Each 10 ms
+   then goes to the likeliest speaker when it is likelier than not to be
+   talking, and the frames become turns. A speaker never clean for a second
+   gets its voice from its longest turns.
+
+The CAM++ vectors are also the voice vectors that recognise people in later
+recordings: that model tells voices apart best on our phone and laptop
+meetings (below), and voiceprints stay in its space, so existing voiceprints
+keep matching. The worker image ships the executable in
+`/opt/opengeni/speakers`; the models and their licenses are pinned by
+checksum and fetched by the control worker (below). Elsewhere, set
 `OPENGENI_RECORDING_SPEAKERS_BINARY_PATH` and
 `OPENGENI_RECORDING_SPEAKER_MODELS_DIR`; without them only the model's own
 diarization is available.
 
+While a meeting is recorded, the control worker scans each track as audio
+arrives (a minute at a time, up to five minutes apart in long meetings).
+The model goes through only the chunks whose following 3.2 s, and a second
+more, have arrived, and the scan keeps its state beside the track's audio
+(`scan.bin`, about 0.7 MB: the model's memory and the probabilities so far,
+one byte each). The next scan and the final transcript carry on from it, so
+after stop only the last few minutes are left. A track scanned in parts
+gets exactly the same speakers as one scanned at once. Each scan still
+decodes the track from its start, which is cheap next to the model.
+
 #### Speaker models in the worker image
 
-The worker image leaves the 427 MB of models out (they were 335 MB of each
+The worker image leaves the 794 MB of models out (about 490 MB of each
 compressed image, pulled by every turn worker that never uses them). The
 release workflows publish the pinned files as one OCI artifact,
 `ghcr.io/cloudgeni-ai/opengeni-speaker-models@sha256:<manifest digest>`
@@ -881,7 +906,7 @@ background at startup, rejects any file whose sha256 or size differs from its
 pin, and moves the complete copy into
 `OPENGENI_RECORDING_SPEAKER_MODELS_CACHE_DIR` (`/var/cache/opengeni/speaker-models`
 in the image) in one rename. The chart mounts a size-limited volume there
-(`worker.control.speakerModelsCache`, 1 GiB, with the same ephemeral-storage
+(`worker.control.speakerModelsCache`, 2 GiB, with the same ephemeral-storage
 request), so a restarted container reuses its copy; copies of other digests
 that no running worker has used for a day are removed (a worker marks its copy
 hourly). A failed fetch retries with growing, jittered delays and never stops
@@ -921,13 +946,6 @@ If it fails, the transcript keeps the model's speakers and the worker logs a
 warning. The transcript version records `diarization: "ours"` when it was
 used.
 
-With the earlier CAM++ cut, measured on seven AMI meetings (headset mix,
-2.5 hours, scored with no collar and overlapping speech included), the
-diarization error rate was about 18 percent, in the same range as pyannote
-3.1, at about 3 CPU minutes per hour of audio. With VBx it takes about 7 CPU
-minutes per hour, so an hour of meeting takes about a minute on 8 cores;
-most of it is scanned while the meeting is still being recorded.
-
 The voice model was chosen on real Norwegian meetings recorded on a phone
 and a laptop, with ElevenLabs Scribe v2 and MAI-Transcribe-2 diarization as
 the reference where both agree. Over about 45,000 pairs of 1.5 to 6 second
@@ -951,50 +969,46 @@ either way over eight meetings), and voices across meetings stay as
 distinct (the same person 0.83 median, different people at most 0.46).
 NeMo TitaNet takes other features and is not supported.
 
-A fixed cosine cut decides how many voices a recording has, and where the
-right cut lies moved from meeting to meeting: on a four-hour in-room
-meeting with two people, a cut of 0.55 found four speakers (24 percent of
-words on the wrong one) and 0.6 found two (11 percent), while on another
-meeting 0.6 merged two people. VBx with the PLDA settles the number per
-recording instead. Scored on six tracks of four real meetings (one remote
-call, three in a room) against ElevenLabs Scribe v2's speakers, word by
-word and weighted by letters, with the same labelling the worker uses:
+Telling the speakers apart was measured on 17 tracks of 12 real meetings
+(remote calls and meetings in a room with up to four people, eight minutes
+to over two hours each), scored against ElevenLabs
+Scribe v2's speakers, word by word and weighted by letters, with the same
+labelling the worker uses:
 
-| Track | Cut at 0.55 (CAM++) | VBx (ResNet34-LM + PLDA) |
-|---|---|---|
-| Remote call, microphone (1 person) | 1.0 % | 1.0 % |
-| Remote call, computer audio (3 people) | 9.8 % | 8.6 % |
-| In a room, 4 people (a) | 8.8 % | 6.8 % |
-| In a room, 4 people (b) | 19.7 % | 11.8 % |
-| In a room, 4 people (c) | 26.7 % | 21.4 % |
-| In a room, computer audio (1 person) | 0 % | 0 % |
-| Four hours in a room, 2 people (held out) | 23.7 % | 11.3 % |
-| Mean | 12.8 % | 8.7 % |
+| Diarizer | Words on the wrong speaker (mean) |
+|---|---|
+| pyannote segmentation 3.0 with VBx clustering of ResNet34-LM vectors (before) | 12.1 % |
+| Nemotron 3 Diarization alone, its own speakers | 10.2 % |
+| Nemotron 3 Diarization with CAM++ joining of alike voices (now) | 9.3 % |
 
-The settings were chosen on the first six tracks and checked on the
-four-hour meeting. On the six, a start of 0.6 or 0.7 with Fa 0.1 scores
-best (8.3 percent); 0.8 merges people. With a start of 0.7, Fa 0.07 to 0.1
-keeps the long meeting at two speakers, while 0.12 splits one voice again
-(30 percent), so the margin there is narrow. The in-room meetings with
-four people now find three or four. The ResNet34 vectors cost about 1.8 times the CPU of
-CAM++, about 7 CPU minutes per hour of audio.
+It got better or stayed the same on 15 of the 17 tracks. The largest gains
+were in rooms where people talk over each other: an eight-minute meeting of
+four people went from 50.5 to 31.7 percent, as the clustering had heard
+only two of them, and an 84-minute one from 21.4 to 14.5 percent. Two
+tracks got worse, by 10.6 and 3.2 points; on the first it found four
+speakers where there were two. Single tracks move by a few points with the
+slightest change to the audio, as the model's memory of the voices settles
+a little differently, but the mean held at 9.3 percent across such runs.
+The joining threshold was chosen where it changed little: between
+0.75 and 0.9 it joins the same split voices, and below 0.7 it starts to join
+different people.
 
-It runs on 4 threads unless the worker sets `threads` (fewer on a smaller
-machine). More threads finish little sooner but cost much more: a
-half-hour meeting takes 47 s and 128 CPU-seconds on 4 threads, and 21 s and
-304 CPU-seconds on all 32 threads of a 16-core desktop CPU. Transcription
-runs at the same time and takes about as long, so the extra speed rarely
-shows.
-
-Memory stays small and nearly flat with length: about 300 MB for a
-half-hour meeting on one thread, plus about 70 MB for each further thread,
-and about 900 MB for a two-hour meeting on four threads. Each thread embeds
-one piece of speech at a time instead of holding every window's speech at
-once.
+It runs on 4 threads unless the worker sets `threads`. A two-hour track took
+about 8.5 CPU minutes (3 minutes on 4 threads of a busy machine), about 4.2
+CPU minutes per hour of audio instead of the 7 VBx took, and most of it is
+done while the meeting is still being recorded. Memory is about 650 MB for
+an eight-minute track and 890 MB for a two-hour one: the model itself takes
+about 600 MB, and the audio, held as 16-bit floats, about 2 MB a minute.
+(16-bit integers would flatten the quiet stretches the model reads the
+energy of; with them the mean rose to 9.7 percent.) Each thread embeds one
+piece of speech at a time.
 
 `opengeni-speakers diarize` reads 16 kHz mono f32 audio on stdin or from
 `--input` and prints `{turns, speakers}` JSON, each speaker with its total
-speech and averaged voice vector. `opengeni-speakers embed --segments FILE`
+speech and averaged voice vector. `--speakers N` or `--max-speakers N` limit
+the speakers; `--scan-only true --cache-out FILE` goes through what has
+arrived of a growing recording and keeps its state, and `--cache-in FILE`
+carries on from it. `opengeni-speakers embed --segments FILE`
 prints the averaged voice vector of each labelled set of segments.
 `cargo run --release --example der -- REF.rttm REF.uem HYP.json` scores
 output against a reference.

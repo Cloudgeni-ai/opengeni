@@ -2385,6 +2385,9 @@
 :where(.og-root).max-w-\[18rem\],:where(.og-root) .max-w-\[18rem\] {
     max-width: 18rem;
   }
+:where(.og-root).max-w-\[30\%\],:where(.og-root) .max-w-\[30\%\] {
+    max-width: 30%;
+  }
 :where(.og-root).max-w-\[30ch\],:where(.og-root) .max-w-\[30ch\] {
     max-width: 30ch;
   }
@@ -2567,9 +2570,6 @@
   }
 :where(.og-root).min-w-16,:where(.og-root) .min-w-16 {
     min-width: calc(var(--spacing) * 16);
-  }
-:where(.og-root).min-w-22,:where(.og-root) .min-w-22 {
-    min-width: calc(var(--spacing) * 22);
   }
 :where(.og-root).min-w-24,:where(.og-root) .min-w-24 {
     min-width: calc(var(--spacing) * 24);
@@ -5107,6 +5107,9 @@
   }
 :where(.og-root).pr-9,:where(.og-root) .pr-9 {
     padding-right: calc(var(--spacing) * 9);
+  }
+:where(.og-root).pr-10,:where(.og-root) .pr-10 {
+    padding-right: calc(var(--spacing) * 10);
   }
 :where(.og-root).pr-11,:where(.og-root) .pr-11 {
     padding-right: calc(var(--spacing) * 11);
@@ -10680,6 +10683,11 @@
 :where(.og-root).sm\:max-w-\[36rem\],:where(.og-root) .sm\:max-w-\[36rem\] {
     @media (width >= 40rem) {
       max-width: 36rem;
+    }
+  }
+:where(.og-root).sm\:max-w-\[40\%\],:where(.og-root) .sm\:max-w-\[40\%\] {
+    @media (width >= 40rem) {
+      max-width: 40%;
     }
   }
 :where(.og-root).sm\:max-w-\[42rem\],:where(.og-root) .sm\:max-w-\[42rem\] {

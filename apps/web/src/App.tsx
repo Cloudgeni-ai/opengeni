@@ -145,6 +145,7 @@ import {
   type DeveloperView,
 } from "@/lib/developer-route";
 import { parseAccessSearch, type AccessUrlView } from "@/lib/access-route";
+import { parseCloudParam, type CloudIdentityCloud } from "@/lib/cloud-identities-route";
 import { parseSecretsIndexSearch, type SecretsIndexSearch } from "@/lib/secrets-route";
 import {
   workspaceSettingsSectionFromSearch,
@@ -1296,6 +1297,7 @@ const workspaceSettingsRoute = createRoute({
     key?: string;
     member?: string;
     webhook?: string;
+    cloud?: CloudIdentityCloud;
   } & ReturnToSearch => {
     // Older sections still parse: Members is Access, Danger zone lives in
     // General, and the Capabilities stub opens the Capabilities page.
@@ -1315,6 +1317,7 @@ const workspaceSettingsRoute = createRoute({
             : undefined;
     const key = section === "api-keys" ? parseApiKeyParam(search.key) : undefined;
     const webhook = section === "developer" ? parseWebhookParam(search.webhook) : undefined;
+    const cloud = section === "cloud" ? parseCloudParam(search.cloud) : undefined;
     const access = section === "access" ? parseAccessSearch(search) : {};
     return {
       ...(section ? { section } : {}),
@@ -1322,6 +1325,7 @@ const workspaceSettingsRoute = createRoute({
       ...(view ? { view } : {}),
       ...(key ? { key } : {}),
       ...(webhook ? { webhook } : {}),
+      ...(cloud ? { cloud } : {}),
       ...access,
       ...parseReturnTo(search),
     };
@@ -2115,7 +2119,8 @@ function Memory() {
 
 function WorkspaceSettings() {
   const { workspaceId } = workspaceSettingsRoute.useParams();
-  const { section, account, view, key, member, webhook } = workspaceSettingsRoute.useSearch();
+  const { section, account, view, key, member, webhook, cloud } =
+    workspaceSettingsRoute.useSearch();
   if (section === "plugins") {
     return <Navigate to="/workspaces/$workspaceId/plugins" params={{ workspaceId }} replace />;
   }
@@ -2145,6 +2150,7 @@ function WorkspaceSettings() {
           : undefined
       }
       apiKey={key}
+      cloud={cloud}
       developer={
         section === "developer"
           ? {

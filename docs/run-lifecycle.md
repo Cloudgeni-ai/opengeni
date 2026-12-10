@@ -4723,7 +4723,13 @@ browser or desktop in use keeps all of them.
   (`list_orphaned_idle_browser_checkpoints`) so the saved profile resumes. Only
   a tenant-scoped caller may prepare an idle save. A save that fails
   returns the browser to `active`; the next idle decision releases it without
-  a second attempt.
+  a second attempt. When the controller answers that it no longer has the
+  browser (404 `resource_not_found`, "browser session not found" or "browser
+  session is not active"), an idle or provider-deadline save ends it as `lost`
+  with failure code `controller_resource_missing`, as a person's suspend does,
+  and the orphan sweep releases its holder on its next pass. Back to `active`,
+  its holder would keep the box until the provider deadline and block the
+  mandatory deadline save.
 - Desktops, ephemeral browsers, browsers that cannot be saved, and every
   browser when the worker cannot save profiles (no object storage, delegation
   secret or environments key) become `lost` with failure code `idle_released`

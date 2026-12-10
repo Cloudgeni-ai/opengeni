@@ -11,6 +11,7 @@ import {
   ActivityIcon,
   BarChart3Icon,
   CircleUserRoundIcon,
+  CloudIcon,
   CodeIcon,
   ContainerIcon,
   GaugeIcon,
@@ -121,6 +122,11 @@ export const WORKSPACE_SETTINGS_COPY: Record<
     description: () =>
       "For products built on Opengeni: tell your backend what happens here, and give runs credentials from it.",
   },
+  cloud: {
+    title: "Cloud identities",
+    description: ({ workspace }) =>
+      `Agents in ${workspace} work in your AWS, Azure and Google Cloud accounts as these identities, with no keys stored.`,
+  },
   learning: {
     title: "Agent learning",
     description: () => "What agents can change on their own, and what waits for your OK.",
@@ -145,6 +151,7 @@ const SECTION_ICONS = {
   learning: GraduationCapIcon,
   "api-keys": KeyRoundIcon,
   developer: CodeIcon,
+  cloud: CloudIcon,
   mine: CircleUserRoundIcon,
   preferences: PaletteIcon,
 } as const;
@@ -358,7 +365,10 @@ export function useSettingsRail(input: {
           context.managedSelfContext,
         );
         const section =
-          nextPersonal && (location.section === "api-keys" || location.section === "developer")
+          nextPersonal &&
+          (location.section === "api-keys" ||
+            location.section === "developer" ||
+            location.section === "cloud")
             ? "general"
             : location.section;
         void navigate({
@@ -486,9 +496,15 @@ export function useSettingsRail(input: {
     // Nobody administers a Personal workspace, so its API keys and Developer
     // pages could only say they aren't available. Budgets apply to shared
     // workspaces only, so a Personal workspace has no Your usage either.
+    // Cloud identities are for workspace admins only (canReadInsights).
     const lists = (section: WorkspaceSettingsSection) =>
       interfaceListsSettingsSection(simplified, section) &&
-      (!personal || (section !== "api-keys" && section !== "developer" && section !== "usage"));
+      (section !== "cloud" || canReadInsights) &&
+      (!personal ||
+        (section !== "api-keys" &&
+          section !== "developer" &&
+          section !== "usage" &&
+          section !== "cloud"));
     const settingsTab = (section: WorkspaceSettingsSection, label?: string) =>
       lists(section)
         ? {
@@ -593,6 +609,7 @@ export function useSettingsRail(input: {
     ];
     const runtimeItems = [
       ...[runtimeTab(secretsPage)].filter((tab) => tab !== null),
+      ...row("cloud"),
       ...placeRow(
         settingsPlace("Machines", machinesPage.icon, [
           runtimeTab(machinesPage),

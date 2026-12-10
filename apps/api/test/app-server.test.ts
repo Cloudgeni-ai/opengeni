@@ -1,3 +1,4 @@
+import { createHmac } from "node:crypto";
 import { describe, expect, test } from "bun:test";
 import {
   APP_SERVER_MAX_TOTAL_BYTES,
@@ -184,6 +185,31 @@ describe("app server run token", () => {
     ).toString("base64url");
     expect(verifyAppServerRunToken(["s"], `${forged}.${signature}`)).toBeNull();
     expect(verifyAppServerRunToken(["s"], `${token}.extra`)).toBeNull();
+  });
+
+  test("carries a sync run's chain depth only when deeper than one hop", () => {
+    const plain = mintAppServerRunToken("s", claims);
+    // Tokens without a deeper chain stay byte-identical, so older releases verify them.
+    expect(mintAppServerRunToken("s", { ...claims, chainDepth: 1 })).toBe(plain);
+    const deep = mintAppServerRunToken("s", { ...claims, chainDepth: 3 });
+    expect(verifyAppServerRunToken(["s"], deep)).toEqual({ ...claims, chainDepth: 3 });
+    // A hand-signed depth of 1 or a fraction is not one we mint.
+    const key = createHmac("sha256", "s").update("opengeni-app-server-run-token-v1").digest();
+    for (const depth of [1, 1.5]) {
+      const payload = Buffer.from(
+        JSON.stringify([
+          claims.runId,
+          claims.accountId,
+          claims.workspaceId,
+          claims.siteId,
+          claims.versionId,
+          claims.expiresAt,
+          depth,
+        ]),
+      ).toString("base64url");
+      const signature = createHmac("sha256", key).update(payload).digest("base64url");
+      expect(verifyAppServerRunToken(["s"], `${payload}.${signature}`)).toBeNull();
+    }
   });
 });
 
