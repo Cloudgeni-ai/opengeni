@@ -472,8 +472,13 @@ function useServerMessageSearch(workspaceId: string, query: string, open: boolea
           );
         } catch (error) {
           // A later page failing keeps what the earlier ones found, unless
-          // access was refused.
+          // access was refused (401/403: not asked again until reopened) or
+          // the found rows may no longer be authorized: a rejected cursor
+          // (400, e.g. the list scope changed) or a denial (404) lists none,
+          // and the next query starts fresh.
           if (page === 0 || isAccessFailure(error)) throw error;
+          const status = errorStatus(error);
+          if (status === 400 || status === 404) return [];
           break;
         }
         for (const match of result.matches)

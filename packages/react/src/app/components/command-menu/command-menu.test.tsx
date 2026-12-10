@@ -752,11 +752,11 @@ describe("messages as you type", () => {
       eventId: "77777777-7777-4777-8777-777777777777",
       snippet: { text: "please deploy later", matchStart: 7, matchEnd: 13 },
     };
-    let fail = false;
+    let fail: number | null = null;
     let asked = 0;
     client.searchSessionMessages = async (_id, request) => {
       asked++;
-      if (request.cursor && fail) throw Object.assign(new Error("Invalid cursor"), { status: 400 });
+      if (request.cursor && fail) throw Object.assign(new Error("Unavailable"), { status: fail });
       const page = request.cursor === "page-3" ? 3 : request.cursor === "page-2" ? 2 : 1;
       return {
         matches: page === 1 ? [match] : page === 2 ? [match, other] : [],
@@ -775,17 +775,29 @@ describe("messages as you type", () => {
       "please deploy later",
       "Search messages for “deploy”",
     ]);
-    fail = true;
+    // A transient failure keeps what the first page found.
+    fail = 503;
     await type("deploys");
     await type("deploy");
     expect(groups().find((group) => group.label === "Messages")?.options).toEqual([
       "… then we deploy the api to staging",
       "Search messages for “deploy”",
     ]);
-    // A later page's 400 is not a server without the search: it is asked again.
-    const before = asked;
-    await type("deploy n");
-    expect(asked).toBeGreaterThan(before);
+    // A rejected cursor (the list scope changed) or a denial lists none of
+    // the rows found before, and is not a server without the search: the
+    // next query is asked.
+    for (const [status, query] of [
+      [400, "deploy n"],
+      [404, "deploy x"],
+    ] as const) {
+      fail = status;
+      const before = asked;
+      await type(query);
+      expect(asked).toBeGreaterThan(before);
+      expect(groups().find((group) => group.label === "Messages")?.options).toEqual([
+        `Search messages for “${query}”`,
+      ]);
+    }
   });
 
   test("a later page refusing access clears the rows and stops asking", async () => {
