@@ -197,21 +197,35 @@ describe("orchestrator-workspace-engine", () => {
     await recordOrchestratorCutoverMarker(db);
     await recordOrchestratorPostgresPrimarySeen(db);
     lines.length = 0;
+    // A live Postgres-primary process (seen in the last 90 s): plainly primary.
     await runWorkspaceEngineCommand(operator!.db, ["status"], print);
-    // Said as seen, with when Temporal is primary again if none runs.
+    expect(lines[0]).toBe("primary: postgres · cutover marker: present");
+    await expect(
+      runWorkspaceEngineCommand(operator!.db, ["move", workspaceId, "temporal"], print),
+    ).rejects.toThrow(
+      "This deployment runs Postgres as its primary engine, so it ignores per-workspace moves.",
+    );
+    // Rolled back, still inside the 2-minute window: said as seen, with when
+    // Temporal is primary again, and the move refusal says when to retry.
+    await shared!.admin.unsafe(
+      `update ${shared!.schema}.orchestrator_cutover_marker
+        set postgres_primary_seen_at = now() - interval '100 seconds'`,
+    );
     const [{ seen }] = await shared!.admin.unsafe(
       `select (extract(epoch from postgres_primary_seen_at) * 1000)::float8 as seen
         from ${shared!.schema}.orchestrator_cutover_marker`,
     );
     const seenAt = new Date(Number(seen)).toISOString();
     const until = new Date(Number(seen) + 120_000).toISOString();
+    lines.length = 0;
+    await runWorkspaceEngineCommand(operator!.db, ["status"], print);
     expect(lines[0]).toBe(
       `primary: postgres (a Postgres-primary process was seen ${seenAt}; temporal from ${until} if none runs) · cutover marker: present`,
     );
     await expect(
       runWorkspaceEngineCommand(operator!.db, ["move", workspaceId, "temporal"], print),
     ).rejects.toThrow(
-      `A Postgres-primary process was seen ${seenAt}: this deployment ignores per-workspace moves while one runs (until ${until} if none runs again).`,
+      `Refusing the move: a process with OPENGENI_ORCHESTRATOR=postgres was seen ${seenAt}, and per-workspace moves are ignored until none has run for 2 minutes. Once OPENGENI_ORCHESTRATOR=temporal runs everywhere, retry after ${until}.`,
     );
     await shared!.admin.unsafe(
       `update ${shared!.schema}.orchestrator_cutover_marker set postgres_primary_seen_at = null`,

@@ -31,6 +31,7 @@ import {
 } from "@opengeni/db";
 import {
   describeOrchestratorError,
+  ORCHESTRATOR_PROCESS_LIVE_MS,
   listLiveOrchestratorProcesses,
   listOrchestratorWorkspaceEngines,
   orchestratorOwnedWorkText,
@@ -89,7 +90,7 @@ export async function runWorkspaceEngineCommand(
     const { rows, marker } = await listOrchestratorWorkspaceEngines(db);
     const primary = await postgresPrimary(db);
     print(
-      `primary: ${primary ? `postgres (a Postgres-primary process was seen ${iso(primary.seenAtMs)}; temporal from ${iso(primary.untilMs)} if none runs)` : "temporal"} · cutover marker: ${marker ? "present" : "absent"}`,
+      `primary: ${!primary ? "temporal" : primary.live ? "postgres" : `postgres (a Postgres-primary process was seen ${iso(primary.seenAtMs)}; temporal from ${iso(primary.untilMs)} if none runs)`} · cutover marker: ${marker ? "present" : "absent"}`,
     );
     const selected = workspaceId ? rows.filter((row) => row.workspaceId === workspaceId) : rows;
     if (selected.length === 0) {
@@ -126,7 +127,9 @@ async function move(
   const primary = await postgresPrimary(db);
   if (primary) {
     throw new OperatorError(
-      `A Postgres-primary process was seen ${iso(primary.seenAtMs)}: this deployment ignores per-workspace moves while one runs (until ${iso(primary.untilMs)} if none runs again). To go back to Temporal, follow "Rollback" in docs/postgres-orchestrator.md §3.`,
+      primary.live
+        ? `This deployment runs Postgres as its primary engine, so it ignores per-workspace moves. To go back to Temporal, follow "Rollback" in docs/postgres-orchestrator.md §3.`
+        : `Refusing the move: a process with OPENGENI_ORCHESTRATOR=postgres was seen ${iso(primary.seenAtMs)}, and per-workspace moves are ignored until none has run for 2 minutes. Once OPENGENI_ORCHESTRATOR=temporal runs everywhere, retry after ${iso(primary.untilMs)}.`,
     );
   }
   const listed = (await listOrchestratorWorkspaceEngines(db)).rows.find(
@@ -192,14 +195,20 @@ async function clearMarker(db: Database, print: (line: string) => void): Promise
 
 const iso = (ms: number) => new Date(ms).toISOString();
 
-/** A Postgres-primary process seen within the window: when, and when the window ends. */
+/**
+ * A Postgres-primary process seen within the window: when, when the window
+ * ends, and whether one is live (its sweep refreshes the marker every 30 s;
+ * seen as recently as a live process registration) rather than a rollback
+ * still inside the window.
+ */
 async function postgresPrimary(
   db: Database,
-): Promise<{ seenAtMs: number; untilMs: number } | null> {
+): Promise<{ seenAtMs: number; untilMs: number; live: boolean } | null> {
   const { seenAtMs, nowMs } = await orchestratorPostgresPrimaryLastSeen(db);
   if (seenAtMs === null) return null;
   const untilMs = seenAtMs + ORCHESTRATOR_POSTGRES_PRIMARY_WINDOW_MS;
-  return untilMs > nowMs ? { seenAtMs, untilMs } : null;
+  if (untilMs <= nowMs) return null;
+  return { seenAtMs, untilMs, live: nowMs - seenAtMs < ORCHESTRATOR_PROCESS_LIVE_MS };
 }
 
 const count = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
