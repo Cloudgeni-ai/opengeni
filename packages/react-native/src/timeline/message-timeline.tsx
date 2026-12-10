@@ -226,6 +226,13 @@ export interface NativeMessageTimelineProps extends NativeActivityOptions {
    * then lands on its row, or the nearest row before it, once.
    */
   focusSequence?: number | null | undefined;
+  /**
+   * Whether the newest messages are in view, reported when that changes: false
+   * once the reader scrolls away from them, true when they are back. A host
+   * can use it to treat what arrives while the reader looks at older messages
+   * as not yet seen.
+   */
+  onNewestInViewChange?: ((inView: boolean) => void) | undefined;
   contentInsetTop?: number | undefined;
   contentInsetBottom?: number | undefined;
   /** Height of host chrome floating over the timeline's bottom edge (a floating composer). */
@@ -314,6 +321,8 @@ export function MessageTimeline(props: NativeMessageTimelineProps) {
   // (content growing before the first scroll-to-end) must not unstick it.
   const readerScrolling = useRef(false);
   const [showJump, setShowJump] = useState(false);
+  const newestInView = useRef<boolean | null>(null);
+  const onNewestInViewChange = props.onNewestInViewChange;
   // "Back to your message": prompt rows' content offsets, read on scroll.
   const promptFrames = useRef(new Map<string, { top: number; bottom: number }>()).current;
   const [questionNav, setQuestionNav] = useState<string | null>(null);
@@ -601,6 +610,11 @@ export function MessageTimeline(props: NativeMessageTimelineProps) {
       // Mid-drag only releases follow; the drag's end decides whether to resume it.
       if (readerScrolling.current && distance >= 48) following.current = false;
       setShowJump(!empty.current && distance > 240 && (!following.current || !followTail.current));
+      const inView = distance < 48;
+      if (newestInView.current !== inView) {
+        newestInView.current = inView;
+        onNewestInViewChange?.(inView);
+      }
       const { contentOffset, layoutMeasurement } = event.nativeEvent;
       scrollY.current = contentOffset.y;
       // The reader is approaching the oldest loaded row: fetch the window before it.
@@ -616,7 +630,7 @@ export function MessageTimeline(props: NativeMessageTimelineProps) {
       });
       setQuestionNav((current) => (current === next ? current : next));
     },
-    [measure, promptFrames, requestOlder, updatePinned],
+    [measure, onNewestInViewChange, promptFrames, requestOlder, updatePinned],
   );
   const onScrollEnd = useCallback(
     (event: NativeSyntheticEvent<NativeScrollEvent>) => {

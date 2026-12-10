@@ -284,8 +284,11 @@ function LiveSession(props: {
   });
   // Send, Steer and answers to the agent wait for the person's AI provider permission.
   const controller = useAiConsentGatedSession(native);
-  // Reply and failure notices for this chat are read once it shows their answer.
-  const shownThrough = useMemo(
+  // Reply and failure notices for this chat are read once it shows their
+  // answer: what arrives while the reader looks at older messages is not.
+  // Opening on a moment starts away from the newest, as the timeline does.
+  const [newestInView, setNewestInView] = useState(!props.focusSequence);
+  const newestEvent = useMemo(
     () =>
       native.events.reduce(
         (newest, event) =>
@@ -294,6 +297,11 @@ function LiveSession(props: {
       ),
     [native.events, props.sessionId],
   );
+  const [shown, setShown] = useState({ sessionId: props.sessionId, sequence: 0 });
+  useEffect(() => {
+    if (newestInView) setShown({ sessionId: props.sessionId, sequence: newestEvent });
+  }, [newestEvent, newestInView, props.sessionId]);
+  const shownThrough = shown.sessionId === props.sessionId ? shown.sequence : 0;
   const shownKey = useRef({}).current;
   useEffect(() => {
     noteChatShown(shownKey, props.sessionId, shownThrough > 0 ? shownThrough : null);
@@ -732,6 +740,7 @@ function LiveSession(props: {
         followOwnSend={false}
         pendingPrompt={pendingPrompt}
         focusSequence={props.focusSequence}
+        onNewestInViewChange={setNewestInView}
         client={props.client}
         models={props.models}
         renderMarkdown={renderMarkdown}

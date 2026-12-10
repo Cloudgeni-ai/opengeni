@@ -29,6 +29,8 @@ type ScrollProps = {
   onMomentumScrollEnd(event: Scroll): void;
 };
 const scrollOffsets: number[] = [];
+/** The timeline's scroll view, so a test can scroll it as a reader would. */
+let scrollView: ScrollProps | null = null;
 /** The system text size a test reads with. */
 let fontScale = 1;
 
@@ -94,6 +96,7 @@ mock.module("react-native", () => {
     View: host("div"),
     Text: host("span"),
     ScrollView: forwardRef(function ScrollView(props: ScrollProps, ref) {
+      scrollView = props;
       useImperativeHandle(ref, () => ({
         scrollTo: ({ y }: { y: number }) => scrollOffsets.push(y),
         scrollToEnd: () => scrollOffsets.push(Number.POSITIVE_INFINITY),
@@ -253,6 +256,34 @@ test("a message waiting for a connection says so, and the one behind it waits it
     expect(
       view.container.querySelectorAll("[data-testid='message-delivery-waiting']"),
     ).toHaveLength(2);
+  } finally {
+    await view.unmount();
+  }
+});
+
+test("the timeline says when its newest messages leave view and come back", async () => {
+  const reports: boolean[] = [];
+  const view = await renderComponent(
+    <MessageTimeline
+      items={[userMessage("a", "first", { state: "sending" })]}
+      onNewestInViewChange={(inView) => void reports.push(inView)}
+    />,
+  );
+  const at = (offset: number): Scroll => ({
+    nativeEvent: {
+      contentOffset: { y: offset },
+      contentSize: { height: 2_000 },
+      layoutMeasurement: { height: 800 },
+    },
+  });
+  try {
+    await act(async () => scrollView!.onScroll(at(1_200)));
+    // Scrolled up to older messages, a little more, then back to the newest.
+    await act(async () => scrollView!.onScrollBeginDrag());
+    await act(async () => scrollView!.onScroll(at(600)));
+    await act(async () => scrollView!.onScroll(at(500)));
+    await act(async () => scrollView!.onScroll(at(1_190)));
+    expect(reports).toEqual([true, false, true]);
   } finally {
     await view.unmount();
   }

@@ -285,11 +285,13 @@ export async function syncInboxBadge(
       date: deliveredAtMs(notification.date),
       data: notification.request.content.data as PushData | undefined,
     }));
-  const closed = closedNotifications(
-    await delivered(),
-    inbox.items,
-    activeSubjectId,
-    readStartedAt,
+  const presented = await delivered();
+  const closed = closedNotifications(presented, inbox.items, activeSubjectId, readStartedAt).filter(
+    (identifier) =>
+      !keptForChatOnScreen(
+        presented.find((each) => each.identifier === identifier)?.data,
+        visibleSessionId,
+      ),
   );
   if (closed.length === 0) return;
   for (const identifier of closed) {
@@ -597,6 +599,23 @@ export function shownThroughFor(sessionId: string | null): number | null {
     if (shown.sessionId === sessionId) newest = Math.max(newest ?? 0, shown.sequence);
   }
   return newest;
+}
+
+/**
+ * Opening a chat marks its reply read in the inbox before the chat shows it
+ * (it may still be loading, or the reader may be looking at older messages).
+ * For the chat on screen, its reply notices go only once it shows them.
+ */
+export function keptForChatOnScreen(
+  data: PushData | undefined,
+  onScreenSessionId: string | null,
+): boolean {
+  return (
+    data?.rule === "reply_ready" &&
+    onScreenSessionId !== null &&
+    data.sessionId === onScreenSessionId &&
+    !readOnScreen(data, onScreenSessionId, shownThroughFor(onScreenSessionId))
+  );
 }
 
 /**

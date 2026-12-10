@@ -37,8 +37,30 @@ mock.module("@/push-registration", () => ({
   pushRegistrationProblem: () => null,
 }));
 
-const { notifyUnsentMessage, noteChatShown, pushPresentation, shownThroughFor } =
-  await import("./notifications");
+const {
+  keptForChatOnScreen,
+  notifyUnsentMessage,
+  noteChatShown,
+  pushPresentation,
+  shownThroughFor,
+} = await import("./notifications");
+
+test("the chat on screen keeps a reply notice the inbox calls read until it shows the reply", () => {
+  const screen = {};
+  const reply = { sessionId: "c", rule: "reply_ready" as const, sequence: 20 };
+  // Opened, still loading: the inbox read on opening does not close it.
+  expect(keptForChatOnScreen(reply, "c")).toBe(true);
+  // Showing older messages only (the reply arrived while scrolled up).
+  noteChatShown(screen, "c", 19);
+  expect(keptForChatOnScreen(reply, "c")).toBe(true);
+  // The reply is on screen.
+  noteChatShown(screen, "c", 20);
+  expect(keptForChatOnScreen(reply, "c")).toBe(false);
+  noteChatShown(screen, "c", null);
+  // Read elsewhere while another chat is on screen: the inbox closes it.
+  expect(keptForChatOnScreen(reply, "other")).toBe(false);
+  expect(keptForChatOnScreen(reply, null)).toBe(false);
+});
 
 test("stacked chat screens each keep how far they show; closing one leaves the other's", () => {
   const parent = {};
