@@ -552,6 +552,7 @@ export function UsageLimitMenuBody(props: {
   const helpId = `${inputId}-help`;
   const value = props.value;
   const presentation = props.presentation ?? "menu";
+  const limitRowRef = useRef<HTMLElement>(null);
   // Open on the checked choice (a dialog would otherwise focus Back).
   useFocusCheckedRow(bodyRef, presentation);
   useEffect(() => {
@@ -591,6 +592,9 @@ export function UsageLimitMenuBody(props: {
           />
           <RadioRow
             value="limit"
+            ref={(node) => {
+              limitRowRef.current = node;
+            }}
             disabled={props.disabled}
             icon={<GaugeIcon />}
             label="Pause at an amount"
@@ -635,10 +639,23 @@ export function UsageLimitMenuBody(props: {
                   // Typing stays in the field: the menu around it would
                   // otherwise jump to the row whose name starts with the key.
                   if (event.key !== "Escape" && event.key !== "Tab") event.stopPropagation();
-                  // The value applies as typed; Enter must not submit anything.
-                  if (event.key === "Enter" && !event.nativeEvent.isComposing) {
+                  if (event.nativeEvent.isComposing) return;
+                  const input = event.currentTarget;
+                  const atStart = input.selectionStart === 0 && input.selectionEnd === 0;
+                  // In the "+" menu, Tab, Enter or ArrowUp at the start go back to the
+                  // rows, so the other choice and Back stay reachable from the keyboard.
+                  if (
+                    presentation === "menu" &&
+                    (event.key === "Tab" ||
+                      event.key === "Enter" ||
+                      (event.key === "ArrowUp" && atStart))
+                  ) {
                     event.preventDefault();
+                    limitRowRef.current?.focus({ preventScroll: true });
+                    return;
                   }
+                  // The value applies as typed; Enter must not submit anything.
+                  if (event.key === "Enter") event.preventDefault();
                 }}
                 className="h-8 pl-6 text-sm pointer-coarse:h-11"
               />
@@ -654,13 +671,15 @@ export function UsageLimitMenuBody(props: {
           id={helpId}
           className={cn(MENU_NOTE_CLASS, "flex items-start gap-1.5 text-xs leading-4.5")}
         >
-          <span className="min-w-0 flex-1">{labels.explanation}</span>
-          <HelpTip
-            label="About usage limits"
-            role={presentation === "menu" ? "menuitem" : undefined}
-          >
-            {labels.notYourBill}
-          </HelpTip>
+          {/* A menu can't reach a tooltip from the keyboard, so there the note says it all. */}
+          <span className="min-w-0 flex-1">
+            {presentation === "menu"
+              ? `${labels.explanation} ${labels.notYourBill}`
+              : labels.explanation}
+          </span>
+          {presentation === "menu" ? null : (
+            <HelpTip label="About usage limits">{labels.notYourBill}</HelpTip>
+          )}
         </p>
       </div>
     </>

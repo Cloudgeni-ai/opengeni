@@ -203,6 +203,20 @@ test("a new chat sends the chosen limit, blocks an invalid amount and resets", a
   expect(await input.getAttribute("aria-invalid")).toBeNull();
   await expectNoAxeViolations("[role='menu']");
   await capture("new-chat-usage-limit-menu");
+  // Keyboard: in the menu the explanation is plain text (no tooltip to reach),
+  // and ArrowUp at the start of the field returns to the rows.
+  await menu.getByText(/not your bill/).waitFor();
+  expect(await menu.getByRole("button", { name: "About usage limits" }).count()).toBe(0);
+  await page.keyboard.press("Home");
+  await page.keyboard.press("ArrowUp");
+  expect(await focusedText()).toMatchObject({
+    role: "menuitemradio",
+    text: "Pause at an amount",
+  });
+  await page.keyboard.press("ArrowUp");
+  // The menu moves focus between its rows on the next task.
+  await page.waitForFunction(() => document.activeElement?.textContent?.includes("No limit"));
+  expect(await input.inputValue()).toBe("25");
   // Back returns to More with the amount kept on the Usage limit row; Escape
   // closes the menu and returns focus to "+".
   await page.getByRole("menuitem", { name: "Back", exact: true }).click();
