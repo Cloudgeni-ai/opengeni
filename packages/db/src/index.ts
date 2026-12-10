@@ -1386,6 +1386,7 @@ import {
   evaluateSessionControl,
   evaluateSessionControls,
   evaluateSessionDiscoveryControls,
+  SessionMissingFromWorkspaceError,
   evaluateSessionWriteAdmissionControl,
   lockSessionEventWriteRows,
   boundedLockStep,
@@ -24457,16 +24458,18 @@ export async function isWorkspaceAgentActivityPaused(
 }
 
 /**
- * Whether the chat of a task's latest earlier run is still working: it has an
- * active turn, or work queued or waiting in it. A `skip` task that starts a
- * new chat per run skips an occurrence while this holds. A chat that is idle,
- * failed, cancelled, gone or only shows an empty queued projection does not
- * hold it.
+ * Why the chat of a task's latest earlier run still holds a `skip` task that
+ * starts a new chat per run, or null when it does not. It holds while that
+ * chat has an active turn, or work queued or waiting in it: `paused` when the
+ * chat is under an effective Pause (its own, an ancestor's or the
+ * workspace's), which only a person's Resume or Stop ends, else `busy`. A chat
+ * that is idle, failed, cancelled, gone or only shows an empty queued
+ * projection does not hold it.
  */
-export async function scheduledTaskPreviousRunSessionBusy(
+export async function scheduledTaskPreviousRunOverlap(
   db: Database,
   input: { workspaceId: string; taskId: string; runId: string },
-): Promise<boolean> {
+): Promise<"busy" | "paused" | null> {
   return withWorkspaceRls(db, input.workspaceId, async (scopedDb) => {
     const [previous] = await scopedDb
       .select({
@@ -24492,21 +24495,40 @@ export async function scheduledTaskPreviousRunSessionBusy(
       )
       .orderBy(desc(schema.scheduledTaskRuns.createdAt))
       .limit(1);
-    if (!previous) return false;
-    if (previous.activeTurnId !== null) return true;
-    if (
-      previous.status === "idle" ||
-      previous.status === "failed" ||
-      previous.status === "cancelled"
-    ) {
-      return false;
+    if (!previous) return null;
+    const holds = async (): Promise<boolean> => {
+      if (previous.activeTurnId !== null) return true;
+      if (
+        previous.status === "idle" ||
+        previous.status === "failed" ||
+        previous.status === "cancelled"
+      ) {
+        return false;
+      }
+      if (previous.status !== "queued") return true;
+      return !(await sessionQueueIsEmptyInTransaction(
+        scopedDb,
+        input.workspaceId,
+        previous.sessionId,
+      ));
+    };
+    if (!(await holds())) return null;
+    // An advisory read like the one above: no workspace-control lock. A chat
+    // paused with its run unfinished (for example parked recovering for
+    // Resume) holds the schedule until a person acts, not until it finishes.
+    try {
+      const control = await evaluateSessionControl(
+        scopedDb,
+        input.workspaceId,
+        previous.sessionId,
+        { lock: "none" },
+      );
+      return control.state === "paused" ? "paused" : "busy";
+    } catch (error) {
+      // Deleted between the two reads: it holds nothing any more.
+      if (error instanceof SessionMissingFromWorkspaceError) return null;
+      throw error;
     }
-    if (previous.status !== "queued") return true;
-    return !(await sessionQueueIsEmptyInTransaction(
-      scopedDb,
-      input.workspaceId,
-      previous.sessionId,
-    ));
   });
 }
 
