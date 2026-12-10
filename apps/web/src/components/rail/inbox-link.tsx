@@ -1,7 +1,10 @@
 import { Link, useRouterState } from "@tanstack/react-router";
 import { InboxIcon } from "lucide-react";
 
-import { CountBadge } from "@opengeni/react/app/components/rail/count-badge";
+import {
+  CountBadge,
+  countBadgeAriaLabel,
+} from "@opengeni/react/app/components/rail/count-badge";
 import { useRail } from "@opengeni/react/app/components/rail/rail-context";
 import { useAppContext } from "@opengeni/react/app/app-context";
 import { hasInbox, inboxRailBadge, useInbox } from "@opengeni/react/app/lib/inbox";
@@ -32,7 +35,12 @@ function PersonInboxLink({ hiddenUnlessNeeded }: { hiddenUnlessNeeded: boolean }
     billingGroupNeedsYou(group, { showPurchasePrompts, workspaces }),
   );
   const dot = updates > 0;
-  const label = count > 0 ? `Inbox, ${count} waiting` : dot ? "Inbox, unread updates" : "Inbox";
+  const label =
+    count > 0
+      ? countBadgeAriaLabel("Inbox", count, false)
+      : dot
+        ? "Inbox, unread updates"
+        : "Inbox";
   if (hiddenUnlessNeeded && count === 0 && !active) return null;
   return (
     <Link

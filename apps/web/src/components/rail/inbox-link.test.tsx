@@ -106,6 +106,16 @@ test("the number counts what waits on the person; unread updates are a dot", asy
     await actRun(async () => {});
     expect(link().getAttribute("aria-label")).toBe("Inbox, 1 waiting");
 
+    // Past 99 the label caps like the badge itself.
+    items = [
+      ...items,
+      ...Array.from({ length: 120 }, (_, index) => item(`ask-${index}`, "question", false)),
+    ];
+    await actRun(() => inboxStoreFor(context).refresh());
+    expect(link().getAttribute("aria-label")).toBe("Inbox, 99+ waiting");
+    items = items.filter((entry) => !entry.id.startsWith("ask-"));
+    await actRun(() => inboxStoreFor(context).refresh());
+
     // Answered: nothing waits and nothing is unread.
     items = items
       .filter((entry) => entry.kind !== "question")
