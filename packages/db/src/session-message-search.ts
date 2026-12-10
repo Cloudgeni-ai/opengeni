@@ -273,7 +273,12 @@ export async function scanSessionMessages(
   options: { firstHitPerMessage?: boolean } = {},
 ): Promise<SessionMessageSearchResponse> {
   signal?.throwIfAborted();
-  if (!request.sessionId && cursorVersion(request.cursor) !== 1)
+  const version = cursorVersion(request.cursor);
+  // Servers that issued v1 cursors had no recentSessions: such a cursor is
+  // from a different search.
+  if (version === 1 && request.recentSessions !== undefined)
+    throw new SessionMessageSearchCursorError();
+  if (!request.sessionId && version !== 1)
     return scanRecentWorkspace(db, workspaceId, request, filters, authorityIdentity, signal);
   return scanInKeyOrder(db, workspaceId, request, filters, authorityIdentity, signal, options);
 }

@@ -1539,6 +1539,22 @@ test("workspace cursors from before the recency order still finish in session id
     cursor = page.nextCursor ?? undefined;
   }
   expect(ids).toEqual(sessions.map((s) => s.id).sort());
+  // Adding recentSessions, which older servers never had, to a v1
+  // continuation is a different search.
+  await expect(
+    searchSessionMessagesForSubject(
+      client.db,
+      workspaceId,
+      {
+        query: "legacy-cursor-token",
+        order: "newest",
+        recentSessions: 500,
+        limit: 1,
+        cursor: legacy,
+      },
+      authority,
+    ),
+  ).rejects.toThrow("cursor");
   // A recency cursor is bound to its order and grouping.
   const grouped = await searchSessionMessagesForSubject(
     client.db,
