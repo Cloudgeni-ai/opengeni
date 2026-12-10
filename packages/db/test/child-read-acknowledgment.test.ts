@@ -362,8 +362,10 @@ async function pinRowCount(sessionId: string): Promise<number> {
 }
 
 async function lastSequence(sessionId: string): Promise<number> {
+  // Event appends advance only the cursor row; sessions.last_sequence is a
+  // compatibility column written by explicit session-state writers.
   const [row] = await shared.admin<Array<{ last_sequence: number }>>`
-    select last_sequence from sessions where id = ${sessionId}`;
+    select last_sequence from session_event_cursors where session_id = ${sessionId}`;
   return row!.last_sequence;
 }
 

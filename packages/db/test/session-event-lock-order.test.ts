@@ -4,7 +4,6 @@ import {
   SessionAuthorizationDeniedError,
   steerAgentSession,
 } from "@opengeni/core";
-import { SESSION_EVENT_RAW_DELTA_TYPES } from "@opengeni/contracts";
 import { appendAndPublishEvents } from "@opengeni/events";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
 import { MemoryEventBus } from "@opengeni/testing/fakes";
@@ -52,7 +51,6 @@ import { LOSSLESS_CONTENT_WRITER_APPLICATION_NAME } from "../src/lossless-json";
 import * as schema from "../src/schema";
 
 const BARRIER_CLASS = 630_063;
-const RAW_SESSION_EVENT_TYPES = new Set<string>(SESSION_EVENT_RAW_DELTA_TYPES);
 const externalAdminUrl = process.env.OPENGENI_EVENT_ORDER_POSTGRES_ADMIN_URL?.trim();
 const externalAppUrl = process.env.OPENGENI_EVENT_ORDER_POSTGRES_APP_URL?.trim();
 
@@ -673,11 +671,9 @@ async function assertCommittedSequence(
   `;
   const committedSequence = sequences.at(-1) ?? 0;
   expect(sequenceState?.cursor_sequence).toBe(committedSequence);
-  if (rows.at(-1) && RAW_SESSION_EVENT_TYPES.has(rows.at(-1)!.type)) {
-    expect(sequenceState?.session_sequence).toBeLessThanOrEqual(committedSequence);
-  } else {
-    expect(sequenceState?.session_sequence).toBe(committedSequence);
-  }
+  // Appends never write the sessions row: its compatibility last_sequence
+  // only trails the cursor, which is the authoritative committed sequence.
+  expect(sequenceState?.session_sequence).toBeLessThanOrEqual(committedSequence);
   return rows;
 }
 

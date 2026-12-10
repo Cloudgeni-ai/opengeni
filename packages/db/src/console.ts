@@ -843,12 +843,14 @@ export async function consoleSessionCounts(
       await scopeWorkspace(tx, workspaceId);
       const [row] = await rawRows<{ sessions: string; last_at: Date | null }>(
         tx,
-        sql`select count(*) filter (where updated_at >= ${window.since}::timestamptz)::text as sessions,
-            max(updated_at) as last_at
-          from sessions
-          where account_id = ${accountId}::uuid and workspace_id = ${workspaceId}::uuid
-            and parent_session_id is null
-            and ${CONSOLE_REVIEWABLE_SESSION_SQL("sessions")}`,
+        // Activity is the event cursor's (1878): an event no longer advances
+        // sessions.updated_at.
+        sql`select count(*) filter (where c.activity_at >= ${window.since}::timestamptz)::text as sessions,
+            max(c.activity_at) as last_at
+          from sessions s ${SESSION_ACTIVITY_JOIN}
+          where s.account_id = ${accountId}::uuid and s.workspace_id = ${workspaceId}::uuid
+            and s.parent_session_id is null
+            and ${CONSOLE_REVIEWABLE_SESSION_SQL("s")}`,
       );
       sessions.set(workspaceId, num(row?.sessions));
       if (row?.last_at) lastActivity.set(workspaceId, iso(row.last_at));
@@ -856,13 +858,13 @@ export async function consoleSessionCounts(
         const users = await rawRows<{ subject: string }>(
           tx,
           sql`select distinct coalesce(
-              case when owner_subject_id like 'external_user:%' then owner_subject_id end,
-              case when created_by_subject_id like 'external_user:%' then created_by_subject_id end
+              case when s.owner_subject_id like 'external_user:%' then s.owner_subject_id end,
+              case when s.created_by_subject_id like 'external_user:%' then s.created_by_subject_id end
             ) as subject
-            from sessions
-            where account_id = ${accountId}::uuid and workspace_id = ${workspaceId}::uuid
-              and parent_session_id is null and updated_at >= ${window.since}::timestamptz
-              and (owner_subject_id like 'external_user:%' or created_by_subject_id like 'external_user:%')
+            from sessions s ${SESSION_ACTIVITY_JOIN}
+            where s.account_id = ${accountId}::uuid and s.workspace_id = ${workspaceId}::uuid
+              and s.parent_session_id is null and c.activity_at >= ${window.since}::timestamptz
+              and (s.owner_subject_id like 'external_user:%' or s.created_by_subject_id like 'external_user:%')
             limit 10000`,
         );
         for (const user of users) if (user.subject) endUsers.add(user.subject);
