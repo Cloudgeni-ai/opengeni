@@ -141,6 +141,7 @@ export const RUNTIME_DEFINER_ROUTINES = [
   "queue_earliest_due_v1(text)",
   "summarize_automation_inventory_v1()",
   "list_organization_workspace_page_v1(uuid, timestamp with time zone, uuid, uuid[], integer)",
+  "organization_large_compute_boxes_v1(uuid, uuid)",
 ] as const;
 
 /**
@@ -200,6 +201,8 @@ export const RUNTIME_DEFINER_ROUTINES = [
  * 1715 granted both.
  * 1746 withholds the automation inventory summary; until it is granted, the
  * control worker does not export the opengeni_automations gauge.
+ * 1972 withholds the organization-wide large compute box count; until it is
+ * granted, large-size admission counts workspace by workspace.
  */
 export const DEFERRED_RUNTIME_PRIVATE_ROUTINES = [
   "session_machine_owner_subject_v1(uuid, uuid, uuid)",
@@ -214,6 +217,7 @@ export const DEFERRED_RUNTIME_PRIVATE_ROUTINES = [
   "list_shared_slack_event_sources_v2(uuid, uuid, uuid, text)",
   "summarize_automation_inventory_v1()",
   "list_organization_workspace_page_v1(uuid, timestamp with time zone, uuid, uuid[], integer)",
+  "organization_large_compute_boxes_v1(uuid, uuid)",
 ] as const satisfies readonly (typeof RUNTIME_DEFINER_ROUTINES)[number][];
 
 /**
@@ -370,6 +374,7 @@ const RUNTIME_DEFINER_ROUTINE_TABLES: Readonly<
     "workspaces",
     "organization_memberships",
   ],
+  "organization_large_compute_boxes_v1(uuid, uuid)": ["sandbox_leases", "workspaces"],
   "oauth_grant_shared_with_live_connection_v1(uuid, text, text[], text[], text, text[], text[])": [
     "connections",
     "opengeni_private.organization_tenancy_inventory_capabilities",

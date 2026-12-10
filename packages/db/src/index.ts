@@ -54273,18 +54273,36 @@ export async function claimSandboxSizeFallbackNote(
   );
 }
 
-/** How many large compute boxes `accountId` keeps, leaving out
+const ORGANIZATION_LARGE_COMPUTE_BOXES_ROUTINE =
+  "opengeni_private.organization_large_compute_boxes_v1(uuid,uuid)";
+
+/** How many large compute boxes `accountId` runs, leaving out
  * `excludeLeaseId`: starting, warm or draining compute leases that are large
  * (by the size the spawner recorded once it established the box, before then
- * by the size the admission granted). A sleeping large box counts too: it can
- * wake at its own size at any time, so counting it keeps the organization's
- * running large boxes within its cap. Leases are workspace-scoped, so each
- * workspace is read in its own RLS context, nested in the caller's
- * transaction (each restores the caller's scope). */
+ * by the size the admission granted), except a sleeping box no turn holds
+ * (migration 1574), so sleeping boxes don't hold the organization's large
+ * slots. Through the organization-wide definer (migration 1972) once it is
+ * granted; until then each workspace is read in its own RLS context, nested
+ * in the caller's transaction (each restores the caller's scope). */
 async function countOrganizationLargeComputeBoxes(
   tx: Database,
   input: { accountId: string; excludeLeaseId: string },
 ): Promise<number> {
+  // A separate statement: EXECUTE is checked when a statement starts.
+  const [grant] = await rawRows<{ granted: boolean | null }>(
+    tx,
+    sql`select has_function_privilege(to_regprocedure(${ORGANIZATION_LARGE_COMPUTE_BOXES_ROUTINE})::oid, 'EXECUTE')
+      as granted`,
+  );
+  // Migration 1972 creates the definer withheld; a later migration grants it.
+  if (grant?.granted === true) {
+    const [row] = await rawRows<{ boxes: string | number | null }>(
+      tx,
+      sql`select opengeni_private.organization_large_compute_boxes_v1(
+        ${input.accountId}::uuid, ${input.excludeLeaseId}::uuid) as boxes`,
+    );
+    return Number(row?.boxes ?? 0);
+  }
   const workspaces = await withRlsContext(
     tx,
     { accountId: input.accountId, workspaceId: null },
@@ -54310,6 +54328,8 @@ async function countOrganizationLargeComputeBoxes(
               and lease.id <> ${input.excludeLeaseId}::uuid
               and lease.backend = 'compute'
               and lease.liveness in ('warming', 'warm', 'draining')
+              -- A sleeping compute box no turn holds runs nothing (migration 1574).
+              and not (lease.compute_asleep_since is not null and lease.turn_holders = 0)
               and case when lease.resume_state -> 'opengeniWarmBilling' ? 'sizeRecorded'
                 then lease.resume_state #>> '{opengeniWarmBilling,sandboxSize}' = 'large'
                 else lease.resume_state #>> '{opengeniWarmBilling,sizeAdmitted}' = 'large'

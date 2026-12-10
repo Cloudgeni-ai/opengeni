@@ -497,14 +497,19 @@ large one and pay for it.
   memory and processor ratios, so a large box books on its host what it uses
   (4 GiB of 8 standard becomes 8 GiB of 16 large).
 - **Cap.** `OPENGENI_COMPUTE_LARGE_MAX_PER_ORGANIZATION` (default 3; 0 for
-  none) bounds how many large boxes one organization runs at once, so one
-  organization cannot fill the fleet. The cap is exact: a new box's admission
-  counts the organization's large boxes (starting, warm, sleeping or draining)
-  under the same organization lock as the running-box limits, for turns and
-  for opening a desktop, terminal or file editor alike. A sleeping large box
-  counts because it can wake at its own size at any time, so waking boxes
-  never takes the organization past the cap. A box past the cap, or one whose
-  count cannot be read, is made at the standard size.
+  none) bounds how many new large boxes one organization starts while it runs
+  that many, so one organization cannot fill the fleet. A new box's admission
+  counts the organization's running large boxes (starting, warm or draining;
+  like the running-box limits, not a sleeping one no turn holds) under the
+  same organization lock as the running-box limits, for turns and for opening
+  a desktop, terminal or file editor alike. A box past the cap, or one whose
+  count cannot be read, is made at the standard size. A sleeping large box
+  holds no slot, and it wakes at its own size even when the organization is
+  at the cap: a wake is never refused, delayed or resized for it (resizing
+  would end the programs it keeps in memory), so an organization can briefly
+  run more large boxes than the cap until some sleep again. The count runs
+  workspace by workspace until the organization-wide count (migration 1972,
+  created without runtime EXECUTE) is granted by a later migration.
 - **Never refused.** A session asking where the large size is not offered is
   created at the standard size; the `session_create` receipt says so. A large
   create the control service refuses (`invalid`) or cannot place

@@ -612,7 +612,7 @@ describe("P2.1 warm-time metering (real packages/db + RLS)", () => {
     expect(sizeOf(await acquire(other, other.groupId))).toBe("large");
   }, 60_000);
 
-  test("sleeping large boxes count toward the cap, so waking them keeps the organization within it", async () => {
+  test("sleeping large boxes hold no large slot, and waking them at the cap is never refused or resized", async () => {
     if (!available) return;
     const org = await freshWorkspace();
     const usage = { mode: "usage_only" as const, rateMicrosPerSecond: 0 };
@@ -629,10 +629,10 @@ describe("P2.1 warm-time metering (real packages/db + RLS)", () => {
         leaseTtlMs: 90_000,
         sandboxSize: { size: "large", maxPerOrganization: 3 },
       });
-    const groups = [crypto.randomUUID(), crypto.randomUUID(), crypto.randomUUID()];
-    for (const group of groups) {
-      const admitted = await acquire(group, `t-${group}`);
-      expect(admitted.role === "spawner" && admitted.sandboxSize).toBe("large");
+    const sizeOf = (result: Awaited<ReturnType<typeof acquire>>) =>
+      result.role === "spawner" ? (result.sandboxSize ?? "standard") : result.role;
+    const startLarge = async (group: string) => {
+      expect(sizeOf(await acquire(group, `t-${group}`))).toBe("large");
       await commitWarmingToWarm(db, {
         accountId: org.accountId,
         workspaceId: org.workspaceId,
@@ -642,18 +642,92 @@ describe("P2.1 warm-time metering (real packages/db + RLS)", () => {
         sandboxSize: { size: "large", warmRateFactor: 2 },
         leaseTtlMs: 90_000,
       });
-    }
+    };
+    const sleeping = [crypto.randomUUID(), crypto.randomUUID(), crypto.randomUUID()];
+    for (const group of sleeping) await startLarge(group);
     // All three go idle and sleep: no turn holds them.
     await admin`delete from sandbox_lease_holders where workspace_id = ${org.workspaceId}`;
     await admin`update sandbox_leases set refcount = 0, turn_holders = 0, viewer_holders = 0,
       compute_asleep_since = now() where workspace_id = ${org.workspaceId}`;
-    // A fourth large request gets the standard size: if it were large, waking
-    // the three sleeping boxes would run four large boxes against a cap of 3.
-    const fourth = await acquire(crypto.randomUUID(), "t4");
-    expect(fourth.role).toBe("spawner");
-    expect(fourth.role === "spawner" ? (fourth.sandboxSize ?? "standard") : null).toBe("standard");
-    // Waking a sleeping large box is still admitted (it keeps its own size).
-    expect((await acquire(groups[0]!, "wake")).role).toBe("attached");
+    // Sleeping boxes don't hold the organization's large slots: three new
+    // large requests are admitted large.
+    for (let i = 0; i < 3; i += 1) await startLarge(crypto.randomUUID());
+    // At the cap, waking the three sleeping large boxes is admitted, never
+    // parked or refused, and each keeps its own large size.
+    for (const group of sleeping) {
+      expect((await acquire(group, `wake-${group}`)).role).toBe("attached");
+    }
+    const sizes = await admin<{ size: string | null }[]>`
+      select resume_state #>> '{opengeniWarmBilling,sandboxSize}' as size from sandbox_leases
+      where workspace_id = ${org.workspaceId} and sandbox_group_id in ${admin(sleeping)}`;
+    expect(sizes.map((row) => row.size)).toEqual(["large", "large", "large"]);
+    // Woken, they count again (a turn holds them): six running large boxes
+    // against a cap of 3 admit the next large request standard.
+    expect(sizeOf(await acquire(crypto.randomUUID(), "t7"))).toBe("standard");
+  }, 60_000);
+
+  test("the large count goes through the organization-wide definer once granted, and a count that fails admits standard", async () => {
+    if (!available) return;
+    const first = await freshWorkspace();
+    const second = await workspaceOf(first.accountId);
+    const usage = { mode: "usage_only" as const, rateMicrosPerSecond: 0 };
+    const fallbacks: string[] = [];
+    const acquire = (ids: { accountId: string; workspaceId: string }) =>
+      acquireLease(db, {
+        computePolicy: "unbounded_test_fixture",
+        ...ids,
+        sandboxGroupId: crypto.randomUUID(),
+        kind: "turn",
+        holderId: crypto.randomUUID(),
+        backend: "compute",
+        warmBilling: usage,
+        leaseTtlMs: 90_000,
+        sandboxSize: { size: "large", maxPerOrganization: 2 },
+        onComputeStandingFallback: (_error, part) => fallbacks.push(part),
+      });
+    const sizeOf = (result: Awaited<ReturnType<typeof acquire>>) =>
+      result.role === "spawner" ? (result.sandboxSize ?? "standard") : result.role;
+    const routine = "opengeni_private.organization_large_compute_boxes_v1(uuid, uuid)";
+    // Migration 1972 creates the definer without runtime EXECUTE.
+    const [withheld] = await admin<{ granted: boolean }[]>`
+      select has_function_privilege('opengeni_app', ${routine}, 'EXECUTE') as granted`;
+    expect(withheld!.granted).toBe(false);
+    await admin.unsafe(`grant execute on function ${routine} to opengeni_app`);
+    try {
+      // Through the definer: boxes in two workspaces fill the cap of two, and
+      // a sleeping one frees its slot, as the per-workspace count does.
+      expect(sizeOf(await acquire(first))).toBe("large");
+      expect(sizeOf(await acquire(second))).toBe("large");
+      expect(sizeOf(await acquire(first))).toBe("standard");
+      await admin`update sandbox_leases set turn_holders = 0, compute_asleep_since = now()
+        where workspace_id = ${second.workspaceId}`;
+      expect(sizeOf(await acquire(first))).toBe("large");
+      expect(fallbacks).toEqual([]);
+
+      // A count that fails admits the standard size and the admission
+      // itself goes on.
+      await admin.unsafe(
+        `alter function ${routine} rename to organization_large_compute_boxes_saved`,
+      );
+      try {
+        await admin.unsafe(`create function opengeni_private.organization_large_compute_boxes_v1(
+          p_account uuid, p_exclude_lease uuid) returns integer language plpgsql as $$
+          begin raise exception 'count unavailable'; end $$`);
+        await admin.unsafe(`grant execute on function ${routine} to opengeni_app`);
+        const other = await freshWorkspace();
+        const failed = await acquire(other);
+        expect(failed.role).toBe("spawner");
+        expect(sizeOf(failed)).toBe("standard");
+        expect(fallbacks).toEqual(["organization"]);
+      } finally {
+        await admin.unsafe(`drop function if exists ${routine}`);
+        await admin.unsafe(
+          "alter function opengeni_private.organization_large_compute_boxes_saved(uuid, uuid) rename to organization_large_compute_boxes_v1",
+        );
+      }
+    } finally {
+      await admin.unsafe(`revoke execute on function ${routine} from opengeni_app`);
+    }
   }, 60_000);
 
   test("pricing a warm-billing snapshot for its box size is idempotent and reversible", () => {
