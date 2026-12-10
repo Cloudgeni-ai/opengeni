@@ -1,5 +1,43 @@
 # @opengeni/desktop
 
+## 6.48.0
+
+### Minor Changes
+
+- 17e669e: Meetings can hold images pinned to moments of the recording. Add them on the meeting page (the image button while recording, Add image or paste afterwards), or with the desktop app-shot shortcut while a meeting records, which leaves the window in place and offers to send the screenshot to a chat instead. Images show in the transcript, on the player and in an Images list. New API routes under `…/recordings/:recordingId/images`, the SDK's `addRecordingImage`, React's `useRecordingImages`, and a `recording.images.updated` event.
+
+### Patch Changes
+
+- ea3b79e: A recording started from the meeting-detection card, or without asking, is now named in the app's own words instead of always in English. A browser call is named with `untitledMeeting`. A call in a native app uses the new optional `callTitle` word (for example `"{app}-møte"`, where `{app}` is the call's app). An app whose words don't have `callTitle` yet gets its own `untitledMeeting`. With the English words, each app keeps its own name for its calls ("Zoom meeting", "Slack huddle").
+- 5a03283: The desktop app's reminder to join a calendar meeting now shows 30 seconds before the meeting starts, instead of up to a minute early. It is never early: a reminder due between the app's periodic checks gets its own timer and shows at that moment. It still stays up until five minutes after the start. Which meeting a recording belongs to, and how often the calendar is read just before a meeting, are unchanged.
+- Updated dependencies [5c2a4cc]
+- Updated dependencies [424ac05]
+- Updated dependencies [77d5478]
+- Updated dependencies [35cec06]
+- Updated dependencies [e04f06b]
+- Updated dependencies [9ffd844]
+- Updated dependencies [2d4bdd5]
+- Updated dependencies [92930e6]
+- Updated dependencies [66a28db]
+- Updated dependencies [5d37061]
+- Updated dependencies [17e669e]
+- Updated dependencies [b68dfb7]
+- Updated dependencies [5a03283]
+- Updated dependencies [3bff237]
+- Updated dependencies [7a982a4]
+- Updated dependencies [5c90dd0]
+- Updated dependencies [8dd0422]
+- Updated dependencies [9c839d3]
+- Updated dependencies [580f8b7]
+- Updated dependencies [8a877ea]
+- Updated dependencies [634f78c]
+- Updated dependencies [9737669]
+- Updated dependencies [6d14672]
+- Updated dependencies [cca5130]
+- Updated dependencies [3d4986c]
+  - @opengeni/sdk@6.48.0
+  - @opengeni/agent-host@6.48.0
+
 ## 6.47.0
 
 ### Patch Changes
