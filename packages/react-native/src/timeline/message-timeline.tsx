@@ -1698,7 +1698,13 @@ function UserMessageRow({ item, context }: { item: UserMessageItem; context: Gro
         ) : null}
         {failed ? (
           <View
-            style={{ flexDirection: "row", alignItems: "center", gap: 4, paddingHorizontal: 4 }}
+            style={{
+              flexDirection: "row",
+              alignItems: "center",
+              gap: 4,
+              paddingHorizontal: 4,
+              maxWidth: "100%",
+            }}
           >
             <Icon
               scaleWithText
@@ -1709,6 +1715,7 @@ function UserMessageRow({ item, context }: { item: UserMessageItem; context: Gro
             <Text
               style={{
                 ...fontStyle(theme),
+                flexShrink: 1,
                 fontSize: theme.size.xs,
                 color: theme.colors["status-failed"],
               }}

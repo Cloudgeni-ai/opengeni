@@ -37,6 +37,9 @@ const unreachableWrite = () =>
   });
 /** What fetch throws on a phone with no connection. */
 const unreachableRead = () => new TypeError("Network request failed");
+/** What Expo's fetch (the phone app's) throws for a read with no connection. */
+const expoUnreachableRead = () =>
+  new Error('fetch failed: java.net.UnknownHostException: Unable to resolve host "example"');
 
 function accepted(clientEventId: string | undefined, text: string, sequence = 1): SessionEvent {
   return {
@@ -63,6 +66,8 @@ function phoneServer() {
     loseNextAnswer: false,
     /** Refuse writes for good (for example a message the API rejects). */
     refuse: null as ((text: string) => boolean) | null,
+    /** How a read fails while offline. */
+    readFailure: unreachableRead as () => Error,
     attempts: [] as string[],
     accepted: [] as SessionEvent[],
   };
@@ -90,11 +95,11 @@ function phoneServer() {
       return event as never;
     },
     listEvents: async () => {
-      if (!state.online) throw unreachableRead();
+      if (!state.online) throw state.readFailure();
       return [...state.accepted];
     },
     getComposerDraft: async () => {
-      if (!state.online) throw unreachableRead();
+      if (!state.online) throw state.readFailure();
       return {
         revision: 0,
         text: "",
@@ -262,6 +267,48 @@ describe("offline send queue", () => {
       await flush(SERVICE_UPDATING_CALM_WINDOW_MS * 2);
       expect(hook.result.current.optimisticMessages![0]).toMatchObject({ state: "failed" });
       expect(hook.result.current.optimisticMessages![0]!.waiting).toBeUndefined();
+    } finally {
+      await hook.unmount();
+    }
+  });
+
+  test("on the phone app's fetch, offline status checks keep messages waiting, then all go in order", async () => {
+    // Found on an Android emulator: Expo's fetch fails a read with a plain
+    // Error, so the check of an unconfirmed send failed the message (and held
+    // the ones behind it) instead of waiting for the connection.
+    const server = phoneServer();
+    server.state.readFailure = expoUnreachableRead;
+    const hook = await composer(server.client);
+    try {
+      await flush();
+      server.state.online = false;
+      await sendText(hook, "first");
+      await sendText(hook, "second");
+      await sendText(hook, "third");
+      // Several retries, each first checking whether "first" already arrived.
+      await flush(SERVICE_UPDATING_CALM_WINDOW_MS * 3);
+      expect(hook.result.current.optimisticMessages!.map((message) => message.state)).toEqual([
+        "sending",
+        "sending",
+        "sending",
+      ]);
+      expect(hook.result.current.optimisticMessages!.map((message) => message.waiting)).toEqual([
+        "connection",
+        "connection",
+        "connection",
+      ]);
+
+      server.state.online = true;
+      await actRun(() => window.dispatchEvent(new Event("online")));
+      await flush(30_000);
+      expect(server.state.accepted.map((event) => event.payload)).toEqual([
+        { text: "first" },
+        { text: "second" },
+        { text: "third" },
+      ]);
+      expect(hook.result.current.optimisticMessages!.filter((m) => m.state !== "queued")).toEqual(
+        [],
+      );
     } finally {
       await hook.unmount();
     }

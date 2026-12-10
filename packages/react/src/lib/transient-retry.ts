@@ -42,6 +42,24 @@ export function isActionFailure(error: unknown): boolean {
 const NETWORK_FAILURE =
   /failed to fetch|fetch failed|networkerror|load failed|network request failed/iu;
 
+/** Expo's fetch (the phone app's) reports a request with no response this way. */
+const EXPO_FETCH_FAILURE = /^fetch failed: /u;
+
+/**
+ * A request that never got a response. Browsers and React Native throw a
+ * TypeError; Expo's fetch throws a plain Error whose message starts with
+ * "fetch failed:". A request the caller aborted is not one.
+ */
+function isFetchTransportFailure(error: unknown): boolean {
+  if (error instanceof TypeError) return NETWORK_FAILURE.test(error.message);
+  return (
+    error instanceof Error &&
+    EXPO_FETCH_FAILURE.test(error.message) &&
+    !isAbort((error as { cause?: unknown }).cause) &&
+    !/aborted/iu.test(error.message)
+  );
+}
+
 /**
  * True for a failure that says the service is briefly unreachable, not that
  * the request was wrong: a gateway or availability status, a 500 the API marks
@@ -58,7 +76,7 @@ export function isTransientServiceFailure(error: unknown): boolean {
     // The SDK reports a mutation whose response never arrived as status 0.
     return error.status === 0 && error.code === "network_error";
   }
-  return error instanceof TypeError && NETWORK_FAILURE.test(error.message);
+  return isFetchTransportFailure(error);
 }
 
 /**
@@ -69,7 +87,7 @@ export function isUnreachableFailure(error: unknown): boolean {
   if (isAbort(error)) return false;
   if (error instanceof OpenGeniApiError)
     return error.status === 0 && error.code === "network_error";
-  return error instanceof TypeError && NETWORK_FAILURE.test(error.message);
+  return isFetchTransportFailure(error);
 }
 
 /**
