@@ -18,32 +18,20 @@ export function connectionLogoResolver(
 
 /**
  * Each server's real logo from the workspace catalog: its own logo, else the
- * catalog entry it comes from (by capability id, then by MCP server id), else
- * any entry filed under its provider's domain. Servers with none are left out,
- * so callers fall back to a monogram or glyph.
+ * catalog entry it comes from (by capability id, then by MCP server id; see
+ * `connectionLogos`). Servers with none are left out, so callers fall back to
+ * a monogram or glyph.
  */
 export function connectorLogoSources(
   servers: readonly McpServerOption[],
   items: readonly CapabilityCatalogItem[],
   assetUrl: (path: string | null) => string | null,
 ): Map<string, string> {
-  const byId = new Map(items.map((item) => [item.id, item]));
-  const byServerId = new Map<string, CapabilityCatalogItem>();
-  for (const item of items) {
-    const id = item.runtime?.mcpServerId;
-    if (id && !byServerId.has(id)) byServerId.set(id, item);
-  }
   const resolve = connectionLogos(items, assetUrl);
   const logos = new Map<string, string>();
   for (const server of servers) {
-    const item =
-      (server.capabilityId ? byId.get(server.capabilityId) : undefined) ??
-      byServerId.get(server.id);
     const logo =
-      server.logoSrc ||
-      (item
-        ? resolve.forItem(item, server.providerDomain)
-        : resolve.forDomain(server.providerDomain));
+      server.logoSrc || resolve.forServer(server.capabilityId ?? server.id, server.providerDomain);
     if (logo) logos.set(server.id, logo);
   }
   return logos;

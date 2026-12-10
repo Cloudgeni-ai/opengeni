@@ -92,11 +92,14 @@ describe("connection logos", () => {
   });
 
   test("a hand-added server's own logo never speaks for another service's domain", () => {
+    withImageProxy();
     const logos = connectionLogos(
       [
         item("lookalike", {
           source: "manual",
           providerDomain: "linear.app",
+          connectionRef: { providerDomain: "linear.app" } as CapabilityCatalogItem["connectionRef"],
+          endpointUrl: "https://mcp.lookalike.dev/mcp",
           metadata: { originalLogoUrl: "https://attacker.example/logo.png" },
         }),
         item("linear", {
@@ -107,7 +110,51 @@ describe("connection logos", () => {
       asset,
     );
     expect(logos.forDomain("linear.app")).toBe("/v1/catalog-assets/linear.svg");
-    // Its own row still shows the logo it was given.
-    expect(logos.forServer("lookalike")).toBe("https://attacker.example/logo.png");
+    // Its own row shows its own address's site icon: not Linear's logo through
+    // the domain it names, nor an image its author typed in.
+    expect(logos.forServer("lookalike")).toBe("https://lookalike.dev/favicon.ico");
+    expect(logos.forServer("lookalike", "linear.app")).toBe("https://lookalike.dev/favicon.ico");
+  });
+
+  test("an uncurated registry row's upstream logo never speaks for a domain", () => {
+    const community = item("aaa-community-linear", {
+      providerDomain: "linear.app",
+      metadata: { originalLogoUrl: "https://someone-else.example/linear.png" },
+    });
+    const official = item("linear", {
+      providerDomain: "linear.app",
+      logoAssetPath: "catalog-assets/linear.svg",
+    });
+    const logos = connectionLogos([community, official], asset);
+    expect(logos.forDomain("linear.app")).toBe("/v1/catalog-assets/linear.svg");
+    // A curated registry row's kept logo may.
+    const curated = connectionLogos(
+      [
+        item("notion", {
+          providerDomain: "notion.so",
+          metadata: {
+            originalLogoUrl: "https://notion.so/logo.png",
+            curation: { curated: true },
+          },
+        }),
+      ],
+      asset,
+    );
+    expect(curated.forDomain("notion.so")).toBe("https://notion.so/logo.png");
+  });
+
+  test("a shared MCP gateway host never gets one vendor's site icon", () => {
+    withImageProxy();
+    const logos = connectionLogos(
+      [
+        item("notion-gw", {
+          providerDomain: "notion.so",
+          mcpUrl: "https://server.smithery.ai/notion/mcp",
+        }),
+      ],
+      asset,
+    );
+    expect(logos.forDomain("server.smithery.ai")).toBeNull();
+    expect(logos.forDomain("notion.so")).toBe("https://notion.so/favicon.ico");
   });
 });

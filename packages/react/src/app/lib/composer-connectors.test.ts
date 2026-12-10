@@ -307,9 +307,14 @@ describe("connector selection policy", () => {
 
 describe("connection logos", () => {
   test("the picker and the agent page resolve a logo the same way: own, then by domain", () => {
+    // Catalog entries: only a reviewed source's domain finds a logo.
     const items = [
-      item("mail", { logoAssetPath: "mail.svg", providerDomain: "mail.example" }),
-      item("bare", { logoAssetPath: null, providerDomain: "mail.example" }),
+      item("mail", {
+        source: "registry",
+        logoAssetPath: "mail.svg",
+        providerDomain: "mail.example",
+      }),
+      item("bare", { source: "registry", logoAssetPath: null, providerDomain: "mail.example" }),
       item("none", { logoAssetPath: null }),
     ];
     const resolve = connectionLogoResolver(items, asset);
@@ -332,8 +337,13 @@ describe("connection logos", () => {
     configureContentHosting({ imageProxy: { url: "/v1/image-proxy", directOrigins: [] } });
     try {
       const items = [
-        item("mail", { logoAssetPath: "mail.svg", providerDomain: "mail.example" }),
+        item("mail", {
+          source: "registry",
+          logoAssetPath: "mail.svg",
+          providerDomain: "mail.example",
+        }),
         item("bare", {
+          source: "registry",
           logoAssetPath: null,
           providerDomain: "mail.example",
           mcpUrl: "https://mcp.mail.example/mcp",
