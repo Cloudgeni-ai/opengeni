@@ -1,4 +1,4 @@
-import { lockTurnAttemptWriteFenceTx } from "./session-attempt-fence";
+import { lockTurnAttemptAdmissionFenceTx } from "./session-attempt-fence";
 import {
   AttemptToolCall,
   AttemptToolResult,
@@ -102,7 +102,9 @@ export type SubmitCodemodeOperationInput = {
 /**
  * Bind one caller-provided operation id to one exact catalog call. Duplicate
  * submission of identical bytes is free and returns the same row; repurposing
- * the id fails. Admission and insert share one turn lock.
+ * the id fails. Admission reads the turn and attempt under the shared
+ * admission fence, so parallel calls of one session admit concurrently; only
+ * the active-operation budget check and insert serialize, per turn.
  */
 export async function submitCodemodeOperation(
   db: Database,
@@ -132,7 +134,7 @@ export async function submitCodemodeOperation(
             hashtextextended(${`codemode-operation:${input.workspaceId}:${call.operationId}`}, 0)
           )
         `);
-            const fence = await lockTurnAttemptWriteFenceTx(tx as unknown as Database, input);
+            const fence = await lockTurnAttemptAdmissionFenceTx(tx as unknown as Database, input);
             if (
               !fence.allowed ||
               fence.turn.accountId !== input.accountId ||
@@ -178,12 +180,21 @@ export async function submitCodemodeOperation(
               throw new CodemodeToolApprovalRequiredError();
             }
 
-            // The turn lock also serializes admission; completed receipts never consume this budget.
+            // The shared admission fence lets admissions of one turn run
+            // concurrently, so the budget needs its own per-turn mutex. It is
+            // taken last, after every row lock, and covers only this count and
+            // the insert below; completed receipts never consume the budget.
+            await tx.execute(sql`
+          select pg_advisory_xact_lock(
+            hashtextextended(${`codemode-turn-budget:${input.workspaceId}:${input.turnId}`}, 0)
+          )
+        `);
             const active = await tx
               .select({ operationId: schema.sessionAttemptCodemodeCalls.operationId })
               .from(schema.sessionAttemptCodemodeCalls)
               .where(
                 and(
+                  eq(schema.sessionAttemptCodemodeCalls.workspaceId, input.workspaceId),
                   eq(schema.sessionAttemptCodemodeCalls.turnId, input.turnId),
                   sql`${schema.sessionAttemptCodemodeCalls.state} in ('queued', 'running', 'waiting_for_approval')`,
                 ),
@@ -312,7 +323,7 @@ export async function claimCodemodeOperation(
         { accountId: input.accountId, workspaceId: input.workspaceId },
         async (scopedDb) =>
           await scopedDb.transaction(async (tx) => {
-            const fence = await lockTurnAttemptWriteFenceTx(tx as unknown as Database, input);
+            const fence = await lockTurnAttemptAdmissionFenceTx(tx as unknown as Database, input);
             if (
               !fence.allowed ||
               fence.turn.accountId !== input.accountId ||
@@ -422,7 +433,7 @@ export async function markCodemodeOperationExecutionStarted(
           (operation.executionAttemptId ?? operation.attemptId) !== input.attemptId
         )
           return false;
-        const fence = await lockTurnAttemptWriteFenceTx(tx as unknown as Database, {
+        const fence = await lockTurnAttemptAdmissionFenceTx(tx as unknown as Database, {
           workspaceId: input.workspaceId,
           sessionId: operation.sessionId,
           turnId: operation.turnId,
