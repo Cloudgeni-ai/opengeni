@@ -7960,24 +7960,35 @@ type AutomationRepositoryShape = {
 };
 
 /**
- * Whether an automation's runs have a repository without its agent's: one
- * saved with its own (before agents had repositories), one whose runs post
- * into a chat that has a repository (an existing chat, or its own reusable
- * chat once made), or one that starts only on GitHub events with a new chat
- * per run, whose runs open the repository each event is about. `sourceKind`
- * names a trigger's source kind when it doesn't carry one; null (unknown)
- * doesn't count as GitHub. `chatHasRepository` says whether that chat has
- * one; left out, it counts (the server decides).
+ * Whether an automation's runs have a repository without its agent's. Runs
+ * that continue a chat (an existing chat, or its own reusable chat once made)
+ * have only what that chat holds: `chatHasRepository` says whether it holds
+ * one; left out, it counts (the server decides). Runs that make a chat have
+ * the automation's own saved repository (from before agents had
+ * repositories), or, when it starts only on GitHub events with a new chat per
+ * run, the repository each event is about. `sourceKind` names a trigger's
+ * source kind when it doesn't carry one; null (unknown) doesn't count as
+ * GitHub.
  */
 export function automationBringsRepository(
   task: AutomationRepositoryShape,
   sourceKind: (trigger: { sourceId: string }) => string | null,
   chatHasRepository: () => boolean = () => true,
 ): boolean {
+  if (
+    task.runMode === "existing_session" ||
+    (task.runMode === "reusable_session" && task.reusableSessionId)
+  )
+    return chatHasRepository();
+  return newChatBringsRepository(task, sourceKind);
+}
+
+/** The rule for runs that make their chat (`automationBringsRepository`). */
+function newChatBringsRepository(
+  task: AutomationRepositoryShape,
+  sourceKind: (trigger: { sourceId: string }) => string | null,
+): boolean {
   if ((task.agentConfig.resources ?? []).some((resource) => resource.kind === "repository"))
-    return true;
-  if (task.runMode === "existing_session") return chatHasRepository();
-  if (task.runMode === "reusable_session" && task.reusableSessionId && chatHasRepository())
     return true;
   const triggers = task.events?.triggers ?? [];
   if (task.runMode !== "new_session_per_run" || triggers.length === 0) return false;
@@ -7986,34 +7997,23 @@ export function automationBringsRepository(
 }
 
 /**
- * `automationBringsRepository` with source kinds and the existing chat read
- * on demand (on the server), each only when it decides the answer.
+ * For runs that make their chat, `automationBringsRepository` on the server,
+ * reading a trigger's source kind only when it decides the answer. Runs that
+ * continue a chat are the caller's to check against that chat.
  */
 export async function automationBringsRepositoryAsync(
   task: AutomationRepositoryShape,
   sourceKind: (trigger: { sourceId: string }) => Promise<string | null>,
-  chatHasRepository: () => Promise<boolean> = async () => false,
 ): Promise<boolean> {
-  if (task.runMode === "existing_session" || task.runMode === "reusable_session") {
-    if (
-      automationBringsRepository(
-        task,
-        () => null,
-        () => false,
-      )
-    )
-      return true;
-    return chatHasRepository();
-  }
-  if (automationBringsRepository(task, () => null)) return true;
+  if (newChatBringsRepository(task, () => null)) return true;
   // Not even if every unread source were GitHub: no need to read them.
-  if (!automationBringsRepository(task, () => "github")) return false;
+  if (!newChatBringsRepository(task, () => "github")) return false;
   const kinds = new Map<string, string | null>();
   for (const trigger of task.events?.triggers ?? []) {
     if (trigger.sourceKind === undefined && !kinds.has(trigger.sourceId))
       kinds.set(trigger.sourceId, await sourceKind(trigger));
   }
-  return automationBringsRepository(task, (trigger) => kinds.get(trigger.sourceId) ?? null);
+  return newChatBringsRepository(task, (trigger) => kinds.get(trigger.sourceId) ?? null);
 }
 
 /**

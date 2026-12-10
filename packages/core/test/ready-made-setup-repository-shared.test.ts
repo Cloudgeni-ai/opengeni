@@ -14,6 +14,26 @@ mock.module("@opengeni/db", () => ({
     installationId: number,
     ids: number[],
   ) => (installationId === 9 ? ids.filter((id) => id === 2) : []),
+  // Chat "removed-2" had repository 2 removed; "holds-1" holds a repository.
+  getSession: async (_db: unknown, _workspaceId: string, id: string) =>
+    id === "removed-2"
+      ? {
+          resources: [],
+          removedRepositories: [
+            {
+              resource: {
+                kind: "repository",
+                uri: "https://github.com/acme/repo-2.git",
+                ref: "main",
+                githubRepositoryId: 2,
+              },
+              removedAt: "2026-12-10T12:00:00.000Z",
+            },
+          ],
+        }
+      : id === "holds-1"
+        ? { resources: [{ kind: "repository", uri: "https://github.com/acme/x.git" }] }
+        : { resources: [] },
 }));
 const { agentRepositoriesStillShared, requireAgentTriggerReady } =
   await import("../src/domain/ready-made-setup-readiness");
@@ -93,4 +113,54 @@ test("a repository someone removed from the chat its runs reuse doesn't count", 
       chatRemovedRepositories: async () => [],
     }),
   ).resolves.toBeUndefined();
+});
+
+test("whether an automation's runs, as saved, have a repository: the chat they continue decides", async () => {
+  const { automationRunsHaveRepository } = await import("../src/domain/scheduled-tasks");
+  repositories = [repository(2)];
+  const task = (more: Record<string, unknown>) =>
+    ({
+      workspaceId: "ws",
+      runMode: "new_session_per_run",
+      schedule: { type: "interval", everySeconds: 3600 },
+      agentConfig: { agentId: "agent-1", resources: [] },
+      events: null,
+      targetSessionId: null,
+      reusableSessionId: null,
+      ...more,
+    }) as never;
+  // A new chat per run opens the agent's shared repository.
+  expect(await automationRunsHaveRepository({} as never, grant, task({}))).toBe(true);
+  // A chat that removed it doesn't get it back.
+  expect(
+    await automationRunsHaveRepository(
+      {} as never,
+      grant,
+      task({ runMode: "existing_session", targetSessionId: "removed-2" }),
+    ),
+  ).toBe(false);
+  // A reused chat that holds a repository has one, whatever was saved on the automation.
+  expect(
+    await automationRunsHaveRepository(
+      {} as never,
+      grant,
+      task({ runMode: "reusable_session", reusableSessionId: "holds-1" }),
+    ),
+  ).toBe(true);
+  // A saved repository doesn't count once its reusable chat exists without it.
+  repositories = [];
+  expect(
+    await automationRunsHaveRepository(
+      {} as never,
+      grant,
+      task({
+        runMode: "reusable_session",
+        reusableSessionId: "removed-2",
+        agentConfig: {
+          agentId: "agent-1",
+          resources: [{ kind: "repository", uri: "https://github.com/acme/repo-2.git" }],
+        },
+      }),
+    ),
+  ).toBe(false);
 });

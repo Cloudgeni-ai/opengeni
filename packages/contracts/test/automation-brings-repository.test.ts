@@ -79,33 +79,31 @@ test("the server's form reads no source when the answer is already known", async
   expect(read).toEqual([]);
 });
 
-test("its own reusable chat, once made: that chat's repository counts", async () => {
-  const reusable = { runMode: "reusable_session", agentConfig: {} };
-  // Not made yet: nothing to count.
-  expect(automationBringsRepository(reusable, () => null)).toBe(false);
+test("runs that continue a chat have only what that chat holds", () => {
+  const own = { agentConfig: { resources: [{ kind: "repository" }] } };
+  const reusable = { ...own, runMode: "reusable_session" };
+  // Not made yet: its first run makes the chat with the saved repository.
+  expect(automationBringsRepository(reusable, () => null)).toBe(true);
+  expect(automationBringsRepository({ ...reusable, agentConfig: {} }, () => null)).toBe(false);
+  // Made: the chat decides, even over a saved repository the chat no longer holds.
   const made = { ...reusable, reusableSessionId: "chat-1" };
-  // The page can't see the chat: the server decides.
-  expect(automationBringsRepository(made, () => null)).toBe(true);
   expect(
-    await automationBringsRepositoryAsync(
+    automationBringsRepository(
       made,
-      async () => null,
-      async () => true,
-    ),
-  ).toBe(true);
-  expect(
-    await automationBringsRepositoryAsync(
-      made,
-      async () => null,
-      async () => false,
+      () => null,
+      () => false,
     ),
   ).toBe(false);
-});
-
-test("posting into an existing chat: that chat's repository counts", async () => {
-  const inChat = { runMode: "existing_session", agentConfig: {} };
+  expect(
+    automationBringsRepository(
+      made,
+      () => null,
+      () => true,
+    ),
+  ).toBe(true);
   // The page can't see the chat: the server decides.
-  expect(automationBringsRepository(inChat, () => null)).toBe(true);
+  expect(automationBringsRepository(made, () => null)).toBe(true);
+  const inChat = { ...own, runMode: "existing_session" };
   expect(
     automationBringsRepository(
       inChat,
@@ -113,15 +111,5 @@ test("posting into an existing chat: that chat's repository counts", async () =>
       () => false,
     ),
   ).toBe(false);
-  let reads = 0;
-  const chat = (has: boolean) => async () => {
-    reads += 1;
-    return has;
-  };
-  expect(await automationBringsRepositoryAsync(inChat, async () => null, chat(true))).toBe(true);
-  expect(await automationBringsRepositoryAsync(inChat, async () => null, chat(false))).toBe(false);
-  // Its own repository decides without reading the chat.
-  const own = { ...inChat, agentConfig: { resources: [{ kind: "repository" }] } };
-  expect(await automationBringsRepositoryAsync(own, async () => null, chat(false))).toBe(true);
-  expect(reads).toBe(2);
+  expect(automationBringsRepository(inChat, () => null)).toBe(true);
 });
