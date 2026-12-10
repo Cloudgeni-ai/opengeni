@@ -161,6 +161,7 @@ async function begin(
     ...scope(value, operation),
     providerBindingHash: BINDING,
     expectedArtifactId: operation.expectedArtifactId,
+    modelId: "openai/gpt-image-2",
   });
 }
 

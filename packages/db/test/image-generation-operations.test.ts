@@ -146,6 +146,7 @@ describe("durable image generation operation rebinding", () => {
     const begunA = await beginImageGenerationOperation(client.db, {
       accountId: grant.accountId,
       workspaceId: grant.workspaceId,
+      modelId,
       operationId,
       operationKey,
       providerBindingHash: bindingA,
@@ -181,6 +182,7 @@ describe("durable image generation operation rebinding", () => {
       beginImageGenerationOperation(staleClient.db, {
         accountId: grant.accountId,
         workspaceId: grant.workspaceId,
+        modelId,
         operationId,
         operationKey,
         providerBindingHash: bindingA,
@@ -198,6 +200,7 @@ describe("durable image generation operation rebinding", () => {
     const begunB = await beginImageGenerationOperation(rebindClient.db, {
       accountId: grant.accountId,
       workspaceId: grant.workspaceId,
+      modelId,
       operationId,
       operationKey,
       providerBindingHash: bindingB,
@@ -254,6 +257,7 @@ describe("durable image generation operation rebinding", () => {
       const raceBeginA = beginImageGenerationOperation(staleClient.db, {
         accountId: grant.accountId,
         workspaceId: grant.workspaceId,
+        modelId,
         operationId: raceOperationId,
         operationKey: raceOperationKey,
         providerBindingHash: bindingA,
@@ -442,6 +446,11 @@ describe("durable image generation operation rebinding", () => {
     };
     const previousModel = { modelId: "openai/gpt-image-2", requestDigest: "1".repeat(64) };
     const nextModel = { modelId: "openai/gpt-image-2.6-sunburst", requestDigest: "2".repeat(64) };
+    // This call's digest under each model, as the worker derives it.
+    const sameRequest = {
+      requestDigestForModel: (modelId: string) =>
+        modelId === previousModel.modelId ? previousModel.requestDigest : nextModel.requestDigest,
+    };
 
     const prepared = await prepareImageGenerationOperation(client.db, {
       ...common,
@@ -449,25 +458,54 @@ describe("durable image generation operation rebinding", () => {
     });
     expect(prepared.created).toBe(true);
 
-    const adopted = await prepareImageGenerationOperation(client.db, { ...common, ...nextModel });
+    // Without proof that the prompt is unchanged, a model switch is refused.
+    await expect(
+      prepareImageGenerationOperation(client.db, { ...common, ...nextModel }),
+    ).rejects.toThrow("reserved operation");
+    await expect(
+      prepareImageGenerationOperation(
+        client.db,
+        { ...common, ...nextModel },
+        { requestDigestForModel: () => "4".repeat(64) },
+      ),
+    ).rejects.toThrow("reserved operation");
+
+    const adopted = await prepareImageGenerationOperation(
+      client.db,
+      { ...common, ...nextModel },
+      sameRequest,
+    );
     expect(adopted.created).toBe(false);
     expect(adopted.operation).toMatchObject({ id: operationId, ...nextModel, status: "prepared" });
 
     // The same model with another request is still a different tool call.
     await expect(
-      prepareImageGenerationOperation(client.db, {
-        ...common,
-        ...nextModel,
-        requestDigest: "3".repeat(64),
-      }),
+      prepareImageGenerationOperation(
+        client.db,
+        { ...common, ...nextModel, requestDigest: "3".repeat(64) },
+        sameRequest,
+      ),
     ).rejects.toThrow("reserved operation");
     await expect(
-      prepareImageGenerationOperation(client.db, {
-        ...common,
-        ...previousModel,
-        providerId: "codex-subscription",
-      }),
+      prepareImageGenerationOperation(
+        client.db,
+        { ...common, ...previousModel, providerId: "codex-subscription" },
+        sameRequest,
+      ),
     ).rejects.toThrow("reserved operation");
+
+    // A worker still on the replaced model can no longer dispatch it.
+    await expect(
+      beginImageGenerationOperation(client.db, {
+        accountId: grant.accountId,
+        workspaceId: grant.workspaceId,
+        operationId,
+        operationKey,
+        providerBindingHash: binding,
+        expectedArtifactId: artifactId,
+        modelId: previousModel.modelId,
+      }),
+    ).rejects.toThrow("binding changed");
 
     const begun = await beginImageGenerationOperation(client.db, {
       accountId: grant.accountId,
@@ -476,13 +514,15 @@ describe("durable image generation operation rebinding", () => {
       operationKey,
       providerBindingHash: binding,
       expectedArtifactId: artifactId,
+      modelId: nextModel.modelId,
     });
     expect(begun.started).toBe(true);
 
-    const afterDispatch = await prepareImageGenerationOperation(client.db, {
-      ...common,
-      ...previousModel,
-    });
+    const afterDispatch = await prepareImageGenerationOperation(
+      client.db,
+      { ...common, ...previousModel },
+      sameRequest,
+    );
     expect(afterDispatch.created).toBe(false);
     expect(afterDispatch.operation).toMatchObject({
       id: operationId,

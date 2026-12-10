@@ -161,6 +161,15 @@ export type PrepareImageGenerationOperationInput = Omit<
 export async function prepareImageGenerationOperation(
   db: Database,
   input: PrepareImageGenerationOperationInput,
+  options: {
+    /**
+     * This call's request digest computed for another image model. A retry
+     * may switch models only when it would have produced the reserved
+     * operation's digest under that operation's model, so the prompt and
+     * references are still checked across the switch.
+     */
+    requestDigestForModel?: (modelId: string) => string;
+  } = {},
 ): Promise<{ operation: ImageGenerationOperation; created: boolean }> {
   const credit = imageGenerationCreditFields(
     input.pricedCostMicros ?? 0,
@@ -198,6 +207,9 @@ export async function prepareImageGenerationOperation(
           const imageModelChanged = existing.modelId !== input.modelId;
           assertImageGenerationOperationStableFieldsMatch(existing, input, imageModelChanged);
           if (imageModelChanged) {
+            if (options.requestDigestForModel?.(existing.modelId) !== existing.requestDigest) {
+              throw new Error("Image generation retry does not match the reserved operation");
+            }
             if (existing.status !== "prepared") return { operation: existing, created: false };
             const [row] = await tx
               .update(schema.imageGenerationOperations)
@@ -287,6 +299,8 @@ export async function beginImageGenerationOperation(
     operationKey: string;
     providerBindingHash: string;
     expectedArtifactId: string;
+    /** The image model this worker dispatches; it must still be the reserved one. */
+    modelId: string;
   },
 ): Promise<{ operation: ImageGenerationOperation; started: boolean }> {
   let started = false;
@@ -294,7 +308,8 @@ export async function beginImageGenerationOperation(
     if (current.status !== "prepared") return current;
     if (
       current.providerBindingHash !== input.providerBindingHash ||
-      current.expectedArtifactId !== input.expectedArtifactId
+      current.expectedArtifactId !== input.expectedArtifactId ||
+      current.modelId !== input.modelId
     ) {
       throw new Error("Image generation operation binding changed before provider dispatch");
     }
@@ -1208,8 +1223,8 @@ function assertImageGenerationOperationStableFieldsMatch(
     operation.operationKey !== input.operationKey ||
     operation.toolCallId !== input.toolCallId ||
     operation.providerId !== input.providerId ||
-    // The request digest covers the image model, so it can differ only
-    // together with a changed model.
+    // The request digest covers the image model; across a model change the
+    // caller re-derives it for the reserved model instead.
     (!imageModelChanged && operation.requestDigest !== input.requestDigest)
   ) {
     throw new Error("Image generation retry does not match the reserved operation");
