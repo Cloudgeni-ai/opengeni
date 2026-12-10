@@ -279,7 +279,7 @@ export function composerTextareaMaxHeight(textarea: HTMLTextAreaElement): number
 }
 
 /**
- * Autosize a composer textarea up to `maxPx` (five lines by default). Never writes intermediate
+ * Autosize a composer textarea up to `maxPx` (the line cap by default). Never writes intermediate
  * `height: auto` / `0` on the live element — only the final pixel height.
  *
  * `measure` is injectable for unit tests; production always uses the off-DOM

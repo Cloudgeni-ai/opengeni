@@ -122,8 +122,8 @@ export type ComposerPlusProps = {
       }
     | undefined;
   /**
-   * Agent settings are on for this server: "+" shows Capabilities (with the
-   * connectors nested under Workspace connectors) instead of Connectors.
+   * Agent settings are on for this server: More shows Capabilities, in plain
+   * words; Connectors stays on the root either way.
    */
   agentCapabilities?: ComposerAgentCapabilities | undefined;
   disabled?: boolean | undefined;

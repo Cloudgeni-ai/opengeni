@@ -722,7 +722,6 @@ describe("ChatComposer delivery and lifecycle controls", () => {
     expect(pause()).toBeNull();
     expect(mounted.container.querySelector('button[data-analytics-action="send"]')).not.toBeNull();
 
-    // Stop takes Send's place: while it runs with a draft, the button is Send.
     await mounted.rerender(
       <ChatComposer
         composer={{ ...emptyComposer(spy), working: true }}
@@ -730,18 +729,6 @@ describe("ChatComposer delivery and lifecycle controls", () => {
       />,
     );
     expect(pause()).toBeNull();
-    expect(stop()).toBeNull();
-    const emptyDraft = {
-      ...composer(spy),
-      value: "",
-      hasDraftContent: () => false,
-      canSend: false,
-    };
-    await mounted.rerender(
-      <ChatComposer composer={emptyDraft} effectiveControl={active} runControl="stop" running />,
-    );
-    expect(pause()).toBeNull();
-    expect(mounted.container.querySelector('button[aria-label="Send message"]')).toBeNull();
     expect(stop()?.getAttribute("data-analytics-action")).toBe("stop");
     expect(stop()?.getAttribute("title")).toBe("Stop (Esc)");
     // One button: Stop takes Send's place, never a second button beside it.

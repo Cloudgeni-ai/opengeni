@@ -118,6 +118,66 @@ test("Runs on as a dialog is named Runs on and uses Tab-reachable radios", async
   expect(document.querySelectorAll('[role="menuitemradio"]')).toHaveLength(0);
 });
 
+function rowLabels(): string[] {
+  return [...document.querySelectorAll('[role="menuitem"]')].map((row) =>
+    (row.textContent ?? "").trim(),
+  );
+}
+
+const settingPanel = (summary: string) => ({ summary, panel: <div>{summary} panel</div> });
+
+test("the + root is short and flat: files, Repositories, Connectors, Runs on, then More", async () => {
+  const opened: string[] = [];
+  await render({
+    ...panelProps("root", false),
+    fileUploadsEnabled: true,
+    setPanel: (panel) => opened.push(panel),
+    repositories: { selectedCount: 2, panel: <div /> },
+    secrets: settingPanel("Workspace vault"),
+    usageLimit: settingPanel("No limit"),
+  });
+  const rows = rowLabels();
+  expect(rows).toHaveLength(5);
+  expect(rows[0]).toContain("Add photos & files");
+  expect(rows[1]).toContain("Repositories");
+  expect(rows[2]).toContain("Connectors");
+  expect(rows[3]).toContain("Runs on");
+  expect(rows[4]).toContain("More");
+  // Rarely changed settings wait under More, not on the root.
+  for (const hidden of ["Secrets", "Usage limit", "Who can see", "Capabilities"]) {
+    expect(rows.some((row) => row.includes(hidden))).toBe(false);
+  }
+  await act(async () =>
+    document.querySelector<HTMLElement>('[data-composer-panel="more"]')!.click(),
+  );
+  expect(opened).toEqual(["more"]);
+});
+
+test("More holds the rarely changed settings, each one step away with a way back", async () => {
+  const opened: string[] = [];
+  await render({
+    ...panelProps("more", false),
+    setPanel: (panel) => opened.push(panel),
+    secrets: settingPanel("Workspace vault"),
+    usageLimit: settingPanel("No limit"),
+  });
+  const rows = rowLabels();
+  expect(rows.some((row) => row.includes("Secrets"))).toBe(true);
+  expect(rows.some((row) => row.includes("Usage limit"))).toBe(true);
+  // Files, repositories, connectors and where it runs stay on the root.
+  for (const label of ["Add photos & files", "Repositories", "Connectors", "Runs on"]) {
+    expect(rows.some((row) => row.includes(label))).toBe(false);
+  }
+  await act(async () => document.querySelector<HTMLElement>('[aria-label="Back"]')!.click());
+  expect(opened).toContain("root");
+});
+
+test("Usage limit opens in place in the menu, never as a dialog", async () => {
+  await render({ ...panelProps("usage-limit", false), usageLimit: settingPanel("No limit") });
+  expect(document.querySelector('[role="dialog"]')).toBeNull();
+  expect(document.body.textContent).toContain("No limit panel");
+});
+
 test("an existing chat's Chat settings opens its Agent tab instead of a second editor", async () => {
   const opened: string[] = [];
   const panels: string[] = [];

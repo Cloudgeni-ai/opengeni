@@ -92,6 +92,28 @@ test("route keeps a host's suggestions above the composer and uses the ordinary 
   expect(route).toMatch(/\n\s+runsOn: \{\n\s+summary: runsOnSetup\.summary/);
 });
 
+test("Opengeni's own Home shows no suggestions; only a host's own starters appear", () => {
+  const route = readFileSync(new URL("../routes/sessions-index.tsx", import.meta.url), "utf8");
+  const starters = route.indexOf("<NewSessionStarters");
+  expect(starters).toBeGreaterThan(-1);
+  // The one place suggestions render is gated on a host supplying its own.
+  expect(route.lastIndexOf("hostStarters && hostStarters.length > 0", starters)).toBeGreaterThan(
+    route.lastIndexOf("</NewChatLayout>", starters),
+  );
+  expect(route.match(/<NewSessionStarters/g)).toHaveLength(1);
+});
+
+test("who can see a chat: an icon above the composer on Home, the header chip in an open chat", () => {
+  const home = readFileSync(new URL("../routes/sessions-index.tsx", import.meta.url), "utf8");
+  const chat = readFileSync(new URL("../routes/session.tsx", import.meta.url), "utf8");
+  const header = readFileSync(new URL("./rail/session-shell.tsx", import.meta.url), "utf8");
+  // Home: the icon-only privacy button sits in the quiet row with Project.
+  expect(home).toContain("<ComposerPrivacyButton");
+  // An open chat keeps its access chip in the title bar, and nothing above its composer.
+  expect(header).toContain("<LazySessionTenancyRouteControl session={session} events={events} />");
+  expect(chat).not.toContain("ComposerPrivacyButton");
+});
+
 test("without the chat list, the new-chat page shows no recent chats or project picker", () => {
   const route = readFileSync(new URL("../routes/sessions-index.tsx", import.meta.url), "utf8");
   expect(route).toContain('const chatList = useSessionUiFeature("chatList");');
