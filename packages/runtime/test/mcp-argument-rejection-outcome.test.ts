@@ -161,4 +161,38 @@ describe("MCP argument rejection metrics", () => {
     }
     expect(outcomes).toEqual(["thrown_protocol_error"]);
   });
+
+  test("a best-effort call aborted by its caller rethrows instead of marking the tool unavailable", async () => {
+    const outcomes: string[] = [];
+    configureRuntimeMetricsHooks({ onMcpToolCall: ({ outcome }) => outcomes.push(outcome) });
+    const shutdown = new AbortController();
+    const cancellation = new Error("WORKER_SHUTDOWN");
+    let release!: () => void;
+    const started = new Promise<void>((resolve) => (release = resolve));
+    const inner = {
+      ...scripted([]),
+      async callToolResult(_name: string, _args: unknown, _meta: unknown, options?: any) {
+        release();
+        return await new Promise((_resolve, reject) => {
+          options?.signal?.addEventListener("abort", () => reject(options.signal.reason), {
+            once: true,
+          });
+        });
+      },
+    } as unknown as MCPServer;
+    const server = prefixed(inner, false, true);
+    const warn = spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const call = server
+        .executeCatalogTool("sandbox_file_publish", {}, null, { signal: shutdown.signal })
+        .catch((cause: unknown) => cause);
+      await started;
+      shutdown.abort(cancellation);
+      expect(await call).toBe(cancellation);
+      expect(warn).not.toHaveBeenCalled();
+    } finally {
+      warn.mockRestore();
+    }
+    expect(outcomes).toEqual(["cancelled"]);
+  });
 });

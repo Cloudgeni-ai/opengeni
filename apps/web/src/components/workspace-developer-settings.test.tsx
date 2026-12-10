@@ -371,11 +371,12 @@ describe("workspace developer settings", () => {
     }
   });
 
-  test("read-only viewers get no add or connect actions", async () => {
+  test("read-only viewers get no add or connect actions, but can read the Workspace ID", async () => {
     const { container } = await developerPage({}, { canManage: false });
     expect(container.textContent).not.toContain("Add webhook");
     expect(container.textContent).not.toContain("Connect provider");
-    expect(container.textContent).not.toContain("Workspace ID");
+    // The ID lives only here (General no longer repeats it), and it is no secret.
+    expect(container.textContent).toContain("Workspace ID");
   });
 
   test("a missing permission reads as unavailable, not as an error", async () => {

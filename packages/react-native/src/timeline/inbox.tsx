@@ -29,6 +29,7 @@ import { withAlpha } from "./primitives";
 import { SectionLabel } from "./session-list";
 import { fontStyle, useNativeTimelineTheme } from "./theme";
 import { useOpenGeniText } from "@opengeni/react/messages";
+import { inboxEntryNeedsYou } from "@opengeni/sdk";
 import {
   isNeedsYouKind,
   snoozedNow,
@@ -406,8 +407,11 @@ export function NativeInboxList({
   const items = useMemo(() => inbox.data?.items ?? [], [inbox.data]);
   const awake = items.filter((item) => !snoozedNow(item, now));
   // Most important first: what waits on the person, then agents' notes, then replies.
-  const needsYou = awake.filter((item) => isNeedsYouKind(item.kind));
-  const fromAgents = awake.filter((item) => item.kind === "notification");
+  // A connection card the agent waits on needs the person, as an approval does.
+  const needsYou = awake.filter((item) => item.needsYou ?? inboxEntryNeedsYou(item));
+  const fromAgents = awake.filter(
+    (item) => item.kind === "notification" && !(item.needsYou ?? inboxEntryNeedsYou(item)),
+  );
   const replies = awake.filter((item) => item.kind === "reply");
   const snoozed = items.filter((item) => snoozedNow(item, now));
   const spansWorkspaces = new Set(items.map((item) => item.workspaceId)).size > 1;

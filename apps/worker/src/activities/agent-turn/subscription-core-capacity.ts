@@ -111,6 +111,27 @@ export function isCoreSourceDisconnectedError(error: unknown): boolean {
   return false;
 }
 
+const CORE_SOURCE_LIFECYCLE_CODES = new Set([
+  "subscription_core_source_disconnected",
+  "subscription_core_source_unavailable",
+]);
+
+/**
+ * Whether an error (or a cause up to eight deep) is a core source state met
+ * at the pre-dispatch fence, of any provider: a graceful disconnect or a
+ * health quarantine. Both re-place the same turn, so callers that rethrow
+ * for recovery treat them alike.
+ */
+export function isCoreSourceLifecycleError(error: unknown): boolean {
+  let current = error;
+  for (let depth = 0; depth < 8 && current instanceof Error; depth++) {
+    const code = (current as { code?: unknown }).code;
+    if (typeof code === "string" && CORE_SOURCE_LIFECYCLE_CODES.has(code)) return true;
+    current = current.cause;
+  }
+  return false;
+}
+
 /** Lifecycle disappearance is not an auth refusal or an ordinary account pause. */
 export async function assertCoreSourceConnected(
   db: Database,

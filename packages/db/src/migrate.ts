@@ -70,9 +70,14 @@ const BATCHED_BACKFILL_SETTINGS: Readonly<Record<string, Readonly<Record<string,
 };
 const concurrentIndexDirective = /^-- opengeni:concurrent-index lock-timeout=(\d+(?:ms|s|min))$/;
 const concurrentIndexStatement =
-  /^CREATE\s+(?:UNIQUE\s+)?INDEX\s+CONCURRENTLY\s+(?:(IF\s+NOT\s+EXISTS)\s+)?(?:"((?:[^"]|"")+)"|([A-Za-z_][A-Za-z0-9_]*))\s+ON\b/is;
+  /^CREATE\s+(?:UNIQUE\s+)?INDEX\s+CONCURRENTLY\s+(?:(IF\s+NOT\s+EXISTS)\s+)?(?:"((?:[^"]|"")+)"|([A-Za-z_][A-Za-z0-9_]*))\s+ON\s+(?:ONLY\s+)?(?:(?:"((?:[^"]|"")+)"|([A-Za-z_][A-Za-z0-9_]*))\s*\.\s*)?/is;
 export interface ConcurrentIndexMigration {
   indexName: string;
+  /**
+   * The schema the table is qualified with (an index lives in its table's
+   * schema); null for an unqualified table, which is in the current schema.
+   */
+  tableSchema: string | null;
   /** Historical directive metadata; concurrent builds must wait for old snapshots. */
   lockTimeout: string;
   statement: string;
@@ -201,6 +206,10 @@ export function parseConcurrentIndexMigration(
   }
   return {
     indexName: (parsedStatement[2] ?? parsedStatement[3]!).replaceAll('""', '"'),
+    tableSchema:
+      parsedStatement[4] !== undefined
+        ? parsedStatement[4].replaceAll('""', '"')
+        : (parsedStatement[5]?.toLowerCase() ?? null),
     lockTimeout,
     statement,
   };
@@ -390,16 +399,23 @@ export async function executeMigrationFile(
   // Aborting those waits rebuilds the same index on every deploy retry.
   await sql`select set_config('lock_timeout', '0', false)`;
   try {
+    // A failed build leaves an invalid index in its table's schema, which is
+    // not always the current one (opengeni_private's tables).
     const [existing] = await sql<Array<{ valid: boolean; ready: boolean }>>`
       select i.indisvalid as valid, i.indisready as ready
       from pg_catalog.pg_class c
       join pg_catalog.pg_namespace n on n.oid = c.relnamespace
       join pg_catalog.pg_index i on i.indexrelid = c.oid
-      where n.nspname = current_schema() and c.relname = ${concurrentIndex.indexName}
+      where n.nspname = coalesce(${concurrentIndex.tableSchema}::text, current_schema())
+        and c.relname = ${concurrentIndex.indexName}
     `;
     if (existing && (!existing.valid || !existing.ready)) {
       const quotedIndexName = `"${concurrentIndex.indexName.replaceAll('"', '""')}"`;
-      await sql.unsafe(`DROP INDEX CONCURRENTLY ${quotedIndexName}`);
+      const quotedSchema =
+        concurrentIndex.tableSchema === null
+          ? ""
+          : `"${concurrentIndex.tableSchema.replaceAll('"', '""')}".`;
+      await sql.unsafe(`DROP INDEX CONCURRENTLY ${quotedSchema}${quotedIndexName}`);
     }
     await sql.unsafe(concurrentIndex.statement);
   } finally {

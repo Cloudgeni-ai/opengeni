@@ -12902,6 +12902,37 @@
       appearance: none;
     }
   }
+:where(.og-root).\[\&\:has\(\>\[data-slot\=row-list\]\)\:not\(\:has\(\>\:not\(\[data-slot\=row-list\]\)\)\)\]\:overflow-visible,:where(.og-root) .\[\&\:has\(\>\[data-slot\=row-list\]\)\:not\(\:has\(\>\:not\(\[data-slot\=row-list\]\)\)\)\]\:overflow-visible {
+    &:has(>[data-slot=row-list]):not(:has(>:not([data-slot=row-list]))) {
+      overflow: visible;
+    }
+  }
+:where(.og-root).\[\&\:has\(\>\[data-slot\=row-list\]\)\:not\(\:has\(\>\:not\(\[data-slot\=row-list\]\)\)\)\]\:rounded-none,:where(.og-root) .\[\&\:has\(\>\[data-slot\=row-list\]\)\:not\(\:has\(\>\:not\(\[data-slot\=row-list\]\)\)\)\]\:rounded-none {
+    &:has(>[data-slot=row-list]):not(:has(>:not([data-slot=row-list]))) {
+      border-radius: 0;
+    }
+  }
+:where(.og-root).\[\&\:has\(\>\[data-slot\=row-list\]\)\:not\(\:has\(\>\:not\(\[data-slot\=row-list\]\)\)\)\]\:border-0,:where(.og-root) .\[\&\:has\(\>\[data-slot\=row-list\]\)\:not\(\:has\(\>\:not\(\[data-slot\=row-list\]\)\)\)\]\:border-0 {
+    &:has(>[data-slot=row-list]):not(:has(>:not([data-slot=row-list]))) {
+      border-style: var(--tw-border-style);
+      border-width: 0px;
+    }
+  }
+:where(.og-root).\[\&\:has\(\>\[data-slot\=row-list\]\)\:not\(\:has\(\>\:not\(\[data-slot\=row-list\]\)\)\)\]\:bg-transparent,:where(.og-root) .\[\&\:has\(\>\[data-slot\=row-list\]\)\:not\(\:has\(\>\:not\(\[data-slot\=row-list\]\)\)\)\]\:bg-transparent {
+    &:has(>[data-slot=row-list]):not(:has(>:not([data-slot=row-list]))) {
+      background-color: transparent;
+    }
+  }
+:where(.og-root).\[\&\:has\(\>\[data-slot\=row-list\]\)\:not\(\:has\(\>\:not\(\[data-slot\=row-list\]\)\)\)\]\:px-0,:where(.og-root) .\[\&\:has\(\>\[data-slot\=row-list\]\)\:not\(\:has\(\>\:not\(\[data-slot\=row-list\]\)\)\)\]\:px-0 {
+    &:has(>[data-slot=row-list]):not(:has(>:not([data-slot=row-list]))) {
+      padding-inline: calc(var(--spacing) * 0);
+    }
+  }
+:where(.og-root).\[\&\:has\(\>\[data-slot\=row-list\]\)\:not\(\:has\(\>\:not\(\[data-slot\=row-list\]\)\)\)\]\:py-0,:where(.og-root) .\[\&\:has\(\>\[data-slot\=row-list\]\)\:not\(\:has\(\>\:not\(\[data-slot\=row-list\]\)\)\)\]\:py-0 {
+    &:has(>[data-slot=row-list]):not(:has(>:not([data-slot=row-list]))) {
+      padding-block: calc(var(--spacing) * 0);
+    }
+  }
 :where(.og-root).\[\&\:has\(\>input\)\]\:-ml-5,:where(.og-root) .\[\&\:has\(\>input\)\]\:-ml-5 {
     &:has(>input) {
       margin-left: calc(var(--spacing) * -5);
@@ -13108,6 +13139,24 @@
 :where(.og-root).\[\&\>\[data-slot\=notice\]\]\:py-4,:where(.og-root) .\[\&\>\[data-slot\=notice\]\]\:py-4 {
     &>[data-slot=notice] {
       padding-block: calc(var(--spacing) * 4);
+    }
+  }
+:where(.og-root).\[\&\>\[data-slot\=row-list-header\]\+li\]\:before\:hidden,:where(.og-root) .\[\&\>\[data-slot\=row-list-header\]\+li\]\:before\:hidden {
+    &>[data-slot=row-list-header]+li {
+      &::before {
+        content: var(--tw-content);
+        display: none;
+      }
+    }
+  }
+:where(.og-root).\@\[640px\]\/list\:\[\&\>\[data-slot\=row-list-header\]\+li\]\:before\:block,:where(.og-root) .\@\[640px\]\/list\:\[\&\>\[data-slot\=row-list-header\]\+li\]\:before\:block {
+    @container list (width >= 640px) {
+      &>[data-slot=row-list-header]+li {
+        &::before {
+          content: var(--tw-content);
+          display: block;
+        }
+      }
     }
   }
 :where(.og-root).\[\&\>button\]\:ml-auto,:where(.og-root) .\[\&\>button\]\:ml-auto {
@@ -16065,8 +16114,27 @@ img:where(.og-root)[data-og-logo-ink="pending"],:where(.og-root) img[data-og-log
 :where(.og-root).og-connection-installed > .og-connection-catalog,:where(.og-root) .og-connection-installed > .og-connection-catalog {
   gap: 0;
 }
+:where(.og-root).og-connection-installed-action,:where(.og-root) .og-connection-installed-action {
+  flex-shrink: 0;
+  padding-inline-end: 16px;
+}
 :where(.og-root).og-capability-catalog-status-line,:where(.og-root) .og-capability-catalog-status-line {
   color: var(--og-color-fg-muted, inherit);
+}
+:where(.og-root).og-capability-catalog-copy > .og-capability-catalog-status-line[data-detail],:where(.og-root) .og-capability-catalog-copy > .og-capability-catalog-status-line[data-detail] {
+  display: flex;
+  align-items: baseline;
+  gap: 4px;
+  min-width: 0;
+  white-space: nowrap;
+}
+:where(.og-root).og-capability-catalog-status-detail,:where(.og-root) .og-capability-catalog-status-detail {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+:where(.og-root).og-capability-catalog-status-text,:where(.og-root) .og-capability-catalog-status-text {
+  flex-shrink: 0;
 }
 :where(.og-root).og-capability-catalog-row[data-row-status="added"] .og-capability-catalog-status-line,:where(.og-root) .og-capability-catalog-row[data-row-status="added"] .og-capability-catalog-status-line {
   color: var(--og-color-status-idle, var(--og-color-fg-muted, inherit));
@@ -16309,15 +16377,12 @@ img:where(.og-root)[data-og-logo-ink="pending"],:where(.og-root) img[data-og-log
   background: transparent;
 }
 :where(.og-root).og-connection-catalog[data-columns="2"],:where(.og-root) .og-connection-catalog[data-columns="2"] {
-  padding: 8px;
-  border: 1px solid var(--og-color-border,#e4e4e4);
-  border-radius: var(--og-radius-lg,14px);
-  background: var(--og-color-surface-1,#fff);
+  margin-inline: -12px;
 }
 @media (min-width: 720px) {
   :where(.og-root).og-connection-catalog[data-columns="2"],:where(.og-root) .og-connection-catalog[data-columns="2"] {
     grid-template-columns: repeat(2,minmax(0,1fr));
-    column-gap: 8px;
+    column-gap: 24px;
     align-items: start;
   }
 }
