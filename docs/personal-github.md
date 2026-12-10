@@ -744,7 +744,7 @@ agent:
 - stops the proxy and removes the directory when the command ends, is killed,
   times out or is cancelled, ending any request still open (an upstream
   request that stalls is let go after 30 minutes without progress, or, for
-  a request with a body such as a release upload, 12 hours from its start). A command
+  an upload to `uploads.github.com`, 12 hours from its start). A command
   handed to a restarted agent keeps the directory but loses its proxy, so
   `gh` in it fails on the closed socket; the restarted agent removes the
   directory when the command ends.

@@ -101,8 +101,8 @@ const UPSTREAM_IDLE_TIMEOUT: Duration = if cfg!(test) {
 } else {
     Duration::from_secs(30 * 60)
 };
-/// A request with a body (a release asset upload, say) waits for the whole
-/// upload and the answer's head at once, so it gets this much longer bound.
+/// An upload (`uploads.github.com`, release assets) waits for the whole body
+/// and the answer's head at once, so it gets this much longer bound.
 const UPSTREAM_UPLOAD_TIMEOUT: Duration = Duration::from_secs(12 * 60 * 60);
 /// Detects a gateway or download connection that died silently (for example
 /// after the machine slept), so its thread does not wait forever.
@@ -961,15 +961,14 @@ fn forward(
 
     let head_request = method == reqwest::Method::HEAD;
     let mut builder = client.request(method, url).headers(headers);
+    if host == "uploads.github.com" {
+        builder = builder.timeout(UPSTREAM_UPLOAD_TIMEOUT);
+    }
     if chunked {
-        builder = builder
-            .timeout(UPSTREAM_UPLOAD_TIMEOUT)
-            .body(reqwest::blocking::Body::new(ChunkedReader::new(reader)));
+        builder = builder.body(reqwest::blocking::Body::new(ChunkedReader::new(reader)));
     } else if let Some(length) = content_length {
         if length > 0 {
-            builder = builder
-                .timeout(UPSTREAM_UPLOAD_TIMEOUT)
-                .body(reqwest::blocking::Body::sized(reader.take(length), length));
+            builder = builder.body(reqwest::blocking::Body::sized(reader.take(length), length));
         } else {
             builder = builder.body(Vec::<u8>::new());
         }
