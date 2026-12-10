@@ -156,7 +156,7 @@ describe("native embedded error presentation", () => {
           });
         await page.clock.runFor(SERVICE_UPDATING_CALM_WINDOW_MS + 30_000);
         await page
-          .getByText("ACME Assistant: The request could not be confirmed", { exact: false })
+          .getByText("ACME Assistant: Couldn't confirm it was sent", { exact: false })
           .first()
           .waitFor();
         expect(await page.locator("body").innerText()).toContain("Reference: acme-preview.");
