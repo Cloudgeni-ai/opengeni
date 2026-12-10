@@ -20,9 +20,10 @@
 --   model (1), schedule (2), project (3), agent (4) or person (5). A class
 --   is an attribute set with only what decides how a viewer sees usage (the
 --   project, the agent and the owners of shared chats left out), so a day
---   has a few rows per value instead of one per attribute set. Spend reads
---   one axis per day for its groups and chart series, and month rows of the
---   other axes for the filter lists.
+--   has a few rows per value instead of one per attribute set. Spend sums
+--   its groups and filter lists from the month rows of the window's whole
+--   months and the day rows of the others; its chart reads day rows only of
+--   the classes that hold the largest groups, and the rest from axis 0.
 -- * insights_usage_root_ranks: per day the sums per root chat, class and
 --   payer, for ranking root chats.
 -- The day rollups stay (filters other than payer and root chat read them),
@@ -34,9 +35,12 @@
 -- the pre-summed rows, the corrections not folded yet (queued attribute
 -- changes, call deltas and charges) and the ragged edges. A queued root
 -- chat swaps its tree per attribute set from the root rollups, not one row
--- per chat and day. In a workspace it ranks the groups as Spend does and
--- returns one row per group for the window and one per day for the six
--- largest groups and the rest, instead of one row per day and value.
+-- per chat and day. The edges read the hourly call and charge rollups of
+-- their whole hours and take each chat's attributes from its recorded set
+-- unless it or its root is queued. In a workspace it ranks the groups as
+-- Spend does and returns one row per group for the window and one per day
+-- for the six largest groups and the rest, instead of one row per day and
+-- value.
 --
 -- Folds: a root's change moves its root rollups per set; only chats whose
 -- own attributes changed move one by one. Each scope folds in its own
@@ -157,6 +161,9 @@ CREATE TABLE opengeni_private.insights_usage_axis_rollups (
       (account_id, workspace_id, axis, monthly, start, class_id, priced, payer, provider, model, value_id, value_text)
 );
 CREATE INDEX insights_usage_axis_rollups_workspace_idx ON opengeni_private.insights_usage_axis_rollups (workspace_id);
+-- The chart reads the day rows of the classes that hold its largest groups.
+CREATE INDEX insights_usage_axis_rollups_class_idx
+  ON opengeni_private.insights_usage_axis_rollups (account_id, workspace_id, axis, monthly, class_id, start);
 COMMENT ON TABLE opengeni_private.insights_usage_axis_rollups IS
   'Day and month sums per visibility class and one grouping value (1983). Read only for a ready scope.';
 
@@ -292,6 +299,7 @@ BEGIN
   INTO tpl FROM unnest(measures) WITH ORDINALITY u(m, o);
   tpl := tpl || jsonb_build_object(
     'DAY', $sql$(date_trunc('day',$P AT TIME ZONE 'UTC') AT TIME ZONE 'UTC')$sql$,
+    'HOUR', $sql$(date_trunc('hour',$P AT TIME ZONE 'UTC') AT TIME ZONE 'UTC')$sql$,
     'MONTH', $sql$(date_trunc('month',$P AT TIME ZONE 'UTC') AT TIME ZONE 'UTC')$sql$,
     'ATTRS', (SELECT string_agg('$P.'||c, ',' ORDER BY o) FROM unnest(attrs) WITH ORDINALITY u(c, o)),
     'ATTRNAMES', array_to_string(attrs, ','),
@@ -336,11 +344,10 @@ BEGIN
             FROM opengeni_insights_internal.insights_usage_day_extra(a,w,lo,hi,first_day,last_day) x) e)$sql$,
     -- Per day: the sums per kind, payer and the value of axis axis_n (items)
     -- or the person (private chats), from the axis rollups and the extra rows.
-    'CELLS', $sql$cells AS MATERIALIZED(
-          SELECT y.day,y.kind,y.payer,y.provider,y.model,y.value_id,y.value_text,y.person_key,y.name_subject,
-            ROW(y.kind,y.provider,y.model,y.value_id,y.value_text,y.person_key)::text AS vkey,
-            max(y.recorded_at) AS recorded_at,@MSUMAS(y)@,sum(y.charged_micros)::bigint AS charged_micros,sum(y.debits)::bigint AS debits
-          FROM(SELECT x.day,x.kind,x.payer,
+    -- The rows of axis axis_n as a viewer sees them, with the extra rows:
+    -- per day ($P = day), or for the window (month rows for its whole
+    -- months, unless for an organization, which reads per day).
+    'AXSRC', $sql$SELECT x.day,x.kind,x.payer,
               CASE WHEN x.kind='item' AND axis_n=1 THEN x.provider END AS provider,
               CASE WHEN x.kind='item' AND axis_n=1 THEN x.model END AS model,
               CASE WHEN x.kind='item' AND axis_n>1 THEN x.value_id END AS value_id,
@@ -353,13 +360,35 @@ BEGIN
                 r.recorded_at,@MCOLS(r)@,r.charged_micros,r.debits
               FROM opengeni_private.insights_usage_axis_rollups r JOIN cls k ON k.id=r.class_id
               WHERE r.account_id=a AND r.workspace_id=w AND r.axis=axis_n AND NOT r.monthly AND r.start>=first_day AND r.start<last_day
+                AND('$P'='day' OR org OR r.start<m_lo OR r.start>=m_hi)
+              UNION ALL
+              SELECT r.start,CASE WHEN r.priced THEN k.kind ELSE k.kind_unpriced END,r.payer,r.provider,r.model,
+                r.value_id,r.value_text,k.leaf_owner_subject,k.leaf_owner_membership,r.recorded_at,@MCOLS(r)@,r.charged_micros,r.debits
+              FROM opengeni_private.insights_usage_axis_rollups r JOIN cls k ON k.id=r.class_id
+              WHERE '$P'<>'day' AND NOT org AND r.account_id=a AND r.workspace_id=w AND r.axis=axis_n AND r.monthly
+                AND r.start>=m_lo AND r.start<m_hi
               UNION ALL
               SELECT e.day,e.kind,e.payer,e.provider,e.model,
                 CASE axis_n WHEN 2 THEN e.scheduled_task_id WHEN 3 THEN e.root_channel_id WHEN 4 THEN e.root_agent_id
                   WHEN 5 THEN e.leaf_owner_membership END,
                 e.leaf_owner_subject,e.leaf_owner_subject,e.leaf_owner_membership,e.recorded_at,@MCOLS(e)@,e.charged_micros,e.debits
-              FROM ex e) x) y
+              FROM ex e) x$sql$,
+    -- Per day: the sums per kind, payer and the value of axis axis_n (items)
+    -- or the person (private chats).
+    'CELLS', $sql$cells AS MATERIALIZED(
+          SELECT y.day,y.kind,y.payer,y.provider,y.model,y.value_id,y.value_text,y.person_key,y.name_subject,
+            ROW(y.kind,y.provider,y.model,y.value_id,y.value_text,y.person_key)::text AS vkey,
+            max(y.recorded_at) AS recorded_at,@MSUMAS(y)@,sum(y.charged_micros)::bigint AS charged_micros,sum(y.debits)::bigint AS debits
+          FROM(@AXSRC(day)@) y
           GROUP BY y.day,y.kind,y.payer,y.provider,y.model,y.value_id,y.value_text,y.person_key,y.name_subject
+          HAVING sum(y.calls)<>0 OR sum(y.debits)<>0)$sql$,
+    -- The same for the window (per day for an organization).
+    'WCELLS', $sql$wcells AS MATERIALIZED(
+          SELECT CASE WHEN org THEN y.day END AS day,y.kind,y.payer,y.provider,y.model,y.value_id,y.value_text,y.person_key,
+            y.name_subject,ROW(y.kind,y.provider,y.model,y.value_id,y.value_text,y.person_key)::text AS vkey,
+            max(y.recorded_at) AS recorded_at,@MSUMAS(y)@,sum(y.charged_micros)::bigint AS charged_micros,sum(y.debits)::bigint AS debits
+          FROM(@AXSRC(window)@) y
+          GROUP BY 1,y.kind,y.payer,y.provider,y.model,y.value_id,y.value_text,y.person_key,y.name_subject
           HAVING sum(y.calls)<>0 OR sum(y.debits)<>0)$sql$,
     -- Each cell value's fields, as the per-chat read names them.
     'NAMED', $sql$named AS MATERIALIZED(
@@ -378,7 +407,7 @@ BEGIN
               'workspaceId',CASE WHEN v.kind IN('restricted','service','deleted') AND shared THEN w END,
               'workspaceName',CASE WHEN v.kind IN('restricted','service','deleted') AND shared THEN wname END) END AS f
           FROM(SELECT DISTINCT c.vkey,c.kind,c.provider,c.model,c.value_id,c.value_text,c.person_key,c.name_subject,
-              CASE WHEN c.kind='item' AND axis_n=5 THEN coalesce(c.value_text,c.value_id::text) END AS person_item FROM cells c) v
+              CASE WHEN c.kind='item' AND axis_n=5 THEN coalesce(c.value_text,c.value_id::text) END AS person_item FROM $P c) v
           LEFT JOIN @SCHEMA@.channels project ON axis_n=3 AND v.kind='item' AND project.id=v.value_id AND project.account_id=a
             AND project.workspace_id=w
           LEFT JOIN @SCHEMA@.scheduled_tasks task ON axis_n=2 AND v.kind='item' AND task.id=v.value_id AND task.account_id=a
@@ -393,7 +422,7 @@ BEGIN
     'KEYED', $sql$win AS MATERIALIZED(
           SELECT c.vkey,c.payer,CASE WHEN org THEN c.day END AS day,max(c.recorded_at) AS recorded_at,@MSUMAS(c)@,
             sum(c.charged_micros)::bigint AS charged_micros
-          FROM cells c GROUP BY c.vkey,c.payer,CASE WHEN org THEN c.day END),
+          FROM $P c GROUP BY c.vkey,c.payer,CASE WHEN org THEN c.day END),
         keyed AS MATERIALIZED(
           SELECT x.*,opengeni_insights_internal.insights_usage_group_key(x.p,group_by) AS key,
             payers IS NULL OR(x.payer=ANY(payers) AND x.p->>'kind' NOT IN('private','personal')) AS passes
@@ -913,9 +942,14 @@ $create$::text);
   --   not before, whose site calls count only then) swap their own folded
   --   amounts from what the rollups or the set swap put them under to their
   --   current attributes;
-  -- * the call deltas and charges not folded yet, and the ragged edges.
+  -- * the call deltas and charges not folded yet, and the ragged edges
+  --   (their whole hours from the hourly call and charge rollups, as
+  --   Spend's amounts read them).
+  -- These rows are summed per recorded root and set for each chat whose
+  -- recorded set is its current attributes (neither it nor its recorded
+  -- root is queued), so only the other chats' attributes are looked up.
   -- The rollups, queues and attributes are read in one snapshot (this
-  -- function's query); the edges read their own hours.
+  -- function's query); the sub-hour parts of the edges read their own rows.
   bodies := bodies || ($create$
 CREATE FUNCTION opengeni_insights_internal.insights_usage_day_extra(a uuid, w uuid, lo timestamp with time zone,
     hi timestamp with time zone, first_day timestamp with time zone, last_day timestamp with time zone)
@@ -924,7 +958,15 @@ CREATE FUNCTION opengeni_insights_internal.insights_usage_day_extra(a uuid, w uu
     LANGUAGE plpgsql STABLE
     SET search_path TO 'pg_catalog', @SCHEMA@, 'opengeni_private', 'pg_temp'
     SET jit TO 'off'
+    SET plan_cache_mode TO 'force_custom_plan'
     AS $fn$
+    DECLARE
+      -- The ragged edges [lo,first_day) and [last_day,hi) read their whole
+      -- hours [h1,h1e) and [last_day,h2e) from the hourly rollups, the rest
+      -- ([lo,h1), [h1e,first_day) and [h2e,hi)) from the calls and debits.
+      h1 timestamp with time zone:=least(CASE WHEN lo=@HOUR(lo)@ THEN lo ELSE @HOUR(lo)@+interval '1 hour' END,first_day);
+      h1e timestamp with time zone:=greatest(@HOUR(first_day)@,h1);
+      h2e timestamp with time zone:=CASE WHEN last_day<hi THEN @HOUR(hi)@ ELSE last_day END;
     BEGIN
       @OWNER_CHECK@
       RETURN QUERY WITH queued AS MATERIALIZED(
@@ -974,15 +1016,60 @@ CREATE FUNCTION opengeni_insights_internal.insights_usage_day_extra(a uuid, w uu
           UNION ALL SELECT u.session_id,@DAY(u.hour)@,u.provider,u.model,'opengeni_credits'::text,u.scheduled_task_id,NULL::timestamptz,
             @MZERO()@,u.charged_micros,u.debits
           FROM opengeni_insights_internal.insights_usage_charge_unfolded(a,w,@MAXID@,@MAXID@,first_day,last_day) u WHERE first_day<last_day
-          UNION ALL SELECT e.session_id,@DAY(e.occurred_at)@,e.provider,e.model,e.payer,e.scheduled_task_id,e.recorded_at,@MJSONIN(e.m)@,
-            (e.m->>'chargedMicros')::bigint,1::bigint
-          FROM opengeni_insights_internal.insights_usage_amount_inputs(a,w,lo,first_day,'day') e WHERE lo<first_day
-          UNION ALL SELECT e.session_id,@DAY(e.occurred_at)@,e.provider,e.model,e.payer,e.scheduled_task_id,e.recorded_at,@MJSONIN(e.m)@,
-            (e.m->>'chargedMicros')::bigint,1::bigint
-          FROM opengeni_insights_internal.insights_usage_amount_inputs(a,w,last_day,hi,'day') e WHERE last_day<hi
+          -- The ragged edges: their whole hours from the hourly call and
+          -- charge rollups and the charges not folded yet, the rest of an
+          -- hour from the calls and debits.
+          UNION ALL SELECT r.session_id,@DAY(r.hour)@,r.provider,r.model,r.payer,r.scheduled_task_id,r.recorded_at,@MCOLS(r)@,
+            0::bigint,0::bigint
+          FROM opengeni_private.insights_usage_hourly_rollups r WHERE r.account_id=a AND r.workspace_id=w
+            AND(r.hour>=h1 AND r.hour<h1e OR r.hour>=last_day AND r.hour<h2e)
+          UNION ALL SELECT r.session_id,@DAY(r.hour)@,r.provider,r.model,r.payer,r.scheduled_task_id,r.recorded_at,@MCOLS(r)@,
+            0::bigint,0::bigint
+          FROM(SELECT x.* FROM opengeni_insights_internal.insights_usage_hourly_scan(a,w,lo,h1) x WHERE lo<h1
+            UNION ALL SELECT x.* FROM opengeni_insights_internal.insights_usage_hourly_scan(a,w,h1e,first_day) x WHERE h1e<first_day
+            UNION ALL SELECT x.* FROM opengeni_insights_internal.insights_usage_hourly_scan(a,w,h2e,hi) x WHERE h2e<hi) r
+          -- A day's charges of a call identity, as Spend's amounts sum them
+          -- (none when its debits net to nothing).
+          UNION ALL SELECT c.session_id,c.day,c.provider,c.model,'opengeni_credits'::text,c.scheduled_task_id,
+            NULL::timestamptz,@MZERO()@,sum(c.charged_micros)::bigint,sum(c.debits)::bigint
+          FROM(SELECT c.session_id,@DAY(c.hour)@ AS day,c.provider,c.model,c.scheduled_task_id,c.charged_micros,c.debits
+          FROM opengeni_private.insights_usage_charge_rollups c WHERE c.account_id=a AND c.workspace_id=w
+            AND(c.hour>=h1 AND c.hour<h1e OR c.hour>=last_day AND c.hour<h2e)
+          UNION ALL SELECT c.session_id,@DAY(c.hour)@,c.provider,c.model,c.scheduled_task_id,c.charged_micros,c.debits
+          FROM(SELECT x.* FROM opengeni_insights_internal.insights_usage_charge_unfolded(a,w,@MAXID@,@MAXID@,h1,h1e) x WHERE h1<h1e
+            UNION ALL SELECT x.* FROM opengeni_insights_internal.insights_usage_charge_unfolded(a,w,@MAXID@,@MAXID@,last_day,h2e) x
+              WHERE last_day<h2e
+            UNION ALL SELECT x.* FROM opengeni_insights_internal.insights_usage_charge_scan(a,w,lo,h1) x WHERE lo<h1
+            UNION ALL SELECT x.* FROM opengeni_insights_internal.insights_usage_charge_scan(a,w,h1e,first_day) x WHERE h1e<first_day
+            UNION ALL SELECT x.* FROM opengeni_insights_internal.insights_usage_charge_scan(a,w,h2e,hi) x WHERE h2e<hi) c) c
+          GROUP BY c.session_id,c.day,c.provider,c.model,c.scheduled_task_id HAVING sum(c.debits)<>0
+        ), stale AS MATERIALIZED(
+          -- Every queued chat (whatever the window): its recorded set may
+          -- no longer be its attributes, nor its tree's.
+          SELECT DISTINCT q.session_id FROM opengeni_private.insights_usage_attr_changes q
+          WHERE q.account_id=a AND q.workspace_id=w AND(q.account_id,q.workspace_id,q.id)>=(a,w,0)
+            AND(q.account_id,q.workspace_id,q.id)<=(a,w,@MAXID@)
+        ), known AS MATERIALIZED(
+          -- A chat with a recorded set, neither it nor its recorded root
+          -- queued: its current attributes are its recorded set's.
+          SELECT s.session_id,c.root_session_id,c.dim_id
+          FROM(SELECT DISTINCT r.session_id FROM chat_rows r WHERE r.session_id IS NOT NULL) s
+          CROSS JOIN LATERAL(SELECT c.root_session_id,c.dim_id FROM opengeni_private.insights_usage_chat_dims c
+            WHERE c.account_id=a AND c.workspace_id=w AND c.session_id=s.session_id OFFSET 0) c
+          WHERE NOT EXISTS(SELECT 1 FROM stale q WHERE q.session_id=s.session_id)
+            AND NOT EXISTS(SELECT 1 FROM stale q WHERE q.session_id=c.root_session_id)
         ), attrs AS MATERIALIZED(
-          SELECT t.* FROM opengeni_insights_internal.insights_usage_chat_attrs_of(a,w,ARRAY(SELECT DISTINCT r.session_id FROM chat_rows r)) t
+          SELECT t.* FROM opengeni_insights_internal.insights_usage_chat_attrs_of(a,w,ARRAY(SELECT DISTINCT r.session_id FROM chat_rows r
+            WHERE NOT EXISTS(SELECT 1 FROM known k WHERE k.session_id=r.session_id))) t
         )
+      SELECT x.root_session_id,x.day,x.provider,x.model,x.payer,x.scheduled_task_id,x.recorded_at,@MCOLS(x)@,x.charged_micros,
+        x.debits,@ATTRS(d)@
+      FROM(SELECT k.root_session_id,k.dim_id,r.day,r.provider,r.model,r.payer,r.scheduled_task_id,max(r.recorded_at) AS recorded_at,
+          @MSUMAS(r)@,sum(r.charged_micros)::bigint AS charged_micros,sum(r.debits)::bigint AS debits
+        FROM chat_rows r JOIN known k ON k.session_id=r.session_id
+        GROUP BY k.root_session_id,k.dim_id,r.day,r.provider,r.model,r.payer,r.scheduled_task_id) x
+      JOIN opengeni_private.insights_usage_dims d ON d.id=x.dim_id
+      UNION ALL
       SELECT t.root_session_id,r.day,r.provider,r.model,r.payer,r.scheduled_task_id,r.recorded_at,@MCOLS(r)@,r.charged_micros,
         r.debits,@ATTRS(t)@
       FROM chat_rows r JOIN attrs t ON coalesce(t.session_id,@NIL@)=coalesce(r.session_id,@NIL@)
@@ -1048,8 +1135,11 @@ $create$::text);
   --   when the items returned are not all of them.
   -- The read:
   -- * no filter but the payer's: the sums per kind and value of the grouped
-  --   attribute come from the axis rollups (per day), ranked as Spend ranks
-  --   groups; an organization read returns the per-day rows instead;
+  --   attribute come from the axis rollups (month rows of the whole months,
+  --   day rows of the others), ranked as Spend ranks groups; the chart reads
+  --   the day rows of the classes that hold the six largest groups, and the
+  --   rest as every passing row of axis 0 minus those. An organization read
+  --   returns per-day rows instead;
   -- * by root chat: the root chats are ranked from the root ranks, the
   --   largest max(limit, 6) read per day, the hidden kinds and the rest from
   --   the axis rollups;
@@ -1068,6 +1158,10 @@ CREATE FUNCTION opengeni_insights_internal.insights_usage_day_payloads_v2(a uuid
     SET search_path TO 'pg_catalog', @SCHEMA@, 'opengeni_private', 'pg_temp'
     SET jit TO 'off'
     SET work_mem TO '128MB'
+    -- The CTEs' row estimates are guesses: a merge join would sort a whole
+    -- side of a large join to match a few rows.
+    SET enable_mergejoin TO 'off'
+    SET plan_cache_mode TO 'force_custom_plan'
     AS $fn$
     DECLARE
       subject_value text:=nullif(current_setting('opengeni.subject_id',true),'');
@@ -1109,15 +1203,69 @@ CREATE FUNCTION opengeni_insights_internal.insights_usage_day_payloads_v2(a uuid
       IF roots IS NULL AND NOT fine AND group_by<>'rootSession' THEN
         axis_n:=CASE group_by WHEN 'model' THEN 1 WHEN 'provider' THEN 1 WHEN 'schedule' THEN 2 WHEN 'project' THEN 3
           WHEN 'agent' THEN 4 WHEN 'person' THEN 5 ELSE 0 END;
-        RETURN QUERY WITH cls AS MATERIALIZED(@DIMS(d.class_id=d.id)@), @EX()@, @CELLS()@, @NAMED()@, @KEYED()@, @FACETS()@,
+        RETURN QUERY WITH cls AS MATERIALIZED(@DIMS(d.class_id=d.id)@), @EX()@, @WCELLS()@, @NAMED(wcells)@, @KEYED(wcells)@,
+          @FACETS()@,
           top AS MATERIALIZED(
             SELECT k.key FROM keyed k WHERE want_series AND k.passes GROUP BY k.key
             ORDER BY sum(k.charged_micros)+sum(k."listMicros") DESC,sum(k.calls) DESC,k.key LIMIT 6),
+          -- The chart: per day the cell values of the six largest groups,
+          -- and the rest (every passing row, from axis 0, minus those).
+          topv AS MATERIALIZED(
+            SELECT c.vkey,c.payer,c.kind,c.provider,c.model,c.value_id,c.value_text,c.person_key
+            FROM wcells c JOIN keyed k ON k.vkey=c.vkey AND k.payer=c.payer AND k.passes JOIN top t ON t.key=k.key),
+          -- A class's rows can be in a top group only as items (the rows of
+          -- axis axis_n) or as its hidden kind (one value per class: axis 0).
+          srcs AS MATERIALIZED(
+            SELECT k.id AS class_id,p.priced,CASE WHEN p.kind='item' THEN axis_n ELSE 0 END AS axis
+            FROM cls k CROSS JOIN LATERAL(VALUES(true,k.kind),(false,k.kind_unpriced)) p(priced,kind)
+            WHERE want_series AND EXISTS(SELECT 1 FROM topv v WHERE v.kind=p.kind AND(p.kind='item'
+              OR v.person_key IS NOT DISTINCT FROM CASE WHEN p.kind='private'
+                THEN coalesce(k.leaf_owner_subject,k.leaf_owner_membership::text) END))),
+          tops AS MATERIALIZED(
+            SELECT y.day,v.vkey,y.payer,@MSUMAS(y)@,sum(y.charged_micros)::bigint AS charged_micros
+            FROM(SELECT x.day,x.kind,x.payer,
+                CASE WHEN x.kind='item' AND axis_n=1 THEN x.provider END AS provider,
+                CASE WHEN x.kind='item' AND axis_n=1 THEN x.model END AS model,
+                CASE WHEN x.kind='item' AND axis_n>1 THEN x.value_id END AS value_id,
+                CASE WHEN x.kind='item' AND axis_n=5 THEN x.value_text END AS value_text,
+                CASE WHEN x.kind='private' THEN coalesce(x.owner_subject,x.owner_membership::text) END AS person_key,
+                @MCOLS(x)@,x.charged_micros,x.debits
+              FROM(SELECT r.start AS day,CASE WHEN r.priced THEN k.kind ELSE k.kind_unpriced END AS kind,r.payer,r.provider,r.model,
+                  r.value_id,r.value_text,k.leaf_owner_subject AS owner_subject,k.leaf_owner_membership AS owner_membership,
+                  @MCOLS(r)@,r.charged_micros,r.debits
+                FROM srcs c JOIN cls k ON k.id=c.class_id CROSS JOIN LATERAL(
+                  SELECT r.* FROM opengeni_private.insights_usage_axis_rollups r
+                  WHERE r.account_id=a AND r.workspace_id=w AND r.axis=c.axis AND NOT r.monthly AND r.class_id=c.class_id
+                    AND r.start>=first_day AND r.start<last_day OFFSET 0) r
+                WHERE r.priced=c.priced
+                UNION ALL
+                SELECT e.day,e.kind,e.payer,e.provider,e.model,
+                  CASE axis_n WHEN 2 THEN e.scheduled_task_id WHEN 3 THEN e.root_channel_id WHEN 4 THEN e.root_agent_id
+                    WHEN 5 THEN e.leaf_owner_membership END,
+                  e.leaf_owner_subject,e.leaf_owner_subject,e.leaf_owner_membership,@MCOLS(e)@,e.charged_micros,e.debits
+                FROM ex e WHERE want_series) x) y
+            JOIN topv v ON v.payer=y.payer AND v.kind=y.kind
+              AND coalesce(v.provider,'')=coalesce(y.provider,'') AND (v.provider IS NULL)=(y.provider IS NULL)
+              AND coalesce(v.model,'')=coalesce(y.model,'') AND (v.model IS NULL)=(y.model IS NULL)
+              AND coalesce(v.value_id,@NIL@)=coalesce(y.value_id,@NIL@) AND (v.value_id IS NULL)=(y.value_id IS NULL)
+              AND coalesce(v.value_text,'')=coalesce(y.value_text,'') AND (v.value_text IS NULL)=(y.value_text IS NULL)
+              AND coalesce(v.person_key,'')=coalesce(y.person_key,'') AND (v.person_key IS NULL)=(y.person_key IS NULL)
+            GROUP BY y.day,v.vkey,y.payer HAVING sum(y.calls)<>0 OR sum(y.debits)<>0),
+          rest AS(
+            SELECT x.day,x.payer,@MSUMAS(x)@,sum(x.charged_micros)::bigint AS charged_micros
+            FROM(SELECT r.start AS day,r.payer,@MCOLS(r)@,r.charged_micros
+                FROM opengeni_private.insights_usage_axis_rollups r JOIN cls k ON k.id=r.class_id
+                WHERE want_series AND r.account_id=a AND r.workspace_id=w AND r.axis=0 AND NOT r.monthly
+                  AND r.start>=first_day AND r.start<last_day
+                  AND(payers IS NULL OR(r.payer=ANY(payers) AND CASE WHEN r.priced THEN k.kind ELSE k.kind_unpriced END
+                    NOT IN('private','personal')))
+              UNION ALL SELECT e.day,e.payer,@MCOLS(e)@,e.charged_micros FROM ex e
+                WHERE want_series AND(payers IS NULL OR(e.payer=ANY(payers) AND e.kind NOT IN('private','personal')))
+              UNION ALL SELECT t.day,t.payer,@MNEG(t)@,-t.charged_micros FROM tops t) x
+            GROUP BY x.day,x.payer HAVING NOT(@MSUMZERO(x)@ AND sum(x.charged_micros)=0)),
           series AS(
-            SELECT c.day,CASE WHEN t.key IS NOT NULL THEN c.vkey END AS vkey,c.payer,@MSUMAS(c)@,
-              sum(c.charged_micros)::bigint AS charged_micros
-            FROM cells c JOIN keyed k ON k.vkey=c.vkey AND k.payer=c.payer AND k.passes LEFT JOIN top t ON t.key=k.key
-            WHERE want_series GROUP BY 1,2,3)
+            SELECT t.day,t.vkey,t.payer,@MCOLS(t)@,t.charged_micros FROM tops t
+            UNION ALL SELECT r.day,NULL::text,r.payer,@MCOLS(r)@,r.charged_micros FROM rest r)
         SELECT x.p||jsonb_build_object('occurredAt',coalesce(x.day,lo),'recordedAt',CASE WHEN x.p->>'kind'='item' THEN x.recorded_at END,
             'm',jsonb_build_object(@MJSON(x)@,'chargedMicros',x.charged_micros))||span
         FROM keyed x
@@ -1130,8 +1278,8 @@ CREATE FUNCTION opengeni_insights_internal.insights_usage_day_payloads_v2(a uuid
       ELSIF roots IS NULL AND NOT fine AND NOT org THEN
         -- By root chat: items per root chat, everything else per kind.
         axis_n:=0;
-        RETURN QUERY WITH cls AS MATERIALIZED(@DIMS(d.class_id=d.id)@), @EX()@, @CELLS()@, @NAMED()@, @KEYED()@, @FACETS()@,
-          @THROUGH()@,
+        RETURN QUERY WITH cls AS MATERIALIZED(@DIMS(d.class_id=d.id)@), @EX()@, @CELLS()@, @NAMED(cells)@, @KEYED(cells)@,
+          @FACETS()@, @THROUGH()@,
           ranks AS MATERIALIZED(
             SELECT x.root,sum(x.amount) AS amount,sum(x.calls) AS calls
             FROM(SELECT r.root_session_id AS root,r.charged_micros+r."listMicros" AS amount,r.calls,r.debits
@@ -1159,8 +1307,9 @@ CREATE FUNCTION opengeni_insights_internal.insights_usage_day_payloads_v2(a uuid
             FROM kd d GROUP BY d.root,d.payer HAVING sum(d.calls)<>0 OR sum(d.debits)<>0),
           rnamed AS MATERIALIZED(
             SELECT t.root,jsonb_build_object('kind','item','workspaceId',w,'workspaceName',wname,'personal',personal,
-              'rootSessionId',t.root,'rootTitle',s.title,'collapsed',true) AS f
-            FROM topk t LEFT JOIN @SCHEMA@.sessions s ON s.account_id=a AND s.workspace_id=w AND s.id=t.root),
+              'rootSessionId',t.root,'rootTitle',(SELECT s.title FROM @SCHEMA@.sessions s
+                WHERE s.account_id=a AND s.workspace_id=w AND s.id=t.root),'collapsed',true) AS f
+            FROM topk t),
           top AS MATERIALIZED(
             SELECT g.key FROM(SELECT 'item:'||t.root::text AS key,t.amount,t.calls FROM topk t
               UNION ALL SELECT k.key,sum(k.charged_micros)+sum(k."listMicros"),sum(k.calls) FROM keyed k
@@ -1241,9 +1390,8 @@ CREATE FUNCTION opengeni_insights_internal.insights_usage_day_payloads_v2(a uuid
                 SELECT CASE WHEN r.provider IS NULL THEN k.kind_unpriced ELSE k.kind END,r.day,r.root_session_id,
                   r.provider,r.model,r.payer,r.scheduled_task_id,k.root_channel_id,k.root_agent_id,k.leaf_owner_subject,
                   k.leaf_owner_membership,r.recorded_at,@MCOLS(r)@,r.charged_micros,r.debits
-                FROM unnest(roots) f(root) JOIN opengeni_private.insights_usage_root_rollups r ON r.account_id=a AND r.workspace_id=w
-                  AND r.root_session_id=f.root AND r.day>=first_day AND r.day<last_day
-                JOIN sets k ON k.id=r.dim_id
+                FROM opengeni_private.insights_usage_root_rollups r JOIN sets k ON k.id=r.dim_id
+                WHERE r.account_id=a AND r.workspace_id=w AND r.root_session_id=ANY(roots) AND r.day>=first_day AND r.day<last_day
                 UNION ALL
                 SELECT e.kind,e.day,e.root_session_id,e.provider,e.model,e.payer,e.scheduled_task_id,e.root_channel_id,
                   e.root_agent_id,e.leaf_owner_subject,e.leaf_owner_membership,e.recorded_at,@MCOLS(e)@,e.charged_micros,e.debits
@@ -1265,7 +1413,8 @@ CREATE FUNCTION opengeni_insights_internal.insights_usage_day_payloads_v2(a uuid
             HAVING sum(c.calls)<>0 OR sum(c.debits)<>0)
         SELECT jsonb_build_object('kind','item','occurredAt',i.day,'recordedAt',i.recorded_at,
             'workspaceId',w,'workspaceName',wname,'personal',personal,'provider',i.provider,'model',i.model,'payer',i.payer,
-            'rootSessionId',CASE WHEN use_roots THEN i.root ELSE @NIL@ END,'rootTitle',root.title,
+            'rootSessionId',CASE WHEN use_roots THEN i.root ELSE @NIL@ END,'rootTitle',CASE WHEN use_roots THEN(SELECT root.title FROM @SCHEMA@.sessions root
+              WHERE root.account_id=a AND root.workspace_id=w AND root.id=i.root) END,
             'projectId',project.id,'projectName',project.name,'scheduleId',task.id,'scheduleName',task.name,
             'agentId',i.root_agent_id,'agentName',CASE WHEN agent.visibility='workspace'
               OR agent.owner_subject_id=subject_value OR agent.owner_subject_id=human_value THEN agent.name END,
@@ -1273,7 +1422,6 @@ CREATE FUNCTION opengeni_insights_internal.insights_usage_day_payloads_v2(a uuid
             'personName',coalesce(u.name,access.subject_label),'you',i.leaf_owner_subject=subject_value,
             'm',jsonb_build_object(@MJSON(i)@,'chargedMicros',i.charged_micros),'collapsed',true)
         FROM items i
-        LEFT JOIN @SCHEMA@.sessions root ON use_roots AND root.account_id=a AND root.workspace_id=w AND root.id=i.root
         LEFT JOIN @SCHEMA@.channels project ON project.id=i.root_channel_id AND project.account_id=a AND project.workspace_id=w
         LEFT JOIN @SCHEMA@.scheduled_tasks task ON task.id=i.scheduled_task_id AND task.account_id=a AND task.workspace_id=w
         LEFT JOIN @SCHEMA@.agents agent ON agent.id=i.root_agent_id AND agent.account_id=a

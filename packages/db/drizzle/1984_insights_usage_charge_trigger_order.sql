@@ -6,8 +6,9 @@
 -- fired after credit_ledger_account_totals_insert, which updates the
 -- account's totals row that every writer of the account contends on. The
 -- queue insert then ran while that row lock was held, and one workspace's
--- 64 writers committed about 20% fewer charges a second (1,160-1,200
--- against 1,432-1,452 before 1972). Renamed to sort first, the queue insert
--- runs before the totals row is locked and the writers commit as before.
+-- 64 writers committed about 15% fewer charges a second (1,199-1,206
+-- against 1,379-1,470 before 1972). Renamed to sort first, the queue insert
+-- runs before the totals row is locked and the writers commit as before
+-- (1,432-1,433 on the same machine and data).
 -- Nothing names the trigger; its function and behaviour are unchanged.
 ALTER TRIGGER insights_usage_charge_insert ON credit_ledger_entries RENAME TO aa_insights_usage_charge_insert;
