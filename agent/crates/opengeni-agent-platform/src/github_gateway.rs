@@ -689,16 +689,34 @@ fn find_gh(lookup: &dyn Fn(&str) -> Option<OsString>, cwd: &Path) -> Vec<PathBuf
         .filter(|dir| !cfg!(windows) || !dir.as_os_str().is_empty())
         .collect();
     let mut found: Vec<PathBuf> = Vec::new();
+    let mut add = |gh: Option<PathBuf>| {
+        if let Some(gh) = gh {
+            if !found.contains(&gh) {
+                found.push(gh);
+            }
+        }
+    };
     if cfg!(windows) {
         let from_cwd = std::iter::once(PathBuf::new())
             .chain(on_path.iter().cloned())
             .collect();
-        found.extend(first_in(from_cwd));
+        add(first_in(from_cwd));
     }
-    if let Some(gh) = first_in(on_path) {
-        if !found.contains(&gh) {
-            found.push(gh);
-        }
+    add(first_in(on_path.clone()));
+    if cfg!(windows) {
+        // PowerShell also runs `gh.ps1`, whatever `PATHEXT` says: the one in
+        // the first directory holding a gh it could run.
+        let script = OsString::from("gh.ps1");
+        add(on_path
+            .iter()
+            .map(|dir| cwd.join(dir))
+            .find(|dir| {
+                std::iter::once(&script)
+                    .chain(&names)
+                    .any(|name| is_executable(&dir.join(name)))
+            })
+            .map(|dir| dir.join(&script))
+            .filter(|candidate| is_executable(candidate)));
     }
     found
 }
@@ -718,10 +736,37 @@ fn is_executable(path: &Path) -> bool {
     }
 }
 
+/// The command that runs `gh`: a PowerShell script runs through PowerShell,
+/// as from its prompt.
+fn gh_command(gh: &Path) -> std::process::Command {
+    let script = cfg!(windows)
+        && gh
+            .extension()
+            .is_some_and(|extension| extension.eq_ignore_ascii_case("ps1"));
+    if script {
+        let system = std::env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into());
+        let mut command = std::process::Command::new(
+            Path::new(&system).join("System32\\WindowsPowerShell\\v1.0\\powershell.exe"),
+        );
+        command
+            .args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-File",
+            ])
+            .arg(gh);
+        command
+    } else {
+        std::process::Command::new(gh)
+    }
+}
+
 /// Runs `gh --version`.
 fn gh_version(gh: &Path, cwd: &Path, env: Vec<(OsString, OsString)>) -> GhRun {
     let missing = std::env::temp_dir().join(format!("ogh-unavailable-{}", short_id()));
-    let mut command = std::process::Command::new(gh);
+    let mut command = gh_command(gh);
     // Its own process group, so a shim's children end with it on a timeout.
     #[cfg(unix)]
     std::os::unix::process::CommandExt::process_group(&mut command, 0);
@@ -2453,6 +2498,30 @@ mod tests {
         assert_eq!(found.len(), 2, "{found:?}");
         let found = find_gh(&lookup, there.path());
         assert_eq!(found.len(), 1, "{found:?}");
+        // PowerShell also runs a gh.ps1 beside a gh it could run: an old one
+        // there fails the command closed.
+        let system = std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".to_string());
+        for (script_version, guard) in [("1.11.0", false), ("2.40.1", true)] {
+            let both = tempfile::tempdir().expect("both");
+            std::fs::write(both.path().join("gh.cmd"), "@echo gh version 2.40.1\r\n")
+                .expect("gh.cmd");
+            std::fs::write(
+                both.path().join("gh.ps1"),
+                format!("Write-Output 'gh version {script_version}'\r\n"),
+            )
+            .expect("gh.ps1");
+            let env = HashMap::from([
+                ("PASS".to_string(), "secret".to_string()),
+                (
+                    "PATH".to_string(),
+                    format!("{};{system}\\System32", both.path().display()),
+                ),
+                ("PATHEXT".to_string(), ".COM;.EXE;.BAT;.CMD".to_string()),
+                ("GH_TOKEN".to_string(), "machine-token".to_string()),
+            ]);
+            let gateway = prepare(&gateway_request(), &env, None, both.path());
+            assert_eq!(gateway.guard.is_some(), guard, "{script_version}");
+        }
 
         let dir = tempfile::tempdir().expect("gh dir");
         let finished = dir.path().join("helper-finished");

@@ -752,8 +752,10 @@ agent:
 
 `gh` before 1.12 ignores `http_unix_socket`. When the command has a login of
 its own (`GH_TOKEN`, `GITHUB_TOKEN` or the machine's `hosts.yml`), the agent
-runs the `gh` on the command's `PATH` with `--version`, with the command's
-environment and as the run-as user when there is one. The answer is kept
+runs the `gh` the command's shell would run with `--version`, with the
+command's environment and as the run-as user when there is one (on Windows,
+each of `cmd.exe`'s pick, which looks in the working directory first, and
+PowerShell's, which also runs `gh.ps1`). The answer is kept
 per binary and account for `gh` itself. A version manager's shim (a script,
 a link to the manager, or a file in a `shims` directory or beside a
 `gh.shim`) can pick another `gh` whenever its configuration changes, so it
