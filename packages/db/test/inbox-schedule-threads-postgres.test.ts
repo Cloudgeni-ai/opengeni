@@ -547,6 +547,18 @@ describe("1954-1957 a schedule's notes collapse to one current note", () => {
     // 22 replaced notes in all, whichever open note each is filed under.
     expect(open.map((entry) => entry.thread!.earlierCount)).toEqual([22, 22]);
     expect(open.every((entry) => entry.thread!.earlier.length === 20)).toBe(true);
+
+    // Dismissing one of them takes nothing from the thread's history.
+    const [smaller] = await owned!.admin<{ id: string }[]>`
+      select id from opengeni_private.inbox_items
+      where id in ${owned!.admin(open.map((entry) => entry.id))}
+      order by coalesce(thread_earlier_count, 0) limit 1`;
+    await owned!.admin`
+      select opengeni_private.update_inbox_item_attention_v1(${smaller!.id}::uuid,
+        ${owner.scope.accountId}::uuid, ${owner.subjectId}, false, false, null, true)`;
+    const [left] = await openNotes(owner);
+    expect(left!.id).not.toBe(smaller!.id);
+    expect(left!.thread!.earlierCount).toBe(22);
   });
 
   test("a run between a late time-sensitive note and the newer run it replaced can't bury it", async () => {
