@@ -4171,7 +4171,12 @@ export function useComposer(
       );
       // A message that failed because the chat's draft could not be read
       // reads it again; it waits for that read instead of failing at once.
-      if (draftReadRefusedRef.current && draftRef.current === null && durableDrafts) {
+      if (
+        offlineSendQueueRef.current &&
+        draftReadRefusedRef.current &&
+        draftRef.current === null &&
+        durableDrafts
+      ) {
         draftReadRefusedRef.current = null;
         void loadDraft(false);
       }
