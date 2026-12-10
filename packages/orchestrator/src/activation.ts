@@ -23,6 +23,13 @@ import {
 
 const SURFACE = "postgres_orchestrator";
 
+/**
+ * How often a process without the Postgres engine checks the cutover marker
+ * and the workspace list (OPENGENI_ORCHESTRATOR_DRAIN=auto), or the work
+ * Postgres still owns (DRAIN=false): its engine starts within this long.
+ */
+export const ORCHESTRATOR_ACTIVATION_RECHECK_MS = 30_000;
+
 /** Postgres-owned schedules and jobs overdue by more than five minutes, by kind. */
 export const ORCHESTRATOR_POSTGRES_OVERDUE_WORK_METRIC =
   "opengeni_orchestrator_postgres_overdue_work";

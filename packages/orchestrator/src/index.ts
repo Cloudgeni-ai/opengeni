@@ -102,6 +102,7 @@ export {
 } from "./sql/workspaces";
 // A Temporal-primary process's dormant engine, and reports both processes share.
 export {
+  ORCHESTRATOR_ACTIVATION_RECHECK_MS,
   ORCHESTRATOR_ENGINE_NOT_RUNNING_METRIC,
   ORCHESTRATOR_POSTGRES_OVERDUE_WORK_METRIC,
   orchestratorOwnedWorkText,

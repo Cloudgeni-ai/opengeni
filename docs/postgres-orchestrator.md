@@ -527,7 +527,9 @@ says when that was and when Temporal is primary again if none runs:
 `primary: postgres (a Postgres-primary process was seen <time>; temporal
 from <time> if none runs)`, and `move` refuses with the time to retry
 after. It then prints the row, the processes a waiting move to Postgres is still
-waiting for, and what is left on the engine the workspace moves away from:
+waiting for (a process without the engine is expected to start it at its next
+check for 30 s after the move; only after that does `status` point at its
+start warnings), and what is left on the engine the workspace moves away from:
 Temporal sessions handing over and Temporal schedules (target `postgres`), or
 Postgres sessions, unprocessed turns, schedules and unfinished jobs (target
 `temporal`), with why a `moving` row has not settled. `move` refuses an id

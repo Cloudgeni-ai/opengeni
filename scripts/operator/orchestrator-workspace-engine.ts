@@ -31,8 +31,10 @@ import {
 } from "@opengeni/db";
 import {
   describeOrchestratorError,
+  ORCHESTRATOR_ACTIVATION_RECHECK_MS,
   ORCHESTRATOR_PROCESS_LIVE_MS,
   listLiveOrchestratorProcesses,
+  orchestratorDatabaseNowMs,
   listOrchestratorWorkspaceEngines,
   orchestratorOwnedWorkText,
   orchestratorProcessAcknowledged,
@@ -219,6 +221,7 @@ async function printStatus(
   print: (line: string) => void,
 ): Promise<void> {
   const processes = await listLiveOrchestratorProcesses(db);
+  const nowMs = await orchestratorDatabaseNowMs(db);
   // Processes already listed as holding a move back, so the summary skips them.
   const listed = new Set<string>();
   for (const row of rows) {
@@ -247,7 +250,7 @@ async function printStatus(
         );
         for (const process of laggards) {
           listed.add(process.processId);
-          print(`    ${processLine(process)}${laggingReason(process, row)}`);
+          print(`    ${processLine(process)}${laggingReason(process, row, nowMs)}`);
         }
       }
     }
@@ -291,12 +294,22 @@ async function printStatus(
 const processLine = (process: OrchestratorProcessRow) =>
   `${process.role} ${process.processId} release=${process.release} drain=${process.drain} engine=${process.engineRunning ? "running" : "not running"}`;
 
-/** Why a process with the engine has not acknowledged the move yet. */
-function laggingReason(process: OrchestratorProcessRow, row: OrchestratorWorkspaceEngineRow) {
+/**
+ * Why a process has not acknowledged the move yet. Its engine starts at its
+ * next check, so within one check interval of the move a process without it
+ * is expected; only after that is it blamed.
+ */
+function laggingReason(
+  process: OrchestratorProcessRow,
+  row: OrchestratorWorkspaceEngineRow,
+  nowMs: number,
+) {
   if (!process.engineRunning)
     return process.drain === "false"
       ? " (OPENGENI_ORCHESTRATOR_DRAIN=false never starts the engine: set it to auto)"
-      : ' (engine not started: check its "Postgres orchestrator could not start" warnings)';
+      : nowMs - row.requestedAtMs < ORCHESTRATOR_ACTIVATION_RECHECK_MS
+        ? ` (starts the engine at its next check, within ${ORCHESTRATOR_ACTIVATION_RECHECK_MS / 1000} s)`
+        : ' (engine not started: check its "Postgres orchestrator could not start" warnings)';
   if (process.listReadAtMs === null) return " list never read";
   const before = Math.round((row.requestedAtMs - process.listReadAtMs) / 1000);
   return before >= 0

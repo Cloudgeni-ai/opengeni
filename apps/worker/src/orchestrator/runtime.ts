@@ -23,6 +23,7 @@ import {
   fenceTemporalSessionActivities,
   fixedTurnAdmission,
   lazilyFencedTemporalSessionActivities,
+  ORCHESTRATOR_ACTIVATION_RECHECK_MS,
   ORCHESTRATOR_DEFAULTS,
   orchestratorEngineActivation,
   orchestratorOwnedWorkText,
@@ -78,12 +79,6 @@ import { runSessionLoop } from "./session-loop";
 
 /** Cadence of the transitional processes' liveness record and drain gauge. */
 const TEMPORAL_ENGINE_SEEN_EVERY_MS = 30_000;
-/**
- * How often a Temporal-primary process without the Postgres engine re-reads
- * the cutover marker (OPENGENI_ORCHESTRATOR_DRAIN=auto), or checks for work
- * Postgres still owns (OPENGENI_ORCHESTRATOR_DRAIN=false).
- */
-const ORCHESTRATOR_MARKER_RECHECK_MS = 30_000;
 /**
  * Connections of the engine's own pool by role (claims, lease renewals,
  * releases, dispatch insert, pickup and completion, sweeps, hint flushes), so
@@ -800,7 +795,7 @@ async function createDormantOrchestratorWorkerRuntime(
   const activation = await startOrchestratorActivation<OrchestratorWorkerRuntime>({
     db: input.db,
     mode,
-    recheckMs: input.markerRecheckMs ?? ORCHESTRATOR_MARKER_RECHECK_MS,
+    recheckMs: input.markerRecheckMs ?? ORCHESTRATOR_ACTIVATION_RECHECK_MS,
     ...(input.process ? { process: input.process } : {}),
     listed: found.workspaceIds,
     marker: found.marker,

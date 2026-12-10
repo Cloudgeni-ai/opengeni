@@ -19,6 +19,7 @@ import {
   deregisterOrchestratorProcess,
   describeOrchestratorError,
   notifyOrchestratorWakeOutbox,
+  ORCHESTRATOR_ACTIVATION_RECHECK_MS,
   orchestratorCoordinatorStatus,
   orchestratorLogMessage,
   orchestratorDatabaseNowMs,
@@ -100,8 +101,6 @@ type Logger = {
   }) => void;
 };
 
-/** How often a Temporal-only API re-reads the cutover marker (and the liveness check cadence). */
-const API_ORCHESTRATOR_RECHECK_MS = 30_000;
 /** Seconds since a control process with the Postgres engine last registered (-1: none registered). */
 const ORCHESTRATOR_COORDINATOR_SEEN_METRIC = "opengeni_orchestrator_coordinator_seen_seconds";
 /** Sessions due for over a minute while no coordinator is alive (alert OpenGeniOrchestratorCoordinatorMissing). */
@@ -262,7 +261,8 @@ export async function createOrchestratorApiWorkflowClient<
   recheckMs?: number;
 }): Promise<B> {
   const { settings, db } = input;
-  const recheckMs = input.recheckMs ?? API_ORCHESTRATOR_RECHECK_MS;
+  // The cutover marker check, which is also the liveness check cadence.
+  const recheckMs = input.recheckMs ?? ORCHESTRATOR_ACTIVATION_RECHECK_MS;
   // Registered while it runs, so moves to Postgres wait for it (§3.1).
   const process = orchestratorProcess(settings, "api");
   let engines = input.engines ?? resolveOrchestratorEngines(settings);
