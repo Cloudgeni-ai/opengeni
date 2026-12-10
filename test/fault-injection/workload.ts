@@ -373,10 +373,14 @@ export class Workload {
       } else {
         message.taskId = (created.body as { id: string }).id;
         // A create retried after a lost answer may have created two tasks:
-        // keep one, so a key is posted by exactly one task.
+        // keep the one the API answered for, so a key is posted by exactly
+        // one task. An earlier attempt whose answer was lost (a 5xx or a cut
+        // connection) may have saved its row without ever registering its
+        // schedule; keeping that one instead would delete the task that
+        // actually runs.
         const tasks = await this.sql<Array<{ id: string }>>`
           select id::text from scheduled_tasks where name = ${name} and deleted_at is null order by created_at`;
-        for (const extra of tasks.slice(1)) {
+        for (const extra of tasks.filter((task) => task.id !== message.taskId)) {
           await this.api
             .call(
               "DELETE",
@@ -391,7 +395,6 @@ export class Workload {
             task: extra.id,
           });
         }
-        if (tasks[0]) message.taskId = tasks[0].id;
         if (schedule === "manual") {
           const trigger = await this.api.call(
             "POST",

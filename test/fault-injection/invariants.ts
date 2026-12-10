@@ -377,11 +377,12 @@ export class InvariantChecker {
   /**
    * The turn completed as a budget stop whose detail is a database error:
    * `ensureRunAllowedBetweenModelCalls`
-   * (apps/worker/src/activities/agent-turn/admission.ts) wraps every error of
-   * the credit check except an unreadable usage limit in
-   * `BudgetExhaustedError`, so a connection reset during that check completes
+   * (apps/worker/src/activities/agent-turn/admission.ts) used to wrap every
+   * error of the credit check except an unreadable usage limit in
+   * `BudgetExhaustedError`, so a connection reset during that check completed
    * the turn with `segmentLimit: budget_exhausted` and no reply (seeds 941
-   * and 942). Returns the stop's detail, or null.
+   * and 942). It now wraps only refusals; this detects a regression. Returns
+   * the stop's detail, or null.
    */
   private async infrastructureBudgetStop(turnId: string): Promise<string | null> {
     const rows = await this.sql<Array<{ detail: string | null }>>`
@@ -393,6 +394,25 @@ export class InvariantChecker {
     return detail && /^Database transaction|database|connection|ECONNRESET|terminat/iu.test(detail)
       ? detail
       : null;
+  }
+
+  /**
+   * The same stop on a turn that a timer of `waitTurnId` woke: the timer
+   * message's own turn completed normally, and the wake turn that should
+   * have answered after the timer was the one stopped.
+   */
+  private async timerWakeBudgetStop(
+    waitTurnId: string,
+  ): Promise<{ wakeTurnId: string; detail: string } | null> {
+    const wakes = await this.sql<Array<{ turn_id: string }>>`
+      select distinct delivered_turn_id::text as turn_id from session_system_updates
+      where source_id::text = ${waitTurnId} and kind = 'session_wait_timeout'
+        and delivered_turn_id is not null`;
+    for (const wake of wakes) {
+      const detail = await this.infrastructureBudgetStop(wake.turn_id);
+      if (detail) return { wakeTurnId: wake.turn_id, detail };
+    }
+    return null;
   }
 
   /**
@@ -851,20 +871,31 @@ export class InvariantChecker {
       const replyExpected =
         turn.status === "completed" && !(directive.kind === "wait" && interrupted);
       if (replyExpected && nonces.size === 0) {
-        const stop = await this.infrastructureBudgetStop(turn.id);
+        // Fixed: a database error in the check is no longer a budget stop,
+        // so this kind is a failure again (no longer known).
+        const ownStop = await this.infrastructureBudgetStop(turn.id);
+        const wakeStop =
+          ownStop === null && directive.kind === "wait"
+            ? await this.timerWakeBudgetStop(turn.id)
+            : null;
+        const stop = ownStop ?? wakeStop?.detail ?? null;
+        const stoppedTurnId = wakeStop?.wakeTurnId ?? turn.id;
         if (stop) {
           this.report({
             invariant: "no_lost_turn",
             kind: "completed_as_budget_exhausted",
             key,
             sessionId: message.session_id,
-            turnId: turn.id,
-            detail: `turn ${turn.id} of message ${key} was completed with segmentLimit budget_exhausted and no reply because a database error in the between-calls credit check ("${stop}") was treated as a budget stop`,
+            turnId: stoppedTurnId,
+            detail: `turn ${stoppedTurnId}${wakeStop ? ` (woken by the timer of message ${key})` : ` of message ${key}`} was completed with segmentLimit budget_exhausted and no reply because a database error in the between-calls credit check ("${stop}") was treated as a budget stop`,
             from,
             to,
-            evidence: { turn, attempts: attemptsByTurn.get(turn.id) ?? [], detail: stop },
-            known:
-              "a database error in the between-calls credit check completes the turn without a reply",
+            evidence: {
+              turn,
+              attempts: attemptsByTurn.get(stoppedTurnId) ?? [],
+              detail: stop,
+              ...(wakeStop ? { wakeTurnId: wakeStop.wakeTurnId } : {}),
+            },
           });
           continue;
         }

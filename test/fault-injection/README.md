@@ -127,10 +127,11 @@ Known behaviours are reported under `knownFindings` without failing the run
   ended, and the recovered attempt ran the model again from the committed
   history (which shows the wait as started) instead of ending the turn, so
   the model answered, and the wait still fired.
-- `completed_as_budget_exhausted`: a database error (such as a connection
-  reset) during the credit check before a model call is treated as a budget
-  stop, so the turn completes with `segmentLimit: budget_exhausted` and no
-  reply, and the message is never answered.
+- `completed_as_budget_exhausted` is no longer a known finding: a database
+  error (such as a connection reset) during the credit check before a model
+  call used to be treated as a budget stop, so the turn (or the turn a
+  timer woke) completed with `segmentLimit: budget_exhausted` and no reply.
+  The check now stops only on a refusal, so the kind fails the run.
 - `once_due_before_saved`: a run-once scheduled task whose `runAt` was no
   more than 2 s after the task was saved (a slow create under faults) never
   runs: Temporal discards a time before its scheduler starts, the Postgres

@@ -440,3 +440,24 @@ Replay: `bun test/fault-injection/run.ts --scenario netcut --seed 308 --iteratio
   no invariant required a zombie's late writes (zombie model calls are a
   statistic, and the network cut asserts that late writes are not
   accepted, not that there are any).
+- A job whose create was retried after a lost answer kept the oldest task of
+  that name and deleted the others. The oldest is the attempt whose answer
+  was lost, and it can have its row saved without a registered schedule
+  (`schedule_saved_at` null), so the harness deleted the task that actually
+  ran and reported `job_never_ran` (seed 9101 s839.2 and 9102 s531.17 on
+  9ca798ab46, 9102 s640.3 on the DBOS variant: each had
+  `workload.job_duplicate_task_deleted` at the same instant). It now keeps
+  the task the API answered for.
+
+## Fixed after the review-fix head (a4c48fd19c)
+
+- Finding 5 (`completed_as_budget_exhausted`) also caused every
+  `timer_never_answered` of the 8 h long profile on 9ca798ab46 (9101 s82.9,
+  s318.20, s884.2; 9102 s630.20): the timer fired, the wake turn started,
+  its first model preparation hit a database error in the credit check and
+  the turn completed with `detail: "Database transaction settlement failed"`
+  and no reply. `ensureRunAllowedBetweenModelCalls` now wraps only refusals
+  (allowance, task usage limit, admission refusal, host entitlement deny) as
+  a budget stop and rethrows everything else, so a database error enters
+  the claimed-attempt database recovery lane and the turn is retried. The
+  classifier also checks the wake turn of a timer, and the kind now fails.
