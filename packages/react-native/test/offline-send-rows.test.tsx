@@ -270,31 +270,67 @@ test("a message that is sending without waiting keeps its usual time row", async
   }
 });
 
-test("a failed message offers Edit, Retry and Remove", async () => {
+test("only a message waiting behind another offers Remove", async () => {
   const pressed: string[] = [];
   const view = await renderComponent(
     <MessageTimeline
       items={[
-        userMessage("a", "first", {
-          state: "failed",
-          error: "Refused",
-          onEdit: () => pressed.push("edit"),
-          onRetry: () => pressed.push("retry"),
-          onRemove: () => pressed.push("remove"),
+        userMessage("a", "first", { state: "sending", waiting: "connection" }),
+        userMessage("b", "second", {
+          state: "sending",
+          waiting: "earlier",
+          onRemove: () => pressed.push("second"),
         }),
       ]}
     />,
   );
   try {
-    expect(view.container.textContent ?? "").toContain("Refused");
-    expect(view.container.querySelector("[data-testid='message-footer-end']")).toBeNull();
-    for (const label of ["Edit message", "Retry", "Remove"]) {
-      const button = buttons(view.container).find((each) => each.textContent === label);
-      expect(button).toBeDefined();
-      await act(async () => button!.click());
-    }
-    expect(pressed).toEqual(["edit", "retry", "remove"]);
+    const removes = buttons(view.container).filter((each) => each.textContent === "Remove");
+    expect(removes).toHaveLength(1);
+    await act(async () => removes[0]!.click());
+    expect(pressed).toEqual(["second"]);
   } finally {
     await view.unmount();
   }
 });
+
+// As the composer offers them: Retry for a send that may go again, Edit for
+// one that must change first; Remove for both.
+for (const [name, delivery, labels] of [
+  ["not confirmed", { error: "Couldn't confirm it was sent." }, ["Retry", "Remove"]],
+  ["refused", { error: "Refused", retryable: false }, ["Edit message", "Remove"]],
+] as const) {
+  test(`a failed message that was ${name} offers ${labels.join(" and ")}`, async () => {
+    const pressed: string[] = [];
+    const view = await renderComponent(
+      <MessageTimeline
+        items={[
+          userMessage("a", "first", {
+            state: "failed",
+            error: delivery.error,
+            ...(labels.includes("Retry" as never) ? { onRetry: () => pressed.push("Retry") } : {}),
+            ...(labels.includes("Edit message" as never)
+              ? { onEdit: () => pressed.push("Edit message") }
+              : {}),
+            onRemove: () => pressed.push("Remove"),
+          }),
+        ]}
+      />,
+    );
+    try {
+      expect(view.container.textContent ?? "").toContain(delivery.error);
+      expect(view.container.querySelector("[data-testid='message-footer-end']")).toBeNull();
+      const shown = buttons(view.container)
+        .map((each) => each.textContent ?? "")
+        .filter((label) => ["Edit message", "Retry", "Remove"].includes(label));
+      expect(shown).toEqual([...labels]);
+      for (const label of labels) {
+        const button = buttons(view.container).find((each) => each.textContent === label);
+        await act(async () => button!.click());
+      }
+      expect(pressed).toEqual([...labels]);
+    } finally {
+      await view.unmount();
+    }
+  });
+}

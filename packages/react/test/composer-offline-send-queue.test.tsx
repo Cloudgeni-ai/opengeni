@@ -212,8 +212,8 @@ describe("offline send queue", () => {
       await flush(60_000);
       expect(hook.result.current.optimisticMessages!.map((message) => message.waiting)).toEqual([
         "connection",
-        "connection",
-        "connection",
+        "earlier",
+        "earlier",
       ]);
       // Only the first was ever tried: the rest wait behind it.
       expect(new Set(server.state.attempts)).toEqual(new Set(["first"]));
@@ -294,8 +294,8 @@ describe("offline send queue", () => {
       ]);
       expect(hook.result.current.optimisticMessages!.map((message) => message.waiting)).toEqual([
         "connection",
-        "connection",
-        "connection",
+        "earlier",
+        "earlier",
       ]);
 
       server.state.online = true;
@@ -438,6 +438,288 @@ describe("offline send queue", () => {
         await otherAccount.unmount();
       }
     } finally {
+      restore();
+    }
+  });
+
+  test("a waiting message can be removed between tries, never while one is under way", async () => {
+    const server = phoneServer();
+    const hook = await composer(server.client);
+    try {
+      await flush();
+      server.state.online = false;
+      await sendText(hook, "first");
+      await sendText(hook, "second");
+      await sendText(hook, "third");
+      await flush(10_000);
+      const [first, second] = hook.result.current.optimisticMessages!;
+      expect(hook.result.current.optimisticMessages!.map((message) => message.waiting)).toEqual([
+        "connection",
+        "earlier",
+        "earlier",
+      ]);
+      // Waiting behind another, or for the connection between tries: both go.
+      await actRun(() => hook.result.current.removeOptimisticMessage?.(second!.clientEventId));
+      await actRun(() => hook.result.current.removeOptimisticMessage?.(first!.clientEventId));
+      await flush(10_000);
+      expect(hook.result.current.optimisticMessages!.map((message) => message.text)).toEqual([
+        "third",
+      ]);
+      expect(hook.result.current.optimisticMessages![0]).toMatchObject({ waiting: "connection" });
+
+      // While its next try is under way it stays: that try may reach the server.
+      let release = () => {};
+      const send = server.client.sendMessage.bind(server.client);
+      server.client.sendMessage = async (...args) => {
+        await new Promise<void>((resolve) => {
+          release = resolve;
+        });
+        return await send(...args);
+      };
+      server.state.online = true;
+      await actRun(() => window.dispatchEvent(new Event("online")));
+      await flush(100);
+      const [third] = hook.result.current.optimisticMessages!;
+      await actRun(() => hook.result.current.removeOptimisticMessage?.(third!.clientEventId));
+      expect(hook.result.current.optimisticMessages!.map((message) => message.text)).toEqual([
+        "third",
+      ]);
+      await actRun(() => release());
+      await flush(30_000);
+      expect(server.state.accepted.map((event) => event.payload)).toEqual([{ text: "third" }]);
+    } finally {
+      await hook.unmount();
+    }
+  });
+
+  test("a restored send waits through an offline draft read on the phone's fetch, then goes", async () => {
+    await restoredWithoutDraft(async (server, second) => {
+      await flush(2_000);
+      // The connection comes back with the app in front and no other signal.
+      server.state.online = true;
+      await flush(60_000);
+      expect(server.state.accepted.map((event) => event.payload)).toEqual([
+        { text: "written offline" },
+      ]);
+      expect(second.result.current.optimisticMessages ?? []).toEqual([]);
+    });
+  });
+
+  test("when the system says the connection is back, the draft is read again at once", async () => {
+    await restoredWithoutDraft(async (server) => {
+      // Long offline: the draft read's own retry is now far off.
+      await flush(120_000);
+      server.state.online = true;
+      await actRun(() => window.dispatchEvent(new Event("online")));
+      await flush(1_500);
+      expect(server.state.accepted.map((event) => event.payload)).toEqual([
+        { text: "written offline" },
+      ]);
+    });
+  });
+
+  /**
+   * A send restored with no draft revision (its draft save was blocked
+   * offline) into a chat mounted while still offline, where the phone's
+   * fetch fails the draft read with Expo's error.
+   */
+  async function restoredWithoutDraft(
+    check: (
+      server: ReturnType<typeof phoneServer>,
+      second: Awaited<ReturnType<typeof composer>>,
+    ) => Promise<void>,
+  ) {
+    const server = phoneServer();
+    server.state.readFailure = expoUnreachableRead;
+    const first = await composer(server.client);
+    await flush();
+    server.state.online = false;
+    await sendText(first, "written offline");
+    await flush(1_000);
+    await first.unmount();
+    // As a send whose draft save was blocked leaves it: no revision yet.
+    const storageKey = `opengeni.optimistic-sends.v1:${encodeURIComponent(
+      `${WORKSPACE_ID}\u0000${sessionId}`,
+    )}`;
+    const kept = JSON.parse(window.sessionStorage.getItem(storageKey) ?? "[]") as Array<
+      Record<string, unknown>
+    >;
+    expect(kept).toHaveLength(1);
+    delete kept[0]!.expectedDraftRevision;
+    const restore = swapStorage(new Map([[storageKey, JSON.stringify(kept)]]));
+    // Mounted still offline: its first draft read fails with Expo's error.
+    const second = await composer(server.client);
+    try {
+      await check(server, second);
+    } finally {
+      await second.unmount();
+      restore();
+    }
+  }
+
+  test("without the option, a restored send whose draft cannot be read does not wait for it", async () => {
+    const server = phoneServer();
+    const first = await composer(server.client, false);
+    await flush();
+    server.state.online = false;
+    await actRun(() => first.result.current.setValue("restored"));
+    await actRun(() => first.result.current.send());
+    await flush(1_000);
+    await first.unmount();
+    const storageKey = `opengeni.optimistic-sends.v1:${encodeURIComponent(
+      `${WORKSPACE_ID}\u0000${sessionId}`,
+    )}`;
+    const kept = JSON.parse(window.sessionStorage.getItem(storageKey) ?? "[]") as Array<
+      Record<string, unknown>
+    >;
+    expect(kept).toHaveLength(1);
+    delete kept[0]!.expectedDraftRevision;
+    const restore = swapStorage(new Map([[storageKey, JSON.stringify(kept)]]));
+    server.state.online = true;
+    // The draft read fails for good (a plain 500 the API does not retry).
+    server.client.getComposerDraft = async () => {
+      throw new OpenGeniApiError(500, "", { retryable: false });
+    };
+    const second = await composer(server.client, false);
+    try {
+      await flush(SERVICE_UPDATING_CALM_WINDOW_MS + 30_000);
+      expect(
+        (second.result.current.optimisticMessages ?? []).filter((m) => m.state === "sending"),
+      ).toEqual([]);
+    } finally {
+      await second.unmount();
+      restore();
+    }
+  });
+
+  test("editing a refused message keeps the ones behind it waiting; the edit goes first", async () => {
+    const server = phoneServer();
+    server.state.refuse = (text) => text === "too long";
+    const hook = await composer(server.client);
+    try {
+      await flush();
+      await sendText(hook, "too long");
+      await sendText(hook, "after");
+      await flush(30_000);
+      const [failed] = hook.result.current.optimisticMessages!;
+      expect(failed).toMatchObject({ text: "too long", state: "failed" });
+
+      await actRun(() => hook.result.current.restoreOptimisticMessage?.(failed!.clientEventId));
+      await flush(10_000);
+      expect(hook.result.current.value).toBe("too long");
+      expect(
+        hook.result.current.optimisticMessages!.map((message) => [message.text, message.waiting]),
+      ).toEqual([["after", "earlier"]]);
+      expect(server.state.attempts).not.toContain("after");
+
+      await sendText(hook, "short");
+      await flush(30_000);
+      expect(server.state.accepted.map((event) => event.payload)).toEqual([
+        { text: "short" },
+        { text: "after" },
+      ]);
+    } finally {
+      await hook.unmount();
+    }
+  });
+
+  test("emptying the box after Edit lets the held messages go", async () => {
+    const server = phoneServer();
+    server.state.refuse = (text) => text === "too long";
+    const hook = await composer(server.client);
+    try {
+      await flush();
+      await sendText(hook, "too long");
+      await sendText(hook, "after");
+      await flush(30_000);
+      const [failed] = hook.result.current.optimisticMessages!;
+      await actRun(() => hook.result.current.restoreOptimisticMessage?.(failed!.clientEventId));
+      await flush(1_000);
+      expect(server.state.attempts).not.toContain("after");
+
+      await actRun(() => hook.result.current.setValue(""));
+      await flush(30_000);
+      expect(server.state.accepted.map((event) => event.payload)).toEqual([{ text: "after" }]);
+    } finally {
+      await hook.unmount();
+    }
+  });
+
+  test("after a restart, a message that waited for the connection says so before its next try", async () => {
+    const server = phoneServer();
+    const first = await composer(server.client);
+    await flush();
+    server.state.online = false;
+    await sendText(first, "still offline");
+    await flush(5_000);
+    await first.unmount();
+
+    // The next try is slow to settle: the status must not vanish meanwhile.
+    const slow =
+      <A extends unknown[], R>(call: (...args: A) => Promise<R>) =>
+      async (...args: A): Promise<R> => {
+        await new Promise((resolve) => setTimeout(resolve, 5_000));
+        return await call(...args);
+      };
+    server.client.sendMessage = slow(server.client.sendMessage.bind(server.client));
+    server.client.listEvents = slow(server.client.listEvents.bind(server.client));
+    const second = await composer(server.client);
+    try {
+      await flush(100);
+      expect(second.result.current.optimisticMessages![0]).toMatchObject({
+        text: "still offline",
+        state: "sending",
+        waiting: "connection",
+      });
+    } finally {
+      await second.unmount();
+    }
+  });
+
+  test("a send that settles after another account's storage is in place writes nothing there", async () => {
+    // The phone app installs the next account's storage while the previous
+    // account's chat may still have a request in flight.
+    const server = phoneServer();
+    const hook = await composer(server.client);
+    // Every key ever written there, even one removed again later.
+    const written: string[] = [];
+    const other = new (class extends Map<string, string> {
+      override set(key: string, value: string) {
+        written.push(key);
+        return super.set(key, value);
+      }
+    })();
+    let restore = () => undefined as void;
+    try {
+      await flush();
+      server.state.online = false;
+      await sendText(hook, "first");
+      await sendText(hook, "second");
+      await flush(1_000);
+
+      server.state.online = true;
+      const send = server.client.sendMessage.bind(server.client);
+      server.client.sendMessage = async (...args) => {
+        await new Promise((resolve) => setTimeout(resolve, 2_000));
+        return await send(...args);
+      };
+      await actRun(() => window.dispatchEvent(new Event("online")));
+      await flush(500);
+      restore = swapStorage(other);
+      await flush(10_000);
+      expect(
+        written.filter(
+          (key) =>
+            key.startsWith("opengeni.optimistic-sends.v1:") ||
+            key.startsWith("opengeni.pending-composer.v1:"),
+        ),
+      ).toEqual([]);
+      expect(listPendingComposerSendTargets()).not.toContainEqual({
+        workspaceId: WORKSPACE_ID,
+        sessionId,
+      });
+    } finally {
+      await hook.unmount();
       restore();
     }
   });

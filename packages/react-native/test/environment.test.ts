@@ -68,6 +68,61 @@ function installWithLifecycle() {
 }
 
 describe("installOpenGeniReactNativeEnvironment", () => {
+  test("its own session storage wins over a host window's storage getter", () => {
+    const hostStorage = { getItem: () => "host" };
+    const previousWindow = Reflect.get(globalThis, "window");
+    const hostWindow = {};
+    Object.defineProperty(hostWindow, "sessionStorage", { get: () => hostStorage });
+    Reflect.set(globalThis, "window", hostWindow);
+    const installed = installOpenGeniReactNativeEnvironment(adapters());
+    try {
+      const nativeWindow = Reflect.get(globalThis, "window") as Window;
+      expect(nativeWindow.sessionStorage).not.toBe(hostStorage);
+      expect(nativeWindow.sessionStorage).toBe(
+        Reflect.get(globalThis, "sessionStorage") as Storage,
+      );
+    } finally {
+      installed.cleanup();
+      Reflect.set(globalThis, "window", previousWindow);
+      if (previousWindow === undefined) Reflect.deleteProperty(globalThis, "window");
+    }
+  });
+
+  test("the system's connection changes reach window as online and offline", () => {
+    const listeners = new Set<(online: boolean) => void>();
+    const previousWindow = Reflect.get(globalThis, "window");
+    Reflect.set(globalThis, "window", {});
+    const installed = installOpenGeniReactNativeEnvironment({
+      ...adapters(),
+      network: {
+        subscribe: (listener) => {
+          listeners.add(listener);
+          return () => listeners.delete(listener);
+        },
+      },
+    });
+    const seen: string[] = [];
+    try {
+      const nativeWindow = Reflect.get(globalThis, "window") as Window;
+      nativeWindow.addEventListener("online", () => seen.push("online"));
+      nativeWindow.addEventListener("offline", () => seen.push("offline"));
+      const report = (online: boolean) => {
+        for (const listener of listeners) listener(online);
+      };
+      report(false);
+      report(false);
+      report(true);
+      report(true);
+      report(false);
+      expect(seen).toEqual(["offline", "online", "offline"]);
+    } finally {
+      installed.cleanup();
+      if (previousWindow === undefined) Reflect.deleteProperty(globalThis, "window");
+      else Reflect.set(globalThis, "window", previousWindow);
+    }
+    expect(listeners.size).toBe(0);
+  });
+
   test("session storage lists the persistence adapter's keys", () => {
     const held = new Map([["opengeni.optimistic-sends.v1:a", "[]"]]);
     const base = adapters();

@@ -77,6 +77,8 @@ export interface PushData {
    * account that needs signing in again): the web address a tap opens.
    */
   url?: string;
+  /** This phone's own notice that a message written offline was not sent. */
+  unsent?: boolean;
 }
 
 function sessionPath(data: PushData): string {
@@ -87,6 +89,58 @@ function sessionPath(data: PushData): string {
   return data.sequence
     ? `/session/${data.sessionId}?at=${data.sequence}`
     : `/session/${data.sessionId}`;
+}
+
+/**
+ * Notices that are about a chat's latest answer (a reply, a failed run, a
+ * message this phone could not send): opening the chat reads them, so they
+ * leave Notification Center then.
+ */
+function readByOpeningChat(data: PushData | undefined, sessionId: string): boolean {
+  return (
+    data?.sessionId === sessionId &&
+    (data.rule === "reply_ready" || data.rule === "failed" || data.unsent === true)
+  );
+}
+
+async function dismissChatNotifications(sessionId: string): Promise<void> {
+  const presented = await Notifications.getPresentedNotificationsAsync().catch(() => []);
+  for (const notification of presented) {
+    if (!readByOpeningChat(notification.request.content.data as PushData | undefined, sessionId)) {
+      continue;
+    }
+    await Notifications.dismissNotificationAsync(notification.request.identifier).catch(
+      () => undefined,
+    );
+  }
+}
+
+/**
+ * Tell the person that a message written without a connection was refused
+ * when this phone sent it later, with its chat closed: the messages behind it
+ * wait until it is retried or removed there. Only when notifications are on.
+ */
+export async function notifyUnsentMessage(target: {
+  workspaceId: string;
+  sessionId: string;
+  subjectId: string;
+}): Promise<void> {
+  const permission = await Notifications.getPermissionsAsync().catch(() => null);
+  if (!permission?.granted) return;
+  const data: PushData = {
+    sessionId: target.sessionId,
+    workspaceId: target.workspaceId,
+    subjectId: target.subjectId,
+    unsent: true,
+  };
+  await Notifications.scheduleNotificationAsync({
+    content: {
+      title: "Message not sent",
+      body: "Open the chat to retry or remove it.",
+      data: { ...data },
+    },
+    trigger: null,
+  }).catch(() => undefined);
 }
 
 /*
@@ -520,7 +574,8 @@ Notifications.setNotificationHandler({
     const quiet = Boolean(data?.sessionId && data.sessionId === visibleSessionId);
     return {
       shouldShowBanner: !quiet,
-      shouldShowList: true,
+      // The chat on screen already shows it: nothing to keep in the list.
+      shouldShowList: !quiet,
       shouldPlaySound: !quiet,
       shouldSetBadge: false,
     };
@@ -536,6 +591,11 @@ export function NotificationRouting() {
   const { accounts, account, status, switchAccount, setWorkspaceId, client } = useAccount();
   const pathname = usePathname();
   visibleSessionId = pathname.startsWith("/session/") ? pathname.slice("/session/".length) : null;
+  const openSessionId = visibleSessionId;
+  // Opening a chat reads its reply and failure notices.
+  useEffect(() => {
+    if (openSessionId) void dismissChatNotifications(openSessionId);
+  }, [openSessionId]);
 
   const open = useCallback(
     (data: PushData) => {

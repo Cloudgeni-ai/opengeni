@@ -80,7 +80,7 @@ test("a reply its person already read is settled without a push; others are sent
   );
   expect(result.delivered).toBe(3);
   expect(settled.find((each) => each.deliveryId === claimed[0]!.deliveryId)).toMatchObject({
-    outcome: "delivered",
+    outcome: "failed",
     error: REPLY_ALREADY_READ,
   });
   // Only replies are checked, each for its own person and answer.
@@ -89,4 +89,40 @@ test("a reply its person already read is settled without a push; others are sent
     ["user:abc", 40],
     ["user:abc", 52],
   ]);
+});
+
+test("other pushes in the batch never wait for a reply's read check", async () => {
+  const claimed = [
+    delivery(1, { sequence: 40 }),
+    delivery(2, { rule: "needs_input", eventType: "session.humanInput.requested" }),
+  ];
+  let answerRead = (_read: boolean) => {};
+  spies.push(
+    spyOn(db, "claimNativePushDeliveries").mockResolvedValue(claimed),
+    // The read check is slow (for example the database pool is busy).
+    spyOn(db, "nativePushReplyRead").mockImplementation(
+      (async () =>
+        await new Promise<boolean>((resolve) => {
+          answerRead = resolve;
+        })) as never,
+    ),
+    spyOn(db, "settleNativePushDelivery").mockImplementation((async () => {}) as never),
+  );
+  const sent: string[] = [];
+  const draining = drainNativePushDeliveries({
+    db: {} as Database,
+    settings: testSettings(),
+    senders: {
+      android: async (push) => {
+        sent.push(push.deliveryId);
+        return { outcome: "delivered" };
+      },
+    },
+  });
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  // The question went out while the reply's check was still running.
+  expect(sent).toEqual([claimed[1]!.deliveryId]);
+  answerRead(false);
+  await draining;
+  expect(sent.toSorted()).toEqual(claimed.map((each) => each.deliveryId).toSorted());
 });

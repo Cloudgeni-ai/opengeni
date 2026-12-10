@@ -150,9 +150,9 @@ type NativeSessionOptions<Client extends ChatClient = OpenGeniClient> = {
   offerQueue?: boolean;
   /**
    * Messages sent without a connection wait on the device and go out, once
-   * and in order, when it is back (the composer's `offlineSendQueue`). On by
-   * default; mount `OpenGeniNativePendingSends` to also send them while the
-   * chat is closed or after a restart.
+   * and in order, when it is back (the composer's `offlineSendQueue`). Off
+   * unless set; with it, mount `OpenGeniNativePendingSends` to also send them
+   * while the chat is closed or after a restart.
    */
   offlineSendQueue?: boolean;
 };
@@ -213,7 +213,7 @@ export function useOpenGeniNativeSession(
     sendExtras: () => ({ resources: attachments.readyResources }),
     sendBlocked: () => attachments.hasUnresolved,
     ...nativeComposerAttachmentCallbacks(attachments),
-    offlineSendQueue: input.offlineSendQueue !== false,
+    offlineSendQueue: input.offlineSendQueue === true,
   });
   useNativeOpenChat(input.workspaceId, input.sessionId);
   const control = useSessionControl(input.sessionId, {

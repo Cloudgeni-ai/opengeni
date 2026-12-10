@@ -4,6 +4,7 @@ export type {
   NativeFileAdapter,
   NativeLifecycleAdapter,
   NativeLinkAdapter,
+  NativeNetworkAdapter,
   NativeLifecycleState,
   NativePersistenceAdapter,
   NativePickedFile,

@@ -59,12 +59,17 @@ The new-chat and follow-up composers follow the web composer:
   own when the connection is back, also after the app restarts or if the chat
   is closed. Messages go out once each (every message keeps its own client
   event ID, which the API uses as its idempotency key) and in the order they
-  were written: one behind another waiting shows "Waiting to send". A message
-  the API refuses shows its error with Edit, Retry and Remove, and holds the
-  ones behind it until one of those is chosen. The queue lives in the
+  were written: one behind another waiting shows "Waiting to send" and can
+  be removed, as can the first one between tries. They go the moment the
+  system reports the connection is back. A message the API refuses shows its
+  error with Edit or Retry and
+  Remove, and holds the ones behind it until one of those is chosen; an edit
+  goes out in its place. If that happens with the chat closed, a local
+  notification says so. The queue lives in the
   account's on-device storage, so another account never sees it, and signing
-  out clears it. A new chat is not queued: its first message stays in the box
-  until it can be created.
+  out clears it. Only the account in use sends: another signed-in account's
+  waiting messages go when you switch back to it. A new chat is not queued: its
+  first message stays in the box until it can be created.
 
 The home header names the current workspace and organization; tapping it opens
 the workspace switcher.
@@ -162,7 +167,8 @@ The server alone decides when to push, so the web, desktop and phone apps
 never alert twice. A finished turn sends one reply push, after a 10-second
 wait: if the person read that answer on any device in the meantime (the web
 and phone apps mark a chat read while it is on screen), nothing is sent. The
-phone also shows no banner for the chat it has open.
+phone also shows nothing for the chat it has open, and opening a chat clears
+its reply and failure notifications.
 
 A question that asks for a secret (a password, code or API key) is answered
 only in the session's secure field, which offers the system password manager

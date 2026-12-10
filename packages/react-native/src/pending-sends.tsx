@@ -71,6 +71,12 @@ function sameTargets(
 export type OpenGeniNativePendingSendsProps = {
   /** The signed-in account's client; the unsent messages are this account's. */
   client: ChatClient;
+  /**
+   * A message sent here, with its chat closed, was refused: it and the ones
+   * behind it wait in that chat for Retry or Remove. Tell the person, for
+   * example with a local notification that opens the chat.
+   */
+  onSendFailed?: ((target: PendingComposerSendTarget) => void) | undefined;
 };
 
 /**
@@ -78,7 +84,10 @@ export type OpenGeniNativePendingSendsProps = {
  * Mount it once per signed-in account inside `OpenGeniReactNativeProvider`,
  * keyed by the account, so it reads that account's storage. Renders nothing.
  */
-export function OpenGeniNativePendingSends({ client }: OpenGeniNativePendingSendsProps) {
+export function OpenGeniNativePendingSends({
+  client,
+  onSendFailed,
+}: OpenGeniNativePendingSendsProps) {
   const { adapters } = useOpenGeniReactNativeEnvironment();
   const [targets, setTargets] = useState<PendingComposerSendTarget[]>([]);
   // Read after the provider has installed this account's storage, and never
@@ -104,6 +113,7 @@ export function OpenGeniNativePendingSends({ client }: OpenGeniNativePendingSend
           client={client}
           workspaceId={target.workspaceId}
           sessionId={target.sessionId}
+          onSendFailed={onSendFailed}
         />
       ))}
     </>
@@ -114,11 +124,20 @@ function PendingChatSender({
   client,
   workspaceId,
   sessionId,
+  onSendFailed,
 }: {
   client: ChatClient;
   workspaceId: string;
   sessionId: string;
+  onSendFailed: ((target: PendingComposerSendTarget) => void) | undefined;
 }) {
-  useComposer(sessionId, { client, workspaceId, offlineSendQueue: true });
+  useComposer(sessionId, {
+    client,
+    workspaceId,
+    offlineSendQueue: true,
+    onDeliveryError: (_error, _input, delivery) => {
+      if (delivery === "send") onSendFailed?.({ workspaceId, sessionId });
+    },
+  });
   return null;
 }

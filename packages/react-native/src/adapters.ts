@@ -71,6 +71,15 @@ export interface NativeLinkAdapter {
   openUrl(url: string): void;
 }
 
+/** The device's connection, as the system reports it. */
+export interface NativeNetworkAdapter {
+  /**
+   * Called with true when the device has a connection and false when it has
+   * none, on each change. Returns the unsubscribe.
+   */
+  subscribe(listener: (online: boolean) => void): () => void;
+}
+
 export interface OpenGeniReactNativeAdapters {
   lifecycle: NativeLifecycleAdapter;
   persistence: NativePersistenceAdapter;
@@ -79,6 +88,12 @@ export interface OpenGeniReactNativeAdapters {
   fetch: FetchLike;
   /** Optional; without it tapped links open in the system browser. */
   links?: NativeLinkAdapter;
+  /**
+   * Optional; with it the environment's `window` gets `online` and `offline`
+   * events, so messages waiting for a connection go the moment it is back
+   * instead of at their next retry.
+   */
+  network?: NativeNetworkAdapter;
 }
 
 /**

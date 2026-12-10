@@ -3646,8 +3646,12 @@ export const englishMessages = {
   "messageTimeline.voiceContextSent": "Context sent to agent",
   "messageTimeline.voiceHandoff": "Voice handoff",
   "messageTimeline.voiceRequest": "Voice request",
+  /** A message written without a connection, held on the device until it is back. */
+  "messageTimeline.waitingForConnection": "Waiting for connection",
   /** A step-up card's button while the consent page of {consent} ("Google") is open. */
   "messageTimeline.waitingForConsent": "Waiting for {consent}…",
+  /** A message held on the device behind an earlier one that is not sent yet. */
+  "messageTimeline.waitingToSend": "Waiting to send",
   "messageTimeline.workerCompleted": "Worker completed",
   "messageTimeline.workerFailed": "Worker failed",
   "messageTimeline.workerPaused": "Worker paused",
@@ -4275,8 +4279,6 @@ export const englishMessages = {
   "native.timeline.messageTimeline.agentAsked": "Agent asked",
   "native.timeline.messageTimeline.loadEarlierMessages": "Load earlier messages",
   "native.timeline.messageTimeline.retry": "Retry",
-  "native.timeline.messageTimeline.waitingForConnection": "Waiting for connection",
-  "native.timeline.messageTimeline.waitingToSend": "Waiting to send",
   "native.timeline.modelPicker.done": "Done",
   "native.timeline.previews.close": "Close",
   "native.timeline.previews.fullScreen": "Full screen",

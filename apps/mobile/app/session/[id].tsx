@@ -278,6 +278,9 @@ function LiveSession(props: {
     client: props.client,
     sessionId: props.sessionId,
     workspaceId: props.workspaceId,
+    // Messages written without a connection wait here and go out when it is
+    // back; `PendingSends` in the root layout sends those of closed chats.
+    offlineSendQueue: true,
   });
   // Send, Steer and answers to the agent wait for the person's AI provider permission.
   const controller = useAiConsentGatedSession(native);

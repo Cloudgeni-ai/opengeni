@@ -1676,6 +1676,7 @@ function UserMessageRow({ item, context }: { item: UserMessageItem; context: Gro
           <View
             testID="message-delivery-failed"
             accessibilityRole="alert"
+            accessibilityLiveRegion="polite"
             style={{
               alignSelf: "stretch",
               alignItems: "flex-end",
@@ -1740,28 +1741,42 @@ function UserMessageRow({ item, context }: { item: UserMessageItem; context: Gro
           <View
             testID="message-delivery-waiting"
             accessibilityRole="text"
+            accessibilityLiveRegion="polite"
             style={{
               flexDirection: "row",
+              flexWrap: "wrap",
               alignItems: "center",
+              alignContent: "center",
+              justifyContent: "flex-end",
               alignSelf: "flex-end",
               maxWidth: "100%",
-              gap: 6,
+              columnGap: 12,
               minHeight: 44,
             }}
           >
-            <Icon scaleWithText name="clock" size={14} color={theme.colors["fg-subtle"]} />
-            <Text
-              style={{
-                ...fontStyle(theme),
-                flexShrink: 1,
-                fontSize: theme.size.xs,
-                color: theme.colors["fg-subtle"],
-              }}
-            >
-              {waiting === "connection"
-                ? t("native.timeline.messageTimeline.waitingForConnection")
-                : t("native.timeline.messageTimeline.waitingToSend")}
-            </Text>
+            <View style={{ flexDirection: "row", alignItems: "center", gap: 6, flexShrink: 1 }}>
+              <Icon scaleWithText name="clock" size={14} color={theme.colors["fg-subtle"]} />
+              <Text
+                style={{
+                  ...fontStyle(theme),
+                  flexShrink: 1,
+                  fontSize: theme.size.xs,
+                  color: theme.colors["fg-subtle"],
+                }}
+              >
+                {waiting === "connection"
+                  ? t("messageTimeline.waitingForConnection")
+                  : t("messageTimeline.waitingToSend")}
+              </Text>
+            </View>
+            {/* Only one waiting behind another, never tried, can be taken back. */}
+            {item.delivery?.onRemove ? (
+              <FailedSendAction
+                label={t("messageTimeline.remove")}
+                onPress={item.delivery.onRemove}
+                quiet
+              />
+            ) : null}
           </View>
         ) : (
           <MessageFooter
@@ -1777,7 +1792,11 @@ function UserMessageRow({ item, context }: { item: UserMessageItem; context: Gro
   );
 }
 
-/** A failed send's Edit, Retry or Remove, as on web: underlined words in the error line. */
+/** A failed or waiting send's Edit, Retry or Remove, as on web: underlined words. */
+// Beside each other 12 pt apart, so each word's target reaches 6 pt to the
+// side (never into its neighbour's) and 14 pt up and down.
+const SEND_ACTION_SLOP = { top: TEXT_CONTROL_SLOP, bottom: TEXT_CONTROL_SLOP, left: 6, right: 6 };
+
 function FailedSendAction({
   label,
   onPress,
@@ -1789,7 +1808,7 @@ function FailedSendAction({
 }) {
   const theme = useNativeTimelineTheme();
   return (
-    <Pressable hitSlop={TEXT_CONTROL_SLOP} onPress={onPress} accessibilityRole="button">
+    <Pressable hitSlop={SEND_ACTION_SLOP} onPress={onPress} accessibilityRole="button">
       <Text
         style={{
           ...fontStyle(theme, 500),

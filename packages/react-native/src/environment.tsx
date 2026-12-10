@@ -189,7 +189,15 @@ export function installOpenGeniReactNativeEnvironment(
   Reflect.set(nativeCrypto, "subtle", nativeSubtle);
   Reflect.set(globals, "crypto", nativeCrypto);
 
-  Reflect.set(nativeWindow, "sessionStorage", sessionStorage);
+  // Defined, not assigned: a host window whose `sessionStorage` is a getter
+  // (a polyfill, a DOM) would otherwise keep its own storage, shared by every
+  // signed-in account.
+  Object.defineProperty(nativeWindow, "sessionStorage", {
+    configurable: true,
+    enumerable: true,
+    writable: true,
+    value: sessionStorage,
+  });
   if (typeof Reflect.get(nativeWindow, "setTimeout") !== "function") {
     Reflect.set(nativeWindow, "setTimeout", globalThis.setTimeout.bind(globalThis));
   }
@@ -237,6 +245,14 @@ export function installOpenGeniReactNativeEnvironment(
     documentTarget.dispatch("visibilitychange", nativeDocument);
     if (!wasActive && next === "active") windowTarget.dispatch("pageshow", nativeWindow);
   });
+  let online: boolean | null = null;
+  const stopNetwork =
+    adapters.network?.subscribe((next) => {
+      const was = online;
+      online = next;
+      if (next && was !== true) windowTarget.dispatch("online", nativeWindow);
+      if (!next && was !== false) windowTarget.dispatch("offline", nativeWindow);
+    }) ?? (() => undefined);
 
   installedAdapters = adapters;
 
@@ -244,6 +260,7 @@ export function installOpenGeniReactNativeEnvironment(
     cleanup: () => {
       if (installedAdapters === adapters) installedAdapters = null;
       unsubscribe();
+      stopNetwork();
       restoreGlobal(globals, "window", nativeWindow, existingWindow);
       restoreGlobal(globals, "sessionStorage", sessionStorage, existingSessionStorage);
       restoreGlobal(globals, "document", nativeDocument, existingDocument);

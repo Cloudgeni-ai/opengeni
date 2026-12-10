@@ -593,7 +593,7 @@ describe("native branded-host error paths", () => {
         expect(view.container.textContent).toContain("ACME");
         expect(view.container.querySelector("textarea")!.value).toBe("A private ACME question");
         if (error instanceof OpenGeniApiError && error.outcomeUnknown)
-          expect(alert.textContent).toContain("Check its status before retrying");
+          expect(alert.textContent).toContain("Couldn't confirm it was sent.");
         if (error instanceof OpenGeniSetupError)
           expect(alert.textContent).toContain("administrator");
         if (error instanceof OpenGeniAllowanceExhaustedError)

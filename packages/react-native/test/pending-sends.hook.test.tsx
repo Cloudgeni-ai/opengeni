@@ -47,7 +47,7 @@ function adapters(storage: Map<string, string>): OpenGeniReactNativeAdapters {
 }
 
 function server() {
-  const state = { online: true, attempts: 0, accepted: [] as SessionEvent[] };
+  const state = { online: true, refuse: false, attempts: 0, accepted: [] as SessionEvent[] };
   const client = fakeClient({
     sendMessage: async (_workspaceId, sessionId, request) => {
       const input = typeof request === "string" ? { text: request } : request;
@@ -59,6 +59,13 @@ function server() {
           outcomeUnknown: true,
           mutation: true,
         });
+      }
+      if (state.refuse) {
+        throw new OpenGeniApiError(
+          400,
+          JSON.stringify({ error: { code: "invalid_request", message: "Refused" } }),
+          { mutation: true },
+        );
       }
       let event = state.accepted.find((each) => each.clientEventId === input.clientEventId);
       if (!event) {
@@ -155,6 +162,35 @@ function OpenChat({ sessionId }: { sessionId: string }) {
   useNativeOpenChat(WORKSPACE_ID, sessionId);
   return null;
 }
+
+test("a closed chat's message refused when sent later is reported once, and holds", async () => {
+  const storage = new Map<string, string>();
+  const api = server();
+  const sessionId = crypto.randomUUID();
+  await leaveUnsent(storage, api, sessionId, "refused later");
+  api.state.online = true;
+  api.state.refuse = true;
+  const failed: Array<{ workspaceId: string; sessionId: string }> = [];
+  const view = await renderComponent(
+    <OpenGeniReactNativeProvider adapters={adapters(storage)}>
+      <OpenGeniNativePendingSends
+        client={api.client as unknown as ChatClient}
+        onSendFailed={(target) => void failed.push(target)}
+      />
+    </OpenGeniReactNativeProvider>,
+  );
+  try {
+    await flush(60_000);
+    expect(failed).toEqual([{ workspaceId: WORKSPACE_ID, sessionId }]);
+    expect(api.state.accepted).toEqual([]);
+    // Kept for the person to retry or remove in the chat.
+    expect([...storage.keys()].some((key) => key.startsWith("opengeni.optimistic-sends"))).toBe(
+      true,
+    );
+  } finally {
+    await view.unmount();
+  }
+});
 
 test("the app leaves an open chat's messages to that chat", async () => {
   const storage = new Map<string, string>();

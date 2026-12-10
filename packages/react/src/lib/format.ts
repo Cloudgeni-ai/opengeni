@@ -506,7 +506,15 @@ export function composerSubmissionErrorMessage(
     return t("lib.format.thisClientCannotResumeThe");
   }
   if (error instanceof ComposerStateError) return error.message;
-  if (error instanceof OpenGeniApiError && error.outcomeUnknown) return formatErrorMessage(error);
+  // A send or new chat whose answer never came says so in the same plain
+  // words on every surface (the composer's own copy for this state).
+  if (error instanceof OpenGeniApiError && error.outcomeUnknown) {
+    return error.correlationId
+      ? t("hooks.useComposer.notConfirmedCheckStatusWithReference", {
+          reference: error.correlationId,
+        })
+      : t("hooks.useComposer.notConfirmedCheckStatus");
+  }
   if (isModelUnavailableSubmissionError(error)) {
     // A refused new chat has no chat yet whose model is "no longer available".
     return sessionCreateRefusalMessage(t, error) ?? t("lib.format.modelUnavailable");

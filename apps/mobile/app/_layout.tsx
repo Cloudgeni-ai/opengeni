@@ -17,7 +17,7 @@ import { FeedbackHost } from "@/feedback/host";
 import { AppKeyboardProvider } from "@/keyboard-frame";
 import { MeetingRecorderProvider } from "@/meetings";
 import { SessionsDrawerBackdrop, SessionsDrawerHost } from "@/sessions-drawer";
-import { NotificationRouting } from "@/notifications";
+import { NotificationRouting, notifyUnsentMessage } from "@/notifications";
 import { canOpenLabRoutes } from "@/store-review";
 
 // A link opened from outside lands on its screen with Home underneath, so Back works.
@@ -54,7 +54,14 @@ function NativeEnvironment({ children }: { children: React.ReactNode }) {
 function PendingSends() {
   const { status, account, client } = useAccount();
   if (status !== "ready" || !account) return null;
-  return <OpenGeniNativePendingSends key={account.id} client={client} />;
+  const subjectId = account.subjectId;
+  return (
+    <OpenGeniNativePendingSends
+      key={account.id}
+      client={client}
+      onSendFailed={(target) => void notifyUnsentMessage({ ...target, subjectId })}
+    />
+  );
 }
 
 export default function RootLayout() {

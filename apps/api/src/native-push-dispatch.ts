@@ -121,39 +121,34 @@ async function markSecretQuestionDeliveries(
  * Reply pushes (1972) whose person already read the answer, on any device:
  * the web and phone apps advance the chat's read marker while it is on
  * screen, and the push waited long enough for that to land. A failed read
- * sends the push, as before.
+ * sends the push, as before. Each reply push checks on its own, so other
+ * pushes in the batch (calls, questions) never wait for these reads; pushes
+ * for the same answer share one read.
  */
-async function readReplyDeliveryIds(
-  db: Database,
-  deliveries: ClaimedNativePushDelivery[],
-): Promise<Set<string>> {
+function replyReadCheck(db: Database): (delivery: ClaimedNativePushDelivery) => Promise<boolean> {
   const reads = new Map<string, Promise<boolean>>();
-  const read = new Set<string>();
-  await Promise.all(
-    deliveries.map(async (delivery) => {
-      const { payload } = delivery;
-      if (
-        payload.rule !== "reply_ready" ||
-        !payload.sessionId ||
-        typeof payload.sequence !== "number"
-      ) {
-        return;
-      }
-      const key = `${payload.workspaceId}:${payload.subjectId}:${payload.sessionId}:${payload.sequence}`;
-      let lookup = reads.get(key);
-      if (!lookup) {
-        lookup = nativePushReplyRead(db, {
-          workspaceId: payload.workspaceId,
-          subjectId: payload.subjectId,
-          sessionId: payload.sessionId,
-          sequence: payload.sequence,
-        }).catch(() => false);
-        reads.set(key, lookup);
-      }
-      if (await lookup) read.add(delivery.deliveryId);
-    }),
-  );
-  return read;
+  return async (delivery) => {
+    const { payload } = delivery;
+    if (
+      payload.rule !== "reply_ready" ||
+      !payload.sessionId ||
+      typeof payload.sequence !== "number"
+    ) {
+      return false;
+    }
+    const key = `${payload.workspaceId}:${payload.subjectId}:${payload.sessionId}:${payload.sequence}`;
+    let lookup = reads.get(key);
+    if (!lookup) {
+      lookup = nativePushReplyRead(db, {
+        workspaceId: payload.workspaceId,
+        subjectId: payload.subjectId,
+        sessionId: payload.sessionId,
+        sequence: payload.sequence,
+      }).catch(() => false);
+      reads.set(key, lookup);
+    }
+    return await lookup;
+  };
 }
 
 export type NativePushDispatchDeps = {
@@ -645,16 +640,18 @@ export async function drainNativePushDeliveries(deps: NativePushDispatchDeps): P
     ),
     deps.settings.webBaseUrl ?? deps.settings.publicBaseUrl,
   );
-  const alreadyRead = await readReplyDeliveryIds(deps.db, claimed);
+  const alreadyRead = replyReadCheck(deps.db);
   let delivered = 0;
   const retryAts = new Set<number>();
   await Promise.all(
     claimed.map(async (delivery) => {
-      if (alreadyRead.has(delivery.deliveryId)) {
+      if (await alreadyRead(delivery)) {
+        // Settled as not sent (as a call that stopped ringing is), so only
+        // pushes that went out count as delivered.
         await settleNativePushDelivery(deps.db, {
           claimId,
           deliveryId: delivery.deliveryId,
-          outcome: "delivered",
+          outcome: "failed",
           error: REPLY_ALREADY_READ,
         });
         return;
