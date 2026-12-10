@@ -2619,6 +2619,16 @@ const SettingsSchema = z.object({
   objectStorageAzureAccountName: z.string().optional(),
   objectStorageAzureAccountKey: z.string().optional(),
   objectStorageAzureEndpoint: z.string().url().optional(),
+  // How the Azure Blob backend signs in (OPENGENI_OBJECT_STORAGE_AZURE_AUTH).
+  // `shared_key` uses the connection string or account key and signs URLs
+  // with it. `deployment_identity` (AZURE_TENANT_ID and AZURE_CLIENT_ID with
+  // AZURE_FEDERATED_TOKEN_FILE or AZURE_CLIENT_SECRET) and `managed_identity`
+  // (the host's managed identity; AZURE_CLIENT_ID picks a user-assigned one)
+  // sign in with a Microsoft Entra token and sign URLs as user delegation SAS,
+  // so the storage account can turn Shared Key access off.
+  objectStorageAzureAuth: z
+    .enum(["shared_key", "deployment_identity", "managed_identity"])
+    .default("shared_key"),
   objectStorageGcsProjectId: z.string().optional(),
   objectStorageGcsCredentialsJson: z.string().optional(),
   objectStorageGcsKeyFilename: z.string().optional(),
@@ -3303,6 +3313,12 @@ const ObjectStorageSettingsSchema = SettingsSchema.pick({
   objectStorageAzureAccountName: true,
   objectStorageAzureAccountKey: true,
   objectStorageAzureEndpoint: true,
+  objectStorageAzureAuth: true,
+  azureTenantId: true,
+  azureClientId: true,
+  azureFederatedTokenFile: true,
+  azureClientSecret: true,
+  azureAuthorityHost: true,
   objectStorageGcsProjectId: true,
   objectStorageGcsCredentialsJson: true,
   objectStorageGcsKeyFilename: true,
@@ -3391,6 +3407,12 @@ export function getArtifactMaterializerSettings(
     objectStorageAzureAccountName: optional("OPENGENI_OBJECT_STORAGE_AZURE_ACCOUNT_NAME"),
     objectStorageAzureAccountKey: optional("OPENGENI_OBJECT_STORAGE_AZURE_ACCOUNT_KEY"),
     objectStorageAzureEndpoint: optional("OPENGENI_OBJECT_STORAGE_AZURE_ENDPOINT"),
+    objectStorageAzureAuth: optional("OPENGENI_OBJECT_STORAGE_AZURE_AUTH"),
+    azureTenantId: optional("AZURE_TENANT_ID"),
+    azureClientId: optional("AZURE_CLIENT_ID"),
+    azureFederatedTokenFile: optional("AZURE_FEDERATED_TOKEN_FILE"),
+    azureClientSecret: optional("AZURE_CLIENT_SECRET"),
+    azureAuthorityHost: optional("AZURE_AUTHORITY_HOST"),
     objectStorageGcsProjectId: optional("OPENGENI_OBJECT_STORAGE_GCS_PROJECT_ID"),
     objectStorageGcsCredentialsJson: optional("OPENGENI_OBJECT_STORAGE_GCS_CREDENTIALS_JSON"),
     objectStorageGcsKeyFilename: optional("OPENGENI_OBJECT_STORAGE_GCS_KEY_FILENAME"),
@@ -7095,7 +7117,9 @@ function objectStorageConfiguredForWorkspaceArchives(settings: Settings): boolea
     case "azure-blob":
       return Boolean(
         settings.objectStorageAzureConnectionString ||
-        (settings.objectStorageAzureAccountName && settings.objectStorageAzureAccountKey),
+        (settings.objectStorageAzureAccountName &&
+          (settings.objectStorageAzureAccountKey ||
+            settings.objectStorageAzureAuth !== "shared_key")),
       );
     case "gcs":
       return Boolean(
@@ -7695,6 +7719,7 @@ export function getSettings(source: NodeJS.ProcessEnv = process.env): Settings {
     objectStorageAzureAccountName: optional("OPENGENI_OBJECT_STORAGE_AZURE_ACCOUNT_NAME"),
     objectStorageAzureAccountKey: optional("OPENGENI_OBJECT_STORAGE_AZURE_ACCOUNT_KEY"),
     objectStorageAzureEndpoint: optional("OPENGENI_OBJECT_STORAGE_AZURE_ENDPOINT"),
+    objectStorageAzureAuth: optional("OPENGENI_OBJECT_STORAGE_AZURE_AUTH"),
     objectStorageGcsProjectId: optional("OPENGENI_OBJECT_STORAGE_GCS_PROJECT_ID"),
     objectStorageGcsCredentialsJson: optional("OPENGENI_OBJECT_STORAGE_GCS_CREDENTIALS_JSON"),
     objectStorageGcsKeyFilename: optional("OPENGENI_OBJECT_STORAGE_GCS_KEY_FILENAME"),
@@ -16835,7 +16860,8 @@ function validateObjectStorageSettings(settings: ObjectStorageSettings): void {
       settings.objectStorageAzureConnectionString ||
       settings.objectStorageAzureAccountName ||
       settings.objectStorageAzureAccountKey ||
-      settings.objectStorageAzureEndpoint
+      settings.objectStorageAzureEndpoint ||
+      settings.objectStorageAzureAuth !== "shared_key"
     ) {
       throw new Error(
         "S3 object storage uses OPENGENI_OBJECT_STORAGE_* S3 settings, not OPENGENI_OBJECT_STORAGE_AZURE_* settings",
@@ -16873,15 +16899,7 @@ function validateObjectStorageSettings(settings: ObjectStorageSettings): void {
         "Azure Blob storage uses OPENGENI_OBJECT_STORAGE_AZURE_* settings, not OPENGENI_OBJECT_STORAGE_GCS_* settings",
       );
     }
-    const hasConnectionString = Boolean(settings.objectStorageAzureConnectionString);
-    const hasSharedKey =
-      Boolean(settings.objectStorageAzureAccountName) &&
-      Boolean(settings.objectStorageAzureAccountKey);
-    if (!hasConnectionString && !hasSharedKey) {
-      throw new Error(
-        "Azure Blob storage requires OPENGENI_OBJECT_STORAGE_AZURE_CONNECTION_STRING or OPENGENI_OBJECT_STORAGE_AZURE_ACCOUNT_NAME plus OPENGENI_OBJECT_STORAGE_AZURE_ACCOUNT_KEY",
-      );
-    }
+    validateAzureBlobSignIn(settings);
   } else {
     if (
       settings.objectStorageEndpoint ||
@@ -16898,7 +16916,8 @@ function validateObjectStorageSettings(settings: ObjectStorageSettings): void {
       settings.objectStorageAzureConnectionString ||
       settings.objectStorageAzureAccountName ||
       settings.objectStorageAzureAccountKey ||
-      settings.objectStorageAzureEndpoint
+      settings.objectStorageAzureEndpoint ||
+      settings.objectStorageAzureAuth !== "shared_key"
     ) {
       throw new Error(
         "GCS object storage uses OPENGENI_OBJECT_STORAGE_GCS_* settings, not OPENGENI_OBJECT_STORAGE_AZURE_* settings",
@@ -16907,6 +16926,43 @@ function validateObjectStorageSettings(settings: ObjectStorageSettings): void {
     if (settings.objectStorageGcsCredentialsJson) {
       parseGcsCredentialsJson(settings.objectStorageGcsCredentialsJson);
     }
+  }
+}
+
+/**
+ * The Azure Blob sign-in is chosen explicitly. A key never silently replaces
+ * an identity or the other way round: a deployment that turned Shared Key off
+ * must not start signing with a leftover key, and one that still relies on
+ * its key must not start depending on an identity it was never given.
+ */
+function validateAzureBlobSignIn(settings: ObjectStorageSettings): void {
+  const auth = settings.objectStorageAzureAuth;
+  if (auth === "shared_key") {
+    const hasConnectionString = Boolean(settings.objectStorageAzureConnectionString);
+    const hasSharedKey =
+      Boolean(settings.objectStorageAzureAccountName) &&
+      Boolean(settings.objectStorageAzureAccountKey);
+    if (!hasConnectionString && !hasSharedKey) {
+      throw new Error(
+        "Azure Blob storage requires OPENGENI_OBJECT_STORAGE_AZURE_CONNECTION_STRING or OPENGENI_OBJECT_STORAGE_AZURE_ACCOUNT_NAME plus OPENGENI_OBJECT_STORAGE_AZURE_ACCOUNT_KEY, or OPENGENI_OBJECT_STORAGE_AZURE_AUTH=deployment_identity or managed_identity with OPENGENI_OBJECT_STORAGE_AZURE_ACCOUNT_NAME to sign in without a key",
+      );
+    }
+    return;
+  }
+  if (settings.objectStorageAzureConnectionString || settings.objectStorageAzureAccountKey) {
+    throw new Error(
+      `OPENGENI_OBJECT_STORAGE_AZURE_AUTH=${auth} signs in without a key; remove OPENGENI_OBJECT_STORAGE_AZURE_CONNECTION_STRING and OPENGENI_OBJECT_STORAGE_AZURE_ACCOUNT_KEY`,
+    );
+  }
+  if (!settings.objectStorageAzureAccountName) {
+    throw new Error(
+      `OPENGENI_OBJECT_STORAGE_AZURE_AUTH=${auth} needs OPENGENI_OBJECT_STORAGE_AZURE_ACCOUNT_NAME, the storage account that signs user delegation SAS`,
+    );
+  }
+  if (auth === "deployment_identity" && !deploymentAzureEntraCredential(settings)) {
+    throw new Error(
+      "OPENGENI_OBJECT_STORAGE_AZURE_AUTH=deployment_identity needs AZURE_TENANT_ID and AZURE_CLIENT_ID with AZURE_FEDERATED_TOKEN_FILE or AZURE_CLIENT_SECRET",
+    );
   }
 }
 
