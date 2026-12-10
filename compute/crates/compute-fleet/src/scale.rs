@@ -80,6 +80,9 @@ pub struct GroupView {
     pub stalled: u32,
     /// Memory in MiB the live hosts have for sandboxes.
     pub memory_mib: u64,
+    /// The most memory in MiB one live host has for sandboxes: the most
+    /// removing one takes away.
+    pub most_memory_mib: u64,
     /// Memory in MiB the live hosts can still promise.
     pub free_memory_mib: u64,
     /// Processor time in millicores the live hosts guarantee sandboxes
@@ -250,22 +253,26 @@ impl ScalePolicy {
         self.wanted(&busier) <= left.hosts + left.booting
     }
 
-    /// The group `view` describes once one of its live hosts has drained:
-    /// the host's place draining, and what it brings gone, counted so that
-    /// what is left never looks roomier than it is. Hosts of a group are of
-    /// one kind, so the host has the group's memory over its hosts, and
-    /// gone from what the others have free is the larger of that and what a
-    /// new host brings: as if every sandbox it holds awake moved to them,
-    /// though one in use stays on it until it is idle, and an idle one goes
-    /// to sleep in the store, as every sandbox asleep there, whose waking
-    /// the spare is kept for. Of processor time, what the host guaranteeing
-    /// the most guarantees goes from what is free, and the hosts' average
-    /// from what the share to keep is of, which leaves the share no smaller
-    /// than it is.
+    /// The group `view` describes once one of its live hosts, whichever it
+    /// is, has drained: the host's place draining, and what it brings gone,
+    /// counted so that what is left never looks roomier than it is. Gone
+    /// from what the others have free is all the memory of the largest
+    /// live host (or what a new host brings, if more), as if every sandbox
+    /// it holds awake moved to them, though one in use stays on it until it
+    /// is idle, and an idle one goes to sleep in the store, as every
+    /// sandbox asleep there, whose waking the spare is kept for; and of
+    /// processor time, what the host guaranteeing the most guarantees. The
+    /// share to keep is of what the hosts have but their average: with as
+    /// much more gone from what is free, at most all of it, what is free
+    /// beyond the share is never more than it is, whatever the hosts'
+    /// sizes, as long as the share is at most all of it.
     #[must_use]
     pub fn without_a_host(&self, view: &GroupView) -> GroupView {
         let hosts = u64::from(view.hosts.max(1));
-        let gone_mib = self.host_memory_mib.max(view.memory_mib.div_ceil(hosts));
+        let gone_mib = self
+            .host_memory_mib
+            .max(view.most_memory_mib)
+            .max(view.memory_mib.div_ceil(hosts));
         let gone_cpu = view.most_cpu_millis;
         GroupView {
             hosts: view.hosts.saturating_sub(1),
@@ -309,6 +316,7 @@ mod tests {
             draining: 0,
             stalled: 0,
             memory_mib: u64::from(hosts) * 100 * 1024,
+            most_memory_mib: if hosts > 0 { 100 * 1024 } else { 0 },
             free_memory_mib,
             cpu_millis,
             free_cpu_millis: cpu_millis,
@@ -535,6 +543,7 @@ mod tests {
         for &(free, free_cpu) in free {
             view.hosts += 1;
             view.memory_mib += HOST_MIB;
+            view.most_memory_mib = HOST_MIB;
             view.free_memory_mib += free;
             view.memory_rooms += STAGING.rooms(free, None);
             view.cpu_millis += HOST_CPU;
@@ -760,6 +769,106 @@ mod tests {
                     for total in [total, total + 1] {
                         for left in ways(hosts - 1, total) {
                             assert!(!grows(&awake(&left)), "{way:?} left {left:?}");
+                        }
+                    }
+                }
+            }
+        }
+        assert!(shrinks > 100, "{shrinks}");
+    }
+
+    /// Live hosts of 30 processors, each with `memory` MiB and this many
+    /// sandboxes awake, as the leader counts them, for groups whose hosts
+    /// differ in size, as while a new template rolls out.
+    fn sized(policy: &ScalePolicy, sized: &[(u64, u64)]) -> GroupView {
+        let mut view = GroupView::default();
+        for &(memory, awake) in sized {
+            let free = memory - awake * AWAKE_MIB;
+            let free_cpu = 30_000 - awake * AWAKE_CPU;
+            view.hosts += 1;
+            view.memory_mib += memory;
+            view.most_memory_mib = view.most_memory_mib.max(memory);
+            view.free_memory_mib += free;
+            view.memory_rooms += policy.rooms(free, None);
+            view.cpu_millis += 30_000;
+            view.free_cpu_millis += free_cpu;
+            view.most_cpu_millis = 30_000;
+            view.host_cpu_millis = 30_000;
+            view.rooms += policy.rooms(free, Some(free_cpu));
+        }
+        view
+    }
+
+    /// Hosts of different sizes, as while a new template rolls out: the
+    /// host drained may be the largest, so what is left is counted without
+    /// it, whichever host the leader drains.
+    #[test]
+    fn to_target_never_shrinks_into_growing_with_hosts_of_different_sizes() {
+        const GIB: u64 = 1024;
+        // An idle 48 GiB host beside a 16 GiB one with 4 GiB free: the
+        // leader would drain the idle one, leaving 4 GiB against 8 to keep.
+        let small_new = ScalePolicy {
+            host_memory_mib: 16 * GIB,
+            ..TO_TARGET
+        };
+        let rollout = sized(&small_new, &[(48 * GIB, 0), (16 * GIB, 3)]);
+        assert_eq!(small_new.decide(&rollout), ScaleDecision::Hold);
+        let after = sized(&small_new, &[(16 * GIB, 3)]);
+        assert!(matches!(
+            small_new.decide(&after),
+            ScaleDecision::Grow { .. }
+        ));
+
+        let mut shrinks = 0;
+        for host_memory_mib in [16 * GIB, 48 * GIB] {
+            let policy = ScalePolicy {
+                host_memory_mib,
+                ..TO_TARGET
+            };
+            let grows = |hosts: &[(u64, u64)], draining: u32| {
+                let view = GroupView {
+                    draining,
+                    ..sized(&policy, hosts)
+                };
+                matches!(policy.decide(&view), ScaleDecision::Grow { .. })
+            };
+            let sizes = [16 * GIB, 32 * GIB, 48 * GIB];
+            let mut groups: Vec<Vec<(u64, u64)>> = vec![vec![]];
+            for _ in 0..3 {
+                groups = groups
+                    .iter()
+                    .flat_map(|group| {
+                        sizes.iter().flat_map(move |&memory| {
+                            (0..=memory / AWAKE_MIB).map(move |awake| {
+                                let mut more = group.clone();
+                                more.push((memory, awake));
+                                more
+                            })
+                        })
+                    })
+                    .collect();
+                for group in groups.iter().filter(|group| group.len() >= 2) {
+                    if policy.decide(&sized(&policy, group)) != ScaleDecision::Shrink {
+                        continue;
+                    }
+                    shrinks += 1;
+                    for gone in 0..group.len() {
+                        let mut left = group.clone();
+                        let (_, moved) = left.remove(gone);
+                        assert!(!grows(&left, 1), "{group:?} draining host {gone}");
+                        // Its sandboxes awake, and one more, on any host
+                        // left that takes them.
+                        for to in 0..left.len() {
+                            for more in [moved, moved + 1] {
+                                let mut landed = left.clone();
+                                landed[to].1 += more;
+                                if landed[to].1 * AWAKE_MIB <= landed[to].0 {
+                                    assert!(
+                                        !grows(&landed, 0),
+                                        "{group:?} without host {gone}: {landed:?}"
+                                    );
+                                }
+                            }
                         }
                     }
                 }

@@ -740,6 +740,7 @@ fn bring(seen: &mut GroupView, host: &GroupHost, policy: &ScalePolicy) {
     } else {
         seen.hosts += 1;
         seen.memory_mib += host.memory_mib;
+        seen.most_memory_mib = seen.most_memory_mib.max(host.memory_mib);
         seen.free_memory_mib += host.free_memory_mib;
         seen.memory_rooms = seen
             .memory_rooms

@@ -221,6 +221,57 @@ fn hosts(named: &[(&str, GroupHost)]) -> HashMap<String, GroupHost> {
 const BOOTING: Duration = Duration::from_secs(3_600);
 const STALLED: Duration = Duration::ZERO;
 
+/// Shrinking to the target counts the group as the leader sees it without
+/// the largest of its hosts, which may be the one it drains: while a
+/// smaller template rolls out, an idle old host is not drained into a
+/// group that would grow at once.
+#[tokio::test]
+async fn shrinking_to_the_target_counts_the_largest_host_gone() {
+    let to_target = ScalePolicy {
+        shrink_to_target: true,
+        ..POLICY
+    };
+    let members = [member("hosts-a"), member("hosts-b")];
+    // Two idle hosts of one kind: one goes, which by default it would not.
+    let idle = hosts(&[("hosts-a", live(64)), ("hosts-b", live(64))]);
+    let seen = Boots::default().count(2, &members, &idle, BOOTING, &to_target);
+    assert_eq!(seen.most_memory_mib, 64 * GIB, "{seen:?}");
+    assert_eq!(POLICY.decide(&seen), ScaleDecision::Hold);
+    assert_eq!(to_target.decide(&seen), ScaleDecision::Shrink);
+    // An idle old host of 48 GiB beside a new one of 16 with 4 free.
+    let rolling = ScalePolicy {
+        host_memory_mib: 16 * GIB,
+        ..to_target
+    };
+    let old = GroupHost {
+        memory_mib: 48 * GIB,
+        ..live(48)
+    };
+    let new = GroupHost {
+        memory_mib: 16 * GIB,
+        ..live(4)
+    };
+    let mixed = hosts(&[("hosts-a", old), ("hosts-b", new)]);
+    let seen = Boots::default().count(2, &members, &mixed, BOOTING, &rolling);
+    assert_eq!(rolling.decide(&seen), ScaleDecision::Hold, "{seen:?}");
+    // Drained, the old host would leave a group that grows at once.
+    let draining = hosts(&[
+        (
+            "hosts-a",
+            GroupHost {
+                draining: true,
+                ..old
+            },
+        ),
+        ("hosts-b", new),
+    ]);
+    let seen = Boots::default().count(2, &members, &draining, BOOTING, &rolling);
+    assert!(
+        matches!(rolling.decide(&seen), ScaleDecision::Grow { .. }),
+        "{seen:?}"
+    );
+}
+
 #[tokio::test]
 async fn a_registered_host_the_listing_does_not_name_takes_one_place() {
     // One place asked for, nothing listed yet, and its host registered.
