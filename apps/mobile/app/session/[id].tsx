@@ -66,7 +66,7 @@ import {
   useOutsideCallPreferences,
 } from "@/call-preferences";
 import { copyText } from "@/clipboard";
-import { markSessionInboxRead, useSessionRepliesMute } from "@/notifications";
+import { markSessionInboxRead, noteChatShown, useSessionRepliesMute } from "@/notifications";
 import { useSessionComputeLabel } from "@/compute-label";
 import { useWorkspaceModelCatalog } from "@/model-catalog";
 import { readPendingPrompt, forgetPendingPrompt } from "@/pending-prompt";
@@ -284,6 +284,20 @@ function LiveSession(props: {
   });
   // Send, Steer and answers to the agent wait for the person's AI provider permission.
   const controller = useAiConsentGatedSession(native);
+  // Reply and failure notices for this chat are read once it shows their answer.
+  const shownThrough = useMemo(
+    () =>
+      native.events.reduce(
+        (newest, event) =>
+          event.sessionId === props.sessionId ? Math.max(newest, event.sequence) : newest,
+        0,
+      ),
+    [native.events, props.sessionId],
+  );
+  useEffect(() => {
+    if (shownThrough > 0) noteChatShown(props.sessionId, shownThrough);
+  }, [props.sessionId, shownThrough]);
+  useEffect(() => () => noteChatShown(props.sessionId, null), [props.sessionId]);
   const session = controller.session.session;
   // The lists underneath follow this chat's row while it is open, so going back
   // shows them already in order rather than reordering under the next tap.

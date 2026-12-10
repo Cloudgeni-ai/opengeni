@@ -39,12 +39,18 @@ mock.module("@/push-registration", () => ({
 
 const { notifyUnsentMessage, pushPresentation } = await import("./notifications");
 
-test("a push for the chat on screen is quiet; only one that chat reads leaves the list", () => {
-  const shown = (rule: PushData["rule"], onScreen: string | null, active: boolean) => {
+test("a push for the chat on screen is quiet; only one that chat shows leaves the list", () => {
+  const shown = (
+    rule: PushData["rule"],
+    onScreen: string | null,
+    active: boolean,
+    shownThrough: number | null = 10,
+  ) => {
     const { shouldShowBanner, shouldShowList } = pushPresentation(
-      { sessionId: "s", rule },
+      { sessionId: "s", rule, sequence: 10 },
       onScreen,
       active,
+      shownThrough,
     );
     return [shouldShowBanner, shouldShowList];
   };
@@ -58,6 +64,14 @@ test("a push for the chat on screen is quiet; only one that chat reads leaves th
   expect(shown("agent", "s", true)).toEqual([false, true]);
   // Not in front: nobody is looking at the chat, so it stays listed.
   expect(shown("reply_ready", "s", false)).toEqual([false, true]);
+  // The chat is still loading, failed to load, or has not reached the
+  // answer yet: the reply stays listed.
+  expect(shown("reply_ready", "s", true, null)).toEqual([false, true]);
+  expect(shown("reply_ready", "s", true, 9)).toEqual([false, true]);
+  // A message this phone could not send shows in the chat from the device.
+  expect(pushPresentation({ sessionId: "s", unsent: true }, "s", true, null).shouldShowList).toBe(
+    false,
+  );
 });
 
 test("a message not sent is named after its chat", async () => {
