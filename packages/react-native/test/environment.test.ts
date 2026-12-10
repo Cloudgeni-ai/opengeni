@@ -123,6 +123,59 @@ describe("installOpenGeniReactNativeEnvironment", () => {
     expect(listeners.size).toBe(0);
   });
 
+  test("a host window with its own event target still gets the app's and the system's events", () => {
+    // Found on an Android emulator: Expo's runtime gives the global window
+    // an event target, so listeners went there while the shim dispatched
+    // pageshow, online and offline on its own, and nothing heard them.
+    const listeners = new Set<(online: boolean) => void>();
+    const lifecycle = new Set<(state: AppState) => void>();
+    let state: AppState = "active";
+    const previousWindow = Reflect.get(globalThis, "window");
+    const host = new EventTarget();
+    Reflect.set(globalThis, "window", host);
+    const installed = installOpenGeniReactNativeEnvironment({
+      ...adapters(),
+      lifecycle: {
+        currentState: () => state,
+        subscribe: (listener) => {
+          lifecycle.add(listener);
+          return () => lifecycle.delete(listener);
+        },
+      },
+      network: {
+        subscribe: (listener) => {
+          listeners.add(listener);
+          return () => listeners.delete(listener);
+        },
+      },
+    });
+    const seen: string[] = [];
+    try {
+      const nativeWindow = Reflect.get(globalThis, "window") as Window;
+      const record = (event: Event) => void seen.push(event.type);
+      for (const type of ["online", "offline", "pageshow", "host-only"]) {
+        nativeWindow.addEventListener(type, record);
+      }
+      for (const listener of listeners) listener(false);
+      for (const listener of listeners) listener(true);
+      for (const next of ["background", "active"] as const) {
+        state = next;
+        for (const listener of lifecycle) listener(next);
+      }
+      // An event the host dispatches itself still arrives.
+      host.dispatchEvent(new Event("host-only"));
+      expect(seen).toEqual(["offline", "online", "pageshow", "host-only"]);
+
+      nativeWindow.removeEventListener("host-only", record);
+      host.dispatchEvent(new Event("host-only"));
+      expect(seen).toHaveLength(4);
+    } finally {
+      installed.cleanup();
+      if (previousWindow === undefined) Reflect.deleteProperty(globalThis, "window");
+      else Reflect.set(globalThis, "window", previousWindow);
+    }
+  });
+
   test("session storage lists the persistence adapter's keys", () => {
     const held = new Map([["opengeni.optimistic-sends.v1:a", "[]"]]);
     const base = adapters();

@@ -204,22 +204,33 @@ export function installOpenGeniReactNativeEnvironment(
   if (typeof Reflect.get(nativeWindow, "clearTimeout") !== "function") {
     Reflect.set(nativeWindow, "clearTimeout", globalThis.clearTimeout.bind(globalThis));
   }
-  if (typeof Reflect.get(nativeWindow, "addEventListener") !== "function") {
-    Reflect.set(
-      nativeWindow,
-      "addEventListener",
-      (type: string, listener: NativeEventListener | null, options?: NativeListenerOptions) =>
-        windowTarget.addEventListener(type, listener, options),
-    );
-  }
-  if (typeof Reflect.get(nativeWindow, "removeEventListener") !== "function") {
-    Reflect.set(
-      nativeWindow,
-      "removeEventListener",
-      (type: string, listener: NativeEventListener | null) =>
-        windowTarget.removeEventListener(type, listener),
-    );
-  }
+  // Listeners always join this window's own target, which carries the
+  // app's pageshow and the system's online and offline. A host window with an
+  // event target of its own (Expo's runtime has one) keeps getting them too,
+  // for the events it dispatches itself.
+  const hostWindow = isObject(existingWindow) ? existingWindow : globals;
+  const hostAddEventListener: unknown = Reflect.get(nativeWindow, "addEventListener");
+  const hostRemoveEventListener: unknown = Reflect.get(nativeWindow, "removeEventListener");
+  Reflect.set(
+    nativeWindow,
+    "addEventListener",
+    (type: string, listener: NativeEventListener | null, options?: NativeListenerOptions) => {
+      windowTarget.addEventListener(type, listener, options);
+      if (typeof hostAddEventListener === "function") {
+        Reflect.apply(hostAddEventListener, hostWindow, [type, listener, options]);
+      }
+    },
+  );
+  Reflect.set(
+    nativeWindow,
+    "removeEventListener",
+    (type: string, listener: NativeEventListener | null) => {
+      windowTarget.removeEventListener(type, listener);
+      if (typeof hostRemoveEventListener === "function") {
+        Reflect.apply(hostRemoveEventListener, hostWindow, [type, listener]);
+      }
+    },
+  );
   Reflect.set(globals, "window", nativeWindow);
   Reflect.set(globals, "sessionStorage", sessionStorage);
 

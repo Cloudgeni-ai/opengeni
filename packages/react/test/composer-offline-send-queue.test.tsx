@@ -70,13 +70,29 @@ function phoneServer() {
     readFailure: unreachableRead as () => Error,
     /** The next status check never gets an answer (caught by a connection change). */
     hangNextCheck: false,
+    /**
+     * Offline requests wait until the test fails them, as a phone's do: a
+     * try can still be under way when the connection comes back.
+     */
+    slowOffline: false,
+    failSlowRequest: null as (() => void) | null,
     attempts: [] as string[],
     accepted: [] as SessionEvent[],
+  };
+  const slowFailure = async () => {
+    await new Promise<void>((resolve) => {
+      state.failSlowRequest = resolve;
+    });
+    state.failSlowRequest = null;
   };
   const client = fakeClient({
     sendMessage: async (_workspaceId, _sessionId, request) => {
       const input = typeof request === "string" ? { text: request } : request;
       state.attempts.push(input.text);
+      if (!state.online && state.slowOffline) {
+        await slowFailure();
+        throw unreachableWrite();
+      }
       if (!state.online) throw unreachableWrite();
       if (state.refuse?.(input.text)) {
         throw new OpenGeniApiError(
@@ -97,6 +113,10 @@ function phoneServer() {
       return event as never;
     },
     listEvents: async () => {
+      if (!state.online && state.slowOffline) {
+        await slowFailure();
+        throw state.readFailure();
+      }
       if (!state.online) throw state.readFailure();
       if (state.hangNextCheck) {
         state.hangNextCheck = false;
@@ -315,6 +335,35 @@ describe("offline send queue", () => {
       expect(hook.result.current.optimisticMessages!.filter((m) => m.state !== "queued")).toEqual(
         [],
       );
+    } finally {
+      await hook.unmount();
+    }
+  });
+
+  test("a try that outlasts the connection's return goes again at once, not after a backoff", async () => {
+    // Found on an Android emulator: offline tries only fail at the request
+    // time limit, so the connection was often back while one was under way.
+    const server = phoneServer();
+    server.state.slowOffline = true;
+    const hook = await composer(server.client);
+    try {
+      await flush();
+      server.state.online = false;
+      await sendText(hook, "first");
+      // Several slow failed tries: the backoff has grown to its longest.
+      for (let attempt = 0; attempt < 4; attempt += 1) {
+        await flush(10);
+        await actRun(() => server.state.failSlowRequest?.());
+        await flush(10_000);
+      }
+      expect(server.state.failSlowRequest).not.toBeNull();
+
+      // Back while a try that started offline is still under way.
+      server.state.online = true;
+      await actRun(() => window.dispatchEvent(new Event("online")));
+      await actRun(() => server.state.failSlowRequest?.());
+      await flush(500);
+      expect(server.state.accepted.map((event) => event.payload)).toEqual([{ text: "first" }]);
     } finally {
       await hook.unmount();
     }

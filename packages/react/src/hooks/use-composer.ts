@@ -1189,6 +1189,8 @@ export function useComposer(
     new Map<string, { since: number; attempts: number; retryAt: number; offline: boolean }>(),
   );
   const serviceRetryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  /** When the device last said its connection is back (offline queue only). */
+  const connectionBackAtRef = useRef(0);
   const processOptimisticSendsRef = useRef<() => void>(() => undefined);
   const [serviceWaiting, setServiceWaiting] = useState(false);
   // Bumped to re-run autosave once Opengeni answers again after an update.
@@ -2561,6 +2563,7 @@ export function useComposer(
     const ownedTargetKey = targetKey;
     const ownedGeneration = targetGeneration.current;
     optimisticProcessorBusyRef.current = true;
+    const attemptStartedAt = Date.now();
     if (operation.untried) {
       // Recorded before anything goes out: from here it may arrive.
       replaceOptimisticSends((current) =>
@@ -2596,10 +2599,15 @@ export function useComposer(
         const offline = offlineSendQueueRef.current && isUnreachableFailure(cause);
         if (!offline && !isCalmServiceFailure(cause, since, now)) return false;
         const attempts = (previous?.attempts ?? 0) + 1;
-        const delayMs = Math.round(
-          Math.min(SERVICE_SEND_RETRY_MAX_DELAY_MS, 1_000 * 2 ** (attempts - 1)) *
-            (0.8 + Math.random() * 0.4),
-        );
+        // A try that started offline can outlast the connection's return; it
+        // goes again at once instead of waiting out a backoff.
+        const delayMs =
+          offline && connectionBackAtRef.current >= attemptStartedAt
+            ? 0
+            : Math.round(
+                Math.min(SERVICE_SEND_RETRY_MAX_DELAY_MS, 1_000 * 2 ** (attempts - 1)) *
+                  (0.8 + Math.random() * 0.4),
+              );
         serviceWaitRef.current.set(operation.clientEventId, {
           since,
           attempts,
@@ -3060,7 +3068,8 @@ export function useComposer(
   // front, instead of waiting out its backoff.
   useEffect(() => {
     if (!offlineSendQueue) return;
-    const nudge = () => {
+    const nudge = (event: Event) => {
+      if (event.type === "online") connectionBackAtRef.current = Date.now();
       if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
       // A send restored before the chat's draft loaded waits for that draft,
       // so a read that failed offline is tried again now.
