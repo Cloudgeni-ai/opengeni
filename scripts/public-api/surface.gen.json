@@ -46329,6 +46329,8 @@
       "meetingHereStatus": "value",
       "MeetingHereStatus": "type",
       "meetingImageCaption": "value",
+      "meetingInterrupted": "value",
+      "meetingNeverArrived": "value",
       "meetingPhase": "value",
       "MeetingPhase": "type",
       "meetingStatusLabel": "value",
