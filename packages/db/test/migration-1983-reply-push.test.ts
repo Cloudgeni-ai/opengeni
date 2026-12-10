@@ -27,7 +27,7 @@ import { provisionRoles } from "../src/provision-roles";
 import { OWNER_TRIGGER_GUARD_PREFIX } from "../src/runtime-posture";
 import { withSessionActivityRlsContext } from "../src/database";
 
-const MIGRATION = "1982_reply_push_waits_for_reading.sql";
+const MIGRATION = "1983_reply_push_waits_for_reading.sql";
 const requireRealDatabase = process.env.OPENGENI_REQUIRE_REAL_DB === "1";
 
 setDefaultTimeout(60_000);
@@ -87,10 +87,10 @@ async function person(label: string) {
       ${binding.id}, ${binding.revision}
     )`;
   const access = await bootstrapWorkspace(db(), {
-    accountExternalSource: "migration-1982",
+    accountExternalSource: "migration-1983",
     accountExternalId: `account:${label}:${crypto.randomUUID()}`,
     accountName: `Reply ${label}`,
-    workspaceExternalSource: "migration-1982",
+    workspaceExternalSource: "migration-1983",
     workspaceExternalId: `workspace:${label}:${crypto.randomUUID()}`,
     workspaceName: `Reply ${label}`,
     subjectId,
@@ -169,7 +169,7 @@ async function pushes(owner: Person) {
   ];
 }
 
-describe("1982 a reply push opens the answer and waits for a reader", () => {
+describe("1983 a reply push opens the answer and waits for a reader", () => {
   test("is a rolling migration that replaces functions in place", async () => {
     if (!client) return;
     const source = await Bun.file(new URL(`../drizzle/${MIGRATION}`, import.meta.url)).text();

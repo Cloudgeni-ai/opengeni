@@ -264,7 +264,7 @@ describe("1289 a quiet run leaves no trace for the person", () => {
     expect(await unreadFrontier(owner)).toBe(completed.sequence);
     const all = await pushes(owner);
     // One finished run, one notification, carrying the chat's answer and,
-    // since 1982, opening the chat at that answer.
+    // since 1983, opening the chat at that answer.
     expect(all).toHaveLength(1);
     expect(all[0]).toMatchObject({
       rule: "reply_ready",
