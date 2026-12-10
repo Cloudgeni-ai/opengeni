@@ -27,6 +27,8 @@ import {
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
 import { testSettings } from "@opengeni/testing/settings";
 import { Hono } from "hono";
+import { HTTPException } from "hono/http-exception";
+import { ApiHttpError } from "../src/http/api-error";
 import { registerWorkspaceIntegrationRoutes } from "../src/routes/workspace-integrations";
 import { drainWorkspaceWebhookDeliveries } from "../src/workspace-webhook-dispatch";
 
@@ -76,6 +78,27 @@ beforeAll(async () => {
   });
   sessionId = session.id;
   app = new Hono();
+  // The production error envelope's shape for `ApiHttpError` (app.ts), so
+  // a refusal's `details.code` reaches the test as it reaches clients.
+  app.onError((error, c) => {
+    if (error instanceof ApiHttpError) {
+      return c.json(
+        {
+          error: {
+            status: error.status,
+            code: error.code,
+            message: error.message,
+            ...(error.details ? { details: error.details } : {}),
+          },
+        },
+        error.status,
+      );
+    }
+    if (error instanceof HTTPException) return error.getResponse();
+    // Hono's default for anything else.
+    console.error(error);
+    return c.text("Internal Server Error", 500);
+  });
   registerWorkspaceIntegrationRoutes(app, { db: client.db, settings } as ApiRouteDeps);
   awsRoleApp = new Hono();
   registerWorkspaceIntegrationRoutes(awsRoleApp, {
@@ -402,6 +425,84 @@ describe("workspace integration routes", () => {
         .roleArn,
     ).toBe(roleArn);
 
+    // A save that leaves out `enabled` (or an AWS role's lifetime) keeps what
+    // is saved: a form opened before someone paused it does not resume it.
+    await call("PUT", "/cloud-identities/azure", { tenantId, clientId: CLIENT_ID, enabled: false });
+    const edited = (await (
+      await call("PUT", "/cloud-identities/azure", {
+        tenantId,
+        clientId: CLIENT_ID,
+        subscriptionId: "22222222-2222-4222-8222-222222222222",
+      })
+    ).json()) as Record<string, any>;
+    expect(edited.azure).toMatchObject({ enabled: false });
+    await call("PUT", "/cloud-identities/aws", {
+      roleArn,
+      federation: "web_identity",
+      durationSeconds: 7200,
+      enabled: false,
+    });
+    const awsEdited = (await (
+      await call("PUT", "/cloud-identities/aws", {
+        roleArn,
+        region: "eu-north-1",
+        federation: "web_identity",
+      })
+    ).json()) as Record<string, any>;
+    expect(awsEdited.aws).toMatchObject({ durationSeconds: 7200, enabled: false });
+    const resumed = (await (
+      await call("PUT", "/cloud-identities/azure", { tenantId, clientId: CLIENT_ID, enabled: true })
+    ).json()) as Record<string, any>;
+    expect(resumed.azure).toMatchObject({ enabled: true });
+
+    // With expectedUpdatedAt a write applies only to that version, and never
+    // creates an identity: Resume cannot undo another admin's change.
+    const stale = edited.azure.updatedAt as string;
+    const conflict = await call("PUT", "/cloud-identities/azure", {
+      tenantId,
+      clientId: CLIENT_ID,
+      enabled: false,
+      expectedUpdatedAt: stale,
+    });
+    expect(conflict.status).toBe(409);
+    // A machine-readable reason, apart from other 409s (the issuer key).
+    expect(
+      ((await conflict.json()) as { error: { details?: { code?: string } } }).error.details?.code,
+    ).toBe("cloud_identity_changed");
+    const unchanged = (await (await call("GET", "/cloud-identities")).json()) as Record<
+      string,
+      any
+    >;
+    expect(unchanged.azure).toMatchObject({ enabled: true });
+    const current = unchanged.azure.updatedAt as string;
+    const paused = await call("PUT", "/cloud-identities/azure", {
+      tenantId,
+      clientId: CLIENT_ID,
+      enabled: false,
+      expectedUpdatedAt: current,
+    });
+    expect(paused.status).toBe(200);
+    expect(((await paused.json()) as Record<string, any>).azure).toMatchObject({ enabled: false });
+    const awsNow = (await (await call("GET", "/cloud-identities")).json()) as Record<string, any>;
+    expect(
+      (
+        await call("PUT", "/cloud-identities/aws", {
+          roleArn,
+          federation: "web_identity",
+          enabled: true,
+          expectedUpdatedAt: awsNow.aws.updatedAt,
+        })
+      ).status,
+    ).toBe(200);
+    expect(
+      (
+        await call("PUT", "/cloud-identities/gcp", {
+          workloadIdentityProvider: provider,
+          expectedUpdatedAt: current,
+        })
+      ).status,
+    ).toBe(409);
+
     // Values that would change a URL or are not identifiers are refused.
     for (const [cloud, body] of [
       ["azure", { tenantId: "evil.example/../x", clientId: CLIENT_ID }],
@@ -427,9 +528,77 @@ describe("workspace integration routes", () => {
         .status,
     ).toBe(403);
 
+    // A removal with expectedUpdatedAt removes only that version: a stale
+    // page never removes the identity that replaced it.
+    const beforeRemove = (await (await call("GET", "/cloud-identities")).json()) as Record<
+      string,
+      any
+    >;
+    for (const cloud of ["aws", "azure"] as const) {
+      expect(
+        (await call("DELETE", `/cloud-identities/${cloud}`, { expectedUpdatedAt: stale })).status,
+      ).toBe(409);
+    }
+    expect((await call("DELETE", "/cloud-identities/azure", { unknown: true })).status).toBe(400);
+    const stillThere = (await (await call("GET", "/cloud-identities")).json()) as Record<
+      string,
+      any
+    >;
+    expect(stillThere.azure).not.toBeNull();
+    expect(stillThere.aws).not.toBeNull();
+    expect(
+      (
+        await call("DELETE", "/cloud-identities/azure", {
+          expectedUpdatedAt: beforeRemove.azure.updatedAt,
+        })
+      ).status,
+    ).toBe(204);
+    // Once removed, the same version can't be removed again.
+    expect(
+      (
+        await call("DELETE", "/cloud-identities/azure", {
+          expectedUpdatedAt: beforeRemove.azure.updatedAt,
+        })
+      ).status,
+    ).toBe(409);
+
+    // expectedUpdatedAt null creates only: a setup form never replaces an
+    // identity another admin set up meanwhile.
+    expect(
+      (
+        await call("PUT", "/cloud-identities/aws", {
+          roleArn: "arn:aws:iam::111122223333:role/other",
+          federation: "web_identity",
+          expectedUpdatedAt: null,
+        })
+      ).status,
+    ).toBe(409);
+    expect(
+      (
+        await call("PUT", "/cloud-identities/gcp", {
+          workloadIdentityProvider: provider,
+          expectedUpdatedAt: null,
+        })
+      ).status,
+    ).toBe(409);
+    const notReplaced = (await (await call("GET", "/cloud-identities")).json()) as Record<
+      string,
+      any
+    >;
+    expect(notReplaced.aws.roleArn).toBe(roleArn);
+
     for (const cloud of ["aws", "azure", "gcp"]) {
       expect((await call("DELETE", `/cloud-identities/${cloud}`)).status).toBe(204);
     }
+    const created = await call("PUT", "/cloud-identities/gcp", {
+      workloadIdentityProvider: provider,
+      expectedUpdatedAt: null,
+    });
+    expect(created.status).toBe(200);
+    expect(((await created.json()) as Record<string, any>).gcp).toMatchObject({
+      workloadIdentityProvider: provider,
+    });
+    expect((await call("DELETE", "/cloud-identities/gcp")).status).toBe(204);
     expect((await call("POST", "/cloud-identities/gcp/verify")).status).toBe(404);
     expect(await (await call("GET", "/cloud-identities")).json()).toMatchObject({
       aws: null,

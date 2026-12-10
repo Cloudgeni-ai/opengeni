@@ -46,7 +46,7 @@ describe("the control worker's speaker models cache", () => {
     const cache = values.worker.control.speakerModelsCache;
     expect(pod.volumes).toContainEqual({
       name: "speaker-models-cache",
-      emptyDir: { sizeLimit: "1Gi" },
+      emptyDir: { sizeLimit: "2Gi" },
     });
     expect(container.volumeMounts).toContainEqual({
       name: "speaker-models-cache",
@@ -58,7 +58,7 @@ describe("the control worker's speaker models cache", () => {
     });
     // Only the cache's request is added; every other resource stays the default.
     expect(container.resources).toEqual({
-      requests: { ...values.worker.control.resources.requests, "ephemeral-storage": "1Gi" },
+      requests: { ...values.worker.control.resources.requests, "ephemeral-storage": "2Gi" },
       limits: values.worker.control.resources.limits,
     });
     // The image's own cache directory, so a worker outside the chart uses the same path.
@@ -80,14 +80,14 @@ describe("the control worker's speaker models cache", () => {
         "--set",
         "worker.control.resources.requests.ephemeral-storage=3Gi",
         "--set",
-        "worker.control.speakerModelsCache.sizeLimit=2Gi",
+        "worker.control.speakerModelsCache.sizeLimit=4Gi",
       ]),
       "fixture-opengeni-worker-control",
     );
     expect(own.containers[0].resources.requests["ephemeral-storage"]).toBe("3Gi");
     expect(own.volumes).toContainEqual({
       name: "speaker-models-cache",
-      emptyDir: { sizeLimit: "2Gi" },
+      emptyDir: { sizeLimit: "4Gi" },
     });
 
     // An operator's own limit alone: no request above it, which Kubernetes refuses.
@@ -106,7 +106,7 @@ describe("the control worker's speaker models cache", () => {
     expect(single.containers[0].resources).toBeUndefined();
     expect(single.volumes).toContainEqual({
       name: "speaker-models-cache",
-      emptyDir: { sizeLimit: "1Gi" },
+      emptyDir: { sizeLimit: "2Gi" },
     });
 
     const off = deployment(
