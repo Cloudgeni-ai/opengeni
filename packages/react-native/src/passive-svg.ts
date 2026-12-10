@@ -7,7 +7,11 @@
  * when it references nothing outside itself.
  */
 
-const MAX_SVG_CHARS = 256 * 1024;
+/**
+ * The largest logo the API stores (MAX_LOGO_BYTES in @opengeni/capabilities);
+ * an SVG has no more characters than bytes.
+ */
+const MAX_SVG_CHARS = 512 * 1024;
 /** The largest logo the API stores (MAX_LOGO_BYTES in @opengeni/capabilities). */
 const MAX_RASTER_BYTES = 512 * 1024;
 const LOGO_TIMEOUT_MS = 10_000;

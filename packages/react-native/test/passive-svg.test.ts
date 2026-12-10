@@ -6,6 +6,10 @@ const svg = (inner: string, attributes = "") =>
 
 describe("passive SVG", () => {
   test("a logo that references only itself is drawn as checked", () => {
+    // A stored catalog logo may be up to 512 KiB.
+    const large = svg(`<path d="${"M0 0h1v1z".repeat(37 * 1024)}"/>`);
+    expect(large.length).toBeGreaterThan(330 * 1024);
+    expect(passiveSvg(large)).toBe(large);
     const logo = [
       '<?xml version="1.0" encoding="utf-8"?>',
       "<!-- Generator: Adobe Illustrator -->",
@@ -43,7 +47,7 @@ describe("passive SVG", () => {
       svg("<foreignObject><img src='https://tracker.example/p.png'/></foreignObject>"),
       `<svg><image a='q' href="data:image/png;base64,AAAA href="http://e.x/a.png"/></svg>`,
       "<html><body>not a logo</body></html>",
-      svg("x".repeat(300 * 1024)),
+      svg("x".repeat(600 * 1024)),
     ])
       expect(passiveSvg(active)).toBeNull();
   });
