@@ -4164,7 +4164,7 @@ pool keeps its own fixed settings.
 - `0` turns either timer off; use it rather than a very large number. Values
   above 2,147,483 s (about 24.8 days, the longest timer the runtime can arm)
   are rejected.
-- `OPENGENI_WORKER_DATABASE_WARM_CONNECTIONS` (default 4 on the turn worker,
+- `OPENGENI_WORKER_DATABASE_WARM_CONNECTIONS` (default 8 on the turn worker,
   0 on the control worker) keeps at least that many worker connections open
   between turns by pinging idle ones before the idle timeout. It is a floor,
   not extra connections: connections in use count toward it, so each worker
@@ -4174,6 +4174,15 @@ pool keeps its own fixed settings.
   statement against a cold catalog cache, which made a session read about ten
   times slower (61 ms instead of 5 ms locally) and turns usually arrive less
   often than the idle timeout. The lifetime still recycles these connections.
+  The default is the number of connections one turn's claim uses at once:
+  after the claim commits, its reads start together on seven connections, and
+  a Codex subscription turn's entitlement read takes an eighth. A read that
+  finds no idle connection waits for a new one before its first statement (TLS
+  and login, 50 to 100 ms in production), and with a floor of 4 the reads that
+  waited included the one the turn's `turn.started` depends on. Each turn
+  worker therefore holds 8 idle backends between turns instead of 4; count
+  their memory as above. A lower value saves that memory and gives the wait
+  back.
   `opengeni_database_pool_connections_opened_total`,
   `opengeni_database_pool_connection_open_seconds` and
   `opengeni_database_pool_transaction_admission_seconds` show how often the
