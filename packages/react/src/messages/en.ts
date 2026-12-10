@@ -3281,6 +3281,8 @@ export const englishMessages = {
     "Transcribing took too long and was stopped. Try again, or try another model.",
   "meetings.recordings.errorWorkerStopped":
     "The server kept stopping while it transcribed this meeting, most likely for lack of memory. Try again later, or ask whoever runs this server.",
+  "meetings.recordings.errorSpeakerModelsUnavailable":
+    "The server couldn't download the models that tell speakers apart. Try again later, or ask whoever runs this server.",
   "meetings.recordings.errorSuperseded": "Replaced by a newer transcript before it finished.",
   "meetings.recordings.errorUnknown":
     "Something went wrong while transcribing. Try again, or pick another model.",
@@ -4727,6 +4729,8 @@ export const englishMessages = {
   "realtime.realtimeControl.voiceModel": "Voice model",
   "realtime.realtimeControl.voiceModelLabel": "Voice model: {label}",
   "realtime.realtimeControl.voiceModelUnavailable": "Voice model unavailable",
+  "realtime.realtimeControl.voiceReady": "Voice ready",
+  "realtime.realtimeControl.voiceSettings": "Voice settings",
   "realtime.realtimeControl.voiceUnavailable": "Voice unavailable",
   "realtime.realtimeControl.yourGateway": "Your Gateway",
   "realtime.realtimeControl.yourElevenlabs": "Your ElevenLabs",

@@ -5,7 +5,7 @@
  * turn on or off) and the model with who pays for it. The textarea takes the
  * enclosing Field's label, hint and error.
  */
-import { useId, useMemo, type ReactNode } from "react";
+import { useEffect, useId, useMemo, useRef, type ReactNode } from "react";
 import {
   BookOpenIcon,
   ChevronDownIcon,
@@ -314,6 +314,8 @@ export interface ComposerFieldProps {
   existingChat: boolean;
   /** A materialized reusable chat also owns its execution settings. */
   inheritsChatSettings: boolean;
+  /** Runs as the workspace: nobody's own Sandbox Environments. */
+  workspaceRun?: boolean | undefined;
 }
 
 export function ComposerField({
@@ -327,6 +329,7 @@ export function ComposerField({
   modelsError,
   existingChat,
   inheritsChatSettings,
+  workspaceRun,
 }: ComposerFieldProps) {
   const context = useAppContext();
   const { simplified } = useSimplifiedInterface();
@@ -367,7 +370,26 @@ export function ComposerField({
     update({ resources: draft.resources.filter((candidate) => candidate !== resource) });
 
   /* ----- environment */
-  const liveRigs = rigs.rigs.filter((rig) => rig.status === "active");
+  const liveRigs = rigs.rigs.filter(
+    (rig) => rig.status === "active" && !(workspaceRun && rig.scope === "user"),
+  );
+  // A personal Sandbox Environment can't come along to The workspace.
+  const personalRigSelected =
+    workspaceRun === true &&
+    Boolean(draft.rigId) &&
+    rigs.rigs.some((rig) => rig.id === draft.rigId && rig.scope === "user");
+  // Kept so going back to You restores it, as the audience is.
+  const clearedPersonalRig = useRef<string | null>(null);
+  useEffect(() => {
+    if (personalRigSelected) {
+      clearedPersonalRig.current = draft.rigId ?? null;
+      update({ rigId: null });
+    } else if (!workspaceRun && clearedPersonalRig.current) {
+      const restored = clearedPersonalRig.current;
+      clearedPersonalRig.current = null;
+      if (!draft.rigId) update({ rigId: restored });
+    }
+  }, [personalRigSelected, workspaceRun, draft.rigId, update]);
   const selectedRigKnown = liveRigs.some((rig) => rig.id === draft.rigId);
   const rigOptions: SelectOption[] = [
     ...liveRigs.map((rig) => ({

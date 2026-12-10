@@ -1,5 +1,8 @@
 import { NativeMenu, type MenuAction } from "@/native-menu";
-import { defaultRepositoryMountPath, normalizeRepositoryTransportUri } from "@opengeni/contracts";
+import {
+  defaultRepositoryMountPath,
+  normalizeRepositoryTransportUri,
+} from "@opengeni/contracts/repository-paths";
 import type {
   Channel,
   GitHubRepository,

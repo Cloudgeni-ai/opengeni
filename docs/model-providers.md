@@ -670,9 +670,32 @@ administrator sets its price with the price button on its row or
 with `{ expectedVersion, listPrice }`. Each model reports its `listPrice` and
 `listPriceKnown`.
 
-A base model's rate is the model's catalogue list rate. Azure's regional and
-data-zone deployments can cost more than that, so their estimate can be low;
-enter the deployment's own rate when that matters.
+A base model's rate is the model's catalogue list rate, which is Azure's
+Global Standard rate. An Azure deployment priced from a base model can also
+name its **deployment type** (`"azureDeployment"`: `global`, `data_zone_us`,
+`data_zone_eu` or `regional`, the Deployment type field in the price dialog),
+and is then priced at Azure's rate for that type: Data Zone Standard is +10%
+in the US data zone, and in the EU data zone +20% for the GPT-6 family (GPT-5.6
+and the embedding models: +10%), per `reviewedAzureDataZonePriceBps`,
+reviewed against the Azure Retail Prices API. A deployment that names no type
+is priced as Global Standard, the type Azure creates by default. Azure
+publishes no Regional Standard rate for these models, so a base-model price
+can't name `regional` (or a data zone without a reviewed rate); enter the
+deployment's own rate instead. Only Azure OpenAI models accept a deployment
+type.
+
+The same rule prices Azure usage everywhere else. A built-in model on an
+Azure OpenAI route, or a registry Azure model priced from a catalogue model,
+takes its deployment type from its residency declaration
+(`OPENGENI_BUILTIN_MODEL_RESIDENCY_JSON` or the provider's `residency`, see
+[EU-only inference](eu-only-inference.md)); with none it is priced as Global
+Standard. Credit debits, usage events, list-cost estimates, task limits,
+allowances and title pricing all use this served price. A route declared
+`azure_regional`, or a data zone without a reviewed rate, has no catalogue
+price: a credit-charging model there needs an explicit
+`OPENGENI_MODEL_PRICING_JSON` rate, and startup says so. Explicit operator
+and administrator rates are the deployment's own price and are never scaled.
+Usage already recorded keeps the cost it was recorded with.
 
 A workspace's own model key works the same way: a new OpenAI or Azure OpenAI
 key takes the base model the provider reports when it is connected (an

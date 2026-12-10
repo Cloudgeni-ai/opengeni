@@ -163,6 +163,7 @@ async fn respond(
         ),
         request @ Request::HandOff { .. } => done(hand_off(handle, request).await),
         Request::Restart { id } => done(handle.restart(id).await),
+        Request::GrowDisk { id, disk_mib } => done(handle.grow_disk(id, disk_mib).await),
         Request::Remove { id, generation } => done(handle.remove(id, generation).await),
         Request::Touch {
             id,

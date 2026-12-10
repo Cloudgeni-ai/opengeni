@@ -70,6 +70,7 @@ import {
   normalizeConnectedMachineWorkspaceRoot,
 } from "@opengeni/runtime/sandbox";
 import type { AutomaticAgentUpdater } from "./agent-update";
+import type { ComputeDiskGrowth } from "./compute-disk-growth";
 import {
   AgentEvent,
   AgentUpdateStage,
@@ -566,6 +567,7 @@ export async function handleAgentEventPayload(
   agentUpdates?: AutomaticAgentUpdater | null,
   completionLocator?: ConnectedCommandCompletionLocator,
   wakeSessionWorkflow?: SessionWorkflowClient["wakeSessionWorkflow"],
+  diskGrowth?: ComputeDiskGrowth | null,
 ): Promise<void> {
   const ids = parseAgentEventSubject(subject);
   if (!ids) {
@@ -796,6 +798,18 @@ export async function handleAgentEventPayload(
   // agent from before compute self-update refuses with a non-retryable
   // `update_unsupported`, asked once per promoted version.
   agentUpdates?.consider(enrollment);
+  // A compute sandbox short of disk has it grown where it runs (compute ADR
+  // 49); the ask never blocks ingestion and is debounced per sandbox.
+  if (enrollment.kind === "sandbox" && diskGrowth) {
+    try {
+      diskGrowth.consider(enrollment, heartbeat);
+    } catch (error) {
+      observability?.warn?.("Failed to consider growing a compute sandbox's disk", {
+        subject,
+        error: errorMessage(error),
+      });
+    }
+  }
   if (heartbeat.attachedBrowserInventory) {
     try {
       await ingestAttachedBrowserInventory(db, {
@@ -873,6 +887,8 @@ export function startMetricsIngestion(deps: {
   bus: EventBus;
   observability?: Observability;
   agentUpdates?: AutomaticAgentUpdater | null;
+  /** Grows a compute sandbox's disk when its heartbeats say it is short. */
+  diskGrowth?: ComputeDiskGrowth | null;
   /** Wakes a session waiting on a command this ingestion settles. */
   wakeSessionWorkflow?: SessionWorkflowClient["wakeSessionWorkflow"];
 }): (() => void) & { whenIdle: () => Promise<void> } {
@@ -888,6 +904,7 @@ export function startMetricsIngestion(deps: {
         deps.agentUpdates,
         completionLocator,
         deps.wakeSessionWorkflow,
+        deps.diskGrowth,
       ),
     {
       onHeartbeatCoalesced: () =>

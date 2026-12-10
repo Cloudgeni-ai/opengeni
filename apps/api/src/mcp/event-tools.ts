@@ -48,7 +48,7 @@ import {
 import { HTTPException } from "hono/http-exception";
 import * as z4 from "zod/v4";
 import { githubAppWebhookPort } from "../github-access";
-import { ToolArgumentError } from "./tool-argument-error";
+import { ToolArgumentError } from "./tool-refusal";
 
 type JsonResult = (value: unknown) => { content: Array<{ type: "text"; text: string }> };
 

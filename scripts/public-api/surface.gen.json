@@ -17064,6 +17064,7 @@
         "$.publicSkillSources": "boolean?",
         "$.remoteImageFetch": "boolean?",
         "$.sandboxFiles": "boolean?",
+        "$.scheduledTaskRunAsWorkspace": "const?=[\"true\"]",
         "$.serverVersion": "string?",
         "$.sessionArchive": "object?",
         "$.sessionArchive.enabled": "const!=[\"true\"]",
@@ -18321,6 +18322,14 @@
         "$.label": "string!"
       }
     },
+    "ConnectedModelAzureDeployment": {
+      "io": [
+        "input"
+      ],
+      "shape": {
+        "$": "enum=[\"\\\"data_zone_eu\\\"\",\"\\\"data_zone_us\\\"\",\"\\\"global\\\"\",\"\\\"regional\\\"\"]"
+      }
+    },
     "ConnectedModelListPrice": {
       "io": [
         "input",
@@ -18329,6 +18338,7 @@
       "shape": {
         "$": "union=[\"basis=custom\",\"basis=model\"]",
         "$|basis=model": "object",
+        "$|basis=model.azureDeployment": "ref(ConnectedModelAzureDeployment)?",
         "$|basis=model.basis": "const!=[\"\\\"model\\\"\"]",
         "$|basis=model.modelId": "string!",
         "$|basis=custom": "object",
@@ -19244,6 +19254,7 @@
         "$.appShot": "ref(AppShotCapture)?",
         "$.contentType": "string!",
         "$.filename": "string!",
+        "$.pastedText": "ref(PastedTextInfo)?",
         "$.scope": "ref(ConnectionOwnership)?",
         "$.sha256": "string?",
         "$.sizeBytes": "integer!"
@@ -19693,6 +19704,7 @@
         "$|1.pinnedAccounts[]": "ref(McpConnectionAccountSelection)",
         "$|1.pinnedAccountsRequired": "boolean?",
         "$|1.rigId": "string? null",
+        "$|1.runAs": "ref(ScheduledTaskRunAs)?",
         "$|1.runMode": "enum?=[\"\\\"existing_session\\\"\",\"\\\"new_session_per_run\\\"\",\"\\\"reusable_session\\\"\"]",
         "$|1.schedule": "ref(ScheduledTaskScheduleSpec)!",
         "$|1.status": "enum?=[\"\\\"active\\\"\",\"\\\"paused\\\"\"]",
@@ -19937,6 +19949,7 @@
         "$.name": "string!",
         "$.overlapPolicy": "enum?=[\"\\\"allow_concurrent\\\"\",\"\\\"buffer_one\\\"\",\"\\\"skip\\\"\",\"\\\"steer\\\"\"]",
         "$.prompt": "string!",
+        "$.runAs": "ref(ScheduledTaskRunAs)?",
         "$.runMode": "const?=[\"\\\"existing_session\\\"\"]",
         "$.schedule": "ref(ScheduledTaskScheduleSpec)!",
         "$.status": "enum?=[\"\\\"active\\\"\",\"\\\"paused\\\"\"]",
@@ -21246,6 +21259,7 @@
         "$.id": "string!",
         "$.objectKey": "string!",
         "$.ownerSubjectId": "string? null",
+        "$.pastedText": "ref(PastedTextInfo)?",
         "$.reachWorkspaceIds": "array? null",
         "$.reachWorkspaceIds[]": "string",
         "$.safeFilename": "string!",
@@ -28260,6 +28274,16 @@
         "$.userName": "string! null"
       }
     },
+    "PastedTextInfo": {
+      "io": [
+        "input",
+        "output"
+      ],
+      "shape": {
+        "$": "object",
+        "$.lines": "integer!"
+      }
+    },
     "Permission": {
       "io": [
         "input",
@@ -31537,6 +31561,14 @@
         "$.providerDomain": "string!",
         "$.reason": "ref(ToolAuthNeededReason)!",
         "$.serverId": "string!"
+      }
+    },
+    "ScheduledTaskRunAs": {
+      "io": [
+        "input"
+      ],
+      "shape": {
+        "$": "enum=[\"\\\"creator\\\"\",\"\\\"workspace\\\"\"]"
       }
     },
     "ScheduledTaskRunAwaitingHuman": {
@@ -40822,6 +40854,7 @@
       "ConfigureOrganizationRecoveryPolicyRequest": "type",
       "ConfirmBillingCardVerificationRequest": "type",
       "ConfirmExternalIdentityLinkRequest": "type",
+      "ConnectedModelAzureDeployment": "type",
       "ConnectedModelListPrice": "type",
       "ConnectedModelListPricing": "type",
       "ConnectionCredentialPlacement": "type",
@@ -41711,6 +41744,7 @@
       "parseToolDisplayMetadata": "value",
       "parseWorkspaceLiveEvent": "value",
       "PasskeySummary": "type",
+      "PastedTextInfo": "type",
       "Permission": "type",
       "PERSONAL_RESOURCE_SHARED_OUTPUT_WARNING": "value",
       "PERSONAL_RESOURCE_SHARED_OUTPUT_WARNING_VERSION": "value",
@@ -41934,6 +41968,7 @@
       "ScheduledTaskPolicyDrift": "type",
       "ScheduledTaskRun": "type",
       "ScheduledTaskRunAccessFailure": "type",
+      "ScheduledTaskRunAs": "type",
       "ScheduledTaskRunEventOccurrence": "type",
       "ScheduledTaskRunMode": "type",
       "ScheduledTaskRunStatus": "type",

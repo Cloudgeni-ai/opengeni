@@ -5,9 +5,9 @@ import {
   bootstrapWorkspace,
   createDb,
   createSession,
-  enqueueSessionTurn,
   type DbClient,
 } from "@opengeni/db";
+import { enqueueSessionTurnForTest } from "@opengeni/db/session-turn-fixtures";
 import { signDelegatedAccessToken, type AccessGrant } from "@opengeni/contracts";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
 import { MemoryEventBus } from "@opengeni/testing/fakes";
@@ -209,7 +209,7 @@ describe("follow-up policy inheritance", () => {
       latencyMode: "standard",
       sandboxBackend: "none",
     });
-    const turn = await enqueueSessionTurn(client.db, {
+    const turn = await enqueueSessionTurnForTest(client.db, {
       accountId: owner.accountId,
       workspaceId,
       metadata: {},

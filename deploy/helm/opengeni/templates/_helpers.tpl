@@ -582,12 +582,19 @@ Connected Machine control requests; nats-least-privilege marks one rendered
 after every client reached that point (the shared login dropped, xkey and
 signature enforcement on), so later upgrades keep it even mid-rollout.
 nats-component-users needs the component logins and nats-control-keys the
-callout xkey seed and the control signing key
-(opengeni.natsLeastPrivilegeMissingKeys), so pods rendered without a key are
-never counted as able to use it.
+callout xkey pair (opengeni.natsLeastPrivilegeMissingKeys), so pods rendered
+without a key are never counted as able to use it.
+nats-control-signing marks pods that hold the control signing key and so sign
+every control request, whatever selfhosted.controlSignatures says; signature
+enforcement waits for it (opengeni.controlSigningReady). Charts before it
+stamped nats-control-keys for the signing key only when controlSignatures was
+not false, so that mark proves no signing.
 */}}
 {{- define "opengeni.natsComponentUsersAnnotation" -}}
 {{- $missing := include "opengeni.natsLeastPrivilegeMissingKeys" . | fromJson -}}
+{{- if and .Values.selfhosted.enabled (not $missing.signing) }}
+opengeni.ai/nats-control-signing: "true"
+{{- end }}
 {{- if not $missing.components }}
 opengeni.ai/nats-component-users: "true"
 {{- if not $missing.control }}
@@ -602,6 +609,25 @@ opengeni.ai/nats-least-privilege: "true"
 {{/* "true" when components sign in to the chart's NATS as their own users: once the component logins exist. */}}
 {{- define "opengeni.natsComponentUsers" -}}
 {{- if and .Values.nats.enabled .Values.nats.authCallout.enabled (not (include "opengeni.natsLeastPrivilegeMissingKeys" . | fromJson).components) -}}true{{- end -}}
+{{- end -}}
+
+{{/*
+"true" when a live client Deployment's pod template annotations prove its pods
+run NATS least privilege with the keys it needs, so it never steps back.
+This chart stamps nats-least-privilege only beside nats-control-keys, once
+those keys exist. Charts before nats-control-keys stamped it without looking
+at the keys, and checked them only for the chart's own NATS, where the render
+failed without them. On NATS a deployment runs itself, such pods may have run
+without the control signing key, and so never signed. Their annotation proves
+nothing until a render of this chart rewrites it.
+Pass (dict "root" $ "annotations" <pod template annotations>).
+*/}}
+{{- define "opengeni.natsLeastPrivilegeAnnotated" -}}
+{{- $annotations := .annotations | default dict -}}
+{{- $values := .root.Values -}}
+{{- if eq (toString (index $annotations "opengeni.ai/nats-least-privilege")) "true" -}}
+{{- if or (eq (toString (index $annotations "opengeni.ai/nats-control-keys")) "true") (and $values.nats.enabled $values.nats.authCallout.enabled) -}}true{{- end -}}
+{{- end -}}
 {{- end -}}
 
 {{/*
@@ -675,10 +701,10 @@ running beside this one: a fresh install, or an upgrade where every live NATS
 client Deployment carries the component-users and control-keys annotations
 and has finished rolling out, with no pod of an older template left
 (terminating ones included), or a Deployment was already rendered in this
-state (nats-least-privilege), so it never turns back off. Every such API pod
-opens sealed auth-callout requests, every API and worker pod signs control
-requests, and no pod signs in with the shared login, so turning xkey and
-signature enforcement on and dropping the shared login are safe.
+state (opengeni.natsLeastPrivilegeAnnotated), so it never turns back off. Every such API pod
+opens sealed auth-callout requests and no pod signs in with the shared login,
+so turning xkey on and dropping the shared login are safe. Signature
+enforcement also waits for every pod to sign (opengeni.controlSigningReady).
 Never while a key it needs is missing (opengeni.natsLeastPrivilegeMissingKeys).
 */}}
 {{- define "opengeni.natsLeastPrivilegeRunning" -}}
@@ -697,7 +723,7 @@ Never while a key it needs is missing (opengeni.natsLeastPrivilegeMissingKeys).
 {{- $updated := int ($status.updatedReplicas | default 0) -}}
 {{- $unavailable := int ($status.unavailableReplicas | default 0) -}}
 {{- $rolledOut := not (or (lt $observed $generation) (ne $updated $pods) (gt $unavailable 0)) -}}
-{{- $on := eq (toString (index $annotations "opengeni.ai/nats-least-privilege")) "true" -}}
+{{- $on := eq (include "opengeni.natsLeastPrivilegeAnnotated" (dict "root" $ "annotations" $annotations)) "true" -}}
 {{- $users := eq (toString (index $annotations "opengeni.ai/nats-component-users")) "true" -}}
 {{- $keys := eq (toString (index $annotations "opengeni.ai/nats-control-keys")) "true" -}}
 {{- if $on -}}
@@ -743,14 +769,100 @@ Never while a key it needs is missing (opengeni.natsLeastPrivilegeMissingKeys).
 {{- end -}}
 {{- end -}}
 
-{{/* "true" when agents are handed the control verification key (selfhosted.controlSignatures). */}}
+{{/*
+"true" when agents are handed the control verification key
+(selfhosted.controlSignatures). auto: once NATS least privilege runs
+(opengeni.natsLeastPrivilegeRunning) and every pod signs
+(opengeni.controlSigningReady).
+*/}}
 {{- define "opengeni.controlSignaturesEnforced" -}}
 {{- $setting := toString .Values.selfhosted.controlSignatures -}}
 {{- if eq $setting "auto" -}}
-{{- include "opengeni.natsLeastPrivilegeRunning" . -}}
+{{- if and (eq (include "opengeni.natsLeastPrivilegeRunning" .) "true") (eq (include "opengeni.controlSigningReady" .) "true") -}}true{{- end -}}
 {{- else if eq $setting "true" -}}true
 {{- else if ne $setting "false" -}}
 {{- fail (printf "selfhosted.controlSignatures must be auto, true or false (got %s)" $setting) -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
+"true" when the live release's agents enforce signed control requests: its
+ConfigMap says so. "" on a fresh install and in offline renders. The only
+ConfigMap lookup of the NATS checks, so chart tests can substitute it.
+*/}}
+{{- define "opengeni.liveControlSignaturesEnforced" -}}
+{{- $live := lookup "v1" "ConfigMap" .Release.Namespace (printf "%s-config" (include "opengeni.fullname" .)) -}}
+{{- if eq (toString (index (($live | default dict).data | default dict) "OPENGENI_SELFHOSTED_CONTROL_SIGNATURES_ENFORCED")) "true" -}}true{{- end -}}
+{{- end -}}
+
+{{/*
+"true" when the live release enforces signed control requests with pods that
+hold the signing key, so it never steps back: its ConfigMap enforces, and a
+client Deployment's pods carry nats-control-signing, or a least-privilege mark
+that proves its keys (opengeni.natsLeastPrivilegeAnnotated): charts before
+nats-control-signing stamped it only with the signing key whenever they
+enforced. On NATS a deployment runs itself, charts before nats-control-keys
+could enforce without the key; their pods never signed.
+*/}}
+{{- define "opengeni.controlSignaturesEnforcedLive" -}}
+{{- $root := . -}}
+{{- if not (hasKey $root "opengeniControlSignaturesEnforcedLive") -}}
+{{- $proven := false -}}
+{{- if eq (include "opengeni.liveControlSignaturesEnforced" $root) "true" -}}
+{{- range $workload := include "opengeni.natsLiveWorkloadsOnce" $root | fromJsonArray -}}
+{{- $annotations := (($workload.spec.template).metadata).annotations | default dict -}}
+{{- $signing := eq (toString (index $annotations "opengeni.ai/nats-control-signing")) "true" -}}
+{{- $marked := eq (include "opengeni.natsLeastPrivilegeAnnotated" (dict "root" $root "annotations" $annotations)) "true" -}}
+{{- if or $signing $marked -}}
+{{- $proven = true -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- $_ := set $root "opengeniControlSignaturesEnforcedLive" (ternary "true" "" $proven) -}}
+{{- end -}}
+{{- $root.opengeniControlSignaturesEnforcedLive -}}
+{{- end -}}
+
+{{/*
+"true" when every pod that sends control requests signs them, so agents may
+refuse unsigned ones: the signing key exists, and this is a fresh install, the
+live release already enforces with it (it never steps back,
+opengeni.controlSignaturesEnforcedLive), or every live client Deployment
+carries nats-control-signing and has finished rolling out, with no pod of an
+older template left (terminating ones included). A key added to a running
+release so takes two upgrades: one that rolls out pods holding it, and one
+that enforces.
+*/}}
+{{- define "opengeni.controlSigningReady" -}}
+{{- $missing := include "opengeni.natsLeastPrivilegeMissingKeys" . | fromJson -}}
+{{- if $missing.signing -}}
+{{- else if .Release.IsInstall -}}true
+{{- else if eq (include "opengeni.controlSignaturesEnforcedLive" .) "true" -}}true
+{{- else -}}
+{{- $ready := true -}}
+{{- range $workload := include "opengeni.natsLiveWorkloadsOnce" . | fromJsonArray -}}
+{{- $annotations := (($workload.spec.template).metadata).annotations | default dict -}}
+{{- $status := $workload.status | default dict -}}
+{{- $generation := int (($workload.metadata).generation | default 0) -}}
+{{- $observed := int ($status.observedGeneration | default 0) -}}
+{{- $pods := int ($status.replicas | default 0) -}}
+{{- $updated := int ($status.updatedReplicas | default 0) -}}
+{{- $unavailable := int ($status.unavailableReplicas | default 0) -}}
+{{- $rolledOut := not (or (lt $observed $generation) (ne $updated $pods) (gt $unavailable 0)) -}}
+{{- if not (and $rolledOut (eq (toString (index $annotations "opengeni.ai/nats-control-signing")) "true")) -}}
+{{- $ready = false -}}
+{{- end -}}
+{{- end -}}
+{{- if $ready -}}
+{{- range $pod := include "opengeni.natsLivePodsOnce" . | fromJsonArray -}}
+{{- $annotations := ($pod.metadata).annotations | default dict -}}
+{{- $stopped := has (toString (($pod.status).phase)) (list "Succeeded" "Failed") -}}
+{{- if and (not $stopped) (ne (toString (index $annotations "opengeni.ai/nats-control-signing")) "true") -}}
+{{- $ready = false -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- if $ready -}}true{{- end -}}
 {{- end -}}
 {{- end -}}
 
@@ -814,9 +926,12 @@ The keys NATS least privilege needs that the live Secrets lack, as JSON:
   dispatcher's own copy of its password when it reads it from another Secret
   or key. Without them components keep the shared login of earlier releases.
 - control: the callout xkey pair (the chart's NATS, unless
-  nats.authCallout.xkey is false) and the control signing key (selfhosted,
-  unless selfhosted.controlSignatures is false). Without them least privilege
-  stops before its second step (opengeni.natsLeastPrivilegeRunning).
+  nats.authCallout.xkey is false). Without them least privilege stops before
+  its second step (opengeni.natsLeastPrivilegeRunning).
+- signing: the control signing key (selfhosted), whatever
+  selfhosted.controlSignatures says. Without it the API and workers send
+  unsigned control requests and agents are never told to refuse them
+  (opengeni.controlSigningReady); it holds nothing else back.
 Both are empty when the chart adds missing keys itself (generatedSecrets) and
 before the runtime Secret exists. Offline renders (helm template, Argo CD) see
 no Secret, so the keys must exist first there (docs/deployment.md).
@@ -827,6 +942,7 @@ A chart upgrade must never require a key an existing deployment lacks
 {{- define "opengeni.natsLeastPrivilegeMissingKeys" -}}
 {{- $components := list -}}
 {{- $control := list -}}
+{{- $signing := list -}}
 {{- $runtime := include "opengeni.secretName" . -}}
 {{- $generated := and .Values.generatedSecrets.enabled (not (or .Values.secret.create .Values.externalSecret.enabled)) -}}
 {{- $present := include "opengeni.liveSecretKeysOnce" (dict "root" . "name" $runtime) | fromJsonArray -}}
@@ -855,24 +971,31 @@ A chart upgrade must never require a key an existing deployment lacks
 {{- end -}}
 {{- end -}}
 {{- end -}}
-{{- if and .Values.selfhosted.enabled (ne (toString .Values.selfhosted.controlSignatures) "false") (not (has "OPENGENI_SELFHOSTED_CONTROL_SIGNING_KEY" $present)) -}}
-{{- $control = append $control "OPENGENI_SELFHOSTED_CONTROL_SIGNING_KEY" -}}
+{{- if and .Values.selfhosted.enabled (not (has "OPENGENI_SELFHOSTED_CONTROL_SIGNING_KEY" $present)) -}}
+{{- $signing = append $signing "OPENGENI_SELFHOSTED_CONTROL_SIGNING_KEY" -}}
 {{- end -}}
 {{- end -}}
-{{- dict "components" $components "control" $control | toJson -}}
+{{- dict "components" $components "control" $control "signing" $signing | toJson -}}
 {{- end -}}
 
 {{/*
 Fails the render, naming the keys, when a missing least-privilege key can't be
 waited out: a fresh install (no earlier release to stay compatible with), a
-release whose pods already use what the key enables (it never steps back), an
-explicit setting that asks for it, or the chart's NATS without the shared
-login to keep running on. Otherwise the release keeps running as before and
-NOTES.txt names the missing keys.
+release whose pods already use what the key enables (it never steps back: the
+signing key only once agents enforce signatures with it), an explicit setting
+that asks for it, or the chart's NATS without the shared login to keep running
+on. Otherwise the release keeps running as before and NOTES.txt names the
+missing keys. The signing key is never needed while selfhosted.controlSignatures
+is false.
 */}}
 {{- define "opengeni.natsLeastPrivilegeSecretCheck" -}}
 {{- $missing := include "opengeni.natsLeastPrivilegeMissingKeys" . | fromJson -}}
-{{- $all := concat $missing.components $missing.control -}}
+{{- $signingMissing := list -}}
+{{- if ne (toString .Values.selfhosted.controlSignatures) "false" -}}
+{{- $signingMissing = $missing.signing -}}
+{{- end -}}
+{{- $held := concat $missing.components $missing.control -}}
+{{- $all := concat $held $signingMissing -}}
 {{- if $all -}}
 {{- $chartNats := and .Values.nats.enabled .Values.nats.authCallout.enabled -}}
 {{- $usersLive := false -}}
@@ -882,18 +1005,14 @@ NOTES.txt names the missing keys.
 {{- if eq (toString (index $annotations "opengeni.ai/nats-component-users")) "true" -}}
 {{- $usersLive = true -}}
 {{- end -}}
-{{- if eq (toString (index $annotations "opengeni.ai/nats-least-privilege")) "true" -}}
+{{- if eq (include "opengeni.natsLeastPrivilegeAnnotated" (dict "root" $ "annotations" $annotations)) "true" -}}
 {{- $onLive = true -}}
 {{- end -}}
 {{- end -}}
-{{- $xkeyMissing := list -}}
-{{- $signingMissing := list -}}
-{{- range $key := $missing.control -}}
-{{- if eq $key "OPENGENI_SELFHOSTED_CONTROL_SIGNING_KEY" -}}
-{{- $signingMissing = append $signingMissing $key -}}
-{{- else -}}
-{{- $xkeyMissing = append $xkeyMissing $key -}}
-{{- end -}}
+{{- $xkeyMissing := $missing.control -}}
+{{- $signingLive := false -}}
+{{- if and $signingMissing (eq (include "opengeni.controlSignaturesEnforcedLive" .) "true") -}}
+{{- $signingLive = true -}}
 {{- end -}}
 {{- $present := include "opengeni.liveSecretKeysOnce" (dict "root" . "name" (include "opengeni.secretName" .)) | fromJsonArray -}}
 {{- $need := list -}}
@@ -901,9 +1020,15 @@ NOTES.txt names the missing keys.
 {{- if .Release.IsInstall -}}
 {{- $need = $all -}}
 {{- $reason = "a fresh install has no earlier release to keep working" -}}
-{{- else if $onLive -}}
-{{- $need = $all -}}
+{{- else if and $onLive $held -}}
+{{- $need = $held -}}
+{{- if $signingLive -}}
+{{- $need = concat $held $signingMissing -}}
+{{- end -}}
 {{- $reason = "this release already runs with NATS least privilege and never steps back" -}}
+{{- else if $signingLive -}}
+{{- $need = $signingMissing -}}
+{{- $reason = "this release's agents already refuse unsigned control requests and it never steps back" -}}
 {{- else if and $missing.components $usersLive -}}
 {{- $need = $missing.components -}}
 {{- $reason = "its pods already sign in to NATS as their own component users and never step back" -}}

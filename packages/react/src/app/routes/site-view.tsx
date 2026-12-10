@@ -1419,6 +1419,7 @@ function SiteChatPanel({
                 workspaceId={workspaceId}
                 sessionId={selectedId}
                 placement="panel"
+                followOwnSend={false}
                 onEvent={onEvent}
                 messageContext={messageContext}
                 // The first prompt and anything typed meanwhile carry over.

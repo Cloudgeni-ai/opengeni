@@ -4147,6 +4147,13 @@ export type ScheduledTaskStatus = "active" | "paused";
 
 export type ScheduledTaskRunMode = "new_session_per_run" | "reusable_session" | "existing_session";
 
+/**
+ * Whose authority a new schedule runs with: `creator` (the person who saves
+ * it owns it, the default) or `workspace` (nobody owns it; its runs use only
+ * workspace connections and secrets).
+ */
+export type ScheduledTaskRunAs = "creator" | "workspace";
+
 export type ScheduledTaskOverlapPolicy = "allow_concurrent" | "skip" | "buffer_one" | "steer";
 
 export type ScheduledTaskDayOfWeek =
@@ -5510,8 +5517,19 @@ export type ConnectedModelListPricing = {
  * shares, such as an Azure deployment's base model, or an explicit rate.
  */
 export type ConnectedModelListPrice =
-  | { basis: "model"; modelId: string }
+  | {
+      basis: "model";
+      modelId: string;
+      /**
+       * Azure OpenAI deployments only: how the deployment is deployed, which
+       * sets its price. Global Standard is the catalogue rate; Data Zone
+       * Standard costs more; Regional Standard has no verified rate for most
+       * models. Absent means Global Standard.
+       */
+      azureDeployment?: ConnectedModelAzureDeployment | undefined;
+    }
   | { basis: "custom"; pricing: ConnectedModelListPricing };
+export type ConnectedModelAzureDeployment = "global" | "data_zone_us" | "data_zone_eu" | "regional";
 export type OrganizationProviderCustomModel = WorkspaceGatewayCustomModel & {
   /** `chat` or (OpenAI and Azure OpenAI only) `embedding`. */
   kind?: OrganizationCustomModelKind | undefined;
@@ -6813,6 +6831,12 @@ export type ClientConfig = {
    * the webhook intake and event runs. Omitted by older servers.
    */
   eventTriggers?: { enabled: boolean } | undefined;
+  /**
+   * Present on servers that accept `runAs: "workspace"` when a schedule is
+   * created. Older servers ignore the field and make the person who saves it
+   * the owner, so offer the choice only when this is set.
+   */
+  scheduledTaskRunAsWorkspace?: true | undefined;
   /** Agent configuration rollout and per-capability availability. */
   agentConfig?: ClientAgentConfig | undefined;
   productAccessMode: ProductAccessMode;
@@ -9313,6 +9337,14 @@ export type CreateAgentScheduledTaskRequest = {
    * A workspace admin can still pause it. Set once at creation.
    */
   creatorLocked?: boolean | undefined;
+  /**
+   * `workspace` makes a schedule nobody owns: its runs use only workspace
+   * connections and secrets and can't notify anyone, and anyone who can
+   * manage automations may change it. Omitted or `creator`: the person who
+   * saves it owns it. Only a signed-in person (or a key or service) may
+   * choose it. Set once at creation.
+   */
+  runAs?: ScheduledTaskRunAs | undefined;
 };
 
 /** @deprecated Integration Knowledge sync was removed; servers refuse this with 410. It goes in the next SDK major. */
@@ -9341,6 +9373,8 @@ export type CreateSessionScheduledTaskRequest = {
   metadata?: Record<string, unknown> | undefined;
   /** Lock the task to its creator; see the agent-task request. */
   creatorLocked?: boolean | undefined;
+  /** `workspace` makes a schedule nobody owns; see the agent-task request. */
+  runAs?: ScheduledTaskRunAs | undefined;
 };
 
 export type CreateScheduledTaskRequest =
@@ -9880,6 +9914,11 @@ export type FileAccess = {
   whoCanOpen: string;
 };
 
+/** A long text pasted into the composer and sent as a file: its line count. */
+export type PastedTextInfo = {
+  lines: number;
+};
+
 /**
  * An app-shot: a screenshot of another app's window, sent from a desktop app,
  * with the window it shows and the text the window exposed. Stored with the
@@ -9943,6 +9982,8 @@ export type FileAsset = {
   access?: FileAccess | undefined;
   /** A screenshot sent as an app-shot: the window it shows and what it said. */
   appShot?: AppShotCapture | undefined;
+  /** A long text the person pasted, sent as a file: how many lines it had. */
+  pastedText?: PastedTextInfo | undefined;
 };
 
 export type UpdateFileVisibilityRequest = {
@@ -10216,6 +10257,8 @@ export type CreateFileUploadRequest = {
   sha256?: string | undefined;
   /** The upload is an app-shot (images only). */
   appShot?: AppShotCapture | undefined;
+  /** The upload is a long pasted text (text files only), with its line count. */
+  pastedText?: PastedTextInfo | undefined;
 };
 
 export type CreateFileUploadResponse = {
@@ -10284,6 +10327,8 @@ export type UploadFileInput = {
   signal?: AbortSignal | undefined;
   /** The upload is an app-shot (images only): the window it shows and what it said. */
   appShot?: AppShotCapture | undefined;
+  /** The upload is a long pasted text (text files only), with its line count. */
+  pastedText?: PastedTextInfo | undefined;
 };
 
 // --- Documents -------------------------------------------------------------------

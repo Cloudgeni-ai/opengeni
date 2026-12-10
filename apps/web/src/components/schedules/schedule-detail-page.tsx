@@ -104,6 +104,8 @@ import {
   isFinishedOnce,
   nextRunOf,
   ownerName,
+  runsAsWorkspace,
+  scheduleSetUpBy,
   runEventsLabel,
   runTimeLabel,
   scheduleErrorReference,
@@ -112,6 +114,7 @@ import {
 } from "./schedule-model";
 import {
   NextRunValue,
+  OwnerValue,
   RunStatusBadge,
   ScheduleTile,
   eventSourcePath,
@@ -443,7 +446,11 @@ export function ScheduleDetailPage({
             chips={<StatusChip task={task} latest={latest} />}
             meta={[
               automationWhenWords(task, eventSources.sources ?? [], clock),
-              perms.own ? "by you" : `by ${ownerName(task)}`,
+              ...(runsAsWorkspace(task)
+                ? scheduleSetUpBy(task)
+                  ? [`by ${scheduleSetUpBy(task)}`]
+                  : []
+                : [perms.own ? "by you" : `by ${ownerName(task)}`]),
             ]}
             actions={
               <>
@@ -549,7 +556,9 @@ export function ScheduleDetailPage({
         </div>
         <LineTabsContent value="overview">
           <DetailPageBody
-            aside={<ScheduleAside task={task} now={clock} workspaceId={workspaceId} />}
+            aside={
+              <ScheduleAside task={task} access={access} now={clock} workspaceId={workspaceId} />
+            }
           >
             <Overview
               task={task}
@@ -989,10 +998,12 @@ function Setup({
 
 function ScheduleAside({
   task,
+  access,
   now,
   workspaceId,
 }: {
   task: ScheduledTask;
+  access: ScheduleAccess;
   now: Date;
   workspaceId: string;
 }) {
@@ -1039,7 +1050,10 @@ function ScheduleAside({
           : "Managed sandbox";
   return (
     <DetailAside label={`About ${task.name}`}>
-      {/* The header names the owner ("by you"); a paused one's chip says Paused. */}
+      <DetailAsideItem label="Runs as">
+        <OwnerValue task={task} viewerSubjectId={access.viewerSubjectId} size="md" />
+      </DetailAsideItem>
+      {/* A paused one's chip says Paused, so no Next run. */}
       {task.status === "paused" ? null : (
         <DetailAsideItem
           label="Next run"

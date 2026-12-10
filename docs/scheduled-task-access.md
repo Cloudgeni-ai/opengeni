@@ -166,6 +166,77 @@ the chats it starts are not offered `notify_user`, `notification_withdraw`,
 following the defaults at each turn. An app that wants its users notified
 creates their schedules as them (`asUser`), which makes them the owner.
 
+### Runs as: The workspace
+
+A signed-in person can make an ownerless schedule too, so it keeps running
+after they leave the workspace. On create, `runAs: "workspace"` (default
+`"creator"`) is accepted from the same signed-in people who may refresh
+access (`isSignedInSchedulePerson`: the canonical managed cookie session, a
+verified external owning user, or the built-in local human) when they hold
+`scheduled_tasks:manage`. Agents and other callers acting for a person get
+403; the field is not in the agents' `scheduled_tasks_create` tool. For a key,
+service or delegated bearer, whose schedules are ownerless already, it changes
+nothing. It is refused (422) in a Personal workspace, whose connections are
+the person's own, and for someone whose member usage allowance has a ceiling
+(runs nobody owns count only against the workspace allowance), unless they
+are a workspace admin, who can change their own allowance. Clients
+offer the choice only when the server's client config has
+`scheduledTaskRunAsWorkspace: true`, and the web app checks that the created
+schedule really has no owner (an older server ignores the field), removing it
+again if not (or pausing it and saying so when it can't be removed). The
+choice is made once, at creation. `scheduled-task:` is a reserved
+service-initiator prefix.
+
+Such a schedule is ownerless like a key's (`ownerSubjectId` null, service
+authority, workspace connections and secrets only, nobody notified, editable
+by anyone with `scheduled_tasks:manage`). Its creator is a service subject of
+its own, `scheduled-task:<taskId>`, labelled with the person's name, so no
+lookup that falls back to the creator (machines, Sandbox Environments,
+personal resource authority, subscription pools, connector accounts, personal
+knowledge, Your GitHub) can resolve that person's own resources. An
+`audit_events` row (`scheduled_task.created_as_workspace`) records who set it
+up. Its runs never get more Opengeni permissions than that person held: when
+they lack some of the defaults, the held ones are frozen as the task's creator
+policy (`firstPartyMcpPermissions`), also when only tools were chosen. A run
+in an existing chat uses that chat's permissions, so such a schedule may post
+only into a chat whose permissions stay within its own (422 otherwise, at
+creation and when an edit moves it). The chat's permissions can be widened
+later, so each run checks them again and is refused
+(`scheduled_authority_unavailable`) while they go beyond. The web app creates
+it paused and turns it on only after the response shows nobody owns it, so an
+older server that ignored the choice never starts a run as the person. If
+the server refuses to turn it on (for example an agent's setup isn't
+finished), the paused schedule is removed and that reason shown, as at
+creation; if the answer is lost, the saved schedule is read back and shown
+rather than offering Save again. During a rolling deploy, turning it on
+through an API replica from before this change records the person as the
+revision's authority; its runs are then refused (they never run as that
+person) until it is turned off and on again on an updated replica.
+
+An edit by anyone who manages it, a person or their agent, keeps it under
+that service subject: the editor is never recorded as the revision's
+authority (runs of an ownerless schedule are refused when that authority names
+someone), and no editor's linked-account snapshot is attached to it. Someone
+whose member usage allowance has a ceiling, and who isn't a workspace admin,
+can't change, turn back on or run (Run now) any schedule nobody owns, its runs
+being counted only against the workspace allowance; renaming and pausing stay
+open to them; this applies to ownerless schedules keys made as well. A person
+or their agent changing what a schedule made as the workspace does (anything
+beyond renaming, pausing or resuming it) also needs every Opengeni permission
+its runs get (its frozen `firstPartyMcpPermissions`, or the defaults), or 403,
+so a manager holding fewer can't steer runs that hold more. Keys and services,
+and schedules keys made, keep the existing rule.
+
+Options that need a person's own authority are refused with 422, at creation
+and when a later edit would add them: Only me, a post into an Only me or
+personal-memory chat, `creatorLocked`, Your GitHub repositories, personal
+memory or Agent learning, a personal Connected Machine or Sandbox Environment,
+personal connector pins (no person's accounts are resolved for it) and private
+event sources. Anything personal a run still meets (a chat on someone's own
+machine, say) is refused at run admission, which needs a person for it.
+Converting an existing schedule between You and The workspace is not
+supported.
+
 A creator may lock a schedule with `creatorLocked: true` when creating it.
 Only the same creator subject can then change, run or delete it;
 `scheduled_tasks:manage` alone is not enough, and agents always get 403. A

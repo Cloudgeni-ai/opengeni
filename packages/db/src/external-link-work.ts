@@ -3,7 +3,7 @@ import { sql } from "drizzle-orm";
 import { stableJson, type ScheduledTask } from "@opengeni/contracts";
 import { ExternalLinkWorkSnapshot } from "@opengeni/contracts/external-identities";
 import { rawRows, withWorkspaceRls, withWorkspaceSubjectRls, type Database } from "./database";
-import { ensureExternalIdentity } from "./external-identities";
+import { readLiveExternalIdentity, type MembershipFenceMode } from "./external-identities";
 import { resolveExternalIdentityLink } from "./external-identity-links";
 import { nestedPostgresSqlState } from "./persistence-errors";
 
@@ -14,25 +14,37 @@ type Source =
   | { kind: "scheduled"; taskId: string; taskRevision: number };
 
 /** Does not consult or resurrect the key used at creation. Its immutable
- * permission ceiling is already captured; membership/link revocation is live. */
-export async function externalLinkWorkSnapshotIsLive(db: Database, raw: unknown): Promise<boolean> {
+ * permission ceiling is already captured; membership/link revocation is live.
+ * `membershipFence` defaults to exclusive; see MembershipFenceMode. */
+export async function externalLinkWorkSnapshotIsLive(
+  db: Database,
+  raw: unknown,
+  options: { membershipFence?: MembershipFenceMode } = {},
+): Promise<boolean> {
   const snapshot = ExternalLinkWorkSnapshot.parse(raw);
+  const membershipFence = options.membershipFence ?? "exclusive";
   try {
-    const identity = await ensureExternalIdentity(db, {
-      accountId: snapshot.actor.accountId,
-      ...snapshot.identity,
-    });
+    const identity = await readLiveExternalIdentity(
+      db,
+      { accountId: snapshot.actor.accountId, ...snapshot.identity },
+      membershipFence,
+    );
     if (
+      !identity ||
       identity.id !== snapshot.actor.externalIdentityId ||
       identity.subjectId !== snapshot.actor.externalSubjectId ||
       identity.authorizationRevision !== snapshot.actor.externalAuthorizationRevision
     )
       return false;
-    const resolved = await resolveExternalIdentityLink(db, {
-      identity,
-      linkId: snapshot.actor.linkId!,
-      expectedRevision: snapshot.actor.linkRevision!,
-    });
+    const resolved = await resolveExternalIdentityLink(
+      db,
+      {
+        identity,
+        linkId: snapshot.actor.linkId!,
+        expectedRevision: snapshot.actor.linkRevision!,
+      },
+      { membershipFence },
+    );
     return (
       resolved !== null &&
       resolved.link.nativeSubjectId === snapshot.actor.effectiveSubjectId &&
@@ -109,13 +121,20 @@ export async function captureExternalLinkTurnAuthority(
     turnId: string;
     snapshot: ExternalLinkWorkSnapshot;
     source?: Source;
+    /** How the live recheck holds the membership fence (default exclusive). */
+    membershipFence?: MembershipFenceMode;
   },
 ): Promise<void> {
   const snapshot = ExternalLinkWorkSnapshot.parse(input.snapshot);
   const source = input.source ?? { kind: "direct" };
   if (snapshot.actor.accountId !== input.accountId)
     throw new Error("Linked turn organization mismatch");
-  if (source.kind === "direct" && !(await externalLinkWorkSnapshotIsLive(db, snapshot)))
+  if (
+    source.kind === "direct" &&
+    !(await externalLinkWorkSnapshotIsLive(db, snapshot, {
+      membershipFence: input.membershipFence ?? "exclusive",
+    }))
+  )
     throw new Error("Linked turn authority revoked");
   await withWorkspaceSubjectRls(
     db,

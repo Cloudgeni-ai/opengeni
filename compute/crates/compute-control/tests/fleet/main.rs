@@ -6,6 +6,7 @@ mod certificates;
 mod e2b;
 mod federation;
 mod group;
+mod grow_disk;
 mod images;
 mod lease;
 mod lifecycle;

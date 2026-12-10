@@ -55,6 +55,7 @@ import {
   listensForEvents,
   nextRunOf,
   ownsSchedule,
+  runsAsWorkspace,
   scheduleTemplates,
   sortSchedulesForList,
   templateCadenceLabel,
@@ -151,7 +152,7 @@ function useNarrow(): boolean {
 const COLUMNS: RowListColumn[] = [
   { id: "next", label: "Next run", width: 128 },
   { id: "last", label: "Last run", width: 156 },
-  { id: "owner", label: "Owner", width: 112 },
+  { id: "owner", label: "Runs as", width: 112 },
 ];
 
 export function SchedulesListPage({
@@ -353,7 +354,10 @@ export function SchedulesListPage({
     }
     setHeldOrder(null);
   };
-  const shared = sorted.some((task) => !ownsSchedule(task, access.viewerSubjectId));
+  // Someone else's, or nobody's: either way the list says who it runs as.
+  const shared = sorted.some(
+    (task) => runsAsWorkspace(task) || !ownsSchedule(task, access.viewerSubjectId),
+  );
   const narrow = useNarrow();
   const columns = narrow
     ? []
@@ -530,7 +534,7 @@ export function SchedulesListPage({
                     cells={{
                       next: <NextRunValue task={task} now={clock} />,
                       last: <LastRunValue state={lastRunState(list.lastRuns, task.id)} />,
-                      ...(shared && !perms.own
+                      ...(shared && (!perms.own || runsAsWorkspace(task))
                         ? {
                             owner: (
                               <OwnerValue task={task} viewerSubjectId={access.viewerSubjectId} />

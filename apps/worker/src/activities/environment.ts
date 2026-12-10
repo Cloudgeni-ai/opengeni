@@ -111,6 +111,13 @@ type RunGitCredentialOptions = {
   gitCredentials?: ConnectionCredentialsPort["gitCredentials"];
   personalGitHubCredentials?: ConnectionCredentialsPort["gitCredentials"];
   authorizeGitHubTokenMint?: GitHubTokenMintAuthorization;
+  /**
+   * The https origin the Git client reaches the personal broker at, when it
+   * differs from the one the minter builds routes on (a Connected Machine
+   * reaches the public origin, not a local sandbox's Docker or loopback
+   * address). Applied to personal GitHub routes before they are validated.
+   */
+  personalGitBrokerOrigin?: string;
 };
 
 // User secrets reach a sandbox command only through `{{secret:…}}` references
@@ -310,6 +317,34 @@ export async function mintRunGitCredentialBinding(
   return binding;
 }
 
+/**
+ * The repository URIs this run reaches through the person's own GitHub
+ * account (Your GitHub). A Connected Machine sends Git for exactly these
+ * remotes to the personal Git broker.
+ */
+export function personalGitHubRepositoryUris(resources: ResourceRef[]): string[] {
+  return gitCredentialSelections(resources)
+    .filter((selection) => selection.personalGitHub)
+    .flatMap((selection) => selection.repositoryRefs.map((ref) => ref.uri));
+}
+
+/**
+ * Mint the personal GitHub broker bindings of this run, and only those: a
+ * Connected Machine keeps its own Git credentials for everything else.
+ * Throws when the person's identity can't be used right now.
+ */
+export async function mintPersonalGitHubRunGitCredentials(
+  settings: Settings,
+  resources: ResourceRef[],
+  options: RunGitCredentialOptions = {},
+): Promise<GitCredentialBindingSeed[]> {
+  const selections = gitCredentialSelections(resources).filter(
+    (selection) => selection.personalGitHub,
+  );
+  if (selections.length === 0) return [];
+  return (await mintRunGitTokensWithIdentity(settings, selections, options)).bindings;
+}
+
 export async function mintRunGitTokens(
   settings: Settings,
   resources: ResourceRef[],
@@ -379,7 +414,12 @@ async function mintRunGitTokensWithIdentity(
         );
       }
       token = minted.token;
-      transport = validatedGitCredentialTransport(selection, minted);
+      transport = validatedGitCredentialTransport(
+        selection,
+        selection.personalGitHub && options.personalGitBrokerOrigin
+          ? withGitBrokerOrigin(minted, options.personalGitBrokerOrigin)
+          : minted,
+      );
       tokenExpiresAt = minted.expiresAt
         ? validatedGitCredentialExpiry(selection.provider, minted.expiresAt)
         : undefined;
@@ -432,6 +472,30 @@ function validatedGitCredentialExpiry(provider: GitCredentialProvider, value: st
 
 const MAX_GIT_HTTP_BROKER_ROUTES = 256;
 const MAX_GIT_HTTP_BROKER_URI_LENGTH = 4_096;
+
+/** The minted broker routes on `origin`; anything unparsable is left for validation to refuse. */
+function withGitBrokerOrigin(minted: GitCredentials, origin: string): GitCredentials {
+  const transport = minted.transport;
+  if (!transport || transport.kind !== "http_broker" || !Array.isArray(transport.repositories)) {
+    return minted;
+  }
+  return {
+    ...minted,
+    transport: {
+      ...transport,
+      repositories: transport.repositories.map((route) => {
+        if (!route || typeof route.brokerUri !== "string") return route;
+        try {
+          const url = new URL(route.brokerUri);
+          if (url.username || url.password || url.search || url.hash) return route;
+          return { ...route, brokerUri: `${origin}${url.pathname}` };
+        } catch {
+          return route;
+        }
+      }),
+    },
+  };
+}
 
 function validatedGitCredentialTransport(
   selection: GitCredentialSelection,

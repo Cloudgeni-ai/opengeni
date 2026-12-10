@@ -93,6 +93,8 @@ export interface SettingsRailItem {
   link: ReactElement;
   /** A purple dot for "needs you". */
   attention?: boolean;
+  /** Settings search topics this page doesn't show the person (by label). */
+  withoutTopics?: readonly string[];
 }
 
 export interface SettingsRailGroup {

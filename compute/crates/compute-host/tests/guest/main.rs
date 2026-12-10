@@ -745,6 +745,68 @@ async fn a_sandbox_that_asks_for_a_longer_disk_has_all_of_it() {
     host.finish().await;
 }
 
+/// A running sandbox's disk grows where it runs (ADR 49): its host
+/// lengthens the disk and tells Firecracker, and the guest grows its root
+/// file system as it runs, with nothing booted again or handed off. What
+/// it wrote before stays, and the longer disk lasts a save.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_running_sandboxs_disk_grows_where_it_runs() {
+    const MORE_MIB: u64 = 2048;
+    let Some((lab, guest)) = setup() else {
+        return;
+    };
+    let image = image(&lab, &guest, ALPINE);
+    let host = Host::start(&lab, "growlive", &image, &[]).await;
+    let sandbox = id(0);
+    host.create(sandbox, 1, 512).await;
+    init(&host.client, sandbox, &[], "token-growlive").await;
+    let root = Envd::new(&host.client, sandbox)
+        .with_token("token-growlive")
+        .with_user("root");
+    root.run("echo kept > /root/before && sync").await.unwrap();
+    let before = root_size(&root).await;
+    let disk = host.dir_of(sandbox).join("root/disk.ext4");
+    let length = std::fs::metadata(&disk).unwrap().len();
+    let asked = (length >> 20) + MORE_MIB;
+    let boots = Host::steps(&host.status().await, "boot");
+
+    let request = Request::GrowDisk {
+        id: sandbox,
+        disk_mib: u32::try_from(asked).unwrap(),
+    };
+    assert_eq!(host.client.call(&request).await.unwrap(), Reply::Done);
+    assert_eq!(std::fs::metadata(&disk).unwrap().len(), asked << 20);
+    // The guest grows its file system on the drive's resize event.
+    let deadline = Instant::now() + Duration::from_secs(60);
+    let mut size = root_size(&root).await;
+    while u64::from(size) < u64::from(before) + MORE_MIB * 9 / 10 {
+        assert!(
+            Instant::now() < deadline,
+            "the guest still sees {size} MiB, {before} MiB before growing by {MORE_MIB} MiB"
+        );
+        sleep(Duration::from_millis(250)).await;
+        size = root_size(&root).await;
+    }
+    eprintln!("growlive: {before} MiB, then {size} MiB while running");
+    let kept = root.run("cat /root/before").await.unwrap().stdout;
+    assert_eq!(kept.trim(), "kept");
+    assert_eq!(
+        Host::steps(&host.status().await, "boot"),
+        boots,
+        "nothing booted again"
+    );
+    // Asking again for no more is a no-op.
+    assert_eq!(host.client.call(&request).await.unwrap(), Reply::Done);
+
+    host.sleep_to(sandbox, LevelName::Saved).await;
+    let after = root_size(&root).await;
+    assert!(
+        after >= size,
+        "after a save: {after} MiB, {size} MiB before"
+    );
+    host.finish().await;
+}
+
 /// The size of the root file system `root`'s sandbox sees, in MiB.
 async fn root_size(root: &Envd<'_>) -> u32 {
     let df = root.run("df -Pk / | tail -n 1").await.unwrap().stdout;

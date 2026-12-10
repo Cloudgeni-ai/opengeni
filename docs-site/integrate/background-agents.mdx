@@ -26,6 +26,8 @@ await og.createScheduledTask(workspaceId, {
 
 Manage tasks with `listScheduledTasks`, `updateScheduledTask`, `pauseScheduledTask`, `resumeScheduledTask`, `triggerScheduledTask`, and `deleteScheduledTask`.
 
+A task an API key creates has no owner: its runs use workspace connections and secrets only, and anyone who can manage automations may change it. A task created as a user (`asUser`) belongs to that user and runs with their accounts. A signed-in person can choose the first kind in the app with Runs as: The workspace (`runAs: "workspace"` on create).
+
 To continue an existing conversation, schedule a message for that session:
 
 ```ts

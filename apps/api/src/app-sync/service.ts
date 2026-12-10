@@ -1886,7 +1886,11 @@ async function manualRunChainDepth(deps: AppSyncDeps, grant: AccessGrant): Promi
   return cause.chainDepth + 1;
 }
 
-/** Run a sync now and wait for it. Works while it is paused too, to try it out. */
+/**
+ * Run a sync now and wait for it. Works while it is paused too, so its owner
+ * can try it out; a paused sync (an installed one arrives paused until the
+ * installer confirms the account by turning it on) runs only for its owner.
+ */
 export async function runAppSyncNow(
   deps: AppSyncDeps,
   grant: AccessGrant,
@@ -1894,8 +1898,14 @@ export async function runAppSyncNow(
   syncId: string,
   callTool: AppSyncToolCaller = callAppSyncToolThroughGateway,
 ): Promise<{ syncId: string; lastRun: AppSyncLastRun }> {
-  await resolveSiteDataAccess(deps, grant, siteId, { management: true });
-  const { task } = await requireSyncTask(deps, grant, siteId, syncId);
+  const access = await resolveSiteDataAccess(deps, grant, siteId, { management: true });
+  const { task, action } = await requireSyncTask(deps, grant, siteId, syncId);
+  if (task.status !== "active" && access.subjectId !== action.ownerSubjectId)
+    throw new SiteDataError(
+      "conflict",
+      "This sync is paused, so only the person who set it up can run it now. Turn it on to let its schedule run it.",
+      { reason: "paused_sync_owner_only" },
+    );
   const chainDepth = await manualRunChainDepth(deps, grant);
   const run = await createScheduledTaskRun(deps.db, {
     workspaceId: task.workspaceId,

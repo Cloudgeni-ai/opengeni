@@ -5,7 +5,8 @@ import { join, resolve } from "node:path";
 
 // `helm template` has no cluster, so `lookup` returns nothing. Chart tests that
 // depend on the live release substitute its lookups (the live NATS client
-// Deployments and their pods, and the key names of live Secrets) with fixtures.
+// Deployments and their pods, the key names of live Secrets, and whether its
+// ConfigMap enforces control signatures) with fixtures.
 
 export const CHART = resolve(import.meta.dir, "..");
 
@@ -17,6 +18,8 @@ export interface Live {
   secretKeys?: string[];
   /** Key names of other live Secrets, by name. */
   secrets?: Record<string, string[]>;
+  /** The live ConfigMap tells agents to refuse unsigned control requests. */
+  controlSignaturesEnforced?: boolean;
 }
 
 /** Replaces a helper's body; a chart without it (an older chart) is left as is. */
@@ -43,7 +46,12 @@ export async function helmTemplate(args: string[], live: Live = {}, chart: strin
     const helpersPath = join(copy, "templates/_helpers.tpl");
     let helpers = await readFile(helpersPath, "utf8");
     if (chart === CHART) {
-      for (const name of ["natsLiveWorkloads", "natsLivePods", "liveSecretKeys"]) {
+      for (const name of [
+        "natsLiveWorkloads",
+        "natsLivePods",
+        "liveSecretKeys",
+        "liveControlSignaturesEnforced",
+      ]) {
         expect(helpers).toContain(`{{- define "opengeni.${name}" -}}`);
       }
     }
@@ -56,6 +64,11 @@ export async function helmTemplate(args: string[], live: Live = {}, chart: strin
       helpers,
       "opengeni.natsLivePods",
       "{{- .Values.testNatsLivePods | default list | toJson -}}",
+    );
+    helpers = replaceDefine(
+      helpers,
+      "opengeni.liveControlSignaturesEnforced",
+      "{{- if .Values.testLiveControlSignaturesEnforced -}}true{{- end -}}",
     );
     helpers = replaceDefine(
       helpers,
@@ -83,6 +96,7 @@ export async function helmTemplate(args: string[], live: Live = {}, chart: strin
         testNatsLivePods: live.pods ?? [],
         testRuntimeSecretKeys: live.secretKeys ?? null,
         testSecretKeys: live.secrets ?? {},
+        testLiveControlSignaturesEnforced: live.controlSignaturesEnforced ?? false,
       }),
     );
     const process = Bun.spawn([helm, "template", "t", copy, ...args, "-f", valuesPath], {

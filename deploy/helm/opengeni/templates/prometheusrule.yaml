@@ -829,7 +829,7 @@ spec:
             value: '{{ "{{ $value | humanizePercentage }}" }} of tool calls failed (10 min)'
             user_impact: 'Agents hit errors when using tools, so tasks take longer or fail.'
             next_step: 'Split by outcome in Grafana: auth_needed means users must reconnect; timeouts or transport errors point at a tool server outage.'
-            description: Includes provider-declared, authentication, timeout, uncertain, transport, and protocol outcomes. User cancellation and calls a tool refused because of the caller's own arguments (outcome rejected, the agent's mistake rather than a tool failure) remain visible in Grafana but do not page operators.
+            description: Includes provider-declared, authentication, timeout, uncertain, transport, and protocol outcomes. User cancellation and calls a tool refused as designed because of the caller's arguments or the current state (outcome rejected, not a tool failure) remain visible in Grafana but do not page operators.
         - alert: OpenGeniMcpToolOutcomeUncertain
           expr: |
             sum(increase(opengeni_mcp_tool_calls_total{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},origin!="customer",outcome="outcome_uncertain"}[5m])) > 0
@@ -1885,6 +1885,23 @@ spec:
             next_step: 'Check worker logs for memory-guard errors and that host/cgroup memory files are readable.'
             description: The hard headroom protection is degraded. Restore readable host/cgroup memory signals and the graceful worker lifecycle before admitting sustained turn load.
             runbook_url: https://github.com/Cloudgeni-ai/opengeni/blob/main/docs/launch-monitoring.md#alert--first-action
+        {{- if ne (default "" (index .Values.config "OPENGENI_RECORDING_SPEAKER_MODELS_ARTIFACT") | trim) "none" }}
+        # A control worker without baked speaker models fetches them at start,
+        # in seconds to a minute; meeting transcripts wait for it meanwhile.
+        - alert: OpenGeniRecordingSpeakerModelsUnavailable
+          expr: |
+            max by (component, pod) (opengeni_recording_speaker_models_available{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }},source="none"}) > 0
+          for: 30m
+          labels:
+            severity: warning
+          annotations:
+            summary: 'A control worker has had no recording speaker models for 30 minutes (pod {{ "{{ $labels.pod }}" }}).'
+            headline: 'Meeting speaker models missing on a control worker'
+            user_impact: 'Meeting transcripts that reach this worker wait for the models and are retried on another worker; if every control worker lacks them, new meeting transcripts stay in Transcribing and then fail.'
+            next_step: 'Read the worker log "recording speaker models fetch failed": check the registry is reachable (ghcr.io and pkg-containers.githubusercontent.com on 443) and the cache volume has room. To roll back, build the worker with OPENGENI_WORKER_SPEAKER_MODELS=baked.'
+            description: opengeni_recording_speaker_models_available{source="none"} has stayed at 1. The worker retries the fetch with backoff and never stops for it; fetch outcomes are in opengeni_recording_speaker_models_fetches_total.
+            runbook_url: https://github.com/Cloudgeni-ai/opengeni/blob/main/docs/recordings.md#speaker-models-in-the-worker-image
+        {{- end }}
         # ── Opengeni-hosting node pressure ───────────────────────────────────
         - alert: OpenGeniNodeMemoryPressureStalled
           expr: |
@@ -2101,12 +2118,17 @@ spec:
             user_impact: 'Agent output appears in the app with a delay and everything feels sluggish.'
             next_step: 'Check Postgres lock waits and their blockers, CPU, connections and slow queries.'
             description: appendSessionEvents p99 is above 1s for 10m, with at least {{ $sessionEventMinSamples }} appends in the window. This measures the durable write path, not model time or NATS delivery. Lock contention can slow writes without high database CPU.
+        # The critical tier pages a person, so it must mean a sustained breach.
+        # A 15m window dilutes a burst of a few minutes that lifts p99 just
+        # past 2s; such bursts are the warning's to show. keep_firing_for keeps
+        # one breach from resolving and paging again while p99 hovers at 2s.
         - alert: OpenGeniEventAppendLatencyCritical
           expr: |
-            histogram_quantile(0.99, sum by (le) (rate(opengeni_session_event_append_seconds_bucket{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }}}[5m]))) > 2
+            histogram_quantile(0.99, sum by (le) (rate(opengeni_session_event_append_seconds_bucket{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }}}[15m]))) > 2
             and on()
-            sum(increase(opengeni_session_event_append_seconds_count{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }}}[5m])) >= {{ $sessionEventMinSamples }}
-          for: 5m
+            sum(increase(opengeni_session_event_append_seconds_count{namespace={{ .Release.Namespace | quote }},release={{ .Release.Name | quote }},environment={{ $environment | quote }}}[15m])) >= {{ $sessionEventMinSamples }}
+          for: 10m
+          keep_firing_for: 10m
           labels:
             severity: critical
           annotations:
@@ -2115,7 +2137,7 @@ spec:
             value: 'p99 {{ "{{ $value | humanizeDuration }}" }}'
             user_impact: 'Agent replies stream slowly or stall, and the app may time out.'
             next_step: 'Check Postgres lock waits and their blocking transactions, then compare database CPU, connection pressure and slow queries. Do not scale pods on this alert alone.'
-            description: Durable session-event writes are slow (p99 above 2s with at least {{ $sessionEventMinSamples }} appends in 5m). Row or advisory lock waits can cause this even with CPU headroom; the latency alone does not distinguish contention from database or connection saturation.
+            description: Durable session-event writes are slow, p99 above 2s over 15m for 10m with at least {{ $sessionEventMinSamples }} appends in the 15m. Shorter bursts show only as the warning. The alert keeps firing for 10m after p99 drops back. Row or advisory lock waits can cause this even with CPU headroom; the latency alone does not distinguish contention from database or connection saturation.
             runbook_url: https://github.com/Cloudgeni-ai/opengeni/blob/main/docs/launch-monitoring.md#alert--first-action
         - alert: OpenGeniEventPublishLatencyHigh
           expr: |
