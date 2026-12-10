@@ -5544,7 +5544,8 @@ function registerFleetTools(
   // on agents that support it) act as the person for that attempt's accepted
   // repositories. Without them, the command runs as before. If the chat's
   // repositories can't be read, the command does not run, so it never falls
-  // back to the machine's own GitHub login.
+  // back to the machine's own GitHub login. It is prepared only once the
+  // target resolved to a machine.
   const oneOffExecEnvironment = async (
     op: RunOnOp,
     target: string,
@@ -5691,7 +5692,6 @@ function registerFleetTools(
     async ({ target, op }) => {
       try {
         const typedOp = op as RunOnOp;
-        const transientExecEnvironment = await oneOffExecEnvironment(typedOp, target);
         // W1 (DL-9): an exact agent attempt resolves `{{secret:…}}` references.
         const claims = exactAgentAttemptClaims(grant);
         const secretResolver =
@@ -5706,7 +5706,7 @@ function registerFleetTools(
         return json(
           await withUserSetupCard(
             await runOnSandbox(services, await fleetContext(), target, typedOp, {
-              ...(transientExecEnvironment ? { transientExecEnvironment } : {}),
+              transientExecEnvironment: () => oneOffExecEnvironment(typedOp, target),
               ...(secretResolver ? { secretResolver } : {}),
               // The session's credential profile reaches run_on commands too.
               ...(secretResolver && claims && typedOp.kind === "exec"

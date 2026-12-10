@@ -83,7 +83,7 @@ async fn a_github_gateway_proxy_belongs_to_the_command_s_user() {
     let reply = platform
         .exec(&v1::ExecRequest {
             command: vec![
-                "d=\"$GH_CONFIG_DIR\"; [ -O \"$d\" ] && [ -r \"$d/config.yml\" ] && [ -w \"$d/gh.sock\" ] && echo \"$d\""
+                "d=\"$GH_CONFIG_DIR\"; [ ! -O \"$d\" ] && [ ! -w \"$d\" ] && [ -O \"$d/config.yml\" ] && [ -r \"$d/config.yml\" ] && [ -O \"$d/hosts.yml\" ] && [ -O \"$d/gh.sock\" ] && [ -w \"$d/gh.sock\" ] && ! ls \"$d\" >/dev/null 2>&1 && echo \"$d\""
                     .to_string(),
             ],
             shell: true,
@@ -100,7 +100,8 @@ async fn a_github_gateway_proxy_belongs_to_the_command_s_user() {
     assert_eq!(reply.exit_code, 0, "stderr: {:?}", reply.stderr);
     let directory = String::from_utf8_lossy(&reply.stdout).trim().to_string();
     assert_ne!(directory, "");
-    // Gone with the command, so it never outlives it as the user's.
+    // The directory stays the agent's (the user can't replace its entries)
+    // and is gone with the command.
     assert!(!Path::new(&directory).exists());
 }
 

@@ -78,7 +78,8 @@ export function acceptedPersonalRepositoriesForAttempt(
  * Undefined when the attempt has no Your GitHub repositories (the command
  * then runs exactly as before). Every repository the attempt accepted is
  * routed: one detached since stops with the reason, as on the turn's own
- * machine, instead of reaching GitHub as the machine.
+ * machine, instead of reaching GitHub as the machine. Throws when the
+ * attempt is no longer live, so the caller refuses the command.
  */
 export async function personalGitExecEnvironmentForAttempt(
   input: AttemptPersonalGitEnvironmentInput,
@@ -89,7 +90,7 @@ export async function personalGitExecEnvironmentForAttempt(
     input.sessionId,
     input.attemptId,
   );
-  if (!turn) return undefined;
+  if (!turn) throw new Error("the calling attempt is no longer live");
   const acceptedUris = (turn.personalConnectionDelegations ?? []).flatMap(
     (delegation) =>
       delegation.personalGitHubRepositorySelection?.repositories.map(

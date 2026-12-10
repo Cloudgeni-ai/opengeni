@@ -85,8 +85,17 @@ const TCP_KEEPALIVE: Duration = Duration::from_secs(30);
 const MAX_ACCEPT_BACKOFF: Duration = Duration::from_secs(1);
 /// How often an idle listener checks whether its command ended. It is never
 /// woken by connecting to it: the command's account could have replaced the
-/// socket.
+/// socket. A connection is accepted as soon as it arrives on Unix; Windows
+/// checks for one this often.
+#[cfg(unix)]
+const ACCEPT_POLL: Duration = Duration::from_millis(250);
+#[cfg(windows)]
 const ACCEPT_POLL: Duration = Duration::from_millis(20);
+/// The gateway's answer when it can't open the pass (in practice: it
+/// expired), from `apps/api/src/routes/personal-github-gateway.ts`.
+const GATEWAY_PASS_REFUSAL: &[u8] = b"GitHub access for this command is unavailable.";
+/// The most of a gateway 401 body read to recognise that answer.
+const MAX_REFUSAL_BYTES: u64 = 4 * 1024;
 
 /// The socket's file name inside the proxy directory; short, because a Unix
 /// socket path is limited to about a hundred bytes.
@@ -501,13 +510,23 @@ fn start(
     if *login == Login::Placeholder || (matches!(login, Login::Machine(_)) && !linked) {
         write_private_file(&hosts, PLACEHOLDER_HOSTS.as_bytes())?;
     }
+    // The command's account gets the socket and the files gh reads or
+    // updates, never the directory: it stays the agent's, so that account
+    // can't rename, replace or add entries, and the ownership changes below
+    // and the teardown only ever touch what the agent created. It is opened
+    // for the account (search only) after the last of them.
     #[cfg(unix)]
     if let Some(identity) = run_as {
-        for path in [&directory, &socket, &config, &hosts] {
-            if path.symlink_metadata().is_ok() {
+        use std::os::unix::fs::PermissionsExt as _;
+        for path in [&socket, &config, &hosts] {
+            let is_link = path
+                .symlink_metadata()
+                .map(|metadata| metadata.file_type().is_symlink());
+            if is_link.is_ok_and(|is_link| !is_link) {
                 std::os::unix::fs::lchown(path, Some(identity.uid), Some(identity.gid))?;
             }
         }
+        std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o711))?;
     }
     let state = Arc::new(ProxyState {
         upstream,
@@ -571,7 +590,7 @@ fn write_private_file(path: &Path, contents: &[u8]) -> io::Result<()> {
 /// prompts.
 fn config_yaml(socket: &Path) -> String {
     let quoted = socket.to_string_lossy().replace('\'', "''");
-    format!("git_protocol: https\nprompt: disabled\nhttp_unix_socket: '{quoted}'\n")
+    format!("version: \"1\"\ngit_protocol: https\nprompt: disabled\nhttp_unix_socket: '{quoted}'\n")
 }
 
 /// Accepts `gh`'s connections until the command ends. A failing accept (for
@@ -582,7 +601,7 @@ fn accept_loop(listener: &UnixListener, state: &Arc<ProxyState>) {
         let mut stream = match listener.accept() {
             Ok((stream, _)) => stream,
             Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
-                std::thread::sleep(ACCEPT_POLL);
+                wait_for_connection(listener);
                 continue;
             }
             Err(_) => {
@@ -614,6 +633,24 @@ fn accept_loop(listener: &UnixListener, state: &Arc<ProxyState>) {
             state.active.fetch_sub(1, Ordering::SeqCst);
         }
     }
+}
+
+/// Waits until a connection arrives or `ACCEPT_POLL` passes.
+#[cfg(unix)]
+fn wait_for_connection(listener: &UnixListener) {
+    use nix::poll::{poll, PollFd, PollFlags, PollTimeout};
+    use std::os::fd::AsFd as _;
+    let mut descriptors = [PollFd::new(listener.as_fd(), PollFlags::POLLIN)];
+    let timeout =
+        u16::try_from(ACCEPT_POLL.as_millis()).map_or(PollTimeout::MAX, PollTimeout::from);
+    if poll(&mut descriptors, timeout).is_err() {
+        std::thread::sleep(ACCEPT_POLL);
+    }
+}
+
+#[cfg(windows)]
+fn wait_for_connection(_listener: &UnixListener) {
+    std::thread::sleep(ACCEPT_POLL);
 }
 
 /// A parsed request head.
@@ -847,10 +884,49 @@ fn forward(
     let Ok(response) = builder.send() else {
         return respond_error(writer, 502, UNREACHABLE_MESSAGE);
     };
+    // The gateway refusing the pass gets the reason gh can act on; every
+    // other answer, and its own reason, is passed on unchanged.
     if route.is_some() && response.status() == reqwest::StatusCode::UNAUTHORIZED {
-        return respond_error(writer, 401, PASS_REFUSED_MESSAGE);
+        return answer_unauthorized(writer, response);
     }
     write_response(writer, response, head_request)
+}
+
+/// A gateway 401: when it is the gateway's refusal of the pass, tells gh to
+/// run the command again; otherwise passes the answer on as it came.
+fn answer_unauthorized(
+    writer: &mut UnixStream,
+    response: reqwest::blocking::Response,
+) -> io::Result<()> {
+    let headers = response.headers().clone();
+    let mut body = Vec::new();
+    response.take(MAX_REFUSAL_BYTES).read_to_end(&mut body)?;
+    if body
+        .windows(GATEWAY_PASS_REFUSAL.len())
+        .any(|window| window == GATEWAY_PASS_REFUSAL)
+    {
+        return respond_error(writer, 401, PASS_REFUSED_MESSAGE);
+    }
+    let mut head = b"HTTP/1.1 401 Unauthorized\r\n".to_vec();
+    for (name, value) in &headers {
+        if is_dropped(name.as_str()) || name == reqwest::header::CONTENT_LENGTH {
+            continue;
+        }
+        head.extend_from_slice(name.as_str().as_bytes());
+        head.extend_from_slice(b": ");
+        head.extend_from_slice(value.as_bytes());
+        head.extend_from_slice(b"\r\n");
+    }
+    head.extend_from_slice(
+        format!(
+            "content-length: {}\r\nconnection: close\r\n\r\n",
+            body.len()
+        )
+        .as_bytes(),
+    );
+    writer.write_all(&head)?;
+    writer.write_all(&body)?;
+    writer.flush()
 }
 
 /// The headers sent upstream: `gh`'s own minus hop-by-hop and credential
@@ -1348,7 +1424,7 @@ mod tests {
         assert_eq!(
             config,
             format!(
-                "git_protocol: https\nprompt: disabled\nhttp_unix_socket: '{}'\n",
+                "version: \"1\"\ngit_protocol: https\nprompt: disabled\nhttp_unix_socket: '{}'\n",
                 socket.display()
             )
         );
@@ -1471,9 +1547,9 @@ mod tests {
     }
 
     #[test]
-    fn a_refused_pass_tells_gh_to_run_again() {
+    fn a_refused_pass_tells_gh_to_run_again_and_other_401s_pass_unchanged() {
         let address = closing_upstream(
-            b"HTTP/1.1 401 Unauthorized\r\ncontent-type: application/json\r\ncontent-length: 2\r\n\r\n{}",
+            b"HTTP/1.1 401 Unauthorized\r\ncontent-type: application/json\r\ncontent-length: 111\r\n\r\n{\"message\":\"GitHub access for this command is unavailable.\",\"documentation_url\":\"https://docs.github.com/rest\"}",
         );
         let guard = started(gateway(&address, "pass-x"));
         let response = send(&guard, GET_USER);
@@ -1483,6 +1559,21 @@ mod tests {
         );
         assert!(
             response.contains("run the gh command again on its own"),
+            "{response}"
+        );
+
+        let address = closing_upstream(
+            b"HTTP/1.1 401 Unauthorized\r\ncontent-type: application/json\r\ncontent-length: 41\r\n\r\n{\"message\":\"Run it again in a new turn.\"}",
+        );
+        let guard = started(gateway(&address, "pass-y"));
+        let response = send(&guard, GET_USER);
+        assert!(
+            response.starts_with("HTTP/1.1 401 Unauthorized\r\n"),
+            "{response}"
+        );
+        assert!(response.contains("content-length: 41\r\n"), "{response}");
+        assert!(
+            response.ends_with("{\"message\":\"Run it again in a new turn.\"}"),
             "{response}"
         );
     }
@@ -1688,15 +1779,21 @@ mod tests {
     }
 
     /// The `gh` binary to drive through the proxy: `OPENGENI_TEST_GH`, else
-    /// the first `gh` on `PATH`. `None` skips the test.
+    /// the first `gh` on `PATH` that is a program rather than a script (a
+    /// wrapper may replace `GH_CONFIG_DIR`). `None` skips the test.
     fn real_gh() -> Option<PathBuf> {
         if let Some(path) = std::env::var_os("OPENGENI_TEST_GH") {
             return Some(PathBuf::from(path));
         }
         let name = if cfg!(windows) { "gh.exe" } else { "gh" };
-        std::env::split_paths(&std::env::var_os("PATH")?)
+        let gh = std::env::split_paths(&std::env::var_os("PATH")?)
             .map(|dir| dir.join(name))
-            .find(|path| path.is_file())
+            .find(|path| path.is_file())?;
+        let mut start = [0u8; 2];
+        let script = std::fs::File::open(&gh)
+            .and_then(|mut file| file.read_exact(&mut start))
+            .is_ok_and(|()| &start == b"#!");
+        (!script).then_some(gh)
     }
 
     /// The real `gh` reaches the gateway, with the pass, through the socket
@@ -1709,6 +1806,7 @@ mod tests {
         };
         let (address, seen) = upstream(OK_RESPONSE);
         let guard = started(gateway(&address, "pass-gh"));
+        let config = std::fs::read_to_string(guard.directory().join("config.yml")).expect("config");
         let state = tempfile::tempdir().expect("gh state");
         for args in [
             &["api", "user"][..],
@@ -1755,5 +1853,14 @@ mod tests {
                 Some("Bearer pass-gh")
             );
         }
+        // gh wrote nothing there (no migration): a run-as user can't.
+        assert_eq!(
+            entries(guard.directory()),
+            ["config.yml", "gh.sock", "hosts.yml"]
+        );
+        assert_eq!(
+            std::fs::read_to_string(guard.directory().join("config.yml")).expect("config"),
+            config
+        );
     }
 }

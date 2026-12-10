@@ -269,6 +269,24 @@ describe("run_on's Your GitHub for one exact attempt", () => {
     });
   });
 
+  test("an attempt that is no longer live is refused, never run as the machine", async () => {
+    const session = "33333333-3333-4333-8333-3333333333f7";
+    turns.set(session, null);
+    await expect(
+      personalGitExecEnvironmentForAttempt({
+        db: {} as never,
+        settings: testSettings({ publicBaseUrl: ORIGIN }),
+        accountId: ACCOUNT,
+        workspaceId: WORKSPACE,
+        sessionId: session,
+        attemptId: ATTEMPT,
+        personalGitHubCredentials: async () => {
+          throw new Error("must not mint");
+        },
+      }),
+    ).rejects.toThrow("no longer live");
+  });
+
   test("an attempt without Your GitHub repositories runs as before", async () => {
     const session = "33333333-3333-4333-8333-3333333333e5";
     turns.set(session, { ...acceptedTurn([]), personalConnectionDelegations: [] });

@@ -716,8 +716,9 @@ itself travels only in the command's environment. For that command alone the
 agent:
 
 - starts a proxy in its own process, listening on a Unix socket in a new
-  `0700` temporary directory (in `/tmp` and owned by the command's run-as
-  user, when one is set). The agent advertises the capability only where a
+  `0700` temporary directory. For a command with a run-as user it is in
+  `/tmp`; the user gets the socket and files, while the directory stays the
+  agent's (`0711`), so the user can't replace its entries. The agent advertises the capability only where a
   Unix socket binds (Windows 10 1803 and later, macOS, Linux); `gh`'s
   `http_unix_socket` works on all three;
 - writes `config.yml` there (`http_unix_socket`, `git_protocol: https`,
@@ -754,8 +755,9 @@ workspace layout already says `gh` acts as the person there.
 
 The bearer is the command's Git pass, so like Git on the machine it lasts a
 few minutes from the start of the command and is not renewed while the
-command runs. A `gh` request after it expires (for example late in
-`gh run watch`) fails with a message to run the `gh` command again on its own.
+command runs. When the gateway refuses an expired pass (for example late in
+`gh run watch`), `gh` gets a message to run the `gh` command again on its
+own; other refusals reach `gh` unchanged.
 
 Git that `gh` runs (`gh repo clone`, `gh pr checkout`) follows
 [Git on Connected Machines](#git-on-connected-machines): the chat's personal

@@ -31,7 +31,7 @@ const FALLBACK_UNAVAILABLE_MESSAGE =
  * instead of using the machine's own login.
  */
 export const GH_WITHOUT_PROXY_ENVIRONMENT: Readonly<Record<string, string>> = {
-  GH_CONFIG_DIR: ".opengeni-gh-unavailable",
+  GH_CONFIG_DIR: "/nonexistent/opengeni-gh-unavailable",
   GH_TOKEN: "opengeni-gateway",
   GITHUB_TOKEN: "",
   GH_HOST: "",
