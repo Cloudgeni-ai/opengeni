@@ -475,8 +475,16 @@ describe("compound composer framework", () => {
   test("a scoped open-control event focuses only the requested composer", async () => {
     mounted = await renderComponent(
       <>
-        <ChatComposer composer={fullComposer()} effectiveControl={activeControl} />
-        <ChatComposer composer={fullComposer()} effectiveControl={activeControl} />
+        <ChatComposer
+          composer={fullComposer()}
+          effectiveControl={activeControl}
+          runControl="pause"
+        />
+        <ChatComposer
+          composer={fullComposer()}
+          effectiveControl={activeControl}
+          runControl="pause"
+        />
       </>,
     );
     const roots = mounted.container.querySelectorAll<HTMLElement>("[data-og-composer-id]");
@@ -495,6 +503,36 @@ describe("compound composer framework", () => {
       await new Promise((resolve) => setTimeout(resolve, 20));
     });
     expect(document.activeElement).toBe(pauseButtons.item(1));
+  });
+
+  test("by default the open-control event focuses the requested composer's Stop (the send button)", async () => {
+    const idle = fullComposer({
+      ...delivery("", () => {}),
+      hasDraftContent: () => false,
+      stop: async () => {},
+    });
+    mounted = await renderComponent(
+      <>
+        <ChatComposer composer={{ ...idle }} effectiveControl={activeControl} />
+        <ChatComposer composer={{ ...idle }} effectiveControl={activeControl} />
+      </>,
+    );
+    const roots = mounted.container.querySelectorAll<HTMLElement>("[data-og-composer-id]");
+    const stopButtons =
+      mounted.container.querySelectorAll<HTMLButtonElement>("[data-og-composer-stop]");
+    expect(roots).toHaveLength(2);
+    expect(stopButtons).toHaveLength(2);
+    expect(mounted.container.querySelector('[aria-label="Pause this workstream"]')).toBeNull();
+
+    await act(async () => {
+      document.dispatchEvent(
+        new CustomEvent(Composer.OPEN_WORKSTREAM_CONTROL_EVENT, {
+          detail: { composerId: roots[1]?.dataset.ogComposerId },
+        }),
+      );
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+    expect(document.activeElement).toBe(stopButtons.item(1));
   });
 
   test("unmounting a pending danger confirmation cancels its promise", async () => {
