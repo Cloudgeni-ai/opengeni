@@ -34,7 +34,6 @@ import {
   Root,
   SendButton,
   Status,
-  StopButton,
   Surface,
   useChatComposerController,
   type ChatComposerMessages,
@@ -290,7 +289,6 @@ export function ChatComposer({
                   >
                     {actionsStart}
                     <PauseButton />
-                    <StopButton />
                     <AlternateSendButton />
                     <SendButton />
                   </Actions>

@@ -1683,7 +1683,8 @@ const PAUSE_YIELDS_CLASS = "og-composer-pause-yields max-sm:hidden";
  */
 export function PauseButtonSlot() {
   const controller = useComposerController();
-  if (runControlPresence(controller) !== "reserved") return null;
+  // Stop lives in Send, so only a separate Pause needs its room kept.
+  if (pausePresence(controller) !== "reserved") return null;
   return (
     <span
       aria-hidden
@@ -1748,54 +1749,14 @@ export type ComposerStopButtonProps = Omit<
 >;
 
 /**
- * Stop what the conversation is doing now. Shown while it works (the default
- * `runControl="stop"`); Escape in the chat does the same. The chat is left
- * idle, not paused, and nothing starts again until the next message.
+ * Kept for custom composers built before Stop moved into Send. It renders
+ * nothing: {@link SendButton} turns into Stop while the conversation works
+ * and there is no draft, so a layout with both never shows two Stops.
+ * @deprecated Send is the Stop control; remove this part.
  */
 export const StopButton = forwardRef<HTMLButtonElement, ComposerStopButtonProps>(
-  function ComposerStopButton(
-    { className, "aria-label": ariaLabel, title, children, ...props },
-    ref,
-  ) {
-    const t = useOpenGeniText();
-    const controller = useComposerController();
-    if (stopPresence(controller) !== "shown") return null;
-    const busy = controller.stopping || controller.pausing || controller.resuming;
-    const label = ariaLabel ?? controller.messages.stopAriaLabel ?? t("composer.stop");
-    const tip = title ?? controller.messages.stopTitle ?? label;
-    // Like Pause before it, Stop steps aside on a narrow composer while there
-    // is a draft, so Send and its Queue/Steer choice keep the room.
-    const yieldsToDraft = controller.submitBlocker !== "empty";
-    return (
-      <ComposerTip tip={tip}>
-        <button
-          data-analytics-action="stop"
-          data-og-composer-stop=""
-          {...props}
-          ref={mergeRefs(controller.pauseButtonRef, ref)}
-          type="button"
-          onClick={() => void controller.stop()}
-          disabled={busy}
-          aria-label={label}
-          className={cn(
-            PAUSE_BOX_CLASS,
-            "rounded-og-md border border-og-border",
-            "bg-og-surface-2 text-og-fg-muted transition-colors duration-150",
-            "hover:bg-og-surface-3 hover:text-og-fg",
-            "disabled:opacity-50",
-            yieldsToDraft && PAUSE_YIELDS_CLASS,
-            className,
-          )}
-        >
-          {children ??
-            (busy ? (
-              <LoaderCircleIcon className="size-3.5 animate-og-spin" />
-            ) : (
-              <SquareIcon className="size-3 fill-current" />
-            ))}
-        </button>
-      </ComposerTip>
-    );
+  function ComposerStopButton(_props, _ref) {
+    return null;
   },
 );
 
@@ -1888,7 +1849,48 @@ export const SendButton = forwardRef<HTMLButtonElement, ComposerSendButtonProps>
     { className, "aria-label": ariaLabel, title, children, ...props },
     ref,
   ) {
+    const t = useOpenGeniText();
     const controller = useComposerController();
+    // While the conversation works and there is nothing to send, Send is
+    // Stop, in the same place and size (Escape in the chat does the same).
+    // Typing turns it back into Send, which queues as usual.
+    const stopMode =
+      stopPresence(controller) === "shown" &&
+      (controller.submitBlocker === "empty" || controller.stopping);
+    if (stopMode) {
+      const busy = controller.stopping || controller.pausing || controller.resuming;
+      const label = controller.messages.stopAriaLabel ?? t("composer.stop");
+      const tip = controller.messages.stopTitle ?? label;
+      return (
+        <ComposerTip tip={tip}>
+          <button
+            data-analytics-action="stop"
+            data-og-composer-stop=""
+            {...props}
+            ref={mergeRefs(controller.pauseButtonRef, ref)}
+            type="button"
+            onClick={() => void controller.stop()}
+            disabled={busy}
+            data-og-tip={tip}
+            aria-label={label}
+            className={cn(
+              "inline-flex size-8 items-center justify-center rounded-og-md pointer-coarse:size-11",
+              "border border-og-primary-border bg-og-primary text-og-primary-fg",
+              "transition-[background-color,transform,opacity] duration-150 ease-og-spring",
+              "hover:bg-og-primary-hover active:scale-95",
+              "disabled:cursor-not-allowed disabled:opacity-50",
+              className,
+            )}
+          >
+            {busy ? (
+              <LoaderCircleIcon className="size-4 animate-og-spin" />
+            ) : (
+              <SquareIcon className="size-3 fill-current" />
+            )}
+          </button>
+        </ComposerTip>
+      );
+    }
     const tip =
       title ??
       (controller.submitBlocker === "annotations"
