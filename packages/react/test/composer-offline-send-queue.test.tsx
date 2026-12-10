@@ -70,6 +70,8 @@ function phoneServer() {
     readFailure: unreachableRead as () => Error,
     /** The next status check never gets an answer (caught by a connection change). */
     hangNextCheck: false,
+    /** Hung status checks whose request was aborted. */
+    abortedChecks: 0,
     /**
      * Offline requests wait until the test fails them, as a phone's do: a
      * try can still be under way when the connection comes back.
@@ -112,7 +114,7 @@ function phoneServer() {
       }
       return event as never;
     },
-    listEvents: async () => {
+    listEvents: async (_workspaceId, _sessionId, options) => {
       if (!state.online && state.slowOffline) {
         await slowFailure();
         throw state.readFailure();
@@ -120,7 +122,13 @@ function phoneServer() {
       if (!state.online) throw state.readFailure();
       if (state.hangNextCheck) {
         state.hangNextCheck = false;
-        return await new Promise<never>(() => undefined);
+        const signal = options?.signal;
+        return await new Promise<never>((_, reject) => {
+          signal?.addEventListener("abort", () => {
+            state.abortedChecks += 1;
+            reject(new DOMException("aborted", "AbortError"));
+          });
+        });
       }
       return [...state.accepted];
     },
@@ -391,6 +399,8 @@ describe("offline send queue", () => {
       server.state.hangNextCheck = true;
       await actRun(() => window.dispatchEvent(new Event("online")));
       await flush(60_000);
+      // The check given up on is aborted, not left open.
+      expect(server.state.abortedChecks).toBe(1);
       expect(server.state.accepted.map((event) => event.payload)).toEqual([
         { text: "first" },
         { text: "second" },
@@ -400,6 +410,41 @@ describe("offline send queue", () => {
       );
     } finally {
       await hook.unmount();
+    }
+  });
+
+  test("leaving the chat aborts a status check still waiting; the message stays unconfirmed", async () => {
+    const server = phoneServer();
+    const storage = new Map<string, string>();
+    const restore = swapStorage(storage);
+    const hook = await composer(server.client);
+    try {
+      await flush();
+      server.state.online = false;
+      await sendText(hook, "first");
+      await flush(30_000);
+      server.state.online = true;
+      server.state.hangNextCheck = true;
+      await actRun(() => window.dispatchEvent(new Event("online")));
+      await flush(1_000);
+      expect(server.state.abortedChecks).toBe(0);
+    } finally {
+      await hook.unmount();
+    }
+    try {
+      await flush();
+      expect(server.state.abortedChecks).toBe(1);
+      // Nothing was sent twice or lost: a new mount still holds it, unconfirmed.
+      expect(server.state.accepted).toEqual([]);
+      const again = await composer(server.client);
+      try {
+        await flush(60_000);
+        expect(server.state.accepted.map((event) => event.payload)).toEqual([{ text: "first" }]);
+      } finally {
+        await again.unmount();
+      }
+    } finally {
+      restore();
     }
   });
 

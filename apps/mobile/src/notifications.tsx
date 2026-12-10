@@ -975,10 +975,18 @@ export function inboxSettingsSections({
  * stay there until cleared). Needs-you items are untouched: those leave only
  * when answered.
  */
+/**
+ * Mark the chat's replies and notifications read in the inbox, but only
+ * those its screens have shown (`shownThrough`, by default how far they show
+ * now): one that arrived while the reader looked at older messages, or before
+ * the history loaded, stays unread, and so does its notice.
+ */
 export async function markSessionInboxRead(
   client: ChatClient<OpenGeniClient>,
   sessionId: string,
+  shownThrough: number | null = shownThroughFor(sessionId),
 ): Promise<void> {
+  if (shownThrough === null) return;
   const readStartedAt = Date.now();
   const inbox = await client.listInbox().catch(() => null);
   if (!inbox) return;
@@ -986,7 +994,8 @@ export async function markSessionInboxRead(
     (item) =>
       item.sessionId === sessionId &&
       item.unread &&
-      (item.kind === "reply" || item.kind === "notification"),
+      (item.kind === "reply" || item.kind === "notification") &&
+      (item.eventSequence === null || item.eventSequence <= shownThrough),
   );
   if (unread.length === 0) return;
   await Promise.all(

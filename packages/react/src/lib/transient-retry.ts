@@ -57,18 +57,36 @@ export class NoAnswerError extends Error {
   }
 }
 
-/** `request`, or {@link NoAnswerError} once `ms` pass without an answer. */
-export async function withinAnswerDeadline<T>(request: Promise<T>, ms: number): Promise<T> {
+/**
+ * `request`, or {@link NoAnswerError} once `ms` pass without an answer or
+ * `stop` aborts. Either way the request's own signal aborts, so a request
+ * nobody waits for any more does not stay open.
+ */
+export async function withinAnswerDeadline<T>(
+  request: (signal: AbortSignal) => Promise<T>,
+  ms: number,
+  stop?: AbortSignal,
+): Promise<T> {
+  const abort = new AbortController();
   let timer: ReturnType<typeof setTimeout> | undefined;
+  let onStop: (() => void) | undefined;
   try {
     return await Promise.race([
-      request,
+      request(abort.signal),
       new Promise<never>((_, reject) => {
-        timer = setTimeout(() => reject(new NoAnswerError()), ms);
+        const giveUp = () => {
+          reject(new NoAnswerError());
+          abort.abort();
+        };
+        if (stop?.aborted) return giveUp();
+        timer = setTimeout(giveUp, ms);
+        onStop = giveUp;
+        stop?.addEventListener("abort", onStop, { once: true });
       }),
     ]);
   } finally {
     clearTimeout(timer);
+    if (onStop) stop?.removeEventListener("abort", onStop);
   }
 }
 

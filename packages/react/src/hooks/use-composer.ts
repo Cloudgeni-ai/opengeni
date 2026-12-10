@@ -1321,10 +1321,15 @@ export function useComposer(
   // newer mount for the same chat owns them and reconciles what this one
   // left in flight.
   const disposedRef = useRef(false);
+  // Aborts what this mount still waits for when it unmounts.
+  const disposeAbortRef = useRef<AbortController | null>(null);
   useEffect(() => {
     disposedRef.current = false;
+    const dispose = new AbortController();
+    disposeAbortRef.current = dispose;
     return () => {
       disposedRef.current = true;
+      dispose.abort();
     };
   }, []);
   // The storage this mount reads and writes its unsent messages in. A host
@@ -2729,22 +2734,31 @@ export function useComposer(
         if (operation.outcomeUnknown) {
           let events: SessionEvent[];
           try {
-            const check = client.listEvents(workspaceId, sessionId, {
-              includeTypes: [
-                "user.message",
-                "turn.queued",
-                "turn.started",
-                "turn.completed",
-                "turn.failed",
-                "turn.cancelled",
-                "turn.superseded",
-              ],
-              limit: 250,
-              payloadMode: "full",
-            });
+            const check = (signal?: AbortSignal) =>
+              client.listEvents(workspaceId, sessionId, {
+                includeTypes: [
+                  "user.message",
+                  "turn.queued",
+                  "turn.started",
+                  "turn.completed",
+                  "turn.failed",
+                  "turn.cancelled",
+                  "turn.superseded",
+                ],
+                limit: 250,
+                payloadMode: "full",
+                ...(signal ? { signal } : {}),
+              });
+            // Under the offline queue a check that gets no answer in time, or
+            // whose mount goes away, is given up and its request aborted; the
+            // message stays unconfirmed under the same ID.
             events = offlineSendQueueRef.current
-              ? await withinAnswerDeadline(check, OFFLINE_QUEUE_CHECK_DEADLINE_MS)
-              : await check;
+              ? await withinAnswerDeadline(
+                  check,
+                  OFFLINE_QUEUE_CHECK_DEADLINE_MS,
+                  disposeAbortRef.current?.signal,
+                )
+              : await check();
           } catch (cause) {
             // This read cannot settle the prior mutation in either direction.
             // Preserve its exact key and uncertain status until reconciliation

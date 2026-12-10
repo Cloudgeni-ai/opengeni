@@ -3383,6 +3383,8 @@ type SessionEventListCommonOptions = {
    * option ignore it and return exact outputs.
    */
   toolOutputs?: "preview";
+  /** Stop this read when the caller stops waiting for it. */
+  signal?: AbortSignal | undefined;
 };
 
 /**

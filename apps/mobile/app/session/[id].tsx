@@ -263,17 +263,26 @@ function LiveSession(props: {
     () => inChatConnectOptions(props.baseUrl, props.workspaceId, props.sessionId),
     [props.baseUrl, props.workspaceId, props.sessionId],
   );
-  // Reading the session reads its replies in the inbox, on arrival and on leaving.
+  // Reading the session reads, in the inbox, the replies it has shown: once
+  // its history shows, when it comes back into focus, and on leaving.
   const { client: inboxClient, sessionId: readSessionId } = props;
+  const [focused, setFocused] = useState(false);
   useFocusEffect(
     useCallback(() => {
-      void markSessionInboxRead(inboxClient, readSessionId);
-      return () => void markSessionInboxRead(inboxClient, readSessionId);
+      setFocused(true);
+      return () => {
+        setFocused(false);
+        void markSessionInboxRead(inboxClient, readSessionId);
+      };
     }, [inboxClient, readSessionId]),
   );
   useEffect(() => {
     rememberOpenedSession({ workspaceId: props.workspaceId, sessionId: props.sessionId });
   }, [props.workspaceId, props.sessionId]);
+  // Reply and failure notices for this chat are read once it shows their
+  // answer: what arrives while the reader looks at older messages is not.
+  // Unknown until the timeline has laid out, so nothing counts as seen first.
+  const [newestInView, setNewestInView] = useState(false);
   const native = useOpenGeniNativeSession({
     client: props.client,
     sessionId: props.sessionId,
@@ -281,13 +290,12 @@ function LiveSession(props: {
     // Messages written without a connection wait here and go out when it is
     // back; `PendingSends` in the root layout sends those of closed chats.
     offlineSendQueue: true,
+    // A reply that arrives while the reader is scrolled up, or this screen is
+    // covered, stays unread, so its push still goes out.
+    readAcknowledgement: focused && newestInView,
   });
   // Send, Steer and answers to the agent wait for the person's AI provider permission.
   const controller = useAiConsentGatedSession(native);
-  // Reply and failure notices for this chat are read once it shows their
-  // answer: what arrives while the reader looks at older messages is not.
-  // Opening on a moment starts away from the newest, as the timeline does.
-  const [newestInView, setNewestInView] = useState(!props.focusSequence);
   const newestEvent = useMemo(
     () =>
       native.events.reduce(
@@ -310,6 +318,10 @@ function LiveSession(props: {
     () => () => noteChatShown(shownKey, props.sessionId, null),
     [props.sessionId, shownKey],
   );
+  const historyShown = shownThrough > 0;
+  useEffect(() => {
+    if (focused && historyShown) void markSessionInboxRead(inboxClient, readSessionId);
+  }, [focused, historyShown, inboxClient, readSessionId]);
   const session = controller.session.session;
   // The lists underneath follow this chat's row while it is open, so going back
   // shows them already in order rather than reordering under the next tap.
