@@ -26,7 +26,6 @@ import { useDraftAttachments } from "../src/app/components/Composer";
 import { newChatVisibilityFromDraft } from "../src/app/lib/session-create";
 import { OpenGeniProvider } from "../src";
 import {
-  newChatAgentAudience,
   newChatPasteUploadsGate,
   newChatProjectAudience,
   newChatSavedDraftStatus,
@@ -940,6 +939,99 @@ describe("useFileAttachments", () => {
     await flushing(() => releaseChannels());
     await flush();
     await flush();
+    expect(hook.result.current.ready).toBe(true);
+    expect(scopes.slice(1)).toEqual(["personal"]);
+    expect(hook.result.current.files.attachments.map((file) => file.status)).toEqual(["ready"]);
+    await hook.unmount();
+  });
+
+  test("New Chat: a saved shared draft restored after an Only me project has loaded stays Only me", async () => {
+    let resolveDraft!: (draft: unknown) => void;
+    const scopes: unknown[] = [];
+    const projectId = "cccccccc-cccc-4ccc-8ccc-000000000002";
+    const client = fakeClient({
+      uploadFile: (_workspaceId: string, input: { scope?: string }) => {
+        scopes.push(input.scope);
+        return scopes.length === 1
+          ? new Promise<FileAsset>(() => {})
+          : Promise.resolve(fakeAsset({ filename: "Pasted text.txt" }));
+      },
+      listChannels: () =>
+        Promise.resolve([{ id: projectId, name: "Private notes", visibility: "private" }]),
+      getNewSessionDraft: () =>
+        new Promise((resolve) => {
+          resolveDraft = resolve;
+        }),
+    } as never);
+    await parkNewChatPaste(client);
+    // As New Chat wires it: the Only me project from the launch link loads
+    // first, then the saved draft says Workspace.
+    function useNewChatProjectDraft() {
+      const [visibility, setVisibility] = useState<"private" | "workspace">("workspace");
+      const [settled, setSettled] = useState(false);
+      const [status, setStatus] = useState<NewChatSavedDraftStatus>("loading");
+      const channels = useChannels({ client: client as never, workspaceId: WORKSPACE_ID });
+      const project = channels.channels.find((channel) => channel.id === projectId);
+      const onlyMe = project?.visibility === "private";
+      useEffect(() => {
+        if (onlyMe && visibility !== "private") setVisibility("private");
+      }, [onlyMe, visibility]);
+      const ready = newChatPasteUploadsGate(
+        { reason: "available" },
+        status,
+        newChatProjectAudience({
+          projectChosen: true,
+          found: project !== undefined,
+          loading: channels.loading,
+          failed: channels.error !== null,
+          onlyMe,
+          visibility,
+        }),
+      );
+      const files = useFileAttachments({
+        client,
+        workspaceId: WORKSPACE_ID,
+        scope: visibility === "private" ? "personal" : "workspace",
+        draftKey: "new-chat",
+        pasteUploadsReady: ready,
+      });
+      const applyRemote = useCallback(
+        (remote: { options: { visibility?: "private" | "workspace" | undefined } }) => {
+          setVisibility((current) =>
+            newChatVisibilityFromDraft(remote.options.visibility, current),
+          );
+          setSettled(true);
+        },
+        [],
+      );
+      const draft = useNewSessionDraft({
+        client: client as never,
+        workspaceId: WORKSPACE_ID,
+        value: NEW_CHAT_VALUE,
+        onApplyRemote: applyRemote,
+        restoreReadyFiles: files.restoreReadyFiles,
+        transientRetry: NEW_CHAT_RETRY,
+      });
+      const failed = draft.error !== null;
+      useEffect(
+        () =>
+          setStatus((previous) =>
+            newChatSavedDraftStatus(previous, { loading: draft.loading, read: settled, failed }),
+          ),
+        [draft.loading, settled, failed],
+      );
+      return { files, ready, visibility };
+    }
+    const hook = await renderHook(() => useNewChatProjectDraft(), undefined);
+    await flush();
+    await flush();
+    expect(hook.result.current.visibility).toBe("private");
+    expect(hook.result.current.ready).toBe(false);
+    await flushing(() => resolveDraft(savedNewChatDraft(5, { visibility: "workspace" })));
+    await flush();
+    await flush();
+    // The project keeps the chat Only me, and the kept paste uploads that way.
+    expect(hook.result.current.visibility).toBe("private");
     expect(hook.result.current.ready).toBe(true);
     expect(scopes.slice(1)).toEqual(["personal"]);
     expect(hook.result.current.files.attachments.map((file) => file.status)).toEqual(["ready"]);

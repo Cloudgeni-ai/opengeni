@@ -816,6 +816,8 @@ function SessionsIndexRouteContent({
     (channel) => channel.id === selectedChannelId,
   );
   const selectedProjectOnlyMe = selectedProject?.visibility === "private";
+  // Also when the saved draft restores a shared audience after the project
+  // list has loaded: the chat stays Only me while it is in this project.
   useEffect(() => {
     if (!selectedProjectOnlyMe || !tenancyCapabilities) return;
     if (!canCreatePrivateChat) {
@@ -825,7 +827,13 @@ function SessionsIndexRouteContent({
     setDraft((current) =>
       current.visibility === "private" ? current : { ...current, visibility: "private" },
     );
-  }, [canCreatePrivateChat, selectProject, selectedProjectOnlyMe, tenancyCapabilities]);
+  }, [
+    canCreatePrivateChat,
+    draft.visibility,
+    selectProject,
+    selectedProjectOnlyMe,
+    tenancyCapabilities,
+  ]);
 
   const setDraftVisibility = useCallback(
     (visibility: "private" | "workspace") =>
