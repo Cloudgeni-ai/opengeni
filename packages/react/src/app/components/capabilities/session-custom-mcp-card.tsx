@@ -11,6 +11,7 @@ import { Label } from "../../../ui/label";
 import { SessionCapabilityFrame } from "../../../components/session-capability-frame";
 import { PreparedMcpSetupCard } from "./prepared-mcp-setup-card";
 import { bundledServiceLogo } from "../../../connection-service-presentation";
+import { proposedServerLogo } from "./capability-logo-source";
 import {
   MICROSOFT_DYNAMICS_CONNECTION_NAME,
   microsoftDynamicsProductForMcpUrl,
@@ -318,15 +319,22 @@ function LegacyCustomMcpCard({ item, workspaceId, onRegistered }: Props) {
   // The server may be added already (the card then becomes its connection
   // card): no Review server until the catalog says it isn't. A failed read
   // still ends the check; submitting reads again.
+  // Not in the catalog yet: the bundled mark or site icon of its own address.
+  const logo = proposedServerLogo(proposal.endpointUrl);
   if (checking && !expanded)
     return (
-      <CheckingCapabilityCard name={proposal.name} subtitle={item.providerDomain} connection />
+      <CheckingCapabilityCard
+        name={proposal.name}
+        subtitle={item.providerDomain}
+        logo={logo}
+        connection
+      />
     );
   return (
     <SessionCapabilityFrame
       name={proposal.name}
       subtitle={item.providerDomain}
-      logo={null}
+      logo={logo}
       typeLabel="MCP server"
       description={proposal.rationale}
       clampDescription

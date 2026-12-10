@@ -13142,6 +13142,17 @@
       padding-block: calc(var(--spacing) * 6);
     }
   }
+:where(.og-root).\[\&\>\*\+\*\]\:border-t,:where(.og-root) .\[\&\>\*\+\*\]\:border-t {
+    &>*+* {
+      border-top-style: var(--tw-border-style);
+      border-top-width: 1px;
+    }
+  }
+:where(.og-root).\[\&\>\*\+\*\]\:border-border,:where(.og-root) .\[\&\>\*\+\*\]\:border-border {
+    &>*+* {
+      border-color: var(--color-border);
+    }
+  }
 :where(.og-root).\[\&\>\*\:first-child\]\:pt-0,:where(.og-root) .\[\&\>\*\:first-child\]\:pt-0 {
     &>*:first-child {
       padding-top: calc(var(--spacing) * 0);
@@ -13737,6 +13748,9 @@
   gap: 12px;
   padding: 16px 16px 0;
 }
+:where(.og-root).og-session-capability-header:last-child,:where(.og-root) .og-session-capability-header:last-child {
+  padding-bottom: 16px;
+}
 :where(.og-root).og-session-capability-logo,:where(.og-root) .og-session-capability-logo {
   display: flex;
   align-items: center;
@@ -13882,6 +13896,9 @@ img:where(.og-root)[data-og-logo-ink="pending"],:where(.og-root) img[data-og-log
 @container og-capability (min-width:28rem) {
   :where(.og-root).og-session-capability-header,:where(.og-root) .og-session-capability-header {
     padding: 18px 20px 0;
+  }
+  :where(.og-root).og-session-capability-header:last-child,:where(.og-root) .og-session-capability-header:last-child {
+    padding-bottom: 18px;
   }
   :where(.og-root).og-session-capability-copy,:where(.og-root) .og-session-capability-copy {
     padding-left: 20px;
@@ -15312,6 +15329,9 @@ img:where(.og-root)[data-og-logo-ink="pending"],:where(.og-root) img[data-og-log
   gap: 12px;
   padding: 16px 16px 0;
 }
+:where(.og-root).og-session-capability-header:last-child,:where(.og-root) .og-session-capability-header:last-child {
+  padding-bottom: 16px;
+}
 :where(.og-root).og-session-capability-logo,:where(.og-root) .og-session-capability-logo {
   display: flex;
   align-items: center;
@@ -15457,6 +15477,9 @@ img:where(.og-root)[data-og-logo-ink="pending"],:where(.og-root) img[data-og-log
 @container og-capability (min-width:28rem) {
   :where(.og-root).og-session-capability-header,:where(.og-root) .og-session-capability-header {
     padding: 18px 20px 0;
+  }
+  :where(.og-root).og-session-capability-header:last-child,:where(.og-root) .og-session-capability-header:last-child {
+    padding-bottom: 18px;
   }
   :where(.og-root).og-session-capability-copy,:where(.og-root) .og-session-capability-copy {
     padding-left: 20px;
