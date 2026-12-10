@@ -27,6 +27,8 @@ import {
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
 import { testSettings } from "@opengeni/testing/settings";
 import { Hono } from "hono";
+import { HTTPException } from "hono/http-exception";
+import { ApiHttpError } from "../src/http/api-error";
 import { registerWorkspaceIntegrationRoutes } from "../src/routes/workspace-integrations";
 import { drainWorkspaceWebhookDeliveries } from "../src/workspace-webhook-dispatch";
 
@@ -76,6 +78,27 @@ beforeAll(async () => {
   });
   sessionId = session.id;
   app = new Hono();
+  // The production error envelope's shape for `ApiHttpError` (app.ts), so
+  // a refusal's `details.code` reaches the test as it reaches clients.
+  app.onError((error, c) => {
+    if (error instanceof ApiHttpError) {
+      return c.json(
+        {
+          error: {
+            status: error.status,
+            code: error.code,
+            message: error.message,
+            ...(error.details ? { details: error.details } : {}),
+          },
+        },
+        error.status,
+      );
+    }
+    if (error instanceof HTTPException) return error.getResponse();
+    // Hono's default for anything else.
+    console.error(error);
+    return c.text("Internal Server Error", 500);
+  });
   registerWorkspaceIntegrationRoutes(app, { db: client.db, settings } as ApiRouteDeps);
   awsRoleApp = new Hono();
   registerWorkspaceIntegrationRoutes(awsRoleApp, {
@@ -443,7 +466,9 @@ describe("workspace integration routes", () => {
     });
     expect(conflict.status).toBe(409);
     // A machine-readable reason, apart from other 409s (the issuer key).
-    expect(await conflict.text()).toContain('"cloud_identity_changed"');
+    expect(
+      ((await conflict.json()) as { error: { details?: { code?: string } } }).error.details?.code,
+    ).toBe("cloud_identity_changed");
     const unchanged = (await (await call("GET", "/cloud-identities")).json()) as Record<
       string,
       any
