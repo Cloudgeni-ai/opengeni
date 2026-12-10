@@ -22,6 +22,11 @@ export type UseChannelsOptions<Client extends ChatClient = OpenGeniClient> =
 export type UseChannelsResult<S extends Session = FullSession> = {
   channels: Channel[];
   loading: boolean;
+  /**
+   * Whether this hook's own read of the list has succeeded. `channels` can
+   * show a list cached from earlier before that.
+   */
+  listed: boolean;
   error: Error | null;
   refresh: () => Promise<void>;
   create: (request: CreateChannelRequest) => Promise<Channel | null>;
@@ -64,7 +69,7 @@ export function useChannels(
     cache.trackLoad(read);
     return await read;
   }, [cache, client, workspaceId]);
-  const { loading, error, refresh } = usePolledValue(load, {
+  const { data, loading, error, refresh } = usePolledValue(load, {
     pollIntervalMs: options.pollIntervalMs,
     enabled: options.enabled,
   });
@@ -131,6 +136,7 @@ export function useChannels(
     // stable reference expected from the previous polled-value implementation.
     channels: snapshot.channels as Channel[],
     loading: loading && !snapshot.ready,
+    listed: data !== null,
     error,
     refresh,
     create,

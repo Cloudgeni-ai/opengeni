@@ -881,7 +881,8 @@ describe("useFileAttachments", () => {
   });
 
   test("New Chat: a paste waits for a chosen Only me project's list to load, then uploads Only me", async () => {
-    let releaseChannels!: () => void;
+    let releaseChannels: () => void = () => {};
+    let channelReads = 0;
     const scopes: unknown[] = [];
     const projectId = "cccccccc-cccc-4ccc-8ccc-000000000001";
     const client = fakeClient({
@@ -891,13 +892,28 @@ describe("useFileAttachments", () => {
           ? new Promise<FileAsset>(() => {})
           : Promise.resolve(fakeAsset({ filename: "Pasted text.txt" }));
       },
+      // An earlier read (another page) didn't have the project yet; New
+      // Chat's own read is held.
       listChannels: () =>
-        new Promise((resolve) => {
-          releaseChannels = () =>
-            resolve([{ id: projectId, name: "Private notes", visibility: "private" }]);
-        }),
+        ++channelReads === 1
+          ? Promise.resolve([])
+          : new Promise((resolve) => {
+              releaseChannels = () =>
+                resolve([{ id: projectId, name: "Private notes", visibility: "private" }]);
+            }),
     } as never);
     await parkNewChatPaste(client);
+    // The list cache is warm, without the project, and old enough that New
+    // Chat reads anew.
+    const earlier = await renderHook(
+      () => useChannels({ client: client as never, workspaceId: WORKSPACE_ID }),
+      undefined,
+    );
+    await flush();
+    expect(earlier.result.current.listed).toBe(true);
+    await earlier.unmount();
+    const realNow = Date.now;
+    Date.now = () => realNow() + 60_000;
     // As New Chat wires it: a shared default, its saved draft read, and an
     // Only me project chosen from the launch link before the list loads.
     function useNewChatProject() {
@@ -914,7 +930,7 @@ describe("useFileAttachments", () => {
         newChatProjectAudience({
           projectChosen: true,
           found: project !== undefined,
-          loading: channels.loading,
+          listed: channels.listed,
           failed: channels.error !== null,
           onlyMe,
           visibility,
@@ -931,7 +947,10 @@ describe("useFileAttachments", () => {
     }
     const hook = await renderHook(() => useNewChatProject(), undefined);
     await flush();
-    // The project list is loading: the kept paste waits, nothing uploads.
+    Date.now = realNow;
+    expect(channelReads).toBe(2);
+    // Only the cached list is known, which doesn't have the project: it isn't
+    // taken as deleted. The kept paste waits, nothing uploads.
     expect(hook.result.current.ready).toBe(false);
     expect(hook.result.current.files.attachments.map((file) => file.status)).toEqual(["uploading"]);
     expect(scopes).toHaveLength(1);
@@ -989,7 +1008,7 @@ describe("useFileAttachments", () => {
         newChatProjectAudience({
           projectChosen: true,
           found: project !== undefined,
-          loading: channels.loading,
+          listed: channels.listed,
           failed: channels.error !== null,
           onlyMe,
           visibility,
@@ -1049,14 +1068,16 @@ describe("useFileAttachments", () => {
     const base = {
       projectChosen: true,
       found: true,
-      loading: false,
+      listed: true,
       failed: false,
       onlyMe: false,
       visibility: "workspace" as const,
     };
     expect(newChatProjectAudience({ ...base, projectChosen: false, found: false })).toBe("settled");
-    expect(newChatProjectAudience({ ...base, found: false, loading: true })).toBe("waiting");
-    expect(newChatProjectAudience({ ...base, found: false, failed: true })).toBe("failed");
+    // Not read on this visit yet: a cached list doesn't count, found or not.
+    expect(newChatProjectAudience({ ...base, found: false, listed: false })).toBe("waiting");
+    expect(newChatProjectAudience({ ...base, listed: false })).toBe("waiting");
+    expect(newChatProjectAudience({ ...base, listed: false, failed: true })).toBe("failed");
     // Read, and the project is gone: none applies.
     expect(newChatProjectAudience({ ...base, found: false })).toBe("settled");
     expect(newChatProjectAudience({ ...base, onlyMe: true })).toBe("waiting");

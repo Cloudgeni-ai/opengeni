@@ -260,26 +260,25 @@ export function newChatAgentAudience(agent: {
 
 /**
  * Whether the project chosen for a new chat leaves its audience settled. An
- * Only me project makes the chat Only me, but only once the project list
- * has loaded and says so. Until then, and until the form shows Only me, a
- * paste waits. If the list can't be read and doesn't hold the project, a
- * waiting paste goes back to text.
+ * Only me project makes the chat Only me, known only from a read of the
+ * project list on this visit (a list cached from earlier may be out of date).
+ * Until then, and until the form shows Only me, a paste waits. If that read
+ * fails, a waiting paste goes back to text.
  */
 export function newChatProjectAudience(project: {
   projectChosen: boolean;
-  /** Whether the project list holds the chosen project. */
+  /** Whether the project list read on this visit holds the chosen project. */
   found: boolean;
-  loading: boolean;
+  /** Whether the project list has been read on this visit. */
+  listed: boolean;
   failed: boolean;
   onlyMe: boolean;
   visibility: "private" | "workspace";
 }): "settled" | "waiting" | "failed" {
   if (!project.projectChosen) return "settled";
-  if (!project.found) {
-    if (project.loading) return "waiting";
-    // Read, and the project isn't there (it was deleted): none applies.
-    return project.failed ? "failed" : "settled";
-  }
+  if (!project.listed) return project.failed ? "failed" : "waiting";
+  // Read, and the project isn't there (it was deleted): none applies.
+  if (!project.found) return "settled";
   return project.onlyMe && project.visibility !== "private" ? "waiting" : "settled";
 }
 

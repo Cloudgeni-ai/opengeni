@@ -856,7 +856,7 @@ function SessionsIndexRouteContent({
     newChatProjectAudience({
       projectChosen: selectedChannelId !== null,
       found: selectedProject !== undefined,
-      loading: channelsQuery.loading,
+      listed: channelsQuery.listed,
       failed: channelsQuery.error !== null,
       onlyMe: selectedProjectOnlyMe,
       visibility: draft.visibility,
