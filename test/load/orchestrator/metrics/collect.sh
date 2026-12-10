@@ -30,6 +30,14 @@ snapshot() {
     q "$db" "select now() as at, queryid, calls, round(total_exec_time::numeric,1) total_ms, round(mean_exec_time::numeric,3) mean_ms, rows, shared_blks_hit, shared_blks_read, left(regexp_replace(query, '\s+', ' ', 'g'), 220) query
              from pg_stat_statements s join pg_database d on d.oid = s.dbid where d.datname = current_database()
              order by total_exec_time desc limit 60" > "$f/$db-statements.tsv" 2>/dev/null || echo "pg_stat_statements unavailable in $db" > "$f/$db-statements.tsv"
+    # Totals over every statement (rates = after − before over the run).
+    q "$db" "select now() as at, sum(calls) calls, sum(rows) rows, round(sum(total_exec_time)::numeric,1) total_ms, count(*) entries
+             from pg_stat_statements s join pg_database d on d.oid = s.dbid where d.datname = current_database()" > "$f/$db-statements-total.tsv" 2>/dev/null || true
+    # Statements touching the background-job engine's schema (pg-boss: opengeni_jobs; DBOS: opengeni_dbos),
+    # with their WAL: the job engine's own Postgres cost (RESULTS-dbos-head-to-head.md).
+    [ "$db" = opengeni ] && q "$db" "select now() as at, case when query ~* 'opengeni_dbos' then 'dbos' when query ~* 'opengeni_jobs' then 'pgboss' else 'other' end engine,
+             sum(calls) calls, sum(rows) rows, sum(wal_bytes) wal_bytes, sum(wal_records) wal_records, round(sum(total_exec_time)::numeric,1) total_ms, count(*) entries
+             from pg_stat_statements s join pg_database d on d.oid = s.dbid where d.datname = current_database() group by 2 order by 2" > "$f/$db-statements-engine.tsv" 2>/dev/null || true
     q "$db" "select relname, n_live_tup, n_dead_tup, n_tup_ins, n_tup_upd, n_tup_hot_upd, n_tup_del, seq_scan, idx_scan, autovacuum_count, autoanalyze_count, vacuum_count,
                     last_autovacuum, pg_total_relation_size(relid) total_bytes
              from pg_stat_user_tables order by n_tup_ins + n_tup_upd + n_tup_del desc limit 60" > "$f/$db-tables.tsv"

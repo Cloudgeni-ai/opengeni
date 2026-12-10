@@ -33,6 +33,9 @@ BUILD_DOCKER_CONFIG="${BUILD_DOCKER_CONFIG:-}"
 SSH=(ssh -i "$BUILD_SSH_KEY" -o StrictHostKeyChecking=no "$BUILD_HOST")
 TARGETS="${TARGETS:-api worker web}"
 BUILD_CPUS="${BUILD_CPUS:-6}"
+# BUILDKIT_PREFIX names our BuildKit container, its volume and the buildx
+# builder on the shared build host (default w4: w4-buildkit, w4-builder).
+BK="${BUILDKIT_PREFIX:-w4}"
 
 work="$(mktemp -d)"; trap 'rm -rf "$work"' EXIT
 base="${BUILD_BASE:-$(git -C "$REPO_ROOT" merge-base "$SHA" origin/main 2>/dev/null || echo "")}"
@@ -76,9 +79,9 @@ for t in $TARGETS; do
     build="-f docker/opengeni.Dockerfile --target $t --build-arg OPENGENI_DEPLOYMENT_REVISION=$TAG"
   fi
   # Bounded parallelism on the shared build host: our own BuildKit container
-  # (w4-buildkit, --cpus BUILD_CPUS) behind a remote buildx builder, created once.
-  "${SSH[@]}" "${DENV:+export $DENV;} docker inspect w4-buildkit >/dev/null 2>&1 || docker run -d --name w4-buildkit --privileged --cpus $BUILD_CPUS --restart unless-stopped -v w4-buildkit-state:/var/lib/buildkit moby/buildkit:v0.26.2 >/dev/null; docker buildx inspect w4-builder >/dev/null 2>&1 || docker buildx create --name w4-builder --driver remote docker-container://w4-buildkit >/dev/null"
-  "${SSH[@]}" "${DENV:+export $DENV;} cd $WT && nice -n 10 docker buildx build --builder w4-builder -q --platform linux/amd64 $build -t $ACR_LOGIN_SERVER/opengeni-$t:$TAG --push . >/dev/null && echo pushed $t"
+  # ($BK-buildkit, --cpus BUILD_CPUS) behind a remote buildx builder, created once.
+  "${SSH[@]}" "${DENV:+export $DENV;} docker inspect $BK-buildkit >/dev/null 2>&1 || docker run -d --name $BK-buildkit --privileged --cpus $BUILD_CPUS --restart unless-stopped -v $BK-buildkit-state:/var/lib/buildkit moby/buildkit:v0.26.2 >/dev/null; docker buildx inspect $BK-builder >/dev/null 2>&1 || docker buildx create --name $BK-builder --driver remote docker-container://$BK-buildkit >/dev/null"
+  "${SSH[@]}" "${DENV:+export $DENV;} cd $WT && nice -n 10 docker buildx build --builder $BK-builder -q --platform linux/amd64 $build -t $ACR_LOGIN_SERVER/opengeni-$t:$TAG --push . >/dev/null && echo pushed $t"
 done
 "${SSH[@]}" "$DENV docker logout $ACR_LOGIN_SERVER >/dev/null"
 log "pushed tag $TAG"

@@ -16,7 +16,7 @@ source "$HERE/../lib/sql.sh"
 since="${1:-1970-01-01}" until="${2:-2999-01-01}" run="${SOAK_RUN:-soak-a}" group="${GROUP:-none}"
 case "$group" in none) g="'all'";; cohort) g="cohort";; engine) g="coalesce(engine,'-')";;
   move) g="coalesce(detail->>'engineAtStart', engine, '-') || '>' || coalesce(engine,'-')";; *) echo "GROUP none|cohort|engine|move" >&2; exit 2;; esac
-q() { psql_tools -d soak -X -q --csv -v ON_ERROR_STOP=1 -c "$1"; }
+q() { psql_tools -d "${SOAK_DB:-soak}" -X -q --csv -v ON_ERROR_STOP=1 -c "$1"; }
 md() { python3 -c '
 import csv, sys
 rows = list(csv.reader(sys.stdin))
@@ -35,8 +35,8 @@ q "select type, $g as grp, count(*) started,
   round(percentile_cont(0.99) within group (order by latency_ms)::numeric) p99_ms
   from occurrences where $W group by 1, 2 order by 1, 2" | md
 # Effective window (the run's first occurrence when no "since" was given).
-wfrom=$(psql_tools -d soak -At -c "select greatest('$since'::timestamptz, (select min(started_at) from occurrences where run = '$run'))")
-wto=$(psql_tools -d soak -At -c "select least('$until'::timestamptz, now())")
+wfrom=$(psql_tools -d "${SOAK_DB:-soak}" -At -c "select greatest('$since'::timestamptz, (select min(started_at) from occurrences where run = '$run'))")
+wto=$(psql_tools -d "${SOAK_DB:-soak}" -At -c "select least('$until'::timestamptz, now())")
 echo "### Load actually offered (app database, all workspaces, 1-minute buckets)"; echo
 psql_tools -d opengeni -X -q --csv -v ON_ERROR_STOP=1 -c "set default_transaction_read_only = on;
   with t as (select turn_id, min(occurred_at) filter (where type = 'turn.started') s,
@@ -100,7 +100,7 @@ q "with x as (select s.at, k.key workload, (k.value->>'cpu')::float8 cpu, (k.val
   from x where workload !~ '^opengeni-loadtest/(loadgen|loadtest-tools)' group by 1 order by 1" | md
 if [ "${AZURE:-1}" = 1 ] && [ -n "${PG_PATH:-}" ] && command -v arm >/dev/null 2>&1; then
   echo "### Azure Monitor: flexible server (whole server, includes the soak ledger and Temporal)"; echo
-  azfrom=$( [ "$since" = 1970-01-01 ] && psql_tools -d soak -At -c "select to_char(min(started_at) at time zone 'utc','YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') from occurrences where run = '$run'" || echo "$since")
+  azfrom=$( [ "$since" = 1970-01-01 ] && psql_tools -d "${SOAK_DB:-soak}" -At -c "select to_char(min(started_at) at time zone 'utc','YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') from occurrences where run = '$run'" || echo "$since")
   azto=$( [ "$until" = 2999-01-01 ] && date -u +%Y-%m-%dT%H:%M:%SZ || echo "$until")
   tmp=$(mktemp -d); AZ_INTERVAL=${AZ_INTERVAL:-PT5M} "$HERE/../metrics/collect.sh" azure "$tmp" "$azfrom" "$azto" >/dev/null 2>&1 \
     && python3 -c 'import csv,sys

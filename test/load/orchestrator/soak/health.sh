@@ -13,7 +13,7 @@ source "$HERE/../lib/kube.sh"
 source "$HERE/../lib/sql.sh"
 since=${1:-$(date -u -d '3 hours ago' +%FT%TZ)}
 run=${SOAK_RUN:-soak-b}
-q() { psql_tools -d soak -X -P pager=off -c "$1"; }
+q() { psql_tools -d "${SOAK_DB:-soak}" -X -P pager=off -c "$1"; }
 echo "# soak health $run since $since (now $(date -u +%FT%TZ))"
 q "select cohort, status, count(*) n, count(*) filter (where double) dbl from occurrences
    where run = '$run' and started_at >= '$since' group by 1, 2 order by 1, 2"

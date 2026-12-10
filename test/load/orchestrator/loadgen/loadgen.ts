@@ -230,6 +230,7 @@ async function runTurn(cfg: Cfg, ws: string, sid: string, stream: SessionStream,
   let userTurnId: string | null = null;
   let phase: "user" | "follow" = "user";
   let cancelSent = false;
+  let pauseDone: Promise<void> = Promise.resolve();
   let finished = false;
   const pending: Ev[] = [];
 
@@ -263,7 +264,7 @@ async function runTurn(cfg: Cfg, ws: string, sid: string, stream: SessionStream,
           // good). Stopped = the attempt is quiesced; then resume, which re-runs
           // the same turn (the fake model answers the re-run quickly).
           cancelSent = true;
-          void (async () => {
+          pauseDone = (async () => {
             await sleep(1000);
             rec.cancelSentAt = Date.now();
             const r = await api("control_pause", "POST", `/v1/workspaces/${ws}/sessions/${sid}/control`, { action: "pause", clientEventId: `${id}-pause` });
@@ -352,8 +353,16 @@ async function runTurn(cfg: Cfg, ws: string, sid: string, stream: SessionStream,
   rec.doubleStart = [...startedTurns.values()].some((n) => n > (kind === "human" || kind === "cancel" ? 2 : 1));
   finished = true; // stop listening (also after a timeout)
   if (cancelSent && rec.resumeStatus === undefined) {
-    // never saw the stop: resume anyway so the session keeps working
-    const r = await api("control_resume", "POST", `/v1/workspaces/${ws}/sessions/${sid}/control`, { action: "resume", clientEventId: `${id}-resume` });
+    // never saw the stop: resume anyway so the session keeps working. Resume
+    // only after the pause call has returned (a resume that overtakes a late
+    // pause leaves the session paused), and once more if the pause timed out
+    // client-side, since the server may still apply it afterwards.
+    await pauseDone;
+    let r = await api("control_resume", "POST", `/v1/workspaces/${ws}/sessions/${sid}/control`, { action: "resume", clientEventId: `${id}-resume` });
+    if (rec.cancelStatus === 0 || r.status === 0) {
+      await sleep(5000);
+      r = await api("control_resume", "POST", `/v1/workspaces/${ws}/sessions/${sid}/control`, { action: "resume", clientEventId: `${id}-resume2` });
+    }
     rec.resumeStatus = r.status;
   }
   out(rec);

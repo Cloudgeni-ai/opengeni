@@ -7,9 +7,10 @@
 #   SOAK_RATE=2 soak/deploy.sh          # change the rate multiplier
 #   ENGINE_SQL=default SOAK_PG_WORKSPACES=lt-tenant-000,lt-tenant-001 soak/deploy.sh   # Phase B: per-engine records, cohort
 #   SOAK_RATE=0 SOAK_SCHEDULES=0 soak/deploy.sh   # idle: only checks (for soak/once.sh smoke runs)
-#   soak/deploy.sh stop                 # scale the exerciser to zero
+#   soak/deploy.sh stop                 # pause its schedules, scale the exerciser to zero
 #
-# Env: SOAK_RUN (label, default soak-a), SOAK_RATE (default 1), SOAK_SANDBOX
+# Env: SOAK_DB (ledger database, default soak; one per comparison keeps it
+# clean after a fresh app database), SOAK_RUN (label, default soak-a), SOAK_RATE (default 1), SOAK_SANDBOX
 # (default opensandbox), SOAK_PG_WORKSPACES, ENGINE_SQL (Phase B: SQL returning
 # the engine of workspace $1; "default" = orchestrator_workspace_engines), PROM_SAMPLES
 # (JSON name → PromQL, extra product metrics), STUCK_PROMQL (Phase B: the product's stuck-work
@@ -20,14 +21,20 @@ source "$HERE/../lib/common.sh"
 source "$HERE/../lib/kube.sh"
 source "$HERE/../lib/sql.sh"
 if [ "${1:-}" = stop ]; then
+  # Pause the exerciser's persistent schedules first (they resume when it starts again),
+  # so nothing of the soak keeps firing while it is stopped.
+  if [ "$(kubectl -n "$LOADTEST_NAMESPACE" get deployment/soak-exerciser -o jsonpath='{.status.readyReplicas}' 2>/dev/null)" -ge 1 ] 2>/dev/null; then
+    kubectl -n "$LOADTEST_NAMESPACE" exec deployment/soak-exerciser -- bun /app/exerciser.ts schedules stop || log "soak schedules stop failed"
+  fi
   kubectl -n "$LOADTEST_NAMESPACE" scale deployment/soak-exerciser --replicas=0
   exit 0
 fi
 PGH="$PG_SERVER_NAME.postgres.database.azure.com"
 ensure_tools_pod
 psql_tools -d postgres -v ON_ERROR_STOP=1 -q -c "select 1" >/dev/null
-psql_tools -d postgres -At -c "select 1 from pg_database where datname = 'soak'" | grep -q 1 \
-  || psql_tools -d postgres -v ON_ERROR_STOP=1 -q -c "create database soak"
+SOAK_DB=${SOAK_DB:-soak}
+psql_tools -d postgres -At -c "select 1 from pg_database where datname = '$SOAK_DB'" | grep -q 1 \
+  || psql_tools -d postgres -v ON_ERROR_STOP=1 -q -c "create database $SOAK_DB"
 enc() { python3 -c 'import sys,urllib.parse;print(urllib.parse.quote(sys.argv[1],safe=""))' "$1"; }
 admin="opengeniadmin:$(enc "$PG_ADMIN_PASSWORD")@$PGH:5432"
 # The exerciser reads the app and Temporal visibility databases with
@@ -35,7 +42,7 @@ admin="opengeniadmin:$(enc "$PG_ADMIN_PASSWORD")@$PGH:5432"
 # to "soak". Admin is used because the app tables are row-level secured for
 # the app role.
 {
-  echo "SOAK_DATABASE_URL=postgres://$admin/soak?sslmode=require"
+  echo "SOAK_DATABASE_URL=postgres://$admin/$SOAK_DB?sslmode=require"
   echo "APP_DATABASE_URL=postgres://$admin/opengeni?sslmode=require"
   echo "TEMPORAL_VISIBILITY_URL=postgres://$admin/temporal_visibility?sslmode=require"
   [ "${ENGINE_SQL:-}" = default ] && ENGINE_SQL=$SOAK_DEFAULT_ENGINE_SQL
@@ -62,6 +69,11 @@ kubectl -n "$LOADTEST_NAMESPACE" scale deployment/soak-exerciser --replicas=1 >/
 kubectl -n "$LOADTEST_NAMESPACE" create configmap fake-model-code --from-file=server.ts="$HARNESS_DIR/fake-model/server.ts" \
   --dry-run=client -o yaml | kubectl apply -f - >/dev/null
 kapply "$HARNESS_DIR/k8s/fake-model.yaml" >/dev/null
+# The fake model reads its ledger URL at start: roll it when the ledger database changes.
+if [ "$(kubectl -n "$LOADTEST_NAMESPACE" get deployment fake-model -o jsonpath='{.spec.template.metadata.annotations.loadtest/soak-db}')" != "$SOAK_DB" ]; then
+  kubectl -n "$LOADTEST_NAMESPACE" patch deployment fake-model --type merge \
+    -p "{\"spec\":{\"template\":{\"metadata\":{\"annotations\":{\"loadtest/soak-db\":\"$SOAK_DB\"}}}}}" >/dev/null
+fi
 fake_model_rollout
 kubectl -n "$LOADTEST_NAMESPACE" rollout status deployment/soak-exerciser --timeout=300s >/dev/null
 log "soak exerciser running (run=${SOAK_RUN:-soak-a} rate=${SOAK_RATE:-1} engine=$deployed_orch code=$sum)"

@@ -40,8 +40,10 @@ const SKIP = new Set((env.SOAK_SKIP ?? "").split(",").map((s) => s.trim()).filte
 const DEFAULT_ENGINE = env.OPENGENI_ORCHESTRATOR ?? "temporal";
 
 const SQL = (Bun as any).SQL;
-const soak = new SQL(env.SOAK_DATABASE_URL, { max: 6 });
-const app = new SQL(env.APP_DATABASE_URL, { max: 6, connection: { default_transaction_read_only: "on", application_name: "soak-exerciser" } });
+// Pools larger than the checker's concurrency: Bun 1.3.5 SQL can hang every query when
+// far more concurrent queries are queued than the pool has connections (seen 2026-12-09).
+const soak = new SQL(env.SOAK_DATABASE_URL, { max: 16 });
+const app = new SQL(env.APP_DATABASE_URL, { max: 16, connection: { default_transaction_read_only: "on", application_name: "soak-exerciser" } });
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, Math.max(0, ms)));
 const now = () => Date.now();
@@ -824,11 +826,52 @@ async function checkSchedules() {
   }
 }
 
+/**
+ * While the exerciser is stopped (soak/deploy.sh stop) its persistent schedules
+ * would keep firing turns into whatever runs next (load levels). "schedules stop"
+ * pauses them (status stopped, a pause window so checkSchedules skips it);
+ * the run loop resumes them at start.
+ */
+async function stopSchedules() {
+  const tasks = (await soak`select task_id, ws, status, paused from schedules where status not in ('deleted', 'stopped')`) as Json[];
+  let n = 0;
+  for (const t of tasks) {
+    if (t.status === "active") {
+      const r = await api("pause_schedule", "POST", `/v1/workspaces/${t.ws}/scheduled-tasks/${t.task_id}/pause`, {});
+      if (r.status >= 300) {
+        await log("warn", "schedule stop failed", { status: r.status, body: JSON.stringify(r.json).slice(0, 200) });
+        continue;
+      }
+    }
+    const paused = (t.paused as Array<[number, number | null]>) ?? [];
+    if (!paused.length || paused[paused.length - 1]![1] !== null) paused.push([now(), null]);
+    await soak`update schedules set status = 'stopped', paused = ${paused} where task_id = ${t.task_id}`;
+    n++;
+  }
+  console.log(`schedules stopped: ${n} of ${tasks.length}`);
+}
+async function resumeSchedules() {
+  const tasks = (await soak`select task_id, ws, paused from schedules where status = 'stopped'`) as Json[];
+  for (const t of tasks) {
+    const r = await api("resume_schedule", "POST", `/v1/workspaces/${t.ws}/scheduled-tasks/${t.task_id}/resume`, {});
+    if (r.status >= 300) {
+      await log("warn", "schedule resume failed", { status: r.status, body: JSON.stringify(r.json).slice(0, 200) });
+      continue;
+    }
+    const paused = (t.paused as Array<[number, number | null]>) ?? [];
+    if (paused.length) paused[paused.length - 1]![1] = now() + 60_000;
+    await soak`update schedules set status = 'active', paused = ${paused} where task_id = ${t.task_id}`;
+  }
+  if (tasks.length) await log("info", `schedules resumed: ${tasks.length}`);
+}
+
 /** pause_resume tasks: paused 15 minutes of every hour. */
 async function pauseResume() {
   const minute = new Date().getUTCMinutes();
   const want = minute >= 30 && minute < 45 ? "paused" : "active";
-  const tasks = (await soak`select task_id, ws, status, paused from schedules where kind = 'pause_resume' and status <> 'deleted'`) as Json[];
+  // Skip stopped tasks: "schedules stop" (soak/deploy.sh stop) runs while this
+  // loop is still alive and must not be undone by it.
+  const tasks = (await soak`select task_id, ws, status, paused from schedules where kind = 'pause_resume' and status not in ('deleted', 'stopped')`) as Json[];
   for (const t of tasks) {
     if (t.status === want) continue;
     const r = await api(want === "paused" ? "pause_schedule" : "resume_schedule", "POST", `/v1/workspaces/${t.ws}/scheduled-tasks/${t.task_id}/${want === "paused" ? "pause" : "resume"}`, {});
@@ -1021,8 +1064,9 @@ async function titleOccurrence() {
 async function checker() {
   for (;;) {
     const due = (await soak`select * from occurrences where status = 'running' and next_check_at <= now() order by next_check_at limit 200`) as Occ[];
-    await Promise.all(
-      due.map(async (o) => {
+    // Bounded concurrency (CHECK_CONCURRENCY, default 8): see the pool note at the top.
+    const queue = [...due];
+    const one = async (o: Occ) => {
         const s = byType.get(o.type);
         if (!s) return soak`update occurrences set next_check_at = now() + interval '1 hour' where id = ${o.id}`;
         try {
@@ -1033,8 +1077,10 @@ async function checker() {
         } catch (e) {
           await soak`update occurrences set next_check_at = now() + interval '1 minute', detail = detail || ${{ checkError: String(e).slice(0, 200) }}::jsonb where id = ${o.id}`;
         }
-      }),
-    );
+    };
+    await Promise.all(Array.from({ length: Number(env.CHECK_CONCURRENCY ?? 8) }, async () => {
+      for (let o = queue.shift(); o; o = queue.shift()) await one(o);
+    }));
     await sleep(due.length ? 200 : 2000);
   }
 }
@@ -1046,14 +1092,30 @@ if (cmd === "tools") {
   console.log(JSON.stringify(await (await fetch(`${FAKE}/tools${arg ? `?name=${arg}` : ""}`)).json(), null, 2));
   process.exit(0);
 }
+if (cmd === "schedules") {
+  if (arg === "stop") await stopSchedules();
+  else if (arg === "resume") await resumeSchedules();
+  else throw new Error("schedules stop|resume");
+  process.exit(0);
+}
 if (cmd === "once") {
   const s = byType.get(arg ?? "");
   if (!s) throw new Error(`unknown scenario ${arg}; one of ${[...byType.keys()].join(", ")}`);
-  await s.start();
+  // once <type> [count]: count starts, five at a time (job bursts for soak/h2h-jobcost.sh).
+  let left = Math.max(1, Number(process.argv[4] ?? 1));
+  await Promise.all(Array.from({ length: Math.min(5, left) }, async () => {
+    while (left > 0) {
+      left--;
+      await s.start();
+    }
+  }));
   process.exit(0);
 }
 await log("info", `exerciser start run=${RUN} rate=${RATE} sandbox=${SANDBOX} tenants=${tenants.length} pgCohort=${PG_COHORT.size} scenarios=${SCENARIOS.map((s) => s.type).join(",")}`);
-if (env.SOAK_SCHEDULES !== "0") void every(10 * MIN, "ensureSchedules", ensureSchedules);
+if (env.SOAK_SCHEDULES !== "0") {
+  await resumeSchedules().catch((e) => log("error", "resumeSchedules failed", { error: String(e).slice(0, 400) }));
+  void every(10 * MIN, "ensureSchedules", ensureSchedules);
+}
 void every(MIN, "checkSchedules", checkSchedules);
 void every(MIN, "pauseResume", pauseResume);
 void every(5 * MIN, "stuckScan", stuckScan);

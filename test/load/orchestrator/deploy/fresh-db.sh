@@ -25,6 +25,7 @@ for db in $dbs; do
     -c "ALTER DATABASE $db RENAME TO ${db}_$suffix" >/dev/null
   log "renamed $db → ${db}_$suffix"
 done
+[ "${TEMPORAL_TOO:-0}" = 1 ] && : > "$HARNESS_STATE_DIR/temporal-db-replaced"
 psql_tools -d postgres -v ON_ERROR_STOP=1 -q \
   -c "CREATE DATABASE opengeni OWNER opengeniadmin ENCODING 'UTF8' LC_COLLATE 'en_US.utf8' LC_CTYPE 'en_US.utf8' TEMPLATE template0" \
   -c "GRANT CONNECT ON DATABASE opengeni TO opengeni_app"

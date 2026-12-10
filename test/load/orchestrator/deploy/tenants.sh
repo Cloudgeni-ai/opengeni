@@ -87,3 +87,16 @@ rm -f "$HARNESS_STATE_DIR/tenants.todo"
 kubectl -n "$LOADTEST_NAMESPACE" create secret generic loadtest-tenants --from-file=tenants.json="$file" \
   --dry-run=client -o yaml | kubectl apply -f - >/dev/null
 log "tenants: $created created, $(python3 -c 'import json,sys;print(len(json.load(open(sys.argv[1]))))' "$file") total (Secret loadtest-tenants)"
+
+# The kubelet refreshes mounted Secrets lazily (up to a minute or more). A run
+# started before the loadgen pod sees the new file sends every request with the
+# previous database's keys and gets "workspace not found" (404) throughout.
+if kubectl -n "$LOADTEST_NAMESPACE" get pod loadgen >/dev/null 2>&1; then
+  want=$(sha256sum < "$file" | cut -d' ' -f1)
+  for _ in $(seq 1 180); do
+    have=$(kubectl -n "$LOADTEST_NAMESPACE" exec loadgen -- sh -c 'sha256sum < /secret/tenants.json 2>/dev/null' 2>/dev/null | cut -d' ' -f1 || true)
+    [ "$have" = "$want" ] && break
+    sleep 2
+  done
+  [ "$have" = "$want" ] && log "loadgen pod sees the new tenants" || { echo "loadgen pod still has old tenants.json" >&2; exit 1; }
+fi

@@ -66,7 +66,7 @@ done
 t2=$(date +%s%3N); after=$(inflight)
 switch_ms=$((t1 - t0)); [ -z "${MOVE_T0:-}" ] || switch_ms=null
 id="${SOAK_RUN:-soak-a}-move-$WS-$t0"
-psql_tools -d soak -X -q -v ON_ERROR_STOP=1 -c "insert into occurrences (id, run, type, ws, cohort, started_at, deadline_at, status, completed_at, latency_ms, engine, metrics, detail)
+psql_tools -d "${SOAK_DB:-soak}" -X -q -v ON_ERROR_STOP=1 -c "insert into occurrences (id, run, type, ws, cohort, started_at, deadline_at, status, completed_at, latency_ms, engine, metrics, detail)
   values ('$id', '${SOAK_RUN:-soak-a}', 'engine.move', '$WS', '$ENGINE', to_timestamp($t0/1000.0), to_timestamp($t1/1000.0), '$status', now(), $((t2 - t0)), '$ENGINE',
     jsonb_strip_nulls(jsonb_build_object('switchMs', $switch_ms, 'settleMs', $((t2 - t0)))), jsonb_build_object('from', '$from', 'to', '$ENGINE', 'before', '$before'::jsonb, 'after', '$after'::jsonb))"
 log "move $WS -> $ENGINE $status: routing switched after $switch_ms ms, settled after $((t2 - t0)) ms; in flight after: $after"

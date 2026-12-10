@@ -52,9 +52,14 @@ for ns in "$APP_NAMESPACE" "$PLATFORM_NAMESPACE" "$LOADTEST_NAMESPACE"; do
   kubectl label namespace "$ns" owner=temporal-rewrite requester=bendik --overwrite >/dev/null
 done
 
-log "terraform outputs"
-"$HARNESS_DIR/azure/tf.sh" output >/dev/null
 TF_OUT="$HARNESS_STATE_DIR/terraform/terraform-output.json"
+# TF_OUTPUT_CACHED=1: reuse the saved outputs (a driver host without terraform).
+if [ "${TF_OUTPUT_CACHED:-0}" = 1 ] && [ -s "$TF_OUT" ]; then
+  log "terraform outputs (cached)"
+else
+  log "terraform outputs"
+  "$HARNESS_DIR/azure/tf.sh" output >/dev/null
+fi
 
 # Image digests straight from ACR (immutable references for the chart).
 acr_digest() {
@@ -158,6 +163,17 @@ if [ "${SKIP_PLATFORM:-0}" != 1 ]; then
     kubectl -n "$PLATFORM_NAMESPACE" delete job opengeni-temporal-register-default-namespace --ignore-not-found >/dev/null
     kubectl apply -f deploy/stacks/official-temporal-namespace-job.yaml >/dev/null
     kubectl -n "$PLATFORM_NAMESPACE" wait --for=condition=complete job/opengeni-temporal-register-default-namespace --timeout=300s >/dev/null
+    # deploy/fresh-db.sh TEMPORAL_TOO=1 replaced the Temporal databases under
+    # running servers: their namespace and shard caches still describe the old
+    # database, and the app's startup checks fail until they restart.
+    if [ -f "$HARNESS_STATE_DIR/temporal-db-replaced" ]; then
+      log "Temporal databases were replaced: restarting the Temporal services"
+      kubectl -n "$PLATFORM_NAMESPACE" rollout restart deploy -l app.kubernetes.io/name=temporal >/dev/null
+      for d in $(kubectl -n "$PLATFORM_NAMESPACE" get deploy -l app.kubernetes.io/name=temporal -o name); do
+        kubectl -n "$PLATFORM_NAMESPACE" rollout status "$d" --timeout=600s >/dev/null
+      done
+      rm -f "$HARNESS_STATE_DIR/temporal-db-replaced"
+    fi
   else
     # docs/deployment.md step 5: drop the Temporal host from the app first,
     # then remove the server (after the opengeni upgrade below).

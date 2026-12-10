@@ -18,7 +18,7 @@ pod=loadtest-tools
 ns=$LOADTEST_NAMESPACE
 case "$cmd" in
 start)
-  psql_tools -d soak -X -q -v ON_ERROR_STOP=1 -c "create table if not exists move_journal (
+  psql_tools -d "${SOAK_DB:-soak}" -X -q -v ON_ERROR_STOP=1 -c "create table if not exists move_journal (
     at timestamptz not null default now(), workspace_id uuid not null, present boolean not null,
     engine text, state text, effective_at timestamptz, settled_at timestamptz)"
   kubectl -n "$ns" exec -i "$pod" -- bash -c 'cat > /tmp/move-journal.sh' <<'LOOP'
@@ -38,7 +38,7 @@ while :; do
       [ -n "$ws" ] || continue
       grep -q "^$ws|" <<<"$cur" || sql+="insert into move_journal (workspace_id, present) values ('$ws', false);"
     done <<<"$prev"
-    [ -z "$sql" ] || psql -d soak -X -q -c "$sql" >/dev/null 2>&1
+    [ -z "$sql" ] || psql -d "${SOAK_DB:-soak}" -X -q -c "$sql" >/dev/null 2>&1
     prev=$cur
   fi
   sleep 5
@@ -49,7 +49,7 @@ LOOP
 stop) kubectl -n "$ns" exec "$pod" -- bash -c 'f=/tmp/move-journal.pid; [ -f $f ] && kill "$(cat $f)" 2>/dev/null && rm -f $f && echo stopped || echo not running' ;;
 show)
   since=${2:-1970-01-01}
-  psql_tools -d soak -X -P pager=off -c "select to_char(at, 'MM-DD HH24:MI:SS') at, workspace_id, present, engine, state,
+  psql_tools -d "${SOAK_DB:-soak}" -X -P pager=off -c "select to_char(at, 'MM-DD HH24:MI:SS') at, workspace_id, present, engine, state,
       to_char(effective_at, 'HH24:MI:SS.MS') effective, to_char(settled_at, 'HH24:MI:SS.MS') settled
     from move_journal where at >= '$since' order by at"
   ;;

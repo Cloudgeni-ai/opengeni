@@ -16,7 +16,9 @@
 #
 # Env: PROBE_SESSIONS (60), PROBE_TURN_SECONDS (60), PROBE_SECONDS (240), WARM_SECONDS (75), DROP_SECONDS (60),
 #      STORM_SESSIONS (500), TIMER_SESSIONS (300), TENANTS (0; N > 0 spreads probe sessions over
-#      N organizations from deploy/tenants.sh).
+#      N organizations from deploy/tenants.sh). Pod kills: JOB_RECOVERY (1: poll the background jobs
+#      running at the kill, chaos/job-recovery.sh, report in job-recovery.md), JOB_RECOVERY_SECONDS (300),
+#      JOB_BURST (command run just before the kill to start background jobs), JOB_BURST_LEAD (3).
 set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(cd "$HERE/.." && pwd)"
@@ -62,6 +64,15 @@ case "$scenario" in
     comp=worker-turns; [ "$scenario" = kill-control-worker ] && comp=worker-control
     start_probe run "${probe_args[@]}"
     sleep "$WARM_SECONDS"
+    # JOB_BURST: a command that starts background jobs just before the kill
+    # (for example soak exerciser occurrences), so the killed worker holds some.
+    if [ -n "${JOB_BURST:-}" ]; then bash -c "$JOB_BURST" > "$out/job-burst.log" 2>&1 || true; sleep "${JOB_BURST_LEAD:-3}"; fi
+    # Postgres engine: which background jobs the killed worker held and when they were retried.
+    if [ "${JOB_RECOVERY:-1}" = 1 ]; then
+      "$HERE/job-recovery.sh" "$out" "${JOB_RECOVERY_SECONDS:-300}" > "$out/job-recovery.log" 2>&1 &
+      job_poller=$!
+      sleep 3
+    fi
     pod=$(pick_pod "$comp"); node=$(kubectl -n "$ns_app" get pod "$pod" -o jsonpath='{.spec.nodeName}')
     t=$(now_ms)
     kubectl -n "$ns_app" delete pod "$pod" --grace-period=0 --force >/dev/null 2>&1
@@ -154,4 +165,8 @@ drain=$deployed_drain
 EOF
 STAGE_SAMPLES=0 "$ROOT/level-collect.sh" "$name" > "$out/collect.log" 2>&1 || log "collect reported an error (see $out/collect.log)"
 python3 "$HERE/analyze.py" "$out" > "$out/chaos.md"
+if [ -n "${job_poller:-}" ]; then
+  wait "$job_poller" || true
+  python3 "$HERE/job-recovery.py" "$out" > "$out/job-recovery.md" 2>>"$out/job-recovery.log" && cat "$out/job-recovery.md" >> "$out/chaos.md"
+fi
 cat "$out/chaos.md"
