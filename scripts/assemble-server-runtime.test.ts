@@ -229,6 +229,14 @@ test("both images ship the Keeper SDK as a package; its adapter reads the instal
   expect(WORKER_RUNTIME_EXTERNALS).toContain("@keeper-security/secrets-manager-core");
 });
 
+test("both images ship DBOS Transact as a package; the job engine resolves node-postgres through it", () => {
+  // packages/orchestrator/src/sql/jobs.ts: createRequire(import.meta.resolve("@dbos-inc/dbos-sdk"))("pg").
+  // Inlined into the bundle, that resolve fails at startup in every process that runs the engine.
+  expect(PACKAGE_ASSET_RUNTIME_EXTERNALS).toContain("@dbos-inc/dbos-sdk");
+  expect(API_RUNTIME_EXTERNALS).toContain("@dbos-inc/dbos-sdk");
+  expect(WORKER_RUNTIME_EXTERNALS).toContain("@dbos-inc/dbos-sdk");
+});
+
 describe("finalizeCommandEntry", () => {
   test("keeps an entry whose own output still carries its guard", () => {
     const output = 'import"./runtime-a.js";if(import.meta.main)await main();\n';

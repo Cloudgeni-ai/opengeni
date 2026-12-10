@@ -82,11 +82,15 @@ const nativeRuntimeExternals = ["@llamaindex/liteparse", "sharp"];
 // at runtime: the 1Password SDK core reads `core_bg.wasm` from its __dirname,
 // and the Keeper adapter reads (and hash-checks) the installed KSM SDK's
 // CommonJS build to evaluate a fresh copy per operation.
+// The Postgres orchestrator's job engine loads node-postgres as DBOS Transact
+// resolves it (`createRequire(import.meta.resolve("@dbos-inc/dbos-sdk"))`),
+// so the SDK must be an installed package beside the bundle, not inlined.
 // The API and worker load them from their runtime closure instead.
 export const PACKAGE_ASSET_RUNTIME_EXTERNALS = [
   "@1password/sdk",
   "@1password/sdk-core",
   "@keeper-security/secrets-manager-core",
+  "@dbos-inc/dbos-sdk",
 ];
 
 // DBOS Transact (the Postgres orchestrator's job engine) requires Winston and

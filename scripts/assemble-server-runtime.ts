@@ -31,6 +31,7 @@ export const API_RUNTIME_EXTERNALS = [
   "better-auth",
   "@1password/sdk",
   "@keeper-security/secrets-manager-core",
+  "@dbos-inc/dbos-sdk",
   "ws",
 ];
 export const WORKER_RUNTIME_EXTERNALS = [
@@ -38,6 +39,7 @@ export const WORKER_RUNTIME_EXTERNALS = [
   "sharp",
   "@1password/sdk",
   "@keeper-security/secrets-manager-core",
+  "@dbos-inc/dbos-sdk",
   "ws",
   "@temporalio/activity",
   "@temporalio/client",
