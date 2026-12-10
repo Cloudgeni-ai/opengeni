@@ -225,8 +225,7 @@ metadata service), on every managed-sandbox turn in the workspace:
   made in a separate directory and replaces the CLI's files only once it
   holds the subscription. Each identity (tenant, client and subscription) has
   its own CLI directory, so a command never uses a sign-in for another
-  identity; a previous identity's directory is removed once idle for ten
-  minutes. The whole sign-in gives up after 45 seconds, and the command runs
+  identity, and all of them go with the credentials. The whole sign-in gives up after 45 seconds, and the command runs
   then. Azure DevOps
   (`az repos`, `az pipelines` and the like) and local commands (`az
   extension`, `az bicep`, `az config`) skip the sign-in. Its sign-in state is

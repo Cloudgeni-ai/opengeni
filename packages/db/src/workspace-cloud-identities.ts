@@ -83,13 +83,33 @@ export async function upsertWorkspaceCloudIdentity(
     enabled?: boolean | undefined;
     /**
      * Update only the saved identity whose `updatedAt` is still this, never
-     * create one; otherwise throw `WorkspaceCloudIdentityChangedError`.
+     * create one; null creates one only if none is saved. Otherwise throw
+     * `WorkspaceCloudIdentityChangedError`.
      */
-    expectedUpdatedAt?: Date | undefined;
+    expectedUpdatedAt?: Date | null | undefined;
     createdBySubjectId: string | null;
   },
 ): Promise<WorkspaceCloudIdentityRow> {
   return withRlsContext(db, input, async (scopedDb) => {
+    const values = {
+      accountId: input.accountId,
+      workspaceId: input.workspaceId,
+      cloud: input.cloud,
+      settings: input.settings,
+      enabled: input.enabled ?? true,
+      createdBySubjectId: input.createdBySubjectId,
+    };
+    if (input.expectedUpdatedAt === null) {
+      const [created] = await scopedDb
+        .insert(workspaceCloudIdentities)
+        .values(values)
+        .onConflictDoNothing({
+          target: [workspaceCloudIdentities.workspaceId, workspaceCloudIdentities.cloud],
+        })
+        .returning();
+      if (!created) throw new WorkspaceCloudIdentityChangedError();
+      return created;
+    }
     if (input.expectedUpdatedAt) {
       const [updated] = await scopedDb
         .update(workspaceCloudIdentities)
@@ -112,14 +132,7 @@ export async function upsertWorkspaceCloudIdentity(
     }
     const [row] = await scopedDb
       .insert(workspaceCloudIdentities)
-      .values({
-        accountId: input.accountId,
-        workspaceId: input.workspaceId,
-        cloud: input.cloud,
-        settings: input.settings,
-        enabled: input.enabled ?? true,
-        createdBySubjectId: input.createdBySubjectId,
-      })
+      .values(values)
       .onConflictDoUpdate({
         target: [workspaceCloudIdentities.workspaceId, workspaceCloudIdentities.cloud],
         set: {

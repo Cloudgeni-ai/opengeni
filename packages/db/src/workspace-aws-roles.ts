@@ -70,13 +70,34 @@ export async function upsertWorkspaceAwsRole(
     onlyIfFederation?: "external_id" | "web_identity";
     /**
      * Update only the saved role whose `updatedAt` is still this, never
-     * create one; otherwise throw `WorkspaceCloudIdentityChangedError`.
+     * create one; null creates one only if none is saved. Otherwise throw
+     * `WorkspaceCloudIdentityChangedError`.
      */
-    expectedUpdatedAt?: Date | undefined;
+    expectedUpdatedAt?: Date | null | undefined;
     createdBySubjectId: string | null;
   },
 ): Promise<{ row: WorkspaceAwsRoleRow; created: boolean }> {
   return withRlsContext(db, input, async (scopedDb) => {
+    const values = {
+      accountId: input.accountId,
+      workspaceId: input.workspaceId,
+      roleArn: input.roleArn,
+      externalId: input.externalId,
+      region: input.region,
+      durationSeconds: input.durationSeconds ?? null,
+      enabled: input.enabled ?? true,
+      ...(input.federation ? { federation: input.federation } : {}),
+      createdBySubjectId: input.createdBySubjectId,
+    };
+    if (input.expectedUpdatedAt === null) {
+      const [created] = await scopedDb
+        .insert(workspaceAwsRoles)
+        .values(values)
+        .onConflictDoNothing({ target: workspaceAwsRoles.workspaceId })
+        .returning();
+      if (!created) throw new WorkspaceCloudIdentityChangedError();
+      return { row: created, created: true };
+    }
     if (input.expectedUpdatedAt) {
       const [updated] = await scopedDb
         .update(workspaceAwsRoles)
@@ -106,17 +127,7 @@ export async function upsertWorkspaceAwsRole(
     }
     const [row] = await scopedDb
       .insert(workspaceAwsRoles)
-      .values({
-        accountId: input.accountId,
-        workspaceId: input.workspaceId,
-        roleArn: input.roleArn,
-        externalId: input.externalId,
-        region: input.region,
-        durationSeconds: input.durationSeconds ?? null,
-        enabled: input.enabled ?? true,
-        ...(input.federation ? { federation: input.federation } : {}),
-        createdBySubjectId: input.createdBySubjectId,
-      })
+      .values(values)
       .onConflictDoUpdate({
         target: workspaceAwsRoles.workspaceId,
         set: {

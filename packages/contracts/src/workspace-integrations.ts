@@ -623,8 +623,8 @@ export const PutWorkspaceCloudIdentityAwsRequest = /* @__PURE__ */ defineSchema(
   PutWorkspaceAwsRoleRequest.extend({
     /** Defaults to the role's current federation, `external_id` for a new role. */
     federation: z.enum(["external_id", "web_identity"]).optional(),
-    /** Write only if the saved role's `updatedAt` is still this; otherwise 409. Never creates one. */
-    expectedUpdatedAt: primitives.dateTime.optional(),
+    /** Write only if the saved identity's `updatedAt` is still this, otherwise 409, never creating one; null creates it only if none is saved. */
+    expectedUpdatedAt: primitives.dateTime.nullable().optional(),
   }).strict(),
 );
 export type PutWorkspaceCloudIdentityAwsRequest = z.input<
@@ -659,8 +659,8 @@ export const PutWorkspaceCloudIdentityAzureRequest = /* @__PURE__ */ defineSchem
         .nullable()
         .optional(),
       enabled: primitives.optionalBoolean,
-      /** Write only if the saved identity's `updatedAt` is still this; otherwise 409. Never creates one. */
-      expectedUpdatedAt: primitives.dateTime.optional(),
+      /** Write only if the saved identity's `updatedAt` is still this, otherwise 409, never creating one; null creates it only if none is saved. */
+      expectedUpdatedAt: primitives.dateTime.nullable().optional(),
     })
     .strict(),
 );
@@ -697,8 +697,8 @@ export const PutWorkspaceCloudIdentityGcpRequest = /* @__PURE__ */ defineSchema(
         .nullable()
         .optional(),
       enabled: primitives.optionalBoolean,
-      /** Write only if the saved identity's `updatedAt` is still this; otherwise 409. Never creates one. */
-      expectedUpdatedAt: primitives.dateTime.optional(),
+      /** Write only if the saved identity's `updatedAt` is still this, otherwise 409, never creating one; null creates it only if none is saved. */
+      expectedUpdatedAt: primitives.dateTime.nullable().optional(),
     })
     .strict(),
 );

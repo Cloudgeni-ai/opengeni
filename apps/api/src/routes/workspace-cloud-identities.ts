@@ -71,11 +71,17 @@ function cloudBody<T extends z.ZodTypeAny>(schema: T, body: unknown): z.output<T
   return parsed.data;
 }
 
-/** A write with `expectedUpdatedAt` found another version, or none. */
+/** A write with `expectedUpdatedAt` found another version, or none (or one, for null). */
 function changedMeanwhile(what: string): HTTPException {
   return new HTTPException(409, {
-    message: `The workspace's ${what} changed or was removed meanwhile. Read it again.`,
+    message: `The workspace's ${what} changed meanwhile. Read it again.`,
   });
+}
+
+/** `expectedUpdatedAt` as the database takes it: null creates only. */
+function expectedVersion(expected: string | null | undefined): { expectedUpdatedAt?: Date | null } {
+  if (expected === undefined) return {};
+  return { expectedUpdatedAt: expected === null ? null : new Date(expected) };
 }
 
 /**
@@ -287,9 +293,7 @@ export function registerWorkspaceCloudIdentityRoutes(
         federation,
         // An omitted federation keeps the mode read above, only if it holds.
         ...(request.federation ? {} : { onlyIfFederation: federation }),
-        ...(request.expectedUpdatedAt
-          ? { expectedUpdatedAt: new Date(request.expectedUpdatedAt) }
-          : {}),
+        ...expectedVersion(request.expectedUpdatedAt),
         createdBySubjectId: grant.subjectId,
       }).catch((error: unknown) => {
         if (error instanceof WorkspaceCloudIdentityChangedError) throw changedMeanwhile("AWS role");
@@ -316,7 +320,7 @@ export function registerWorkspaceCloudIdentityRoutes(
           Object.entries(settings).map(([name, value]) => [name, value ?? null]),
         ),
         enabled,
-        ...(expectedUpdatedAt ? { expectedUpdatedAt: new Date(expectedUpdatedAt) } : {}),
+        ...expectedVersion(expectedUpdatedAt),
         createdBySubjectId: grant.subjectId,
       }).catch((error: unknown) => {
         if (error instanceof WorkspaceCloudIdentityChangedError) {

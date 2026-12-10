@@ -535,9 +535,43 @@ describe("workspace integration routes", () => {
       ).status,
     ).toBe(409);
 
+    // expectedUpdatedAt null creates only: a setup form never replaces an
+    // identity another admin set up meanwhile.
+    expect(
+      (
+        await call("PUT", "/cloud-identities/aws", {
+          roleArn: "arn:aws:iam::111122223333:role/other",
+          federation: "web_identity",
+          expectedUpdatedAt: null,
+        })
+      ).status,
+    ).toBe(409);
+    expect(
+      (
+        await call("PUT", "/cloud-identities/gcp", {
+          workloadIdentityProvider: provider,
+          expectedUpdatedAt: null,
+        })
+      ).status,
+    ).toBe(409);
+    const notReplaced = (await (await call("GET", "/cloud-identities")).json()) as Record<
+      string,
+      any
+    >;
+    expect(notReplaced.aws.roleArn).toBe(roleArn);
+
     for (const cloud of ["aws", "azure", "gcp"]) {
       expect((await call("DELETE", `/cloud-identities/${cloud}`)).status).toBe(204);
     }
+    const created = await call("PUT", "/cloud-identities/gcp", {
+      workloadIdentityProvider: provider,
+      expectedUpdatedAt: null,
+    });
+    expect(created.status).toBe(200);
+    expect(((await created.json()) as Record<string, any>).gcp).toMatchObject({
+      workloadIdentityProvider: provider,
+    });
+    expect((await call("DELETE", "/cloud-identities/gcp")).status).toBe(204);
     expect((await call("POST", "/cloud-identities/gcp/verify")).status).toBe(404);
     expect(await (await call("GET", "/cloud-identities")).json()).toMatchObject({
       aws: null,

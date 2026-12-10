@@ -43,17 +43,14 @@ const client = {
     if (denied) throw apiError(403, "Workspace admin required");
     if (method === "GET") return current;
     // Like the server: a write for a version that is no longer saved is refused.
-    const expected = (body as { expectedUpdatedAt?: string } | undefined)?.expectedUpdatedAt;
+    const expected = (body as { expectedUpdatedAt?: string | null } | undefined)?.expectedUpdatedAt;
     const cloud = /\/cloud-identities\/(aws|azure|gcp)$/u.exec(path)?.[1] as
       | "aws"
       | "azure"
       | "gcp"
       | undefined;
-    if (
-      (method === "PUT" || method === "DELETE") &&
-      expected !== undefined &&
-      (current[cloud!] as { updatedAt?: string } | null)?.updatedAt !== expected
-    ) {
+    const saved = (current[cloud!] as { updatedAt?: string } | null)?.updatedAt ?? null;
+    if ((method === "PUT" || method === "DELETE") && expected !== undefined && saved !== expected) {
       throw apiError(409, "The workspace's AWS role changed or was removed meanwhile.");
     }
     if (method === "DELETE" && cloud) {
@@ -223,6 +220,8 @@ describe("Settings > Cloud identities", () => {
       roleArn: "arn:aws:iam::004896737221:role/opengeni-agent ",
       region: null,
       federation: "web_identity",
+      // A new identity: refused if another admin set one up meanwhile.
+      expectedUpdatedAt: null,
     });
     expect(view.textContent).toContain("Verified");
     // Saved and unchanged: the one action verifies again.
@@ -372,6 +371,68 @@ describe("Settings > Cloud identities", () => {
     await flush();
     expect(calls.filter((call) => call.method === "PUT")).toHaveLength(1);
     expect(current.azure).toBeNull();
+  });
+
+  test("a Save that finds another admin's change shows it instead of writing the draft over it", async () => {
+    const view = await render(
+      <CloudIdentitiesSettings
+        client={client as never}
+        workspaceId={workspaceId}
+        cloud="azure"
+        onOpen={() => undefined}
+      />,
+    );
+    // Another admin rotates the client ID while this admin edits the subscription.
+    const replacement = {
+      ...(current.azure as Record<string, unknown>),
+      clientId: "55555555-5555-4555-8555-555555555555",
+      updatedAt: "2026-12-10T12:00:00.000Z",
+    };
+    current = identities({ azure: replacement });
+    await type(view.querySelectorAll("input")[2]!, "44444444-4444-4444-8444-444444444444");
+    await act(async () => submitButton(view).click());
+    await flush();
+    await flush();
+    expect(calls.filter((call) => call.method === "PUT")).toHaveLength(1);
+    expect(current.azure as unknown).toEqual(replacement);
+    // The form now shows the replacement, not the old draft, before any new save.
+    const values = Array.from(view.querySelectorAll("input")).map((input) => input.value);
+    expect(values).toContain("55555555-5555-4555-8555-555555555555");
+    expect(values).not.toContain("44444444-4444-4444-8444-444444444444");
+    expect(view.textContent).toContain("Someone changed the Azure identity meanwhile.");
+  });
+
+  test("setting up a cloud never replaces one another admin set up meanwhile", async () => {
+    const view = await render(
+      <CloudIdentitiesSettings
+        client={client as never}
+        workspaceId={workspaceId}
+        cloud="aws"
+        onOpen={() => undefined}
+      />,
+    );
+    const theirs = {
+      workspaceId,
+      roleArn: "arn:aws:iam::004896737221:role/theirs",
+      externalId: "external",
+      region: null,
+      durationSeconds: null,
+      enabled: true,
+      createdAt: timestamp,
+      updatedAt: timestamp,
+      federation: "web_identity",
+      audience: "sts.amazonaws.com",
+    };
+    current = identities({ aws: theirs });
+    await type(view.querySelector("input")!, "arn:aws:iam::004896737221:role/mine");
+    await act(async () => submitButton(view).click());
+    await flush();
+    await flush();
+    const puts = calls.filter((call) => call.method === "PUT");
+    expect(puts).toHaveLength(1);
+    expect(puts[0]!.body).toMatchObject({ expectedUpdatedAt: null });
+    expect(current.aws as unknown).toEqual(theirs);
+    expect(view.querySelector("input")!.value).toBe("arn:aws:iam::004896737221:role/theirs");
   });
 
   test("Remove never removes an identity another admin replaced meanwhile", async () => {

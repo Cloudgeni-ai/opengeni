@@ -797,15 +797,12 @@ linuxDescribe("run credential sandbox lifecycle — real local box", () => {
         })
       ).stdout.trim(),
     ).toBe("1");
-    // The previous identity's sign-in is removed once idle.
-    expect(
-      (await session.exec({ cmd: `test -e ${azureProfile(root)}; echo $?` })).stdout.trim(),
-    ).toBe("0");
-    await session.exec({ cmd: `touch -d '20 minutes ago' ${azureProfile(root)}` });
+    // The previous identity's sign-in stays until the credentials go (a
+    // command may still be using it).
     await az("account show");
     expect(
       (await session.exec({ cmd: `test -e ${azureProfile(root)}; echo $?` })).stdout.trim(),
-    ).toBe("1");
+    ).toBe("0");
 
     // A person's own sign-in as someone else turns it off.
     await az("login --identity");

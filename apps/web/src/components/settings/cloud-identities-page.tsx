@@ -163,9 +163,10 @@ function cloudApi(client: CloudIdentitiesClient, workspaceId: string) {
      * Saves the form's fields. Whether the identity is paused, and an AWS
      * role's credential lifetime, are left out, so the server keeps what it
      * has. `shown` is the saved version the form edits: the server refuses
-     * (409) if it changed or was removed since, so a stale form never undoes
-     * another admin's change or brings back a removed identity. `resume`
-     * turns a paused identity on, keeping how an AWS role signs in.
+     * (409) if it changed or was removed since, or, with none shown, if one
+     * was set up meanwhile, so a stale form never overwrites another admin's
+     * identity or brings back a removed one. `resume` turns a paused identity
+     * on, keeping how an AWS role signs in.
      */
     save: (
       cloud: WorkspaceCloud,
@@ -176,7 +177,7 @@ function cloudApi(client: CloudIdentitiesClient, workspaceId: string) {
       const optional = (key: string) => values[key]?.trim() || null;
       const enabled = {
         ...(resume ? { enabled: true } : {}),
-        ...(shown ? { expectedUpdatedAt: shown.updatedAt } : {}),
+        expectedUpdatedAt: shown?.updatedAt ?? null,
       };
       if (cloud === "aws") {
         return putWorkspaceCloudIdentity(client, workspaceId, "aws", {
@@ -407,18 +408,17 @@ function CloudIdentityForm({
         setValues(savedValues(next, cloud));
       } catch (error) {
         if (apiErrorFacts(error).status === 409) {
-          // Show what is saved now; the edits stay in the form to save again.
+          // Show what is saved now, in the form too: saving again never
+          // writes this draft over a version the admin hasn't seen.
           const current = await reloadSaved();
+          if (current) setValues(savedValues(current, cloud));
           if (saved && current && !current[cloud]) {
-            // Removed meanwhile: saving again would set it up anew, so the
-            // form starts over rather than bringing it back on a click.
-            setValues(savedValues(current, cloud));
             throw new Error(`Someone removed the ${spec.name} identity meanwhile.`, {
               cause: error,
             });
           }
           throw new Error(
-            `The ${spec.name} identity changed or was removed meanwhile. Check it, then save again.`,
+            `Someone changed the ${spec.name} identity meanwhile. It now shows what is saved; make your change again.`,
             { cause: error },
           );
         }

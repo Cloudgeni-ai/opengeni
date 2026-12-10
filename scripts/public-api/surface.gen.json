@@ -29328,7 +29328,7 @@
         "$": "object",
         "$.durationSeconds": "integer? null",
         "$.enabled": "boolean?",
-        "$.expectedUpdatedAt": "string?",
+        "$.expectedUpdatedAt": "string? null",
         "$.federation": "enum?=[\"\\\"external_id\\\"\",\"\\\"web_identity\\\"\"]",
         "$.region": "string? null",
         "$.roleArn": "string!"
@@ -29342,7 +29342,7 @@
         "$": "object",
         "$.clientId": "string!",
         "$.enabled": "boolean?",
-        "$.expectedUpdatedAt": "string?",
+        "$.expectedUpdatedAt": "string? null",
         "$.subscriptionId": "string? null",
         "$.tenantId": "string!"
       }
@@ -29354,7 +29354,7 @@
       "shape": {
         "$": "object",
         "$.enabled": "boolean?",
-        "$.expectedUpdatedAt": "string?",
+        "$.expectedUpdatedAt": "string? null",
         "$.projectId": "string? null",
         "$.serviceAccountEmail": "string? null",
         "$.workloadIdentityProvider": "string!"

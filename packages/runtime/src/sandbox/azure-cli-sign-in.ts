@@ -14,8 +14,8 @@
  * removed with the credentials. Each identity (tenant, client, subscription)
  * gets its own CLI directory below it, so a command never reads a sign-in
  * for another identity, even one that a command started before the settings
- * changed is still making; directories of identities no longer used are
- * removed once idle for ten minutes, and all of them with the credentials.
+ * changed is still making, and none is removed while a command may use it:
+ * all of them go with the credentials.
  * A person's own successful `az login` as another identity, or `az logout`,
  * turns automatic sign-in off for that identity. A sign-in that fails never
  * blocks the command: `az` still runs (commands such as `az repos` do not
@@ -155,13 +155,6 @@ export function azureCliSignInWrapper(root: string): string {
     '  rm -f -- "$opengeni_az_config/azureProfile.json" "$opengeni_az_config"/msal_token_cache.* "$opengeni_az_config"/service_principal_entries.* "$opengeni_az_config/msal_http_cache.bin" "$opengeni_az_config/.opengeni-sign-in"',
     "}",
     "",
-    // Removes the sign-ins of identities the workspace no longer uses (its
-    // settings changed) once idle, so a command still running as one keeps
-    // it meanwhile. Commands with the current settings never read them.
-    "opengeni_az_other() {",
-    '  find "$opengeni_az_profiles" -mindepth 1 -maxdepth 1 -type d ! -name "$opengeni_az_key" -mmin +10 -exec rm -rf -- {} \\; 2>/dev/null || :',
-    "}",
-    "",
     "opengeni_az_sign_in() {",
     '  [ ! -e "$opengeni_az_config/.opengeni-manual-sign-in" ] || return 0',
     // OPENGENI_AZURE_CLI_SIGN_IN_SECONDS shortens it (tests); 45 by default.
@@ -169,7 +162,6 @@ export function azureCliSignInWrapper(root: string): string {
     '  case "$opengeni_az_seconds" in ""|*[!0-9]*) opengeni_az_seconds=45 ;; esac',
     "  opengeni_az_deadline=$(($(date +%s) + opengeni_az_seconds))",
     '  opengeni_az_stamp="$(cksum < "$AZURE_FEDERATED_TOKEN_FILE") $opengeni_az_identity"',
-    "  opengeni_az_other",
     "  ! opengeni_az_current || return 0",
     "  ! opengeni_az_failed || return 0",
     // Another sign-in for this identity is still running: the command runs
