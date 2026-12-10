@@ -2270,6 +2270,11 @@ const SettingsSchema = z.object({
   // How many large boxes one organization may run at once; a large request
   // past it gets the standard size. 0 gives no organization a large box.
   computeLargeMaxPerOrganization: z.coerce.number().int().min(0).max(1_000).default(3),
+  // The longest a compute sandbox's disk grows to on demand, in MiB. A
+  // running sandbox whose agent reports less than 2 GiB free has its disk made
+  // 8 GiB longer where it runs, up to this. 0 turns growth off. New sandboxes
+  // still start with the disk above.
+  computeDiskGrowthMaxMib: z.coerce.number().int().min(0).max(1_048_576).default(32_768),
   // The agent gateway's public WebSocket URL (wss://). Compute hosts dial it,
   // and it is the exact audience of their host tokens and sandbox tickets, so
   // it must equal the URL the control service is configured with for Opengeni's team.
@@ -7634,6 +7639,7 @@ export function getSettings(source: NodeJS.ProcessEnv = process.env): Settings {
     computeLargeCpuRequestMillis: optional("OPENGENI_COMPUTE_LARGE_CPU_REQUEST_MILLIS"),
     computeLargeDiskMib: optional("OPENGENI_COMPUTE_LARGE_DISK_MIB"),
     computeLargeMaxPerOrganization: optional("OPENGENI_COMPUTE_LARGE_MAX_PER_ORGANIZATION"),
+    computeDiskGrowthMaxMib: optional("OPENGENI_COMPUTE_DISK_GROWTH_MAX_MIB"),
     computeLinkUrl: optional("OPENGENI_COMPUTE_LINK_URL"),
     computeAgentReadyTimeoutMs: optional("OPENGENI_COMPUTE_AGENT_READY_TIMEOUT_MS"),
     sandboxOwnershipEnabled: optional("OPENGENI_SANDBOX_OWNERSHIP_ENABLED"),

@@ -2491,3 +2491,10 @@ image, which syncs after each of its layers, saw its 132 small `COPY`
 steps go from 1 to 3 s in all to 94 to 123 s, and the job from 4 to 7
 minutes. Its sandbox is killed at its timeout, so its disk is now scratch
 and takes no flushes ([ADR 48](adr/0048-a-scratch-sandboxs-disk-takes-no-flushes.md)).
+
+As first shipped, that did not reach sandboxes restored from a template
+(2026-12-09): three such runner sandboxes on a host reported `Writeback`
+from their VMMs' `/vm/config`, the guest saw its disk as `write back`, and
+2000 writes of 4 KiB with `O_DSYNC` took 30.3 s, about 15 ms each. A
+restore keeps the drive its template booted with, so a scratch disk is now
+part of a template's shape.

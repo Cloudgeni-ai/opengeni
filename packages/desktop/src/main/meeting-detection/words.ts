@@ -60,6 +60,13 @@ export interface MeetingWords {
   startedAgo?: string;
   /** The reminder's title for an event without one. */
   untitledMeeting?: string;
+  /**
+   * The name a recording started from a call gets, e.g. "{app}-møte"; `{app}`
+   * is the call's app. Added later: without it, a host's own `untitledMeeting`
+   * names the recording, and the English words keep each app's own name
+   * ("Teams meeting", "Slack huddle"). A browser call is `untitledMeeting`.
+   */
+  callTitle?: string;
   /** The reminder card's window title, read out by screen readers. */
   reminderTitle?: string;
   /** Opens the meeting and starts recording it. */
@@ -90,6 +97,7 @@ export const ENGLISH_MEETING_WORDS: Required<MeetingWords> = {
   startingNow: "Starting now",
   startedAgo: "Started {minutes} min ago",
   untitledMeeting: "Meeting",
+  callTitle: "{app} meeting",
   reminderTitle: "Upcoming meeting",
   joinAndStart: "Join and start recording",
   joinAndSwitch: "Join and record this one",

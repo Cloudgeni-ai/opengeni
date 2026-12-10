@@ -144,7 +144,13 @@ async function command<T>(db: Database, input: Scope & Record<string, unknown>):
         if (mutation) {
           // The organization lifecycle can hold this fence while waiting for
           // exclusive tenancy. Never acquire shared tenancy ahead of it.
-          await scoped.execute(sql`select pg_advisory_xact_lock(
+          // Shared: a mutation only reads membership and administrator
+          // status under it, and usage_allowance_command holds it shared
+          // too. Its writes are serialized per workspace by the
+          // usage-allowance key, so mutations of an organization's different
+          // workspaces, and the organization's other membership readers,
+          // never queue behind one another.
+          await scoped.execute(sql`select pg_advisory_xact_lock_shared(
           hashtextextended(${`organization-membership:${input.accountId}`},0))`);
           await scoped.execute(sql`select pg_advisory_xact_lock_shared(
           hashtextextended(${`session-tenancy:${input.workspaceId}`},0))`);

@@ -467,7 +467,14 @@ export async function resultItemForOpenSuffixMember(input: {
 }
 
 export async function settleOpenSuffixResumeIfNeeded(input: {
+  /** Approvals outside the open suffix, as the run state keeps them. */
   additionalApprovals?: unknown[];
+  /**
+   * The same approvals as `session.requiresAction` shows them, when that
+   * differs from the run state's entry (a Code Mode call carries its stored
+   * call). Defaults to `additionalApprovals`.
+   */
+  additionalApprovalRequests?: unknown[];
   db: Database;
   agent: Agent<any, any>;
   accountId: string;
@@ -541,7 +548,7 @@ export async function settleOpenSuffixResumeIfNeeded(input: {
   }
   const requiresActionApprovals = [
     ...remainingPendingApprovalsFromSuffix(remaining),
-    ...(input.additionalApprovals ?? []),
+    ...(input.additionalApprovalRequests ?? input.additionalApprovals ?? []),
   ];
   const pendingApprovals = [
     ...remainingRunStatePendingApprovalsFromSuffix(remaining),

@@ -1795,7 +1795,8 @@ selfhosted:
   natsCalloutUser: auth
   # Agents refuse control requests that are not signed with
   # OPENGENI_SELFHOSTED_CONTROL_SIGNING_KEY (runtime Secret; the API and workers
-  # sign whenever it is set). auto: same rule as nats.authCallout.xkey. Agents
+  # sign whenever it is set). auto: once NATS least privilege runs (the rule of
+  # nats.authCallout.xkey) and every API and worker pod holds the key. Agents
   # learn the key at enrollment and credential renewal.
   controlSignatures: auto
 

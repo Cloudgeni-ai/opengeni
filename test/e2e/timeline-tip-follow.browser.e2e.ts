@@ -76,6 +76,7 @@ type HarnessOptions = {
   viewport?: { width: number; height: number };
   deviceScaleFactor?: number;
   reducedMotion?: "no-preference" | "reduce";
+  followOwnSend?: false | undefined;
 };
 
 describe("timeline tip-follow browser regression", () => {
@@ -133,12 +134,53 @@ describe("timeline tip-follow browser regression", () => {
       if (location.endsWith("/favicon.ico")) return;
       browserErrors.push(`console: ${message.text()}`);
     });
-    await page.goto(`${baseUrl}/timeline-tip-follow-test.html`);
+    const query = options.followOwnSend === false ? "?followOwnSend=false" : "";
+    await page.goto(`${baseUrl}/timeline-tip-follow-test.html${query}`);
     await page.waitForFunction(() => window.tipFollowHarness !== undefined);
     // First-paint park + reveal.
     await page.waitForTimeout(600);
     expect((await page.evaluate(() => window.tipFollowHarness!.metrics())).distanceFromTip).toBe(0);
     return { context, page };
+  }
+
+  for (const width of [390, 1280]) {
+    test(`host own-send follow and manual jump work at ${width}px`, async () => {
+      for (const followOwnSend of [undefined, false] as const) {
+        const { context, page } = await openHarness({
+          viewport: { width, height: 844 },
+          followOwnSend,
+        });
+        try {
+          await page.evaluate(
+            (viewportWidth) =>
+              window.tipFollowHarness!.setShellSize(Math.min(viewportWidth - 64, 900), 680),
+            width,
+          );
+          await waitForTip(page);
+          await page.locator("[data-og-timeline-scroller]").hover();
+          await page.mouse.wheel(0, -480);
+          await page.waitForFunction(
+            () => window.tipFollowHarness!.metrics().distanceFromTip >= 300,
+          );
+          const before = await page.evaluate(() => window.tipFollowHarness!.metrics());
+
+          await page.evaluate(() => window.tipFollowHarness!.send());
+          await nextPaint(page);
+          if (followOwnSend === false) {
+            const after = await page.evaluate(() => window.tipFollowHarness!.metrics());
+            expect(after.pinned).toBe(false);
+            expect(Math.abs(after.scrollTop - before.scrollTop)).toBeLessThanOrEqual(1);
+            await page.locator("[data-og-jump-to-latest]").click();
+          }
+          expect(await waitForTip(page)).toBeLessThanOrEqual(1);
+
+          await page.evaluate(() => window.tipFollowHarness!.send());
+          expect(await waitForTip(page)).toBeLessThanOrEqual(1);
+        } finally {
+          await context.close();
+        }
+      }
+    }, 30_000);
   }
 
   test("streamed nested growth + mid-stream chrome dock + pause converges to the exact tip", async () => {

@@ -142,7 +142,12 @@ import {
   generatedImageFromSdkEvent,
   isCompletedGeneratedImageSdkEvent,
 } from "../generated-images";
-import { programmaticApproval, programmaticContinuationNote } from "../programmatic-approvals";
+import {
+  programmaticApproval,
+  programmaticApprovalRequests,
+  programmaticContinuationNote,
+  readCodemodeToolCallCreated,
+} from "../programmatic-approvals";
 import { githubGatewayApproval, githubGatewayContinuationNote } from "../github-gateway-approvals";
 import { CodemodeAttemptDispatcher } from "../codemode-dispatcher";
 import type { WorkspaceMutationOptions } from "./sandbox-runtime";
@@ -2749,34 +2754,43 @@ export async function runTurnStreamAttempt(
         });
       }
     }
+    const codemodeWaiting = (
+      await listTurnCodemodeApprovals(db, {
+        accountId: input.accountId,
+        workspaceId: input.workspaceId,
+        sessionId: input.sessionId,
+        turnId: activeTurnId,
+      })
+    ).filter((operation) => operation.state === "waiting_for_approval");
+    // `gh` and Git requests the personal GitHub gateway held for a decision.
+    const githubGatewayPending = (
+      await listTurnGitHubGatewayApprovals(db, {
+        accountId: input.accountId,
+        workspaceId: input.workspaceId,
+        sessionId: input.sessionId,
+        turnId: activeTurnId,
+      })
+    )
+      .filter((request) => request.status === "pending")
+      .map(githubGatewayApproval);
     const programmaticPending = [
-      ...(
-        await listTurnCodemodeApprovals(db, {
-          accountId: input.accountId,
-          workspaceId: input.workspaceId,
-          sessionId: input.sessionId,
-          turnId: activeTurnId,
-        })
-      )
-        .filter((operation) => operation.state === "waiting_for_approval")
-        .map(programmaticApproval),
-      // `gh` and Git requests the personal GitHub gateway held for a decision.
-      ...(
-        await listTurnGitHubGatewayApprovals(db, {
-          accountId: input.accountId,
-          workspaceId: input.workspaceId,
-          sessionId: input.sessionId,
-          turnId: activeTurnId,
-        })
-      )
-        .filter((request) => request.status === "pending")
-        .map(githubGatewayApproval),
+      ...codemodeWaiting.map(programmaticApproval),
+      ...githubGatewayPending,
     ];
     if (eventing.stream.interruptions.length > 0 || programmaticPending.length > 0) {
       await eventing.preparedTools?.inputWaitYield?.sealForSettlement(runtimeCancellationSignal);
       await historySink.reconcileConversationTruth({ requireDurable: true });
       const sdkApprovals = runtime.serializeApprovals(eventing.stream.interruptions);
       const approvals = [...sdkApprovals, ...programmaticPending];
+      // What the person is asked: Code Mode calls carry their stored call,
+      // while the run state keeps their compact entries above.
+      const requestedApprovals = [
+        ...sdkApprovals,
+        ...(await programmaticApprovalRequests(codemodeWaiting, (operation) =>
+          readCodemodeToolCallCreated(db, operation),
+        )),
+        ...githubGatewayPending,
+      ];
       const humanInputInterruptions =
         runtime.serializeHumanInputRequests?.(eventing.stream.interruptions) ?? [];
       const interactionInterventionInterruptions =
@@ -2898,12 +2912,12 @@ export async function runTurnStreamAttempt(
         !(await eventing.settle!({
           events: [
             ...requestEvents,
-            ...(approvals.length > 0
+            ...(requestedApprovals.length > 0
               ? [
                   {
                     type: "session.requiresAction" as const,
                     payload: {
-                      approvals: approvals.map((approval) =>
+                      approvals: requestedApprovals.map((approval) =>
                         withPublicApprovalFields(
                           withApprovalDisplayTitle(
                             withAppActionApprovalTitle(
@@ -3268,8 +3282,15 @@ export async function runTurnStreamAttempt(
       .map(programmaticApproval),
     ...gatewayRequests.filter((request) => request.status === "pending").map(githubGatewayApproval),
   ];
+  const requestedProgrammaticApprovals = [
+    ...(await programmaticApprovalRequests(codemodeOperations, (operation) =>
+      readCodemodeToolCallCreated(db, operation),
+    )),
+    ...gatewayRequests.filter((request) => request.status === "pending").map(githubGatewayApproval),
+  ];
   const openSuffixResume = await settleOpenSuffixResumeIfNeeded({
     additionalApprovals: pendingProgrammaticApprovals,
+    additionalApprovalRequests: requestedProgrammaticApprovals,
     db,
     agent,
     accountId: input.accountId,

@@ -190,6 +190,21 @@ as a line where it starts ("Ingrid's microphone wasn't recording from 17:39 to
 track is silent at once it says "Nothing was recorded", and no turn runs across
 a stretch, so a missing voice doesn't read as words the model missed.
 
+### When the device never comes back
+
+A recording stays `capturing` until the device recording it finalizes it, so
+a phone that was lost, wiped or signed out leaves it capturing. After seven
+days with no new audio, the retention sweep ends it. A dictation is deleted
+with its audio. A meeting keeps, per track, the uploaded chunks from the first
+up to the first one missing, drops the rest, and becomes `failed` with
+`errorCode` `capture_interrupted`, or `no_audio_received` when no audio
+arrived. It gets no transcript on its own: its owner can transcribe the part
+that arrived with the usual re-run (the meeting page offers it as **Transcribe
+what arrived**); one with no audio answers 409 `no_audio_received`. If the
+device does come back later, its uploads answer 409 `not_capturing` and its
+finalize 409 `already_finalized`; the SDK's uploader takes either as finished
+and lets its local copy go.
+
 ## Importing a transcript
 
 A meeting can also start from a transcript that already exists, for example
@@ -1573,6 +1588,11 @@ someone replaced on purpose, not a failure to retry:
 ```
 
 Read the recording through the API for its details.
+
+A meeting ended because its device never came back sends `recording.finished`
+with `versionId: null`, `interrupted: true` and its `errorCode`
+(`capture_interrupted` or `no_audio_received`); see
+[When the device never comes back](#when-the-device-never-comes-back).
 
 ## Dictation
 

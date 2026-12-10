@@ -1,5 +1,6 @@
 import { subscriptionConnections } from "./subscription-core-schema";
 import type { StoredSessionAdmissionBlock } from "./session-admission-block";
+import { timeOrderedUuid } from "./time-ordered-uuid";
 import type { StoredApiIntegrationRevision } from "./capability-integrations";
 import type { ConnectionOAuthClient } from "./connection-oauth-client";
 import {
@@ -5883,6 +5884,11 @@ export const sessions = pgTable(
     contentArchiveStateIndex: index("sessions_content_archive_state_idx")
       .on(table.contentArchiveState, table.contentArchiveStartedAt)
       .where(sql`${table.contentArchiveState} is not null`),
+    // The session-work reconciler's inventory finds requested compactions and
+    // open input waits through this; both are rare at any moment.
+    pendingSessionWork: index("sessions_pending_session_work_idx")
+      .on(table.workspaceId, table.id)
+      .where(sql`${table.compactRequested} or ${table.inputWaitTurnId} is not null`),
     importedArchiveInert: check(
       "sessions_imported_archive_inert_check",
       sql`
@@ -9317,6 +9323,7 @@ export const sessionAttemptCodemodeCalls = pgTable(
     result: jsonb("result").$type<AttemptToolResult>(),
     errorCode: text("error_code"),
     errorMessage: text("error_message"),
+    outcomeCodecVersion: losslessCodecVersion("outcome_codec_version"),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     claimedAt: timestamp("claimed_at", { withTimezone: true }),
     executionStartedAt: timestamp("execution_started_at", {
@@ -9385,6 +9392,10 @@ export const sessionAttemptCodemodeCalls = pgTable(
     activeAttempt: index("session_attempt_codemode_calls_active_attempt_idx")
       .on(table.workspaceId, table.attemptId, table.state)
       .where(sql`${table.state} in ('queued', 'running')`),
+    // The per-turn active-operation budget counted at Codemode admission.
+    activeTurn: index("session_attempt_codemode_calls_active_turn_idx")
+      .on(table.workspaceId, table.turnId)
+      .where(sql`${table.state} in ('queued', 'running', 'waiting_for_approval')`),
     generationsValid: check(
       "session_attempt_codemode_calls_generation_check",
       sql`${table.executionGeneration} > 0`,
@@ -9405,10 +9416,11 @@ export const sessionAttemptCodemodeCalls = pgTable(
         and octet_length(${table.arguments}::text) between 2 and 4194304`,
     ),
     resultSize: check(
-      "session_attempt_codemode_calls_result_size_check",
+      "session_attempt_codemode_calls_result_storage_check",
       sql`${table.result} is null or (
         jsonb_typeof(${table.result}) = 'object'
-        and octet_length(${table.result}::text) between 2 and 16777216
+        and octet_length(${table.result}::text) between 2 and
+          case when ${table.outcomeCodecVersion} = 1 then 134217728 else 16777216 end
       )`,
     ),
     lifecycleValid: check(
@@ -10282,6 +10294,13 @@ export const sessionGoals = pgTable(
       table.sessionId,
     ),
     status: index("session_goals_workspace_status_idx").on(table.workspaceId, table.status),
+    // The session-work reconciler's inventory finds armed goal continuations
+    // (a wake revision ahead of the observed one) through this.
+    armedWork: index("session_goals_armed_work_idx")
+      .on(table.workspaceId, table.sessionId)
+      .where(
+        sql`${table.status} = 'active' and ${table.continuationWakeRevision} > ${table.continuationObservedRevision}`,
+      ),
     continuationRevisionValid: check(
       "session_goals_continuation_revision_check",
       sql`${table.continuationWakeRevision} >= 0 and ${table.continuationObservedRevision} >= 0 and ${table.continuationObservedRevision} <= ${table.continuationWakeRevision} and ${table.continuationWakeRevision} <= 9007199254740991 and ${table.continuationObservedRevision} <= 9007199254740991`,
@@ -10529,7 +10548,7 @@ export const sessionImportBatches = opengeniPrivateSchema.table(
 export const sessionEvents = pgTable(
   "session_events",
   {
-    id: uuid("id").primaryKey().defaultRandom(),
+    id: uuid("id").primaryKey().defaultRandom().$defaultFn(timeOrderedUuid),
     accountId: uuid("account_id")
       .notNull()
       .references(() => managedAccounts.id, { onDelete: "cascade" }),
@@ -10997,7 +11016,7 @@ export const sessionHumanInputRequests = pgTable(
 export const sessionHistoryItems = pgTable(
   "session_history_items",
   {
-    id: uuid("id").primaryKey().defaultRandom(),
+    id: uuid("id").primaryKey().defaultRandom().$defaultFn(timeOrderedUuid),
     accountId: uuid("account_id")
       .notNull()
       .references(() => managedAccounts.id, { onDelete: "cascade" }),
@@ -13815,7 +13834,7 @@ export const githubInstallationRepositoryRemovals = pgTable(
 export const usageEvents = pgTable(
   "usage_events",
   {
-    id: uuid("id").primaryKey().defaultRandom(),
+    id: uuid("id").primaryKey().defaultRandom().$defaultFn(timeOrderedUuid),
     accountId: uuid("account_id")
       .notNull()
       .references(() => managedAccounts.id, { onDelete: "cascade" }),
@@ -13977,7 +13996,7 @@ export const modelCallFactReconciliationCandidates = pgTable(
 export const modelCallFacts = pgTable(
   "model_call_facts",
   {
-    id: uuid("id").primaryKey().defaultRandom(),
+    id: uuid("id").primaryKey().defaultRandom().$defaultFn(timeOrderedUuid),
     accountId: uuid("account_id")
       .notNull()
       .references(() => managedAccounts.id, { onDelete: "cascade" }),

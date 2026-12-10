@@ -494,6 +494,7 @@ export function testSettings(overrides: Partial<Settings> = {}): Settings {
     computeVcpus: 2,
     computeMemoryMib: 4096,
     computeLargeMaxPerOrganization: 3,
+    computeDiskGrowthMaxMib: 32_768,
     computeAgentReadyTimeoutMs: 120_000,
     openSandboxUseServerProxy: true,
     openSandboxSignedEndpoints: false,

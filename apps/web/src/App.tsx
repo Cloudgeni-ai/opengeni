@@ -1743,6 +1743,7 @@ function SessionView() {
     <LazySessionRoute
       workspaceId={workspaceId}
       sessionId={sessionId}
+      followOwnSend={false}
       launch={launch}
       realtimeAutostartModel={launch.realtime}
       searchTarget={launch}
@@ -1897,10 +1898,11 @@ function AutomationNew() {
 /** Add trigger's note, chat choice and repositories from history state, when well formed. */
 function agentTriggerStartOf(value: unknown): AgentTriggerStart | undefined {
   if (typeof value !== "object" || value === null) return undefined;
-  const { note, chat, repositories } = value as {
+  const { note, chat, repositories, runAs } = value as {
     note?: unknown;
     chat?: unknown;
     repositories?: unknown;
+    runAs?: unknown;
   };
   const names = Array.isArray(repositories)
     ? [
@@ -1922,6 +1924,7 @@ function agentTriggerStartOf(value: unknown): AgentTriggerStart | undefined {
         ? { chat: { mode, sessionId } }
         : {}),
     ...(names.length > 0 ? { repositories: names } : {}),
+    ...(runAs === "workspace" ? { runAs } : {}),
   };
 }
 

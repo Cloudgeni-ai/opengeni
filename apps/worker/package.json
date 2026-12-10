@@ -88,7 +88,7 @@
     "@temporalio/worker": "^1.17.0",
     "@temporalio/workflow": "^1.17.0",
     "sharp": "^0.35.5",
-    "ws": "8.21.1"
+    "ws": "8.23.0"
   },
   "devDependencies": {
     "@modelcontextprotocol/sdk": "1.32.2",
