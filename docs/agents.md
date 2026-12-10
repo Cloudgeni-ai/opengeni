@@ -1045,7 +1045,8 @@ ready-made agent's required connections aren't on, is a 409 with
 `details.code` `agent_setup_incomplete` and `details.missing`. An agent
 without a template is never blocked. A template whose `setup.repository` is
 `required` also needs a repository: one of the agent's own that the
-workspace's GitHub App still shares, or the trigger's (an automation saved
+workspace's GitHub App still shares (and, when its runs reuse a chat, that
+nobody removed from that chat), or the trigger's (an automation saved
 with its own repository before agents had repositories, one that posts into
 a chat that has a repository, an existing chat or its own reusable chat, or
 one that starts only on GitHub events with a new chat per run, which opens the

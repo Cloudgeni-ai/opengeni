@@ -59,3 +59,38 @@ test("a required repository the App no longer shares doesn't let a trigger turn 
     requireAgentTriggerReady(deps, grant, "agent-1", { repositoryOnly: true }),
   ).resolves.toBeUndefined();
 });
+
+test("a repository someone removed from the chat its runs reuse doesn't count", async () => {
+  repositories = [repository(2)];
+  const removedFromChat = async () => [
+    {
+      resource: {
+        kind: "repository" as const,
+        uri: "https://github.com/acme/repo-2.git",
+        ref: "main",
+        githubRepositoryId: 2,
+      },
+      removedAt: "2026-12-10T12:00:00.000Z",
+    },
+  ];
+  const refused = await requireAgentTriggerReady(deps, grant, "agent-1", {
+    repositoryOnly: true,
+    chatRemovedRepositories: removedFromChat as never,
+  }).catch((error: unknown) => error);
+  expect((refused as HTTPException).status).toBe(409);
+  // A repository already in that chat still counts.
+  await expect(
+    requireAgentTriggerReady(deps, grant, "agent-1", {
+      repositoryOnly: true,
+      chatRemovedRepositories: removedFromChat as never,
+      ownRepository: async () => true,
+    }),
+  ).resolves.toBeUndefined();
+  // Nothing removed from it: the agent's repository counts.
+  await expect(
+    requireAgentTriggerReady(deps, grant, "agent-1", {
+      repositoryOnly: true,
+      chatRemovedRepositories: async () => [],
+    }),
+  ).resolves.toBeUndefined();
+});

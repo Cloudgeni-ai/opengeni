@@ -10,6 +10,7 @@ import { testSettings } from "@opengeni/testing/settings";
 const asked: (string | null | undefined)[] = [];
 const askedAs: (string | null | undefined)[] = [];
 const askedOwnRepository: (boolean | undefined)[] = [];
+const askedChatRemoved: (number | undefined)[] = [];
 const actual = await import("../src/domain/ready-made-setup-readiness");
 mock.module("../src/domain/ready-made-setup-readiness", () => ({
   ...actual,
@@ -17,11 +18,19 @@ mock.module("../src/domain/ready-made-setup-readiness", () => ({
     _deps: unknown,
     checkedAs: { subjectId?: string | null },
     agentId: string | null,
-    options: { ownRepository?: () => Promise<boolean> } = {},
+    options: {
+      ownRepository?: () => Promise<boolean>;
+      chatRemovedRepositories?: () => Promise<readonly unknown[]>;
+    } = {},
   ) => {
     asked.push(agentId);
     askedAs.push(checkedAs.subjectId);
     askedOwnRepository.push(options.ownRepository ? await options.ownRepository() : undefined);
+    askedChatRemoved.push(
+      options.chatRemovedRepositories
+        ? (await options.chatRemovedRepositories()).length
+        : undefined,
+    );
     throw new HTTPException(409, {
       message: "Connect GitHub to turn this on.",
       cause: { code: "agent_setup_incomplete", missing: [] },
@@ -40,7 +49,12 @@ mock.module("@opengeni/db", () => ({
   ...actualDb,
   getSession: async (_db: unknown, _workspaceId: string, sessionId: string) =>
     sessionId === "chat-with-repository"
-      ? { resources: [{ kind: "repository", uri: "https://github.com/acme/api.git" }] }
+      ? {
+          resources: [{ kind: "repository", uri: "https://github.com/acme/api.git" }],
+          removedRepositories: [
+            { resource: { kind: "repository", uri: "https://github.com/acme/old.git" } },
+          ],
+        }
       : sessionId === "chat-without"
         ? { resources: [] }
         : null,
@@ -239,6 +253,8 @@ test("an automation posting into an existing chat: that chat's repository counts
     ).rejects.toMatchObject({ status: 409 });
   }
   expect(askedOwnRepository).toEqual([true, false, false, true, false]);
+  // The chat's removed repositories are passed along, so the agent's copy of one doesn't count.
+  expect(askedChatRemoved.slice(-5)).toEqual([1, 0, 0, 1, 0]);
 });
 
 test("an edit of an active automation is checked again when it changes where its repository comes from", () => {

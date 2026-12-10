@@ -32,6 +32,7 @@ import type {
   ScheduledTaskAgentConfig,
   ScheduledTaskAgentConfigInput,
   Session,
+  SessionRemovedRepository,
   ToolRef,
   SessionAuthorizationPort,
   SessionAuthorizationSurface,
@@ -813,6 +814,7 @@ export async function createValidatedScheduledTask(input: {
           },
           async () => (target?.resources ?? []).some((resource) => resource.kind === "repository"),
         ),
+      chatRemovedRepositories: async () => target?.removedRepositories ?? [],
       githubEvents: () =>
         eventTriggersUseGitHub(
           input.db,
@@ -1359,6 +1361,16 @@ function automationChatId(
   return null;
 }
 
+/** The repositories someone removed from the chat an automation posts into. */
+async function targetChatRemovedRepositories(
+  db: Database,
+  workspaceId: string,
+  targetSessionId: string | null | undefined,
+): Promise<readonly SessionRemovedRepository[]> {
+  if (!targetSessionId) return [];
+  return (await getSession(db, workspaceId, targetSessionId))?.removedRepositories ?? [];
+}
+
 /** Whether the chat an automation posts into has a repository open. */
 async function targetChatHasRepository(
   db: Database,
@@ -1436,6 +1448,8 @@ export async function resumeScheduledTaskAsAdmin(
           targetChatHasRepository(db, existing.workspaceId, automationChatId(existing)),
         ),
       githubEvents: () => eventTriggersUseGitHub(db, grant.workspaceId, existing.events?.triggers),
+      chatRemovedRepositories: () =>
+        targetChatRemovedRepositories(db, existing.workspaceId, automationChatId(existing)),
       forOwner: Boolean(existing.ownerSubjectId && existing.ownerSubjectId !== grant.subjectId),
     },
   );
@@ -1969,6 +1983,8 @@ export async function validatedScheduledTaskUpdate(
   )
     await requireAgentTriggerReady(input, input.grant, nextAgentId, {
       ownRepository,
+      chatRemovedRepositories: () =>
+        targetChatRemovedRepositories(input.db, input.existing.workspaceId, targetSessionId),
       githubEvents: () =>
         eventTriggersUseGitHub(
           input.db,
@@ -1999,6 +2015,8 @@ export async function validatedScheduledTaskUpdate(
             automationChatId(input.existing),
           ),
         )),
+      chatRemovedRepositories: () =>
+        targetChatRemovedRepositories(input.db, input.existing.workspaceId, targetSessionId),
       repositoryOnly: true,
     });
   const audited = withScheduledTaskAgentChatChangeAudit(

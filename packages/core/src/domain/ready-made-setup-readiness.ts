@@ -19,6 +19,7 @@
 import { HTTPException } from "hono/http-exception";
 import {
   evaluateSetupReadiness,
+  findSessionRemovedRepositoryResource,
   type AccessGrant,
   type AgentRepository,
   type AgentTemplate,
@@ -29,6 +30,7 @@ import {
   type SetupConnectionFacts,
   type SetupMissing,
   type SetupReadiness,
+  type SessionRemovedRepository,
 } from "@opengeni/contracts";
 import {
   catalogItemConnectable,
@@ -37,6 +39,7 @@ import {
 import type { Settings } from "@opengeni/config";
 import {
   agentRepositoriesToAttach,
+  agentRepositoryResource,
   getAgent,
   getEventSource,
   listAllowedGitHubRepositoryIdsForWorkspace,
@@ -582,6 +585,12 @@ export async function requireAgentTriggerReady(
      * edit of an active trigger that changes where its repository comes from.
      */
     repositoryOnly?: boolean;
+    /**
+     * The chat its runs post into, when they reuse one (an existing chat, or
+     * its own reusable chat): a repository someone removed from that chat
+     * isn't attached again, so the agent's copy of it doesn't count.
+     */
+    chatRemovedRepositories?: () => Promise<readonly SessionRemovedRepository[]>;
   } = {},
 ): Promise<void> {
   if (!agentId) return;
@@ -598,10 +607,17 @@ export async function requireAgentTriggerReady(
     );
     const setup = agent?.templateKey ? agentTemplateByKey(agent.templateKey)?.setup : null;
     const saved = agentRepositoriesToAttach(agent?.repositories ?? []);
-    const shared =
+    let shared =
       setup?.repository === "required"
         ? await agentRepositoriesStillShared(deps.db, grant.workspaceId, saved)
         : saved;
+    if (setup?.repository === "required" && shared.length > 0 && options.chatRemovedRepositories) {
+      const removed = await options.chatRemovedRepositories();
+      shared = shared.filter(
+        (repository) =>
+          !findSessionRemovedRepositoryResource(removed, agentRepositoryResource(repository)),
+      );
+    }
     repositoryMissing =
       agentTriggerLacksRepository(setup, shared, { ownRepository: false }) &&
       !(options.ownRepository ? await options.ownRepository() : false);
