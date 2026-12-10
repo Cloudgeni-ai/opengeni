@@ -56,6 +56,8 @@ const { AgentsPage, BOT_TEMPLATES_MOVED, SLACK_AGENTS_MOVED, duplicateNamesText 
   await import("../src/app/components/agents/agents-page");
 const { AgentPage, AgentSettingsPage } = await import("../src/app/components/agents/agent-page");
 const { agentModelChange } = await import("../src/app/components/agents/agent-model");
+const { AgentSaveQueue, useAgentSave } =
+  await import("../src/app/components/agents/agent-save-queue");
 const { ReadyMadeAgentPreview } =
   await import("../src/app/components/agents/ready-made-agent-preview");
 const { AvailableApps, addedReadyMadeApp, availableTemplates } =
@@ -1192,6 +1194,39 @@ test("Settings: Memory switched while Instructions save waits its turn, at the n
   expect(updates.map((call) => call[3])).toEqual([
     { expectedVersion: 1, instructions: "Something else" },
     { expectedVersion: 2, memoryEnabled: true },
+  ]);
+});
+
+test("the save queue starts afresh for another agent on the same page", async () => {
+  const first = makeAgent({ id: "agent-a", version: 7 });
+  const second = makeAgent({ id: "agent-b", version: 1 });
+  const client = fakeAgentsClient([first, second]);
+  let save: ((change: { memoryEnabled: boolean }) => Promise<unknown>) | null = null;
+  function Probe({ agent }: { agent: typeof first }) {
+    save = useAgentSave(agent, WORKSPACE_ID);
+    return null;
+  }
+  const page = (agent: typeof first) => (
+    <AgentsTestHost context={appContext(client)}>
+      <AgentSaveQueue agent={agent} workspaceId={WORKSPACE_ID}>
+        <Probe agent={agent} />
+      </AgentSaveQueue>
+    </AgentsTestHost>
+  );
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  mounted = { unmount: () => root.unmount(), container };
+  await act(async () => root.render(page(first)));
+  await act(async () => void (await save!({ memoryEnabled: true })));
+  await act(async () => root.render(page(second)));
+  await act(async () => void (await save!({ memoryEnabled: true })));
+  const updates = client.calls.filter(([method]) => method === "updateAgent");
+  expect(
+    updates.map((call) => [call[2], (call[3] as { expectedVersion: number }).expectedVersion]),
+  ).toEqual([
+    ["agent-a", 7],
+    ["agent-b", 1],
   ]);
 });
 

@@ -35,22 +35,32 @@ export function AgentSaveQueue({
   children: ReactNode;
 }) {
   const { client } = useAppContext();
-  const latest = useRef(agent.version);
-  const tail = useRef<Promise<unknown>>(Promise.resolve());
+  // Per agent: going straight to another agent's page starts afresh.
+  const state = useRef({
+    agentId: agent.id,
+    latest: agent.version,
+    tail: Promise.resolve() as Promise<unknown>,
+  });
+  if (state.current.agentId !== agent.id) {
+    state.current = { agentId: agent.id, latest: agent.version, tail: Promise.resolve() };
+  }
   useEffect(() => {
     // A newer version read from the server, such as after a reload.
-    latest.current = Math.max(latest.current, agent.version);
-  }, [agent.version]);
+    if (state.current.agentId === agent.id) {
+      state.current.latest = Math.max(state.current.latest, agent.version);
+    }
+  }, [agent.id, agent.version]);
   const save = useCallback<AgentSave>(
     (change) => {
-      const run = tail.current.then(() =>
-        client.updateAgent(workspaceId, agent.id, { ...change, expectedVersion: latest.current }),
+      const queue = state.current;
+      const run = queue.tail.then(() =>
+        client.updateAgent(workspaceId, agent.id, { ...change, expectedVersion: queue.latest }),
       );
       const done = run.then((saved) => {
-        latest.current = Math.max(latest.current, saved.version);
+        queue.latest = Math.max(queue.latest, saved.version);
         return saved;
       });
-      tail.current = done.catch(() => undefined);
+      queue.tail = done.catch(() => undefined);
       return done;
     },
     [client, workspaceId, agent.id],
