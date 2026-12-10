@@ -295,10 +295,13 @@ const processLine = (process: OrchestratorProcessRow) =>
   `${process.role} ${process.processId} release=${process.release} drain=${process.drain} engine=${process.engineRunning ? "running" : "not running"}`;
 
 /**
- * Why a process has not acknowledged the move yet. Its engine starts at its
- * next check, so within one check interval of the move a process without it
- * is expected; only after that is it blamed.
+ * A process without the engine is expected for this long after a move: its
+ * next check (one interval away) starts the engine, and the engine's first
+ * list read then records it as running.
  */
+const ENGINE_START_GRACE_MS = 2 * ORCHESTRATOR_ACTIVATION_RECHECK_MS;
+
+/** Why a process has not acknowledged the move yet; blamed only after the grace. */
 function laggingReason(
   process: OrchestratorProcessRow,
   row: OrchestratorWorkspaceEngineRow,
@@ -307,8 +310,8 @@ function laggingReason(
   if (!process.engineRunning)
     return process.drain === "false"
       ? " (OPENGENI_ORCHESTRATOR_DRAIN=false never starts the engine: set it to auto)"
-      : nowMs - row.requestedAtMs < ORCHESTRATOR_ACTIVATION_RECHECK_MS
-        ? ` (starts the engine at its next check, within ${ORCHESTRATOR_ACTIVATION_RECHECK_MS / 1000} s)`
+      : nowMs - row.requestedAtMs < ENGINE_START_GRACE_MS
+        ? ` (starts the engine at its next check, within ${ENGINE_START_GRACE_MS / 1000} s)`
         : ' (engine not started: check its "Postgres orchestrator could not start" warnings)';
   if (process.listReadAtMs === null) return " list never read";
   const before = Math.round((row.requestedAtMs - process.listReadAtMs) / 1000);

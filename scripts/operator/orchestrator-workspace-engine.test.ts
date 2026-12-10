@@ -142,19 +142,27 @@ describe("orchestrator-workspace-engine", () => {
       "  waiting for 2 of 2 live processes to run the Postgres engine and read the move:",
       `    api ${api.processId} release=test drain=auto engine=running list never read`,
       // Right after the move it is expected: no blame until one check has passed.
-      `    control ${dormant.processId} release=test drain=auto engine=not running (starts the engine at its next check, within 30 s)`,
+      `    control ${dormant.processId} release=test drain=auto engine=not running (starts the engine at its next check, within 60 s)`,
       "  left on Temporal: 0 sessions handing over, 0 schedules",
       // Listed once: the summary skips a process already shown above.
       "processes (seen in the last 90 s): api 1 (engine running 1), control 1 (engine running 0); release test",
     ]);
-    // A check interval later it is blamed, with where to look.
-    await shared!.admin.unsafe(
-      `update ${shared!.schema}.orchestrator_workspace_engines
-        set requested_at = requested_at - interval '31 seconds' where workspace_id = $1`,
-      [workspaceId],
+    // Two check intervals: its check fires within one, its first list read
+    // marks the engine running. Still expected just before that, blamed after.
+    const moveRequestedAgo = async (seconds: number) => {
+      await shared!.admin.unsafe(
+        `update ${shared!.schema}.orchestrator_workspace_engines
+          set requested_at = now() - make_interval(secs => $2) where workspace_id = $1`,
+        [workspaceId, seconds],
+      );
+      lines.length = 0;
+      await runWorkspaceEngineCommand(operator!.db, ["status", workspaceId], print);
+    };
+    await moveRequestedAgo(55);
+    expect(lines).toContain(
+      `    control ${dormant.processId} release=test drain=auto engine=not running (starts the engine at its next check, within 60 s)`,
     );
-    lines.length = 0;
-    await runWorkspaceEngineCommand(operator!.db, ["status", workspaceId], print);
+    await moveRequestedAgo(61);
     expect(lines).toContain(
       `    control ${dormant.processId} release=test drain=auto engine=not running (engine not started: check its "Postgres orchestrator could not start" warnings)`,
     );
