@@ -4801,6 +4801,9 @@
     --tw-gradient-to: transparent;
     --tw-gradient-stops: var(--tw-gradient-via-stops, var(--tw-gradient-position), var(--tw-gradient-from) var(--tw-gradient-from-position), var(--tw-gradient-to) var(--tw-gradient-to-position));
   }
+:where(.og-root).\[mask-image\:linear-gradient\(to_bottom\,transparent\,\#000_0\.875rem\)\],:where(.og-root) .\[mask-image\:linear-gradient\(to_bottom\,transparent\,\#000_0\.875rem\)\] {
+    mask-image: linear-gradient(to bottom,transparent,#000 0.875rem);
+  }
 :where(.og-root).\[mask-image\:linear-gradient\(to_bottom\,transparent\,black_2\.5rem\)\],:where(.og-root) .\[mask-image\:linear-gradient\(to_bottom\,transparent\,black_2\.5rem\)\] {
     mask-image: linear-gradient(to bottom,transparent,black 2.5rem);
   }

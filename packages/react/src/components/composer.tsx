@@ -1476,6 +1476,9 @@ export const Input = forwardRef<HTMLTextAreaElement, ComposerInputProps>(functio
       }
       className={cn(
         "og-composer-input block w-full resize-none bg-transparent px-4 pt-3.5 pb-1 text-og-composer md:px-5 md:text-og-composer-wide pointer-coarse:min-h-11",
+        // Scrolled text fades out in the top padding instead of running into
+        // the rounded edge; unscrolled text starts below it, so it never fades.
+        "[mask-image:linear-gradient(to_bottom,transparent,#000_0.875rem)]",
         "text-og-fg placeholder:text-og-fg-subtle focus:outline-hidden focus-visible:outline-hidden",
         "disabled:cursor-not-allowed disabled:opacity-60",
         className,

@@ -69,7 +69,12 @@ async function restoreToAnotherPersonsDraft(
         );
       }
     });
-  } catch {
+  } catch (error) {
+    // Their queued messages are withdrawn instead; keep the reason traceable.
+    console.warn("stop could not return queued messages to their sender's draft", {
+      sessionId: input.sessionId,
+      error: error instanceof Error ? error.message : String(error),
+    });
     await db.execute(
       sql`select set_config('opengeni.subject_id', ${previous?.subject ?? ""}, true)`,
     );
