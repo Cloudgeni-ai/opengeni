@@ -913,8 +913,8 @@ async function scanRecentWorkspace(
       signal?.throwIfAborted();
       // No range yet (null) reads the rest of the workspace, as does a range
       // past the first or last possible key.
-      const span = delta;
-      const far = span === null ? null : byTime ? top - span : top + span;
+      const range = delta;
+      const far = range === null ? null : byTime ? top - range : top + range;
       const bounded = far !== null && (byTime ? far > FLOOR_MICROS : far < UUID_MAX);
       const bound = !bounded
         ? undefined
@@ -923,24 +923,25 @@ async function scanRecentWorkspace(
           : sql`chat.id <= ${valueUuid(far!)}::uuid`;
       const statementStarted = performance.now();
       const rows =
-        span !== null && span <= 1n
+        range !== null && range <= 1n
           ? await read(db, bound)
           : await withStatementTimeout(
               db,
-              span === null
+              range === null
                 ? FIRST_WINDOW_TIMEOUT_MS
                 : Math.max(50, Math.min(WINDOW_TIMEOUT_MS, SEARCH_BUDGET_MS - elapsed())),
               (tx) => read(tx, bound),
             );
       if (!rows) {
-        delta = span === null ? (byTime ? FIRST_TIME_SPAN : FIRST_ID_SPAN) : maxBig(1n, span / 16n);
+        delta =
+          range === null ? (byTime ? FIRST_TIME_SPAN : FIRST_ID_SPAN) : maxBig(1n, range / 16n);
         continue;
       }
       const full = rows.length >= limit;
       if (!bounded && !full) return { rows, next: null };
       const took = Math.max(1, performance.now() - statementStarted);
       const covered = !full
-        ? span!
+        ? range!
         : byTime
           ? top - keyMicros(rows.at(-1)!.key!)
           : uuidValue(rows.at(-1)!.sessionId) - top;
