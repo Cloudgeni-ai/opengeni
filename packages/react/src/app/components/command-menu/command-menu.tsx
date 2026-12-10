@@ -1602,15 +1602,23 @@ function CommandMenuDialog(props: {
                                 )}
                               />
                             )}
-                            {item.parentTitle ? (
+                            {item.snippet ? (
+                              // A long message would squeeze the chat's title
+                              // away; the title keeps up to two fifths.
+                              <span className="flex min-w-0 flex-1 items-baseline gap-1.5">
+                                <span className="min-w-0 flex-1 truncate">
+                                  <SnippetText snippet={item.snippet} />
+                                </span>
+                                <span
+                                  data-chat-parent=""
+                                  className="max-w-[40%] shrink-0 truncate text-xs text-fg-muted"
+                                >
+                                  in {item.parentTitle}
+                                </span>
+                              </span>
+                            ) : item.parentTitle ? (
                               <ChatTitleInParent
-                                title={
-                                  item.snippet ? (
-                                    <SnippetText snippet={item.snippet} />
-                                  ) : (
-                                    <Highlighted text={item.title} query={item.highlight} />
-                                  )
-                                }
+                                title={<Highlighted text={item.title} query={item.highlight} />}
                                 parentTitle={item.parentTitle}
                               />
                             ) : (
