@@ -631,7 +631,9 @@ export function InboxRoute({ workspaceId }: { workspaceId: string }) {
       );
     }
     const count = notes.length + [...earlier.values()].reduce((sum, value) => sum + value, 0);
-    if (count > 1) rowMeta.unshift(`${count} notes`);
+    // The server counts a thread's earlier notes up to 1000, meaning 1000 or more.
+    if ([...earlier.values()].some((value) => value >= 1000)) rowMeta.unshift("1000+ notes");
+    else if (count > 1) rowMeta.unshift(`${count} notes`);
     const pending = notes.some((each) => Boolean(busy[each.id]));
     return (
       <InboxRow

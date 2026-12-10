@@ -559,6 +559,12 @@ describe("1954-1957 a schedule's notes collapse to one current note", () => {
     const [left] = await openNotes(owner);
     expect(left!.id).not.toBe(smaller!.id);
     expect(left!.thread!.earlierCount).toBe(22);
+
+    // Past 1000 the total reads 1000, as it does before and after a dismissal.
+    await owned!.admin`
+      update opengeni_private.inbox_items set thread_earlier_count = 1500
+      where id = ${left!.id}::uuid`;
+    expect((await openNotes(owner))[0]!.thread!.earlierCount).toBe(1000);
   });
 
   test("a run between a late time-sensitive note and the newer run it replaced can't bury it", async () => {

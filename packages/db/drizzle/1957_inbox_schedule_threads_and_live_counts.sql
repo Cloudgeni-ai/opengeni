@@ -885,6 +885,8 @@ $_$;
 -- read costs nothing per note the thread replaced; a note the person
 -- dismissed or that was withdrawn takes its count along, so the thread's
 -- replaced notes are also counted, up to 1000, from the thread index alone.
+-- The total is capped at 1000 (1000 means 1000 or more), so it reads the
+-- same whichever of the thread's notes are still open.
 CREATE OR REPLACE FUNCTION opengeni_private.list_inbox_items_v3(p_account_id uuid, p_subject_id text)
 RETURNS TABLE (
   id uuid, workspace_id uuid, session_id uuid, kind text,
@@ -903,9 +905,9 @@ LANGUAGE sql SECURITY DEFINER SET search_path FROM CURRENT AS $list$
       || CASE WHEN item.thread_key IS NULL THEN '[]'::jsonb
         ELSE jsonb_build_array(jsonb_build_object('thread', jsonb_build_object(
           'key', item.thread_key,
-          'earlierCount', greatest(
+          'earlierCount', least(greatest(
             sum(coalesce(item.thread_earlier_count, 0)) OVER (PARTITION BY item.thread_key),
-            thread_total.replaced)::integer,
+            thread_total.replaced), 1000)::integer,
           'earlier', thread.earlier))) END,
     item.urgency, item.status,
     item.seen_version < item.content_version, item.snoozed_until, item.created_at,

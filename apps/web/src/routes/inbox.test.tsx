@@ -357,6 +357,19 @@ test("one run's two open notes in a schedule's thread count its earlier notes on
   }
 });
 
+test("a schedule thread past the server's count of 1000 earlier notes reads 1000+", async () => {
+  const thread = { key: "schedule:hourly", earlierCount: 1000, earlier: [] };
+  const { context } = fixture([item(1, { thread })]);
+  const view = await render(context, () => <InboxRoute workspaceId={workspaceId} />);
+  try {
+    const [row] = rows(view.container, "From your agents");
+    expect(row!.textContent).toContain("1000+ notes");
+    expect(row!.textContent).not.toContain("1001");
+  } finally {
+    await view.unmount();
+  }
+});
+
 test("a note shows two lines, and its whole text and facts are one tap away", async () => {
   const note = item(1, {
     sessionTitle: "Deploys",
