@@ -680,8 +680,8 @@ export async function requireAgentTriggerReady(
       message:
         repositoriesBlocked === "chat"
           ? options.forOwner
-            ? "The chat it posts into can't open its repositories. Its owner or an editor can add one back in that chat or choose another chat."
-            : "The chat it posts into can't open its repositories. Add one back in that chat or choose another chat first."
+            ? "The chat it posts into can't open its repositories. Its owner or an editor can add one in that chat or choose another chat."
+            : "The chat it posts into can't open its repositories. Add one in that chat or choose another chat first."
           : repositoriesBlocked === "unshared"
             ? options.forOwner
               ? "GitHub no longer shares its repositories with this workspace. Its owner or an editor can reconnect them or choose others on the agent."
