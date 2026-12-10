@@ -325,6 +325,11 @@ ENV NODE_ENV=production
 # ran and the exclude applied. The exclude file is removed at the end so a
 # later apt-get install, here or in an image built FROM this one, gets
 # complete packages.
+# apt-get install never upgrades what the debian base image already holds, so
+# libc6 and libc-bin, and libdbus-1-3 (which ffmpeg pulls in), are upgraded
+# here to the current trixie-security builds (2.41-12+deb13u6 and
+# 1.16.6-0+deb13u1 fix CVE-2026-136270 and CVE-2026-143951) until a newer
+# slim base image ships them.
 # Per-release values (OPENGENI_SERVER_VERSION) are set only after these
 # system packages and the speaker models, so a cached build of a new release
 # reuses both layers. A build that re-runs apt (an uncached release build, or
@@ -339,6 +344,7 @@ RUN --mount=type=bind,from=system-layer-normalizer,target=/mnt \
     > /etc/dpkg/dpkg.cfg.d/opengeni-no-gpu-drivers \
   && apt-get update \
   && apt-get install -y --no-install-recommends ca-certificates curl ffmpeg fonts-liberation git gnupg libreoffice-calc libreoffice-impress libreoffice-writer openssh-client python3 tesseract-ocr-eng tini \
+  && apt-get install -y --no-install-recommends --only-upgrade libc6 libc-bin libdbus-1-3 \
   && install -d -o root -g root -m 0555 /opt/opengeni/tessdata \
   && find /usr/share/tesseract-ocr -name eng.traineddata -exec cp {} /opt/opengeni/tessdata/eng.traineddata \; \
   && chmod 0444 /opt/opengeni/tessdata/eng.traineddata \
@@ -448,6 +454,8 @@ ENV NODE_ENV=production
 # As in the worker image, dpkg leaves out the Mesa GPU driver libraries that
 # Debian's ffmpeg pulls in but nothing here loads, with the same ldd check
 # and the same removal of the exclude file.
+# As in the worker image, libc6, libc-bin and libdbus-1-3 are upgraded to the
+# current trixie-security builds.
 # As in the worker image, OPENGENI_SERVER_VERSION is set after these packages,
 # and the package layer is byte-reproducible.
 USER root
@@ -457,6 +465,7 @@ RUN --mount=type=bind,from=system-layer-normalizer,target=/mnt \
     > /etc/dpkg/dpkg.cfg.d/opengeni-no-gpu-drivers \
   && apt-get update \
   && apt-get install -y --no-install-recommends ca-certificates curl ffmpeg fonts-liberation fonts-noto-color-emoji git gnupg openssh-client \
+  && apt-get install -y --no-install-recommends --only-upgrade libc6 libc-bin libdbus-1-3 \
   && install -m 0755 -d /etc/apt/keyrings \
   && curl -fsSL https://download.docker.com/linux/debian/gpg -o /etc/apt/keyrings/docker.asc \
   && chmod a+r /etc/apt/keyrings/docker.asc \
@@ -553,6 +562,8 @@ RUN bun scripts/build-runtime-processes.ts artifact-materializer
 
 # The runtime installation includes its own exact file closure. Preserve its
 # root-owned/read-only permissions and recheck its native ABI in the slim image.
+# As in the worker image, libc6 and libc-bin are upgraded to the current
+# trixie-security build.
 FROM server-runtime-base AS artifact-materializer
 WORKDIR /app
 ENV NODE_ENV=production
@@ -561,6 +572,7 @@ RUN --mount=type=bind,from=system-layer-normalizer,target=/mnt \
   started="$(date +%s)" \
   && apt-get update \
   && apt-get install -y --no-install-recommends bubblewrap ca-certificates util-linux \
+  && apt-get install -y --no-install-recommends --only-upgrade libc6 libc-bin \
   && rm -rf /var/lib/apt/lists/* \
   && install -d -o bun -g bun -m 0755 /workspace \
   && sh /mnt/normalize-system-layer.sh "$started"

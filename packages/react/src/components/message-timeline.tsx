@@ -387,6 +387,12 @@ export type MessageTimelineProps = {
   agentSignals?: AgentSignals | undefined;
   /** Follow new events when pinned to the bottom. Defaults to true. */
   autoFollow?: boolean | undefined;
+  /**
+   * Return to the latest message on the viewer's own send. Defaults to true
+   * when `autoFollow` is enabled. Set false to keep their reading position
+   * without disabling live following or Jump to latest.
+   */
+  followOwnSend?: boolean | undefined;
   /** Capture a same-row text selection into the host's canonical composer draft. */
   onAnnotate?: ((annotation: DraftTimelineAnnotation) => void) | undefined;
   /**
@@ -733,6 +739,7 @@ export function MessageTimeline({
   turnSummary,
   agentSignals: agentSignalsProp,
   autoFollow = true,
+  followOwnSend = true,
   onAnnotate,
   questionNavMinViewportHeight = 0,
   draftAnnotations,
@@ -2003,12 +2010,9 @@ export function MessageTimeline({
     }
   }, [applyPinned, hasNewer, onJumpToLatest, snapToBottom]);
 
-  // The viewer's own new message (typed in the composer, or written by a card's
-  // action for them) takes them back to the live conversation, as in any chat:
-  // what they send, and the work it starts, appear at the tip and are followed
-  // there. Reading further up must not strand that turn out of view, where a
-  // working agent looks like it stopped. Only a message that appears while the
-  // timeline is mounted counts; one already there when it mounts does not.
+  // When the host opts in (the default), a new local send takes the reader back
+  // to the live conversation. Track the keys even when disabled so changing the
+  // setting does not replay old sends. A send already there at mount never counts.
   const ownSendKeysRef = useRef<ReadonlySet<string> | null>(null);
   useLayoutEffect(() => {
     const keys = new Set<string>();
@@ -2022,8 +2026,8 @@ export function MessageTimeline({
       if (ownSendKeysRef.current && !ownSendKeysRef.current.has(key)) sent = true;
     }
     ownSendKeysRef.current = keys;
-    if (sent && autoFollow) returnToTip();
-  }, [autoFollow, resolvedItems, returnToTip]);
+    if (sent && autoFollow && followOwnSend) returnToTip();
+  }, [autoFollow, followOwnSend, resolvedItems, returnToTip]);
 
   // The single post-commit scroll authority. Runs after EVERY commit (no dep
   // list): any commit may change content height, and the decision is cheap.

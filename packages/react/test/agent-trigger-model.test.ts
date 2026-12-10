@@ -440,6 +440,25 @@ test("it saves as a new chat with the agent each run, shared like the agent", ()
   expect(personal.visibility).toBe("private");
   expect(personal.agentConfig.prompt).toBe(AGENT_TRIGGER_SCHEDULE_MESSAGE);
   expect(personal.schedule.type).toBe("calendar");
+  expect(personal).not.toHaveProperty("runAs");
+  // Runs as: The workspace is sent only when chosen.
+  const workspace = agentTriggerCreateRequest(t, {
+    agent: { ...AGENT, visibility: "workspace" },
+    draft: schedule,
+    sources: [],
+    now: NOW,
+    runAs: "workspace",
+  }) as Record<string, any>;
+  expect(workspace.runAs).toBe("workspace");
+  expect(
+    agentTriggerCreateRequest(t, {
+      agent: { ...AGENT, visibility: "workspace" },
+      draft: schedule,
+      sources: [],
+      now: NOW,
+      runAs: "creator",
+    }),
+  ).not.toHaveProperty("runAs");
 });
 
 test("a suggestion's run policy reaches the saved automation, and only when it sets one", () => {

@@ -530,6 +530,7 @@ export function SessionRoute({
   realtimeAutostartModel,
   searchTarget = EMPTY_SEARCH_TARGET,
   placement = "page",
+  followOwnSend,
   onEvent,
   messageContext,
   creationHandoff: givenCreationHandoff,
@@ -549,6 +550,8 @@ export function SessionRoute({
    * session panel with `SessionUiFeaturesOff` and passes the callbacks below.
    */
   placement?: SessionRoutePlacement | undefined;
+  /** Return to the latest message on the viewer's own send. Defaults to true. */
+  followOwnSend?: boolean | undefined;
   /** Each event newer than the loaded history, in order. */
   onEvent?: ((event: SessionEvent) => void) | undefined;
   /** The host view's per-message model context, read at send time. */
@@ -1801,6 +1804,7 @@ export function SessionRoute({
       onRealtimeAutostartConsumed={consumeRealtimeAutostart}
       onSearchOriginConsumed={consumeSearchOrigin}
       placement={placement}
+      followOwnSend={followOwnSend}
       messageContext={messageContext}
       initialDraft={initialDraft}
       approvals={approvals}
@@ -2637,6 +2641,7 @@ function SessionChatPane(props: {
   session: Session;
   /** A narrow panel beside another view gets narrower gutters. */
   placement: SessionRoutePlacement;
+  followOwnSend: boolean | undefined;
   /** The host view's per-message model context, beside the embedding host's. */
   messageContext: (() => string | undefined) | undefined;
   /** What the person typed while the host view created this chat. */
@@ -4882,6 +4887,7 @@ function SessionChatPane(props: {
                       >
                         <MessageTimeline
                           resolveLink={resolveLink}
+                          followOwnSend={props.followOwnSend}
                           artifactScope={{
                             client: context.client,
                             workspaceId: props.session.workspaceId,

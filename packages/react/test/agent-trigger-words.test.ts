@@ -224,6 +224,22 @@ test("Add automation's outcomes save as GitHub triggers, and the confirmation sa
   expect(confirmation.headline).toBe("Bug fixer starts when a pull request opens.");
   expect(confirmation.detail).toContain("Anyone who can open a pull request there can start it.");
   expect(confirmation.detail).toContain("uses your GitHub access");
+  // Runs as: The workspace says so instead, once.
+  const workspace = agentTriggerConfirmation({
+    agentName: "Bug fixer",
+    sentence: "When a pull request opens",
+    outcome: "pull_request_opens",
+    runAs: "workspace",
+  });
+  expect(workspace.detail).toContain("runs as the workspace");
+  expect(workspace.detail).not.toContain("runs as you");
+  const scheduled = agentTriggerConfirmation({
+    agentName: "Dev watch",
+    sentence: "Every hour",
+    outcome: "schedule",
+    runAs: "workspace",
+  });
+  expect(scheduled.detail).toBe("Only the schedule starts it. It runs as the workspace.");
 });
 
 test("one status per agent: working, what it needs, steps left, ready, off or on call", () => {

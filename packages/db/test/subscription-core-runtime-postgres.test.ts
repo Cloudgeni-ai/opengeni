@@ -180,6 +180,10 @@ async function fixture(connectionKind: "subscription" | "api_key" = "subscriptio
  * NOBYPASSRLS role, as in production. The shared test database's objects are
  * owned by a superuser, which ignores FORCE RLS and would hide a missing
  * refresh policy.
+ *
+ * The SECURITY DEFINER trigger functions on those two tables move to the same
+ * role: each checks that its owner holds the rights of the table it fires on,
+ * as the migration owner does in production.
  */
 const REFRESH_SEAM_ROUTINES = [
   "opengeni_private.subscription_codex_refresh_write_allowed(uuid,uuid,uuid)",
@@ -191,7 +195,13 @@ const REFRESH_SEAM_ROUTINES = [
 async function withNonSuperuserRefreshOwners<T>(work: () => Promise<T>): Promise<T> {
   const probeRole = `subscription_refresh_owner_${crypto.randomUUID().replaceAll("-", "_")}`;
   const [originalOwners] = await shared!.admin<
-    { connectionOwner: string; capabilityOwner: string; routineOwners: string[] }[]
+    {
+      connectionOwner: string;
+      capabilityOwner: string;
+      routineOwners: string[];
+      triggerRoutines: string[];
+      triggerRoutineOwners: string[];
+    }[]
   >`
     select pg_get_userbyid(connection.relowner) as "connectionOwner",
       pg_get_userbyid(capability.relowner) as "capabilityOwner",
@@ -199,7 +209,20 @@ async function withNonSuperuserRefreshOwners<T>(work: () => Promise<T>): Promise
         from unnest(${REFRESH_SEAM_ROUTINES as unknown as string[]}::text[])
           with ordinality as signature(name, position)
         join pg_proc routine on routine.oid = pg_catalog.to_regprocedure(signature.name)
-        order by signature.position) as "routineOwners"
+        order by signature.position) as "routineOwners",
+      array(select distinct routine.oid::regprocedure::text
+        from pg_trigger trigger_row
+        join pg_proc routine on routine.oid = trigger_row.tgfoid
+        where trigger_row.tgrelid in (connection.oid, capability.oid)
+          and not trigger_row.tgisinternal and routine.prosecdef
+        order by 1) as "triggerRoutines",
+      array(select pg_get_userbyid(routine.proowner)
+        from (select distinct routine.oid::regprocedure::text as name, routine.proowner
+          from pg_trigger trigger_row
+          join pg_proc routine on routine.oid = trigger_row.tgfoid
+          where trigger_row.tgrelid in (connection.oid, capability.oid)
+            and not trigger_row.tgisinternal and routine.prosecdef) routine
+        order by routine.name) as "triggerRoutineOwners"
     from pg_class connection
     join pg_namespace connection_schema on connection_schema.oid = connection.relnamespace
       and connection_schema.nspname = current_schema()
@@ -219,6 +242,7 @@ async function withNonSuperuserRefreshOwners<T>(work: () => Promise<T>): Promise
       alter table subscription_connections owner to ${probeRole};
       alter table opengeni_private.subscription_runtime_capabilities owner to ${probeRole};
       ${REFRESH_SEAM_ROUTINES.map((routine) => `alter function ${routine} owner to ${probeRole};`).join("\n")}
+      ${originalOwners.triggerRoutines.map((routine) => `alter function ${routine} owner to ${probeRole};`).join("\n")}
     `);
     const [owner] = await shared!.admin<{ superuser: boolean; bypassrls: boolean }[]>`
       select rolsuper as superuser, rolbypassrls as bypassrls from pg_roles
@@ -227,6 +251,12 @@ async function withNonSuperuserRefreshOwners<T>(work: () => Promise<T>): Promise
     return await work();
   } finally {
     await shared!.admin.unsafe(`
+      ${originalOwners.triggerRoutines
+        .map(
+          (routine, index) =>
+            `alter function ${routine} owner to ${originalOwners.triggerRoutineOwners[index]};`,
+        )
+        .join("\n")}
       ${REFRESH_SEAM_ROUTINES.map(
         (routine, index) =>
           `alter function ${routine} owner to ${originalOwners.routineOwners[index]};`,

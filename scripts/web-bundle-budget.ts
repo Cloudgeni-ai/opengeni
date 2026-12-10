@@ -60,6 +60,12 @@ export type PageGraph = Readonly<{
  * recordings contract and the desktop app-shot route that sends a shortcut's
  * screenshot to the meeting being recorded add about 6.5 KB raw (1.2 KB gzip)
  * on main's 2.32 MB and 2.34 MB raw then.
+ * The two chat pages were measured again on 9 Dec 2026, when the Inbox became
+ * one calm list (#8722): its grouped rows and the Inbox settings moving to
+ * Preferences shift the entry-aware split, which adds one small shared chunk
+ * and about 4.5 KB raw (1.5 KB gzip) on main's 5.20 MB and 5.48 MB raw then.
+ * The question form's choice rows and secret field, which that split had put
+ * in a chunk every new chat loads, now stay with the form.
  * A chat opened directly was measured again on 9 Dec 2026 for agents with
  * several repositories, their one-column page and the composer's model picker
  * with a "Workspace default" choice (#8729): about 48 KB raw, 16 KB gzip and

@@ -418,6 +418,23 @@ class FakeGitHub implements GitHub {
     return names;
   }
 
+  /** Jobs of each run's latest attempt by run id; a run missing here has some. */
+  jobCounts = new Map<number, number>();
+  /** Each run attempt's state, keyed "run/attempt". */
+  attempts = new Map<string, { status: string; conclusion: string | null }>();
+
+  async jobCount(runId: number) {
+    this.log.push(`jobs ${runId}`);
+    return this.jobCounts.get(runId) ?? 1;
+  }
+
+  async runAttempt(runId: number, attempt: number) {
+    const state = this.attempts.get(`${runId}/${attempt}`);
+    if (!state)
+      throw new GitHubError(404, `actions/runs/${runId}/attempts/${attempt}`, "not found");
+    return state;
+  }
+
   async comment(number: number, body: string) {
     if (this.commentFailure) throw this.commentFailure;
     this.comments.push({ number, body });
@@ -881,6 +898,77 @@ describe("a batcher pass", () => {
     await run(gh, options());
     expect(gh.log).toContain("rerun 42");
     expect(gh.batch().manifest.members.map((m) => m.number)).toEqual([1]);
+  });
+
+  /** A run GitHub has left queued since `minutes` ago, showing `attempt`. */
+  const queuedRun = (id: number, minutes: number, attempt = 1) => ({
+    id,
+    workflow: ".github/workflows/runtime-posture-compatibility.yml",
+    status: "queued",
+    conclusion: null,
+    attempt,
+    url: `https://github.com/o/r/actions/runs/${id}`,
+    updatedAt: NOW - minutes * 60_000,
+  });
+
+  test("a retry GitHub accepted but never started fails its batch on the attempt before it instead of holding the queue", async () => {
+    const gh = new FakeGitHub();
+    gh.addPull(1);
+    gh.addPull(2);
+    await run(gh, options());
+    const first = gh.batch();
+    // CI failed also after its retry. The other run's retry was accepted but
+    // GitHub never started it: queued, no jobs, still showing attempt 1,
+    // which failed.
+    gh.finishCi(first.sha, "failure", 2, ["Typecheck and unit tests"]);
+    gh.runsBySha.get(first.sha)!.push(queuedRun(43, 80));
+    gh.jobCounts.set(43, 0);
+    gh.attempts.set("43/1", { status: "completed", conclusion: "failure" });
+    gh.failedJobNames.set(43, ["Runtime posture compatibility"]);
+    await run(gh, options());
+    expect(gh.log.filter((line) => line.startsWith("rerun"))).toEqual([]);
+    const half = gh.batch();
+    expect(half.name).not.toBe(first.name);
+    expect(half.manifest.members.map((m) => m.number)).toEqual([1]);
+    expect(half.manifest.pending).toEqual([[2]]);
+    expect(half.manifest.blame).toEqual(
+      ["Runtime posture compatibility", "Typecheck and unit tests"].sort(),
+    );
+  });
+
+  test("a run GitHub never started at all builds its batch again", async () => {
+    const gh = new FakeGitHub();
+    gh.addPull(1);
+    gh.addPull(2);
+    await run(gh, options());
+    const first = gh.batch();
+    gh.finishCi(first.sha, "success");
+    gh.runsBySha.get(first.sha)!.push(queuedRun(43, 15));
+    gh.jobCounts.set(43, 0);
+    gh.attempts.set("43/1", { status: "queued", conclusion: null });
+    await run(gh, options());
+    const again = gh.batch();
+    expect(again.name).not.toBe(first.name);
+    expect(again.manifest.members.map((m) => m.number)).toEqual([1, 2]);
+    expect(again.manifest.pending).toEqual([]);
+    expect(gh.pulls.get(1)!.labels).toContain(QUEUE_LABEL);
+  });
+
+  test("a queued run with jobs waiting for a runner, or one queued only briefly, is still waited for", async () => {
+    const gh = new FakeGitHub();
+    gh.addPull(1);
+    await run(gh, options());
+    const first = gh.batch();
+    gh.finishCi(first.sha, "success");
+    // Long queued, but its jobs exist: it waits for a runner.
+    gh.runsBySha.get(first.sha)!.push(queuedRun(43, 80));
+    // Queued without jobs only since a moment ago: GitHub is still starting it.
+    gh.runsBySha.get(first.sha)!.push(queuedRun(44, 2));
+    gh.jobCounts.set(44, 0);
+    await run(gh, options());
+    expect(gh.batch().name).toBe(first.name);
+    expect(gh.log).toContain("jobs 43");
+    expect(gh.log).not.toContain("jobs 44");
   });
 
   test("other errors from a rerun still stop the pass", async () => {

@@ -498,11 +498,13 @@ pub trait Engine: Send + Sync + 'static {
     /// that, at its boot or in the state it was restored from. A paused
     /// guest learns it when it next runs. Engines whose drives cannot
     /// change length report an error, and the VM keeps the drives it had.
+    /// The future does not borrow the VM, so the host can tell a running
+    /// VM while it goes on with other work (ADR 49).
     fn resize_drives(
         &self,
         vm: &Self::Vm,
         spec: &VmSpec,
-    ) -> impl Future<Output = Result<(), EngineError>> + Send {
+    ) -> impl Future<Output = Result<(), EngineError>> + Send + 'static {
         let _ = (vm, spec);
         std::future::ready(Err(EngineError::new(
             ErrorKind::Transient,

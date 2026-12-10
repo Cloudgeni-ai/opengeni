@@ -170,6 +170,8 @@ import {
   fundedBillingOrigin,
   scheduledTaskLocalMinute,
   scheduledTaskNextCalendarFire,
+  scheduledTaskWorkspaceRunSubjectId,
+  workspaceRunTargetExceedsCeiling,
 } from "@opengeni/core";
 import {
   attachScheduledEventRepositories,
@@ -803,6 +805,22 @@ export function createScheduledTaskActivities(services: () => Promise<ControlAct
             taskAuthoritySubjectId,
           )
         : null;
+      // A schedule made as the workspace never runs with more than its
+      // person held. Its chat's permissions can be widened after it was
+      // saved, so each run checks them again.
+      if (
+        targetSessionExecutionBase &&
+        task.createdBy.subjectId === scheduledTaskWorkspaceRunSubjectId(task.id)
+      ) {
+        const ceiling = (await getScheduledTaskCreatorPolicy(db, task.workspaceId, task.id))
+          ?.firstPartyMcpPermissions;
+        if (workspaceRunTargetExceedsCeiling(targetSessionExecutionBase, ceiling ?? null))
+          return await refuseAdmission(
+            "scheduled_authority_unavailable",
+            false,
+            "this automation runs as the workspace, and its chat can now do things the person who set it up couldn't; narrow the chat's permissions or choose another chat",
+          );
+      }
       // An event only the owner may see (their private meeting or chat, from
       // their "This workspace" source) runs in an Only me chat of the owner,
       // whatever the automation's visibility, like the meeting's own notes

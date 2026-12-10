@@ -20,6 +20,8 @@ import {
   meetingHereStatus,
   meetingPhase,
   meetingStatusLabel,
+  meetingInterrupted,
+  meetingNeverArrived,
   meetingTitle,
   meetingUploadFailure,
   microphoneSilenceWatch,
@@ -168,6 +170,29 @@ describe("meetingPhase", () => {
   test("a failed version or recording is failed", () => {
     expect(meetingPhase(recordingWith("failed", version("failed"))).kind).toBe("failed");
     expect(meetingPhase(recordingWith("failed", null)).kind).toBe("failed");
+  });
+
+  test("a meeting whose device never came back is interrupted, and says whether any audio arrived", () => {
+    const ended = (errorCode: string) => ({ ...recordingWith("failed", null), errorCode });
+    const partly = meetingPhase(ended("capture_interrupted"));
+    expect(partly).toMatchObject({ kind: "failed", errorCode: "capture_interrupted" });
+    expect([meetingInterrupted(partly), meetingNeverArrived(partly)]).toEqual([true, false]);
+    expect(meetingStatusLabel(partly)).toEqual({ label: "Interrupted", tone: "danger" });
+    const nothing = meetingPhase(ended("no_audio_received"));
+    expect([meetingInterrupted(nothing), meetingNeverArrived(nothing)]).toEqual([true, true]);
+    expect(transcriptErrorText("capture_interrupted")).toContain("transcribe the part that did");
+    expect(transcriptErrorText("no_audio_received")).toContain("None of this meeting's audio");
+    // Transcribing what arrived and failing shows that version's error instead.
+    const rerun = meetingPhase({
+      ...ended("capture_interrupted"),
+      transcript: version("failed"),
+    });
+    expect(rerun).toMatchObject({ kind: "failed", errorCode: null });
+    expect(meetingInterrupted(rerun)).toBe(false);
+    expect(meetingStatusLabel(meetingPhase(recordingWith("failed", version("failed"))))).toEqual({
+      label: "Transcript failed",
+      tone: "danger",
+    });
   });
 });
 

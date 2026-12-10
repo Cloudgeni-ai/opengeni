@@ -695,7 +695,12 @@ export function agentTriggerName(
 export type AgentTriggerChat =
   | { mode: "new_session_per_run" }
   | { mode: "reusable_session" }
-  | { mode: "existing_session"; sessionId: string };
+  | {
+      mode: "existing_session";
+      sessionId: string;
+      /** Only me: it can't run as the workspace. */
+      onlyMe?: boolean | undefined;
+    };
 
 export const AGENT_TRIGGER_NEW_CHAT: AgentTriggerChat = {
   mode: "new_session_per_run",
@@ -724,6 +729,8 @@ export function agentTriggerCreateRequest(
     sources: readonly Pick<EventSource, "id" | "name">[];
     now: Date;
     chat?: AgentTriggerChat | undefined;
+    /** "workspace": a schedule nobody owns (see scheduled-task-run-as). */
+    runAs?: "creator" | "workspace" | undefined;
   },
 ): CreateScheduledTaskRequest {
   const base = automationCreateRequest(
@@ -745,6 +752,7 @@ export function agentTriggerCreateRequest(
       agentId: input.agent.id,
       resources: [...(input.resources ?? [])],
     },
+    ...(input.runAs === "workspace" ? { runAs: "workspace" as const } : {}),
   };
 }
 
@@ -757,10 +765,15 @@ export function agentTriggerOnError(error: unknown): string {
   return serverRefusalText(error, ["agent_setup_incomplete"]) ?? userErrorText(error);
 }
 
-export function agentTriggerSaveError(error: unknown, visibility: "private" | "workspace"): string {
+export function agentTriggerSaveError(
+  error: unknown,
+  visibility: "private" | "workspace",
+  runAs?: "creator" | "workspace",
+): string {
   const setup = serverRefusalText(error, ["agent_setup_incomplete"]);
   if (setup) return setup;
-  if (apiErrorFacts(error).status === 403 && visibility !== "private")
+  // A workspace-run refusal says why in its own words.
+  if (apiErrorFacts(error).status === 403 && visibility !== "private" && runAs !== "workspace")
     return AGENT_TRIGGER_SHARED_DENIED;
   return userErrorText(error);
 }

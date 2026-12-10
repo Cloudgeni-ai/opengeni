@@ -2902,6 +2902,8 @@ export const englishMessages = {
   "meetings.detailPage.theNewVersionReplacesThis":
     "The new version replaces this one when it's ready.",
   "meetings.detailPage.theTranscriptFailed": "The transcript failed",
+  /** Title when the device recording the meeting never came back. */
+  "meetings.detailPage.recordingInterrupted": "The recording was interrupted",
   "meetings.detailPage.theTranscriptShowsHereWhen": "The transcript appears here when it's ready.",
   "meetings.detailPage.theUploadDidnTFinish": "The upload didn't finish",
   "meetings.detailPage.they": "they",
@@ -2912,6 +2914,8 @@ export const englishMessages = {
   "meetings.detailPage.title": "Title",
   "meetings.detailPage.transcribe": "Transcribe",
   "meetings.detailPage.transcribeAgain": "Transcribe again",
+  /** Transcribes the part of an interrupted meeting's audio that reached the server. */
+  "meetings.detailPage.transcribeWhatArrived": "Transcribe what arrived",
   "meetings.detailPage.transcribeWithModel": "Transcribe with {modelName}",
   "meetings.detailPage.transcribing": "Transcribing",
   "meetings.detailPage.transcribingAgain": "Transcribing again…",
@@ -3242,6 +3246,8 @@ export const englishMessages = {
   "meetings.recordings.inProgress": "In progress",
   "meetings.recordings.transcribing": "Transcribing",
   "meetings.recordings.transcriptFailed": "Transcript failed",
+  /** The device recording the meeting never came back. */
+  "meetings.recordings.interrupted": "Interrupted",
   "meetings.recordings.noTranscript": "No transcript",
   "meetings.recordings.errorMissingProviderKey":
     "This model's provider isn't connected. Try another model, or an admin can connect it in Organization settings, under Models.",
@@ -3284,6 +3290,10 @@ export const englishMessages = {
   "meetings.recordings.errorSpeakerModelsUnavailable":
     "The server couldn't download the models that tell speakers apart. Try again later, or ask whoever runs this server.",
   "meetings.recordings.errorSuperseded": "Replaced by a newer transcript before it finished.",
+  "meetings.recordings.errorCaptureInterrupted":
+    "The device recording this meeting stopped sending audio, and the rest never arrived. You can transcribe the part that did.",
+  "meetings.recordings.errorNoAudioReceived":
+    "None of this meeting's audio reached the server. The device recording it stopped before uploading any.",
   "meetings.recordings.errorUnknown":
     "Something went wrong while transcribing. Try again, or pick another model.",
   /** A speaker nobody has named yet. */
@@ -4729,6 +4739,8 @@ export const englishMessages = {
   "realtime.realtimeControl.voiceModel": "Voice model",
   "realtime.realtimeControl.voiceModelLabel": "Voice model: {label}",
   "realtime.realtimeControl.voiceModelUnavailable": "Voice model unavailable",
+  "realtime.realtimeControl.voiceReady": "Voice ready",
+  "realtime.realtimeControl.voiceSettings": "Voice settings",
   "realtime.realtimeControl.voiceUnavailable": "Voice unavailable",
   "realtime.realtimeControl.yourGateway": "Your Gateway",
   "realtime.realtimeControl.yourElevenlabs": "Your ElevenLabs",

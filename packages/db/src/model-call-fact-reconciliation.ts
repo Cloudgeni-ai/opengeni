@@ -62,6 +62,25 @@ export async function reconcileModelCallFactPage(
     const progress = schema.modelCallFactReconciliationProgress;
     const queue = schema.modelCallFactReconciliationCandidates;
     const workspace = eq(queue.workspaceId, input.workspaceId);
+    // A workspace whose last scan finished and that has nothing queued gets
+    // nothing from a new pass: the scan would claim no keys and write back a
+    // checkpoint that differs only in its window, which nothing reads after
+    // bootstrap. The reconciler visits every workspace on every run, so do
+    // not take the row lock or rewrite the row in that case. A key a producer
+    // queues concurrently is claimed by the next run, as it would be anyway.
+    const [settled] = await scoped
+      .select({ checkpoint: progress.checkpoint })
+      .from(progress)
+      .where(eq(progress.workspaceId, input.workspaceId))
+      .limit(1);
+    if (settled?.checkpoint && Checkpoint.safeParse(settled.checkpoint).data?.complete) {
+      const [queued] = await scoped
+        .select({ turnId: queue.turnId })
+        .from(queue)
+        .where(and(workspace, isNull(queue.batchId), lt(queue.occurredAt, input.until)))
+        .limit(1);
+      if (!queued) return { missing: 0, repaired: 0, unrepaired: 0, truncated: false };
+    }
     await scoped
       .insert(progress)
       .values({ accountId: context.accountId, workspaceId: input.workspaceId })

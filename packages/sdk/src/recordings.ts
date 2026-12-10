@@ -1407,6 +1407,11 @@ export class RecordingUploader {
       }),
     ).catch((error: unknown) => {
       if (alreadyFinalized && error instanceof PermanentRecordingError) return null;
+      // Ended on the server without this device (it went quiet too long):
+      // the server keeps what arrived, and nothing more can be added.
+      if (error instanceof PermanentRecordingError && error.code === "already_finalized") {
+        return null;
+      }
       if (error instanceof PermanentRecordingError && error.code === "empty_recording") {
         return "empty" as const;
       }

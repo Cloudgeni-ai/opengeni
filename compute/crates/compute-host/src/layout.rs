@@ -426,6 +426,17 @@ pub(crate) fn remove_if_present(path: &Path) -> io::Result<()> {
 /// it, written next, must.
 pub(crate) fn lengthen(path: &Path, length: u64) -> io::Result<u64> {
     let disk = fs::OpenOptions::new().write(true).open(path)?;
+    lengthen_file(&disk, length)
+}
+
+/// [`lengthen`] for the disk at `path` in a VM's jail, opened as
+/// [`open_jailed`] opens it: a link its VMM put in its place is never
+/// followed (ADR 49).
+pub(crate) fn lengthen_jailed(path: &Path, length: u64) -> io::Result<u64> {
+    lengthen_file(&open_jailed_as(path, true)?, length)
+}
+
+fn lengthen_file(disk: &File, length: u64) -> io::Result<u64> {
     let found = disk.metadata()?.len();
     if found >= length {
         return Ok(found);
@@ -467,11 +478,17 @@ pub(crate) fn create_dir_durably(dir: &Path) -> io::Result<()> {
 /// followed, opening never blocks, and anything but a regular file with no
 /// other name is refused.
 pub(crate) fn open_jailed(path: &Path) -> io::Result<File> {
+    open_jailed_as(path, false)
+}
+
+/// [`open_jailed`], for writing too with `write`.
+fn open_jailed_as(path: &Path, write: bool) -> io::Result<File> {
     use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 
     let flags = rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK;
     let file = fs::OpenOptions::new()
         .read(true)
+        .write(write)
         .custom_flags(flags.bits().cast_signed())
         .open(path)?;
     let metadata = file.metadata()?;

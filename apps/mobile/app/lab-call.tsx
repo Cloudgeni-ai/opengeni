@@ -15,7 +15,7 @@ type Params = {
   muted?: string;
   speaker?: string;
   error?: string;
-  microphone?: NativeRealtimeCall["microphoneFailure"];
+  microphone?: NonNullable<NativeRealtimeCall["microphoneFailure"]>;
 };
 
 export default function CallLab() {
