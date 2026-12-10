@@ -18,9 +18,17 @@ import {
 import { decryptEnvironmentValue } from "./environment-crypto";
 import { defaultModelRequestHash } from "./model-catalog";
 import * as schema from "./schema";
-import type { ConnectedModelListPricing, OrganizationModelProviderAuthMethod } from "./schema";
+import type {
+  ConnectedModelAzureDeployment,
+  ConnectedModelListPricing,
+  OrganizationModelProviderAuthMethod,
+} from "./schema";
 
-export type { ConnectedModelListPricing, OrganizationModelProviderAuthMethod } from "./schema";
+export type {
+  ConnectedModelAzureDeployment,
+  ConnectedModelListPricing,
+  OrganizationModelProviderAuthMethod,
+} from "./schema";
 
 /** Providers whose organization key runs models, with custom models to choose. */
 export type OrganizationModelCatalogProviderKind =
@@ -133,6 +141,11 @@ export type OrganizationModelProviderCustomModel = {
   /** OpenAI and Azure OpenAI only: the administrator's own list rate. */
   listPricing: ConnectedModelListPricing | null;
   /**
+   * Azure OpenAI deployments priced from `listPricingModelId` only: how the
+   * deployment is deployed, which sets its rate. Null means Global Standard.
+   */
+  listPricingAzureDeployment: ConnectedModelAzureDeployment | null;
+  /**
    * `chat` for a model agents and chat completions use; `embedding` (OpenAI
    * and Azure OpenAI only) for a model that only serves the embeddings endpoint.
    */
@@ -148,7 +161,7 @@ export type OrganizationModelProviderCustomModel = {
  * from (an Azure deployment's base model), its own rate, or unknown (null).
  */
 export type ConnectedModelListPrice =
-  | { basis: "model"; modelId: string }
+  | { basis: "model"; modelId: string; azureDeployment?: ConnectedModelAzureDeployment | undefined }
   | { basis: "custom"; pricing: ConnectedModelListPricing }
   | null;
 
@@ -156,10 +169,12 @@ export type ConnectedModelListPrice =
 export function connectedModelListPriceColumns(price: ConnectedModelListPrice): {
   priceBasisModelId: string | null;
   listPricing: ConnectedModelListPricing | null;
+  priceBasisAzureDeployment: ConnectedModelAzureDeployment | null;
 } {
   return {
     priceBasisModelId: price?.basis === "model" ? price.modelId : null,
     listPricing: price?.basis === "custom" ? price.pricing : null,
+    priceBasisAzureDeployment: price?.basis === "model" ? (price.azureDeployment ?? null) : null,
   };
 }
 
@@ -292,6 +307,7 @@ export function mapOrganizationModelProviderCustomModel(
     label: row.label,
     listPricingModelId: row.priceBasisModelId,
     listPricing: row.listPricing,
+    listPricingAzureDeployment: row.priceBasisModelId ? row.priceBasisAzureDeployment : null,
     kind: row.kind,
     version: row.version,
     retiredAt: row.retiredAt,
@@ -1243,6 +1259,8 @@ export async function setOrganizationCustomModelListPriceInScope(
   const columns = connectedModelListPriceColumns(input.price);
   const unchanged =
     current.priceBasisModelId === columns.priceBasisModelId &&
+    (current.priceBasisModelId ? current.priceBasisAzureDeployment : null) ===
+      columns.priceBasisAzureDeployment &&
     sameListPricing(current.listPricing, columns.listPricing);
   if (current.version === input.expectedVersion + 1 && unchanged) return current;
   if (current.version !== input.expectedVersion) throw new OrganizationModelProviderConflictError();

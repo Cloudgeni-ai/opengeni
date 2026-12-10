@@ -393,6 +393,58 @@ previous one) keeps working: it never wrote or needed the legacy tables,
 reads `open`, which stays equal to the column, and shows the same
 Instructions, since it joined the First message the same way.
 
+### Model
+
+An agent can have its own model and its own reasoning level (`model` and
+`reasoningEffort`; migration `1939_agent_model.sql`). They are two settings:
+either may be set without the other, so an agent can stay on the workspace
+default model and still reason harder. Both are null by default, which
+follows the workspace default as every agent did before the settings.
+`POST /agents` and `PATCH /agents/:id` accept them; anyone who may edit the
+agent may change them. A model must be one the workspace's catalog lists and
+its model policy allows, the same check a chat or an automation that names it
+passes, and is stored under its canonical id; anything else is a 422. A
+reasoning level sent together with, or for, the agent's model must be one
+that model offers (422 otherwise); without a model any level is accepted,
+because the default model differs by person and over time. Changing the model
+keeps the level when the new model offers it and otherwise goes back to that
+model's own default. `model: null` leaves the level, and
+`reasoningEffort: null` leaves the model.
+
+The agent's model is the first step of the default for new work that names
+no model (`resolveDefaultSessionModel` in
+`packages/core/src/default-session-model.ts`): a top-level `POST /sessions`
+with `agentId` and no `model` (the app, Slack and the API alike), and a run of
+an automation whose `agentConfig` has an `agentId` and no `model`, which
+covers every trigger added from the agent page. It applies while whoever the
+work runs as can select the model (the caller, or the automation's owner);
+when the workspace has since dropped it, its provider isn't connected for
+them, or their plan can't run it, the ordinary default applies instead, so a
+chat or a run is never refused for it. The result is frozen on the chat or
+the run like any other default. A new Slack chat normally names the person's
+last model; with an agent that has its own model or reasoning level it names
+none, so the agent's apply (a model the person chose in their new-chat draft
+still wins). The agent's reasoning level goes with
+whichever model that work runs on: its own model, or the ordinary default
+(`withAgentReasoningEffort`). A level the model doesn't offer comes down to
+the highest it offers at or below it, else the level the work would have had
+anyway. An explicit model always wins: a request or an automation that names
+one reads neither the agent's model nor its level. A child chat bound to an
+agent (delegation) still inherits its calling turn's model and level, as
+before.
+
+The agent's Settings page has a **Model** section with two rows. Model lists
+"Workspace default" first. Reasoning lists the levels of the agent's model,
+or of the workspace default model when it has none, with that model's or the
+workspace's own level first; it is hidden only when that model offers no
+choice and the agent has no level. A saved level the model doesn't offer
+stays listed and the row says which level is used. The agent page names the
+model and the level in its side panel. The new-chat composer shows the
+agent's model and level when a chat starts with it, until the person chooses
+another, and returns to the workspace default when they go back to Opengeni.
+An automation that follows the default shows its agent's model and level in
+its form, and its page says "Agent's model".
+
 ### Chats bound to an agent
 
 `POST /sessions` takes `agentId` (an agent the caller can see; Only me agents
@@ -572,9 +624,10 @@ whole.
   optional conditions; picking a kind not added yet shows its setup step in
   place: Opengeni adds GitHub, Slack or This workspace right there, a
   webhook is created right there and shows its URL and signing secret, a
-  webhook from an app (Linear, Sentry, Tailscale or another app) is created
-  right there and then shows its URL with one field for the secret that app
-  shows and **Save <secret>** (sent once with `updateEventSource`, stored
+  webhook from an app (Linear, Sentry, Tailscale, Azure Monitor or another app)
+  is created right there and then shows its URL with one field for the secret
+  that app shows (for an app that can't sign, such as Azure Monitor, the secret
+  the person added to the URL) and **Save <secret>** (sent once with `updateEventSource`, stored
   encrypted on the source like the Add a source page does, never returned or
   shown again; afterwards the dialog says only "<secret> set." with
   **Replace**, which only the source's owner or an admin sees; a webhook
@@ -744,7 +797,68 @@ reviewer's **Review when mentioned on a PR** is one: it listens for
 `pull_request_review_comment.created` whose `data.comment.mentions_app` is
 true (the comment @mentions Opengeni's GitHub App, as `@slug` or
 `@slug[bot]`) and whose `data.comment.author_association` is `OWNER`,
-`MEMBER` or `COLLABORATOR`; the App's own comments never start it. Ready-made agents
+`MEMBER` or `COLLABORATOR`; the App's own comments never start it. GitHub
+neither suggests nor links an App's handle after `@`, so the agent's pages say
+it: `GET /github/app` returns it as `mentionHandle` (`@<slug>`, also in
+platform deployments, where `appSlug` stays null), and a mention trigger reads
+"When someone mentions @opengeni-ai on a pull request", with "and says
+“<agent name>”" when the trigger also needs the name. Without it (an older
+server) the wording names the agent or the product, as before. Once an agent
+has a GitHub trigger, its page's **Repositories** section
+(`agent-repositories.tsx`, model in `agent-repository-setup.ts`) lists each
+repository the workspace's GitHub App installations share (the catalog the
+trigger dialog chooses from) under an **All repositories** row. A repository
+the App wasn't given isn't listed, because its events never reach the
+workspace; **Change repositories** opens the GitHub connection on Connected
+tools. A _shared_ trigger is a GitHub trigger not narrowed to chosen
+repositories: it covers them all. Each row's cog opens its setup in place.
+All repositories: each shared trigger with its on/off switch (the same pause
+and resume as When it works) and **Reset every repository to default**. One
+repository: each shared trigger with a switch, where off leaves that
+repository out of it, saved on the trigger as a
+`data.repository.full_name` `not_in` condition on each of its GitHub events
+(at most 50 names; a repository counts as left out only when every GitHub
+event of the trigger excludes it); then the triggers narrowed to chosen
+repositories that include this one, each with **Open**; **Reset to default**,
+which puts the repository back into every shared trigger the viewer may
+change, including one that excludes it from only some of its events; and
+**Add trigger**, which opens the Add trigger dialog with this repository
+already chosen. The dialog's **Open full form** carries the chosen
+repositories in history state (`agentTriggerFullFormState`, beside the note
+and chat choice, never in the address), and the form narrows each GitHub
+trigger to them when it comes onto GitHub
+(`agentTriggerStartRepositoryEvents`): the condition shows on the trigger, one
+removed there stays removed, and a trigger that already names repositories
+keeps its own. Changing a trigger's source clears its conditions, so one
+switched away from GitHub and back, or moved to another GitHub source, is
+narrowed again. A change touches one repository only: it is added to or
+removed from the exclusion list that holds it, in place, so each GitHub event
+keeps the other repositories it excludes and no list outgrows 50 names
+(`agentTriggerEventsWith`; a full list gets a second one beside it). Saved
+values are matched exactly, as the server compares them, and the ones a change
+doesn't name are kept as they are (`repositoryConditionValues`): tidying a
+saved name with a stray space would start excluding a repository it never
+excluded. The trigger's sentence names only saved values that can be a
+repository's name, so it never says "except in" a repository the server
+still fires in. The
+change is applied to the trigger as freshly read from the server, not as the
+page loaded it, so a change made meanwhile in another tab to a different
+repository is kept. A trigger that was narrowed to chosen repositories
+meanwhile is no longer shared, so it is not changed: leaving a repository out
+of it could exclude the only one it covers. The row shows it as it is now and
+the person is asked to try again. Reset passes over such a trigger, and over
+one whose save fails, and still puts the repository back into the rest; a
+failure is reported once the others are done. The update itself is still a whole-trigger replacement
+with no revision check, so two saves in the same instant can still lose one.
+The save sends the triggers alone, never the run policy, because the server
+keeps an absent field and sending `once` again would re-arm a run-once
+trigger that already ran. Reset is offered only when the viewer may change a
+trigger it would touch. Nothing is stored beyond the triggers: whoever may remove a trigger may
+change where it works. A repository that is left out
+somewhere or has a trigger of its own shows a dot and what starts it there
+("Mentions only", "Off", or "Some events off" when only part of a trigger
+leaves it out); one that follows All repositories shows nothing.
+The trigger's own sentence says "except in acme/infra". Ready-made agents
 name no internal Skills. Each names the `team` it is for ("Engineering"); Capabilities
 **Ready-made** groups by it.
 
@@ -938,7 +1052,9 @@ templates** and the Slack agents list; `/bot-templates` redirects there.
   repeat.
 - Agents page: **Add an agent** lists ready-made agents not yet added here,
   each with **Add**, which opens the new agent's page.
-- Agents page: **Add agent ▾** starts with **Create with chat**. It asks
+- Agents page: the header has one **New agent** button (for people who can
+  start sessions) and a ⋯ menu that starts with **Create with chat**; with no
+  agents yet, both sit in the empty state instead. Create with chat asks
   "What should the agent do?" and opens a new chat with that request
   (`agentChatOpeningMessage`, the dialog in `apps/web` shared with
   automations' Create with Opengeni). The chat follows the bundled `agents`

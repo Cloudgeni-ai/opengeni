@@ -387,6 +387,12 @@ export type MessageTimelineProps = {
   agentSignals?: AgentSignals | undefined;
   /** Follow new events when pinned to the bottom. Defaults to true. */
   autoFollow?: boolean | undefined;
+  /**
+   * Return to the latest message on the viewer's own send. Defaults to true
+   * when `autoFollow` is enabled. Set false to keep their reading position
+   * without disabling live following or Jump to latest.
+   */
+  followOwnSend?: boolean | undefined;
   /** Capture a same-row text selection into the host's canonical composer draft. */
   onAnnotate?: ((annotation: DraftTimelineAnnotation) => void) | undefined;
   /**
@@ -733,6 +739,7 @@ export function MessageTimeline({
   turnSummary,
   agentSignals: agentSignalsProp,
   autoFollow = true,
+  followOwnSend = true,
   onAnnotate,
   questionNavMinViewportHeight = 0,
   draftAnnotations,
@@ -1243,7 +1250,7 @@ export function MessageTimeline({
     previousBulkFirstKeyRef.current !== undefined &&
     previousBulkFirstKeyRef.current !== firstGroupKey;
   const bulkRender = allGroups.length > 0 && (bulkActive || firstKeyChangedForBulk);
-  const groups = useStableTimelineGroupKeys(allGroups, !bulkRender);
+  const groups = useStableTimelineGroupKeys(allGroups, !bulkRender, foldMemoryRef.current);
   // Each live progress note → whether its turn's work disclosure is open.
   const [liveNoteFolds, liveNoteIdsByWork] = useMemo(() => {
     const folds = new Map<string, boolean>();
@@ -1946,6 +1953,81 @@ export function MessageTimeline({
 
   useEffect(() => stopFollow, [stopFollow]);
   useEffect(() => () => cancelLeaveFallback(), [cancelLeaveFallback]);
+
+  // Back to the live tip and following it: the Jump to latest pill, and the
+  // viewer's own new message.
+  const returnToTip = useCallback(() => {
+    // Returning to the tip explicitly releases reader-owned
+    // prose. Clear only this timeline's selection before the
+    // synchronous ownership check on the next commit.
+    const viewport = scrollRef.current;
+    const selection = viewport?.ownerDocument.getSelection();
+    if (
+      selection &&
+      !selection.isCollapsed &&
+      (viewport?.contains(selection.anchorNode) || viewport?.contains(selection.focusNode))
+    )
+      selection.removeAllRanges();
+    disclosureKeepsUnpinnedRef.current = false;
+    if (hasNewer) {
+      // Do not pin against the current history page — its bottom
+      // is not the tip. The pin + snap run when the tip window
+      // actually lands (`hasNewer` flips false).
+      wantPinRef.current = true;
+      const node = scrollRef.current;
+      if (onJumpToLatest) {
+        void Promise.resolve(onJumpToLatest()).then(
+          () => {
+            // Covers a host that flipped hasNewer before
+            // resolving; otherwise the tip-window commit
+            // consumes the flag.
+            const current = scrollRef.current;
+            if (current && wantPinRef.current && !hasNewerRef.current) {
+              wantPinRef.current = false;
+              applyPinned(true);
+              snapToBottom(current);
+            }
+          },
+          () => {
+            // The tip reload failed (ordinary network error):
+            // an armed latch would fire a surprise snap when
+            // the reader later pages to the tip themselves.
+            wantPinRef.current = false;
+          },
+        );
+      } else if (node) {
+        // No tip reload available: jump within the in-memory
+        // window so the newer sentinel can page forward; the
+        // latch pins if the tip window eventually lands.
+        snapToBottom(node);
+      }
+      return;
+    }
+    const node = scrollRef.current;
+    if (node) {
+      applyPinned(true);
+      snapToBottom(node);
+    }
+  }, [applyPinned, hasNewer, onJumpToLatest, snapToBottom]);
+
+  // When the host opts in (the default), a new local send takes the reader back
+  // to the live conversation. Track the keys even when disabled so changing the
+  // setting does not replay old sends. A send already there at mount never counts.
+  const ownSendKeysRef = useRef<ReadonlySet<string> | null>(null);
+  useLayoutEffect(() => {
+    const keys = new Set<string>();
+    let sent = false;
+    for (const item of resolvedItems) {
+      if (item.kind !== "user-message" || !item.delivery || item.delivery.state === "failed") {
+        continue;
+      }
+      const key = item.reconciliationKey ?? item.id;
+      keys.add(key);
+      if (ownSendKeysRef.current && !ownSendKeysRef.current.has(key)) sent = true;
+    }
+    ownSendKeysRef.current = keys;
+    if (sent && autoFollow && followOwnSend) returnToTip();
+  }, [autoFollow, followOwnSend, resolvedItems, returnToTip]);
 
   // The single post-commit scroll authority. Runs after EVERY commit (no dep
   // list): any commit may change content height, and the decision is cheap.
@@ -2817,11 +2899,11 @@ export function MessageTimeline({
                             const popup = target?.getAttribute("aria-haspopup");
                             if (target && (popup === null || popup === "false")) {
                               if (target.hasAttribute("data-og-work-header")) {
-                                releaseProgress(
-                                  target
-                                    .closest("[data-og-group-key]")
-                                    ?.getAttribute("data-og-group-key") ?? null,
-                                );
+                                const key = target
+                                  .closest("[data-og-group-key]")
+                                  ?.getAttribute("data-og-group-key");
+                                const work = groups.find((entry) => entry.key === key)?.group;
+                                releaseProgress(work?.kind === "activity" ? work.id : null);
                               }
                               releasePinFromReader();
                               disclosureKeepsUnpinnedRef.current = true;
@@ -3135,64 +3217,7 @@ export function MessageTimeline({
                                 type="button"
                                 data-og-jump-to-latest=""
                                 title={t("messageTimeline.jumpToLatest")}
-                                onClick={() => {
-                                  // Returning to the tip explicitly releases reader-owned
-                                  // prose. Clear only this timeline's selection before the
-                                  // synchronous ownership check on the next commit.
-                                  const viewport = scrollRef.current;
-                                  const selection = viewport?.ownerDocument.getSelection();
-                                  if (
-                                    selection &&
-                                    !selection.isCollapsed &&
-                                    (viewport?.contains(selection.anchorNode) ||
-                                      viewport?.contains(selection.focusNode))
-                                  )
-                                    selection.removeAllRanges();
-                                  disclosureKeepsUnpinnedRef.current = false;
-                                  if (hasNewer) {
-                                    // Do not pin against the current history page — its bottom
-                                    // is not the tip. The pin + snap run when the tip window
-                                    // actually lands (`hasNewer` flips false).
-                                    wantPinRef.current = true;
-                                    const node = scrollRef.current;
-                                    if (onJumpToLatest) {
-                                      void Promise.resolve(onJumpToLatest()).then(
-                                        () => {
-                                          // Covers a host that flipped hasNewer before
-                                          // resolving; otherwise the tip-window commit
-                                          // consumes the flag.
-                                          const current = scrollRef.current;
-                                          if (
-                                            current &&
-                                            wantPinRef.current &&
-                                            !hasNewerRef.current
-                                          ) {
-                                            wantPinRef.current = false;
-                                            applyPinned(true);
-                                            snapToBottom(current);
-                                          }
-                                        },
-                                        () => {
-                                          // The tip reload failed (ordinary network error):
-                                          // an armed latch would fire a surprise snap when
-                                          // the reader later pages to the tip themselves.
-                                          wantPinRef.current = false;
-                                        },
-                                      );
-                                    } else if (node) {
-                                      // No tip reload available: jump within the in-memory
-                                      // window so the newer sentinel can page forward; the
-                                      // latch pins if the tip window eventually lands.
-                                      snapToBottom(node);
-                                    }
-                                    return;
-                                  }
-                                  const node = scrollRef.current;
-                                  if (node) {
-                                    applyPinned(true);
-                                    snapToBottom(node);
-                                  }
-                                }}
+                                onClick={returnToTip}
                                 className={NAV_BUTTON_CLASS}
                               >
                                 <ArrowDownIcon aria-hidden className="size-4" />
@@ -3240,6 +3265,8 @@ type KeyedTimelineGroup = {
   group: TimelineGroup;
   key: string;
   entranceEnabled: boolean;
+  /** The key this row was mounted under before it changed place this commit. */
+  previousKey?: string;
 };
 
 function timelineGroupsRenderEqual(previous: TimelineGroup, next: TimelineGroup): boolean {
@@ -3264,6 +3291,7 @@ function timelineGroupsRenderEqual(previous: TimelineGroup, next: TimelineGroup)
 function useStableTimelineGroupKeys(
   allGroups: TimelineGroup[],
   entranceEnabled: boolean,
+  foldMemory: ReadonlyMap<string, FoldRestingState>,
 ): KeyedTimelineGroup[] {
   const previousRef = useRef<KeyedTimelineGroup[]>([]);
   const keyedGroups = useMemo(() => {
@@ -3278,10 +3306,22 @@ function useStableTimelineGroupKeys(
       }
     }
 
+    // A row with no items yet (a text-only turn's work row) can only be
+    // matched by its group id, so a key it took when it moved stays put.
+    const previousEmptyById = new Map<string, KeyedTimelineGroup>();
+    for (const previous of previousRef.current) {
+      if (previous.group.kind !== "item" && timelineGroupItemIds(previous.group).length === 0) {
+        previousEmptyById.set(timelineGroupKey(previous.group), previous);
+      }
+    }
+
     const usedKeys = new Set<string>();
-    return allGroups.map((group, index) => {
+    const keyed = allGroups.map((group, index) => {
       const itemIds = timelineGroupItemIds(group);
       let retainedGroup: KeyedTimelineGroup | undefined;
+      const sameRow =
+        itemIds.length === 0 ? previousEmptyById.get(timelineGroupKey(group)) : undefined;
+      if (sameRow?.group.kind === group.kind && !usedKeys.has(sameRow.key)) retainedGroup = sameRow;
       for (const itemId of itemIds) {
         const previous = previousByItemId.get(itemId);
         // Retain only same-kind matches. Activity → turn wrap must NOT keep the
@@ -3327,13 +3367,102 @@ function useStableTimelineGroupKeys(
         entranceEnabled: retainedGroup?.entranceEnabled ?? entranceEnabled,
       };
     });
-  }, [allGroups, entranceEnabled]);
+    // foldMemory is one mutable map for the timeline's life; it and the
+    // reader's focus and selection are read when the groups change, which is
+    // the commit that can relocate a row.
+    return remountRelocatedSummaries(keyed, previousRef.current, (entry) =>
+      summaryInUse(entry, foldMemory),
+    );
+  }, [allGroups, entranceEnabled, foldMemory]);
 
   useLayoutEffect(() => {
     previousRef.current = keyedGroups;
   }, [keyedGroups]);
 
   return keyedGroups;
+}
+
+/** The reader opened this row by hand, or their keyboard focus or selection is in it. */
+function summaryInUse(
+  entry: KeyedTimelineGroup,
+  foldMemory: ReadonlyMap<string, FoldRestingState>,
+): boolean {
+  if (entry.group.kind !== "item" && foldMemory.get(entry.group.id) === "open") return true;
+  if (typeof document === "undefined") return false;
+  const selection = document.getSelection();
+  const nodes = [
+    keyboardFocus(document.activeElement),
+    selection && !selection.isCollapsed ? selection.anchorNode : null,
+    selection && !selection.isCollapsed ? selection.focusNode : null,
+  ];
+  return nodes.some((node) => {
+    const element = node instanceof Element ? node : node?.parentElement;
+    return element?.closest("[data-og-group-key]")?.getAttribute("data-og-group-key") === entry.key;
+  });
+}
+
+/** Focus a keyboard reader placed; a mouse click on a header is not a place to keep. */
+function keyboardFocus(element: Element | null): Element | null {
+  try {
+    return element?.matches(":focus-visible") ? element : null;
+  } catch {
+    return element;
+  }
+}
+
+/**
+ * When a turn settles, its work row moves from after the turn's prose to
+ * before its answer. If the row kept its key, React would keep the row where
+ * it is and move every answer group past it instead: a moved iframe reloads
+ * with a new window, media pauses, and focus and selection are lost. A summary
+ * row (activity or turn) that changes place relative to the messages already
+ * on screen is therefore mounted afresh at its new place, and the messages
+ * never move. Its open/closed state lives in fold memory, keyed by group id.
+ * Only a row the reader is using keeps its node.
+ */
+function remountRelocatedSummaries(
+  keyed: KeyedTimelineGroup[],
+  previous: KeyedTimelineGroup[],
+  inUse: (entry: KeyedTimelineGroup) => boolean,
+): KeyedTimelineGroup[] {
+  // Streaming appends or updates rows in place: nothing changed place.
+  if (previous.every((entry, index) => keyed[index]?.key === entry.key)) return keyed;
+  const previousIndex = new Map(previous.map((entry, index) => [entry.key, index]));
+  // Previous positions of the messages that stay on screen, as running bounds:
+  // the latest one above each row and the earliest one below it.
+  const from = keyed.map((entry) => previousIndex.get(entry.key));
+  const isMessage = (index: number) => keyed[index]!.group.kind === "item";
+  const latestAbove: number[] = [];
+  let latest = -1;
+  for (let index = 0; index < keyed.length; index++) {
+    latestAbove.push(latest);
+    if (isMessage(index) && from[index] !== undefined) latest = Math.max(latest, from[index]!);
+  }
+  const earliestBelow: number[] = Array.from({ length: keyed.length });
+  let earliest = Number.POSITIVE_INFINITY;
+  for (let index = keyed.length - 1; index >= 0; index--) {
+    earliestBelow[index] = earliest;
+    if (isMessage(index) && from[index] !== undefined) earliest = Math.min(earliest, from[index]!);
+  }
+  let taken: Set<string> | undefined;
+  return keyed.map((entry, index) => {
+    const at = from[index];
+    if (
+      at === undefined ||
+      isMessage(index) ||
+      (latestAbove[index]! < at && earliestBelow[index]! > at) ||
+      inUse(entry)
+    ) {
+      return entry;
+    }
+    taken ??= new Set([...previous, ...keyed].map((other) => other.key));
+    const base = timelineGroupKey(entry.group);
+    let key = `${base}:moved`;
+    for (let generation = 1; taken.has(key); generation++) key = `${base}:moved:${generation}`;
+    taken.add(key);
+    // Not new content: no entrance animation where it already was on screen.
+    return { ...entry, key, previousKey: entry.key, entranceEnabled: false };
+  });
 }
 
 function requestFrame(callback: FrameRequestCallback): number {

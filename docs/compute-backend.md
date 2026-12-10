@@ -210,6 +210,39 @@ skips sandbox enrollments, and machine routes list machines only.
   the provider snapshots nothing names any more, and the chats are told as
   above. 1404 withheld the inventory from the runtime for one release, as new
   definers are, and 1502 grants it.
+- **Checkpoints this deployment cannot delete**: the checkpoint GC deletes a
+  Modal snapshot only through a credential whose workspace and environment
+  match the binding the checkpoint was made under; otherwise it refuses
+  (`ModalCheckpointBindingFencedError`), because another deployment's
+  credential may own the object. On the fifth such refusal in a row (any
+  other failure resets the count, `delete_fence_refusals`), the checkpoint
+  becomes `delete_fenced` (migration 1934): GC stops claiming
+  it, the refusal stays in `last_delete_error`, and the
+  `OpenGeniSandboxCheckpointDeletionFailed` alert, which watches
+  `delete_failed`, resolves; the info-level
+  `OpenGeniSandboxCheckpointDeletionFenced` shows for an hour after the
+  first ones appear or more become fenced. This happens after a credential
+  or environment move, such as staging's move off the shared Modal
+  environment `main`. Only the owner's routines move a fenced checkpoint;
+  re-registering its provider object is refused until then. The migration
+  owner lists them, with their binding key, object and workspace, through
+  `opengeni_private.list_fenced_sandbox_checkpoint_artifacts_v1(after_id,
+  limit)` (paged by id; call it from a read-write session, since it opens a
+  maintenance claim), and resolves them with
+  `opengeni_private.resolve_fenced_sandbox_checkpoint_artifacts_v1(binding_key,
+  resolution, note, artifact_ids, reservation)`; only the owner can run either:
+  `'requeue'` hands them back to GC once this deployment's credential owns
+  the binding again. To delete the objects instead, with the credential that
+  owns them: `'reserve'` the named checkpoints first (state
+  `delete_reserved`, which nothing else moves and nothing hands back, so none
+  can become live again), delete the objects, then record `'deleted'` for
+  those ids so the ledger prunes them like other deleted checkpoints. Reserve
+  only what the job deletes; deleting an object that is already gone
+  succeeds, so a job that failed part way is finished by running its delete
+  again. Reserve and deleted require the ids and a reservation id the job
+  picks (a fresh uuid); deleted records only checkpoints reserved under it,
+  and repeating a call, even while the first still runs, succeeds without
+  changing anything again. Never delete them with another credential.
 - **Stale enrollments**: an enrollment whose sandbox is already gone (a delete
   whose revoke failed, a create that never made a sandbox) is in no listing from the control service
   listing, so the same maintenance also revokes, from Opengeni's own records,
@@ -403,6 +436,23 @@ its traffic keeps it awake (the agent counts streams with recent traffic as
 in use). A future preview-port feature would add a gateway route, not a
 change to compute.
 
+## Docker
+
+The headless image (`docker/sandbox.Dockerfile`) ships Docker Engine with
+Compose and Buildx. A sandbox has no service manager, and a daemon an agent
+starts with `dockerd &` ends with that command, so `docker/opengeni-docker`
+(installed as `/usr/local/bin/docker`, ahead of the CLI) starts the engine on
+the first docker command that needs it, in a session of its own with a clean
+environment, and later commands reuse it. `docker-compose` goes through the
+same wrapper. Commands that need no engine (`docker version`, help) and
+commands aimed at another engine (`DOCKER_HOST`, `-H`, `--context` or a
+current context other than `default`) leave the local engine alone. Its log is
+`/var/log/opengeni-dockerd.log`. Libraries that talk to the socket directly
+(testcontainers, dockerode, the Python Docker SDK) do not start the engine;
+run any docker command, such as `docker info`, first. Images and volumes live
+on the sandbox's own disk (`OPENGENI_COMPUTE_DISK_MIB`). The desktop image
+does not ship Docker.
+
 ## Configuration
 
 | Setting | Meaning |
@@ -412,6 +462,7 @@ change to compute.
 | `OPENGENI_COMPUTE_IMAGE`, `OPENGENI_COMPUTE_DESKTOP_IMAGE` | Headless and desktop image refs (control service default when unset) |
 | `OPENGENI_COMPUTE_VCPUS`, `OPENGENI_COMPUTE_MEMORY_MIB` | Shape; optional `..._MEMORY_REQUEST_MIB` (all of the memory when unset) and `..._CPU_REQUEST_MILLIS` (a tenth of each vCPU when unset), what each sandbox is guaranteed while awake |
 | `OPENGENI_COMPUTE_DISK_MIB` | How long each new sandbox's disk is (its image's length when unset). Its host books the whole length while the sandbox runs; at rest the disk holds only what its files use. Sandboxes made before a change keep their length |
+| `OPENGENI_COMPUTE_DISK_GROWTH_MAX_MIB` | The longest a running sandbox's disk grows to on demand (default `32768`; `0` turns growth off). See "Disks grow on demand" below |
 | `OPENGENI_COMPUTE_AGENT_READY_TIMEOUT_MS` | How long create and wake wait for the agent |
 
 Defaults are unchanged. Boot fails with a list of the missing settings only
@@ -454,9 +505,28 @@ every request of a transactional upload too: each one, the begin included, is
 checked against the admission it is sent with. See "Run as another
 local user" in `docs/connected-machines.md`.
 
-## Not yet supported
+## Disks grow on demand
 
-- A disk size in the create request.
+A new sandbox starts with the disk above. When its agent's heartbeat
+reports less than 2 GiB free on the workspace file system, the API asks
+compute for a disk 8 GiB longer than that file system
+(`POST /v1/sandboxes/{id}/grow-disk`, compute ADR 49), up to
+`OPENGENI_COMPUTE_DISK_GROWTH_MAX_MIB`. ext4 reports a few percent less
+than its disk, so the first step adds a little under 8 GiB of disk; the
+API remembers the length compute gave and adds 8 GiB to it after that.
+The sandbox's host books and lengthens the disk where it runs and the
+guest grows its file system live; nothing is moved or restarted. The ask
+never delays heartbeat ingestion. Heartbeats are spread across API
+replicas, and each replica keeps its own waits and remembered lengths
+(asks are idempotent, so replicas asking alike only repeat each other): a
+replica asks for a sandbox at most once at a time, then leaves it alone
+for 1 minute after a growth, 15 seconds after `busy`, 5 minutes after
+`no_capacity` or `unavailable`, 2 minutes while its file system has not
+yet grown to the length compute gave it (`unchanged`), and 30 minutes at
+the cap or for an unknown sandbox. Every outcome is logged and counted in
+`opengeni_compute_disk_growth_total{outcome}`. A grown disk keeps its
+length for the sandbox's life; the host books it while the sandbox is
+awake and its archive holds only what was written.
 
 Canonical code: `packages/runtime/src/sandbox/compute/`,
 `packages/runtime/src/sandbox/providers/compute.ts`,

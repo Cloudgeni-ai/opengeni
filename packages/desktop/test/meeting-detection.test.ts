@@ -331,6 +331,22 @@ describe("prompt words", () => {
     expect(promptRequest(record)).toEqual({ kind: "record", app: "Zoom", title: "Zoom meeting" });
     expect(promptRequest(stop)).toEqual({ kind: "stop", app: "Google Chrome" });
   });
+
+  test("a recording is named in the host's words", () => {
+    const browserRecord = { ...record, app: browser.app };
+    const norwegian = { ...ENGLISH_MEETING_WORDS, untitledMeeting: "Møte" };
+    // Words from before callTitle existed: the host's untitled name, never English.
+    const { callTitle: _unused, ...older } = norwegian;
+    expect(promptRequest(record, older)).toMatchObject({ title: "Møte" });
+    expect(promptRequest(browserRecord, older)).toMatchObject({ title: "Møte" });
+    expect(promptRequest(record, norwegian)).toMatchObject({ title: "Møte" });
+    // With its own call name, a native app's call is named after the app.
+    const named = { ...norwegian, callTitle: "{app}-møte" };
+    expect(promptRequest(record, named)).toMatchObject({ title: "Zoom-møte" });
+    expect(promptRequest(browserRecord, named)).toMatchObject({ title: "Møte" });
+    // English keeps each app's own name.
+    expect(promptRequest(browserRecord)).toMatchObject({ title: "Meeting" });
+  });
 });
 
 describe("MeetingDetectionStore", () => {

@@ -1,4 +1,5 @@
 import type { ConnectionMetadata } from "@opengeni/contracts";
+import { connectionSignedInAccountLabel } from "@opengeni/contracts/connection-account-label";
 import { connectionAccountIdentityKey } from "@opengeni/db";
 import {
   accountIdentityKeysFor,
@@ -264,14 +265,19 @@ export function connectionAccountIdentityState(
   return verifiedIdentity(connection.metadata, keys) ? "verified" : "reconnect";
 }
 
-/** Connections as listed to people: each OAuth MCP account says whether it can
- * be told apart from another (see connectionAccountIdentityState). */
+/** Connections as listed to people: each says who it is signed in as
+ * (`accountLabel`, from metadata its readers already receive), and each OAuth
+ * MCP account says whether it can be told apart from another (see
+ * connectionAccountIdentityState). */
 export function withAccountIdentityState<T extends ConnectionMetadata>(
   connections: readonly T[],
 ): T[] {
   return connections.map((connection) => {
     const accountIdentity = connectionAccountIdentityState(connection);
-    return accountIdentity ? { ...connection, accountIdentity } : connection;
+    const accountLabel = connectionSignedInAccountLabel(connection.metadata);
+    return accountIdentity
+      ? { ...connection, accountLabel, accountIdentity }
+      : { ...connection, accountLabel };
   });
 }
 

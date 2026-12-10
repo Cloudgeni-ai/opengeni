@@ -46,7 +46,7 @@ if [ -n "$model" ]; then printf '%s\n' "$model" >"$sec/model.env"; fi
 log "secrets"
 gen() { [ -s "$sec/$1" ] || openssl rand -hex 32 >"$sec/$1"; }
 for name in postgres app-db compute-db delegation stream relay enrollment nats-control nats-callout \
-  compute-opengeni-key compute-operator-key; do
+  nats-api nats-worker nats-outbox compute-opengeni-key compute-operator-key; do
   gen "$name"
 done
 [ -s "$sec/link.pem" ] || openssl genpkey -algorithm ed25519 -out "$sec/link.pem" 2>/dev/null
@@ -57,6 +57,15 @@ if [ ! -s "$sec/nats-seed" ]; then
   sed -n 2p "$sec/nats-keys" >"$sec/nats-public"
   rm -f "$sec/nats-keys"
 fi
+if [ ! -s "$sec/nats-xkey-seed" ]; then
+  # The auth callout's curve key pair (seed, then public key).
+  docker run --rm natsio/nats-box:0.20.0 nk -gen curve -pubout >"$sec/nats-xkeys"
+  sed -n 1p "$sec/nats-xkeys" >"$sec/nats-xkey-seed"
+  sed -n 2p "$sec/nats-xkeys" >"$sec/nats-xkey-public"
+  rm -f "$sec/nats-xkeys"
+fi
+# The key the API and workers sign Connected Machine control requests with.
+[ -s "$sec/control-signing.pem" ] || openssl genpkey -algorithm ed25519 -out "$sec/control-signing.pem" 2>/dev/null
 # The control service's API certificate, from an authority of this
 # environment that Opengeni's pods trust.
 if [ ! -s "$sec/api-ca.pem" ]; then
@@ -84,6 +93,12 @@ put opengeni-runtime OPENGENI_SELFHOSTED_NATS_CALLOUT_ACCOUNT_SEED "$(cat "$sec/
 put opengeni-runtime OPENGENI_SELFHOSTED_NATS_CALLOUT_PUBLIC_KEY "$(cat "$sec/nats-public")"
 put opengeni-runtime OPENGENI_SELFHOSTED_NATS_CONTROL_PASSWORD "$(cat "$sec/nats-control")"
 put opengeni-runtime OPENGENI_SELFHOSTED_NATS_CALLOUT_PASSWORD "$(cat "$sec/nats-callout")"
+put opengeni-runtime OPENGENI_SELFHOSTED_NATS_CALLOUT_XKEY_SEED "$(cat "$sec/nats-xkey-seed")"
+put opengeni-runtime OPENGENI_SELFHOSTED_NATS_CALLOUT_XKEY_PUBLIC_KEY "$(cat "$sec/nats-xkey-public")"
+put opengeni-runtime OPENGENI_NATS_API_PASSWORD "$(cat "$sec/nats-api")"
+put opengeni-runtime OPENGENI_NATS_WORKER_PASSWORD "$(cat "$sec/nats-worker")"
+put opengeni-runtime OPENGENI_NATS_ARTIFACT_OUTBOX_PASSWORD "$(cat "$sec/nats-outbox")"
+put opengeni-runtime OPENGENI_SELFHOSTED_CONTROL_SIGNING_KEY "$(cat "$sec/control-signing.pem")"
 put opengeni-runtime OPENGENI_COMPUTE_API_KEY "$(cat "$sec/compute-opengeni-key")"
 put opengeni-runtime OPENGENI_DATABASE_URL "postgres://opengeni_app:$(cat "$sec/app-db")@$pg:5432/opengeni"
 if [ -s "$sec/model.env" ]; then

@@ -78,7 +78,7 @@ export function buildPersonalGitHubGitCredentials(
       request.credentialBindingId,
     );
     const snapshot = delegation.personalGitHubRepositorySelection!;
-    const repositories = exactRequestedRepositories(
+    const repositories = acceptedRequestedRepositories(
       request.repositoryRefs,
       snapshot.credentialBindingId,
       snapshot.repositories,
@@ -311,14 +311,20 @@ function exactPersonalGitHubDelegation(
   return delegation;
 }
 
-function exactRequestedRepositories(
+/**
+ * The requested repositories, each exactly as the turn accepted it. A request
+ * may name fewer than the accepted set: a repository removed from the chat
+ * since the turn started is left out, and the others keep working (the
+ * broker also checks live chat membership on every Git request).
+ */
+export function acceptedRequestedRepositories(
   refs: GitCredentialRepositoryRef[],
   credentialBindingId: string,
   snapshots: NonNullable<
     McpPersonalConnectionDelegation["personalGitHubRepositorySelection"]
   >["repositories"],
 ): Array<Omit<PersonalGitHubGitBrokerRepositoryClaim, "routeId">> {
-  if (refs.length !== snapshots.length) {
+  if (refs.length === 0 || refs.length > snapshots.length) {
     throw new Error("personal GitHub Git request does not match the accepted repository set");
   }
   const byCanonicalUrl = new Map(

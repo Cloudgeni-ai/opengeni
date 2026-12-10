@@ -42,7 +42,7 @@
     },
     {
       "path": ".github/workflows/ci.yml",
-      "sha256": "151475b110c3570a3a95136d049b94e81d2f3be01543272329097860b1c5ba10"
+      "sha256": "4bd42644ca7c805213a869d148fac3c1d526d74c14a73b9db084ee15f9f717a0"
     },
     {
       "path": ".github/workflows/compact-session-view.yml",
@@ -58,7 +58,7 @@
     },
     {
       "path": ".github/workflows/desktop-app-release.yml",
-      "sha256": "1e5b9072eb18050386796e0c2a79654ed085a17d167ca620aac6b88db2175df9"
+      "sha256": "7fdd105cee72a76e1da71f58817264e108fb7d3e7badecccbe02a587b9469dad"
     },
     {
       "path": ".github/workflows/desktop-e2e.yml",
@@ -90,7 +90,7 @@
     },
     {
       "path": ".github/workflows/pr-ci.yml",
-      "sha256": "eee32065caa45e0012ef51590d63d3ab92cce9e1ebffe9b64c3697e0ff01d287"
+      "sha256": "1419e08ee0fb3f3a8dfd8adebcb36db9afa22c03d51299a9548d77eb0bd02ff3"
     },
     {
       "path": ".github/workflows/production-pr-heads.yml",
@@ -110,7 +110,7 @@
     },
     {
       "path": ".github/workflows/publish-canary.yml",
-      "sha256": "2a09647a9c8f9d1e66a0d34f6dad23de35857160788f3cba1b517a97e074d345"
+      "sha256": "7505dff2cdaaeaeffc030219c2d5b1478519aed8cb88bdb1cafe338a963282a1"
     },
     {
       "path": ".github/workflows/publish-cli.yml",
@@ -126,11 +126,11 @@
     },
     {
       "path": ".github/workflows/publish-speaker-models.yml",
-      "sha256": "b19ec78c51b3bbf33ca514e36bd64a56fbd84be690716befc5f9be8f20d98fe2"
+      "sha256": "3db12208c185423264a6ee2e5241377ab3aea82eb1ffc38cd2cd4bd6282c7950"
     },
     {
       "path": ".github/workflows/publish-stable.yml",
-      "sha256": "d403da6026bd6a9899eb897bf66c6f701ac375d1a45430e3ffc1ccc518464f5c"
+      "sha256": "c0360c749c1bf0cd60faff684eae3de6567579a11646c4d2036d407cadf80c70"
     },
     {
       "path": ".github/workflows/reconcile-canary-publication.yml",
@@ -150,11 +150,11 @@
     },
     {
       "path": ".github/workflows/release-candidate.yml",
-      "sha256": "8b2e9d169e7b91fac09312054156824da5bc2a44fbbaa642808ab122410e6380"
+      "sha256": "98e462ec1209fafc4293179f716a5215f8da6de93d97fece4aacdc8b02d2885c"
     },
     {
       "path": ".github/workflows/release-embedded.yml",
-      "sha256": "ce4ee0caaed450d8304a01eeaf711f0330cd2d6a8c23dc9ab5a339b96b9d433d"
+      "sha256": "9090609d139db821cc433851b776e5e7cdb23efb83de5401e5add5c1c20fffb0"
     },
     {
       "path": ".github/workflows/release-publication-admission.yml",
@@ -166,7 +166,7 @@
     },
     {
       "path": ".github/workflows/release.yml",
-      "sha256": "4d47e4d8993c28809ba21bd39f042896ddd7ee8e92f44604bf16cff798998375"
+      "sha256": "472b47d60600238692d4ee3e1c72e9c2e75e6207ce780086dde7807bc22d746e"
     },
     {
       "path": ".github/workflows/retain-release-controller.yml",
@@ -213,6 +213,10 @@
     {
       "path": ".github/actions/setup-agent-test-nats/action.yml",
       "sha256": "98f53e5931ddeb517e694afb99b6c4139e61e69b126a275bffbe898b8ca48df8"
+    },
+    {
+      "path": ".github/actions/test-tools/action.yml",
+      "sha256": "f2efbe1d8b86efaebb994107acdb49e659b5641cb0bed261d73217250ece2e3c"
     }
   ],
   "generatedLocalTargets": [
@@ -939,7 +943,7 @@
       "workflow": ".github/workflows/ci.yml",
       "job": "deployment",
       "step": "Validate Terraform",
-      "sha256": "346912d8324c567a9e692c817ab9998638caeeb1d36524ce026afee34677905c"
+      "sha256": "65adadf841856d12e68b7983dc63cb755fb41fdf7541705c4d44a72a9e78928d"
     },
     {
       "workflow": ".github/workflows/ci.yml",
@@ -1527,7 +1531,7 @@
       "workflow": ".github/workflows/desktop-app-release.yml",
       "job": "windows",
       "step": "Verify",
-      "sha256": "04fbd88846ecf3972bf4bb02e360a17573572c2898ed9c86e79f9dd31b976d63"
+      "sha256": "a7205ca863b6609d569b54dee4c8e3aafa080439a4cfd8aea1c334cbba70fb8f"
     },
     {
       "workflow": ".github/workflows/desktop-app-release.yml",
@@ -1641,13 +1645,37 @@
       "workflow": ".github/workflows/pr-ci.yml",
       "job": "plan",
       "step": "Plan all affected files",
-      "sha256": "a6364e92b52f4316ff7c9ba4c11266f433b5c3c0e4544ba88a6eff1fe97bdcc5"
+      "sha256": "85630dbf71c0250afed732b6d1997f283f121de2d9233370fa4b234dac46e356"
+    },
+    {
+      "workflow": ".github/workflows/pr-ci.yml",
+      "job": "react",
+      "step": "Install dependencies",
+      "sha256": "64ad1b6c64f322729ffd7088d14544c186ccd1872b3d80ceaa4221484c97fc43"
+    },
+    {
+      "workflow": ".github/workflows/pr-ci.yml",
+      "job": "react",
+      "step": "React warning-free test gate",
+      "sha256": "c0b739fef8373885332c92b489fb44a1883ac6267270c32371b6a277c70a352f"
     },
     {
       "workflow": ".github/workflows/pr-ci.yml",
       "job": "ready",
       "step": "Require all selected hosted work",
-      "sha256": "795703b0a2901d1b1495983df0f1f133b2ccde15931bb739ce88f73626a2ece0"
+      "sha256": "6315355b0ad7d0857b6fdc38f727259133006cf72c367247cea4cf0a7c8ceda8"
+    },
+    {
+      "workflow": ".github/workflows/pr-ci.yml",
+      "job": "shared",
+      "step": "Install dependencies",
+      "sha256": "13d190766d86b0afb5e41c8e03b9ff7e8c5ab49f435c610b3c245f47b4f45e52"
+    },
+    {
+      "workflow": ".github/workflows/pr-ci.yml",
+      "job": "shared",
+      "step": "Test the shared modules' direct unit files",
+      "sha256": "21616121ec32cf8275c3709d6d19dcf187144c9cb555d43d49f12fa566757304"
     },
     {
       "workflow": ".github/workflows/production-pr-heads.yml",
@@ -1887,13 +1915,19 @@
       "workflow": ".github/workflows/publish-speaker-models.yml",
       "job": "publish",
       "step": "Check a worker can pull it without credentials",
-      "sha256": "64228de770ad4631c5baaa932bac6721edb0925999dd0fcaa280c169c4f329ec"
+      "sha256": "28f74a35eb76fd0a5c457cefb3982a3b29021033323275b85d5396cfe6c7d47e"
     },
     {
       "workflow": ".github/workflows/publish-speaker-models.yml",
       "job": "publish",
       "step": "Check whether the digest is already published",
       "sha256": "3e99383c7292dd2adce216386166777d6d4290099807db6e13c72ab89bbdd0bc"
+    },
+    {
+      "workflow": ".github/workflows/publish-speaker-models.yml",
+      "job": "publish",
+      "step": "Fetch every file without credentials, as a worker does",
+      "sha256": "a48b92ed77bb8278eac6a8b3e0f9e6b1bad1b4dc01ae4b55aad1397813ecaf62"
     },
     {
       "workflow": ".github/workflows/publish-speaker-models.yml",

@@ -205,7 +205,8 @@ opacity-muted text.
   organization), every section is a grouped card**: the heading and description sit outside,
   above; the rows sit in one card (1px `border`, radius 14, `surface`, 20px side gutter, 4px top
   and bottom) split by inset hairlines, and sections are 32px apart with no rule between them. A
-  resource list (people, API keys) that is a page's content is itself the card. A Notice among
+  resource list (people, workspaces, API keys) is not a setting: it sits on the page without a
+  card, exactly as on Automations (see Lists below). A Notice among
   the rows loses its own box (never a card in a card); a section whose rows render nothing shows
   no empty card. The settings shell sets this (`SectionVariantProvider variant="group"`); pages
   don't choose it. Outside settings, sections stay open: one hairline with 24 above and below,
@@ -230,10 +231,12 @@ opacity-muted text.
   control is the card. A form dialog or sheet opened from a card starts fresh (`FormDialog` and
   `Sheet` wrap their content in `SectionFrameReset`; a plain `Dialog` that shows lists or choices
   does the same itself, so the startup bundle doesn't carry the section context).
-- **Lists sit on one bordered surface card** (1px `border`, radius 14, `surface`). Catalog lists
-  (`RowList variant="catalog"`, `.og-connection-catalog`) are their own card by default with an
-  8px inset, so rows keep their 12px padding and titles sit 20px in, as in settings cards; other
-  lists opt in with `card`. A list inside a card never draws a second one.
+- **Lists sit on the page, never in a box.** Every list (automations, agents, apps, workspaces,
+  people, secrets, connections, machines, keys) is the same: rows directly on the page, split by
+  quiet hairlines, with no card, outline or fill around the list, in the app and in settings
+  alike. `RowList` does this itself; don't wrap a list in a bordered `div`. Only an embedding
+  product that wants a boxed list opts in with `card`. A list inside a card never draws a second
+  one.
 - Rows: catalog 76px (40px tile, 2-column grid at 720px+, for discovery); resource 64px (32px
   tile, one column, hairline dividers, for things you own). **Every row in a list has the same
   height.** A resource row is its title plus ONE secondary line: the description and the meta

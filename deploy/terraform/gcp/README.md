@@ -83,3 +83,108 @@ terraform -chdir=deploy/terraform/gcp apply -var-file=terraform.tfvars
 
 Do not commit state, kubeconfigs, generated database passwords, service-account keys, GCP credentials, or filled secret values.
 The official Temporal chart still needs durable Postgres databases prepared outside the Opengeni app chart before Helm install.
+
+## Sandboxes: compute hosts beside the cluster
+
+Opengeni's own sandboxes (Firecracker microVMs, `OPENGENI_SANDBOX_BACKEND=compute`)
+run on Compute Engine hosts next to the cluster, from
+[../gcp-compute](../gcp-compute): a managed instance group that
+compute-control grows and shrinks. Each host proves its instance name with an
+identity token and gets its certificate itself. Tested on GKE 1.36 with
+`n2-standard-4` hosts.
+
+1. Apply `gcp-compute` in the cluster's network (`network` = this root's
+   network and subnet). Set `control_url = "https://<address>:8443"`, an
+   internal address you reserve in the subnet
+   (`gcloud compute addresses create <name> --subnet <subnet> --purpose GCE_ENDPOINT`).
+   Set `control_source_ranges` to the cluster's pod range (compute-control
+   dials hosts from its pods) and
+   `control_workload_identity = { namespace = "<ns>", service_account = "<release>-compute-control" }`.
+   Hosts need internet egress: either `assign_external_ip = true` or Cloud
+   NAT on the subnet.
+2. Put the hosts' authority, which `gcp-compute` made, in a Secret:
+
+   ```sh
+   kubectl -n <ns> create secret generic compute-hosts-tls \
+     --from-file=ca.crt=<(terraform output -raw host_authority_pem) \
+     --from-file=ca.key=<(terraform output -raw host_authority_key_pem)
+   ```
+
+3. The other Secrets. With the self-host profile (values.self-host.yaml,
+   `generatedSecrets`), the chart creates them: the database password, the
+   API keys (with the `opengeni` key in the runtime Secret), the agent-link
+   key and the API certificate. With the managed profile
+   (values.gcp-managed.example.yaml: External Secrets and Cloud SQL), make
+   them yourself as [compute/docs/operations.md](../../../compute/docs/operations.md),
+   The control service, steps 1, 2, 5 and 6 show, and put the `opengeni` key
+   in your runtime secret store as `OPENGENI_COMPUTE_API_KEY`.
+4. Install the chart with these values beside your own:
+
+   ```yaml
+   config:
+     OPENGENI_SANDBOX_BACKEND: compute
+     OPENGENI_COMPUTE_IMAGE: opengeni
+     OPENGENI_COMPUTE_DESKTOP_IMAGE: opengeni-desktop
+   # The compute backend needs the relay (terminal, desktop and files), on
+   # its own ingress host.
+   relay:
+     enabled: true
+   selfhosted:
+     enabled: true
+     relayUrl: wss://relay.example.com
+   computeControl:
+     enabled: true
+     image: {tag: "<compute release tag>"}
+     database: {existingSecret: compute-db}   # Cloud SQL: also host: <address>, provision: false
+     keys: {existingSecret: compute-keys}
+     link: {existingSecret: compute-link}
+     apiTls: {secretName: compute-api-tls}
+     hostsTls: {secretName: compute-hosts-tls}
+     hostUrl: https://<address>:8443                 # control_url
+     hostIdentity: {gcpProject: <project>, gcpAccount: <identity_tokens.account>}
+     teamLinks: {opengeni: wss://opengeni.example.com/v1/compute/agent-link}
+     archive: <archive output>
+     gcpGroup: <host_group output>
+     scaling: {hostMemoryMib: <host_memory_mib output>, min: 1, max: 4}
+     imageSources:
+       opengeni: ghcr.io/cloudgeni-ai/opengeni-sandbox@sha256:<digest>
+       opengeni-desktop: ghcr.io/cloudgeni-ai/opengeni-desktop@sha256:<digest>
+     serviceAccount:
+       annotations: {iam.gke.io/gcp-service-account: <control_service_account output>}
+     hostsService:
+       type: LoadBalancer
+       annotations:
+         networking.gke.io/load-balancer-type: Internal
+         networking.gke.io/load-balancer-ip-addresses: <address name>
+   ```
+
+Hosts register within about two minutes of boot. A host builds the sandbox
+image when a chat first asks for it, which takes a few minutes; if a chat
+right after install fails with "no such image: opengeni", ask again about
+4 minutes later. Then:
+
+- **Isolation.** A sandbox reaches the internet and Opengeni's public
+  ingress, and nothing else: not the metadata server, the nodes or hosts
+  (private or public addresses), pods, Services, the cluster's private
+  control-plane address, or other private ranges.
+- **Host loss.** compute-control replaces a host that stops; a reset host
+  is back within a minute with its sandboxes. A host deleted for good
+  stays `lost` with its sandboxes until you declare it gone (`POST
+  /v1/hosts/<name>/gone` on compute-control's API, operator key), which
+  brings them back from their last checkpoint on another host.
+- **To retire a host**, drain it first (`POST /v1/hosts/<name>/drain`
+  with `{"awake": true}`): its sandboxes move to other hosts with their
+  memory, and the group grows to make room.
+- **Node upgrades and surge replacements** of the cluster's own node pools
+  don't touch the hosts or their sandboxes. With one replica each of the
+  API, workers and ingress controller (the evaluation sizing), the app was
+  unreachable for up to about 70 s each time the node running them was
+  drained; run two of each with a PodDisruptionBudget (the production
+  sizing) to keep serving.
+
+Hosts inside the cluster, as a nested-virtualization node pool, are not
+supported. Sandboxes there can't reach the ingress's load balancer address:
+the node sends it to pod addresses, which sandboxes may not reach, so the
+relay and file transfers fail. Kubelet also doesn't see the sandboxes, so
+autoscaling and node upgrades remove a node without moving them (each stays
+`lost` until declared gone). Use separate hosts.

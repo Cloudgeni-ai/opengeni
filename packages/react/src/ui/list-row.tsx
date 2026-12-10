@@ -174,9 +174,10 @@ export interface RowListProps {
    */
   flush?: boolean | undefined;
   /**
-   * Draw the list as one bordered surface card (radius 14) with an 8px inset,
-   * so row titles sit 20px in, like settings cards. Default: on for catalog
-   * lists outside a card; a list already inside a card never draws another.
+   * Draw the list as one bordered surface card with an 8px inset. Off by
+   * default: lists sit on the page, rows split by quiet hairlines, in the app
+   * and in settings alike. Only an embedding product that wants a boxed list
+   * opts in; a list already inside a card never draws another.
    */
   card?: boolean | undefined;
   className?: string | undefined;
@@ -186,6 +187,8 @@ export interface RowListProps {
 /* Hairlines drawn inside the row padding, so they end where the content does. */
 const FLUSH_LIST = cn(
   "[&>li]:relative [&>li+li]:before:pointer-events-none [&>li+li]:before:absolute [&>li+li]:before:inset-x-3 [&>li+li]:before:top-0 [&>li+li]:before:h-px [&>li+li]:before:bg-border [&>li+li]:before:content-['']",
+  // The column header is hidden on narrow lists: no hairline above the first row there.
+  "[&>[data-slot=row-list-header]+li]:before:hidden @[640px]/list:[&>[data-slot=row-list-header]+li]:before:block",
   "[&>li>div]:rounded-[10px]",
 );
 
@@ -205,13 +208,10 @@ export function RowList({
 }: RowListProps) {
   const t = useOpenGeniText();
   const value = useMemo<RowListContextValue>(() => ({ variant, columns }), [variant, columns]);
-  // In settings (grouped sections) a flush list that is not already inside a
-  // section card becomes the card itself: rows keep their 12px padding, the
-  // card adds 8px so titles sit 20px in, like setting rows.
+  // Every list sits on the page the same way, in settings too: no card or
+  // outline around it. Only an explicit `card` (embedders) draws one.
   const frame = useSectionListFrame();
-  const flushCard = flush && frame === "card";
-  // Any other list may be its own card (catalogs by default), never inside one.
-  const ownCard = !flushCard && frame !== "inside" && (card ?? variant === "catalog");
+  const ownCard = card === true && frame !== "inside";
   const templateStyle = {
     "--row-list-template": rowListTemplate(columns, variant),
   } as CSSProperties;
@@ -278,6 +278,10 @@ export function RowList({
       </ul>
     );
   } else {
+    // Fact columns name themselves once, above the rows, where the columns
+    // show: every row repeating "Next run" and "Last run" was noise. The
+    // header shares the rows' grid, so each label sits over its column.
+    const labelled = columns.some((column) => !column.hideLabel);
     body = (
       <ul
         aria-label={label}
@@ -289,6 +293,24 @@ export function RowList({
         )}
         style={templateStyle}
       >
+        {labelled ? (
+          <li
+            aria-hidden="true"
+            data-slot="row-list-header"
+            className="col-span-full hidden min-w-0 grid-cols-subgrid items-end px-3 pb-1.5 text-2xs leading-4 text-fg-subtle @[640px]/list:grid"
+          >
+            <span />
+            {columns.map((column) => (
+              <span
+                key={column.id}
+                className={cn("min-w-0 truncate", column.align === "end" && "text-right")}
+              >
+                {column.hideLabel ? null : column.label}
+              </span>
+            ))}
+            <span />
+          </li>
+        ) : null}
         {children}
       </ul>
     );
@@ -301,17 +323,15 @@ export function RowList({
           data-slot="row-list"
           data-variant={variant}
           data-flush={flush || undefined}
-          data-frame={flushCard || ownCard ? "card" : undefined}
+          data-frame={ownCard ? "card" : undefined}
           className={cn(
             "@container/list min-w-0",
-            flushCard
-              ? "rounded-lg border border-border bg-surface px-2 py-1"
-              : ownCard
-                ? cn(
-                    "rounded-lg border border-border bg-surface",
-                    variant === "catalog" ? "p-2" : "px-2 py-1",
-                  )
-                : flush && "-mx-3",
+            ownCard
+              ? cn(
+                  "rounded-lg border border-border bg-surface",
+                  variant === "catalog" ? "p-2" : "px-2 py-1",
+                )
+              : flush && "-mx-3",
             className,
           )}
         >
@@ -971,12 +991,9 @@ export function ListRow({
                 {value ?? <span className="text-fg-subtle">-</span>}
               </span>
             ) : value == null ? null : (
+              // The list's header names the column; screen readers hear it here.
               <>
-                {column.hideLabel ? null : (
-                  <span className="block truncate text-2xs leading-4 text-fg-subtle">
-                    {column.label}
-                  </span>
-                )}
+                {column.hideLabel ? null : <span className="sr-only">{column.label} </span>}
                 <span className="block truncate text-xs leading-4.5 text-fg-muted">{value}</span>
               </>
             )}

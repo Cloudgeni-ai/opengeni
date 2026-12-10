@@ -27,6 +27,7 @@ mock_provider "aws" {
 variables {
   region        = "eu-west-1"
   allowed_cidrs = ["203.0.113.10/32"]
+  admin_email   = "admin@example.com"
   host_count    = 2
   host_bundle   = { path = "tests/plan.tftest.hcl", sha256 = "0000000000000000000000000000000000000000000000000000000000000000" }
   opengeni_ref  = "9c7a53250764babc178d31eb90f50c14f2d2bd73"
@@ -79,6 +80,26 @@ run "refuses_open_access" {
   expect_failures = [var.allowed_cidrs]
 }
 
+run "refuses_any_address" {
+  command = plan
+
+  variables {
+    allowed_cidrs = ["203.0.113.10/32", "::/0"]
+  }
+
+  expect_failures = [var.allowed_cidrs]
+}
+
+run "refuses_addresses_that_are_not_cidrs" {
+  command = plan
+
+  variables {
+    allowed_cidrs = ["203.0.113.10"]
+  }
+
+  expect_failures = [var.allowed_cidrs]
+}
+
 run "metal_hosts_get_no_nested_virtualization_option" {
   command = plan
 
@@ -105,17 +126,48 @@ run "stack_takes_config_from_the_bucket_and_is_never_replaced" {
     error_message = "changing settings must not replace the stack machine"
   }
   assert {
-    condition     = aws_s3_object.stack_env[0].key == "stack/opengeni-vm.env" && strcontains(aws_s3_object.stack_env[0].content, "export ACCESS_SECRET=") && aws_s3_object.opengeni_vm_script[0].key == "bootstrap/opengeni-vm.sh"
+    condition     = aws_s3_object.stack_env[0].key == "stack/opengeni-vm.env" && strcontains(aws_s3_object.stack_env[0].content, "export SETUP_CODE_SECRET=") && aws_s3_object.opengeni_vm_script[0].key == "bootstrap/opengeni-vm.sh"
     error_message = "the stack's configuration and install script are delivered through the bucket"
   }
   assert {
-    condition     = length([for s in jsondecode(aws_iam_role_policy.stack[0].policy).Statement : s if contains(["StackConfig", "AccessKey"], try(s.Sid, ""))]) == 2
-    error_message = "the stack role reads its configuration and keeps the access key"
+    condition     = length([for s in jsondecode(aws_iam_role_policy.stack[0].policy).Statement : s if contains(["StackConfig", "SetupCode"], try(s.Sid, ""))]) == 2
+    error_message = "the stack role reads its configuration and keeps the setup code"
   }
   assert {
-    condition     = output.access_key_command != null
-    error_message = "the operator can read the access key"
+    condition     = strcontains(aws_s3_object.stack_env[0].content, "export ADMIN_EMAIL='admin@example.com'") && output.setup_code_command != null
+    error_message = "admin_email creates the first account with the setup code the operator can read"
   }
+}
+
+run "refuses_more_than_one_admin_email" {
+  command = plan
+
+  variables {
+    admin_email = "a@example.com,b@example.com"
+  }
+
+  expect_failures = [var.admin_email]
+}
+
+# The app refuses internationalized addresses at startup, so Terraform does.
+run "refuses_an_admin_email_the_app_refuses" {
+  command = plan
+
+  variables {
+    admin_email = "admin@bücher.de"
+  }
+
+  expect_failures = [var.admin_email]
+}
+
+run "refuses_a_stack_without_admin_email" {
+  command = plan
+
+  variables {
+    admin_email = ""
+  }
+
+  expect_failures = [var.admin_email]
 }
 
 run "hosts_upgrade_in_place_from_the_bucket" {
@@ -133,6 +185,37 @@ run "hosts_upgrade_in_place_from_the_bucket" {
     condition     = contains(flatten([for s in jsondecode(aws_iam_role_policy.host[0].policy).Statement : s.Resource]), "${aws_s3_bucket.main.arn}/hosts/opengeni-host-1.env") && !contains(flatten([for s in jsondecode(aws_iam_role_policy.host[0].policy).Statement : s.Resource]), "${aws_s3_bucket.main.arn}/hosts/opengeni-host-2.env")
     error_message = "a host reads only its own settings"
   }
+  assert {
+    condition     = !strcontains(aws_s3_object.host_env[0].content, "HOST_ARGS")
+    error_message = "without host_args the hosts get no HOST_ARGS"
+  }
+}
+
+run "host_args_reach_every_host" {
+  command = apply
+  variables {
+    host_args = "--reach sts.eu-west-1.amazonaws.com:443 --reach secretsmanager.eu-west-1.amazonaws.com:443"
+  }
+  assert {
+    condition     = alltrue([for o in aws_s3_object.host_env : endswith(o.content, "export HOST_ARGS='--reach sts.eu-west-1.amazonaws.com:443 --reach secretsmanager.eu-west-1.amazonaws.com:443'\n")])
+    error_message = "every host's settings carry host_args as HOST_ARGS"
+  }
+}
+
+run "refuses_host_args_with_shell_characters" {
+  command = plan
+  variables {
+    host_args = "--reach x:443'; reboot; '"
+  }
+  expect_failures = [var.host_args]
+}
+
+run "refuses_host_args_repeating_an_install_flag" {
+  command = plan
+  variables {
+    host_args = "--reach sts.eu-west-1.amazonaws.com:443 --memory-profile bare-metal"
+  }
+  expect_failures = [var.host_args]
 }
 
 run "a_new_model_key_reaches_the_stack" {
@@ -143,9 +226,97 @@ run "a_new_model_key_reaches_the_stack" {
   }
 
   assert {
-    condition     = strcontains(aws_s3_object.stack_env[0].content, "export MODEL_SECRET_VERSION='${aws_secretsmanager_secret_version.model[0].version_id}'")
+    condition     = strcontains(aws_s3_object.stack_env[0].content, "export MODEL_SECRET_VERSION='${aws_secretsmanager_secret_version.model[0].secret_string_wo_version}'")
     error_message = "the key's version is in the stack's settings, so a new key is applied"
   }
+}
+
+run "a_changed_model_key_is_known_at_plan" {
+  command = plan
+
+  variables {
+    model = { base_url = "https://models.example/v1", name = "m", api_key = "k2" }
+  }
+
+  assert {
+    condition     = strcontains(aws_s3_object.stack_env[0].content, "export MODEL_SECRET_VERSION='${parseint(substr(sha256("k2"), 0, 8), 16)}'")
+    error_message = "a new key's settings are known at plan, so one apply converges"
+  }
+}
+
+run "company_domain_and_microsoft_sign_up_reach_the_stack" {
+  command = apply
+
+  variables {
+    allowed_email_domains = ["example.com"]
+    microsoft_sign_in     = { client_id = "00000000-0000-0000-0000-000000000001", client_secret = "s", tenant_id = "00000000-0000-0000-0000-000000000002", only_microsoft_sign_up = true }
+  }
+
+  assert {
+    condition     = strcontains(aws_s3_object.stack_env[0].content, "export ALLOWED_EMAIL_DOMAINS='example.com'") && strcontains(aws_s3_object.stack_env[0].content, "export MICROSOFT_CLIENT_ID='00000000-0000-0000-0000-000000000001'") && strcontains(aws_s3_object.stack_env[0].content, "export MICROSOFT_TENANT_ID='00000000-0000-0000-0000-000000000002'") && strcontains(aws_s3_object.stack_env[0].content, "export MICROSOFT_SIGNUP_ONLY='true'")
+    error_message = "the domains and Microsoft settings are in the stack's settings"
+  }
+  assert {
+    condition     = strcontains(aws_s3_object.stack_env[0].content, "export MICROSOFT_SECRET_VERSION='${aws_secretsmanager_secret_version.microsoft[0].secret_string_wo_version}'") && !strcontains(aws_s3_object.stack_env[0].content, "'s'")
+    error_message = "the client secret stays in its secret; its version is in the settings, so a new one is applied"
+  }
+  assert {
+    condition     = length([for s in jsondecode(aws_iam_role_policy.stack[0].policy).Statement : s if try(s.Sid, "") == "Microsoft"]) == 1
+    error_message = "the stack reads the Microsoft client secret"
+  }
+}
+
+run "a_changed_microsoft_secret_is_known_at_plan" {
+  command = plan
+
+  variables {
+    microsoft_sign_in = { client_id = "00000000-0000-0000-0000-000000000001", client_secret = "s2" }
+  }
+
+  assert {
+    condition     = strcontains(aws_s3_object.stack_env[0].content, "export MICROSOFT_SECRET_VERSION='${parseint(substr(sha256("s2"), 0, 8), 16)}'")
+    error_message = "a new client secret's settings are known at plan, so one apply converges"
+  }
+}
+
+run "refuses_a_microsoft_client_id_that_is_not_a_guid" {
+  command = plan
+
+  variables {
+    microsoft_sign_in = { client_id = "x' y", client_secret = "s" }
+  }
+
+  expect_failures = [var.microsoft_sign_in]
+}
+
+run "refuses_a_microsoft_tenant_id_without_guid_hyphens" {
+  command = plan
+
+  variables {
+    microsoft_sign_in = { client_id = "00000000-0000-0000-0000-000000000001", client_secret = "s", tenant_id = "000000000000000000000000000000000002" }
+  }
+
+  expect_failures = [var.microsoft_sign_in]
+}
+
+run "refuses_a_wildcard_domain" {
+  command = plan
+
+  variables {
+    allowed_email_domains = ["*.example.com"]
+  }
+
+  expect_failures = [var.allowed_email_domains]
+}
+
+run "refuses_a_domain_without_microsoft_sign_in" {
+  command = plan
+
+  variables {
+    allowed_email_domains = ["example.com"]
+  }
+
+  expect_failures = [var.allowed_email_domains]
 }
 
 run "stack_pods_reach_the_instance_role_and_nothing_extra_is_granted" {
@@ -375,6 +546,17 @@ run "refuses_an_open_dial_range" {
   expect_failures = [var.existing_control]
 }
 
+run "refuses_dial_cidrs_that_are_not_cidrs" {
+  command   = plan
+  state_key = "hosts_only"
+
+  variables {
+    existing_control = { url = "https://compute.example.com:8443", dial_cidrs = ["198.51.100.7"] }
+  }
+
+  expect_failures = [var.existing_control]
+}
+
 run "refuses_an_ssh_key_with_nowhere_to_open_ssh" {
   command   = plan
   state_key = "hosts_only"
@@ -393,14 +575,15 @@ run "hosts_only_refuses_stack_settings" {
   state_key = "hosts_only"
 
   variables {
-    allowed_cidrs    = []
-    existing_control = { url = "https://compute.example.com:8443", dial_cidrs = ["198.51.100.0/28"] }
-    model            = { base_url = "https://models.example/v1", name = "m", api_key = "k" }
-    bedrock          = { default_model = "eu.anthropic.claude-opus-5-5" }
-    agent_role_arns  = ["arn:aws:iam::210987654321:role/opengeni-agent"]
+    allowed_cidrs     = []
+    existing_control  = { url = "https://compute.example.com:8443", dial_cidrs = ["198.51.100.0/28"] }
+    model             = { base_url = "https://models.example/v1", name = "m", api_key = "k" }
+    bedrock           = { default_model = "eu.anthropic.claude-opus-5-5" }
+    agent_role_arns   = ["arn:aws:iam::210987654321:role/opengeni-agent"]
+    microsoft_sign_in = { client_id = "00000000-0000-0000-0000-000000000001", client_secret = "s" }
   }
 
-  expect_failures = [var.model, var.bedrock, var.agent_role_arns]
+  expect_failures = [var.model, var.bedrock, var.agent_role_arns, var.microsoft_sign_in]
 }
 
 run "refuses_a_stack_without_images" {

@@ -25,7 +25,7 @@ import {
   ShieldCheckIcon,
   SlidersHorizontalIcon,
   SparklesIcon,
-  UsersIcon,
+  UserRoundCheckIcon,
 } from "lucide-react";
 import type { ReactElement, ReactNode } from "react";
 
@@ -55,6 +55,7 @@ import {
 import { WorkspaceSwitcherMenu } from "@/components/rail/workspace-switcher";
 import { insightsTabSearch } from "@/lib/insights-search-keys";
 import { thisComputerSettingsAvailable } from "@/lib/this-computer-page";
+import { accessContextHasInbox } from "@opengeni/contracts";
 import { useAppContext } from "@opengeni/react/app/app-context";
 import { useSimplifiedInterface } from "@opengeni/react/app/lib/simplified-interface";
 import { isPersonalWorkspace } from "@opengeni/react/app/lib/managed-self-context";
@@ -91,8 +92,10 @@ export const WORKSPACE_SETTINGS_COPY: Record<
   general: {
     title: "General",
   },
+  // Who can use this workspace. The organization's own list of everyone in it
+  // is Organization > Members; the two never share a name.
   access: {
-    title: "People",
+    title: "Who has access",
     description: ({ workspace, organization }) =>
       `People from ${organization} who can use ${workspace}.`,
   },
@@ -135,7 +138,7 @@ export const WORKSPACE_SETTINGS_COPY: Record<
 
 const SECTION_ICONS = {
   general: SlidersHorizontalIcon,
-  access: UsersIcon,
+  access: UserRoundCheckIcon,
   available: LayersIcon,
   models: SparklesIcon,
   usage: GaugeIcon,
@@ -174,6 +177,24 @@ export const RUNTIME_PAGES = [
 /** The runtime pages there are: This computer only inside a desktop app that has it. */
 export function runtimePages(insideDesktopApp: boolean) {
   return RUNTIME_PAGES.filter((page) => !("desktopOnly" in page) || insideDesktopApp);
+}
+
+/**
+ * Organization pages the simplified interface leaves out of the rail that the
+ * person may still open: search finds them by name (an admin looking for
+ * Models), so leaving a page out of the rail never hides it completely.
+ */
+export function organizationPagesFoundOnlyBySearch(
+  simplified: boolean,
+  visibleSections: ReadonlySet<string>,
+  singleSignOn: boolean,
+) {
+  if (!simplified) return [];
+  return ORGANIZATION_SETTINGS_ITEMS.filter(
+    (item) =>
+      visibleSections.has(item.id) &&
+      !interfaceListsOrganizationSection(simplified, item.id, { singleSignOn }),
+  );
 }
 
 /** The name of a workspace settings page or dashboard. */
@@ -424,6 +445,7 @@ export function useSettingsRail(input: {
       searchOnly.push({
         id: tab.id,
         label: tab.searchLabel ?? tab.label,
+        ...(tab.searchKeywords ? { keywords: tab.searchKeywords } : {}),
         icon: tab.icon,
         link: tab.link,
         location: `${scope} · ${place.label}`,
@@ -472,7 +494,6 @@ export function useSettingsRail(input: {
         ? {
             id: `workspace:${section}`,
             label: label ?? WORKSPACE_SETTINGS_COPY[section].title,
-            searchLabel: WORKSPACE_SETTINGS_COPY[section].title,
             icon: SECTION_ICONS[section],
             link: (
               <Link
@@ -502,12 +523,15 @@ export function useSettingsRail(input: {
       const tab = settingsTab(section);
       return tab ? [tab] : [];
     };
+    const usageTab = settingsTab("usage", "Your usage");
     const ownItems = [
       ...row("general"),
       ...row("access"),
       ...placeRow(
+        // Spend leads, so the Usage row opens it; Your usage (a person's limit
+        // and the budget) stays a tab, and section=usage links still open it.
+        // Members can't open Insights, so for them Your usage leads.
         settingsPlace("Usage", SECTION_ICONS.usage, [
-          settingsTab("usage", "Your usage"),
           listsInsights && {
             id: `workspace:${insights}`,
             label: "Spend",
@@ -538,6 +562,13 @@ export function useSettingsRail(input: {
               />
             ),
           },
+          // Behind Spend, "spend" and "cost" find the Usage row, not Your usage.
+          listsInsights
+            ? usageTab && {
+                ...usageTab,
+                searchKeywords: ["budget", "limit", "monthly", "your usage"],
+              }
+            : usageTab,
         ]),
         "Workspace",
         searchOnly,
@@ -615,6 +646,22 @@ export function useSettingsRail(input: {
             id === "integrations" ? (["integrations", "shared"] as const) : [id],
           ),
         );
+    for (const item of organizationPagesFoundOnlyBySearch(
+      simplified,
+      access.visibleSections,
+      ssoOffered,
+    )) {
+      const link = organizationLink(item.id as OrganizationAdminSection, item.label);
+      if (link)
+        searchOnly.push({
+          id: `organization:${item.id}`,
+          // As in the full rail, search names Shared by what it is.
+          label: item.id === "shared" ? "Shared by the organization" : item.label,
+          icon: item.icon,
+          link,
+          location: "Organization",
+        });
+    }
     sections.push({
       id: "organization",
       label: "Organization",
@@ -660,6 +707,8 @@ export function useSettingsRail(input: {
                 search={{ section: "preferences" }}
               />
             ),
+            // Preferences shows Inbox settings only to someone with an Inbox.
+            ...(accessContextHasInbox(context.accessContext) ? {} : { withoutTopics: ["Inbox"] }),
           },
         ]
       : []),
@@ -778,6 +827,8 @@ export function useSettingsRail(input: {
         return organizationName ? `Organization · ${organizationName}` : "Organization";
       }
       if (!workspaceName) return "Workspace";
+      // A Personal workspace is usually named just that: say it once.
+      if (personal && workspaceName === "Personal workspace") return workspaceName;
       return `${personal ? "Personal workspace" : "Workspace"} · ${workspaceName}`;
     },
   };

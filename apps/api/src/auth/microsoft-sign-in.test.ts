@@ -216,6 +216,22 @@ test("the provider keys people by tenant and object ID and verifies email only w
   expect(await options.getUserInfo!({} as never)).toBeNull();
 });
 
+test("a personal account never vouches for an address admitted only by its domain", async () => {
+  const jwks = await keys();
+  const options = managedMicrosoftProviderOptions(
+    settings,
+    {},
+    { keys: jwks, domainAdmissionOnly: (email) => email.endsWith("@example.com") },
+  )!;
+  const info = async (claims: Record<string, unknown>) =>
+    options.getUserInfo!({ idToken: await idToken(claims) } as never);
+  const personal = { tid: MICROSOFT_CONSUMER_TENANT_ID };
+  expect((await info({ ...personal, email: "ada@example.com" }))?.user.emailVerified).toBe(false);
+  expect((await info({ ...personal, email: "ada@other.example" }))?.user.emailVerified).toBe(true);
+  // A work account whose tenant verified the domain still vouches for it.
+  expect((await info({ email: "ada@example.com", xms_edov: true }))?.user.emailVerified).toBe(true);
+});
+
 test("a single-tenant app signs in, consents and verifies only in its own tenant", async () => {
   const jwks = await keys();
   const singleTenant = { ...settings, managedAuthMicrosoftTenantId: tenant.toUpperCase() };

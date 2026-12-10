@@ -6,7 +6,10 @@ import {
   applyModelCatalogDocument,
   configuredModels,
   configuredProviders,
+  configuredModelCostPolicy,
+  configuredModelNotes,
   getSettings,
+  OPENGENI_OPENROUTER_MODELS,
   parseModelCatalogDocument,
   resolveTurnExecutionPolicyV1,
   validateModelCatalogSettings,
@@ -36,6 +39,60 @@ describe("deployment model catalog source", () => {
         "must be a canonical credits-billed model",
       );
     }
+  });
+
+  test("saved cost policy and notes under a retired OpenRouter id apply to its successor", () => {
+    const retired = "openrouter/nvidia/nemotron-3-super-120b-a12b:free";
+    const settings = withEnv(
+      {
+        OPENGENI_OPENROUTER_API_KEY: "openrouter-test-key",
+        OPENGENI_MODEL_COST_POLICY_JSON: JSON.stringify({ [retired]: "free" }),
+        OPENGENI_MODEL_NOTES_JSON: JSON.stringify({
+          [`workspace-${retired}`]: "Old note",
+          [`workspace-${DEFAULT_OPENROUTER_MODEL_ID}`]: "New note",
+        }),
+      },
+      () => getSettings(),
+    );
+    expect(() => validateModelCatalogSettings(settings)).not.toThrow();
+    expect(configuredModelCostPolicy(settings)).toEqual({
+      [DEFAULT_OPENROUTER_MODEL_ID]: "free",
+    });
+    // An entry under the successor's own id wins.
+    expect(configuredModelNotes(settings)).toEqual({
+      [`workspace-${DEFAULT_OPENROUTER_MODEL_ID}`]: "New note",
+    });
+  });
+
+  test("a catalog that still lists the retired OpenRouter id keeps its saved settings", () => {
+    const retired = "nvidia/nemotron-3-super-120b-a12b:free";
+    const settings = withEnv(
+      {
+        OPENGENI_OPENROUTER_API_KEY: "openrouter-test-key",
+        OPENGENI_MANAGED_MODELS_JSON: JSON.stringify({
+          openrouterModels: [
+            {
+              ...OPENGENI_OPENROUTER_MODELS[0]!,
+              upstreamModelId: retired,
+              label: "Nemotron 3 Super",
+              aliases: [],
+            },
+          ],
+        }),
+        OPENGENI_MODEL_COST_POLICY_JSON: JSON.stringify({ [`openrouter/${retired}`]: "free" }),
+        OPENGENI_MODEL_NOTES_JSON: JSON.stringify({
+          [`workspace-openrouter/${retired}`]: "Note",
+        }),
+      },
+      () => getSettings(),
+    );
+    expect(() => validateModelCatalogSettings(settings)).not.toThrow();
+    expect(configuredModelCostPolicy(settings)).toEqual({ [`openrouter/${retired}`]: "free" });
+    expect(configuredModelNotes(settings)).toEqual({ [`workspace-openrouter/${retired}`]: "Note" });
+    // Callers passing only the notes still get them as saved.
+    expect(
+      configuredModelNotes({ modelNotesJson: JSON.stringify({ [`openrouter/${retired}`]: "N" }) }),
+    ).toEqual({ [`openrouter/${retired}`]: "N" });
   });
 
   test("database logo updates preserve execution identity and reject unsafe URLs", () => {

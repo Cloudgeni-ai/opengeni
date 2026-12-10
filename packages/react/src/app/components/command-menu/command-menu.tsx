@@ -45,6 +45,15 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import type { SessionListRow } from "../../../session-list-model";
+import {
+  hasRealChatMatch,
+  OTHER_WORKSPACES_SEARCHED,
+  pickChatSearchResults,
+  scoreChatSearch,
+  useServerChatSearch,
+  type ChatSearchMatch,
+  type ChatSearchPageLoader,
+} from "../../../chat-search";
 import { useAppContext } from "../../app-context";
 import {
   chatParentTitle,
@@ -129,10 +138,6 @@ type Group = { label: string; items: Item[]; best: number };
 
 const RECENT_LIMIT = 6;
 const CHAT_RESULT_LIMIT = 8;
-/** Sub-agent chats a search lists, below the chats, so they never crowd them out. */
-const SUBAGENT_RESULT_LIMIT = 3;
-/** The server's matches among every chat in this workspace, sub-agent chats included. */
-const SERVER_SUBAGENT_LIMIT = 10;
 const ACTION_RESULT_LIMIT = 6;
 const WORKSPACE_RESULT_LIMIT = 4;
 const SITE_RESULT_LIMIT = 5;
@@ -154,10 +159,6 @@ const SERVER_MEETING_LIMIT = 8;
 const MIN_SERVER_MEETING_QUERY = 2;
 const NO_MEETINGS: readonly FoundMeeting[] = [];
 const SERVER_DEBOUNCE_MS = 120;
-/** Other workspaces whose titles the server searches too, most used first. */
-const OTHER_WORKSPACES_SEARCHED = 9;
-/** A chat in another workspace ranks just below an equal match here. */
-const ELSEWHERE_PENALTY = 10;
 
 function relativeMeta(record: ChatRecord, now: number): string | undefined {
   if (record.archived) return "Archived";
@@ -240,11 +241,9 @@ function Highlighted(props: { text: string; query: string | undefined }) {
 }
 
 /**
- * The server's title search: this workspace, and the person's other workspaces
- * they use most, side by side. Each workspace's matches join the list as they
- * arrive. Those searches cover top-level chats, so a workspace full of
- * sub-agent chats cannot push them out of the page; one more small search of
- * this workspace finds the sub-agent chats that match.
+ * The shared server chat search (top-level chats here and in the person's
+ * other workspaces, plus every chat here for sub-agent ones), with each page's
+ * chats remembered so the menu can show them next time.
  */
 function useServerTitleSearch(
   workspaceIds: readonly string[],
@@ -253,75 +252,17 @@ function useServerTitleSearch(
   open: boolean,
 ) {
   const { client } = useAppContext();
-  const [state, setState] = useState<{ query: string; rows: SessionListRow[]; loading: boolean }>({
-    query: "",
-    rows: [],
-    loading: false,
+  // The menu needs list rows, not each session's full tool/configuration payload.
+  // Older embedded clients may not expose the optional summary method yet.
+  const loadPage = useCallback<ChatSearchPageLoader<SessionListRow>>(
+    (id, options) =>
+      (client.listSessionSummaryPage ?? client.listSessionPage).call(client, id, options),
+    [client],
+  );
+  return useServerChatSearch(loadPage, workspaceIds, query, {
+    enabled: open,
+    onPage: (rows) => rememberChats(subjectId, rows),
   });
-  const searchKey = workspaceIds.join(",");
-  useEffect(() => {
-    const trimmed = query.trim();
-    if (!open || !trimmed || !searchKey) {
-      setState({ query: "", rows: [], loading: false });
-      return;
-    }
-    setState((current) => ({ ...current, loading: true }));
-    const controller = new AbortController();
-    const timer = window.setTimeout(() => {
-      const targets = searchKey.split(",").map((workspaceId, index) => ({
-        workspaceId,
-        // This workspace first and fullest; a few from each of the others.
-        limit: index === 0 ? 20 : 6,
-        topLevel: true,
-      }));
-      targets.splice(1, 0, {
-        workspaceId: targets[0]!.workspaceId,
-        limit: SERVER_SUBAGENT_LIMIT,
-        topLevel: false,
-      });
-      let pending = targets.length;
-      let first = true;
-      const settle = (rows: SessionListRow[]) => {
-        if (controller.signal.aborted) return;
-        pending -= 1;
-        const replace = first;
-        first = false;
-        setState((current) => ({
-          query: trimmed,
-          rows: replace || current.query !== trimmed ? rows : [...current.rows, ...rows],
-          loading: pending > 0,
-        }));
-      };
-      for (const target of targets) {
-        // The menu needs list rows, not each session's full tool/configuration payload.
-        // Older embedded clients may not expose the optional summary method yet.
-        const listPage = client.listSessionSummaryPage ?? client.listSessionPage;
-        listPage
-          .call(client, target.workspaceId, {
-            search: trimmed,
-            archiveStatus: "all",
-            limit: target.limit,
-            ...(target.topLevel ? { parentSessionId: null } : {}),
-            signal: controller.signal,
-          })
-          .then((page) => {
-            if (controller.signal.aborted) return;
-            const rows = [...(page.pinned ?? []), ...page.sessions];
-            rememberChats(subjectId, rows);
-            settle(rows);
-          })
-          .catch(() => {
-            // Local results still show; the server search is an addition.
-            settle([]);
-          });
-      }
-    }, SERVER_DEBOUNCE_MS);
-    return () => {
-      window.clearTimeout(timer);
-      controller.abort();
-    };
-  }, [client, searchKey, subjectId, query, open]);
-  return state;
 }
 
 function isAccessFailure(error: unknown): boolean {
@@ -975,22 +916,27 @@ function CommandMenuDialog(props: {
     // Chats: everything the app knows, ranked by title, plus the server's
     // matches. Sub-agent chats rank the same way but list on their own.
     const recentIndex = new Map(directory.recent.map((id, index) => [id, index]));
-    const serverIds = new Set(server.query === trimmed ? server.rows.map((row) => row.id) : []);
-    const scored: Array<{ record: ChatRecord; rank: number; loose: boolean }> = [];
-    const subagentScored: Array<{ record: ChatRecord; rank: number; loose: boolean }> = [];
+    const serverIds = new Set(
+      server.query === trimmed ? server.matches.map((match) => match.row.id) : [],
+    );
+    const chatMatches: ChatSearchMatch<ChatRecord>[] = [];
     for (const record of directory.rows.values()) {
       if (!reachable(record.workspaceId)) continue;
-      let rank = rankLabel(record.title, trimmed);
-      const loose = rank !== null && rank < LOOSE_MATCH_BELOW;
-      // The server matched every word in the title or first message.
-      if (rank === null && serverIds.has(record.id)) rank = 50;
-      if (rank === null) continue;
-      const visited = recentIndex.get(record.id);
-      if (visited !== undefined) rank += Math.max(0, 20 - visited);
-      if (record.pinned) rank += 5;
-      if (record.archived) rank -= 300;
-      if (record.workspaceId !== workspaceId) rank -= ELSEWHERE_PENALTY;
-      (listsAsTopLevel(record) ? scored : subagentScored).push({ record, rank, loose });
+      const match = scoreChatSearch(
+        record,
+        {
+          title: record.title,
+          parentId: record.parentId,
+          pinned: record.pinned,
+          archived: record.archived,
+          updatedAt: record.updatedAt,
+          elsewhere: record.workspaceId !== workspaceId,
+          serverMatched: serverIds.has(record.id),
+          recentVisit: recentIndex.get(record.id),
+        },
+        trimmed,
+      );
+      if (match) chatMatches.push(match);
     }
 
     const actionScores: Array<{ item: Item; rank: number; loose: boolean }> = [];
@@ -1041,20 +987,15 @@ function CommandMenuDialog(props: {
     // Letters-in-order guesses only help when nothing really matches; next to
     // real matches they are noise ("pin" → "Postgres … investigation").
     const hasRealMatch =
-      scored.some((entry) => !entry.loose) ||
+      hasRealChatMatch(chatMatches) ||
       siteScores.some((entry) => !entry.loose) ||
       meetingScores.some((entry) => !entry.loose) ||
       actionScores.some((entry) => !entry.loose) ||
       workspaceScores.some((entry) => !entry.loose);
-    const chats = scored
-      .filter((entry) => !hasRealMatch || !entry.loose)
-      .sort((a, b) => b.rank - a.rank || b.record.updatedAt - a.record.updatedAt)
-      .slice(0, CHAT_RESULT_LIMIT);
-    // Only real matches: a letters-in-order guess among that many chats is noise.
-    const subagentChats = subagentScored
-      .filter((entry) => !entry.loose)
-      .sort((a, b) => b.rank - a.rank || b.record.updatedAt - a.record.updatedAt)
-      .slice(0, SUBAGENT_RESULT_LIMIT);
+    const { chats, subagentChats } = pickChatSearchResults(chatMatches, {
+      realMatch: hasRealMatch,
+      limit: CHAT_RESULT_LIMIT,
+    });
     const sitesFound = siteScores
       .filter((entry) => !hasRealMatch || !entry.loose)
       .slice(0, SITE_RESULT_LIMIT);
@@ -1074,7 +1015,7 @@ function CommandMenuDialog(props: {
     if (chats.length > 0) {
       result.push({
         label: "Chats",
-        items: chats.map((entry) => chatItem(entry.record, "Chats", trimmed)),
+        items: chats.map((entry) => chatItem(entry.item, "Chats", trimmed)),
         best: chats[0]!.rank,
       });
     }
@@ -1110,7 +1051,7 @@ function CommandMenuDialog(props: {
     if (subagentChats.length > 0) {
       const subagentGroup: Group = {
         label: "Sub-agent chats",
-        items: subagentChats.map((entry) => chatItem(entry.record, "Sub-agent chats", trimmed)),
+        items: subagentChats.map((entry) => chatItem(entry.item, "Sub-agent chats", trimmed)),
         best: subagentChats[0]!.rank,
       };
       // Right below the chats; with no chats, after anything that matches as well.
@@ -1186,7 +1127,7 @@ function CommandMenuDialog(props: {
     query,
     reachable,
     server.query,
-    server.rows,
+    server.matches,
     serverMeetings.found,
     serverMeetings.previous,
     serverSites.sites,

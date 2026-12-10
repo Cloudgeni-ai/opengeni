@@ -934,11 +934,11 @@ export function SocialConnectorControls({
         <OwnershipSelector compact={setupOnly} value={ownership} onChange={onOwnershipChange} />
       ) : null}
       {visibleConnections.length > 0 ? (
-        <div className="divide-y divide-border rounded-lg border border-border" role="list">
+        <div className="divide-y divide-border" role="list">
           {visibleConnections.map((connection) => (
             <div
               key={connection.id}
-              className="flex min-h-14 items-center gap-3 px-3 py-2.5"
+              className="flex min-h-14 items-center gap-3 py-2.5"
               role="listitem"
             >
               <span

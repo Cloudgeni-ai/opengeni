@@ -21,4 +21,5 @@ Read [README.md](README.md) first: it holds the questions and the layouts.
 - For a test install, tag what you create, delete it with `terraform
   destroy`, and confirm by listing the cloud's resources.
 - Hosts need nested virtualization (or bare metal): on AWS C8i, M8i or R8i,
-  on GCP N2 or similar with nested virtualization on, on Azure Dv5 or Ev5.
+  on GCP N2 or similar with nested virtualization on, on Azure Dv5, Ev5 or
+  Dsv6 (without Trusted Launch).

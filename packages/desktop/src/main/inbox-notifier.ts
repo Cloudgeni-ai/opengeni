@@ -1,5 +1,6 @@
 import { Notification, powerMonitor } from "electron";
 import type { InboxEntry, OpenGeniClient } from "@opengeni/sdk";
+import { inboxResponseAttention } from "@opengeni/sdk/inbox-attention";
 
 import { actOnInboxItem } from "./inbox-actions";
 import { bannerText, diffInbox, notificationPlan, type InboxAction } from "./inbox-model";
@@ -20,7 +21,8 @@ export interface InboxNotifierDeps {
 
 interface AccountInbox {
   seen: Map<string, string> | null;
-  needsYou: number;
+  /** What waits on the person: the shared needs-you count, without updates. */
+  badge: number;
   banners: Map<string, Notification>;
 }
 
@@ -34,6 +36,7 @@ export class InboxNotifier {
   private readonly inboxes = new Map<string, AccountInbox>();
   private timer: NodeJS.Timeout | null = null;
   private polling: Promise<void> | null = null;
+  private pollAgain = false;
 
   constructor(private readonly deps: InboxNotifierDeps) {}
 
@@ -45,11 +48,23 @@ export class InboxNotifier {
     void this.poll();
   }
 
-  /** Read every account now, e.g. after sign-in or when the window gains focus. */
+  /** Read every account now, e.g. after sign-in, focus or an inbox change. */
   poll(): Promise<void> {
-    this.polling ??= this.readAll().finally(() => {
-      this.polling = null;
-    });
+    if (this.polling) {
+      // The read under way may have started before this change: read once more after it.
+      this.pollAgain = true;
+      return this.polling;
+    }
+    this.polling = (async () => {
+      try {
+        do {
+          this.pollAgain = false;
+          await this.readAll();
+        } while (this.pollAgain);
+      } finally {
+        this.polling = null;
+      }
+    })();
     return this.polling;
   }
 
@@ -79,11 +94,12 @@ export class InboxNotifier {
       if ((caught as { status?: number }).status === 401) this.deps.unauthorized(accountId);
       return;
     }
-    const state = this.inboxes.get(accountId) ?? { seen: null, needsYou: 0, banners: new Map() };
+    const state = this.inboxes.get(accountId) ?? { seen: null, badge: 0, banners: new Map() };
     this.inboxes.set(accountId, state);
     const diff = diffInbox(state.seen, inbox, Date.now());
     state.seen = diff.seen;
-    state.needsYou = inbox.needsYouCount;
+    // What needs the person, counted with the shared rule (connection cards included).
+    state.badge = inboxResponseAttention(inbox).needsYou;
     for (const id of diff.retract) {
       state.banners.get(id)?.close();
       state.banners.delete(id);
@@ -136,7 +152,7 @@ export class InboxNotifier {
 
   private updateBadge(): void {
     let count = 0;
-    for (const inbox of this.inboxes.values()) count += inbox.needsYou;
+    for (const inbox of this.inboxes.values()) count += inbox.badge;
     this.deps.setBadge(count);
   }
 }

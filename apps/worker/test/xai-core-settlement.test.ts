@@ -403,6 +403,28 @@ describe("SuperGrok refusal settlement on the core", () => {
     ).not.toHaveProperty("failoverCount");
   });
 
+  test("a sibling turn's health quarantine met before dispatch re-places the same turn without a refusal or a count", async () => {
+    const runtime = coreRuntime({});
+    const recovery = spy(db, "requestSessionTurnRecovery").mockResolvedValue({
+      action: "recovering",
+      events: [],
+    } as never);
+    spy(events, "publishDurableSessionEvents").mockResolvedValue(undefined as never);
+    const { deps } = failureDeps(
+      new Error("request fenced", {
+        cause: db.SUBSCRIPTION_CORE_XAI.errors.sourceUnavailable(),
+      }),
+      core(),
+    );
+    expect(await settleTurnFailure(deps as never)).toMatchObject({ status: "recovering" });
+    expect(runtime.apply).not.toHaveBeenCalled();
+    expect(runtime.count).not.toHaveBeenCalled();
+    expect(recovery.mock.calls[0]![2]).toMatchObject({
+      reason: "xai_credential_failover",
+      detail: { provider: "supergrok-subscription", failureKind: "source_unavailable" },
+    });
+  });
+
   test("an unknown request outcome never records a refusal or re-places", async () => {
     const runtime = coreRuntime({});
     const recovery = spy(db, "requestSessionTurnRecovery");

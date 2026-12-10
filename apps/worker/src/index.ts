@@ -1,13 +1,15 @@
 import {
   dbSearchPath,
+  environmentsEncryptionKeyBytes,
   getSettings,
-  resolveNatsControlPlaneAuth,
+  resolveNatsComponentAuth,
   retryStartupDependency,
   startupRetryOptions,
   temporalConnectionOptions,
   type Settings,
 } from "@opengeni/config";
 import { startBedrockModelDiscovery } from "@opengeni/runtime/bedrock";
+import { configureSecretRedactionKey } from "@opengeni/vaults";
 import {
   assertRuntimeDatabaseReadiness,
   isRetryableRuntimeDatabaseStartupError,
@@ -83,6 +85,7 @@ import {
   temporalReadyCheck,
   type WorkerLifecycleState,
 } from "./http";
+import { controlSignedEventBusOptions } from "./control-signing";
 import {
   initializeContextCompactionMetrics,
   initializeWorkerOutcomeMetrics,
@@ -244,6 +247,11 @@ export async function createDefaultWorkerActivities(
   }
   // Accounts on the billing terms from before the app/API split (CloudGeni).
   configureBillingLegacyAccounts((dependencies.settings ?? getSettings()).billingLegacyAccountIds);
+  // Saved secret values in tool output are fingerprinted with this key, the
+  // same in every API and worker process (docs/secrets.md).
+  configureSecretRedactionKey(
+    environmentsEncryptionKeyBytes(dependencies.settings ?? getSettings()),
+  );
   return role === "control"
     ? (await import("./activities-control")).createControlActivities(dependencies)
     : (await import("./activities-turn")).createTurnActivities(dependencies);
@@ -1023,7 +1031,7 @@ export async function createOpenGeniWorkerService(
       });
     } else {
       // Without a baked copy, fetch the speaker models in the background;
-      // recordings run without them until the copy is ready.
+      // meetings that use them wait for the copy (activities/recordings.ts).
       speakerModels = startSpeakerModelsProvisioner({
         role: options.role,
         settings,
@@ -1352,7 +1360,7 @@ export async function startWorker() {
   } as const;
   // One reporter for startup and readiness, so a degraded posture logs once.
   const reportDegradedPosture = reportRuntimeDatabaseDegraded(observability, "worker");
-  const controlPlaneAuth = resolveNatsControlPlaneAuth(settings);
+  const controlPlaneAuth = resolveNatsComponentAuth(settings, "worker");
   let bus: Awaited<ReturnType<typeof createNatsEventBus>> | undefined;
   try {
     await retryStartupDependency(
@@ -1368,7 +1376,7 @@ export async function startWorker() {
           controlPlaneAuth
             ? { user: controlPlaneAuth.user, pass: controlPlaneAuth.password }
             : undefined,
-          observabilityEventBusOptions(observability),
+          controlSignedEventBusOptions(settings, observabilityEventBusOptions(observability)),
         ),
       { ...retryOptions, onRetry },
     );

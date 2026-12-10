@@ -40,6 +40,7 @@ import {
 } from "@opengeni/db";
 import { publishDurableSessionEvents } from "@opengeni/events";
 import { handOverWaitToSteer } from "./waiting-steer";
+import { withRetainedResultRedaction } from "./secret-output-redaction";
 import { withAppActionApprovalTitle } from "./app-action-confirmation";
 import { withApprovalDisplayTitle } from "./approval-display-title";
 import { startSteerWatch, type SteerWatch } from "./steer-watch";
@@ -139,11 +140,16 @@ import {
   generatedImageFromSdkEvent,
   isCompletedGeneratedImageSdkEvent,
 } from "../generated-images";
-import { programmaticApproval, programmaticContinuationNote } from "../programmatic-approvals";
+import {
+  programmaticApproval,
+  programmaticApprovalRequests,
+  programmaticContinuationNote,
+  readCodemodeToolCallCreated,
+} from "../programmatic-approvals";
 import { githubGatewayApproval, githubGatewayContinuationNote } from "../github-gateway-approvals";
 import { CodemodeAttemptDispatcher } from "../codemode-dispatcher";
 import type { WorkspaceMutationOptions } from "./sandbox-runtime";
-import { ownedTurnSandboxForAgent } from "./turn-sandbox-access";
+import { createProvidedSessionMoveTracker, ownedTurnSandboxForAgent } from "./turn-sandbox-access";
 import { createTurnCredentialLeases } from "./credential-leases";
 import { createTurnMediaArtifacts } from "./media-artifacts";
 import { createTurnHistorySink } from "./history-sink";
@@ -161,6 +167,7 @@ import {
   modelCallProcessingResidency,
   OPEN_SUFFIX_RUN_STATE_BLOB,
   approvalIdentifier,
+  encodeContextParts,
   resolveWorkspaceAgentHumanInputEnabled,
   withPublicApprovalFields,
   type RetainedArtifactMetadata,
@@ -177,7 +184,7 @@ import {
   settlesAlongsideResponseItems,
   type ResponseItemBundle,
 } from "./model-call-admission";
-import { isCoreSourceDisconnectedError } from "./subscription-core-capacity";
+import { isCoreSourceLifecycleError } from "./subscription-core-capacity";
 import { revalidatePlacedSubscriptionCore } from "./subscription-core-placed";
 
 import {
@@ -198,6 +205,8 @@ import {
   PostCompactionContinuationEmptyError,
   shouldRecoverCompactionProviderFailure,
   classifyContextWindowOverflowError,
+  isProvidedSessionManifestRefusal,
+  ProvidedSandboxSessionChangedError,
 } from "./errors";
 import {
   pendingToolCallFromSdkEvent,
@@ -218,6 +227,7 @@ import {
   processModelResponseTerminalEvent,
   processSessionTitleModelUsageEvent,
   settleRecordedModelUsage,
+  type ModelCallContextSummaryDraft,
   type ResponseItemsCommit,
   emitModelCallUsage,
   recordModelUsageAndDebitCredits,
@@ -269,6 +279,7 @@ import type {
 } from "./turn-context";
 import { sdkResponseHasMeaningfulOutput } from "./meaningful-output";
 import { subscriptionCoreTurnOf } from "./turn-context";
+import type { PromptEpochBinding } from "./prompt-epoch";
 import { admitIndependentSessionTitle } from "../independent-session-title";
 import {
   requestIdleCompactionAfterCompletedTurn,
@@ -374,6 +385,8 @@ export type TurnStreamAttemptDeps = {
   humanInputResume: Awaited<ReturnType<typeof getHumanInputResumeForEvent>>;
   attachPendingUpdatesAfterOpenSuffix: () => Promise<boolean>;
   agent: ReturnType<ActivityServices["runtime"]["buildAgent"]>;
+  /** The session's prompt epoch (docs/prompt-epochs.md); absent: requests go as rendered. */
+  promptEpoch?: PromptEpochBinding;
   resolvedModel: ReturnType<ActivityServices["runtime"]["resolveTurnModel"]>;
   providerApi: HistoryProviderApi;
   runSettings: Settings;
@@ -530,6 +543,7 @@ export async function runTurnStreamAttempt(
     humanInputResume,
     attachPendingUpdatesAfterOpenSuffix,
     agent,
+    promptEpoch,
     resolvedModel,
     providerApi,
     runSettings,
@@ -1038,6 +1052,9 @@ export async function runTurnStreamAttempt(
     // again, or every later request would be cut short at once.
     if (checkSteer && steerWatch?.signal().aborted) steerWatch.rearm();
   };
+  const providedSessionMoves = createProvidedSessionMoveTracker(
+    () => ownedTurnSandboxForAgent(sandboxState)?.session,
+  );
   const runStreamAttempt = async (options: {
     requireTerminalModelResponse: boolean;
   }): Promise<RunAgentTurnResult | "reply_nudge" | "resume_after_withdrawn_handover"> => {
@@ -1176,6 +1193,9 @@ export async function runTurnStreamAttempt(
     // for the previous response's settlement, so the response being settled
     // always belongs to the latest dispatched request (as for streamTiming).
     let latestPromptCacheRequest: Promise<PromptCacheRequestFingerprint | null> | null = null;
+    // Content-free summary of the latest main request, recorded with its
+    // response's usage (same pairing as latestPromptCacheRequest).
+    let latestContextSummary: ModelCallContextSummaryDraft | null = null;
     let fallbackProviderRequestStartedAt: number | null = null;
     let fallbackProviderRequestLifecycleStartedAt: number | null = null;
     let fallbackProviderRequestIsStartup = true;
@@ -1351,6 +1371,7 @@ export async function runTurnStreamAttempt(
         attempt.modelRequestStarted = true;
         // Consecutive snapshots of this run repeat nearly all their content.
         const modelContextContentCache = new ModelContextSnapshotContentCache();
+        providedSessionMoves.runStarting();
         return await runtime.runStream(agent, runInput!, eventing.modelRunSettings, {
           onCompactionHandover: (error) => {
             compactionHandover = error;
@@ -1393,11 +1414,24 @@ export async function runTurnStreamAttempt(
             contentlessResponseHandover = true;
           },
           ...(steerWatch ? { modelPreemption: () => steerWatch?.signal() } : {}),
+          // One resolver per model run: a run after compaction settles the
+          // epoch of the new live history.
+          ...(promptEpoch ? { promptEpoch: promptEpoch.resolver() } : {}),
           signal: runtimeCancellationSignal,
           sandboxEnvironment,
           // Settled by turn input above; the same for every model call of the run.
           searchRecordForm: searchRecords.form,
-          onModelVisibleContext: async (snapshot) => {
+          onModelVisibleContext: async (snapshot, capture) => {
+            const requestSettings = eventing.modelRunSettings;
+            latestContextSummary = {
+              v: 1,
+              windowTokens:
+                requestSettings.contextWindowTokens > 0
+                  ? requestSettings.contextWindowTokens
+                  : null,
+              compactAtTokens: compactionThresholdTokens(requestSettings) || null,
+              parts: capture?.contextParts ? encodeContextParts(capture.contextParts) : null,
+            };
             await persistModelContextSnapshot(db, {
               accountId: input.accountId,
               workspaceId: input.workspaceId,
@@ -1795,6 +1829,11 @@ export async function runTurnStreamAttempt(
             : {}),
           contextContributions: eventing.companyBrainContextContributions,
           responseTiming: () => streamTiming.completeResponse(),
+          contextSummary: () => {
+            const summary = latestContextSummary;
+            latestContextSummary = null;
+            return summary;
+          },
           promptCacheRequest: () => {
             const request = latestPromptCacheRequest;
             latestPromptCacheRequest = null;
@@ -2141,35 +2180,38 @@ export async function runTurnStreamAttempt(
           const retainedToolImages = toolImageReceipts;
           normalizedSdkEvents = normalizeSdkEvent(
             durableSdkEvent as typeof next.value,
-            retainedScreenshotMetadata
-              ? {
-                  messagePhases,
-                  toolOutputOverride: retainedScreenshotMetadata,
-                  retainedOutputEvidence: retainedScreenshotMetadata.available
-                    ? retainedScreenshotMetadata
-                    : {
-                        available: false,
-                        reason: retainedScreenshotMetadata.reason,
-                      },
-                }
-              : retainedToolImages
+            withRetainedResultRedaction(
+              eventing.secretOutputRedaction,
+              retainedScreenshotMetadata
                 ? {
                     messagePhases,
-                    toolOutputTransform: (output) =>
-                      retainedToolImagesEventOutput(output, retainedToolImages),
+                    toolOutputOverride: retainedScreenshotMetadata,
+                    retainedOutputEvidence: retainedScreenshotMetadata.available
+                      ? retainedScreenshotMetadata
+                      : {
+                          available: false,
+                          reason: retainedScreenshotMetadata.reason,
+                        },
                   }
-                : eventing.commandCompletionNotices && eventing.commandCompletionNotices.size > 0
+                : retainedToolImages
                   ? {
-                      // The model reads finished commands after this tool's
-                      // result; the timeline shows the tool's own output.
                       messagePhases,
                       toolOutputTransform: (output) =>
-                        withoutAppendedCommandCompletions(
-                          output,
-                          eventing.commandCompletionNotices ?? new Set(),
-                        ),
+                        retainedToolImagesEventOutput(output, retainedToolImages),
                     }
-                  : { messagePhases },
+                  : eventing.commandCompletionNotices && eventing.commandCompletionNotices.size > 0
+                    ? {
+                        // The model reads finished commands after this tool's
+                        // result; the timeline shows the tool's own output.
+                        messagePhases,
+                        toolOutputTransform: (output) =>
+                          withoutAppendedCommandCompletions(
+                            output,
+                            eventing.commandCompletionNotices ?? new Set(),
+                          ),
+                      }
+                    : { messagePhases },
+            ),
           );
           const normalizedToolOutput = normalizedSdkEvents.find(
             (event) =>
@@ -2255,18 +2297,21 @@ export async function runTurnStreamAttempt(
           normalizedSdkEvents ??
           normalizeSdkEvent(
             durableSdkEvent as typeof next.value,
-            retainedScreenshotMetadata
-              ? {
-                  messagePhases,
-                  toolOutputOverride: retainedScreenshotMetadata,
-                  retainedOutputEvidence: retainedScreenshotMetadata.available
-                    ? retainedScreenshotMetadata
-                    : {
-                        available: false,
-                        reason: retainedScreenshotMetadata.reason,
-                      },
-                }
-              : { messagePhases },
+            withRetainedResultRedaction(
+              eventing.secretOutputRedaction,
+              retainedScreenshotMetadata
+                ? {
+                    messagePhases,
+                    toolOutputOverride: retainedScreenshotMetadata,
+                    retainedOutputEvidence: retainedScreenshotMetadata.available
+                      ? retainedScreenshotMetadata
+                      : {
+                          available: false,
+                          reason: retainedScreenshotMetadata.reason,
+                        },
+                  }
+                : { messagePhases },
+            ),
           );
         // A model-written copy of a search record is never shown as chat text.
         let toolCallCollected = false;
@@ -2686,34 +2731,43 @@ export async function runTurnStreamAttempt(
         });
       }
     }
+    const codemodeWaiting = (
+      await listTurnCodemodeApprovals(db, {
+        accountId: input.accountId,
+        workspaceId: input.workspaceId,
+        sessionId: input.sessionId,
+        turnId: activeTurnId,
+      })
+    ).filter((operation) => operation.state === "waiting_for_approval");
+    // `gh` and Git requests the personal GitHub gateway held for a decision.
+    const githubGatewayPending = (
+      await listTurnGitHubGatewayApprovals(db, {
+        accountId: input.accountId,
+        workspaceId: input.workspaceId,
+        sessionId: input.sessionId,
+        turnId: activeTurnId,
+      })
+    )
+      .filter((request) => request.status === "pending")
+      .map(githubGatewayApproval);
     const programmaticPending = [
-      ...(
-        await listTurnCodemodeApprovals(db, {
-          accountId: input.accountId,
-          workspaceId: input.workspaceId,
-          sessionId: input.sessionId,
-          turnId: activeTurnId,
-        })
-      )
-        .filter((operation) => operation.state === "waiting_for_approval")
-        .map(programmaticApproval),
-      // `gh` and Git requests the personal GitHub gateway held for a decision.
-      ...(
-        await listTurnGitHubGatewayApprovals(db, {
-          accountId: input.accountId,
-          workspaceId: input.workspaceId,
-          sessionId: input.sessionId,
-          turnId: activeTurnId,
-        })
-      )
-        .filter((request) => request.status === "pending")
-        .map(githubGatewayApproval),
+      ...codemodeWaiting.map(programmaticApproval),
+      ...githubGatewayPending,
     ];
     if (eventing.stream.interruptions.length > 0 || programmaticPending.length > 0) {
       await eventing.preparedTools?.inputWaitYield?.sealForSettlement(runtimeCancellationSignal);
       await historySink.reconcileConversationTruth({ requireDurable: true });
       const sdkApprovals = runtime.serializeApprovals(eventing.stream.interruptions);
       const approvals = [...sdkApprovals, ...programmaticPending];
+      // What the person is asked: Code Mode calls carry their stored call,
+      // while the run state keeps their compact entries above.
+      const requestedApprovals = [
+        ...sdkApprovals,
+        ...(await programmaticApprovalRequests(codemodeWaiting, (operation) =>
+          readCodemodeToolCallCreated(db, operation),
+        )),
+        ...githubGatewayPending,
+      ];
       const humanInputInterruptions =
         runtime.serializeHumanInputRequests?.(eventing.stream.interruptions) ?? [];
       const interactionInterventionInterruptions =
@@ -2835,12 +2889,12 @@ export async function runTurnStreamAttempt(
         !(await eventing.settle!({
           events: [
             ...requestEvents,
-            ...(approvals.length > 0
+            ...(requestedApprovals.length > 0
               ? [
                   {
                     type: "session.requiresAction" as const,
                     payload: {
-                      approvals: approvals.map((approval) =>
+                      approvals: requestedApprovals.map((approval) =>
                         withPublicApprovalFields(
                           withApprovalDisplayTitle(
                             withAppActionApprovalTitle(
@@ -3205,8 +3259,15 @@ export async function runTurnStreamAttempt(
       .map(programmaticApproval),
     ...gatewayRequests.filter((request) => request.status === "pending").map(githubGatewayApproval),
   ];
+  const requestedProgrammaticApprovals = [
+    ...(await programmaticApprovalRequests(codemodeOperations, (operation) =>
+      readCodemodeToolCallCreated(db, operation),
+    )),
+    ...gatewayRequests.filter((request) => request.status === "pending").map(githubGatewayApproval),
+  ];
   const openSuffixResume = await settleOpenSuffixResumeIfNeeded({
     additionalApprovals: pendingProgrammaticApprovals,
+    additionalApprovalRequests: requestedProgrammaticApprovals,
     db,
     agent,
     accountId: input.accountId,
@@ -3394,6 +3455,16 @@ export async function runTurnStreamAttempt(
         }
         return result;
       } catch (attemptError) {
+        // Only a refusal on a real backend other than the first one this
+        // attempt reached is a move. Any other refusal is the agent's own
+        // conflict with the box and fails the turn as before, so each recovery
+        // needs a new move and a fresh attempt never repeats it.
+        if (
+          isProvidedSessionManifestRefusal(attemptError) &&
+          providedSessionMoves.movedUnderAttempt()
+        ) {
+          throw new ProvidedSandboxSessionChangedError(attemptError);
+        }
         const requestSizeError = findAnthropicRequestSizeError(attemptError);
         const overflow = classifyContextWindowOverflowError(attemptError);
         const compactionNeeded = findCompactionNeededError(attemptError);
@@ -3460,7 +3531,7 @@ export async function runTurnStreamAttempt(
           // empty summary and must not create a new goal continuation.
           if (
             shouldRecoverCompactionProviderFailure(compactError) ||
-            isCoreSourceDisconnectedError(compactError)
+            isCoreSourceLifecycleError(compactError)
           )
             throw compactError;
           if (compactError instanceof TurnAttemptFencedError) throw compactError;
@@ -3595,9 +3666,10 @@ export async function runTurnStreamAttempt(
       }
     }
   } catch (error) {
-    // A lifecycle disconnect fences the next request, not the already admitted
-    // title stream. Join and persist its bounded response before recovery.
-    if (isCoreSourceDisconnectedError(error)) await finishParallelSessionTitle();
+    // A lifecycle disconnect or quarantine fences the next request, not the
+    // already admitted title stream. Join and persist its bounded response
+    // before recovery.
+    if (isCoreSourceLifecycleError(error)) await finishParallelSessionTitle();
     throw error;
   } finally {
     steerWatch?.close();

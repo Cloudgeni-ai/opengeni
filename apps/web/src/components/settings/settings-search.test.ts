@@ -99,6 +99,40 @@ describe("settings search", () => {
     expect(labels("service accounts")).toEqual([]);
   });
 
+  test("the workspace ID is found where it lives: General without Developer, else Developer", () => {
+    // This rail has no Developer page (a Personal workspace), so General holds it.
+    for (const query of ["workspace id", "id", "Workspace ID"]) {
+      const found = searchSettings(entries, query)[0]!;
+      expect(found.label).toBe("Workspace ID");
+      expect(found.location).toBe("Workspace · General");
+    }
+    const withDeveloper = settingsSearchEntries([
+      {
+        ...SECTIONS[0]!,
+        groups: [
+          {
+            items: [
+              ...SECTIONS[0]!.groups[0]!.items,
+              {
+                id: "workspace:developer",
+                label: "Developer",
+                icon: KeyRoundIcon,
+                link: link({ section: "developer" }),
+              },
+            ],
+          },
+        ],
+      },
+    ]);
+    for (const query of ["workspace id", "id"]) {
+      const found = searchSettings(withDeveloper, query).filter(
+        (entry) => entry.label === "Workspace ID",
+      );
+      expect(found.map((entry) => entry.location)).toEqual(["Workspace · Developer"]);
+      expect(searchSettings(withDeveloper, query)[0]!.label).toBe("Workspace ID");
+    }
+  });
+
   test("a setting with its own sub-page links straight to it", () => {
     const create = entries.find((entry) => entry.label === "Create API key")!;
     expect((create.link.props as { search: unknown }).search).toEqual({
@@ -108,6 +142,34 @@ describe("settings search", () => {
     // A setting without one opens its page.
     const voice = entries.find((entry) => entry.label === "Voice input")!;
     expect((voice.link.props as { search: unknown }).search).toEqual({ section: "general" });
+  });
+
+  test("Inbox settings open at their section, and only for someone with an Inbox", () => {
+    const preferences = (withoutTopics?: readonly string[]): SettingsRailSection[] => [
+      {
+        id: "account",
+        label: "You",
+        groups: [
+          {
+            items: [
+              {
+                id: "account:preferences",
+                label: "Preferences",
+                icon: SlidersHorizontalIcon,
+                link: link({ section: "preferences" }),
+                ...(withoutTopics ? { withoutTopics } : {}),
+              },
+            ],
+          },
+        ],
+      },
+    ];
+    const inbox = settingsSearchEntries(preferences()).find((entry) => entry.label === "Inbox");
+    expect(inbox?.location).toBe("You · Preferences");
+    expect(inbox!.link.props).toMatchObject({ search: { section: "preferences" }, hash: "inbox" });
+    const without = settingsSearchEntries(preferences(["Inbox"]));
+    expect(without.map((entry) => entry.label)).not.toContain("Inbox");
+    expect(without.map((entry) => entry.label)).toContain("Preferences");
   });
 
   test("finds the MCP setup by the words people use for it", () => {
@@ -269,7 +331,7 @@ describe("settings search", () => {
             items: [
               {
                 id: "workspace:access",
-                label: "People",
+                label: "Who has access",
                 icon: SlidersHorizontalIcon,
                 link: link({ section: "access" }),
               },
@@ -286,7 +348,7 @@ describe("settings search", () => {
     ];
     const first = (query: string) =>
       searchSettings(settingsSearchEntries(renamed), query)[0]?.label;
-    expect(first("Access")).toBe("People");
+    expect(first("Access")).toBe("Who has access");
     expect(first("Available here")).toBe("What agents can use");
   });
 

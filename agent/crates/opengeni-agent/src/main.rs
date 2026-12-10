@@ -45,6 +45,7 @@ mod cli;
 mod codemode;
 mod compute;
 mod config;
+mod control_signature;
 mod credential_renewal;
 mod dispatch;
 mod embedded_runtime;

@@ -284,6 +284,12 @@ export type OrganizationUserSetupDeliveryClaim =
       expiresAt: string;
       setupTokenTransport: "fragment" | "query" | null;
       payloadDigest: string | null;
+      /**
+       * Random per-delivery key the setup link binds, so the link can't be
+       * computed from the ids the invitation API returns. Null for a delivery
+       * a release without the key already prepared.
+       */
+      setupTokenKey: string | null;
     };
 
 export async function claimOrganizationUserSetupDelivery(
@@ -414,7 +420,11 @@ function parseOrganizationUserSetupDeliveryClaim(
       candidate.setupTokenTransport !== "query") ||
     (candidate.payloadDigest !== null &&
       (typeof candidate.payloadDigest !== "string" ||
-        !/^[0-9a-f]{64}$/u.test(candidate.payloadDigest)))
+        !/^[0-9a-f]{64}$/u.test(candidate.payloadDigest))) ||
+    (candidate.setupTokenKey !== undefined &&
+      candidate.setupTokenKey !== null &&
+      (typeof candidate.setupTokenKey !== "string" ||
+        !/^[0-9a-f]{64}$/u.test(candidate.setupTokenKey)))
   ) {
     throw new Error("Organization user setup delivery claim returned an invalid result");
   }
@@ -433,6 +443,7 @@ function parseOrganizationUserSetupDeliveryClaim(
     expiresAt: candidate.expiresAt,
     setupTokenTransport: candidate.setupTokenTransport,
     payloadDigest: candidate.payloadDigest,
+    setupTokenKey: (candidate.setupTokenKey as string | null | undefined) ?? null,
   };
 }
 

@@ -1,10 +1,16 @@
 import {
   AvailableOpenGeniSlackBots,
+  buildOpenGeniSlackBotManifest,
+  OpenGeniSlackAppSetup,
   OpenGeniSlackBotOrganizationAccess,
   UpdateOpenGeniSlackBotOrganizationAccess,
 } from "@opengeni/contracts";
+import { slackAppManifestSetupOpen, slackAppMissingSettings } from "@opengeni/config";
 import {
+  hasPermission,
+  holdsOrganizationAdministration,
   isOpenGeniSlackBotConnection,
+  requireAccessContext,
   requireAccessGrant,
   type ApiRouteDeps,
 } from "@opengeni/core";
@@ -22,8 +28,56 @@ import { z } from "zod";
 import { authorizeOrganizationIntegrationAdministration } from "./organization-integration-policy";
 import { requestValidationError } from "../http/request-body";
 
+/** Slack's documented link into app creation with a prefilled manifest. */
+const SLACK_CREATE_APP_FROM_MANIFEST_URL = "https://api.slack.com/apps?new_app=1&manifest_json=";
+
 export function registerSlackBotAccessRoutes(app: Hono, deps: ApiRouteDeps): void {
   const base = "/v1/workspaces/:workspaceId/connections";
+  app.get(`${base}/slack-bot/app-setup`, async (context) => {
+    const grant = await requireAccessGrant(
+      context,
+      deps,
+      context.req.param("workspaceId"),
+      "connections:read",
+    );
+    context.header("cache-control", "private, no-store");
+    const closed = OpenGeniSlackAppSetup.parse({
+      open: false,
+      createUrl: null,
+      manifest: null,
+      missingSettings: [],
+    });
+    const settings = deps.settings;
+    // Only someone who could install the bot (capabilities:manage) and
+    // administers the organization sees how to create the deployment's app.
+    if (
+      !slackAppManifestSetupOpen(settings) ||
+      !hasPermission(grant.permissions, "capabilities:manage", grant.permissionMode) ||
+      !holdsOrganizationAdministration(await requireAccessContext(context, deps), grant.accountId)
+    )
+      return context.json(closed);
+    let manifest: ReturnType<typeof buildOpenGeniSlackBotManifest>;
+    try {
+      // Slack calls back over https only; an install without an https public
+      // address can't use a Slack app at all.
+      manifest = buildOpenGeniSlackBotManifest(settings.publicBaseUrl ?? "", {
+        accessMode: settings.slackAccessMode,
+        botDisplayName: settings.slackBotDisplayName,
+        slashCommand: settings.slackCommand,
+      });
+    } catch {
+      return context.json(closed);
+    }
+    const json = JSON.stringify(manifest);
+    return context.json(
+      OpenGeniSlackAppSetup.parse({
+        open: true,
+        createUrl: `${SLACK_CREATE_APP_FROM_MANIFEST_URL}${encodeURIComponent(json)}`,
+        manifest: JSON.stringify(manifest, null, 2),
+        missingSettings: slackAppMissingSettings(settings),
+      }),
+    );
+  });
   app.get(`${base}/:connectionId/slack-bot/organization-access`, async (context) => {
     const grant = await requireAccessGrant(
       context,

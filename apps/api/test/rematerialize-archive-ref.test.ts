@@ -23,6 +23,16 @@ import {
 import type { ObjectStorage } from "@opengeni/storage";
 import { establishApiSandboxSpawner } from "../src/sandbox/rematerialize";
 import { attachViewer, detachViewer } from "../src/sandbox/viewer";
+import { admitSandboxCreate } from "@opengeni/config";
+
+const TEST_SANDBOX_CREATE_ADMISSION = {
+  accountId: "test-account",
+  workspaceId: "test-workspace",
+  sandboxGroupId: "test-group",
+  leaseId: "test-lease",
+  leaseEpoch: 1,
+  bounded: false,
+};
 
 let shared: SharedTestDatabase | null = null;
 let admin: postgres.Sql | undefined;
@@ -135,6 +145,7 @@ async function setupColdArchiveLease(oldFailure?: "unrecoverable" | "degraded") 
   const seed = await establishSandboxSessionFromEnvelope(settings, null, {
     sessionId: groupId,
     recovery: "create-or-restore",
+    admission: admitSandboxCreate(TEST_SANDBOX_CREATE_ADMISSION),
     backendOverride: backend,
   });
   const backendId = seed.backendId;
@@ -198,7 +209,7 @@ async function setupColdArchiveLease(oldFailure?: "unrecoverable" | "degraded") 
     [accountId, workspaceId, groupId, JSON.stringify(envelope), backend, backendId],
   );
   const acquired = await acquireLease(db!, {
-    sandboxPlanLimits: "unbounded_test_fixture",
+    computePolicy: "unbounded_test_fixture",
     accountId,
     workspaceId,
     sandboxGroupId: groupId,
@@ -240,6 +251,7 @@ async function establishArchiveFixture(
     environment: {},
     expectedEpoch: fixture.acquired.lease.leaseEpoch,
     acquiredLease: fixture.acquired.lease,
+    createAdmission: fixture.acquired.createAdmission,
     fallbackEnvelope: null,
     dataPlaneUrl: null,
     objectStorage,
@@ -471,6 +483,7 @@ test("API cold spawner fulfils an audited empty-workspace decision without resto
   const seed = await establishSandboxSessionFromEnvelope(settings, null, {
     sessionId: session.id,
     recovery: "create-or-restore",
+    admission: admitSandboxCreate(TEST_SANDBOX_CREATE_ADMISSION),
     backendOverride: backend,
   });
   seeded.push(seed);
@@ -546,7 +559,7 @@ test("API cold spawner fulfils an audited empty-workspace decision without resto
   expect(decision).toMatchObject({ status: "authorized", lane: "fresh_workspace" });
 
   const acquired = await acquireLease(db!, {
-    sandboxPlanLimits: "unbounded_test_fixture",
+    computePolicy: "unbounded_test_fixture",
     accountId,
     workspaceId,
     sandboxGroupId: session.sandboxGroupId,
@@ -569,6 +582,7 @@ test("API cold spawner fulfils an audited empty-workspace decision without resto
     environment: {},
     expectedEpoch: acquired.lease.leaseEpoch,
     acquiredLease: acquired.lease,
+    createAdmission: acquired.createAdmission,
     fallbackEnvelope: {
       backendId: legacyBackendId,
       sessionState: {

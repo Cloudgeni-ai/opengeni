@@ -339,7 +339,9 @@ Canonical: `packages/events/src/index.ts`, `apps/api/src/http/sse.ts`,
 
 Settled one-shot and bounded interval schedules retire to `paused` when they
 cannot fire again. The existing 24-hour Temporal catch-up window and pending
-occurrences remain authoritative. Retirement atomically enqueues external
+occurrences remain authoritative; fires it replays after downtime merge into
+one catch-up run ([`scheduled-task-access.md`](scheduled-task-access.md),
+"Missed and repeated fires"). Retirement atomically enqueues external
 schedule reconciliation; its per-schedule lock rereads the latest saved task,
 so a concurrent future reschedule is preserved.
 
@@ -427,6 +429,11 @@ Replay: [notices/catalogs](run-lifecycle.md),
 shares prepared prefixes with both Responses compaction modes; Chat retains
 its transcript adapter. Both modes retain recent system-role input batches
 within existing budgets, preserving chronological accepted goal snapshots.
+Each live history and model of a session sends one stored system prompt and
+tool text set, its [prompt epoch](prompt-epochs.md) (`session_prompt_epochs`,
+applied in `packages/runtime/src/prompt-epoch.ts`); changes in between arrive
+as appended history items, and compaction or a model switch starts the next
+epoch.
 At a worker compaction boundary, the SDK finishes through model-step handover
 so queued tool events drain before the original compaction signal is raised.
 Tool outputs and receipts are published before compaction can retire their history.
@@ -633,10 +640,10 @@ at the database boundary, including SQL lifecycle writers. Nonterminal approval,
 recovery and capacity waits retain them; later turns use paired canonical history,
 not a terminal turn's control snapshots.
 
-The wake reaper repairs already-pending authentic terminal results for idle
-goalless parents through bounded identity-only discovery and scoped, fenced
-queue/wake registration. It never replays child work; see
-[durable inputs](durable-agent-inputs.md).
+One session-work reconciler repairs lost wakes for every session that has work
+by one definition (`sessionHasWork`), through bounded identity-only discovery
+and scoped, fenced wake registration. It never replays child work; see
+[run lifecycle](run-lifecycle.md).
 
 [Archived imports](../packages/core/src/application/archived-session-imports.ts)
 use server-only `@opengeni/sdk/session-history-import` for idempotent
@@ -1733,6 +1740,39 @@ chats retain that intent; an accepted occurrence retains its exact catalog.
 Ordinary `notify_user` notifications reach the calling turn's initiating human,
 not the destination chat's creator. A turn with no human has no default recipient.
 
+A schedule's notes to that person form one thread (`schedule:<task id>`,
+migrations 1954-1957): the thread is the posting turn's timed, manual or first
+run, or else the run the scheduler started the chat for, while no later run of
+the schedule exists. Event-triggered runs never thread; each event is its own
+alert. When a note from another run opens, it resolves the thread's open notes
+from earlier runs with `superseded_by_item_id` set, so one current note stays
+open, counts and alerts; a repeat keeps the snooze of the note it repeats
+unless it is time-sensitive. A note from an older run that lands after a newer
+run's note (overlapping runs) is listed under the newer note and alerts
+nothing, unless it is time-sensitive; a time-sensitive one that takes over
+keeps the newer run's place, so a run between the two can't bury it. A note
+from before 1957 is ordered by its chat's run. The replaced notes stay in their chats
+and the inbox lists the newest 20 on the current note as `thread.earlier`,
+with `thread.earlierCount` kept on the note. One run's own notes, connection
+cards, notes to other members and notes posted without a turn never supersede
+each other. A note that repeats the title and message of an unread note it
+replaced alerts no phone unless it is time-sensitive; any other carries the thread as its push
+collapse key and its place in the thread (`threadOrder`), so an iPhone keeps one
+notification per schedule, and on Android, where each alert keeps its own
+identifier so a dismissal names exactly one, the app clears a thread's older
+alerts on its next inbox read; a push for the thread still waiting to be sent or
+retried is dropped once a newer one for the same phone is queued (in the order
+they were queued under the thread lock, from a sequence), and only one of a
+thread's pushes to a phone is sent at a time (a send ends before its claim's
+lease does), so a late retry never replaces the current alert. Every inbox change hints only its recipient's open
+apps (`workspace.inbox.changed` on the workspace live stream, and again after a
+lost connection), and `GET /v1/inbox` returns `attention: {needsYou, updates}`
+over its items and notices; billing notices are not counted. The web rail, the
+desktop Dock and the phone derive their badges from the same `inboxAttention`
+rule and keep their meaning: the rail shows needs-you plus updates plus the
+active organization's unread billing notices, the phone needs-you plus
+updates, and the Dock needs-you only.
+
 Conversational schedules default to the signed calling session. Existing-session
 messages inherit the destination's execution settings at admission, while account
 choices retain the schedule's own captured authority. Separate-agent modes are
@@ -2786,6 +2826,18 @@ Where pasta fails that probe, or pasta or user namespaces are unavailable, it
 launches on the shared network and `browser_open` says so in one line. Managed
 sandbox VMs turn it off (`OPENGENI_BROWSERD_NETWORK_ISOLATION=off`).
 
+Stock pasta fails that probe, and most machines have none, so the Linux agent
+ships its own: a static build of a pinned passt release plus the patches in
+[`agent/vendor/pasta`](../agent/vendor/pasta/README.md), which forward each
+port only on the host's families, keep an idle instance at about 4 MB, and
+scan for host listeners with sock_diag rather than `/proc/net/tcp`.
+[`build-static-pasta.sh`](../scripts/build-static-pasta.sh) rebuilds it
+byte for byte. The agent embeds it with the interaction runtime for x86_64 and
+aarch64 Linux, writes it out beside browserd and passes it as
+`OPENGENI_BROWSERD_PASTA_BINARY`; browserd prefers it over a system pasta.
+The sandbox and desktop images don't carry it: a sandbox VM's network already
+belongs to its own browsers.
+
 Explicit managed Chromium working-directory recovery uses the internal
 [`working-runtime-journal.ts`](../packages/browserd/src/working-runtime-journal.ts)
 launch/suspension/retirement receipt. Exact directory, controller, token, placement and
@@ -3685,6 +3737,11 @@ Workspace-authorized `GET /v1/workspaces/:workspaceId/skills/search?q=...` uses 
 unauthenticated skills.sh adapter: no Vercel account, linking or key required.
 The undocumented upstream compatibility endpoint's failures remain visible and
 retryable, never empty results.
+A deployment that set `OPENGENI_PUBLIC_SKILL_SOURCES_ENABLED=false` never
+contacts skills.sh or GitHub for Skills: the gate is in the two source clients
+(`packages/core/src/domain/public-skill-sources.ts`), so the routes, Plugin
+Skill components, the agent Skill tools and `skills_sync` all refuse with the
+same reason. See [Outbound lookups](deployment.md#outbound-lookups).
 
 Embeds use `OpenGeniClient.searchPublicSkills`, `SkillDiscovery` from
 `@opengeni/react/connect`, and `@opengeni/react/connect.css`. Hosts supply queries

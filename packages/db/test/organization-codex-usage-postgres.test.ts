@@ -112,9 +112,110 @@ async function assertScrubbed(input: Awaited<ReturnType<typeof fixture>>) {
   expect(row).toEqual({ credential_encrypted: "", disconnected: true });
 }
 
+async function secondConnection(input: Awaited<ReturnType<typeof fixture>>) {
+  const credentialId = crypto.randomUUID();
+  const encrypted = encryptEnvironmentValue(
+    key,
+    JSON.stringify({
+      access_token: "synthetic-access-2",
+      refresh_token: "synthetic-refresh-2",
+      id_token: "synthetic-id",
+    }),
+  );
+  await shared!.admin`insert into subscription_connections (
+      id, account_id, provider, kind, credential_encrypted, credential_format, provider_account_id,
+      plan_type, ownership, scope_kind, status, allocator_enabled, allow_personal_workspaces, expires_at
+    ) values (${credentialId}, ${input.organizationId}, 'codex', 'subscription', ${encrypted}, 'v2',
+      ${crypto.randomUUID()}, 'pro', 'shared', 'workspaces', 'active', false, false,
+      ${new Date(Date.now() + 86_400_000).toISOString()})`;
+  return { ...input, credentialId };
+}
+
+/** Advisory locks and open transactions of the application role right now. */
+async function heldByApplication() {
+  const [row] = await shared!.admin`select
+      (select count(*)::int from pg_locks l join pg_stat_activity a on a.pid = l.pid
+        where l.locktype = 'advisory' and l.granted and a.usename <> current_user
+          and a.datname = current_database()) as locks,
+      (select count(*)::int from pg_stat_activity
+        where datname = current_database() and usename <> current_user
+          and state like 'idle in transaction%') as open_transactions`;
+  return { locks: Number(row!.locks), openTransactions: Number(row!.open_transactions) };
+}
+
+describe("organization core usage holds nothing across the provider request", () => {
+  test.skipIf(!real)("no lock or open transaction while the GET and its body run", async () => {
+    const input = await fixture("core");
+    const started = deferred<void>();
+    let body!: ReadableStreamDefaultController<Uint8Array>;
+    const fetch = joined(
+      mock(async () => {
+        started.resolve();
+        return new Response(
+          new ReadableStream<Uint8Array>({
+            start(controller) {
+              body = controller;
+            },
+          }),
+        );
+      }),
+    );
+    const reading = fetchOrganizationCodexUsageForAccount(client!.db, settings, input, fetch);
+    try {
+      await started.promise;
+      expect(await heldByApplication()).toEqual({ locks: 0, openTransactions: 0 });
+      body.enqueue(new TextEncoder().encode('{"plan_type":"pro"}'));
+      await Bun.sleep(20);
+      expect(await heldByApplication()).toEqual({ locks: 0, openTransactions: 0 });
+      body.close();
+      expect((await reading).status).toBe("no-data");
+    } finally {
+      try {
+        body.close();
+      } catch {}
+      await Promise.allSettled([reading]);
+    }
+  });
+
+  test.skipIf(!real)(
+    "reads of two accounts of one organization never wait for each other",
+    async () => {
+      const first = await fixture("core");
+      const second = await secondConnection(first);
+      const started = deferred<void>();
+      const release = deferred<void>();
+      const slow = joined(
+        mock(async () => {
+          started.resolve();
+          await release.promise;
+          return new Response("{}");
+        }),
+      );
+      const slowReading = fetchOrganizationCodexUsageForAccount(client!.db, settings, first, slow);
+      try {
+        await started.promise;
+        const began = performance.now();
+        const fast = provider();
+        const result = await Promise.race([
+          fetchOrganizationCodexUsageForAccount(client!.db, settings, second, fast),
+          Bun.sleep(3_000).then(() => null),
+        ]);
+        expect(result?.status).toBe("ok");
+        expect(performance.now() - began).toBeLessThan(1_500);
+        expect(fast).toHaveBeenCalledTimes(1);
+      } finally {
+        release.resolve();
+        await Promise.allSettled([slowReading]);
+      }
+      expect((await slowReading).status).toBe("no-data");
+    },
+    15_000,
+  );
+});
+
 describe("organization core usage versus disconnect", () => {
   test.skipIf(!real)(
-    "usage wins: alias GET owns the canonical lock through its full body",
+    "disconnect does not wait for an in-flight alias GET, which then files and returns nothing",
     async () => {
       const input = await fixture("core");
       const alias = await aliasFor(input);
@@ -133,27 +234,26 @@ describe("organization core usage versus disconnect", () => {
         }),
       );
       const reading = fetchOrganizationCodexUsageForAccount(client!.db, settings, alias, fetch);
-      await started.promise;
-      let removed = false;
-      const removing = disconnect(input).then((result) => {
-        removed = true;
-        return result;
-      });
       try {
-        await waitForBlockedLock();
-        expect(removed).toBe(false);
-        body.enqueue(new TextEncoder().encode('{"plan_type":"pro"}'));
-        expect(removed).toBe(false);
-        body.close();
-        expect((await reading).status).toBe("no-data");
-        expect((await removing).outcome).toBe("removed");
+        await started.promise;
+        // The body is still open: the disconnect commits without waiting for it.
+        expect((await disconnect(input)).outcome).toBe("removed");
         await assertScrubbed(input);
+        body.enqueue(new TextEncoder().encode('{"plan_type":"pro"}'));
+        body.close();
+        const result = await reading;
+        expect(result.status).toBe("error");
+        expect(result.reason).toBe("needs_relogin");
         expect(fetch).toHaveBeenCalledTimes(1);
+        const [stored] = await shared!.admin`select count(*)::int as readings
+          from subscription_connection_quota where connection_id = ${input.credentialId}
+            and quota ? 'usageReading' and quota->'usageReading' <> 'null'::jsonb`;
+        expect(Number(stored!.readings)).toBe(0);
       } finally {
         try {
           body.close();
         } catch {}
-        await Promise.allSettled([reading, removing]);
+        await Promise.allSettled([reading]);
       }
     },
   );
@@ -196,7 +296,7 @@ describe("organization core usage versus disconnect", () => {
   );
 
   test.skipIf(!real)(
-    "deadline joins body cancellation and releases the lock for disconnect",
+    "deadline cancels the body and joins local teardown",
     async () => {
       const input = await fixture("core");
       const started = deferred<void>();
@@ -220,49 +320,39 @@ describe("organization core usage versus disconnect", () => {
       const began = Date.now();
       const reading = fetchOrganizationCodexUsageForAccount(client!.db, settings, input, fetch);
       await started.promise;
-      const removing = disconnect(input);
-      await waitForBlockedLock();
       expect((await reading).status).toBe("error");
       expect(cancelled).toBe(true);
       expect(joinedLocally).toBe(true);
-      expect((await removing).outcome).toBe("removed");
       expect(Date.now() - began).toBeLessThan(9_000);
       expect(fetch).toHaveBeenCalledTimes(1);
-      await assertScrubbed(input);
     },
     15_000,
   );
 
-  test.skipIf(!real)(
-    "disconnect queued during a 401 prevents refresh and a second GET",
-    async () => {
-      const input = await fixture("core");
-      let removing: ReturnType<typeof disconnect> | undefined;
-      const fetch = joined(
-        mock(async () => {
-          removing = disconnect(input);
-          await waitForBlockedLock();
-          return new Response(null, { status: 401 });
-        }),
-      );
-      const refresh = mock(async () => ({ accessToken: "must-not-refresh" }));
-      const result = await fetchOrganizationCodexUsageForAccount(
-        client!.db,
-        settings,
-        input,
-        fetch,
-        refresh,
-      );
-      expect(result.status).toBe("error");
-      expect((await removing)?.outcome).toBe("removed");
-      expect(fetch).toHaveBeenCalledTimes(1);
-      expect(refresh).not.toHaveBeenCalled();
-      await assertScrubbed(input);
-    },
-  );
+  test.skipIf(!real)("disconnect during a 401 prevents refresh and a second GET", async () => {
+    const input = await fixture("core");
+    const fetch = joined(
+      mock(async () => {
+        expect((await disconnect(input)).outcome).toBe("removed");
+        return new Response(null, { status: 401 });
+      }),
+    );
+    const refresh = mock(async () => ({ accessToken: "must-not-refresh" }));
+    const result = await fetchOrganizationCodexUsageForAccount(
+      client!.db,
+      settings,
+      input,
+      fetch,
+      refresh,
+    );
+    expect(result.status).toBe("error");
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(refresh).not.toHaveBeenCalled();
+    await assertScrubbed(input);
+  });
 
   test.skipIf(!real)(
-    "PostgreSQL releases an orphaned usage transaction even when the worker cannot run its timer",
+    "a worker stopped mid-request holds no transaction, so disconnect completes at once",
     async () => {
       const input = await fixture("core");
       const dispatched = deferred<void>();
@@ -327,11 +417,10 @@ describe("organization core usage versus disconnect", () => {
           }),
         ]);
         worker.kill("SIGSTOP");
+        expect(await heldByApplication()).toEqual({ locks: 0, openTransactions: 0 });
         const began = Date.now();
-        const removing = disconnect(input);
-        await waitForBlockedLock();
-        expect((await removing).outcome).toBe("removed");
-        expect(Date.now() - began).toBeLessThan(15_000);
+        expect((await disconnect(input)).outcome).toBe("removed");
+        expect(Date.now() - began).toBeLessThan(2_000);
         await assertScrubbed(input);
         worker.kill("SIGCONT");
         expect(await worker.exited).toBe(0);

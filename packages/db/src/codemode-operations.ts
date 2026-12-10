@@ -1,4 +1,4 @@
-import { lockTurnAttemptWriteFenceTx } from "./session-attempt-fence";
+import { lockTurnAttemptAdmissionFenceTx } from "./session-attempt-fence";
 import {
   AttemptToolCall,
   AttemptToolResult,
@@ -16,6 +16,15 @@ import { and, eq, sql } from "drizzle-orm";
 import { loadVerifiedAttemptToolCatalogTx } from "./attempt-tool-catalogs";
 import type { Database } from "./database";
 import { withRlsContext } from "./database";
+import {
+  fromPostgresLosslessJson,
+  fromPostgresLosslessText,
+  hasPostgresIncompatibleJsonStrings,
+  isPostgresSafeString,
+  LOSSLESS_CONTENT_CODEC_VERSION,
+  toPostgresLosslessJson,
+  toPostgresLosslessText,
+} from "./lossless-json";
 import { runIdempotentPersistenceTransaction } from "./persistence-errors";
 import * as schema from "./schema";
 
@@ -93,7 +102,13 @@ export type SubmitCodemodeOperationInput = {
 /**
  * Bind one caller-provided operation id to one exact catalog call. Duplicate
  * submission of identical bytes is free and returns the same row; repurposing
- * the id fails. Admission and insert share one turn lock.
+ * the id fails. Admission reads the turn and attempt under the shared
+ * admission fence, so it never queues behind other admissions on the session
+ * row. A new operation consumes the turn's active-operation budget, so its
+ * admission serializes per turn on the budget mutex, which it takes before any
+ * row lock: a submit waiting for the mutex holds no session, turn or attempt
+ * lock, and an event append of the session waits for at most the one
+ * admission that holds the mutex, never for the queue behind it.
  */
 export async function submitCodemodeOperation(
   db: Database,
@@ -123,7 +138,28 @@ export async function submitCodemodeOperation(
             hashtextextended(${`codemode-operation:${input.workspaceId}:${call.operationId}`}, 0)
           )
         `);
-            const fence = await lockTurnAttemptWriteFenceTx(tx as unknown as Database, input);
+            // A replay of an existing id consumes no budget: it takes the
+            // admission fence without the per-turn mutex. The operation lock
+            // above keeps the id's absence stable until this transaction ends.
+            const [known] = await tx
+              .select({ operationId: schema.sessionAttemptCodemodeCalls.operationId })
+              .from(schema.sessionAttemptCodemodeCalls)
+              .where(eq(schema.sessionAttemptCodemodeCalls.operationId, call.operationId))
+              .limit(1);
+            if (!known) {
+              // The per-turn budget mutex comes before every row lock. Taken
+              // after the shared admission fence, each submit queued on it kept
+              // the session, turn and attempt share-locked while it waited, so
+              // a burst of parallel calls held off the session's event appends
+              // (which lock those rows for update) until the whole queue had
+              // drained. It covers the count and insert below until commit.
+              await tx.execute(sql`
+          select pg_advisory_xact_lock(
+            hashtextextended(${`codemode-turn-budget:${input.workspaceId}:${input.turnId}`}, 0)
+          )
+        `);
+            }
+            const fence = await lockTurnAttemptAdmissionFenceTx(tx as unknown as Database, input);
             if (
               !fence.allowed ||
               fence.turn.accountId !== input.accountId ||
@@ -139,6 +175,11 @@ export async function submitCodemodeOperation(
             if (existing) {
               assertExistingRequest(existing, input, requestDigest);
               return { operation: mapCodemodeOperation(existing), created: false };
+            }
+            if (known) {
+              // Removed after the first read (its turn's cascade). Nothing to
+              // replay; the next attempt re-reads and takes the budget mutex.
+              throw new CodemodeOperationNotExecutableError();
             }
 
             const catalog = await loadVerifiedAttemptToolCatalogTx(tx, {
@@ -169,12 +210,14 @@ export async function submitCodemodeOperation(
               throw new CodemodeToolApprovalRequiredError();
             }
 
-            // The turn lock also serializes admission; completed receipts never consume this budget.
+            // Under the per-turn budget mutex taken above; completed receipts
+            // never consume the budget.
             const active = await tx
               .select({ operationId: schema.sessionAttemptCodemodeCalls.operationId })
               .from(schema.sessionAttemptCodemodeCalls)
               .where(
                 and(
+                  eq(schema.sessionAttemptCodemodeCalls.workspaceId, input.workspaceId),
                   eq(schema.sessionAttemptCodemodeCalls.turnId, input.turnId),
                   sql`${schema.sessionAttemptCodemodeCalls.state} in ('queued', 'running', 'waiting_for_approval')`,
                 ),
@@ -303,7 +346,7 @@ export async function claimCodemodeOperation(
         { accountId: input.accountId, workspaceId: input.workspaceId },
         async (scopedDb) =>
           await scopedDb.transaction(async (tx) => {
-            const fence = await lockTurnAttemptWriteFenceTx(tx as unknown as Database, input);
+            const fence = await lockTurnAttemptAdmissionFenceTx(tx as unknown as Database, input);
             if (
               !fence.allowed ||
               fence.turn.accountId !== input.accountId ||
@@ -413,7 +456,7 @@ export async function markCodemodeOperationExecutionStarted(
           (operation.executionAttemptId ?? operation.attemptId) !== input.attemptId
         )
           return false;
-        const fence = await lockTurnAttemptWriteFenceTx(tx as unknown as Database, {
+        const fence = await lockTurnAttemptAdmissionFenceTx(tx as unknown as Database, {
           workspaceId: input.workspaceId,
           sessionId: operation.sessionId,
           turnId: operation.turnId,
@@ -549,8 +592,11 @@ export async function cancelQueuedCodemodeOperationsForAttempt(
         .update(schema.sessionAttemptCodemodeCalls)
         .set({
           state: "cancelled",
-          errorCode: "attempt_ended",
-          errorMessage: boundedText(input.reason, 4_096),
+          ...encodeCodemodeOutcome({
+            result: null,
+            errorCode: "attempt_ended",
+            errorMessage: boundedText(input.reason, 4_096),
+          }),
           completedAt: now,
           updatedAt: now,
         })
@@ -574,20 +620,44 @@ type CodemodeCompletionAuthority = {
   claimId: string;
 };
 
+type CodemodeOutcome = {
+  result: AttemptToolResultValue | null;
+  errorCode: string | null;
+  errorMessage: string | null;
+};
+
+/** Keep all previously representable values literal for rolling readers. */
+function encodeCodemodeOutcome(outcome: CodemodeOutcome) {
+  const { result, errorCode, errorMessage } = outcome;
+  if (
+    !hasPostgresIncompatibleJsonStrings(result) &&
+    (errorCode === null || isPostgresSafeString(errorCode)) &&
+    (errorMessage === null || isPostgresSafeString(errorMessage))
+  ) {
+    return { ...outcome, outcomeCodecVersion: null };
+  }
+  return {
+    result: toPostgresLosslessJson(result) as AttemptToolResultValue | null,
+    errorCode: errorCode === null ? null : toPostgresLosslessText(errorCode),
+    errorMessage: errorMessage === null ? null : toPostgresLosslessText(errorMessage),
+    outcomeCodecVersion: LOSSLESS_CONTENT_CODEC_VERSION,
+  };
+}
+
 async function settleClaimedCodemodeOperationInTransaction(
   tx: Database,
   input: CodemodeCompletionAuthority,
-  settlement: {
-    state: "completed" | "failed" | "outcome_unknown";
-    result: AttemptToolResultValue | null;
-    errorCode: string | null;
-    errorMessage: string | null;
-  },
+  settlement: CodemodeOutcome & { state: "completed" | "failed" | "outcome_unknown" },
 ): Promise<boolean> {
   const now = new Date();
   const rows = await tx
     .update(schema.sessionAttemptCodemodeCalls)
-    .set({ ...settlement, completedAt: now, updatedAt: now })
+    .set({
+      state: settlement.state,
+      ...encodeCodemodeOutcome(settlement),
+      completedAt: now,
+      updatedAt: now,
+    })
     .where(
       and(
         eq(schema.sessionAttemptCodemodeCalls.operationId, input.operationId),
@@ -663,9 +733,15 @@ export function mapCodemodeOperation(
     state: row.state,
     ...(row.durableApproval ? { durableApproval: true } : {}),
     ...(row.approvalRequestId ? { approvalRequestId: row.approvalRequestId } : {}),
-    result: row.result,
-    errorCode: row.errorCode,
-    errorMessage: row.errorMessage,
+    result: fromPostgresLosslessJson(row.result, row.outcomeCodecVersion),
+    errorCode:
+      row.errorCode === null
+        ? null
+        : fromPostgresLosslessText(row.errorCode, row.outcomeCodecVersion),
+    errorMessage:
+      row.errorMessage === null
+        ? null
+        : fromPostgresLosslessText(row.errorMessage, row.outcomeCodecVersion),
     createdAt: row.createdAt.toISOString(),
     claimedAt: row.claimedAt?.toISOString() ?? null,
     executionStartedAt: row.executionStartedAt?.toISOString() ?? null,

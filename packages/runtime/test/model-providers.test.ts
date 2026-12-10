@@ -1692,7 +1692,7 @@ describe("buildModelInstance — chat vs responses Model selection per provider 
     });
     const { provider, model: configured } = resolveModelProvider(
       settings,
-      "openrouter/nvidia/nemotron-3-super-120b-a12b:free",
+      "openrouter/nvidia/nemotron-3-ultra-550b-a55b:free",
     );
     for (const effort of ["low", "medium"] as const) {
       let captured: Record<string, unknown> = {};

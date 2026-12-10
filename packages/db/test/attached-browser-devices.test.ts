@@ -50,6 +50,15 @@ afterAll(async () => {
   await shared?.release();
 });
 
+/** The machine is connected, as one reporting its Chrome profiles is: a
+ *  profile reaches agents only while its machine does. */
+async function connect(enrollmentId: string) {
+  await admin!`
+    update enrollments set connection_instance_id = 'connection-1',
+      connection_lease_expires_at = now() + interval '1 hour'
+    where id = ${enrollmentId}`;
+}
+
 async function fixture() {
   const suffix = crypto.randomUUID();
   const access = await bootstrapWorkspace(client.db, {
@@ -69,6 +78,7 @@ async function fixture() {
     os: "macos",
     arch: "arm64",
   });
+  await connect(enrollment.id);
   const session = await createSession(client.db, {
     accountId: grant.accountId,
     workspaceId: grant.workspaceId!,
@@ -562,7 +572,7 @@ describe("attached browser endpoint registry", () => {
     expect(initial.bridges).toHaveLength(1);
     expect(initial.bridges[0]).toMatchObject({
       enrollmentId: scope.enrollmentId,
-      state: "offline",
+      state: "online",
       bridgeGeneration: "bridge-1",
       inventoryRevision: 1,
       connectedProfileCount: 2,
@@ -833,6 +843,7 @@ describe("attached browser endpoint registry", () => {
       os: "macos",
       arch: "arm64",
     });
+    await connect(replacement.id);
     const reclaimed = await reconcileAttachedBrowserInventory(client.db, {
       accountId: scope.accountId,
       workspaceId: scope.workspaceId,

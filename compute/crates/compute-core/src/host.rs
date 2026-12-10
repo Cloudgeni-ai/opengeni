@@ -7,12 +7,13 @@ use std::collections::{BTreeSet, HashMap, VecDeque};
 use crate::ids::{BalloonRequest, CacheId, HoldId, LoanId, OpId, SandboxId, ShrinkRequest};
 use crate::level::{Level, Priority, State, Step};
 use crate::policy::{HostPolicy, PolicyError, SleepPolicy};
-use crate::sandbox::{Health, InFlight, QueueKey, Sandbox, Wake};
+use crate::sandbox::{InFlight, QueueKey, Sandbox, Wake};
 use crate::time::At;
 
 mod admission;
 mod disk;
 pub(crate) mod outgrowth;
+mod process;
 mod restart;
 mod spare;
 mod squeeze;
@@ -343,6 +344,13 @@ pub enum Input {
         /// Bytes it may still grow by.
         bytes: u64,
     },
+    /// The most `sandbox`'s disk may take of the local disk is now `bytes`,
+    /// in place of its size's `disk`: its disk was made longer where it is
+    /// (or, sent again with the earlier bound, the lengthening failed).
+    /// What it may still grow by changes by as much, at once, so an awake
+    /// VM books the longer disk before its guest is told of it. A disk the
+    /// host agent lengthens must fit first; see [`Host::disk_room_for`].
+    DiskBound { sandbox: SandboxId, bytes: u64 },
     /// Whether the sandbox's local copy may still be written by a wake
     /// from object storage, such as the memory image a pager fills while
     /// its guest runs: what such a wake books on local disk (its size's
@@ -977,20 +985,13 @@ impl Host {
                 self.balloon_failed(now, sandbox, request);
             }
             Input::BalloonSet { sandbox, request } => self.balloon_set(sandbox, request),
-            Input::Unsavable { sandbox } => {
-                if self
-                    .sandboxes
-                    .get(&sandbox)
-                    .is_some_and(|slot| slot.state.level.has_process())
-                {
-                    self.unsavable(sandbox, out);
-                }
-            }
+            Input::Unsavable { sandbox } => self.unsavable_if_running(sandbox, out),
             Input::Unsynced { sandbox } => self.unsynced(sandbox),
             Input::Memory { available } => self.memory_read(now, available),
             Input::Disk { available } => self.disk_read(available),
             Input::CpuBudget { millis } => self.set_cpu_budget(millis),
             Input::DiskGrowth { sandbox, bytes } => self.disk_growth(sandbox, bytes),
+            Input::DiskBound { sandbox, bytes } => self.disk_bound(sandbox, bytes),
             Input::Hydrating { sandbox, hydrating } => self.hydrating(sandbox, hydrating),
             Input::PausedForMemory { sandbox, bytes } => {
                 self.paused_for_memory(now, sandbox, bytes);
@@ -1123,66 +1124,6 @@ impl Host {
             flight.throttled = false;
             self.in_flight[flight.step.index()] -= 1;
         }
-    }
-
-    fn lost(&mut self, sandbox: SandboxId, out: &mut Vec<Action>) {
-        let Some(slot) = self.sandboxes.get_mut(&sandbox) else {
-            return;
-        };
-        if slot.in_flight.is_some() {
-            slot.process_lost = true;
-        } else if slot.state.level.has_process() {
-            let (state, lost) = slot.state.without_process();
-            slot.state = state;
-            slot.renew();
-            // Without its process it is as deep as a sleep asked of it may
-            // have wanted, as after a sleep step that got it there.
-            if !slot.wants_awake() && slot.state.level >= slot.requested {
-                slot.requested = Level::Running;
-            }
-            // A restart ends its programs on purpose.
-            if lost && slot.restart.is_none() {
-                out.push(Action::Notify {
-                    sandbox,
-                    notice: Notice::MemoryLost,
-                });
-            }
-            out.push(state_notice(sandbox, slot));
-        }
-        if let Some(restart) = &mut slot.restart {
-            restart.ending = false;
-        }
-        self.mark(sandbox);
-    }
-
-    /// Stops counting on a copy of `sandbox`'s VM process: a floor or a
-    /// request that only a saved copy could meet is given up, since its
-    /// process cannot end without losing its programs.
-    fn unsavable(&mut self, sandbox: SandboxId, out: &mut Vec<Action>) {
-        let Some(slot) = self.sandboxes.get_mut(&sandbox) else {
-            return;
-        };
-        match slot.health {
-            Health::Broken | Health::Unsavable => {}
-            Health::Sound => {
-                slot.health = Health::Unsavable;
-                out.push(Action::Notify {
-                    sandbox,
-                    notice: Notice::Unsavable,
-                });
-            }
-        }
-        if slot.cannot_save() {
-            if slot.floor >= Level::Saved {
-                self.pending_relief = self.pending_relief.saturating_sub(slot.floor_relief);
-                slot.floor = Level::Running;
-                slot.floor_relief = 0;
-            }
-            if slot.requested >= Level::Saved {
-                slot.requested = Level::Running;
-            }
-        }
-        self.mark(sandbox);
     }
 
     fn finish(

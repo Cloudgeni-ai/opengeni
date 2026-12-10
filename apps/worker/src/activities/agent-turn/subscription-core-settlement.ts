@@ -147,8 +147,8 @@ function causeHasCoreCode(error: unknown, code: string): boolean {
  * Failure settlement of a core turn's definitive refusal: the provider's
  * classification becomes a shared outcome, the refusal is recorded against
  * the leased connection, and the same turn re-places within the per-turn
- * bound (another account, or a durable wait). A graceful source disconnect
- * re-places without a refusal. Returns the settled result, or the typed
+ * bound (another account, or a durable wait). A graceful source disconnect,
+ * or a health quarantine met before dispatch, re-places without a refusal. Returns the settled result, or the typed
  * terminal failure when automatic re-placement was not possible (null: not
  * an account refusal, so the generic failure path settles the turn). The
  * caller runs this only when no request outcome is unknown and the lease
@@ -173,12 +173,17 @@ export async function settleCoreSubscriptionRefusal(
       (await binding
         .isSourceDisconnected(db, core.identity, core.connectionId)
         .catch(() => false)));
-  if (disconnected) {
+  // A health quarantine of the leased source (written by any turn's refusal)
+  // met at the pre-dispatch fence: this turn's authority is intact, so it
+  // re-places like its siblings, without a refusal of its own.
+  const quarantined =
+    !disconnected && causeHasCoreCode(error, "subscription_core_source_unavailable");
+  if (disconnected || quarantined) {
     await joinObservations();
     const settled = await failOverCoreSubscriptionTurn(
       deps,
       core,
-      "source_disconnected",
+      disconnected ? "source_disconnected" : "source_unavailable",
       binding.failover,
     );
     if (settled) return { result: settled, failure: null };
@@ -203,7 +208,7 @@ export async function settleCoreSubscriptionRefusal(
     }
   }
   const refusal =
-    disconnected || causeHasCoreCode(error, "subscription_core_access_lost")
+    disconnected || quarantined || causeHasCoreCode(error, "subscription_core_access_lost")
       ? "access_lost"
       : outcome?.kind === "unauthorized"
         ? "sign_in"

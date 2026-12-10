@@ -19,7 +19,11 @@ test("API and worker final images ship assembled runtime closures, never the sou
     expect(runtime).toContain("install -d -o bun -g bun -m 0755 /workspace");
   }
   expect(source).toContain("RUN bun artifact-runtime-doctor.js doctor --json");
-  expect(source).toContain("await import('/app/apps/api/src/reencrypt-managed-auth-tokens.ts')");
+  // Every bundled command is imported on the shipped base, so one that can't
+  // load fails the image build.
+  expect(source).toContain(
+    "RUN --mount=type=bind,source=scripts/check-image-commands.ts,target=/opt/opengeni-checks/check-image-commands.ts \\\n  bun /opt/opengeni-checks/check-image-commands.ts /app\n",
+  );
   expect(source).toContain("COPY --from=api-build --chown=root:root /app/artifact-runtime/");
 });
 
@@ -92,6 +96,7 @@ if (process.env.OPENGENI_VERIFY_SERVER_RUNTIME === "1") {
             if (!sharedMigrations.some(Boolean)) throw new Error('migration shared chunk not verified');
             await import('./packages/db/src/provision-roles.ts');
             await import('./packages/db/src/lifecycle-fact-backfill.ts');
+            await import('./packages/db/src/connection-oauth-client-backfill.ts');
             await import('./packages/db/src/session-content-compaction.ts');
             const catalog = await import('./scripts/import-integrations-catalog.ts');
             if (typeof catalog.normalizeCatalogSnapshot !== 'function') throw new Error('missing catalog importer');
@@ -109,10 +114,17 @@ if (process.env.OPENGENI_VERIFY_SERVER_RUNTIME === "1") {
             if (upsertHelp.exitCode !== 0 || !upsertHelp.stdout.toString().includes('--expected-version')) throw new Error('model catalog upsert usage failed: '+upsertHelp.stderr.toString());
             const upsertMisuse = Bun.spawnSync([process.execPath, '--no-env-file', 'run', 'model-catalog:upsert'], { env: { PATH: process.env.PATH } });
             if (upsertMisuse.exitCode !== 1 || !upsertMisuse.stderr.toString().includes('Usage:')) throw new Error('model catalog upsert must reject missing arguments');
-            for (const command of ['inventory-tenancy','check-tenancy-parity','backfill-session-ownership','backfill-organization-memberships','backfill-connection-authority','verify-resource-classification','sweep-organization-retention']) {
+            for (const command of ['inventory-tenancy','check-tenancy-parity','backfill-session-ownership','backfill-organization-memberships','backfill-connection-authority','verify-resource-classification']) {
               await import('./scripts/'+command+'.ts');
               const manifest=JSON.parse(readFileSync('./package.json','utf8'));
               if (!manifest.scripts['db:'+command]) throw new Error('missing operator command '+command);
+            }
+            if (!rootManifest.scripts['db:sweep-organization-retention']?.includes('apps/api/src/sweep-organization-retention.ts')) throw new Error('missing retention sweep command');
+            // The image build's check: every listed command loads without running.
+            const commandEntries = JSON.parse(readFileSync('./command-entries.json','utf8'));
+            if (!commandEntries.some(({path})=>path==='apps/api/src/sweep-organization-retention.ts')) throw new Error('retention sweep not checked');
+            for (const {command,path} of commandEntries) {
+              await import('./'+path).catch((error)=>{ throw new Error(command+' does not load: '+error); });
             }
             const admission = Bun.spawnSync([process.execPath, '--no-env-file', 'scripts/admission-settings.ts'], {
               env: { PATH: process.env.PATH, OPENGENI_DEPLOYMENT_REVISION: 'runtime-smoke', OPENGENI_ALLOWED_USER_EMAILS: 'a@example.com' },

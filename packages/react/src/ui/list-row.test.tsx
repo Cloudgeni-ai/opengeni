@@ -7,6 +7,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { ListRow, RowList, type RowListSort } from "./list-row";
 import { LogoTile } from "./logo-tile";
 import { RelativeTime } from "./relative-time";
+import { SectionVariantProvider } from "./section-variant";
 
 beforeAll(() => {
   GlobalRegistrator.register();
@@ -255,6 +256,44 @@ describe("ListRow", () => {
       return html.match(/data-size="(\w+)"/)?.[1];
     });
     expect(sizes).toEqual(["lg", "md", "sm"]);
+  });
+
+  test("every list sits on the page without a box, in settings and catalogs alike", () => {
+    const frames = [
+      renderToStaticMarkup(
+        <SectionVariantProvider variant="group">
+          <RowList label="Workspaces" flush>
+            <ListRow title="Platform team" />
+          </RowList>
+        </SectionVariantProvider>,
+      ),
+      renderToStaticMarkup(
+        <RowList label="Agents" variant="catalog">
+          <ListRow title="Release helper" />
+        </RowList>,
+      ),
+      renderToStaticMarkup(
+        <RowList label="Automations" flush>
+          <ListRow title="Daily digest" />
+        </RowList>,
+      ),
+    ];
+    for (const html of frames) {
+      expect(html).not.toContain('data-frame="card"');
+      expect(html).not.toContain("border border-border");
+    }
+    // Flush lists line up the same way in settings and on app pages.
+    expect(frames[0]).toContain("-mx-3");
+    expect(frames[2]).toContain("-mx-3");
+  });
+
+  test("an embedder can still ask for a boxed list", () => {
+    const html = renderToStaticMarkup(
+      <RowList label="Agents" variant="catalog" card>
+        <ListRow title="Release helper" />
+      </RowList>,
+    );
+    expect(html).toContain('data-frame="card"');
   });
 });
 

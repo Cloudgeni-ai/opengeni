@@ -1,6 +1,13 @@
 import { compactModelPill } from "@opengeni/react/model-policy";
 import { useOpenGeniText } from "@opengeni/react/messages";
-import { NativeMenu, type MenuAction } from "@/native-menu";
+import { NativeMenu, type MenuAction, type MenuComponentRef } from "@/native-menu";
+import {
+  CALL_ACTION,
+  chatHeaderShowsReturnToCall,
+  chatHeaderTitleInset,
+  chatHeaderTitleStatus,
+  chatMenuCallActions,
+} from "@/chat-header";
 import { sessionDisplayTitle } from "@opengeni/react/session-list-model";
 import {
   ADMIN_ACCESS_DURATIONS,
@@ -11,6 +18,7 @@ import {
 import { useOpenGeniNativeSession, useUnavailableModelReplacement } from "@opengeni/react-native";
 import {
   ComposerPill,
+  fontStyle,
   Icon,
   ModelMark,
   ModelPickerSheet,
@@ -28,14 +36,23 @@ import {
   resolveOpenGeniLinkTarget,
   type OpenGeniLinkTarget,
 } from "@opengeni/sdk";
-import { desktopAppReturnUrl } from "@opengeni/contracts";
+import { desktopAppReturnUrl } from "@opengeni/contracts/desktop-app";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import type { InteractiveAnswerStore } from "@opengeni/react/interactive-answer-model";
 import * as Haptics from "expo-haptics";
 import * as SecureStore from "expo-secure-store";
 import * as WebBrowser from "expo-web-browser";
 import { Stack, router, useFocusEffect, useLocalSearchParams } from "expo-router";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import {
+  cloneElement,
+  isValidElement,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactElement,
+} from "react";
 import { Alert, Linking, Platform, Pressable, Share, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useAccount } from "@/account";
@@ -373,13 +390,11 @@ function LiveSession(props: {
     if (controller.initialHistoryReady)
       forgetPendingPrompt(props.client, props.workspaceId, props.sessionId);
   }, [controller.initialHistoryReady, props.client, props.workspaceId, props.sessionId]);
-  // A session the runtime could not start reads as stuck, never "Waiting on you".
-  const status = controller.displayStatus;
-  // Archiving stops (and so pauses) a chat's work: it reads as archived, not paused.
-  const paused = !controller.archived && controller.queue.effectiveControl?.state === "paused";
-  // Web header: the status badge beside the title (a paused workstream says so).
   const refreshSession = controller.session.refresh;
   const title = session ? sessionDisplayTitle(session) : "";
+  // A sub-agent chat says which chat it belongs to and leads back there, as
+  // the web header does; it may have been opened straight from search.
+  const parent = controller.lineage.lineage?.ancestors.at(-1) ?? null;
   // The agent's (or the chat's own) avatar beside the title, as on the web header.
   const identity = useNativeSessionIdentity(session, props.client);
   const agentCall = useAgentCall();
@@ -452,41 +467,51 @@ function LiveSession(props: {
       <AppThemeProvider>
         <SessionHeaderTitle
           title={title}
-          status={paused ? "queued" : status}
-          statusLabel={paused ? "Paused" : undefined}
+          // No run status in a chat header: the chat list, the conversation
+          // and the composer already show whether it's working.
+          status={chatHeaderTitleStatus()}
           fullAccess={fullAccessOn}
           avatar={identity.avatar}
           agentName={identity.agentName}
+          // One trailing button (the menu) leaves the title the room a back
+          // button takes; on a call the green call button joins it.
+          // react-native-screens re-lays out the bar when this width changes.
+          sideInset={chatHeaderTitleInset(onCall)}
         />
       </AppThemeProvider>
     ),
-    [fullAccessOn, identity, paused, status, title],
+    [fullAccessOn, identity, onCall, title],
   );
+  const chatMenu = useRef<MenuComponentRef>(null);
   const headerRight = useCallback(
     () =>
       session ? (
         <AppThemeProvider>
           <View style={{ flexDirection: "row", alignItems: "center", gap: 4 }}>
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={onCall ? "Return to call" : "Call this session"}
-              hitSlop={8}
-              onPress={() => {
-                void Haptics.selectionAsync();
-                agentCall.callSession(props.sessionId, workspaceId);
-              }}
-              style={({ pressed }) => ({
-                width: 36,
-                height: 36,
-                borderRadius: 18,
-                alignItems: "center",
-                justifyContent: "center",
-                opacity: pressed ? 0.6 : 1,
-                backgroundColor: onCall ? "#34C759" : "transparent",
-              })}
-            >
-              <Icon name="phone" size={20} color={onCall ? "#FFFFFF" : theme.colors.fg} />
-            </Pressable>
+            {/* The empty composer's call button starts a call; the header only
+                offers the way back while this chat is on one. */}
+            {chatHeaderShowsReturnToCall(onCall) ? (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Return to call"
+                hitSlop={8}
+                onPress={() => {
+                  void Haptics.selectionAsync();
+                  agentCall.callSession(props.sessionId, workspaceId);
+                }}
+                style={({ pressed }) => ({
+                  width: 36,
+                  height: 36,
+                  borderRadius: 18,
+                  alignItems: "center",
+                  justifyContent: "center",
+                  opacity: pressed ? 0.6 : 1,
+                  backgroundColor: "#34C759",
+                })}
+              >
+                <Icon name="phone" size={20} color="#FFFFFF" />
+              </Pressable>
+            ) : null}
             <SessionActionsButton
               session={session}
               client={props.client}
@@ -494,7 +519,12 @@ function LiveSession(props: {
               onActionFeedback={() => void Haptics.selectionAsync()}
               renderMenu={({ actions, trigger }) => (
                 <NativeMenu
+                  ref={chatMenu}
                   actions={[
+                    ...chatMenuCallActions(onCall).map((action) => ({
+                      ...action,
+                      image: action.image as MenuAction["image"],
+                    })),
                     ...(webBaseUrl
                       ? [
                           {
@@ -549,6 +579,11 @@ function LiveSession(props: {
                     })),
                   ]}
                   onPressAction={({ nativeEvent }) => {
+                    if (nativeEvent.event === CALL_ACTION) {
+                      void Haptics.selectionAsync();
+                      agentCall.callSession(props.sessionId, workspaceId);
+                      return;
+                    }
                     if (nativeEvent.event === OPEN_ON_WEB_ACTION) {
                       if (webBaseUrl)
                         openOnWeb(webBaseUrl, webPaths.session(workspaceId, props.sessionId));
@@ -609,7 +644,21 @@ function LiveSession(props: {
                     actions.find((action) => action.key === nativeEvent.event)?.onPress();
                   }}
                 >
-                  {trigger}
+                  {Platform.OS === "android" && isValidElement(trigger) ? (
+                    // Android's menu trigger takes touches but not keyboard focus, so
+                    // the button that takes focus also opens the menu.
+                    <Pressable
+                      accessibilityRole="button"
+                      accessibilityLabel={t("native.timeline.messages.chatActions")}
+                      onPress={() => chatMenu.current?.show()}
+                    >
+                      {cloneElement(trigger as ReactElement<{ accessible?: boolean }>, {
+                        accessible: false,
+                      })}
+                    </Pressable>
+                  ) : (
+                    trigger
+                  )}
                 </NativeMenu>
               )}
             />
@@ -628,8 +677,8 @@ function LiveSession(props: {
       refreshSession,
       repliesMute,
       session,
+      t,
       takesCalls,
-      theme.colors.fg,
       title,
       voiceCommand,
       webBaseUrl,
@@ -659,6 +708,7 @@ function LiveSession(props: {
       />
       <NativeSessionScreen
         controller={controller}
+        followOwnSend={false}
         pendingPrompt={pendingPrompt}
         focusSequence={props.focusSequence}
         client={props.client}
@@ -667,6 +717,14 @@ function LiveSession(props: {
         answerStore={answerStore}
         onCopy={(text) => void copyText(text)}
         onOpenSession={(sessionId) => router.push(`/session/${sessionId}`)}
+        topBar={
+          parent ? (
+            <ParentChatLink
+              title={sessionDisplayTitle(parent)}
+              onPress={() => router.push(appSessionPath(parent.id, workspaceId, null))}
+            />
+          ) : undefined
+        }
         bottomInset={insets.bottom}
         inChatConnect={inChatConnect}
         computeLabel={computeLabel}
@@ -728,5 +786,47 @@ function LiveSession(props: {
         />
       ) : null}
     </>
+  );
+}
+
+/** The chat a sub-agent chat belongs to, above its timeline: a tap opens it. */
+function ParentChatLink(props: { title: string; onPress: () => void }) {
+  const theme = useNativeTimelineTheme();
+  const c = theme.colors;
+  return (
+    <Pressable
+      accessibilityRole="link"
+      accessibilityLabel={`Back to ${props.title}`}
+      onPress={props.onPress}
+      hitSlop={{ top: 6, bottom: 6 }}
+      style={({ pressed }) => ({
+        flexDirection: "row",
+        alignItems: "center",
+        alignSelf: "flex-start",
+        gap: 4,
+        maxWidth: "100%",
+        marginHorizontal: 12,
+        marginTop: 4,
+        marginBottom: 2,
+        paddingHorizontal: 6,
+        paddingVertical: 4,
+        borderRadius: theme.radius.sm,
+        backgroundColor: pressed ? c.hover : "transparent",
+      })}
+    >
+      <Icon scaleWithText name="chevron-left" size={12} color={c["fg-muted"]} />
+      <Text
+        numberOfLines={1}
+        style={{
+          ...fontStyle(theme),
+          flexShrink: 1,
+          fontSize: 12,
+          lineHeight: 16,
+          color: c["fg-muted"],
+        }}
+      >
+        {props.title}
+      </Text>
+    </Pressable>
   );
 }

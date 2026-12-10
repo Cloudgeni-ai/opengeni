@@ -75,6 +75,8 @@ async function skillSaveFixture(
     /** Whether a verified person started the chat's turn (true by default). */
     person?: boolean;
     surface?: "site" | "web";
+    /** False where the deployment turned public Skill search and import off. */
+    publicSkillSources?: boolean;
   },
 ) {
   const suffix = crypto.randomUUID();
@@ -172,7 +174,11 @@ async function skillSaveFixture(
     attemptId,
     executionGeneration: claim.turn.executionGeneration,
   };
-  const settings = testSettings({ sandboxBackend: "none", mcpServers: [] });
+  const settings = testSettings({
+    sandboxBackend: "none",
+    mcpServers: [],
+    publicSkillSourcesEnabled: input.publicSkillSources !== false,
+  });
   const definitions = createWorkspaceSkillTools({
     db,
     settings,
@@ -205,6 +211,7 @@ async function skillSaveFixture(
     workspaceId,
     subjectId,
     actor,
+    definitions,
     skillSave,
     skillId,
     privateText,
@@ -500,5 +507,71 @@ describe("explicit workspace Skill destination from a chat that learns for its p
         reason: "Not available",
       }),
     ).rejects.toThrow("Skill scope is not available to this chat");
+  }, 120_000);
+});
+
+describe("public Skill sources turned off for the deployment", () => {
+  test("skill_install refuses a public source definitely, skill_search still finds installed Skills, and nothing is fetched", async () => {
+    if (!app || !shared) return;
+    const fixture = await skillSaveFixture(app.db, {
+      skillScope: "workspace",
+      learning: "workspace",
+      publicSkillSources: false,
+    });
+    const tool = (name: string) =>
+      fixture.definitions.find((definition) => definition.modelName === name)!;
+    const context = { operationId: crypto.randomUUID(), caller: { kind: "model" } } as never;
+    // The tools' transport is not `globalThis.fetch`, so this recorder only
+    // catches a stray one; the definite refusal below is thrown before the
+    // source client is reached.
+    const originalFetch = globalThis.fetch;
+    const requests: string[] = [];
+    globalThis.fetch = (async (input: Parameters<typeof fetch>[0]) => {
+      requests.push(String(input instanceof Request ? input.url : input));
+      return new Response("unexpected", { status: 500 });
+    }) as unknown as typeof fetch;
+    try {
+      for (const source of [
+        "https://skills.sh/acme/skills/release-operator",
+        "https://github.com/acme/skills/tree/main/release-operator",
+      ]) {
+        const refused = (await tool("skill_install").execute(
+          { operationId: crypto.randomUUID(), source, reason: "Release work" },
+          context,
+        )) as SkillSaveResult;
+        expect(refused.isError).toBe(true);
+        expect(refused.structuredContent.error).toMatchObject({
+          code: "public_skill_sources_off",
+          retryable: false,
+        });
+        expect(refused.content[0]!.text).toContain("Nothing was installed");
+        expect(refused.content[0]!.text).toContain("turned off on this deployment");
+      }
+      const found = (await tool("skill_search").execute({ query: "notes" }, context)) as {
+        isError: boolean;
+        structuredContent: {
+          workspace: Array<{ name: string }>;
+          public: unknown[];
+          partial: boolean;
+          errors: unknown[];
+          notice?: string;
+        };
+      };
+      expect(found.isError).toBe(false);
+      expect(found.structuredContent.workspace.map((entry) => entry.name)).toEqual(["notes"]);
+      expect(found.structuredContent.public).toEqual([]);
+      expect(found.structuredContent.partial).toBe(false);
+      expect(found.structuredContent.errors).toEqual([]);
+      expect(found.structuredContent.notice).toContain("turned off on this deployment");
+      // Installed-only search says nothing about public search.
+      const installed = (await tool("skill_search").execute(
+        { query: "notes", scope: "installed" },
+        context,
+      )) as { structuredContent: { notice?: string } };
+      expect(installed.structuredContent.notice).toBeUndefined();
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+    expect(requests).toEqual([]);
   }, 120_000);
 });

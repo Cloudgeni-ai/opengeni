@@ -74,7 +74,7 @@ export function deleteAccountSections(
                 id: `blocker-${blocker.organizationId}`,
                 title: blocker.name,
                 subtitle:
-                  "You're its only owner · Transfer ownership in its People settings on the web",
+                  "You're its only owner · Transfer ownership in its Members settings on the web",
               };
         }),
         {

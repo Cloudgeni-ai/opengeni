@@ -224,8 +224,9 @@ A JSON array of additional providers. The built-in stays. Each entry has one
 (`openai` default). Set `wireProfile: "azure-openai"` with `api: "responses"`
 for a second Azure resource (Azure computer-call normalization). Provider `id`
 matches `[A-Za-z0-9_-]+` and must not collide with the built-in (`openai` /
-`azure`) or another registry provider. List every model; a bare model `id`
-already on the built-in allowlist keeps the built-in route.
+`azure`) or another registry provider. List every model. A model `id` that is
+also on the built-in allowlist is a boot error (`declared by both`), so give
+registry models a prefixed `id` such as `gateway/model`.
 
 Operator-writable `kind`:
 
@@ -249,6 +250,95 @@ digests; credential-like names are refused. Model fields, billing derivation,
 and examples are in [Registry configuration](#registry-configuration). In
 database catalog mode the host JSON still owns transport and credentials; the
 singleton owns membership.
+
+#### LiteLLM or another private gateway
+
+A registry provider's `baseUrl` can be a private address: an in-cluster
+Service name, an RFC 1918 or loopback address, over `http` or `https`. The
+operator sets it, so the private-target rule does not apply to it. Neither
+`OPENGENI_MODEL_ENDPOINTS_ALLOW_PRIVATE_NETWORK_TARGETS` nor
+`OPENGENI_INTEGRATIONS_ALLOW_PRIVATE_NETWORK_TARGETS` is needed, and neither
+changes anything for a registry provider. Those settings decide whether a
+[custom endpoint connected in the console](#a-workspaces-own-openai-compatible-endpoint)
+may use `http` or a private address; with them off, the same gateway
+connected there is refused.
+
+For a LiteLLM proxy at `litellm.litellm.svc.cluster.local:4000` that serves
+the model names `gpt-4o` and `claude-sonnet`, set these on the API and both
+workers:
+
+```dotenv
+LITELLM_API_KEY="<a LiteLLM key>"
+OPENGENI_MODEL_PROVIDERS_JSON='[{"id":"litellm","label":"LiteLLM","api":"chat","baseUrl":"http://litellm.litellm.svc.cluster.local:4000/v1","apiKeyEnv":"LITELLM_API_KEY","models":[{"id":"litellm/gpt-4o","upstreamModelId":"gpt-4o","label":"GPT-4o (LiteLLM)","contextWindowTokens":128000},{"id":"litellm/claude-sonnet","upstreamModelId":"claude-sonnet","label":"Claude Sonnet (LiteLLM)","contextWindowTokens":200000}]}]'
+# Optional: offer only the gateway's models. No OpenAI key is needed for chat then.
+OPENGENI_OPENAI_MODEL=litellm/gpt-4o
+OPENGENI_OPENAI_ALLOWED_MODELS=litellm/gpt-4o,litellm/claude-sonnet
+```
+
+Knowledge indexing and tool search use a separate embedding model, which this
+provider entry does not cover. Without an OpenAI key, point it at the gateway
+too (LiteLLM serves `/embeddings`): set `OPENGENI_DOCUMENT_EMBEDDING_BASE_URL`
+to the gateway's `/v1` URL, `OPENGENI_DOCUMENT_EMBEDDING_API_KEY` to a gateway
+key, and `OPENGENI_DOCUMENT_EMBEDDING_MODEL` and
+`OPENGENI_DOCUMENT_EMBEDDING_DIMENSIONS` to an embedding model the gateway
+serves. Otherwise no embedder is available: Knowledge documents stay queued
+until one is configured, and tool search ranks by keywords only. To index
+Knowledge without an embedding endpoint, set
+`OPENGENI_DOCUMENT_EMBEDDING_PROVIDER=deterministic` instead. That local
+embedder makes no network calls and still indexes Knowledge, but it matches
+shared words rather than meaning, and tool search skips embedding-based ranking
+with it.
+
+With Helm, the JSON and the two model settings go under `config`, and
+`LITELLM_API_KEY` goes in the runtime Secret. When
+`networkPolicy.egress.enabled` is on, add an egress rule for the gateway.
+
+- `baseUrl` is the gateway's OpenAI-compatible root, normally ending in
+  `/v1`. The API and worker processes connect to it directly, with no address
+  check. Inside a container `localhost` is the container itself: the localhost
+  rerouting of console endpoints does not apply, so use the Service name or
+  the host's address.
+- `apiKeyEnv` names the environment variable that holds the gateway key. It
+  is sent as `Authorization: Bearer`. An unset variable is a boot error. A
+  gateway that takes no key is `"kind": "anonymous"` (then no `apiKeyEnv`,
+  `defaultHeaders` or `defaultQuery`), and no `Authorization` header is sent.
+- `api` is `chat` (the default, `POST {baseUrl}/chat/completions`) or
+  `responses` (`POST {baseUrl}/responses`, over HTTP: the Responses WebSocket
+  transport is used only for OpenAI and Azure OpenAI hosts). A turn's
+  requests are streamed. Use `chat` unless every model behind the gateway
+  supports Responses.
+- A model's `id` is what Opengeni lists and stores; `upstreamModelId` is the
+  name the gateway knows (LiteLLM's `model_name`), and defaults to `id`.
+  Opengeni does not read the gateway's `/models`.
+- `defaultHeaders` are added to every request (a team or tag header, for
+  example). `Authorization` cannot be set there.
+- A stalled response stream fails the model call after
+  `OPENGENI_MODEL_STREAM_IDLE_TIMEOUT_MS` without a byte (default five
+  minutes) or `OPENGENI_MODEL_STREAM_PROGRESS_TIMEOUT_MS` with only keepalives
+  (default ten). `streamIdleTimeoutMs` and `streamProgressTimeoutMs` on the
+  provider override them for that provider.
+- The model SDK retries a connection failure, `408`, `409`, `429` or `5xx`
+  up to `OPENGENI_OPENAI_MAX_RETRIES` times (default 5). Lower it if the
+  gateway already retries or falls back.
+- A registry model takes text input, calls function tools, and has no
+  reasoning levels or hosted web search unless it declares them
+  (`reasoningEffort`, `capabilities`).
+- With Stripe billing or managed usage limits, each gateway model needs a
+  price in `OPENGENI_MODEL_PRICING_JSON` (a boot error otherwise). Without
+  them nothing more is needed.
+- For an organization with [EU-only inference](eu-only-inference.md) on,
+  declare the gateway's `residency`; an undeclared route is refused.
+
+Covered by `packages/runtime/test/private-gateway-registry-provider.test.ts`
+(a stub gateway on a private address, both private-target settings off and
+on) and, on demand, `packages/runtime/test/litellm-gateway.e2e.ts` (a real
+LiteLLM container, `bun test ./packages/runtime/test/litellm-gateway.e2e.ts`
+with Docker running). The LiteLLM run covers a streamed answer and a whole
+streamed tool loop on both APIs, with LiteLLM forwarding to a stub
+OpenAI-compatible upstream, and LiteLLM's own mock responses. It does not
+cover a real model provider behind LiteLLM (LiteLLM's translation to
+Anthropic, Bedrock or Vertex), reasoning, images, or a gateway behind a
+private certificate authority.
 
 ### Customer OpenAI and Azure OpenAI keys
 
@@ -580,9 +670,32 @@ administrator sets its price with the price button on its row or
 with `{ expectedVersion, listPrice }`. Each model reports its `listPrice` and
 `listPriceKnown`.
 
-A base model's rate is the model's catalogue list rate. Azure's regional and
-data-zone deployments can cost more than that, so their estimate can be low;
-enter the deployment's own rate when that matters.
+A base model's rate is the model's catalogue list rate, which is Azure's
+Global Standard rate. An Azure deployment priced from a base model can also
+name its **deployment type** (`"azureDeployment"`: `global`, `data_zone_us`,
+`data_zone_eu` or `regional`, the Deployment type field in the price dialog),
+and is then priced at Azure's rate for that type: Data Zone Standard is +10%
+in the US data zone, and in the EU data zone +20% for the GPT-6 family (GPT-5.6
+and the embedding models: +10%), per `reviewedAzureDataZonePriceBps`,
+reviewed against the Azure Retail Prices API. A deployment that names no type
+is priced as Global Standard, the type Azure creates by default. Azure
+publishes no Regional Standard rate for these models, so a base-model price
+can't name `regional` (or a data zone without a reviewed rate); enter the
+deployment's own rate instead. Only Azure OpenAI models accept a deployment
+type.
+
+The same rule prices Azure usage everywhere else. A built-in model on an
+Azure OpenAI route, or a registry Azure model priced from a catalogue model,
+takes its deployment type from its residency declaration
+(`OPENGENI_BUILTIN_MODEL_RESIDENCY_JSON` or the provider's `residency`, see
+[EU-only inference](eu-only-inference.md)); with none it is priced as Global
+Standard. Credit debits, usage events, list-cost estimates, task limits,
+allowances and title pricing all use this served price. A route declared
+`azure_regional`, or a data zone without a reviewed rate, has no catalogue
+price: a credit-charging model there needs an explicit
+`OPENGENI_MODEL_PRICING_JSON` rate, and startup says so. Explicit operator
+and administrator rates are the deployment's own price and are never scaled.
+Usage already recorded keeps the cost it was recorded with.
 
 A workspace's own model key works the same way: a new OpenAI or Azure OpenAI
 key takes the base model the provider reports when it is connected (an
@@ -1373,7 +1486,7 @@ and [usage accounting](https://openrouter.ai/docs/cookbook/administration/usage-
 The reviewed code catalog currently ships one v1 starter:
 
 ```text
-openrouter/nvidia/nemotron-3-super-120b-a12b:free
+openrouter/nvidia/nemotron-3-ultra-550b-a55b:free
 ```
 
 On August 27, 2026, OpenRouter advertised that slug with a 262,144-token context
@@ -1384,6 +1497,14 @@ function calling and structured output runnable. On September 8, 2026, OpenRoute
 `GET /api/v1/models` explicitly advertised reasoning efforts `low` and `medium`,
 with `medium` as default. Both are runnable; the Chat Completions adapter sends
 the selected value as `reasoning_effort`. Higher levels are not exposed.
+
+On December 8, 2026, OpenRouter retired the free Nemotron 3 Super 120B
+(`nvidia/nemotron-3-super-120b-a12b:free` answers 404, pointing to the paid
+slug). The starter moved to its free successor,
+`nvidia/nemotron-3-ultra-550b-a55b:free`: live probes completed a forced
+function call, a strict JSON-schema response and `low` and `medium` reasoning.
+The old id stays an alias, so chats and settings that name it keep working.
+The context figures above are kept as the starter's limits.
 
 OpenRouter membership is curated and production never mirrors `GET /models`.
 The v1 database schema accepts reviewed `:free` slugs only; a key does not make
@@ -1640,7 +1761,7 @@ decision as the human picker. Its result is one text string in catalog order:
 
 ```text
 Current: gpt-6.2-astra
-- openrouter/nvidia/nemotron-3-super-120b-a12b:free | Nemotron 3 Super 120B | free | Good for bounded tool-driven work.
+- openrouter/nvidia/nemotron-3-ultra-550b-a55b:free | Nemotron 3 Ultra | free | Good for bounded tool-driven work.
 - gpt-6-sol | GPT-6 Sol | credits
 ```
 
@@ -2234,6 +2355,14 @@ catalog, but it is only the last resort for new work that names no model. The
 server resolves the default in `packages/core/src/default-session-model.ts`,
 first match wins:
 
+0. `agent`: when the work is with an agent that has its own model (a chat's
+   `agentId`, or an automation's `agentConfig.agentId`), that model with the
+   agent's reasoning level or the model's own default, while whoever the work
+   runs as can select it. Otherwise the steps below apply as for any other
+   work, and an agent's own reasoning level, when it has one, replaces the
+   level of whichever step matched (fitted to that model). See
+   [agents](agents.md#model). The workspace catalog's `defaultSelection` is
+   not about any agent and never reports this step.
 1. `workspace`: the saved workspace default (`settings.sessionDefaults`), while
    it is selectable in the workspace. Its saved reasoning is clamped to the
    highest effort the model supports today at or below it.

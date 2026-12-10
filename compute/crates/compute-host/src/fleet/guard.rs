@@ -31,6 +31,18 @@
 //! own service instead, and the service's stop hook kills the VMs
 //! ([`super::fence`], ADR 26).
 //!
+//! A machine going down (shutting down or restarting) stops the guard
+//! too, after the agent, and needs far longer than the watchdog's timeout
+//! to finish once it has: unmounting, the last kills and syncing. So a
+//! guard asked to stop as its machine goes down ([`Stop::ask`]) first
+//! stops the VMs, as before a suspend, feeding the watchdog while the
+//! lease is valid, and once they are frozen or gone lengthens the
+//! watchdog's timeout to [`GOING_DOWN_WITHIN`] as it ends: the machine
+//! then powers off or restarts as asked, and one that hangs on its way
+//! down is still reset, that much later. Before, the watchdog reset every
+//! machine its timeout after its guard ended, so a power-off became a
+//! restart.
+//!
 //! [`kept`]: super::kept
 
 use std::fs::File;
@@ -65,6 +77,11 @@ pub const STEP: Duration = Duration::from_millis(100);
 
 /// How often a guard whose watchdog systemd does not keep yet asks again.
 const KEEP_AGAIN: Duration = Duration::from_secs(1);
+
+/// How long a machine going down has to finish once its guard has ended
+/// before the watchdog resets it, as long as systemd gives its own
+/// (`RebootWatchdogSec=`), or as the device counts if less.
+pub const GOING_DOWN_WITHIN: Duration = Duration::from_secs(600);
 
 /// The stack of the thread that lists the store. The guard's memory is
 /// locked in ([`keep_resident`]), so the step that starts the thread
@@ -326,18 +343,68 @@ pub fn keep_resident() -> io::Result<()> {
         .map_err(io::Error::from)
 }
 
-/// Runs the guard until `stop` is set and it may stop, at a step that fed
-/// the watchdog (the lease was valid or the VMs had stopped), or until it
+/// What asks a guard to stop, and whether its machine is going down.
+#[derive(Debug, Default)]
+pub struct Stop {
+    asked: AtomicBool,
+    going_down: AtomicBool,
+}
+
+impl Stop {
+    /// Not asked yet.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Asks the guard to stop; `going_down`: as its machine shuts down or
+    /// restarts ([`machine_going_down`]).
+    pub fn ask(&self, going_down: bool) {
+        if going_down {
+            self.going_down.store(true, Ordering::SeqCst);
+        }
+        self.asked.store(true, Ordering::SeqCst);
+    }
+
+    fn asked(&self) -> bool {
+        self.asked.load(Ordering::SeqCst)
+    }
+
+    fn going_down(&self) -> bool {
+        self.going_down.load(Ordering::SeqCst)
+    }
+}
+
+/// Whether this machine is going down (shutting down or restarting), as
+/// systemd says (`systemctl is-system-running`). It waits for systemd, so
+/// the guard's binary asks before it asks the guard to stop, not the
+/// guard itself. One that cannot be asked is not.
+#[must_use]
+pub fn machine_going_down() -> bool {
+    kept::systemctl(&["is-system-running"])
+        .is_ok_and(|output| going_down(&String::from_utf8_lossy(&output.stdout)))
+}
+
+/// Whether systemd's state `state`, as `systemctl is-system-running`
+/// prints it, is a machine going down.
+fn going_down(state: &str) -> bool {
+    state.trim() == "stopping"
+}
+
+/// Runs the guard until `stop` asks it to and it may stop, at a step that
+/// fed the watchdog (the lease was valid or the VMs had stopped), or until it
 /// fails to feed the watchdog, which then reboots the machine; that is the
 /// point. Until it may stop it goes on as before, stopping the VMs, and if
-/// they never stop, the watchdog resets the machine.
+/// they never stop, the watchdog resets the machine. Asked as its machine
+/// goes down, it stops the VMs first, then lengthens the watchdog's
+/// timeout (see the module's documentation).
 ///
 /// It takes over the watchdog an earlier guard had systemd keep, armed;
 /// otherwise it opens it at its first step that may feed it, and has
 /// systemd keep it (see the module's documentation). It is ready once
 /// systemd keeps the watchdog and it has stepped; until then it guards all
 /// the same, asking systemd again every [`KEEP_AGAIN`].
-pub fn run_guard(config: &GuardConfig, stop: &AtomicBool) -> anyhow::Result<()> {
+pub fn run_guard(config: &GuardConfig, stop: &Stop) -> anyhow::Result<()> {
     if let Some(dir) = config.lock.parent() {
         std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
     }
@@ -384,6 +451,11 @@ pub fn run_guard(config: &GuardConfig, stop: &AtomicBool) -> anyhow::Result<()> 
     let socket = std::env::var("NOTIFY_SOCKET").ok();
     tracing::info!(cgroup = %config.cgroup.display(), "guard running");
     loop {
+        let asked = stop.asked();
+        // A shared machine's guard leaves the VMs to its stop hook, and
+        // its watchdog is its service's.
+        let going_down =
+            asked && stop.going_down() && !matches!(config.fence, Fence::Service { .. });
         let stepped = step_once(
             &guard,
             &cgroup,
@@ -391,7 +463,10 @@ pub fn run_guard(config: &GuardConfig, stop: &AtomicBool) -> anyhow::Result<()> 
             &mut last,
             &mut saying,
             &mut fencing,
-            stop.load(Ordering::Relaxed),
+            Asked {
+                stopping: asked,
+                going_down,
+            },
         );
         if stepped.feed {
             if watchdog.is_none()
@@ -425,25 +500,62 @@ pub fn run_guard(config: &GuardConfig, stop: &AtomicBool) -> anyhow::Result<()> 
             // holds the lock for a moment; then it is taken a step later.
             ready = try_hold_lock(&ready_lock(&config.lock))?;
         }
-        if stop.load(Ordering::Relaxed) {
+        if asked {
             // systemd keeps the watchdog open; one it does not keep is
             // closed now, which feeds it as this step just did. The lock
             // goes last, so the next guard opens the watchdog only once
             // this one has closed it. It stops only with the VMs as any
             // guard expects them ([`Guard::plan`]), which a step asked to
             // stop sees to.
-            if stepped.may_stop {
-                tracing::info!("guard stopping");
+            if ends(stepped, going_down, &mut waiting) {
+                if going_down {
+                    lengthen_going_down(watchdog.as_mut(), &config.fence);
+                }
                 return Ok(());
-            }
-            if !waiting {
-                tracing::warn!(
-                    "asked to stop with the lease run out and VMs running: leaving them as any guard expects them first"
-                );
-                waiting = true;
             }
         }
         std::thread::sleep(STEP);
+    }
+}
+
+/// Whether a guard asked to stop ends after the step that came to
+/// `stepped`: at a step that may feed the watchdog, and, as its machine
+/// goes down, only once no VM can run past the lease, since the watchdog
+/// that would stop them is lengthened next. Until then it says once
+/// (`waiting`) why it goes on.
+fn ends(stepped: Stepped, going_down: bool, waiting: &mut bool) -> bool {
+    if stepped.may_stop && (!going_down || stepped.vms_stopped) {
+        tracing::info!("guard stopping");
+        return true;
+    }
+    if !std::mem::replace(waiting, true) {
+        if going_down {
+            tracing::info!("the machine is going down: stopping the VMs before the guard ends");
+        } else {
+            tracing::warn!(
+                "asked to stop with the lease run out and VMs running: leaving them as any guard expects them first"
+            );
+        }
+    }
+    false
+}
+
+/// Lengthens the watchdog's timeout to [`GOING_DOWN_WITHIN`] as the guard
+/// of a machine going down ends, the VMs stopped: the watchdog has nothing
+/// left to stop, only a machine that hangs on its way down to reset.
+fn lengthen_going_down(watchdog: Option<&mut Watchdog>, fence: &Fence) {
+    let (Some(watchdog), Fence::Machine { device, .. }) = (watchdog, fence) else {
+        return;
+    };
+    match watchdog.lengthen(device, GOING_DOWN_WITHIN) {
+        Ok(took) => tracing::info!(
+            within_s = took.as_secs(),
+            "the machine is going down: the VMs are stopped, and the watchdog resets it only if it is still up by then"
+        ),
+        Err(error) => tracing::error!(
+            %error,
+            "the machine is going down, but its watchdog's timeout could not be lengthened: it resets the machine before it is down"
+        ),
     }
 }
 
@@ -608,6 +720,18 @@ struct Stepped {
     feed: bool,
     /// Stop, if asked to.
     may_stop: bool,
+    /// No VM runs but those that are their sandbox's only copy, which no
+    /// other host is ever given: every other one is frozen or gone.
+    vms_stopped: bool,
+}
+
+/// What a step is asked.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Asked {
+    /// The guard is asked to stop.
+    stopping: bool,
+    /// As its machine goes down: the VMs stop first, as before a suspend.
+    going_down: bool,
 }
 
 /// What the guard last did, so it says so once when that changes.
@@ -666,8 +790,8 @@ fn name_of(group: &Cgroup) -> String {
 }
 
 /// One step: acts on the kernel, says the freeze count, and returns
-/// whether to feed the watchdog and whether the guard may stop;
-/// `stopping`: it is asked to.
+/// whether to feed the watchdog and whether the guard may stop, as it is
+/// `asked`.
 fn step_once(
     guard: &Guard,
     cgroup: &Cgroup,
@@ -675,11 +799,12 @@ fn step_once(
     last: &mut Acted,
     saying: &mut Saying,
     fencing: &mut Fencing,
-    stopping: bool,
+    asked: Asked,
 ) -> Stepped {
     // A file it cannot read holds no lease it can trust.
     let deadline = LeaseFile::read(&config.lease_file).map_or(At::ZERO, LeaseFile::deadline);
-    let suspending = config.suspending.exists();
+    // A machine going down stops its VMs as one about to suspend does.
+    let suspending = asked.going_down || config.suspending.exists();
     let (observed, known) = match cgroup.freezer() {
         Ok(state) => (
             Observed {
@@ -708,7 +833,7 @@ fn step_once(
         deadline,
         observed,
         apart.as_ref().map(|(_, groups, _)| groups.as_slice()),
-        stopping,
+        asked.stopping,
     );
     let stops = |action: &Option<GuardAction>| {
         matches!(action, Some(GuardAction::Freeze | GuardAction::Kill))
@@ -776,6 +901,14 @@ fn step_once(
     Stepped {
         feed: plan.feed,
         may_stop: plan.may_stop,
+        vms_stopped: known
+            && (observed.stopped()
+                || apart.as_ref().is_some_and(|(_, groups, unknown)| {
+                    !*unknown
+                        && groups
+                            .iter()
+                            .all(|group| group.only_copy || group.stopped())
+                })),
     }
 }
 

@@ -56,6 +56,7 @@ import {
 import {
   type LatencyMode,
   type ModelContextContributionSummary,
+  type ModelContextUsageSummary,
   type SessionEvent,
 } from "@opengeni/contracts";
 import { safeErrorDiagnostic } from "./errors";
@@ -74,6 +75,9 @@ import {
   type ModelUsageSettlementInput,
 } from "@opengeni/core";
 import { TurnAttemptFencedError } from "../turn-attempt-fenced";
+
+/** A request's context summary before its response reports the input tokens. */
+export type ModelCallContextSummaryDraft = Omit<ModelContextUsageSummary, "inputTokens">;
 
 export function modelUsageSourceKey(input: {
   responseId?: string | null | undefined;
@@ -368,6 +372,11 @@ export async function processModelResponseTerminalEvent(input: {
     persist: (history: SessionEventMutation<"event">) => Promise<boolean>,
   ) => Promise<unknown>;
   contextContributions?: readonly ModelContextContributionSummary[] | null;
+  /**
+   * Content-free summary of the request this response completes, recorded
+   * with its provider-reported input tokens; read once per claimed response.
+   */
+  contextSummary?: () => ModelCallContextSummaryDraft | null;
   /** Timing of the call this terminal response completes; read once per claimed response. */
   responseTiming?: () => ModelCallTiming | null;
   /** Wire fingerprint of the request this response completes; read once per claimed response. */
@@ -442,6 +451,7 @@ export async function processModelResponseTerminalEvent(input: {
   };
   const timing = input.responseTiming?.() ?? null;
   const promptCacheRequest = input.promptCacheRequest?.() ?? null;
+  const contextSummaryDraft = input.contextSummary?.() ?? null;
 
   const responseUsage = terminal.usage;
 
@@ -458,6 +468,11 @@ export async function processModelResponseTerminalEvent(input: {
   const finalInputTokens = finalRequest?.inputTokens ?? normalizedUsage.telemetry.inputTokens;
   const lastInputTokens =
     finalInputTokens !== null && finalInputTokens > 0 ? finalInputTokens : null;
+  // Paired with the count that becomes the chat's latest input tokens.
+  const contextSummary: ModelContextUsageSummary | null =
+    contextSummaryDraft && lastInputTokens !== null
+      ? { ...contextSummaryDraft, inputTokens: lastInputTokens }
+      : null;
   let signalsCommitted = false;
   // Response metering is serial; these split `response_usage` so the slow
   // part (lease, billing, cache observation or checkpoint) is visible.
@@ -545,6 +560,7 @@ export async function processModelResponseTerminalEvent(input: {
               ...(input.contextContributions !== undefined
                 ? { contextContributions: input.contextContributions }
                 : {}),
+              contextSummary,
               promptCache: cacheObservation,
               processingResidency: input.processingResidency,
             })
@@ -1607,6 +1623,8 @@ export async function recordAuthoritativeModelCallFact(input: {
   /** The shared-core subscription connection that served the call, if any. */
   subscriptionConnectionId?: string | null;
   contextContributions?: readonly ModelContextContributionSummary[] | null;
+  /** Content-free summary of the call's request, paired with its input tokens. */
+  contextSummary?: ModelContextUsageSummary | null;
   timing?: ModelCallTiming | null;
   /** Prompt-cache observation; the fact write classifies a warm miss from it. */
   promptCache?: PromptCacheObservation | null;
@@ -1643,6 +1661,7 @@ export async function recordAuthoritativeModelCallFact(input: {
       ...(input.contextContributions !== undefined
         ? { contextContributions: input.contextContributions }
         : {}),
+      contextSummary: input.contextSummary ?? null,
       promptCache: input.promptCache ?? null,
       processingResidency: input.processingResidency,
     });

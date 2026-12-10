@@ -39,11 +39,12 @@ cp terraform.tfvars.example terraform.tfvars   # fill it in
 terraform init
 terraform apply
 terraform output url                           # about 10 minutes later
-eval "$(terraform output -raw access_key_command)"   # the access key
+eval "$(terraform output -raw setup_code_command)"   # the setup code
 ```
 
-The web app asks for the access key once; API clients send it as
-`x-opengeni-access-key`. Each machine's sync logs to
+Open the url, choose Create account with `admin_email` and a password, and
+enter the setup code. The code is asked for only while no account exists.
+Each machine's sync logs to
 `/var/log/opengeni-sync.log`, the stack's install to
 `/var/log/opengeni-stack-init.log`, each host to
 `/var/log/compute-host-init.log`; `/var/log/opengeni-init.times` has the
@@ -108,9 +109,27 @@ endpoint is off. No AWS keys are stored.
   The stack role may then `sts:AssumeRole` exactly those, and the workspace
   AWS IAM role setting is turned on. Each role's trust policy must allow
   `terraform output stack_role_arn` with the workspace's external ID; a
-  workspace admin then sets the role ARN for the workspace. This needs an
-  Opengeni release with workspace AWS IAM roles (#8572); the commit in
-  `terraform.tfvars.example` predates it.
+  workspace admin then sets the role ARN for the workspace.
+- **AWS services over private endpoints:** sandboxes reach the internet
+  through the host, but never private ranges, so a VPC interface endpoint
+  (private DNS) is closed to them until listed in `host_args`:
+  `--reach sts.<region>.amazonaws.com:443`, one per service name. Each
+  host resolves the names with the VPC's resolver when its agent starts,
+  and sandboxes' DNS answers them with the endpoint's addresses. An S3
+  gateway endpoint needs no entry: it routes public S3 addresses.
+  Tested with STS, Secrets Manager and an S3 interface endpoint, and an
+  agent assuming a read-only role through the workspace's AWS role.
+- **No internet for sandboxes:** limit the hosts' security group egress
+  to the VPC, the S3 prefix list, compute-control's hosts endpoint and
+  Opengeni's public URL (or a NAT-less VPC with routes to just those),
+  and add `--dns <VPC base + 2>` to `host_args` so sandboxes resolve
+  names through the VPC's resolver. Agent turns, the private endpoints,
+  S3 and Opengeni's URL then work, and everything else is closed. The
+  resolver answers any name, so DNS itself stays a way out.
+  Tighten egress only after the hosts are installed: installing a host or
+  a new bundle downloads Firecracker from github.com, guest artifacts from
+  a us-east-1 bucket, the base image from docker.io and packages through
+  apt and snap. Open egress again for new hosts and bundle upgrades.
 
 ## Control plane on EKS, sandbox hosts from this module
 
@@ -133,11 +152,12 @@ No stack machine, model or Opengeni image is created then; `host_bundle` and
    address, which compute-control dials on 7443 from `dial_cidrs`.
 2. Set `computeControl.archive` to `terraform output archive` and give
    compute-control's IRSA or Pod Identity role `terraform output
-   control_archive_policy`. Set the bucket's region for it, too:
+   control_archive_policy` (with `terraform/aws`, as
+   `compute_control.policies.archive`). Set the bucket's region for it, too:
    `computeControl.extraEnv: [{name: AWS_REGION, value: <region>}]`.
 3. Admit the hosts' addresses (`terraform output host_public_ips`) at
    Opengeni's ingress: sandboxes and the agent link reach Opengeni's public
-   names from them. Keep Opengeni's own sign-in or access key on: anything
+   names from them. Keep Opengeni's own sign-in on: anything
    in a sandbox comes from these addresses.
 4. Issue each host's first certificate from the hosts' authority
    (`ca.crt` and `ca.key` in compute-control's `hostsTls` secret, in a
@@ -161,14 +181,36 @@ No stack machine, model or Opengeni image is created then; `host_bundle` and
 
 Hosts then reach compute-control over the internet (mutual TLS); placing them
 in the cluster's VPC instead is not supported by this module yet.
+[`../aws/README.md`](../aws/README.md#opengeni-with-sandbox-hosts-on-eks)
+has the apply order, identities and EKS notes as tested.
 
 ## Limits
 
-- One access key: whoever has the key is the one built-in person.
-  `allowed_cidrs` limits who reaches the URL at all; per-person sign-in
-  needs further configuration (email delivery, sign-in providers). To
-  rotate the key, put a new value in its secret; within 5 minutes the
-  machine applies it and restarts the app.
+- Sign-in: only `admin_email` can sign up with email and a password,
+  because the stack sends no email, so nothing would prove a colleague owns
+  the address they sign up with (`docs/self-hosting.md#email`); this module
+  does not set up email yet. To let colleagues in, set `microsoft_sign_in`
+  (register the redirect URI in its description) and your company's domain
+  in `allowed_email_domains`: Microsoft proves they own the address, and
+  `only_microsoft_sign_up` makes Microsoft the only way to create an
+  account. Both need an `opengeni_ref` and images from main after they
+  landed. `allowed_cidrs` limits who reaches the URL at all. To change
+  the setup code before the first account exists, put a new value (16 or
+  more letters, digits or symbols, no spaces) in its secret; within 5
+  minutes the machine applies it. A value the app would refuse is replaced
+  by the current code. Installs made with the earlier access key start
+  again with no accounts after this upgrade, and their chats are not
+  carried over.
+- GitHub: the stack answers only `allowed_cidrs`, so GitHub can't deliver a
+  GitHub App's webhooks to it. Repositories still connect and agents still
+  work on them; events such as new pull requests don't reach Opengeni. Run
+  the commands **Create app** shows on the stack machine, after `sudo -i`.
+  **Create app** needs an `opengeni_ref` and images from main after it
+  landed; with the pinned build in `terraform.tfvars.example`, create the
+  GitHub App by hand (`docs/self-hosting.md#github-on-a-self-hosted-install`).
+- Slack: the bot needs Slack to reach `/v1/integrations/slack/*`, which the
+  stack answers only for `allowed_cidrs`, so the Slack bot doesn't work here
+  and the stack doesn't offer **Create Slack app**.
 - Hosts are fixed instances; compute-control can grow only a GCP managed
   instance group today, so add hosts by raising `host_count`.
 - The stack is one machine: no failover, and its disk holds Postgres,

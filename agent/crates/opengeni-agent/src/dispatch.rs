@@ -569,7 +569,7 @@ fn op_stream_unsupported(request_id: String) -> ControlResponse {
 }
 
 /// A `ERROR_CODE_PROTOCOL` error response for a malformed/misused request.
-fn protocol_error(request_id: String, message: &str) -> ControlResponse {
+pub(crate) fn protocol_error(request_id: String, message: &str) -> ControlResponse {
     ControlResponse {
         request_id,
         error: Some(AgentError {

@@ -64,8 +64,28 @@ config:
   # Keep none for API/object-storage smoke tests. Modal is supported with Azure
   # Blob by materializing attached file resources into the sandbox before the
   # agent starts.
+  #
+  # This file sets the backend because the chart default is modal, a hosted
+  # provider outside this cluster. none runs no sandbox; opensandbox keeps
+  # sandboxes in the cluster (docs/deployment.md, "Optional OpenSandbox
+  # Kubernetes provider"). desktop.imageRef is only ever passed to Modal, so it
+  # is unused here.
   OPENGENI_SANDBOX_BACKEND: none
   OPENGENI_SANDBOX_PREPARATION_PROFILES: none
+  # The address machines and browsers reach this deployment at. Connected
+  # Machine install commands built by agents are refused without it.
+  # OPENGENI_PUBLIC_BASE_URL: https://opengeni.example.com
+  #
+  # Knowledge and tool-search embeddings. Nothing is sent without a credential,
+  # and a key without a base URL means OpenAI's public API, so set both for
+  # Azure OpenAI (docs/deployment.md, "Document embeddings"). The model is the
+  # embedding deployment's name.
+  # OPENGENI_DOCUMENT_EMBEDDING_BASE_URL: https://RESOURCE.openai.azure.com/openai/v1
+  # OPENGENI_DOCUMENT_EMBEDDING_MODEL: EMBEDDING_DEPLOYMENT_NAME
+  # Key sign-in: OPENGENI_DOCUMENT_EMBEDDING_API_KEY in the runtime Secret.
+  # Keyless sign-in as the deployment's own identity (AKS workload identity
+  # supplies AZURE_TENANT_ID, AZURE_CLIENT_ID and AZURE_FEDERATED_TOKEN_FILE):
+  # OPENGENI_DOCUMENT_EMBEDDING_AUTH: deployment_identity
 
 ingress:
   enabled: true

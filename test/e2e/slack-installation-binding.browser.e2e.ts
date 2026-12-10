@@ -126,10 +126,10 @@ describe("Slack installation binding browser acceptance", () => {
 
 async function openSlackSettings(page: Page, chip: string) {
   await openCapabilitiesTab(page, "Connections");
-  // One row per connected provider under Connected: its name and one status
+  // One row per connected provider under Your connections: its name and one status
   // line. Only a row that needs attention also carries a notice.
   const healthy = chip === "Connected";
-  const row = installedRows(page, "Connected").filter({
+  const row = installedRows(page, "Your connections").filter({
     has: page.locator("strong", { hasText: /^Slack$/ }),
   });
   await row.waitFor({ state: "visible", timeout: 15_000 });

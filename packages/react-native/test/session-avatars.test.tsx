@@ -335,3 +335,30 @@ test("an ordinary chat header shows the chat's own avatar and no agent", async (
   expect(view.container.querySelector("[data-testid='session-header-agent']")).toBeNull();
   await view.unmount();
 });
+
+test("a search row says which chat a sub-agent chat is in, and that an archived chat is archived", async () => {
+  const worker = await renderComponent(
+    createElement(SessionRow, {
+      session: session({ title: "Deploy worker", parentSessionId: AGENT_ID } as Partial<Session>),
+      models: [],
+      onPress: () => {},
+      parentTitle: "Release lead",
+    }),
+  );
+  expect(worker.container.textContent).toContain("in Release lead");
+  expect(worker.container.querySelector("button")?.getAttribute("aria-label")).toBe(
+    "Deploy worker, in Release lead",
+  );
+  await worker.unmount();
+
+  const archived = await renderComponent(
+    createElement(SessionRow, {
+      session: session({ archived: true } as Partial<Session>),
+      models: [],
+      onPress: () => {},
+    }),
+  );
+  expect(archived.container.textContent).toContain("Archived");
+  expect(archived.container.textContent).not.toContain("in ");
+  await archived.unmount();
+});

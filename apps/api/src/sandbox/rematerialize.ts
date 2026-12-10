@@ -1,4 +1,4 @@
-import type { Settings } from "@opengeni/config";
+import type { SandboxCreateAdmission, Settings } from "@opengeni/config";
 import { parseWorkspaceArchiveObjectRef } from "@opengeni/contracts";
 import {
   adoptLegacyModalCheckpointArtifact,
@@ -131,6 +131,8 @@ export async function establishApiSandboxSpawner(input: {
   environment: Record<string, string>;
   expectedEpoch: number;
   acquiredLease: LeaseSnapshot;
+  /** The spawner's permission to create the box (AcquireLeaseResult). */
+  createAdmission: SandboxCreateAdmission;
   fallbackEnvelope: Record<string, unknown> | null;
   dataPlaneUrl: string | null;
   objectStorage?: ObjectStorage | null;
@@ -243,11 +245,7 @@ export async function establishApiSandboxSpawner(input: {
     established = await establishSandboxSessionFromEnvelope(input.settings, hydrateEnvelope, {
       sessionId: input.sessionId,
       recovery: "create-or-restore",
-      createIdentity: {
-        accountId: input.accountId,
-        workspaceId: input.workspaceId,
-        sandboxGroupId: input.sandboxGroupId,
-      },
+      admission: input.createAdmission,
       ...(input.objectStorage
         ? {
             loadHostWorkspaceArchive: async (ref) => {

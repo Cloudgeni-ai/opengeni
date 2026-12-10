@@ -24,6 +24,16 @@ import {
 import { downloadWorkspaceArchiveSpool, type ObjectStorage } from "@opengeni/storage";
 import { testSettings } from "@opengeni/testing/settings";
 import { putVersion1TarArchiveOrInline } from "../../src/sandbox-archive-storage";
+import { admitSandboxCreate } from "@opengeni/config";
+
+const TEST_SANDBOX_CREATE_ADMISSION = {
+  accountId: "test-account",
+  workspaceId: "test-workspace",
+  sandboxGroupId: "test-group",
+  leaseId: "test-lease",
+  leaseEpoch: 1,
+  bounded: false,
+};
 
 const runtimeDirectory = join(import.meta.dir, "../../../../packages/runtime");
 const { ModalSandboxSession } = (await import(
@@ -301,6 +311,7 @@ if (phase === "save") {
     {
       sessionId: "workspace-archive-stream-memory",
       recovery: "create-or-restore",
+      admission: admitSandboxCreate(TEST_SANDBOX_CREATE_ADMISSION),
       backendOverride: "modal",
       environment: {},
       clientFactory: (() => ({

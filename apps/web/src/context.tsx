@@ -1,5 +1,6 @@
 import { SiteToolConsentProvider } from "@opengeni/react/app/lib/site-tool-consent";
 import { AppContext } from "@opengeni/react/app/app-context";
+import { setImageProxyAvailable } from "@opengeni/react/app/lib/content-hosting";
 import {
   createSlackLinkPrepareController,
   useAppState,
@@ -28,7 +29,7 @@ import type { OnboardingDestination } from "@/components/onboarding/developer-se
 import { Outlet, useRouter, useRouterState } from "@tanstack/react-router";
 import { TanStackRouterDevtools } from "@tanstack/react-router-devtools";
 import { CheckIcon, LockIcon } from "lucide-react";
-import { lazy, Suspense, useMemo, useState, type ReactNode } from "react";
+import { lazy, Suspense, useEffect, useMemo, useState, type ReactNode } from "react";
 import { toast } from "sonner";
 
 import {
@@ -307,10 +308,22 @@ export function RootRouteComponent() {
   } = useAppState(webAppStateHost, { bootstrapSuspended: isPublicDevHarness });
   const managedSetupCodeRequired =
     clientConfig?.auth.mode === "managedSession" && clientConfig.auth.setupCodeRequired === true;
+  const managedSignUpMicrosoftOnly =
+    clientConfig?.auth.mode === "managedSession" && clientConfig.auth.signUpMicrosoftOnly === true;
   // Keys the meeting recorder on the browser-accounts actor (see below).
   const [browserActorGeneration, handleRecordedBrowserActorTransition] = useBrowserActorGeneration(
     handleBrowserActorTransition,
   );
+  // Where the deployment turned server-side image fetching off, images from
+  // other sites are not requested at all: not through the image proxy, and on
+  // a page without one (the Vite dev server) not directly either. The API's
+  // own origin (files, logos) still loads.
+  const remoteImageFetch = clientConfig ? clientConfig.remoteImageFetch !== false : null;
+  useEffect(() => {
+    if (remoteImageFetch === null) return;
+    const apiOrigin = new URL(apiBaseUrl || window.location.origin, window.location.href).origin;
+    setImageProxyAvailable(remoteImageFetch, [apiOrigin]);
+  }, [remoteImageFetch]);
   const router = useRouter();
   // Sign-in shows on whatever path a signed-out visitor opened. Once signed
   // in, leave a path that has no page (a `/sign-in` link would otherwise end
@@ -388,8 +401,12 @@ export function RootRouteComponent() {
               search={window.location.search}
               invitation={organizationInvitationContinuation}
               emptySetRegistrationPanel={
-                clientConfig?.managedAuthSessionSetMode === "broker" ||
-                clientConfig?.managedAuthSessionSetMode === "dual" ? (
+                (clientConfig?.managedAuthSessionSetMode === "broker" ||
+                  clientConfig?.managedAuthSessionSetMode === "dual") &&
+                // With Microsoft-only sign-up, new accounts come from the
+                // sign-in window's Microsoft button; the email form here is
+                // only for the first account, made with the setup code.
+                (!managedSignUpMicrosoftOnly || managedSetupCodeRequired) ? (
                   <ManagedAuthPanel
                     initialMode="signup"
                     allowedModes={["signup"]}
@@ -398,6 +415,7 @@ export function RootRouteComponent() {
                     emailVerificationRequired={managedEmailVerificationRequired}
                     newSignupsEnabled={managedNewSignupsEnabled}
                     setupCodeRequired={managedSetupCodeRequired}
+                    signUpMicrosoftOnly={managedSignUpMicrosoftOnly}
                     heedeo={
                       clientConfig?.auth.mode === "managedSession"
                         ? clientConfig.auth.heedeo
@@ -427,6 +445,7 @@ export function RootRouteComponent() {
                   emailVerificationRequired={managedEmailVerificationRequired}
                   newSignupsEnabled={managedNewSignupsEnabled}
                   setupCodeRequired={managedSetupCodeRequired}
+                  signUpMicrosoftOnly={managedSignUpMicrosoftOnly}
                   heedeo={
                     clientConfig?.auth.mode === "managedSession"
                       ? clientConfig.auth.heedeo
@@ -462,6 +481,7 @@ export function RootRouteComponent() {
               emailVerificationRequired={managedEmailVerificationRequired}
               newSignupsEnabled={managedNewSignupsEnabled}
               setupCodeRequired={managedSetupCodeRequired}
+              signUpMicrosoftOnly={managedSignUpMicrosoftOnly}
               heedeo={
                 clientConfig?.auth.mode === "managedSession" ? clientConfig.auth.heedeo : undefined
               }

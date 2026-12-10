@@ -142,6 +142,8 @@ export type SessionConversationProps = ClientOverride<ChatClient> &
     computerConnection?: Omit<ThisComputerCardProps, "rationale">;
     /** Host-owned artifact links, previews and other message presentation. */
     renderMessageText?: MessageTimelineProps["renderMessageText"];
+    /** Return to the latest message on the viewer's own send (default true). Set false to keep their reading position while sending. */
+    followOwnSend?: MessageTimelineProps["followOwnSend"];
     /**
      * Open Opengeni object links in agent replies (`artifact:`, `sandbox:`,
      * editable artifacts, Sites). Asked first; by default retained files and
@@ -432,6 +434,7 @@ export function SessionConversationView(props: SessionConversationViewProps) {
 function ConversationView({
   conversation,
   renderMessageText,
+  followOwnSend,
   resolveLink,
   onOpenArtifact,
   onOpenSession,
@@ -497,14 +500,17 @@ function ConversationView({
     feed.connectionState,
     feed.initialLoading,
   );
+  const queueRecallAllowed = !hostChrome.queueReadOnly && composer.draftPersistence !== "local";
   const builtInQueuedRecall = useQueuedPromptRecall({
     queue,
     composer,
     subjectId: viewerSubjectId,
-    enabled: sessionId !== null && !terminal && Boolean(viewerSubjectId),
+    enabled: queueRecallAllowed && sessionId !== null && !terminal && Boolean(viewerSubjectId),
   });
   // One recall drives both the composer key and the queue row's ↑ hint.
-  const queuedRecall = composerProps?.queuedRecall ?? builtInQueuedRecall;
+  const queuedRecall = queueRecallAllowed
+    ? (composerProps?.queuedRecall ?? builtInQueuedRecall)
+    : undefined;
   const formatError = useErrorMessage();
   useLiveSessionEvents(sessionId, feed.events, feed.initialHistoryReady, onEvent);
   const region = useRef<HTMLDivElement>(null);
@@ -768,6 +774,7 @@ function ConversationView({
           >
             <MessageTimeline
               renderMessageText={renderMessageText}
+              followOwnSend={followOwnSend}
               artifactScope={{
                 client: context.client,
                 workspaceId: context.workspaceId,

@@ -5,12 +5,16 @@ import {
   agentTriggerAccess,
   agentTriggerConfirmation,
   agentTriggerDetails,
+  agentTriggerGitHubShapeAnywhere,
+  agentTriggerOutcomeCards,
   agentTriggerOutcomeSuggestion,
   agentTriggerRepositoriesOf,
   agentTriggerRunsAs,
   agentTriggerSentence,
   agentTriggerShapeOfSuggestion,
   agentTriggerShapeOfTask,
+  agentTriggerShortWords,
+  repositoryConditionHolds,
 } from "../src/app/components/agents/agent-trigger-words";
 import { agentStartsWords, agentStatus } from "../src/app/components/agents/agent-status";
 import { gitHubRepositoryResource } from "../src/app/lib/session-tools";
@@ -81,6 +85,56 @@ test("a trigger reads as a sentence in the catalog's plain words, never its even
   expect(agentTriggerSentence(t, failed, context)).toBe(
     "When an event arrives from This workspace",
   );
+});
+
+test("a mention trigger says the GitHub App's handle, which GitHub neither suggests nor links", () => {
+  const known = { ...context, githubMention: "@opengeni-ai" };
+  // A common trigger names the agent, so the comment has to say its name too.
+  const named = agentTriggerShapeOfSuggestion(agentTriggerOutcomeSuggestion("mentioned", context)!);
+  expect(agentTriggerSentence(t, named, known)).toBe(
+    "When someone mentions @opengeni-ai and says “Bug fixer” on a pull request",
+  );
+  // A ready-made agent's own trigger starts on any mention of the App.
+  const any = agentTriggerShapeOfTask(
+    task({
+      events: {
+        triggers: [
+          {
+            sourceId: "source-gh",
+            eventTypes: ["issue_comment.created"],
+            conditions: [
+              { field: "data.issue.pull_request", op: "equals", value: true },
+              { field: "data.comment.mentions_app", op: "equals", value: true },
+              { field: "data.repository.full_name", op: "equals", value: "acme/api" },
+            ],
+          },
+          {
+            sourceId: "source-gh",
+            eventTypes: ["pull_request_review_comment.created"],
+            conditions: [
+              { field: "data.comment.mentions_app", op: "equals", value: true },
+              { field: "data.repository.full_name", op: "equals", value: "acme/api" },
+            ],
+          },
+        ],
+      },
+    }),
+    [GITHUB],
+  );
+  expect(agentTriggerSentence(t, any, known)).toBe(
+    "When someone mentions @opengeni-ai on a pull request in acme/api",
+  );
+  // Until the handle is known (an older server), the sentence is as before.
+  expect(agentTriggerSentence(t, any, { ...context, githubMention: null })).toBe(
+    "When someone mentions Bug fixer on a pull request in acme/api",
+  );
+  const card = (handle?: string | null) =>
+    agentTriggerOutcomeCards("Bug fixer", handle).find((entry) => entry.value === "mentioned")!
+      .description;
+  expect(card("@opengeni-ai")).toBe(
+    "A comment on a pull request that mentions @opengeni-ai and says “Bug fixer”.",
+  );
+  expect(card()).toBe("A comment on a pull request that says “Bug fixer”.");
 });
 
 test("a schedule trigger names the repository its runs open, and reads it back", () => {
@@ -173,6 +227,22 @@ test("Add trigger's outcomes save as GitHub triggers, and the confirmation says 
   expect(confirmation.headline).toBe("Bug fixer starts when a pull request opens.");
   expect(confirmation.detail).toContain("Anyone who can open a pull request there can start it.");
   expect(confirmation.detail).toContain("uses your GitHub access");
+  // Runs as: The workspace says so instead, once.
+  const workspace = agentTriggerConfirmation({
+    agentName: "Bug fixer",
+    sentence: "When a pull request opens",
+    outcome: "pull_request_opens",
+    runAs: "workspace",
+  });
+  expect(workspace.detail).toContain("runs as the workspace");
+  expect(workspace.detail).not.toContain("runs as you");
+  const scheduled = agentTriggerConfirmation({
+    agentName: "Dev watch",
+    sentence: "Every hour",
+    outcome: "schedule",
+    runAs: "workspace",
+  });
+  expect(scheduled.detail).toBe("Only the schedule starts it. It runs as the workspace.");
 });
 
 test("one status per agent: working, what it needs, steps left, ready, off or on call", () => {
@@ -218,4 +288,120 @@ test("a ready-made agent's schedule, with no time zone yet, reads in the viewer'
     triggers: [],
   } as never);
   expect(agentTriggerSentence(t, shape, context)).toStartWith("Every Monday");
+});
+
+test("a trigger that leaves repositories out says so, and its GitHub events read without them", () => {
+  const shape = agentTriggerShapeOfTask(
+    task({
+      events: {
+        triggers: [
+          {
+            sourceId: "source-gh",
+            eventTypes: ["pull_request.opened"],
+            conditions: [
+              { field: "data.repository.full_name", op: "not_in", value: ["acme/infra"] },
+            ],
+          },
+        ],
+      },
+    }),
+    [GITHUB],
+  );
+  expect(agentTriggerSentence(t, shape, context)).toBe(
+    "When a pull request opens except in acme/infra",
+  );
+  // A saved value that can't be a repository's name (a stray space) excludes
+  // nothing on the server, so the sentence doesn't claim it does.
+  const spaced = agentTriggerShapeOfTask(
+    task({
+      schedule: { type: "manual" },
+      events: {
+        triggers: [
+          {
+            sourceId: "source-gh",
+            eventTypes: ["pull_request.opened"],
+            conditions: [
+              {
+                field: "data.repository.full_name",
+                op: "not_in",
+                value: ["acme/api ", "acme/infra"],
+              },
+            ],
+          },
+        ],
+      },
+    }),
+    [GITHUB],
+  );
+  expect(agentTriggerSentence(t, spaced, context)).toBe(
+    "When a pull request opens except in acme/infra",
+  );
+  const anywhere = agentTriggerGitHubShapeAnywhere(shape)!;
+  expect(agentTriggerSentence(t, anywhere, context)).toBe("When a pull request opens");
+  expect(agentTriggerShortWords(anywhere)).toBe("pull requests");
+  // A schedule listens to nothing on GitHub.
+  expect(agentTriggerGitHubShapeAnywhere(agentTriggerShapeOfTask(task({}), [GITHUB]))).toBeNull();
+  const mention = agentTriggerShapeOfTask(
+    task({
+      events: {
+        triggers: [
+          {
+            sourceId: "source-gh",
+            eventTypes: ["issue_comment.created"],
+            conditions: [{ field: "data.comment.mentions_app", op: "equals", value: true }],
+          },
+        ],
+      },
+    }),
+    [GITHUB],
+  );
+  expect(agentTriggerShortWords(mention)).toBe("mentions");
+});
+
+test("a repository condition means what the server means by it, and events are said per repository", () => {
+  const repository = (op: string, value?: unknown) => ({
+    field: "data.repository.full_name",
+    op,
+    ...(value === undefined ? {} : { value }),
+  });
+  const holds = (op: string, value?: unknown) =>
+    ["acme/api", "acme/web", "other/web"].map((name) =>
+      repositoryConditionHolds(repository(op, value), name),
+    );
+  expect(holds("equals", "acme/api")).toEqual([true, false, false]);
+  expect(holds("in", ["acme/api", "acme/web"])).toEqual([true, true, false]);
+  expect(holds("not_equals", "acme/api")).toEqual([false, true, true]);
+  expect(holds("not_in", ["acme/api", "other/web"])).toEqual([false, true, false]);
+  expect(holds("contains", "ACME/")).toEqual([true, true, false]);
+  expect(holds("exists")).toEqual([true, true, true]);
+  expect(holds("not_exists")).toEqual([false, false, false]);
+
+  // One trigger whose events are narrowed differently says, per repository,
+  // only the events that reach it.
+  const shape = agentTriggerShapeOfTask(
+    task({
+      events: {
+        triggers: [
+          {
+            sourceId: "source-gh",
+            eventTypes: ["pull_request.opened"],
+            conditions: [repository("equals", "acme/api")],
+          },
+          {
+            sourceId: "source-gh",
+            eventTypes: ["issues.opened"],
+            conditions: [repository("equals", "acme/web")],
+          },
+        ],
+      },
+    }),
+    [GITHUB],
+  );
+  const said = (name: string) => {
+    const events = agentTriggerGitHubShapeAnywhere(shape, name);
+    return events ? agentTriggerSentence(t, events, context) : null;
+  };
+  expect(said("acme/api")).toBe("When a pull request opens");
+  expect(said("acme/web")).toBe("When an issue opens");
+  expect(said("other/web")).toBeNull();
 });

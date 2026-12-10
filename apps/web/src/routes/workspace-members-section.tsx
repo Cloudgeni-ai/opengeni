@@ -1009,8 +1009,8 @@ function MembersSectionContent({
               "This is a single-user install, so only you have access."
             ) : (
               <>
-                People come from {organizationName}. To invite someone new, go to{" "}
-                {organizationPeopleLink("Organization > People")}.
+                To invite someone new to {organizationName}, go to{" "}
+                {organizationPeopleLink("Organization > Members")}.
               </>
             )
           }

@@ -1,6 +1,6 @@
 {
   "name": "@opengeni/runtime",
-  "version": "6.47.0",
+  "version": "6.48.0",
   "license": "Apache-2.0",
   "repository": {
     "type": "git",
@@ -117,7 +117,7 @@
     "postal-mime": "2.7.5",
     "protobufjs": "7.6.5",
     "sharp": "0.35.5",
-    "ws": "8.21.1",
+    "ws": "8.23.0",
     "zod": "4.6.7"
   },
   "devDependencies": {

@@ -317,7 +317,8 @@ do not survive a restore. When the guest runs a notice handler, the agent
 tries to tell it so, along with the correct time; a failed notice is logged,
 not retried. Each sandbox has its own namespace, NAT and firewall: the
 internet is allowed; the host, private and link-local ranges (including the
-cloud metadata address) and other sandboxes are not. A host may list exact
+cloud metadata address), Azure's WireServer (168.63.129.16) and other
+sandboxes are not. A host may list exact
 private destinations and TCP ports sandboxes may also open (`--reach`, such
 as a private Opengeni's API), or offer them by name to only the sandboxes
 whose create asks for that name (`--offer`, and a create's `reach`, which
@@ -363,6 +364,16 @@ tables are never zeroed, since a hole reads as zeroes already: ext4 would
 otherwise write a sixty-fourth of the space added. Only images whose init
 is from a release that grows its disk do so; an older one runs with its
 image's file system on the longer disk.
+
+A running sandbox's disk can also grow where it is
+([ADR 49](docs/adr/0049-a-disk-grows-where-its-sandbox-runs.md)):
+`POST /v1/sandboxes/{id}/grow-disk` with `{"disk_mib"}` has its host book
+and lengthen the disk and tell its VMM, and the guest grows its file
+system as it runs, with nothing handed off. A host that cannot now
+answers `busy` or `no_capacity`, and one from before this `unavailable`;
+the caller asks again later. Opengeni asks for this when its agent
+reports less than 2 GiB free, about 8 GiB at a time, up to
+`OPENGENI_COMPUTE_DISK_GROWTH_MAX_MIB` (32 GiB by default).
 
 A team may also save a sandbox as a template
 ([ADR 22](docs/adr/0022-templates-saved-from-sandboxes.md)):

@@ -40,6 +40,16 @@ describe("organization administration authority", () => {
         canOffboard: false,
       },
     );
+    // An admin can make a member an admin, never an owner.
+    expect(
+      organizationMemberCapabilities("admin", { role: "member", status: "active" }, 1),
+    ).toEqual({
+      canChangeRole: true,
+      allowedRoles: ["admin", "member"],
+      canSuspend: true,
+      canReactivate: false,
+      canOffboard: true,
+    });
     expect(
       organizationMemberCapabilities("admin", { role: "member", status: "suspended" }, 1),
     ).toMatchObject({ canReactivate: true, canOffboard: true, canSuspend: false });
@@ -52,10 +62,12 @@ describe("organization administration authority", () => {
       canOffboard: false,
     });
     expect(canInviteOrganizationRole("admin", "member")).toBe(true);
+    expect(canInviteOrganizationRole("admin", "admin")).toBe(true);
     expect(canInviteOrganizationRole("admin", "owner")).toBe(false);
+    expect(canInviteOrganizationRole("member", "member")).toBe(false);
     expect(canInviteOrganizationRole("owner", "admin")).toBe(true);
     expect(canRevokeOrganizationInvitation("admin", "member")).toBe(true);
-    expect(canRevokeOrganizationInvitation("admin", "admin")).toBe(false);
+    expect(canRevokeOrganizationInvitation("admin", "admin")).toBe(true);
     expect(canRevokeOrganizationInvitation("admin", "owner")).toBe(false);
     expect(canRevokeOrganizationInvitation("owner", "owner")).toBe(true);
   });

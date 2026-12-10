@@ -42,6 +42,7 @@ export function SourceImportDialog({
   state,
   connections,
   canManage,
+  publicSkillSources = true,
   onOpenChange,
   onKindChange,
   onUrlChange,
@@ -53,6 +54,8 @@ export function SourceImportDialog({
   state: SourceImportState;
   connections: ConnectionMetadata[] | null;
   canManage: boolean;
+  /** False where the deployment turned public Skill import off: only a Plugin is offered. */
+  publicSkillSources?: boolean;
   onOpenChange: (open: boolean) => void;
   onKindChange: (kind: SourceImportState["kind"]) => void;
   onUrlChange: (url: string) => void;
@@ -160,7 +163,7 @@ export function SourceImportDialog({
 
         {!state.directPreview && (state.phase === "source" || state.phase === "previewing") ? (
           <form className="grid gap-5" onSubmit={submitSource}>
-            {state.intent === "create" ? (
+            {state.intent === "create" && publicSkillSources ? (
               <fieldset className="grid gap-2">
                 <legend className="text-xs font-medium text-fg">What are you importing?</legend>
                 <div className="grid gap-2 sm:grid-cols-2">

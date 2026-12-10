@@ -119,9 +119,13 @@ timeout plus a two-minute recovery allowance, preserving the delivery identity
 and bytes. It subscribes to the exact process's existing `.hello` subject before
 sending a journaled delivery (or its safe negotiation ping). A hello, or recovery
 of the requester's own NATS connection, immediately resends that same delivery to
-the same reply inbox, without waiting for the operation timeout or resetting its
-deadline. The supervisor sends hello only after both transport lanes and its
-subscriptions are established. Resend observers and reply subscriptions are
+the same listener, without waiting for the operation timeout or resetting its
+deadline. Each copy carries its own reply subject under that listener: the agent
+answers each delivery once, and NATS counts every delivery of a reply subject
+against that one answer, so two copies sharing a subject on the same agent
+connection would leave neither answer allowed. The first answer to any copy
+settles the request. The supervisor sends hello only after both transport lanes
+and its subscriptions are established. Resend observers and reply subscriptions are
 removed when the request settles. This continuity requires the runtime deployment
 and agent readiness ordering; older agents remain wire-compatible, and mutations
 without negotiated journal support remain one-shot.
@@ -344,8 +348,11 @@ agent reaches NATS through its host's link to the API's agent gateway.
 See [compute backend](compute-backend.md).
 
 The model that follows from this: a machine-bound session has **no phantom Modal
-"home box"**, **no Opengeni Git token is distributed to the machine** (it uses
-its own SSH / `gh` / credential helper), repos are **not cloned onto it**, and
+"home box"**, **no Opengeni Git token is stored on the machine** (it uses
+its own SSH / `gh` / credential helper; only a chat's repositories attached as
+the person get that person's short-lived Git broker values in each command's
+environment, see [personal-github.md](personal-github.md#git-on-connected-machines)),
+repos are **not cloned onto it**, and
 the agent runs under a **per-session working directory** (making its own
 worktrees under that path as it needs them). The authoritative runner Hello
 already reports its absolute launch root; Opengeni persists it and resolves an
@@ -2247,6 +2254,10 @@ It returns the same one-hour token and deployment-specific Unix/PowerShell insta
 commands. `allowScreenControl` defaults to false. No additional approval flow is
 introduced. The workspace/account come from the caller's grant, not tool input.
 The tool always mints workspace-shared tokens.
+The commands point at `OPENGENI_PUBLIC_BASE_URL`. Without that setting the tool
+refuses before minting a token, naming the setting, and never returns a command
+for another deployment or the hosted service (see
+[the deployment's own address](deployment.md#the-deployments-own-address)).
 Run the command on the intended machine through an already-authorized execution
 path, then verify readiness with `sandboxes_list`. A token cannot execute the
 installer on a machine for which no access path exists.

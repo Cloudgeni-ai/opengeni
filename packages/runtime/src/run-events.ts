@@ -50,6 +50,12 @@ export type NormalizeSdkEventOptions = {
    * keeping the result's text.
    */
   toolOutputTransform?: (output: unknown) => unknown;
+  /**
+   * Trusted worker edit of a retained MCP result (kept out of band for the
+   * event) before anything else, for example hiding saved secret values in a
+   * copy that did not pass through the tool's own redaction.
+   */
+  retainedResultTransform?: (result: unknown, callId: string | null) => unknown;
   /** Separately trusted receipt for the event truncation boundary. */
   retainedOutputEvidence?: unknown;
   /** Per-stream phase memory; without it only a completion's own declared phase is known. */
@@ -622,7 +628,14 @@ export function normalizeSdkEvent(
       },
     });
   } else if (item.type === "tool_call_output_item") {
-    const retainedMcpResult = mcpResultFromCustomData(item.customData);
+    const retainedResult = mcpResultFromCustomData(item.customData);
+    const retainedMcpResult =
+      retainedResult !== undefined && retainedResult !== null && options.retainedResultTransform
+        ? options.retainedResultTransform(
+            retainedResult,
+            toolCallIdFromSdkItem(item.rawItem) ?? item.id ?? null,
+          )
+        : retainedResult;
     const output =
       "toolOutputOverride" in options
         ? options.toolOutputOverride

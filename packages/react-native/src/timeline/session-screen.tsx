@@ -334,8 +334,9 @@ function SessionScreenBody({
   // it is answered.
   const [approvalsFolded, setApprovalsFolded] = useApprovalStripCollapse(approvals);
   // With the full client, each approval card reads the server's saved review
-  // of its action after any review of the host's own: a Code Mode request
-  // carries no inline arguments, so without it the card can't say what it does.
+  // of its action after any review of the host's own: a large Code Mode
+  // request carries no inline arguments, so without it the card can't say
+  // what it does.
   const reviewWorkspaceId = controller.workspaceId;
   const reviewSessionId = controller.sessionId;
   const approvalReviews = useMemo<ApprovalStripProps["loadReview"]>(() => {
@@ -363,7 +364,7 @@ function SessionScreenBody({
     composer.clearAnnotationReviewTarget?.();
   }, [composer]);
   const [queuedReview, setQueuedReview] = useState<readonly NativeAnnotationLike[] | null>(null);
-  // Each send brings the conversation back to its latest row.
+  // Alert the timeline to a send; its followOwnSend prop controls the jump.
   const [followLatestSignal, setFollowLatestSignal] = useState(0);
   const followLatest = useCallback(() => setFollowLatestSignal((value) => value + 1), []);
   // The composer floats over the conversation; its occupied height insets the timeline.

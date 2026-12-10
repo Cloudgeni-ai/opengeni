@@ -49,8 +49,16 @@ export type CoreFailoverBinding = {
   };
 };
 
-/** A recorded refusal (`unbounded`: it does not count toward the bound), or a graceful disconnect. */
-export type CoreFailoverRefusal = { kind: string; unbounded: boolean } | "source_disconnected";
+/**
+ * A recorded refusal (`unbounded`: it does not count toward the bound), a
+ * graceful disconnect, or a health quarantine of the leased source met at
+ * the pre-dispatch fence (recorded by this or any other turn's refusal; the
+ * turn's authority over the source is intact).
+ */
+export type CoreFailoverRefusal = { kind: string; unbounded: boolean } | CoreSourceLifecycleRefusal;
+
+/** A source state met before a request was admitted: no refusal of this turn to record or count. */
+export type CoreSourceLifecycleRefusal = "source_disconnected" | "source_unavailable";
 
 /**
  * Refusals one turn may take before it stops: at most three in-turn switches
@@ -87,8 +95,8 @@ export function coreFailoverDisposition(
 }
 
 /**
- * Re-place the same turn after graceful source disappearance, without a
- * refusal budget, or settle a recorded refusal within its bound. Returns
+ * Re-place the same turn after graceful source disappearance or a health
+ * quarantine met before dispatch, without a refusal budget, or settle a recorded refusal within its bound. Returns
  * null when automatic replay is unsafe (the checkpoint did not become
  * durable, or the bound could not be read): the caller then fails the turn
  * with its typed copy instead.
@@ -133,8 +141,10 @@ export async function failOverCoreSubscriptionTurn(
   // The tool-less session-title request is cancelled and joined before
   // settlement and never enters history, so it does not fence failover.
   if (core.requests && !core.requests.canRecover()) return null;
-  const disconnected = refusal === "source_disconnected";
-  const refusals = disconnected
+  // A source state met before dispatch is not this turn's refusal: it records
+  // no receipt and takes no refusal budget. The serving bound still applies.
+  const lifecycle = typeof refusal === "string";
+  const refusals = lifecycle
     ? null
     : await binding.countRefusals(db, core.identity).catch(() => null);
   const servingBudget = settings.subscriptionCrossProviderFailoverEnabled
@@ -144,7 +154,7 @@ export async function failOverCoreSubscriptionTurn(
   const disposition =
     servingBudget && servingBudget.steps >= SUBSCRIPTION_CORE_SERVING_FAILOVER_LIMIT
       ? "exhausted"
-      : disconnected || refusal.unbounded
+      : lifecycle || refusal.unbounded
         ? "failover"
         : coreFailoverDisposition(refusals, binding.refusalLimit);
   observability.incrementCounter({
@@ -207,11 +217,11 @@ export async function failOverCoreSubscriptionTurn(
     detail: {
       provider: binding.recoveryProvider,
       credentialId: core.connectionId,
-      failureKind: disconnected ? "source_disconnected" : refusal.kind,
+      failureKind: lifecycle ? refusal : refusal.kind,
       // The legacy detail shape counts switches: refusal n (below the
       // bound) starts switch n of at most limit - 1. The exhausted failure
       // reports the refusals themselves (refusals / maxRefusals).
-      ...(disconnected ? {} : { failoverCount: refusals, maxFailovers: binding.refusalLimit - 1 }),
+      ...(lifecycle ? {} : { failoverCount: refusals, maxFailovers: binding.refusalLimit - 1 }),
     },
   });
   if (recovery.action === "stale") {

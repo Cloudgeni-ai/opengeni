@@ -101,6 +101,12 @@ Opengeni creates a sandbox with the native API (`POST /v1/sandboxes`,
   `created_ms`. A caller that tags its sandboxes, as Opengeni
   does with its gateway's address, finds every one it made, so it can
   delete those its own records no longer name.
+- `POST /v1/sandboxes/{id}/grow-disk` with `{"disk_mib": n}` makes its
+  disk at least `n` MiB long where it is, keeping its programs running,
+  and answers its view (ADR 49). Asking for a length it has already is a
+  no-op. `409 busy`, `503 no_capacity` and `503 unavailable` mean not
+  now, with nothing moved: ask again later. Opengeni asks when its agent's
+  heartbeat reports under 2 GiB free on the workspace file system.
 - The API serves TLS when the control service is given a certificate
   (`--api-tls-cert`, `--api-tls-key`); a deployment that Opengeni reaches
   over a network it does not own must.
@@ -324,8 +330,10 @@ link (section 3), so this matters for older hosts.
 ## 5. Sessions
 
 - **Permissions.** As the NATS callout grants an agent: subscribe within
-  `<scope>.>`; publish within `<scope>.>` or `_INBOX.>`. The gateway
-  enforces them; the host checks them too, to answer the guest at once.
+  `<scope>.>`; publish within `<scope>.>`, or to the reply subject of a
+  request delivered to it, once. The gateway enforces them (it tracks the
+  unanswered requests); the host checks their shape too, to answer the
+  guest at once.
 - **Opening.** The gateway checks the ticket (signature, `typ`, `aud`,
   `host` equal to the link's host, `team` equal to Opengeni's), finds the
   active enrollment of kind `sandbox` for `workspace` and `agent`, checks the

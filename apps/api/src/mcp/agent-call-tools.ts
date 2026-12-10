@@ -24,6 +24,7 @@ import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import * as z from "zod/v4";
 import { currentAgentCall, finishAgentCall } from "../agent-calls";
 import { personLabel, requireMember } from "./notification-tools";
+import { ToolRefusal } from "./tool-refusal";
 
 type JsonResult = (value: unknown) => {
   content: { type: "text"; text: string }[];
@@ -129,7 +130,7 @@ export function registerAgentCallTools(input: RegisterAgentCallToolsInput): void
         attempt().callerTurnId,
       );
       if (!owner) {
-        throw new Error(
+        throw new ToolRefusal(
           "This session works for no person (an API key or service started it), so there is nobody to call.",
         );
       }
@@ -201,7 +202,7 @@ export function registerAgentCallTools(input: RegisterAgentCallToolsInput): void
           callId: placed.call.id,
           outcome: "cancelled",
         });
-        throw new Error("The calling turn was replaced before the call rang.");
+        throw new ToolRefusal("The calling turn was replaced before the call rang.");
       }
       const signal = extra.signal;
       const deadline = Date.parse(placed.call.ringUntil);

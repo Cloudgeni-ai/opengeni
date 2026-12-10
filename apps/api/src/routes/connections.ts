@@ -30,6 +30,8 @@ import {
   type WorkspaceProviderApiKeyConnectionKind,
   getConnectionCreationResult,
   ConnectionCreateIdempotencyError,
+  ownConnectionOAuthClient,
+  storedOAuthClientValues,
 } from "@opengeni/db";
 import { sql } from "drizzle-orm";
 import { assertOrganizationIntegrationAllowed } from "@opengeni/contracts";
@@ -507,6 +509,15 @@ export function registerConnectionRoutes(app: Hono, deps: ApiRouteDeps): void {
             expiresAt: payload.expiresAt ? new Date(payload.expiresAt) : null,
             metadata: payload.metadata,
             ...(label ? { label } : {}),
+            // A credential saved here is the connection's own client: it never
+            // refreshes with a configured client (connection-oauth-client.ts).
+            ...(payload.kind === "oauth2"
+              ? {
+                  oauthClient: ownConnectionOAuthClient(
+                    storedOAuthClientValues(payload.credential, payload.metadata ?? {}),
+                  ),
+                }
+              : {}),
             createdBySubjectId: grant.subjectId,
             ...(directModelKey && detectedListPrice
               ? {
@@ -949,7 +960,8 @@ export function registerConnectionRoutes(app: Hono, deps: ApiRouteDeps): void {
       siblings.delete(connection.id);
     }
     const [projected] = projectConnectionsForBackends([connection, ...siblings.values()], backends);
-    return c.json(ConnectionResponse.parse({ connection: projected ?? connection }));
+    const [listed] = withAccountIdentityState([projected ?? connection]);
+    return c.json(ConnectionResponse.parse({ connection: listed }));
   });
 
   app.patch("/v1/workspaces/:workspaceId/connections/:connectionId", async (c) => {
@@ -1142,6 +1154,24 @@ export function registerConnectionRoutes(app: Hono, deps: ApiRouteDeps): void {
           if (existing && isPersonalGitHubConnection(existing)) {
             throw new HTTPException(422, {
               message: "use the dedicated personal GitHub reconnect flow to update this connection",
+            });
+          }
+          // Rows written by a verified connect flow change only through that
+          // flow (renames go above), as the incoming metadata checks require
+          // for new values.
+          if (existing && hasReservedPersonalGitHubMetadata(existing.metadata)) {
+            throw new HTTPException(422, {
+              message: "use the dedicated personal GitHub reconnect flow to update this connection",
+            });
+          }
+          if (existing && hasReservedFikenMetadata(existing.metadata)) {
+            throw new HTTPException(422, {
+              message: "use the verified Fiken connect flow to update this connection",
+            });
+          }
+          if (existing?.metadata.credentialRole === ONEPASSWORD_CREDENTIAL_ROLE) {
+            throw new HTTPException(422, {
+              message: "use the verified 1Password install flow to update this connection",
             });
           }
           if (existing) {
@@ -1360,7 +1390,19 @@ export function registerConnectionRoutes(app: Hono, deps: ApiRouteDeps): void {
             ...(payload.kind !== undefined ? { kind: payload.kind } : {}),
             ...(payload.status !== undefined ? { status: payload.status } : {}),
             ...(payload.credential !== undefined && key
-              ? { credentialEncrypted: encryptCredentialBundle(key, payload.credential) }
+              ? {
+                  credentialEncrypted: encryptCredentialBundle(key, payload.credential),
+                  // A replaced credential is the connection's own client.
+                  oauthClient:
+                    (payload.kind ?? existing?.kind) === "oauth2"
+                      ? ownConnectionOAuthClient(
+                          storedOAuthClientValues(
+                            payload.credential,
+                            payload.metadata ?? existing?.metadata ?? {},
+                          ),
+                        )
+                      : null,
+                }
               : {}),
             ...(payload.grantedScopes !== undefined
               ? { grantedScopes: payload.grantedScopes }

@@ -25,10 +25,25 @@ class AnimatedValue {
   }
 }
 
+// Photos from the camera are not what these tests are about.
+mock.module(new URL("../src/meetings/meeting-photos.ts", import.meta.url).pathname, () => ({
+  meetingPhotoQueue: () => ({
+    photos: () => [],
+    subscribe: () => () => undefined,
+    add: async () => {
+      throw new Error("no camera in tests");
+    },
+    send: async () => true,
+  }),
+  meetingPhotoSender: () => null,
+  forgetMeetingPhotos: () => undefined,
+  takeMeetingPhoto: async () => ({ kind: "cancelled" }),
+}));
 mock.module("react-native", () => ({
   View: host("div"),
   Text: host("span"),
   ScrollView: host("div"),
+  Image: host("img"),
   Modal: host("div"),
   KeyboardAvoidingView: host("div"),
   RefreshControl: () => null,
@@ -84,6 +99,7 @@ mock.module("react-native", () => ({
     isReduceMotionEnabled: async () => true,
     announceForAccessibility: (text: string) => void announced.push(text),
   },
+  Linking: { openURL: async () => {}, openSettings: async () => {} },
   AppState: { addEventListener: () => ({ remove: () => {} }), currentState: "active" },
   useWindowDimensions: () => ({ width: 390, height: 844 }),
 }));
@@ -101,6 +117,10 @@ mock.module("react-native-svg", () => {
     Rect: nothing,
   };
 });
+// The full-screen picture viewer is not what these tests are about.
+mock.module(new URL("../src/timeline/image-viewer.tsx", import.meta.url).pathname, () => ({
+  NativeImageViewer: () => null,
+}));
 // Recording on the phone is not what these tests are about.
 mock.module(new URL("../src/recordings/index.ts", import.meta.url).pathname, () => ({
   useNativeRecorderPlatform: () => ({}),
@@ -111,6 +131,7 @@ const timeline = {
   ...(await import("../src/timeline/controls")),
   ...(await import("../src/timeline/icon")),
   ...(await import("../src/timeline/theme")),
+  ...(await import("../src/timeline/colors")),
 };
 mock.module(new URL("../src/timeline/index.ts", import.meta.url).pathname, () => timeline);
 

@@ -663,6 +663,18 @@ function safePosture(): RuntimeDatabasePosture {
         hasDependents: false,
         configuration: ["search_path=pg_catalog, public, pg_temp"],
       },
+      // 1917 reads only workspaces and organization_memberships, present in
+      // every current posture, and creates it without runtime EXECUTE.
+      {
+        name: "list_organization_workspace_page_v1(uuid, timestamp with time zone, uuid, uuid[], integer)",
+        owner: "opengeni_migrator",
+        execute: false,
+        publicExecute: false,
+        securityDefiner: true,
+        triggerCallable: false,
+        hasDependents: false,
+        configuration: ["search_path=pg_catalog, public, pg_temp"],
+      },
       ...SUBSCRIPTION_M3_PRECURSOR_PRIVATE_ROUTINES.map((name) => ({
         name,
         owner: "opengeni_migrator",
@@ -3719,6 +3731,43 @@ describe("runtime database posture evaluator", () => {
     );
   });
 
+  test("requires no runtime EXECUTE on a private trigger function or the activity revision seed", () => {
+    // A trigger fires whatever the writing role holds (1968), and only the
+    // activity revision trigger calls the seed, as the owner.
+    const trigger = runtimePosture.RUNTIME_TRIGGER_EXECUTE_PENDING_REVOKE[0]!;
+    const seed = "ensure_workspace_session_activity_revision(text, uuid, uuid)";
+    for (const routine of [
+      { name: trigger, securityDefiner: false, triggerCallable: true },
+      { name: seed, securityDefiner: true },
+    ]) {
+      const posture = safePosture();
+      posture.privateRoutines = posture.privateRoutines.filter(
+        (existing) => existing.name !== routine.name,
+      );
+      posture.privateRoutines.push({
+        owner: "opengeni_migrator",
+        execute: false,
+        publicExecute: false,
+        ...routine,
+      });
+      expect(evaluateRuntimeDatabasePosture(posture, options)).not.toContain(
+        `runtime role lacks EXECUTE on private routine ${routine.name}`,
+      );
+    }
+    // The same routine, not trigger-callable, still needs the grant.
+    const posture = safePosture();
+    posture.privateRoutines.push({
+      name: trigger,
+      owner: "opengeni_migrator",
+      execute: false,
+      publicExecute: false,
+      securityDefiner: false,
+    });
+    expect(evaluateRuntimeDatabasePosture(posture, options)).toContain(
+      `runtime role lacks EXECUTE on private routine ${trigger}`,
+    );
+  });
+
   test("retired target signatures stay known and retain their retirement violation", () => {
     const posture = safePosture();
     const name = runtimePosture.SUBSCRIPTION_RETIRED_ROUTINES.find(
@@ -4335,6 +4384,17 @@ describe("runtime definers: granted ones require runtime EXECUTE, deferred ones 
     "organization_tenancy_inventory_capabilities",
     "usage_maintenance_due",
     "maintenance_claim_capabilities",
+    "insights_usage_charge_pending",
+    "insights_usage_charge_call_changes",
+    "insights_usage_charge_rollups",
+    "insights_usage_charge_rollup_scopes",
+    "insights_usage_charge_fold_cursor",
+    "insights_usage_call_deltas",
+    "insights_usage_attr_changes",
+    "insights_usage_day_rollups",
+    "insights_usage_day_rollup_scopes",
+    "insights_usage_dims",
+    "insights_usage_chat_dims",
   ];
   function eventPosture(execute: boolean): RuntimeDatabasePosture {
     const posture = safePosture();
@@ -4440,6 +4500,8 @@ describe("runtime definers: granted ones require runtime EXECUTE, deferred ones 
       "slack_interaction_delivery_open_v1()",
       "queue_earliest_due_v1(text)",
       "summarize_automation_inventory_v1()",
+      "list_organization_workspace_page_v1(uuid, timestamp with time zone, uuid, uuid[], integer)",
+      "maintain_insights_usage_charge_rollups_v1(integer, boolean)",
     ]);
     expect(runtimePosture.DEFERRED_RUNTIME_PRIVATE_ROUTINES).toEqual([
       "session_machine_owner_subject_v1(uuid, uuid, uuid)",
@@ -4453,6 +4515,8 @@ describe("runtime definers: granted ones require runtime EXECUTE, deferred ones 
       "deliver_app_notification_v1(uuid)",
       "list_shared_slack_event_sources_v2(uuid, uuid, uuid, text)",
       "summarize_automation_inventory_v1()",
+      "list_organization_workspace_page_v1(uuid, timestamp with time zone, uuid, uuid[], integer)",
+      "maintain_insights_usage_charge_rollups_v1(integer, boolean)",
     ]);
     expect(evaluateRuntimeDatabasePosture(eventPosture(true), eventOptions)).toEqual([]);
     expect(evaluateRuntimeDatabasePosture(eventPosture(false), eventOptions)).toContain(
@@ -4540,6 +4604,8 @@ describe("runtime definers: granted ones require runtime EXECUTE, deferred ones 
       "organization_warm_sandbox_counts_v1(uuid, text, uuid)",
       "nango_connections_in_use_v1(text[])",
       "nango_live_connection_owners_v1(text, text, text, integer)",
+      "list_organization_workspace_page_v1(uuid, timestamp with time zone, uuid, uuid[], integer)",
+      "maintain_insights_usage_charge_rollups_v1(integer, boolean)",
     ]) {
       const posture = eventPosture(false);
       posture.privateRoutines = posture.privateRoutines.filter((entry) => entry.name !== name);

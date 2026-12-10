@@ -179,6 +179,61 @@
       "missedE2eTests": []
     },
     {
+      "name": "#8534 added a startup warning to the worker's activity services; their own model catalog test failed in Batch",
+      "pr": 8534,
+      "mergeCommit": "096b167baaf37f71e6020cc93728f74b1beb7727",
+      "batchRun": "https://github.com/Cloudgeni-ai/opengeni/actions/runs/47811065225",
+      "diff": "8534.diff",
+      "changedFiles": [
+        ".changeset/secret-output-redaction.md",
+        "AGENTS.md",
+        "apps/api/src/app.ts",
+        "apps/worker/src/activities/agent-turn/agent-build.ts",
+        "apps/worker/src/activities/agent-turn/secret-output-redaction.ts",
+        "apps/worker/src/activities/agent-turn/stream-attempt.ts",
+        "apps/worker/src/activities/agent-turn/tool-environment.ts",
+        "apps/worker/src/activities/agent-turn/turn-context.ts",
+        "apps/worker/src/activities/codemode-dispatcher.ts",
+        "apps/worker/src/activity-services.ts",
+        "apps/worker/src/index.ts",
+        "apps/worker/test/attempt-secret-output-redaction.test.ts",
+        "apps/worker/test/codemode-dispatcher.test.ts",
+        "bun.lock",
+        "docs/secrets.md",
+        "packages/config/src/index.ts",
+        "packages/config/test/config.test.ts",
+        "packages/core/src/domain/vaults/secret-resolver.ts",
+        "packages/core/test/vaults-secret-output-redaction-postgres.test.ts",
+        "packages/db/drizzle/1921_session_secret_redactions.sql",
+        "packages/db/package.json",
+        "packages/db/src/index.ts",
+        "packages/db/src/runtime-posture.ts",
+        "packages/db/src/schema.ts",
+        "packages/db/src/session-background-commands.ts",
+        "packages/db/src/session-command-output.ts",
+        "packages/db/src/session-secret-output-redactions.ts",
+        "packages/db/src/session-tenancy.ts",
+        "packages/db/test/runtime-posture-migrations/session_secret_redactions.ts",
+        "packages/db/test/session-fork-machine-postgres.test.ts",
+        "packages/db/test/session-secret-output-redactions.test.ts",
+        "packages/deployment/src/index.ts",
+        "packages/runtime/src/index.ts",
+        "packages/runtime/src/open-suffix.ts",
+        "packages/runtime/src/run-events.ts",
+        "packages/runtime/src/tool-output-secret-redaction.ts",
+        "packages/runtime/test/model-input-append-only.test.ts",
+        "packages/runtime/test/tool-output-secret-redaction.test.ts",
+        "packages/testing/src/settings.ts",
+        "packages/vaults/src/index.ts",
+        "packages/vaults/src/output-redaction.ts",
+        "packages/vaults/test/output-redaction.test.ts"
+      ],
+      "missedUnitTests": [
+        "apps/worker/test/activity-services-model-catalog.test.ts"
+      ],
+      "missedE2eTests": []
+    },
+    {
       "name": "A one-sentence goals.ts prompt edit with an .env.example change: the prompt locks fail on it, so they must run",
       "diff": "goals-prompt-edit.diff",
       "changedFiles": [
@@ -201,6 +256,32 @@
       "missedUnitTests": [
         "packages/runtime/test/agent-instructions/legacy-prompt-lock.test.ts",
         "packages/runtime/test/agent-instructions/modular-parity-lock.test.ts"
+      ],
+      "missedE2eTests": []
+    },
+    {
+      "name": "#8591 changed agent-token authorization in the shared access index; a usage route test importing it failed in Batch",
+      "pr": 8591,
+      "mergeCommit": "548c7ae4aa3b6dbdb80bec86d343f0c31048b378",
+      "batchRun": "https://github.com/Cloudgeni-ai/opengeni/actions/runs/47948577725",
+      "diff": "8591.diff",
+      "changedFiles": [
+        ".changeset/agent-token-organization-powers.md",
+        "apps/api/src/routes/api-keys.ts",
+        "apps/api/src/routes/billing.ts",
+        "apps/api/src/routes/workspaces.ts",
+        "apps/api/test/agent-token-organization-powers.test.ts",
+        "apps/api/test/developer-setup-api-key.test.ts",
+        "docs/design/api-compatibility-policy.md",
+        "docs/organization-tenancy.md",
+        "packages/core/src/access/index.ts",
+        "packages/core/src/domain/sessions.ts",
+        "packages/core/test/developer-setup-credential-ceiling.test.ts",
+        "packages/db/src/index.ts",
+        "scripts/public-api/breaking-changes.json"
+      ],
+      "missedUnitTests": [
+        "apps/api/test/usage-allowances-routes.test.ts"
       ],
       "missedE2eTests": []
     }

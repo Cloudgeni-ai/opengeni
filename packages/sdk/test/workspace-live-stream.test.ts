@@ -69,6 +69,12 @@ describe("streamWorkspaceLiveEvents", () => {
   test("app badge hints name only the workspace", () => {
     expect(
       parseWorkspaceLiveEvent(
+        JSON.stringify({ type: "workspace.inbox.changed", workspaceId: WORKSPACE_ID, x: 1 }),
+      ),
+    ).toEqual({ type: "workspace.inbox.changed", workspaceId: WORKSPACE_ID });
+    expect(parseWorkspaceLiveEvent(JSON.stringify({ type: "workspace.inbox.changed" }))).toBeNull();
+    expect(
+      parseWorkspaceLiveEvent(
         JSON.stringify({
           type: "workspace.apps.badges.changed",
           workspaceId: WORKSPACE_ID,

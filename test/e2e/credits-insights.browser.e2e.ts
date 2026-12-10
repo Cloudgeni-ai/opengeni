@@ -104,11 +104,18 @@ test("the spending notice opens where the credits went: the spike day, its chats
     await page.getByRole("heading", { name: `Chat ${spikeChat}` }).waitFor();
     await page.goBack();
 
-    // Agents and people narrow the list to their chats, with a chip to undo it.
-    await page.getByRole("radio", { name: "Agents" }).click();
-    const agents = page.getByRole("table", { name: "Credits by agent" });
-    await agents.getByRole("button", { name: "Docs translator" }).waitFor();
-    await agents.getByText("No agent", { exact: true }).waitFor();
+    // Source says how the work came in; workers count under the chat that started them.
+    await page.getByRole("radio", { name: "Source" }).click();
+    const sources = page.getByRole("table", { name: "Credits by source" });
+    await sources.getByText("People in chat", { exact: true }).waitFor();
+    await sources.getByText("Automations", { exact: true }).waitFor();
+    await sources.getByText("Apps and API", { exact: true }).waitFor();
+    expect(await sources.getByText(/^incl\. \$\d+\.\d{2} by workers$/).count()).toBe(1);
+    expect(await sources.getByRole("link").count()).toBe(0);
+    expect(new URL(page.url()).hash).toContain("group=source");
+    await capture(page, "after-light-3-source");
+
+    // People narrow the list to their chats, with a chip to undo it.
     await page.getByRole("radio", { name: "People" }).click();
     await page.getByRole("table", { name: "Credits by person" }).waitFor();
     await page.getByRole("button", { name: "Linus" }).click();
@@ -162,6 +169,14 @@ test("on a phone the usage view fits the screen", async () => {
     );
     expect(overflow).toBeLessThanOrEqual(0);
     await capture(page, "after-phone-2-opens");
+    await page.getByRole("radio", { name: "Source" }).click();
+    await page.getByRole("table", { name: "Credits by source" }).waitFor();
+    expect(
+      await page.evaluate(
+        () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
+      ),
+    ).toBeLessThanOrEqual(0);
+    await capture(page, "after-phone-3-source");
   } finally {
     await context.close();
   }

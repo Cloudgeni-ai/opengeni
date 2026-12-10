@@ -116,28 +116,28 @@ describe("resolveAgentBrainPromptModel", () => {
     } as const;
     const free = resolveAgentBrainPromptModel(
       [
-        catalogModel("openrouter/nvidia/nemotron-3-super-120b-a12b:free", {
+        catalogModel("openrouter/nvidia/nemotron-3-ultra-550b-a55b:free", {
           source: "openrouter",
           cost: "free",
           billing: openRouterBilling,
         }),
       ],
       {
-        model: "openrouter/nvidia/nemotron-3-super-120b-a12b:free",
+        model: "openrouter/nvidia/nemotron-3-ultra-550b-a55b:free",
         reasoningEffort: "low",
         latencyMode: "standard",
       },
     );
     const credits = resolveAgentBrainPromptModel(
       [
-        catalogModel("openrouter/nvidia/nemotron-3-super-120b-a12b:free", {
+        catalogModel("openrouter/nvidia/nemotron-3-ultra-550b-a55b:free", {
           source: "openrouter",
           cost: "credits",
           billing: openRouterBilling,
         }),
       ],
       {
-        model: "openrouter/nvidia/nemotron-3-super-120b-a12b:free",
+        model: "openrouter/nvidia/nemotron-3-ultra-550b-a55b:free",
         reasoningEffort: "low",
         latencyMode: "standard",
       },

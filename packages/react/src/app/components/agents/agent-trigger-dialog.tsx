@@ -7,7 +7,8 @@
  * kind they can still add. A kind not added yet shows its setup step right
  * here: Opengeni adds GitHub, Slack or This workspace in place, a webhook is
  * created in place and shows its URL, an app's webhook (Linear, Sentry,
- * Tailscale or another app) is created in place and takes the secret that app shows (one field, kept
+ * Tailscale, Azure Monitor or another app) is created in place and takes the secret that app shows,
+ * or for an app that can't sign the one the person added to the URL (one field, kept
  * only on the server and never shown again), GitHub not yet connected makes
  * Connect GitHub the one action, and any other kind (Gmail's mailbox, an MCP
  * server) opens Add a source. A suggested
@@ -41,6 +42,7 @@ import {
   createEventSourceRequest,
   eventSourceAddLabel,
   eventSourceChoiceName,
+  eventSourceChoiceSecretIsOwn,
   eventSourceChoices,
   pastedWebhookSetup,
   type EventSourceChoice,
@@ -63,6 +65,13 @@ import { useAppContext } from "../../app-context";
 import { t } from "../../lib/console-text";
 import { githubConnectedOf, githubConnectHref } from "../../lib/github-connect";
 import { useNavigate } from "../../lib/navigation";
+import { toast } from "../../lib/toast";
+import {
+  canChooseRunsAsWorkspace,
+  createScheduledTaskRunningAs,
+  RunsAsField,
+  type ScheduledTaskRunAs,
+} from "../../lib/scheduled-task-run-as";
 import {
   agentTriggerAwaitsSecret,
   agentTriggerCreateRequest,
@@ -109,22 +118,48 @@ export interface AgentTriggerDialogProps {
   workspaceId: string;
   /** A suggested trigger to start from; undefined starts at the picker. */
   suggestion?: AgentTemplateTrigger | undefined;
+  /** Repositories (`owner/name`) a GitHub trigger starts narrowed to; the person can change them. */
+  repositories?: readonly string[] | undefined;
   open: boolean;
   onOpenChange: (open: boolean) => void;
   /** The automation it saved. */
-  onCreated: (task: ScheduledTask) => void;
+  /** `unconfirmed`: it was saved, but whether it's on couldn't be read. */
+  onCreated: (task: ScheduledTask, options?: { unconfirmed?: boolean }) => void;
   /**
    * The full New automation form, for settings this dialog doesn't show,
-   * starting at the source picked here when there is one, with the note and
-   * chat choice.
+   * starting at the source picked here when there is one, with the note,
+   * chat choice and chosen repositories.
    */
-  onOpenFullForm: (start: {
-    sourceId?: string | undefined;
-    note?: string | undefined;
-    chat?: AgentTriggerChat | undefined;
-  }) => void;
+  onOpenFullForm: (start: AgentTriggerFullFormStart) => void;
   /** The "Add a source" page, at the kind a trigger needs. */
   onAddSource: (choice?: EventSourceChoice) => void;
+}
+
+/** What the dialog had when it handed over to the full form. */
+export interface AgentTriggerFullFormStart {
+  sourceId?: string | undefined;
+  note?: string | undefined;
+  chat?: AgentTriggerChat | undefined;
+  /** Chosen `owner/name`s the form's GitHub triggers are narrowed to; none covers all. */
+  repositories?: readonly string[] | undefined;
+  /** The workspace, when it was chosen here. */
+  runAs?: ScheduledTaskRunAs | undefined;
+}
+
+/**
+ * The full form's history state: the note, chat choice and repositories stay
+ * out of the address, so links and analytics never carry them.
+ */
+export function agentTriggerFullFormState(start: AgentTriggerFullFormStart) {
+  const repositories = start.repositories?.length ? [...start.repositories] : undefined;
+  const runAs = start.runAs === "workspace" ? start.runAs : undefined;
+  return start.note || start.chat || repositories || runAs
+    ? {
+        state: {
+          agentTriggerStart: { note: start.note, chat: start.chat, repositories, runAs },
+        },
+      }
+    : {};
 }
 
 export function AgentTriggerDialog(props: AgentTriggerDialogProps) {
@@ -140,6 +175,7 @@ function AgentTriggerDialogBody({
   agent,
   workspaceId,
   suggestion,
+  repositories: startRepositories,
   open,
   onOpenChange,
   onCreated,
@@ -152,6 +188,16 @@ function AgentTriggerDialogBody({
   const eventTriggers = context.clientConfig?.eventTriggers?.enabled === true;
   const githubConnected = githubConnectedOf(context.githubStatus?.status);
   const visibility = agent.visibility === "private" ? "private" : "workspace";
+  // An Only me agent's triggers are Only me, so they run as the person.
+  const canRunAsWorkspace =
+    visibility === "workspace" &&
+    canChooseRunsAsWorkspace({
+      clientConfig: context.clientConfig,
+      accessContext: context.accessContext,
+      workspaceId,
+      workspace: context.workspaces.find((item) => item.id === workspaceId),
+    });
+  const [runAs, setRunAs] = useState<ScheduledTaskRunAs>("creator");
   const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
 
   // The person's sources, with the ones added here.
@@ -330,7 +376,9 @@ function AgentTriggerDialogBody({
   const listensOnGitHub = draft.events.triggers.some(isGitHubTrigger);
   const repositories = context.githubRepos ?? [];
   // Chosen `owner/name`s; none covers every repository.
-  const [chosenRepositories, setChosenRepositories] = useState<string[]>([]);
+  const [chosenRepositories, setChosenRepositories] = useState<string[]>(() => [
+    ...(startRepositories ?? []),
+  ]);
 
   const leave = (go: () => void) => {
     onOpenChange(false);
@@ -444,7 +492,9 @@ function AgentTriggerDialogBody({
           ),
         ),
       };
-      const created = await client.createScheduledTask(
+      let unconfirmed = false;
+      const created = await createScheduledTaskRunningAs(
+        client,
         workspaceId,
         agentTriggerCreateRequest(t, {
           agent,
@@ -466,12 +516,18 @@ function AgentTriggerDialogBody({
           sources: formSources ?? [],
           now,
           chat,
+          runAs: chosenRunAs,
         }),
+        chosenRunAs,
+        (message, knownPaused) => {
+          toast.error(message);
+          unconfirmed = !knownPaused;
+        },
       );
-      onCreated(created);
+      onCreated(created, unconfirmed ? { unconfirmed } : undefined);
       return true;
     } catch (caught) {
-      setError(agentTriggerSaveError(caught, visibility));
+      setError(agentTriggerSaveError(caught, visibility, chosenRunAs));
       return false;
     }
   };
@@ -517,6 +573,20 @@ function AgentTriggerDialogBody({
       : undefined;
 
   // The sentence that confirms it: what starts the agent, who can, and whose access it uses.
+  // A source only you see needs you to own what it starts.
+  const runsAsYouReason = draft.events.triggers.some(
+    (trigger) =>
+      formSources?.find((source) => source.id === trigger.sourceId)?.visibility === "private",
+  )
+    ? "It listens to a source only you can see."
+    : chat.mode === "existing_session" && chat.onlyMe
+      ? "It continues a chat only you can see."
+      : null;
+  useEffect(() => {
+    if (runsAsYouReason) setRunAs("creator");
+  }, [runsAsYouReason]);
+  // What is sent: only a choice this person may make here.
+  const chosenRunAs = canRunAsWorkspace && !runsAsYouReason ? runAs : undefined;
   const confirmation = (() => {
     if (!picked || !ready || (suggestion && !outcome)) return null;
     const now = new Date();
@@ -529,6 +599,7 @@ function AgentTriggerDialogBody({
         agentName: agent.name,
         sentence: `${words}${scheduleRepository ? `, on ${scheduleRepository}` : ""}`,
         outcome: "schedule",
+        runAs: chosenRunAs,
       });
     }
     if (!outcomeSuggestion || !outcome || outcome === "other" || outcome === "schedule") {
@@ -550,11 +621,16 @@ function AgentTriggerDialogBody({
         : shape;
     return agentTriggerConfirmation({
       agentName: agent.name,
-      sentence: agentTriggerSentence(t, withRepositories, { agentName: agent.name, now }),
+      sentence: agentTriggerSentence(t, withRepositories, {
+        agentName: agent.name,
+        now,
+        githubMention: context.githubStatus?.mentionHandle,
+      }),
       outcome,
+      runAs: chosenRunAs,
     });
   })();
-  const outcomeCards = agentTriggerOutcomeCards(agent.name);
+  const outcomeCards = agentTriggerOutcomeCards(agent.name, context.githubStatus?.mentionHandle);
   // An outcome shows only what it needs (a repository for GitHub and a schedule);
   // the note and chat choice stay on Other events and the full form.
   const advanced = outcome === null || outcome === "other";
@@ -583,6 +659,9 @@ function AgentTriggerDialogBody({
                 sourceId: fullFormSourceId,
                 note: draft.instructions.trim() || undefined,
                 chat,
+                // The repository this was opened for, or the ones chosen here.
+                repositories: chosenRepositories,
+                runAs: chosenRunAs,
               }),
             )
           }
@@ -635,7 +714,11 @@ function AgentTriggerDialogBody({
           />
         ) : null}
         {!picked ? null : setup && !setupReady ? (
-          <SetupStep setup={setup} name={setupName} />
+          <SetupStep
+            setup={setup}
+            name={setupName}
+            ownSecret={setupChoice ? eventSourceChoiceSecretIsOwn(setupChoice) : false}
+          />
         ) : awaitingSecret && pickedSource && pasted ? (
           <div data-agent-trigger-secret="" className="min-w-0">
             <PastedWebhookSteps
@@ -789,6 +872,16 @@ function AgentTriggerDialogBody({
             error={chatIssue}
           />
         ) : null}
+        {picked && ready && canRunAsWorkspace ? (
+          <RunsAsField
+            value={runAs}
+            onValueChange={(next) => {
+              setRunAs(next);
+              setError(null);
+            }}
+            disabledReason={runsAsYouReason}
+          />
+        ) : null}
         {confirmation ? (
           <div
             data-agent-trigger-confirmation=""
@@ -804,7 +897,16 @@ function AgentTriggerDialogBody({
 }
 
 /** A kind of source not added yet, and what adding it takes, in one line. */
-function SetupStep({ setup, name }: { setup: AgentTriggerSetup; name: string }) {
+function SetupStep({
+  setup,
+  name,
+  ownSecret,
+}: {
+  setup: AgentTriggerSetup;
+  name: string;
+  /** The app can't sign: the person adds a secret of their own to the URL. */
+  ownSecret: boolean;
+}) {
   if (setup === "connect_github") {
     return (
       <div data-agent-trigger-setup={setup}>
@@ -818,7 +920,9 @@ function SetupStep({ setup, name }: { setup: AgentTriggerSetup; name: string }) 
       : setup === "create_webhook"
         ? "Opengeni creates a URL that apps can send events to."
         : setup === "create_pasted"
-          ? `Opengeni creates a webhook URL for ${name}, then takes the secret ${name} shows.`
+          ? ownSecret
+            ? `Opengeni creates a webhook URL for ${name}, then takes the secret you add to it.`
+            : `Opengeni creates a webhook URL for ${name}, then takes the secret ${name} shows.`
           : `Add ${name} first.`;
   return (
     <p data-agent-trigger-setup={setup} className="m-0 text-sm leading-5 text-fg-muted">

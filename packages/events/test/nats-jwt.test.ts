@@ -7,6 +7,8 @@
 import { describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import {
+  AGENT_RESPONSE_TTL_MS,
+  agentResponseTtlMs,
   decodeAuthRequest,
   mintAuthResponse,
   mintUserJwt,
@@ -128,8 +130,9 @@ describe("nats-jwt encoding", () => {
     const nats = claims.nats as Record<string, unknown>;
     expect(nats.type).toBe("user");
     expect(nats.version).toBe(2);
-    expect(nats.pub).toEqual({ allow: [`agent.${WS}.>`, "_INBOX.>"] });
+    expect(nats.pub).toEqual({ allow: [`agent.${WS}.>`] });
     expect(nats.sub).toEqual({ allow: [`agent.${WS}.>`] });
+    expect(nats.resp).toEqual({ max: 1, ttl: AGENT_RESPONSE_TTL_MS * 1_000_000 });
   });
 
   test("the jti is the base32(SHA-512/256(claims-with-blank-jti)) NATS hash", () => {
@@ -257,9 +260,10 @@ describe("decodeAuthRequest", () => {
 });
 
 describe("workspaceAgentPermissions", () => {
-  test("legacy scope can answer but cannot read arbitrary reply inboxes", () => {
+  test("legacy scope answers through a response permission, never a reply-inbox grant", () => {
     const perms = workspaceAgentPermissions(WS);
-    expect(perms.pub.allow).toEqual([`agent.${WS}.>`, "_INBOX.>"]);
+    expect(perms.pub.allow).toEqual([`agent.${WS}.>`]);
+    expect(perms.resp).toEqual({ max: 1, ttl: AGENT_RESPONSE_TTL_MS * 1_000_000 });
     expect(perms.sub.allow).toEqual([`agent.${WS}.>`]);
     // No deny entries needed: an allow-list IS deny-all-else. Crucially, a DIFFERENT
     // workspace's subtree is NOT in the allow list.
@@ -272,9 +276,19 @@ describe("workspaceAgentPermissions", () => {
     const instanceId = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
     const exact = `agent.${WS}.${agentId}.connection.${instanceId}.>`;
     const perms = workspaceAgentPermissions(WS, agentId, instanceId);
-    expect(perms.pub.allow).toEqual([exact, "_INBOX.>"]);
+    expect(perms.pub.allow).toEqual([exact]);
     expect(perms.sub.allow).toEqual([exact]);
     expect(perms.pub.allow).not.toContain(`agent.${WS}.>`);
+    expect([...perms.pub.allow, ...perms.sub.allow].some((s) => s.startsWith("_INBOX"))).toBe(
+      false,
+    );
+  });
+
+  test("the response window outlasts every control request", () => {
+    expect(agentResponseTtlMs(1_000)).toBe(AGENT_RESPONSE_TTL_MS);
+    expect(agentResponseTtlMs(30 * 60_000)).toBe(35 * 60_000);
+    const perms = workspaceAgentPermissions(WS, "a", "b", agentResponseTtlMs(30 * 60_000));
+    expect(perms.resp).toEqual({ max: 1, ttl: 35 * 60_000 * 1_000_000 });
   });
 });
 

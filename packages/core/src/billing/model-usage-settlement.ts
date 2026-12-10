@@ -5,7 +5,7 @@ import {
   calculateModelUsageCostBreakdown,
   canonicalizeConfiguredModelId,
   configuredModelListPricingSchedules,
-  configuredModelPricingSchedules,
+  servedModelPricingSchedules,
   resolveModelProvider,
   resolveModelProviderForTurn,
   OPENGENI_GATEWAY_PROVIDER_ID,
@@ -492,7 +492,7 @@ function modelUsagePricing(settings: Settings, input: ModelUsageSettlementInput)
       );
     }
   }
-  const pricingSchedules = configuredModelPricingSchedules(settings);
+  const pricingSchedules = servedModelPricingSchedules(settings);
   const configuredPricingModel = externalPricing
     ? null
     : pricingSchedules[input.model]

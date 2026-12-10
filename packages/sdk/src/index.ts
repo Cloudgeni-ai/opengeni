@@ -45,11 +45,16 @@ export type {
   BillingCreditNotificationDetails,
   ListBillingCreditNotificationsResponse,
 } from "@opengeni/contracts/billing-credit-notifications";
-export type { BillingCreditDailySpend } from "@opengeni/contracts/billing-credit-spend";
+export type {
+  BillingCreditDailySpend,
+  BillingCreditSourceSpend,
+  BillingCreditSpendSource,
+} from "@opengeni/contracts/billing-credit-spend";
 export { isConnectedMachineOutcomeUnknownOutput } from "./connected-machine-output";
 export { parseCustomMcpSetupRequest } from "./prepared-mcp-setup";
 export type {
   AvailableOpenGeniSlackBots,
+  OpenGeniSlackAppSetup,
   OpenGeniSlackBotOrganizationAccess,
   UpdateOpenGeniSlackBotOrganizationAccess,
 } from "./types";
@@ -694,6 +699,9 @@ export type {
   ModelContextTokenCounts,
   ModelContextTool,
   ModelContextToolVisibility,
+  SessionContextPartId,
+  SessionDetailsKnowledgeScope,
+  SessionDetailsResponse,
   SessionModelContextResponse,
 } from "./model-context";
 export {
@@ -844,9 +852,17 @@ export type { WorkspaceControlStreamTransport } from "./workspace-control-stream
 export { streamWorkspaceInteractionRevisions } from "./interaction-revision-stream";
 export type { WorkspaceInteractionRevisionStreamTransport } from "./interaction-revision-stream";
 export { parseWorkspaceLiveEvent, streamWorkspaceLiveEvents } from "./workspace-live-stream";
+export {
+  inboxAttention,
+  inboxBadgeCount,
+  inboxEntryNeedsYou,
+  inboxResponseAttention,
+  type InboxAttention,
+} from "./inbox-attention";
 export type {
   WorkspaceAppBadgesChangedEvent,
   WorkspaceDraftsChangedEvent,
+  WorkspaceInboxChangedEvent,
   WorkspaceLiveEvent,
   WorkspaceSessionListEvent,
   WorkspaceLiveStreamOptions,
@@ -1303,6 +1319,7 @@ export type {
   OrganizationCompatibleEndpointModel,
   SetOrganizationCompatibleEndpointModelReasoningRequest,
   ConnectedModelListPricing,
+  ConnectedModelAzureDeployment,
   ConnectedModelListPrice,
   SetOrganizationCustomModelListPriceRequest,
   SetWorkspaceModelKeyListPriceRequest,
@@ -1450,6 +1467,7 @@ export type {
   InboxItemKind,
   InboxItemSender,
   InboxItemServerQuestion,
+  InboxItemThread,
   InboxSettings,
   MemberNotificationsSetting,
   SessionInboxMute,
@@ -1491,6 +1509,7 @@ export type {
   CreateCheckoutResponse,
   CreateDocumentBaseRequest,
   AppShotCapture,
+  PastedTextInfo,
   CreateFileUploadRequest,
   CreateFileUploadResponse,
   CreateGitHubAppManifestRequest,
@@ -1619,6 +1638,7 @@ export type {
   ListApiKeysResponse,
   ListOrganizationSessionsOptions,
   ListConnectionsResponse,
+  WorkspaceAttentionCounts,
   ListSlackUserLinkAccessRequestsResponse,
   ListWorkspaceMemberCandidatesResponse,
   ListWorkspaceMembersResponse,
@@ -1680,6 +1700,9 @@ export type {
   ScheduledTaskAccountPlan,
   ScheduledTaskAccountPlanAccount,
   ScheduledTaskAccountPlanConnector,
+  ScheduledTaskAccountPlanSignedOutAccount,
+  ScheduledTaskRunSummary,
+  ScheduledTaskRunSummaryRun,
   ScheduledTaskToolPolicy,
   ScheduledTaskAgentConfig,
   ScheduledTaskAgentConfigInput,
@@ -1690,6 +1713,7 @@ export type {
   ScheduledTaskRun,
   ScheduledTaskRunAccessFailure,
   ScheduledTaskRunMode,
+  ScheduledTaskRunAs,
   ScheduledTaskRunStatus,
   ScheduledTaskAction,
   KnowledgeSourceSyncLimits,
@@ -2017,6 +2041,8 @@ export type {
   ProposeRigChangeRequest,
   WorkspaceMember,
   WorkspaceMemberCandidate,
+  WorkspaceListPage,
+  WorkspaceListPageOptions,
   PreviewSkillImportRequest,
   ApiIntegrationAuthPreview,
   ApiIntegrationInstallationSummary,

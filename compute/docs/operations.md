@@ -39,6 +39,14 @@ is built twice from two paths and must come out byte for byte the same.
 Enable `computeControl` in the Opengeni chart. It is off by default, and
 enabling it changes no session's backend.
 
+With `generatedSecrets.enabled` (values.self-host.yaml sets it), the chart
+creates the Secrets named below that don't exist yet, and never changes a
+value already in them: the database password (with `database.provision`),
+the API keys (and the `opengeni` key in the runtime Secret), the hosts'
+authority (unless `hostIdentity` is set: then it comes from the GCP root,
+step 3), the API certificate and the agent-link key. The commands below are
+for making them yourself.
+
 1. **Its database.** It keeps its state in its own schema and login role
    in Opengeni's Postgres (`computeControl.database`, role and schema
    `compute`). With `database.provision` (the default, for the chart's
@@ -150,7 +158,14 @@ enabling it changes no session's backend.
    `--api-tls-key`), points `OPENGENI_COMPUTE_API_URL` at
    `https://<host>:8080`, and has Opengeni's API and workers trust
    `ca.crt` (`NODE_EXTRA_CA_CERTS`). A cert-manager `Certificate` from a
-   cluster issuer is the usual source.
+   cluster issuer works, or `generatedSecrets` makes one valid for 10
+   years, for the name at the time (and, with `e2b.enabled`, the E2B
+   domain and its wildcard); it needs its own Secret, not `hostsTls`'s.
+   To replace a generated one, after turning on `e2b.enabled`, or after
+   the release, namespace, `apiTls.host` or E2B domain changes: delete
+   the Secret, run `helm upgrade`, then `kubectl rollout restart`
+   compute-control, the API, both workers and any runner pools, which
+   read it only at start.
 6. **Agent links** ([ADR 21](adr/0021-opengeni-runs-natively-its-agent-behind-the-hosts-link.md),
    [agent links](agent-link.md)). Each host keeps one link to its team's
    agent gateway, the Opengeni API's public WSS endpoint, with a token the
@@ -202,7 +217,10 @@ enabling it changes no session's backend.
    host, different OCI images on different hosts; the host's log says
    `built and stored a sandbox image`), records it, and new creates of
    that name start from it; until then they start from the image the name
-   had before. A host bundle upgrade that changes the guest programs
+   had before. In a new fleet, where the name had none, a create of it
+   waits for that first build (up to 90 s, then it is answered 503
+   `unavailable`, which Opengeni tries again) instead of failing with
+   `no such image`. A host bundle upgrade that changes the guest programs
    (`compute-guest`, envd, bash) has every followed image built again
    once most live hosts run it, so new sandboxes get the new programs
    without an app release; the control service's log says `new creates
@@ -775,6 +793,21 @@ to hosts that offer them; other pools' teams reach none.
   awake is refused as `busy` unless the body has `"awake": true`; one
   woken again each time it is handed off answers `unavailable`, and
   asking again is safe.
+- **Growing a disk where it runs.** `POST /v1/sandboxes/<id>/grow-disk`
+  with `{"disk_mib"}` makes the disk at least that long without handing
+  the sandbox off (ADR 49): its host books and lengthens the disk, tells
+  a running VM, and the guest grows its file system live; a sleeping
+  sandbox wakes on the longer disk, and one with no owner takes it at
+  its next wake. A host busy with a step for it answers `409 busy`; one
+  whose disk fits the length only after disk relief frees idle copies
+  or caches waits for that within the request; one whose disk cannot
+  take the length answers `503 no_capacity`, and a host from
+  before this `503 unavailable`; nothing moves, and asking again later is
+  safe. Opengeni asks for about 8 GiB more whenever a sandbox's agent reports
+  under 2 GiB free, up to `OPENGENI_COMPUTE_DISK_GROWTH_MAX_MIB` (32768
+  MiB by default; `0` turns it off). Grown disks show in
+  `opengeni_compute_disk_growth_total{outcome}` on the API and
+  `grow_disk` in the hosts' request metrics.
 - **Removing a host.** Drain it to zero, then delete the machine (on GCP,
   `gcloud compute instance-groups managed delete-instances` so the group
   does not replace it). Never delete a host that still owns sandboxes: the
@@ -975,7 +1008,8 @@ before users move to compute from Modal:
   the host or each other.
 - **The network.** Each sandbox has its own namespace and nftables rules:
   internet through NAT, nothing else; no host, no other sandbox, no
-  private or shared ranges, no metadata service
+  private or shared ranges, no metadata service, no Azure WireServer
+  (168.63.129.16)
   ([ADR 11](adr/0011-fixed-guest-network.md)), but for the exact
   destinations and TCP ports a host lists with `--reach`. Guests resolve
   names through the host's answer at their gateway, which asks public
@@ -1113,7 +1147,9 @@ before users move to compute from Modal:
   alone), so a host of many large, mostly empty disks fits fewer sandboxes
   than its free space suggests. Writes outside the agent (logs, other
   programs on the volume) are not booked: keep `--disk-reserve-mib` above
-  them and alert on free space early, for example below 20 %.
+  them and above 3% of the disk, where `OpenGeniComputeHostDiskLow` judges
+  raw available space (below). Available space alone is not a shortage:
+  relief keeps the disk full of cache.
   A sleeping sandbox's disk holds little more than its files use: the guest
   trims its file system's free runs of 1 MiB or more before every pause, so
   space it freed comes back to the volume
@@ -1349,8 +1385,15 @@ What the agent reports is in [ADR 16](adr/0016-observability.md).
   `OpenGeniComputeNoCapacity` still alerts on sustained actual fleet refusals;
   host alarms and unhealthy-sandbox alerts remain.
   `compute_fleet_host_disk_available_bytes` measures the state filesystem's
-  available bytes before bookings and reserve. `OpenGeniComputeHostDiskLow`
-  alerts when this falls below 10% of that filesystem for 15 minutes.
+  available bytes before bookings and reserve. Hosts keep idle copies,
+  templates and images as cache and free them on demand (disk relief,
+  below), so a disk full of cache is not low. `OpenGeniComputeHostDiskLow`
+  alerts after 15 minutes with available plus reclaimable under 10% of
+  the filesystem (a host that reports no reclaimable bytes counts none), or
+  available alone under 3%, below the default 5% reserve: relief is not
+  keeping up, or unbooked writes eat the reserve. Then check the host's
+  `compute.disk.freed` events and what relief cannot free (awake sandboxes,
+  copies saved only on the host); don't delete its cache by hand.
   Monitor any separate backing filesystem independently: this reading covers
   the state volume only.
   Total filesystem size is part of the host description sampled at agent
@@ -1602,6 +1645,17 @@ What the agent reports is in [ADR 16](adr/0016-observability.md).
   `compute-host hand-over-guard`: it marks the hand-over, so that the
   guard's stop hook leaves the VMs to the new guard, and restarts the
   service.
+  A dedicated host going down (a power-off or restart, from the machine
+  or its cloud) stops its guard too, after the agent: the guard stops the
+  VMs, then lengthens the watchdog to 10 minutes as it ends (its log says
+  `the machine is going down`), so the machine powers off or restarts
+  once, as asked, and is reset only if it hangs on its way down. Before,
+  the watchdog reset the machine 3 s after the guard ended: a power-off
+  became a restart, and a restart could repeat until the cloud forced
+  the machine off. A guard that hangs, or that is stopped while the
+  machine stays up, still resets it within 3 s, and a lengthened watchdog
+  that outlives the boot (`systemctl soft-reboot`) is set back to 3 s by
+  the next guard as it opens it.
   Installing such an earlier release over a later one (a rollback)
   installs its unit, which keeps no descriptors, so systemd drops the
   stored one; the running guard then keeps the watchdog itself, like an
@@ -1695,7 +1749,8 @@ What the agent reports is in [ADR 16](adr/0016-observability.md).
 ## Network
 
 - Sandboxes cannot reach the host, other sandboxes, private ranges or the
-  metadata address ([ADR 11](adr/0011-fixed-guest-network.md)). Where the
+  metadata address, nor Azure's WireServer (168.63.129.16)
+  ([ADR 11](adr/0011-fixed-guest-network.md)). Where the
   cloud maps a public address onto the host, the host can also be reached
   through that address: pass it with `--block`, and check from a guest that
   it is refused.

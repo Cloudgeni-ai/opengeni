@@ -573,6 +573,7 @@ describe("managed email transport", () => {
     const identity = {
       invitationId: "00000000-0000-4000-8000-000000000001",
       deliveryId: "00000000-0000-4000-8000-000000000002",
+      setupTokenKey: "a".repeat(64),
       senderEmail: "Opengeni <invites@example.test>",
       recipientEmail: "invited@example.test",
       recipientName: "Invited User",
@@ -620,5 +621,24 @@ describe("managed email transport", () => {
         frozenPayloadDigest: "f".repeat(64),
       }),
     ).rejects.toThrow("does not match its frozen payload");
+
+    // The link binds the delivery's server-only key: the ids and the secret
+    // alone give a different link.
+    const keyless = await resolveOrganizationUserSetupDeliveryEmail(fragmentSettings, {
+      ...identity,
+      setupTokenKey: null,
+      frozenTransport: null,
+      frozenPayloadDigest: null,
+    });
+    expect(keyless.token).not.toBe(first.token);
+    expect(keyless.tokenDigest).not.toBe(first.tokenDigest);
+    // An email a release without the key froze is still rebuilt exactly once
+    // the delivery has a key.
+    const frozenBeforeKey = await resolveOrganizationUserSetupDeliveryEmail(querySettings, {
+      ...identity,
+      frozenTransport: "fragment",
+      frozenPayloadDigest: keyless.payloadDigest,
+    });
+    expect(frozenBeforeKey).toEqual(keyless);
   });
 });

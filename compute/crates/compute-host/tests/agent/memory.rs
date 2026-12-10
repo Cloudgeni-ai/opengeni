@@ -165,10 +165,12 @@ async fn a_guest_that_cannot_shrink_has_its_vm_ended_loudly() {
     *lab.world.memory_room.lock().unwrap() = Some(0);
     let metrics = observer.metrics();
     let until = Instant::now() + Duration::from_secs(20);
-    while metrics.alarms(Alarm::EndedForMemory) == 0 {
+    // The programs-lost alarm follows the VM's end, once the agent takes up
+    // the lost VM, so both are waited for.
+    while metrics.alarms(Alarm::EndedForMemory) == 0 || metrics.alarms(Alarm::ProgramsLost) == 0 {
         assert!(
             Instant::now() < until,
-            "timed out waiting for the VM to end"
+            "timed out waiting for the VM to end and its programs to be counted lost"
         );
         assert_ne!(
             Lab::sandbox(&lab.status().await, sandbox).level,
@@ -178,7 +180,6 @@ async fn a_guest_that_cannot_shrink_has_its_vm_ended_loudly() {
         sleep(Duration::from_millis(20)).await;
     }
     assert!(metrics.shrinks(ShrinkOutcome::Failed) > 0, "asked first");
-    assert!(metrics.alarms(Alarm::ProgramsLost) > 0);
 
     // Room again: held, it runs again.
     *lab.world.memory_room.lock().unwrap() = None;

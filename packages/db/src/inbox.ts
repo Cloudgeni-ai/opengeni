@@ -31,6 +31,24 @@ export type InboxItemRow = {
   resolvedAt: string | null;
   /** Another member whose agent sent this notification (0708); null for the person's own. */
   sender: { subjectId: string; label: string } | null;
+  /**
+   * A schedule's current note (1957): its thread and the earlier notes it
+   * replaced, newest first (at most 20). Null otherwise.
+   */
+  thread: InboxItemThreadRow | null;
+};
+
+export type InboxItemThreadRow = {
+  key: string;
+  earlierCount: number;
+  earlier: Array<{
+    id: string;
+    title: string;
+    subtitle: string;
+    sessionId: string | null;
+    eventSequence: number | null;
+    createdAt: string;
+  }>;
 };
 
 /**
@@ -114,6 +132,59 @@ function jsonValue(value: unknown): unknown {
   return typeof value === "string" ? (JSON.parse(value) as unknown) : value;
 }
 
+/**
+ * The thread a schedule's note carries as one `{thread}` element of its
+ * choices (1957), like the server question. Null when absent or malformed.
+ */
+function threadOf(choices: unknown): InboxItemThreadRow | null {
+  const parsed = jsonValue(choices);
+  if (!Array.isArray(parsed)) return null;
+  for (const choice of parsed as unknown[]) {
+    if (typeof choice !== "object" || choice === null) continue;
+    const thread = (choice as { thread?: unknown }).thread;
+    if (typeof thread !== "object" || thread === null) continue;
+    const { key, earlierCount, earlier } = thread as {
+      key?: unknown;
+      earlierCount?: unknown;
+      earlier?: unknown;
+    };
+    if (typeof key !== "string" || !key) return null;
+    const entries = Array.isArray(earlier) ? (earlier as unknown[]) : [];
+    return {
+      key,
+      earlierCount:
+        typeof earlierCount === "number" && Number.isInteger(earlierCount) && earlierCount > 0
+          ? earlierCount
+          : 0,
+      earlier: entries
+        .flatMap((entry) => {
+          if (typeof entry !== "object" || entry === null) return [];
+          const row = entry as Record<string, unknown>;
+          if (typeof row.id !== "string" || typeof row.title !== "string") return [];
+          const created = typeof row.createdAt === "string" ? Date.parse(row.createdAt) : NaN;
+          if (!Number.isFinite(created)) return [];
+          return [
+            {
+              id: row.id,
+              title: row.title,
+              subtitle: typeof row.subtitle === "string" ? row.subtitle : "",
+              sessionId: typeof row.sessionId === "string" ? row.sessionId : null,
+              eventSequence:
+                typeof row.eventSequence === "number" &&
+                Number.isInteger(row.eventSequence) &&
+                row.eventSequence > 0
+                  ? row.eventSequence
+                  : null,
+              createdAt: new Date(created).toISOString(),
+            },
+          ];
+        })
+        .slice(0, 20),
+    };
+  }
+  return null;
+}
+
 function factsOf(value: unknown): Array<{ label: string; value: string }> {
   const parsed = jsonValue(value);
   if (!Array.isArray(parsed)) return [];
@@ -159,6 +230,7 @@ function inboxRowOf(row: InboxItemRecord): Omit<InboxItemRow, "sessionId" | "lin
     sender: row.sender_subject_id
       ? { subjectId: row.sender_subject_id, label: row.sender_label ?? "A teammate" }
       : null,
+    thread: threadOf(row.choices),
   };
 }
 

@@ -139,10 +139,17 @@ describe("organization settings access", () => {
     expect(admin.canManageOrganizationKnowledge).toBe(true);
     // Billing stays the owner's.
     expect(admin.canManageBilling).toBe(false);
+    // The unusual-spend alert switch is an organization setting admins change.
+    expect(admin.canManageUnusualSpendAlerts).toBe(true);
     const owner = access("owner", ["account:read", "account:admin", "billing:manage"]);
     expect(owner.canManageOrganizationKnowledge).toBe(true);
+    expect(owner.canManageUnusualSpendAlerts).toBe(true);
     const member = access("member", ["account:read"]);
     expect(member.canManageOrganizationKnowledge).toBe(false);
+    expect(member.canManageUnusualSpendAlerts).toBe(false);
+    expect(access("member", ["account:read", "billing:read"]).canManageUnusualSpendAlerts).toBe(
+      false,
+    );
     // The admin role counts only in a signed-in session, as on the server.
     expect(
       access("admin", ["account:read"], {

@@ -318,7 +318,7 @@ import {
   type SessionEventStreamTransport,
   type StreamSessionEventsOptions,
 } from "./stream";
-import type { SessionModelContextResponse } from "./model-context";
+import type { SessionDetailsResponse, SessionModelContextResponse } from "./model-context";
 import {
   abortableReadRetryDelay,
   isSafeReadMethod,
@@ -670,6 +670,7 @@ import type {
   CreateCheckoutResponse,
   OpenGeniSlackBotInstallRequest,
   AvailableOpenGeniSlackBots,
+  OpenGeniSlackAppSetup,
   OpenGeniSlackBotOrganizationAccess,
   UpdateOpenGeniSlackBotOrganizationAccess,
   OpenGeniSlackBotInstallStart,
@@ -970,7 +971,10 @@ import type {
   WorkspaceMember,
   WorkspaceMemberCandidate,
   Workspace,
+  WorkspaceListPage,
+  WorkspaceListPageOptions,
   ListConnectionsResponse,
+  WorkspaceAttentionCounts,
   ListSlackInstallationBindingsResponse,
   SlackInstallationBinding,
   ConnectionResponse,
@@ -1145,6 +1149,18 @@ export type SessionListPageOptions = {
    * Pass `archiveStatus: "all"` to include archived sessions.
    */
   sessionIds?: readonly string[];
+  /**
+   * Only runs of this automation: sessions whose `scheduledTaskId` is it.
+   * Older servers ignore the filter, so the read fails on them.
+   */
+  scheduledTaskId?: string;
+  /**
+   * `group`: runs of one automation that match the page are one row (its
+   * newest run by activity, with `scheduledRuns.count`), and the cursor pages
+   * by rows. Older servers list every run and omit the `scheduledRuns`
+   * receipt; check it before relying on the folding.
+   */
+  scheduledRuns?: "group";
   /** Return only the complete personal pinned projection. */
   pinsOnly?: boolean;
   /** Skip pinned details when the pinned section is loaded separately. Defaults to true. */
@@ -1168,6 +1184,7 @@ const SESSION_PAGE_FILTER_KEYS = [
   "createdFrom",
   "createdBefore",
   "sessionIds",
+  "scheduledTaskId",
 ] as const;
 const SESSION_PAGE_STRING_QUERY_KEYS = [
   "updatedFrom",
@@ -1176,6 +1193,8 @@ const SESSION_PAGE_STRING_QUERY_KEYS = [
   "createdBefore",
   "sortBy",
   "archiveStatus",
+  "scheduledTaskId",
+  "scheduledRuns",
 ] as const;
 
 function hasSessionPageFilters(options: SessionListPageOptions): boolean {
@@ -1185,6 +1204,22 @@ function hasSessionPageFilters(options: SessionListPageOptions): boolean {
     Boolean(options.mineOnly) ||
     SESSION_PAGE_FILTER_KEYS.some((key) => options[key] !== undefined)
   );
+}
+
+/** A workspace list page; an older API's historical array is its whole list. */
+function workspaceListPage(
+  response: WorkspaceListPage | Workspace[],
+  cursor: string | undefined,
+): WorkspaceListPage {
+  if (!Array.isArray(response)) {
+    if (!Array.isArray(response?.workspaces))
+      throw new Error("The workspace list page has no workspaces");
+    return { workspaces: response.workspaces, nextCursor: response.nextCursor ?? null };
+  }
+  // Rolling compatibility: an older API ignores `view=page` and returns its
+  // historical array. Never pretend it honored a cursor.
+  if (cursor) throw new Error("The connected API does not support workspace pages");
+  return { workspaces: response, nextCursor: null };
 }
 
 function unsupportedSessionPage(feature: string): Error {
@@ -2069,6 +2104,17 @@ export class OpenGeniClient {
     );
   }
 
+  /**
+   * A cheap summary of one chat for its Details panel: context usage,
+   * connectors needing reconnect, instruction layers and Knowledge scopes.
+   */
+  async getSessionDetails(workspaceId: string, sessionId: string): Promise<SessionDetailsResponse> {
+    return await this.requestJson<SessionDetailsResponse>(
+      "GET",
+      `${sessionPath(workspaceId, sessionId)}/details`,
+    );
+  }
+
   async updateSession(
     workspaceId: string,
     sessionId: string,
@@ -2610,6 +2656,11 @@ export class OpenGeniClient {
     if (filtered && response.filtersApplied !== true) {
       throw unsupportedSessionPage("filtered session lists");
     }
+    if (
+      options.scheduledTaskId !== undefined &&
+      response.scheduledTaskId !== options.scheduledTaskId
+    )
+      throw unsupportedSessionPage("automation-filtered session lists");
     if (
       options.originSiteId &&
       (!response.originSiteId ||
@@ -3479,6 +3530,12 @@ export class OpenGeniClient {
       sessionId?: string;
       /** Only automations whose runs are chats with this agent. */
       agentId?: string;
+      /**
+       * Extra per-automation data to add to each one. `runSummary`: its recent
+       * run history (`ScheduledTask.runSummary`). Servers that predate it
+       * ignore it.
+       */
+      include?: ReadonlyArray<"runSummary">;
     } = {},
   ): Promise<ScheduledTask[]> {
     return await this.requestJson<ScheduledTask[]>(
@@ -3490,6 +3547,7 @@ export class OpenGeniClient {
         ...(options.sessionId ? { sessionId: options.sessionId } : {}),
         ...(options.agentId ? { agentId: options.agentId } : {}),
         ...(options.limit !== undefined ? { limit: String(options.limit) } : {}),
+        ...(options.include?.length ? { include: options.include.join(",") } : {}),
       },
     );
   }
@@ -7869,8 +7927,33 @@ export class OpenGeniClient {
     );
   }
 
+  /**
+   * Every workspace the caller can read, in one request. It reads the
+   * complete list rather than following pages: until the database grants the
+   * bounded organization page (migration 1917), each organization page reads
+   * the whole inventory, so paging the whole list would multiply that work.
+   */
   async listWorkspaces(): Promise<Workspace[]> {
     return await this.requestJson<Workspace[]>("GET", "/v1/workspaces");
+  }
+
+  /**
+   * One page of the caller's workspaces with a cursor for the next. An older
+   * API answers with its complete list as a single page.
+   */
+  async listWorkspacesPage(options: WorkspaceListPageOptions = {}): Promise<WorkspaceListPage> {
+    const query: Record<string, string> = { view: "page" };
+    if (options.limit !== undefined) query.limit = String(options.limit);
+    if (options.cursor !== undefined) query.cursor = options.cursor;
+    return workspaceListPage(
+      await this.requestJson<WorkspaceListPage | Workspace[]>(
+        "GET",
+        "/v1/workspaces",
+        undefined,
+        query,
+      ),
+      options.cursor,
+    );
   }
 
   /** Uses this client's fixed actor and standard contract/error/abort handling.
@@ -9534,6 +9617,7 @@ export class OpenGeniClient {
             sizeBytes,
             ...(sha256 ? { sha256 } : {}),
             ...(input.appShot ? { appShot: input.appShot } : {}),
+            ...(input.pastedText ? { pastedText: input.pastedText } : {}),
           },
           { signal },
         ),
@@ -12393,6 +12477,18 @@ export class OpenGeniClient {
     return response.connections;
   }
 
+  /**
+   * How many things in this workspace need the caller (connections to sign in
+   * to again, automations that are failing), each counting only what the
+   * caller may fix. Servers that predate it answer 404.
+   */
+  async getWorkspaceAttentionCounts(workspaceId: string): Promise<WorkspaceAttentionCounts> {
+    return await this.requestJson<WorkspaceAttentionCounts>(
+      "GET",
+      `/v1/workspaces/${workspaceId}/attention-counts`,
+    );
+  }
+
   /** Secret-free status for the caller's exact personal GitHub connection. */
   async personalGitHubStatus(workspaceId: string): Promise<PersonalGitHubConnectionStatusResponse> {
     return await this.requestJson<PersonalGitHubConnectionStatusResponse>(
@@ -12536,6 +12632,11 @@ export class OpenGeniClient {
   /** List verified local and explicitly organization-shared bots, excluding personal accounts. */
   async listAvailableOpenGeniSlackBots(workspaceId: string): Promise<AvailableOpenGeniSlackBots> {
     return this.requestJson("GET", `/v1/workspaces/${workspaceId}/connections/slack-bot/available`);
+  }
+
+  /** For an admin of a self-hosted install without a Slack app: how to create one. */
+  async getOpenGeniSlackAppSetup(workspaceId: string): Promise<OpenGeniSlackAppSetup> {
+    return this.requestJson("GET", `/v1/workspaces/${workspaceId}/connections/slack-bot/app-setup`);
   }
 
   /** Read configured sharing independently of installation credential health. */
@@ -13705,6 +13806,19 @@ export class OpenGeniClient {
     );
   }
 
+  /** Dismisses the notice for the signed-in person, with earlier notices of its kind and the earlier blocking notices it resolved. */
+  async dismissBillingCreditNotification(
+    notificationId: string,
+    options: { accountId?: string } = {},
+  ): Promise<{ ok: boolean }> {
+    return this.requestJson(
+      "POST",
+      `/v1/billing/notifications/${encodeURIComponent(notificationId)}/dismiss`,
+      undefined,
+      options,
+    );
+  }
+
   async getBilling(options: { accountId?: string } = {}): Promise<BillingSummary> {
     return await this.requestJson<BillingSummary>("GET", "/v1/billing", undefined, {
       ...(options.accountId !== undefined ? { accountId: options.accountId } : {}),
@@ -14216,11 +14330,21 @@ export class OpenGeniClient {
     );
   }
 
-  /** Live independently-settled quota + reset-credit overview for every account. */
-  async codexOverview(workspaceId: string): Promise<CodexOverviewResponse> {
+  /**
+   * Independently-settled quota + reset-credit overview for every account.
+   * By default it reads the provider live. `source: "stored"` answers at once
+   * from each account's last saved usage reading and reset count, with no
+   * provider call (reset details are then `count_only`, or `unknown` with no
+   * saved count, and nothing is actionable): show it first, then replace it
+   * with the live overview.
+   */
+  async codexOverview(
+    workspaceId: string,
+    options: { source?: "stored" | "live" } = {},
+  ): Promise<CodexOverviewResponse> {
     return await this.requestJson<CodexOverviewResponse>(
       "GET",
-      `/v1/workspaces/${workspaceId}/codex/overview`,
+      `/v1/workspaces/${workspaceId}/codex/overview${options.source === "stored" ? "?source=stored" : ""}`,
     );
   }
 

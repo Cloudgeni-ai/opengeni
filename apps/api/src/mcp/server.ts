@@ -577,6 +577,7 @@ import {
   fleetAgentNotice,
   listFleet,
   provisionSandbox,
+  connectedMachineCommandBaseUrl,
   runOnSandbox,
   createRunOnSecretResolver,
   createSessionCredentialEnvironment,
@@ -600,12 +601,12 @@ import {
   COMMAND_WAIT_MAX_COMMANDS,
 } from "./command-read";
 import {
+  ToolRefusal,
   ToolArgumentError,
-  isSdkToolArgumentRejectionMessage,
-  isToolArgumentRejection,
-  markToolArgumentRejection,
-  toolArgumentRejectionResult,
-} from "./tool-argument-error";
+  isToolRefusal,
+  isVaultRefusalCode,
+  markToolRefusal,
+} from "./tool-refusal";
 import { FirstPartyMcpServer, taskNoteRefusalResult } from "./database-tool-failure";
 import type { Observability } from "@opengeni/observability";
 import {
@@ -659,6 +660,7 @@ import { ensureSessionGroupReady as ensureViewerSessionGroupReady } from "../san
 import {
   createOpenGeniSlackBotClient,
   prepareSlackBotPost,
+  requireReadableSlackBotConversation,
   resolveSlackBotConnectionForTool,
   sendSlackBotPost,
   slackBotToolsAvailable,
@@ -865,7 +867,7 @@ function orchestrationFailureCode(tool: OrchestrationToolName, error: HTTPExcept
 
 function agentDelegationFailureResult(code: string, message: string) {
   const envelope = { error: { code, message: boundedOrchestrationFailureMessage(message) } };
-  return markToolArgumentRejection({
+  return markToolRefusal({
     content: [{ type: "text" as const, text: JSON.stringify(envelope, null, 2) }],
     structuredContent: envelope,
     isError: true as const,
@@ -904,7 +906,7 @@ function sessionCreateValidationFailureResult(error: z4.ZodError) {
       ),
     },
   };
-  return markToolArgumentRejection({
+  return markToolRefusal({
     content: [{ type: "text" as const, text: JSON.stringify(envelope, null, 2) }],
     structuredContent: envelope,
     isError: true as const,
@@ -1060,7 +1062,7 @@ function orchestrationFailureResult(
     structuredContent: result,
     isError: true as const,
   };
-  return isToolArgumentRejection(error) ? markToolArgumentRejection(failure) : failure;
+  return isToolRefusal(error) ? markToolRefusal(failure) : failure;
 }
 
 const FIRST_PARTY_MCP_TOOL_NAME_SET = new Set<string>(FIRST_PARTY_MCP_TOOL_NAMES);
@@ -1305,34 +1307,6 @@ export class PolicyMcpServer extends FirstPartyMcpServer {
     failureLog?: Pick<Observability, "error">,
   ) {
     super({ name: "opengeni", version: "1.0.0" }, failureLog);
-    const sdk = this as unknown as {
-      createToolError(message: string): { _meta?: Record<string, unknown> };
-      executeToolHandler(tool: unknown, args: unknown, extra: unknown): Promise<unknown>;
-    };
-    // The SDK refuses arguments that do not match a tool's schema before the
-    // tool runs, and builds that error result from the message alone. Mark it
-    // as an argument rejection like the ones tools throw themselves.
-    const createToolError = sdk.createToolError.bind(this);
-    sdk.createToolError = (message) => {
-      const result = createToolError(message);
-      return isSdkToolArgumentRejectionMessage(message)
-        ? markToolArgumentRejection(result)
-        : result;
-    };
-    // A tool that refuses the caller's arguments throws; return the same error
-    // result the SDK would make from it, marked so it is not counted as a tool
-    // failure. Tool handlers themselves keep throwing.
-    const executeToolHandler = sdk.executeToolHandler.bind(this);
-    sdk.executeToolHandler = async (tool, args, extra) => {
-      try {
-        return await executeToolHandler(tool, args, extra);
-      } catch (error) {
-        if (error instanceof Error && isToolArgumentRejection(error)) {
-          return toolArgumentRejectionResult(error);
-        }
-        throw error;
-      }
-    };
     // Hidden aliases (FIRST_PARTY_MCP_TOOL_ALIASES): a call by a tool's former
     // name runs the registered tool under its current name. Lookups by name
     // resolve the alias; listing enumerates only registered names, so
@@ -3346,14 +3320,15 @@ function registerSlackBotTools(
   sessionId: string | null,
   json: JsonResult,
 ): void {
-  const clientFor = async (connectionId?: string) => {
-    const resolved = await resolveSlackBotConnectionForTool({
+  const connectionFor = (connectionId?: string) =>
+    resolveSlackBotConnectionForTool({
       db: deps.db,
       grant,
       sessionId,
       ...(connectionId ? { requestedConnectionId: connectionId } : {}),
     });
-    return createOpenGeniSlackBotClient(
+  const clientOf = (resolved: Awaited<ReturnType<typeof connectionFor>>) =>
+    createOpenGeniSlackBotClient(
       {
         ...deps,
         authorizeProviderRequest: async () => {
@@ -3369,6 +3344,21 @@ function registerSlackBotTools(
       },
       resolved,
     );
+  const clientFor = async (connectionId?: string) => clientOf(await connectionFor(connectionId));
+  /** A conversation this chat may read, and the Slack channel that holds it. */
+  const readerFor = async (
+    connectionId: string | undefined,
+    conversation: { channelId: string; threadTimestamp?: string },
+  ) => {
+    const resolved = await connectionFor(connectionId);
+    const channelId = await requireReadableSlackBotConversation({
+      db: deps.db,
+      grant,
+      sessionId,
+      target: resolved,
+      ...conversation,
+    });
+    return { client: clientOf(resolved), channelId };
   };
 
   server.registerTool(
@@ -3408,16 +3398,16 @@ function registerSlackBotTools(
         limit: z4.number().int().min(1).max(100).optional(),
       },
     },
-    async ({ connectionId, channelId, cursor, limit }) =>
-      json(
-        await (
-          await clientFor(connectionId)
-        ).channelHistory({
-          channelId,
+    async ({ connectionId, channelId, cursor, limit }) => {
+      const reader = await readerFor(connectionId, { channelId });
+      return json(
+        await reader.client.channelHistory({
+          channelId: reader.channelId,
           ...(cursor ? { cursor } : {}),
           ...(limit !== undefined ? { limit } : {}),
         }),
-      ),
+      );
+    },
   );
 
   server.registerTool(
@@ -3433,17 +3423,22 @@ function registerSlackBotTools(
         limit: z4.number().int().min(1).max(100).optional(),
       },
     },
-    async ({ connectionId, channelId, threadTimestamp, cursor, limit }) =>
-      json(
-        await (
-          await clientFor(connectionId)
-        ).threadReplies({
-          channelId,
-          threadTimestamp,
-          ...(cursor ? { cursor } : {}),
-          ...(limit !== undefined ? { limit } : {}),
-        }),
-      ),
+    async ({ connectionId, channelId, threadTimestamp, cursor, limit }) => {
+      const reader = await readerFor(connectionId, { channelId, threadTimestamp });
+      const thread = await reader.client.threadReplies({
+        channelId: reader.channelId,
+        threadTimestamp,
+        ...(cursor ? { cursor } : {}),
+        ...(limit !== undefined ? { limit } : {}),
+      });
+      // A thread asked for by the person's id is named by it, never by the
+      // direct message's conversation id.
+      return json(
+        reader.channelId === channelId
+          ? thread
+          : { ...thread, channel: { ...thread.channel, id: channelId } },
+      );
+    },
   );
 
   server.registerTool(
@@ -3479,16 +3474,16 @@ function registerSlackBotTools(
         limit: z4.number().int().min(1).max(200).optional(),
       },
     },
-    async ({ connectionId, channelId, cursor, limit }) =>
-      json(
-        await (
-          await clientFor(connectionId)
-        ).listFiles({
-          channelId,
+    async ({ connectionId, channelId, cursor, limit }) => {
+      const reader = await readerFor(connectionId, { channelId });
+      return json(
+        await reader.client.listFiles({
+          channelId: reader.channelId,
           ...(cursor ? { cursor } : {}),
           ...(limit !== undefined ? { limit } : {}),
         }),
-      ),
+      );
+    },
   );
 
   server.registerTool(
@@ -3503,16 +3498,16 @@ function registerSlackBotTools(
         parentFileId: z4.string().min(1).max(64).optional(),
       },
     },
-    async ({ connectionId, channelId, fileId, parentFileId }) =>
-      json(
-        await (
-          await clientFor(connectionId)
-        ).fileInfo({
-          channelId,
+    async ({ connectionId, channelId, fileId, parentFileId }) => {
+      const reader = await readerFor(connectionId, { channelId });
+      return json(
+        await reader.client.fileInfo({
+          channelId: reader.channelId,
           fileId,
           ...(parentFileId ? { parentFileId } : {}),
         }),
-      ),
+      );
+    },
   );
 
   server.registerTool(
@@ -3537,10 +3532,9 @@ function registerSlackBotTools(
       },
     },
     async ({ connectionId, channelId, fileId, parentFileId, offset }) => {
-      const result = await (
-        await clientFor(connectionId)
-      ).fileContent({
-        channelId,
+      const reader = await readerFor(connectionId, { channelId });
+      const result = await reader.client.fileContent({
+        channelId: reader.channelId,
         fileId,
         ...(parentFileId ? { parentFileId } : {}),
         ...(offset !== undefined ? { offset } : {}),
@@ -3557,7 +3551,7 @@ function registerSlackBotTools(
       inputSchema: { fileId: z4.string().uuid(), operationId: z4.string().uuid() },
     },
     async ({ fileId, operationId }) => {
-      if (!sessionId) throw new Error("File upload requires an existing Slack task session");
+      if (!sessionId) throw new ToolRefusal("File upload requires an existing Slack task session");
       return json(
         await uploadSlackTaskFile(deps, {
           grant,
@@ -3593,7 +3587,8 @@ function registerSlackBotTools(
       },
     },
     async ({ agent, note, reason }) => {
-      if (!sessionId) throw new Error("Passing a request on requires a chat started from Slack");
+      if (!sessionId)
+        throw new ToolRefusal("Passing a request on requires a chat started from Slack");
       await authorizeFirstPartySession(deps, grant, sessionId, "session.first_party_mcp.call");
       return json(await handOffSlackAgentChat(deps, { grant, sessionId, agent, note, reason }));
     },
@@ -3607,7 +3602,8 @@ function registerSlackBotTools(
       inputSchema: { agent: z4.string().min(1).max(120) },
     },
     async ({ agent }) => {
-      if (!sessionId) throw new Error("Suggesting an agent requires a chat started from Slack");
+      if (!sessionId)
+        throw new ToolRefusal("Suggesting an agent requires a chat started from Slack");
       await authorizeFirstPartySession(deps, grant, sessionId, "session.first_party_mcp.call");
       return json(await suggestSlackAgentForChat(deps, { grant, sessionId, agent }));
     },
@@ -3621,7 +3617,7 @@ function registerSlackBotTools(
       inputSchema: { limit: z4.number().int().min(1).max(50).optional() },
     },
     async ({ limit }) => {
-      if (!sessionId) throw new Error("Listing agent chats requires an agent's chat");
+      if (!sessionId) throw new ToolRefusal("Listing agent chats requires an agent's chat");
       await authorizeFirstPartySession(deps, grant, sessionId, "session.first_party_mcp.call");
       return json(await listSlackAgentChatsForSession(deps, { grant, sessionId, limit }));
     },
@@ -3640,7 +3636,8 @@ function registerSlackBotTools(
       },
     },
     async ({ name, description, instructions, workspace, avatar }) => {
-      if (!sessionId) throw new Error("Proposing an agent requires a chat started from Slack");
+      if (!sessionId)
+        throw new ToolRefusal("Proposing an agent requires a chat started from Slack");
       await authorizeFirstPartySession(deps, grant, sessionId, "session.first_party_mcp.call");
       const exactAvatar = avatarFromToolInput(avatar);
       if (!exactAvatar) throw new ToolArgumentError("An icon is required");
@@ -3659,7 +3656,7 @@ function registerSlackBotTools(
   // still use their saved destination as a default.
   const authorizeBotPost = async () => {
     if (sessionId === null) {
-      throw new Error("Bot posting requires a chat");
+      throw new ToolRefusal("Bot posting requires a chat");
     }
     await authorizeFirstPartySession(deps, grant, sessionId, "session.first_party_mcp.call");
   };
@@ -3667,12 +3664,15 @@ function registerSlackBotTools(
     "slack_bot_prepare_message",
     {
       description:
-        "Prepare a message as the workspace Slack bot, never as a personal Slack account. Supply channelId and, if multiple bots are available, connectionId. Scheduled and interactive work use the same capability. Older schedules may omit both to use their saved destination. Nothing is sent until slack_bot_send_prepared_message is called with the returned messageId. Reuse that messageId for retries. Bot membership and organization sharing are checked when sending.",
+        "Prepare a message as the workspace Slack bot, never as a personal Slack account. Supply channelId (a person's user ID sends them a direct message) and, if multiple bots are available, connectionId. Scheduled and interactive work use the same capability. Older schedules may omit both to use their saved destination. Nothing is sent until slack_bot_send_prepared_message is called with the returned messageId. Reuse that messageId for retries. Bot membership and organization sharing are checked when sending.",
       inputSchema: {
         connectionId: z4.string().uuid().optional(),
+        // Person ids share channelId so that a server on the previous release,
+        // which allows only C/G here, refuses a direct message instead of
+        // dropping an unknown field and using a schedule's saved channel.
         channelId: z4
           .string()
-          .regex(/^[CG][A-Z0-9]{2,63}$/)
+          .regex(/^[CGUW][A-Z0-9]{2,63}$/)
           .optional(),
         text: z4.string().min(1).max(40_000),
         threadTimestamp: z4
@@ -3683,13 +3683,23 @@ function registerSlackBotTools(
     },
     async ({ text, threadTimestamp, channelId, connectionId }) => {
       await authorizeBotPost();
+      const userId = channelId && /^[UW]/.test(channelId) ? channelId : undefined;
       return json(
         await prepareSlackBotPost({
           db: deps.db,
           grant,
           sessionId,
           text,
-          ...(channelId ? { channelId } : {}),
+          ...(userId
+            ? {
+                userId,
+                settings: deps.settings,
+                ...(deps.slackFetch ? { slackFetch: deps.slackFetch } : {}),
+                authorizeProviderRequest: authorizeBotPost,
+              }
+            : channelId
+              ? { channelId }
+              : {}),
           ...(connectionId ? { connectionId } : {}),
           ...(threadTimestamp ? { threadTimestamp } : {}),
         }),
@@ -3705,17 +3715,18 @@ function registerSlackBotTools(
     },
     async ({ messageId }) => {
       await authorizeBotPost();
-      return json(
-        await sendSlackBotPost({
-          db: deps.db,
-          settings: deps.settings,
-          grant,
-          sessionId,
-          messageId,
-          ...(deps.slackFetch ? { slackFetch: deps.slackFetch } : {}),
-          authorizeProviderRequest: authorizeBotPost,
-        }),
-      );
+      const { channelId, ...sent } = await sendSlackBotPost({
+        db: deps.db,
+        settings: deps.settings,
+        grant,
+        sessionId,
+        messageId,
+        ...(deps.slackFetch ? { slackFetch: deps.slackFetch } : {}),
+        authorizeProviderRequest: authorizeBotPost,
+      });
+      // A direct message is reported by the person's id; never pass on a
+      // conversation id that names one.
+      return json(channelId?.startsWith("D") ? sent : { channelId, ...sent });
     },
   );
 
@@ -4024,7 +4035,7 @@ export async function assertGoalReactivationAllowed(
   }
   const turn = await getSessionTurn(deps.db, workspaceId, callerTurnId);
   if (turn && !isHumanDirectedTurn(turn)) {
-    throw new Error(
+    throw new ToolRefusal(
       "This session was paused by the user. An internal turn cannot resume or replace the goal — only a new human/API prompt can. Report your findings and do not call goal_set.",
     );
   }
@@ -4036,7 +4047,7 @@ export async function assertGoalReactivationAllowed(
  * Steer, Codemode); the system prompt adds that guidance only where it applies.
  */
 export const WAIT_FOR_INPUT_DESCRIPTION =
-  "End this turn and wait out of turn. If you are only waiting for the person's answer, do not call it: reply and end your turn, and their answer arrives as a new message. Use it only while something you started is still running or for an explicit timer, not for work you can still advance; for a long or uncertain wait, use it in place of sleeping or polling inside the turn. When this turn answers a person's message, put the complete answer in reply, shown exactly as written; text written before this call may reach them only as a short summary. On success the runtime ends the turn after this tool batch. A new message, scheduled input, the result of work you started through your tools (outside systems such as CI only through a configured event trigger or schedule), or the deadline starts the next turn. timeoutSeconds is a safety deadline, not a blocking wait: choose it for the dependency or an explicit check or update cadence, potentially hours or days within the schema limits, not for reassurance; no short wait or status check is needed first, and the deadline never cancels a command. The turn's first absolute deadline persists and repeated calls do not extend it: after answering a question during a wait, keep the same reason and pass the time remaining. If less than the schema minimum remains or the deadline has passed, a turn that only answered a question and consumed no other machine input may end without a new wait; otherwise register a valid wait if still needed and say how the deadline changed.";
+  "End this turn and wait out of turn. If you are only waiting for the person's answer, do not call it: reply and end your turn, and their answer arrives as a new message. Use it only while something you started is still running or for an explicit timer, not for work you can still advance; for a long or uncertain wait, use it in place of sleeping or polling inside the turn. When this turn answers a person's message, put the complete answer in reply, shown exactly as written; text written before this call may reach them only as a short summary. On success the runtime ends the turn after this tool batch. A new message, scheduled input, the result of work you started through your tools (outside systems such as CI only through a configured event trigger or schedule), or the deadline starts the next turn. timeoutSeconds is a safety deadline, not a blocking wait: choose it for the dependency or an explicit check or update cadence, potentially hours or days within the schema limits, not for reassurance; no short wait or status check is needed first, and the deadline never cancels a command. The turn's first absolute deadline persists and repeated calls do not extend it: after answering a question during a wait, keep the same reason and pass the time remaining. If less than the schema minimum remains or the deadline has passed, a turn that only answered a question and consumed no other machine input may end without a new wait, and the deadline still wakes you once to recheck what you were waiting for; otherwise register a valid wait if still needed and say how the deadline changed.";
 
 function registerGoalTools(
   server: McpServer,
@@ -4103,7 +4114,7 @@ function registerGoalTools(
       await requireSession(deps.db, grant.workspaceId, sessionId);
       const existing = await getSessionGoal(deps.db, grant.workspaceId, sessionId);
       if (existing && existing.status !== "completed") {
-        throw new Error(
+        throw new ToolRefusal(
           `this session's goal is ${existing.status} at objective revision ${existing.objectiveRevision}; use goal_update to revise it`,
         );
       }
@@ -4350,7 +4361,7 @@ function registerGoalTools(
       await requireSession(deps.db, grant.workspaceId, sessionId);
       const existing = await getSessionGoal(deps.db, grant.workspaceId, sessionId);
       if (!existing) {
-        throw new Error("this session has no goal; use goal_set first");
+        throw new ToolRefusal("this session has no goal; use goal_set first");
       }
       const context = exactAgentCommandContext(grant, sessionId);
       const reportArtifactActor = editableArtifactActorForGrant(grant, "0000000000000001");
@@ -4420,7 +4431,7 @@ function registerGoalTools(
       await requireSession(deps.db, grant.workspaceId, sessionId);
       const existing = await getSessionGoal(deps.db, grant.workspaceId, sessionId);
       if (!existing) {
-        throw new Error("this session has no goal; use goal_set first");
+        throw new ToolRefusal("this session has no goal; use goal_set first");
       }
       const { goal, events } = await setSessionGoalStatusWithEvent(
         deps.db,
@@ -4473,12 +4484,12 @@ function registerGoalTools(
       const goalSession = await requireSession(deps.db, grant.workspaceId, sessionId);
       const existing = await getSessionGoal(deps.db, grant.workspaceId, sessionId);
       if (!existing) {
-        throw new Error("this session has no goal; use goal_set first");
+        throw new ToolRefusal("this session has no goal; use goal_set first");
       }
       // A goal whose chat a failure stopped continues only when a message
       // revives the chat, as the REST resume answers.
       if (goalStoppedWithFailedChat(existing, goalSession.status)) {
-        throw new Error(GOAL_SESSION_FAILED_RATIONALE);
+        throw new ToolRefusal(GOAL_SESSION_FAILED_RATIONALE);
       }
       const { goal, events, workflowWakeRevision } = await setSessionGoalStatusWithEvent(
         deps.db,
@@ -5527,7 +5538,7 @@ function registerFleetTools(
       );
       await publishDurableSessionEvents(deps.bus, grant.workspaceId, sessionId, appended.events);
       if (!appended.accepted) {
-        throw new Error("The calling turn was replaced before the setup card committed.");
+        throw new ToolRefusal("The calling turn was replaced before the setup card committed.");
       }
       // Someone reading this chat where the card shows (for example inside a
       // host app, also for a scheduled run there) needs no link, and may not
@@ -5754,13 +5765,15 @@ function registerConnectedMachineTools(
         await authorizeFirstPartySession(deps, grant, sessionId, "session.first_party_mcp.call");
       }
 
+      // Before a token is minted: without an address there is no command to
+      // return it in, and a token nobody received would only wait to expire.
+      const base = connectedMachineCommandBaseUrl(deps.settings);
       const minted = await mintEnrollToken(deps, {
         accountId: grant.accountId,
         workspaceId: grant.workspaceId,
         allowScreenControl: allowScreenControl ?? false,
       });
       if (!minted) throw new Error("enrollment credential plane is not configured");
-      const base = (deps.settings.publicBaseUrl ?? "https://app.opengeni.ai").replace(/\/+$/, "");
       const unixQuote = (value: string) => `'${value.replaceAll("'", "'\\''")}'`;
       const windowsQuote = (value: string) => `'${value.replaceAll("'", "''")}'`;
       return json({
@@ -5875,7 +5888,7 @@ function registerConnectedMachineTools(
         (candidate) => candidate.id === enrollmentId,
       );
       if (!enrollment) {
-        throw new Error("machine enrollment not found in this access scope");
+        throw new ToolArgumentError("machine enrollment not found in this access scope");
       }
       if (enrollment.scope === "organization" && !grant.permissions.includes("account:admin")) {
         throw new MissingPermissionRefusal("account:admin");
@@ -5889,7 +5902,7 @@ function registerConnectedMachineTools(
         subjectId: resourceGrant.subjectId,
       });
       if (!result) {
-        throw new Error("machine enrollment not found in this workspace");
+        throw new ToolArgumentError("machine enrollment not found in this workspace");
       }
       return json({ revoked: result.removed, ...result });
     },
@@ -5908,7 +5921,7 @@ async function beginMcpRigVerificationAttempt(
     });
   } catch (error) {
     if (error instanceof RigChangeTransitionError) {
-      throw new Error(error.message, { cause: error });
+      throw new ToolRefusal(error.message, { cause: error });
     }
     throw error;
   }
@@ -6143,7 +6156,7 @@ function registerRigTools(
           );
         }
         if (!rig.activeVersion) {
-          throw new Error("sandbox environment has no active version");
+          throw new ToolRefusal("sandbox environment has no active version");
         }
         await deps.workflowClient.startRigVerification({
           workspaceId: rig.workspaceId,
@@ -6455,7 +6468,7 @@ function registerWorkspaceOrchestrationTools(
             });
           }
           const selected = await getSession(deps.db, grant.workspaceId, target.sessionId);
-          if (!selected) throw new Error("Selected session is unavailable");
+          if (!selected) throw new ToolRefusal("Selected session is unavailable");
           return json({ ...target, title: selected.title, selectionOnly: true });
         }
         return json({ ...target, title: null, selectionOnly: true });
@@ -6481,7 +6494,7 @@ function registerWorkspaceOrchestrationTools(
           update.sourceId !== callerSessionId ||
           !["agent_message", "agent_steer_instruction"].includes(update.kind)
         )
-          throw new Error("Message receipt not found for this caller and target");
+          throw new ToolArgumentError("Message receipt not found for this caller and target");
         const turn = update.deliveredTurnId
           ? await getSessionTurn(deps.db, grant.workspaceId, update.deliveredTurnId)
           : null;
@@ -7907,19 +7920,21 @@ function registerWorkspaceOrchestrationTools(
             });
           } catch (error) {
             if (error instanceof HumanInputResponseValidationError) {
-              throw new Error(`human-input response rejected: ${error.message}`, { cause: error });
+              throw new ToolRefusal(`human-input response rejected: ${error.message}`, {
+                cause: error,
+              });
             }
             if (error instanceof SecretAnswerRejectedError) {
-              throw new Error(`human-input response rejected: ${error.message}`, { cause: error });
+              throw new ToolRefusal(`human-input response rejected: ${error.message}`, {
+                cause: error,
+              });
             }
             const vaultError = isVaultError(error) ? error : vaultErrorFromDatabase(error);
             if (vaultError) {
-              throw new Error(
-                `human-input response rejected: ${vaultError.code}: ${vaultError.message}`,
-                {
-                  cause: error,
-                },
-              );
+              const message = `human-input response rejected: ${vaultError.code}: ${vaultError.message}`;
+              throw isVaultRefusalCode(vaultError.code)
+                ? new ToolRefusal(message, { cause: error })
+                : new Error(message, { cause: error });
             }
             throw error;
           }
@@ -7943,7 +7958,7 @@ function registerWorkspaceOrchestrationTools(
             });
           }
           if (accepted.action === "conflict") {
-            throw new Error("human-input request is not currently actionable");
+            throw new ToolRefusal("human-input request is not currently actionable");
           }
           if (accepted.action === "completed" && accepted.settledBy === "earlier_response") {
             // Lost the first-writer race (or the request had already expired
@@ -8203,7 +8218,9 @@ function registerProjectTools(
       async ({ projectIds }) => {
         const projects = await reorderChannels(deps.db, grant.workspaceId, projectIds);
         if (!projects)
-          throw new Error("Projects changed or order is invalid; call project_list and retry");
+          throw new ToolRefusal(
+            "Projects changed or order is invalid; call project_list and retry",
+          );
         return json({ projects });
       },
     );
@@ -8428,7 +8445,9 @@ function registerCapabilityDiscoveryTools(
         : {}),
     });
   // Indexed marketplace plugins: a person installs one from its card.
-  const plugins = () => marketplacePluginCapabilityItems(deps.db, grant.workspaceId);
+  // Without public Skill sources, a plugin that imports Skills is offered only
+  // once installed: its install would be refused.
+  const plugins = () => marketplacePluginCapabilityItems(deps.db, grant.workspaceId, deps.settings);
   // Connections that exist but stopped working: the workspace's shared ones
   // and those of the person this agent acts for. Read only for MCP entries and
   // never used to select credentials; a failed read just names none.
@@ -8829,7 +8848,12 @@ function registerCapabilityDiscoveryTools(
       let namedSource: CapabilitySource | undefined;
       let item =
         listed.find((candidate) => candidate.id === capabilityId) ??
-        (await marketplacePluginCapabilityItem(deps.db, grant.workspaceId, capabilityId));
+        (await marketplacePluginCapabilityItem(
+          deps.db,
+          grant.workspaceId,
+          capabilityId,
+          deps.settings,
+        ));
       if (!item) {
         namedSource = await capabilitySource(capabilityId, listed);
         item = namedSource?.item;
@@ -8927,7 +8951,7 @@ function registerCapabilityDiscoveryTools(
         reconnect = here[0];
       }
       if (reconnect && !reconnect.addedHere)
-        throw new Error(
+        throw new ToolRefusal(
           `${reconnect.account} was added in another workspace, so a card here can't reconnect it. Tell the person to reconnect it from Connections in the workspace where it was added.`,
         );
       // GitHub is the one capability whose card stays useful once connected:
@@ -9230,7 +9254,7 @@ function registerCapabilityDiscoveryTools(
         withConnectionCardNotice([{ type: "tool.auth_needed" as const, payload }]),
       );
       if (!appended.accepted) {
-        throw new Error("The calling turn was replaced before the setup request committed.");
+        throw new ToolRefusal("The calling turn was replaced before the setup request committed.");
       }
       return json({
         status: "setup_requested",
@@ -9517,7 +9541,9 @@ async function appendCapabilityCardEvent(
     );
     await publishDurableSessionEvents(deps.bus, grant.workspaceId, sessionId, once.events);
     if (!once.accepted) {
-      throw new Error("The calling turn was replaced before the authorization request committed.");
+      throw new ToolRefusal(
+        "The calling turn was replaced before the authorization request committed.",
+      );
     }
     return {
       eventId: once.existingEventId ?? once.events[0]?.id ?? null,
@@ -9535,7 +9561,9 @@ async function appendCapabilityCardEvent(
     withConnectionCardNotice([{ type: "tool.auth_needed" as const, payload }]),
   );
   if (!appended.accepted) {
-    throw new Error("The calling turn was replaced before the authorization request committed.");
+    throw new ToolRefusal(
+      "The calling turn was replaced before the authorization request committed.",
+    );
   }
   return { eventId: appended.events[0]?.id ?? null, alreadyShown: false };
 }

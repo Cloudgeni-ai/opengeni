@@ -111,7 +111,9 @@ describe("local artifact runtime stack contract", () => {
     expect(source).toContain("OPENGENI_SELFHOSTED_RELAY_URL");
     expect(source).toContain("OPENGENI_SELFHOSTED_NATS_CALLOUT_ACCOUNT_SEED");
     expect(source).toContain("OPENGENI_SELFHOSTED_NATS_CALLOUT_PASSWORD");
-    expect(source).toContain("OPENGENI_SELFHOSTED_NATS_CONTROL_PASSWORD");
+    expect(source).toContain("OPENGENI_NATS_API_PASSWORD");
+    expect(source).toContain("OPENGENI_NATS_WORKER_PASSWORD");
+    expect(source).toContain("OPENGENI_SELFHOSTED_CONTROL_SIGNING_KEY");
     expect(source).toContain("bun scripts/prepare-development-nats-config.ts");
     expect(source).toContain("OPENGENI_NATS_CONFIG_FILE");
     expect(source).toContain("bash scripts/run-development-relay.sh");
@@ -153,8 +155,15 @@ describe("local artifact runtime stack contract", () => {
       "OPENGENI_SELFHOSTED_NATS_CALLOUT_ACCOUNT_NAME",
       "OPENGENI_SELFHOSTED_NATS_CALLOUT_USER",
       "OPENGENI_SELFHOSTED_NATS_CALLOUT_PASSWORD",
-      "OPENGENI_SELFHOSTED_NATS_CONTROL_USER",
-      "OPENGENI_SELFHOSTED_NATS_CONTROL_PASSWORD",
+      "OPENGENI_SELFHOSTED_NATS_CALLOUT_XKEY_SEED",
+      "OPENGENI_NATS_API_USER",
+      "OPENGENI_NATS_API_PASSWORD",
+      "OPENGENI_NATS_WORKER_USER",
+      "OPENGENI_NATS_WORKER_PASSWORD",
+      "OPENGENI_NATS_ARTIFACT_OUTBOX_USER",
+      "OPENGENI_NATS_ARTIFACT_OUTBOX_PASSWORD",
+      "OPENGENI_SELFHOSTED_CONTROL_SIGNING_KEY",
+      "OPENGENI_SELFHOSTED_CONTROL_SIGNATURES_ENFORCED",
     ]) {
       expect(source).toContain(`printf '${setting}=%s\\n'`);
     }

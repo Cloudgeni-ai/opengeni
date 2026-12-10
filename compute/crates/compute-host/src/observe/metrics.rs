@@ -179,6 +179,8 @@ pub enum RequestKind {
     HandOff,
     /// Boot a sandbox afresh from its disk where it is.
     Restart,
+    /// Make a sandbox's disk longer where it is.
+    GrowDisk,
     /// From the control service: build a sandbox image from an OCI image,
     /// unless the store holds it.
     Prepare,
@@ -193,7 +195,7 @@ pub enum RequestKind {
 
 impl RequestKind {
     /// Every kind.
-    pub const ALL: [Self; 16] = [
+    pub const ALL: [Self; 17] = [
         Self::Create,
         Self::Remove,
         Self::Touch,
@@ -206,6 +208,7 @@ impl RequestKind {
         Self::Adopt,
         Self::HandOff,
         Self::Restart,
+        Self::GrowDisk,
         Self::Prepare,
         Self::Keep,
         Self::Capture,
@@ -228,6 +231,7 @@ impl RequestKind {
             Self::Adopt => "adopt",
             Self::HandOff => "hand_off",
             Self::Restart => "restart",
+            Self::GrowDisk => "grow_disk",
             Self::Prepare => "prepare",
             Self::Keep => "keep",
             Self::Capture => "capture",

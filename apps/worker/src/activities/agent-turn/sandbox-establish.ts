@@ -167,7 +167,9 @@ export type EstablishTurnSandboxDeps = SandboxRouteOk & {
   machineOpObserver: ReturnType<typeof makeMachineOpObserver>;
   sandboxOperationObserver: ReturnType<typeof sandboxOperationMetricObserver>;
   sandboxRuntime: SandboxTurnRuntime;
-  transientCodemodeEnvironment: (() => Readonly<Record<string, string>>) | undefined;
+  transientExecEnvironment:
+    | (() => Readonly<Record<string, string>> | Promise<Readonly<Record<string, string>>>)
+    | undefined;
   rigVersion: GovernanceModelOk["rigVersion"];
   turnResources: ReturnType<typeof mergeResourceRefs>;
 };
@@ -425,7 +427,7 @@ export async function establishTurnSandbox(deps: EstablishTurnSandboxDeps): Prom
     machineOpObserver,
     sandboxOperationObserver,
     sandboxRuntime,
-    transientCodemodeEnvironment,
+    transientExecEnvironment,
     activeSandboxPointer,
     activeSandboxRecord,
     activeSandboxBackend,
@@ -453,10 +455,10 @@ export async function establishTurnSandbox(deps: EstablishTurnSandboxDeps): Prom
   // backend is "none" -> never resolve (no box to touch).
   //
   // Established AFTER sandboxEnvironment is computed (not before) so the box's
-  // manifest is created with the SAME environment the agent declares — the SDK
-  // applies the agent's manifest to this provided session and throws on ANY
-  // environment delta (validateNoEnvironmentDelta). Passing sandboxEnvironment
-  // here makes current==target so the delta is empty.
+  // manifest is created with the SAME environment the agent declares, so the
+  // agent's manifest describes this provided session (lazy directory recording
+  // needs them equal; the SDK no longer refuses a run over an environment
+  // difference, it keeps the live box's).
   recordTurnStartupPhase(observability, {
     phase: "runtime_preparation",
     provider: turnExecutionPolicy.providerId,
@@ -676,9 +678,7 @@ export async function establishTurnSandbox(deps: EstablishTurnSandboxDeps): Prom
             },
             epoch: activeSandboxPointer!.activeEpoch,
             environment: sandboxEnvironment,
-            ...(transientCodemodeEnvironment
-              ? { transientExecEnvironment: transientCodemodeEnvironment }
-              : {}),
+            ...(transientExecEnvironment ? { transientExecEnvironment } : {}),
             workingDir: activeSandboxPointer!.workingDir,
           },
         );
@@ -719,9 +719,7 @@ export async function establishTurnSandbox(deps: EstablishTurnSandboxDeps): Prom
                 executionGeneration: attempt.executionGeneration,
               },
               environment: sandboxEnvironment,
-              ...(transientCodemodeEnvironment
-                ? { transientExecEnvironment: transientCodemodeEnvironment }
-                : {}),
+              ...(transientExecEnvironment ? { transientExecEnvironment } : {}),
               workspaceMutationFence: {
                 accountId: input.accountId,
                 turnId: turn.id,
@@ -967,8 +965,7 @@ export async function establishTurnSandbox(deps: EstablishTurnSandboxDeps): Prom
             },
             // Thread the SAME declared environment the group box was created with
             // (resumeBoxForTurn, above) so a selfhosted swap target's manifest
-            // carries it too — the SDK's per-turn manifest-env delta stays empty
-            // (no "cannot change manifest environment variables" throw).
+            // carries it too and the agent's manifest describes the routed machine.
             {
               workspaceId: input.workspaceId,
               sessionId: input.sessionId,
@@ -982,9 +979,7 @@ export async function establishTurnSandbox(deps: EstablishTurnSandboxDeps): Prom
                 executionGeneration: attempt.executionGeneration,
               },
               environment: sandboxEnvironment,
-              ...(transientCodemodeEnvironment
-                ? { transientExecEnvironment: transientCodemodeEnvironment }
-                : {}),
+              ...(transientExecEnvironment ? { transientExecEnvironment } : {}),
               workspaceMutationFence: {
                 accountId: input.accountId,
                 turnId: turn.id,
@@ -1049,7 +1044,7 @@ export async function bindLazySandboxProvisioner(
     machineOpObserver,
     sandboxOperationObserver,
     sandboxRuntime,
-    transientCodemodeEnvironment,
+    transientExecEnvironment,
     agent,
     attachRunCredentialRenewal,
     attachGitCredentialRenewal,
@@ -1441,9 +1436,7 @@ export async function bindLazySandboxProvisioner(
           executionGeneration: attempt.executionGeneration,
         },
         environment: sandboxEnvironment,
-        ...(transientCodemodeEnvironment
-          ? { transientExecEnvironment: transientCodemodeEnvironment }
-          : {}),
+        ...(transientExecEnvironment ? { transientExecEnvironment } : {}),
         workspaceMutationFence: {
           accountId: input.accountId,
           turnId: turn.id,

@@ -75,25 +75,30 @@ export async function readSessionFileAttachments(
 ): Promise<FileAsset[]> {
   if (!input.fileIds.length) return [];
   return withRlsContext(db, input, async (tx) => {
-    const rows = await rawRows<Omit<FileAsset, "appShot"> & { appShot: unknown }>(
+    const rows = await rawRows<
+      Omit<FileAsset, "appShot" | "pastedText"> & { appShot: unknown; pastedTextLines: unknown }
+    >(
       tx,
       sql`
     select id,case when private_owner_subject_ids is null then 'workspace' else 'personal' end as scope,workspace_id as "workspaceId",status,filename,
       safe_filename as "safeFilename",content_type as "contentType",size_bytes::double precision as "sizeBytes",
       sha256,bucket,object_key as "objectKey",created_at::text as "createdAt",updated_at::text as "updatedAt",
-      app_shot as "appShot"
+      app_shot as "appShot",pasted_text_lines as "pastedTextLines"
     from opengeni_private.read_session_file_attachments(
       ${input.accountId}::uuid,${input.workspaceId}::uuid,${input.access.sessionId}::uuid,
       ${input.access.authorityEpoch},ARRAY(select jsonb_array_elements_text(${JSON.stringify([...new Set(input.fileIds)])}::jsonb))::uuid[],
       ${JSON.stringify(input.access.actor)}::jsonb)`,
     );
-    return rows.map(({ appShot, ...row }) => {
+    return rows.map(({ appShot, pastedTextLines, ...row }) => {
       const capture = appShot == null ? null : AppShotCapture.safeParse(appShot);
       return {
         ...row,
         createdAt: new Date(row.createdAt).toISOString(),
         updatedAt: new Date(row.updatedAt).toISOString(),
         ...(capture?.success ? { appShot: capture.data } : {}),
+        ...(typeof pastedTextLines === "number" && pastedTextLines > 0
+          ? { pastedText: { lines: pastedTextLines } }
+          : {}),
       };
     });
   });

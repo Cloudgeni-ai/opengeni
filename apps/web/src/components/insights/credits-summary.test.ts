@@ -3,6 +3,7 @@ import { expect, test } from "bun:test";
 import {
   creditsHourWords,
   creditsSearchParams,
+  creditsSources,
   creditsSummary,
   creditsWindow,
   dailyCredits,
@@ -153,4 +154,77 @@ test("the URL state keeps the moment, grouping and drill-down but never a payer"
   expect(params.group).toBeUndefined();
   expect(params.range).toBeUndefined();
   expect(params.payer).toBeUndefined();
+});
+
+test("sources add up the window's days, or the noticed hour, largest first", () => {
+  const plain = creditsWindow(undefined, NOW);
+  const day = (name: string, sources?: Array<[string, number, number]>) => ({
+    day: name,
+    spendMicros: 0,
+    nonModelMicros: 0,
+    ...(sources
+      ? {
+          sources: sources.map(([source, spendMicros, workerMicros]) => ({
+            source: source as "interactive" | "schedule" | "app" | "other",
+            spendMicros,
+            workerMicros,
+          })),
+        }
+      : {}),
+  });
+  expect(
+    creditsSources(
+      {
+        days: [
+          day("2026-12-06", [
+            ["interactive", 2_000_000, 500_000],
+            ["schedule", 1_000_000, 0],
+          ]),
+          day("2026-12-07", [
+            ["schedule", 4_000_000, 1_000_000],
+            ["other", 100_000, 0],
+          ]),
+          // Outside the window.
+          day("2026-11-01", [["app", 9_000_000, 0]]),
+        ],
+        hour: null,
+      },
+      plain,
+    ),
+  ).toEqual([
+    { source: "schedule", spendMicros: 5_000_000, workerMicros: 1_000_000 },
+    { source: "interactive", spendMicros: 2_000_000, workerMicros: 500_000 },
+    { source: "other", spendMicros: 100_000, workerMicros: 0 },
+  ]);
+  // Older servers send no sources.
+  expect(creditsSources({ days: [day("2026-12-07")], hour: null }, plain)).toBeNull();
+  // A quiet window has no days to tell by: an empty list, not an older server.
+  expect(creditsSources({ days: [], hour: null }, plain)).toEqual([]);
+  const spike = creditsWindow("2026-12-07T13:07:15.000Z", NOW);
+  const hour = {
+    start: "2026-12-07T12:07:15.000Z",
+    end: "2026-12-07T13:07:15.001Z",
+    spendMicros: 3_000_000,
+    nonModelMicros: 0,
+  };
+  expect(
+    creditsSources(
+      {
+        days: [day("2026-12-07", [["interactive", 9_000_000, 0]])],
+        hour: { ...hour, sources: [{ source: "app", spendMicros: 3_000_000, workerMicros: 0 }] },
+      },
+      spike,
+    ),
+  ).toEqual([{ source: "app", spendMicros: 3_000_000, workerMicros: 0 }]);
+  expect(creditsSources({ days: [], hour }, spike)).toBeNull();
+  expect(creditsSources({ days: [], hour: { ...hour, sources: [] } }, spike)).toEqual([]);
+});
+
+test("source is the organization's own total, so it carries no drill-down; agents fall back to chats", () => {
+  expect(parseCreditsSearch({ group: "source", who: "user:ada" })).toEqual({
+    group: "source",
+    filters: {},
+  });
+  expect(creditsSearchParams({ group: "source", filters: {} }).group).toBe("source");
+  expect(parseCreditsSearch({ group: "agent" }).group).toBe("rootSession");
 });

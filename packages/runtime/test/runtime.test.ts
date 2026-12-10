@@ -6568,6 +6568,7 @@ describe("runtime event normalization", () => {
     const agent = buildOpenGeniAgent(testSettings(codemodeOn), [], {
       codemodeTokenSeed: "ogd_seed",
       codemodeTokenSessionId: "session-instructions",
+      codemodeTokenAttemptId: "attempt-fixture",
     });
     expect(staticInstructions(agent.instructions)).toContain(CODEMODE_PROGRAMMATIC_DIRECTIVE);
     // No exact-attempt authority means no advertised programmatic surface.
@@ -6611,6 +6612,7 @@ describe("runtime event normalization", () => {
         codemodeAvailable: false,
         codemodeTokenSeed: "ogd_seed",
         codemodeTokenSessionId: "session-instructions",
+        codemodeTokenAttemptId: "attempt-fixture",
       }),
     ).toThrow("codemodeAvailable cannot be false");
   });
@@ -6620,7 +6622,17 @@ describe("runtime event normalization", () => {
       buildOpenGeniAgent(testSettings(codemodeOn), [], {
         codemodeTokenSeed: "ogd_unscoped",
       }),
-    ).toThrow("codemodeTokenSeed and codemodeTokenSessionId must be supplied together");
+    ).toThrow(
+      "codemodeTokenSeed, codemodeTokenSessionId and codemodeTokenAttemptId must be supplied together",
+    );
+    expect(() =>
+      buildOpenGeniAgent(testSettings(codemodeOn), [], {
+        codemodeTokenSeed: "ogd_unscoped",
+        codemodeTokenSessionId: "session-instructions",
+      }),
+    ).toThrow(
+      "codemodeTokenSeed, codemodeTokenSessionId and codemodeTokenAttemptId must be supplied together",
+    );
   });
 
   test("the codemode directive composes AFTER the workspace persona + CORE but BEFORE the per-session slice", () => {
@@ -6630,6 +6642,7 @@ describe("runtime event normalization", () => {
       sessionInstructions: "SESSION RULE: always answer in French.",
       codemodeTokenSeed: "ogd_seed",
       codemodeTokenSessionId: "session-instructions",
+      codemodeTokenAttemptId: "attempt-fixture",
     });
     // Exact ordering: workspace persona + CORE, then the codemode directive,
     // then the session slice last (host/session specificity wins).
@@ -6652,6 +6665,7 @@ describe("runtime event normalization", () => {
       sessionInstructions: "SESSION RULE: always answer in French.",
       codemodeTokenSeed: "ogd_seed",
       codemodeTokenSessionId: "session-instructions",
+      codemodeTokenAttemptId: "attempt-fixture",
     });
 
     expect(staticInstructions(agent.instructions)).toBe(
@@ -6673,6 +6687,7 @@ describe("runtime event normalization", () => {
       missingSessionTitleHint: true,
       codemodeTokenSeed: "ogd_seed",
       codemodeTokenSessionId: "session-instructions",
+      codemodeTokenAttemptId: "attempt-fixture",
     });
     expect(agent.instructions).toContain(CODEMODE_PROGRAMMATIC_DIRECTIVE);
     expect(agent.instructions).not.toContain(GENESIS_TITLE_DIRECTIVE);
@@ -15474,6 +15489,50 @@ describe("provider item id stripping", () => {
     const replacement = await run([replacementFirst, ...prefix.slice(1), appended]);
     expect((replacement.input[0] as { content?: unknown }).content).toBe("replacement prefix");
     expect("id" in (replacement.input[0] as object)).toBe(false);
+  });
+
+  test("base model projection keeps a step's unchanged items before its first projected one", async () => {
+    // A first request with nothing to project, then a step whose reasoning
+    // (no provider id) precedes a reply and call that carry provider ids.
+    const filter = baseModelInputFilterForSettings(testSettings());
+    const run = async (input: Array<Record<string, unknown>>) =>
+      await filter({
+        modelData: { input: input as never },
+        agent: {} as never,
+        context: undefined,
+      });
+    const opening = [
+      { type: "message", role: "developer", content: "context" },
+      { type: "message", role: "user", content: "question" },
+    ];
+    expect((await run(opening)).input).toEqual(opening as never);
+
+    const reasoning = { type: "reasoning", content: [], rawContent: [] };
+    const step = [
+      reasoning,
+      {
+        id: "gen_1",
+        type: "message",
+        role: "assistant",
+        status: "completed",
+        content: [{ type: "output_text", text: "Checking." }],
+      },
+      { id: "gen_1", type: "function_call", callId: "call-1", name: "lookup", arguments: "{}" },
+      { type: "function_call_result", callId: "call-1", name: "lookup", output: "found" },
+    ];
+    const second = await run([...opening, ...step]);
+
+    expect(second.input).toHaveLength(opening.length + step.length);
+    expect(second.input.slice(0, 3)).toEqual([...opening, reasoning] as never);
+    expect(second.input.map((item) => (item as { type?: unknown }).type)).toEqual([
+      "message",
+      "message",
+      "reasoning",
+      "message",
+      "function_call",
+      "function_call_result",
+    ]);
+    expect("id" in (second.input[3] as object)).toBe(false);
   });
 
   test("callModelInputFilterForSettings always restores generic-dispatch provider history", async () => {

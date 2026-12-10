@@ -21,13 +21,63 @@ variable "tags" {
 }
 
 variable "allowed_cidrs" {
-  description = "Addresses that may open Opengeni (HTTPS, with the access key) and SSH. May be empty with existing_control (then it only opens SSH)."
+  description = "Addresses that may open Opengeni (HTTPS) and SSH. May be empty with existing_control (then it only opens SSH)."
   type        = list(string)
   default     = []
 
   validation {
-    condition     = (length(var.allowed_cidrs) > 0 || var.existing_control != null) && !contains(var.allowed_cidrs, "0.0.0.0/0")
-    error_message = "allowed_cidrs must list your own addresses; 0.0.0.0/0 is refused."
+    condition     = (length(var.allowed_cidrs) > 0 || var.existing_control != null) && alltrue([for c in var.allowed_cidrs : can(cidrhost(c, 0)) && !endswith(c, "/0")])
+    error_message = "allowed_cidrs must list your own addresses as CIDRs; /0 ranges are refused."
+  }
+}
+
+variable "admin_email" {
+  description = "Your email address: the one account that may sign up, created with the setup code (setup_code_command). It is also the only address that can sign in, so changing it later locks out the existing account. Not used with existing_control."
+  type        = string
+  default     = ""
+
+  validation {
+    # The app's own email check (a stricter subset: no quotes), so an address
+    # accepted here can't stop the app from starting.
+    condition     = (var.admin_email == "" && var.existing_control != null) || (can(regex("^[A-Za-z0-9_+-]([A-Za-z0-9_+.-]*[A-Za-z0-9_+-])?@([A-Za-z0-9][A-Za-z0-9-]*\\.)+[A-Za-z]{2,}$", var.admin_email)) && !strcontains(var.admin_email, ".."))
+    error_message = "admin_email must be one plain ASCII email address, for example you@example.com: your own, for the first account."
+  }
+}
+
+variable "allowed_email_domains" {
+  description = "Company domains, such as example.com (an exact match, no subdomains), whose people may also sign up with Sign in with Microsoft. Needs microsoft_sign_in: the stack sends no email, so Microsoft is what proves the address. Empty: only admin_email."
+  type        = list(string)
+  default     = []
+
+  validation {
+    condition     = alltrue([for d in var.allowed_email_domains : can(regex("^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\\.)+[a-z]{2,63}$", d))])
+    error_message = "allowed_email_domains lists lowercase domains such as example.com (no @ and no wildcards)."
+  }
+
+  validation {
+    condition     = length(var.allowed_email_domains) == 0 || nonsensitive(var.microsoft_sign_in != null)
+    error_message = "allowed_email_domains needs microsoft_sign_in: the stack sends no email, so only Microsoft can prove an address at the domain."
+  }
+}
+
+variable "microsoft_sign_in" {
+  description = "Optional Sign in with Microsoft: an Entra app registration's Application (client) ID and client secret, its Directory (tenant) ID for an app in your tenant only (empty: any tenant), and only_microsoft_sign_up to create new accounts only with Microsoft. Register the redirect URI https://opengeni.<domain>/v1/auth/callback/microsoft (docs/self-hosting.md#sign-in-with-microsoft--entra-id)."
+  type = object({
+    client_id              = string
+    client_secret          = string
+    tenant_id              = optional(string, "")
+    only_microsoft_sign_up = optional(bool, false)
+  })
+  default   = null
+  sensitive = true
+
+  validation {
+    condition     = var.microsoft_sign_in == null || (can(regex("^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$", var.microsoft_sign_in.client_id)) && (var.microsoft_sign_in.tenant_id == "" || can(regex("^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$", var.microsoft_sign_in.tenant_id))) && var.microsoft_sign_in.client_secret != "")
+    error_message = "microsoft_sign_in needs the Application (client) ID and Directory (tenant) ID as GUIDs, and a client secret."
+  }
+  validation {
+    condition     = var.microsoft_sign_in == null || var.existing_control == null
+    error_message = "microsoft_sign_in configures the stack machine, which existing_control does not create."
   }
 }
 
@@ -46,8 +96,8 @@ variable "existing_control" {
   default = null
 
   validation {
-    condition     = var.existing_control == null || (startswith(try(var.existing_control.url, ""), "https://") && length(try(var.existing_control.dial_cidrs, [])) > 0 && !contains(try(var.existing_control.dial_cidrs, []), "0.0.0.0/0"))
-    error_message = "existing_control needs an https:// url and the exact dial_cidrs compute-control connects from; 0.0.0.0/0 is refused."
+    condition     = var.existing_control == null || (startswith(try(var.existing_control.url, ""), "https://") && length(try(var.existing_control.dial_cidrs, [])) > 0 && alltrue([for c in try(var.existing_control.dial_cidrs, []) : can(cidrhost(c, 0)) && !endswith(c, "/0")]))
+    error_message = "existing_control needs an https:// url and the exact dial_cidrs (CIDRs) compute-control connects from; /0 ranges are refused."
   }
 }
 
@@ -141,6 +191,22 @@ variable "huge_pages_percent" {
   description = "Share of a host's memory reserved as 2 MiB huge pages for guests (nested memory profile)."
   type        = number
   default     = 85
+}
+
+variable "host_args" {
+  description = "Further compute-host serve flags for every host, space separated: --reach, --offer, --block and --dns, such as --reach sts.eu-north-1.amazonaws.com:443 for each private destination sandboxes may open, like a VPC interface endpoint (compute/docs/operations.md, Network). A host resolves a --reach name with its VPC's resolver when its agent starts. Flags the install already sets (--memory-profile, --network, --root, --store, --fleet-*, ...) are refused, since a repeated one stops the agent."
+  type        = string
+  default     = ""
+
+  validation {
+    condition     = can(regex("^[A-Za-z0-9 ._:,=/@+-]*$", var.host_args))
+    error_message = "host_args may only contain letters, digits, spaces and ._:,=/@+- (no quotes or shell characters)."
+  }
+
+  validation {
+    condition     = !can(regex("(^|\\s)--(socket|root|firecracker|jailer|kernel|base-image|guest|store|restore-notice-port|template-ready-port|network|memory-profile|fleet-[a-z-]+)(\\s|=|$)", var.host_args))
+    error_message = "host_args may not repeat a flag the install already sets (--memory-profile, --network, --root, --store, --fleet-* and the like); the agent would not start."
+  }
 }
 
 variable "host_bundle" {

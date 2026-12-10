@@ -19,6 +19,8 @@ import {
   SUBSCRIPTION_PLAN_RUNTIME_ROUTINES,
   BILLING_SUBSCRIPTION_OPERATION_ROUTINES,
   MAINTENANCE_PROBE_OWNER_ROUTINES,
+  OWNER_TRIGGER_GUARD_PREFIX,
+  RUNTIME_TRIGGER_EXECUTE_PENDING_REVOKE,
 } from "./runtime-posture";
 import {
   classifyRoleRelationships,
@@ -2321,6 +2323,28 @@ BEGIN
           routine_signature, ${literal(role)});
       END IF;
     END LOOP;
+    -- A trigger fires its function whatever the writing role holds; EXECUTE
+    -- would only let the runtime role attach it to a table of its own
+    -- (migration 1968). Older readiness still requires the pending ones,
+    -- each SECURITY DEFINER one of which must check its table's owner first.
+    -- The guard is matched with strpos over the whole body: starts_with,
+    -- left and substr read a slice of a compressed prosrc, which some
+    -- PostgreSQL minors reject when the slice ends inside a multibyte
+    -- character.
+    FOR routine_signature IN
+      SELECT p.oid::pg_catalog.regprocedure::text
+      FROM pg_catalog.pg_proc p
+      WHERE p.pronamespace = 'opengeni_private'::pg_catalog.regnamespace
+        AND p.prorettype IN ('pg_catalog.trigger'::pg_catalog.regtype,
+          'pg_catalog.event_trigger'::pg_catalog.regtype)
+        AND NOT (p.proname || '()' = ANY (ARRAY[${RUNTIME_TRIGGER_EXECUTE_PENDING_REVOKE.map(literal).join(",")} ]::text[])
+          AND p.pronargs = 0
+          AND (NOT p.prosecdef
+            OR pg_catalog.strpos(p.prosrc, ${literal(OWNER_TRIGGER_GUARD_PREFIX)}) OPERATOR(pg_catalog.=) 1))
+    LOOP
+      EXECUTE format('REVOKE EXECUTE ON FUNCTION %s FROM PUBLIC, %I',
+        routine_signature, ${literal(role)});
+    END LOOP;
     -- Deferred definers stay withheld until the previous release knows them
     -- (DEFERRED_RUNTIME_PRIVATE_ROUTINES; empty when none is withheld).
     FOREACH routine_signature IN ARRAY ARRAY[${DEFERRED_RUNTIME_PRIVATE_ROUTINES.map(literal).join(",")} ]::text[] LOOP
@@ -2768,6 +2792,10 @@ BEGIN
       'evaluate_promotion_abuse(uuid)',
       'set_promotion_detector_mode(text,text)',
       'set_free_credit_signup_cutoff(timestamptz,text,text,bigint)',
+      'set_seat_exempt_email_domains(text[],text,text,bigint)',
+      'seat_exempt_email_domains()',
+      'seat_exempt_subject(text,text[])',
+      'seat_exempt_invitation(text,text,text[])',
       'set_signup_network_velocity(jsonb,text,text,bigint)',
       'evaluate_signup_network_velocity(uuid)',
       'signup_network_velocity_settings(text)',

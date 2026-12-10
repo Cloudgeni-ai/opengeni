@@ -3,7 +3,11 @@
  * notice points at, the hour it noticed, what a usual day was, and the view's
  * URL state.
  */
-import type { BillingCreditDailySpend } from "@opengeni/sdk";
+import type {
+  BillingCreditDailySpend,
+  BillingCreditSourceSpend,
+  BillingCreditSpendSource,
+} from "@opengeni/sdk";
 
 import { usageFilters, parseUsageSearch } from "./usage-search";
 import type { UsageFilters, UsageGroupBy } from "./usage-contract";
@@ -17,13 +21,24 @@ const FOCUS_MAX_AGE_DAYS = 365;
 /** A viewer's clock may run a little behind the server that stamped the notice. */
 const CLOCK_SKEW_MS = 5 * 60_000;
 
-export type CreditsGroup = Extract<UsageGroupBy, "rootSession" | "person" | "model" | "agent">;
+/** Groupings the usage list answers per chat. */
+export type CreditsListGroup = Extract<UsageGroupBy, "rootSession" | "person" | "model">;
+/** `source`: how the work came in, from the credit ledger's own totals. */
+export type CreditsGroup = CreditsListGroup | "source";
 export const CREDITS_GROUPS: ReadonlyArray<{ value: CreditsGroup; label: string }> = [
   { value: "rootSession", label: "Chats" },
   { value: "person", label: "People" },
   { value: "model", label: "Models" },
-  { value: "agent", label: "Agents" },
+  { value: "source", label: "Source" },
 ];
+
+/** Plain names for how work came in; not how it was paid for. */
+export const CREDITS_SOURCE_LABEL: Record<BillingCreditSpendSource, string> = {
+  interactive: "People in chat",
+  schedule: "Automations",
+  app: "Apps and API",
+  other: "Other",
+};
 
 export type CreditsSearch = {
   /** The UTC instant a spending notice was sent; its hour is the spike. */
@@ -42,7 +57,8 @@ export function parseCreditsSearch(raw: Record<string, unknown>): CreditsSearch 
       : undefined;
   const group = CREDITS_GROUPS.find((option) => option.value === raw.group)?.value ?? "rootSession";
   const { payer: _payer, ...filters } = usageFilters(parseUsageSearch(raw));
-  return { ...(at ? { at } : {}), group, filters };
+  // Sources are the organization's totals, so no drill-down filter applies.
+  return { ...(at ? { at } : {}), group, filters: group === "source" ? {} : filters };
 }
 
 const FILTER_KEYS: Partial<Record<keyof UsageFilters, string>> = {
@@ -139,6 +155,41 @@ export function dailyCredits(
 ) {
   const byDay = new Map(spend.days.map((day) => [day.day, day.spendMicros]));
   return days.map((day) => byDay.get(day) ?? 0);
+}
+
+/**
+ * Credits by how the work came in, for the noticed hour or the whole window,
+ * largest first; workers count under the chat that started them. Null when
+ * the server doesn't break spend down by source: it sends sources with every
+ * day and hour, so one without them is an older server. A window without
+ * spend has no days to tell by, and answers an empty list.
+ */
+export function creditsSources(
+  spend: Pick<BillingCreditDailySpend, "days" | "hour">,
+  window: CreditsWindow,
+): BillingCreditSourceSpend[] | null {
+  const answered = spend.hour ? [...spend.days, spend.hour] : spend.days;
+  if (answered.some((part) => part.sources === undefined)) return null;
+  const parts = window.hour
+    ? spend.hour
+      ? [spend.hour]
+      : []
+    : spend.days.filter((day) => window.days.includes(day.day));
+  const totals = new Map<BillingCreditSpendSource, BillingCreditSourceSpend>();
+  for (const part of parts)
+    for (const each of part.sources ?? []) {
+      const sum = totals.get(each.source) ?? {
+        source: each.source,
+        spendMicros: 0,
+        workerMicros: 0,
+      };
+      sum.spendMicros += each.spendMicros;
+      sum.workerMicros += each.workerMicros;
+      totals.set(each.source, sum);
+    }
+  return [...totals.values()]
+    .filter((each) => each.spendMicros > 0)
+    .sort((a, b) => b.spendMicros - a.spendMicros);
 }
 
 /**

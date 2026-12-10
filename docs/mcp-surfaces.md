@@ -235,7 +235,9 @@ connection's access setting; none adds authority.
   limit (about 60 an hour) is per server address and shared by everyone on
   it, so folders past that are listed as skipped (sync a folder URL, or
   upload). Private repositories are synced with `upload` from a local
-  checkout; self-hosted servers need outbound access to `api.github.com`.
+  checkout; self-hosted servers need outbound access to `api.github.com`,
+  and one that set `OPENGENI_PUBLIC_SKILL_SOURCES_ENABLED=false` refuses
+  `direction: "repository"` and says to upload instead.
 - **Rate limits.** Each connection (or personal key) may make 120 calls in a
   burst refilling at 2 per second, and 20 `delegate` calls refilling at one
   per 30 seconds (chats started through the generic action tools count only
@@ -973,8 +975,9 @@ relationship. Downstream provider and storage exceptions are separate failures.
 
 #### Reporting rejected arguments from an MCP server
 
-If a `tools/call` reaches your server but it refuses the caller's arguments
-before doing any work, return an MCP tool result with `isError: true` and
+If a `tools/call` reaches your server but it refuses the call as designed and
+does nothing, because the caller's arguments are invalid or the current state
+does not allow the call, return an MCP tool result with `isError: true` and
 the boolean `true` at `_meta["opengeni/argumentRejected"]`. This works for any
 MCP server; it needs no deployment configuration. Keep the explanation in
 the normal `content` field so the caller knows what to correct:
@@ -994,6 +997,19 @@ metrics: it does not change the result, protocol error, or retry behavior.
 The failure-ratio alert excludes rejections from both the failure count and
 the total. An unmarked `isError` result remains `provider_declared_error`.
 Do not use the mark for downstream failures or when the outcome is unknown.
+
+Opengeni's own tools follow the same rule from one place, the shared
+first-party MCP server (`FirstPartyMcpServer` in
+`apps/api/src/mcp/database-tool-failure.ts`). A tool that refuses a call
+throws `ToolRefusal`, or `ToolArgumentError` for its arguments
+(`apps/api/src/mcp/tool-refusal.ts`); typed refusals from the shared session
+code (a reused operation key, a changed goal revision or control state, a
+stale or unauthorized caller, a session the caller cannot see) and API
+400/404/410/422 errors count too. A 409 is not a refusal by itself, because
+a conflict can also report an unknown outcome. Missing configuration, an
+unavailable dependency, a missing grant and any other unexpected error stay
+failures. The result text and `isError` are exactly what the tool would
+otherwise return.
 
 #### Failure diagnostics and Codemode receipts
 

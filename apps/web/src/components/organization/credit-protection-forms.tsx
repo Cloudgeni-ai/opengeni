@@ -3,6 +3,7 @@ import { TextInput } from "@opengeni/react/ui/field";
 import { RowButton } from "@opengeni/react/ui/page-actions";
 import { Section } from "@opengeni/react/ui/section";
 import { SettingRow, SettingRowGroup, useSettingRowControl } from "@opengeni/react/ui/setting-row";
+import { Switch } from "@opengeni/react/ui/switch";
 import { userErrorText } from "@opengeni/react/ui/api-error";
 import { useShowPurchasePrompts } from "@opengeni/react/app/lib/purchase-presentation";
 import { dollarsInputValue, formatBudget, parseDollars } from "@/lib/usage-allowances";
@@ -51,7 +52,12 @@ function DollarsInput(props: {
 export function CreditAlertForm(props: {
   thresholdMicros: number;
   canManage: boolean;
+  /** The unusual-spend switch; defaults to canManage. */
+  canManageUnusualSpend?: boolean;
   onSave: (thresholdMicros: number) => Promise<number>;
+  /** Absent when the server predates the setting; the row is then hidden. */
+  unusualSpendEnabled?: boolean | undefined;
+  onSaveUnusualSpend?: (enabled: boolean) => Promise<boolean>;
 }) {
   const [saved, setSaved] = useState(props.thresholdMicros);
   const [amount, setAmount] = useState(() => dollarsInputValue(props.thresholdMicros));
@@ -146,7 +152,60 @@ export function CreditAlertForm(props: {
           </div>
         ) : null}
       </form>
+      {props.unusualSpendEnabled !== undefined && props.onSaveUnusualSpend ? (
+        <UnusualSpendSwitch
+          enabled={props.unusualSpendEnabled}
+          canManage={props.canManageUnusualSpend ?? props.canManage}
+          onSave={props.onSaveUnusualSpend}
+        />
+      ) : null}
     </Section>
+  );
+}
+
+function UnusualSpendSwitch(props: {
+  enabled: boolean;
+  canManage: boolean;
+  onSave: (enabled: boolean) => Promise<boolean>;
+}) {
+  const [pendingValue, setPendingValue] = useState<boolean | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const live = useRef(false);
+  useEffect(() => {
+    live.current = true;
+    return () => {
+      live.current = false;
+    };
+  }, []);
+  async function toggle(next: boolean) {
+    if (!props.canManage || pendingValue !== null) return;
+    setPendingValue(next);
+    setError(null);
+    try {
+      await props.onSave(next);
+    } catch (failure) {
+      if (live.current) setError(userErrorText(failure, "Couldn't save this setting."));
+    } finally {
+      if (live.current) setPendingValue(null);
+    }
+  }
+  return (
+    <SettingRow
+      label="Unusual spending"
+      description="When an hour costs $20 or more and twice your busiest hour of the past week."
+      error={error ?? undefined}
+      control={
+        <Switch
+          checked={pendingValue ?? props.enabled}
+          pending={pendingValue !== null}
+          disabled={!props.canManage}
+          disabledReason={
+            props.canManage ? undefined : "Ask an organization owner or admin to change this."
+          }
+          onCheckedChange={(next) => void toggle(next)}
+        />
+      }
+    />
   );
 }
 

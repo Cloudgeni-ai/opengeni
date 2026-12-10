@@ -76,8 +76,10 @@ import { SandboxChannelAService } from "@opengeni/runtime/sandbox";
 import { managedCodemodeClientDownload } from "./codemode-client-download";
 import { personalGitHubLoginForTurn } from "./personal-github-login";
 import { withSandboxStartupPhases } from "./sandbox-startup-phase";
+import { promptEpochSkillVersions } from "./prompt-epoch";
 import {
   VideoGenerationRejectedResult,
+  promptEpochModelKey,
   resolveAgentToolFamilies,
   type VideoGenerationPolicy,
 } from "@opengeni/contracts";
@@ -126,6 +128,7 @@ import {
   secretsCapabilityEnabled,
   type AttemptVaultAccess,
 } from "./secret-resolver";
+import { attemptSecretOutputRedaction } from "./secret-output-redaction";
 
 export type BuildTurnAgentDeps = {
   /** Connected-vault providers and the shared read budget for this attempt. */
@@ -766,6 +769,17 @@ export async function buildTurnAgent(deps: BuildTurnAgentDeps) {
           ? { gitCredentialBindings: sandboxGitCredentialBindings }
           : {}),
       }),
+      // The session's instructions live in its prompt epoch's system prompt;
+      // a change since then (for example through updateSessionAgent) arrives
+      // as one developer item before this turn, and compaction folds it into
+      // the next epoch's system prompt. A Skill whose files changed since the
+      // model was told about it (updateSessionSkills, a saved revision, a
+      // release of a bundled Skill) is named in one developer item.
+      promptEpoch: {
+        modelKey: promptEpochModelKey(turnExecutionPolicy),
+        sessionInstructions: session.instructions ?? null,
+        skills: promptEpochSkillVersions(deps.skillCatalog),
+      },
     },
   );
   // An agent edit made since this chat's system prompt was built reaches the
@@ -866,19 +880,23 @@ export async function buildTurnAgent(deps: BuildTurnAgentDeps) {
       : undefined;
   // One resolver per attempt, shared by exec references and the credential
   // profile so approvals, audit and caching stay consistent.
-  const attemptResolver = createAttemptSecretResolver({
-    db,
-    bus,
-    settings: eventing.modelRunSettings,
-    accountId: input.accountId,
-    workspaceId: input.workspaceId,
-    sessionId: input.sessionId,
-    turnId: turn.id,
-    attemptId: input.attemptId,
-    executionGeneration: turn.executionGeneration,
-    agent: session.agent,
-    vaultAccess: deps.vaultAccess,
-  });
+  // Every value it delivers is hidden in later tool results.
+  const secretOutputRedaction = attemptSecretOutputRedaction(eventing, db, input);
+  const attemptResolver = secretOutputRedaction.wrapResolver(
+    createAttemptSecretResolver({
+      db,
+      bus,
+      settings: eventing.modelRunSettings,
+      accountId: input.accountId,
+      workspaceId: input.workspaceId,
+      sessionId: input.sessionId,
+      turnId: turn.id,
+      attemptId: input.attemptId,
+      executionGeneration: turn.executionGeneration,
+      agent: session.agent,
+      vaultAccess: deps.vaultAccess,
+    }),
+  );
   // Prompt text only: the repositories module names the person's login for
   // repositories mounted as them in a managed sandbox. Best effort and never
   // an authority; a failed read only drops the login from that turn's prompt.
@@ -891,7 +909,6 @@ export async function buildTurnAgent(deps: BuildTurnAgentDeps) {
   );
   const personalGitHubLogin =
     session.agent &&
-    promptBackend !== "selfhosted" &&
     promptBackend !== "none" &&
     runtimeResources.some(
       (resource) =>
@@ -966,6 +983,7 @@ export async function buildTurnAgent(deps: BuildTurnAgentDeps) {
           : {}),
         ...(preparedTools.inputWaitYield ? { inputWaitYield: preparedTools.inputWaitYield } : {}),
         modelToolResultStore: toolResultStore,
+        toolOutputSecretRedaction: secretOutputRedaction,
         ...(session.agent
           ? {
               agentConfig: session.agent,
@@ -1055,13 +1073,17 @@ export async function buildTurnAgent(deps: BuildTurnAgentDeps) {
         ...(eventing.modelRunSettings.sandboxBackend !== "none"
           ? {
               commandCompletionDelivery: new CommandCompletionDelivery({
+                // Stored results already hide the session's stored entries;
+                // this adds values only this attempt knows.
                 take: async ({ maxBytes }) =>
-                  await claimPendingBackgroundCommandResults(db, {
-                    accountId: input.accountId,
-                    workspaceId: input.workspaceId,
-                    sessionId: input.sessionId,
-                    maxBytes,
-                  }),
+                  (
+                    await claimPendingBackgroundCommandResults(db, {
+                      accountId: input.accountId,
+                      workspaceId: input.workspaceId,
+                      sessionId: input.sessionId,
+                      maxBytes,
+                    })
+                  ).map((result) => secretOutputRedaction.redactKnown(result)),
                 maxTextBytes: () =>
                   modelToolTextBudgetBytes(
                     eventing.modelRunSettings.modelToolOutputTruncationTokens,
@@ -1102,13 +1124,14 @@ export async function buildTurnAgent(deps: BuildTurnAgentDeps) {
           : {}),
         ...(codemodeToken ? { codemodeAvailable: true } : {}),
         ...(codeSearchAvailable ? { codeSearchAvailable: true } : {}),
-        // Managed boxes receive the bearer through their protected per-session
+        // Managed boxes receive the bearer through their protected per-attempt
         // token file. Connected Machines use transient per-exec delivery above,
         // so they must not run the file-seeding lifecycle hook.
         ...(activeSandboxBackend !== "selfhosted" && codemodeToken
           ? {
               codemodeTokenSeed: codemodeToken,
               codemodeTokenSessionId: input.sessionId,
+              codemodeTokenAttemptId: input.attemptId,
               ...(codemodeClientDownload ? { codemodeClientDownload } : {}),
             }
           : {}),

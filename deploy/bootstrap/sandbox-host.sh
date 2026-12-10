@@ -85,8 +85,17 @@ fi
 address=$(private_ip)
 [ "$ADVERTISE" = public ] && address=$PUBLIC_IP
 huge=$(($(awk '/MemTotal/ {print $2}' /proc/meminfo) * HUGE_PCT / 100 / 2048))
-args="--memory-profile nested"
-[ -n "$PUBLIC_IP" ] && args="$args --block $PUBLIC_IP/32"
+# What guests may not reach beyond the host's built-in blocks: its own
+# public address, and the ranges the cloud's root adds (BLOCK,
+# space-separated), such as Azure's public WireServer address. Then the
+# root's further serve flags (HOST_ARGS), such as --reach for a private
+# destination guests need. tests/test.sh runs it.
+host_args() {
+  [ -z "${PUBLIC_IP:-}" ] || printf ' --block %s/32' "$PUBLIC_IP"
+  for range in ${BLOCK:-}; do printf ' --block %s' "$range"; done
+  [ -z "${HOST_ARGS:-}" ] || printf ' %s' "$HOST_ARGS"
+}
+args="--memory-profile nested$(host_args)"
 # Sharing the machine with Opengeni: the sandboxes' share is the huge pages.
 machine=dedicated
 share=""

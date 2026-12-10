@@ -783,19 +783,20 @@ describe("P4.4 Channel-A route discipline", () => {
     expect(channelASeam).toContain("@opengeni/runtime/sandbox");
   });
 
-  test("Channel-A commands select the session-specific Codemode token pointer", () => {
+  test("Channel-A commands (a person's operations) carry no agent Codemode bearer", () => {
     const credentialAt = channelASeam.indexOf("withRunCredentialsSession(");
-    const deriveAt = channelASeam.indexOf("codemodeTokenFileFromEnvironment(");
     const decorateAt = channelASeam.indexOf("withCodemodeTokenSession(");
     // The command seam's service, built from the credential session. Other
     // seams (such as file operations on a run_on machine) run no commands.
     const serviceAt = channelASeam.indexOf("new SandboxChannelAService(", credentialAt);
 
     expect(credentialAt).toBeGreaterThanOrEqual(0);
-    expect(deriveAt).toBeGreaterThan(credentialAt);
     expect(decorateAt).toBeGreaterThan(credentialAt);
     expect(decorateAt).toBeLessThan(serviceAt);
-    expect(channelASeam.slice(decorateAt, serviceAt)).toContain("session.id");
+    expect(channelASeam).not.toContain("codemodeTokenFileFromEnvironment(");
+    expect(channelASeam.slice(decorateAt, serviceAt)).toContain(
+      "withCodemodeTokenSession(credentialSession, NO_CODEMODE_TOKEN_FILE)",
+    );
     expect(channelASeam.slice(decorateAt, serviceAt)).toContain(
       "routingSession.fileSystemAuthority()",
     );

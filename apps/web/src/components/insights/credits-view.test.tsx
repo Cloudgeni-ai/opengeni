@@ -15,6 +15,11 @@ const requests: Array<Record<string, string> & { path: string }> = [];
 let denied = false;
 let spendMissing = false;
 let usageMissing = false;
+let withSources = true;
+let spendFails = false;
+let usageFails = false;
+let quiet = false;
+let spendGate: Promise<void> | null = null;
 let privateMicros = 4_000_000;
 const measures = (chargedMicros: number) => ({ ...emptyMeasures(), calls: 1, chargedMicros });
 
@@ -79,14 +84,24 @@ function respond(query: Record<string, string>): UsageResponse {
 }
 
 const DAY = 86_400_000;
+/** The spike's split: people chatting (some by workers), automations, apps. */
+const spikeSources = [
+  { source: "interactive" as const, spendMicros: 22_000_000, workerMicros: 4_000_000 },
+  { source: "schedule" as const, spendMicros: 8_000_000, workerMicros: 0 },
+  { source: "app" as const, spendMicros: 1_000_000, workerMicros: 0 },
+];
+const quietSources = [{ source: "interactive" as const, spendMicros: 2_000_000, workerMicros: 0 }];
 const context = {
   client: {
     getBillingCreditDailySpend: mock(
       async (query: { accountId?: string; from: string; to: string; hourEndingAt?: string }) => {
         requests.push({ path: "/v1/billing/credit-spend", ...query });
+        if (spendGate) await spendGate;
         if (denied) throw Object.assign(new Error("Forbidden"), { status: 403 });
         if (spendMissing) throw Object.assign(new Error("Not Found"), { status: 404 });
-        const days = Array.from({ length: 14 }, (_, index) => {
+        if (spendFails) throw Object.assign(new Error("Unavailable"), { status: 503 });
+        // The server leaves out days without spend.
+        const days = Array.from({ length: quiet ? 0 : 14 }, (_, index) => {
           const day = new Date(Date.parse(`${query.from}T00:00:00Z`) + index * DAY)
             .toISOString()
             .slice(0, 10);
@@ -94,6 +109,7 @@ const context = {
             day,
             spendMicros: index === 13 ? 31_000_000 : 2_000_000,
             nonModelMicros: index === 13 ? 1_000_000 : 0,
+            ...(withSources ? { sources: index === 13 ? spikeSources : quietSources } : {}),
           };
         });
         return {
@@ -105,8 +121,9 @@ const context = {
             ? {
                 start: new Date(Date.parse(query.hourEndingAt) - 3_600_000).toISOString(),
                 end: query.hourEndingAt,
-                spendMicros: 31_000_000,
-                nonModelMicros: 1_000_000,
+                spendMicros: quiet ? 0 : 31_000_000,
+                nonModelMicros: quiet ? 0 : 1_000_000,
+                ...(withSources ? { sources: quiet ? [] : spikeSources } : {}),
               }
             : null,
         };
@@ -117,6 +134,7 @@ const context = {
         requests.push({ path, ...query });
         if (denied) throw Object.assign(new Error("Forbidden"), { status: 403 });
         if (usageMissing) throw Object.assign(new Error("Not Found"), { status: 404 });
+        if (usageFails) throw Object.assign(new Error("Unavailable"), { status: 503 });
         return respond(query);
       },
     ),
@@ -152,6 +170,11 @@ beforeEach(() => {
   denied = false;
   spendMissing = false;
   usageMissing = false;
+  withSources = true;
+  spendFails = false;
+  usageFails = false;
+  quiet = false;
+  spendGate = null;
   privateMicros = 4_000_000;
   resetUsageSourceMemo();
 });
@@ -165,28 +188,32 @@ async function render(search: CreditsSearch) {
   const root = createRoot(container);
   const changes: CreditsSearch[] = [];
   const opened: Array<[string, string]> = [];
-  const details: Array<{ from: string; to: string }> = [];
-  await act(async () => {
-    root.render(
-      <CreditsView
-        accountId={ACCOUNT}
-        search={search}
-        onSearchChange={(next) => changes.push(next)}
-        onOpenSession={(sessionId, workspaceId) => opened.push([sessionId, workspaceId])}
-        onOpenDetails={(window) => details.push(window)}
-        deniedMessage="Only owners can see usage."
-        now={NOW}
-      />,
-    );
-  });
-  await act(async () => {
-    await new Promise((resolve) => setTimeout(resolve, 0));
-  });
+  const details: Array<{ from: string; to: string; group?: string }> = [];
+  const show = async (shown: CreditsSearch) => {
+    await act(async () => {
+      root.render(
+        <CreditsView
+          accountId={ACCOUNT}
+          search={shown}
+          onSearchChange={(next) => changes.push(next)}
+          onOpenSession={(sessionId, workspaceId) => opened.push([sessionId, workspaceId])}
+          onOpenDetails={(window) => details.push(window)}
+          deniedMessage="Only owners can see usage."
+          now={NOW}
+        />,
+      );
+    });
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+  };
+  await show(search);
   return {
     container,
     changes,
     opened,
     details,
+    show,
     unmount: async () => {
       await act(async () => root.unmount());
       container.remove();
@@ -245,7 +272,9 @@ test("a spike opens on its hour: credits per day against a usual day, and the ch
     (button) => button.textContent === "All usage details",
   )!;
   await act(async () => details.click());
-  expect(view.details).toEqual([{ from: "2026-12-07T12:07Z", to: "2026-12-07T13:08Z" }]);
+  expect(view.details).toEqual([
+    { from: "2026-12-07T12:07Z", to: "2026-12-07T13:08Z", group: "rootSession" },
+  ]);
   await view.unmount();
 });
 
@@ -318,6 +347,8 @@ test("a server without the usage query API shows the chart, not year-to-date row
   expect(view.container.textContent).toContain("can't show where credits went");
   expect(view.container.textContent).not.toContain("Translate the help center");
   expect(context.client.getOrganizationModelUsage).not.toHaveBeenCalled();
+  // The ledger still answers by source, so the switch stays to reach it.
+  expect(options(view.container)).toEqual(["Chats", "People", "Models", "Source"]);
   await view.unmount();
 });
 
@@ -328,5 +359,134 @@ test("people without billing access see who can, not numbers", async () => {
     "Only owners can see usage.",
   );
   expect(view.container.textContent).not.toContain("$");
+  await view.unmount();
+});
+
+const options = (container: HTMLElement) =>
+  [...container.querySelectorAll('[role="radiogroup"] [role="radio"]')].map(
+    (radio) => radio.textContent,
+  );
+
+test("source says how the hour's credits came in, from the ledger alone", async () => {
+  const view = await render({ at: AT, group: "source", filters: {} });
+  expect(options(view.container)).toEqual(["Chats", "People", "Models", "Source"]);
+  // Sources come with the daily totals: no Insights read.
+  expect(requests.map((request) => request.path)).toEqual(["/v1/billing/credit-spend"]);
+  const rows = [...view.container.querySelectorAll('[role="table"] [role="row"]')]
+    .map((row) => row.textContent ?? "")
+    .filter((text) => text.includes("$"));
+  expect(rows).toHaveLength(3);
+  expect(rows[0]).toContain("People in chat");
+  expect(rows[0]).toContain("$22.00");
+  expect(rows[0]).toContain("incl. $4.00 by workers");
+  expect(rows[1]).toContain("Automations");
+  expect(rows[1]).not.toContain("by workers");
+  expect(rows[2]).toContain("Apps and API");
+  expect(view.container.querySelector('[aria-label="Credits by source"] a')).toBeNull();
+  // Sources hold media too, so nothing is left unlisted.
+  expect(view.container.textContent).not.toContain("went to images");
+  expect(view.container.textContent).not.toContain("differ slightly");
+  await view.unmount();
+});
+
+test("choosing source drops drill-down filters; the window adds up its days", async () => {
+  const view = await render({ group: "person", filters: { person: ["user:ada"] } });
+  const source = [...view.container.querySelectorAll<HTMLButtonElement>('[role="radio"]')].find(
+    (radio) => radio.textContent === "Source",
+  )!;
+  await act(async () => source.click());
+  expect(view.changes).toEqual([{ group: "source", filters: {} }]);
+  await view.unmount();
+  const window = await render({ group: "source", filters: {} });
+  const rows = [...window.container.querySelectorAll('[role="table"] [role="row"]')]
+    .map((row) => row.textContent ?? "")
+    .filter((text) => text.includes("$"));
+  // 13 quiet days of $2.00 plus the spike day's $22.00, all from people chatting.
+  expect(rows[0]).toContain("People in chat");
+  expect(rows[0]).toContain("$48.00");
+  await window.unmount();
+});
+
+test("a server without sources hides the option and lists chats", async () => {
+  withSources = false;
+  const view = await render({ at: AT, group: "source", filters: {} });
+  expect(options(view.container)).toEqual(["Chats", "People", "Models"]);
+  expect(view.container.querySelector('[aria-label="Credits by chat"]')).not.toBeNull();
+  expect(view.container.textContent).toContain("Translate the help center");
+  await clickDetails(view.container);
+  // The dashboard opens on what the list showed.
+  expect(view.details[0]?.group).toBe("rootSession");
+  await view.unmount();
+});
+
+async function clickDetails(container: HTMLElement) {
+  const button = [...container.querySelectorAll("button")].find(
+    (each) => each.textContent === "All usage details",
+  )!;
+  await act(async () => button.click());
+}
+
+test("source offers all usage details without a grouping of its own", async () => {
+  const view = await render({ at: AT, group: "source", filters: {} });
+  await clickDetails(view.container);
+  expect(view.details).toEqual([{ from: "2026-12-07T12:07Z", to: "2026-12-07T13:08Z" }]);
+  await view.unmount();
+});
+
+test("source stays offered while the daily read loads", async () => {
+  let release = () => {};
+  spendGate = new Promise((resolve) => (release = resolve));
+  const view = await render({ group: "source", filters: {} });
+  expect(options(view.container)).toEqual(["Chats", "People", "Models", "Source"]);
+  expect(
+    view.container.querySelector('[aria-label="Where it went"]')?.getAttribute("aria-busy"),
+  ).toBe("true");
+  await act(async () => {
+    release();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  });
+  expect(view.container.querySelector('[aria-label="Credits by source"]')).not.toBeNull();
+  await view.unmount();
+});
+
+test("a window without spend still offers source and says so", async () => {
+  quiet = true;
+  const view = await render({ group: "source", filters: {} });
+  expect(options(view.container)).toEqual(["Chats", "People", "Models", "Source"]);
+  expect(view.container.textContent).toContain("No credits were used in the last 14 days.");
+  await view.unmount();
+});
+
+test("a failed chats read keeps the switch, so source still answers", async () => {
+  usageFails = true;
+  const view = await render({ at: AT, group: "rootSession", filters: {} });
+  expect(view.container.textContent).toContain("Usage couldn't load");
+  expect(options(view.container)).toEqual(["Chats", "People", "Models", "Source"]);
+  // Source and back: the chats read runs again, and its answer replaces the failure.
+  await view.show({ at: AT, group: "source", filters: {} });
+  expect(view.container.querySelector('[aria-label="Credits by source"]')).not.toBeNull();
+  usageFails = false;
+  await view.show({ at: AT, group: "rootSession", filters: {} });
+  expect(view.container.textContent).not.toContain("Usage couldn't load");
+  expect(view.container.textContent).toContain("Translate the help center");
+  await view.unmount();
+});
+
+test("a failed daily read keeps source with a retry and reads no chats", async () => {
+  spendFails = true;
+  const view = await render({ group: "source", filters: {} });
+  expect(options(view.container)).toEqual(["Chats", "People", "Models", "Source"]);
+  expect(view.container.textContent).toContain("Usage couldn't load");
+  expect(view.container.querySelector('[aria-label="Credits by chat"]')).toBeNull();
+  expect(requests.map((request) => request.path)).toEqual(["/v1/billing/credit-spend"]);
+  spendFails = false;
+  const retry = [...view.container.querySelectorAll("button")].find(
+    (each) => each.textContent === "Try again",
+  )!;
+  await act(async () => {
+    retry.click();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  });
+  expect(view.container.querySelector('[aria-label="Credits by source"]')).not.toBeNull();
   await view.unmount();
 });

@@ -1,4 +1,9 @@
-import { DEFAULT_MANAGED_EMAIL_FROM, type Settings } from "@opengeni/config";
+import {
+  DEFAULT_MANAGED_EMAIL_FROM,
+  resolveSmtpDeliverySettings,
+  type Settings,
+  type SmtpDeliverySettings,
+} from "@opengeni/config";
 import type {
   ManagedEmailDeliveryResult,
   ManagedEmailMessage,
@@ -8,6 +13,7 @@ import type { createObservability } from "@opengeni/observability";
 import { SesClient, type SesSendResult } from "@opengeni/runtime/aws-ses";
 import { createHmac } from "node:crypto";
 import { Resend } from "resend";
+import { deliverSmtpEmail, SMTP_IDEMPOTENCY_SCOPE } from "./managed-email-smtp";
 
 const CAPTURE_MAX_MESSAGES = 250;
 const CAPTURE_TTL_MS = 15 * 60 * 1000;
@@ -23,6 +29,13 @@ type UndeliveredResult = Exclude<ManagedEmailDeliveryResult, { status: "sent" }>
 
 /** What the provider itself answered, when it answered. */
 type ProviderAnswer = { statusCode: number | null; errorName: string | null };
+
+type ReportedProvider = "resend" | "ses" | "smtp" | "none";
+const PROVIDER_LABEL: Record<Exclude<ReportedProvider, "none">, string> = {
+  resend: "Resend",
+  ses: "Amazon SES",
+  smtp: "The SMTP relay",
+};
 
 export type CapturedManagedEmail = ManagedEmailMessage & {
   capturedAt: string;
@@ -224,6 +237,52 @@ class ResendManagedEmailTransport implements ManagedEmailTransport {
   }
 }
 
+/**
+ * OPENGENI_MANAGED_EMAIL_DELIVERY=smtp: one connection per message to the
+ * operator's own relay. SMTP has no idempotency key, so the transport declares
+ * an unkeyed scope with zero retention. Every delivery ledger then treats an
+ * `outcome_unknown` send as final until a person reconciles it, and only a
+ * `failed` send, which the relay definitely did not accept, is offered again.
+ */
+class SmtpManagedEmailTransport implements ManagedEmailTransport {
+  readonly idempotency = {
+    scope: SMTP_IDEMPOTENCY_SCOPE,
+    retentionSeconds: 0,
+    unkeyed: true,
+  } as const;
+
+  constructor(
+    private readonly relay: SmtpDeliverySettings,
+    readonly sender: string,
+    private readonly observability: ManagedEmailObservability,
+  ) {}
+
+  async send(message: ManagedEmailMessage): Promise<ManagedEmailDeliveryResult> {
+    if (message.from !== this.sender) {
+      const result = { status: "failed", errorClass: "sender_changed" } as const;
+      reportUndeliveredManagedEmail(this.observability, {
+        provider: "smtp",
+        kind: message.kind,
+        sender: message.from,
+        result,
+      });
+      return result;
+    }
+    const { result, replyCode, messageId } = await deliverSmtpEmail(this.relay, message);
+    if (result.status !== "sent") {
+      reportUndeliveredManagedEmail(this.observability, {
+        provider: "smtp",
+        kind: message.kind,
+        sender: message.from,
+        result,
+        providerAnswer: { statusCode: replyCode, errorName: null },
+        messageId,
+      });
+    }
+    return result;
+  }
+}
+
 export function createManagedEmailTransport(
   settings: Settings,
   observability: ManagedEmailObservability,
@@ -247,6 +306,22 @@ export function createManagedEmailTransport(
       settings.sesConfigurationSet,
       observability,
     );
+  }
+  if (settings.managedEmailDelivery === "smtp") {
+    // Settings built by an embedding host skip the environment loader, so the
+    // relay is validated again here, before any email can be attempted.
+    const relay = resolveSmtpDeliverySettings(settings);
+    if (!relay.tlsVerify && relay.tlsMode !== "none") {
+      observability.warn(
+        "Managed email SMTP relay certificate verification is off (OPENGENI_SMTP_TLS_VERIFY=false): the connection is encrypted but the relay is not authenticated.",
+      );
+    }
+    if (relay.tlsMode === "none") {
+      observability.warn(
+        "Managed email is sent to the SMTP relay unencrypted (OPENGENI_SMTP_TLS_MODE=none): invitation, verification and password-reset links cross the network in clear text.",
+      );
+    }
+    return new SmtpManagedEmailTransport(relay, settings.emailFrom, observability);
   }
   if (settings.resendApiKey) {
     if (!settings.betterAuthSecret) {
@@ -443,35 +518,47 @@ export function managedEmailSenderDomain(sender: string): string | null {
 
 /**
  * One structured error per undelivered managed email: its kind, outcome and
- * errorClass, the provider's HTTP status and error name, and the sender
- * domain. Recipients, bodies, links, tokens, provider message text and the
- * API key are never logged. The facts are also in the message text, because
+ * errorClass, the provider's HTTP status (or SMTP reply code) and error name,
+ * the sender domain and, for SMTP, the message's own Message-ID. Recipients,
+ * bodies, links, tokens, provider message text, the API key and the SMTP
+ * password are never logged. The facts are also in the message text, because
  * unstructured logging prints only the message.
  */
 function reportUndeliveredManagedEmail(
   observability: ManagedEmailObservability,
   input: {
-    provider: "resend" | "ses" | "none";
+    provider: ReportedProvider;
     kind: ManagedEmailMessage["kind"];
     sender: string;
     result: UndeliveredResult;
     providerAnswer?: ProviderAnswer;
+    /** SMTP only: this message's own Message-ID, the handle for the relay's log. */
+    messageId?: string;
     sesAnswer?: SesSendResult;
   },
 ): void {
   const senderDomain = managedEmailSenderDomain(input.sender);
   const builtInSender = input.sender === DEFAULT_MANAGED_EMAIL_FROM;
   const answer = input.providerAnswer;
-  const providerName = input.provider === "ses" ? "Amazon SES" : "Resend";
   const parts = [
     `Managed ${input.kind} email ${input.result.status} (${input.result.errorClass})`,
     input.provider === "none"
-      ? "no email provider is configured; set OPENGENI_RESEND_API_KEY, OPENGENI_MANAGED_EMAIL_DELIVERY=ses or OPENGENI_MANAGED_EMAIL_DELIVERY=disabled"
-      : answer
-        ? `${providerName} answered ${answer.statusCode ?? "without a status"} ${answer.errorName ?? "without an error name"}`
-        : `${providerName} gave no answer`,
+      ? "no email provider is configured; set OPENGENI_RESEND_API_KEY, OPENGENI_MANAGED_EMAIL_DELIVERY=ses, OPENGENI_MANAGED_EMAIL_DELIVERY=smtp with OPENGENI_SMTP_HOST, or OPENGENI_MANAGED_EMAIL_DELIVERY=disabled"
+      : input.provider === "smtp"
+        ? answer?.statusCode != null
+          ? `${PROVIDER_LABEL.smtp} answered ${answer.statusCode}`
+          : `${PROVIDER_LABEL.smtp} gave no reply code`
+        : answer
+          ? `${PROVIDER_LABEL[input.provider]} answered ${answer.statusCode ?? "without a status"} ${answer.errorName ?? "without an error name"}`
+          : `${PROVIDER_LABEL[input.provider]} gave no answer`,
     `sender domain ${senderDomain ?? "unparseable"}`,
   ];
+  if (input.messageId) parts.push(`Message-ID ${input.messageId}`);
+  if (input.provider === "smtp" && input.result.status === "outcome_unknown") {
+    parts.push(
+      "the relay may have accepted it; it is not sent again automatically, so check the relay's log for this Message-ID before sending another",
+    );
+  }
   const sesHint = input.provider === "ses" ? sesFixHint(input.sesAnswer) : null;
   if (sesHint) parts.push(sesHint);
   if (builtInSender && input.provider === "resend" && input.result.status === "failed") {
@@ -488,6 +575,7 @@ function reportUndeliveredManagedEmail(
     ...(answer?.statusCode != null ? { status: answer.statusCode } : {}),
     ...(answer?.errorName ? { providerErrorName: answer.errorName } : {}),
     ...(senderDomain ? { senderDomain } : {}),
+    ...(input.messageId ? { emailMessageId: input.messageId } : {}),
     builtInSender,
   });
 }

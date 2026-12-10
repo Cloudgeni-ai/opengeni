@@ -7,7 +7,10 @@ import type {
   TeamsConversationProof,
 } from "@opengeni/db";
 import type { BillingOrigin, SessionPromptDelivery } from "@opengeni/contracts";
-import { sessionAgentFieldNamesOrgAgent } from "@opengeni/contracts";
+import {
+  sessionAgentFieldNamesOrgAgent,
+  WORKSPACE_KEY_ACCOUNT_LITERAL_PERMISSIONS,
+} from "@opengeni/contracts";
 import {
   assertOrgAgentApprovalPolicyNarrows,
   prepareOrgAgentSessionCreate,
@@ -29,6 +32,7 @@ import {
 } from "@opengeni/contracts/claude-subscription-model-ids";
 import {
   authorizationHoldsOrganizationPermission,
+  hasLiteralPermission,
   requireAgentOrganizationPermissionsHeld,
   requireExplicitPermissionDelegation,
 } from "../access";
@@ -1162,10 +1166,11 @@ export async function createAndStartSessionWithOutcome(input: {
   /** Internal database-only composition seam. The exact session shell and this
    * linkage commit together before its first event/turn can be initialized. */
   beforeCreateCommit?: (tx: Database, sessionId: string) => Promise<void>;
-  /** `beforeCreateCommit` reauthorizes external continuation authority, which
-   * holds the organization membership lock exclusively; the create takes it
-   * exclusively up front instead of shared. */
-  organizationMembershipFence?: "exclusive";
+  /** `beforeCreateCommit` rechecks external continuation authority under the
+   * organization membership lock; the create takes it up front, before any
+   * workspace or session lock, in the same mode the recheck uses (a shared
+   * hold is never upgraded). */
+  organizationMembershipFence?: "shared" | "exclusive";
   /** Backend-only accepted-work composition. Recheck live caller authority
    * here before capturing; session-shell authorization may have happened in
    * an earlier transaction. Called only for a newly inserted initial turn. */
@@ -2270,6 +2275,15 @@ type PostUserMessageTurnInput = {
   connectionAccountGaps?: ConnectionAccountGap[];
 
   captureTurnAuthority?: (tx: Database, turnId: string) => Promise<void>;
+  /**
+   * How the prompt transaction holds the organization-membership fence,
+   * ahead of the tenancy fence and the canonical prefix. Membership lifecycle
+   * writers hold it exclusively, so either mode orders the message against
+   * every membership change. "shared" requires every taker inside the
+   * transaction (captureTurnAuthority included) to take it shared too.
+   * Defaults to exclusive when captureTurnAuthority is set, none otherwise.
+   */
+  organizationMembershipFence?: "shared" | "exclusive";
   personalResourceAttachment?: PersonalResourceAttachmentIntent;
   delivery?: SessionPromptDelivery;
   origin?: "human" | "operator";
@@ -2540,7 +2554,7 @@ export async function postUserMessageTurn(
           "shared",
           // Linked-actor capture reauthorizes under the organization-membership
           // lock; take it before the tenancy fence and the canonical prefix.
-          Boolean(input.captureTurnAuthority),
+          input.organizationMembershipFence ?? (input.captureTurnAuthority ? "exclusive" : false),
         ),
     );
   } catch (error) {
@@ -2975,7 +2989,11 @@ async function createSessionForRequestInFileScope(
   });
   payload.metadata = sessionCreationMetadata(payload.metadata);
   const creationMetadata = externalCreationMetadata(payload.metadata, authorization, grant);
-  const externalCommitAuthorizer = externalContinuationCommitAuthorizer(authorization);
+  // The create holds the organization-membership fence shared (below), so
+  // the recheck reads under it in shared mode and never upgrades it.
+  const externalCommitAuthorizer = externalContinuationCommitAuthorizer(authorization, {
+    membershipFence: "shared",
+  });
   const teamsProof = requestOptions.teamsConversation;
   if (teamsProof && grant.metadata?.["sessionId"]) {
     throw new HTTPException(403, { message: "teams_private_session_proof_invalid" });
@@ -3468,7 +3486,8 @@ async function createSessionForRequestInFileScope(
     false,
   );
   // A top-level create that names no model gets the resolved new-chat default
-  // (saved workspace default, then a usable connected subscription, then the
+  // (the model of the agent it starts with when that agent has one, then the
+  // saved workspace default, then a usable connected subscription, then the
   // credits default while the organization holds credits, then the deployment
   // default). Children still inherit their calling turn, never this default.
   // A keyed retry of a still-uninitialized shell keeps the default that shell
@@ -3485,6 +3504,9 @@ async function createSessionForRequestInFileScope(
               subjectId: grant.subjectId,
               workspaceSettings: workspace.settings,
               billingOrigin,
+              // A chat started with an agent runs on the agent's own model
+              // when it has one.
+              agentId: payload.agentId ?? null,
             }),
           );
   const inheritedModel =
@@ -3872,7 +3894,9 @@ async function createSessionForRequestInFileScope(
   // exposes nothing.
   let tools = withFirstPartyTools(selectedTools, runtimeSettings);
 
-  const captureLinkedAuthority = prepareExternalLinkTurnAdmission(authorization);
+  const captureLinkedAuthority = prepareExternalLinkTurnAdmission(authorization, {
+    membershipFence: "shared",
+  });
   const attachmentOwnerContext = await measureSessionStartPhase(
     unresolvedDeps.observability,
     "resource_validation",
@@ -4088,12 +4112,16 @@ async function createSessionForRequestInFileScope(
   // A worker-signed creator may itself carry less authority than its parent
   // session (for example a narrowly delegated spawn token). Inherit the
   // intersection in the shared canonical default order so null/default parent
-  // policies cannot expand when runtime signing resolves them.
+  // policies cannot expand when runtime signing resolves them. Organization
+  // powers are inherited only when the token carries them literally, so a
+  // narrowed token leaves them out instead of refusing the child.
   let firstPartyMcpPermissions =
     payload.firstPartyMcpPermissions ??
     (parentFirstPartyMcpPermissions
       ? parentFirstPartyMcpPermissions.filter((permission) =>
-          hasPermission(grant.permissions, permission),
+          WORKSPACE_KEY_ACCOUNT_LITERAL_PERMISSIONS.includes(permission)
+            ? hasLiteralPermission(grant.permissions, permission)
+            : hasPermission(grant.permissions, permission),
         )
       : grant.permissionMode === "explicit"
         ? DEFAULT_FIRST_PARTY_MCP_PERMISSIONS.filter((permission) =>
@@ -4110,12 +4138,16 @@ async function createSessionForRequestInFileScope(
   }
   requireExplicitPermissionDelegation(grant, firstPartyMcpPermissions ?? []);
   // A child keeps what its parent's agent literally holds (that was checked
-  // when the parent got it); anything else needs the caller's own grant.
+  // when the parent got it) and the token creating it still carries literally;
+  // anything else needs the caller's own grant. A token narrowed below its
+  // chat's set never hands a child back what it lacks.
   requireAgentOrganizationPermissionsHeld(
     authorization ?? requestOptions.organizationAuthority,
     grant,
     (firstPartyMcpPermissions ?? []).filter(
-      (permission) => !parentFirstPartyMcpPermissions?.includes(permission),
+      (permission) =>
+        !parentFirstPartyMcpPermissions?.includes(permission) ||
+        !hasLiteralPermission(grant.permissions, permission),
     ),
   );
   for (const permission of firstPartyMcpPermissions ?? []) {
@@ -4680,8 +4712,12 @@ async function createSessionForRequestInFileScope(
       sandboxGroupId,
       metadata: creationMetadata ?? {},
       ...(beforeCreateCommit ? { beforeCreateCommit } : {}),
-      // External continuation reauthorizes under the exclusive lock.
-      ...(externalCommitAuthorizer ? { organizationMembershipFence: "exclusive" as const } : {}),
+      // External continuation rechecks its authority under the membership
+      // fence. It only reads there, so the create holds the fence shared:
+      // ordered against every membership change (those writers hold it
+      // exclusively) without queueing the organization's creates and
+      // messages behind each other.
+      ...(externalCommitAuthorizer ? { organizationMembershipFence: "shared" as const } : {}),
 
       ...(payload.startMode !== "realtime"
         ? {
@@ -5383,7 +5419,13 @@ async function acceptSessionUserMessageInFileScope(
       ...frozen.omittedSelections,
     ];
 
-    const captureLinkedAuthority = prepareExternalLinkTurnAdmission(input.authorization);
+    // Every message of an organization holds its membership fence shared: it
+    // only reads membership state (the linked recheck below reads in shared
+    // mode too), so messages stay ordered against every membership change
+    // without queueing behind each other.
+    const captureLinkedAuthority = prepareExternalLinkTurnAdmission(input.authorization, {
+      membershipFence: "shared",
+    });
     const surface = resolveTurnSurface({
       grant,
       authorization: input.authorization,
@@ -5440,6 +5482,7 @@ async function acceptSessionUserMessageInFileScope(
         : {}),
       ...(timeZone ? { timeZone } : {}),
 
+      organizationMembershipFence: "shared",
       captureTurnAuthority: async (tx: Database, turnId: string) => {
         await teamsCommitAuthorizer?.(tx);
         await captureLinkedAuthority?.(tx, sessionId, turnId);

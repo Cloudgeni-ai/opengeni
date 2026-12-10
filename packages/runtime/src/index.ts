@@ -33,6 +33,12 @@ export {
   type CommandCompletionSource,
 } from "./command-completion-delivery";
 import { installRepeatedToolCallGuard } from "./repeated-tool-call-guard";
+import {
+  installToolOutputSecretRedaction,
+  redactingAttemptToolDefinitions,
+  secretRedactingExecute,
+  type ToolOutputSecretRedaction,
+} from "./tool-output-secret-redaction";
 import { agentToolViewResolver } from "./agent-tool-view";
 import {
   commandCompletionModelCallFilter,
@@ -46,6 +52,13 @@ import {
   dropSandboxSetupNotices,
 } from "./sandbox-setup-notices";
 export { queueSandboxSetupNotice, takeSandboxSetupNotices } from "./sandbox-setup-notices";
+export {
+  installToolOutputSecretRedaction,
+  isPlaintextSecretReadTool,
+  secretRedactingTool,
+  type ToolOutputSecretRedaction,
+  type ToolOutputSecretRedactionCall,
+} from "./tool-output-secret-redaction";
 import {
   isRetryableSetupFileWriteFailure,
   SOFT_SETUP_FAILURE_NOTICE_PREFIX,
@@ -139,6 +152,17 @@ import {
 } from "@opengeni/contracts";
 export { RunMcpCredentials, RunMcpCredentialError } from "./mcp-run-credentials";
 export { AnthropicRequestError } from "./anthropic-request-error";
+export {
+  PROVIDER_SAFETY_REFUSAL_CODE,
+  classifyModelProviderFailure,
+  isTransientModelProviderFailure,
+  modelProviderHttpStatus,
+  providerErrorFields,
+  type ModelProviderFailure,
+  type ModelProviderFailureClass,
+  type ModelProviderFailureEvidence,
+} from "./model-provider-failure";
+import { providerErrorFields } from "./model-provider-failure";
 export { currentBedrockCaller, startBedrockModelDiscovery, withBedrockCaller } from "./bedrock";
 export {
   assumeAwsRole,
@@ -146,11 +170,15 @@ export {
   awsStsEndpoint,
   AwsStsError,
   isAwsRegionName,
+  signAwsRequest,
   type AssumeAwsRoleInput,
+  type AwsCredentials,
   type AssumedAwsRoleCredentials,
   type AwsCredentialProvider,
 } from "./aws-sts";
+export * from "./cloud-identity";
 export * from "./anthropic-request-size";
+export * from "./prompt-epoch";
 import { executeCommandReadWithRefresh } from "./command-read-refresh";
 import {
   captureMcpOperationDispatch,
@@ -202,6 +230,7 @@ import {
   resolveFirstPartyDelegationSecret,
   resolveFirstPartyDelegationVerificationSecrets,
   sandboxLifecycleHookIds,
+  unownedSandboxCreateIssue,
 } from "@opengeni/config";
 import {
   AttemptToolApprovalRequiredError,
@@ -694,7 +723,11 @@ import {
   sandboxHookOperationPurpose,
   withSandboxOperationPurpose,
 } from "./sandbox/operation-purpose";
-import { shellCodemodePath } from "./sandbox/codemode-token";
+import {
+  expiredCodemodeTokenFileCleanupLines,
+  shellCodemodePath,
+  type CodemodeTokenOwner,
+} from "./sandbox/codemode-token";
 import {
   ensurePlatformCredentialsDirectoryLines,
   GIT_BROKER_SEED_ROOT,
@@ -840,7 +873,8 @@ export {
 import {
   joinPersistentAgentInstructionLayers,
   buildModelContextSnapshotFromRequest,
-  buildProviderRequestSnapshot,
+  buildProviderRequestCapture,
+  type ModelVisibleContextCapture,
   type PersistentAgentInstructionInspection,
   type PersistentAgentInstructionLayerDraft,
 } from "./model-context-inspector";
@@ -1033,8 +1067,11 @@ export {
 export {
   buildModelContextSnapshot,
   buildModelContextSnapshotFromRequest,
+  buildProviderRequestCapture,
   createModelVisibleContextCaptureFilter,
   joinPersistentAgentInstructionLayers,
+  type ModelContextParts,
+  type ModelVisibleContextCapture,
   type PersistentAgentInstructionInspection,
   type PersistentAgentInstructionLayerDraft,
 } from "./model-context-inspector";
@@ -3107,10 +3144,13 @@ export type BuildAgentOptions = {
   // manifest/env delta and is written into the sandbox filesystem by a lifecycle
   // hook before the agent starts.
   codemodeTokenSeed?: string;
-  // Durable Opengeni session identity used only to derive the off-manifest,
-  // per-session token file. Required together with codemodeTokenSeed so two
-  // sessions sharing one box never overwrite the same pointer.
+  // Durable Opengeni session and turn-attempt identity used only to derive the
+  // off-manifest, per-attempt token file. Required together with
+  // codemodeTokenSeed: two sessions sharing one box never overwrite the same
+  // pointer, and a process an earlier attempt started never reads a later
+  // attempt's bearer.
   codemodeTokenSessionId?: string;
+  codemodeTokenAttemptId?: string;
   // Signed, digest-addressed URL for the release's managed Codemode client so a
   // fresh box fetches it in one command. Absent: the bytes are staged as before.
   codemodeClientDownload?: ManagedCodemodeClientDownload;
@@ -3250,6 +3290,12 @@ export type BuildAgentOptions = {
    * Attempt tools use the same store through `prepareAgentTools`.
    */
   modelToolResultStore?: ModelToolResultStore | null;
+  /**
+   * Hides saved secret values the session resolved in every tool result
+   * before the model, the stored events or the oversized-result store see it
+   * (tool-output-secret-redaction.ts). Omitted: results are kept as produced.
+   */
+  toolOutputSecretRedaction?: ToolOutputSecretRedaction | null;
   /**
    * Receives each sandbox setup notice appended to a tool result
    * (sandbox-setup-notices.ts), so audit views can show the tool's own output.
@@ -3538,9 +3584,13 @@ export function agentPromptResourcesFor(
   const connectedMachine = backend === "selfhosted";
   const managedSandbox = backend !== "none" && !connectedMachine;
   const gitTokenSeeds = Object.values(options.gitTokenSeeds ?? {}).filter(Boolean);
+  // A Connected Machine has no platform mounts: Git there acts as the person
+  // for each Your GitHub repository's https remote, and only those are listed.
   const repositoryIdentities = managedSandbox
     ? repositoryIdentitiesFor(resources, options.personalGitHubLogin)
-    : [];
+    : connectedMachine
+      ? repositoryIdentitiesFor(resources, options.personalGitHubLogin, { byRemote: true })
+      : [];
   return {
     managedSandbox,
     connectedMachine,
@@ -3572,10 +3622,15 @@ const GITHUB_LOGIN = /^[A-Za-z0-9](?:[A-Za-z0-9_-]{0,38})$/u;
  * own account (a personal GitHub resource) or the workspace Opengeni app (an
  * installation-scoped resource). Other repositories are not listed, and an
  * App-only session lists none, so its prompt stays byte-identical.
+ *
+ * `byRemote` (a Connected Machine) lists only the person's repositories, by
+ * their https remote rather than a mount path: the machine keeps its own Git
+ * credentials for everything else.
  */
 export function repositoryIdentitiesFor(
   resources: readonly ResourceRef[],
   personalGitHubLogin?: string,
+  options: { byRemote?: boolean } = {},
 ): AgentPromptRepositoryIdentity[] {
   const login =
     personalGitHubLogin && GITHUB_LOGIN.test(personalGitHubLogin) ? personalGitHubLogin : undefined;
@@ -3589,6 +3644,11 @@ export function repositoryIdentitiesFor(
           ? "app"
           : null;
     if (!identity) return [];
+    if (options.byRemote) {
+      return identity === "personal"
+        ? [{ path: resource.uri.replace(/\.git$/u, ""), identity, ...(login ? { login } : {}) }]
+        : [];
+    }
     let path: string;
     try {
       path = resourceMountPath(resource);
@@ -3879,7 +3939,7 @@ const agentArtifactRuntimeHooks = new WeakMap<object, SandboxLifecycleHook[]>();
 const agentGitTokenSeeds = new WeakMap<object, GitTokenSeeds>();
 const agentGitCredentialBindings = new WeakMap<object, GitCredentialBindingSeed[]>();
 const agentCodemodeTokenSeed = new WeakMap<object, string>();
-const agentCodemodeTokenSessionId = new WeakMap<object, string>();
+const agentCodemodeTokenOwner = new WeakMap<object, CodemodeTokenOwner>();
 const agentGitSessionKey = new WeakMap<object, string>();
 const agentCodemodeClientDownload = new WeakMap<object, ManagedCodemodeClientDownload>();
 // A missing title is requested in the turn's operational notice (see
@@ -4153,8 +4213,13 @@ export function buildOpenGeniAgent(
     const { skillActivations: _disabledActivations, ...withoutSkills } = options;
     options = { ...withoutSkills, skillCatalog: [] };
   }
-  if (Boolean(options.codemodeTokenSeed) !== Boolean(options.codemodeTokenSessionId)) {
-    throw new Error("codemodeTokenSeed and codemodeTokenSessionId must be supplied together");
+  if (
+    Boolean(options.codemodeTokenSeed) !== Boolean(options.codemodeTokenSessionId) ||
+    Boolean(options.codemodeTokenSeed) !== Boolean(options.codemodeTokenAttemptId)
+  ) {
+    throw new Error(
+      "codemodeTokenSeed, codemodeTokenSessionId and codemodeTokenAttemptId must be supplied together",
+    );
   }
   if (options.codemodeAvailable === false && options.codemodeTokenSeed) {
     throw new Error("codemodeAvailable cannot be false when a Codemode token seed is supplied");
@@ -4530,6 +4595,9 @@ export function buildOpenGeniAgent(
       );
     }
     installToolPreflightContainment(agent as unknown as ApprovalCapableAgent);
+    if (options.toolOutputSecretRedaction) {
+      installToolOutputSecretRedaction(agent, options.toolOutputSecretRedaction);
+    }
     installRepeatedToolCallGuard(agent);
     if (options.modelToolResultStore) {
       installModelToolResultStore(agent, options.modelToolResultStore);
@@ -4653,7 +4721,10 @@ export function buildOpenGeniAgent(
   }
   if (options.codemodeTokenSeed && options.activeSandboxBackend !== "selfhosted") {
     agentCodemodeTokenSeed.set(agent, options.codemodeTokenSeed);
-    agentCodemodeTokenSessionId.set(agent, options.codemodeTokenSessionId!);
+    agentCodemodeTokenOwner.set(agent, {
+      sessionId: options.codemodeTokenSessionId!,
+      attemptId: options.codemodeTokenAttemptId!,
+    });
     if (options.codemodeClientDownload) {
       agentCodemodeClientDownload.set(agent, options.codemodeClientDownload);
     }
@@ -4697,6 +4768,9 @@ export function buildOpenGeniAgent(
     );
   }
   installToolPreflightContainment(agent as unknown as ApprovalCapableAgent);
+  if (options.toolOutputSecretRedaction) {
+    installToolOutputSecretRedaction(agent, options.toolOutputSecretRedaction);
+  }
   installRepeatedToolCallGuard(agent);
   if (options.modelToolResultStore) {
     installModelToolResultStore(agent, options.modelToolResultStore);
@@ -6803,6 +6877,12 @@ export type PrepareToolsOptions = {
    */
   modelToolResultStore?: ModelToolResultStore;
   /**
+   * Hides saved secret values the session resolved in every attempt tool's
+   * result and errors, for model and Codemode callers alike, before the
+   * result store sees them (tool-output-secret-redaction.ts).
+   */
+  toolOutputSecretRedaction?: ToolOutputSecretRedaction | null;
+  /**
    * The current model's tool-output truncation policy in tokens, read for each
    * call so a mid-attempt model change is honoured. Local bridge projections
    * size their model-visible copy to it. Defaults to the settings value.
@@ -7208,7 +7288,10 @@ export async function prepareAgentTools(
     throw new Error("in-process attempt tools require exact attempt scope");
   }
   const attemptToolDefinitions = wrapAttemptToolDefinitions(
-    options.attemptToolDefinitions ?? [],
+    redactingAttemptToolDefinitions(
+      options.attemptToolDefinitions ?? [],
+      options.toolOutputSecretRedaction,
+    ),
     options.modelToolResultStore,
   );
   const registry = new Map(settings.mcpServers.map((server) => [server.id, server]));
@@ -8215,7 +8298,12 @@ async function prepareAttemptToolEnvironment(
           return {
             ...definition,
             execute: wrapAttemptToolExecute(
-              async (argumentsValue, context) => await definition.execute(argumentsValue, context),
+              secretRedactingExecute(
+                async (argumentsValue: Parameters<typeof definition.execute>[0], context) =>
+                  await definition.execute(argumentsValue, context),
+                options.toolOutputSecretRedaction,
+                definition.identity,
+              ),
               options.modelToolResultStore,
               definition.identity,
               server?.hasModelToolResultProjection()
@@ -8226,7 +8314,10 @@ async function prepareAttemptToolEnvironment(
           };
         }),
       ...wrapAttemptToolDefinitions(
-        options.attemptToolDefinitions ?? [],
+        redactingAttemptToolDefinitions(
+          options.attemptToolDefinitions ?? [],
+          options.toolOutputSecretRedaction,
+        ),
         options.modelToolResultStore,
       ),
     ],
@@ -10570,6 +10661,30 @@ export function isMcpRequestTimeoutError(error: unknown, seen = new WeakSet<obje
   return inspectMcpTransportError(error, seen).hasRequestTimeout;
 }
 
+const MCP_TIMEOUT_WORDING =
+  /(?:request\s+timed\s+out|request\s+timeout|\btimed\s+out\b|\btimeout\b|ETIMEDOUT)/i;
+
+/**
+ * An MCP transport/request timeout that escaped the SDK's per-tool error
+ * boundary: the SDK's own typed timeout, or MCP-qualified timeout text in the
+ * MCP error format (connect, tools/list or next-loop transport work can
+ * reject after a prior tool output was published). An unrelated sandbox or
+ * model timeout and MCP's application-defined "Authentication required"
+ * signal never match. Returns the matched MCP text, if any, as evidence.
+ */
+export function classifyMcpTransportTimeout(error: unknown): { evidence?: string } | null {
+  const fields = providerErrorFields(error);
+  const matchedText = fields.find(
+    (value) =>
+      /\bmcp\b/i.test(value) &&
+      MCP_TIMEOUT_WORDING.test(value) &&
+      !/authentication\s+required/i.test(value),
+  );
+  if (!matchedText && !isMcpRequestTimeoutError(error)) return null;
+  const matched = matchedText ?? fields.find((value) => /\bmcp\b/i.test(value));
+  return matched ? { evidence: matched } : {};
+}
+
 function markFirstPartyMcpSetupFailure(error: object, options: McpTransportErrorOptions): void {
   if (options.recoverySafeSetup !== true) return;
   const inspection = inspectMcpTransportError(error);
@@ -12570,7 +12685,16 @@ export class PrefixedMcpServer implements MCPServer {
       // still fails the turn. For auth cases the actionable tool.auth_needed was
       // already published upstream by the connection-broker fetch before the
       // throw, so degrading here never silences it.
-      if (this.bestEffort && !options?.propagateInvocationErrors) {
+      // The caller's own cancellation (a worker shutdown handing the turn off,
+      // a Pause, an attempt fence) is not a server failure: the tool is fine,
+      // and telling the model or a Codemode program not to retry it would
+      // outlive the cancelled attempt in the turn's history. Rethrow it so the
+      // caller settles the call as cancelled or outcome-unknown.
+      if (
+        this.bestEffort &&
+        !options?.propagateInvocationErrors &&
+        options?.signal?.aborted !== true
+      ) {
         console.warn(
           "[mcp] best-effort server tool call failed; returning an unavailable result for this turn",
           mcpErrorFields(error, "mcp_tool_call_failed", this.registryId),
@@ -12923,6 +13047,12 @@ export type RunAgentStreamOptions = {
   onContentlessModelResponse?: () => void;
   /** Lets a Steer cut the in-flight model request short (see streamWithPreemption). */
   modelPreemption?: ModelCallLifecycle["modelPreemption"];
+  /**
+   * The session's prompt epoch (see `prompt-epoch.ts`, `docs/prompt-epochs.md`):
+   * every model request of the run sends the epoch's system instructions and
+   * tool descriptions instead of a fresh render. Absent: requests go as rendered.
+   */
+  promptEpoch?: ModelCallLifecycle["promptEpoch"];
   /** Abort the provider/tool loop when the owning activity is cancelled. */
   signal?: AbortSignal;
   /** Nonblocking phase measurements for request preparation before provider I/O. */
@@ -13021,6 +13151,8 @@ export type RunAgentStreamOptions = {
    */
   onModelVisibleContext?: (
     snapshot: import("@opengeni/contracts").ModelContextSnapshot,
+    /** Provider-request captures only: the content-free breakdown of its context. */
+    capture?: ModelVisibleContextCapture,
   ) => void | Promise<void>;
 };
 
@@ -13154,16 +13286,15 @@ function bindModelVisibleContextCapture(
   };
   capture.nextProviderRequestIndex = () => nextModelContextCaptureIndex(agent);
   capture.onProviderRequest = async (provider, body, unavailableReason, index) => {
-    await onCapture(
-      buildProviderRequestSnapshot({
-        provider,
-        body,
-        ...(unavailableReason ? { unavailableReason } : {}),
-        requestIndex: index ?? nextModelContextCaptureIndex(agent),
-        persistentLayers: persistentAgentInstructionInspectionFor(agent).layers,
-        genesisTitleDirective: GENESIS_TITLE_DIRECTIVE,
-      }),
-    );
+    const { snapshot, contextParts } = buildProviderRequestCapture({
+      provider,
+      body,
+      ...(unavailableReason ? { unavailableReason } : {}),
+      requestIndex: index ?? nextModelContextCaptureIndex(agent),
+      persistentLayers: persistentAgentInstructionInspectionFor(agent).layers,
+      genesisTitleDirective: GENESIS_TITLE_DIRECTIVE,
+    });
+    await onCapture(snapshot, { contextParts });
   };
   agentModelContextCaptures.set(agent, capture);
   return capture;
@@ -13218,6 +13349,7 @@ export async function runAgentStream(
           return overrides.onModelResponse?.(event) ?? Promise.resolve();
         },
         ...(overrides.modelPreemption ? { modelPreemption: overrides.modelPreemption } : {}),
+        ...(overrides.promptEpoch ? { promptEpoch: overrides.promptEpoch } : {}),
       },
       () =>
         withPreparedCompactionRequest(
@@ -13528,6 +13660,13 @@ async function runAgentStreamInternal(
     );
   }
 
+  // UNOWNED PATH: the SDK creates this run's box with no lease, so no compute
+  // admission applies. Refuse it while the deployment configures compute bounds
+  // (getSettings refuses the same configuration at startup).
+  if (!overrides.sandboxClient) {
+    const unownedCreateIssue = unownedSandboxCreateIssue(settings);
+    if (unownedCreateIssue) throw new Error(unownedCreateIssue);
+  }
   const rawClient = overrides.sandboxClient ?? createSandboxClient(settings, environment);
   const refreshedClient = rawClient
     ? withManifestRefreshOnResume(
@@ -14325,14 +14464,15 @@ export async function applyMissingManifestEntries(
 }
 
 /**
- * ENV PIN for provided sessions (the ownership-inversion turn path). The SDK
- * validates the FULL target manifest environment against a live provided
- * session's baked env BEFORE reducing to its entry-only delta
- * (validateNoEnvironmentDelta -> session-fatal UserError on ANY difference).
- * Since W1 the manifest env is deployment constants only and nothing compares
- * or reports it: a turn resuming an existing box always declares the box's OWN
- * env, so per-deploy constant changes can never kill a warm box. Fresh
- * constants land at the next cold-create; user secrets ride per command.
+ * ENV PIN for provided sessions (the ownership-inversion turn path): the turn's
+ * manifest declares the live box's OWN env, so the agent's manifest describes
+ * the box it runs on (lazy setup records materialized directories only when
+ * the rest of the manifest matches). The pinned Agents SDK no longer refuses a
+ * run over an env difference (a provided session keeps its own env; see
+ * patches/@openai%2Fagents-core), so a route that moves after this pin cannot
+ * fail a later run of the attempt. Since W1 the manifest env is deployment
+ * constants only: fresh constants land at the next cold-create; user secrets
+ * ride per command.
  */
 export async function pinProvidedSessionManifestEnvironment(
   agent: Agent<any, any>,
@@ -14432,10 +14572,9 @@ export async function runOwnedSandboxSetup(
   const setupSession = setupChatGitSessionKey
     ? withGitSessionSession(ownerSetupSession, setupChatGitSessionKey)
     : ownerSetupSession;
-  // ENV PIN (provided sessions): the SDK validates the FULL recomputed manifest
-  // env against the live box's baked env before applying its entry-only delta
-  // (validateNoEnvironmentDelta — session-fatal on ANY difference). Adopt the
-  // box's own env; constants only since W1, so there is nothing to report.
+  // ENV PIN (provided sessions): adopt the live box's own env so the agent's
+  // manifest describes this box; constants only since W1, so there is nothing
+  // to report.
   await pinProvidedSessionManifestEnvironment(agent, session, {
     ...(opts.onRuntimeEvent ? { onRuntimeEvent: opts.onRuntimeEvent } : {}),
   });
@@ -15114,12 +15253,28 @@ export function workspaceFilesystemLayout(
     layout,
     connectedMachineGuidance(options.renderer),
     CONNECTED_MACHINE_NOT_MANAGED_GUIDANCE,
-  ].join("\n\n");
+    connectedMachinePersonalGitGuidance(resources),
+  ]
+    .filter(Boolean)
+    .join("\n\n");
 }
 
 /** What the managed-sandbox guidance in the system prompt does not cover on a Connected Machine. */
 const CONNECTED_MACHINE_NOT_MANAGED_GUIDANCE =
   "Guidance about managed sandboxes does not apply on this machine: repository resources are not mounted under repos/, no brokered Git credentials or credential bindings are installed, and git, gh and other provider CLIs use whatever this machine is already signed in to.";
+
+/**
+ * The exception to the guidance above for the chat's Your GitHub repositories:
+ * each command the chat runs on the machine carries the person's Git broker
+ * credentials for their https remotes. Null without such repositories.
+ */
+function connectedMachinePersonalGitGuidance(resources: readonly ResourceRef[]): string | null {
+  const remotes = repositoryIdentitiesFor(resources, undefined, { byRemote: true }).map(
+    (repository) => `\`${repository.path}\``,
+  );
+  if (remotes.length === 0) return null;
+  return `Exception: git over these https remotes (or their .git spelling) acts as the person through Your GitHub: ${remotes.join(", ")}. So that commits to them appear under the person's name, pass their identity on each git command that makes commits (commit, merge, rebase, cherry-pick): \`git -c user.name="$OPENGENI_PERSONAL_GIT_NAME" -c user.email="$OPENGENI_PERSONAL_GIT_EMAIL" commit ...\` (in PowerShell, \`$env:OPENGENI_PERSONAL_GIT_NAME\` and \`$env:OPENGENI_PERSONAL_GIT_EMAIL\`). Don't write it to a clone's config, which other worktrees of that clone share. Before pushing one, check that \`git remote get-url --push --all <remote>\` for the remote you push to shows only \`/v1/git/personal/\` routes; any other URL (an SSH remote or the machine's own rewrite) pushes with the machine's identity. gh and raw GitHub API calls on this machine still use its own login, so for pull requests, reviews and other GitHub API work on these repositories use the github_personal__* tools.`;
+}
 
 /** What a chat whose system prompt describes a Connected Machine needs to know in a managed sandbox. */
 const MANAGED_SANDBOX_NOT_CONNECTED_MACHINE_GUIDANCE =
@@ -15691,8 +15846,8 @@ export function bindAgentGitCredentialSession(agent: Agent<any, any>, sessionId:
   agentGitSessionKey.set(agent, gitSessionKey(sessionId));
 }
 
-function codemodeTokenSessionIdForAgent(agent: Agent<any, any>): string | undefined {
-  return agentCodemodeTokenSessionId.get(agent);
+function codemodeTokenOwnerForAgent(agent: Agent<any, any>): CodemodeTokenOwner | undefined {
+  return agentCodemodeTokenOwner.get(agent);
 }
 
 /** The backend an agent's commands run on: the turn's active one, else the deployment's. */
@@ -15709,11 +15864,11 @@ function codemodeTokenFileForAgent(
   sandboxBackend: Settings["sandboxBackend"],
 ): string | undefined {
   if (!codemodeTokenSeedForAgent(agent)) return undefined;
-  const sessionId = codemodeTokenSessionIdForAgent(agent);
-  if (!sessionId) {
-    throw new Error("Codemode token seed is missing its session identity");
+  const owner = codemodeTokenOwnerForAgent(agent);
+  if (!owner) {
+    throw new Error("Codemode token seed is missing its session and attempt identity");
   }
-  return codemodeTokenFileFromEnvironment(environment, sessionId, sandboxBackend);
+  return codemodeTokenFileFromEnvironment(environment, owner, sandboxBackend);
 }
 
 /**
@@ -18541,6 +18696,9 @@ export function codemodeTokenSeedCommand(
     '  if [ -n "$legacy_token_file" ] && [ "$legacy_token_file" != "$token_file" ]; then',
     '    rm -f -- "$legacy_token_file"',
     "  fi",
+    // Each attempt writes only its own file; the expired files of earlier
+    // attempts go once their bearers can no longer be used.
+    ...(options.tokenFile ? expiredCodemodeTokenFileCleanupLines().map((line) => `  ${line}`) : []),
     '  umask "$seed_umask"',
     "fi",
   ].join("\n");

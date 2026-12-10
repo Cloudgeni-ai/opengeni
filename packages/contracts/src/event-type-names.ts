@@ -16,7 +16,8 @@ export type EventTypeFamily =
   | "gmail"
   | "linear"
   | "sentry"
-  | "tailscale";
+  | "tailscale"
+  | "azure-monitor";
 
 export const EVENT_TYPE_NAMES: Readonly<Record<EventTypeFamily, Readonly<Record<string, string>>>> =
   {
@@ -37,6 +38,7 @@ export const EVENT_TYPE_NAMES: Readonly<Record<EventTypeFamily, Readonly<Record<
       "recording.transcript.current_changed": "Meeting transcript replaced",
       "recording.speakers.updated": "Meeting speakers changed",
       "recording.notes.updated": "Meeting notes saved",
+      "recording.images.updated": "Meeting images changed",
       "recording.deleted": "Meeting recording deleted",
       "app.record.added": "App record added",
       "app.record.changed": "App record changed",
@@ -123,6 +125,10 @@ export const EVENT_TYPE_NAMES: Readonly<Record<EventTypeFamily, Readonly<Record<
       webhookDeleted: "Webhook deleted",
       test: "Test event",
     },
+    "azure-monitor": {
+      Fired: "Alert fired",
+      Resolved: "Alert resolved",
+    },
   };
 
 /**
@@ -192,7 +198,12 @@ export function eventTypeFamily(
               adapter: source.adapter as WebhookEventAdapter,
               preset: source.format?.preset ?? source.preset,
             }).preset;
-      return preset === "linear" || preset === "sentry" || preset === "tailscale" ? preset : null;
+      return preset === "linear" ||
+        preset === "sentry" ||
+        preset === "tailscale" ||
+        preset === "azure-monitor"
+        ? preset
+        : null;
     }
     default:
       return null;

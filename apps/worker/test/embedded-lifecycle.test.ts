@@ -831,6 +831,19 @@ describe("embedded worker lifecycle contract", () => {
             has_dependents: false,
             configuration: ["search_path=pg_catalog, public, pg_temp"],
           },
+          // Migration 1917: one keyset page of an organization's shared
+          // workspaces, created without runtime EXECUTE until a later
+          // migration grants it.
+          {
+            name: "list_organization_workspace_page_v1(uuid, timestamp with time zone, uuid, uuid[], integer)",
+            owner: "opengeni_migrator",
+            can_execute: false,
+            public_execute: false,
+            security_definer: true,
+            trigger_callable: false,
+            has_dependents: false,
+            configuration: ["search_path=pg_catalog, public, pg_temp"],
+          },
           // Migration 1359: the session content collector and its inventory,
           // created without runtime EXECUTE; 1697 granted them.
           ...[

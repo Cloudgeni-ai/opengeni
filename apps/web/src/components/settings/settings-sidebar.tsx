@@ -93,6 +93,8 @@ export interface SettingsRailItem {
   link: ReactElement;
   /** A purple dot for "needs you". */
   attention?: boolean;
+  /** Settings search topics this page doesn't show the person (by label). */
+  withoutTopics?: readonly string[];
 }
 
 export interface SettingsRailGroup {
@@ -533,7 +535,7 @@ export function SettingsShell({
   const canvasRef = useRef<HTMLElement | null>(null);
   const titleInWindowBar = windowBarRowActive({ platform: desktopPlatform, mobile: narrow });
   const windowBarRow = useWindowBarRow(canvasRef, titleInWindowBar);
-  // "Organization settings › People": which settings the page belongs to, by
+  // "Organization settings › Members": which settings the page belongs to, by
   // the scope's kind (its name is in the rail's picker).
   // The crumb opens that settings' first page.
   const navigate = useNavigate();
@@ -567,21 +569,26 @@ export function SettingsShell({
       >
         <ArrowLeftIcon aria-hidden="true" className="size-4" />
       </LinkShell>
+      {/* Which settings, once; the page's own title says which page. A page
+          that brings no title keeps its name here. */}
       <div className="min-w-0 flex-1">
-        <p className="truncate text-xs leading-4.5 text-fg-muted">{currentScope ?? label}</p>
-        <p className="truncate text-sm font-medium text-fg">{currentPage}</p>
+        <p className="truncate text-sm font-medium text-fg">
+          {page ? (currentScope ?? label) : currentPage}
+        </p>
+        {page ? null : (
+          <p className="truncate text-xs leading-4.5 text-fg-muted">{currentScope ?? label}</p>
+        )}
       </div>
       <Sheet open={menuOpen} onOpenChange={setMenuOpen}>
         <SheetTrigger asChild>
           <Button
             type="button"
-            variant="outline"
-            size="sm"
-            className="shrink-0 pointer-coarse:h-11"
+            variant="ghost"
+            size="icon"
+            className="shrink-0 pointer-coarse:size-11"
             aria-label={`Open ${label.toLowerCase()} menu`}
           >
             <MenuIcon aria-hidden="true" />
-            Menu
           </Button>
         </SheetTrigger>
         <SheetContent

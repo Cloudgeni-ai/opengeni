@@ -26,6 +26,10 @@ interface SettingsTopic {
   keywords?: readonly string[];
   /** Search params that open the setting's own sub-page, when it has one. */
   search?: Record<string, string>;
+  /** Listed only when the rail has no page with this id (the setting lives there instead). */
+  unlessPage?: string;
+  /** The section on its page to scroll to (its id). */
+  hash?: string;
 }
 
 /**
@@ -33,8 +37,8 @@ interface SettingsTopic {
  * when they don't know the page's name.
  */
 const PAGE_KEYWORDS: Record<string, readonly string[]> = {
-  "workspace:general": ["workspace name", "workspace id", "meetings"],
-  // "access" and "available here" are the pages' former names.
+  "workspace:general": ["workspace name", "meetings"],
+  // "access", "people" and "available here" are the pages' former names.
   "workspace:access": ["access", "people", "members", "invite", "permissions", "roles", "share"],
   "workspace:available": [
     "available here",
@@ -94,6 +98,9 @@ const PAGE_KEYWORDS: Record<string, readonly string[]> = {
     "bitwarden",
     "proton pass",
     "keeper",
+    "aws secrets manager",
+    "azure key vault",
+    "google secret manager",
   ],
   "workspace:/workspaces/$workspaceId/rigs": ["sandbox", "rigs", "docker", "image", "setup script"],
   "workspace:/workspaces/$workspaceId/machines": [
@@ -126,7 +133,8 @@ const PAGE_KEYWORDS: Record<string, readonly string[]> = {
     "control the screen",
   ],
   "organization:general": ["organization name", "organization id", "rename organization"],
-  "organization:people": ["members", "invite", "roles", "owner", "admin", "team"],
+  // "people" is the page's former name.
+  "organization:people": ["people", "members", "invite", "roles", "owner", "admin", "team"],
   "organization:workspaces": ["new workspace", "create workspace", "delete workspace"],
   "organization:shared": [
     "shared",
@@ -239,6 +247,8 @@ const PAGE_KEYWORDS: Record<string, readonly string[]> = {
 /** Settings found by their own name, keyed by the settings rail item id of their page. */
 const PAGE_TOPICS: Record<string, readonly SettingsTopic[]> = {
   "workspace:general": [
+    // Developer holds the workspace ID; without that page, General does.
+    { label: "Workspace ID", keywords: ["id", "sdk"], unlessPage: "workspace:developer" },
     {
       label: "Agent defaults",
       keywords: ["new session defaults", "default agent", "instructions"],
@@ -288,6 +298,7 @@ const PAGE_TOPICS: Record<string, readonly SettingsTopic[]> = {
     },
   ],
   "workspace:developer": [
+    { label: "Workspace ID", keywords: ["id", "sdk", "api", "tenant"] },
     { label: "Add webhook", keywords: ["events", "callback"], search: { view: "new-webhook" } },
     {
       label: "Credential provider",
@@ -318,6 +329,22 @@ const PAGE_TOPICS: Record<string, readonly SettingsTopic[]> = {
       ],
     },
     { label: "Simplified interface", keywords: ["geni", "shorter menus", "show all features"] },
+    {
+      label: "Inbox",
+      // Preferences' Inbox settings: section#inbox, as the Inbox page's settings icon opens them.
+      hash: "inbox",
+      keywords: [
+        "inbox settings",
+        "notifications",
+        "paused goals",
+        "replies",
+        "phone alerts",
+        "time-sensitive",
+        "focus",
+        "teammates",
+        "tidy",
+      ],
+    },
     {
       label: "Agent learning in your private chats",
       keywords: ["only me", "private chats", "learning", "knowledge", "skills", "memory"],
@@ -412,25 +439,39 @@ const PAGE_TOPICS: Record<string, readonly SettingsTopic[]> = {
   ],
 };
 
-/** The same link with extra search params, to open a setting's sub-page. */
-function withSearch(link: ReactElement, extra: Record<string, string> | undefined): ReactElement {
-  if (!extra || !isValidElement(link)) return link;
+/** The same link with extra search params or a section to scroll to. */
+function withTarget(link: ReactElement, topic: SettingsTopic): ReactElement {
+  const { search: extra, hash } = topic;
+  if ((!extra && !hash) || !isValidElement(link)) return link;
   const props = link.props as { search?: unknown };
   const current =
     props.search && typeof props.search === "object"
       ? (props.search as Record<string, unknown>)
       : {};
-  return cloneElement(link as ReactElement<{ search?: unknown }>, {
-    search: { ...current, ...extra },
+  return cloneElement(link as ReactElement<{ search?: unknown; hash?: string }>, {
+    ...(extra ? { search: { ...current, ...extra } } : {}),
+    ...(hash ? { hash } : {}),
   });
 }
 
-/** Every page in the rail and the settings inside them, in rail order. */
+/**
+ * Every page in the rail and the settings inside them, in rail order. A page's
+ * `withoutTopics` (settings it doesn't show the person) aren't offered.
+ */
 export function settingsSearchEntries(
   sections: readonly SettingsRailSection[],
   showPurchasePrompts = true,
 ): SettingsSearchEntry[] {
   const entries: SettingsSearchEntry[] = [];
+  const pages = new Set(
+    sections.flatMap((section) => [
+      ...section.groups.flatMap((group) => group.items.map((item) => item.id)),
+      ...(section.searchOnly ?? []).map((page) => page.id),
+    ]),
+  );
+  const listed = (topic: SettingsTopic) => !topic.unlessPage || !pages.has(topic.unlessPage);
+  const topicsOf = (page: { id: string; withoutTopics?: readonly string[] }) =>
+    (PAGE_TOPICS[page.id] ?? []).filter((topic) => !page.withoutTopics?.includes(topic.label));
   for (const section of sections) {
     for (const group of section.groups) {
       // Under Advanced, a page's place is the scope it belongs to.
@@ -447,13 +488,13 @@ export function settingsSearchEntries(
             ? ["credit balance", "plan", "workspace budgets"]
             : (PAGE_KEYWORDS[item.id] ?? []),
         });
-        for (const topic of limitedBilling ? [] : (PAGE_TOPICS[item.id] ?? [])) {
+        for (const topic of limitedBilling ? [] : topicsOf(item).filter(listed)) {
           entries.push({
             id: `${item.id}#${topic.label}`,
             label: topic.label,
             location: `${location} · ${item.label}`,
             icon: item.icon,
-            link: withSearch(item.link, topic.search),
+            link: withTarget(item.link, topic),
             keywords: topic.keywords ?? [],
           });
         }
@@ -469,13 +510,13 @@ export function settingsSearchEntries(
         link: page.link,
         keywords: page.keywords ?? PAGE_KEYWORDS[page.id] ?? [],
       });
-      for (const topic of PAGE_TOPICS[page.id] ?? []) {
+      for (const topic of topicsOf(page).filter(listed)) {
         entries.push({
           id: `${page.id}#${topic.label}`,
           label: topic.label,
           location: `${location} · ${page.label}`,
           icon: page.icon,
-          link: withSearch(page.link, topic.search),
+          link: withTarget(page.link, topic),
           keywords: topic.keywords ?? [],
         });
       }
