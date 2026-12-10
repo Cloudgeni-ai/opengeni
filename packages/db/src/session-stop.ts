@@ -2,6 +2,7 @@ import { and, eq, inArray, sql } from "drizzle-orm";
 import {
   rawRows,
   setSubjectRlsContext,
+  withSessionActivitySavepoint,
   type Database,
   type SessionActivityDatabase,
 } from "./database";
@@ -56,13 +57,10 @@ async function restoreToAnotherPersonsDraft(
     sql`select current_setting('opengeni.subject_id', true) as subject`,
   );
   try {
-    return await db.transaction(async (savepoint) => {
-      await setSubjectRlsContext(savepoint as unknown as Database, input.subjectId);
+    return await withSessionActivitySavepoint(db, async (savepoint) => {
+      await setSubjectRlsContext(savepoint, input.subjectId);
       try {
-        return await restoreQueuedPromptsToDraftInTransaction(
-          savepoint as unknown as SessionActivityDatabase,
-          input,
-        );
+        return await restoreQueuedPromptsToDraftInTransaction(savepoint, input);
       } finally {
         await savepoint.execute(
           sql`select set_config('opengeni.subject_id', ${previous?.subject ?? ""}, true)`,

@@ -12893,11 +12893,6 @@
       display: none;
     }
   }
-:where(.og-root).\[\&\:\:-webkit-search-cancel-button\]\:hidden,:where(.og-root) .\[\&\:\:-webkit-search-cancel-button\]\:hidden {
-    &::-webkit-search-cancel-button {
-      display: none;
-    }
-  }
 :where(.og-root).\[\&\:\:-webkit-search-cancel-button\]\:appearance-none,:where(.og-root) .\[\&\:\:-webkit-search-cancel-button\]\:appearance-none {
     &::-webkit-search-cancel-button {
       appearance: none;
