@@ -139,7 +139,9 @@ export function AppTabBar({ current }: { current: AppTab }) {
   const tabs = visibleAppTabs(useSidebarHiddenEntries(), {
     current,
     recording,
-    inboxWaiting: badge !== null,
+    // A hidden Inbox comes back for its number or its dot: it is the phone's
+    // only way to show either.
+    inboxWaiting: badge !== null || updates,
   });
   const android = Platform.OS === "android";
   if (!tabBarInLayout({ android, keyboardShown })) return null;

@@ -66,7 +66,8 @@ mock.module("@/sessions-drawer", () => ({
   drawerEdgeSwipe: () => null,
   openSessionsDrawer: () => {},
 }));
-mock.module("@/use-sidebar-layout", () => ({ useSidebarHiddenEntries: () => [] }));
+let hidden: string[] = [];
+mock.module("@/use-sidebar-layout", () => ({ useSidebarHiddenEntries: () => hidden }));
 const { AppTabBar } = await import("./app-tab-bar");
 registerDom();
 
@@ -98,6 +99,26 @@ test("Inbox shows a number for what waits on the person and a dot for unread upd
     expect(inbox().getAttribute("aria-label")).toBe("Inbox");
     expect(inbox().querySelector("[data-dot]")).toBeNull();
   } finally {
+    await view.unmount();
+  }
+});
+
+test("a hidden Inbox comes back for an unread note, with its dot, and leaves once it is read", async () => {
+  hidden = ["inbox"];
+  const note = entry("note-1", "notification", true);
+  items = [note];
+  const tree = () => React.createElement(AppTabBar, { current: "chats" });
+  const view = await renderComponent(tree());
+  const inbox = () => view.container.querySelector('button[aria-label^="Inbox"]');
+  try {
+    expect(inbox()?.getAttribute("aria-label")).toBe("Inbox, new changes");
+    expect(inbox()?.querySelector("[data-dot]")?.getAttribute("data-dot")).toBe("waiting");
+
+    items = [{ ...note, unread: false }];
+    await view.rerender(tree());
+    expect(inbox()).toBeNull();
+  } finally {
+    hidden = [];
     await view.unmount();
   }
 });
