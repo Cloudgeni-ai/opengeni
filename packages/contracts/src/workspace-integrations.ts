@@ -623,6 +623,8 @@ export const PutWorkspaceCloudIdentityAwsRequest = /* @__PURE__ */ defineSchema(
   PutWorkspaceAwsRoleRequest.extend({
     /** Defaults to the role's current federation, `external_id` for a new role. */
     federation: z.enum(["external_id", "web_identity"]).optional(),
+    /** Write only if the saved role's `updatedAt` is still this; otherwise 409. Never creates one. */
+    expectedUpdatedAt: primitives.dateTime.optional(),
   }).strict(),
 );
 export type PutWorkspaceCloudIdentityAwsRequest = z.input<
@@ -657,6 +659,8 @@ export const PutWorkspaceCloudIdentityAzureRequest = /* @__PURE__ */ defineSchem
         .nullable()
         .optional(),
       enabled: primitives.optionalBoolean,
+      /** Write only if the saved identity's `updatedAt` is still this; otherwise 409. Never creates one. */
+      expectedUpdatedAt: primitives.dateTime.optional(),
     })
     .strict(),
 );
@@ -693,6 +697,8 @@ export const PutWorkspaceCloudIdentityGcpRequest = /* @__PURE__ */ defineSchema(
         .nullable()
         .optional(),
       enabled: primitives.optionalBoolean,
+      /** Write only if the saved identity's `updatedAt` is still this; otherwise 409. Never creates one. */
+      expectedUpdatedAt: primitives.dateTime.optional(),
     })
     .strict(),
 );
@@ -717,6 +723,11 @@ export const VerifyWorkspaceCloudIdentityResponse = /* @__PURE__ */ defineSchema
       ok: primitives.boolean,
       /** What went wrong and what to fix; null when it worked. */
       message: primitives.string.nullable(),
+      /**
+       * The same, without the identity and trust values the settings page
+       * already shows; null when it worked.
+       */
+      brief: primitives.string.nullable().optional(),
     })
     .strict(),
 );

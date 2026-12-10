@@ -29,7 +29,7 @@ import { LogoTile } from "@opengeni/react/ui/logo-tile";
 import { Notice } from "@opengeni/react/ui/notice";
 import { SettingRowSkeleton } from "@opengeni/react/ui/setting-row";
 import { StatusBadge } from "@opengeni/react/ui/status-badge";
-import { userErrorText } from "@opengeni/react/ui/api-error";
+import { apiErrorFacts, userErrorText } from "@opengeni/react/ui/api-error";
 
 import { LoadFailure, Unavailable, useLoad, type Load } from "@/components/developer/shared";
 import { AwsMark, AzureMark, GoogleCloudMark } from "@/components/secrets/provider-marks";
@@ -167,10 +167,14 @@ function cloudApi(client: CloudIdentitiesClient, workspaceId: string) {
     save: (
       cloud: WorkspaceCloud,
       values: Record<string, string>,
-      resume?: { federation: "external_id" | "web_identity" | undefined },
+      resume?: {
+        federation: "external_id" | "web_identity" | undefined;
+        /** The version shown: the server refuses if it has changed since. */
+        updatedAt: string;
+      },
     ) => {
       const optional = (key: string) => values[key]?.trim() || null;
-      const enabled = resume ? { enabled: true } : {};
+      const enabled = resume ? { enabled: true, expectedUpdatedAt: resume.updatedAt } : {};
       if (cloud === "aws") {
         return putWorkspaceCloudIdentity(client, workspaceId, "aws", {
           roleArn: values.roleArn ?? "",
@@ -413,25 +417,30 @@ function CloudIdentityForm({
   };
 
   const resume = async () => {
+    if (!saved) return;
     try {
-      // Resume turns on what is saved now, never what this page showed when
-      // another admin has changed it since.
-      const current = await api.read();
-      const now = savedValues(current, cloud);
-      if (
-        !current[cloud] ||
-        spec.fields.some((field) => now[field.key] !== initial[field.key]) ||
-        current.aws?.federation !== identities.aws?.federation
-      ) {
-        onSaved(current);
-        setValues(now);
+      // Resume turns on the identity shown, as saved: the server refuses if
+      // another admin changed or removed it since, and nothing else changes,
+      // including how an AWS role signs in.
+      onSaved(
+        await api.save(cloud, initial, {
+          federation: identities.aws?.federation,
+          updatedAt: saved.updatedAt,
+        }),
+      );
+      toast(`${spec.name} identity resumed`);
+    } catch (error) {
+      if (apiErrorFacts(error).status === 409) {
+        try {
+          const current = await api.read();
+          onSaved(current);
+          setValues(savedValues(current, cloud));
+        } catch {
+          // The message below still says what to do.
+        }
         toast.error(`The ${spec.name} identity changed meanwhile. Check it, then resume.`);
         return;
       }
-      // Resuming changes nothing else, including how an AWS role signs in.
-      onSaved(await api.save(cloud, now, { federation: current.aws?.federation }));
-      toast(`${spec.name} identity resumed`);
-    } catch (error) {
       toast.error(userErrorText(error, "Couldn't resume it. Try again."));
     }
   };
@@ -614,7 +623,7 @@ function VerifyResult({
     </Notice>
   ) : (
     <Notice tone="failed" title="Not verified">
-      {result.message ?? `${CLOUDS[cloud].name} refused the workspace's token.`}
+      {result.brief ?? result.message ?? `${CLOUDS[cloud].name} refused the workspace's token.`}
     </Notice>
   );
 }

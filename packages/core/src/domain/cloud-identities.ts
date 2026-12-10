@@ -28,7 +28,7 @@ import {
 } from "@opengeni/runtime";
 
 /** The Azure Resource Manager scope a workspace identity is checked against. */
-export { AZURE_MANAGEMENT_SCOPE } from "@opengeni/runtime";
+export { AZURE_MANAGEMENT_SCOPE, azureSubscriptionReadable } from "@opengeni/runtime";
 
 /* ----------------------------------------------------------------------------
    Workspace cloud identities: one primitive, three thin adapters.
@@ -396,12 +396,18 @@ export function cloudIdentityFailureMessage(
   options: { valuesShown?: boolean } = {},
 ): string {
   const shown = options.valuesShown === true;
+  const subscription =
+    error instanceof CloudIdentityExchangeError && error.details.step === "subscription";
   const prefix = shown
     ? cloud === "azure"
-      ? "Couldn't sign in to Azure"
+      ? subscription
+        ? "Azure accepted the token, but the identity can't use the subscription"
+        : "Couldn't sign in to Azure"
       : "Couldn't use the Google Cloud identity"
     : cloud === "azure"
-      ? `Opengeni could not sign in to the workspace's Azure identity (client ${context.azure?.clientId ?? "unknown"} in tenant ${context.azure?.tenantId ?? "unknown"})`
+      ? subscription
+        ? `Opengeni signed in to the workspace's Azure identity (client ${context.azure?.clientId ?? "unknown"} in tenant ${context.azure?.tenantId ?? "unknown"}), but it cannot use subscription ${context.azure?.subscriptionId ?? "unknown"}`
+        : `Opengeni could not sign in to the workspace's Azure identity (client ${context.azure?.clientId ?? "unknown"} in tenant ${context.azure?.tenantId ?? "unknown"})`
       : `Opengeni could not use the workspace's GCP identity (${context.gcp?.serviceAccountEmail ?? context.gcp?.workloadIdentityProvider ?? "unknown"})`;
   const issuer = shown ? "the issuer above" : (context.issuer ?? "Opengeni's issuer URL");
   if (error instanceof WorkspaceIdentityUnavailableError) {
@@ -425,11 +431,12 @@ export function cloudIdentityFailureMessage(
     const trust = shown
       ? "a federated credential with the issuer, subject and audience above"
       : `a federated credential with issuer ${issuer}, subject "${context.subject}" and audience "${AZURE_FEDERATION_AUDIENCE}"`;
-    hint =
-      code === "AADSTS700213" ||
-      code === "AADSTS70021" ||
-      code === "AADSTS700211" ||
-      code === "AADSTS700212"
+    hint = subscription
+      ? " Check the subscription ID, and give the identity a role on that subscription (Reader or more)."
+      : code === "AADSTS700213" ||
+          code === "AADSTS70021" ||
+          code === "AADSTS700211" ||
+          code === "AADSTS700212"
         ? ` Add ${trust} to the app registration or managed identity.`
         : code === "AADSTS700016" || code === "AADSTS7000215" || code === "unauthorized_client"
           ? " Check the client ID: it must be the app registration's application (client) ID, or the managed identity's client ID, in this tenant."

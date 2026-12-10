@@ -1,9 +1,11 @@
 ---
 "@opengeni/api-router": minor
+"@opengeni/contracts": minor
 "@opengeni/core": minor
 "@opengeni/db": minor
 "@opengeni/react": minor
 "@opengeni/runtime": minor
+"@opengeni/sdk": minor
 "@opengeni/worker-bundle": patch
 ---
 
@@ -13,4 +15,6 @@ The Azure CLI now signs in by itself with the workspace's Azure identity: agent 
 
 `PUT /v1/workspaces/{id}/cloud-identities/{cloud}` without `enabled` (or, for AWS, without `durationSeconds`) now keeps the saved value instead of resetting it, so editing a paused identity no longer resumes it. Send `"enabled": true` to resume.
 
-When a cloud refuses, `POST /v1/workspaces/{id}/cloud-identities/{cloud}/verify` now returns the cloud's reason and the fix without repeating the role, client, issuer, subject and audience, which the settings page already shows. Agent notices and cloud secret store errors keep the full detail. Copy values in `CopyField`'s `field` variant now show one copy icon inside the value instead of a labelled button.
+`PUT …/cloud-identities/{cloud}` accepts `expectedUpdatedAt`: the write applies only while the saved identity's `updatedAt` is still that, otherwise 409, and it never creates one. The settings page's Resume uses it, so it never turns on an identity another admin changed meanwhile.
+
+`POST …/cloud-identities/{cloud}/verify` adds `brief`: the cloud's reason and the fix without the role, client, issuer, subject and audience the settings page already shows; `message` keeps the full, self-contained text. For Azure with a subscription, verify now also checks the identity can read that subscription, so it no longer passes for a subscription agents can't use. The app-action review for `putWorkspaceCloudIdentity` no longer says an omitted `enabled` resumes or an omitted AWS `durationSeconds` is cleared. Copy values in `CopyField`'s `field` variant now show one copy icon inside the value instead of a labelled button.

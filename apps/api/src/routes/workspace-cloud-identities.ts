@@ -13,6 +13,7 @@ import {
   awsStsRegion,
   awsWorkspaceCredentials,
   azureIdentitySettings,
+  azureSubscriptionReadable,
   azureWorkspaceAccessToken,
   AZURE_MANAGEMENT_SCOPE,
   cloudIdentityAudience,
@@ -40,6 +41,7 @@ import {
   upsertWorkspaceAwsRole,
   upsertWorkspaceCloudIdentity,
   WorkspaceAwsRoleFederationChangedError,
+  WorkspaceCloudIdentityChangedError,
 } from "@opengeni/db";
 import type { Context, Hono } from "hono";
 import { HTTPException } from "hono/http-exception";
@@ -66,6 +68,13 @@ function cloudBody<T extends z.ZodTypeAny>(schema: T, body: unknown): z.output<T
     });
   }
   return parsed.data;
+}
+
+/** A write with `expectedUpdatedAt` found another version, or none. */
+function changedMeanwhile(what: string): HTTPException {
+  return new HTTPException(409, {
+    message: `The workspace's ${what} changed or was removed meanwhile. Read it again.`,
+  });
 }
 
 /**
@@ -277,8 +286,12 @@ export function registerWorkspaceCloudIdentityRoutes(
         federation,
         // An omitted federation keeps the mode read above, only if it holds.
         ...(request.federation ? {} : { onlyIfFederation: federation }),
+        ...(request.expectedUpdatedAt
+          ? { expectedUpdatedAt: new Date(request.expectedUpdatedAt) }
+          : {}),
         createdBySubjectId: grant.subjectId,
       }).catch((error: unknown) => {
+        if (error instanceof WorkspaceCloudIdentityChangedError) throw changedMeanwhile("AWS role");
         if (error instanceof WorkspaceAwsRoleFederationChangedError) {
           throw new HTTPException(409, {
             message:
@@ -294,7 +307,7 @@ export function registerWorkspaceCloudIdentityRoutes(
           : cloudBody(PutWorkspaceCloudIdentityGcpRequest, body);
       await requireCloudStoreHomeAdmin(c, deps, grant, workspaceId, cloud);
       await requireIssuer(c, grant.accountId);
-      const { enabled, ...settings } = request;
+      const { enabled, expectedUpdatedAt, ...settings } = request;
       await upsertWorkspaceCloudIdentity(deps.db, {
         ...scope,
         cloud,
@@ -302,7 +315,13 @@ export function registerWorkspaceCloudIdentityRoutes(
           Object.entries(settings).map(([name, value]) => [name, value ?? null]),
         ),
         enabled,
+        ...(expectedUpdatedAt ? { expectedUpdatedAt: new Date(expectedUpdatedAt) } : {}),
         createdBySubjectId: grant.subjectId,
+      }).catch((error: unknown) => {
+        if (error instanceof WorkspaceCloudIdentityChangedError) {
+          throw changedMeanwhile(`${cloud === "azure" ? "Azure" : "GCP"} identity`);
+        }
+        throw error;
       });
     }
     c.header("cache-control", "private, no-store");
@@ -328,9 +347,11 @@ export function registerWorkspaceCloudIdentityRoutes(
     const grant = await requireIntegrationAdmin(c, workspaceId);
     const scope = { accountId: grant.accountId, workspaceId };
     const trust = workspaceCloudIdentityTrust(deps.settings, scope);
-    const result = (ok: boolean, message: string | null) => {
+    // `message` stands on its own for API callers; `brief` leaves out the
+    // identity and trust values the settings page shows beside it.
+    const result = (ok: boolean, message: string | null, brief: string | null = message) => {
       c.header("cache-control", "private, no-store");
-      return c.json(VerifyWorkspaceCloudIdentityResponse.parse({ ok, message }));
+      return c.json(VerifyWorkspaceCloudIdentityResponse.parse({ ok, message, brief }));
     };
     if (cloud === "aws") {
       const role = await getWorkspaceAwsRole(deps.db, scope);
@@ -342,23 +363,21 @@ export function registerWorkspaceCloudIdentityRoutes(
         return result(true, null);
       } catch (error) {
         const region = awsStsRegion(role);
-        // The settings page shows the role and what to trust: say only the
-        // cloud's reason and the fix.
-        return result(
-          false,
-          error instanceof AwsRoleNotUsableError
-            ? `Couldn't assume the role: ${error.message}.`
-            : awsRoleFailureMessage(
-                role,
-                region,
-                error,
-                {
-                  ...(trust.issuer ? { issuer: trust.issuer } : {}),
-                  subject: trust.subject,
-                },
-                { valuesShown: true },
-              ),
-        );
+        const identity = {
+          ...(trust.issuer ? { issuer: trust.issuer } : {}),
+          subject: trust.subject,
+        };
+        return error instanceof AwsRoleNotUsableError
+          ? result(
+              false,
+              `Opengeni could not assume the workspace's AWS role ${role.roleArn}: ${error.message}.`,
+              `Couldn't assume the role: ${error.message}.`,
+            )
+          : result(
+              false,
+              awsRoleFailureMessage(role, region, error, identity),
+              awsRoleFailureMessage(role, region, error, identity, { valuesShown: true }),
+            );
       }
     }
     const [row] = await listWorkspaceCloudIdentities(deps.db, scope, { cloud });
@@ -369,31 +388,36 @@ export function registerWorkspaceCloudIdentityRoutes(
     }
     try {
       if (cloud === "azure") {
-        await azureWorkspaceAccessToken(
+        const azure = azureIdentitySettings(row);
+        const token = await azureWorkspaceAccessToken(
           deps.db,
           deps.settings,
           scope,
-          azureIdentitySettings(row),
+          azure,
           AZURE_MANAGEMENT_SCOPE,
         );
+        // Agent commands use the subscription too (`az account set`).
+        if (azure.subscriptionId) {
+          await azureSubscriptionReadable({
+            accessToken: token.accessToken,
+            subscriptionId: azure.subscriptionId,
+          });
+        }
       } else {
         await gcpWorkspaceAccessToken(deps.db, deps.settings, scope, gcpIdentitySettings(row));
       }
       return result(true, null);
     } catch (error) {
+      const context = {
+        ...trust,
+        ...(cloud === "azure"
+          ? { azure: azureIdentitySettings(row) }
+          : { gcp: gcpIdentitySettings(row) }),
+      };
       return result(
         false,
-        cloudIdentityFailureMessage(
-          cloud,
-          error,
-          {
-            ...trust,
-            ...(cloud === "azure"
-              ? { azure: azureIdentitySettings(row) }
-              : { gcp: gcpIdentitySettings(row) }),
-          },
-          { valuesShown: true },
-        ),
+        cloudIdentityFailureMessage(cloud, error, context),
+        cloudIdentityFailureMessage(cloud, error, context, { valuesShown: true }),
       );
     }
   });

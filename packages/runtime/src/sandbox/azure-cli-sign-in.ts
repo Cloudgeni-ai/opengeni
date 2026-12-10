@@ -151,6 +151,14 @@ export function azureCliSignInWrapper(root: string): string {
     '  rm -f -- "$opengeni_az_config/azureProfile.json" "$opengeni_az_config"/msal_token_cache.* "$opengeni_az_config"/service_principal_entries.* "$opengeni_az_config/msal_http_cache.bin" "$opengeni_az_config/.opengeni-sign-in" "$opengeni_az_config/.opengeni-identity"',
     "}",
     "",
+    // Removes a sign-in for another identity or subscription (the
+    // workspace's settings changed), so no command runs as it.
+    "opengeni_az_other() {",
+    '  [ -e "$opengeni_az_config/.opengeni-identity" ] || return 0',
+    '  [ "$(cat "$opengeni_az_config/.opengeni-identity" 2>/dev/null || :)" != "$opengeni_az_identity" ] || return 0',
+    "  opengeni_az_forget",
+    "}",
+    "",
     // Returns 1 only when the CLI may still hold another identity's or
     // subscription's sign-in: the command must not run then.
     "opengeni_az_sign_in() {",
@@ -158,20 +166,20 @@ export function azureCliSignInWrapper(root: string): string {
     "  opengeni_az_deadline=$(($(date +%s) + 45))",
     '  opengeni_az_identity="$AZURE_TENANT_ID $AZURE_CLIENT_ID ${AZURE_SUBSCRIPTION_ID:-}"',
     '  opengeni_az_stamp="$(cksum < "$AZURE_FEDERATED_TOKEN_FILE") $opengeni_az_identity"',
-    // A sign-in for another identity or subscription (the workspace's
-    // settings changed) goes first, lock or not, so no command runs as it.
-    '  if [ -e "$opengeni_az_config/.opengeni-identity" ] && [ "$(cat "$opengeni_az_config/.opengeni-identity" 2>/dev/null || :)" != "$opengeni_az_identity" ]; then',
-    "    opengeni_az_forget || return 1",
-    "  fi",
+    "  opengeni_az_other || return 1",
     "  ! opengeni_az_current || return 0",
     "  ! opengeni_az_failed || return 0",
     "  if ! opengeni_az_lock; then",
+    // A sign-in still running when this gave up may have published another
+    // identity meanwhile: remove it, or refuse to run as it.
+    "    opengeni_az_other || return 1",
     "    printf '%s\\n' 'Opengeni did not sign the Azure CLI in: another az command is still signing in.' >&2",
     "    return 0",
     "  fi",
-    // Another command may have signed in, or someone signed in by hand,
-    // while this one waited.
+    // Another command may have signed in (perhaps as the previous identity),
+    // or someone signed in by hand, while this one waited.
     '  [ ! -e "$opengeni_az_config/.opengeni-manual-sign-in" ] || return 0',
+    "  opengeni_az_other || return 1",
     "  ! opengeni_az_current || return 0",
     "  ! opengeni_az_failed || return 0",
     // Signs in apart, with the CLI's own settings (its cloud), and replaces

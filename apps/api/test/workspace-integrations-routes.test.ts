@@ -432,6 +432,50 @@ describe("workspace integration routes", () => {
     ).json()) as Record<string, any>;
     expect(resumed.azure).toMatchObject({ enabled: true });
 
+    // With expectedUpdatedAt a write applies only to that version, and never
+    // creates an identity: Resume cannot undo another admin's change.
+    const stale = edited.azure.updatedAt as string;
+    const conflict = await call("PUT", "/cloud-identities/azure", {
+      tenantId,
+      clientId: CLIENT_ID,
+      enabled: false,
+      expectedUpdatedAt: stale,
+    });
+    expect(conflict.status).toBe(409);
+    const unchanged = (await (await call("GET", "/cloud-identities")).json()) as Record<
+      string,
+      any
+    >;
+    expect(unchanged.azure).toMatchObject({ enabled: true });
+    const current = unchanged.azure.updatedAt as string;
+    const paused = await call("PUT", "/cloud-identities/azure", {
+      tenantId,
+      clientId: CLIENT_ID,
+      enabled: false,
+      expectedUpdatedAt: current,
+    });
+    expect(paused.status).toBe(200);
+    expect(((await paused.json()) as Record<string, any>).azure).toMatchObject({ enabled: false });
+    const awsNow = (await (await call("GET", "/cloud-identities")).json()) as Record<string, any>;
+    expect(
+      (
+        await call("PUT", "/cloud-identities/aws", {
+          roleArn,
+          federation: "web_identity",
+          enabled: true,
+          expectedUpdatedAt: awsNow.aws.updatedAt,
+        })
+      ).status,
+    ).toBe(200);
+    expect(
+      (
+        await call("PUT", "/cloud-identities/gcp", {
+          workloadIdentityProvider: provider,
+          expectedUpdatedAt: current,
+        })
+      ).status,
+    ).toBe(409);
+
     // Values that would change a URL or are not identifiers are refused.
     for (const [cloud, body] of [
       ["azure", { tenantId: "evil.example/../x", clientId: CLIENT_ID }],

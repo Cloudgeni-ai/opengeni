@@ -166,13 +166,17 @@ workspace only:
 Workspace admins set up each cloud in the web app under Settings > Cloud
 identities: it shows the issuer, subject and audience to paste into the cloud,
 saves the cloud's settings and verifies them. A `PUT` that leaves out
-`enabled` (or an AWS role's `durationSeconds`) keeps the saved value. Through the API,
+`enabled` (or an AWS role's `durationSeconds`) keeps the saved value, and one
+with `expectedUpdatedAt` writes only if the saved identity's `updatedAt` is
+still that (otherwise 409; it never creates one). Through the API,
 `GET /v1/workspaces/<id>/cloud-identities` returns the issuer, subject and
 audiences to paste into the cloud, and each cloud's settings. Workspace
 admins set a cloud with `PUT …/cloud-identities/aws|azure|gcp`, remove it
 with `DELETE`, and test it with `POST …/cloud-identities/<cloud>/verify`,
 which makes the same exchange agent commands make and answers with what to
-fix. Agent turns cannot change them; admins change them in the web app, the API,
+fix (`message`; `brief` says the same without the values the settings page
+shows). For Azure with a subscription it also checks the identity can read
+that subscription, as `az account set` needs. Agent turns cannot change them; admins change them in the web app, the API,
 the SDK or app actions. The SDK has `getWorkspaceCloudIdentities`,
 `putWorkspaceCloudIdentity`, `deleteWorkspaceCloudIdentity` and
 `verifyWorkspaceCloudIdentity` in `@opengeni/sdk/workspace-integrations`;

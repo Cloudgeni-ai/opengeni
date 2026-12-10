@@ -31,7 +31,7 @@ function identities(overrides: Record<string, unknown> = {}) {
 
 const calls: { method: string; path: string; body?: unknown }[] = [];
 let current = identities();
-let verify: { ok: boolean; message: string | null } = {
+let verify: { ok: boolean; message: string | null; brief?: string | null } = {
   ok: true,
   message: null,
 };
@@ -42,6 +42,20 @@ const client = {
     calls.push({ method, path, body });
     if (denied) throw apiError(403, "Workspace admin required");
     if (method === "GET") return current;
+    // Like the server: a write for a version that is no longer saved is refused.
+    const expected = (body as { expectedUpdatedAt?: string } | undefined)?.expectedUpdatedAt;
+    const cloud = /\/cloud-identities\/(aws|azure|gcp)$/u.exec(path)?.[1] as
+      | "aws"
+      | "azure"
+      | "gcp"
+      | undefined;
+    if (
+      method === "PUT" &&
+      expected !== undefined &&
+      (current[cloud!] as { updatedAt?: string } | null)?.updatedAt !== expected
+    ) {
+      throw apiError(409, "The workspace's AWS role changed or was removed meanwhile.");
+    }
     if (method === "PUT" && path.endsWith("/cloud-identities/aws")) {
       const request = body as { roleArn: string; region: string | null; enabled?: boolean };
       current = identities({
@@ -276,6 +290,7 @@ describe("Settings > Cloud identities", () => {
       region: null,
       federation: "external_id",
       enabled: true,
+      expectedUpdatedAt: timestamp,
     });
   });
 
@@ -306,13 +321,17 @@ describe("Settings > Cloud identities", () => {
     );
     // Another admin replaces the role while this page is open.
     current = pausedRole("arn:aws:iam::004896737221:role/new");
+    (current.aws as unknown as { updatedAt: string }).updatedAt = "2026-12-10T12:00:00.000Z";
     const resume = Array.from(view.querySelectorAll("button")).find(
       (button) => button.textContent === "Resume",
     );
     await act(async () => resume!.click());
     await flush();
     await flush();
-    expect(calls.some((call) => call.method === "PUT")).toBe(false);
+    // The one write named the version shown, and the server refused it.
+    const puts = calls.filter((call) => call.method === "PUT");
+    expect(puts).toHaveLength(1);
+    expect(puts[0]!.body).toMatchObject({ expectedUpdatedAt: timestamp, enabled: true });
     // The page now shows what is saved, still paused.
     expect(view.querySelector("input")!.value).toBe("arn:aws:iam::004896737221:role/new");
     expect(view.textContent).toContain("Paused");
@@ -321,8 +340,9 @@ describe("Settings > Cloud identities", () => {
   test("a refused verify shows what the cloud said", async () => {
     verify = {
       ok: false,
-      message:
-        "Azure refused the token: AADSTS700213. Add a federated credential for this subject.",
+      message: `Opengeni could not sign in to the workspace's Azure identity (AADSTS700213). Add a federated credential with issuer ${issuer}.`,
+      brief:
+        "Couldn't sign in to Azure (AADSTS700213). Add a federated credential with the issuer, subject and audience above.",
     };
     const view = await render(
       <CloudIdentitiesSettings
@@ -338,6 +358,9 @@ describe("Settings > Cloud identities", () => {
     expect(calls.some((call) => call.method === "PUT")).toBe(false);
     expect(view.textContent).toContain("Not verified");
     expect(view.textContent).toContain("AADSTS700213");
+    // The page shows the brief text: the values are already on it.
+    expect(view.textContent).toContain("the issuer, subject and audience above");
+    expect(view.textContent).not.toContain("Opengeni could not sign in");
   });
 
   test("Google Cloud shows the attribute condition and, once the provider is known, the principal", async () => {

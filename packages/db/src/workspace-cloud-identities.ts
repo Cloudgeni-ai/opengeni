@@ -1,10 +1,26 @@
-import { and, eq, sql } from "drizzle-orm";
+import { and, eq, sql, type AnyColumn } from "drizzle-orm";
 import { type Database, withRlsContext } from "./database";
 import { workspaceCloudIdentities } from "./schema";
 import type { WorkspaceIntegrationScope } from "./workspace-integrations";
 
 export type WorkspaceCloudIdentityRow = typeof workspaceCloudIdentities.$inferSelect;
 export type WorkspaceCloudIdentityCloud = WorkspaceCloudIdentityRow["cloud"];
+
+/**
+ * The saved identity is not the one the caller read (changed or removed
+ * since); nothing was written.
+ */
+export class WorkspaceCloudIdentityChangedError extends Error {
+  constructor() {
+    super("The workspace's cloud identity changed since it was read.");
+    this.name = "WorkspaceCloudIdentityChangedError";
+  }
+}
+
+/** `updated_at` as the API shows it (ISO, milliseconds) equals `expected`. */
+export function updatedAtIs(column: AnyColumn, expected: Date) {
+  return sql`date_trunc('milliseconds', ${column}) = ${expected.toISOString()}::timestamptz`;
+}
 
 /**
  * Runs `read` with each statement bounded by `timeoutMs`, tenancy-lock wait
@@ -65,10 +81,35 @@ export async function upsertWorkspaceCloudIdentity(
     settings: Record<string, unknown>;
     /** Omitted keeps the row's state (enabled for a new row), in the same write. */
     enabled?: boolean | undefined;
+    /**
+     * Update only the saved identity whose `updatedAt` is still this, never
+     * create one; otherwise throw `WorkspaceCloudIdentityChangedError`.
+     */
+    expectedUpdatedAt?: Date | undefined;
     createdBySubjectId: string | null;
   },
 ): Promise<WorkspaceCloudIdentityRow> {
   return withRlsContext(db, input, async (scopedDb) => {
+    if (input.expectedUpdatedAt) {
+      const [updated] = await scopedDb
+        .update(workspaceCloudIdentities)
+        .set({
+          settings: input.settings,
+          ...(input.enabled !== undefined ? { enabled: input.enabled } : {}),
+          updatedAt: sql`now()`,
+        })
+        .where(
+          and(
+            eq(workspaceCloudIdentities.accountId, input.accountId),
+            eq(workspaceCloudIdentities.workspaceId, input.workspaceId),
+            eq(workspaceCloudIdentities.cloud, input.cloud),
+            updatedAtIs(workspaceCloudIdentities.updatedAt, input.expectedUpdatedAt),
+          ),
+        )
+        .returning();
+      if (!updated) throw new WorkspaceCloudIdentityChangedError();
+      return updated;
+    }
     const [row] = await scopedDb
       .insert(workspaceCloudIdentities)
       .values({

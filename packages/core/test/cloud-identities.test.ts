@@ -121,6 +121,23 @@ describe("failure messages for a page that shows the trust values", () => {
     }
   });
 
+  test("a subscription the identity can't use says so, not that sign-in failed", () => {
+    const azure = { ...context.azure, subscriptionId: "44444444-4444-4444-8444-444444444444" };
+    const error = new CloudIdentityExchangeError("azure", "refused", {
+      status: 404,
+      step: "subscription",
+      code: "SubscriptionNotFound",
+    });
+    expect(
+      cloudIdentityFailureMessage("azure", error, { ...context, azure }, { valuesShown: true }),
+    ).toBe(
+      "Azure accepted the token, but the identity can't use the subscription (SubscriptionNotFound). Check the subscription ID, and give the identity a role on that subscription (Reader or more).",
+    );
+    expect(cloudIdentityFailureMessage("azure", error, { ...context, azure })).toContain(
+      "cannot use subscription 44444444-4444-4444-8444-444444444444",
+    );
+  });
+
   test("keep the full detail for agents and API callers", () => {
     const full = cloudIdentityFailureMessage("azure", refused, context);
     expect(full).toContain(issuer);

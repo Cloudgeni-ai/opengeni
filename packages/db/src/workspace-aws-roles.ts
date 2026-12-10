@@ -1,7 +1,11 @@
 import { and, eq, sql } from "drizzle-orm";
 import { type Database, withRlsContext } from "./database";
 import { workspaceAwsRoles } from "./schema";
-import { withBoundedRead } from "./workspace-cloud-identities";
+import {
+  updatedAtIs,
+  withBoundedRead,
+  WorkspaceCloudIdentityChangedError,
+} from "./workspace-cloud-identities";
 import type { WorkspaceIntegrationScope } from "./workspace-integrations";
 
 export type WorkspaceAwsRoleRow = typeof workspaceAwsRoles.$inferSelect;
@@ -64,10 +68,42 @@ export async function upsertWorkspaceAwsRole(
      * same statement; otherwise throw `WorkspaceAwsRoleFederationChangedError`.
      */
     onlyIfFederation?: "external_id" | "web_identity";
+    /**
+     * Update only the saved role whose `updatedAt` is still this, never
+     * create one; otherwise throw `WorkspaceCloudIdentityChangedError`.
+     */
+    expectedUpdatedAt?: Date | undefined;
     createdBySubjectId: string | null;
   },
 ): Promise<{ row: WorkspaceAwsRoleRow; created: boolean }> {
   return withRlsContext(db, input, async (scopedDb) => {
+    if (input.expectedUpdatedAt) {
+      const [updated] = await scopedDb
+        .update(workspaceAwsRoles)
+        .set({
+          roleArn: input.roleArn,
+          region: input.region,
+          ...(input.durationSeconds !== undefined
+            ? { durationSeconds: input.durationSeconds }
+            : {}),
+          ...(input.enabled !== undefined ? { enabled: input.enabled } : {}),
+          ...(input.federation ? { federation: input.federation } : {}),
+          updatedAt: sql`now()`,
+        })
+        .where(
+          and(
+            eq(workspaceAwsRoles.accountId, input.accountId),
+            eq(workspaceAwsRoles.workspaceId, input.workspaceId),
+            updatedAtIs(workspaceAwsRoles.updatedAt, input.expectedUpdatedAt),
+            ...(input.onlyIfFederation
+              ? [eq(workspaceAwsRoles.federation, input.onlyIfFederation)]
+              : []),
+          ),
+        )
+        .returning();
+      if (!updated) throw new WorkspaceCloudIdentityChangedError();
+      return { row: updated, created: false };
+    }
     const [row] = await scopedDb
       .insert(workspaceAwsRoles)
       .values({
