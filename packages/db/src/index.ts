@@ -1753,6 +1753,7 @@ export {
   warmDatabaseConnectionIntervalMs,
   defaultDatabasePreparedStatements,
   isTransactionHandle,
+  prewarmDatabaseConnections,
   registerDbBinding,
   retrySessionActivityRls,
   rlsContextForWorkspace,

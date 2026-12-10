@@ -4178,6 +4178,14 @@ pool keeps its own fixed settings.
   `opengeni_database_pool_connection_open_seconds` and
   `opengeni_database_pool_transaction_admission_seconds` show how often the
   worker opens connections and how long a transaction waits to start.
+- The API keeps no such floor. Creating a session instead asks its pool, before
+  the create runs, to have open the connections the response reads use
+  together: up to 12 per create (7 for the compact response), counting the
+  ones already open and never past `OPENGENI_API_DATABASE_POOL_MAX`. For the
+  widest response they are the connections those reads opened themselves
+  before, opened about half a second earlier; a response that reads less
+  leaves the difference open. All of them close at the idle timeout like any
+  other, so the budget above does not change.
 - `OPENGENI_SCHEDULED_TASK_START_SPACING_MS` (default 2000, `0` turns it off)
   and `OPENGENI_SCHEDULED_TASK_START_MAX_DELAY_MS` (default 60000, at most
   120000) pace an organization's clock-scheduled starts so schedules due at

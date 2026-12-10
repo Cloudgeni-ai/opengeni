@@ -89,7 +89,8 @@ function productionRoute() {
       siteFrameBodyRefusal, readSessionResponsePair, sessionUsageLimitForRead, isAgentActingAsPerson,
       SITE_FRAME_HEADER, hasPermission, siteViewConversationContext, withoutFileResources,
       defaultAgentChatVisibility, prepareAgentChatCreate, compactSessionResponse,
-      withoutOrgAgentFieldsForPreflight, requireAiProcessingConsent } = ports;
+      withoutOrgAgentFieldsForPreflight, requireAiProcessingConsent,
+      prewarmSessionCreateResponseReads, acceptsCompactSessionResponse } = ports;
     ${code}
     return handler;
   `,
@@ -97,7 +98,7 @@ function productionRoute() {
 }
 
 const flush = async () => {
-  for (let i = 0; i < 12; i++) await Promise.resolve();
+  for (let i = 0; i < 24; i++) await Promise.resolve();
 };
 
 function routeFixture() {
@@ -171,6 +172,11 @@ function routeFixture() {
     sessionCreateErrorResponse: (_c: unknown, error: unknown) => ({ createError: error }),
     // A request without the chat Accept preference keeps the full response.
     compactSessionResponse: () => false,
+    acceptsCompactSessionResponse: () => false,
+    // The pool hint answers at once unless a test holds it.
+    prewarmSessionCreateResponseReads: async (...args: unknown[]): Promise<void> => {
+      calls.push({ name: "prewarm", args });
+    },
     withEffectivePolicy: (...args: unknown[]) => {
       calls.push({ name: "projection", args });
       return hold.projection.promise;
@@ -205,8 +211,11 @@ test("exact production route retains authorization, create and post-commit proje
       "body",
       "validation",
       "site",
+      "prewarm",
       "create",
     ]);
+    // The full response is prewarmed on the route's own pool handle.
+    expect(f.calls.at(-2)!.args).toEqual([f.db, false]);
     expect(f.calls.at(-1)!.args).toEqual([
       f.deps,
       f.authorization.grant,
@@ -226,6 +235,7 @@ test("exact production route retains authorization, create and post-commit proje
       "api.session_create.authorization",
       "api.session_create.body_read",
       "api.session_create.site_origin",
+      "api.session_create.connection_prewarm",
       "api.session_create.core_create",
       "api.session_create.response_projection",
     ]);
@@ -412,4 +422,99 @@ test("committed creation starts usage and policy response reads together", async
     },
     status: 202,
   });
+});
+
+test("the pool is asked for the response reads' connections after every check and before the create", async () => {
+  for (const compact of [false, true]) {
+    const f = routeFixture();
+    const prewarm = deferred<void>();
+    f.ports.acceptsCompactSessionResponse = () => compact;
+    f.ports.compactSessionResponse = () => compact;
+    f.ports.prewarmSessionCreateResponseReads = (...args: unknown[]) => {
+      f.calls.push({ name: "prewarm", args });
+      return prewarm.promise;
+    };
+    const session = { id: "session" };
+    const running = f.run();
+    try {
+      f.hold.authorization.resolve(f.authorization);
+      await flush();
+      // Asked once the request passed its checks; the create has not started.
+      expect(f.calls.map((c) => c.name)).toEqual([
+        "authorization",
+        "body",
+        "validation",
+        "site",
+        "prewarm",
+      ]);
+      expect(f.calls.at(-1)!.args).toEqual([f.db, compact]);
+      // The create's first query must find the idle connections back, so the
+      // create waits for the hint's (bounded) answer.
+      await flush();
+      expect(f.calls.some((c) => c.name === "create")).toBe(false);
+      prewarm.resolve();
+      await flush();
+      expect(f.calls.at(-1)!.name).toBe("create");
+      f.hold.create.resolve(session);
+      f.hold.projection.resolve(session);
+      // Same response, with or without the hint.
+      expect(await running).toEqual({ body: session, status: 202 });
+      expect(f.calls.filter((c) => c.name === "prewarm")).toHaveLength(1);
+    } finally {
+      prewarm.resolve();
+      f.hold.create.resolve(session);
+      f.hold.projection.resolve(session);
+      await running.catch(() => undefined);
+    }
+  }
+});
+
+test("a refused request never asks the pool for connections", async () => {
+  // Unauthenticated, malformed and invalid requests end before the hint.
+  const unauthorized = routeFixture();
+  const refusal = new Error("private authorization");
+  const first = unauthorized.run();
+  unauthorized.hold.authorization.reject(refusal);
+  await expect(first).rejects.toBe(refusal);
+  expect(unauthorized.calls.some((c) => c.name === "prewarm")).toBe(false);
+
+  const malformed = routeFixture();
+  malformed.c.req.json = async () => {
+    throw new Error("private bad JSON");
+  };
+  const second = malformed.run();
+  malformed.hold.authorization.resolve(malformed.authorization);
+  expect((await second).status).toBe(422);
+  expect(malformed.calls.some((c) => c.name === "prewarm")).toBe(false);
+
+  const invalid = routeFixture();
+  const validation = new Error("private validation");
+  invalid.ports.CreateSessionRequest = {
+    parse: () => {
+      throw validation;
+    },
+  };
+  const third = invalid.run();
+  invalid.hold.authorization.resolve(invalid.authorization);
+  expect(await third).toEqual({ createError: validation });
+  expect(invalid.calls.some((c) => c.name === "prewarm")).toBe(false);
+  expect(invalid.calls.some((c) => c.name === "create")).toBe(false);
+});
+
+test("a create refusal keeps its error after the pool hint", async () => {
+  const f = routeFixture();
+  const failure = new Error("private create refusal");
+  const running = f.run();
+  f.hold.authorization.resolve(f.authorization);
+  await flush();
+  f.hold.create.reject(failure);
+  expect(await running).toEqual({ createError: failure });
+  expect(f.calls.map((c) => c.name)).toEqual([
+    "authorization",
+    "body",
+    "validation",
+    "site",
+    "prewarm",
+    "create",
+  ]);
 });
