@@ -80,6 +80,7 @@ export function conversationTimeline(
           : // One waiting behind another has never been tried: it can still be taken back.
             message.state === "sending" &&
               message.waiting === "earlier" &&
+              !message.outcomeUnknown &&
               composer.removeOptimisticMessage
             ? { onRemove: () => composer.removeOptimisticMessage?.(message.clientEventId) }
             : {}),

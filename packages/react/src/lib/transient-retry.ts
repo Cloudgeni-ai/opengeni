@@ -46,11 +46,39 @@ const NETWORK_FAILURE =
 const EXPO_FETCH_FAILURE = /^fetch failed: /u;
 
 /**
+ * A request that got no answer in time. On a phone, a request caught by a
+ * connection change can wait for good (Android's HTTP client has no read
+ * timeout), so it counts as a request that never got a response.
+ */
+export class NoAnswerError extends Error {
+  constructor() {
+    super("No answer from Opengeni in time");
+    this.name = "NoAnswerError";
+  }
+}
+
+/** `request`, or {@link NoAnswerError} once `ms` pass without an answer. */
+export async function withinAnswerDeadline<T>(request: Promise<T>, ms: number): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      request,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new NoAnswerError()), ms);
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
  * A request that never got a response. Browsers and React Native throw a
  * TypeError; Expo's fetch throws a plain Error whose message starts with
  * "fetch failed:". A request the caller aborted is not one.
  */
 function isFetchTransportFailure(error: unknown): boolean {
+  if (error instanceof NoAnswerError) return true;
   if (error instanceof TypeError) return NETWORK_FAILURE.test(error.message);
   return (
     error instanceof Error &&

@@ -68,6 +68,8 @@ function phoneServer() {
     refuse: null as ((text: string) => boolean) | null,
     /** How a read fails while offline. */
     readFailure: unreachableRead as () => Error,
+    /** The next status check never gets an answer (caught by a connection change). */
+    hangNextCheck: false,
     attempts: [] as string[],
     accepted: [] as SessionEvent[],
   };
@@ -96,6 +98,10 @@ function phoneServer() {
     },
     listEvents: async () => {
       if (!state.online) throw state.readFailure();
+      if (state.hangNextCheck) {
+        state.hangNextCheck = false;
+        return await new Promise<never>(() => undefined);
+      }
       return [...state.accepted];
     },
     getComposerDraft: async () => {
@@ -305,6 +311,40 @@ describe("offline send queue", () => {
         { text: "first" },
         { text: "second" },
         { text: "third" },
+      ]);
+      expect(hook.result.current.optimisticMessages!.filter((m) => m.state !== "queued")).toEqual(
+        [],
+      );
+    } finally {
+      await hook.unmount();
+    }
+  });
+
+  test("a status check that never answers after reconnect does not hold the queue", async () => {
+    // Found on an Android emulator: after airplane mode went off, messages
+    // stayed "Waiting for connection" until the chat was reopened. The check
+    // of the unconfirmed first message never got an answer, and every
+    // message waited behind it.
+    const server = phoneServer();
+    const hook = await composer(server.client);
+    try {
+      await flush();
+      server.state.online = false;
+      await sendText(hook, "first");
+      await sendText(hook, "second");
+      await flush(30_000);
+      expect(hook.result.current.optimisticMessages!.map((message) => message.waiting)).toEqual([
+        "connection",
+        "earlier",
+      ]);
+
+      server.state.online = true;
+      server.state.hangNextCheck = true;
+      await actRun(() => window.dispatchEvent(new Event("online")));
+      await flush(60_000);
+      expect(server.state.accepted.map((event) => event.payload)).toEqual([
+        { text: "first" },
+        { text: "second" },
       ]);
       expect(hook.result.current.optimisticMessages!.filter((m) => m.state !== "queued")).toEqual(
         [],
@@ -773,5 +813,32 @@ describe("offline send queue", () => {
       text: "while the agent works",
       delivery: { state: "sending", waiting: "connection" },
     });
+  });
+
+  test("a message waiting behind another that an earlier version may have tried is not removable", () => {
+    const waitingMessage = (clientEventId: string, outcomeUnknown: boolean) => ({
+      clientEventId,
+      delivery: "send" as const,
+      destination: "chat" as const,
+      text: clientEventId,
+      annotations: [],
+      resources: [],
+      occurredAt: new Date().toISOString(),
+      state: "sending" as const,
+      waiting: "earlier" as const,
+      outcomeUnknown,
+    });
+    const items = conversationTimeline(
+      [],
+      { queue: [], snapshot: null, acceptedSteers: [] },
+      {
+        optimisticMessages: [waitingMessage("never-tried", false), waitingMessage("tried", true)],
+        removeOptimisticMessage: () => undefined,
+      },
+    );
+    const removable = items.map(
+      (item) => item.kind === "user-message" && item.delivery?.onRemove !== undefined,
+    );
+    expect(removable).toEqual([true, false]);
   });
 });

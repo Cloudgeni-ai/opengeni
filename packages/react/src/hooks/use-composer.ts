@@ -34,6 +34,7 @@ import {
   isUnreachableFailure,
   markActionFailure,
   TRANSIENT_RECONNECT_INTERVAL_MS,
+  withinAnswerDeadline,
 } from "../lib/transient-retry";
 import { useSessionEventTrigger, type SessionEventFeedOptions } from "./internal";
 import { useOpenGeniText, type OpenGeniText } from "../messages/runtime";
@@ -879,6 +880,13 @@ export type ComposerState = {
 
 /** Longest pause between automatic retries of a send held by an update. */
 const SERVICE_SEND_RETRY_MAX_DELAY_MS = 8_000;
+/**
+ * How long the offline queue waits for its check of an unconfirmed send. The
+ * check holds every message behind it, and a read caught by a connection
+ * change can otherwise wait for good; a check that misses this waits for the
+ * connection like one that failed. Writes already have the SDK's limit.
+ */
+const OFFLINE_QUEUE_CHECK_DEADLINE_MS = 15_000;
 /**
  * How long the box must stay empty before a message taken back to edit stops
  * holding the ones behind it (clearing the box to retype it keeps its place).
@@ -2630,7 +2638,7 @@ export function useComposer(
         if (operation.outcomeUnknown) {
           let events: SessionEvent[];
           try {
-            events = await client.listEvents(workspaceId, sessionId, {
+            const check = client.listEvents(workspaceId, sessionId, {
               includeTypes: [
                 "user.message",
                 "turn.queued",
@@ -2643,6 +2651,9 @@ export function useComposer(
               limit: 250,
               payloadMode: "full",
             });
+            events = offlineSendQueueRef.current
+              ? await withinAnswerDeadline(check, OFFLINE_QUEUE_CHECK_DEADLINE_MS)
+              : await check;
           } catch (cause) {
             // This read cannot settle the prior mutation in either direction.
             // Preserve its exact key and uncertain status until reconciliation
@@ -4072,11 +4083,13 @@ export function useComposer(
       // Under the offline queue a message still sending can be removed only
       // while it waits behind another one: it has never been tried, so it
       // cannot have reached the server. The one waiting for the connection
-      // has been tried, and a try without an answer may have arrived.
+      // has been tried, and a try without an answer may have arrived; so may
+      // one an earlier app version tried out of order (its outcome unknown).
       if (
         removed?.state === "sending" &&
         !(
           offlineSendQueueRef.current &&
+          !removed.outcomeUnknown &&
           optimisticSendWaiting(optimisticSendsRef.current, serviceWaitRef.current).get(
             clientEventId,
           ) === "earlier"
