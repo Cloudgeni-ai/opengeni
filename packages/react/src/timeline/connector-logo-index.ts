@@ -51,22 +51,19 @@ export function connectorDomainIndex<T extends ConnectorLogoSource, V>(
     const value = valueOf(item);
     return value == null ? [] : [{ item, value }];
   });
+  // A host many services share (an MCP gateway) names none of them, however
+  // an entry lists it.
   const claim = (domain: string | null | undefined, value: V) => {
     if (!domain) return;
     const key = normalizeConnectorDomain(domain);
-    if (key && !values.has(key)) values.set(key, value);
-  };
-  // A host many services share (an MCP gateway) names none of them.
-  const server = (url: string | null | undefined) => {
-    const host = urlHost(url);
-    return host && !sharedServerHost(host) ? host : null;
+    if (key && !sharedServerHost(key) && !values.has(key)) values.set(key, value);
   };
   for (const { item, value } of entries) claim(item.providerDomain, value);
   for (const { item, value } of entries) {
     claim(item.connectionRef?.providerDomain, value);
-    claim(server(item.mcpUrl), value);
+    claim(urlHost(item.mcpUrl), value);
   }
-  for (const { item, value } of entries) claim(server(item.endpointUrl), value);
+  for (const { item, value } of entries) claim(urlHost(item.endpointUrl), value);
   return values;
 }
 

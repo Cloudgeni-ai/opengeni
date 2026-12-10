@@ -3,14 +3,17 @@
    real logo on a light plate in both themes, or its letters only when there
    is no logo or it fails to load. Logos are found the same way as on the web
    (@opengeni/react/app/lib/connection-logos): the catalog entry's own logo,
-   then its service's, then its site icon.
+   then its service's, then its site icon. A remote logo that isn't plainly a
+   raster image is fetched first and drawn by the type found in its bytes; an
+   SVG only when passive (see ../passive-svg).
    -------------------------------------------------------------------------- */
 import { connectionLogos, type ConnectionLogos } from "@opengeni/react/app/lib/connection-logos";
 import type { CapabilityCatalogItem } from "@opengeni/sdk";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Image, Text, View } from "react-native";
-import { SvgCss, SvgCssUri } from "react-native-svg/css";
+import { SvgCss } from "react-native-svg/css";
 import { nativeImageSource, type NativeImageProxy } from "../image-proxy";
+import { loadRemoteLogo, type RemoteLogo } from "../passive-svg";
 import { fontStyle, useNativeTimelineTheme } from "./theme";
 
 const SVG_DATA = "data:image/svg+xml,";
@@ -57,15 +60,37 @@ export function connectionMonogram(label: string): string {
   return (words[0]![0]! + words[1]![0]!).toUpperCase();
 }
 
-/** An SVG by its address, including one the image proxy fetches (`?url=…a.svg&ticket=…`). */
-function isSvgAddress(src: string): boolean {
+/**
+ * A raster image by its address, including one the image proxy fetches
+ * (`?url=…a.png&ticket=…`). Anything else is fetched to learn its type.
+ */
+function isRasterAddress(src: string): boolean {
   let address = src;
   try {
     address = decodeURIComponent(src);
   } catch {
     // Not percent-encoded as expected: judge it as written.
   }
-  return /\.svg(?:[?#&]|$)/iu.test(address);
+  return (
+    /\.(?:png|ico|jpe?g|gif|webp|bmp)(?:[?#&]|$)/iu.test(address) &&
+    !/\.svg(?:[?#&]|$)/iu.test(address)
+  );
+}
+
+/** A remote logo once fetched: undefined while loading. */
+function useRemoteLogo(src: string | null): RemoteLogo | undefined {
+  const [state, setState] = useState<{ src: string; logo: RemoteLogo } | null>(null);
+  useEffect(() => {
+    if (!src) return;
+    let current = true;
+    void loadRemoteLogo(src).then((logo) => {
+      if (current) setState({ src, logo });
+    });
+    return () => {
+      current = false;
+    };
+  }, [src]);
+  return state?.src === src ? state.logo : undefined;
 }
 
 function svgXml(src: string): string | null {
@@ -90,8 +115,15 @@ export function ConnectionMark({
   // Keyed by source, so a new logo gets a fresh attempt after a failure.
   const [failed, setFailed] = useState<string | null>(null);
   const xml = logo?.startsWith(SVG_DATA) ? svgXml(logo) : null;
-  const shown =
+  const candidate =
     logo && failed !== logo && (xml !== null || !logo.startsWith(SVG_DATA)) ? logo : null;
+  // Inline marks and plain raster addresses draw at once; others once fetched.
+  const direct =
+    candidate !== null &&
+    (xml !== null || candidate.startsWith("data:") || isRasterAddress(candidate));
+  const remote = useRemoteLogo(candidate !== null && !direct ? candidate : null);
+  const remoteSvg = remote && "svg" in remote ? remote.svg : null;
+  const shown = direct || remote ? candidate : null;
   const fail = () => setFailed(logo ?? null);
   const mark = Math.round(size * 0.6);
   const letters = (
@@ -119,10 +151,14 @@ export function ConnectionMark({
     >
       {!shown ? (
         letters
-      ) : xml !== null ? (
-        <SvgCss xml={xml} width={mark} height={mark} onError={fail} fallback={letters} />
-      ) : isSvgAddress(shown) ? (
-        <SvgCssUri uri={shown} width={mark} height={mark} onError={fail} />
+      ) : (xml ?? remoteSvg) !== null ? (
+        <SvgCss
+          xml={(xml ?? remoteSvg)!}
+          width={mark}
+          height={mark}
+          onError={fail}
+          fallback={letters}
+        />
       ) : (
         <Image
           source={{ uri: shown }}

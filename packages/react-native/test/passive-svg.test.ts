@@ -1,0 +1,94 @@
+import { afterEach, describe, expect, test } from "bun:test";
+import { forgetRemoteLogos, loadRemoteLogo, passiveSvg } from "../src/passive-svg";
+
+const svg = (inner: string, attributes = "") =>
+  `<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink"${attributes}>${inner}</svg>`;
+
+describe("passive SVG", () => {
+  test("a logo that references only itself is drawn as checked", () => {
+    const logo = [
+      '<?xml version="1.0" encoding="utf-8"?>',
+      "<!-- Generator: Adobe Illustrator -->",
+      '<!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN" "http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd">',
+      svg(
+        '<defs><linearGradient id="g"/><path id="p" d="M0 0h1"/></defs>' +
+          "<style><![CDATA[.a{fill:url(#g)}]]></style>" +
+          '<use xlink:href="#p"/><path class="a" fill="url( \'#g\' )" d="M0 0"/>' +
+          '<image href="data:image/png;base64,iVBORw0KGgo="/><text>A &amp; B</text>',
+      ),
+    ].join("\n");
+    const drawn = passiveSvg(logo);
+    expect(drawn).not.toBeNull();
+    expect(drawn).not.toContain("<!--");
+    expect(drawn).not.toContain("DOCTYPE");
+  });
+
+  test("anything that could load from elsewhere is refused", () => {
+    for (const active of [
+      svg('<image href="https://tracker.example/p.png"/>'),
+      svg('<image xlink:href="//tracker.example/p.png"/>'),
+      svg("<image href=https://tracker.example/p.png />"),
+      svg('<use href="https://tracker.example/s.svg#a"/>'),
+      svg('<feImage href="http://tracker.example/x"/>'),
+      svg('<path fill="url(https://tracker.example/g)"/>'),
+      svg("<path style=\"filter:url('//tracker.example/f')\"/>"),
+      svg("<style>@import 'https://tracker.example/a.css';</style>"),
+      svg("<style>.a{background:image-set('x.png' 1x)}</style>"),
+      svg("<style>.a{fill:url/**/(https://tracker.example/g)}</style>"),
+      svg("<style>.a{fill:u\\72l(https://tracker.example/g)}</style>"),
+      svg('<path style="fill:&#x75;rl(https://tracker.example/g)"/>'),
+      `<!DOCTYPE svg [<!ENTITY t "https://tracker.example/p.png">]>${svg('<image href="&t;"/>')}`,
+      `<?xml-stylesheet href="https://tracker.example/a.css"?>${svg("")}`,
+      svg("<script>fetch('https://tracker.example')</script>"),
+      svg("<foreignObject><img src='https://tracker.example/p.png'/></foreignObject>"),
+      "<html><body>not a logo</body></html>",
+      svg("x".repeat(300 * 1024)),
+    ])
+      expect(passiveSvg(active)).toBeNull();
+  });
+});
+
+describe("remote logos", () => {
+  const realFetch = globalThis.fetch;
+  afterEach(() => {
+    globalThis.fetch = realFetch;
+    forgetRemoteLogos();
+  });
+  function serve(answers: Record<string, { type: string; body?: string; ok?: boolean }>) {
+    const asked: string[] = [];
+    globalThis.fetch = (async (url: string) => {
+      asked.push(url);
+      const answer = answers[url];
+      if (!answer) throw new Error("offline");
+      return new Response(answer.body ?? "", {
+        status: answer.ok === false ? 404 : 200,
+        headers: { "content-type": answer.type },
+      });
+    }) as unknown as typeof fetch;
+    return asked;
+  }
+
+  test("the renderer follows the type found in the bytes, not the address", async () => {
+    const asked = serve({
+      "https://api.test/logo/a": { type: "image/svg+xml", body: svg('<path d="M0 0"/>') },
+      "https://api.test/logo/b": { type: "image/png" },
+      "https://api.test/logo/c": {
+        type: "image/svg+xml; charset=utf-8",
+        body: svg('<image href="https://tracker.example/p.png"/>'),
+      },
+      "https://api.test/logo/d": { type: "text/html", body: "<html></html>" },
+      "https://api.test/logo/e": { type: "image/png", ok: false },
+    });
+    expect(await loadRemoteLogo("https://api.test/logo/a")).toEqual({
+      svg: svg('<path d="M0 0"/>'),
+    });
+    expect(await loadRemoteLogo("https://api.test/logo/b")).toEqual({ raster: true });
+    expect(await loadRemoteLogo("https://api.test/logo/c")).toBeNull();
+    expect(await loadRemoteLogo("https://api.test/logo/d")).toBeNull();
+    expect(await loadRemoteLogo("https://api.test/logo/e")).toBeNull();
+    expect(await loadRemoteLogo("https://api.test/logo/offline")).toBeNull();
+    // Each address is fetched once.
+    await loadRemoteLogo("https://api.test/logo/a");
+    expect(asked.filter((url) => url.endsWith("/a"))).toHaveLength(1);
+  });
+});

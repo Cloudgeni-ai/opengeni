@@ -165,6 +165,7 @@ const { ConnectionMark, nativeConnectionLogos } =
   (await import("../src/timeline/connection-mark")) as typeof import("../src/timeline/connection-mark");
 const { SERVICE_MARKS } = await import("../../react/src/service-marks");
 const { configureContentHosting } = await import("../../react/src/lib/content-hosting");
+const { forgetRemoteLogos } = await import("../src/passive-svg");
 const { ApprovalStrip } = (await import("../src/timeline/decisions")) as {
   ApprovalStrip: ComponentType<{
     approvals: PendingApproval[];
@@ -382,6 +383,88 @@ describe("native connection logos", () => {
       SERVICE_MARKS.gmail,
     ]);
     expect(mounted.container.textContent).toBe("OP");
+  });
+
+  test("a remote logo is drawn by the type in its bytes, and an active SVG never", async () => {
+    const realFetch = globalThis.fetch;
+    const bodies: Record<string, Response> = {
+      "https://api.test/logo/svg": new Response(
+        '<svg xmlns="http://www.w3.org/2000/svg"><path d="M0 0"/></svg>',
+        {
+          headers: { "content-type": "image/svg+xml" },
+        },
+      ),
+      "https://api.test/logo/png": new Response("", { headers: { "content-type": "image/png" } }),
+      "https://api.test/logo/active.svg": new Response(
+        '<svg xmlns="http://www.w3.org/2000/svg"><image href="https://tracker.example/p.png"/></svg>',
+        { headers: { "content-type": "image/svg+xml" } },
+      ),
+    };
+    globalThis.fetch = (async (url: string) => bodies[url]!) as unknown as typeof fetch;
+    try {
+      mounted = await renderComponent(
+        <>
+          <ConnectionMark name="Extensionless" logo="https://api.test/logo/svg" />
+          <ConnectionMark name="Raster" logo="https://api.test/logo/png" />
+          <ConnectionMark name="Tracker" logo="https://api.test/logo/active.svg" />
+        </>,
+      );
+      await flush();
+      await flush();
+      expect(marks()).toEqual([
+        '<svg xmlns="http://www.w3.org/2000/svg"><path d="M0 0"/></svg>',
+        "https://api.test/logo/png",
+      ]);
+      expect(mounted.container.textContent).toBe("TR");
+    } finally {
+      globalThis.fetch = realFetch;
+      forgetRemoteLogos();
+    }
+  });
+
+  test("a prepared setup for a new server shows its site icon through the proxy", async () => {
+    configureContentHosting({
+      imageProxy: {
+        url: "https://api.test/v1/image-proxy",
+        directOrigins: ["https://api.test"],
+        ticket: "t.sig",
+      },
+    });
+    try {
+      const client = {
+        ...api,
+        getClientConfig: async () => ({ chatConnections: true }),
+        getAccessContext: async () => ({ workspaceGrants: [] }),
+        listCapabilities: async () => ({ items: [] }),
+      };
+      const mcpSetup = {
+        name: "Records MCP",
+        endpointUrl: "https://mcp.records.io/mcp",
+        headers: [{ name: "X-API-Key", secret: "key" }],
+        secretFields: [{ id: "key", label: "API key" }],
+      };
+      const request = authItem({
+        source: "capability",
+        reason: "missing_connection",
+        providerDomain: "mcp.records.io",
+        setupRequest: {
+          kind: "mcp",
+          name: mcpSetup.name,
+          endpointUrl: mcpSetup.endpointUrl,
+          rationale: "Find records.",
+          ownership: "personal",
+          mcpSetup,
+        },
+      } as Partial<AuthNeededItem>);
+      mounted = await renderComponent(<ConnectHarness client={client} item={request} />);
+      await flush();
+      await flush();
+      expect(marks()).toEqual([
+        "https://api.test/v1/image-proxy?url=https%3A%2F%2Frecords.io%2Ffavicon.ico&ticket=t.sig",
+      ]);
+    } finally {
+      configureContentHosting({});
+    }
   });
 
   test("a sign-in row shows its service's mark, never its letters", async () => {

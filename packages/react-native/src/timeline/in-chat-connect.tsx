@@ -26,7 +26,7 @@ import {
 } from "@opengeni/react/in-chat-connect-model";
 import type { MachineMoveChat } from "@opengeni/react/machine-request-model";
 import type { AuthNeededItem, TimelineItem } from "@opengeni/react/session";
-import type { HumanInputSecretSpec, OpenGeniClient } from "@opengeni/sdk";
+import type { CapabilityCatalogItem, HumanInputSecretSpec, OpenGeniClient } from "@opengeni/sdk";
 import {
   useCallback,
   useEffect,
@@ -260,8 +260,23 @@ export function useNativeInChatConnect({
       if (support.status === "failed" && isInChatConnectRequest(item))
         return <NativeConnectLoadFailed item={item} logo={logo} onRetry={support.retry} />;
       if (isPreparedMcpSetup(item)) {
+        // A server not in the catalog yet: found by its address, as on the web.
+        const endpointUrl = item.setupRequest?.endpointUrl;
+        const proposed =
+          logo ??
+          (endpointUrl
+            ? logos.forItem({
+                id: "",
+                kind: "mcp",
+                source: "manual",
+                logoAssetPath: null,
+                metadata: {},
+                mcpUrl: endpointUrl,
+                endpointUrl,
+              } as unknown as CapabilityCatalogItem)
+            : null);
         if (support.status === "idle" || support.status === "loading")
-          return <NativeAuthNeededRow item={item} logo={logo} />;
+          return <NativeAuthNeededRow item={item} logo={proposed} />;
         return (
           <NativePreparedMcpSetupCard
             key={`${key}:${JSON.stringify(item.setupRequest)}`}
@@ -271,7 +286,7 @@ export function useNativeInChatConnect({
             item={item}
             canConfigure={canFinishPreparedMcpSetup(support)}
             options={host}
-            logo={logo}
+            logo={proposed}
           />
         );
       }
