@@ -523,10 +523,11 @@ OPENGENI_MAINTENANCE_DATABASE_URL=… bun scripts/operator/orchestrator-workspac
 
 `status` starts with the deployment's primary engine and whether the
 cutover marker exists, e.g. `primary: temporal · cutover marker: present`.
-While a process with `OPENGENI_ORCHESTRATOR=postgres` runs (seen in the
-last 90 s) it reads `primary: postgres`. Postgres stays primary for 2
-minutes after the last one was seen, so in that rollback window the line
-says when that was and when Temporal is primary again if none runs:
+While a process with `OPENGENI_ORCHESTRATOR=postgres` runs (it registers
+and deregisters when it stops) it reads `primary: postgres`. Postgres stays
+primary for 2 minutes after the last one was seen (covering one killed
+before it deregistered), so in that rollback window the line says when that
+was and when Temporal is primary again if none runs:
 `primary: postgres (a Postgres-primary process was seen <time>; temporal
 from <time> if none runs)`, and `move` refuses with the time to retry
 after. It then prints the row, the processes a waiting move to Postgres is still

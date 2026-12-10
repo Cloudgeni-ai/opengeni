@@ -32,7 +32,6 @@ import {
 import {
   describeOrchestratorError,
   ORCHESTRATOR_ACTIVATION_RECHECK_MS,
-  ORCHESTRATOR_PROCESS_LIVE_MS,
   listLiveOrchestratorProcesses,
   orchestratorDatabaseNowMs,
   listOrchestratorWorkspaceEngines,
@@ -199,9 +198,8 @@ const iso = (ms: number) => new Date(ms).toISOString();
 
 /**
  * A Postgres-primary process seen within the window: when, when the window
- * ends, and whether one is live (its sweep refreshes the marker every 30 s;
- * seen as recently as a live process registration) rather than a rollback
- * still inside the window.
+ * ends, and whether one is live (registered, acknowledging every move: it
+ * deregisters when it stops) rather than a rollback still inside the window.
  */
 async function postgresPrimary(
   db: Database,
@@ -210,7 +208,10 @@ async function postgresPrimary(
   if (seenAtMs === null) return null;
   const untilMs = seenAtMs + ORCHESTRATOR_POSTGRES_PRIMARY_WINDOW_MS;
   if (untilMs <= nowMs) return null;
-  return { seenAtMs, untilMs, live: nowMs - seenAtMs < ORCHESTRATOR_PROCESS_LIVE_MS };
+  const live = (await listLiveOrchestratorProcesses(db)).some((process) =>
+    process.movesSeen.includes("*"),
+  );
+  return { seenAtMs, untilMs, live };
 }
 
 const count = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
@@ -311,7 +312,7 @@ function laggingReason(
     return process.drain === "false"
       ? " (OPENGENI_ORCHESTRATOR_DRAIN=false never starts the engine: set it to auto)"
       : nowMs - row.requestedAtMs < ENGINE_START_GRACE_MS
-        ? ` (starts the engine at its next check, within ${ENGINE_START_GRACE_MS / 1000} s)`
+        ? ` (starts the engine at its next check, within ${ENGINE_START_GRACE_MS / 1000} s of the move)`
         : ' (engine not started: check its "Postgres orchestrator could not start" warnings)';
   if (process.listReadAtMs === null) return " list never read";
   const before = Math.round((row.requestedAtMs - process.listReadAtMs) / 1000);

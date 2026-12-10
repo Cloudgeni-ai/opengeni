@@ -87,7 +87,6 @@ export {
 export {
   acknowledgeOrchestratorWorkspaceMoves,
   deregisterOrchestratorProcess,
-  ORCHESTRATOR_PROCESS_LIVE_MS,
   listLiveOrchestratorProcesses,
   listOrchestratorWorkspaceEngines,
   orchestratorEngineActivation,

@@ -142,7 +142,7 @@ describe("orchestrator-workspace-engine", () => {
       "  waiting for 2 of 2 live processes to run the Postgres engine and read the move:",
       `    api ${api.processId} release=test drain=auto engine=running list never read`,
       // Right after the move it is expected: no blame until one check has passed.
-      `    control ${dormant.processId} release=test drain=auto engine=not running (starts the engine at its next check, within 60 s)`,
+      `    control ${dormant.processId} release=test drain=auto engine=not running (starts the engine at its next check, within 60 s of the move)`,
       "  left on Temporal: 0 sessions handing over, 0 schedules",
       // Listed once: the summary skips a process already shown above.
       "processes (seen in the last 90 s): api 1 (engine running 1), control 1 (engine running 0); release test",
@@ -160,7 +160,7 @@ describe("orchestrator-workspace-engine", () => {
     };
     await moveRequestedAgo(55);
     expect(lines).toContain(
-      `    control ${dormant.processId} release=test drain=auto engine=not running (starts the engine at its next check, within 60 s)`,
+      `    control ${dormant.processId} release=test drain=auto engine=not running (starts the engine at its next check, within 60 s of the move)`,
     );
     await moveRequestedAgo(61);
     expect(lines).toContain(
@@ -216,8 +216,13 @@ describe("orchestrator-workspace-engine", () => {
     // Under a deployment-wide Postgres primary the list is ignored: refuse.
     await recordOrchestratorCutoverMarker(db);
     await recordOrchestratorPostgresPrimarySeen(db);
+    const primaryProcess = process("auto");
+    await registerOrchestratorProcess(db, primaryProcess, {
+      engineRunning: true,
+      listReadAtMs: "now",
+    });
     lines.length = 0;
-    // A live Postgres-primary process (seen in the last 90 s): plainly primary.
+    // A registered Postgres-primary process: plainly primary.
     await runWorkspaceEngineCommand(operator!.db, ["status"], print);
     expect(lines[0]).toBe("primary: postgres · cutover marker: present");
     await expect(
@@ -225,12 +230,10 @@ describe("orchestrator-workspace-engine", () => {
     ).rejects.toThrow(
       "This deployment runs Postgres as its primary engine, so it ignores per-workspace moves.",
     );
-    // Rolled back, still inside the 2-minute window: said as seen, with when
-    // Temporal is primary again, and the move refusal says when to retry.
-    await shared!.admin.unsafe(
-      `update ${shared!.schema}.orchestrator_cutover_marker
-        set postgres_primary_seen_at = now() - interval '100 seconds'`,
-    );
+    // Rolled back (the process deregistered), still inside the 2-minute
+    // window, though seen moments ago: said as seen, with when Temporal is
+    // primary again, and the move refusal says when to retry.
+    await deregisterOrchestratorProcess(db, primaryProcess);
     const [{ seen }] = await shared!.admin.unsafe(
       `select (extract(epoch from postgres_primary_seen_at) * 1000)::float8 as seen
         from ${shared!.schema}.orchestrator_cutover_marker`,
