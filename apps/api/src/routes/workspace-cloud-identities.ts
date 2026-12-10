@@ -342,14 +342,22 @@ export function registerWorkspaceCloudIdentityRoutes(
         return result(true, null);
       } catch (error) {
         const region = awsStsRegion(role);
+        // The settings page shows the role and what to trust: say only the
+        // cloud's reason and the fix.
         return result(
           false,
           error instanceof AwsRoleNotUsableError
-            ? `Opengeni could not assume the workspace's AWS role ${role.roleArn}: ${error.message}.`
-            : awsRoleFailureMessage(role, region, error, {
-                ...(trust.issuer ? { issuer: trust.issuer } : {}),
-                subject: trust.subject,
-              }),
+            ? `Couldn't assume the role: ${error.message}.`
+            : awsRoleFailureMessage(
+                role,
+                region,
+                error,
+                {
+                  ...(trust.issuer ? { issuer: trust.issuer } : {}),
+                  subject: trust.subject,
+                },
+                { valuesShown: true },
+              ),
         );
       }
     }
@@ -375,12 +383,17 @@ export function registerWorkspaceCloudIdentityRoutes(
     } catch (error) {
       return result(
         false,
-        cloudIdentityFailureMessage(cloud, error, {
-          ...trust,
-          ...(cloud === "azure"
-            ? { azure: azureIdentitySettings(row) }
-            : { gcp: gcpIdentitySettings(row) }),
-        }),
+        cloudIdentityFailureMessage(
+          cloud,
+          error,
+          {
+            ...trust,
+            ...(cloud === "azure"
+              ? { azure: azureIdentitySettings(row) }
+              : { gcp: gcpIdentitySettings(row) }),
+          },
+          { valuesShown: true },
+        ),
       );
     }
   });
