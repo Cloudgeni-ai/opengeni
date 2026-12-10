@@ -4,7 +4,9 @@ name: Orchestrator fault injection (nightly)
 # (test/fault-injection/README.md) on main with fresh random seeds. Report-only:
 # no gate requires it. CI runs the same profile with a fixed seed, and only for
 # changes to the orchestrator, its migrations or the harness. A failure prints
-# its seed and a replay command; the timelines are uploaded.
+# its seed and a replay command; the timelines are uploaded, and the `report`
+# job opens (or comments on) the issue "Orchestrator fault injection (nightly)
+# failed" and closes it after a passing night.
 on:
   schedule:
     - cron: "17 2 * * *"
@@ -46,3 +48,33 @@ jobs:
           path: fault-runs
           if-no-files-found: ignore
           retention-days: 14
+
+  report:
+    name: Report the nightly result
+    needs: fault-injection
+    if: ${{ always() && (needs.fault-injection.result == 'success' || needs.fault-injection.result == 'failure') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      issues: write
+    steps:
+      - name: Open, update or close the failure issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RESULT: ${{ needs.fault-injection.result }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          title="Orchestrator fault injection (nightly) failed"
+          number="$(gh issue list --repo "$GITHUB_REPOSITORY" --state open --search "\"$title\" in:title" --json number --jq '.[0].number // empty')"
+          if [ "$RESULT" = success ]; then
+            [ -z "$number" ] || gh issue close "$number" --repo "$GITHUB_REPOSITORY" --comment "Passed in $RUN_URL."
+            exit 0
+          fi
+          body="The nightly random-seed fault-injection run failed: $RUN_URL. Each failed run prints its seed and a replay command (test/fault-injection/README.md); the timelines are in the run's artifacts."
+          if [ -n "$number" ]; then
+            gh issue comment "$number" --repo "$GITHUB_REPOSITORY" --body "$body"
+          else
+            gh issue create --repo "$GITHUB_REPOSITORY" --title "$title" --body "$body"
+          fi

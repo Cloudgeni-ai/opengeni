@@ -90,7 +90,7 @@
     },
     {
       "path": ".github/workflows/orchestrator-fault-injection-nightly.yml",
-      "sha256": "6250bf97ad4b26cfaf9b81a180a3a673de2fbf6d4604ffb35c5915d42575286a"
+      "sha256": "cda488d01ef84cdd20af4514af5a0198f820a491fdc15f0f87d2528aa0a5db3f"
     },
     {
       "path": ".github/workflows/pr-ci-superseded.yml",
@@ -1614,6 +1614,12 @@
       "job": "fault-injection",
       "step": "Run the short fault-injection profile",
       "sha256": "fbece4c333863c063d2e3103f89f97f3ed737a2a6b017630c4decff239b21100"
+    },
+    {
+      "workflow": ".github/workflows/orchestrator-fault-injection-nightly.yml",
+      "job": "report",
+      "step": "Open, update or close the failure issue",
+      "sha256": "8e2c71d1b5a6ed7f8e2523ddb75fb71802398cb8997701fb17bc702fc370fa83"
     },
     {
       "workflow": ".github/workflows/pr-ci-superseded.yml",

@@ -568,7 +568,8 @@ ignored (every workspace already runs on Postgres), so there is no
 per-workspace rollback under it.
 
 **Routing.** Each process re-reads the list every 5 s and keeps its last
-view if a read fails. Once its last successful read is more than 60 s old, a
+view if a read fails, routing new work by that view meanwhile. Once its
+last successful read is more than 60 s old, a
 Temporal peek reads the list again first (one read shared by every peek
 waiting on it) and is fenced only if its workspace is listed; only if that
 read fails too does it fail closed, fencing every workspace's peeks until a

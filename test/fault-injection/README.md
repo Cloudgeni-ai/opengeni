@@ -170,7 +170,10 @@ selected):
 in PR CI (`pr-ci.yml`, required by the `PR CI` aggregate). Random seeds run
 nightly on main, report-only
 (`.github/workflows/orchestrator-fault-injection-nightly.yml`). On failure
-the run directory is uploaded as an artifact.
+the run directory is uploaded as an artifact. A failed night opens the GitHub
+issue "Orchestrator fault injection (nightly) failed" (or comments on it if
+it is still open) with the run link, which notifies the repository's
+watchers; the next passing night closes it.
 
 Long, against services you run (the dev VM uses `fault-pg` on PG17,
 `fault-nats` and `fault-temporal`):
