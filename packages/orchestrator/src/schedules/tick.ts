@@ -78,6 +78,8 @@ const SCHEDULED_TASK_TICK_DEFAULTS = {
   minSleepMs: 10,
   /** Wake this long after the earliest fire, so the claim sees it as due. */
   wakeSlackMs: 5,
+  /** Longest wait between ticks while they keep failing (doubling from intervalMs). */
+  maxFailureBackoffMs: 30_000,
 } as const;
 
 /** One tick. Never throws for a single task; a failing claim throws. */
@@ -206,7 +208,10 @@ export type ScheduledTaskTickHandle = {
 /**
  * Run the tick until closed: again at once while claims come back full,
  * otherwise after `intervalMs` or at the earliest known fire, whichever is
- * sooner.
+ * sooner. While ticks fail (a database outage, a missing table) it waits
+ * twice as long after each failure, up to 30 s, and logs the first failure as
+ * an error, then a warning with the running count at each retry, and one
+ * info line when a tick succeeds again.
  */
 export function startScheduledTaskTick(
   input: ScheduledTaskTickInput & { intervalMs?: number },
@@ -217,12 +222,17 @@ export function startScheduledTaskTick(
   let timer: ReturnType<typeof setTimeout> | null = null;
   let wake: (() => void) | null = null;
   let woken = false;
+  let failures = 0;
   const loop = (async () => {
     while (!state.closed) {
       let sleepMs: number = intervalMs;
       woken = false;
       try {
         const tick = await runScheduledTaskTick(input);
+        if (failures > 0) {
+          logger.info(orchestratorLogMessage("Scheduled task tick succeeds again", { failures }));
+          failures = 0;
+        }
         // A full claim means more is due: go again at once.
         if (tick.claimed >= (input.limit ?? SCHEDULED_TASK_TICK_DEFAULTS.limit)) continue;
         if (tick.nextDueInMs !== null) {
@@ -235,14 +245,22 @@ export function startScheduledTaskTick(
           );
         }
       } catch (error) {
-        logger.error(
-          orchestratorLogMessage("Scheduled task tick failed", {
-            error: describeOrchestratorError(error),
-          }),
+        failures += 1;
+        sleepMs = Math.min(
+          intervalMs * 2 ** Math.min(failures - 1, 16),
+          Math.max(intervalMs, SCHEDULED_TASK_TICK_DEFAULTS.maxFailureBackoffMs),
         );
+        const line = orchestratorLogMessage("Scheduled task tick failed", {
+          failures,
+          retryInMs: sleepMs,
+          error: describeOrchestratorError(error),
+        });
+        if (failures === 1) logger.error(line);
+        else logger.warn(line);
       }
       if (state.closed) break;
-      if (woken) continue;
+      // A wake (a fire ended) skips the wait, but not the backoff after a failure.
+      if (woken && failures === 0) continue;
       await new Promise<void>((resolve) => {
         wake = resolve;
         timer = setTimeout(resolve, sleepMs);
@@ -254,7 +272,7 @@ export function startScheduledTaskTick(
   return {
     wake() {
       woken = true;
-      (wake as (() => void) | null)?.();
+      if (failures === 0) (wake as (() => void) | null)?.();
     },
     async close() {
       state.closed = true;

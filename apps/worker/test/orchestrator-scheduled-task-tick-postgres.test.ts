@@ -392,6 +392,57 @@ describe("scheduled task tick", () => {
     expect((await firedKeys(subject)).length).toBeGreaterThanOrEqual(2);
   });
 
+  // Regression (UX re-review, PR #8574): a failing tick (a missing table, a
+  // database outage) logged an error every second. It now backs off, logs
+  // the first failure as an error, then warnings with a running count, and
+  // one info line when a tick succeeds again.
+  test("a failing tick backs off and logs the first failure, a count while it lasts and one recovery", async () => {
+    if (!shared || !first || !jobs) return;
+    let failing = true;
+    const db = new Proxy(first.db, {
+      get(target, key, receiver) {
+        if (key === "execute" && failing) {
+          return async () => {
+            throw new Error('relation "scheduled_task_orchestration" does not exist');
+          };
+        }
+        return Reflect.get(target, key, receiver);
+      },
+    });
+    const lines: string[] = [];
+    const logger = {
+      info: (line: string) => void lines.push(`info ${line}`),
+      warn: (line: string) => void lines.push(`warn ${line}`),
+      error: (line: string) => void lines.push(`error ${line}`),
+    };
+    const loop = startScheduledTaskTick({ db, jobs, intervalMs: 50, logger });
+    try {
+      await Bun.sleep(1_000);
+      // 50, 100, 200, 400 ms: about five attempts in a second, not twenty.
+      const failed = lines.filter((line) => line.includes("Scheduled task tick failed"));
+      expect(failed.length).toBeGreaterThanOrEqual(3);
+      expect(failed.length).toBeLessThanOrEqual(6);
+      expect(failed[0]).toStartWith("error ");
+      expect(failed[0]).toContain("failures=1 retryInMs=50");
+      expect(failed.slice(1).every((line) => line.startsWith("warn "))).toBe(true);
+      expect(failed[1]).toContain("failures=2 retryInMs=100");
+      // The wake a fire end sends does not skip the backoff.
+      loop.wake();
+      expect(failed.length).toBe(
+        lines.filter((line) => line.includes("Scheduled task tick failed")).length,
+      );
+      failing = false;
+      const deadline = Date.now() + 5_000;
+      while (!lines.some((line) => line.includes("succeeds again")) && Date.now() < deadline)
+        await Bun.sleep(25);
+      expect(lines.filter((line) => line.includes("succeeds again"))).toEqual([
+        expect.stringMatching(/^info Scheduled task tick succeeds again \(failures=\d+\)$/),
+      ]);
+    } finally {
+      await loop.close();
+    }
+  });
+
   test("the tick reports the earliest fire and the loop wakes for it before its interval", async () => {
     if (!shared || !first || !jobs) return;
     const scope = await workspace();

@@ -361,7 +361,10 @@ tasks across tenants without a SECURITY DEFINER routine.
   pass and enqueues each start as `scheduledTaskFireWorkflow` under
   Temporal's action workflow id (`<schedule id>-workflow-<UTC second>Z`,
   REJECT_DUPLICATE) in the same transaction. It ticks every second and
-  sooner when the next fire is due sooner.
+  sooner when the next fire is due sooner. While ticks fail (a database
+  outage, a missing table) it waits twice as long after each failure, up to
+  30 s, logging the first failure as an error, then a warning with the
+  running count, and one info line when a tick succeeds again.
 - **Sync** (API). Same shape and advisory lock as the Temporal synchronizer:
   process what is due under the old schedule, then apply the update, as a
   Temporal Schedule update does. Deleting a task removes its rows.
