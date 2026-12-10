@@ -53,6 +53,8 @@
 --   busy workspace stays due for the next pass. A pass folds at most 50,000
 --   rows, picks one oldest row per queued workspace (so a busy or failing
 --   workspace cannot hide the others) and counts folded workspaces as work.
+--   A failed background fold is kept on the workspace
+--   (usage_allowance_fold_state.fold_error) and backed off for a minute.
 --
 -- Rejected: sharded counters with escrow. The included/grant split is
 -- sequential (each debit's share depends on the counter before it), grants
@@ -105,6 +107,10 @@ CREATE TABLE opengeni_private.usage_allowance_fold_state (
     -- The latest time an allowance write took effect; queued rows take effect
     -- no earlier.
     watermark timestamp with time zone NOT NULL,
+    -- The last background fold failure (SQLSTATE) and when; the pass backs
+    -- off from the workspace for a minute. Cleared by its next fold.
+    fold_error text,
+    fold_failed_at timestamp with time zone,
     FOREIGN KEY (workspace_id, account_id) REFERENCES workspaces(id, account_id) ON DELETE CASCADE
 );
 COMMENT ON TABLE opengeni_private.usage_allowance_fold_state IS
@@ -1104,6 +1110,9 @@ BEGIN
         FROM opengeni_private.usage_allowance_pending pending
         WHERE pending.workspace_id=queued.workspace_id AND pending.data_schema=v_data_schema
         ORDER BY pending.id LIMIT 1) oldest
+      WHERE NOT EXISTS (SELECT 1 FROM opengeni_private.usage_allowance_fold_state failed
+        WHERE failed.workspace_id=oldest.workspace_id
+          AND failed.fold_failed_at>clock_timestamp()-interval '1 minute')
       ORDER BY oldest.id LIMIT 1000
     LOOP
       EXIT WHEN folded>=fold_limit OR fold_budget<=0;
@@ -1115,8 +1124,18 @@ BEGIN
           fold_rows:=fold_usage_allowance_pending(target.account_id,target.workspace_id,least(20000,fold_budget));
           fold_budget:=fold_budget-fold_rows;
           folded:=folded+1;
+          UPDATE opengeni_private.usage_allowance_fold_state SET fold_error=NULL,fold_failed_at=NULL
+            WHERE workspace_id=target.workspace_id AND fold_error IS NOT NULL;
         EXCEPTION WHEN OTHERS THEN
+          -- Kept on the workspace (and in the server log); the next pass
+          -- skips it for a minute so it cannot hold the others back.
           RAISE WARNING 'usage allowance fold of workspace %% failed: %%',target.workspace_id,SQLSTATE;
+          INSERT INTO opengeni_private.usage_allowance_fold_state AS state
+              (workspace_id,account_id,watermark,fold_error,fold_failed_at)
+            SELECT target.workspace_id,target.account_id,'-infinity',SQLSTATE,clock_timestamp()
+            WHERE EXISTS (SELECT 1 FROM workspaces WHERE id=target.workspace_id AND account_id=target.account_id)
+            ON CONFLICT (workspace_id) DO UPDATE SET fold_error=excluded.fold_error,
+              fold_failed_at=excluded.fold_failed_at;
         END;
       END IF;
     END LOOP;
@@ -1159,14 +1178,16 @@ BEGIN
       v_data_schema,target.account_id,target.workspace_id) ON CONFLICT DO NOTHING;
     GET DIAGNOSTICS tenant_opened=ROW_COUNT;
     BEGIN
-      -- Maintenance folds the queue first. A queue longer than the pass's
-      -- budget is folded in steps and the workspace stays due; rows that
-      -- commit after this fold take effect after it (the watermark).
-      fold_cap:=greatest(fold_budget,1000);
+      -- Maintenance folds the queue first, within what is left of the
+      -- pass's budget. A workspace whose queue it cannot catch up stays due
+      -- for the next pass; rows that commit after this fold take effect
+      -- after it (the watermark).
+      fold_cap:=greatest(fold_budget,0);
       fold_rows:=fold_usage_allowance_pending(target.account_id,target.workspace_id,fold_cap);
       fold_budget:=fold_budget-fold_rows;
       SELECT * INTO saved FROM opengeni_private.workspace_usage_allowances WHERE workspace_id=target.workspace_id;
-      IF fold_rows>=fold_cap THEN
+      IF fold_rows>=fold_cap AND EXISTS (SELECT 1 FROM opengeni_private.usage_allowance_pending
+          WHERE workspace_id=target.workspace_id AND data_schema=v_data_schema) THEN
         NULL;
       ELSIF saved.config IS NOT NULL AND (saved.maintenance_next_at<=clock_timestamp()
         OR (saved.maintenance_error IS NULL AND saved.maintenance_membership_revision<target.membership_target_revision)) THEN

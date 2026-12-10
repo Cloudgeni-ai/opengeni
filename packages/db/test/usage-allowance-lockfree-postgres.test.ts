@@ -421,6 +421,53 @@ describe("allowance writes take no workspace-wide lock (1969)", () => {
     }
   });
 
+  test("a failing background fold is recorded on its workspace and backed off; the others still fold", async () => {
+    const [failing, healthy] = [await fixture(1_000), await fixture(1_000)];
+    await maintainWorkspaceAllowances(app.db, { limit: 100 });
+    await applyCreditLedgerEntry(app.db, debitInput(failing!, 11));
+    await applyCreditLedgerEntry(app.db, debitInput(healthy!, 7));
+    await shared.admin
+      .unsafe(`create function allowance_test_fail() returns trigger language plpgsql as $$
+      begin if new.workspace_id = '${failing!.workspaceId}' then raise exception 'boom' using errcode = 'P0001'; end if;
+      return new; end $$;
+      create trigger allowance_test_fail before insert or update on opengeni_private.workspace_allowance_counters
+        for each row execute function allowance_test_fail();`);
+    try {
+      await maintainWorkspaceAllowances(app.db, { limit: 100 });
+      const [state] = await shared.admin`select fold_error,fold_failed_at is not null as failed
+        from opengeni_private.usage_allowance_fold_state where workspace_id=${failing!.workspaceId}`;
+      expect(state).toEqual({ fold_error: "P0001", failed: true });
+      const [queued] = await shared.admin`select
+          count(*) filter (where workspace_id=${failing!.workspaceId})::int as failing,
+          count(*) filter (where workspace_id=${healthy!.workspaceId})::int as healthy
+        from opengeni_private.usage_allowance_pending`;
+      expect(queued).toEqual({ failing: 1, healthy: 0 });
+      // Reads stay exact while the fold is failing.
+      expect((await rawUsage(failing!)).used).toBe(11);
+    } finally {
+      await shared.admin
+        .unsafe(`drop trigger allowance_test_fail on opengeni_private.workspace_allowance_counters;
+        drop function allowance_test_fail();`);
+    }
+    // Backed off: the next pass skips it until the minute is over.
+    await maintainWorkspaceAllowances(app.db, { limit: 100 });
+    const [still] =
+      await shared.admin`select count(*)::int as n from opengeni_private.usage_allowance_pending
+      where workspace_id=${failing!.workspaceId}`;
+    expect(still!.n).toBe(1);
+    await shared.admin`update opengeni_private.usage_allowance_fold_state
+      set fold_failed_at=now()-interval '2 minutes' where workspace_id=${failing!.workspaceId}`;
+    await maintainWorkspaceAllowances(app.db, { limit: 100 });
+    const [cleared] =
+      await shared.admin`select fold_error from opengeni_private.usage_allowance_fold_state
+      where workspace_id=${failing!.workspaceId}`;
+    expect(cleared!.fold_error).toBeNull();
+    const [counter] =
+      await shared.admin`select used::int from opengeni_private.workspace_allowance_counters
+      where workspace_id=${failing!.workspaceId} and subject_id=''`;
+    expect(counter!.used).toBe(11);
+  });
+
   test("a queue spanning a period end is read exactly without writing, then folded into both periods", async () => {
     const scope = await fixture(100, [["bought", 1_000]]);
     await applyCreditLedgerEntry(app.db, debitInput(scope, 10, true));
