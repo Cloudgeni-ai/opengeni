@@ -7946,6 +7946,48 @@ export function githubRepositoryIdOf(resource: GitHubRepositoryIdentity): number
   return resource.provider === "github" ? positiveGitProviderInteger(resource.repositoryId) : null;
 }
 
+type AutomationRepositoryShape = {
+  runMode?: string | null | undefined;
+  schedule?: { type: string } | null | undefined;
+  agentConfig: { resources?: readonly { kind: string }[] | null | undefined };
+  events?:
+    | { triggers?: readonly { sourceId: string; sourceKind?: string | undefined }[] }
+    | null
+    | undefined;
+};
+
+/**
+ * Whether an automation's runs have a repository without its agent's: one
+ * saved with its own (before agents had repositories), or one that starts
+ * only on GitHub events with a new chat per run, whose runs open the
+ * repository each event is about. `sourceKind` names a trigger's source kind
+ * when it doesn't carry one; null (unknown) doesn't count as GitHub.
+ */
+export function automationBringsRepository(
+  task: AutomationRepositoryShape,
+  sourceKind: (trigger: { sourceId: string }) => string | null,
+): boolean {
+  if ((task.agentConfig.resources ?? []).some((resource) => resource.kind === "repository"))
+    return true;
+  const triggers = task.events?.triggers ?? [];
+  if (task.runMode !== "new_session_per_run" || triggers.length === 0) return false;
+  if (task.schedule && task.schedule.type !== "manual") return false;
+  return triggers.every((trigger) => (trigger.sourceKind ?? sourceKind(trigger)) === "github");
+}
+
+/** `automationBringsRepository` with source kinds read on demand (on the server). */
+export async function automationBringsRepositoryAsync(
+  task: AutomationRepositoryShape,
+  sourceKind: (trigger: { sourceId: string }) => Promise<string | null>,
+): Promise<boolean> {
+  const kinds = new Map<string, string | null>();
+  for (const trigger of task.events?.triggers ?? []) {
+    if (trigger.sourceKind === undefined && !kinds.has(trigger.sourceId))
+      kinds.set(trigger.sourceId, await sourceKind(trigger));
+  }
+  return automationBringsRepository(task, (trigger) => kinds.get(trigger.sourceId) ?? null);
+}
+
 /**
  * Whether a removal record is of this repository: the same GitHub repository
  * id when both have one (a renamed repository keeps its id; another

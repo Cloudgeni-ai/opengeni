@@ -4252,6 +4252,21 @@ test("a paused automation of an agent that needs a repository can't be switched 
   );
   // Each run of a GitHub event opens the repository the event is about.
   expect(blocked(events)).toBe(false);
+  await act(async () => mounted!.unmount());
+  mounted = null;
+  // Sources that can't be read hold nothing back: the server decides.
+  client.listEventSources = async () => {
+    throw new Error("offline");
+  };
+  const again = await render(
+    <AgentsTestHost context={appContext(client)}>
+      <AgentPage workspaceId={WORKSPACE_ID} agentId={agent.id} />
+    </AgentsTestHost>,
+  );
+  await flush();
+  for (const row of again.querySelectorAll<HTMLElement>("[data-agent-trigger]")) {
+    expect(blocked(row)).toBe(false);
+  }
 });
 
 test("someone who may not add automations sees triggers but no switch to change, remove or Add automation", async () => {

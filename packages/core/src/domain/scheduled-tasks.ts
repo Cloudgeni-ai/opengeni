@@ -5,6 +5,7 @@ import {
 } from "@opengeni/db";
 import {
   SCHEDULED_SLACK_BOT_POSTING_TOOLS,
+  automationBringsRepositoryAsync,
   SessionSkills,
   scheduledOccurrencePayloadUtf8Bytes,
   mergeResourceRefs,
@@ -1326,34 +1327,15 @@ export async function pauseScheduledTaskAsAdmin(
   );
 }
 
-/**
- * Whether a trigger's runs have a repository without the agent's: one saved
- * with its own (before agents had repositories), or one that only starts on
- * GitHub events with a new chat per run, which opens the repository each
- * event is about (the worker's `attachesEventRepositories`).
- */
-async function triggerBringsRepository(
+/** `automationBringsRepository`, each trigger's source kind read from the workspace. */
+function triggerBringsRepository(
   db: Database,
   workspaceId: string,
-  task: {
-    runMode?: string | null | undefined;
-    schedule?: { type: string } | null | undefined;
-    agentConfig: { resources?: readonly { kind: string }[] | null | undefined };
-    events?:
-      | { triggers?: readonly { sourceId: string; sourceKind?: string | undefined }[] }
-      | null
-      | undefined;
-  },
+  task: Parameters<typeof automationBringsRepositoryAsync>[0],
 ): Promise<boolean> {
-  if ((task.agentConfig.resources ?? []).some((resource) => resource.kind === "repository"))
-    return true;
-  const triggers = task.events?.triggers ?? [];
-  if (task.runMode !== "new_session_per_run" || triggers.length === 0) return false;
-  if (task.schedule?.type !== undefined && task.schedule.type !== "manual") return false;
-  for (const trigger of triggers) {
-    if (!(await eventTriggersUseGitHub(db, workspaceId, [trigger]))) return false;
-  }
-  return true;
+  return automationBringsRepositoryAsync(task, async (trigger) =>
+    (await eventTriggersUseGitHub(db, workspaceId, [trigger])) ? "github" : null,
+  );
 }
 
 /**

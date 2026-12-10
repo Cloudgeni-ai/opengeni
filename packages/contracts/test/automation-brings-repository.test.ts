@@ -1,0 +1,63 @@
+import { expect, test } from "bun:test";
+
+import { automationBringsRepository, automationBringsRepositoryAsync } from "../src/index";
+
+const onGitHub = {
+  runMode: "new_session_per_run",
+  schedule: { type: "manual" },
+  agentConfig: {},
+  events: { triggers: [{ sourceId: "source-github" }] },
+};
+const kinds = (id: string) =>
+  id === "source-github" ? "github" : id === "hook" ? "webhook" : null;
+
+test("an automation's runs have a repository: its own, or each GitHub event's", () => {
+  const own = { agentConfig: { resources: [{ kind: "repository" }] } };
+  expect(automationBringsRepository(own, () => null)).toBe(true);
+  expect(automationBringsRepository(onGitHub, (trigger) => kinds(trigger.sourceId))).toBe(true);
+  // A trigger may carry its source kind.
+  expect(
+    automationBringsRepository(
+      { ...onGitHub, events: { triggers: [{ sourceId: "x", sourceKind: "github" }] } },
+      () => null,
+    ),
+  ).toBe(true);
+});
+
+test("not when a schedule starts it, a chat is reused, or another source or an unknown one starts it", () => {
+  const kind = (trigger: { sourceId: string }) => kinds(trigger.sourceId);
+  expect(automationBringsRepository({ agentConfig: {} }, kind)).toBe(false);
+  expect(automationBringsRepository({ ...onGitHub, schedule: { type: "interval" } }, kind)).toBe(
+    false,
+  );
+  expect(automationBringsRepository({ ...onGitHub, runMode: "reusable_session" }, kind)).toBe(
+    false,
+  );
+  expect(
+    automationBringsRepository(
+      { ...onGitHub, events: { triggers: [{ sourceId: "source-github" }, { sourceId: "hook" }] } },
+      kind,
+    ),
+  ).toBe(false);
+  expect(automationBringsRepository(onGitHub, () => null)).toBe(false);
+});
+
+test("the server's form reads each source once, and only when a trigger lacks its kind", async () => {
+  const read: string[] = [];
+  const lookup = async (trigger: { sourceId: string }) => {
+    read.push(trigger.sourceId);
+    return kinds(trigger.sourceId);
+  };
+  const twice = {
+    ...onGitHub,
+    events: {
+      triggers: [
+        { sourceId: "source-github" },
+        { sourceId: "source-github" },
+        { sourceId: "y", sourceKind: "github" },
+      ],
+    },
+  };
+  expect(await automationBringsRepositoryAsync(twice, lookup)).toBe(true);
+  expect(read).toEqual(["source-github"]);
+});

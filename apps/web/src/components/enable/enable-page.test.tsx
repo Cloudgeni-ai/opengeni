@@ -87,6 +87,7 @@ const client = {
   listAgents: mock(async () => agents),
   getAgent: mock(async () => agent),
   listScheduledTasks: mock(async () => tasks),
+  listEventSources: mock(async () => [{ id: "source-github", name: "GitHub", kind: "github" }]),
   resumeScheduledTask: mock(async () => ({})),
   createAgentFromTemplate: mock(
     async (_workspaceId: string, _key: string, _request: Record<string, unknown>) => agent,
@@ -484,6 +485,32 @@ test("a paused trigger that runs on the agent's repositories waits for one befor
   expect(turnOnButton(container).disabled).toBe(true);
   expect(container.textContent).toContain("Choose at least one repository.");
   await chooseRepositories(container, ["acme/docs"]);
+  await act(async () => {
+    turnOnButton(container).click();
+  });
+  await settle();
+  expect(client.resumeScheduledTask).toHaveBeenCalledWith("workspace-a", "task-1");
+  root.unmount();
+});
+
+test("a paused automation started only by GitHub events resumes without the agent's repositories", async () => {
+  agents = [{ ...agent, templateKey: "dependency-updater" }];
+  // Each run opens the repository its event is about.
+  tasks = [
+    {
+      id: "task-1",
+      name: "Dependency updater: Every Monday morning",
+      status: "paused",
+      runMode: "new_session_per_run",
+      schedule: { type: "manual" },
+      agentConfig: { agentId: "agent-1" },
+      events: { triggers: [{ sourceId: "source-github", eventTypes: ["issues.labeled"] }] },
+    },
+  ];
+  readiness = readinessOf([connection({ connected: true })]);
+  client.resumeScheduledTask.mockClear();
+  const { container, root } = await render();
+  expect(turnOnButton(container).disabled).toBe(false);
   await act(async () => {
     turnOnButton(container).click();
   });

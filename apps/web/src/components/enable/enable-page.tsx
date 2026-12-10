@@ -18,6 +18,7 @@ import type {
   SetupReadiness,
 } from "@opengeni/sdk";
 
+import { automationBringsRepository } from "@opengeni/contracts";
 import { useAppContext } from "@opengeni/react/app/app-context";
 import {
   addAgentSuggestedTrigger,
@@ -76,7 +77,10 @@ type TriggerState =
       kind: "paused";
       taskId: string;
       runsAs: string;
-      /** Saved with a repository of its own, before agents had repositories. */
+      /**
+       * Its runs have a repository without the agent's: saved with its own,
+       * or started only by GitHub events (`automationBringsRepository`).
+       */
       ownRepository: boolean;
     }
   | { kind: "off" }
@@ -283,6 +287,21 @@ function AgentEnable({
           summary && tasks && triggerName
             ? setupTriggerTask(tasks, summary.id, { triggerName })
             : null;
+        // Whether a paused one's runs have a repository without the agent's,
+        // by the server's rule; its triggers' sources only when that needs them.
+        const sourceKinds =
+          task &&
+          task.status !== "active" &&
+          (task.events?.triggers ?? []).some((trigger) => trigger.sourceKind === undefined)
+            ? await client.listEventSources(workspaceId).catch(() => [])
+            : [];
+        const bringsRepository = task
+          ? automationBringsRepository(
+              task,
+              (trigger) =>
+                sourceKinds.find((source) => source.id === trigger.sourceId)?.kind ?? null,
+            )
+          : false;
         if (!live) return;
         setFailed(null);
         const partner = template?.setup?.worksWellWith ?? null;
@@ -303,9 +322,7 @@ function AgentEnable({
                     kind: "paused",
                     taskId: task.id,
                     runsAs: agentTriggerRunsAs(task, subjectId),
-                    ownRepository: (task.agentConfig.resources ?? []).some(
-                      (resource) => resource.kind === "repository",
-                    ),
+                    ownRepository: bringsRepository,
                   },
         });
       } catch (error) {
@@ -351,8 +368,8 @@ function AgentEnable({
             added: agent !== null,
             triggerFound: suggestion !== null,
             subjectName: name,
-            // A trigger saved with its own repository, before agents had
-            // repositories, is resumed as it was; any other runs on the agent's.
+            // A paused one whose runs have a repository of their own (saved
+            // with one, or GitHub events only) is resumed as it is.
             repositoriesMissing:
               repositoryNeed === "required" &&
               repositories.length === 0 &&

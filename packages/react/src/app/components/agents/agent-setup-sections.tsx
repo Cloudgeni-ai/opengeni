@@ -6,7 +6,7 @@
  */
 import { useEffect, useState } from "react";
 import { PencilIcon, PlusIcon, Trash2Icon } from "lucide-react";
-import { slackAgentCallText } from "@opengeni/contracts";
+import { automationBringsRepository, slackAgentCallText } from "@opengeni/contracts";
 import type { Agent, AgentTemplate, KnowledgeEntrySummary, ScheduledTask } from "@opengeni/sdk";
 
 import { userErrorText } from "../../../ui/api-error";
@@ -176,6 +176,8 @@ export function AgentWhenItWorks({
   // Its ready-made template has been read (or couldn't be): offers wait for it.
   const [templateSettled, setTemplateSettled] = useState(!agent.templateKey);
   const [sources, setSources] = useState<{ id: string; name: string; kind: string }[]>([]);
+  // Read (or couldn't be): until then, a switch isn't held back on their kind.
+  const [sourcesRead, setSourcesRead] = useState<"pending" | "read" | "failed">("pending");
   const [busy, setBusy] = useState<string | null>(null);
   // The light Add automation dialog, blank or at one offer.
   const [adding, setAdding] = useState<{ offer?: AgentTriggerOffer } | null>(null);
@@ -191,8 +193,12 @@ export function AgentWhenItWorks({
     let live = true;
     // Names the sources its triggers listen to.
     client.listEventSources(workspaceId).then(
-      (list) => live && setSources(list),
-      () => undefined,
+      (list) => {
+        if (!live) return;
+        setSources(list);
+        setSourcesRead("read");
+      },
+      () => live && setSourcesRead("failed"),
     );
     if (agent.templateKey) {
       client.listAgentTemplates(workspaceId).then(
@@ -363,25 +369,18 @@ export function AgentWhenItWorks({
           });
           const access = agentTriggerAccess(task, viewer);
           const lastRun = lastRuns.get(task.id);
-          // Off, and it would run with nothing to work on: say so on the switch.
-          // As the server: its own repository, or GitHub events only with a new
-          // chat per run (each opens the event's repository), is enough.
-          const triggers = task.events?.triggers ?? [];
-          const onGitHubEventsOnly =
-            task.runMode === "new_session_per_run" &&
-            task.schedule.type === "manual" &&
-            triggers.length > 0 &&
-            triggers.every(
-              (trigger) =>
-                (trigger.sourceKind ??
-                  sources.find((source) => source.id === trigger.sourceId)?.kind) === "github",
-            );
+          // Off, and it would run with nothing to work on: say so on the switch,
+          // by the server's rule. Only once its sources are read; if they can't
+          // be, the server decides.
           const needsRepository =
             task.status !== "active" &&
+            sourcesRead === "read" &&
             template?.setup?.repository === "required" &&
             (agent.repositories ?? []).length === 0 &&
-            !onGitHubEventsOnly &&
-            !(task.agentConfig.resources ?? []).some((resource) => resource.kind === "repository");
+            !automationBringsRepository(
+              task,
+              (trigger) => sources.find((source) => source.id === trigger.sourceId)?.kind ?? null,
+            );
           const href = `/workspaces/${encodeURIComponent(workspaceId)}/automations/${encodeURIComponent(task.id)}`;
           return (
             <SettingRow
