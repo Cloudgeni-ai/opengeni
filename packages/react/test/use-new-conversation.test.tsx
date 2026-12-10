@@ -7,6 +7,7 @@ import {
   type NewConversationCreateOptions,
   type NewConversationController,
 } from "../src/hooks/use-new-conversation";
+import { ChatComposer } from "../src/components/chat-composer";
 import { fakeClient, WORKSPACE_ID } from "./fake-client";
 import { actRun, flush, registerDom, renderComponent, renderHook } from "./render-hook";
 
@@ -515,5 +516,53 @@ test("voice-first creation leaves the text draft untouched and carries an explic
     });
   } finally {
     await hook.unmount();
+  }
+});
+
+test("a long paste stays text: who will see the chat isn't known before Send", async () => {
+  const api = client();
+  const readConfig = api.getClientConfig;
+  api.getClientConfig = async () =>
+    ({ ...(await readConfig()), fileUploads: { enabled: true, maxSizeBytes: 100_000 } }) as never;
+  let uploads = 0;
+  api.uploadFile = async () => {
+    uploads++;
+    throw new Error("a paste must not upload before Send");
+  };
+  let creation!: NewConversationController;
+  function Host() {
+    creation = useNewConversation({
+      client: api,
+      workspaceId: WORKSPACE_ID,
+      createSession: async () => "created-id",
+    });
+    return (
+      <ChatComposer
+        composer={creation.composer}
+        attachments={creation.uploadsEnabled ? creation.files : undefined}
+      />
+    );
+  }
+  const view = await renderComponent(<Host />);
+  try {
+    await flush(30);
+    expect(creation.uploadsEnabled).toBe(true);
+    expect(creation.files.pasteAsFile).toBe(false);
+    const log = Array.from({ length: 31 }, (_, line) => `line ${line + 1}`).join("\n");
+    const clipboardData = new DataTransfer();
+    clipboardData.setData("text/plain", log);
+    const paste = new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData });
+    const textarea = view.container.querySelector("textarea")!;
+    await actRun(() => {
+      textarea.focus();
+      textarea.dispatchEvent(paste);
+    });
+    await flush(10);
+    // The native paste: no chip and no upload, so nothing is shared.
+    expect(paste.defaultPrevented).toBe(false);
+    expect(creation.files.attachments).toEqual([]);
+    expect(uploads).toBe(0);
+  } finally {
+    await view.unmount();
   }
 });
