@@ -2084,6 +2084,8 @@ version = "0.1.174"
 dependencies = [
  "async-trait",
  "blake3",
+ "bytes",
+ "http-body",
  "httparse",
  "image",
  "nix 0.29.0",

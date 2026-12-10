@@ -106,6 +106,55 @@ async fn a_github_gateway_proxy_belongs_to_the_command_s_user() {
 }
 
 #[tokio::test]
+async fn the_gh_version_check_runs_as_the_command_s_user() {
+    let Some(user) = identity() else { return };
+    let dir = shared_dir();
+    let gh = dir.path().join("gh");
+    let probe = dir.path().join("probe-uid");
+    std::fs::write(
+        &gh,
+        format!(
+            "#!/bin/sh\nid -u > '{}'\necho 'gh version 2.40.1 (2023-12-13)'\n",
+            probe.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let platform = NativePlatform::with_root(dir.path());
+    let reply = platform
+        .exec(&v1::ExecRequest {
+            command: vec!["echo \"$GH_CONFIG_DIR\"".to_string()],
+            shell: true,
+            run_as: USER.to_string(),
+            timeout_ms: 30_000,
+            env: [
+                ("GH_TOKEN".to_string(), "machine-token".to_string()),
+                (
+                    "PATH".to_string(),
+                    format!("{}:/usr/bin:/bin", dir.path().display()),
+                ),
+            ]
+            .into_iter()
+            .collect(),
+            github_gateway: Some(v1::GitHubGatewayProxy {
+                unavailable_message: "x".to_string(),
+                ..Default::default()
+            }),
+            ..Default::default()
+        })
+        .await
+        .expect("exec");
+    assert_eq!(reply.exit_code, 0, "stderr: {:?}", reply.stderr);
+    let directory = String::from_utf8_lossy(&reply.stdout).trim().to_string();
+    // A current gh: the command got its proxy.
+    assert!(!directory.contains("ogh-unavailable"), "{directory}");
+    assert_eq!(
+        std::fs::read_to_string(&probe).unwrap().trim(),
+        user.uid.to_string()
+    );
+}
+
+#[tokio::test]
 async fn exec_runs_with_the_users_ids_groups_and_login_environment() {
     let Some(user) = identity() else { return };
     let dir = shared_dir();

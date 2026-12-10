@@ -742,12 +742,21 @@ agent:
   without `Authorization` or cookies. A response body without a length is
   passed on chunked and completed only when it arrived whole;
 - stops the proxy and removes the directory when the command ends, is killed,
-  times out or is cancelled, ending any request still open (an upstream
-  request that stalls is let go after 30 minutes without progress, or, for
-  an upload to `uploads.github.com`, 12 hours from its start). A command
+  times out or is cancelled, ending any request still open and cancelling its
+  upstream request (while the command runs, an upstream request that stalls
+  is let go after 30 minutes without progress, or, for an upload to
+  `uploads.github.com`, 12 hours from its start). A command
   handed to a restarted agent keeps the directory but loses its proxy, so
   `gh` in it fails on the closed socket; the restarted agent removes the
   directory when the command ends.
+
+`gh` before 1.12 ignores `http_unix_socket`. When the command has a login of
+its own (`GH_TOKEN`, `GITHUB_TOKEN` or the machine's `hosts.yml`), the agent
+runs the `gh` on the command's `PATH` with `--version` once per binary (as
+the run-as user, when there is one); if that `gh` is older, or its version
+can't be read, the command gets the fail-closed environment below instead
+of the proxy. Without a login, an old `gh` can only send the placeholder,
+which GitHub refuses.
 
 `gh` never falls back to the machine's own login in such a chat. When the
 person's identity can't be used (reconnect needed, repository detached, no

@@ -14,14 +14,17 @@
 //! The pass is read from the request's own environment (never the agent's),
 //! kept in memory only and never logged. Dropping the returned guard (the
 //! command ended, was killed, timed out or was cancelled) stops the proxy and
-//! removes its directory.
+//! removes its directory, and cancels the upstream requests still open.
 
 use std::collections::HashMap;
 use std::ffi::OsString;
+use std::future::Future;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
+use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
+use std::task::{Context, Poll};
 use std::time::Duration;
 
 use opengeni_agent_proto::v1;
@@ -92,10 +95,10 @@ const READ_TIMEOUT: Duration = Duration::from_secs(300);
 const DRAIN_TIMEOUT: Duration = Duration::from_secs(2);
 const MAX_DRAIN_BYTES: usize = 1024 * 1024;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
-/// Bounds a stalled upstream: the wait for an answer's head, and each wait
-/// for more of its body. Teardown ends the connection to `gh`, which ends a
-/// body still arriving; an upstream that sends nothing more is let go after
-/// this. (Short in this crate's unit tests.)
+/// Bounds a stalled upstream while the command runs: the wait for an
+/// answer's head, and each wait for more of its body. The command's end
+/// cancels every upstream request at once. (Short in this crate's unit
+/// tests.)
 const UPSTREAM_IDLE_TIMEOUT: Duration = if cfg!(test) {
     Duration::from_secs(2)
 } else {
@@ -143,9 +146,12 @@ struct ProxyState {
     /// Scheme for hosts other than GitHub's: always `https`, except in tests.
     direct_scheme: &'static str,
     stop: Arc<AtomicBool>,
+    /// Turns true (or its sender is gone) when the command ends: upstream
+    /// requests waiting on it are cancelled.
+    stopped: tokio::sync::watch::Receiver<bool>,
     active: AtomicUsize,
     /// Built on first use, on a proxy thread: most commands never run `gh`.
-    client: OnceLock<Option<reqwest::blocking::Client>>,
+    client: OnceLock<Option<reqwest::Client>>,
     /// The open connections from `gh`, shut down when the command ends.
     connections: Arc<Connections>,
 }
@@ -198,12 +204,11 @@ impl Connections {
 }
 
 impl ProxyState {
-    fn client(&self) -> Option<&reqwest::blocking::Client> {
+    fn client(&self) -> Option<&reqwest::Client> {
         self.client
             .get_or_init(|| {
-                reqwest::blocking::Client::builder()
+                reqwest::Client::builder()
                     .redirect(reqwest::redirect::Policy::none())
-                    .timeout(UPSTREAM_IDLE_TIMEOUT)
                     .connect_timeout(CONNECT_TIMEOUT)
                     .tcp_keepalive(TCP_KEEPALIVE)
                     .no_gzip()
@@ -214,11 +219,43 @@ impl ProxyState {
             })
             .as_ref()
     }
+
+    /// Runs one step of an upstream request (sending it, or reading more of
+    /// its answer) on the proxy runtime. `None` when `limit` passed first, or
+    /// the command ended: the step is then dropped, which cancels the request
+    /// and closes its upstream connection.
+    fn upstream<T>(&self, limit: Duration, step: impl Future<Output = T>) -> Option<T> {
+        let mut stopped = self.stopped.clone();
+        runtime()?.block_on(async move {
+            tokio::select! {
+                result = tokio::time::timeout(limit, step) => result.ok(),
+                _ = stopped.wait_for(|stopped| *stopped) => None,
+            }
+        })
+    }
+}
+
+/// The runtime upstream requests run on, shared by every command's proxy.
+/// Proxy threads drive their own requests (`block_on`); its workers run the
+/// connections.
+fn runtime() -> Option<&'static tokio::runtime::Runtime> {
+    static RUNTIME: OnceLock<Option<tokio::runtime::Runtime>> = OnceLock::new();
+    RUNTIME
+        .get_or_init(|| {
+            tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(2)
+                .thread_name("gh-gateway-io")
+                .enable_all()
+                .build()
+                .ok()
+        })
+        .as_ref()
 }
 
 /// Stops a command's proxy and removes its directory when dropped.
 pub struct GitHubGatewayGuard {
     stop: Arc<AtomicBool>,
+    stopped: tokio::sync::watch::Sender<bool>,
     connections: Arc<Connections>,
     #[cfg_attr(not(test), allow(dead_code))]
     socket: PathBuf,
@@ -273,6 +310,7 @@ impl GitHubGatewayGuard {
         }
         Some(Self {
             stop: Arc::new(AtomicBool::new(true)),
+            stopped: tokio::sync::watch::channel(true).0,
             connections: Arc::new(Connections::default()),
             socket: directory.join(SOCKET_NAME),
             directory: directory.to_path_buf(),
@@ -285,8 +323,9 @@ impl Drop for GitHubGatewayGuard {
     fn drop(&mut self) {
         // The listener sees the flag within `ACCEPT_POLL` and closes the
         // socket; the connections still open end now, so their threads finish
-        // with the command.
+        // with the command, and their upstream requests are cancelled.
         self.stop.store(true, Ordering::SeqCst);
+        self.stopped.send_replace(true);
         self.connections.shut_all();
         if !self.keep_directory {
             let _ = std::fs::remove_dir_all(&self.directory);
@@ -362,7 +401,16 @@ pub(crate) fn prepare(
         ("GH_NO_UPDATE_NOTIFIER", OsString::from("1")),
         ("GH_NO_EXTENSION_UPDATE_NOTIFIER", OsString::from("1")),
     ];
-    match start(upstream, "https", &login, run_as) {
+    // gh before 1.12 ignores the socket and would reach GitHub with the
+    // command's own login. Without one it can only send the placeholder.
+    let started = if login != Login::Placeholder && !gh_uses_the_socket(&lookup, cwd, run_as) {
+        Err(io::Error::other(
+            "the command's gh is older than 1.12, which the proxy needs",
+        ))
+    } else {
+        start(upstream, "https", &login, run_as)
+    };
+    match started {
         Ok(guard) => GatewayEnvironment {
             set: [("GH_CONFIG_DIR", guard.directory.clone().into_os_string())]
                 .into_iter()
@@ -372,7 +420,7 @@ pub(crate) fn prepare(
             guard: Some(guard),
         },
         Err(error) => {
-            tracing::warn!(%error, "the GitHub gateway proxy could not start; gh fails for this command");
+            tracing::warn!(%error, "the GitHub gateway proxy is not used; gh fails for this command");
             // A configuration directory that does not exist and only the
             // placeholder token: gh fails rather than using the machine's own
             // login.
@@ -390,6 +438,174 @@ pub(crate) fn prepare(
             }
         }
     }
+}
+
+/// A gh binary (path, size, modification time) and whether it uses the socket.
+type GhKey = (PathBuf, u64, Option<std::time::SystemTime>);
+static CHECKED: OnceLock<Mutex<HashMap<GhKey, bool>>> = OnceLock::new();
+
+/// The oldest gh that sends its requests over `http_unix_socket`.
+const MIN_GH_VERSION: (u64, u64) = (1, 12);
+/// How long the version check may take.
+const GH_VERSION_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Whether the `gh` on the command's `PATH`, if any, sends its requests over
+/// the proxy's socket. Checked by running `gh --version` (as the command's
+/// account) once per binary; a version that can't be read counts as too old.
+fn gh_uses_the_socket(
+    lookup: &dyn Fn(&str) -> Option<OsString>,
+    cwd: &Path,
+    run_as: Option<&RunAsIdentity>,
+) -> bool {
+    let Some(gh) = find_gh(lookup, cwd) else {
+        return true;
+    };
+    let Ok(metadata) = std::fs::metadata(&gh) else {
+        return true;
+    };
+    let key = (gh.clone(), metadata.len(), metadata.modified().ok());
+    let checked = CHECKED.get_or_init(Mutex::default);
+    if let Some(&uses) = checked
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .get(&key)
+    {
+        return uses;
+    }
+    // The command's PATH, for a gh that is a version manager's shim.
+    #[cfg_attr(not(target_os = "linux"), allow(unused_mut))]
+    let mut env: Vec<(&'static str, OsString)> = lookup("PATH")
+        .map(|path| ("PATH", path))
+        .into_iter()
+        .collect();
+    #[cfg(target_os = "linux")]
+    let version = if let Some(identity) = run_as {
+        env.extend(
+            identity
+                .login_env()
+                .into_iter()
+                .map(|(name, value)| (name, OsString::from(value))),
+        );
+        let (gh, cwd) = (gh.clone(), cwd.to_path_buf());
+        crate::run_as::on_identity_thread(identity, move || Ok(gh_version(&gh, &cwd, env)))
+            .ok()
+            .flatten()
+    } else {
+        gh_version(&gh, cwd, env)
+    };
+    #[cfg(not(target_os = "linux"))]
+    let version = {
+        let _ = run_as;
+        gh_version(&gh, cwd, env)
+    };
+    // A check that could not run is not remembered; this command fails closed.
+    let Some(version) = version else {
+        return false;
+    };
+    let uses = version_at_least(&version, MIN_GH_VERSION);
+    checked
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .insert(key, uses);
+    uses
+}
+
+/// The first `gh` on the command's `PATH`, as its shell finds it.
+fn find_gh(lookup: &dyn Fn(&str) -> Option<OsString>, cwd: &Path) -> Option<PathBuf> {
+    let path = lookup("PATH")?;
+    let names: Vec<OsString> = if cfg!(windows) {
+        let extensions = lookup("PATHEXT")
+            .and_then(|value| value.into_string().ok())
+            .unwrap_or_else(|| ".COM;.EXE;.BAT;.CMD".to_string());
+        extensions
+            .split(';')
+            .filter(|extension| !extension.is_empty())
+            .map(|extension| OsString::from(format!("gh{extension}")))
+            .collect()
+    } else {
+        vec![OsString::from("gh")]
+    };
+    std::env::split_paths(&path)
+        .filter(|dir| !dir.as_os_str().is_empty())
+        .flat_map(|dir| {
+            let dir = cwd.join(dir);
+            names
+                .iter()
+                .map(move |name| dir.join(name))
+                .collect::<Vec<_>>()
+        })
+        .find(|candidate| is_executable(candidate))
+}
+
+fn is_executable(path: &Path) -> bool {
+    let Ok(metadata) = std::fs::metadata(path) else {
+        return false;
+    };
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        metadata.is_file() && metadata.permissions().mode() & 0o111 != 0
+    }
+    #[cfg(not(unix))]
+    {
+        metadata.is_file()
+    }
+}
+
+/// What `gh --version` prints after `gh version`; `None` when it could not
+/// run, did not finish in time or failed.
+fn gh_version(gh: &Path, cwd: &Path, env: Vec<(&'static str, OsString)>) -> Option<String> {
+    let missing = std::env::temp_dir().join(format!("ogh-unavailable-{}", short_id()));
+    let mut child = std::process::Command::new(gh)
+        .arg("--version")
+        .current_dir(cwd)
+        .envs(env)
+        .env("GH_CONFIG_DIR", missing)
+        .env("GH_NO_UPDATE_NOTIFIER", "1")
+        .env("GH_PROMPT_DISABLED", "1")
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .ok()?;
+    let deadline = std::time::Instant::now() + GH_VERSION_TIMEOUT;
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) if status.success() => break,
+            Ok(None) if std::time::Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+    }
+    let mut output = String::new();
+    child
+        .stdout
+        .take()?
+        .take(64 * 1024)
+        .read_to_string(&mut output)
+        .ok()?;
+    let rest = &output[output.find("gh version ")? + "gh version ".len()..];
+    Some(rest.split_whitespace().next()?.to_string())
+}
+
+/// Whether `version` (`2.40.1`, `v1.12.0`) is at least `minimum`. A build
+/// without a release number (`DEV`) is current.
+fn version_at_least(version: &str, minimum: (u64, u64)) -> bool {
+    let version = version.strip_prefix('v').unwrap_or(version);
+    if !version.starts_with(|c: char| c.is_ascii_digit()) {
+        return version.eq_ignore_ascii_case("dev");
+    }
+    let mut parts = version
+        .split(|c: char| !c.is_ascii_digit())
+        .map(|part| part.parse::<u64>().unwrap_or(0));
+    let major = parts.next().unwrap_or(0);
+    let minor = parts.next().unwrap_or(0);
+    (major, minor) >= minimum
 }
 
 /// A variable as the child sees it: the request's value, then the run-as
@@ -548,10 +764,12 @@ fn start(
     let directory = create_private_directory(run_as.is_some())?;
     // From here on the guard removes the directory on any failure.
     let stop = Arc::new(AtomicBool::new(false));
+    let (stopped_sender, stopped) = tokio::sync::watch::channel(false);
     let connections = Arc::new(Connections::default());
     let socket = directory.join(SOCKET_NAME);
     let guard = GitHubGatewayGuard {
         stop: Arc::clone(&stop),
+        stopped: stopped_sender,
         connections: Arc::clone(&connections),
         socket: socket.clone(),
         directory: directory.clone(),
@@ -597,6 +815,7 @@ fn start(
         upstream,
         direct_scheme,
         stop,
+        stopped,
         active: AtomicUsize::new(0),
         client: OnceLock::new(),
         connections,
@@ -961,42 +1180,136 @@ fn forward(
 
     let head_request = method == reqwest::Method::HEAD;
     let mut builder = client.request(method, url).headers(headers);
-    if host == "uploads.github.com" {
-        builder = builder.timeout(UPSTREAM_UPLOAD_TIMEOUT);
-    }
     if chunked {
-        builder = builder.body(reqwest::blocking::Body::new(ChunkedReader::new(reader)));
+        builder = builder.body(reqwest::Body::wrap(RequestBody::spawn(
+            ChunkedReader::new(reader),
+            None,
+        )?));
     } else if let Some(length) = content_length {
         if length > 0 {
-            builder = builder.body(reqwest::blocking::Body::sized(reader.take(length), length));
+            builder = builder
+                .header(reqwest::header::CONTENT_LENGTH, length)
+                .body(reqwest::Body::wrap(RequestBody::spawn(
+                    reader.take(length),
+                    Some(length),
+                )?));
         } else {
             builder = builder.body(Vec::<u8>::new());
         }
     }
-    let Ok(response) = builder.send() else {
+    // The wait for the answer includes sending the body, so an upload gets
+    // long enough for a large asset over a slow link.
+    let limit = if host == "uploads.github.com" {
+        UPSTREAM_UPLOAD_TIMEOUT
+    } else {
+        UPSTREAM_IDLE_TIMEOUT
+    };
+    let Some(Ok(response)) = state.upstream(limit, builder.send()) else {
         return respond_error(writer, 502, UNREACHABLE_MESSAGE);
     };
     // The gateway refusing the pass gets the reason gh can act on; every
     // other answer, and its own reason, is passed on unchanged.
     if route.is_some() && response.status() == reqwest::StatusCode::UNAUTHORIZED {
-        return answer_unauthorized(writer, response);
+        return answer_unauthorized(writer, response, state);
     }
-    write_response(writer, response, head_request)
+    write_response(writer, response, head_request, state)
+}
+
+/// The next piece of an upstream answer's body: `None` at its end. An error
+/// when the upstream failed or stalled for `UPSTREAM_IDLE_TIMEOUT`, or the
+/// command ended.
+fn next_chunk(
+    response: &mut reqwest::Response,
+    state: &ProxyState,
+) -> io::Result<Option<bytes::Bytes>> {
+    loop {
+        match state.upstream(UPSTREAM_IDLE_TIMEOUT, response.chunk()) {
+            Some(Ok(Some(chunk))) if chunk.is_empty() => {}
+            Some(Ok(chunk)) => return Ok(chunk),
+            Some(Err(_)) | None => {
+                return Err(io::Error::other("the upstream answer did not complete"))
+            }
+        }
+    }
+}
+
+/// A request body `gh` sends, read on its own thread while the upstream
+/// request runs, and passed on as it arrives.
+struct RequestBody {
+    chunks: tokio::sync::mpsc::Receiver<io::Result<bytes::Bytes>>,
+    length: Option<u64>,
+}
+
+impl RequestBody {
+    /// Reads `source` (`length` bytes, when given) on a new thread. A body
+    /// that ends early fails the upstream request. The thread ends with the
+    /// body, when the request is dropped, or when the command's end closes
+    /// `gh`'s connection.
+    fn spawn(mut source: impl Read + Send + 'static, length: Option<u64>) -> io::Result<Self> {
+        let (sender, chunks) = tokio::sync::mpsc::channel(2);
+        std::thread::Builder::new()
+            .name("gh-gateway-body".to_string())
+            .spawn(move || {
+                let mut buffer = vec![0u8; 64 * 1024];
+                let mut sent = 0u64;
+                loop {
+                    let item = match source.read(&mut buffer) {
+                        Ok(0) if length.is_some_and(|length| sent < length) => {
+                            Err(io::ErrorKind::UnexpectedEof.into())
+                        }
+                        Ok(0) => return,
+                        Ok(read) => {
+                            sent += read as u64;
+                            Ok(bytes::Bytes::copy_from_slice(&buffer[..read]))
+                        }
+                        Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                        Err(error) => Err(error),
+                    };
+                    let failed = item.is_err();
+                    if sender.blocking_send(item).is_err() || failed {
+                        return;
+                    }
+                }
+            })?;
+        Ok(Self { chunks, length })
+    }
+}
+
+impl http_body::Body for RequestBody {
+    type Data = bytes::Bytes;
+    type Error = io::Error;
+
+    fn poll_frame(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+    ) -> Poll<Option<Result<http_body::Frame<bytes::Bytes>, io::Error>>> {
+        self.chunks
+            .poll_recv(cx)
+            .map(|chunk| chunk.map(|chunk| chunk.map(http_body::Frame::data)))
+    }
+
+    fn size_hint(&self) -> http_body::SizeHint {
+        self.length.map_or_else(
+            http_body::SizeHint::default,
+            http_body::SizeHint::with_exact,
+        )
+    }
 }
 
 /// A gateway 401: when it is the gateway's refusal of the pass, tells gh to
 /// run the command again; otherwise passes the answer on as it came.
 fn answer_unauthorized(
     writer: &mut UnixStream,
-    response: reqwest::blocking::Response,
+    mut response: reqwest::Response,
+    state: &ProxyState,
 ) -> io::Result<()> {
     let headers = response.headers().clone();
     let mut body = Vec::new();
-    response
-        .take(MAX_UNAUTHORIZED_BYTES + 1)
-        .read_to_end(&mut body)?;
-    if body.len() as u64 > MAX_UNAUTHORIZED_BYTES {
-        return respond_error(writer, 502, UNREACHABLE_MESSAGE);
+    while let Some(chunk) = next_chunk(&mut response, state)? {
+        body.extend_from_slice(&chunk);
+        if body.len() as u64 > MAX_UNAUTHORIZED_BYTES {
+            return respond_error(writer, 502, UNREACHABLE_MESSAGE);
+        }
     }
     if body
         .windows(GATEWAY_PASS_REFUSAL.len())
@@ -1076,8 +1389,9 @@ fn upstream_headers(
 /// instead of keeping a truncated body.
 fn write_response(
     writer: &mut UnixStream,
-    mut response: reqwest::blocking::Response,
+    mut response: reqwest::Response,
     head_request: bool,
+    state: &ProxyState,
 ) -> io::Result<()> {
     let status = response.status();
     let bodiless = head_request
@@ -1111,21 +1425,18 @@ fn write_response(
     if bodiless {
         return writer.flush();
     }
-    if !chunked {
-        io::copy(&mut response, writer)?;
-        return writer.flush();
-    }
-    let mut buffer = vec![0u8; 64 * 1024];
-    loop {
-        let read = response.read(&mut buffer)?;
-        if read == 0 {
-            break;
+    while let Some(chunk) = next_chunk(&mut response, state)? {
+        if chunked {
+            write!(writer, "{:x}\r\n", chunk.len())?;
+            writer.write_all(&chunk)?;
+            writer.write_all(b"\r\n")?;
+        } else {
+            writer.write_all(&chunk)?;
         }
-        write!(writer, "{read:x}\r\n")?;
-        writer.write_all(&buffer[..read])?;
-        writer.write_all(b"\r\n")?;
     }
-    writer.write_all(b"0\r\n\r\n")?;
+    if chunked {
+        writer.write_all(b"0\r\n\r\n")?;
+    }
     writer.flush()
 }
 
@@ -1687,9 +1998,9 @@ mod tests {
     const GET_USER: &[u8] = b"GET /user HTTP/1.1\r\nHost: api.github.com\r\n\r\n";
 
     #[test]
-    fn a_stalled_upstream_is_let_go_after_the_command_ends() {
-        // Reads the request, then never answers; reports when the proxy
-        // closes the connection.
+    fn the_command_s_end_cancels_an_upstream_request_waiting_for_its_answer() {
+        // Reads the whole upload, then never answers; reports when the
+        // proxy closes the connection.
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind upstream");
         let address = listener.local_addr().expect("address").to_string();
         let (closed, upstream_closed) = mpsc::channel();
@@ -1711,17 +2022,89 @@ mod tests {
         stream
             .set_read_timeout(Some(Duration::from_secs(30)))
             .expect("timeout");
-        stream.write_all(GET_USER).expect("write");
+        stream
+            .write_all(b"POST /repos/o/r/releases/1/assets?name=a HTTP/1.1\r\nHost: uploads.github.com\r\nContent-Length: 3\r\n\r\nabc")
+            .expect("write");
         std::thread::sleep(Duration::from_millis(200));
+        let ended = std::time::Instant::now();
         drop(guard);
-        // gh's side ends with the command; the upstream request is let go.
-        if cfg!(unix) {
-            let mut rest = Vec::new();
-            let _ = stream.read_to_end(&mut rest);
-        }
+        // Within moments, not after the upload's 12-hour bound.
         upstream_closed
-            .recv_timeout(UPSTREAM_IDLE_TIMEOUT + Duration::from_secs(20))
+            .recv_timeout(Duration::from_secs(10))
             .expect("the upstream connection is closed");
+        assert!(ended.elapsed() < UPSTREAM_IDLE_TIMEOUT);
+    }
+
+    #[test]
+    fn gh_versions_are_compared_by_release() {
+        assert!(version_at_least("2.106.1", MIN_GH_VERSION));
+        assert!(version_at_least("v1.12.0", MIN_GH_VERSION));
+        assert!(version_at_least("1.12.1-rc", MIN_GH_VERSION));
+        assert!(version_at_least("DEV", MIN_GH_VERSION));
+        assert!(!version_at_least("1.11.9", MIN_GH_VERSION));
+        assert!(!version_at_least("0.99.0", MIN_GH_VERSION));
+        assert!(!version_at_least("unknown", MIN_GH_VERSION));
+    }
+
+    /// A directory with a `gh` that prints `output` for `--version`.
+    #[cfg(unix)]
+    fn fake_gh(output: &str) -> tempfile::TempDir {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = tempfile::tempdir().expect("gh dir");
+        let gh = dir.path().join("gh");
+        std::fs::write(&gh, format!("#!/bin/sh\nprintf '%s\\n' '{output}'\n")).expect("gh");
+        std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o755)).expect("mode");
+        dir
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_gh_too_old_for_the_socket_fails_instead_of_using_the_command_s_login() {
+        let prepare_with = |gh: &tempfile::TempDir, token: &str| {
+            let env = HashMap::from([
+                ("PASS".to_string(), "secret".to_string()),
+                ("PATH".to_string(), gh.path().display().to_string()),
+                ("GH_TOKEN".to_string(), token.to_string()),
+                ("GITHUB_TOKEN".to_string(), String::new()),
+                (
+                    "GH_CONFIG_DIR".to_string(),
+                    gh.path().join("none").display().to_string(),
+                ),
+            ]);
+            // A script just written can briefly be busy for another test's
+            // spawn; a check that could not run is retried, never remembered.
+            let mut gateway = prepare(&gateway_request(), &env, None, Path::new("/"));
+            for _ in 0..5 {
+                if gateway.guard.is_some() || token.is_empty() {
+                    break;
+                }
+                gateway = prepare(&gateway_request(), &env, None, Path::new("/"));
+            }
+            gateway
+        };
+        let set = |gateway: &GatewayEnvironment, name: &str| {
+            gateway
+                .set
+                .iter()
+                .find(|(key, _)| *key == name)
+                .map(|(_, value)| value.clone())
+        };
+
+        for old in ["gh version 1.11.0 (2021-05-01)", "something else"] {
+            let gh = fake_gh(old);
+            let gateway = prepare_with(&gh, "machine-token");
+            assert!(gateway.guard.is_none(), "{old}");
+            let token = set(&gateway, "GH_TOKEN").expect("token");
+            assert!(token.to_string_lossy().starts_with("opengeni-gateway-"));
+            assert!(!Path::new(&set(&gateway, "GH_CONFIG_DIR").expect("dir")).exists());
+            assert!(gateway.remove.contains(&"GITHUB_TOKEN"));
+        }
+
+        let current = fake_gh("gh version 2.40.1 (2023-12-13)");
+        assert!(prepare_with(&current, "machine-token").guard.is_some());
+        // Without a login of its own, an old gh can only send the placeholder.
+        let old = fake_gh("gh version 1.0.0 (2020-09-16)");
+        assert!(prepare_with(&old, "").guard.is_some());
     }
 
     #[test]
@@ -1908,6 +2291,8 @@ mod tests {
         let env = HashMap::from([
             ("PASS".to_string(), "secret".to_string()),
             ("GH_TOKEN".to_string(), "machine-token".to_string()),
+            // No gh to check.
+            ("PATH".to_string(), String::new()),
         ]);
         let gateway = prepare(&gateway_request(), &env, None, Path::new("/"));
         let guard = gateway.guard.expect("proxy started");
@@ -1985,6 +2370,7 @@ mod tests {
             ("XDG_CONFIG_HOME".to_string(), String::new()),
             ("GH_TOKEN".to_string(), String::new()),
             ("GITHUB_TOKEN".to_string(), String::new()),
+            ("PATH".to_string(), String::new()),
         ]);
         let gateway = prepare(&gateway_request(), &env, None, Path::new("/"));
         let guard = gateway.guard.expect("proxy started");

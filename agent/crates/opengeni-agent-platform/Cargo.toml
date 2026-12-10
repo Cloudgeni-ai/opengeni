@@ -39,9 +39,12 @@ portable-pty = { workspace = true }
 # Desktop frame encoding (capture → PNG chunk for the relay framebuffer pump).
 image = { workspace = true }
 
-# The per-command GitHub gateway proxy (github_gateway.rs): blocking HTTP on
-# its own threads, so it works the same over Unix sockets on every OS.
-reqwest = { workspace = true, features = ["blocking"] }
+# The per-command GitHub gateway proxy (github_gateway.rs): blocking socket
+# I/O on its own threads, so it works the same over Unix sockets on every OS;
+# upstream requests run on a small runtime so the command's end cancels them.
+reqwest = { workspace = true }
+bytes = { workspace = true }
+http-body = "1"
 httparse = "1.10"
 
 # Linux X11 desktop: capture (GetImage) + computer-use input (XTEST) + geometry
