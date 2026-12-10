@@ -1,10 +1,7 @@
 import { Link, useRouterState } from "@tanstack/react-router";
 import { InboxIcon } from "lucide-react";
 
-import {
-  CountBadge,
-  countBadgeAriaLabel,
-} from "@opengeni/react/app/components/rail/count-badge";
+import { CountBadge, countBadgeAriaLabel } from "@opengeni/react/app/components/rail/count-badge";
 import { useRail } from "@opengeni/react/app/components/rail/rail-context";
 import { useAppContext } from "@opengeni/react/app/app-context";
 import { hasInbox, inboxRailBadge, useInbox } from "@opengeni/react/app/lib/inbox";

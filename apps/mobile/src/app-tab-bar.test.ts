@@ -35,6 +35,7 @@ mock.module("@opengeni/react-native/timeline", () => ({
   Icon: () => null,
   nativeInboxAttentionCount,
   nativeInboxHasUpdates,
+  useNativeKeyboardFrame: () => null,
   useNativeTimelineTheme: () => ({
     scheme: "light",
     colors: { danger: "danger", "status-waiting": "waiting" },
@@ -46,6 +47,15 @@ mock.module("react-native-gesture-handler", () => ({ GestureDetector: () => null
 mock.module("react-native-safe-area-context", () => ({
   useSafeAreaInsets: () => ({ bottom: 0 }),
 }));
+mock.module("react-native-reanimated", () => ({
+  default: {
+    View: ({ children }: { children?: never }) => React.createElement("div", null, children),
+  },
+  useAnimatedReaction: () => {},
+  useAnimatedStyle: () => ({}),
+}));
+mock.module("react-native-worklets", () => ({ scheduleOnRN: () => {} }));
+mock.module("@/keyboard-frame", () => ({ useKeyboardShown: () => false }));
 let items: InboxEntry[] = [];
 mock.module("@/inbox-store", () => ({
   useAppInbox: () => ({ data: { items, notices: [] }, refresh: async () => {} }),
