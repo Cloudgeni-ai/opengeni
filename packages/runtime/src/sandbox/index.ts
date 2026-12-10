@@ -411,6 +411,7 @@ export {
   BrowserControlUnsupportedError,
   ComputerFrameEvidenceMismatchError,
   decodeComputerControlFrameMetadataHeader,
+  isMissingBrowserControllerSession,
   provisionBrowserControlClient,
   validateComputerControlFrameEvidence,
   type BrowserControlPlacementSession,
