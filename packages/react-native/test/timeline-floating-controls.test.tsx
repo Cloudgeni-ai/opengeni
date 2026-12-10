@@ -618,6 +618,35 @@ describe("phone chat: floating controls", () => {
     expect(scrolledTo).toEqual([520 - (580 - 72 - 12)]);
   });
 
+  test("the lane growing while the keyboard is on its way never cuts its wait short", async () => {
+    const field = {
+      measureInWindow: (callback: (x: number, y: number, w: number, h: number) => void) =>
+        callback(16, 480, 300, 40),
+    };
+    let focus: { focused(node: typeof field): void } | null = null;
+    function Field() {
+      focus = useContext(InlineInputFocusContext);
+      return null;
+    }
+    await render({ chips: true, reading: false, trailing: createElement(Field) });
+    const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+    // Focus: the reveal waits for a keyboard. The chips grow meanwhile, and
+    // the keyboard shows 120ms in, over the field's bottom (screenY 440).
+    await act(async () => {
+      focus!.focused(field);
+    });
+    await act(async () => {
+      laneLayout!({ nativeEvent: { layout: { y: 0, height: 72 } } });
+    });
+    await act(() => wait(120));
+    await act(async () => {
+      keyboardListeners.get("keyboardDidShow")?.({ endCoordinates: { screenY: 440, height: 404 } });
+    });
+    await act(() => wait(450));
+    // One scroll, above the keyboard: 520 - (440 - 12).
+    expect(scrolledTo).toEqual([520 - (440 - 12)]);
+  });
+
   test("at the bottom no jump button shows; the chips stay", async () => {
     const screen = await render({ chips: true, reading: false });
     expect(screen.button("Jump to latest")).toBeNull();

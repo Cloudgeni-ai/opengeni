@@ -438,8 +438,15 @@ export function MessageTimeline(props: NativeMessageTimelineProps) {
   // One pending reveal: focus, the keyboard and the lane growing can all ask
   // at once, and the field is measured once, against the latest of them.
   const inlineRevealTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const scheduleInlineReveal = useCallback((delay: number = 80) => {
-    if (inlineRevealTimer.current) clearTimeout(inlineRevealTimer.current);
+  // When the pending reveal runs, so lane growth never cuts short the wait
+  // for a software keyboard (the reveal reads the latest lane height anyway).
+  const inlineRevealAt = useRef(0);
+  const scheduleInlineReveal = useCallback((delay: number = 80, keepLater = false) => {
+    if (inlineRevealTimer.current) {
+      if (keepLater && inlineRevealAt.current >= Date.now() + delay) return;
+      clearTimeout(inlineRevealTimer.current);
+    }
+    inlineRevealAt.current = Date.now() + delay;
     // Once the room for the keyboard is laid out, scroll just enough to show
     // the field above the keyboard and the composer, its label and card above it.
     inlineRevealTimer.current = setTimeout(() => {
@@ -508,7 +515,7 @@ export function MessageTimeline(props: NativeMessageTimelineProps) {
   useEffect(() => {
     const grew = laneHeight > revealedLane.current;
     revealedLane.current = laneHeight;
-    if (grew && inlineNode.current) scheduleInlineReveal();
+    if (grew && inlineNode.current) scheduleInlineReveal(80, true);
   }, [laneHeight, scheduleInlineReveal]);
   useEffect(() => {
     if (!editingInline) return;
