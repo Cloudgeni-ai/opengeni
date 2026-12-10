@@ -10,8 +10,9 @@ export const SessionMessageSearchRequest = /* @__PURE__ */ defineSchema(() =>
       sessionId: primitives.optionalUuid,
       groupBy: z.literal("session").optional(),
       /** Traversal direction. `newest` visits messages newest first (and,
-       * workspace-wide, the most recently active sessions first); the
-       * occurrences inside one message stay in text order. Default `oldest`. */
+       * workspace-wide with groupBy or recentSessions, the most recently
+       * active sessions first); the occurrences inside one message stay in
+       * text order. Default `oldest`. */
       order: z.enum(["oldest", "newest"]).optional(),
       /** Workspace search, `order: "newest"` only: search just the N most
        * recently active sessions (as they stood on the first page). */

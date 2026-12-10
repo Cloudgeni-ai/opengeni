@@ -84,6 +84,9 @@ const RecentCursor = z
     /** With `recentSessions`: the last of those sessions when the search
      * started (null when the workspace had no more). */
     edge: RecentKeySchema.nullable(),
+    /** The changed pass has returned a hit, which may repeat a chat the main
+     * pass returned, so the counts are no longer exact. */
+    revisited: z.boolean(),
   })
   .strict();
 type RecentCursor = z.infer<typeof RecentCursor>;
@@ -248,9 +251,12 @@ export function sessionMessageSearchSnippet(text: string, start: number, length:
  * Work/transfer is bounded by 32 scalar windows per request. No history cutoff:
  * an unfinished scan ALWAYS returns an advancing cursor, even with zero hits.
  *
- * Workspace-wide searches walk chats by recency (see scanRecentWorkspace);
- * Find inside one chat, and workspace cursors issued before that traversal
- * existed, keep the session-id key order.
+ * Workspace-wide searches walk chats by recency (see scanRecentWorkspace),
+ * except ungrouped `newest` without `recentSessions`: its documented order is
+ * session id descending with each occurrence returned once, which a traversal
+ * by mutable activity cannot keep. That search, Find inside one chat, and
+ * workspace cursors issued before the recency traversal existed keep the
+ * session-id key order.
  *
  * `firstHitPerMessage` (Find inside one chat only) returns each matching
  * message once, at its first occurrence, so `limit` counts messages.
@@ -265,7 +271,13 @@ export async function scanSessionMessages(
   options: { firstHitPerMessage?: boolean } = {},
 ): Promise<SessionMessageSearchResponse> {
   signal?.throwIfAborted();
-  if (!request.sessionId && cursorVersion(request.cursor) !== 1)
+  if (
+    !request.sessionId &&
+    cursorVersion(request.cursor) !== 1 &&
+    (request.order !== "newest" ||
+      request.groupBy === "session" ||
+      request.recentSessions !== undefined)
+  )
     return scanRecentWorkspace(db, workspaceId, request, filters, authorityIdentity, signal);
   return scanInKeyOrder(db, workspaceId, request, filters, authorityIdentity, signal, options);
 }
@@ -714,7 +726,9 @@ export function sessionMessageTrigramIndexable(query: string): boolean {
  * main pass a second pass visits, in session id order, every chat whose
  * activity changed since that snapshot (`activity_xid` is stamped with every
  * activity change). Every message that existed when the search started is
- * reached; a chat that changed mid-search may be visited twice.
+ * reached; a chat that changed mid-search may be visited twice, so once that
+ * pass returns a hit the counts are no longer reported exact. Ungrouped
+ * `newest` without `recentSessions` never comes here (see scanSessionMessages).
  *
  * Chats are read in windows: key ranges (activity time, or session id when
  * oldest first) sized from measured statement time, so a statement reads a
@@ -769,6 +783,7 @@ async function scanRecentWorkspace(
   let phase: RecentCursor["phase"] = "main";
   let delta: bigint | null = null;
   let edge: RecentKey | null = null;
+  let revisited = false;
   if (request.cursor) {
     try {
       const cursor = RecentCursor.parse(
@@ -783,7 +798,8 @@ async function scanRecentWorkspace(
         (cursor.phase === "changed" && recentLimit !== null) ||
         (cursor.edge !== null && recentLimit === null) ||
         (cursor.position === null && cursor.phase === "main") ||
-        (cursor.position?.key != null && cursor.phase === "changed")
+        (cursor.position?.key != null && cursor.phase === "changed") ||
+        (cursor.revisited && cursor.phase !== "changed")
       )
         throw new Error();
       start = cursor.position;
@@ -794,6 +810,7 @@ async function scanRecentWorkspace(
       phase = cursor.phase;
       delta = cursor.window === null ? null : BigInt(cursor.window);
       edge = cursor.edge;
+      revisited = cursor.revisited;
       if (probes) strategy = cursor.strategy;
     } catch {
       throw new SessionMessageSearchCursorError();
@@ -812,6 +829,8 @@ async function scanRecentWorkspace(
   const started = performance.now();
   const elapsed = () => performance.now() - started;
   const startPhase = phase;
+  // Hits counted before the changed pass began, while this request is in it.
+  let changedFrom: number | null = phase === "changed" ? matchedBefore : null;
   let order = recencyOrder(newest, phase === "changed" ? since : null);
   let position: RecentPosition | null = start;
   let exhausted = false;
@@ -858,6 +877,7 @@ async function scanRecentWorkspace(
   const finishPass = () => {
     if (newest && phase === "main" && recentLimit === null) {
       phase = "changed";
+      changedFrom = state.matched;
       order = recencyOrder(newest, since);
       position = null;
       queue = null;
@@ -1144,10 +1164,11 @@ async function scanRecentWorkspace(
     }
   }
   signal?.throwIfAborted();
+  revisited ||= changedFrom !== null && state.matched > changedFrom;
   return {
     matches: state.matches,
     hasMore: !exhausted,
-    countIsExact: exhausted,
+    countIsExact: exhausted && !revisited,
     scannedMessages: scanned,
     matchedMessageCount: state.matched,
     matchedOccurrenceCount: state.occurrences,
@@ -1166,6 +1187,7 @@ async function scanRecentWorkspace(
             phase,
             window: delta === null ? null : delta.toString(),
             edge,
+            revisited,
           } satisfies RecentCursor),
         ).toString("base64url"),
   };

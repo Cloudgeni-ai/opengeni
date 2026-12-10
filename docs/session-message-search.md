@@ -60,18 +60,23 @@ limit continues on the next page. The order is bound to the cursor.
 - **Inside one session** (`sessionId`): event sequence ascending, or descending
   with `order: "newest"`. Conversation Find uses `newest` to start at the
   latest match without paging through older history.
-- **Workspace-wide, `newest`**: the most recently active sessions first, each
-  session's messages newest first. The workspace picker sends it with
-  `groupBy: "session"`, so its first page shows the most recent matching chats.
+- **Workspace-wide, `newest`, with `groupBy: "session"` or `recentSessions`**:
+  the most recently active sessions first, each session's messages newest
+  first. The workspace picker sends it with `groupBy: "session"`, so its first
+  page shows the most recent matching chats.
+- **Workspace-wide, `newest`, otherwise**: session UUID descending, each
+  session's messages newest first, every occurrence once. This is a stable
+  order, not recency.
 - **Workspace-wide, `oldest`** (the default): session UUID ascending, each
   session's messages oldest first. This is a stable order, not recency.
 
-Workspace `newest` follows session activity, which changes while a search
-pages: a session that becomes active moves ahead of the cursor. So the first
-page records its database snapshot, and after the main pass the traversal
-visits, in session id order, every session whose activity changed since then.
-Every message that existed when the search started is reached; a session that
-changed mid-search can appear twice (grouped clients merge by `sessionId`).
+Grouped workspace `newest` follows session activity, which changes while a
+search pages: a session that becomes active moves ahead of the cursor. So the
+first page records its database snapshot, and after the main pass the
+traversal visits, in session id order, every session whose activity changed
+since then. Every message that existed when the search started is reached; a
+session that changed mid-search can appear twice (grouped clients merge by
+`sessionId`), so once that pass returns a session `countIsExact` stays false.
 Workspace cursors issued by older servers still continue to the end in their
 original order.
 

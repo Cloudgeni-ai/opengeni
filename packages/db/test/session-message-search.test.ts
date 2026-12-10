@@ -844,15 +844,17 @@ test("searches read bounded windows and resume exactly across window boundaries"
     authority,
   );
   expect(pagedGroups.matches.map((m) => m.sessionId)).toEqual([first!.id, third!.id]);
-  // Newest first walks the same windows backwards, visiting every candidate
-  // once, with or without a page cut after each hit.
+  // Ungrouped newest first keeps the session-id key order, walking the same
+  // windows backwards and visiting every candidate once, with or without a
+  // page cut after each hit. That scan counts the never-claimed prompts too.
+  const keyOrderTotal = span + 1 + SESSION_MESSAGE_SEARCH_WINDOW;
   const newest = await collect({ query: "window-needle", order: "newest" }, authority);
   expect(newest.matches.map((m) => [m.sessionId, m.sequence])).toEqual([
     [third!.id, SESSION_MESSAGE_SEARCH_WINDOW],
     [first!.id, span + 1],
     [first!.id, 1],
   ]);
-  expect(newest.page.scannedMessages).toBe(total);
+  expect(newest.page.scannedMessages).toBe(keyOrderTotal);
   const pagedNewest = await collect(
     { query: "window-needle", order: "newest", limit: 1 },
     authority,
@@ -862,7 +864,7 @@ test("searches read bounded windows and resume exactly across window boundaries"
     span + 1,
     1,
   ]);
-  expect(pagedNewest.page.scannedMessages).toBe(total);
+  expect(pagedNewest.page.scannedMessages).toBe(keyOrderTotal);
   const inSession = await collect(
     { query: "window-needle", sessionId: first!.id, order: "newest", limit: 1 },
     authority,
@@ -1370,8 +1372,21 @@ test("the workspace picker returns the most recently active matching chats first
     expect(oldestGroups.matches.map((m) => [m.sessionId, m.sequence])).toEqual(
       byId.map((id) => [id, 1]),
     );
+    // Ungrouped newest keeps its documented order from main: session id
+    // descending, each chat's messages newest first.
     const newest = await collect({ query, order: "newest", limit: 3 }, authority);
     expect(newest.matches.map((m) => [m.sessionId, m.sequence])).toEqual(
+      [...byId].reverse().flatMap((id) => [
+        [id, 3],
+        [id, 1],
+      ]),
+    );
+    // With recentSessions it follows recency.
+    const recentMessages = await collect(
+      { query, order: "newest", recentSessions: 500, limit: 3 },
+      authority,
+    );
+    expect(recentMessages.matches.map((m) => [m.sessionId, m.sequence])).toEqual(
       byActivity.flatMap((id) => [
         [id, 3],
         [id, 1],
@@ -1408,7 +1423,10 @@ test("common literals walk chats in bounded chunks and still reach every match e
   await shared.admin`analyze sessions, session_events, session_event_cursors, session_message_search_texts`;
   const authority = scopedTo([recent!, big!, old!]);
   const bigHits = Array.from({ length: bigCount }, (_, i) => i + 1).filter((n) => n % 3 !== 0);
-  const newest = await collect({ query: "dense-token", order: "newest", limit: 50 }, authority);
+  const newest = await collect(
+    { query: "dense-token", order: "newest", recentSessions: 500, limit: 50 },
+    authority,
+  );
   expect(newest.matches.map((m) => [m.sessionId, m.sequence])).toEqual([
     [recent!.id, 2],
     [recent!.id, 1],
@@ -1587,7 +1605,8 @@ test("a chat that becomes active while a newest-first search pages is still reac
     await insert(session.id, 1, "user.message", { text: "moving-chat-token" });
   await pinTimes(sessions, [40, 30, 20, 10], [1, 2, 3, 4]);
   const authority = scopedTo(sessions);
-  let movedSequence = 1;
+  // Each chat's events continue its own sequence.
+  const lastSequence = new Map(sessions.map((s) => [s.id, 1]));
   // "moving-chat-token" is ranked from the index; "g-c" has no trigram and
   // walks chats.
   for (const query of ["moving-chat-token", "g-c"]) {
@@ -1604,12 +1623,16 @@ test("a chat that becomes active while a newest-first search pages is still reac
         request,
         authority,
       );
-      expect(first.matches.map((m) => m.sessionId)).toEqual([sessions[0]!.id]);
-      // The last chat, not yet reached, becomes the most recently active.
-      const moved = sessions[3]!;
-      await insert(moved.id, ++movedSequence, "user.message", {
-        text: "unrelated new message",
-      });
+      const returned = first.matches[0]!.sessionId;
+      if (groupBy) expect(returned).toBe(sessions[0]!.id);
+      // The last chat, not yet reached, becomes the most recently active, and
+      // so does the chat the first page returned.
+      const moved = groupBy ? sessions[3]! : sessions.find((s) => s.id !== returned)!;
+      for (const id of new Set([moved.id, returned])) {
+        const sequence = lastSequence.get(id)! + 1;
+        lastSequence.set(id, sequence);
+        await insert(id, sequence, "user.message", { text: "unrelated new message" });
+      }
       const seen = first.matches.map((m) => m.sessionId);
       let cursor = first.nextCursor;
       let page = first;
@@ -1623,9 +1646,25 @@ test("a chat that becomes active while a newest-first search pages is still reac
         seen.push(...page.matches.map((m) => m.sessionId));
         cursor = page.nextCursor;
       }
-      expect(page.countIsExact).toBe(true);
       expect(new Set(seen)).toEqual(new Set(sessions.map((s) => s.id)));
-      expect(seen.slice(0, 3)).toEqual(sessions.slice(0, 3).map((s) => s.id));
+      if (groupBy) {
+        // Activity order, then the changed chats: the returned one again.
+        expect(seen.slice(0, 3)).toEqual(sessions.slice(0, 3).map((s) => s.id));
+        expect(seen.filter((id) => id === returned)).toHaveLength(2);
+        expect(page.matchedMessageCount).toBe(5);
+        expect(page.countIsExact).toBe(false);
+      } else {
+        // Ungrouped newest keeps session id order: each occurrence once, and
+        // the exact count holds.
+        expect(seen).toEqual(
+          sessions
+            .map((s) => s.id)
+            .sort()
+            .reverse(),
+        );
+        expect(page.matchedOccurrenceCount).toBe(4);
+        expect(page.countIsExact).toBe(true);
+      }
       await pinTimes(sessions, [40, 30, 20, 10], [1, 2, 3, 4]);
     }
   }
@@ -1653,6 +1692,7 @@ test("tampered recency cursors are rejected as invalid cursors", async () => {
     { ...cursor, since: null },
     { ...cursor, window: "0" },
     { ...cursor, phase: "changed" },
+    { ...cursor, revisited: true },
   ])
     await expect(
       searchSessionMessagesForSubject(
