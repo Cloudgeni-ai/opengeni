@@ -308,6 +308,9 @@ export async function readInsightsUsage(
   const personal =
     input.workspaceId === null ? await personalAutomationWorkspaceId(db, input) : null;
   const group = grouping(query.groupBy);
+  // Each series point joins its bucket's group amounts, summed once per
+  // bucket, instead of rescanning every row for every point.
+  const seriesGroups = query.seriesGroups === true;
   const queryJson = JSON.stringify(query);
   // The capability already masks hidden identities. Do not call a SQL function
   // once per fact when the request has no identity/dimension predicates.
@@ -349,13 +352,53 @@ export async function readInsightsUsage(
   // Each window is its own statement with its own timeout: combining both raw
   // scans in one statement exhausted its timeout before the current-period
   // dashboard could finish at staging's data volume.
-  const scopedWindow = <T>(read: (scoped: Database) => Promise<T>) =>
+  // Day buckets of ready workspaces read daily sums per kind of chat (1977),
+  // which name no root chat; filtering by root chat reads per chat, and so
+  // does grouping by it, except the prior window, which only sums totals.
+  const priorDayRollups = query.rootSessionId === undefined;
+  const currentDayRollups = priorDayRollups && query.groupBy !== "rootSession";
+  // The day rollups sum their visible rows per day, payer and only the
+  // attributes this read groups or filters by, and list the filter options
+  // in separate facet rows (1977), so the rows read scale with the days and
+  // groups, not with the kinds of chat.
+  const filterGrain = [
+    "payer",
+    ...(query.provider === undefined ? [] : ["provider"]),
+    ...(query.model === undefined ? [] : ["model"]),
+    ...(query.projectId === undefined ? [] : ["project"]),
+    ...(query.person === undefined ? [] : ["person"]),
+    ...(query.scheduleId === undefined ? [] : ["schedule"]),
+    ...(query.agentId === undefined ? [] : ["agent"]),
+  ];
+  const groupGrain: Partial<Record<InsightsUsageQuery["groupBy"], string>> = {
+    model: "model",
+    provider: "provider",
+    project: "project",
+    person: "person",
+    schedule: "schedule",
+    agent: "agent",
+  };
+  const priorGrain = [...new Set(filterGrain)].sort().join(",");
+  const currentGrain = [
+    ...new Set([...filterGrain, groupGrain[query.groupBy] ?? "", "facets"].filter(Boolean)),
+  ]
+    .sort()
+    .join(",");
+  const daySetting = (on: boolean, grain: string) =>
+    sql`set_config('opengeni.insights_usage_day_rollups',${on ? "on" : "off"},true),
+      set_config('opengeni.insights_usage_day_grain',${grain},true)`;
+  const scopedWindow = <T>(
+    dayRollups: boolean,
+    grain: string,
+    read: (scoped: Database) => Promise<T>,
+  ) =>
     withRlsContext(
       db,
       { accountId: input.accountId, workspaceId: input.workspaceId },
       async (scoped) => {
         await scoped.execute(
-          sql`select set_config('statement_timeout','10s',true),set_config('jit','off',true)`,
+          sql`select set_config('statement_timeout','10s',true),set_config('jit','off',true),
+            ${daySetting(dayRollups, grain)}`,
         );
         return await read(scoped);
       },
@@ -371,7 +414,7 @@ export async function readInsightsUsage(
   const readCurrent = async (scoped: Database) => {
     const result = await scoped.execute(sql`
       with current_rows as materialized(select payload from ${source(window.since, window.until, window.bucket)}),
-      filtered as not materialized(select payload from current_rows where ${filter}),
+      filtered as not materialized(select payload from current_rows where payload->>'kind'<>'facet' and ${filter}),
       categorized as materialized(select ${usageMeasureColumns()},payload->>'payer' as payer,
         ${group.key} as key,${group.kind} as kind,${group.label} as label,
         case when payload->>'kind'='item' then payload->>'provider' end as provider,
@@ -394,13 +437,14 @@ export async function readInsightsUsage(
         (measures->>'chargedMicros')::bigint+(measures->>'listMicros')::bigint desc,(measures->>'calls')::bigint desc,key limit 6),
       mini_rows as (select bucket,case when key in(select key from top_series) then key else 'other' end as key,
         ${mini()} as measures from categorized group by bucket,case when key in(select key from top_series) then key else 'other' end),
+      mini_groups as (select bucket,jsonb_object_agg(key,measures) as groups from mini_rows group by bucket),
       buckets as (select bucket,${measures()} as measures from categorized group by bucket),
       points as (select generate_series(${bucketStart(window.bucket, sql`${window.since.toISOString()}::timestamptz`)},
         ${window.until.toISOString()}::timestamptz-interval '1 microsecond',
         ${bucketStep(window.bucket)}) as start),
       zero as(select ${measures()} as measures from categorized where false),
-      visible as materialized(select distinct payload-array['m','occurredAt','recordedAt','rootSessionId','rootTitle'] as payload
-        from current_rows where payload->>'kind'='item')
+      visible as materialized(select distinct payload-array['kind','m','occurredAt','recordedAt','rootSessionId','rootTitle'] as payload
+        from current_rows where payload->>'kind'='facet' or (payload->>'kind'='item' and payload->'collapsed' is null))
       select jsonb_build_object(
         'totals',(select ${measures()} from categorized),
         'dataThrough',(select max((payload->>'recordedAt')::timestamptz) from current_rows where payload->>'kind'='item'),
@@ -414,16 +458,18 @@ export async function readInsightsUsage(
           'you',case when ${query.groupBy}='person' or kind='personal' then you end))
           order by (measures->>'chargedMicros')::bigint+(measures->>'listMicros')::bigint desc,key) from selected_groups),'[]'::jsonb),
         'series',coalesce((select jsonb_agg(jsonb_build_object('start',points.start,'measures',coalesce(buckets.measures,zero.measures))
-          ||case when ${query.seriesGroups === true} then jsonb_build_object('groups',coalesce((select jsonb_object_agg(key,measures)
-            from mini_rows where mini_rows.bucket=points.start),'{}'::jsonb)) else '{}'::jsonb end order by points.start)
-          from points left join buckets on buckets.bucket=points.start cross join zero),'[]'::jsonb),
+          ||${seriesGroups ? sql`jsonb_build_object('groups',coalesce(mini_groups.groups,'{}'::jsonb))` : sql`'{}'::jsonb`}
+          order by points.start)
+          from points left join buckets on buckets.bucket=points.start
+          ${seriesGroups ? sql`left join mini_groups on mini_groups.bucket=points.start` : sql``}
+          cross join zero),'[]'::jsonb),
         'facets',jsonb_build_object(
           'workspaces',coalesce((select jsonb_agg(jsonb_build_object('id',id,'name',name,'personal',personal) order by name,id)
             from(select payload->>'workspaceId' as id,max(payload->>'workspaceName') as name,bool_or(coalesce((payload->>'personal')::boolean,false)) as personal from visible group by payload->>'workspaceId') v),'[]'::jsonb),
-          'providers',coalesce((select jsonb_agg(provider order by provider) from(select distinct payload->>'provider' as provider from visible) v),'[]'::jsonb),
+          'providers',coalesce((select jsonb_agg(provider order by provider) from(select distinct payload->>'provider' as provider from visible where payload->>'provider' is not null) v),'[]'::jsonb),
           'models',coalesce((select jsonb_agg(jsonb_build_object('provider',provider,'model',model) order by provider,model)
-            from(select distinct payload->>'provider' as provider,payload->>'model' as model from visible) v),'[]'::jsonb),
-          'payers',coalesce((select jsonb_agg(payer order by payer) from(select distinct payload->>'payer' as payer from visible) v),'[]'::jsonb),
+            from(select distinct payload->>'provider' as provider,payload->>'model' as model from visible where payload->>'provider' is not null) v),'[]'::jsonb),
+          'payers',coalesce((select jsonb_agg(payer order by payer) from(select distinct payload->>'payer' as payer from visible where payload->>'payer' is not null) v),'[]'::jsonb),
           'projects',coalesce((select jsonb_agg(jsonb_build_object('id',id,'name',name) order by name,id)
             from(select distinct payload->>'projectId' as id,payload->>'projectName' as name from visible where payload->>'projectId' is not null) v),'[]'::jsonb),
           'people',coalesce((select jsonb_agg(jsonb_build_object('key',key,'name',name,'you',you) order by key)
@@ -447,10 +493,15 @@ export async function readInsightsUsage(
   // Neither holds a connection while waiting for the other's. Inside a
   // caller's transaction they share its connection, one after the other.
   const [prior, current] = isTransactionHandle(db)
-    ? await scopedWindow(
-        async (scoped) => [await readPrior(scoped), await readCurrent(scoped)] as const,
-      )
-    : await Promise.all([scopedWindow(readPrior), scopedWindow(readCurrent)]);
+    ? await scopedWindow(priorDayRollups, priorGrain, async (scoped) => {
+        const priorTotals = await readPrior(scoped);
+        await scoped.execute(sql`select ${daySetting(currentDayRollups, currentGrain)}`);
+        return [priorTotals, await readCurrent(scoped)] as const;
+      })
+    : await Promise.all([
+        scopedWindow(priorDayRollups, priorGrain, readPrior),
+        scopedWindow(currentDayRollups, currentGrain, readCurrent),
+      ]);
   const payload: Record<string, unknown> = { ...current.usage, prior, ...current.automation };
   numericTree(payload);
   const series = payload.series as Array<{ start: string }>;
