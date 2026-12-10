@@ -220,6 +220,92 @@ async function forgetChargeRollups(accountId: string) {
 }
 
 /**
+ * The rows by which the levels above one workspace's day rollups (1983)
+ * differ from them: the root rollups summed over root chats, the root ranks
+ * summed from the root rollups per root, class and payer, and the axis
+ * rollups summed from the day rollups per class and grouping value, per day
+ * and per month; empty when exact.
+ */
+async function levelDifference(accountId: string, workspaceId: string) {
+  return [
+    ...(await shared.admin`
+    with day as (
+      select r.*, k.class_id, k.root_channel_id, k.root_agent_id, k.leaf_owner_subject, k.leaf_owner_membership
+      from opengeni_private.insights_usage_day_rollups r
+      join opengeni_private.insights_usage_dims k on k.id = r.dim_id
+      where r.account_id = ${accountId}::uuid and r.workspace_id = ${workspaceId}::uuid
+    ), roots as (
+      select r.*, k.class_id from opengeni_private.insights_usage_root_rollups r
+      join opengeni_private.insights_usage_dims k on k.id = r.dim_id
+      where r.account_id = ${accountId}::uuid and r.workspace_id = ${workspaceId}::uuid
+    ), pairs as (
+      select 'day' as level, to_jsonb(x) as row, 1 as side from (
+        select day, dim_id, provider, model, payer, scheduled_task_id, calls, output, "listMicros", charged_micros, debits
+        from day) x
+      union all
+      select 'day', to_jsonb(x), -1 from (
+        select day, dim_id, provider, model, payer, scheduled_task_id, sum(calls)::bigint as calls,
+          sum(output)::bigint as output, sum("listMicros")::bigint as "listMicros",
+          sum(charged_micros)::bigint as charged_micros, sum(debits)::bigint as debits
+        from roots group by 1, 2, 3, 4, 5, 6
+        having sum(calls) <> 0 or sum(output) <> 0 or sum("listMicros") <> 0 or sum(charged_micros) <> 0
+          or sum(debits) <> 0) x
+      union all
+      select 'rank', to_jsonb(x), 1 from (
+        select root_session_id, day, class_id, priced, payer, calls, output, "listMicros", charged_micros, debits
+        from opengeni_private.insights_usage_root_ranks
+        where account_id = ${accountId}::uuid and workspace_id = ${workspaceId}::uuid) x
+      union all
+      select 'rank', to_jsonb(x), -1 from (
+        select root_session_id, day, class_id, provider is not null as priced, payer, sum(calls)::bigint as calls,
+          sum(output)::bigint as output, sum("listMicros")::bigint as "listMicros",
+          sum(charged_micros)::bigint as charged_micros, sum(debits)::bigint as debits
+        from roots where root_session_id is not null group by 1, 2, 3, 4, 5
+        having sum(calls) <> 0 or sum(output) <> 0 or sum("listMicros") <> 0 or sum(charged_micros) <> 0
+          or sum(debits) <> 0) x
+      union all
+      select 'axis', to_jsonb(x), 1 from (
+        select axis, monthly, start, class_id, priced, payer, provider, model, value_id, value_text, calls, output,
+          "listMicros", charged_micros, debits
+        from opengeni_private.insights_usage_axis_rollups
+        where account_id = ${accountId}::uuid and workspace_id = ${workspaceId}::uuid) x
+      union all
+      select 'axis', to_jsonb(x), -1 from (
+        select v.axis, v.monthly,
+          case when v.monthly then date_trunc('month', d.day at time zone 'UTC') at time zone 'UTC' else d.day end as start,
+          d.class_id, d.provider is not null as priced, d.payer,
+          case when v.axis = 1 then d.provider end as provider, case when v.axis = 1 then d.model end as model,
+          case v.axis when 2 then d.scheduled_task_id when 3 then d.root_channel_id when 4 then d.root_agent_id
+            when 5 then d.leaf_owner_membership end as value_id,
+          case when v.axis = 5 then d.leaf_owner_subject end as value_text,
+          sum(d.calls)::bigint as calls, sum(d.output)::bigint as output, sum(d."listMicros")::bigint as "listMicros",
+          sum(d.charged_micros)::bigint as charged_micros, sum(d.debits)::bigint as debits
+        from day d cross join (values (0::smallint, false), (1::smallint, false), (1::smallint, true),
+          (2::smallint, false), (2::smallint, true), (3::smallint, false), (3::smallint, true),
+          (4::smallint, false), (4::smallint, true), (5::smallint, false), (5::smallint, true)) v(axis, monthly)
+        group by 1, 2, 3, 4, 5, 6, 7, 8, 9, 10
+        having sum(d.calls) <> 0 or sum(d.output) <> 0 or sum(d."listMicros") <> 0 or sum(d.charged_micros) <> 0
+          or sum(d.debits) <> 0) x
+    )
+    select level, row, sum(side)::int as side from pairs
+    where (row->>'calls')::bigint <> 0 or (row->>'output')::bigint <> 0 or (row->>'listMicros')::bigint <> 0
+      or (row->>'charged_micros')::bigint <> 0 or (row->>'debits')::bigint <> 0
+    group by level, row having sum(side) <> 0
+    order by 1, 2`),
+  ];
+}
+
+/** Empties one account's day rollups and the levels above them (1983). */
+async function forgetDayRollups(accountId: string) {
+  for (const table of ["day_rollups", "root_rollups", "axis_rollups", "root_ranks"]) {
+    await shared.admin.unsafe(
+      `delete from opengeni_private.insights_usage_${table} where account_id = $1::uuid`,
+      [accountId],
+    );
+  }
+}
+
+/**
  * Each scope's rollups plus its unfolded queue equal its debits; after a
  * full fold (unless fold is false), the rollups alone do, nothing is
  * queued, and each ready scope's day rollups equal its call and charge
@@ -247,6 +333,9 @@ async function expectRollupsExact(
     // A scope without usage has no day scope row and reads per chat.
     expect({ scope, ready: day?.ready ?? true }).toEqual({ scope, ready: true });
     expect({ scope, rows: await dayDifference(accountId, scope) }).toEqual({ scope, rows: [] });
+    if (scope !== null) {
+      expect({ scope, rows: await levelDifference(accountId, scope) }).toEqual({ scope, rows: [] });
+    }
   }
 }
 
@@ -1035,8 +1124,7 @@ test("Spend reads the same amounts before, during and after the backfill, folded
   await shared.admin`update opengeni_private.insights_usage_charge_rollup_scopes
     set ready = (account_id <> ${accountId}::uuid), backfilled_from = null`;
   // The day rollups (1977) likewise start empty and not ready.
-  await shared.admin`delete from opengeni_private.insights_usage_day_rollups
-    where account_id = ${accountId}::uuid`;
+  await forgetDayRollups(accountId);
   await shared.admin`delete from opengeni_private.insights_usage_chat_dims
     where account_id = ${accountId}::uuid`;
   await shared.admin`update opengeni_private.insights_usage_day_rollup_scopes
@@ -1184,6 +1272,7 @@ test("Spend's day buckets read per kind of chat exactly as per chat through ever
             "person",
             "schedule",
             "agent",
+            "rootSession",
           ] as const) {
             const response = (await withSessionRlsActorContext({ subjectId: subject }, () =>
               readInsightsUsage(client.db, {
@@ -1203,6 +1292,12 @@ test("Spend's day buckets read per kind of chat exactly as per chat through ever
             { groupBy: "agent", model: ["anthropic/m-1"] },
             { groupBy: "person", scheduleId: [task] },
             { groupBy: "model", projectId: ["unfiled"], payer: ["opengeni_credits"] },
+            // Root chats: grouped and filtered, with or without other filters.
+            { groupBy: "rootSession", payer: ["opengeni_credits"] },
+            { groupBy: "rootSession", provider: ["openai"] },
+            { groupBy: "model", rootSessionId: [root] },
+            { groupBy: "person", rootSessionId: [root, hidden], payer: ["own_key"] },
+            { groupBy: "rootSession", rootSessionId: [root], model: ["openai/m-1"] },
           ] as const;
           for (const [index, filter] of filtered.entries()) {
             const response = (await withSessionRlsActorContext({ subjectId: subject }, () =>
@@ -1321,7 +1416,7 @@ test("Spend's day buckets read per kind of chat exactly as per chat through ever
   const settled = await settle();
 
   // A backfill from nothing, as at rollout: every step reads the same.
-  await shared.admin`delete from opengeni_private.insights_usage_day_rollups where account_id = ${accountId}::uuid`;
+  await forgetDayRollups(accountId);
   await shared.admin`delete from opengeni_private.insights_usage_chat_dims where account_id = ${accountId}::uuid`;
   await shared.admin`update opengeni_private.insights_usage_day_rollup_scopes
     set ready = (account_id <> ${accountId}::uuid), backfilled_from = null`;
@@ -1358,7 +1453,9 @@ test("Spend's day rollups hold one row per day and kind of chat, whatever the nu
         where account_id = ${accountId}::uuid and workspace_id = ${workspaceId}::uuid) as chats,
       (select count(*)::int from opengeni_private.insights_usage_dims
         where account_id = ${accountId}::uuid and workspace_id = ${workspaceId}::uuid) as kinds`;
-  expect(stored).toEqual({ days: 1, chats: 120, kinds: 2 });
+  // The sets: no chat (absent), the chats' own, and its visibility class
+  // (1983), which leaves out the owners of shared chats.
+  expect(stored).toEqual({ days: 1, chats: 120, kinds: 3 });
   const usage = (await withSessionRlsActorContext({ subjectId }, () =>
     readInsightsUsage(client.db, {
       accountId,
@@ -1520,6 +1617,110 @@ test("a scope's backlog does not hold up the folds of other scopes", async () =>
   await expectRollupsExact(quiet.accountId, [quiet.workspaceId]);
   await maintain();
   await expectRollupsExact(busy.accountId, [busy.workspaceId]);
+}, 300_000);
+
+// A scope whose fold cannot take its rows in time (here another transaction
+// holds its day rollups) gives up for that pass and backs off; the pass
+// moves on to the other scopes instead of waiting on it.
+test("a scope whose fold is blocked backs off and the other scopes still fold", async () => {
+  const stuck = await workspace();
+  const free = await workspace();
+  const stuckChat = await chat(stuck);
+  const freeChat = await chat(free);
+  const at = new Date(Math.floor((Date.now() - DAY) / HOUR) * HOUR + 10 * MINUTE);
+  const charge = async (grant: Grant, sessionId: string) => {
+    const made = await call(grant, { sessionId, at });
+    await debit(grant, { of: made, at, micros: 17, sessionId });
+  };
+  await charge(stuck, stuckChat);
+  await charge(free, freeChat);
+  await maintain();
+  await charge(stuck, stuckChat);
+  await charge(free, freeChat);
+  const blocker = await shared.admin.reserve();
+  try {
+    await blocker`begin`;
+    await blocker`select 1 from opengeni_private.insights_usage_day_rollups
+      where account_id = ${stuck.accountId}::uuid for update`;
+    for (let pass = 0; pass < 3; pass++) {
+      await owner.begin(async (tx) => {
+        await tx`set local statement_timeout = '20s'`;
+        await tx`select opengeni_private.maintain_insights_usage_charge_rollups_v1(5000, false)`;
+      });
+    }
+    expect(await queued(free.accountId)).toBe(0);
+    expect(await queued(stuck.accountId)).toBeGreaterThan(0);
+    const [backoff] = await shared.admin<{ failures: number }[]>`
+      select failures from opengeni_private.insights_usage_fold_backoff
+      where account_id = ${stuck.accountId}::uuid and workspace_key = ${stuck.workspaceId}::uuid`;
+    expect(backoff?.failures).toBeGreaterThanOrEqual(1);
+  } finally {
+    await blocker`rollback`;
+    blocker.release();
+  }
+  await expectRollupsExact(free.accountId, [free.workspaceId]);
+  // Once the rows are free and the backoff has passed, the scope folds.
+  await shared.admin`update opengeni_private.insights_usage_fold_backoff set retry_at = now()
+    where account_id = ${stuck.accountId}::uuid`;
+  await expectRollupsExact(stuck.accountId, [stuck.workspaceId]);
+  const left = await shared.admin`select 1 from opengeni_private.insights_usage_fold_backoff
+    where account_id = ${stuck.accountId}::uuid`;
+  expect(left.length).toBe(0);
+}, 300_000);
+
+// Grouping and filtering by root chat read the root ranks and root rollups
+// (1983), not one row per chat: changing their sums changes the read.
+test("Spend reads root chat groups and filters from the root rollups", async () => {
+  const grant = await workspace();
+  const { accountId, workspaceId, subjectId } = grant;
+  const root = await chat(grant);
+  const child = await chat(grant, { parentSessionId: root });
+  const other = await chat(grant);
+  const at = new Date(Math.floor((Date.now() - 2 * DAY) / HOUR) * HOUR + 10 * MINUTE);
+  for (const [sessionId, micros] of [
+    [root, 100],
+    [child, 30],
+    [other, 7],
+  ] as const) {
+    const made = await call(grant, { sessionId, at });
+    await debit(grant, { of: made, at, micros, sessionId });
+  }
+  await maintain();
+  await expectRollupsExact(accountId, [workspaceId]);
+  const read = async (extra: Record<string, unknown>) =>
+    (await withSessionRlsActorContext({ subjectId }, () =>
+      readInsightsUsage(client.db, {
+        accountId,
+        workspaceId,
+        detailsWorkspaceIds: [workspaceId],
+        now: new Date(),
+        query: InsightsUsageQuery.parse({ range: "30d", ...extra }),
+      }),
+    )) as unknown as {
+      totals: { chargedMicros: number };
+      groups: Array<{ key: string; measures: { chargedMicros: number } }>;
+    };
+  const grouped = async () =>
+    (await read({ groupBy: "rootSession" })).groups.map((group) => [
+      group.key,
+      group.measures.chargedMicros,
+    ]);
+  const filtered = async () =>
+    (await read({ groupBy: "model", rootSessionId: [root] })).totals.chargedMicros;
+  expect(await grouped()).toEqual([
+    [`item:${root}`, 130],
+    [`item:${other}`, 7],
+  ]);
+  expect(await filtered()).toBe(130);
+  await shared.admin`update opengeni_private.insights_usage_root_ranks set charged_micros = charged_micros + 1000
+    where account_id = ${accountId}::uuid and root_session_id = ${other}::uuid`;
+  await shared.admin`update opengeni_private.insights_usage_root_rollups set charged_micros = charged_micros + 1000
+    where account_id = ${accountId}::uuid and root_session_id = ${root}::uuid
+      and ctid = (select ctid from opengeni_private.insights_usage_root_rollups
+        where account_id = ${accountId}::uuid and root_session_id = ${root}::uuid limit 1)`;
+  // The ranks order the root chats; the root rollups hold the filtered sums.
+  expect((await grouped())[0]).toEqual([`item:${other}`, 1007]);
+  expect(await filtered()).toBe(1130);
 }, 300_000);
 
 // A fold pass holds the ledger and the calls against a TRUNCATE until it
@@ -1720,7 +1921,7 @@ test("truncating the calls or the ledger keeps the totals exact", async () => {
 // bounded folds and Spend reads exactly meanwhile. (Before, one fold moved
 // the whole tree: a big enough tree failed every pass at the statement
 // timeout and held up every other scope's folds.)
-test("a root's tree moves over several bounded folds and reads exactly meanwhile", async () => {
+test("a root's tree moves per attribute set in one bounded fold and reads exactly meanwhile", async () => {
   const grant = await workspace();
   const { accountId, workspaceId, subjectId } = grant;
   const root = await chat(grant);
@@ -1762,7 +1963,8 @@ test("a root's tree moves over several bounded folds and reads exactly meanwhile
     await owner`select opengeni_private.maintain_insights_usage_charge_rollups_v1(3, false)`;
     expect(await groups()).toEqual(expected);
   }
-  // Eight chats, three per fold.
-  expect(folds).toBe(3);
+  // A root's tree moves per attribute set, not chat by chat: eight chats
+  // move in one fold of three queue rows (1977 moved three chats per fold).
+  expect(folds).toBe(1);
   await expectRollupsExact(accountId, [workspaceId]);
 }, 300_000);
