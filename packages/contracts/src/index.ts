@@ -12528,6 +12528,14 @@ export const SessionSystemUpdatePayload = /* @__PURE__ */ defineSchema(() =>
         waitTurnId: primitives.uuid,
         deadlineAt: primitives.string.datetime({ offset: true }),
         reason: boundedUtf8String(2 * 1024),
+        // Present when a person's message was answered after the wait began.
+        answeredPerson: z
+          .object({
+            turnId: primitives.uuid,
+            messageAt: primitives.string.datetime({ offset: true }),
+            finishedAt: primitives.string.datetime({ offset: true }),
+          })
+          .optional(),
       })
       .passthrough(),
     z
