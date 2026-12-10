@@ -165,7 +165,8 @@ workspace only:
 
 Workspace admins set up each cloud in the web app under Settings > Cloud
 identities: it shows the issuer, subject and audience to paste into the cloud,
-saves the cloud's settings and verifies them. Through the API,
+saves the cloud's settings and verifies them. A `PUT` that leaves out
+`enabled` (or an AWS role's `durationSeconds`) keeps the saved value. Through the API,
 `GET /v1/workspaces/<id>/cloud-identities` returns the issuer, subject and
 audiences to paste into the cloud, and each cloud's settings. Workspace
 admins set a cloud with `PUT …/cloud-identities/aws|azure|gcp`, remove it
@@ -215,12 +216,18 @@ metadata service), on every managed-sandbox turn in the workspace:
   when set) whenever the token file holds a token it has not signed in with,
   so it keeps working as the worker renews the token. If Azure refuses the
   sign-in, the command still runs, with Azure's reason on stderr, and that
-  token is not tried again. Its sign-in state is in `AZURE_CONFIG_DIR`, under
-  the chat's run-credential directory in `/tmp`, outside the workspace (never
-  in archives or snapshots), and goes with the credentials, or when the
-  workspace's Azure identity is removed. A command that sets its own
-  `AZURE_CONFIG_DIR`, or a person's own `az login` as another identity or
-  `az logout`, keeps its own sign-in. Implementation:
+  token is tried again after a minute; a subscription the identity cannot use
+  leaves the CLI signed out, never on another subscription. Azure DevOps
+  (`az repos`, `az pipelines` and the like) and local commands (`az
+  extension`, `az bicep`, `az config`) skip the sign-in. Its sign-in state is
+  in `AZURE_CONFIG_DIR`, under the chat's run-credential directory in `/tmp`,
+  outside the workspace (not in workspace archives or directory snapshots;
+  see [platform credential files](#platform-credential-files-in-sandboxes) for full-filesystem snapshots), and
+  goes with the credentials, or when the workspace's Azure identity is
+  removed. The secret-free wrapper sits beside it, or under
+  `$HOME/.opengeni/run-credential-bin/` on a box that mounts `/tmp` noexec. A
+  command that sets its own `AZURE_CONFIG_DIR`, or a person's own `az login`
+  as another identity or `az logout`, keeps its own sign-in. Implementation:
   `packages/runtime/src/sandbox/azure-cli-sign-in.ts`.
 - **GCP**: `GOOGLE_APPLICATION_CREDENTIALS` and
   `CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE` name a workload identity federation
@@ -644,7 +651,8 @@ cleaned. Limits that remain:
 - Modal's opt-in `snapshot_filesystem` persistence
   (`OPENGENI_MODAL_WORKSPACE_PERSISTENCE`) saves the whole machine, `/tmp`
   included, and a session already saved in that mode can keep it across
-  restores. The default `snapshot_directory` and `tar` modes save
+  restores. That includes run credentials and the Azure CLI's sign-in taken
+  while a turn runs (short-lived tokens, which expire within the hour). The default `snapshot_directory` and `tar` modes save
   only the workspace.
 - A personal GitHub broker pass is still staged for a moment in
   `/workspace/.opengeni/git-broker-seeds/` (the sandbox file editor writes only

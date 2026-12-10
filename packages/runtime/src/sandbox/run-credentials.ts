@@ -17,7 +17,9 @@ import {
   AZURE_CLI_FEDERATED_TOKEN_VARIABLE,
   azureCliConfigDirectory,
   azureCliSignInWrapper,
+  AZURE_CLI_WRAPPER_PROBE,
   runCredentialCommandDirectory,
+  runCredentialHomeCommandDirectory,
 } from "./azure-cli-sign-in";
 
 const MAX_ENVIRONMENT_ENTRIES = 256;
@@ -680,6 +682,7 @@ async function materializeRunCredentialsUnscoped(
     AZURE_CLI_FEDERATED_TOKEN_VARIABLE,
   );
   const commandDirectory = runCredentialCommandDirectory(root);
+  const homeCommandDirectory = runCredentialHomeCommandDirectory(options.sessionId);
   if (azureCliSignIn) {
     if (
       !Object.prototype.hasOwnProperty.call(material.environment, "AZURE_CONFIG_DIR") &&
@@ -687,8 +690,12 @@ async function materializeRunCredentialsUnscoped(
     ) {
       environmentLines.push(`export AZURE_CONFIG_DIR=${shellQuote(azureCliConfigDirectory(root))}`);
     }
+    // The wrapper sits in whichever of the two directories the box can
+    // execute from (see below).
     environmentLines.push(
-      `case ":$PATH:" in *${shellQuote(`:${commandDirectory}:`)}*) ;; *) PATH=${shellQuote(commandDirectory)}:"$PATH" ;; esac`,
+      `if [ -f ${shellQuote(`${commandDirectory}/az`)} ]; then _opengeni_az_bin=${shellQuote(commandDirectory)}; else _opengeni_az_bin=${homeCommandDirectory}; fi`,
+      'case ":$PATH:" in *":$_opengeni_az_bin:"*) ;; *) PATH="$_opengeni_az_bin:$PATH" ;; esac',
+      "unset _opengeni_az_bin",
     );
   }
   steps.push(
@@ -706,7 +713,18 @@ async function materializeRunCredentialsUnscoped(
       ...credentialFileWriteSteps(commandDirectory, wrapperName, azureCliSignInWrapper(root)),
       [
         `chmod -- 0700 ${shellQuote(`${commandDirectory}/${wrapperName}`)}`,
-        `mv -f -- ${shellQuote(`${commandDirectory}/${wrapperName}`)} ${shellQuote(`${commandDirectory}/az`)}`,
+        // A box may mount /tmp noexec: then the secret-free wrapper goes
+        // under HOME, like the box's other CLI wrappers.
+        `if ${shellQuote(`${commandDirectory}/${wrapperName}`)} ${AZURE_CLI_WRAPPER_PROBE} 2>/dev/null; then`,
+        `  mv -f -- ${shellQuote(`${commandDirectory}/${wrapperName}`)} ${shellQuote(`${commandDirectory}/az`)}`,
+        `  rm -rf -- ${homeCommandDirectory}`,
+        "else",
+        `  mkdir -p -- ${homeCommandDirectory}`,
+        `  chmod -- 0700 ${homeCommandDirectory}`,
+        `  mv -f -- ${shellQuote(`${commandDirectory}/${wrapperName}`)} ${homeCommandDirectory}/${wrapperName}`,
+        `  mv -f -- ${homeCommandDirectory}/${wrapperName} ${homeCommandDirectory}/az`,
+        `  rm -f -- ${shellQuote(`${commandDirectory}/az`)}`,
+        "fi",
       ].join("\n"),
     );
   }
@@ -767,7 +785,7 @@ async function materializeRunCredentialsUnscoped(
       // credentials no longer carry that identity or replace every earlier one.
       ...(!azureCliSignIn || options.prunePreviousGenerations === true
         ? [
-            `rm -rf -- ${shellQuote(azureCliConfigDirectory(root))}${azureCliSignIn ? "" : ` ${shellQuote(commandDirectory)}`}`,
+            `rm -rf -- ${shellQuote(azureCliConfigDirectory(root))}${azureCliSignIn ? "" : ` ${shellQuote(commandDirectory)} ${homeCommandDirectory}`}`,
           ]
         : []),
       ...pointerLockReleaseCommands(),
@@ -788,7 +806,7 @@ export async function clearRunCredentials(
       `if [ -d ${shellQuote(root)} ]; then`,
       ...pointerLockAcquireCommands(root).map((line) => `  ${line}`),
       `  rm -f -- ${shellQuote(`${root}/current`)} ${shellQuote(`${root}/.next`)} ${shellQuote(`${root}/live`)} ${shellQuote(`${root}/.live-next`)}`,
-      `  rm -rf -- ${shellQuote(`${root}/versions`)} ${shellQuote(runCredentialCommandDirectory(root))} ${shellQuote(azureCliConfigDirectory(root))}`,
+      `  rm -rf -- ${shellQuote(`${root}/versions`)} ${shellQuote(runCredentialCommandDirectory(root))} ${shellQuote(azureCliConfigDirectory(root))} ${runCredentialHomeCommandDirectory(sessionId)}`,
       ...pointerLockReleaseCommands().map((line) => `  ${line}`),
       "fi",
     ].join("\n"),

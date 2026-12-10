@@ -15,7 +15,9 @@
  * another identity, or `az logout`, turns automatic sign-in off until the
  * credentials are cleared. A sign-in that fails never blocks the command:
  * `az` still runs (commands such as `az repos` do not need it), with the
- * reason on stderr, and the same token is not tried again.
+ * reason on stderr, and the same token is tried again after a minute. A
+ * subscription the identity cannot use leaves the CLI signed out rather than
+ * on another subscription.
  */
 
 function shellQuote(value: string): string {
@@ -32,14 +34,30 @@ export function runCredentialCommandDirectory(root: string): string {
   return `${root}/bin`;
 }
 
+/**
+ * Where the `az` wrapper goes when the box mounts /tmp noexec: under HOME,
+ * beside the box's other secret-free CLI wrappers. Shell-expanded, so it is
+ * never quoted.
+ */
+export function runCredentialHomeCommandDirectory(sessionId: string): string {
+  return `"\${HOME:-/workspace}"/.opengeni/run-credential-bin/${sessionId}`;
+}
+
+/** Makes the wrapper exit at once, to check the box can execute it. */
+export const AZURE_CLI_WRAPPER_PROBE = "--opengeni-wrapper-probe";
+
 /** The `az` wrapper. Holds no credential: it reads them from the environment. */
 export function azureCliSignInWrapper(root: string): string {
   return [
     "#!/bin/sh",
     "# Opengeni: signs the Azure CLI in with the workspace's federated token.",
+    `[ "\${1:-}" != ${AZURE_CLI_WRAPPER_PROBE} ] || exit 0`,
     "set -u",
     `opengeni_az_config=${shellQuote(azureCliConfigDirectory(root))}`,
-    `opengeni_az_bin=${shellQuote(runCredentialCommandDirectory(root))}`,
+    // Wherever this copy runs from (under /tmp, or under HOME on a box that
+    // mounts /tmp noexec).
+    'opengeni_az_bin="$(dirname -- "$0")"',
+    'opengeni_az_bin_real="$(cd "$opengeni_az_bin" && pwd -P)"',
     // The next az runs without this directory on PATH: another wrapper that
     // runs "the next az on PATH" (the box's Git CLI wrapper) must not find
     // this one again.
@@ -48,7 +66,8 @@ export function azureCliSignInWrapper(root: string): string {
     'opengeni_az_ifs="$IFS"',
     "IFS=:",
     "for opengeni_az_dir in $PATH; do",
-    '  [ "$opengeni_az_dir" != "$opengeni_az_bin" ] || continue',
+    '  [ "$opengeni_az_dir" != "$opengeni_az_bin" ] && [ "$opengeni_az_dir" != "$opengeni_az_bin_real" ] || continue',
+    '  [ "$(cd "${opengeni_az_dir:-.}" 2>/dev/null && pwd -P)" != "$opengeni_az_bin_real" ] || continue',
     '  opengeni_az_path="${opengeni_az_path:+$opengeni_az_path:}$opengeni_az_dir"',
     '  [ -z "$opengeni_az_real" ] || continue',
     '  if [ -x "${opengeni_az_dir:-.}/az" ] && [ ! -d "${opengeni_az_dir:-.}/az" ]; then opengeni_az_real="${opengeni_az_dir:-.}/az"; fi',
@@ -83,14 +102,27 @@ export function azureCliSignInWrapper(root: string): string {
     '  printf \'%s\\n\' "$1" "$2" >&2',
     "}",
     "",
-    // flock where the box has it, otherwise a lock directory.
+    // Each step of the optional sign-in is bounded, so a stalled sign-in
+    // cannot use up the command's own time.
+    "opengeni_az_bounded() {",
+    "  opengeni_az_limit=$1",
+    "  shift",
+    "  if command -v timeout >/dev/null 2>&1; then",
+    '    timeout "$opengeni_az_limit" "$@"',
+    "  else",
+    '    "$@"',
+    "  fi",
+    "}",
+    "",
+    // flock where the box has it, otherwise a lock directory. Automatic and
+    // manual sign-ins take it alike, so neither overwrites the other.
     "opengeni_az_lock() {",
     "  if command -v flock >/dev/null 2>&1; then",
     '    exec 9>"$opengeni_az_config/.opengeni-sign-in.lock"',
-    "    flock -w 120 9 && return 0",
+    "    flock -w 60 9 && return 0",
     "  else",
     '    opengeni_az_lock_dir="$opengeni_az_config/.opengeni-sign-in.lockdir"',
-    "    opengeni_az_deadline=$(($(date +%s) + 120))",
+    "    opengeni_az_deadline=$(($(date +%s) + 60))",
     "    while :; do",
     '      if mkdir "$opengeni_az_lock_dir" 2>/dev/null; then',
     "        trap 'rmdir \"$opengeni_az_lock_dir\" 2>/dev/null || :' EXIT",
@@ -105,7 +137,7 @@ export function azureCliSignInWrapper(root: string): string {
     "      sleep 1",
     "    done",
     "  fi",
-    "  printf '%s\\n' 'Opengeni did not sign the Azure CLI in: another az command has been signing in for two minutes.' >&2",
+    "  printf '%s\\n' 'Opengeni did not sign the Azure CLI in: another az command has been signing in for a minute.' >&2",
     "  return 1",
     "}",
     "",
@@ -116,7 +148,9 @@ export function azureCliSignInWrapper(root: string): string {
     "  ! opengeni_az_current || return 0",
     "  ! opengeni_az_failed || return 0",
     "  opengeni_az_lock || return 0",
-    // Another command may have signed in while this one waited.
+    // Another command may have signed in, or someone signed in by hand,
+    // while this one waited.
+    '  [ ! -e "$opengeni_az_config/.opengeni-manual-sign-in" ] || return 0',
     "  ! opengeni_az_current || return 0",
     "  ! opengeni_az_failed || return 0",
     // Another identity's sign-in (the workspace's identity changed) goes first.
@@ -125,13 +159,16 @@ export function azureCliSignInWrapper(root: string): string {
     '    "$opengeni_az_real" account clear --only-show-errors >/dev/null 2>&1 || :',
     "  fi",
     // The token is read from the file (@path), so it is never in argv.
-    '  if ! opengeni_az_output="$("$opengeni_az_real" login --service-principal --username "$AZURE_CLIENT_ID" --tenant "$AZURE_TENANT_ID" --federated-token "@$AZURE_FEDERATED_TOKEN_FILE" --allow-no-subscriptions --output none --only-show-errors 2>&1)"; then',
+    '  if ! opengeni_az_output="$(opengeni_az_bounded 60 "$opengeni_az_real" login --service-principal --username "$AZURE_CLIENT_ID" --tenant "$AZURE_TENANT_ID" --federated-token "@$AZURE_FEDERATED_TOKEN_FILE" --allow-no-subscriptions --output none --only-show-errors 2>&1)"; then',
     "    opengeni_az_fail 'Opengeni could not sign the Azure CLI in with the workspace identity:' \"$opengeni_az_output\"",
     "    return 0",
     "  fi",
     '  printf \'%s\\n\' "$opengeni_az_identity" > "$opengeni_az_config/.opengeni-identity"',
-    '  if [ -n "${AZURE_SUBSCRIPTION_ID:-}" ] && ! opengeni_az_output="$("$opengeni_az_real" account set --subscription "$AZURE_SUBSCRIPTION_ID" --only-show-errors 2>&1)"; then',
-    '    opengeni_az_fail "The workspace identity signed in, but it cannot use subscription $AZURE_SUBSCRIPTION_ID:" "$opengeni_az_output"',
+    '  if [ -n "${AZURE_SUBSCRIPTION_ID:-}" ] && ! opengeni_az_output="$(opengeni_az_bounded 30 "$opengeni_az_real" account set --subscription "$AZURE_SUBSCRIPTION_ID" --only-show-errors 2>&1)"; then',
+    // Never leave another subscription active in its place: sign out, so a
+    // command that needs one fails instead of acting on the wrong one.
+    '    "$opengeni_az_real" account clear --only-show-errors >/dev/null 2>&1 || :',
+    '    opengeni_az_fail "The workspace identity signed in, but it cannot use subscription $AZURE_SUBSCRIPTION_ID, so the Azure CLI stays signed out:" "$opengeni_az_output"',
     "    return 0",
     "  fi",
     '  printf \'%s\\n\' "$opengeni_az_stamp" > "$opengeni_az_config/.opengeni-sign-in.$$"',
@@ -149,8 +186,12 @@ export function azureCliSignInWrapper(root: string): string {
     "  done",
     '  case "${1:-}" in',
     "    ''|version|--version|help) ;;",
+    // Commands that never use the Azure sign-in: Azure DevOps (its own
+    // token), extensions, Bicep, local configuration.
+    "    repos|devops|pipelines|boards|artifacts|extension|bicep|config|cloud|upgrade|find|init|interactive) ;;",
     "    login|logout)",
     '      [ -z "$opengeni_az_help" ] || exec "$opengeni_az_real" "$@"',
+    "      opengeni_az_lock || :",
     '      "$opengeni_az_real" "$@"',
     "      opengeni_az_status=$?",
     '      if [ "$opengeni_az_status" -eq 0 ]; then',

@@ -7,7 +7,7 @@ import type { WorkspaceModelCatalogModel, ReasoningEffort, LatencyMode } from "@
 import type { OpenGeniBrowserClient } from "@opengeni/sdk/browser";
 import { directModelConnectionSpec, type CreateConnectionRequest } from "@opengeni/contracts";
 import { ChevronsUpDownIcon } from "lucide-react";
-import { useLayoutEffect, useState } from "react";
+import { lazy, Suspense, useLayoutEffect, useState } from "react";
 
 import { Button } from "@opengeni/react/ui/button";
 import { CreditRequiredPromptView } from "@opengeni/react/app/components/credit-required-prompt";
@@ -19,11 +19,16 @@ import { OrganizationSwitcherLine } from "@/components/rail/switcher-block";
 import { SetupAccountRoute } from "@/routes/setup-account";
 import { SignInMethodsPreview } from "@/dev/sign-in-methods-preview";
 import { EntraSsoPreview } from "@/dev/entra-sso-preview";
-import { CloudIdentitiesPreview } from "@/dev/cloud-identities-preview";
 import { OrganizationCreditBalance } from "@/components/organization-credit-balance";
 import { CouponRedeem } from "@opengeni/react/app/components/credits/coupon-redeem";
 import type { BillingCheckoutStatus } from "@opengeni/sdk";
 import { CreditsCelebrationDialog } from "@opengeni/react/app/components/credits/checkout-credits-celebration";
+
+// Loaded only when opened, so the settings page stays out of other previews'
+// chunks.
+const CloudIdentitiesPreview = lazy(async () => ({
+  default: (await import("@/dev/cloud-identities-preview")).CloudIdentitiesPreview,
+}));
 
 // Local-only fixtures. No provider credentials or real payments are used.
 let previewModel: Record<string, unknown> | null = null;
@@ -602,7 +607,13 @@ function OnboardingPreviewView() {
     return <SignInMethodsPreview />;
   const view = new URLSearchParams(window.location.search).get("view");
   if (view === "entra-sso") return <EntraSsoPreview />;
-  if (view === "cloud-identities") return <CloudIdentitiesPreview />;
+  if (view === "cloud-identities") {
+    return (
+      <Suspense fallback={null}>
+        <CloudIdentitiesPreview />
+      </Suspense>
+    );
+  }
   if (view === "additional-organization") {
     return <AdditionalOrganizationPreview />;
   }

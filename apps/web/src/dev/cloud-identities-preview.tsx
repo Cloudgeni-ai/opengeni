@@ -2,7 +2,6 @@ import { useMemo, useState } from "react";
 import { Toaster } from "sonner";
 
 import { CloudIdentitiesSettings } from "@/components/settings/cloud-identities-page";
-import { WORKSPACE_SETTINGS_COPY } from "@/components/settings/settings-rail";
 import type { CloudIdentityCloud } from "@/lib/cloud-identities-route";
 
 /**
@@ -64,17 +63,15 @@ export function CloudIdentitiesPreview() {
       },
     };
   }, [issuer, params, workspaceId]);
-  const copy = WORKSPACE_SETTINGS_COPY.cloud;
   return (
     <div className="mx-auto w-full max-w-[960px] px-8 py-8 max-sm:px-4">
       {cloud ? null : (
         <header className="mb-6">
-          <h1 className="m-0 text-xl leading-7 font-semibold text-fg">{copy.title}</h1>
+          {/* The settings shell's header, as Settings > Cloud identities shows it. */}
+          <h1 className="m-0 text-xl leading-7 font-semibold text-fg">Cloud identities</h1>
           <p className="m-0 mt-1 text-sm text-fg-muted">
-            {copy.description?.({
-              workspace: "Platform",
-              organization: "Acme",
-            })}
+            Agents in Platform work in your AWS, Azure and Google Cloud accounts as these
+            identities, with no keys stored.
           </p>
         </header>
       )}

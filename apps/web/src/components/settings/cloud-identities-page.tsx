@@ -161,22 +161,23 @@ function cloudApi(client: CloudIdentitiesClient, workspaceId: string) {
   return {
     read: () => getWorkspaceCloudIdentities(client, workspaceId),
     /**
-     * Saving keeps a paused identity paused unless `enabled` says otherwise.
-     * An AWS role moves to the workspace's token unless `federation` keeps it.
+     * Saves the form's fields. Whether the identity is paused, and an AWS
+     * role's credential lifetime, are left out, so the server keeps what it
+     * has. `resume` turns a paused identity on, keeping how an AWS role signs in.
      */
     save: (
       cloud: WorkspaceCloud,
       values: Record<string, string>,
-      enabled: boolean,
-      federation: "external_id" | "web_identity" = "web_identity",
+      resume?: { federation: "external_id" | "web_identity" | undefined },
     ) => {
       const optional = (key: string) => values[key]?.trim() || null;
+      const enabled = resume ? { enabled: true } : {};
       if (cloud === "aws") {
         return putWorkspaceCloudIdentity(client, workspaceId, "aws", {
           roleArn: values.roleArn ?? "",
           region: optional("region"),
-          federation,
-          enabled,
+          federation: resume?.federation ?? "web_identity",
+          ...enabled,
         });
       }
       if (cloud === "azure") {
@@ -184,14 +185,14 @@ function cloudApi(client: CloudIdentitiesClient, workspaceId: string) {
           tenantId: values.tenantId ?? "",
           clientId: values.clientId ?? "",
           subscriptionId: optional("subscriptionId"),
-          enabled,
+          ...enabled,
         });
       }
       return putWorkspaceCloudIdentity(client, workspaceId, "gcp", {
         workloadIdentityProvider: values.workloadIdentityProvider ?? "",
         serviceAccountEmail: optional("serviceAccountEmail"),
         projectId: optional("projectId"),
-        enabled,
+        ...enabled,
       });
     },
     remove: (cloud: WorkspaceCloud) => deleteWorkspaceCloudIdentity(client, workspaceId, cloud),
@@ -383,7 +384,7 @@ function CloudIdentityForm({
     setResult(null);
     if (changed) {
       try {
-        const next = await api.save(cloud, values, !paused);
+        const next = await api.save(cloud, values);
         onSaved(next);
         setValues(savedValues(next, cloud));
       } catch (error) {
@@ -407,7 +408,7 @@ function CloudIdentityForm({
   const resume = async () => {
     try {
       // Resuming changes nothing else, including how an AWS role signs in.
-      onSaved(await api.save(cloud, initial, true, identities.aws?.federation));
+      onSaved(await api.save(cloud, initial, { federation: identities.aws?.federation }));
       toast(`${spec.name} identity resumed`);
     } catch (error) {
       toast.error(userErrorText(error, "Couldn't resume it. Try again."));
@@ -496,7 +497,7 @@ function CloudIdentityForm({
         title={`Remove the ${spec.name} identity?`}
         consequences={[
           `New agent commands in this workspace get no ${spec.name} credentials.`,
-          "Credentials already given out stay valid until they expire, at most an hour.",
+          "Credentials already given out are not revoked. They stay valid until they expire.",
         ]}
         confirmLabel="Remove"
         pendingLabel="Removing…"

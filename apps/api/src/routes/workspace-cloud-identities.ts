@@ -270,8 +270,10 @@ export function registerWorkspaceCloudIdentityRoutes(
         roleArn: request.roleArn,
         externalId: newAwsExternalId(),
         region: request.region ?? null,
-        durationSeconds: request.durationSeconds ?? null,
-        enabled: request.enabled ?? true,
+        // Omitted keeps what is saved, in the same write: a form opened
+        // before someone paused the identity does not resume it.
+        durationSeconds: request.durationSeconds,
+        enabled: request.enabled,
         federation,
         // An omitted federation keeps the mode read above, only if it holds.
         ...(request.federation ? {} : { onlyIfFederation: federation }),
@@ -299,7 +301,7 @@ export function registerWorkspaceCloudIdentityRoutes(
         settings: Object.fromEntries(
           Object.entries(settings).map(([name, value]) => [name, value ?? null]),
         ),
-        enabled: enabled ?? true,
+        enabled,
         createdBySubjectId: grant.subjectId,
       });
     }

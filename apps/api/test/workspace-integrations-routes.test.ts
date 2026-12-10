@@ -402,6 +402,36 @@ describe("workspace integration routes", () => {
         .roleArn,
     ).toBe(roleArn);
 
+    // A save that leaves out `enabled` (or an AWS role's lifetime) keeps what
+    // is saved: a form opened before someone paused it does not resume it.
+    await call("PUT", "/cloud-identities/azure", { tenantId, clientId: CLIENT_ID, enabled: false });
+    const edited = (await (
+      await call("PUT", "/cloud-identities/azure", {
+        tenantId,
+        clientId: CLIENT_ID,
+        subscriptionId: "22222222-2222-4222-8222-222222222222",
+      })
+    ).json()) as Record<string, any>;
+    expect(edited.azure).toMatchObject({ enabled: false });
+    await call("PUT", "/cloud-identities/aws", {
+      roleArn,
+      federation: "web_identity",
+      durationSeconds: 7200,
+      enabled: false,
+    });
+    const awsEdited = (await (
+      await call("PUT", "/cloud-identities/aws", {
+        roleArn,
+        region: "eu-north-1",
+        federation: "web_identity",
+      })
+    ).json()) as Record<string, any>;
+    expect(awsEdited.aws).toMatchObject({ durationSeconds: 7200, enabled: false });
+    const resumed = (await (
+      await call("PUT", "/cloud-identities/azure", { tenantId, clientId: CLIENT_ID, enabled: true })
+    ).json()) as Record<string, any>;
+    expect(resumed.azure).toMatchObject({ enabled: true });
+
     // Values that would change a URL or are not identifiers are refused.
     for (const [cloud, body] of [
       ["azure", { tenantId: "evil.example/../x", clientId: CLIENT_ID }],

@@ -63,7 +63,8 @@ export async function upsertWorkspaceCloudIdentity(
   input: WorkspaceIntegrationScope & {
     cloud: WorkspaceCloudIdentityCloud;
     settings: Record<string, unknown>;
-    enabled: boolean;
+    /** Omitted keeps the row's state (enabled for a new row), in the same write. */
+    enabled?: boolean | undefined;
     createdBySubjectId: string | null;
   },
 ): Promise<WorkspaceCloudIdentityRow> {
@@ -75,12 +76,16 @@ export async function upsertWorkspaceCloudIdentity(
         workspaceId: input.workspaceId,
         cloud: input.cloud,
         settings: input.settings,
-        enabled: input.enabled,
+        enabled: input.enabled ?? true,
         createdBySubjectId: input.createdBySubjectId,
       })
       .onConflictDoUpdate({
         target: [workspaceCloudIdentities.workspaceId, workspaceCloudIdentities.cloud],
-        set: { settings: input.settings, enabled: input.enabled, updatedAt: sql`now()` },
+        set: {
+          settings: input.settings,
+          ...(input.enabled !== undefined ? { enabled: input.enabled } : {}),
+          updatedAt: sql`now()`,
+        },
       })
       .returning();
     return row!;

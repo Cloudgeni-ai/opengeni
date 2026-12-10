@@ -704,6 +704,11 @@ linuxDescribe("run credential sandbox lifecycle — real local box", () => {
     );
 
     // Signed in once: later commands reuse it.
+    // Azure DevOps and local commands never wait for a sign-in.
+    await renew(azure("token-devops"));
+    expect((await az("repos list")).exitCode).toBe(0);
+    expect(await signIns()).toHaveLength(1);
+    await renew(azure("token-one"));
     expect((await az("account show")).stdout).toBe("signed-in:token-one");
     expect((await az("version")).exitCode).toBe(0);
     expect(await signIns()).toHaveLength(1);
@@ -742,6 +747,8 @@ linuxDescribe("run credential sandbox lifecycle — real local box", () => {
     const noSubscription = await az("group list");
     expect(noSubscription.exitCode).toBe(0);
     expect(noSubscription.stderr).toContain("cannot use subscription missing");
+    // Signed out, never left on another subscription.
+    expect((await az("account show")).stdout).toBe("signed-in:");
     expect(await signIns()).toHaveLength(6);
 
     // An agent's own sign-in as the workspace identity keeps it on, and
@@ -816,6 +823,38 @@ linuxDescribe("run credential sandbox lifecycle — real local box", () => {
     await clearRunCredentials(session as never, sessionId);
     await session.exec({ cmd: `rm -rf ${fakeDirectory}` });
   });
+
+  // Needs root to mount; CI runners without it skip.
+  test.skipIf(process.getuid?.() !== 0)(
+    "on a box that mounts /tmp noexec, the az wrapper runs from HOME",
+    async () => {
+      const session = await makeBox();
+      const sessionId = crypto.randomUUID();
+      const root = runCredentialRoot(sessionId);
+      const { fakeDirectory, azure, az, signIns } = await installFakeAz(session, sessionId);
+      const mounted = await session.exec({
+        cmd: `mkdir -p ${root} && mount -t tmpfs -o noexec,mode=0700 tmpfs ${root}`,
+      });
+      if (mounted.exitCode !== 0) return;
+      try {
+        const options = { sessionId, attemptId: crypto.randomUUID(), executionGeneration: 1 };
+        await materializeRunCredentials(session as never, azure("token-one"), options);
+        expect((await az("account show")).stdout).toBe("signed-in:token-one");
+        expect(await signIns()).toHaveLength(1);
+        const home = await session.exec({
+          cmd: `test -x "\${HOME:-/workspace}/.opengeni/run-credential-bin/${sessionId}/az"; echo $?; test -e ${root}/bin/az; echo $?`,
+        });
+        expect(home.stdout.trim().split("\n")).toEqual(["0", "1"]);
+        await clearRunCredentials(session as never, sessionId);
+        const cleared = await session.exec({
+          cmd: `test -e "\${HOME:-/workspace}/.opengeni/run-credential-bin/${sessionId}"; echo $?`,
+        });
+        expect(cleared.stdout.trim()).toBe("1");
+      } finally {
+        await session.exec({ cmd: `umount ${root}; rm -rf ${root} ${fakeDirectory}` });
+      }
+    },
+  );
 
   test("material without an Azure federated token leaves az and PATH alone", async () => {
     const session = await makeBox();

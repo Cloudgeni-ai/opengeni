@@ -43,7 +43,7 @@ const client = {
     if (denied) throw apiError(403, "Workspace admin required");
     if (method === "GET") return current;
     if (method === "PUT" && path.endsWith("/cloud-identities/aws")) {
-      const request = body as { roleArn: string; region: string | null };
+      const request = body as { roleArn: string; region: string | null; enabled?: boolean };
       current = identities({
         aws: {
           workspaceId,
@@ -74,7 +74,8 @@ const client = {
           tenantId: request.tenantId.trim(),
           clientId: request.clientId.trim(),
           subscriptionId: request.subscriptionId,
-          enabled: request.enabled ?? true,
+          // Omitted keeps what the server has.
+          enabled: request.enabled ?? (current.azure as { enabled: boolean }).enabled,
         },
       });
       return current;
@@ -204,14 +205,13 @@ describe("Settings > Cloud identities", () => {
       roleArn: "arn:aws:iam::004896737221:role/opengeni-agent ",
       region: null,
       federation: "web_identity",
-      enabled: true,
     });
     expect(view.textContent).toContain("Verified");
     // Saved and unchanged: the one action verifies again.
     expect(submitButton(view).textContent).toBe("Verify");
   });
 
-  test("a paused identity says so, and saving it keeps it paused", async () => {
+  test("a paused identity says so, saving leaves it paused, and Resume keeps an AWS role's federation", async () => {
     current = identities({
       azure: { ...(identities().azure as Record<string, unknown>), enabled: false },
     });
@@ -229,10 +229,55 @@ describe("Settings > Cloud identities", () => {
     await act(async () => submitButton(view).click());
     await flush();
     await flush();
+    // The server keeps what it has: a save never says whether it is paused.
     const put = calls.find((call) => call.method === "PUT");
-    expect((put?.body as { enabled?: boolean } | undefined)?.enabled).toBe(false);
+    expect(put?.body).not.toHaveProperty("enabled");
     expect(view.textContent).toContain("Verified");
     expect(view.textContent).not.toContain("Agent commands get its credentials");
+  });
+
+  test("Resume turns a paused AWS role on and keeps its external ID", async () => {
+    current = identities({
+      aws: {
+        workspaceId,
+        roleArn: "arn:aws:iam::004896737221:role/opengeni-agent",
+        externalId: "external",
+        region: null,
+        durationSeconds: 7200,
+        enabled: false,
+        createdAt: timestamp,
+        updatedAt: timestamp,
+        federation: "external_id",
+        audience: "sts.amazonaws.com",
+      },
+    });
+    const view = await render(
+      <CloudIdentitiesSettings
+        client={client as never}
+        workspaceId={workspaceId}
+        cloud="aws"
+        onOpen={() => undefined}
+      />,
+    );
+    const more = view.querySelector('button[aria-label^="More actions"]') as HTMLButtonElement;
+    await act(async () => {
+      more.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, button: 0 }));
+      more.click();
+    });
+    await flush();
+    const resume = Array.from(document.querySelectorAll('[role="menuitem"]')).find(
+      (item) => item.textContent === "Resume",
+    ) as HTMLElement | undefined;
+    expect(resume).toBeDefined();
+    await act(async () => resume!.click());
+    await flush();
+    const put = calls.find((call) => call.method === "PUT");
+    expect(put?.body).toEqual({
+      roleArn: "arn:aws:iam::004896737221:role/opengeni-agent",
+      region: null,
+      federation: "external_id",
+      enabled: true,
+    });
   });
 
   test("a refused verify shows what the cloud said", async () => {

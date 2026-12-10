@@ -53,8 +53,10 @@ export async function upsertWorkspaceAwsRole(
     roleArn: string;
     externalId: string;
     region: string | null;
-    durationSeconds: number | null;
-    enabled: boolean;
+    /** Omitted keeps the row's lifetime (the default for a new row). */
+    durationSeconds?: number | null | undefined;
+    /** Omitted keeps the row's state (enabled for a new row), in the same write. */
+    enabled?: boolean | undefined;
     /** Omitted keeps the row's federation (`external_id` for a new row). */
     federation?: "external_id" | "web_identity";
     /**
@@ -74,8 +76,8 @@ export async function upsertWorkspaceAwsRole(
         roleArn: input.roleArn,
         externalId: input.externalId,
         region: input.region,
-        durationSeconds: input.durationSeconds,
-        enabled: input.enabled,
+        durationSeconds: input.durationSeconds ?? null,
+        enabled: input.enabled ?? true,
         ...(input.federation ? { federation: input.federation } : {}),
         createdBySubjectId: input.createdBySubjectId,
       })
@@ -84,8 +86,10 @@ export async function upsertWorkspaceAwsRole(
         set: {
           roleArn: input.roleArn,
           region: input.region,
-          durationSeconds: input.durationSeconds,
-          enabled: input.enabled,
+          ...(input.durationSeconds !== undefined
+            ? { durationSeconds: input.durationSeconds }
+            : {}),
+          ...(input.enabled !== undefined ? { enabled: input.enabled } : {}),
           ...(input.federation ? { federation: input.federation } : {}),
           updatedAt: sql`now()`,
         },
