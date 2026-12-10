@@ -137,7 +137,7 @@ export const ORGANIZATION_PROVIDER_META: Record<
       label: "Model",
       hint: "The exact OpenAI model ID to use, as in the API.",
       placeholder: "gpt-6.2-sol",
-      initialValue: "gpt-6.2-sol",
+      initialValue: "gpt-6-sol",
       validate: (value) => directModelNameProblem(value, "model ID"),
     },
     customModelsHeading: "Models",

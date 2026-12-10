@@ -58,7 +58,7 @@ export function DirectModelProviderForm({
   const [baseUrl, setBaseUrl] = useState("");
   const [api, setApi] = useState<CompatibleModelApi>("chat");
   const [name, setName] = useState("");
-  const [model, setModel] = useState(provider === "openai" ? "gpt-6.2-sol" : "");
+  const [model, setModel] = useState(provider === "openai" ? "gpt-6-sol" : "");
   const [busy, setBusy] = useState(false);
   const [showModel, setShowModel] = useState(false);
   const [errors, setErrors] = useState<Record<string, string>>({});
