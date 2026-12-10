@@ -15,6 +15,7 @@ import { CopyButton } from "../components/copy-button";
 import { cn } from "../lib/cn";
 import { MOTION_INSPECT_SCALE } from "../lib/motion-inspect";
 import { useForcedDefaultOpen } from "./disclosure-context";
+import { useTimelineStopping } from "./stopping";
 import { useTimelineSearchReveal } from "../components/timeline-search";
 import { useEntranceAnimation } from "./entrance";
 import { useFoldMemory, type FoldRestingState } from "./fold-memory";
@@ -413,7 +414,15 @@ export function TurnSummary({
   // Nested chips stay force-open for this window (stable height).
   const settleChrome = settling || settlePhase || nestSuppressLatch;
 
-  const statusLine = status ? turnSummaryStatusLine(t, status) : null;
+  const stopping = useTimelineStopping();
+  const statusLine = status
+    ? turnSummaryStatusLine(
+        t,
+        stopping && status.kind === "working" && status.label === undefined
+          ? { ...status, label: t("timeline.turnSummary.stopping") }
+          : status,
+      )
+    : null;
   // A separator only joins words; a failure or interruption that opens the
   // row reads on its own, without a stray leading dot.
   const outcomeFollowsText = Boolean(

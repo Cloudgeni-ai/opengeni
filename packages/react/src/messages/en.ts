@@ -6829,6 +6829,7 @@ export const englishMessages = {
   "timeline.turnSummary.interruptedAlone": "Interrupted",
   "timeline.turnSummary.stopped": "· stopped",
   "timeline.turnSummary.stoppedAlone": "Stopped",
+  "timeline.turnSummary.stopping": "Stopping",
   "timeline.turnSummary.failed": "Failed",
   "timeline.turnSummary.paused": "Paused",
   "timeline.turnSummary.preparation": "Preparation",
