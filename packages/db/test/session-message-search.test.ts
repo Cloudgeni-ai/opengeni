@@ -1687,6 +1687,7 @@ test("tampered recency cursors are rejected as invalid cursors", async () => {
   for (const tampered of [
     { ...cursor, position: { ...cursor.position, key: "2026-99-01T00:00:00.000000Z" } },
     { ...cursor, position: { ...cursor.position, key: "2026-02-30T00:00:00.000000Z" } },
+    { ...cursor, position: { ...cursor.position, key: "0000-06-01T00:00:00.000000Z" } },
     { ...cursor, since: "9:3:" },
     { ...cursor, since: null },
     { ...cursor, window: "0" },

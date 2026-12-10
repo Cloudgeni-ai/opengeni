@@ -91,10 +91,15 @@ const RecentCursor = z
   .strict();
 type RecentCursor = z.infer<typeof RecentCursor>;
 
-/** A cursor key is a real UTC time (JavaScript keeps milliseconds). */
+/** A cursor key is a real UTC time (JavaScript keeps milliseconds) that
+ * PostgreSQL's timestamptz holds: it has no year 0000. */
 function validKey(key: string): boolean {
   const millis = Date.parse(`${key.slice(0, 23)}Z`);
-  return Number.isFinite(millis) && new Date(millis).toISOString() === `${key.slice(0, 23)}Z`;
+  return (
+    key >= "0001" &&
+    Number.isFinite(millis) &&
+    new Date(millis).toISOString() === `${key.slice(0, 23)}Z`
+  );
 }
 
 /** `xmin:xmax:xip,…` as PostgreSQL's pg_snapshot text accepts it. */
