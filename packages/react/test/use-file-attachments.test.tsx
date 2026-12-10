@@ -24,6 +24,7 @@ import { createRoot } from "react-dom/client";
 import { storedFileAttachment } from "../src/components/attachment-chips";
 import { useDraftAttachments } from "../src/app/components/Composer";
 import { newChatVisibilityFromDraft } from "../src/app/lib/session-create";
+import { useOnlyMeProjectAudience } from "../src/app/lib/only-me-project-audience";
 import { OpenGeniProvider } from "../src";
 import {
   newChatPasteUploadsGate,
@@ -973,9 +974,15 @@ describe("useFileAttachments", () => {
       const channels = useChannels({ client: client as never, workspaceId: WORKSPACE_ID });
       const project = channels.channels.find((channel) => channel.id === projectId);
       const onlyMe = project?.visibility === "private";
-      useEffect(() => {
-        if (onlyMe && visibility !== "private") setVisibility("private");
-      }, [onlyMe, visibility]);
+      // New Chat's own Only me project rule.
+      useOnlyMeProjectAudience({
+        projectOnlyMe: onlyMe,
+        capabilitiesKnown: true,
+        canCreatePrivate: true,
+        visibility,
+        setVisibility,
+        deselectProject: () => {},
+      });
       const ready = newChatPasteUploadsGate(
         { reason: "available" },
         status,

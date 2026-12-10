@@ -265,6 +265,7 @@ import { ComposerAgentChip } from "../components/agents/composer-agent-chip";
 import { agentAvatar } from "../lib/agent-avatar";
 import { useAgents } from "../lib/agents";
 import { AGENT_ONLY_ME_CHAT, useComposerAgent } from "../lib/composer-agent";
+import { useOnlyMeProjectAudience } from "../lib/only-me-project-audience";
 import { composerAgentModelStep } from "../lib/composer-agent-model";
 import { useWindowBarTitle } from "../../ui/window-bar-title";
 
@@ -816,24 +817,6 @@ function SessionsIndexRouteContent({
     (channel) => channel.id === selectedChannelId,
   );
   const selectedProjectOnlyMe = selectedProject?.visibility === "private";
-  // Also when the saved draft restores a shared audience after the project
-  // list has loaded: the chat stays Only me while it is in this project.
-  useEffect(() => {
-    if (!selectedProjectOnlyMe || !tenancyCapabilities) return;
-    if (!canCreatePrivateChat) {
-      selectProject(null, false);
-      return;
-    }
-    setDraft((current) =>
-      current.visibility === "private" ? current : { ...current, visibility: "private" },
-    );
-  }, [
-    canCreatePrivateChat,
-    draft.visibility,
-    selectProject,
-    selectedProjectOnlyMe,
-    tenancyCapabilities,
-  ]);
 
   const setDraftVisibility = useCallback(
     (visibility: "private" | "workspace") =>
@@ -842,6 +825,14 @@ function SessionsIndexRouteContent({
       ),
     [],
   );
+  useOnlyMeProjectAudience({
+    projectOnlyMe: selectedProjectOnlyMe,
+    capabilitiesKnown: tenancyCapabilities !== null,
+    canCreatePrivate: canCreatePrivateChat,
+    visibility: draft.visibility,
+    setVisibility: setDraftVisibility,
+    deselectProject: () => selectProject(null, false),
+  });
   const composerAgent = useComposerAgent({
     workspaceId,
     agentId: launchAgentId,
