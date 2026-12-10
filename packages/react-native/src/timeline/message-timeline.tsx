@@ -604,17 +604,27 @@ export function MessageTimeline(props: NativeMessageTimelineProps) {
     const { contentOffset, contentSize, layoutMeasurement } = event.nativeEvent;
     return contentSize.height - layoutMeasurement.height - contentOffset.y;
   }, []);
+  const reportNewestInView = useCallback(
+    (inView: boolean) => {
+      if (newestInView.current === inView) return;
+      newestInView.current = inView;
+      onNewestInViewChange?.(inView);
+    },
+    [onNewestInViewChange],
+  );
+  // Content that fits the screen, or a landing that leaves the offset where
+  // it was, fires no scroll: the layout itself says whether the newest is seen.
+  const layoutNewestInView = useCallback(() => {
+    if (viewportHeight.current <= 0) return;
+    reportNewestInView(contentHeight.current - viewportHeight.current - scrollY.current < 48);
+  }, [reportNewestInView]);
   const onScroll = useCallback(
     (event: NativeSyntheticEvent<NativeScrollEvent>) => {
       const distance = measure(event);
       // Mid-drag only releases follow; the drag's end decides whether to resume it.
       if (readerScrolling.current && distance >= 48) following.current = false;
       setShowJump(!empty.current && distance > 240 && (!following.current || !followTail.current));
-      const inView = distance < 48;
-      if (newestInView.current !== inView) {
-        newestInView.current = inView;
-        onNewestInViewChange?.(inView);
-      }
+      reportNewestInView(distance < 48);
       const { contentOffset, layoutMeasurement } = event.nativeEvent;
       scrollY.current = contentOffset.y;
       // The reader is approaching the oldest loaded row: fetch the window before it.
@@ -630,7 +640,7 @@ export function MessageTimeline(props: NativeMessageTimelineProps) {
       });
       setQuestionNav((current) => (current === next ? current : next));
     },
-    [measure, onNewestInViewChange, promptFrames, requestOlder, updatePinned],
+    [measure, promptFrames, reportNewestInView, requestOlder, updatePinned],
   );
   const onScrollEnd = useCallback(
     (event: NativeSyntheticEvent<NativeScrollEvent>) => {
@@ -663,11 +673,12 @@ export function MessageTimeline(props: NativeMessageTimelineProps) {
         }
       }
       followAnswer();
+      layoutNewestInView();
       // A short window can't be scrolled, so it could never reach the top: keep loading.
       if (viewportHeight.current > 0 && height < viewportHeight.current + OLDER_HISTORY_PREFETCH_PX)
         requestOlder();
     },
-    [requestOlder, followAnswer],
+    [requestOlder, followAnswer, layoutNewestInView],
   );
   const followLatestSignal = props.followLatestSignal ?? 0;
   const lastFollowLatestSignal = useRef(0);
@@ -801,6 +812,7 @@ export function MessageTimeline(props: NativeMessageTimelineProps) {
                     onLayout={(event: LayoutChangeEvent) => {
                       viewportHeight.current = event.nativeEvent.layout.height;
                       followAnswer();
+                      layoutNewestInView();
                     }}
                     scrollEventThrottle={32}
                     onContentSizeChange={onContentSizeChange}

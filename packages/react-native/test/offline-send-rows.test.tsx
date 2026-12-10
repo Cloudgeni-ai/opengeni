@@ -289,6 +289,24 @@ test("the timeline says when its newest messages leave view and come back", asyn
   }
 });
 
+test("a timeline that fits the screen says its newest messages are in view without scrolling", async () => {
+  const reports: boolean[] = [];
+  const view = await renderComponent(
+    <MessageTimeline
+      items={[userMessage("a", "first", { state: "sending" })]}
+      focusSequence={1}
+      onNewestInViewChange={(inView) => void reports.push(inView)}
+    />,
+  );
+  try {
+    await act(async () => scrollView!.onLayout({ nativeEvent: { layout: { y: 0, height: 800 } } }));
+    await act(async () => scrollView!.onContentSizeChange(390, 300));
+    expect(reports).toEqual([true]);
+  } finally {
+    await view.unmount();
+  }
+});
+
 test("a message that is sending without waiting keeps its usual time row", async () => {
   const view = await renderComponent(
     <MessageTimeline items={[userMessage("a", "first", { state: "sending" })]} />,
