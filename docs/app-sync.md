@@ -138,7 +138,9 @@ changes stops at the chain limit. The sync reads records from the answer
 (`response.status`, `response.body` as text, never cut, `logs`): usually
 one record per run with `recordsPath: "response"`, `key: "runId"` and
 `removeMissing: true`, which keeps only the latest. Code that throws, times
-out or answers 4xx or 5xx fails the sync run. A run can be retried after a
+out or answers 4xx or 5xx fails the sync run; its error names the server
+run, whose output stays where only managers who may use the code's tools
+read it. A run can be retried after a
 lost lease, so the code may run again: keep it safe to repeat. Before the
 write the target is marked with what the version that ran may reach, as the
 code's own writes are ([Stored tool data](app-server-code.md#stored-tool-data));

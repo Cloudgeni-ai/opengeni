@@ -1121,12 +1121,14 @@ test("a shared data sync runs the app's own server code on its schedule, as its 
     paging: { mode: "page", pageArgument: "page" },
   });
   expect(paged.status, JSON.stringify(paged.json)).toBe(422);
+  expect(JSON.stringify(paged.json)).toContain("leave out paging");
   for (const bad of [{ method: "POST" }, { path: "/refresh", extra: 1 }]) {
     const refused = await f.request(syncOwner, "POST", `/${f.siteId}/syncs`, {
       ...settings,
       arguments: bad,
     });
     expect(refused.status, JSON.stringify(refused.json)).toBe(422);
+    expect(JSON.stringify(refused.json)).toContain("request for the app's server code");
   }
   // Its own app's id is dropped, so an exported sync names no app.
   const created = await f.request(syncOwner, "POST", `/${f.siteId}/syncs`, {
@@ -1151,8 +1153,15 @@ test("a shared data sync runs the app's own server code on its schedule, as its 
       runId: run.id,
       ...(chainDepth ? { chainDepth } : {}),
     });
-    for (let pass = 0; pass < 5; pass += 1)
-      if ((await drainAppSyncRuns(f.deps, { limit: 50 })).claimed > 0) break;
+    // Drain until this run settles (another pass may have claimed it first).
+    for (let pass = 0; pass < 20; pass += 1) {
+      await drainAppSyncRuns(f.deps, { limit: 50 });
+      const found = (await listScheduledTaskRuns(db.db, f.scope.workspaceId, syncId)).find(
+        (item) => item.id === run.id,
+      );
+      if (found && !["queued", "dispatched", "running"].includes(found.status)) return found;
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
     return (await listScheduledTaskRuns(db.db, f.scope.workspaceId, syncId)).find(
       (item) => item.id === run.id,
     );
@@ -1243,19 +1252,41 @@ test("a shared data sync runs the app's own server code on its schedule, as its 
     where: [{ field: "runId", op: "eq", value: f.runs.at(-1)!.context.runId }],
   });
   expect(JSON.parse(latest.json.records[0].data.body)).toEqual({ long });
+  // removeMissing keeps only the latest run's answer (and the code's own records).
+  const kept = await f.request(f.owner, "POST", `/${f.siteId}/data/query`, {
+    collection: "refreshes",
+    where: [{ field: "runId", op: "exists", value: true }],
+  });
+  expect(kept.json.records.map((record: { key: string }) => record.key)).toEqual([
+    f.runs.at(-1)!.context.runId,
+  ]);
 
   // Code that fails, or answers 4xx or 5xx, fails the run, and nothing is written.
+  // The sync's status names the server run, never the code's error or body,
+  // which only managers who may use its tools read.
   for (const [answer, says] of [
-    [{ status: 500, error: "boom" }, "boom"],
+    [{ status: 500, error: "secret detail" }, "failed"],
     [{ status: 502 }, "HTTP 502"],
-    [{ status: 404, bodyBase64: Buffer.from("no route").toString("base64") }, "HTTP 404"],
+    [{ status: 404, bodyBase64: Buffer.from("secret detail").toString("base64") }, "HTTP 404"],
   ] as const) {
     f.setIsolate(async () => answer);
     const failed = await fire();
     expect(failed).toMatchObject({ status: "failed" });
     expect(failed!.error).toContain(says);
+    expect(failed!.error).toContain(f.runs.at(-1)!.context.runId);
+    expect(failed!.error).not.toContain("secret detail");
     expect(failed!.syncSummary?.written ?? 0).toBe(0);
   }
+
+  // A version published while the code ran: nothing from the old one is stored.
+  f.setIsolate(async () => {
+    expect((await f.publish(SERVER_CODE)).status).toBe(200);
+    return { bodyBase64: Buffer.from("{}").toString("base64") };
+  });
+  const replaced = await fire();
+  expect(replaced).toMatchObject({ status: "failed" });
+  expect(replaced!.error).toContain("changed during this run");
+  expect(replaced!.syncSummary?.written ?? 0).toBe(0);
 
   // A paused sync never runs the code.
   f.setIsolate(async () => ({ bodyBase64: Buffer.from("{}").toString("base64") }));

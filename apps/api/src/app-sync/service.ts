@@ -894,14 +894,11 @@ async function runServerCodeForSync(
   const { versionId = null, ...answer } = await (
     await appServer()
   ).appServerRunAnswer(deps, grant, action.siteId, request, { chainDepth: context.chainDepth });
-  if (answer.error) throw invalid(clip(`The app's server code failed: ${answer.error}`, 1000));
-  // A wrong path or a refusal fails the run instead of being stored as data.
-  if (answer.response.status >= 400)
+  // The code's error and body stay in its server runs, where only managers
+  // who may use its tools read them; the sync's status is seen more widely.
+  if (answer.error || answer.response.status >= 400)
     throw invalid(
-      clip(
-        `The app's server code answered HTTP ${answer.response.status}: ${answer.response.body.slice(0, 300)}`,
-        1000,
-      ),
+      `The app's server code failed${answer.response.status >= 400 ? ` (HTTP ${answer.response.status})` : ""}. See run ${answer.response.runId} in the app's server code runs.`,
     );
   return { value: answer, versionId };
 }
@@ -961,7 +958,9 @@ async function runForPerson(
     if (serverCode) {
       // Marked as the code's own writes are: with what the version that ran may reach.
       markTarget = async () => {
-        if (!ranVersion) return;
+        if (summary.pages === 0) return;
+        // Nothing is stored unmarked.
+        if (!ranVersion) throw invalid("Couldn't read which version of the app's server code ran.");
         const sources = await (
           await appServer()
         ).appServerSyncDataSources(deps, task, action.siteId, ranVersion);
