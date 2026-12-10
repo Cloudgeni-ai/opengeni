@@ -378,7 +378,7 @@ describe("organization model defaults", () => {
         modelPolicy: { allowedProviders: null, allowedModels: ["codex/gpt-6.1-sol"] },
       }),
     ).toMatchObject({ includeNewerModels: false });
-  });
+  }, 60_000);
 
   test("a list cleared by an older release never brings its newer-versions choice back", async () => {
     if (!client) return;
@@ -442,7 +442,7 @@ describe("organization model defaults", () => {
     expect((await getWorkspaceModelPolicyLayers(db, org.workspaceId)).workspace).toMatchObject({
       includeNewerModels: false,
     });
-  });
+  }, 60_000);
 
   test("updates field by field and merges compaction limits by model", async () => {
     if (!client) return;

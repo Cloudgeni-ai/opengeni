@@ -31199,7 +31199,7 @@ export async function getWorkspaceModelPolicyLayers(
     const organization = {
       allowedProviders: row.organizationAllowedProviders ?? null,
       allowedModels: row.organizationAllowedModels ?? null,
-      // Only a saved list carries the choice (also enforced by the 1983 trigger).
+      // Only a saved list carries the choice (also enforced by the 1985 trigger).
       includeNewerModels:
         row.organizationAllowedModels != null && row.organizationIncludeNewerModels === true,
     };
