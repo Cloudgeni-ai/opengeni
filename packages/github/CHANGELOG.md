@@ -1,5 +1,22 @@
 # @opengeni/github
 
+## 6.49.0
+
+### Patch Changes
+
+- Updated dependencies [af6bda6]
+- Updated dependencies [b628998]
+- Updated dependencies [2e865cf]
+- Updated dependencies [566b2c2]
+- Updated dependencies [f809da2]
+- Updated dependencies [9b64628]
+- Updated dependencies [290c776]
+- Updated dependencies [7b47ff1]
+- Updated dependencies [30c013a]
+  - @opengeni/config@6.49.0
+  - @opengeni/network@6.49.0
+  - @opengeni/contracts@6.49.0
+
 ## 6.48.0
 
 ### Minor Changes
