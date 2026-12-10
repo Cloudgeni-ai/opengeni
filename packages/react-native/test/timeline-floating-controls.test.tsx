@@ -3,6 +3,8 @@ import {
   act,
   createElement,
   forwardRef,
+  useContext,
+  useEffect,
   useImperativeHandle,
   type ReactNode,
   type Ref,
@@ -96,12 +98,23 @@ type ScrollProps = HostProps & {
   onScrollEndDrag(event: Scroll): void;
 };
 let scrollProps: ScrollProps;
+/** Where the timeline scrolled itself to (a revealed card field). */
+const scrolledTo: number[] = [];
+/** The scroll view's frame in the window, for the card-field reveal. */
+const scrollWindow = { top: 0, height: 580 };
+/** Keyboard listeners the timeline registered, by event. */
+const keyboardListeners = new Map<string, (event: unknown) => void>();
 const HostScrollView = forwardRef(function HostScrollView(props: ScrollProps, ref: Ref<unknown>) {
   scrollProps = props;
   useImperativeHandle(ref, () => ({
-    scrollTo: () => undefined,
+    scrollTo: (options: { y: number }) => {
+      scrolledTo.push(options.y);
+    },
     scrollToEnd: () => undefined,
-    getNativeScrollRef: () => null,
+    getNativeScrollRef: () => ({
+      measureInWindow: (callback: (x: number, y: number, w: number, h: number) => void) =>
+        callback(0, scrollWindow.top, 390, scrollWindow.height),
+    }),
   }));
   return createElement(
     "div",
@@ -159,7 +172,10 @@ mock.module("react-native", () => ({
   Keyboard: {
     isVisible: () => false,
     metrics: () => undefined,
-    addListener: () => ({ remove: () => {} }),
+    addListener: (name: string, listener: (event: unknown) => void) => {
+      keyboardListeners.set(name, listener);
+      return { remove: () => keyboardListeners.delete(name) };
+    },
     dismiss: () => {},
   },
   NativeModules: {},
@@ -220,6 +236,7 @@ mock.module("expo-file-system", () => ({ Directory: Object, File: Object, Paths:
 registerDom();
 
 const { MessageTimeline, FLOATING_LANE_PX } = await import("../src/timeline/message-timeline");
+const { InlineInputFocusContext } = await import("../src/timeline/inline-input-focus");
 
 // ---------------------------------------------------------------- layout ---
 
@@ -387,9 +404,11 @@ async function render(options: {
   offset?: number;
   /** A taller leading control, as at the largest text sizes. */
   chipHeight?: number;
+  trailing?: ReactNode;
 }) {
   promptLayout = undefined;
   laneLayout = undefined;
+  scrolledTo.length = 0;
   const View = host("view");
   const rendered = await renderComponent(
     createElement(
@@ -402,6 +421,7 @@ async function render(options: {
         floatingLeading: options.chips
           ? createElement(Chips, { height: options.chipHeight })
           : null,
+        trailing: options.trailing,
       }),
     ),
   );
@@ -517,6 +537,35 @@ describe("phone chat: floating controls", () => {
     expect(screen.lane!.height).toBeGreaterThan(FLOATING_LANE_PX);
     expect(screen.contentPadding).toBe(20 + screen.lane!.height);
     expect(screen.scroll.bottom - screen.contentPadding).toBeLessThanOrEqual(screen.lane!.top);
+  });
+
+  test("a focused card field is revealed again when the lane grows", async () => {
+    // A card field just above the 44pt lane, with the keyboard below the
+    // conversation (the room is already lifted above it).
+    const field = {
+      measureInWindow: (callback: (x: number, y: number, w: number, h: number) => void) =>
+        callback(16, 480, 300, 40),
+    };
+    function FocusedField() {
+      const focus = useContext(InlineInputFocusContext);
+      useEffect(() => focus?.focused(field), [focus]);
+      return null;
+    }
+    await render({ chips: true, reading: false, trailing: createElement(FocusedField) });
+    const wait = () => new Promise((resolve) => setTimeout(resolve, 120));
+    await act(async () => {
+      keyboardListeners.get("keyboardDidShow")?.({ endCoordinates: { screenY: 700, height: 300 } });
+      await wait();
+    });
+    // The field ends at 520, above the lane's 44pt (580 - 44 - 12 = 524).
+    expect(scrolledTo).toEqual([]);
+    // The chips grow to 72pt: the field would sit under them, so it scrolls up.
+    await act(async () => {
+      laneLayout!({ nativeEvent: { layout: { y: 0, height: 72 } } });
+    });
+    // The reveal measures once the new room is laid out.
+    await act(wait);
+    expect(scrolledTo).toEqual([520 - (580 - 72 - 12)]);
   });
 
   test("at the bottom no jump button shows; the chips stay", async () => {

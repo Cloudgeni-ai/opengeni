@@ -427,7 +427,10 @@ export function MessageTimeline(props: NativeMessageTimelineProps) {
     [sourceNodes],
   );
   if (props.annotationRevealRef) props.annotationRevealRef.current = revealSource;
+  // The keyboard frame the focused card field was last revealed above.
+  const inlineKeyboard = useRef<{ screenY: number; height: number } | null>(null);
   const revealInlineInput = useCallback((keyboard: { screenY: number; height: number }) => {
+    inlineKeyboard.current = keyboard;
     setInlineInput({ keyboard: keyboard.height });
     // Once the room for the keyboard is laid out, scroll just enough to show
     // the field above the keyboard and the composer, its label and card above it.
@@ -464,20 +467,33 @@ export function MessageTimeline(props: NativeMessageTimelineProps) {
       blurred(node) {
         if (inlineNode.current !== node) return;
         inlineNode.current = null;
+        inlineKeyboard.current = null;
         setInlineInput(null);
       },
     }),
     [revealInlineInput],
   );
   const editingInline = inlineInput !== null;
+  // The lane grew (larger chips) while a card field is up: reveal it again,
+  // so the taller chips never cover it.
+  const revealedLane = useRef(laneHeight);
+  useEffect(() => {
+    const grew = laneHeight > revealedLane.current;
+    revealedLane.current = laneHeight;
+    if (grew && inlineNode.current) {
+      // With the keyboard down, only the lane bounds it.
+      revealInlineInput(inlineKeyboard.current ?? { screenY: Number.POSITIVE_INFINITY, height: 0 });
+    }
+  }, [laneHeight, revealInlineInput]);
   useEffect(() => {
     if (!editingInline) return;
     const shown = Keyboard.addListener("keyboardDidShow", (event) =>
       revealInlineInput(event.endCoordinates),
     );
-    const hidden = Keyboard.addListener("keyboardDidHide", () =>
-      setInlineInput((current) => (current ? { keyboard: 0 } : current)),
-    );
+    const hidden = Keyboard.addListener("keyboardDidHide", () => {
+      inlineKeyboard.current = null;
+      setInlineInput((current) => (current ? { keyboard: 0 } : current));
+    });
     return () => {
       shown.remove();
       hidden.remove();
