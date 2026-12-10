@@ -48,3 +48,37 @@ test("the match is kept as found, whitespace aside", () => {
     match: "deploy now",
   });
 });
+
+test("markers are only dropped at the start of a line, never next to the match", () => {
+  for (const rest of [" - then check", " > staging first", " // risky", " 2. verify", " * then"])
+    expect(shown(`we should deploy${rest}`, 10, 16)).toEqual({
+      text: `we should deploy${rest}`,
+      match: "deploy",
+    });
+});
+
+test("list items read as separate items", () => {
+  const text = "Short note:\n- deploy on Tuesday\n- tell support";
+  const start = text.indexOf("deploy");
+  expect(shown(text, start, start + 6)).toEqual({
+    text: "Short note: deploy on Tuesday · tell support",
+    match: "deploy",
+  });
+});
+
+test("code and arithmetic keep their underscores and stars", () => {
+  const text = "deploy: edit __init__.py and 2 ** 8, **then** ship";
+  expect(shown(text, 0, 6)).toEqual({
+    text: "deploy: edit __init__.py and 2 ** 8, then ship",
+    match: "deploy",
+  });
+});
+
+test("a lead without spaces keeps its last characters", () => {
+  const text = "see https://example.com/releases/2026/deploy";
+  const start = text.indexOf("deploy");
+  expect(shown(text, start, start + 6)).toEqual({
+    text: "… m/releases/2026/deploy",
+    match: "deploy",
+  });
+});
