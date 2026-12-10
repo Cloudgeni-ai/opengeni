@@ -2,12 +2,14 @@ import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from "
 import { and, eq } from "drizzle-orm";
 import {
   addSessionSystemUpdate,
+  applySessionTurnSettlement,
   bootstrapWorkspace,
   claimSessionWorkForAttempt,
   createDb,
   createSession,
   createSessionGoal,
   getComposerDraftInTransaction,
+  getSessionHumanInputRequest,
   getSession,
   getSessionGoal,
   getSessionTurn,
@@ -165,7 +167,7 @@ async function stop(grant: Grant, sessionId: string, operationKey = crypto.rando
   );
 }
 
-async function pause(grant: Grant, sessionId: string) {
+async function pause(grant: Grant, sessionId: string, action: "pause" | "cancel" = "pause") {
   return await withWorkspaceSessionActivityRls(client.db, grant.workspaceId, (db) =>
     db.transaction((tx) =>
       mutateSessionControlInTransaction(tx as unknown as typeof db, {
@@ -174,10 +176,33 @@ async function pause(grant: Grant, sessionId: string) {
         sessionId,
         actor: { type: "human", subjectId: grant.subjectId },
         operationKey: crypto.randomUUID(),
-        action: "pause",
+        action,
       }),
     ),
   );
+}
+
+async function draftOf(grant: Grant, sessionId: string) {
+  return await withWorkspaceSubjectSessionActivityRls(
+    client.db,
+    grant.workspaceId,
+    grant.subjectId,
+    (db) =>
+      getComposerDraftInTransaction(db as never, {
+        workspaceId: grant.workspaceId,
+        sessionId,
+        subjectId: grant.subjectId,
+      }),
+  );
+}
+
+/** A second member of the same workspace. */
+async function colleague(grant: Grant): Promise<Grant> {
+  const subjectId = `colleague-${crypto.randomUUID()}`;
+  await shared.admin`
+    insert into workspace_memberships (account_id, workspace_id, subject_id, role)
+    values (${grant.accountId}, ${grant.workspaceId}, ${subjectId}, 'member')`;
+  return { ...grant, subjectId };
 }
 
 async function stopMarkers(grant: Grant, sessionId: string) {
@@ -494,5 +519,150 @@ describe("a person's Stop", () => {
         ),
     );
     expect(row?.status).toBe("idle");
+  });
+
+  test("a sub-chat cancelled mid-run keeps its running turn for its worker to settle", async () => {
+    const { grant, session: parent } = await fixture();
+    const { session: child } = await fixture(parent.id, grant);
+    const parentRun = await startRun(grant, parent.id);
+    const childRun = await startRun(grant, child.id);
+    await pause(grant, child.id, "cancel");
+
+    await stop(grant, parent.id);
+    // Stop leaves the cancelled sub-chat's turn alone: still owned by its attempt.
+    expect(await getSessionTurn(client.db, grant.workspaceId, childRun.turn.id)).toMatchObject({
+      activeAttemptId: childRun.attemptId,
+    });
+    // Its worker settles it as Cancel left it, without losing ownership.
+    await finish(grant, child.id, childRun);
+    expect((await getSessionTurn(client.db, grant.workspaceId, childRun.turn.id))?.status).toBe(
+      "cancelled",
+    );
+    expect(await getSession(client.db, grant.workspaceId, child.id)).toMatchObject({
+      status: "cancelled",
+      activeTurnId: null,
+    });
+    await finish(grant, parent.id, parentRun);
+    expect(await getSession(client.db, grant.workspaceId, parent.id)).toMatchObject({
+      status: "idle",
+    });
+  });
+
+  test("a chat held for access goes idle: Stop took the message it was holding back", async () => {
+    const { grant, session } = await fixture();
+    await claim(grant, session.id).then((run) => run.turn && finish(grant, session.id, run));
+    const blocked = await send(grant, session.id, "use my personal key");
+    await shared.admin.begin(async (tx) => {
+      await tx`set local session_replication_role = replica`;
+      await tx`update sessions set status = 'requires_action', admission_block = ${tx.json({
+        reason: "personal_resource_grant_required",
+        sqlState: null,
+        retryPolicy: "explicit_recheck",
+        blockedAt: new Date().toISOString(),
+        attemptId: crypto.randomUUID(),
+        fence: { lastSequence: 1, controlVersion: 1 },
+        previousStatus: "queued",
+      })} where id = ${session.id}`;
+    });
+
+    await stop(grant, session.id);
+    expect(await getSessionTurn(client.db, grant.workspaceId, blocked.id)).toMatchObject({
+      status: "withdrawn_for_edit",
+    });
+    expect(JSON.stringify(await draftOf(grant, session.id))).toContain("use my personal key");
+    const [row] = await shared.admin<Array<{ status: string; admission_block: unknown }>>`
+      select status, admission_block from sessions where id = ${session.id}`;
+    expect(row).toMatchObject({ status: "idle", admission_block: null });
+  });
+
+  test("someone else's waiting message goes back to their own composer", async () => {
+    const { grant, session } = await fixture();
+    const other = await colleague(grant);
+    const run = await startRun(grant, session.id);
+    const theirs = await send(other, session.id, "and check the docs folder");
+    const mine = await send(grant, session.id, "also list the tests");
+
+    const stopped = await stop(grant, session.id);
+    await finish(grant, session.id, run);
+
+    for (const queued of [theirs, mine]) {
+      expect((await getSessionTurn(client.db, grant.workspaceId, queued.id))?.status).toBe(
+        "withdrawn_for_edit",
+      );
+    }
+    // Each text lands in its own sender's composer, and only there.
+    const myDraft = JSON.stringify(await draftOf(grant, session.id));
+    const theirDraft = JSON.stringify(await draftOf(other, session.id));
+    expect(myDraft).toContain("also list the tests");
+    expect(myDraft).not.toContain("docs folder");
+    expect(theirDraft).toContain("and check the docs folder");
+    expect(theirDraft).not.toContain("list the tests");
+    expect(stopped.receipt.result).toMatchObject({ restoredPromptCount: 2 });
+  });
+
+  test("a turn waiting on a question ends; the question closes and nothing restarts", async () => {
+    const { grant, session } = await fixture();
+    const run = await startRun(grant, session.id);
+    const requestId = crypto.randomUUID();
+    const questions = [
+      {
+        id: "environment",
+        kind: "single_select" as const,
+        prompt: "Which environment?",
+        options: [
+          { id: "staging", label: "Staging" },
+          { id: "production", label: "Production" },
+        ],
+        required: true,
+        allowOther: false,
+      },
+    ];
+    const parked = await applySessionTurnSettlement(client.db, grant.workspaceId, {
+      sessionId: session.id,
+      turnId: run.turn.id,
+      triggerEventId: run.turn.triggerEventId,
+      attemptId: run.attemptId,
+      turnStatus: "requires_action",
+      sessionStatus: "requires_action",
+      activeTurnId: run.turn.id,
+      runState: {
+        serializedRunState: JSON.stringify({ version: 1, interrupted: true }),
+        pendingApprovals: [],
+        humanInputRequests: [
+          {
+            id: requestId,
+            toolCallId: "human-call-1",
+            questions,
+            allowSkip: false,
+            expiresAt: null,
+          },
+        ],
+      },
+      events: [
+        {
+          type: "session.humanInput.requested" as const,
+          payload: {
+            request: { id: requestId, questions, allowSkip: false, expiresAt: null },
+          },
+        },
+        { type: "session.status.changed", payload: { status: "requires_action" } },
+      ],
+    });
+    expect(parked.action).toBe("settled");
+
+    const stopped = await stop(grant, session.id);
+    expect(stopped.cancelledTurnCount).toBe(1);
+    expect(await getSessionTurn(client.db, grant.workspaceId, run.turn.id)).toMatchObject({
+      status: "cancelled",
+      cancelReason: SESSION_STOPPED_REASON,
+    });
+    expect(
+      await getSessionHumanInputRequest(client.db, grant.workspaceId, session.id, requestId),
+    ).toMatchObject({ status: "cancelled" });
+    expect(await getSession(client.db, grant.workspaceId, session.id)).toMatchObject({
+      status: "idle",
+      activeTurnId: null,
+    });
+    expect((await claim(grant, session.id)).turn).toBeNull();
   });
 });

@@ -1,5 +1,10 @@
 import { and, eq, inArray, sql } from "drizzle-orm";
-import type { Database, SessionActivityDatabase } from "./database";
+import {
+  rawRows,
+  setSubjectRlsContext,
+  type Database,
+  type SessionActivityDatabase,
+} from "./database";
 import { cancelTurnInteractionInterventionsInTransaction } from "./browser-auth";
 import { withLosslessContentWriteVersion } from "./lossless-json";
 import * as schema from "./schema";
@@ -26,11 +31,51 @@ import { withBoundSessionEventPayloads } from "./session-event-write-bounds";
 import { SESSION_GOAL_SUPPRESSION_CLEARED } from "./session-goal-pacing";
 import { SESSION_STOPPED_REASON } from "./session-input-hold";
 import { restoreQueuedPromptsToDraftInTransaction } from "./session-queue-commands";
+import {
+  mirrorSessionRealtimeContextInTransaction,
+  renderRealtimeHumanInputResponseContext,
+} from "./session-realtime-mirror";
 import { closePendingSessionToolCallsInTransaction } from "./session-tool-call-settlement";
 import { deleteSubscriptionCoreWaitersForTurns } from "./subscription-core/waiters";
 
 /** The receipt action of a person's Stop; its interruptions name it. */
 export const SESSION_STOP_ACTION = "session.stop";
+
+/**
+ * Puts another person's waiting messages back in their own composer. Drafts
+ * are private to their person, so this writes as them, in a savepoint that
+ * restores the stopper's subject afterwards. Null when it can't (for example,
+ * they left the workspace): their waiting turns are then withdrawn.
+ */
+async function restoreToAnotherPersonsDraft(
+  db: SessionActivityDatabase,
+  input: Parameters<typeof restoreQueuedPromptsToDraftInTransaction>[1],
+): Promise<Awaited<ReturnType<typeof restoreQueuedPromptsToDraftInTransaction>>> {
+  const [previous] = await rawRows<{ subject: string | null }>(
+    db,
+    sql`select current_setting('opengeni.subject_id', true) as subject`,
+  );
+  try {
+    return await db.transaction(async (savepoint) => {
+      await setSubjectRlsContext(savepoint as unknown as Database, input.subjectId);
+      try {
+        return await restoreQueuedPromptsToDraftInTransaction(
+          savepoint as unknown as SessionActivityDatabase,
+          input,
+        );
+      } finally {
+        await savepoint.execute(
+          sql`select set_config('opengeni.subject_id', ${previous?.subject ?? ""}, true)`,
+        );
+      }
+    });
+  } catch {
+    await db.execute(
+      sql`select set_config('opengeni.subject_id', ${previous?.subject ?? ""}, true)`,
+    );
+    return null;
+  }
+}
 
 /** Pending machine input a Stop retires instead of holding: each one
  * continues the stopped work and would be stale on the next turn. */
@@ -199,7 +244,12 @@ export async function stopSessionWorkstreamInTransaction(
   const sessions = locks.sessions.filter(
     (session) => subtreeIds.has(session.id) && session.status !== "cancelled",
   );
-  const turns = locks.turns.filter((turn) => WORK_SESSION_STATUSES.has(turn.status));
+  // Only turns of chats this Stop settles: a chat cancelled mid-run still
+  // owns its running turn until its worker settles it.
+  const stoppableIds = new Set(sessions.map((session) => session.id));
+  const turns = locks.turns.filter(
+    (turn) => WORK_SESSION_STATUSES.has(turn.status) && stoppableIds.has(turn.sessionId),
+  );
   const liveTurnIds = new Set(
     sessions.flatMap((session) => {
       const turn = turns.find((candidate) => candidate.id === session.activeTurnId);
@@ -221,29 +271,43 @@ export async function stopSessionWorkstreamInTransaction(
     { workspaceId: input.workspaceId, rootSessionIds: [input.sessionId], subjectId: actor },
   );
 
-  // The person's own waiting messages return to their composer; drafts are
-  // per person, so anyone else's waiting turn is withdrawn.
+  // Waiting messages go back to the composer of whoever sent them (drafts
+  // are per person); waiting work nobody typed is withdrawn.
   const restorable = (turn: (typeof turns)[number]) =>
     turn.status === "queued" &&
     turn.sessionId === input.sessionId &&
     (turn.source === "user" || turn.source === "api") &&
-    turn.initiatorSubjectId === actor &&
+    typeof turn.initiatorSubjectId === "string" &&
+    turn.initiatorSubjectId.trim().length > 0 &&
     turn.personalResourceAttachmentSummary?.mode !== "once";
-  const restoredTurns = turns
-    .filter(restorable)
-    .sort(
-      (left, right) =>
-        Number(left.position) - Number(right.position) ||
-        left.createdAt.getTime() - right.createdAt.getTime() ||
-        left.id.localeCompare(right.id),
-    );
-  const restoredDraft = await restoreQueuedPromptsToDraftInTransaction(db, {
-    accountId: input.accountId,
-    workspaceId: input.workspaceId,
-    sessionId: input.sessionId,
-    subjectId: actor,
-    turns: restoredTurns,
-  });
+  const inQueueOrder = (left: (typeof turns)[number], right: (typeof turns)[number]): number =>
+    Number(left.position) - Number(right.position) ||
+    left.createdAt.getTime() - right.createdAt.getTime() ||
+    left.id.localeCompare(right.id);
+  const restorableTurns = turns.filter(restorable).sort(inQueueOrder);
+  const senders = [
+    ...new Set(restorableTurns.map((turn) => turn.initiatorSubjectId as string)),
+  ].sort((left, right) => (left === actor ? -1 : right === actor ? 1 : left.localeCompare(right)));
+  const restoredDrafts = new Map<string, { revision: number | string }>();
+  const restoredTurns: typeof turns = [];
+  for (const sender of senders) {
+    const sent = restorableTurns.filter((turn) => turn.initiatorSubjectId === sender);
+    const draftInput = {
+      accountId: input.accountId,
+      workspaceId: input.workspaceId,
+      sessionId: input.sessionId,
+      subjectId: sender,
+      turns: sent,
+    };
+    const draft =
+      sender === actor
+        ? await restoreQueuedPromptsToDraftInTransaction(db, draftInput)
+        : await restoreToAnotherPersonsDraft(db, draftInput);
+    if (!draft) continue;
+    restoredDrafts.set(sender, draft);
+    restoredTurns.push(...sent);
+  }
+  restoredTurns.sort(inQueueOrder);
   const restoredTurnIds = new Set(restoredTurns.map((turn) => turn.id));
   const cancelledTurns = turns.filter(
     (turn) => !liveTurnIds.has(turn.id) && !restoredTurnIds.has(turn.id),
@@ -272,6 +336,7 @@ export async function stopSessionWorkstreamInTransaction(
     sessionId: string;
     turnId: string;
     turnGeneration: number;
+    questions: (typeof schema.sessionHumanInputRequests.$inferSelect)["questions"];
   }> = [];
   if (cancelledTurnIds.length > 0) {
     await db
@@ -313,6 +378,7 @@ export async function stopSessionWorkstreamInTransaction(
         sessionId: schema.sessionHumanInputRequests.sessionId,
         turnId: schema.sessionHumanInputRequests.turnId,
         turnGeneration: schema.sessionHumanInputRequests.turnGeneration,
+        questions: schema.sessionHumanInputRequests.questions,
       });
     await deleteSubscriptionCoreWaitersForTurns(db, null, {
       workspaceId: input.workspaceId,
@@ -370,14 +436,14 @@ export async function stopSessionWorkstreamInTransaction(
         .filter((turn) => turn.status === "queued")
         .map((turn) => ({ turn, operation: "delete" as const })),
     ];
-    const settleIdle =
-      sessionLiveTurnId === null &&
-      !session.admissionBlock &&
-      WORK_SESSION_STATUSES.has(session.status);
+    // Stop retires every waiting turn of the chat, so an admission block
+    // (which only ever holds back waiting work) has nothing left to block.
+    const clearsAdmissionBlock = Boolean(session.admissionBlock) && sessionLiveTurnId === null;
+    const settleIdle = sessionLiveTurnId === null && WORK_SESSION_STATUSES.has(session.status);
     const eventIds: string[] = [];
     let sequence = session.lastSequence;
     const insertEvents = async (values: SessionEventInsertWithPayload[]) => {
-      if (values.length === 0) return;
+      if (values.length === 0) return [];
       const rows = await db
         .insert(schema.sessionEvents)
         .values(
@@ -391,6 +457,7 @@ export async function stopSessionWorkstreamInTransaction(
       eventIds.push(
         ...rows.sort((left, right) => left.sequence - right.sequence).map((row) => row.id),
       );
+      return rows;
     };
     // The marker comes first: everything this Stop retires or settles is at
     // or after it, and the stop hold is bounded by it.
@@ -437,6 +504,8 @@ export async function stopSessionWorkstreamInTransaction(
       eventIds.push(...closedTools.events.map((event) => event.id));
     }
     const values: SessionEventInsertWithPayload[] = [];
+    // Cancelled questions are mirrored into a live voice conversation, as Cancel does.
+    const cancelledQuestionsBySequence = new Map<number, (typeof cancelledHumanInputs)[number]>();
     for (const update of retiredUpdates
       .filter((candidate) => candidate.sessionId === session.id)
       .sort((left, right) => left.id.localeCompare(right.id))) {
@@ -457,6 +526,7 @@ export async function stopSessionWorkstreamInTransaction(
       for (const request of cancelledHumanInputs
         .filter((candidate) => candidate.turnId === turn.id)
         .sort((left, right) => left.id.localeCompare(right.id))) {
+        cancelledQuestionsBySequence.set(sequence + 1, request);
         values.push({
           accountId: session.accountId,
           workspaceId: input.workspaceId,
@@ -497,8 +567,10 @@ export async function stopSessionWorkstreamInTransaction(
           queueVersion,
           turnId: turn.id,
           reason: SESSION_STOPPED_REASON,
-          ...(operation === "edit" && restoredDraft
-            ? { draftRevision: Number(restoredDraft.revision) }
+          ...(operation === "edit" && restoredDrafts.has(turn.initiatorSubjectId ?? "")
+            ? {
+                draftRevision: Number(restoredDrafts.get(turn.initiatorSubjectId ?? "")!.revision),
+              }
             : {}),
         },
         occurredAt: now,
@@ -538,12 +610,33 @@ export async function stopSessionWorkstreamInTransaction(
         });
       }
     }
-    await insertEvents(values);
+    const inserted = await insertEvents(values);
+    for (const row of inserted) {
+      const request = cancelledQuestionsBySequence.get(row.sequence);
+      if (!request) continue;
+      await mirrorSessionRealtimeContextInTransaction(db as unknown as Database, {
+        accountId: session.accountId,
+        workspaceId: input.workspaceId,
+        sessionId: session.id,
+        sourceKind: "human_input_response",
+        sourceId: row.id,
+        turnId: request.turnId,
+        channel: null,
+        text: renderRealtimeHumanInputResponseContext({
+          requestId: request.id,
+          questions: request.questions,
+          response: { outcome: "cancelled" },
+        }),
+        payload: { requestId: request.id, outcome: "cancelled", sourceEventId: row.id },
+        now,
+      });
+    }
     const queueChanged = sessionWithdrawnQueued.length > 0;
     await db
       .update(schema.sessions)
       .set({
         ...(settleIdle ? { status: "idle" as const, activeTurnId: null } : {}),
+        ...(clearsAdmissionBlock ? { admissionBlock: null } : {}),
         ...(queueChanged ? { queueVersion, queueHeadPosition: 0, queueTailPosition: 0 } : {}),
         // A stopped chat waits for nobody.
         inputWaitTurnId: null,
