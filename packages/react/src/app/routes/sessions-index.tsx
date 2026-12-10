@@ -468,15 +468,23 @@ function SessionsIndexRouteContent({
   } | null>(null);
   const tenancyCapabilityGeneration = useRef(0);
   const uploadScopeKnown = newChatUploadScopeKnown(tenancyCapabilities);
+  // Whether the saved draft has loaded (below; it restores the draft's files
+  // and who can see the chat). A paste kept from an earlier visit uploads
+  // again only after that, so the restored files never drop it.
+  const [savedDraftLoaded, setSavedDraftLoaded] = useState(false);
   const attachments = useDraftAttachments(
     workspaceId,
     draft.visibility === "private" ? "personal" : "workspace",
-    pasteUploadsGate(uploadScopeKnown, tenancyCapabilities?.reason === "unavailable"),
+    pasteUploadsGate(
+      uploadScopeKnown && savedDraftLoaded,
+      tenancyCapabilities?.reason === "unavailable",
+    ),
   );
   // A long paste becomes a file only once this workspace's default for who can
   // see a new chat has loaded, so an Only me chat's paste is never stored for
-  // the whole workspace.
-  const composerAttachments = usePasteChips(attachments, uploadScopeKnown);
+  // the whole workspace, and once the saved draft has, whose files replace
+  // ready ones.
+  const composerAttachments = usePasteChips(attachments, uploadScopeKnown && savedDraftLoaded);
   // Whether the person picked who can see this new chat. Until they do, it
   // starts with the organization's default.
   const visibilityChosenRef = useRef(false);
@@ -1063,6 +1071,7 @@ function SessionsIndexRouteContent({
     // GitHub remains optional and must not keep the composer unsendable.
     resourceHydrationReady: context.workspaceMcpCatalogReady && tenancyCapabilities !== null,
   });
+  useEffect(() => setSavedDraftLoaded(!newSessionDraft.loading), [newSessionDraft.loading]);
   useEffect(() => {
     if (newSessionDraft.loading || !context.workspaceMcpCatalogReady || toolSelectionExplicit)
       return;

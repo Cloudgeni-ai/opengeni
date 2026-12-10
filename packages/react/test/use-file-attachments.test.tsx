@@ -10,7 +10,7 @@ import {
   OpenGeniSecureContextRequiredError,
   type FileAsset,
 } from "@opengeni/sdk";
-import { act, startTransition, Suspense, type ReactNode } from "react";
+import { act, startTransition, Suspense, useEffect, useState, type ReactNode } from "react";
 import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
 import { storedFileAttachment } from "../src/components/attachment-chips";
@@ -23,6 +23,7 @@ import {
   useFileAttachments,
   usePasteChips,
 } from "../src/hooks/use-file-attachments";
+import { useNewSessionDraft } from "../src/hooks/use-new-session-draft";
 import { forgetSignedOutBrowserData } from "../src/sign-out-browser-data";
 import { fakeClient, WORKSPACE_ID } from "./fake-client";
 import { flush, registerDom, renderHook } from "./render-hook";
@@ -584,6 +585,95 @@ describe("useFileAttachments", () => {
     expect(pasteUploadsGate(true, true)).toBe(true);
     expect(pasteUploadsGate(false, false)).toBe(false);
     expect(pasteUploadsGate(false, true)).toBe("unavailable");
+  });
+
+  test("New Chat: a kept paste whose upload finishes at once survives the saved draft loading late", async () => {
+    let resolveDraft!: (draft: unknown) => void;
+    let uploads = 0;
+    const client = fakeClient({
+      // The earlier visit's upload never finishes; the resumed one at once.
+      uploadFile: () =>
+        ++uploads === 1
+          ? new Promise<FileAsset>(() => {})
+          : Promise.resolve(fakeAsset({ id: "pasted-asset", filename: "Pasted text.txt" })),
+      getNewSessionDraft: () =>
+        new Promise((resolve) => {
+          resolveDraft = resolve;
+        }),
+    } as never);
+    // As New Chat wires them: kept pastes upload (and new chips form) only
+    // once its audience is known and its saved draft has loaded.
+    const value = {
+      text: "",
+      resources: [],
+      tools: [],
+      toolsProvided: false,
+      model: "gpt-5.6-sol",
+      reasoningEffort: "medium",
+      latencyMode: "standard",
+      options: {},
+    } as never;
+    const applyRemote = () => {};
+    function useNewChat() {
+      const [loaded, setLoaded] = useState(false);
+      const files = useFileAttachments({
+        client,
+        workspaceId: WORKSPACE_ID,
+        draftKey: "new-chat",
+        pasteUploadsReady: pasteUploadsGate(loaded, false),
+      });
+      const draft = useNewSessionDraft({
+        client: client as never,
+        workspaceId: WORKSPACE_ID,
+        value,
+        onApplyRemote: applyRemote,
+        restoreReadyFiles: files.restoreReadyFiles,
+      });
+      useEffect(() => setLoaded(!draft.loading), [draft.loading]);
+      return files;
+    }
+    // A paste left uploading on an earlier visit to New Chat.
+    const parked = await renderHook(
+      () =>
+        useFileAttachments({
+          client,
+          workspaceId: WORKSPACE_ID,
+          draftKey: "new-chat",
+        }),
+      undefined,
+    );
+    await flushing(() =>
+      parked.result.current.addFiles([textFile("Pasted text.txt")], { pastedText: { lines: 31 } }),
+    );
+    await parked.unmount();
+    const hook = await renderHook(() => useNewChat(), undefined);
+    await flush();
+    // Back as its chip, waiting: the saved draft hasn't loaded.
+    expect(hook.result.current.attachments).toHaveLength(1);
+    expect(hook.result.current.attachments[0]!.status).toBe("uploading");
+    await flushing(() =>
+      resolveDraft({
+        revision: 3,
+        text: "Saved words",
+        resources: [],
+        tools: [],
+        toolsProvided: false,
+        model: "gpt-5.6-sol",
+        reasoningEffort: "medium",
+        latencyMode: "standard",
+        options: {},
+        selectionHistory: { projects: [] },
+        updatedAt: null,
+      }),
+    );
+    await flush();
+    await flush();
+    // The draft's files are restored first; then the paste uploads and stays.
+    expect(hook.result.current.attachments.map((attachment) => attachment.status)).toEqual([
+      "ready",
+    ]);
+    expect(hook.result.current.attachments[0]!.file?.id).toBe("pasted-asset");
+    await hook.unmount();
   });
 
   test("remove(id) revokes the attachment's object-URL", async () => {
