@@ -115,7 +115,7 @@ export type ComposerDraftState = Pick<
   | "restoredResources"
   | "removeRestoredResource"
 > &
-  Partial<Pick<ComposerState, "fileSource">>;
+  Partial<Pick<ComposerState, "fileSource" | "draftLoading">>;
 
 export type ComposerControlState = Pick<
   ComposerState,
@@ -1038,10 +1038,13 @@ export function useChatComposerController({
   );
   const restoredFailedPastes = useRef(new Set<string>());
   const canReadPastes = Boolean(attachments?.pastedTextFile);
+  // A saved draft still loading would replace the box's text when it lands:
+  // a failed paste goes back after it, appended to the saved text.
+  const draftLoading = draft?.draftLoading === true;
   useEffect(() => {
     // Until the pasted text can be read (a host may withhold it briefly), wait
     // rather than mark the chip as handled.
-    if (!canReadPastes) return;
+    if (!canReadPastes || draftLoading) return;
     for (const attachment of attachments?.attachments ?? []) {
       if (
         attachment.pastedText &&
@@ -1052,7 +1055,7 @@ export function useChatComposerController({
         void editPastedText(attachment.id, { focus: false });
       }
     }
-  }, [attachments?.attachments, canReadPastes, editPastedText]);
+  }, [attachments?.attachments, canReadPastes, draftLoading, editPastedText]);
   const handleFileChange = useCallback(
     (event: ChangeEvent<HTMLInputElement>) => {
       if (!disabled && event.target.files) attachments?.addFiles(event.target.files);
@@ -1183,6 +1186,7 @@ export function useChatComposerController({
     hasDraftState: draft !== undefined,
     draftConflict: draft?.draftConflict ?? null,
     draftSaving: draft?.draftSaving ?? false,
+    draftLoading: draft?.draftLoading ?? false,
     restoredResources: draft?.restoredResources ?? [],
     removeRestoredResource: draft?.removeRestoredResource,
     fileSource: draft?.fileSource,

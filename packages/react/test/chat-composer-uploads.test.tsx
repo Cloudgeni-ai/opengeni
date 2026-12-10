@@ -984,6 +984,35 @@ describe("ChatComposer attachments", () => {
       expect(values.at(-1)).toBe(`Why? ${log}`);
     });
 
+    test("a failed paste waits for the saved draft to load, then goes after its text", async () => {
+      const values: string[] = [];
+      const removed: string[] = [];
+      const render = (draftLoading: boolean, value: string) => (
+        <ChatComposer
+          composer={makeComposer({ value, draftLoading, setValue: (next) => values.push(next) })}
+          attachments={makeAttachments({
+            attachments: [pastedChip("failed")],
+            remove: (id) => removed.push(id),
+            pastedTextFile: () => new File([log], "Pasted text.txt", { type: "text/plain" }),
+          })}
+        />
+      );
+      // The saved draft is still loading: its text would replace the paste.
+      await mount(render(true, ""));
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      });
+      expect(values).toEqual([]);
+      expect(removed).toEqual([]);
+      // The draft lands with its text; then the paste goes after it.
+      await act(async () => {
+        mounted!.root.render(render(false, "Saved words "));
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      });
+      expect(removed).toEqual(["pasted-1"]);
+      expect(values.at(-1)).toBe(`Saved words ${log}`);
+    });
+
     test("a failed upload never replaces words the person has selected", async () => {
       const values: string[] = [];
       let release = () => {};
