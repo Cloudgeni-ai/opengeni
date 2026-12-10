@@ -223,9 +223,11 @@ export async function withSubscriptionCoreFailoverPlacementWorld<T>(
         else array(select allowed from unnest(policy.allowed_models) allowed
           where allowed = any(defaults.allowed_models)) end as allowed_models,
       policy.allowed_models as workspace_allowed_models,
-      policy.include_newer_models as workspace_include_newer_models,
+      (policy.allowed_models is not null and policy.include_newer_models is true)
+        as workspace_include_newer_models,
       defaults.allowed_models as organization_allowed_models,
-      defaults.include_newer_models as organization_include_newer_models
+      (defaults.allowed_models is not null and defaults.include_newer_models is true)
+        as organization_include_newer_models
       from sessions session join session_turns turn on turn.account_id = session.account_id
         and turn.workspace_id = session.workspace_id and turn.session_id = session.id
       join workspaces workspace on workspace.account_id = session.account_id and workspace.id = session.workspace_id

@@ -43,7 +43,8 @@ function mapRow(row: Row | undefined): OrganizationModelDefaults {
     sessionDefaults: sessionDefaults.success ? sessionDefaults.data : null,
     allowedProviders: row.allowedProviders ?? null,
     allowedModels: row.allowedModels ?? null,
-    includeNewerModels: row.includeNewerModels === true,
+    // Only a saved list carries the choice (also enforced by the 1983 trigger).
+    includeNewerModels: row.allowedModels != null && row.includeNewerModels === true,
     modelCompactionThresholds: thresholds,
     realtimeVoice,
     realtimeDefaultModel:

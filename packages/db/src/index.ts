@@ -31199,14 +31199,17 @@ export async function getWorkspaceModelPolicyLayers(
     const organization = {
       allowedProviders: row.organizationAllowedProviders ?? null,
       allowedModels: row.organizationAllowedModels ?? null,
-      includeNewerModels: row.organizationIncludeNewerModels === true,
+      // Only a saved list carries the choice (also enforced by the 1983 trigger).
+      includeNewerModels:
+        row.organizationAllowedModels != null && row.organizationIncludeNewerModels === true,
     };
     return {
       workspace: row.workspacePolicyId
         ? {
             allowedProviders: row.workspaceAllowedProviders ?? null,
             allowedModels: row.workspaceAllowedModels ?? null,
-            includeNewerModels: row.workspaceIncludeNewerModels === true,
+            includeNewerModels:
+              row.workspaceAllowedModels != null && row.workspaceIncludeNewerModels === true,
           }
         : null,
       organization: restrictsAnything(organization) ? organization : null,
@@ -31292,9 +31295,14 @@ export async function upsertWorkspaceModelPolicy(
           set: {
             allowedProviders: input.allowedProviders,
             allowedModels: input.allowedModels,
-            ...(input.includeNewerModels === undefined
-              ? {}
-              : { includeNewerModels: input.includeNewerModels }),
+            // Omitted keeps the saved choice, but only one saved with a list:
+            // a list recreated over a cleared one starts exact.
+            includeNewerModels:
+              input.allowedModels === null
+                ? false
+                : input.includeNewerModels === undefined
+                  ? sql`case when ${schema.workspaceModelPolicies.allowedModels} is null then false else ${schema.workspaceModelPolicies.includeNewerModels} end`
+                  : input.includeNewerModels,
             updatedAt: new Date(),
           },
         })
@@ -31303,7 +31311,10 @@ export async function upsertWorkspaceModelPolicy(
           allowedModels: schema.workspaceModelPolicies.allowedModels,
           includeNewerModels: schema.workspaceModelPolicies.includeNewerModels,
         });
-      return { ...row!, includeNewerModels: row!.includeNewerModels === true };
+      return {
+        ...row!,
+        includeNewerModels: row!.allowedModels != null && row!.includeNewerModels === true,
+      };
     },
   );
 }

@@ -154,9 +154,12 @@ export async function withSubscriptionCoreProviderPlacementWorld<T>(
                   as allowed_models,
                 -- Each layer as saved, for a list that includes newer models.
                 policy.allowed_models as workspace_allowed_models,
-                policy.include_newer_models as workspace_include_newer_models,
+                (policy.allowed_models is not null and policy.include_newer_models is true)
+                  as workspace_include_newer_models,
                 organization_defaults.allowed_models as organization_allowed_models,
-                organization_defaults.include_newer_models as organization_include_newer_models
+                (organization_defaults.allowed_models is not null
+                  and organization_defaults.include_newer_models is true)
+                  as organization_include_newer_models
               from sessions session
               join session_turns turn on turn.account_id = session.account_id
                 and turn.workspace_id = session.workspace_id and turn.session_id = session.id

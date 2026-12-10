@@ -218,13 +218,18 @@ describe("policyPredecessorIdsForModel", () => {
       { id: "azure-eu/e", upstreamModelId: "e", supersedes: "azure-eu/a" },
       { id: "azure-eu/f", upstreamModelId: "f", supersedes: "azure-eu/g" },
       { id: "azure-eu/g", upstreamModelId: "g" },
+      { id: "azure-eu/h", upstreamModelId: "h", supersedes: "azure-eu/d" },
+      { id: "azure-eu/i", upstreamModelId: "i", supersedes: "azure-eu/h" },
     ]);
     // A cycle grants nothing in either direction, nor to a model that leads into it.
     expect(policyPredecessorIdsForModel(settings, "azure-eu/a")).toEqual([]);
     expect(policyPredecessorIdsForModel(settings, "azure-eu/b")).toEqual([]);
     expect(policyPredecessorIdsForModel(settings, "azure-eu/e")).toEqual([]);
     expect(policyPredecessorIdsForModel(settings, "azure-eu/c")).toEqual([]);
+    // A self-loop is a cycle too: a model that supersedes it inherits nothing.
     expect(policyPredecessorIdsForModel(settings, "azure-eu/d")).toEqual([]);
+    expect(policyPredecessorIdsForModel(settings, "azure-eu/h")).toEqual([]);
+    expect(policyPredecessorIdsForModel(settings, "azure-eu/i")).toEqual([]);
     expect(policyPredecessorIdsForModel(settings, "azure-eu/f")).toEqual(["azure-eu/g"]);
   });
 

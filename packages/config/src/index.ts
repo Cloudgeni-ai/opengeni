@@ -12079,7 +12079,8 @@ function buildPolicyPredecessorGraph(settings: Settings): ReadonlyMap<string, re
       if (!declared.supersedes) continue;
       const model = resolve(provider.id, declared.id);
       const predecessor = resolve(provider.id, declared.supersedes);
-      if (!model || !predecessor || predecessor.id === model.id) continue;
+      // A self-edge is kept: it is a cycle, so any chain reaching it allows nothing.
+      if (!model || !predecessor) continue;
       if (policySuccessionBoundary(predecessor) !== policySuccessionBoundary(model)) continue;
       direct.set(model.id, predecessor);
     }

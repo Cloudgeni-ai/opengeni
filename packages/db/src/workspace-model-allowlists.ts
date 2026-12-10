@@ -91,7 +91,8 @@ export async function resolvePolicyPredecessors(
       const resolved = await resolvePredecessors(modelId, readDb);
       if (resolved.length) predecessors.set(modelId, resolved);
     } catch {
-      // Exact ids only for this model.
+      // The catalog can't be read: exact ids for the rest, without retrying per model.
+      break;
     }
   }
   return predecessors;
