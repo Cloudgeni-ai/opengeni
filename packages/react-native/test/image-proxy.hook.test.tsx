@@ -92,6 +92,33 @@ describe("native image proxy", () => {
     await hook.unmount();
   });
 
+  test("switching account or turning images off drops the ticket, and a late answer can't restore it", async () => {
+    const server = ticketServer({ ok: true, ticket: "t.sig" });
+    const props = { baseUrl: "https://api.test", token: "a", fetchImpl: server.fetchImpl };
+    const hook = await renderHook(useNativeImageProxy, props);
+    await flush();
+    expect(contentHosting().imageProxy?.ticket).toBe("t.sig");
+    await hook.rerender({ ...props, enabled: false } as typeof props);
+    expect(contentHosting().imageProxy).toBeUndefined();
+
+    // A ticket request still in flight when the account changes is aborted,
+    // and its answer never sets the proxy.
+    let answer: (value: unknown) => void = () => {};
+    const signals: AbortSignal[] = [];
+    const slow = async (_url: string, init: { signal: AbortSignal }) => {
+      signals.push(init.signal);
+      await new Promise((resolve) => (answer = resolve));
+      return { ok: true, json: async () => ({ ticket: "old.sig" }) };
+    };
+    await hook.rerender({ baseUrl: "https://api.test", token: "a", fetchImpl: slow } as never);
+    await hook.rerender({ baseUrl: "https://api.test", token: null, fetchImpl: slow } as never);
+    expect(signals[0]?.aborted).toBe(true);
+    answer(undefined);
+    await flush();
+    expect(contentHosting().imageProxy).toBeUndefined();
+    await hook.unmount();
+  });
+
   test("a workspace's own MCP and an upstream logo show through the proxy", async () => {
     const server = ticketServer({ ok: true, ticket: "t.sig" });
     const hook = await renderHook(useNativeImageProxy, {

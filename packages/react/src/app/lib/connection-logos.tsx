@@ -1,7 +1,8 @@
 import { isReviewedCatalogSource } from "@opengeni/contracts/personal-integration-setup";
 import type { CapabilityCatalogItem } from "../types";
 import { capabilityOwnLogoSource } from "../components/capabilities/capability-logo-source";
-import { capabilitySiteIcon, sharedServerHost } from "../../capability-logo-fallback";
+import { capabilitySiteIcon } from "../../capability-logo-fallback";
+import { sharedServerHost } from "../../shared-server-host";
 import { bundledServiceLogoForDomain } from "../../connection-service-presentation";
 import {
   connectorDomainIndex,

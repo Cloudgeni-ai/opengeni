@@ -11,6 +11,7 @@
 
 import { isReviewedCatalogSource } from "@opengeni/contracts/personal-integration-setup";
 import { registrableHostDomain, sharedHostingDomain } from "@opengeni/contracts/service-domains";
+import { MCP_GATEWAY_DOMAINS, pathTenantHost } from "./shared-server-host";
 
 /** Names that never belong to a public service (RFC 2606, RFC 6761, private use). */
 const NON_PUBLIC_TOP_LEVELS = new Set([
@@ -46,30 +47,6 @@ const COUNTRY_SECOND_LEVELS = new Set([
   "org",
 ]);
 
-/**
- * Gateways that serve many vendors' MCP servers under one host, told apart
- * only by path: their icon is the gateway's, never the vendor's.
- */
-const MCP_GATEWAY_DOMAINS = new Set(["composio.dev", "pipedream.net", "smithery.ai"]);
-
-/**
- * Platform hosts that serve many people's content or scripts under one name,
- * told apart only by path (Apps Script, object storage, raw files): their
- * icon is the platform's, never the tenant's.
- */
-const PATH_TENANT_HOSTS = new Set([
-  "gist.githubusercontent.com",
-  "raw.githubusercontent.com",
-  "s3.amazonaws.com",
-  "script.google.com",
-  "script.googleusercontent.com",
-  "storage.googleapis.com",
-]);
-
-function pathTenantHost(name: string): boolean {
-  return PATH_TENANT_HOSTS.has(name) || /^s3[.-][a-z0-9-]+\.amazonaws\.com$/u.test(name);
-}
-
 const HOST_NAME =
   /^(?=.{1,253}$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/u;
 
@@ -81,20 +58,6 @@ function hostOf(value: string | null | undefined): string | null {
   } catch {
     return null;
   }
-}
-
-/**
- * Whether a server host is shared by many unrelated services, told apart only
- * by path (an MCP gateway, a path-tenant platform, a bare shared-hosting
- * domain), so the host alone never names one service or its logo.
- */
-export function sharedServerHost(host: string): boolean {
-  const name = host.trim().toLowerCase().replace(/\.$/u, "");
-  if (pathTenantHost(name)) return true;
-  const shared = sharedHostingDomain(name);
-  if (shared) return name === shared;
-  const site = registrableHostDomain(name);
-  return site !== null && MCP_GATEWAY_DOMAINS.has(site);
 }
 
 /**

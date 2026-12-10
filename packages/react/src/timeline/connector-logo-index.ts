@@ -7,7 +7,7 @@
  * and embedded surfaces resolve logos the same way.
  */
 
-import { sharedServerHost } from "../capability-logo-fallback";
+import { sharedServerHost } from "../shared-server-host";
 
 /** The catalog fields that name a connector's domains and logo. */
 export type ConnectorLogoSource = {

@@ -60,8 +60,10 @@ export function useNativeImageProxy({
     const request = fetchImpl ?? (globalThis.fetch as unknown as TicketFetch);
     let stopped = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
+    let pending: AbortController | undefined;
     const refresh = async () => {
       const abort = new AbortController();
+      pending = abort;
       const deadline = setTimeout(() => abort.abort(), IMAGE_PROXY_TICKET_TIMEOUT_MS);
       try {
         const response = await request(`${root}/v1/image-proxy/ticket`, {
@@ -89,6 +91,7 @@ export function useNativeImageProxy({
     return () => {
       stopped = true;
       clearTimeout(timer);
+      pending?.abort();
       withoutImageProxy();
     };
   }, [baseUrl, token, enabled, fetchImpl]);

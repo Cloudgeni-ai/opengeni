@@ -4,8 +4,6 @@ import { capabilityDomainIcon } from "./capability-domain-icon";
 import { bundledServiceLogo } from "./connection-service-presentation";
 import { contentHosting } from "./lib/content-hosting";
 
-export { sharedServerHost } from "./capability-domain-icon";
-
 type LogoFallbackItem = Pick<CapabilityCatalogItem, "id"> &
   Partial<
     Pick<
