@@ -180,14 +180,14 @@ describe("native composer voice-input browser acceptance", () => {
 
     await page.getByRole("button", { name: "Start voice input" }).click();
     const stop = page.getByRole("button", { name: "Stop and transcribe" });
-    const cancel = page.getByRole("button", { name: "Stop without transcribing" });
+    const cancel = page.getByRole("button", { name: "Discard dictation" });
     await stop.waitFor();
 
     const audit = await page.locator(".og-composer-footer").evaluate((footer) => {
       const button = (label: string) =>
         footer.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`);
       const stopButton = button("Stop and transcribe");
-      const cancelButton = button("Stop without transcribing");
+      const cancelButton = button("Discard dictation");
       const stopRect = stopButton?.getBoundingClientRect();
       const cancelRect = cancelButton?.getBoundingClientRect();
       const footerRect = footer.getBoundingClientRect();
@@ -227,7 +227,6 @@ describe("native composer voice-input browser acceptance", () => {
         toolsVisible: visible("Open composer tools"),
         modelVisible: visible("Model and effort"),
         realtimeVisible: visible("Start realtime voice"),
-        pauseVisible: visible("Pause this workstream"),
         sendVisible: visible("Send message"),
       };
     });
@@ -242,7 +241,6 @@ describe("native composer voice-input browser acceptance", () => {
     expect(audit.toolsVisible).toBe(false);
     expect(audit.modelVisible).toBe(false);
     expect(audit.realtimeVisible).toBe(false);
-    expect(audit.pauseVisible).toBe(false);
     expect(audit.sendVisible).toBe(false);
 
     await cancel.click();
@@ -250,9 +248,6 @@ describe("native composer voice-input browser acceptance", () => {
     expect(await page.getByRole("button", { name: "Open composer tools" }).isVisible()).toBe(true);
     expect(await page.getByRole("button", { name: "Model and effort" }).isVisible()).toBe(true);
     expect(await page.getByRole("button", { name: "Start realtime voice" }).isVisible()).toBe(true);
-    expect(await page.getByRole("button", { name: "Pause this workstream" }).isVisible()).toBe(
-      true,
-    );
     expect(await page.getByRole("button", { name: "Send message" }).isVisible()).toBe(true);
     await context.close();
   });

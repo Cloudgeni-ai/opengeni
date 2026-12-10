@@ -792,7 +792,8 @@
 
 /* A phone footer cannot fit capture chrome beside model, realtime, Pause, and
    Send controls. While voice input owns the microphone, reserve the row for its
-   Cancel/Stop actions so unrelated Pause chrome cannot masquerade as Stop. */
+   Cancel/Stop actions so unrelated Pause chrome cannot masquerade as Stop.
+   Dictation sits with the trailing actions, so that group stays for it alone. */
 @media (max-width: 39.999rem) {
   .og-composer-footer[data-footer-transcription-capturing]
     .og-composer-controls
@@ -800,7 +801,9 @@
     display: none;
   }
 
-  .og-composer-footer[data-footer-transcription-capturing] .og-composer-actions {
+  .og-composer-footer[data-footer-transcription-capturing]
+    .og-composer-actions
+    > :not([data-transcription-capturing]) {
     display: none;
   }
 
@@ -812,10 +815,11 @@
     display: none;
   }
 
-  /* Host extras (live voice, custom actions) step aside too; Pause/Stop/Send stay. */
+  /* Host extras (live voice, custom actions) step aside too; dictation and
+     Pause/Stop/Send stay. */
   .og-composer-footer[data-footer-transcription-attention]
     .og-composer-actions
-    > :not([data-analytics-action]) {
+    > :not([data-analytics-action], [data-transcription-attention]) {
     display: none;
   }
 
