@@ -291,7 +291,7 @@ config:
   # control worker whose image has no baked copy fetches it in the
   # background and checks every file against its pinned sha256; turn workers
   # never fetch. Point it at a mirror for air-gapped clusters, or set `none`.
-  OPENGENI_RECORDING_SPEAKER_MODELS_ARTIFACT: ghcr.io/cloudgeni-ai/opengeni-speaker-models@sha256:d189f43ead668a08e7ad4121ed4ef55194a0436430247030f6349140bce798c7
+  OPENGENI_RECORDING_SPEAKER_MODELS_ARTIFACT: ghcr.io/cloudgeni-ai/opengeni-speaker-models@sha256:0287043cbcf213230746edea7400052d68a2568f8c73eb065e1ba43c5b284134
 
 # Digest-pinned Modal Computer/Browser box. Defaults to Opengeni's public image
 # and overwrites config.OPENGENI_MODAL_IMAGE_REF. Override it with another image
@@ -528,7 +528,7 @@ worker:
         cpu: "4"
         memory: 2Gi
     # The speaker models cache. A control worker whose image has no baked
-    # copy (the default worker image) downloads the pinned 427 MB artifact
+    # copy (the default worker image) downloads the pinned 794 MB artifact
     # (config.OPENGENI_RECORDING_SPEAKER_MODELS_ARTIFACT) into this volume once
     # per pod, so a restarted container reuses it. mountPath must equal the
     # image's OPENGENI_RECORDING_SPEAKER_MODELS_CACHE_DIR. The limit holds two
@@ -538,7 +538,7 @@ worker:
     speakerModelsCache:
       enabled: true
       mountPath: /var/cache/opengeni/speaker-models
-      sizeLimit: 1Gi
+      sizeLimit: 2Gi
     # With networkPolicy.egress on, control workers may also reach the speaker
     # models registry over HTTPS: ghcr.io and its blob host
     # pkg-containers.githubusercontent.com. A NetworkPolicy matches addresses,

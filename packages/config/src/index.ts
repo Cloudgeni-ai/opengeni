@@ -197,7 +197,7 @@ export const DEFAULT_MANAGED_EMAIL_FROM = "Opengeni <auth@mail.opengeni.ai>";
  * SPEAKER_MODELS_ARTIFACT_REFERENCE, the Helm values and `.env.example`.
  */
 export const DEFAULT_RECORDING_SPEAKER_MODELS_ARTIFACT =
-  "ghcr.io/cloudgeni-ai/opengeni-speaker-models@sha256:d189f43ead668a08e7ad4121ed4ef55194a0436430247030f6349140bce798c7";
+  "ghcr.io/cloudgeni-ai/opengeni-speaker-models@sha256:0287043cbcf213230746edea7400052d68a2568f8c73eb065e1ba43c5b284134";
 
 /** Every environment variable that configures the SMTP relay. */
 export const SMTP_DELIVERY_ENV_NAMES = [
@@ -1503,7 +1503,7 @@ const SettingsSchema = z.object({
   /**
    * Our own CPU speaker models for meeting recordings (apps/worker/speakers):
    * the `opengeni-speakers` executable and the directory holding its
-   * `segmentation.onnx` and `embedding.onnx`. Without both, transcripts use
+   * `sortformer.onnx` and `embedding.onnx`. Without both, transcripts use
    * the transcription model's own diarization only.
    */
   recordingSpeakersBinaryPath: z.string().trim().min(1).max(1024).optional(),
