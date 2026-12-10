@@ -107,7 +107,10 @@ mock.module("@opengeni/sdk", () => ({
     withSessionResponse = () => this;
   },
 }));
-mock.module("@opengeni/react-native", () => ({ createHydratedPersistenceAdapter: () => ({}) }));
+mock.module("@opengeni/react-native", () => ({
+  createHydratedPersistenceAdapter: () => ({}),
+  useNativeImageProxy: () => undefined,
+}));
 mock.module("@opengeni/react-native/expo", () => ({
   createExpoOpenGeniAdapters: () => ({}),
   expoStreamingFetch: fetch,

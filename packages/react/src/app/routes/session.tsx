@@ -17,6 +17,7 @@ import {
 } from "../components/capabilities/own-login-turned-on";
 import {
   OwnLoginsSharedHeadsUp,
+  ownLoginLogoResolver,
   ownLoginsInUse,
 } from "../components/capabilities/own-logins-shared-heads-up";
 import { sessionAuthRecommendation } from "../../session-auth-recommendation";
@@ -113,7 +114,7 @@ import {
 // composer. Enter queues and Cmd/Ctrl+Enter steers; failed sessions stay
 // honest (reason + retry history) and revivable from the same composer.
 import { LightboxProvider } from "../../timeline";
-import { connectorLogo, connectorLogoIndex } from "../../timeline/connector-logo-index";
+import { connectionLogos, type ConnectionLogos } from "../lib/connection-logos";
 import {
   promptSendDestination,
   sessionAdmissionBlocked,
@@ -1636,16 +1637,12 @@ export function SessionRoute({
   // The workspace shell already needs the capability catalog for session tool
   // policy. Reuse that authoritative read for timeline logos instead of
   // downloading the same large catalog again from the session route.
-  const providerLogos = useMemo(
+  const logos = useMemo(
     () =>
-      connectorLogoIndex(context.workspaceCapabilityCatalog, (path) =>
-        context.client.catalogAssetUrl(path ?? null),
+      connectionLogos(context.workspaceCapabilityCatalog, (path) =>
+        context.client.catalogAssetUrl(path),
       ),
     [context.client, context.workspaceCapabilityCatalog],
-  );
-  const resolveProviderLogo = useCallback(
-    (domain: string) => connectorLogo(providerLogos, domain),
-    [providerLogos],
   );
   // One lineage read feeds the single composer-anchored agents surface. Events
   // refresh it instantly on spawn/worker-completion, list hints on child-side
@@ -1916,7 +1913,7 @@ export function SessionRoute({
       onReconnect={onReconnect}
       onAllowAccess={allowAccessForApproval}
       onConnectGitHubApp={connectGitHubApp}
-      resolveProviderLogo={resolveProviderLogo}
+      connectionLogos={logos}
       onReloadSession={refreshSession}
       // A file link opens the session panel's Files tab; without the panel it is plain text.
       onOpenSandboxFile={dockEnabled ? openSandboxFile : undefined}
@@ -2776,7 +2773,8 @@ function SessionChatPane(props: {
   onAllowAccess: NonNullable<ApprovalSurfaceProps["onAllowAccess"]>;
   /** Opens workspace GitHub App setup in the route-level Connect dialog. */
   onConnectGitHubApp: () => void;
-  resolveProviderLogo: (providerDomain: string) => string | null;
+  /** Every connection logo on this page, resolved the same way. */
+  connectionLogos: ConnectionLogos;
   onReloadSession: () => Promise<void>;
   onOpenSandboxFile: ((path: string, line?: number) => void) | undefined;
   /** Composer + > Chat settings: open this chat's Settings tab. */
@@ -4470,7 +4468,7 @@ function SessionChatPane(props: {
             )
       }
       className="px-3.5 pt-2.5 md:px-4"
-      logoFor={(login) => props.resolveProviderLogo(login.accounts[0]!.providerDomain)}
+      logoFor={ownLoginLogoResolver(props.connectionLogos)}
       onChange={async (login, on) => {
         try {
           if (on)
@@ -4994,7 +4992,7 @@ function SessionChatPane(props: {
                                     <AuthNeededRow
                                       item={pinnedConnectionCard}
                                       onReconnect={props.onReconnect}
-                                      resolveProviderLogo={props.resolveProviderLogo}
+                                      resolveProviderLogo={props.connectionLogos.forDomain}
                                     />
                                   )}
                                 </div>
@@ -5086,7 +5084,7 @@ function SessionChatPane(props: {
                           onMemoryClick={props.onMemoryClick}
                           onReconnect={props.onReconnect}
                           renderAuthNeeded={renderAuthNeeded}
-                          resolveProviderLogo={props.resolveProviderLogo}
+                          resolveProviderLogo={props.connectionLogos.forDomain}
                           loadRetainedScreenshot={loadRetainedScreenshot}
                           loadRetainedArtifact={loadRetainedArtifact}
                           loadVideoArtifactPlayback={loadVideoArtifactPlayback}
