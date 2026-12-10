@@ -2,7 +2,7 @@
 
 These provider-owned marks identify the connected service; they do not imply endorsement.
 
-- `gmail.ico`: existing Gmail service mark.
+- `gmail.png`: existing Gmail service mark (the 256 px frame of the former `gmail.ico`, at 128 px).
 - `google-calendar.svg`: Google's Calendar product mark,
   https://www.gstatic.com/images/branding/productlogos/calendar_2020q4/v13/192px.svg
   (retrieved 2026-11-09, unmodified).
@@ -12,7 +12,7 @@ These provider-owned marks identify the connected service; they do not imply end
 - `google-chrome.svg`: Google's Chrome product mark,
   https://www.gstatic.com/images/branding/productlogos/chrome/v7/192px.svg
   (retrieved 2026-11-26, unmodified).
-- `outlook.ico`: https://outlook.live.com/favicon.ico (retrieved 2026-09-20).
+- `outlook.png`: https://outlook.live.com/favicon.ico (retrieved 2026-09-20; its 32 px frame as PNG).
 - `microsoft-teams.svg`, `onedrive.svg`, `sharepoint.svg`: byte-identical copies of the
   Microsoft product marks the console already bundles in
   `apps/web/src/assets/integration-logos/` (originally
@@ -29,4 +29,6 @@ The Google services keep `logoSourceUrl: null` in `data/catalog/curated.json`, s
 vendors nothing for them; `capabilityLogoFallback` shows these bundled marks for their MCP URLs.
 `scripts/catalog-logo-coverage.test.ts` fails when a reviewed or built-in connector resolves no logo.
 
-The React package bundles these assets so embedding hosts do not need matching public paths or make third-party image requests for these marks.
+The React package ships these marks as data URLs (`../service-marks.ts`, kept identical to these
+files by `test/service-marks.test.ts`), so embedding hosts and the native app show them without
+matching public paths or third-party image requests.

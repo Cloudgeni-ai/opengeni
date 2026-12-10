@@ -39,6 +39,12 @@ import {
 } from "react";
 import { Linking, Pressable, Text, TextInput, View } from "react-native";
 import { Button } from "./controls";
+import {
+  ConnectionMark,
+  bundledConnectionLogos,
+  nativeConnectionLogos,
+  type ConnectionLogoHost,
+} from "./connection-mark";
 import { DecisionActions, DecisionButton, DecisionCard } from "./decision-card";
 import { Icon, type NativeIconName } from "./icon";
 import { useInlineInputFocus } from "./inline-input-focus";
@@ -192,6 +198,15 @@ export function useNativeInChatConnect({
     workspaceId,
     needed && enabled && chatConnections,
   );
+  // The catalog read for connect requests also finds each one's logo.
+  const logos = useMemo(
+    () =>
+      nativeConnectionLogos(
+        support.status === "ready" ? [...support.catalog.values()] : [],
+        client as Partial<ConnectionLogoHost> | undefined,
+      ),
+    [support, client],
+  );
   const latest = useRef(options);
   latest.current = options;
   const chatRef = useRef(chat);
@@ -204,6 +219,7 @@ export function useNativeInChatConnect({
   return useCallback(
     (item: AuthNeededItem) => {
       const host = latest.current;
+      const logo = logos.forServer(item.capability?.id, item.providerDomain);
       if (item.capability?.id === "api:connected-machine") {
         // The same request was made again further down, where its card is live.
         if (item.askedAgainLater)
@@ -232,15 +248,16 @@ export function useNativeInChatConnect({
       // The same connection was asked for again further down, where its card is live.
       if (item.capability && item.askedAgainLater && !item.setupRequest)
         return <NativeRepeatedCapabilityRequestNote name={item.capability.name} />;
-      if (!client || !host || !chatConnections) return <NativeAuthNeededRow item={item} />;
+      if (!client || !host || !chatConnections)
+        return <NativeAuthNeededRow item={item} logo={logo} />;
       const key = `${workspaceId}:${sessionId}:${item.id}`;
       // A failed read says nothing about this person's access: offer to try
       // again rather than a card that claims they cannot connect.
       if (support.status === "failed" && isInChatConnectRequest(item))
-        return <NativeConnectLoadFailed item={item} onRetry={support.retry} />;
+        return <NativeConnectLoadFailed item={item} logo={logo} onRetry={support.retry} />;
       if (isPreparedMcpSetup(item)) {
         if (support.status === "idle" || support.status === "loading")
-          return <NativeAuthNeededRow item={item} />;
+          return <NativeAuthNeededRow item={item} logo={logo} />;
         return (
           <NativePreparedMcpSetupCard
             key={`${key}:${JSON.stringify(item.setupRequest)}`}
@@ -250,13 +267,14 @@ export function useNativeInChatConnect({
             item={item}
             canConfigure={canFinishPreparedMcpSetup(support)}
             options={host}
+            logo={logo}
           />
         );
       }
       // The grant and catalog decide which card, exactly as on the web.
       const decision = inChatConnectDecision(item, support, chatConnections);
       if (decision.kind === "unavailable")
-        return <NativeAuthNeededRow item={item} setupUnavailable />;
+        return <NativeAuthNeededRow item={item} logo={logo} setupUnavailable />;
       if (decision.kind === "integration")
         return (
           <NativeIntegrationCapabilityCard
@@ -266,6 +284,7 @@ export function useNativeInChatConnect({
             sessionId={sessionId}
             capabilityId={decision.capabilityId}
             name={decision.name}
+            logo={logos.forServer(decision.capabilityId, item.providerDomain)}
             rationale={item.capability?.rationale ?? ""}
             cardId={item.id}
             options={host}
@@ -280,6 +299,7 @@ export function useNativeInChatConnect({
             sessionId={sessionId}
             capabilityId={decision.item.id}
             name={decision.item.name}
+            logo={logos.forItem(decision.item, item.providerDomain)}
             personalOnly={decision.personalOnly}
             reconnectConnectionId={capabilityReconnectConnectionId(item)}
             rationale={item.capability?.rationale ?? ""}
@@ -287,21 +307,29 @@ export function useNativeInChatConnect({
             options={host}
           />
         );
-      return <NativeAuthNeededRow item={item} />;
+      return <NativeAuthNeededRow item={item} logo={logo} />;
     },
-    [client, workspaceId, sessionId, support, chatConnections, hasChat, readChat, moved],
+    [client, workspaceId, sessionId, support, chatConnections, hasChat, readChat, moved, logos],
   );
 }
 
 /** The grant or catalog could not be read: say so plainly and offer a retry. */
-function NativeConnectLoadFailed({ item, onRetry }: { item: AuthNeededItem; onRetry: () => void }) {
+function NativeConnectLoadFailed({
+  item,
+  logo,
+  onRetry,
+}: {
+  item: AuthNeededItem;
+  logo: string | null;
+  onRetry: () => void;
+}) {
   const t = useOpenGeniText();
   const { theme, c } = useText();
   const name = authNeededPresentation(t, item).provider;
   return (
     <DecisionCard settled style={{ padding: 16, gap: 12 }}>
       <View style={{ flexDirection: "row", alignItems: "center", gap: 12 }}>
-        <Mark name={name} />
+        <ConnectionMark name={name} logo={logo} />
         <LabelText
           lines={2}
           style={{ ...fontStyle(theme, 600), fontSize: theme.size.md, color: c.fg, flex: 1 }}
@@ -343,37 +371,6 @@ function useText() {
     small: { ...fontStyle(theme), fontSize: theme.size.sm, lineHeight: 17, color: c["fg-muted"] },
     label: { ...fontStyle(theme, 500), fontSize: theme.size.sm, lineHeight: 18, color: c.fg },
   };
-}
-
-function monogram(label: string): string {
-  const words = label.trim().split(/\s+/u).filter(Boolean);
-  if (!words.length) return "?";
-  if (words.length === 1) return words[0]!.slice(0, 2).toUpperCase();
-  return (words[0]![0]! + words[1]![0]!).toUpperCase();
-}
-
-function Mark({ name }: { name: string }) {
-  const { theme, c } = useText();
-  return (
-    <View
-      accessibilityElementsHidden
-      importantForAccessibility="no-hide-descendants"
-      style={{
-        width: 36,
-        height: 36,
-        borderRadius: theme.radius.md,
-        borderWidth: 1,
-        borderColor: c.border,
-        backgroundColor: c["surface-1"],
-        alignItems: "center",
-        justifyContent: "center",
-      }}
-    >
-      <Text style={{ ...fontStyle(theme, 600), fontSize: 12, color: c["fg-muted"] }}>
-        {monogram(name)}
-      </Text>
-    </View>
-  );
 }
 
 function Line({
@@ -432,6 +429,7 @@ function Line({
  */
 function CapabilityFrame({
   name,
+  logo,
   subtitle,
   description,
   clampDescription = false,
@@ -441,6 +439,8 @@ function CapabilityFrame({
   children,
 }: {
   name: string;
+  /** The service's logo; its letters show when there is none. */
+  logo: string | null;
   subtitle?: string | undefined;
   /** The connection's kind, for hosts that show it elsewhere; the card shows none. */
   typeLabel: string;
@@ -463,7 +463,7 @@ function CapabilityFrame({
         style={{ padding: 16, gap: 12 }}
       >
         <View style={{ flexDirection: "row", alignItems: "center", gap: 12 }}>
-          <Mark name={name} />
+          <ConnectionMark name={name} logo={logo} />
           <View style={{ flex: 1, minWidth: 0 }}>
             <LabelText
               accessibilityRole="header"
@@ -1045,6 +1045,8 @@ type CardProps = {
   options: NativeInChatConnectOptions;
   /** The chat card this is: it settles its own wait, apart from earlier cards. */
   cardId?: string | undefined;
+  /** The service's logo (default: its bundled mark, if any). */
+  logo?: string | null | undefined;
 };
 
 /** One-tap Connect for a reviewed integration: your own account, then the agent continues. */
@@ -1057,6 +1059,7 @@ export function NativeIntegrationCapabilityCard({
   rationale,
   options,
   cardId,
+  logo,
 }: CardProps) {
   const t = useOpenGeniText();
   const [windows] = useState(() => nativeConnectWindowHost(options.browser, options.attemptHints));
@@ -1077,6 +1080,7 @@ export function NativeIntegrationCapabilityCard({
   return (
     <CapabilityFrame
       name={name}
+      logo={logo !== undefined ? logo : bundledConnectionLogos.forServer(capabilityId)}
       typeLabel={t("sessionIntegrationCapabilityCard.integration")}
       description={rationale}
       clampDescription
@@ -1206,6 +1210,7 @@ export function NativeMcpCapabilityCard({
   reconnectConnectionId,
   options,
   cardId,
+  logo,
 }: CardProps & { personalOnly: boolean; reconnectConnectionId?: string | undefined }) {
   const t = useOpenGeniText();
   const text = useText();
@@ -1251,6 +1256,7 @@ export function NativeMcpCapabilityCard({
   return (
     <CapabilityFrame
       name={title}
+      logo={logo !== undefined ? logo : bundledConnectionLogos.forItem(item ?? undefined)}
       subtitle={item?.providerDomain ?? ""}
       typeLabel={showsMcpServerLabel(item) ? t("sessionMcpCapabilityCard.mcpServer") : ""}
       // While checking, the checking line stands in for the description, as on the web.
@@ -1466,6 +1472,7 @@ export function NativePreparedMcpSetupCard({
   item,
   canConfigure,
   options,
+  logo,
 }: {
   client: ChatClient<OpenGeniClient>;
   workspaceId: string;
@@ -1473,6 +1480,8 @@ export function NativePreparedMcpSetupCard({
   item: AuthNeededItem;
   canConfigure: boolean;
   options: NativeInChatConnectOptions;
+  /** The server's logo (default: its bundled mark, if any). */
+  logo?: string | null | undefined;
 }) {
   const t = useOpenGeniText();
   const setup = usePreparedMcpSetupAttempt({
@@ -1487,6 +1496,7 @@ export function NativePreparedMcpSetupCard({
   return (
     <CapabilityFrame
       name={proposal.name}
+      logo={logo !== undefined ? logo : bundledConnectionLogos.forDomain(item.providerDomain)}
       subtitle={proposal.endpointUrl}
       typeLabel={t("sessionMcpCapabilityCard.mcpServer")}
       description={proposal.rationale}
@@ -1596,11 +1606,14 @@ function PreparedSetup({
  */
 export function NativeAuthNeededRow({
   item,
+  logo,
   setupUnavailable = false,
   openUrl,
   onShareConversation,
 }: {
   item: AuthNeededItem;
+  /** The service's logo (default: its bundled mark, if any). */
+  logo?: string | null | undefined;
   setupUnavailable?: boolean | undefined;
   openUrl?: ((url: string) => void) | undefined;
   /** For a computer request: share this chat's link to open on that computer. */
@@ -1649,7 +1662,14 @@ export function NativeAuthNeededRow({
     <View style={{ gap: 8 }}>
       <DecisionCard settled={!link} style={{ padding: 16, gap: 12 }}>
         <View style={{ flexDirection: "row", alignItems: "center", gap: 12 }}>
-          <Mark name={presentation.provider} />
+          <ConnectionMark
+            name={presentation.provider}
+            logo={
+              logo !== undefined
+                ? logo
+                : bundledConnectionLogos.forServer(item.capability?.id, item.providerDomain)
+            }
+          />
           <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
             <Text
               accessibilityRole="header"

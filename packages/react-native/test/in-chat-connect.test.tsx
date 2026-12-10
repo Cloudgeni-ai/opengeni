@@ -102,13 +102,19 @@ mock.module("react-native", () => {
     Alert: { alert: () => {} },
     AppState: { addEventListener: () => ({ remove: () => {} }), currentState: "active" },
     FlatList: hostElement("div"),
-    Image: hostElement("img"),
+    Image: (props: { source?: { uri?: string } }) =>
+      createElement("img", { src: props.source?.uri, "data-mark": "image" }),
     Linking: { openURL: async () => {} },
     Share: { share: async () => ({}) },
     AccessibilityInfo: { isReduceMotionEnabled: async () => false },
     useWindowDimensions: () => ({ width: 390, height: 844 }),
   };
 });
+// A connection's SVG mark, with the markup it was given.
+mock.module("react-native-svg/css", () => ({
+  SvgCss: (props: { xml: string }) => createElement("svg", { "data-xml": props.xml }),
+  SvgCssUri: (props: { uri: string }) => createElement("svg", { "data-uri": props.uri }),
+}));
 mock.module("react-native-svg", () => {
   const nothing = () => null;
   return {
@@ -155,6 +161,9 @@ const {
   useNativeInChatConnect,
 } =
   (await import("../src/timeline/in-chat-connect")) as typeof import("../src/timeline/in-chat-connect");
+const { ConnectionMark, nativeConnectionLogos } =
+  (await import("../src/timeline/connection-mark")) as typeof import("../src/timeline/connection-mark");
+const { SERVICE_MARKS } = await import("../../react/src/service-marks");
 const { ApprovalStrip } = (await import("../src/timeline/decisions")) as {
   ApprovalStrip: ComponentType<{
     approvals: PendingApproval[];
@@ -252,6 +261,120 @@ describe("native connection row", () => {
     mounted = await renderComponent(<NativeAuthNeededRow item={computer} />);
     expect(mounted.container.textContent).toContain("This app hasn't enabled computer setup here.");
     expect(buttonLabels()).toEqual([]);
+  });
+});
+
+describe("native connection logos", () => {
+  const api = {
+    catalogAssetUrl: (path: string | null) => (path ? `https://api.test/v1/${path}` : null),
+  };
+  const entry = (fields: Record<string, unknown>) =>
+    ({
+      kind: "mcp",
+      source: "registry",
+      logoAssetPath: null,
+      metadata: {},
+      providerDomain: null,
+      connectionRef: null,
+      ...fields,
+    }) as never;
+  const marks = () =>
+    [...mounted!.container.querySelectorAll("[data-mark], svg")].map(
+      (node) =>
+        node.getAttribute("src") ?? node.getAttribute("data-uri") ?? node.getAttribute("data-xml"),
+    );
+
+  test("each connection finds its real logo as the web does, and only loads what the app may", () => {
+    const logos = nativeConnectionLogos(
+      [
+        entry({
+          id: "mcp:integrations-sh:calendarmcp-googleapis-com-5c1f0e2a7b44",
+          mcpUrl: "https://calendarmcp.googleapis.com/mcp/v1",
+          providerDomain: "calendarmcp.googleapis.com",
+          runtime: { available: true, mcpServerId: "calendar" },
+        }),
+        entry({
+          id: "mcp:slack",
+          providerDomain: "slack.com",
+          logoAssetPath: "catalog-assets/slack.png",
+        }),
+        // Only an upstream address: the app has no image proxy to load it through.
+        entry({
+          id: "mcp:vendor",
+          providerDomain: "vendor.io",
+          metadata: { originalLogoUrl: "https://logos.vendor.io/mark.png" },
+        }),
+        entry({
+          id: "mcp:opengeni-production",
+          source: "manual",
+          endpointUrl: "https://app.opengeni.ai/v1/mcp",
+        }),
+      ],
+      api,
+    );
+    expect(logos.forServer("calendar")).toBe(SERVICE_MARKS["google-calendar"]);
+    expect(logos.forDomain("gmailmcp.googleapis.com")).toBe(SERVICE_MARKS.gmail);
+    expect(logos.forServer("mcp:slack")).toBe("https://api.test/v1/catalog-assets/slack.png");
+    expect(logos.forServer("mcp:vendor")).toBeNull();
+    expect(logos.forServer("mcp:opengeni-production")).toBeNull();
+  });
+
+  test("a mark draws the logo it is given, and its letters only without one", async () => {
+    mounted = await renderComponent(
+      <>
+        <ConnectionMark name="Google Calendar" logo={SERVICE_MARKS["google-calendar"]} />
+        <ConnectionMark name="Gmail" logo={SERVICE_MARKS.gmail} />
+        <ConnectionMark name="Opengeni Production" logo={null} />
+      </>,
+    );
+    expect(marks()).toEqual([
+      decodeURIComponent(SERVICE_MARKS["google-calendar"].slice("data:image/svg+xml,".length)),
+      SERVICE_MARKS.gmail,
+    ]);
+    expect(mounted.container.textContent).toBe("OP");
+  });
+
+  test("a sign-in row shows its service's mark, never its letters", async () => {
+    mounted = await renderComponent(
+      <NativeAuthNeededRow item={authItem({ providerDomain: "gmailmcp.googleapis.com" })} />,
+    );
+    expect(marks()).toEqual([SERVICE_MARKS.gmail]);
+  });
+
+  test("a connect request finds its connector's logo in the catalog it reads", async () => {
+    const client = {
+      ...api,
+      getClientConfig: async () => ({ chatConnections: true }),
+      getAccessContext: async () => ({ workspaceGrants: [] }),
+      listCapabilities: async () => ({
+        items: [
+          entry({
+            id: "mcp:slack",
+            name: "Slack",
+            providerDomain: "slack.com",
+            logoAssetPath: "catalog-assets/slack.png",
+          }),
+        ],
+      }),
+    };
+    const request = authItem({
+      source: "capability",
+      reason: "missing_connection",
+      providerDomain: "slack.com",
+      capability: {
+        id: "mcp:slack",
+        name: "Slack",
+        kind: "mcp",
+        source: "registry",
+        action: "connect",
+        rationale: "To read the channel.",
+        requiredVariables: [],
+      },
+    } as Partial<AuthNeededItem>);
+    mounted = await renderComponent(<ConnectHarness client={client} item={request} />);
+    await flush();
+    await flush();
+    expect(marks()).toEqual(["https://api.test/v1/catalog-assets/slack.png"]);
   });
 });
 

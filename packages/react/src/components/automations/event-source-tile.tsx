@@ -2,9 +2,9 @@ import { Building2Icon, WebhookIcon, WorkflowIcon } from "lucide-react";
 
 import type { CapabilityCatalogItem, EventSource } from "@opengeni/sdk";
 
-import gmailLogo from "../../assets/gmail.ico";
 import { connectionLogos } from "../../app/lib/connection-logos";
 import { useOpenGeniText } from "../../messages/runtime";
+import { SERVICE_MARKS } from "../../service-marks";
 import { LogoTile, logoTileHue, type LogoTileSize } from "../../ui/logo-tile";
 import {
   eventSourceChoiceOf,
@@ -58,7 +58,7 @@ function GitHubMark() {
 }
 
 /** Bundled marks for sources whose app the host's catalog may not carry a logo for. */
-const BUNDLED_LOGO: Partial<Record<EventSourceChoice, string>> = { gmail: gmailLogo };
+const BUNDLED_LOGO: Partial<Record<EventSourceChoice, string>> = { gmail: SERVICE_MARKS.gmail };
 
 /**
  * The tile for a source: its app's logo when the host resolves one, else a
