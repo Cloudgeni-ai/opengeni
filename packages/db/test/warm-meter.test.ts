@@ -788,6 +788,75 @@ describe("P2.1 warm-time metering (real packages/db + RLS)", () => {
     });
   }, 60_000);
 
+  test("the running-box limit reads the large count only near the limit, and once", async () => {
+    if (!available) return;
+    await grantOrganizationCounts();
+    const usage = { mode: "usage_only" as const, rateMicrosPerSecond: 0 };
+    const fallbacks: string[] = [];
+    const acquire = (
+      ids: { accountId: string; workspaceId: string },
+      limit: number,
+      large = false,
+    ) =>
+      acquireLease(db, {
+        computePolicy: {
+          planLimits: { pro: { runningBoxesPerOrganization: limit } },
+          subscriptionPlansEnabled: true,
+          fleetLimits: {},
+          largeBoxFactor: 2,
+        },
+        ...ids,
+        sandboxGroupId: crypto.randomUUID(),
+        kind: "turn",
+        holderId: crypto.randomUUID(),
+        backend: "compute",
+        warmBilling: usage,
+        leaseTtlMs: 90_000,
+        ...(large ? { sandboxSize: { size: "large" as const, maxPerOrganization: 9 } } : {}),
+        onComputeStandingFallback: (_error, part) => fallbacks.push(part),
+      });
+    const sizeOf = (result: Awaited<ReturnType<typeof acquire>>) =>
+      result.role === "spawner" ? (result.sandboxSize ?? "standard") : result.role;
+    const proOrganization = async () => {
+      const ids = await freshWorkspace();
+      await admin`insert into organization_plans (account_id, plan_key, status)
+        values (${ids.accountId}, 'pro', 'active')`;
+      return ids;
+    };
+    const routine = "opengeni_private.organization_large_compute_boxes_v1(uuid, uuid)";
+    // Every large count fails, so each one that runs is reported.
+    await admin.unsafe(
+      `alter function ${routine} rename to organization_large_compute_boxes_saved`,
+    );
+    try {
+      await admin.unsafe(`create function opengeni_private.organization_large_compute_boxes_v1(
+        p_account uuid, p_exclude_lease uuid) returns integer language plpgsql as $$
+        begin raise exception 'count unavailable'; end $$`);
+      await admin.unsafe(`grant execute on function ${routine} to opengeni_app`);
+
+      // Far from its limit (four boxes of ten, even were all large), a
+      // standard-only organization reads no large count.
+      const far = await proOrganization();
+      for (let i = 0; i < 4; i += 1) expect(sizeOf(await acquire(far, 10))).toBe("standard");
+      expect(fallbacks).toEqual([]);
+
+      // Near it, the count is read once; failing, the boxes count one each
+      // and the large request is made standard, reported once.
+      const near = await proOrganization();
+      for (let i = 0; i < 2; i += 1) expect(sizeOf(await acquire(near, 4))).toBe("standard");
+      expect(fallbacks).toEqual([]);
+      const fellBack = await acquire(near, 4, true);
+      expect(fellBack.role).toBe("spawner");
+      expect(sizeOf(fellBack)).toBe("standard");
+      expect(fallbacks).toEqual(["organization"]);
+    } finally {
+      await admin.unsafe(`drop function if exists ${routine}`);
+      await admin.unsafe(
+        "alter function opengeni_private.organization_large_compute_boxes_saved(uuid, uuid) rename to organization_large_compute_boxes_v1",
+      );
+    }
+  }, 60_000);
+
   test("the large count goes through the organization-wide definer once granted, and a count that fails admits standard", async () => {
     if (!available) return;
     const first = await freshWorkspace();

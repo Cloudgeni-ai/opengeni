@@ -54416,7 +54416,8 @@ async function readOrganizationLargeComputeBoxes(
  * organization lock every running-box limit takes, so concurrent admissions
  * see each other and the cap is exact. A count that cannot be read admits the
  * standard size, in a savepoint so the admission itself goes on. `known` is a
- * count this admission already read under the lock. */
+ * count this admission already read under the lock, or "failed" when that
+ * read failed (already reported). */
 async function admitLargeSandbox(
   tx: Database,
   input: {
@@ -54424,12 +54425,13 @@ async function admitLargeSandbox(
     accountId: string;
     leaseId: string;
     factor: number;
-    known: OrganizationLargeComputeBoxes | null;
+    known: OrganizationLargeComputeBoxes | "failed" | null;
     onFallback: SandboxComputeStandingFallback | undefined;
   },
 ): Promise<boolean> {
   const { request } = input;
   if (request?.size !== "large" || !(request.maxPerOrganization > 0)) return false;
+  if (input.known === "failed") return false;
   await lockOrganizationSandboxLimit(tx, input.accountId);
   const large =
     input.known ??
@@ -56041,12 +56043,16 @@ async function acquireLeaseOnce(
         // as its factor (the one its warm time is metered at), so the box
         // being admitted adds `boxFactor` and the organization's other large
         // boxes their factors. The others are weighed only where the large
-        // size is offered (sandboxLargeBoxFactor); a read that fails counts
-        // them one each, as before. With no large box every box counts one.
+        // size is offered (sandboxLargeBoxFactor), and read only near the
+        // limit: an organization whose box fits at `mostFactor` (a new large
+        // request's factor, else `boxFactor`) even if every running box were
+        // large reads nothing more and is weighed at that bound. A read that
+        // fails counts them one each, as before, and is not repeated for the
+        // large cap.
         const largeBoxFactor = input.sandboxLargeBoxFactor ?? 1;
-        let largeBoxesRead: OrganizationLargeComputeBoxes | null = null;
+        let largeBoxesRead: OrganizationLargeComputeBoxes | "failed" | null = null;
         let organizationStandardBoxes: number | null = null;
-        const admitRunningBox = async (boxFactor = 1) => {
+        const admitRunningBox = async (boxFactor = 1, mostFactor = boxFactor) => {
           const youngLimit =
             backend !== "selfhosted" &&
             kind !== "viewer" &&
@@ -56091,16 +56097,21 @@ async function acquireLeaseOnce(
               counts !== null &&
               runningBoxLimit !== undefined &&
               largeBoxFactor > 1 &&
-              counts.runningBoxes > 0 &&
-              counts.runningBoxes + boxFactor <= runningBoxLimit
+              counts.runningBoxes > 0
             ) {
-              largeBoxesRead = await readOrganizationLargeComputeBoxes(tx, {
-                accountId,
-                excludeLeaseId: row.id,
-                factor: largeBoxFactor,
-                onFallback: input.onComputeStandingFallback,
-              });
-              organizationStandardBoxes = counts.runningBoxes + (largeBoxesRead?.extraWeight ?? 0);
+              const bound = counts.runningBoxes * largeBoxFactor;
+              if (bound + Math.max(boxFactor, mostFactor) <= runningBoxLimit) {
+                organizationStandardBoxes = bound;
+              } else if (counts.runningBoxes + boxFactor <= runningBoxLimit) {
+                const read = await readOrganizationLargeComputeBoxes(tx, {
+                  accountId,
+                  excludeLeaseId: row.id,
+                  factor: largeBoxFactor,
+                  onFallback: input.onComputeStandingFallback,
+                });
+                largeBoxesRead = read ?? "failed";
+                organizationStandardBoxes = counts.runningBoxes + (read?.extraWeight ?? 0);
+              }
             }
             const organizationFull =
               runningBoxLimit !== undefined &&
@@ -56528,7 +56539,12 @@ async function acquireLeaseOnce(
             };
           }
           // A new box counts against the running-box limits (admitRunningBox).
-          const capacity = await admitRunningBox();
+          // It is admitted as one standard box; a large request may count as
+          // the large factor, so the limit's count is read with that in mind.
+          const capacity = await admitRunningBox(
+            1,
+            backend === "compute" && input.sandboxSize?.size === "large" ? largeBoxFactor : 1,
+          );
           if (capacity !== null) return capacity;
           // A large request is admitted large only below its organization's
           // cap, counted under the organization lock; the box is marked large
