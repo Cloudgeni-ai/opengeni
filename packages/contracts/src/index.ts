@@ -7963,7 +7963,12 @@ type AutomationRepositoryShape = {
   /** Its own reusable chat, once made. */
   reusableSessionId?: string | null | undefined;
   schedule?: { type: string } | null | undefined;
-  agentConfig: { resources?: readonly { kind: string }[] | null | undefined };
+  agentConfig: {
+    resources?:
+      | readonly { kind: string; mountPath?: string | null | undefined }[]
+      | null
+      | undefined;
+  };
   events?:
     | { triggers?: readonly { sourceId: string; sourceKind?: string | undefined }[] }
     | null
@@ -8004,7 +8009,26 @@ function newChatBringsRepository(
   const triggers = task.events?.triggers ?? [];
   if (task.runMode !== "new_session_per_run" || triggers.length === 0) return false;
   if (task.schedule && task.schedule.type !== "manual") return false;
+  // Each event's repository opens in its default folder: a resource of its
+  // own placed among those folders could take it.
+  if ((task.agentConfig.resources ?? []).some(mountsAmongGitHubRepositoryFolders)) return false;
   return triggers.every((trigger) => (trigger.sourceKind ?? sourceKind(trigger)) === "github");
+}
+
+/** Whether a resource's own folder is, holds or sits in GitHub repositories' default folders. */
+function mountsAmongGitHubRepositoryFolders(resource: {
+  kind: string;
+  mountPath?: string | null | undefined;
+}): boolean {
+  if (resource.kind === "repository" || typeof resource.mountPath !== "string") return false;
+  let key: string;
+  try {
+    key = resourceMountPathCollisionKey(resource.mountPath);
+  } catch {
+    return false;
+  }
+  const root = "repos/github.com";
+  return key === root || key.startsWith(`${root}/`) || root.startsWith(`${key}/`);
 }
 
 /**

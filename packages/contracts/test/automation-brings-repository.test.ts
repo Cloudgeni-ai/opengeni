@@ -42,6 +42,20 @@ test("not when a schedule starts it, a chat is reused, or another source or an u
   expect(automationBringsRepository(onGitHub, () => null)).toBe(false);
 });
 
+test("not when its own file sits among GitHub repositories' folders, where an event's would open", () => {
+  const kind = (trigger: { sourceId: string }) => kinds(trigger.sourceId);
+  const withFile = (mountPath: string) => ({
+    ...onGitHub,
+    agentConfig: { resources: [{ kind: "file", mountPath }] },
+  });
+  expect(automationBringsRepository(withFile("repos/github.com/acme/api"), kind)).toBe(false);
+  expect(automationBringsRepository(withFile("Repos/GitHub.com"), kind)).toBe(false);
+  expect(automationBringsRepository(withFile("repos"), kind)).toBe(false);
+  // Elsewhere it takes no repository's folder.
+  expect(automationBringsRepository(withFile("notes"), kind)).toBe(true);
+  expect(automationBringsRepository(withFile("repos/gitlab.com/acme/api"), kind)).toBe(true);
+});
+
 test("the server's form reads each source once, and only when a trigger lacks its kind", async () => {
   const read: string[] = [];
   const lookup = async (trigger: { sourceId: string }) => {
