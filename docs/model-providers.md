@@ -314,8 +314,9 @@ With Helm, the JSON and the two model settings go under `config`, and
   example). `Authorization` cannot be set there.
 - A stalled response stream fails the model call after
   `OPENGENI_MODEL_STREAM_IDLE_TIMEOUT_MS` without a byte (default five
-  minutes) or `OPENGENI_MODEL_STREAM_PROGRESS_TIMEOUT_MS` with only keepalives
-  (default ten). `streamIdleTimeoutMs` and `streamProgressTimeoutMs` on the
+  minutes) or `OPENGENI_MODEL_STREAM_PROGRESS_TIMEOUT_MS` without model output,
+  such as only keepalives or status events (default ten). `streamIdleTimeoutMs`
+  and `streamProgressTimeoutMs` on the
   provider override them for that provider.
 - The model SDK retries a connection failure, `408`, `409`, `429` or `5xx`
   up to `OPENGENI_OPENAI_MAX_RETRIES` times (default 5). Lower it if the

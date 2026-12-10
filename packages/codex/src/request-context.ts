@@ -6,6 +6,7 @@
 // time — one cached client, correct per-workspace token, no cross-tenant leak.
 
 import { AsyncLocalStorage } from "node:async_hooks";
+import type { StreamTimeoutEvidence } from "@opengeni/network/stream-progress";
 import type { CodexRequestTransport } from "./responses-websocket";
 
 export type CodexTokenSnapshot = {
@@ -57,7 +58,8 @@ export type CodexResponseTimeoutPolicy = {
   streamIdleTimeoutMs: number;
   /**
    * Maximum wait on a WebSocket response, after its first event, for the next
-   * model-progress event. Status-only events (`response.in_progress`) reset
+   * event carrying model output (a content delta, a finished output item or
+   * the end of the response). Status, structural and unknown events reset
    * only the silence bound above, not this one. HTTP SSE responses carry their
    * keepalive in band and keep only the silence bound. Never shorter than
    * `streamIdleTimeoutMs`.
@@ -85,6 +87,8 @@ export type CodexModelRequestEvent = {
   responseObserved: boolean;
   timeoutPolicy: CodexResponseTimeoutPolicy;
   timeoutClass?: CodexResponseTimeoutClass;
+  /** On a stream timeout: what the stream sent before it stalled. */
+  streamEvidence?: StreamTimeoutEvidence;
   providerRequestId?: string;
   status?: number;
   willRetry?: boolean;
