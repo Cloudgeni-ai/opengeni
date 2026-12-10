@@ -4502,6 +4502,7 @@ describe("runtime definers: granted ones require runtime EXECUTE, deferred ones 
       "summarize_automation_inventory_v1()",
       "list_organization_workspace_page_v1(uuid, timestamp with time zone, uuid, uuid[], integer)",
       "maintain_insights_usage_charge_rollups_v1(integer, boolean)",
+      "organization_large_compute_boxes_v1(uuid, uuid)",
     ]);
     expect(runtimePosture.DEFERRED_RUNTIME_PRIVATE_ROUTINES).toEqual([
       "session_machine_owner_subject_v1(uuid, uuid, uuid)",
@@ -4517,6 +4518,7 @@ describe("runtime definers: granted ones require runtime EXECUTE, deferred ones 
       "summarize_automation_inventory_v1()",
       "list_organization_workspace_page_v1(uuid, timestamp with time zone, uuid, uuid[], integer)",
       "maintain_insights_usage_charge_rollups_v1(integer, boolean)",
+      "organization_large_compute_boxes_v1(uuid, uuid)",
     ]);
     expect(evaluateRuntimeDatabasePosture(eventPosture(true), eventOptions)).toEqual([]);
     expect(evaluateRuntimeDatabasePosture(eventPosture(false), eventOptions)).toContain(
@@ -4606,6 +4608,7 @@ describe("runtime definers: granted ones require runtime EXECUTE, deferred ones 
       "nango_live_connection_owners_v1(text, text, text, integer)",
       "list_organization_workspace_page_v1(uuid, timestamp with time zone, uuid, uuid[], integer)",
       "maintain_insights_usage_charge_rollups_v1(integer, boolean)",
+      "organization_large_compute_boxes_v1(uuid, uuid)",
     ]) {
       const posture = eventPosture(false);
       posture.privateRoutines = posture.privateRoutines.filter((entry) => entry.name !== name);

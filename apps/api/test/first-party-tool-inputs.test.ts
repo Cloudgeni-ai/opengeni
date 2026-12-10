@@ -72,6 +72,27 @@ describe("first-party tool input discovery and validation", () => {
     );
   });
 
+  test("session_create offers a large sandbox only where the deployment has one", async () => {
+    const sandboxSizeOf = async (settings: Parameters<typeof withClient>[1]) =>
+      await withClient(async (client) => {
+        const tool = (await client.listTools()).tools.find(
+          (item) => item.name === "session_create",
+        )!;
+        return (tool.inputSchema.properties as Record<string, unknown>).sandboxSize;
+      }, settings);
+    // Not configured: the field is not advertised at all.
+    expect(await sandboxSizeOf({ sandboxBackend: "compute" })).toBeUndefined();
+    expect(
+      await sandboxSizeOf({ sandboxBackend: "modal", computeLargeMemoryMib: 16_384 }),
+    ).toBeUndefined();
+    const offered = (await sandboxSizeOf({
+      sandboxBackend: "compute",
+      computeLargeMemoryMib: 16_384,
+    })) as { const?: string; description?: string };
+    expect(offered.const).toBe("large");
+    expect(offered.description).toContain("larger sandbox");
+  });
+
   test("the advertised schedule preserves exact chat and separate-agent intent through the gateway", async () => {
     await withClient(async (client) => {
       const tool = (await client.listTools()).tools.find(

@@ -462,6 +462,9 @@ does not ship Docker.
 | `OPENGENI_COMPUTE_IMAGE`, `OPENGENI_COMPUTE_DESKTOP_IMAGE` | Headless and desktop image refs (control service default when unset) |
 | `OPENGENI_COMPUTE_VCPUS`, `OPENGENI_COMPUTE_MEMORY_MIB` | Shape; optional `..._MEMORY_REQUEST_MIB` (all of the memory when unset) and `..._CPU_REQUEST_MILLIS` (a tenth of each vCPU when unset), what each sandbox is guaranteed while awake |
 | `OPENGENI_COMPUTE_DISK_MIB` | How long each new sandbox's disk is (its image's length when unset). Its host books the whole length while the sandbox runs; at rest the disk holds only what its files use. Sandboxes made before a change keep their length |
+| `OPENGENI_COMPUTE_LARGE_MEMORY_MIB` | Offers the large size (below) with this much memory. Unset: no large size, and nothing else changes |
+| `OPENGENI_COMPUTE_LARGE_VCPUS`, `..._LARGE_MEMORY_REQUEST_MIB`, `..._LARGE_CPU_REQUEST_MILLIS`, `..._LARGE_DISK_MIB` | The rest of the large shape: unset processors and disk keep their standard values, unset requests scale with the box |
+| `OPENGENI_COMPUTE_LARGE_MAX_PER_ORGANIZATION` | How many new large boxes one organization can start while it runs that many (default 3; 0 for none); waking a sleeping large box is never limited |
 | `OPENGENI_COMPUTE_DISK_GROWTH_MAX_MIB` | The longest a running sandbox's disk grows to on demand (default `32768`; `0` turns growth off). See "Disks grow on demand" below |
 | `OPENGENI_COMPUTE_AGENT_READY_TIMEOUT_MS` | How long create and wake wait for the agent |
 
@@ -471,6 +474,87 @@ the same way when a session selects compute. When the API and link URLs are
 set but something else is missing, the gateway logs
 `compute_gateway_misconfigured` and stays off. Compute also needs the relay
 and NATS like Connected Machines.
+
+## Sandbox sizes
+
+Every compute sandbox has the standard shape above unless its session asked
+for the large one. A session asks with `sandboxSize: "large"` on create (the
+REST API, the SDK and the `session_create` tool), for heavy work such as a
+full typecheck of a large repository or database-backed test suites. The
+standard shape stays the default for everyone; only sessions that ask get the
+large one and pay for it.
+
+- **Offered.** Only where `OPENGENI_COMPUTE_LARGE_MEMORY_MIB` is set, and only
+  for compute. The `session_create` tool advertises `sandboxSize` only then.
+  An invalid large size (not bigger than the standard one, or a request above
+  its own ceiling) is not offered and is logged as a warning; the deployment
+  and every standard box are unaffected. A Free
+  or unpaid organization's sessions are created standard (its receipt says
+  the plan is why), and its boxes are always standard.
+- **Shape.** `OPENGENI_COMPUTE_LARGE_VCPUS` and `..._LARGE_DISK_MIB` unset keep
+  the standard values. `..._LARGE_MEMORY_REQUEST_MIB` and
+  `..._LARGE_CPU_REQUEST_MILLIS` unset scale the standard requests by the
+  memory and processor ratios, so a large box books on its host what it uses
+  (4 GiB of 8 standard becomes 8 GiB of 16 large).
+- **Cap.** `OPENGENI_COMPUTE_LARGE_MAX_PER_ORGANIZATION` (default 3; 0 for
+  none) bounds how many new large boxes one organization starts while it runs
+  that many, so one organization cannot fill the fleet. A new box's admission
+  counts the organization's running large boxes (starting, warm or draining;
+  like the running-box limits, not a sleeping one no turn holds) under the
+  same organization lock as the running-box limits, for turns and for opening
+  a desktop, terminal or file editor alike. A box past the cap, or one whose
+  count cannot be read, is made at the standard size. A sleeping large box
+  holds no slot, and it wakes at its own size even when the organization is
+  at the cap: a wake is never refused, delayed or resized for it (resizing
+  would end the programs it keeps in memory), so an organization can briefly
+  run more large boxes than the cap until some sleep again. The count runs
+  workspace by workspace until the organization-wide count (migration 1982,
+  created without runtime EXECUTE) is granted by a later migration.
+- **Never refused.** A session asking where the large size is not offered is
+  created at the standard size; the `session_create` receipt says so. A large
+  create the control service refuses (`invalid`) or cannot place
+  (`no_capacity`, after its retries), or one past the cap, is made at the
+  standard shape (keeping a longer large disk, so a workspace saved from a
+  large box fits), and the chat is told once per sandbox that it has the
+  standard size, never while it works on a Connected Machine. Because
+  sandboxes are created lazily, a chat whose sandbox fell back during a turn
+  is told on its next turn.
+- **Starts cold.** A child that asks for the large size while its creator's
+  sandbox is standard gets a box of its own: it does not share its creator's
+  files, running programs or warm caches, and its first command waits for it
+  to boot. A child of a large sandbox shares it as usual.
+- **Shared sandboxes.** A size belongs to a sandbox for its whole life, and
+  every session sharing one carries its size (`sessions.sandbox_size`, null for
+  standard). A child that omits `sandbox` shares its creator's sandbox and its
+  size, unless it asks for a size that sandbox does not have, which gives it
+  its own sandbox. A child naming `sandbox` (`shared` or `{groupId}`) joins and
+  keeps that sandbox's size. `sandbox: "new"` without a size is standard. A
+  fork gets its own sandbox at the standard size.
+- **Billing and limits.** A large box counts as the larger of its processor
+  and memory ratios to the standard shape (16 GiB and 8 processors against
+  8 GiB and 4 count as 2), taken from the shape it was created with, so it
+  keeps its factor if the large settings change while it runs. Admission
+  freezes the backend's standard warm rate as always; when the spawner
+  publishes a large box warm it prices that snapshot at the rate times the
+  factor, and the box's `sandbox.warm_seconds` are metered as that many
+  standard-box seconds (`initiator_context` carries `sandboxSize`,
+  `boxFactor` and the `wallSeconds` they were weighted from). Every limit and
+  report that sums them (the daily box-time budgets, the card-trial budget,
+  the workspace monthly warm cap and Insights warm time, captioned as
+  standard-sandbox hours where the large size is offered) therefore weighs
+  a large box by its factor. The running-box limits count boxes, so a large
+  box counts once there; the cap above bounds how many of them are large. A
+  large request that fell back is metered and billed as standard. Nothing
+  changes for sessions that do not ask.
+- **Known limits.** A large box that slept and was evicted wakes at its own
+  shape; when no host has room for it, the wake waits or fails like any wake
+  at capacity, without falling back to standard.
+- **Rollout.** The column is nullable and additive (migration 1952, which also
+  lets agent-created children carry it). Every part tolerates the others
+  being older: an older API stores no size, an older worker or API creates
+  standard sandboxes and leaves the warm price as admitted, and the control
+  service already accepts any shape within its limits. Set the large settings
+  on the API and the workers together.
 
 ## Switching new chats between backends
 

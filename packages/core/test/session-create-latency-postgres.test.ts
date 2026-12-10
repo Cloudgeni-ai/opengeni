@@ -364,6 +364,29 @@ describe("new session latency defaults", () => {
 });
 
 describe("file ownership on child creation", () => {
+  test("an agent's child asking for a large sandbox goes through the creation seam", async () => {
+    const { deps, caller, grant } = await fixture();
+    expect(caller.principalKind).toBe("agent_attempt");
+    const computeDeps = {
+      ...deps,
+      settings: testSettings({
+        ...deps.settings,
+        sandboxBackend: "compute",
+        computeLargeMemoryMib: 16_384,
+      }),
+    } as ApiRouteDeps;
+    const child = await createSessionForRequest(computeDeps, caller, grant.workspaceId, {
+      initialMessage: "Synthetic child; never execute a model",
+      sandboxBackend: "compute",
+      sandbox: "new",
+      sandboxSize: "large",
+    });
+    expect(child.sandboxSize).toBe("large");
+    const [row] = await shared.admin<Array<{ sandboxSize: string | null }>>`
+      select sandbox_size as "sandboxSize" from sessions where id=${child.id}`;
+    expect(row?.sandboxSize).toBe("large");
+  }, 30_000);
+
   test("fileless creation retains outer ownership authority without reading it again for attachments", async () => {
     const { deps, caller, parent } = await fixture("standard");
     const statements: string[] = [];
