@@ -537,7 +537,13 @@ export function AccountProvider({ children }: { children: ReactNode }) {
       // Nor messages they wrote without a connection.
       // Its open screens may still be saving them: stop that and wait for
       // writes already started, so none comes back after it is deleted.
-      if (live.accountId === id) await live.persistence.invalidate();
+      // Storage that fails to stop still leaves the account, and the rest of
+      // its things are deleted all the same.
+      if (live.accountId === id) {
+        await live.persistence.invalidate().catch((caught: unknown) => {
+          if (__DEV__) console.warn("Native sign-out: account storage did not stop", caught);
+        });
+      }
       await forgetAccountUnsentMessages(AsyncStorage, id);
       // Nor pictures of its apps.
       forgetArtifactPreviews();

@@ -1,5 +1,6 @@
 import { expect, mock, test } from "bun:test";
 import * as React from "../../../packages/react/node_modules/react";
+import type { PushData } from "./notifications";
 
 mock.module("react", () => React);
 
@@ -36,7 +37,28 @@ mock.module("@/push-registration", () => ({
   pushRegistrationProblem: () => null,
 }));
 
-const { notifyUnsentMessage } = await import("./notifications");
+const { notifyUnsentMessage, pushPresentation } = await import("./notifications");
+
+test("a push for the chat on screen is quiet; only one that chat reads leaves the list", () => {
+  const shown = (rule: PushData["rule"], onScreen: string | null, active: boolean) => {
+    const { shouldShowBanner, shouldShowList } = pushPresentation(
+      { sessionId: "s", rule },
+      onScreen,
+      active,
+    );
+    return [shouldShowBanner, shouldShowList];
+  };
+  // Another chat: shown as usual.
+  expect(shown("reply_ready", "other", true)).toEqual([true, true]);
+  // The chat on screen, app in front: a reply or failure is read there.
+  expect(shown("reply_ready", "s", true)).toEqual([false, false]);
+  expect(shown("failed", "s", true)).toEqual([false, false]);
+  // A question or an agent asking for the person stays listed.
+  expect(shown("needs_input", "s", true)).toEqual([false, true]);
+  expect(shown("agent", "s", true)).toEqual([false, true]);
+  // Not in front: nobody is looking at the chat, so it stays listed.
+  expect(shown("reply_ready", "s", false)).toEqual([false, true]);
+});
 
 test("a message not sent is named after its chat", async () => {
   posted.length = 0;

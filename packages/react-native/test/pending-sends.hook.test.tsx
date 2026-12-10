@@ -158,6 +158,38 @@ test("after a restart, a closed chat's unsent message goes once when the connect
   }
 });
 
+test("after a restart, a closed chat whose send check is refused for good is reported once", async () => {
+  const storage = new Map<string, string>();
+  const api = server();
+  const sessionId = crypto.randomUUID();
+  await leaveUnsent(storage, api, sessionId, "tried in the tunnel");
+  api.state.online = true;
+  // Whether the earlier try arrived cannot be checked: access was revoked.
+  api.client.listEvents = async () => {
+    throw new OpenGeniApiError(
+      403,
+      JSON.stringify({ error: { code: "forbidden", message: "Forbidden" } }),
+      {},
+    );
+  };
+  const failed: Array<{ workspaceId: string; sessionId: string }> = [];
+  const view = await renderComponent(
+    <OpenGeniReactNativeProvider adapters={adapters(storage)}>
+      <OpenGeniNativePendingSends
+        client={api.client as unknown as ChatClient}
+        onSendFailed={(target) => void failed.push(target)}
+      />
+    </OpenGeniReactNativeProvider>,
+  );
+  try {
+    await flush(60_000);
+    expect(failed).toEqual([{ workspaceId: WORKSPACE_ID, sessionId }]);
+    expect(api.state.accepted).toEqual([]);
+  } finally {
+    await view.unmount();
+  }
+});
+
 function OpenChat({ sessionId }: { sessionId: string }) {
   useNativeOpenChat(WORKSPACE_ID, sessionId);
   return null;

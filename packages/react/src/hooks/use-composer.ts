@@ -1233,6 +1233,10 @@ export function useComposer(
   // the change that prompted it, so one more read follows it.
   const draftRereadPendingRef = useRef<string | null>(null);
   const draftReadAbortRef = useRef<AbortController | null>(null);
+  // The last read of the saved draft was refused for good (not retried), so
+  // a send waiting for that draft would wait forever. Cleared by a read that
+  // succeeds or will be retried.
+  const draftReadRefusedRef = useRef<Error | null>(null);
   const draftReadRetryRef = useRef<{
     targetKey: string;
     failures: number;
@@ -1351,6 +1355,7 @@ export function useComposer(
     }
     draftReadAbortRef.current?.abort();
     draftReadAbortRef.current = null;
+    draftReadRefusedRef.current = null;
     draftReadRetryRef.current = { targetKey, failures: 0, timer: null };
     targetKeyRef.current = targetKey;
     targetGeneration.current += 1;
@@ -1684,6 +1689,7 @@ export function useComposer(
         retry.failures = 0;
         retry.timer = null;
         // Recovery also counts when the server returns the same draft revision.
+        draftReadRefusedRef.current = null;
         setDraftReadError(null);
         setDraftHydrationRetrying(false);
         const currentRevision = draftRef.current?.revision ?? -1;
@@ -1799,19 +1805,25 @@ export function useComposer(
         ) {
           const problem = asError(cause);
           const timedOut = problem.name === "TimeoutError";
-          setDraftReadError(
-            timedOut
-              ? new ComposerStateError(t("hooks.useComposer.draftSyncTimedOutRetrying"), { cause })
-              : problem,
-          );
-          if (
+          const retried =
             timedOut ||
             cause instanceof TypeError ||
             // Also a phone's fetch, which fails without a connection with a
             // plain Error rather than a TypeError.
             isUnreachableFailure(cause) ||
-            (cause && typeof cause === "object" && "retryable" in cause && cause.retryable === true)
-          ) {
+            Boolean(
+              cause &&
+              typeof cause === "object" &&
+              "retryable" in cause &&
+              cause.retryable === true,
+            );
+          draftReadRefusedRef.current = retried ? null : problem;
+          setDraftReadError(
+            timedOut
+              ? new ComposerStateError(t("hooks.useComposer.draftSyncTimedOutRetrying"), { cause })
+              : problem,
+          );
+          if (retried) {
             retry.failures += 1;
             scheduleRetry();
             if (draftRef.current === null) setDraftHydrationRetrying(true);
@@ -2552,6 +2564,33 @@ export function useComposer(
       operation.expectedDraftRevision === undefined &&
       !operation.outcomeUnknown
     ) {
+      const refused = draftReadRefusedRef.current;
+      if (!refused) return;
+      // The draft cannot be read and that read is not retried: the message
+      // fails with Retry and Remove instead of waiting forever, and the ones
+      // behind it keep waiting for it.
+      replaceOptimisticSends((current) =>
+        current.map((candidate) =>
+          candidate.clientEventId === operation.clientEventId
+            ? {
+                ...candidate,
+                state: "failed",
+                error: formatError(
+                  refused,
+                  composerSubmissionErrorMessage(
+                    t,
+                    refused,
+                    canBuyCreditsRef.current,
+                    showPurchasePromptsRef.current,
+                  ),
+                ),
+                retryable: true,
+                outcomeUnknown: false,
+              }
+            : candidate,
+        ),
+      );
+      notifyComposerObserver(onDeliveryErrorRef.current, refused, operation.input, "send");
       return;
     }
     const held = serviceWaitRef.current.get(operation.clientEventId);
@@ -2711,9 +2750,17 @@ export function useComposer(
             // Preserve its exact key and uncertain status until reconciliation
             // succeeds or that same mutation is actually replayed.
             const wasHeld = serviceWaitRef.current.has(operation.clientEventId);
-            if (!markFailed(cause, true) && wasHeld) {
+            const failed = !markFailed(cause, true);
+            const stillOwned =
+              targetKeyRef.current === ownedTargetKey &&
+              targetGeneration.current === ownedGeneration;
+            if (failed && (wasHeld || (offlineSendQueueRef.current && stillOwned))) {
               // A send held for an update that can no longer wait is now a
               // delivery failure; its first failure was never reported.
+              // Under the offline queue the hold may be from before a
+              // restart (only in storage), so a check that fails for good is
+              // always reported: a chat with no screen has no other way to
+              // tell the person.
               notifyComposerObserver(
                 onDeliveryErrorRef.current,
                 asError(cause),
@@ -3075,6 +3122,10 @@ export function useComposer(
   useEffect(() => {
     if (draft) processOptimisticSendsRef.current();
   }, [draft]);
+  // ...or fails once reading that draft is refused for good.
+  useEffect(() => {
+    if (draftReadError) processOptimisticSendsRef.current();
+  }, [draftReadError]);
   // Under the offline queue, a send waiting for a connection tries again at
   // once when the device says it is online or the app comes back to the
   // front, instead of waiting out its backoff.
@@ -4118,9 +4169,15 @@ export function useComposer(
           };
         }),
       );
+      // A message that failed because the chat's draft could not be read
+      // reads it again; it waits for that read instead of failing at once.
+      if (draftReadRefusedRef.current && draftRef.current === null && durableDrafts) {
+        draftReadRefusedRef.current = null;
+        void loadDraft(false);
+      }
       queueMicrotask(processOptimisticSends);
     },
-    [dispatch, processOptimisticSends, replaceOptimisticSends],
+    [dispatch, durableDrafts, loadDraft, processOptimisticSends, replaceOptimisticSends],
   );
 
   const removeOptimisticMessage = useCallback(

@@ -12,7 +12,7 @@ import Constants from "expo-constants";
 import * as Notifications from "expo-notifications";
 import { router, usePathname } from "expo-router";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Linking, Platform } from "react-native";
+import { AppState, Linking, Platform } from "react-native";
 import { useAccount } from "@/account";
 import { appSessionPath } from "@/app-links";
 import {
@@ -573,6 +573,33 @@ function agentCallSection(input: {
 /** The session the person is looking at, so its own pushes stay quiet. */
 let visibleSessionId: string | null = null;
 
+/**
+ * How a push shows while the app runs. One for the chat on screen is quiet;
+ * it leaves the notification list only when the chat on screen, with the app
+ * in front, already reads it (a reply or failure notice). A question or an
+ * agent asking for the person stays listed until it is answered.
+ */
+export function pushPresentation(
+  data: PushData | undefined,
+  onScreenSessionId: string | null,
+  appActive: boolean,
+): {
+  shouldShowBanner: boolean;
+  shouldShowList: boolean;
+  shouldPlaySound: boolean;
+  shouldSetBadge: boolean;
+} {
+  const quiet = Boolean(data?.sessionId && data.sessionId === onScreenSessionId);
+  const readOnScreen =
+    quiet && appActive && onScreenSessionId !== null && readByOpeningChat(data, onScreenSessionId);
+  return {
+    shouldShowBanner: !quiet,
+    shouldShowList: !readOnScreen,
+    shouldPlaySound: !quiet,
+    shouldSetBadge: false,
+  };
+}
+
 // Tapped notifications are handled once for the app's life. Switching account
 // remounts everything under the account's environment, this router included,
 // so this memory lives outside it: otherwise each remount replays the last
@@ -598,14 +625,7 @@ Notifications.setNotificationHandler({
     }
     // Shown only after a dismissal under its identifier is done.
     await deliveries.received(notification.request.identifier);
-    const quiet = Boolean(data?.sessionId && data.sessionId === visibleSessionId);
-    return {
-      shouldShowBanner: !quiet,
-      // The chat on screen already shows it: nothing to keep in the list.
-      shouldShowList: !quiet,
-      shouldPlaySound: !quiet,
-      shouldSetBadge: false,
-    };
+    return pushPresentation(data, visibleSessionId, AppState.currentState === "active");
   },
 });
 

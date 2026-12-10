@@ -822,6 +822,122 @@ describe("offline send queue", () => {
     }
   });
 
+  test("a restored send whose draft read is refused for good fails with Retry; the rest wait", async () => {
+    const server = phoneServer();
+    const first = await composer(server.client);
+    await flush();
+    server.state.online = false;
+    await sendText(first, "first");
+    await sendText(first, "second");
+    await flush(1_000);
+    await first.unmount();
+    const storageKey = `opengeni.optimistic-sends.v1:${encodeURIComponent(
+      `${WORKSPACE_ID}\u0000${sessionId}`,
+    )}`;
+    const kept = JSON.parse(window.sessionStorage.getItem(storageKey) ?? "[]") as Array<
+      Record<string, unknown>
+    >;
+    expect(kept).toHaveLength(2);
+    for (const entry of kept) delete entry.expectedDraftRevision;
+    const restore = swapStorage(new Map([[storageKey, JSON.stringify(kept)]]));
+    server.state.online = true;
+    const draftRead = server.client.getComposerDraft.bind(server.client);
+    // A plain 500 the API does not retry.
+    server.client.getComposerDraft = async () => {
+      throw new OpenGeniApiError(500, "", { retryable: false });
+    };
+    const failures: string[] = [];
+    const second = await renderHook(
+      () =>
+        useComposer(sessionId, {
+          client: server.client,
+          workspaceId: WORKSPACE_ID,
+          offlineSendQueue: true,
+          onDeliveryError: (_error, input, delivery) =>
+            void failures.push(`${delivery}:${input.text}`),
+        }),
+      undefined,
+    );
+    try {
+      await flush(SERVICE_UPDATING_CALM_WINDOW_MS + 30_000);
+      const messages = second.result.current.optimisticMessages!;
+      expect(messages.map((m) => [m.text, m.state])).toEqual([
+        ["first", "failed"],
+        ["second", "sending"],
+      ]);
+      expect(messages[0]!.retryable).toBe(true);
+      const actions = conversationTimeline(
+        [],
+        { queue: [], snapshot: null, acceptedSteers: [] },
+        second.result.current,
+      ).map((item) =>
+        item.kind === "user-message"
+          ? [item.delivery?.onRetry !== undefined, item.delivery?.onRemove !== undefined]
+          : null,
+      );
+      expect(actions[0]).toEqual([true, true]);
+      expect(failures).toEqual(["send:first"]);
+      expect(server.state.accepted).toEqual([]);
+
+      // Once the draft can be read, Retry sends both, in order.
+      server.client.getComposerDraft = draftRead;
+      await actRun(() =>
+        second.result.current.retryOptimisticMessage?.(messages[0]!.clientEventId),
+      );
+      await flush(30_000);
+      expect(server.state.accepted.map((event) => event.payload)).toEqual([
+        { text: "first" },
+        { text: "second" },
+      ]);
+    } finally {
+      await second.unmount();
+      restore();
+    }
+  });
+
+  test("after a restart, a status check refused for good is reported, and stays unconfirmed", async () => {
+    const server = phoneServer();
+    const first = await composer(server.client);
+    await flush();
+    server.state.online = false;
+    await sendText(first, "tried before the restart");
+    await flush(5_000);
+    await first.unmount();
+
+    server.state.online = true;
+    server.client.listEvents = async () => {
+      throw new OpenGeniApiError(
+        403,
+        JSON.stringify({ error: { code: "forbidden", message: "Forbidden" } }),
+        {},
+      );
+    };
+    const failures: string[] = [];
+    const second = await renderHook(
+      () =>
+        useComposer(sessionId, {
+          client: server.client,
+          workspaceId: WORKSPACE_ID,
+          offlineSendQueue: true,
+          onDeliveryError: (_error, input, delivery) =>
+            void failures.push(`${delivery}:${input.text}`),
+        }),
+      undefined,
+    );
+    try {
+      await flush(30_000);
+      expect(second.result.current.optimisticMessages![0]).toMatchObject({
+        text: "tried before the restart",
+        state: "failed",
+        outcomeUnknown: true,
+      });
+      expect(failures).toEqual(["send:tried before the restart"]);
+      expect(server.state.accepted).toEqual([]);
+    } finally {
+      await second.unmount();
+    }
+  });
+
   test("an unconfirmed message on the phone reads plainly; its reference stays stored", async () => {
     const storedUnconfirmed = (id: string) => {
       const key = `${WORKSPACE_ID}\u0000${id}`;
