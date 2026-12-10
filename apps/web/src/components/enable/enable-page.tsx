@@ -289,19 +289,22 @@ function AgentEnable({
             : null;
         // Whether a paused one's runs have a repository without the agent's,
         // by the server's rule; its triggers' sources only when that needs them.
+        // When they can't be read, the server decides (null).
         const sourceKinds =
           task &&
           task.status !== "active" &&
           (task.events?.triggers ?? []).some((trigger) => trigger.sourceKind === undefined)
-            ? await client.listEventSources(workspaceId).catch(() => [])
+            ? await client.listEventSources(workspaceId).catch(() => null)
             : [];
-        const bringsRepository = task
-          ? automationBringsRepository(
-              task,
-              (trigger) =>
-                sourceKinds.find((source) => source.id === trigger.sourceId)?.kind ?? null,
-            )
-          : false;
+        const bringsRepository = !task
+          ? false
+          : sourceKinds === null
+            ? automationBringsRepository(task, () => "github")
+            : automationBringsRepository(
+                task,
+                (trigger) =>
+                  sourceKinds.find((source) => source.id === trigger.sourceId)?.kind ?? null,
+              );
         if (!live) return;
         setFailed(null);
         const partner = template?.setup?.worksWellWith ?? null;

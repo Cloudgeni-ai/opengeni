@@ -519,6 +519,34 @@ test("a paused automation started only by GitHub events resumes without the agen
   root.unmount();
 });
 
+test("its event sources can't be read: a paused GitHub-event automation can still be turned on", async () => {
+  agents = [{ ...agent, templateKey: "dependency-updater" }];
+  tasks = [
+    {
+      id: "task-1",
+      name: "Dependency updater: Every Monday morning",
+      status: "paused",
+      runMode: "new_session_per_run",
+      schedule: { type: "manual" },
+      agentConfig: { agentId: "agent-1" },
+      events: { triggers: [{ sourceId: "source-github", eventTypes: ["issues.labeled"] }] },
+    },
+  ];
+  readiness = readinessOf([connection({ connected: true })]);
+  client.listEventSources.mockImplementationOnce(async () => {
+    throw new Error("offline");
+  });
+  client.resumeScheduledTask.mockClear();
+  const { container, root } = await render();
+  expect(turnOnButton(container).disabled).toBe(false);
+  await act(async () => {
+    turnOnButton(container).click();
+  });
+  await settle();
+  expect(client.resumeScheduledTask).toHaveBeenCalledWith("workspace-a", "task-1");
+  root.unmount();
+});
+
 test("its triggers can't be read: Turn on stays off so it can't add a second one", async () => {
   agents = [{ ...agent, templateKey: "dependency-updater" }];
   client.listScheduledTasks.mockImplementationOnce(async () => {

@@ -61,3 +61,20 @@ test("the server's form reads each source once, and only when a trigger lacks it
   expect(await automationBringsRepositoryAsync(twice, lookup)).toBe(true);
   expect(read).toEqual(["source-github"]);
 });
+
+test("the server's form reads no source when the answer is already known", async () => {
+  const read: string[] = [];
+  const lookup = async (trigger: { sourceId: string }) => {
+    read.push(trigger.sourceId);
+    return kinds(trigger.sourceId);
+  };
+  const own = { ...onGitHub, agentConfig: { resources: [{ kind: "repository" }] } };
+  expect(await automationBringsRepositoryAsync(own, lookup)).toBe(true);
+  expect(
+    await automationBringsRepositoryAsync({ ...onGitHub, schedule: { type: "interval" } }, lookup),
+  ).toBe(false);
+  expect(
+    await automationBringsRepositoryAsync({ ...onGitHub, runMode: "reusable_session" }, lookup),
+  ).toBe(false);
+  expect(read).toEqual([]);
+});

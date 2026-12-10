@@ -7981,6 +7981,9 @@ export async function automationBringsRepositoryAsync(
   task: AutomationRepositoryShape,
   sourceKind: (trigger: { sourceId: string }) => Promise<string | null>,
 ): Promise<boolean> {
+  if (automationBringsRepository(task, () => null)) return true;
+  // Not even if every unread source were GitHub: no need to read them.
+  if (!automationBringsRepository(task, () => "github")) return false;
   const kinds = new Map<string, string | null>();
   for (const trigger of task.events?.triggers ?? []) {
     if (trigger.sourceKind === undefined && !kinds.has(trigger.sourceId))
