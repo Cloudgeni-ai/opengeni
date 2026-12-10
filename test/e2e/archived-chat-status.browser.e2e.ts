@@ -253,13 +253,8 @@ describe("archived chat status in the production app", () => {
         await page.getByText("This chat is archived", { exact: true }).waitFor();
         await page.getByRole("button", { name: "Continue in a new chat" }).waitFor();
         const header = page.locator("header");
-        const status = header.locator('[data-status="archived"]:visible').first();
-        expect(await status.innerText()).toMatch(/^(Archived)?$/);
-        expect(
-          await header
-            .locator("[data-status]")
-            .evaluateAll((nodes) => nodes.map((node) => node.getAttribute("data-status"))),
-        ).not.toContain("cancelled");
+        // The notice and composer say it's archived; the calm header shows no status.
+        expect(await header.locator("[data-status]").count()).toBe(0);
         expect(await header.innerText()).not.toMatch(/paused|waiting/i);
         const composer = page.locator("textarea").first();
         if (await composer.count()) {
@@ -295,7 +290,8 @@ describe("archived chat status in the production app", () => {
       await page.getByText("This chat is archived", { exact: true }).waitFor();
       await settle(page);
       const header = page.locator("header");
-      await header.locator('[data-status="archived"]:visible').first().waitFor();
+      // The notice above says archived; the calm header shows no status.
+      expect(await header.locator("[data-status]").count()).toBe(0);
       expect(await header.innerText()).not.toMatch(/idle|cancel|paused/i);
       expect(await visibleText(page)).not.toMatch(/cancel/i);
     } finally {

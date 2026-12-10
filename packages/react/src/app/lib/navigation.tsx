@@ -3,7 +3,9 @@
 // history and URLs there are exactly the router's own. An embed backs it with
 // its own routing or in-memory state.
 import {
+  createContext,
   forwardRef,
+  useContext,
   type AnchorHTMLAttributes,
   type ComponentType,
   type ReactNode,
@@ -195,9 +197,44 @@ export const Link = /* @__PURE__ */ forwardRef<HTMLAnchorElement, Omit<LinkProps
   },
 );
 
-/** The page around the session UI; the browser window unless a host scopes another. */
+/** A pane's own view of the page, when it isn't the chat the URL belongs to. */
+const ScopedPageContext = createContext<PageHost | null>(null);
+
+export function ScopedPage(props: { page: PageHost; children?: ReactNode }) {
+  return (
+    <ScopedPageContext.Provider value={props.page}>{props.children}</ScopedPageContext.Provider>
+  );
+}
+
+/** Whether this part of the page is a pane's own view, not the chat the URL belongs to. */
+export function usePageIsScoped(): boolean {
+  return useContext(ScopedPageContext) !== null;
+}
+
+/**
+ * The page as a chat beside the page's own sees it: its address is that
+ * chat's own, so a sign-in it starts comes back to that chat (open alone),
+ * and it never reads the page's query, where another chat's returns land.
+ * `onLeave` runs before it leaves the page (a sign-in, a checkout).
+ */
+export function pageBesideAt(page: PageHost, path: string, onLeave?: () => void): PageHost {
+  return {
+    ...page,
+    href: () => new URL(path, page.origin()).href,
+    readQuery: () => new URLSearchParams(),
+    replaceQuery: () => undefined,
+    assign: (url, options) => {
+      if (!page.opensBeside) onLeave?.();
+      page.assign(url, options);
+    },
+  };
+}
+
+/** The page around the session UI; the browser window unless a host or pane scopes another. */
 export function usePage(): PageHost {
-  return useAppHost().navigation?.page ?? browserPage;
+  const scoped = useContext(ScopedPageContext);
+  const host = useAppHost().navigation?.page ?? browserPage;
+  return scoped ?? host;
 }
 
 /** The host's search serializer (`?a=1&b=%22x%22`), for hrefs built outside `Link`. */
