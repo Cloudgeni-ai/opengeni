@@ -778,6 +778,7 @@ export async function establishTurnSandbox(deps: EstablishTurnSandboxDeps): Prom
                   sessionId: input.sessionId,
                   backend: groupBoxBackend,
                   os: groupBoxOs,
+                  ...(session.sandboxSize === "large" ? { sandboxSize: "large" as const } : {}),
                   environment: sandboxEnvironment,
                   ...(groupBoxImage
                     ? {
@@ -868,6 +869,7 @@ export async function establishTurnSandbox(deps: EstablishTurnSandboxDeps): Prom
                   // for lack of a bound agentId).
                   backend: groupBoxBackend,
                   os: groupBoxOs,
+                  ...(session.sandboxSize === "large" ? { sandboxSize: "large" as const } : {}),
                   environment: sandboxEnvironment,
                   // Deployment/workspace pins select NEW creates only. The lease
                   // retains a live group's image through between-turn repins, even

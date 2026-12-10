@@ -90,9 +90,11 @@ export const CODEX_REFRESH_FALLBACK_MS = 8 * 24 * 60 * 60 * 1000; // 8 days when
 // blind request replay.
 export const CODEX_RESPONSE_HEADERS_TIMEOUT_MS = 4 * 60_000;
 export const CODEX_RESPONSE_STREAM_IDLE_TIMEOUT_MS = 5 * 60_000;
-// A WebSocket response that keeps sending only status events is wedged: the
-// socket's keepalive is protocol pings, and a model that reasons silently sends
-// no messages at all. In completed WebSocket requests (late October to late
+// A WebSocket response that keeps sending events without model output (status,
+// structural or unknown events) is wedged: the socket's keepalive is protocol
+// pings, and a model that reasons silently sends no messages at all. Model
+// output is a content delta, a finished output item or the end of the
+// response (see `isModelOutputStreamEventType`). In completed WebSocket requests (late October to late
 // November 2026, every model and reasoning effort, about 289,000 requests) the
 // longest gap between model-progress events was 380 seconds (about 6.3
 // minutes), so 10 minutes leaves headroom for legitimate reasoning and still

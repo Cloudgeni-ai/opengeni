@@ -64,6 +64,7 @@ import {
   type ProductUsageMetricsSink,
 } from "../product-usage-metrics";
 import { saveAgentLearningSettings } from "@opengeni/db";
+import { resolveSandboxPlanStandingInWorkspace } from "@opengeni/db";
 import { withSessionRlsActorContext } from "@opengeni/db";
 import { teamsOrganizationAgentIdFromSubject } from "@opengeni/db";
 import {
@@ -107,6 +108,8 @@ import {
   resolveSessionFirstPartyMcpTools,
   deploymentUnavailableFirstPartyMcpTools,
   sandboxBackendServed,
+  sandboxSizeOffered,
+  sandboxResourceClassForPlanTier,
   unservedSandboxBackendMessage,
   resolveFirstPartyMcpToolPolicy,
   policyChargesCreditsForModel,
@@ -1327,6 +1330,8 @@ export async function createAndStartSessionWithOutcome(input: {
   // targeted machine's enrollment OS is threaded in so the row + resume path +
   // OS-labeling surfaces honestly reflect the machine.
   sandboxOs?: Session["sandboxOs"];
+  /** "large": the session's box is the larger size. Omitted: standard. */
+  sandboxSize?: Session["sandboxSize"];
   // Create-time machine targeting (A-2a, RACE-FREE): the enrolled machine (a
   // sandbox id) to run this session on. When set, target liveness is preflighted
   // before insertion, then the active-sandbox pointer is authority-checked and
@@ -1558,6 +1563,7 @@ export async function createAndStartSessionWithOutcome(input: {
           selectedInstalledSkillIds: input.selectedInstalledSkillIds ?? [],
           sandboxGroupId: input.sandboxGroupId ?? null,
           ...(input.sandboxOs ? { sandboxOs: input.sandboxOs } : {}),
+          ...(input.sandboxSize ? { sandboxSize: input.sandboxSize } : {}),
           mcpServers: input.mcpServers ?? [],
           mcpApprovalPolicies: input.mcpApprovalPolicies ?? {},
           personalConnectionDelegations: input.personalConnectionDelegations ?? [],
@@ -1689,6 +1695,7 @@ export async function createAndStartSessionWithOutcome(input: {
           : {}),
         sandboxGroupId: input.sandboxGroupId ?? null,
         ...(input.sandboxOs ? { sandboxOs: input.sandboxOs } : {}),
+        ...(input.sandboxSize ? { sandboxSize: input.sandboxSize } : {}),
         mcpServers: input.mcpServers ?? [],
         mcpApprovalPolicies: input.mcpApprovalPolicies ?? {},
         personalConnectionDelegations: input.personalConnectionDelegations ?? [],
@@ -2924,6 +2931,28 @@ async function withSessionCreateUsageRecording(input: {
     }
   }
   return { ...input.createOutcome, usageRecording };
+}
+
+/** Whether an organization's plan lets its boxes be large: a Free or unpaid
+ * organization gets the unpaid resource class, whose boxes are always
+ * standard. A failed read counts as not allowed, so a create is never refused
+ * over it and the session is standard. */
+export async function organizationPlanAllowsLargeSandbox(
+  db: ApiRouteDeps["db"],
+  settings: Pick<Settings, "subscriptionPlansEnabled">,
+  input: { accountId: string; workspaceId: string },
+): Promise<boolean> {
+  try {
+    const standing = await resolveSandboxPlanStandingInWorkspace(db, input);
+    return (
+      sandboxResourceClassForPlanTier(standing.tier, {
+        paidHistory: standing.paidHistory,
+        subscriptionPlansEnabled: settings.subscriptionPlansEnabled,
+      }) !== "unpaid"
+    );
+  } catch {
+    return false;
+  }
 }
 
 async function createSessionForRequestInFileScope(
@@ -4342,6 +4371,24 @@ async function createSessionForRequestInFileScope(
   let sandboxGroupId: string | null = null;
   let inheritedBackend: Session["sandboxBackend"] | undefined;
   let inheritedSandboxOs: Session["sandboxOs"] | undefined;
+  // The size of the box a shared spawn joins. A box keeps the size it was
+  // created with, so every session of a group carries the group's size.
+  let inheritedSandboxSize: NonNullable<Session["sandboxSize"]> | undefined;
+  // A Free or unpaid organization's box is never large, so its sessions are
+  // created standard and never split a box over size. Read only when a large
+  // size is asked for where the deployment offers it.
+  const planAllowsLarge =
+    payload.sandboxSize === "large" && sandboxSizeOffered(settings, "compute", "large")
+      ? await organizationPlanAllowsLargeSandbox(db, settings, {
+          accountId: grant.accountId,
+          workspaceId,
+        })
+      : false;
+  // Whether this deployment can give this session on `backend` the large size.
+  const largeSizeOffered = (backend: Session["sandboxBackend"]): boolean => {
+    const managed = managedSessionGroupBackend(settings.sandboxBackend, backend);
+    return managed !== null && sandboxSizeOffered(settings, managed, "large") && planAllowsLarge;
+  };
   let inheritedActiveTarget: {
     sandboxId: string;
     workingDir: string | null;
@@ -4372,6 +4419,17 @@ async function createSessionForRequestInFileScope(
     }
     const parent = parentSession;
     const parentBoxed = parent.sandboxBackend !== "none";
+    const parentSize = parent.sandboxSize ?? "standard";
+    // An omitted `sandbox` with a size the creator's box does not have, which
+    // an own box could have, means an own box at that size. A child naming
+    // `sandbox` explicitly joins and keeps the box's size.
+    const sizeSplit =
+      payload.sandbox === undefined &&
+      parentBoxed &&
+      payload.sandboxSize !== undefined &&
+      payload.sandboxSize !== parentSize &&
+      (payload.sandboxSize === "standard" ||
+        largeSizeOffered(payload.sandboxBackend ?? settings.sandboxBackend));
     let rigMismatch = parentBoxed && !rigVersionMatchesGroup(parent.rigVersionId ?? null);
     if (parentBoxed && !rigMismatch) {
       const memberRigVersionIds = await listDistinctRigVersionIdsInGroup(
@@ -4396,10 +4454,11 @@ async function createSessionForRequestInFileScope(
       // conflict — the worker gets its own box (resolved like a top-level
       // create: payload.sandboxBackend, else the deployment default) and its
       // turn runs.
-    } else {
+    } else if (!sizeSplit) {
       sandboxGroupId = parent.sandboxGroupId;
       inheritedBackend = parent.sandboxBackend;
       inheritedSandboxOs = parent.sandboxOs;
+      inheritedSandboxSize = parentSize;
       // A Connected Machine route is session-local even when two sessions share
       // one logical sandbox group. Copy the trusted parent's exact active route
       // so an omitted child sandbox really does share the creator's current box
@@ -4440,6 +4499,7 @@ async function createSessionForRequestInFileScope(
     sandboxGroupId = sandboxChoice.groupId;
     inheritedBackend = member.sandboxBackend;
     inheritedSandboxOs = member.sandboxOs;
+    inheritedSandboxSize = member.sandboxSize ?? "standard";
     // Naming the creator's own group is the explicit spelling of "shared".
     // The machine route is session-local, so copy the trusted parent's exact
     // route as the omitted default does; otherwise the child lands on the
@@ -4538,6 +4598,13 @@ async function createSessionForRequestInFileScope(
   const effectiveSandboxBackend =
     inheritedBackend ?? machineHomeBackend ?? payload.sandboxBackend ?? settings.sandboxBackend;
   const effectiveSandboxOs = inheritedSandboxOs ?? machineHomeOs;
+  // Never refuses a create: a size this deployment does not offer for the
+  // session's box is the standard size.
+  const effectiveSandboxSize =
+    inheritedSandboxSize ??
+    (payload.sandboxSize === "large" && largeSizeOffered(effectiveSandboxBackend)
+      ? "large"
+      : "standard");
   const effectiveSeedTarget = payload.targetSandboxId
     ? {
         sandboxId: payload.targetSandboxId,
@@ -4709,6 +4776,7 @@ async function createSessionForRequestInFileScope(
       // Mirror the backend relabel on the OS axis: a machine-targeted own-box
       // create carries a derived OS; shared spawns inherit the exact parent box.
       ...(effectiveSandboxOs ? { sandboxOs: effectiveSandboxOs } : {}),
+      ...(effectiveSandboxSize === "large" ? { sandboxSize: effectiveSandboxSize } : {}),
       sandboxGroupId,
       metadata: creationMetadata ?? {},
       ...(beforeCreateCommit ? { beforeCreateCommit } : {}),

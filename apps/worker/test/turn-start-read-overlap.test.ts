@@ -155,14 +155,20 @@ function historyStage(
     "ports",
     "backend",
     `const { getSandboxRecoveryDiscontinuity, readSandboxReducedSave, readUnseenSandboxStop,
-      reducedWorkspaceSaveNote, unseenSandboxStopNote, safeErrorDiagnostic } = ports;
+      reducedWorkspaceSaveNote, unseenSandboxStopNote, safeErrorDiagnostic,
+      claimSandboxSizeFallbackNote, STANDARD_SIZE_SANDBOX_NOTE, largeSandboxGroupId } = ports;
     const db = {}, observability = { warn: ports.warn };
-    const input = { workspaceId: "workspace", sessionId: "session" };
+    const input = { accountId: "account", workspaceId: "workspace", sessionId: "session" };
     const activeSandboxBackend = backend, groupBoxBackend = "none";
     const turn = { source: "user" };
     return (async () => {
       ${transpiler.transformSync(history.block)}
-      return { workspaceRecoveryNote, workspaceSaveNote, sandboxStopNote };
+      return {
+        workspaceRecoveryNote,
+        workspaceSaveNote,
+        sandboxStopNote,
+        ...(sandboxSizeNote ? { sandboxSizeNote } : {}),
+      };
     })();`,
   )(ports, backend) as Promise<Record<string, unknown>>;
 }
@@ -177,7 +183,51 @@ const notes = {
   unseenSandboxStopNote: (stop: unknown) => `stop:${String(stop)}`,
   safeErrorDiagnostic: () => ({}),
   warn: () => undefined,
+  STANDARD_SIZE_SANDBOX_NOTE: "size:standard",
+  claimSandboxSizeFallbackNote: async () => {
+    throw new Error("a chat that did not ask for a large sandbox reads no box size");
+  },
 };
+
+test("a chat that asked for a large sandbox is told once when its box is standard, never on a Connected Machine", async () => {
+  const quiet = {
+    getSandboxRecoveryDiscontinuity: async () => null,
+    readSandboxReducedSave: async () => null,
+    readUnseenSandboxStop: async () => null,
+  };
+  const sizeNote = async (claimed: unknown, backend = "compute") => {
+    const reads: unknown[] = [];
+    const result = await historyStage(
+      {
+        ...notes,
+        ...quiet,
+        largeSandboxGroupId: "group" as never,
+        claimSandboxSizeFallbackNote: async (_db: unknown, ids: unknown) => {
+          reads.push(ids);
+          if (claimed instanceof Error) throw claimed;
+          return claimed;
+        },
+      },
+      backend,
+    );
+    return { note: result.sandboxSizeNote, reads };
+  };
+  const told = await sizeNote(true);
+  expect(told.note).toBe("size:standard");
+  expect(told.reads).toEqual([
+    { accountId: "account", workspaceId: "workspace", sandboxGroupId: "group" },
+  ]);
+  // Already told for this box, a large box, or no warm box yet: nothing to tell.
+  expect((await sizeNote(false)).note).toBeUndefined();
+  // Optional: a failed read never fails the turn.
+  expect((await sizeNote(new Error("read"))).note).toBeUndefined();
+  // On a Connected Machine the managed box's size is beside the point.
+  const machine = await sizeNote(true, "selfhosted");
+  expect(machine.note).toBeUndefined();
+  expect(machine.reads).toEqual([]);
+  // A chat that did not ask reads nothing (the default port throws).
+  expect((await historyStage({ ...notes, ...quiet })).sandboxSizeNote).toBeUndefined();
+});
 
 test("history preparation starts its optional recovery reads together", async () => {
   const reads = historyReaders.map(() => deferred());

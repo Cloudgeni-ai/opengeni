@@ -23,6 +23,7 @@ import { SelectMenu } from "../../../ui/select-menu";
 import { SettingRow, SettingRowSkeleton } from "../../../ui/setting-row";
 import { useAppContext } from "../../app-context";
 import { connectionLogoResolver } from "../../lib/composer-connectors";
+import { connectionLogos } from "../../lib/connection-logos";
 import { FIRST_PARTY_CAPABILITY_LOGOS } from "../capabilities/capability-logo-source";
 import { PermissionSelect } from "../capabilities/connector-tool-permissions";
 import {
@@ -393,9 +394,10 @@ export function AgentCanUse({
   );
   const ruled = useMemo(() => {
     if (!catalog || !connections) return null;
-    const logoFor = connectionLogoResolver(catalog, assetUrl);
-    return ruledConnections(connections, agent.toolPermissions, (domain) =>
-      logoFor(undefined, domain),
+    return ruledConnections(
+      connections,
+      agent.toolPermissions,
+      connectionLogos(catalog, assetUrl).forDomain,
     );
   }, [agent.toolPermissions, assetUrl, catalog, connections]);
   const loadTools = async (connection: CanUseConnection): Promise<ListedTool[]> => {

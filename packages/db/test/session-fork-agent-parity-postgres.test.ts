@@ -186,6 +186,10 @@ const OWN: Record<string, { why: string; expected: (context: Context) => unknown
   queue_head_position: { why: "its own queue", expected: fresh(0) },
   queue_tail_position: { why: "its own queue", expected: fresh(0) },
   sandbox_group_id: { why: "its own sandbox group", expected: equalsForkId },
+  sandbox_size: {
+    why: "its own sandbox group starts at the standard size",
+    expected: fresh(null),
+  },
   // The source here runs in its own group sandbox. A source on a Connected
   // Machine forks onto that machine through the route fence instead
   // (session-fork-machine-postgres.test.ts).

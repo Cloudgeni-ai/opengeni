@@ -517,6 +517,12 @@ const PUBLIC_TELEMETRY_ATTRIBUTE_KEYS = new Set([
   // Refused realtime negotiations (apps/api codex-realtime.ts): the provider's
   // HTTP status for the failed request.
   "providerStatus",
+  // Model requests that ended without a response (worker "model request did
+  // not complete"): how many stream events arrived, how many were model
+  // output, and milliseconds since the last output. Counts only.
+  "streamEvents",
+  "streamProgressEvents",
+  "msSinceProgress",
 ]);
 
 /** Opaque correlation fields require both a reviewed name and a closed value
@@ -612,6 +618,12 @@ const PUBLIC_TELEMETRY_OPAQUE_ATTRIBUTE_PATTERNS = new Map<string, RegExp>([
   // provider error fields, and the provider call parameters with their source.
   // Never a provider response body, credential, account or request content.
   ["realtimeStage", /^(?:request|config|call)$/],
+  // Model requests that ended without a response: the closed timeout class,
+  // the closed transport label, and the provider protocol's last stream event
+  // type name (for example `response.output_item.added`). Never event data.
+  ["timeoutClass", /^(?:connect|headers|idle_stream|progress_stream|whole_request)$/],
+  ["transport", /^(?:http|websocket_new|websocket_reused|websocket_incremental)$/],
+  ["lastStreamEventType", /^[A-Za-z][A-Za-z0-9_.:-]{0,127}$|^\[DONE\]$/],
   [
     "realtimeSetupPhase",
     /^(?:owner|candidates|lease|history|token|config|fence|provider_call|release)$/,

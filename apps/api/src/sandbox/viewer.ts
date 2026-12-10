@@ -26,6 +26,8 @@ import {
   hasGitCredentialRepositorySelection,
   resolveStreamTokenSecret,
   settingsForSandboxPlanTier,
+  settingsForSandboxSize,
+  largeSandboxRequest,
   sandboxLifecycleTransitionWaitMs,
   sandboxWarmRateMicrosPerSecond,
   stableSandboxEnvironmentForRun,
@@ -324,6 +326,9 @@ export async function attachViewer(
         ? runningLimitsOnly(sandboxComputePolicy(settings))
         : sandboxComputePolicy(settings),
       ...(input.waitSignal ? { waitSignal: input.waitSignal } : {}),
+      // A new box is large only where offered and below the organization's
+      // large-box cap, decided under the organization lock.
+      ...largeSandboxRequest(settings, session),
       ...(!input.operationScoped && settings.sandboxViewerIdleDrainMs > 0
         ? { viewerIdleReattachRefusalMs: settings.sandboxViewerIdleDrainMs }
         : {}),
@@ -385,10 +390,15 @@ export async function attachViewer(
       // session envelope (a never-warmed cold start).
       const result = await establishApiSandboxSpawner({
         db,
-        // A Free or unpaid organization's box gets the unpaid ceilings.
-        settings: settingsForSandboxPlanTier(providerSettings, acquired.sandboxPlanTier, {
-          paidHistory: acquired.sandboxPaidHistory,
-        }),
+        // A Free or unpaid organization's box gets the unpaid ceilings; a
+        // session that asked for the large size gets it when its admission
+        // granted it (offered, and below the organization's large-box cap).
+        settings: settingsForSandboxSize(
+          settingsForSandboxPlanTier(providerSettings, acquired.sandboxPlanTier, {
+            paidHistory: acquired.sandboxPaidHistory,
+          }),
+          acquired.sandboxSize,
+        ),
         accountId,
         workspaceId,
         sandboxGroupId,

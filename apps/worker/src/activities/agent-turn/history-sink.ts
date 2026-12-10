@@ -3,6 +3,7 @@ import {
   addActiveSessionHistoryFootprint,
   appendSessionHistoryItems,
   appendSessionHistoryItemsInTransaction,
+  toolResultCallId,
   upsertSandboxSessionEnvelope,
   type ActiveSessionHistoryFootprint,
   type ActiveSessionHistoryRecovery,
@@ -76,6 +77,13 @@ export class TurnHistorySink {
   // the envelope's only writer, and reconcile runs at every model-call and
   // turn boundary, so an unchanged envelope needs no further write.
   private persistedEnvelope: string | null = null;
+  // Completed calls whose receipts a history write may not have cleared yet.
+  // The database clears a receipt only once the call and its result are both
+  // in the turn's history, and a checkpoint can name a call before the SDK
+  // history holds its pair (a native tool search completes first). Every
+  // history write carries these IDs until one makes the result durable, so the
+  // write that adds the pair also retires the receipt.
+  private readonly unsettledCompletedToolCallIds = new Set<string>();
 
   seedHistory(input: string | readonly unknown[] | { readonly history: unknown[] }, count: number) {
     const items =
@@ -163,6 +171,9 @@ export class TurnHistorySink {
 
   private reconcile = async (options: HistoryCheckpointOptions) => {
     const { media } = this.deps;
+    for (const callId of options.completedToolCallIds ?? []) {
+      this.unsettledCompletedToolCallIds.add(callId);
+    }
     const stream = this.deps.getStream();
     const turnId = this.deps.getTurnId();
     if (!stream || !turnId) {
@@ -195,7 +206,10 @@ export class TurnHistorySink {
         const shouldAppendRows =
           rows.length > 0 && (!options.skipInputOnlyRows || hasModelOrToolProgress);
         let checkpointAccepted = true;
-        if (shouldAppendRows || options.completedToolCallIds?.length || options.persist) {
+        const completedToolCallIds = [...this.unsettledCompletedToolCallIds];
+        const writes =
+          shouldAppendRows || Boolean(options.completedToolCallIds?.length) || !!options.persist;
+        if (writes) {
           await runMandatoryHistoryPersistenceStep("history_append", async () => {
             const input = {
               accountId: this.deps.accountId,
@@ -207,9 +221,7 @@ export class TurnHistorySink {
               modelToolOutputTruncationTokens:
                 this.deps.getModelRunSettings().modelToolOutputTruncationTokens,
               items: shouldAppendRows ? rows : [],
-              ...(options.completedToolCallIds
-                ? { completedToolCallIds: options.completedToolCallIds }
-                : {}),
+              ...(completedToolCallIds.length ? { completedToolCallIds } : {}),
             };
             let delta: ActiveSessionHistoryFootprint | null = null;
             let historyFailure: unknown;
@@ -261,6 +273,7 @@ export class TurnHistorySink {
           this.persistedHistoryCount = nextWatermark;
           this.nextHistoryPosition = nextPosition;
         }
+        if (writes) this.retireSettledCompletedToolCallIds(durableHistory, completedToolCallIds);
       } else if (options.requireDurable) {
         throw new Error(
           "SDK conversation history is unavailable at a mandatory persistence boundary",
@@ -300,6 +313,24 @@ export class TurnHistorySink {
       if (options.requireDurable) throw persistError;
     }
   };
+
+  /**
+   * After an accepted write that carried `carried`, stop carrying the calls
+   * whose result is in the durable history: that write (or an earlier one that
+   * also carried them) made their pair durable and cleared their receipts.
+   */
+  private retireSettledCompletedToolCallIds(
+    durableHistory: ReadonlyArray<Record<string, unknown>>,
+    carried: readonly string[],
+  ) {
+    const open = new Set(carried);
+    for (let index = this.persistedHistoryCount - 1; index >= 0 && open.size > 0; index -= 1) {
+      const item = durableHistory[index];
+      const callId = item ? toolResultCallId(item) : null;
+      if (callId === null || !open.delete(callId)) continue;
+      this.unsettledCompletedToolCallIds.delete(callId);
+    }
+  }
 }
 
 export function createTurnHistorySink(deps: TurnHistorySinkDeps): TurnHistorySink {

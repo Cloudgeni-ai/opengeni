@@ -123,7 +123,11 @@ import {
   sandboxFileDownloadsForRun,
   objectStorageForSandboxDownloads,
 } from "./file-resources";
-import { publishModelRequestAudit, TurnEventPublisher } from "./model-usage";
+import {
+  logIncompleteModelRequest,
+  publishModelRequestAudit,
+  TurnEventPublisher,
+} from "./model-usage";
 import { waitForTurnOperation } from "./sandbox-provision";
 import { createTurnContext, type EventingState } from "./turn-context";
 import { finalizeTurnAttempt } from "./finalization";
@@ -1038,6 +1042,23 @@ export function createRunAgentTurnActivity(services: () => Promise<ActivityServi
                       }
                       const transport = codexRequestTransports.get(transportKey);
                       if (phase === "terminal") codexRequestTransports.delete(transportKey);
+                      if (event.phase === "failed" || event.phase === "timed_out") {
+                        logIncompleteModelRequest(observability, {
+                          correlationId: turnExecutionTelemetryKey(
+                            input.workspaceId,
+                            input.sessionId,
+                            input.attemptId,
+                          ),
+                          provider: "codex-subscription",
+                          model: event.model,
+                          transportAttempt: event.transportAttempt,
+                          outcome: event.phase,
+                          durationMs: event.durationMs,
+                          timeoutClass: event.timeoutClass,
+                          transport,
+                          stream: event.streamEvidence,
+                        });
+                      }
                       recordModelRequestPhase(observability, {
                         provider: "codex-subscription",
                         ...(transport ? { transport } : {}),
@@ -1243,6 +1264,25 @@ export function createRunAgentTurnActivity(services: () => Promise<ActivityServi
                   event.phase === "timed_out";
                 if (terminal) {
                   modelRequestLifecycleMetricsFor(observability).finish(requestKey);
+                }
+                if (event.phase === "failed" || event.phase === "timed_out") {
+                  logIncompleteModelRequest(observability, {
+                    correlationId: turnExecutionTelemetryKey(
+                      input.workspaceId,
+                      input.sessionId,
+                      input.attemptId,
+                    ),
+                    provider: "supergrok-subscription",
+                    model: event.model,
+                    transportAttempt: event.transportAttempt,
+                    outcome: event.phase,
+                    durationMs: event.durationMs,
+                    timeoutClass: event.timeoutClass,
+                    stream: {
+                      events: event.eventCount,
+                      lastEventType: event.lastEventType,
+                    },
+                  });
                 }
                 const phase =
                   event.phase === "headers"
@@ -2438,6 +2478,9 @@ export function createRunAgentTurnActivity(services: () => Promise<ActivityServi
               fileAuthoritySubjectId,
               activeSandboxBackend,
               groupBoxBackend,
+              ...(session.sandboxSize === "large"
+                ? { largeSandboxGroupId: session.sandboxGroupId }
+                : {}),
               turnExecutionPolicy,
               turn,
               trigger,

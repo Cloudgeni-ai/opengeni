@@ -44,6 +44,7 @@ const catalog = [
   // Not usable here, but its logo is filed under a domain a rule names.
   item("listing", "Listing", "tickets.example", {
     kind: "integration" as CapabilityCatalogItem["kind"],
+    source: "built_in",
     logoAssetPath: "tickets.svg",
   }),
 ];

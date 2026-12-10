@@ -175,6 +175,8 @@ mock.module("react-native", () => {
     useWindowDimensions: () => ({ width: 390, height: 844, fontScale }),
   };
 });
+// Connection marks draw SVG logos through react-native-svg's CSS-aware renderer.
+mock.module("react-native-svg/css", () => ({ SvgCss: () => null, SvgCssUri: () => null }));
 mock.module("react-native-svg", () => {
   const nothing = () => null;
   return {

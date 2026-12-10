@@ -195,8 +195,9 @@ export async function syncInboxBadge(
   },
   activeSubjectId: string | null = null,
 ): Promise<void> {
-  // Counted as the web rail and the desktop Dock count, notices included;
-  // billing notices, which the app does not show, are left out.
+  // What waits on the person, counted as the web rail and the desktop Dock
+  // count, notices included: unread updates never add to the icon's number.
+  // Billing notices, which the app does not show, are left out.
   const count = inboxBadgeCount(inboxAttention([...inbox.items, ...(inbox.notices ?? [])]));
   await Notifications.setBadgeCountAsync(count).catch(() => undefined);
   const readStartedAt = inbox.readStartedAt;

@@ -204,6 +204,64 @@ export async function publishModelRequestAudit(
   await eventing.publish!(events);
 }
 
+/**
+ * Log a model request that ended without a response (failed or timed out),
+ * with what the stream sent before it stopped. It carries the attempt's hashed
+ * `correlationId` (the key every other worker line for the attempt logs), never
+ * raw session, turn or attempt IDs, which stay out of public logs. Best effort:
+ * never throws.
+ */
+export function logIncompleteModelRequest(
+  observability: Pick<ActivityServices["observability"], "warn">,
+  input: {
+    correlationId: string;
+    provider: string;
+    model?: string | undefined;
+    transportAttempt: number;
+    outcome: "failed" | "timed_out";
+    durationMs: number;
+    timeoutClass?: string | undefined;
+    transport?: string | undefined;
+    stream?:
+      | {
+          events: number;
+          progressEvents?: number | undefined;
+          lastEventType?: string | undefined;
+          msSinceProgress?: number | undefined;
+        }
+      | undefined;
+  },
+): void {
+  try {
+    observability.warn("model request did not complete", {
+      correlationId: input.correlationId,
+      provider: input.provider,
+      ...(input.model ? { model: input.model } : {}),
+      attempt: input.transportAttempt,
+      outcome: input.outcome,
+      durationMs: Math.round(input.durationMs),
+      ...(input.timeoutClass ? { timeoutClass: input.timeoutClass } : {}),
+      ...(input.transport ? { transport: input.transport } : {}),
+      ...(input.stream
+        ? {
+            streamEvents: input.stream.events,
+            ...(input.stream.progressEvents !== undefined
+              ? { streamProgressEvents: input.stream.progressEvents }
+              : {}),
+            ...(input.stream.lastEventType
+              ? { lastStreamEventType: input.stream.lastEventType }
+              : {}),
+            ...(input.stream.msSinceProgress !== undefined
+              ? { msSinceProgress: input.stream.msSinceProgress }
+              : {}),
+          }
+        : {}),
+    });
+  } catch {
+    // Logging never affects the request or the turn.
+  }
+}
+
 export type ModelResponseEventState = {
   responseCount: number;
   contextSignal: { revision: number; totalTokens: number } | null;
