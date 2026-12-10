@@ -2,7 +2,7 @@ import { and, eq, inArray, sql } from "drizzle-orm";
 import type { CodemodeOperation } from "@opengeni/contracts";
 import { type Database, withRlsContext } from "./database";
 import * as schema from "./schema";
-import { lockTurnAttemptWriteFenceTx } from "./session-attempt-fence";
+import { lockTurnAttemptAdmissionFenceTx } from "./session-attempt-fence";
 import { CodemodeOperationNotExecutableError, mapCodemodeOperation } from "./codemode-operations";
 
 export type CodemodeContinuationScope = {
@@ -15,7 +15,9 @@ export type CodemodeContinuationScope = {
 };
 
 async function lockActiveTurn(tx: Database, input: CodemodeContinuationScope): Promise<void> {
-  const fence = await lockTurnAttemptWriteFenceTx(tx, input);
+  // These transactions write only Codemode journal rows: the shared admission
+  // fence keeps the turn running until commit without queueing the session.
+  const fence = await lockTurnAttemptAdmissionFenceTx(tx, input);
   if (!fence.allowed || fence.turn.accountId !== input.accountId || fence.turn.status !== "running")
     throw new CodemodeOperationNotExecutableError();
 }
