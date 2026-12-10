@@ -90,6 +90,14 @@ test("a match inside a code fence's language tag is kept", () => {
     text: "Plan: typescript const a = 1;",
     match: "type",
   });
+  const end = text.indexOf("script");
+  expect(shown(text, end, end + 6)).toEqual({
+    text: "Plan: typescript const a = 1;",
+    match: "script",
+  });
+  // A tag without the match still goes.
+  const code = text.indexOf("const");
+  expect(shown(text, code, code + 5).text).toBe("Plan: const a = 1;");
 });
 
 test("wide characters count double in a lead without spaces, and emoji stay whole", () => {

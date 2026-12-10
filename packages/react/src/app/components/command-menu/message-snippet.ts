@@ -75,7 +75,9 @@ function plain(text: string): string {
   for (const [index, raw] of text.split(/\r?\n/).entries()) {
     const item = LIST_ITEM.test(raw);
     const line = raw
-      .replace(/^[ \t]*```[^\s\uE000]*/, "")
+      // A fence's language tag goes, unless the match is in it: then only
+      // the backticks do.
+      .replace(/^[ \t]*```(?=[^\s]*\uE000)|^[ \t]*```\S*/, "")
       .replace(LIST_ITEM, "")
       .replace(/^[ \t]*(?:#{1,6}[ \t]+|>[ \t]*|\/\/[ \t]*)/, "");
     out += index === 0 ? line : `${previousItem && item ? " · " : " "}${line}`;
