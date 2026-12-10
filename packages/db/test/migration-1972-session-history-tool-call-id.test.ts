@@ -24,8 +24,8 @@ import { provisionRoles } from "../src/provision-roles";
 
 // The database stops before the settlement: the column, its trigger and its
 // index exist (the application writes history with them), and the turn's
-// earlier rows are written with the trigger disabled, as rows from before 1972.
-const firstMigration = "1974_settle_durable_pending_tool_receipts.sql";
+// earlier rows are written with the trigger disabled, as rows from before 1979.
+const firstMigration = "1981_settle_durable_pending_tool_receipts.sql";
 const realDatabase = process.env.OPENGENI_REQUIRE_REAL_DB === "1";
 let owned: OwnerMigratedTestDatabase | null = null;
 let client: DbClient | null = null;
@@ -156,7 +156,7 @@ const call = (callId: string) => ({
 });
 const result = (callId: string) => ({ type: "function_call_result", callId, output: "done" });
 
-describe.skipIf(!realDatabase)("1974 settles durable pending tool receipts", () => {
+describe.skipIf(!realDatabase)("1981 settles durable pending tool receipts", () => {
   test("settles completed receipts whose pair is durable, from legacy and derived rows, despite FORCE RLS", async () => {
     const admin = owned!.admin;
     const first = await claimedTurn("first");
@@ -230,7 +230,7 @@ describe.skipIf(!realDatabase)("1974 settles durable pending tool receipts", () 
           as trigger_enabled`;
     expect(state).toEqual({ index_valid: true, security_definer: false, trigger_enabled: true });
 
-    // Rows written before 1972 keep a NULL call ID; every later write derives it.
+    // Rows written before 1979 keep a NULL call ID; every later write derives it.
     const filled = async (turnId: string) =>
       (
         await admin<{ filled: number }[]>`

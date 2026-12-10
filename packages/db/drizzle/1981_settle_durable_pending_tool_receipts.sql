@@ -4,7 +4,7 @@
 -- their turn's history.
 --
 -- A receipt is kept while its call is in flight and is cleared by the history
--- write that makes its call and result durable. Before 1972 a call whose pair
+-- write that makes its call and result durable. Before 1979 a call whose pair
 -- was written by a later history write than the one naming the completed call
 -- (a native tool search completes before the agent history holds its pair)
 -- kept its receipt until the turn settled. Those receipts are proven here with
@@ -12,7 +12,7 @@
 -- receipt's call type with its call ID and, at a later position, an item of
 -- the matching result type with the same call ID. The identity is the first
 -- non-empty string of callId, call_id, providerData.callId,
--- providerData.call_id and id, as 1972 derives it. Rows written before 1972
+-- providerData.call_id and id, as 1979 derives it. Rows written before 1979
 -- have no derived tool_call_id, so this reads the items themselves.
 --
 -- Only receipts with a recorded result and no interruption are candidates;

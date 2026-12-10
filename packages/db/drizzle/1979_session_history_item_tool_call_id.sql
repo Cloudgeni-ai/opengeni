@@ -22,10 +22,10 @@
 -- session waited, for tens of seconds. Under row-level security an index on
 -- an expression over item is never used for the application role (`->>` is
 -- not leakproof), so the proof needs a column; text equality is leakproof.
--- 1973 indexes it.
+-- 1980 indexes it.
 --
 -- Rows written before this migration stay NULL: receipts are kept only for
--- calls in flight, and 1974 settles the completed ones whose items were
+-- calls in flight, and 1981 settles the completed ones whose items were
 -- already written, so no proof needs an older row.
 --
 -- This file only changes the catalog: ADD COLUMN without a default rewrites

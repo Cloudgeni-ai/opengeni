@@ -49937,7 +49937,7 @@ export async function clearDurablePendingSessionToolCalls(
  * the SDK history holds its pair) costs one empty index probe. Its receipt
  * stays until a later history write carries both items and its ID again; the
  * turn history sink keeps such IDs until then. Rows written before migration
- * 1972 have no tool_call_id, so a call whose items are only there stays pending
+ * 1979 have no tool_call_id, so a call whose items are only there stays pending
  * as well, for its turn's settlement, which pairs every receipt with history.
  * A result after any matching call item is a result after the earliest one, so
  * the newest-first walk is the same predicate as a whole-turn scan.

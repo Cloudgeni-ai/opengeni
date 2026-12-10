@@ -26,7 +26,7 @@ function storedToolCallIdCandidates(callIds: readonly string[]): string[] {
 
 /**
  * Receipt proof metadata only: the call/result identity of every row of one
- * turn whose derived `tool_call_id` (migration 1972) names one of `callIds`,
+ * turn whose derived `tool_call_id` (migration 1979) names one of `callIds`,
  * newest first. Canonical model history is never projected here, and the read
  * follows the index on that column, so its cost follows the calls asked about,
  * not the length of the turn. The database column only selects candidates; the
