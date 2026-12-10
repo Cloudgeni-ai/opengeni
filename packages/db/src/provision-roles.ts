@@ -2327,6 +2327,10 @@ BEGIN
     -- would only let the runtime role attach it to a table of its own
     -- (migration 1968). Older readiness still requires the pending ones,
     -- each SECURITY DEFINER one of which must check its table's owner first.
+    -- The guard is matched with strpos over the whole body: starts_with,
+    -- left and substr read a slice of a compressed prosrc, which some
+    -- PostgreSQL minors reject when the slice ends inside a multibyte
+    -- character.
     FOR routine_signature IN
       SELECT p.oid::pg_catalog.regprocedure::text
       FROM pg_catalog.pg_proc p
@@ -2335,7 +2339,8 @@ BEGIN
           'pg_catalog.event_trigger'::pg_catalog.regtype)
         AND NOT (p.proname || '()' = ANY (ARRAY[${RUNTIME_TRIGGER_EXECUTE_PENDING_REVOKE.map(literal).join(",")} ]::text[])
           AND p.pronargs = 0
-          AND (NOT p.prosecdef OR pg_catalog.starts_with(p.prosrc, ${literal(OWNER_TRIGGER_GUARD_PREFIX)})))
+          AND (NOT p.prosecdef
+            OR pg_catalog.strpos(p.prosrc, ${literal(OWNER_TRIGGER_GUARD_PREFIX)}) OPERATOR(pg_catalog.=) 1))
     LOOP
       EXECUTE format('REVOKE EXECUTE ON FUNCTION %s FROM PUBLIC, %I',
         routine_signature, ${literal(role)});
