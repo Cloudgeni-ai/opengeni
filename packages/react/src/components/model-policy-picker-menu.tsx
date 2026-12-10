@@ -121,11 +121,11 @@ export function ModelPolicyPickerMenu(props: ModelPolicyPickerProps) {
     </section>
   ) : null;
   // A level of its own can always go back to Default, even when its model
-  // dropped out of the catalog or offers no level to choose.
+  // dropped out of the catalog, offers no level to choose, or is unavailable.
   const levelPinnedWithoutChoices =
     props.allowModelOptions !== false &&
     inherit?.effort?.selected === false &&
-    !(selected && view.thinking?.showThinking);
+    !(selected && view.thinking?.showThinking && view.anySelectable);
   return (
     <div
       data-testid="model-picker-menu"
@@ -412,7 +412,8 @@ function ModelThinkingControls(props: ModelPolicyPickerProps) {
         <RadioGroup.Root
           aria-label={messages.thinkingEffort}
           value={effortInherit?.selected ? EFFORT_INHERIT : thinking.value}
-          disabled={props.disabled || thinking.disabled}
+          // An unavailable model's levels can't be chosen, but Default stays.
+          disabled={props.disabled || (thinking.disabled && !effortInherit)}
           onValueChange={(value) => {
             if (value === EFFORT_INHERIT) effortInherit?.onSelect();
             else props.onEffortChange(value as ReasoningEffort);
@@ -435,6 +436,7 @@ function ModelThinkingControls(props: ModelPolicyPickerProps) {
             <RadioGroup.Item
               key={effort}
               value={effort}
+              disabled={thinking.disabled}
               aria-label={labelReasoningEffort(t, effort)}
               title={labelReasoningEffort(t, effort)}
               className="min-h-8 min-w-10 flex-1 cursor-pointer whitespace-nowrap rounded-og-sm px-1.5 text-og-control text-og-fg-muted outline-hidden transition-colors hover:text-og-fg focus-visible:ring-2 focus-visible:ring-og-accent/40 data-[state=checked]:bg-og-surface-1 data-[state=checked]:text-og-fg data-[state=checked]:shadow-sm disabled:cursor-not-allowed disabled:opacity-50"

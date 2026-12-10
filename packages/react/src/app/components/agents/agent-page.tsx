@@ -6,7 +6,17 @@
  * one click away. The host renders the Slack rows (`renderSlack`), which need
  * the Slack integration's pieces.
  */
-import { useEffect, useId, useRef, useState, type ReactNode } from "react";
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import { DownloadIcon, MessageSquareIcon, PencilIcon, SettingsIcon } from "lucide-react";
 import {
   AGENT_DESCRIPTION_MAX_LENGTH,
@@ -150,15 +160,22 @@ export const INSTRUCTIONS_OVER_LIMIT_HINT = `Over ${AGENT_INSTRUCTIONS_MAX_LENGT
 
 /**
  * After an in-place editor closes, focus goes back to the pencil that opened
- * it, so keyboard and screen-reader users keep their place.
+ * it, so keyboard and screen-reader users keep their place; once the pencil
+ * is usable again when a save on the page is still finishing.
  */
-function useReturnFocus(editing: boolean) {
+function useReturnFocus(editing: boolean, disabled = false) {
   const pencil = useRef<HTMLButtonElement>(null);
   const wasEditing = useRef(editing);
+  const owed = useRef(false);
   useEffect(() => {
-    if (wasEditing.current && !editing) pencil.current?.focus();
+    if (wasEditing.current && !editing) owed.current = true;
+    if (editing) owed.current = false;
     wasEditing.current = editing;
-  }, [editing]);
+    if (owed.current && !disabled) {
+      owed.current = false;
+      pencil.current?.focus();
+    }
+  }, [editing, disabled]);
   return pencil;
 }
 
@@ -364,6 +381,7 @@ function InstructionsSection({
   onSaved: (agent: Agent) => void;
 }) {
   const { client } = useAppContext();
+  const lock = useContext(AgentSaveLockContext);
   const [draft, setDraft] = useState<string | null>(null);
   const [limitError, setLimitError] = useState<string | undefined>();
   const [saving, setSaving] = useState(false);
@@ -376,18 +394,20 @@ function InstructionsSection({
     draft !== null && !changed && lengthError(draft, AGENT_INSTRUCTIONS_MAX_LENGTH) !== undefined;
   const long = draft !== null && draft.length > AGENT_INSTRUCTIONS_SOFT_LIMIT;
   const save = () => {
-    if (draft === null) return;
+    if (draft === null || lock.busy) return;
     const tooLong = lengthError(draft, AGENT_INSTRUCTIONS_MAX_LENGTH);
     if (tooLong) {
       setLimitError(tooLong);
       return;
     }
     setSaving(true);
-    client
-      .updateAgent(workspaceId, agent.id, {
-        expectedVersion: agent.version,
-        instructions: draft.trim(),
-      })
+    lock
+      .track(
+        client.updateAgent(workspaceId, agent.id, {
+          expectedVersion: agent.version,
+          instructions: draft.trim(),
+        }),
+      )
       .then(
         (saved) => {
           onSaved(saved);
@@ -465,7 +485,8 @@ function InstructionsSection({
           </div>
           <InlineEditActions
             saving={saving}
-            unchanged={!changed}
+            // Waits for another save here, then saves against its new version.
+            unchanged={!changed || lock.busy}
             onCancel={() => {
               setDraft(null);
               setLimitError(undefined);
@@ -518,6 +539,28 @@ function InlineEditActions({
 }
 
 /**
+ * One save at a time across the parts of agent Settings edited in place.
+ * Each saves against the agent's current version, so a second save waits
+ * for the first to return the new one instead of failing as if someone else
+ * had changed the agent.
+ */
+type AgentSaveLock = { busy: boolean; track: <T>(save: Promise<T>) => Promise<T> };
+
+const AgentSaveLockContext = createContext<AgentSaveLock>({
+  busy: false,
+  track: (save) => save,
+});
+
+function useAgentSaveLock(): AgentSaveLock {
+  const [pending, setPending] = useState(0);
+  const track = useCallback(<T,>(save: Promise<T>) => {
+    setPending((count) => count + 1);
+    return save.finally(() => setPending((count) => count - 1));
+  }, []);
+  return useMemo(() => ({ busy: pending > 0, track }), [pending, track]);
+}
+
+/**
  * Its icon as the picker edits it: an image it has stays until another is
  * picked, and an agent without one shows its initials, as everywhere else.
  */
@@ -556,12 +599,15 @@ function AgentIdentitySection({
   // What the picker showed when it opened: closing it unchanged saves nothing.
   const iconAtOpen = useRef(icon);
   const editing = draft !== null;
-  const pencil = useReturnFocus(editing);
-  // One save at a time here, so two of your own never look like someone else's.
-  const busy = saving || iconSaving;
+  // One save at a time on Settings, so two of your own never look like someone else's.
+  const lock = useContext(AgentSaveLockContext);
+  const busy = saving || iconSaving || lock.busy;
+  const pencil = useReturnFocus(editing, busy);
 
   const update = (change: Omit<UpdateAgentRequest, "expectedVersion">) =>
-    client.updateAgent(workspaceId, agent.id, { expectedVersion: agent.version, ...change });
+    lock.track(
+      client.updateAgent(workspaceId, agent.id, { expectedVersion: agent.version, ...change }),
+    );
   const failed = (title: string, error: unknown) =>
     toast.error(title, { description: agentSaveErrorText(error) ?? userErrorText(error) });
 
@@ -721,9 +767,9 @@ function AgentIdentitySection({
             </FieldStack>
             <InlineEditActions
               saving={saving}
-              // Waits for an icon save, then saves against its new version.
+              // Waits for another save here, then saves against its new version.
               unchanged={
-                iconSaving ||
+                busy ||
                 (draft.name.trim() === agent.name && draft.description.trim() === agent.description)
               }
               onCancel={() => {
@@ -1206,6 +1252,7 @@ export function AgentSettingsPage({
   const { client, workspaces, accessContext } = useAppContext();
   const navigate = useNavigate();
   const [deleting, setDeleting] = useState(false);
+  const saveLock = useAgentSaveLock();
   const toAgent = () =>
     void navigate({
       to: "/workspaces/$workspaceId/agents/$agentId",
@@ -1239,8 +1286,10 @@ export function AgentSettingsPage({
         }
       />
       <DetailPageBody>
-        <AgentIdentitySection agent={agent} workspaceId={workspaceId} onSaved={saved} />
-        <InstructionsSection agent={agent} workspaceId={workspaceId} onSaved={saved} />
+        <AgentSaveLockContext.Provider value={saveLock}>
+          <AgentIdentitySection agent={agent} workspaceId={workspaceId} onSaved={saved} />
+          <InstructionsSection agent={agent} workspaceId={workspaceId} onSaved={saved} />
+        </AgentSaveLockContext.Provider>
         <AgentModel agent={agent} workspaceId={workspaceId} onSaved={saved} />
         <AgentCanUse agent={agent} workspaceId={workspaceId} onSaved={saved} />
         <DetailSection title="Memory">

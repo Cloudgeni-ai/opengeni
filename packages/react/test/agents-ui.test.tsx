@@ -719,6 +719,39 @@ test("Model: pinning the level the default already uses saves it", async () => {
   ]);
 });
 
+test("Model: Default thinking still clears a level when its model is listed but unavailable", async () => {
+  const agent = makeAgent({ model: "codex/sol", reasoningEffort: "high" });
+  const client = fakeAgentsClient([agent], {
+    modelCatalog: {
+      models: [
+        {
+          ...catalogModel("codex/sol", "GPT Sol", ["medium", "high"]),
+          availability: { selectable: false, reason: "Blocked by workspace policy" },
+        },
+        catalogModel("codex/luna", "GPT Luna", ["low", "medium", "high"]),
+      ],
+    },
+  });
+  const container = await render(
+    <AgentsTestHost context={appContext(client)}>
+      <AgentSettingsPage workspaceId={WORKSPACE_ID} agentId={agent.id} />
+    </AgentsTestHost>,
+  );
+  await flush();
+  const picker = await openAgentModel(container);
+  // Its levels can't be chosen; Default can.
+  expect(picker.level("High").disabled).toBe(true);
+  expect(picker.level("Default").disabled).toBe(false);
+  await act(async () => picker.level("Default").click());
+  await flush();
+  expect(client.calls).toContainEqual([
+    "updateAgent",
+    WORKSPACE_ID,
+    agent.id,
+    { expectedVersion: 1, reasoningEffort: null },
+  ]);
+});
+
 test("Model: a reasoning level the model doesn't offer says what is used", async () => {
   const agent = makeAgent({ model: "codex/sol", reasoningEffort: "max" });
   const container = await render(
@@ -1072,6 +1105,50 @@ test("Settings: a name Save waits for an icon save, then saves against its versi
   await flush();
   expect(updates()).toHaveLength(2);
   expect(updates()[1]![3]).toMatchObject({ expectedVersion: 2, name: "Release desk" });
+});
+
+test("Settings: an Instructions Save waits for an icon save, then saves against its version", async () => {
+  const agent = makeAgent({ instructions: "Check the open pull requests." });
+  const client = fakeAgentsClient([agent]);
+  let finish: (() => void) | undefined;
+  const update = client.updateAgent.bind(client);
+  client.updateAgent = (...args: Parameters<typeof update>) =>
+    new Promise((resolve, reject) => {
+      finish = () => void update(...args).then(resolve, reject);
+    });
+  const container = await render(
+    <AgentsTestHost context={appContext(client)}>
+      <AgentSettingsPage workspaceId={WORKSPACE_ID} agentId={agent.id} />
+    </AgentsTestHost>,
+  );
+  const editor = () => container.querySelector<HTMLElement>("[data-agent-instructions-editor]")!;
+  await act(async () => button(container, "Edit instructions").click());
+  await act(async () => setValue(editor().querySelector("textarea")!, "Something else"));
+  await act(async () => button(container, "Change icon").click());
+  await flush();
+  const picker = document.querySelector<HTMLElement>("[role='dialog'][aria-label='Icon']")!;
+  const colour = [
+    ...picker.querySelectorAll<HTMLElement>(
+      "[role='radiogroup'][aria-label='Colour'] [role='radio']",
+    ),
+  ].find((radio) => radio.getAttribute("aria-checked") !== "true")!;
+  await act(async () => colour.click());
+  await act(async () => {
+    document.activeElement?.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "Escape", bubbles: true }),
+    );
+  });
+  await flush();
+  const updates = () => client.calls.filter(([method]) => method === "updateAgent");
+  expect(button(editor(), "Save").disabled).toBe(true);
+  await act(async () => finish?.());
+  await flush();
+  expect(updates()).toHaveLength(1);
+  await act(async () => button(editor(), "Save").click());
+  await act(async () => finish?.());
+  await flush();
+  expect(updates()).toHaveLength(2);
+  expect(updates()[1]![3]).toMatchObject({ expectedVersion: 2, instructions: "Something else" });
 });
 
 test("Settings: Slack refusing the name says so at the name and keeps the text", async () => {
@@ -2254,6 +2331,47 @@ test("a ready-made agent that needs a repository says so while it has none", asy
   await flush();
   const section = container.querySelector<HTMLElement>("[data-agent-repositories]")!;
   expect(section.textContent).toContain("Choose at least one: it needs a repository to work on.");
+});
+
+test("a repository GitHub shares again through a new installation can be reconnected", async () => {
+  const agent = makeAgent({
+    repositories: [
+      {
+        fullName: "acme/api",
+        githubRepositoryId: 1,
+        githubInstallationId: 9,
+        defaultBranch: "main",
+      },
+    ],
+  });
+  const client = fakeAgentsClient([agent], { eventSources: [GITHUB_SOURCE] });
+  const container = await render(
+    <AgentsTestHost
+      context={appContext(client, {
+        githubStatus: { status: "bound" },
+        githubCatalogReady: true,
+        githubRepos: [{ id: 1, installationId: 12, fullName: "acme/api", defaultBranch: "main" }],
+      })}
+    >
+      <AgentPage workspaceId={WORKSPACE_ID} agentId={agent.id} />
+    </AgentsTestHost>,
+  );
+  await flush();
+  const row = container.querySelector<HTMLElement>("[data-agent-repository='acme/api']")!;
+  expect(row.textContent).toContain("GitHub shares it again through a new installation.");
+  await act(async () =>
+    row.querySelector<HTMLButtonElement>("[aria-label='Reconnect acme/api']")!.click(),
+  );
+  await flush();
+  expect(client.calls).toContainEqual([
+    "updateAgent",
+    WORKSPACE_ID,
+    agent.id,
+    {
+      expectedVersion: 1,
+      repositories: [{ githubRepositoryId: 1, githubInstallationId: 12, fullName: "acme/api" }],
+    },
+  ]);
 });
 
 test("a ready-made agent that needs a repository says why it has none to choose, and the one action", async () => {

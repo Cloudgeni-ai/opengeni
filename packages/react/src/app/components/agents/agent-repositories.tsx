@@ -10,7 +10,7 @@
  * agent form and a ready-made agent's setup).
  */
 import { useState } from "react";
-import { GitBranchIcon, Trash2Icon, XIcon } from "lucide-react";
+import { GitBranchIcon, RefreshCwIcon, Trash2Icon, XIcon } from "lucide-react";
 import {
   AGENT_REPOSITORIES_MAX,
   type Agent,
@@ -185,7 +185,19 @@ export function AgentRepositories({
       setSaving(false);
     }
   };
-  const shared = new Set((githubRepos ?? []).map((repo) => repo.id));
+  // Chats open a repository through the installation it was chosen with, so
+  // it counts as shared only for that pair. After the GitHub App is
+  // reinstalled, the same repository comes back under a new installation:
+  // Reconnect saves that pair.
+  const catalog = githubRepos ?? [];
+  const pairOf = (repositoryId: number, installationId: number) =>
+    `${repositoryId}:${installationId}`;
+  const shared = new Set(catalog.map((repo) => pairOf(repo.id, repo.installationId)));
+  const catalogShown = githubCatalogReady !== false && catalog.length > 0;
+  const unshared = (repo: AgentRepository) =>
+    catalogShown && !shared.has(pairOf(repo.githubRepositoryId, repo.githubInstallationId));
+  const replacementOf = (repo: AgentRepository) =>
+    unshared(repo) ? catalog.find((entry) => entry.id === repo.githubRepositoryId) : undefined;
   return (
     <Section
       title="Repositories"
@@ -204,38 +216,61 @@ export function AgentRepositories({
       className="py-8"
       data-agent-repositories=""
     >
-      {repositories.map((repo) => (
-        <SettingRow
-          key={repo.githubRepositoryId}
-          data-agent-repository={repo.fullName}
-          label={repo.fullName}
-          description={
-            githubCatalogReady !== false &&
-            (githubRepos ?? []).length > 0 &&
-            !shared.has(repo.githubRepositoryId)
-              ? "No longer shared with Opengeni on GitHub."
-              : undefined
-          }
-          control={
-            canEdit ? (
-              <IconButton
-                variant="ghost"
-                label={`Remove ${repo.fullName}`}
-                disabled={saving}
-                onClick={() =>
-                  void save(
-                    repositories.filter(
-                      (entry) => entry.githubRepositoryId !== repo.githubRepositoryId,
-                    ),
-                  )
-                }
-              >
-                <Trash2Icon />
-              </IconButton>
-            ) : undefined
-          }
-        />
-      ))}
+      {repositories.map((repo) => {
+        const replacement = replacementOf(repo);
+        return (
+          <SettingRow
+            key={repo.githubRepositoryId}
+            data-agent-repository={repo.fullName}
+            label={repo.fullName}
+            description={
+              replacement
+                ? "GitHub shares it again through a new installation. Reconnect it so chats and runs open it."
+                : unshared(repo)
+                  ? "No longer shared with Opengeni on GitHub."
+                  : undefined
+            }
+            control={
+              canEdit ? (
+                <div className="flex items-center gap-1">
+                  {replacement ? (
+                    <IconButton
+                      variant="ghost"
+                      label={`Reconnect ${repo.fullName}`}
+                      disabled={saving}
+                      onClick={() =>
+                        void save(
+                          repositories.map((entry) =>
+                            entry.githubRepositoryId === repo.githubRepositoryId
+                              ? agentRepositoryOf(replacement)
+                              : entry,
+                          ),
+                        )
+                      }
+                    >
+                      <RefreshCwIcon />
+                    </IconButton>
+                  ) : null}
+                  <IconButton
+                    variant="ghost"
+                    label={`Remove ${repo.fullName}`}
+                    disabled={saving}
+                    onClick={() =>
+                      void save(
+                        repositories.filter(
+                          (entry) => entry.githubRepositoryId !== repo.githubRepositoryId,
+                        ),
+                      )
+                    }
+                  >
+                    <Trash2Icon />
+                  </IconButton>
+                </div>
+              ) : undefined
+            }
+          />
+        );
+      })}
       {offerConnect ? (
         <SettingRow
           label={
