@@ -134,18 +134,15 @@ function ComposerActionsMenu(props: ComposerMobilePlusProps) {
     const handle = window.setTimeout(preloadComposerMenus, 1500);
     return () => window.clearTimeout(handle);
   }, []);
-  // The usage limit panel holds a text field, which a menu cannot contain, so
-  // it always opens as a dialog.
   const dialogOpen =
     open &&
     panel !== "root" &&
-    (panel === "usage-limit" ||
-      (panel !== "tools" &&
-        panel !== "more" &&
-        panel !== "capabilities" &&
-        panel !== "settings" &&
-        panel !== "visibility" &&
-        props.expandedPanelPresentation === "dialog"));
+    panel !== "tools" &&
+    panel !== "more" &&
+    panel !== "capabilities" &&
+    panel !== "settings" &&
+    panel !== "visibility" &&
+    props.expandedPanelPresentation === "dialog";
   // The retired menu's deferred callback must observe the current owner,
   // including after the lazy panel has changed presentation or unmounted.
   dialogFocusOwnerRef.current = dialogOpen;

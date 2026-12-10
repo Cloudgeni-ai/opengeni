@@ -502,9 +502,8 @@ export function ComposerMobilePlusPanel(
         <>
           <ComposerMenuHeader title="Chat settings" leading={backToMore} />
           <div className="min-h-0 overflow-y-auto overscroll-contain px-2.5 pb-1.5">
-            <p className="mb-3 text-xs text-fg-muted">
-              Agent learning for this chat: whether agents' changes to knowledge, instructions and
-              skills apply right away or wait for your OK.
+            <p className="pt-1 pb-1 text-xs leading-4.5 font-medium text-fg-muted">
+              What agents can change in this chat
             </p>
             <Suspense
               fallback={<ComposerMenuRowsSkeleton rows={3} size="tile" label="Loading settings" />}

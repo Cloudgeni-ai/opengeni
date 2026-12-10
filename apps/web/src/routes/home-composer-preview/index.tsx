@@ -5,9 +5,9 @@
 // Open: http://127.0.0.1:3000/dev/home-composer?state=empty&theme=dark
 //   state = empty | typing | long | plus | repos | connectors | search | runs-on | more
 //           | capabilities | secrets | usage-limit | settings | privacy | voice | running | chat
-//           | chat-typing
+//           | chat-typing | running-typing | voice-tip | voice-more | voice-model
 //   theme = dark | light
-//   lines = 5 | 9   (the message box's line cap; 9 is today's height)
+// The message box grows to 9 lines on desktop and 5 on a phone (the token's media query).
 import { ChatComposer, MessageTimeline, type ComposerState } from "@opengeni/react";
 import { NewChatLayout } from "@opengeni/react/app/components/new-chat-layout";
 import { AppContext, useAppContext, type AppContextValue } from "@opengeni/react/app/app-context";
@@ -46,7 +46,11 @@ import {
   type IntelligenceEffort,
   type McpServerOption,
 } from "@opengeni/react/app/lib/session-tools";
-import { RealtimeVoiceControl, type RealtimeModelOption } from "@opengeni/react/realtime";
+import {
+  RealtimeVoiceControl,
+  RealtimeVoiceModelPanel,
+  type RealtimeModelOption,
+} from "@opengeni/react/realtime";
 import { labScenarios } from "@opengeni/react/testing";
 import type {
   AgentLearningOverrides,
@@ -54,7 +58,7 @@ import type {
   GitHubRepository,
   VaultPolicy,
 } from "@opengeni/sdk";
-import { useEffect, useMemo, useState, type CSSProperties } from "react";
+import { useEffect, useMemo, useState } from "react";
 
 import {
   galleryFirstPartyTools,
@@ -92,6 +96,10 @@ const STATES = [
   "running",
   "chat",
   "chat-typing",
+  "running-typing",
+  "voice-tip",
+  "voice-more",
+  "voice-model",
 ] as const;
 type HomePreviewState = (typeof STATES)[number];
 
@@ -107,6 +115,8 @@ const PLUS_PANEL: Partial<Record<HomePreviewState, Panel>> = {
   secrets: "secrets",
   "usage-limit": "usage-limit",
   settings: "settings",
+  "voice-more": "more",
+  "voice-model": "voice",
 };
 
 const ONE_LINE = "Summarize what changed in the billing service this week";
@@ -290,8 +300,7 @@ function HomeComposerPreview() {
   usePreviewTheme();
   const appClient = useAppContext().client;
   const state = previewState();
-  const maxLines = new URLSearchParams(window.location.search).get("lines") === "9" ? 9 : 5;
-  const running = state === "running";
+  const running = state === "running" || state === "running-typing";
   const inChat = running || state === "chat" || state === "chat-typing";
   // The scenarios moved to now, so their clocks read a couple of minutes.
   const chatEvents = useMemo(() => {
@@ -308,7 +317,7 @@ function HomeComposerPreview() {
   const [value, setValue] = useState(
     state === "typing"
       ? ONE_LINE
-      : state === "chat-typing"
+      : state === "chat-typing" || state === "running-typing"
         ? "Also add the numbers for Sweden"
         : state === "long"
           ? LONG_TEXT
@@ -361,13 +370,16 @@ function HomeComposerPreview() {
   } as RunsOnChoices;
 
   // The voice state opens the voice menu the way a person does: right-click
-  // (or a long press) on the voice button.
+  // (or a long press) on the voice button. The tip state hovers it.
   useEffect(() => {
-    if (state !== "voice") return;
+    if (state !== "voice" && state !== "voice-tip") return;
     const timer = window.setTimeout(() => {
-      document
-        .querySelector<HTMLElement>('[data-testid="realtime-primary-action"]')
-        ?.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
+      const button = document.querySelector<HTMLElement>('[data-testid="realtime-primary-action"]');
+      if (state === "voice-tip") {
+        button?.focus();
+        return;
+      }
+      button?.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
     }, 600);
     return () => window.clearTimeout(timer);
   }, [state]);
@@ -491,6 +503,22 @@ function HomeComposerPreview() {
         value: learning,
         onChange: setLearning,
       }}
+      // The alternative: voice settings as a row under More, beside the
+      // right-click menu on the voice button.
+      {...(state === "voice-more" || state === "voice-model"
+        ? {
+            voiceModel: {
+              selectedLabel: VOICE_MODELS.find((entry) => entry.id === voiceModel)!.label,
+              panel: (
+                <RealtimeVoiceModelPanel
+                  models={VOICE_MODELS}
+                  selectedModel={VOICE_MODELS.find((entry) => entry.id === voiceModel)!}
+                  onSelect={setVoiceModel}
+                />
+              ),
+            },
+          }
+        : {})}
       {...(plusPanel ? { openRequest: { panel: plusPanel, nonce: 1 } } : {})}
     />
   );
@@ -538,10 +566,7 @@ function HomeComposerPreview() {
       tenancy: { visibility, authorityEpoch: 1, ownedByCurrentUser: true, fork: null },
     });
     return (
-      <main
-        className="flex h-dvh w-full flex-col overflow-hidden bg-bg text-fg"
-        style={{ "--og-composer-max-lines": maxLines } as CSSProperties}
-      >
+      <main className="flex h-dvh w-full flex-col overflow-hidden bg-bg text-fg">
         <div className="min-h-0 min-w-0 flex-1">
           <MessageTimeline
             className="h-full"
@@ -585,10 +610,7 @@ function HomeComposerPreview() {
   }
 
   return (
-    <main
-      className="flex h-dvh w-full flex-col overflow-hidden bg-bg text-fg"
-      style={{ "--og-composer-max-lines": maxLines } as CSSProperties}
-    >
+    <main className="flex h-dvh w-full flex-col overflow-hidden bg-bg text-fg">
       <NewChatLayout
         chats={<SampleChats />}
         heading={

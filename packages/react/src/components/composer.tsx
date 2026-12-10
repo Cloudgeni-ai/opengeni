@@ -371,9 +371,17 @@ function measureComposerContentHeight(textarea: HTMLTextAreaElement): number {
 
 /**
  * How many lines the message box grows to before it scrolls, unless the
- * `--og-composer-max-lines` token says otherwise.
+ * `--og-composer-max-lines` token says otherwise: 9 on wider screens, 5 on a
+ * phone, where the keyboard leaves little room.
  */
-export const COMPOSER_MAX_LINES = 5;
+export const COMPOSER_MAX_LINES = 9;
+export const COMPOSER_PHONE_MAX_LINES = 5;
+
+function defaultComposerMaxLines(): number {
+  return typeof window !== "undefined" && window.matchMedia?.("(max-width: 639px)").matches
+    ? COMPOSER_PHONE_MAX_LINES
+    : COMPOSER_MAX_LINES;
+}
 
 /** The message box's height at its line cap, from its own line height and padding. */
 export function composerTextareaMaxHeight(textarea: HTMLTextAreaElement): number {
@@ -383,7 +391,7 @@ export function composerTextareaMaxHeight(textarea: HTMLTextAreaElement): number
   const padding =
     (Number.parseFloat(style.paddingTop) || 0) + (Number.parseFloat(style.paddingBottom) || 0);
   const lines = Number.parseFloat(style.getPropertyValue("--og-composer-max-lines"));
-  return Math.round(line * (lines > 0 ? lines : COMPOSER_MAX_LINES) + padding);
+  return Math.round(line * (lines > 0 ? lines : defaultComposerMaxLines()) + padding);
 }
 
 /**
@@ -2011,9 +2019,23 @@ export type ComposerStopButtonProps = Omit<
 >;
 
 /**
- * Stop the running response. Rendered only under `runControl="stop"` while a
- * response runs; stopping pauses this conversation and the next message
- * continues it.
+ * Whether Stop is offered right now: under `runControl="stop"` while a
+ * response runs and this conversation is not paused.
+ */
+function stopOffered(controller: ChatComposerController): boolean {
+  return (
+    controller.runControl === "stop" &&
+    controller.running &&
+    controller.hasControl &&
+    controller.effectiveControl?.state !== "paused"
+  );
+}
+
+/**
+ * Stop the running response, in Send's place: Send renders it while a
+ * response runs and there is nothing to send, so the composer keeps one round
+ * primary button. Typing turns it back into Send (Escape still stops).
+ * Rendered only under `runControl="stop"` while a response runs.
  */
 export const StopButton = forwardRef<HTMLButtonElement, ComposerStopButtonProps>(
   function ComposerStopButton(
@@ -2022,13 +2044,7 @@ export const StopButton = forwardRef<HTMLButtonElement, ComposerStopButtonProps>
   ) {
     const t = useOpenGeniText();
     const controller = useComposerController();
-    if (
-      controller.runControl !== "stop" ||
-      !controller.running ||
-      !controller.hasControl ||
-      controller.effectiveControl?.state === "paused"
-    )
-      return null;
+    if (!stopOffered(controller)) return null;
     const busy = controller.pausing;
     const label = ariaLabel ?? controller.messages.stopAriaLabel ?? t("composer.stop");
     const tip = title ?? controller.messages.stopTitle ?? label;
@@ -2160,6 +2176,12 @@ export const SendButton = forwardRef<HTMLButtonElement, ComposerSendButtonProps>
     ref,
   ) {
     const controller = useComposerController();
+    // While it runs with nothing to send, the one round button is Stop, in
+    // Send's place and size. Typing brings Send back (it queues or steers as
+    // usual); Escape still stops, and clearing the text brings Stop back.
+    if (controller.submitBlocker === "empty" && stopOffered(controller)) {
+      return <StopButton className={className} />;
+    }
     // With nothing to send and nothing running, the host's idle action (voice)
     // takes Send's place: one round primary button, as in a pill composer.
     if (

@@ -26,6 +26,7 @@ import {
 } from "lucide-react";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import {
+  type ReactElement,
   type ReactNode,
   type RefObject,
   useCallback,
@@ -70,6 +71,7 @@ import {
 import { type MicrophoneAccess, useMicrophoneAccess } from "./microphone-access";
 import { realtimeErrorText } from "./microphone-failure-text";
 import { useOpenGeniText, type OpenGeniText } from "../messages/runtime";
+import { Tooltip, TooltipContent, TooltipTrigger } from "../components/tooltip";
 import { errorMessage } from "@opengeni/contracts/values";
 import { isRegionRestricted, regionRestrictedText } from "../inference-region";
 import { useShowPurchasePrompts } from "../lib/purchase-presentation";
@@ -739,74 +741,82 @@ export function RealtimeVoiceControl(props: {
         </span>
       ) : null}
       <div className="relative inline-flex shrink-0 items-center">
-        <motion.button
-          type="button"
-          data-testid="realtime-primary-action"
-          data-phase={status.phase}
-          aria-label={mainLabel}
-          aria-pressed={modeOwned}
-          title={
-            contextModelMenu && modelsKnown
-              ? `${mainLabel} · ${t("realtime.realtimeControl.voiceModelLabel", { label: selectedModel.label })}`
-              : mainLabel
-          }
-          disabled={mainDisabled}
-          {...(reduceMotion ? {} : { whileTap: { scale: 0.92 } })}
-          transition={{ type: "spring", stiffness: 520, damping: 30 }}
-          onClick={() => {
-            if (longPressRef.current.fired) {
-              longPressRef.current.fired = false;
-              return;
-            }
-            void runMainAction().catch(() => undefined);
-          }}
-          {...(contextModelMenu
-            ? {
-                onContextMenu: (event: { preventDefault: () => void }) => {
-                  event.preventDefault();
-                  if (!props.selectionDisabled) setPickerOpen(true);
-                },
-                onPointerDown: (event: { pointerType: string }) => {
-                  if (event.pointerType !== "touch" || props.selectionDisabled) return;
-                  cancelLongPress();
-                  longPressRef.current.fired = false;
-                  longPressRef.current.timer = window.setTimeout(() => {
-                    longPressRef.current.fired = true;
-                    setPickerOpen(true);
-                  }, 500);
-                },
-                onPointerUp: cancelLongPress,
-                onPointerLeave: cancelLongPress,
-                onPointerCancel: cancelLongPress,
-              }
-            : {})}
-          className={cn(
-            // Match transcription mic: ghost icon when idle; filled only when live.
-            // Public contract: coarse pointers keep a 44px target; split menu uses
-            // left-only rounding at `sm+` where the chevron attaches.
-            "og-realtime-primary relative inline-flex size-8 items-center justify-center outline-hidden",
-            showAttachedModelMenu ? "rounded-og-md" : "rounded-full",
-            "transition-[background-color,border-color,color,box-shadow] duration-200 ease-og-out",
-            "focus-visible:z-10 focus-visible:ring-2 focus-visible:ring-og-accent/45",
-            "disabled:cursor-not-allowed disabled:opacity-45 pointer-coarse:size-11",
-            showAttachedModelMenu &&
-              (desktopOnlyModelMenu
-                ? "sm:rounded-l-og-md sm:rounded-r-none"
-                : "rounded-l-og-md rounded-r-none"),
-            props.primary === true && status.phase === "idle"
-              ? "border border-og-primary-border bg-og-primary text-og-primary-fg hover:bg-og-primary-hover"
-              : voiceButtonTone(status.phase),
-            props.primary === "when-empty" &&
-              status.phase === "idle" &&
-              "in-data-[og-composer-empty]:border in-data-[og-composer-empty]:border-og-primary-border in-data-[og-composer-empty]:bg-og-primary in-data-[og-composer-empty]:text-og-primary-fg in-data-[og-composer-empty]:hover:bg-og-primary-hover",
-          )}
+        <VoiceSettingsTip
+          enabled={contextModelMenu && modelsKnown && status.phase === "idle" && !mainDisabled}
+          label={mainLabel}
+          hint={t("realtime.realtimeControl.voiceSettingsHint")}
+          model={selectedModel.label}
         >
-          <RealtimeActionGlyph
-            phase={status.phase}
-            audioBlocked={audioBlocked}
-            reduceMotion={reduceMotion === true}
-          />
-        </motion.button>
+          <motion.button
+            type="button"
+            data-testid="realtime-primary-action"
+            data-phase={status.phase}
+            aria-label={mainLabel}
+            aria-pressed={modeOwned}
+            // The context-menu variant explains itself in a tooltip instead.
+            title={
+              contextModelMenu && modelsKnown && status.phase === "idle" && !mainDisabled
+                ? undefined
+                : mainLabel
+            }
+            disabled={mainDisabled}
+            {...(reduceMotion ? {} : { whileTap: { scale: 0.92 } })}
+            transition={{ type: "spring", stiffness: 520, damping: 30 }}
+            onClick={() => {
+              if (longPressRef.current.fired) {
+                longPressRef.current.fired = false;
+                return;
+              }
+              void runMainAction().catch(() => undefined);
+            }}
+            {...(contextModelMenu
+              ? {
+                  onContextMenu: (event: { preventDefault: () => void }) => {
+                    event.preventDefault();
+                    if (!props.selectionDisabled) setPickerOpen(true);
+                  },
+                  onPointerDown: (event: { pointerType: string }) => {
+                    if (event.pointerType !== "touch" || props.selectionDisabled) return;
+                    cancelLongPress();
+                    longPressRef.current.fired = false;
+                    longPressRef.current.timer = window.setTimeout(() => {
+                      longPressRef.current.fired = true;
+                      setPickerOpen(true);
+                    }, 500);
+                  },
+                  onPointerUp: cancelLongPress,
+                  onPointerLeave: cancelLongPress,
+                  onPointerCancel: cancelLongPress,
+                }
+              : {})}
+            className={cn(
+              // Match transcription mic: ghost icon when idle; filled only when live.
+              // Public contract: coarse pointers keep a 44px target; split menu uses
+              // left-only rounding at `sm+` where the chevron attaches.
+              "og-realtime-primary relative inline-flex size-8 items-center justify-center outline-hidden",
+              showAttachedModelMenu ? "rounded-og-md" : "rounded-full",
+              "transition-[background-color,border-color,color,box-shadow] duration-200 ease-og-out",
+              "focus-visible:z-10 focus-visible:ring-2 focus-visible:ring-og-accent/45",
+              "disabled:cursor-not-allowed disabled:opacity-45 pointer-coarse:size-11",
+              showAttachedModelMenu &&
+                (desktopOnlyModelMenu
+                  ? "sm:rounded-l-og-md sm:rounded-r-none"
+                  : "rounded-l-og-md rounded-r-none"),
+              props.primary === true && status.phase === "idle"
+                ? "border border-og-primary-border bg-og-primary text-og-primary-fg hover:bg-og-primary-hover"
+                : voiceButtonTone(status.phase),
+              props.primary === "when-empty" &&
+                status.phase === "idle" &&
+                "in-data-[og-composer-empty]:border in-data-[og-composer-empty]:border-og-primary-border in-data-[og-composer-empty]:bg-og-primary in-data-[og-composer-empty]:text-og-primary-fg in-data-[og-composer-empty]:hover:bg-og-primary-hover",
+            )}
+          >
+            <RealtimeActionGlyph
+              phase={status.phase}
+              audioBlocked={audioBlocked}
+              reduceMotion={reduceMotion === true}
+            />
+          </motion.button>
+        </VoiceSettingsTip>
 
         {showAttachedModelMenu || contextModelMenu ? (
           <DropdownMenu open={pickerOpen} onOpenChange={setPickerOpen}>
@@ -934,6 +944,32 @@ export function RealtimeVoiceControl(props: {
         </span>
       ) : null}
     </div>
+  );
+}
+
+/**
+ * Without a caret, the voice button says where its settings are: a tooltip
+ * with the action, the voice model and "Right-click for voice settings" (a
+ * long press on touch opens the same menu).
+ */
+function VoiceSettingsTip(props: {
+  enabled: boolean;
+  label: string;
+  hint: string;
+  model: string;
+  children: ReactElement;
+}) {
+  if (!props.enabled) return props.children;
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild>{props.children}</TooltipTrigger>
+      <TooltipContent side="top" className="text-left">
+        <span className="block font-medium">{props.label}</span>
+        <span className="block opacity-75">
+          {props.model} · {props.hint}
+        </span>
+      </TooltipContent>
+    </Tooltip>
   );
 }
 

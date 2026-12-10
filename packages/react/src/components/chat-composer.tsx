@@ -34,7 +34,6 @@ import {
   Root,
   SendButton,
   Status,
-  StopButton,
   Surface,
   useChatComposerController,
   type ChatComposerMessages,
@@ -302,8 +301,8 @@ export function ChatComposer({
                     ) : null}
                     {actionsEnd}
                     <PauseButton />
-                    <StopButton />
                     <AlternateSendButton />
+                    {/* Send turns into Stop while it runs with nothing to send. */}
                     <SendButton idleAction={idleAction} />
                   </Actions>
                 </LayoutGroup>

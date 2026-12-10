@@ -700,10 +700,23 @@ describe("ChatComposer delivery and lifecycle controls", () => {
     expect(stop()).toBeNull();
     expect(pause()).toBeNull();
 
+    // Stop takes Send's place: while it runs with a draft, the button is Send.
     await mounted.rerender(
       <ChatComposer composer={composer(spy)} effectiveControl={active} runControl="stop" running />,
     );
     expect(pause()).toBeNull();
+    expect(stop()).toBeNull();
+    const emptyDraft = {
+      ...composer(spy),
+      value: "",
+      hasDraftContent: () => false,
+      canSend: false,
+    };
+    await mounted.rerender(
+      <ChatComposer composer={emptyDraft} effectiveControl={active} runControl="stop" running />,
+    );
+    expect(pause()).toBeNull();
+    expect(mounted.container.querySelector('button[aria-label="Send message"]')).toBeNull();
     expect(stop()?.getAttribute("data-analytics-action")).toBe("stop");
     await act(async () => stop()?.click());
     expect(spy.pauses).toBe(1);
