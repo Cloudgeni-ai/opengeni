@@ -182,7 +182,7 @@ export function AppTabBar({ current }: { current: AppTab }) {
             : count
               ? `${entry.label}, ${count} waiting`
               : dot
-                ? `${entry.label}, unread updates`
+                ? `${entry.label}, new changes`
                 : entry.label;
           return (
             <Pressable

@@ -89,7 +89,7 @@ test("the number counts what waits on the person; unread updates are a dot", asy
   try {
     await actRun(() => inboxStoreFor(context).refresh());
     // Two unread updates: a dot, no number.
-    expect(link().getAttribute("aria-label")).toBe("Inbox, unread updates");
+    expect(link().getAttribute("aria-label")).toBe("Inbox, new changes");
     expect(badge()).toBe("dot");
 
     // A question waits on the person, read or not: the number is 1, not 3.

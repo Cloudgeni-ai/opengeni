@@ -88,7 +88,7 @@ test("Inbox shows a number for what waits on the person and a dot for unread upd
     // Only unread notes: a dot and no number.
     items = notes;
     await view.rerender(tree());
-    expect(inbox().getAttribute("aria-label")).toBe("Inbox, unread updates");
+    expect(inbox().getAttribute("aria-label")).toBe("Inbox, new changes");
     expect(inbox().querySelector("[data-dot]")?.getAttribute("data-dot")).toBe("waiting");
     expect(inbox().textContent).toBe("Inbox");
 

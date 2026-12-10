@@ -32,12 +32,7 @@ function PersonInboxLink({ hiddenUnlessNeeded }: { hiddenUnlessNeeded: boolean }
     billingGroupNeedsYou(group, { showPurchasePrompts, workspaces }),
   );
   const dot = updates > 0;
-  const label =
-    count > 0
-      ? countBadgeAriaLabel("Inbox", count, false)
-      : dot
-        ? "Inbox, unread updates"
-        : "Inbox";
+  const label = countBadgeAriaLabel("Inbox", count, dot);
   if (hiddenUnlessNeeded && count === 0 && !active) return null;
   return (
     <Link
