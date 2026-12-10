@@ -1320,7 +1320,7 @@ CREATE OR REPLACE FUNCTION opengeni_insights_internal.insights_usage_charge_trun
       END IF;
       -- Recorded sets hold site calls (from the calls) and chat attributes
       -- (from the sessions): either truncation drops them with the rollups.
-      IF TG_ARGV[0] IN('calls','sessions') THEN
+      IF TG_ARGV[0] IN('calls','chats') THEN
         DELETE FROM opengeni_private.insights_usage_attr_changes;
         DELETE FROM opengeni_private.insights_usage_day_rollups;
         DELETE FROM opengeni_private.insights_usage_chat_dims;
@@ -1519,7 +1519,7 @@ CREATE TRIGGER insights_usage_day_session_update AFTER UPDATE OF account_id, wor
       NEW.owner_subject_id, NEW.site_access_root_id IS NULL, NEW.site_owner_subject_id, NEW.channel_id, NEW.agent_id))
   EXECUTE FUNCTION opengeni_insights_internal.insights_usage_day_session_changed();
 CREATE TRIGGER insights_usage_day_truncate AFTER TRUNCATE ON sessions
-  FOR EACH STATEMENT EXECUTE FUNCTION opengeni_insights_internal.insights_usage_charge_truncated('sessions');
+  FOR EACH STATEMENT EXECUTE FUNCTION opengeni_insights_internal.insights_usage_charge_truncated('chats');
 CREATE TRIGGER insights_usage_day_site_insert AFTER INSERT ON model_call_facts
   REFERENCING NEW TABLE AS added
   FOR EACH STATEMENT EXECUTE FUNCTION opengeni_insights_internal.insights_usage_day_site_calls_insert();
