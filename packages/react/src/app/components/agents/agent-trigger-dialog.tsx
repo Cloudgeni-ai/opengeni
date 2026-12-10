@@ -385,9 +385,16 @@ function AgentTriggerDialogBody({
   // The agent's own repositories: a GitHub trigger fires for these unless
   // narrowed, and every run opens them. Without any, it fires for every one.
   const agentRepositories = agent.repositories ?? [];
+  // Named as GitHub names them now, so a renamed repository is narrowed to
+  // under its current name; the saved name only when the catalog lacks it.
   const narrowable =
     agentRepositories.length > 0
-      ? agentRepositories.map((repo) => ({ id: repo.githubRepositoryId, fullName: repo.fullName }))
+      ? agentRepositories.map((repo) => ({
+          id: repo.githubRepositoryId,
+          fullName:
+            repositories.find((entry) => entry.id === repo.githubRepositoryId)?.fullName ??
+            repo.fullName,
+        }))
       : repositories;
   // Chosen `owner/name`s; none covers the agent's repositories, or every one.
   const [chosenRepositories, setChosenRepositories] = useState<string[]>(() => [
@@ -608,7 +615,7 @@ function AgentTriggerDialogBody({
       return agentTriggerConfirmation({
         agentName: agent.name,
         // Each run opens the agent's repositories, so the sentence names them.
-        sentence: `${words}${agentRepositories.length > 0 ? `, on ${openedWords(agentRepositories.map((repo) => repo.fullName))}` : ""}`,
+        sentence: `${words}${agentRepositories.length > 0 ? `, on ${openedWords(narrowable.map((repo) => repo.fullName))}` : ""}`,
         outcome: "schedule",
         runAs: chosenRunAs,
       });

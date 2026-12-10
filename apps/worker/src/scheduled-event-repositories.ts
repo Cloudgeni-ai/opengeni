@@ -26,7 +26,10 @@ import {
   type RepositoryResourceRef,
   type Session,
 } from "@opengeni/contracts";
-import { attachSessionRepositoryResource } from "@opengeni/core";
+import {
+  attachSessionRepositoryResource,
+  rebindSessionGitHubRepositoryInstallation,
+} from "@opengeni/core";
 import {
   SessionRepositoryRemovedError,
   eventOccurrenceIdFromProducerKey,
@@ -269,6 +272,36 @@ export async function attachScheduledEventRepositories(
       typeof resource.githubRepositoryId === "number" &&
       resourcesIncludeGitHubRepositoryId(held, resource.githubRepositoryId)
     ) {
+      // Held through the GitHub App under another installation (it was
+      // reinstalled): move that binding to the allowlisted one, in place.
+      if (typeof resource.githubInstallationId === "number") {
+        try {
+          const rebound = await rebindSessionGitHubRepositoryInstallation(
+            { db: deps.db, bus: deps.bus },
+            {
+              workspaceId: input.workspaceId,
+              sessionId: input.sessionId,
+              githubRepositoryId: resource.githubRepositoryId,
+              githubInstallationId: resource.githubInstallationId,
+            },
+            { deferPublication: input.deferPublication },
+          );
+          if (rebound.session) {
+            session = rebound.session;
+            held = rebound.session.resources;
+            events.push(...rebound.events);
+          }
+        } catch (error) {
+          const status =
+            error instanceof Error ? (error as Error & { status?: unknown }).status : undefined;
+          if (status !== 422) throw error;
+          console.warn("scheduled event repository not rebound", {
+            runId: input.runId,
+            repository: resource.uri,
+            reason: error instanceof Error ? error.message : String(error),
+          });
+        }
+      }
       continue;
     }
     try {

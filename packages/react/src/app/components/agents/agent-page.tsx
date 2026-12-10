@@ -60,7 +60,7 @@ import {
 } from "../session/session-avatar-picker";
 import { DestructiveConfirm } from "../ui/destructive-confirm";
 import { AgentModel } from "./agent-model";
-import { AgentSaveQueue, useAgentSave } from "./agent-save-queue";
+import { useAgentSave } from "./agent-save-queue";
 import { agentRepositoriesShown } from "./agent-repositories";
 import {
   AgentCanUse,
@@ -1149,35 +1149,33 @@ export function AgentPage({
           </>
         }
       />
-      <AgentSaveQueue agent={agent} workspaceId={workspaceId}>
-        <DetailPageBody>
-          {items ? (
-            <AgentReadinessSection
-              items={items}
-              onFinish={onFinishSetup ? () => onFinishSetup(agent) : undefined}
-            />
-          ) : null}
-          <AgentWhenItWorks
+      <DetailPageBody>
+        {items ? (
+          <AgentReadinessSection
+            items={items}
+            onFinish={onFinishSetup ? () => onFinishSetup(agent) : undefined}
+          />
+        ) : null}
+        <AgentWhenItWorks
+          agent={agent}
+          workspaceId={workspaceId}
+          tasks={triggers.tasks}
+          setTasks={triggers.setTasks}
+        />
+        {agentRepositoriesShown({
+          agent,
+          catalogSize: githubRepos?.length ?? 0,
+          templateRepository,
+        }) ? (
+          <AgentRepositories
             agent={agent}
             workspaceId={workspaceId}
-            tasks={triggers.tasks}
-            setTasks={triggers.setTasks}
+            onSaved={saved}
+            required={templateRepository === "required"}
           />
-          {agentRepositoriesShown({
-            agent,
-            catalogSize: githubRepos?.length ?? 0,
-            templateRepository,
-          }) ? (
-            <AgentRepositories
-              agent={agent}
-              workspaceId={workspaceId}
-              onSaved={saved}
-              required={templateRepository === "required"}
-            />
-          ) : null}
-          <AgentChats agent={agent} workspaceId={workspaceId} title="Recent work" />
-        </DetailPageBody>
-      </AgentSaveQueue>
+        ) : null}
+        <AgentChats agent={agent} workspaceId={workspaceId} title="Recent work" />
+      </DetailPageBody>
     </DetailPage>
   );
 }
@@ -1232,51 +1230,49 @@ export function AgentSettingsPage({
           </IconButton>
         }
       />
-      <AgentSaveQueue agent={agent} workspaceId={workspaceId}>
-        <DetailPageBody>
-          <AgentIdentitySection agent={agent} workspaceId={workspaceId} onSaved={saved} />
-          <InstructionsSection agent={agent} workspaceId={workspaceId} onSaved={saved} />
-          <AgentModel agent={agent} workspaceId={workspaceId} onSaved={saved} />
-          <AgentCanUse agent={agent} workspaceId={workspaceId} onSaved={saved} />
-          <DetailSection title="Memory">
-            <MemoryRow agent={agent} workspaceId={workspaceId} onSaved={saved} />
-            <AgentMemoryEntries agent={agent} workspaceId={workspaceId} />
-          </DetailSection>
-          <DetailSection title="Who can use it">
-            {agent.viewer.canEdit ? (
-              <AgentAudienceChoice agent={agent} workspaceId={workspaceId} onSaved={saved} />
-            ) : (
-              <p className="m-0 text-sm text-fg">
-                {agentAudienceLabel(agent.visibility, {
-                  workspaceName,
-                  organizationName,
-                })}
-              </p>
-            )}
-            {agent.visibility !== "private" ? (
-              <EditAccessRow agent={agent} workspaceId={workspaceId} onSaved={saved} />
-            ) : null}
-            {/* The host's Slack rows name the app as each Slack workspace knows it. */}
-            {agent.slack.length > 0 && !renderSlack ? (
-              <p className="m-0 text-sm text-fg-muted" data-agent-slack-line="">
-                Ask in Slack:{" "}
-                <code className="rounded-[4px] bg-muted px-1 py-0.5 text-xs text-fg">
-                  {slackAgentCallText(agent.name)}
-                </code>
-              </p>
-            ) : null}
-            {renderSlack ? renderSlack({ agent, onAgentChange: saved }) : null}
-          </DetailSection>
-          <AgentSkills agent={agent} workspaceId={workspaceId} onSaved={saved} />
-          {agentViewerCanManage(agent) ? (
-            <SettingDangerRow
-              label="Delete agent"
-              description="Its chats stay as ordinary chats."
-              onClick={() => setDeleting(true)}
-            />
+      <DetailPageBody>
+        <AgentIdentitySection agent={agent} workspaceId={workspaceId} onSaved={saved} />
+        <InstructionsSection agent={agent} workspaceId={workspaceId} onSaved={saved} />
+        <AgentModel agent={agent} workspaceId={workspaceId} onSaved={saved} />
+        <AgentCanUse agent={agent} workspaceId={workspaceId} onSaved={saved} />
+        <DetailSection title="Memory">
+          <MemoryRow agent={agent} workspaceId={workspaceId} onSaved={saved} />
+          <AgentMemoryEntries agent={agent} workspaceId={workspaceId} />
+        </DetailSection>
+        <DetailSection title="Who can use it">
+          {agent.viewer.canEdit ? (
+            <AgentAudienceChoice agent={agent} workspaceId={workspaceId} onSaved={saved} />
+          ) : (
+            <p className="m-0 text-sm text-fg">
+              {agentAudienceLabel(agent.visibility, {
+                workspaceName,
+                organizationName,
+              })}
+            </p>
+          )}
+          {agent.visibility !== "private" ? (
+            <EditAccessRow agent={agent} workspaceId={workspaceId} onSaved={saved} />
           ) : null}
-        </DetailPageBody>
-      </AgentSaveQueue>
+          {/* The host's Slack rows name the app as each Slack workspace knows it. */}
+          {agent.slack.length > 0 && !renderSlack ? (
+            <p className="m-0 text-sm text-fg-muted" data-agent-slack-line="">
+              Ask in Slack:{" "}
+              <code className="rounded-[4px] bg-muted px-1 py-0.5 text-xs text-fg">
+                {slackAgentCallText(agent.name)}
+              </code>
+            </p>
+          ) : null}
+          {renderSlack ? renderSlack({ agent, onAgentChange: saved }) : null}
+        </DetailSection>
+        <AgentSkills agent={agent} workspaceId={workspaceId} onSaved={saved} />
+        {agentViewerCanManage(agent) ? (
+          <SettingDangerRow
+            label="Delete agent"
+            description="Its chats stay as ordinary chats."
+            onClick={() => setDeleting(true)}
+          />
+        ) : null}
+      </DetailPageBody>
       <DestructiveConfirm
         open={deleting}
         onOpenChange={setDeleting}

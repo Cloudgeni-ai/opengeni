@@ -7,7 +7,7 @@ import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from "
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import type { AccessGrant, FirstPartyMcpToolName, Permission } from "@opengeni/contracts";
-import type { ApiRouteDeps } from "@opengeni/core";
+import { rebindSessionGitHubRepositoryInstallation, type ApiRouteDeps } from "@opengeni/core";
 import {
   beginConnectorActionExecution,
   bindAuthorizedGitHubInstallationRepositories,
@@ -550,5 +550,44 @@ describe("github_repository_attach (real PostgreSQL)", () => {
       }
     });
     expect(await sessionResources(turn)).toEqual([]);
+  });
+
+  test("a repository held under a revoked installation moves to the allowed one, in place", async () => {
+    if (!shared) return;
+    const held = {
+      kind: "repository" as const,
+      uri: "https://github.com/example-owner/service.git",
+      ref: "release",
+      provider: "github" as const,
+      mountPath: "repos/github.com/example-owner/service",
+      // The App's old installation, no longer bound to the workspace.
+      githubInstallationId: 99,
+      githubRepositoryId: 43,
+      optional: true,
+    };
+    const turn = await claimedTurn([held]);
+    const rebindDeps = { db: client.db, bus: new MemoryEventBus() };
+    const input = {
+      workspaceId: turn.workspaceId,
+      sessionId: turn.sessionId,
+      githubRepositoryId: 43,
+      githubInstallationId: 71,
+    };
+    const rebound = await rebindSessionGitHubRepositoryInstallation(rebindDeps, input);
+    expect(rebound.events).toHaveLength(1);
+    expect(await sessionResources(turn)).toEqual([{ ...held, githubInstallationId: 71 }]);
+    // Again: nothing to change.
+    expect((await rebindSessionGitHubRepositoryInstallation(rebindDeps, input)).events).toEqual([]);
+    // One still allowed under its installation is left alone.
+    const allowed = await claimedTurn([{ ...held, githubInstallationId: 71 }]);
+    expect(
+      (
+        await rebindSessionGitHubRepositoryInstallation(rebindDeps, {
+          ...input,
+          sessionId: allowed.sessionId,
+          githubInstallationId: 72,
+        })
+      ).events,
+    ).toEqual([]);
   });
 });

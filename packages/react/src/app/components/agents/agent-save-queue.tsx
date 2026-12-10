@@ -1,86 +1,59 @@
 /**
- * One queue for the saves on an agent's page and Settings. Each part saves
- * its own change where it is shown, against the agent's version. Two of a
- * person's own saves at once would otherwise send the same version, and the
- * second would fail as if someone else had changed the agent. The queue runs
- * them one after another, each against the version the last one returned,
- * so a real change by someone else is still refused.
+ * One queue for the saves of an agent, shared by its page and its Settings.
+ * Each part saves its own change where it is shown, against the agent's
+ * version. Two of a person's own saves at once would otherwise send the same
+ * version, and the second would fail as if someone else had changed the
+ * agent, also when the first was made on the other page just before. The
+ * queue runs them one after another, each against the newest version this
+ * app has seen, so a real change by someone else is still refused.
  */
-import {
-  createContext,
-  useCallback,
-  useContext,
-  useEffect,
-  useMemo,
-  useRef,
-  type ReactNode,
-} from "react";
+import { useCallback } from "react";
 import type { Agent, UpdateAgentRequest } from "@opengeni/contracts";
 
 import { useAppContext } from "../../app-context";
 
 export type AgentChange = Omit<UpdateAgentRequest, "expectedVersion">;
 type AgentSave = (change: AgentChange) => Promise<Agent>;
+type AgentsClient = ReturnType<typeof useAppContext>["client"];
+type Queue = { latest: number; tail: Promise<unknown> };
 
-const AgentSaveQueueContext = createContext<AgentSave | null>(null);
+// Per client, so separate apps on one page (embedding) never share one.
+const queues = new WeakMap<AgentsClient, Map<string, Queue>>();
 
-/** Runs every save of this agent below it in turn. */
-export function AgentSaveQueue({
-  agent,
-  workspaceId,
-  children,
-}: {
-  agent: Pick<Agent, "id" | "version">;
-  workspaceId: string;
-  children: ReactNode;
-}) {
-  const { client } = useAppContext();
-  // Per agent: going straight to another agent's page starts afresh.
-  const state = useRef({
-    agentId: agent.id,
-    latest: agent.version,
-    tail: Promise.resolve() as Promise<unknown>,
-  });
-  if (state.current.agentId !== agent.id) {
-    state.current = { agentId: agent.id, latest: agent.version, tail: Promise.resolve() };
+function queueFor(client: AgentsClient, workspaceId: string, agentId: string): Queue {
+  let byAgent = queues.get(client);
+  if (!byAgent) {
+    byAgent = new Map();
+    queues.set(client, byAgent);
   }
-  useEffect(() => {
-    // A newer version read from the server, such as after a reload.
-    if (state.current.agentId === agent.id) {
-      state.current.latest = Math.max(state.current.latest, agent.version);
-    }
-  }, [agent.id, agent.version]);
-  const save = useCallback<AgentSave>(
+  const key = `${workspaceId}:${agentId}`;
+  let queue = byAgent.get(key);
+  if (!queue) {
+    queue = { latest: 0, tail: Promise.resolve() };
+    byAgent.set(key, queue);
+  }
+  return queue;
+}
+
+/** Saves a change to the agent, after any save of it still on its way. */
+export function useAgentSave(agent: Pick<Agent, "id" | "version">, workspaceId: string): AgentSave {
+  const { client } = useAppContext();
+  return useCallback<AgentSave>(
     (change) => {
-      const queue = state.current;
-      const run = queue.tail.then(() =>
-        client.updateAgent(workspaceId, agent.id, { ...change, expectedVersion: queue.latest }),
+      const queue = queueFor(client, workspaceId, agent.id);
+      // The version shown counts too: a newer one read from the server.
+      queue.latest = Math.max(queue.latest, agent.version);
+      const done = queue.tail.then(() =>
+        client
+          .updateAgent(workspaceId, agent.id, { ...change, expectedVersion: queue.latest })
+          .then((saved) => {
+            queue.latest = Math.max(queue.latest, saved.version);
+            return saved;
+          }),
       );
-      const done = run.then((saved) => {
-        queue.latest = Math.max(queue.latest, saved.version);
-        return saved;
-      });
       queue.tail = done.catch(() => undefined);
       return done;
     },
-    [client, workspaceId, agent.id],
-  );
-  const value = useMemo(() => save, [save]);
-  return <AgentSaveQueueContext.Provider value={value}>{children}</AgentSaveQueueContext.Provider>;
-}
-
-/**
- * Saves a change to the agent: through the page's queue when there is one,
- * otherwise straight away against the version shown.
- */
-export function useAgentSave(agent: Pick<Agent, "id" | "version">, workspaceId: string): AgentSave {
-  const { client } = useAppContext();
-  const queue = useContext(AgentSaveQueueContext);
-  return useCallback<AgentSave>(
-    (change) =>
-      queue
-        ? queue(change)
-        : client.updateAgent(workspaceId, agent.id, { ...change, expectedVersion: agent.version }),
-    [queue, client, workspaceId, agent.id, agent.version],
+    [client, workspaceId, agent.id, agent.version],
   );
 }

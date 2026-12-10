@@ -141,7 +141,8 @@ export function AgentRepositories({
   /** Its ready-made template needs at least one repository to work on. */
   required?: boolean | undefined;
 }) {
-  const { githubRepos, githubCatalogReady, githubStatus, accessContext } = useAppContext();
+  const { githubRepos, githubCatalogReady, githubStatus, githubStatusFailed, accessContext } =
+    useAppContext();
   const saveAgent = useAgentSave(agent, workspaceId);
   const navigate = useNavigate();
   const [saving, setSaving] = useState(false);
@@ -183,14 +184,19 @@ export function AgentRepositories({
     }
   };
   // Chats open a repository through the installation it was chosen with, so
-  // it counts as shared only for that pair. After the GitHub App is
+  // it counts as shared only for that pair. Only someone who may read the
+  // catalog sees this, so Reconnect needs no other check. After the GitHub App is
   // reinstalled, the same repository comes back under a new installation:
   // Reconnect saves that pair.
   const catalog = githubRepos ?? [];
   const pairOf = (repositoryId: number, installationId: number) =>
     `${repositoryId}:${installationId}`;
   const shared = new Set(catalog.map((repo) => pairOf(repo.id, repo.installationId)));
-  const catalogShown = githubCatalogReady !== false && catalog.length > 0;
+  // The catalog is known when it loaded for someone who may read it and the
+  // App is connected, even when GitHub shares nothing; otherwise it says
+  // nothing about what is shared.
+  const catalogShown =
+    githubCatalogReady !== false && !githubStatusFailed && canUseGitHub && githubConnected === true;
   const unshared = (repo: AgentRepository) =>
     catalogShown && !shared.has(pairOf(repo.githubRepositoryId, repo.githubInstallationId));
   const replacementOf = (repo: AgentRepository) =>
@@ -222,9 +228,7 @@ export function AgentRepositories({
             label={repo.fullName}
             description={
               replacement
-                ? canUseGitHub
-                  ? "GitHub shares it again through a new installation. Reconnect it so chats and runs open it."
-                  : "GitHub shares it again through a new installation. Someone with GitHub access here can reconnect it."
+                ? "GitHub shares it again through a new installation. Reconnect it so chats and runs open it."
                 : unshared(repo)
                   ? "No longer shared with Opengeni on GitHub."
                   : undefined
@@ -232,7 +236,7 @@ export function AgentRepositories({
             control={
               canEdit ? (
                 <div className="flex items-center gap-1">
-                  {replacement && canUseGitHub ? (
+                  {replacement ? (
                     <IconButton
                       variant="ghost"
                       label={`Reconnect ${repo.fullName}`}

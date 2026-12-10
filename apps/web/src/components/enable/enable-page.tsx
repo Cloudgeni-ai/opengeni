@@ -362,7 +362,8 @@ function AgentEnable({
   /** The agent, added with the repositories chosen here, or saved with them. */
   const ensureAgent = async (): Promise<Agent> => {
     const ids = (list: readonly AgentRepository[]) =>
-      list.map((repo) => repo.githubRepositoryId).join(",");
+      // Both ids: the same repository under a reinstalled App is a change.
+      list.map((repo) => `${repo.githubRepositoryId}:${repo.githubInstallationId}`).join(",");
     if (agent && ids(repositories) === ids(agent.repositories ?? [])) return agent;
     const saved = agent
       ? await client.updateAgent(workspaceId, agent.id, {

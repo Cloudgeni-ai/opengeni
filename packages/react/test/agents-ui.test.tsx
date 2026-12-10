@@ -56,8 +56,7 @@ const { AgentsPage, BOT_TEMPLATES_MOVED, SLACK_AGENTS_MOVED, duplicateNamesText 
   await import("../src/app/components/agents/agents-page");
 const { AgentPage, AgentSettingsPage } = await import("../src/app/components/agents/agent-page");
 const { agentModelChange } = await import("../src/app/components/agents/agent-model");
-const { AgentSaveQueue, useAgentSave } =
-  await import("../src/app/components/agents/agent-save-queue");
+const { useAgentSave } = await import("../src/app/components/agents/agent-save-queue");
 const { ReadyMadeAgentPreview } =
   await import("../src/app/components/agents/ready-made-agent-preview");
 const { AvailableApps, addedReadyMadeApp, availableTemplates } =
@@ -1197,10 +1196,16 @@ test("Settings: Memory switched while Instructions save waits its turn, at the n
   ]);
 });
 
-test("the save queue starts afresh for another agent on the same page", async () => {
-  const first = makeAgent({ id: "agent-a", version: 7 });
-  const second = makeAgent({ id: "agent-b", version: 1 });
-  const client = fakeAgentsClient([first, second]);
+test("one save queue per agent, shared across its pages: a save on the next page waits its turn", async () => {
+  const first = makeAgent({ id: "agent-a", version: 1 });
+  const other = makeAgent({ id: "agent-b", version: 7 });
+  const client = fakeAgentsClient([first, other]);
+  const pending: (() => void)[] = [];
+  const update = client.updateAgent.bind(client);
+  client.updateAgent = (...args: Parameters<typeof update>) =>
+    new Promise((resolve, reject) => {
+      pending.push(() => void update(...args).then(resolve, reject));
+    });
   let save: ((change: { memoryEnabled: boolean }) => Promise<unknown>) | null = null;
   function Probe({ agent }: { agent: typeof first }) {
     save = useAgentSave(agent, WORKSPACE_ID);
@@ -1208,25 +1213,38 @@ test("the save queue starts afresh for another agent on the same page", async ()
   }
   const page = (agent: typeof first) => (
     <AgentsTestHost context={appContext(client)}>
-      <AgentSaveQueue agent={agent} workspaceId={WORKSPACE_ID}>
-        <Probe agent={agent} />
-      </AgentSaveQueue>
+      <Probe key={agent.id + agent.version} agent={agent} />
     </AgentsTestHost>
   );
   const container = document.createElement("div");
   document.body.append(container);
   const root = createRoot(container);
   mounted = { unmount: () => root.unmount(), container };
+  // Settings saves, then the agent page opens on the version it read: 1.
   await act(async () => root.render(page(first)));
-  await act(async () => void (await save!({ memoryEnabled: true })));
-  await act(async () => root.render(page(second)));
-  await act(async () => void (await save!({ memoryEnabled: true })));
+  const firstSave = save!({ memoryEnabled: true });
+  await act(async () => root.render(page({ ...first })));
+  const secondSave = save!({ memoryEnabled: false });
+  await flush();
+  expect(pending).toHaveLength(1);
+  await act(async () => pending.shift()!());
+  await act(async () => void (await firstSave));
+  await flush();
+  await act(async () => pending.shift()!());
+  await act(async () => void (await secondSave));
+  // Another agent has its own queue and version.
+  await act(async () => root.render(page(other)));
+  const otherSave = save!({ memoryEnabled: true });
+  await flush();
+  await act(async () => pending.shift()!());
+  await act(async () => void (await otherSave));
   const updates = client.calls.filter(([method]) => method === "updateAgent");
   expect(
     updates.map((call) => [call[2], (call[3] as { expectedVersion: number }).expectedVersion]),
   ).toEqual([
-    ["agent-a", 7],
-    ["agent-b", 1],
+    ["agent-a", 1],
+    ["agent-a", 2],
+    ["agent-b", 7],
   ]);
 });
 
@@ -2412,7 +2430,50 @@ test("a ready-made agent that needs a repository says so while it has none", asy
   expect(section.textContent).toContain("Choose at least one: it needs a repository to work on.");
 });
 
-test("someone without GitHub access sees why a repository needs reconnecting, with no button", async () => {
+test("a saved repository GitHub no longer shares says so, even when GitHub shares none", async () => {
+  const agent = makeAgent({
+    repositories: [
+      {
+        fullName: "acme/api",
+        githubRepositoryId: 1,
+        githubInstallationId: 9,
+        defaultBranch: "main",
+      },
+    ],
+  });
+  const page = async (permissions: string[]) => {
+    if (mounted) {
+      await act(async () => mounted!.unmount());
+      mounted = null;
+    }
+    const container = await render(
+      <AgentsTestHost
+        context={appContext(fakeAgentsClient([agent], { eventSources: [GITHUB_SOURCE] }), {
+          githubStatus: { status: "bound" },
+          githubCatalogReady: true,
+          githubRepos: [],
+          accessContext: {
+            subjectId: "user-me",
+            subjectLabel: "Maja",
+            workspaceGrants: [{ workspaceId: WORKSPACE_ID, subjectId: "user-me", permissions }],
+            accountGrants: [],
+          },
+        })}
+      >
+        <AgentPage workspaceId={WORKSPACE_ID} agentId={agent.id} />
+      </AgentsTestHost>,
+    );
+    await flush();
+    return container.querySelector<HTMLElement>("[data-agent-repository='acme/api']")!;
+  };
+  expect((await page(["github:use"])).textContent).toContain(
+    "No longer shared with Opengeni on GitHub.",
+  );
+  // Someone who can't read the catalog learns nothing from it being empty.
+  expect((await page([])).textContent).not.toContain("No longer shared");
+});
+
+test("someone without GitHub access gets no Reconnect and no guess about what is shared", async () => {
   const agent = makeAgent({
     repositories: [
       {
@@ -2442,7 +2503,7 @@ test("someone without GitHub access sees why a repository needs reconnecting, wi
   );
   await flush();
   const row = container.querySelector<HTMLElement>("[data-agent-repository='acme/api']")!;
-  expect(row.textContent).toContain("Someone with GitHub access here can reconnect it.");
+  expect(row.textContent).toBe("acme/api");
   expect(row.querySelector("[aria-label='Reconnect acme/api']")).toBeNull();
 });
 
@@ -3808,7 +3869,8 @@ test("a schedule trigger asks for no repository: its runs open the agent's", asy
   await chooseOutcome(dialog, "On a schedule");
   expect(dialog.querySelector("[data-agent-trigger-schedule-repository]")).toBeNull();
   // It says where the runs work: the agent's repositories.
-  expect(dialog.textContent).toContain(", on acme/r1 and 2 more.");
+  // Under the names GitHub gives them now.
+  expect(dialog.textContent).toContain(", on acme/api and 2 more.");
   // An outcome shows only what it needs: no note, no chat choice.
   expect(dialog.querySelector("textarea")).toBeNull();
   expect(dialog.textContent).not.toContain("Existing chat");
@@ -3875,6 +3937,31 @@ test("an agent with repositories: its GitHub trigger starts in them, or in some 
   await flush();
   expect(createdTask(client)!.events.triggers[0].conditions).toEqual([
     { field: "data.repository.full_name", op: "equals", value: "acme/docs" },
+  ]);
+});
+
+test("a repository renamed on GitHub is narrowed to under its current name", async () => {
+  const { client, dialog } = await openAgentTrigger({
+    agent: {
+      repositories: [
+        {
+          fullName: "acme/old",
+          githubRepositoryId: 1,
+          githubInstallationId: 9,
+          defaultBranch: "main",
+        },
+      ],
+    },
+    eventSources: [GITHUB_SOURCE],
+    suggestion: "When a GitHub issue opens",
+    githubRepos: [{ id: 1, fullName: "acme/new" }],
+  });
+  const offered = await chooseFrom(dialog, "The agent's repositories", "acme/new");
+  expect(offered).toEqual(["acme/new"]);
+  await act(async () => button(dialog, "Add automation").click());
+  await flush();
+  expect(createdTask(client)!.events.triggers[0].conditions).toEqual([
+    { field: "data.repository.full_name", op: "equals", value: "acme/new" },
   ]);
 });
 
