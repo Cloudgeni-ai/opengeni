@@ -879,6 +879,11 @@ export type ComposerState = {
 
 /** Longest pause between automatic retries of a send held by an update. */
 const SERVICE_SEND_RETRY_MAX_DELAY_MS = 8_000;
+/**
+ * How long the box must stay empty before a message taken back to edit stops
+ * holding the ones behind it (clearing the box to retype it keeps its place).
+ */
+const EDIT_RELEASE_AFTER_EMPTY_MS = 60_000;
 
 export type ComposerControllerState = ComposerState & {
   policy: ComposerPolicy | null;
@@ -4509,14 +4514,18 @@ export function useComposer(
   );
 
   // A message taken back to edit stops holding the ones behind it once the
-  // box is emptied without sending it.
+  // box stays empty without sending it: clearing the box to retype the
+  // message keeps its place.
   const composerEmpty =
     value.trim().length === 0 && restoredResources.length === 0 && annotations.length === 0;
+  const holdingEdit = optimisticSends.some((candidate) => candidate.editing);
   useEffect(() => {
-    if (!offlineSendQueue || draftLoading || !composerEmpty) return;
-    if (!optimisticSendsRef.current.some((candidate) => candidate.editing)) return;
-    replaceOptimisticSends((current) => current.filter((candidate) => !candidate.editing));
-  }, [composerEmpty, draftLoading, offlineSendQueue, optimisticSends, replaceOptimisticSends]);
+    if (!offlineSendQueue || draftLoading || !composerEmpty || !holdingEdit) return;
+    const timer = setTimeout(() => {
+      replaceOptimisticSends((current) => current.filter((candidate) => !candidate.editing));
+    }, EDIT_RELEASE_AFTER_EMPTY_MS);
+    return () => clearTimeout(timer);
+  }, [composerEmpty, draftLoading, holdingEdit, offlineSendQueue, replaceOptimisticSends]);
 
   const resolveDraftConflict = useCallback(
     async (choice: "keep_mine" | "use_remote"): Promise<void> => {

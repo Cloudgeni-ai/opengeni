@@ -716,8 +716,14 @@ describe("composerSubmissionErrorMessage", () => {
       { outcomeUnknown: true, correlationId: "uncertain-model" },
     );
     expect(error.details).toEqual({ code: "model_unavailable" });
-    // The same plain words as a send whose answer never came, everywhere.
-    expect(composerSubmissionErrorMessage(englishText, error)).toBe(
+    expect(composerSubmissionErrorMessage(englishText, error)).toContain(
+      "Check its status before retrying",
+    );
+    expect(composerSubmissionErrorMessage(englishText, error)).toContain(
+      "Reference: uncertain-model.",
+    );
+    // A new chat says it in the same plain words as a message in a chat.
+    expect(newConversationErrorMessage(englishText, error)).toBe(
       "Couldn't confirm it was sent. Reference: uncertain-model.",
     );
     expect(composerSubmissionErrorMessage(englishText, error)).not.toContain(

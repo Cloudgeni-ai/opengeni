@@ -611,7 +611,7 @@ describe("offline send queue", () => {
     }
   });
 
-  test("emptying the box after Edit lets the held messages go", async () => {
+  test("clearing the box to retype an edit keeps its place; leaving it empty lets the rest go", async () => {
     const server = phoneServer();
     server.state.refuse = (text) => text === "too long";
     const hook = await composer(server.client);
@@ -625,9 +625,34 @@ describe("offline send queue", () => {
       await flush(1_000);
       expect(server.state.attempts).not.toContain("after");
 
+      // Select all, delete, retype: the edit still goes first.
       await actRun(() => hook.result.current.setValue(""));
+      await flush(3_000);
+      expect(server.state.attempts).not.toContain("after");
+      await sendText(hook, "fixed");
       await flush(30_000);
-      expect(server.state.accepted.map((event) => event.payload)).toEqual([{ text: "after" }]);
+      expect(server.state.accepted.map((event) => event.payload)).toEqual([
+        { text: "fixed" },
+        { text: "after" },
+      ]);
+
+      // Taken back again and left empty: the ones behind it go.
+      server.state.refuse = (text) => text === "again too long";
+      await sendText(hook, "again too long");
+      await sendText(hook, "later");
+      await flush(30_000);
+      const refused = hook.result.current.optimisticMessages!.find(
+        (message) => message.state === "failed",
+      );
+      await actRun(() => hook.result.current.restoreOptimisticMessage?.(refused!.clientEventId));
+      await flush(1_000);
+      await actRun(() => hook.result.current.setValue(""));
+      await flush(90_000);
+      expect(server.state.accepted.map((event) => event.payload)).toEqual([
+        { text: "fixed" },
+        { text: "after" },
+        { text: "later" },
+      ]);
     } finally {
       await hook.unmount();
     }

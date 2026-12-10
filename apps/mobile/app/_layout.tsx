@@ -59,7 +59,16 @@ function PendingSends() {
     <OpenGeniNativePendingSends
       key={account.id}
       client={client}
-      onSendFailed={(target) => void notifyUnsentMessage({ ...target, subjectId })}
+      onSendFailed={(target) => {
+        // Named after its chat; a title that can't be read leaves it plain.
+        void client
+          .getSession(target.workspaceId, target.sessionId)
+          .then(
+            (session) => session.title,
+            () => null,
+          )
+          .then((chatTitle) => notifyUnsentMessage({ ...target, subjectId, chatTitle }));
+      }}
     />
   );
 }

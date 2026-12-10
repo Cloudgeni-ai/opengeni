@@ -506,15 +506,7 @@ export function composerSubmissionErrorMessage(
     return t("lib.format.thisClientCannotResumeThe");
   }
   if (error instanceof ComposerStateError) return error.message;
-  // A send or new chat whose answer never came says so in the same plain
-  // words on every surface (the composer's own copy for this state).
-  if (error instanceof OpenGeniApiError && error.outcomeUnknown) {
-    return error.correlationId
-      ? t("hooks.useComposer.notConfirmedCheckStatusWithReference", {
-          reference: error.correlationId,
-        })
-      : t("hooks.useComposer.notConfirmedCheckStatus");
-  }
+  if (error instanceof OpenGeniApiError && error.outcomeUnknown) return formatErrorMessage(error);
   if (isModelUnavailableSubmissionError(error)) {
     // A refused new chat has no chat yet whose model is "no longer available".
     return sessionCreateRefusalMessage(t, error) ?? t("lib.format.modelUnavailable");
@@ -583,12 +575,17 @@ export function newConversationErrorMessage(
   error: Error,
   showPurchasePrompts = true,
 ): string {
+  // A new chat whose answer never came says so in the same plain words as a
+  // message in a chat.
+  if (error instanceof OpenGeniApiError && error.outcomeUnknown) {
+    return error.correlationId
+      ? t("hooks.useComposer.notConfirmedCheckStatusWithReference", {
+          reference: error.correlationId,
+        })
+      : t("hooks.useComposer.notConfirmedCheckStatus");
+  }
   const message = composerSubmissionErrorMessage(t, error, true, showPurchasePrompts);
-  if (
-    !(error instanceof OpenGeniApiError) ||
-    error.outcomeUnknown ||
-    !EXPLAINED_CREATE_REFUSAL_STATUSES.has(error.status)
-  )
+  if (!(error instanceof OpenGeniApiError) || !EXPLAINED_CREATE_REFUSAL_STATUSES.has(error.status))
     return message;
   // Only the SDK's bare copy for this status is generic; typed copy (setup,
   // seats, Site refusals, worded create refusals) already says what to do.

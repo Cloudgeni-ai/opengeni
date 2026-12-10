@@ -124,6 +124,8 @@ export async function notifyUnsentMessage(target: {
   workspaceId: string;
   sessionId: string;
   subjectId: string;
+  /** The chat's title, so the person knows which chat it is. */
+  chatTitle?: string | null | undefined;
 }): Promise<void> {
   const permission = await Notifications.getPermissionsAsync().catch(() => null);
   if (!permission?.granted) return;
@@ -135,8 +137,9 @@ export async function notifyUnsentMessage(target: {
   };
   await Notifications.scheduleNotificationAsync({
     content: {
-      title: "Message not sent",
-      body: "Open the chat to retry or remove it.",
+      // Titled like a reply push: the chat, then what happened in it.
+      title: target.chatTitle?.trim() || "Message not sent",
+      body: target.chatTitle?.trim() ? "Message not sent" : "",
       data: { ...data },
     },
     trigger: null,
@@ -256,6 +259,20 @@ export async function syncInboxBadge(inbox: {
   for (const notification of presented) {
     const data = notification.request.content.data as PushData | undefined;
     if (!data?.sessionId) continue;
+    // A reply read anywhere (on the web, or another device) leaves the chat's
+    // reply item read, so its notification goes too. Without a reply item
+    // (replies kept out of the inbox) nothing says it was read: it stays.
+    if (data.rule === "reply_ready") {
+      const read = inbox.items.some(
+        (item) => item.sessionId === data.sessionId && item.kind === "reply" && !item.unread,
+      );
+      if (read) {
+        await Notifications.dismissNotificationAsync(notification.request.identifier).catch(
+          () => undefined,
+        );
+      }
+      continue;
+    }
     const kinds =
       data.rule === "needs_input"
         ? ["question", "approval", "goal_paused"]
