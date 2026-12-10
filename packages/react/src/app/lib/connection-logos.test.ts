@@ -38,7 +38,7 @@ const catalog = [
   // A server the workspace added itself: only its address.
   item("opengeni-production-1duih3f", {
     source: "manual",
-    endpointUrl: "https://app.opengeni.ai/v1/mcp",
+    endpointUrl: "https://app.opengeni.ai/v1/workspaces/ws-1/mcp",
   }),
 ];
 const asset = (path: string | null) => (path ? `/v1/${path}` : null);

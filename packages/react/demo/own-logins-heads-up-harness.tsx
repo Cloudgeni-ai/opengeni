@@ -104,7 +104,7 @@ const CATALOG: CapabilityCatalogItem[] = [
   catalogItem("opengeni-production-1duih3f", "Opengeni Production", {
     source: "manual",
     category: "custom",
-    endpointUrl: "https://app.opengeni.ai/v1/mcp",
+    endpointUrl: "https://app.opengeni.ai/v1/workspaces/ws-1/mcp",
   }),
 ];
 const ASSETS: Record<string, string> = { "catalog-assets/slack.png": slackLogo };

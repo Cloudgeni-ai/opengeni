@@ -307,7 +307,7 @@ describe("native connection logos", () => {
         entry({
           id: "mcp:opengeni-production",
           source: "manual",
-          endpointUrl: "https://app.opengeni.ai/v1/mcp",
+          endpointUrl: "https://app.opengeni.ai/v1/workspaces/ws-1/mcp",
         }),
       ],
       api,

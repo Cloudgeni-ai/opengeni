@@ -625,7 +625,7 @@ test("each login shows its connector's real logo, as the Connectors picker does"
     entry("slack", { providerDomain: "slack.com", logoAssetPath: "catalog-assets/slack.png" }),
     entry("opengeni-production", {
       source: "manual",
-      endpointUrl: "https://app.opengeni.ai/v1/mcp",
+      endpointUrl: "https://app.opengeni.ai/v1/workspaces/ws-1/mcp",
     }),
   ];
   const on = (serverId: string, label: string, providerDomain: string): OwnLoginInUse => ({
