@@ -300,6 +300,26 @@ DECLARE
     'root_owner_subject text,root_site_restricted boolean,root_site_owner text,root_channel_id uuid,root_agent_id uuid,site_calls boolean';
   t_attrs text;
   d_attrs text;
+  -- How a viewer sees a row or attribute set ($P), and its kind ($S the
+  -- seen row, $U whether it has no provider): one text for both, so the
+  -- per-set and per-row readings cannot differ.
+  seen_tpl constant text := $sql$
+            -- Never null: a null comparison would read as neither seen nor unseen.
+            coalesce($P.leaf_present AND(NOT $P.leaf_site_restricted OR subject_value IS NULL OR $P.leaf_site_owner=subject_value
+              OR $P.leaf_site_owner=human_value),false) AS leaf_seen,
+            coalesce($P.root_present AND(NOT $P.root_site_restricted OR subject_value IS NULL OR $P.root_site_owner=subject_value
+              OR $P.root_site_owner=human_value),false) AS root_seen,
+            subject_value IS NULL OR $P.leaf_visibility='workspace_shared'
+              OR coalesce(($P.leaf_owner_membership::text||':'||$P.leaf_owner_subject)=ANY(keys),false) AS leaf_actor,
+            subject_value IS NULL OR $P.root_visibility='workspace_shared'
+              OR coalesce(($P.root_owner_membership::text||':'||$P.root_owner_subject)=ANY(keys),false) AS root_actor$sql$;
+  kind_tpl constant text := $sql$CASE WHEN org AND personal AND NOT detail_allowed THEN 'personal'
+              WHEN $S.leaf_seen AND $S.leaf_visibility='user_private' AND(NOT $S.leaf_actor OR NOT detail_allowed) THEN 'private'
+              WHEN $S.leaf_seen AND NOT detail_allowed THEN 'restricted'
+              WHEN $U THEN 'restricted'
+              WHEN(NOT $S.leaf_seen OR NOT $S.root_seen) AND $S.site_calls THEN 'restricted'
+              WHEN NOT $S.leaf_seen OR NOT $S.root_seen THEN 'deleted'
+              WHEN NOT $S.leaf_actor OR NOT $S.root_actor THEN 'restricted' ELSE 'item' END$sql$;
   site_sources text[];
   event_names constant text[] := ARRAY['insert', 'delete', 'update'];
   live_call text;
@@ -877,8 +897,9 @@ CREATE FUNCTION opengeni_insights_internal.insights_usage_day_ready(a uuid, w uu
   $create$;
 
   -- Spend's day-bucket inputs of one ready workspace scope over [lo, hi),
-  -- with the attributes each row is classified by. Complete UTC days: the
-  -- day rollups under their recorded sets; for each chat queued in
+  -- other than its folded day rollups (insights_usage_day_payloads sums
+  -- those per attribute set), with the attributes each row is classified
+  -- by. Complete UTC days: for each chat queued in
   -- insights_usage_attr_changes (or recorded under such a root) its folded
   -- amounts leave the recorded set and come back under its current
   -- attributes; the call deltas and charges not folded yet, under their
@@ -937,10 +958,6 @@ CREATE FUNCTION opengeni_insights_internal.insights_usage_day_inputs(a uuid, w u
       SELECT r.day,r.provider,r.model,r.payer,r.scheduled_task_id,r.recorded_at,%13$s,r.charged_micros,r.debits,%14$s
       FROM chat_rows r JOIN attrs t ON coalesce(t.session_id,%15$s)=coalesce(r.session_id,%15$s)
       UNION ALL
-      SELECT r.day,r.provider,r.model,r.payer,r.scheduled_task_id,r.recorded_at,%16$s,r.charged_micros,r.debits,%17$s
-      FROM opengeni_private.insights_usage_day_rollups r JOIN opengeni_private.insights_usage_dims d ON d.id=r.dim_id
-      WHERE r.account_id=a AND r.workspace_id=w AND r.day>=first_day AND r.day<last_day
-      UNION ALL
       SELECT f.day,f.provider,f.model,f.payer,f.scheduled_task_id,NULL::timestamptz,%18$s,-f.charged_micros,-f.debits,%17$s
       FROM folded f JOIN opengeni_private.insights_usage_dims d ON d.id=f.dim_id;
     END
@@ -957,14 +974,18 @@ CREATE FUNCTION opengeni_insights_internal.insights_usage_day_inputs(a uuid, w u
   -- sums them. Items name no root chat (callers that group or filter by
   -- root chat read per chat). Called by the Spend reader, as its owner, in
   -- the workspace's tenant context.
+  -- The folded day rollups are classified once per attribute set, then
+  -- summed per kind and projection in one pass, so their cost is one join
+  -- and sum over the window's rows; the other inputs (queued chats,
+  -- unfolded queues, ragged edges) are classified per row.
   -- When the caller sets opengeni.insights_usage_day_grain (a comma list of
   -- payer, provider, model, schedule, project, agent, person and facets),
   -- the visible rows are summed per day, payer and only those attributes
   -- (the rest null), marked collapsed, so the rows and lookups scale with the
   -- days times the requested groups, not with the attribute sets; with
-  -- facets it also returns one kind 'facet' row, without amounts, per
-  -- visible projection in the window, for the filter lists. Unset, the rows
-  -- are as above.
+  -- facets it also returns kind 'facet' rows, without amounts, one per
+  -- visible provider, model and payer, schedule, project, agent and person
+  -- in the window, for the filter lists. Unset, the rows are as above.
   EXECUTE pg_catalog.format($create$
 CREATE FUNCTION opengeni_insights_internal.insights_usage_day_payloads(a uuid, w uuid, wname text, lo timestamp with time zone,
     hi timestamp with time zone, org boolean, personal boolean, owner_key text, personal_owner text, detail_allowed boolean,
@@ -987,30 +1008,61 @@ CREATE FUNCTION opengeni_insights_internal.insights_usage_day_payloads(a uuid, w
       g_person boolean:=g_all OR 'person'=ANY(grain);
       want_facets boolean:=NOT g_all AND 'facets'=ANY(grain);
       keys text[];
+      first_day timestamp with time zone;last_day timestamp with time zone;
     BEGIN
       %2$s
       keys:=coalesce((SELECT %1$I.session_private_actor_visible_keys())::text[],'{}');
-      RETURN QUERY WITH seen AS(
-          SELECT i.*,
-            -- Never null: a null comparison would read as neither seen nor unseen.
-            coalesce(i.leaf_present AND(NOT i.leaf_site_restricted OR subject_value IS NULL OR i.leaf_site_owner=subject_value
-              OR i.leaf_site_owner=human_value),false) AS leaf_seen,
-            coalesce(i.root_present AND(NOT i.root_site_restricted OR subject_value IS NULL OR i.root_site_owner=subject_value
-              OR i.root_site_owner=human_value),false) AS root_seen,
-            subject_value IS NULL OR i.leaf_visibility='workspace_shared'
-              OR coalesce((i.leaf_owner_membership::text||':'||i.leaf_owner_subject)=ANY(keys),false) AS leaf_actor,
-            subject_value IS NULL OR i.root_visibility='workspace_shared'
-              OR coalesce((i.root_owner_membership::text||':'||i.root_owner_subject)=ANY(keys),false) AS root_actor
+      -- The same whole days as insights_usage_day_inputs.
+      first_day:=CASE WHEN lo=date_trunc('day',lo AT TIME ZONE 'UTC') AT TIME ZONE 'UTC' THEN lo
+        ELSE(date_trunc('day',lo AT TIME ZONE 'UTC') AT TIME ZONE 'UTC')+interval '1 day' END;
+      last_day:=date_trunc('day',hi AT TIME ZONE 'UTC') AT TIME ZONE 'UTC';
+      IF last_day<=first_day THEN first_day:=hi;last_day:=hi; END IF;
+      RETURN QUERY WITH sets AS MATERIALIZED(
+          SELECT k.*,%13$s AS kind,%14$s AS kind_unpriced
+          FROM(SELECT d.id,%16$s,%11$s
+            FROM opengeni_private.insights_usage_dims d WHERE d.account_id=a AND d.workspace_id=w) k
+        ), seen AS(
+          SELECT i.*,%12$s
           FROM opengeni_insights_internal.insights_usage_day_inputs(a,w,lo,hi) i
         ), classified AS MATERIALIZED(
-          SELECT s.*,CASE WHEN org AND personal AND NOT detail_allowed THEN 'personal'
-              WHEN s.leaf_seen AND s.leaf_visibility='user_private' AND(NOT s.leaf_actor OR NOT detail_allowed) THEN 'private'
-              WHEN s.leaf_seen AND NOT detail_allowed THEN 'restricted'
-              WHEN s.provider IS NULL THEN 'restricted'
-              WHEN(NOT s.leaf_seen OR NOT s.root_seen) AND s.site_calls THEN 'restricted'
-              WHEN NOT s.leaf_seen OR NOT s.root_seen THEN 'deleted'
-              WHEN NOT s.leaf_actor OR NOT s.root_actor THEN 'restricted' ELSE 'item' END AS kind
-          FROM seen s
+          SELECT s.*,%15$s AS kind FROM seen s
+        ), combined AS MATERIALIZED(
+          SELECT c.kind,c.day,c.provider,c.model,c.payer,c.scheduled_task_id,c.root_channel_id,c.root_agent_id,
+            c.leaf_owner_subject,c.leaf_owner_membership,c.recorded_at,%8$s,c.charged_micros,c.debits
+          FROM classified c
+          UNION ALL
+          SELECT x.kind,x.day,CASE WHEN x.kind='item' AND g_provider THEN x.provider END,
+            CASE WHEN x.kind='item' AND g_model THEN x.model END,x.payer,
+            CASE WHEN x.kind='item' AND g_schedule THEN x.scheduled_task_id END,
+            CASE WHEN x.kind='item' AND g_project THEN x.root_channel_id END,
+            CASE WHEN x.kind='item' AND g_agent THEN x.root_agent_id END,
+            CASE WHEN(x.kind='item' AND g_person) OR x.kind='private' THEN x.leaf_owner_subject END,
+            CASE WHEN(x.kind='item' AND g_person) OR x.kind='private' THEN x.leaf_owner_membership END,
+            max(x.recorded_at),%10$s,sum(x.charged_micros)::bigint,sum(x.debits)::bigint
+          FROM(SELECT CASE WHEN r.provider IS NULL THEN k.kind_unpriced ELSE k.kind END AS kind,r.day,r.provider,r.model,r.payer,
+              r.scheduled_task_id,k.root_channel_id,k.root_agent_id,k.leaf_owner_subject,k.leaf_owner_membership,r.recorded_at,%9$s,
+              r.charged_micros,r.debits
+            FROM opengeni_private.insights_usage_day_rollups r JOIN sets k ON k.id=r.dim_id
+            WHERE r.account_id=a AND r.workspace_id=w AND r.day>=first_day AND r.day<last_day) x
+          GROUP BY 1,2,3,4,5,6,7,8,9,10
+        ), facet_values AS MATERIALIZED(
+          -- Each attribute's visible values with usage in the window: a
+          -- day's cell never nets below zero, so a value has usage exactly
+          -- when one of its cells does.
+          SELECT f.provider,f.model,f.payer,f.scheduled_task_id,f.root_channel_id,f.root_agent_id,f.leaf_owner_subject,
+            f.leaf_owner_membership
+          FROM(SELECT c.provider,c.model,c.payer,c.scheduled_task_id,c.root_channel_id,c.root_agent_id,c.leaf_owner_subject,
+              c.leaf_owner_membership,c.calls,c.debits
+            FROM classified c WHERE want_facets AND c.kind='item'
+            UNION ALL
+            SELECT r.provider,r.model,r.payer,r.scheduled_task_id,k.root_channel_id,k.root_agent_id,k.leaf_owner_subject,
+              k.leaf_owner_membership,r.calls,r.debits
+            FROM opengeni_private.insights_usage_day_rollups r JOIN sets k ON k.id=r.dim_id
+            WHERE want_facets AND r.account_id=a AND r.workspace_id=w AND r.day>=first_day AND r.day<last_day
+              AND r.provider IS NOT NULL AND k.kind='item') f
+          GROUP BY GROUPING SETS((f.provider,f.model,f.payer),(f.scheduled_task_id),(f.root_channel_id),(f.root_agent_id),
+            (f.leaf_owner_subject,f.leaf_owner_membership))
+          HAVING sum(f.calls)<>0 OR sum(f.debits)<>0
         ), items AS MATERIALIZED(
           SELECT false AS facet,c.day,CASE WHEN g_provider THEN c.provider END AS provider,CASE WHEN g_model THEN c.model END AS model,
             c.payer,CASE WHEN g_schedule THEN c.scheduled_task_id END AS scheduled_task_id,
@@ -1018,21 +1070,19 @@ CREATE FUNCTION opengeni_insights_internal.insights_usage_day_payloads(a uuid, w
             CASE WHEN g_person THEN c.leaf_owner_subject END AS leaf_owner_subject,
             CASE WHEN g_person THEN c.leaf_owner_membership END AS leaf_owner_membership,
             max(c.recorded_at) AS recorded_at,%3$s,sum(c.charged_micros)::bigint AS charged_micros
-          FROM classified c WHERE c.kind='item'
+          FROM combined c WHERE c.kind='item'
           GROUP BY 2,3,4,5,6,7,8,9,10
           HAVING sum(c.calls)<>0 OR sum(c.debits)<>0
           UNION ALL
-          SELECT true,NULL::timestamptz,c.provider,c.model,c.payer,c.scheduled_task_id,c.root_channel_id,c.root_agent_id,
-            c.leaf_owner_subject,c.leaf_owner_membership,NULL::timestamptz,%7$s,NULL::bigint
-          FROM classified c WHERE c.kind='item' AND want_facets
-          GROUP BY 3,4,5,6,7,8,9,10
-          HAVING sum(c.calls)<>0 OR sum(c.debits)<>0
+          SELECT true,NULL::timestamptz,f.provider,f.model,f.payer,f.scheduled_task_id,f.root_channel_id,f.root_agent_id,
+            f.leaf_owner_subject,f.leaf_owner_membership,NULL::timestamptz,%7$s,NULL::bigint
+          FROM facet_values f
         ), hidden AS MATERIALIZED(
           SELECT c.kind,c.day,c.payer,
             CASE WHEN c.kind='private' THEN coalesce(c.leaf_owner_subject,c.leaf_owner_membership::text) END AS person_key,
             CASE WHEN c.kind='private' THEN c.leaf_owner_subject END AS name_subject,
             %3$s,sum(c.charged_micros)::bigint AS charged_micros
-          FROM classified c WHERE c.kind<>'item'
+          FROM combined c WHERE c.kind<>'item'
           GROUP BY 1,2,3,4,5
           HAVING sum(c.calls)<>0 OR sum(c.debits)<>0
         ), hidden_named AS(
@@ -1074,7 +1124,10 @@ CREATE FUNCTION opengeni_insights_internal.insights_usage_day_payloads(a uuid, w
     $$;
   $create$, data_schema, owner_check, replace(m_sum_as,'$P','c'), replace(m_cols,'$P','h'), replace(m_json,'$P','i'),
     (SELECT string_agg(quote_literal(m)||',sum(h.'||quote_ident(m)||')::bigint',',' ORDER BY o) FROM unnest(measures) WITH ORDINALITY u(m,o)),
-    (SELECT string_agg('NULL::bigint',',' ORDER BY o) FROM unnest(measures) WITH ORDINALITY u(m,o)));
+    (SELECT string_agg('NULL::bigint',',' ORDER BY o) FROM unnest(measures) WITH ORDINALITY u(m,o)),
+    replace(m_cols,'$P','c'), replace(m_cols,'$P','r'), replace(m_sum,'$P','x'), replace(seen_tpl,'$P','d'),
+    replace(seen_tpl,'$P','i'), replace(replace(kind_tpl,'$S','k'),'$U','false'), replace(replace(kind_tpl,'$S','k'),'$U','true'),
+    replace(replace(kind_tpl,'$S','s'),'$U','s.provider IS NULL'), d_attrs);
 
   -- Spend's day-bucket rows of the account's debits without a workspace
   -- (organization reads), for a ready scope: as the per-chat read sums them,

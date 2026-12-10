@@ -466,10 +466,10 @@ export async function readInsightsUsage(
         'facets',jsonb_build_object(
           'workspaces',coalesce((select jsonb_agg(jsonb_build_object('id',id,'name',name,'personal',personal) order by name,id)
             from(select payload->>'workspaceId' as id,max(payload->>'workspaceName') as name,bool_or(coalesce((payload->>'personal')::boolean,false)) as personal from visible group by payload->>'workspaceId') v),'[]'::jsonb),
-          'providers',coalesce((select jsonb_agg(provider order by provider) from(select distinct payload->>'provider' as provider from visible) v),'[]'::jsonb),
+          'providers',coalesce((select jsonb_agg(provider order by provider) from(select distinct payload->>'provider' as provider from visible where payload->>'provider' is not null) v),'[]'::jsonb),
           'models',coalesce((select jsonb_agg(jsonb_build_object('provider',provider,'model',model) order by provider,model)
-            from(select distinct payload->>'provider' as provider,payload->>'model' as model from visible) v),'[]'::jsonb),
-          'payers',coalesce((select jsonb_agg(payer order by payer) from(select distinct payload->>'payer' as payer from visible) v),'[]'::jsonb),
+            from(select distinct payload->>'provider' as provider,payload->>'model' as model from visible where payload->>'provider' is not null) v),'[]'::jsonb),
+          'payers',coalesce((select jsonb_agg(payer order by payer) from(select distinct payload->>'payer' as payer from visible where payload->>'payer' is not null) v),'[]'::jsonb),
           'projects',coalesce((select jsonb_agg(jsonb_build_object('id',id,'name',name) order by name,id)
             from(select distinct payload->>'projectId' as id,payload->>'projectName' as name from visible where payload->>'projectId' is not null) v),'[]'::jsonb),
           'people',coalesce((select jsonb_agg(jsonb_build_object('key',key,'name',name,'you',you) order by key)
