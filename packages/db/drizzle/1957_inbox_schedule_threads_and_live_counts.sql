@@ -61,7 +61,17 @@ ALTER TABLE opengeni_private.inbox_items
 CREATE OR REPLACE FUNCTION opengeni_private.project_inbox_for_session_event_v1() RETURNS trigger
     LANGUAGE plpgsql SECURITY DEFINER
     SET search_path FROM CURRENT
-    AS $_$
+    AS $_$BEGIN
+  -- Opengeni: an owner trigger lends its owner's rights to no other table owner.
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_catalog.pg_class relation
+    WHERE relation.oid OPERATOR(pg_catalog.=) TG_RELID
+      AND pg_catalog.pg_has_role(relation.relowner, CURRENT_USER, 'USAGE')
+  ) THEN
+    RAISE EXCEPTION 'trigger % runs only on tables whose owner holds its function''s rights', TG_NAME
+      USING ERRCODE = '42501';
+  END IF;
+
 DECLARE
   v_recipient text;
   v_question jsonb;
@@ -863,6 +873,7 @@ BEGIN
     RAISE WARNING 'inbox projection skipped for event %: %', NEW.id, SQLSTATE;
   END;
   RETURN NULL;
+END;
 END
 $_$;
 

@@ -24,6 +24,7 @@ import {
 } from "../src/canonical-human-identities";
 import { migrate } from "../src/migrate";
 import { provisionRoles } from "../src/provision-roles";
+import { OWNER_TRIGGER_GUARD_PREFIX } from "../src/runtime-posture";
 
 // 1954-1957: a schedule's repeated notes collapse to one current note per
 // schedule, the replaced ones stay listed on it, an unread repeat alerts no
@@ -269,6 +270,20 @@ async function settle(claimId: string, deliveryId: string, outcome: "delivered" 
 }
 
 describe("1954-1957 a schedule's notes collapse to one current note", () => {
+  test("the projection trigger function refuses other owners' tables whatever the order with 1968", async () => {
+    // A database that ran 1968 before this file gets the function as written
+    // here, and 1968 never runs again: so it is written already wrapped,
+    // exactly as 1968 wraps it and role provisioning checks for.
+    const source = await Bun.file(new URL(`../drizzle/${MIGRATION}`, import.meta.url)).text();
+    const body = source
+      .split("FUNCTION opengeni_private.project_inbox_for_session_event_v1()")[1]!
+      .split("AS $_$")[1]!
+      .split("$_$;")[0]!;
+    expect(body.startsWith(OWNER_TRIGGER_GUARD_PREFIX)).toBe(true);
+    expect(body.slice(OWNER_TRIGGER_GUARD_PREFIX.length)).toStartWith("DECLARE\n");
+    expect(body).toEndWith("END;\nEND\n");
+  });
+
   test("adds columns, then the thread indexes concurrently, then reads them, all rolling", async () => {
     if (!client) return;
     const columns = await Bun.file(new URL(`../drizzle/${COLUMNS}`, import.meta.url)).text();
