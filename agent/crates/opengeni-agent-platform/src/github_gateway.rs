@@ -489,9 +489,19 @@ fn gh_uses_the_socket(
     cwd: &Path,
     run_as: Option<&RunAsIdentity>,
 ) -> bool {
-    let Some(gh) = find_gh(lookup, cwd) else {
-        return true;
-    };
+    find_gh(lookup, cwd)
+        .into_iter()
+        .all(|gh| this_gh_uses_the_socket(gh, lookup, request_env, cwd, run_as))
+}
+
+/// Whether `gh` sends its requests over the proxy's socket.
+fn this_gh_uses_the_socket(
+    gh: PathBuf,
+    lookup: &dyn Fn(&str) -> Option<OsString>,
+    request_env: &HashMap<String, String>,
+    cwd: &Path,
+    run_as: Option<&RunAsIdentity>,
+) -> bool {
     // Resolving links reads no file, so a FIFO can't block it.
     let Ok(real) = std::fs::canonicalize(&gh) else {
         return true;
@@ -644,11 +654,14 @@ fn gh_selection(
     selection
 }
 
-/// The first `gh` on the command's `PATH`, as its shell finds it: on Unix an
-/// empty entry is the working directory; on Windows `cmd.exe` looks in the
-/// working directory before `PATH`.
-fn find_gh(lookup: &dyn Fn(&str) -> Option<OsString>, cwd: &Path) -> Option<PathBuf> {
-    let path = lookup("PATH")?;
+/// The `gh` the command's shell would run. On Unix that is the first on
+/// `PATH`, where an empty entry is the working directory. On Windows,
+/// `cmd.exe` looks in the working directory before `PATH` and PowerShell
+/// only on `PATH`, so both are returned (once if they are the same).
+fn find_gh(lookup: &dyn Fn(&str) -> Option<OsString>, cwd: &Path) -> Vec<PathBuf> {
+    let Some(path) = lookup("PATH") else {
+        return Vec::new();
+    };
     let names: Vec<OsString> = if cfg!(windows) {
         let extensions = lookup("PATHEXT")
             .and_then(|value| value.into_string().ok())
@@ -661,21 +674,33 @@ fn find_gh(lookup: &dyn Fn(&str) -> Option<OsString>, cwd: &Path) -> Option<Path
     } else {
         vec![OsString::from("gh")]
     };
-    let first = cfg!(windows).then(PathBuf::new);
-    first
-        .into_iter()
-        .chain(
-            std::env::split_paths(&path)
-                .filter(|dir| !cfg!(windows) || !dir.as_os_str().is_empty()),
-        )
-        .flat_map(|dir| {
-            let dir = cwd.join(dir);
-            names
-                .iter()
-                .map(move |name| dir.join(name))
-                .collect::<Vec<_>>()
-        })
-        .find(|candidate| is_executable(candidate))
+    let first_in = |dirs: Vec<PathBuf>| {
+        dirs.into_iter()
+            .flat_map(|dir| {
+                let dir = cwd.join(dir);
+                names
+                    .iter()
+                    .map(move |name| dir.join(name))
+                    .collect::<Vec<_>>()
+            })
+            .find(|candidate| is_executable(candidate))
+    };
+    let on_path: Vec<PathBuf> = std::env::split_paths(&path)
+        .filter(|dir| !cfg!(windows) || !dir.as_os_str().is_empty())
+        .collect();
+    let mut found: Vec<PathBuf> = Vec::new();
+    if cfg!(windows) {
+        let from_cwd = std::iter::once(PathBuf::new())
+            .chain(on_path.iter().cloned())
+            .collect();
+        found.extend(first_in(from_cwd));
+    }
+    if let Some(gh) = first_in(on_path) {
+        if !found.contains(&gh) {
+            found.push(gh);
+        }
+    }
+    found
 }
 
 fn is_executable(path: &Path) -> bool {
@@ -2416,6 +2441,19 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn a_gh_check_s_helpers_end_with_it_on_windows() {
+        // cmd.exe runs the working directory's gh, PowerShell the one on
+        // PATH: both are checked.
+        let here = tempfile::tempdir().expect("here");
+        let there = tempfile::tempdir().expect("there");
+        std::fs::write(here.path().join("gh.cmd"), "@echo off\r\n").expect("here gh");
+        std::fs::write(there.path().join("gh.exe"), b"MZ").expect("there gh");
+        let path = OsString::from(there.path());
+        let lookup = |name: &str| (name == "PATH").then(|| path.clone());
+        let found = find_gh(&lookup, here.path());
+        assert_eq!(found.len(), 2, "{found:?}");
+        let found = find_gh(&lookup, there.path());
+        assert_eq!(found.len(), 1, "{found:?}");
+
         let dir = tempfile::tempdir().expect("gh dir");
         let finished = dir.path().join("helper-finished");
         // The helper keeps the output open after gh.cmd ends, and would
