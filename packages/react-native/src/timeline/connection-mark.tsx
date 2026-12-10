@@ -3,9 +3,9 @@
    real logo on a light plate in both themes, or its letters only when there
    is no logo or it fails to load. Logos are found the same way as on the web
    (@opengeni/react/app/lib/connection-logos): the catalog entry's own logo,
-   then its service's, then its site icon. A remote logo that isn't plainly a
-   raster image is fetched first and drawn by the type found in its bytes; an
-   SVG only when passive (see ../passive-svg).
+   then its service's, then its site icon. A remote logo is fetched first and
+   drawn by the type found in its bytes, whatever its address says; an SVG
+   only when passive (see ../passive-svg).
    -------------------------------------------------------------------------- */
 import { connectionLogos, type ConnectionLogos } from "@opengeni/react/app/lib/connection-logos";
 import type { CapabilityCatalogItem } from "@opengeni/sdk";
@@ -60,23 +60,6 @@ export function connectionMonogram(label: string): string {
   return (words[0]![0]! + words[1]![0]!).toUpperCase();
 }
 
-/**
- * A raster image by its address, including one the image proxy fetches
- * (`?url=…a.png&ticket=…`). Anything else is fetched to learn its type.
- */
-function isRasterAddress(src: string): boolean {
-  let address = src;
-  try {
-    address = decodeURIComponent(src);
-  } catch {
-    // Not percent-encoded as expected: judge it as written.
-  }
-  return (
-    /\.(?:png|ico|jpe?g|gif|webp|bmp)(?:[?#&]|$)/iu.test(address) &&
-    !/\.svg(?:[?#&]|$)/iu.test(address)
-  );
-}
-
 /** A remote logo once fetched: undefined while loading. */
 function useRemoteLogo(src: string | null): RemoteLogo | undefined {
   const [state, setState] = useState<{ src: string; logo: RemoteLogo } | null>(null);
@@ -117,10 +100,8 @@ export function ConnectionMark({
   const xml = logo?.startsWith(SVG_DATA) ? svgXml(logo) : null;
   const candidate =
     logo && failed !== logo && (xml !== null || !logo.startsWith(SVG_DATA)) ? logo : null;
-  // Inline marks and plain raster addresses draw at once; others once fetched.
-  const direct =
-    candidate !== null &&
-    (xml !== null || candidate.startsWith("data:") || isRasterAddress(candidate));
+  // Inline marks draw at once; a remote logo once its type is known.
+  const direct = candidate !== null && (xml !== null || candidate.startsWith("data:"));
   const remote = useRemoteLogo(candidate !== null && !direct ? candidate : null);
   const remoteSvg = remote && "svg" in remote ? remote.svg : null;
   const shown = direct || remote ? candidate : null;

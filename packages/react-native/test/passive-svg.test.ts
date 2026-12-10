@@ -94,5 +94,19 @@ describe("remote logos", () => {
     // A failed one is tried again.
     await loadRemoteLogo("https://api.test/logo/offline");
     expect(asked.filter((url) => url.endsWith("/offline"))).toHaveLength(2);
+    // A proxy error is not remembered either: once it recovers, the logo shows.
+    await loadRemoteLogo("https://api.test/logo/e");
+    expect(asked.filter((url) => url.endsWith("/e"))).toHaveLength(2);
+  });
+
+  test("two marks asking at once share one fetch", async () => {
+    const asked = serve({ "https://api.test/logo/b": { type: "image/png" } });
+    const [first, second] = await Promise.all([
+      loadRemoteLogo("https://api.test/logo/b"),
+      loadRemoteLogo("https://api.test/logo/b"),
+    ]);
+    expect(first).toEqual({ raster: true });
+    expect(second).toEqual({ raster: true });
+    expect(asked).toHaveLength(1);
   });
 });

@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, mock, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
 import {
   act,
   createElement,
@@ -270,6 +270,17 @@ describe("native connection logos", () => {
   const api = {
     catalogAssetUrl: (path: string | null) => (path ? `https://api.test/v1/${path}` : null),
   };
+  // Remote logos are fetched to learn their type: these all answer as PNG,
+  // whatever their address says.
+  const realFetch = globalThis.fetch;
+  beforeEach(() => {
+    globalThis.fetch = (async () =>
+      new Response("", { headers: { "content-type": "image/png" } })) as unknown as typeof fetch;
+  });
+  afterEach(() => {
+    globalThis.fetch = realFetch;
+    forgetRemoteLogos();
+  });
   const entry = (fields: Record<string, unknown>) =>
     ({
       kind: "mcp",
@@ -386,14 +397,15 @@ describe("native connection logos", () => {
   });
 
   test("a remote logo is drawn by the type in its bytes, and an active SVG never", async () => {
-    const realFetch = globalThis.fetch;
+    const passive = '<svg xmlns="http://www.w3.org/2000/svg"><path d="M0 0"/></svg>';
     const bodies: Record<string, Response> = {
-      "https://api.test/logo/svg": new Response(
-        '<svg xmlns="http://www.w3.org/2000/svg"><path d="M0 0"/></svg>',
-        {
-          headers: { "content-type": "image/svg+xml" },
-        },
-      ),
+      "https://api.test/logo/svg": new Response(passive, {
+        headers: { "content-type": "image/svg+xml" },
+      }),
+      // A legacy icon address that serves an SVG.
+      "https://api.test/logo/icon.png": new Response(passive, {
+        headers: { "content-type": "image/svg+xml" },
+      }),
       "https://api.test/logo/png": new Response("", { headers: { "content-type": "image/png" } }),
       "https://api.test/logo/active.svg": new Response(
         '<svg xmlns="http://www.w3.org/2000/svg"><image href="https://tracker.example/p.png"/></svg>',
@@ -401,25 +413,18 @@ describe("native connection logos", () => {
       ),
     };
     globalThis.fetch = (async (url: string) => bodies[url]!) as unknown as typeof fetch;
-    try {
-      mounted = await renderComponent(
-        <>
-          <ConnectionMark name="Extensionless" logo="https://api.test/logo/svg" />
-          <ConnectionMark name="Raster" logo="https://api.test/logo/png" />
-          <ConnectionMark name="Tracker" logo="https://api.test/logo/active.svg" />
-        </>,
-      );
-      await flush();
-      await flush();
-      expect(marks()).toEqual([
-        '<svg xmlns="http://www.w3.org/2000/svg"><path d="M0 0"/></svg>',
-        "https://api.test/logo/png",
-      ]);
-      expect(mounted.container.textContent).toBe("TR");
-    } finally {
-      globalThis.fetch = realFetch;
-      forgetRemoteLogos();
-    }
+    mounted = await renderComponent(
+      <>
+        <ConnectionMark name="Extensionless" logo="https://api.test/logo/svg" />
+        <ConnectionMark name="Legacy icon" logo="https://api.test/logo/icon.png" />
+        <ConnectionMark name="Raster" logo="https://api.test/logo/png" />
+        <ConnectionMark name="Tracker" logo="https://api.test/logo/active.svg" />
+      </>,
+    );
+    await flush();
+    await flush();
+    expect(marks()).toEqual([passive, passive, "https://api.test/logo/png"]);
+    expect(mounted.container.textContent).toBe("TR");
   });
 
   test("a prepared setup for a new server shows its site icon through the proxy", async () => {

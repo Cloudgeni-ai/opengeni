@@ -2,9 +2,9 @@
  * Remote logos on native. A browser draws an SVG in an <img> as a passive
  * picture, but react-native-svg turns its markup into native views that load
  * any image or style it references themselves, outside the image proxy. So
- * the app fetches a logo it can't tell is a raster image, picks the renderer
- * from the type the server found in the bytes, and draws an SVG only when it
- * references nothing outside itself.
+ * the app fetches each remote logo, picks the renderer from the type the
+ * server found in the bytes (never from the address), and draws an SVG only
+ * when it references nothing outside itself.
  */
 
 const MAX_SVG_CHARS = 256 * 1024;
