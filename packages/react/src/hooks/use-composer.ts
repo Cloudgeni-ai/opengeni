@@ -251,6 +251,12 @@ type OptimisticSendOperation = ComposerOptimisticMessage & {
    */
   heldOffline?: true | undefined;
   /**
+   * Under `offlineSendQueue`, no try of this message has started yet. Kept
+   * with the message, so after a restart one still waiting behind another
+   * can be removed: it cannot have reached the server.
+   */
+  untried?: true | undefined;
+  /**
    * Under `offlineSendQueue`, a failed message the person took back into the
    * box to edit: hidden, it keeps its place and holds the ones behind it
    * until the edited version is sent (in its place) or the box is emptied.
@@ -451,45 +457,61 @@ function restoreOptimisticSendOperations(
   showPurchasePrompts = true,
 ): OptimisticSendOperation[] {
   if (!key) return [];
-  return storedOptimisticSendOperations(key).map(({ hasMcpCredentialUpdates, ...operation }) => ({
-    ...operation,
-    delivery: "send",
-    steerOrSend: operation.steerOrSend === true,
-    destination: operation.destination === "queue" ? "queue" : "chat",
-    newerShadow: operation.newerShadow ?? { text: "", resources: [], annotations: [] },
-    state:
-      operation.state === "sending" || operation.state === "queued" ? "sending" : operation.state,
-    outcomeUnknown:
-      operation.state === "sending" || operation.state === "queued"
-        ? true
-        : operation.outcomeUnknown,
-    correlationId: restoredCorrelationId(operation.correlationId),
-    error: restoredErrorReference(
-      t,
-      operation.correlationId,
-      hasMcpCredentialUpdates && (operation.state === "sending" || operation.outcomeUnknown)
-        ? composerSubmissionErrorMessage(t, new ComposerReconciliationRequiredError())
-        : operation.state === "sending"
-          ? t("hooks.useComposer.deliveryWasInterruptedRetryTo")
-          : operation.outcomeUnknown
-            ? t("hooks.useComposer.theRequestCouldNotBe")
-            : operation.error
-              ? composerSubmissionErrorMessage(
-                  t,
-                  new Error(operation.error),
-                  canBuyCredits,
-                  showPurchasePrompts,
-                )
-              : undefined,
-    ),
-    retryable:
-      operation.state === "sending" || operation.outcomeUnknown
-        ? true
-        : (operation.retryable ??
-          (operation.error ? composerSubmissionCanRetry(new Error(operation.error)) : true)),
-    input: operation.input,
-    canRetry: !hasMcpCredentialUpdates,
-  }));
+  const stored = storedOptimisticSendOperations(key);
+  return stored.map(({ hasMcpCredentialUpdates, untried, ...operation }, index) => {
+    // Never tried, and stored behind a message still unsent: the queue had
+    // not reached it, so it cannot have arrived. Anything else (a message an
+    // earlier version stored, too) may have been tried, and is checked first.
+    const neverTried =
+      untried === true &&
+      operation.state === "sending" &&
+      stored
+        .slice(0, index)
+        .some((earlier) => earlier.state === "sending" || earlier.state === "failed");
+    return {
+      ...operation,
+      delivery: "send",
+      steerOrSend: operation.steerOrSend === true,
+      destination: operation.destination === "queue" ? "queue" : "chat",
+      newerShadow: operation.newerShadow ?? { text: "", resources: [], annotations: [] },
+      state:
+        operation.state === "sending" || operation.state === "queued" ? "sending" : operation.state,
+      outcomeUnknown: neverTried
+        ? false
+        : operation.state === "sending" || operation.state === "queued"
+          ? true
+          : operation.outcomeUnknown,
+      ...(neverTried ? { untried: true as const } : {}),
+      correlationId: restoredCorrelationId(operation.correlationId),
+      error: neverTried
+        ? undefined
+        : restoredErrorReference(
+            t,
+            operation.correlationId,
+            hasMcpCredentialUpdates && (operation.state === "sending" || operation.outcomeUnknown)
+              ? composerSubmissionErrorMessage(t, new ComposerReconciliationRequiredError())
+              : operation.state === "sending"
+                ? t("hooks.useComposer.deliveryWasInterruptedRetryTo")
+                : operation.outcomeUnknown
+                  ? t("hooks.useComposer.theRequestCouldNotBe")
+                  : operation.error
+                    ? composerSubmissionErrorMessage(
+                        t,
+                        new Error(operation.error),
+                        canBuyCredits,
+                        showPurchasePrompts,
+                      )
+                    : undefined,
+          ),
+      retryable:
+        operation.state === "sending" || operation.outcomeUnknown
+          ? true
+          : (operation.retryable ??
+            (operation.error ? composerSubmissionCanRetry(new Error(operation.error)) : true)),
+      input: operation.input,
+      canRetry: !hasMcpCredentialUpdates,
+    };
+  });
 }
 
 function restoredCorrelationId(value: unknown): string | undefined {
@@ -2539,6 +2561,16 @@ export function useComposer(
     const ownedTargetKey = targetKey;
     const ownedGeneration = targetGeneration.current;
     optimisticProcessorBusyRef.current = true;
+    if (operation.untried) {
+      // Recorded before anything goes out: from here it may arrive.
+      replaceOptimisticSends((current) =>
+        current.map((candidate) =>
+          candidate.clientEventId === operation.clientEventId
+            ? { ...candidate, untried: undefined }
+            : candidate,
+        ),
+      );
+    }
     void (async () => {
       let mutationFailureObserved = false;
       // The draft save failed before anything was submitted.
@@ -3923,6 +3955,7 @@ export function useComposer(
         state: "sending",
         input,
         draftPayload: currentPayload ? { ...currentPayload, text: sendText } : null,
+        ...(offlineSendQueueRef.current ? { untried: true as const } : {}),
         newerShadow: {
           text: explicit === undefined ? "" : valueRef.current,
           resources: explicit === undefined ? [] : [...restoredResourcesRef.current],
@@ -4058,6 +4091,7 @@ export function useComposer(
             error: undefined,
             retryable: undefined,
             outcomeUnknown: false,
+            ...(offlineSendQueueRef.current ? { untried: true as const } : {}),
             canRetry: true,
           };
         }),

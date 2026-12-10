@@ -4779,7 +4779,7 @@ function UserMessageRow({
         {deliveryFailed ? (
           <div
             role="status"
-            className="flex max-w-full flex-col items-start gap-1 px-1 text-og-xs text-og-status-failed"
+            className="flex max-w-full flex-col items-end gap-1 px-1 text-og-xs text-og-status-failed"
           >
             <span className="flex min-w-0 items-start gap-1">
               <TriangleAlertIcon className="size-3.5 shrink-0" aria-hidden="true" />
@@ -4787,7 +4787,7 @@ function UserMessageRow({
                 {item.delivery?.error || t("messageTimeline.messageNotSent")}
               </span>
             </span>
-            <div className="flex flex-wrap items-center gap-2">
+            <div className="flex flex-wrap items-center justify-end gap-2">
               {item.delivery?.onEdit ? (
                 <button
                   type="button"

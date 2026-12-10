@@ -698,6 +698,50 @@ describe("offline send queue", () => {
     }
   });
 
+  test("after a restart, a message never tried can still be removed; the one tried cannot", async () => {
+    const server = phoneServer();
+    const first = await composer(server.client);
+    await flush();
+    server.state.online = false;
+    await sendText(first, "tried");
+    await sendText(first, "never tried");
+    await flush(5_000);
+    await first.unmount();
+
+    const second = await composer(server.client);
+    try {
+      await flush(100);
+      const removable = conversationTimeline(
+        [],
+        { queue: [], snapshot: null, acceptedSteers: [] },
+        second.result.current,
+      ).map((item) => item.kind === "user-message" && item.delivery?.onRemove !== undefined);
+      expect(second.result.current.optimisticMessages!.map((m) => m.waiting)).toEqual([
+        "connection",
+        "earlier",
+      ]);
+      expect(removable).toEqual([false, true]);
+      await actRun(() =>
+        second.result.current.removeOptimisticMessage?.(
+          second.result.current.optimisticMessages![1]!.clientEventId,
+        ),
+      );
+      await actRun(() =>
+        second.result.current.removeOptimisticMessage?.(
+          second.result.current.optimisticMessages![0]!.clientEventId,
+        ),
+      );
+      expect(second.result.current.optimisticMessages!.map((m) => m.text)).toEqual(["tried"]);
+
+      server.state.online = true;
+      await actRun(() => window.dispatchEvent(new Event("online")));
+      await flush(30_000);
+      expect(server.state.accepted.map((event) => event.payload)).toEqual([{ text: "tried" }]);
+    } finally {
+      await second.unmount();
+    }
+  });
+
   test("after a restart, a message that waited for the connection says so before its next try", async () => {
     const server = phoneServer();
     const first = await composer(server.client);
