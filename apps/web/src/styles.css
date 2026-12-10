@@ -238,6 +238,14 @@ html[data-desktop="macos"] [data-shell-rail] + [data-canvas] {
   margin-left: 0;
 }
 
+/* A chat beside the page's chat is a rounded panel of its own, one gap from
+   it: on its right, or on its left next to the rail. */
+html[data-desktop="macos"] [data-side-pane] {
+  margin: 0 var(--og-window-panel-gap) var(--og-window-panel-gap) 0;
+  border: 1px solid var(--og-window-panel-border);
+  border-radius: 10px;
+}
+
 /* On a chat (`data-window-bar-row`, set by the session shell) the chat's
    header is the bar's row, beside the traffic lights and the sidebar toggle,
    and the canvas, the rounded panel, starts under the bar as on every other

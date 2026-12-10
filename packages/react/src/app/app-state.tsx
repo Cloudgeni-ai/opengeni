@@ -29,7 +29,7 @@ import {
 import { creationHandoffReconciled } from "./lib/session-creation-handoff";
 import { useConsoleSharedQueries } from "./lib/shared-query";
 import { loadWorkspaceCapabilities } from "./lib/shared-catalog-reads";
-import { useNavigate, usePage, useRouterState } from "./lib/navigation";
+import { useNavigate, usePage, useRouterState, type PageHost } from "./lib/navigation";
 import { useEmbedded, useHostMessageContext, useHostMessageContextTools } from "./lib/app-host";
 import { createWithOpeningContext } from "./lib/message-context";
 import { personalGitHubAllRepositoriesEffectiveAccess } from "@opengeni/contracts/personal-github";
@@ -1960,13 +1960,14 @@ export function useAppState(host: AppStateHost, appStateOptions: AppStateOptions
     workspaceId: string,
     reconnect: boolean,
     connectionId?: string,
+    page: PageHost = hostPage,
   ): Promise<void> {
     const reconnectAccountId = connectionId ?? personalGitHubStatus?.connection?.id;
     try {
       const attempt = await client.beginConnect(workspaceId, {
         providerId: "github-personal",
         ownership: "personal",
-        returnUrl: hostPage.href(),
+        returnUrl: page.href(),
         idempotencyKey: crypto.randomUUID(),
         ...(reconnect && reconnectAccountId ? { reconnectAccountId } : {}),
       });
@@ -1974,7 +1975,7 @@ export function useAppState(host: AppStateHost, appStateOptions: AppStateOptions
         throw new Error("GitHub did not return an authorization link");
       // The exact-return Connect redirect carries no outcome parameters.
       await markIntegrationConnectRedirect("github", "oauth", { returnsWithOutcome: false });
-      hostPage.assign(attempt.nextAction.url);
+      page.assign(attempt.nextAction.url);
     } catch (error) {
       toast.error("Couldn't open GitHub sign-in", {
         description: userErrorText(error),
@@ -2901,11 +2902,11 @@ export function useAppState(host: AppStateHost, appStateOptions: AppStateOptions
   const contextStartGitHubAppManifestFlow = useLatestCallback(startGitHubAppManifestFlow);
   const contextDisconnectGitHubInstallation = useLatestCallback(disconnectGitHubInstallation);
   const contextToggleGitHubRepository = useLatestCallback(toggleGitHubRepository);
-  const contextConnectPersonalGitHub = useLatestCallback((workspaceId: string) =>
-    beginPersonalGitHubOAuth(workspaceId, false),
+  const contextConnectPersonalGitHub = useLatestCallback((workspaceId: string, page?: PageHost) =>
+    beginPersonalGitHubOAuth(workspaceId, false, undefined, page),
   );
-  const contextReconnectPersonalGitHub = useLatestCallback((workspaceId: string) =>
-    beginPersonalGitHubOAuth(workspaceId, true),
+  const contextReconnectPersonalGitHub = useLatestCallback((workspaceId: string, page?: PageHost) =>
+    beginPersonalGitHubOAuth(workspaceId, true, undefined, page),
   );
   const contextDisconnectPersonalGitHub = useLatestCallback(disconnectPersonalGitHub);
   const contextSavePersonalGitHubRepositories = useLatestCallback(savePersonalGitHubRepositories);
