@@ -173,6 +173,9 @@ describe("production session conditional loading", () => {
         await hideWorkspace(page);
         expect(await transcript.isVisible()).toBe(true);
         await page.getByRole("button", { name: "Open workspace", exact: true }).click();
+        // A phone's × closed Files with the panel, which comes back on its
+        // list; the loaded chunk opens again without another request.
+        if (width < 1024) await openDockTab(page, "Files");
         await files.getByText("Files unavailable", { exact: true }).waitFor();
         expect(requests).toBe(1);
         expect(await originalMessage!.evaluate((node) => node.isConnected)).toBe(true);

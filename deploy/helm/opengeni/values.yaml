@@ -527,6 +527,62 @@ worker:
       limits:
         cpu: "4"
         memory: 2Gi
+    # The speaker models cache. A control worker whose image has no baked
+    # copy (the default worker image) downloads the pinned 427 MB artifact
+    # (config.OPENGENI_RECORDING_SPEAKER_MODELS_ARTIFACT) into this volume once
+    # per pod, so a restarted container reuses it. mountPath must equal the
+    # image's OPENGENI_RECORDING_SPEAKER_MODELS_CACHE_DIR. The limit holds two
+    # copies, as while a damaged one is replaced; past it Kubernetes evicts
+    # the pod. The pod requests that much ephemeral storage unless
+    # resources names its own ephemeral-storage request or limit.
+    speakerModelsCache:
+      enabled: true
+      mountPath: /var/cache/opengeni/speaker-models
+      sizeLimit: 1Gi
+    # With networkPolicy.egress on, control workers may also reach the speaker
+    # models registry over HTTPS: ghcr.io and its blob host
+    # pkg-containers.githubusercontent.com. A NetworkPolicy matches addresses,
+    # not names, so these are GitHub's published ranges for them
+    # (https://api.github.com/meta "packages", and the 185.199.108.0/22 and
+    # 2606:50c0::/32 content hosts). Replace them with a mirror's, or turn
+    # this off when your own egress rules already allow it.
+    speakerModelsEgress:
+      enabled: true
+      cidrs:
+        - 140.82.112.33/32
+        - 140.82.112.34/32
+        - 140.82.113.33/32
+        - 140.82.113.34/32
+        - 140.82.114.33/32
+        - 140.82.114.34/32
+        - 140.82.121.33/32
+        - 140.82.121.34/32
+        - 192.30.255.164/31
+        - 4.149.173.80/28
+        - 4.207.215.240/28
+        - 4.208.26.196/32
+        - 4.209.112.0/28
+        - 4.225.11.196/32
+        - 4.228.31.152/32
+        - 4.237.22.32/32
+        - 4.249.131.167/32
+        - 20.26.156.211/32
+        - 20.27.177.117/32
+        - 20.29.134.18/32
+        - 20.87.245.1/32
+        - 20.175.192.150/32
+        - 20.199.39.231/32
+        - 20.200.245.241/32
+        - 20.205.243.164/32
+        - 20.207.73.86/32
+        - 20.217.135.1/32
+        - 20.233.83.147/32
+        - 20.250.119.73/32
+        - 48.202.248.34/32
+        - 48.204.201.9/32
+        - 172.182.252.136/32
+        - 185.199.108.0/22
+        - 2606:50c0::/32
     podDisruptionBudget:
       enabled: true
       minAvailable: 1
@@ -1739,7 +1795,8 @@ selfhosted:
   natsCalloutUser: auth
   # Agents refuse control requests that are not signed with
   # OPENGENI_SELFHOSTED_CONTROL_SIGNING_KEY (runtime Secret; the API and workers
-  # sign whenever it is set). auto: same rule as nats.authCallout.xkey. Agents
+  # sign whenever it is set). auto: once NATS least privilege runs (the rule of
+  # nats.authCallout.xkey) and every API and worker pod holds the key. Agents
   # learn the key at enrollment and credential renewal.
   controlSignatures: auto
 

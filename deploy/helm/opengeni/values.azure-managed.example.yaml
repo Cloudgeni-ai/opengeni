@@ -195,6 +195,17 @@ config:
   OPENGENI_TURN_WORKER_EMERGENCY_MEMORY_USAGE: "0.9"
   OPENGENI_OBJECT_STORAGE_BACKEND: azure-blob
   OPENGENI_OBJECT_STORAGE_BUCKET: opengeni-files
+  # Storage sign-in. By default the runtime Secret carries
+  # OPENGENI_OBJECT_STORAGE_AZURE_CONNECTION_STRING (or the account name and
+  # key). To turn Shared Key off on the storage account, sign in as the
+  # deployment's workload identity instead and remove the key from the Secret.
+  # The identity needs Storage Blob Data Contributor on the container and
+  # Storage Blob Delegator on the account; label the api, worker and
+  # artifactMaterializer pods with azure.workload.identity/use: "true" and
+  # annotate serviceAccount with azure.workload.identity/client-id
+  # (docs/deployment.md, "Azure Blob without Shared Key").
+  # OPENGENI_OBJECT_STORAGE_AZURE_AUTH: deployment_identity
+  # OPENGENI_OBJECT_STORAGE_AZURE_ACCOUNT_NAME: STORAGE_ACCOUNT_NAME
   # Production readiness checks should use a real sandbox backend. Modal is
   # supported with Azure Blob by materializing attached file resources into the
   # sandbox before the agent starts.

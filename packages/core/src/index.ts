@@ -2,6 +2,8 @@ export * from "./billing-credit-notifications";
 export { readSessionAttachmentFiles } from "./domain/session-file-access";
 export {
   assertCompatibleModelBaseUrlAllowed,
+  assertCompatibleModelCredentialAllowed,
+  compatibleModelCredentialRefusal,
   COMPATIBLE_MODEL_PRIVATE_URL_REFUSAL,
   compatibleModelBaseUrlRefusal,
   discoverCompatibleModelReasoning,
@@ -177,6 +179,10 @@ export * from "./domain/scheduled-task-access";
 export * from "./domain/scheduled-task-account-audit";
 export * from "./domain/scheduled-task-audience";
 export * from "./domain/scheduled-task-clock";
+export {
+  scheduledTaskWorkspaceRunSubjectId,
+  workspaceRunTargetExceedsCeiling,
+} from "./domain/scheduled-task-run-as";
 export * from "./domain/automation-templates";
 export * from "./domain/agent-model";
 export * from "./domain/agents";

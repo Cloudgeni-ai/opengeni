@@ -13,7 +13,6 @@ import {
   createSession,
   deleteSessionQueueItemInTransaction,
   editQueuedTurnInTransaction,
-  enqueueSessionTurn,
   evaluateSessionControl,
   getComposerDraftInTransaction,
   getScheduledTargetSessionExecution,
@@ -41,6 +40,7 @@ import {
   withWorkspaceSessionActivityRls as withWorkspaceRls,
   withWorkspaceSubjectSessionActivityRls as withWorkspaceSubjectRls,
 } from "../src/index";
+import { enqueueSessionTurnForTest } from "../src/session-turn-fixtures";
 import * as schema from "../src/schema";
 import {
   withEffectiveSessionPolicy,
@@ -2350,7 +2350,7 @@ describe("canonical queue commands", () => {
       { type: "user.message", payload: { text: prompt } },
     ]);
     if (!trigger) throw new Error("explicit-empty turn trigger was not created");
-    const enqueued = await enqueueSessionTurn(client.db, {
+    const enqueued = await enqueueSessionTurnForTest(client.db, {
       accountId: value.grant.accountId,
       workspaceId,
       sessionId: value.session.id,

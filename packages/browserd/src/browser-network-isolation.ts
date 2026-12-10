@@ -82,12 +82,20 @@ const NETWORK_READY_POLLS = 1_000;
 const ADDRESS_SETTLE_POLLS = 200;
 const REQUIRED_TOOLS = ["unshare", "setsid", "sleep", "rm", "mv", "cat", "mount"] as const;
 
-/** The one place that chooses which pasta managed browsers use. A pasta
- * shipped with Opengeni would be checked first here; until then the system's
- * own installation is used when present. */
-export async function pastaExecutable(): Promise<string | undefined> {
+/** Where the agent puts the pasta it ships for this machine (a static build
+ * that forwards each loopback port on the right address families, see
+ * agent/vendor/pasta). */
+export const BUNDLED_PASTA_ENV = "OPENGENI_BROWSERD_PASTA_BINARY";
+
+/** The one place that chooses which pasta managed browsers use: the one
+ * shipped with the agent, else the system's own installation. */
+export async function pastaExecutable(
+  environment: NodeJS.ProcessEnv = process.env,
+): Promise<string | undefined> {
+  const bundled = environment[BUNDLED_PASTA_ENV];
   return (
-    (await firstExecutableInPath(["pasta"])) ??
+    (bundled ? await firstExecutable([bundled]) : undefined) ??
+    (await firstExecutableInPath(["pasta"], environment.PATH)) ??
     (await firstExecutable(["/usr/bin/pasta", "/usr/sbin/pasta", "/bin/pasta", "/sbin/pasta"]))
   );
 }
@@ -482,9 +490,12 @@ async function runBounded(
   }
 }
 
-async function firstExecutableInPath(names: readonly string[]): Promise<string | undefined> {
+async function firstExecutableInPath(
+  names: readonly string[],
+  searchPath = process.env.PATH,
+): Promise<string | undefined> {
   for (const name of names) {
-    for (const directory of (process.env.PATH ?? "").split(":")) {
+    for (const directory of (searchPath ?? "").split(":")) {
       if (!directory) continue;
       const candidate = join(directory, name);
       try {

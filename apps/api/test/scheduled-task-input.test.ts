@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { CreateScheduledTaskRequest, UpdateScheduledTaskRequest } from "@opengeni/contracts";
+import { z } from "zod";
 import { contractToolInput } from "../src/mcp/contract-input";
 import {
   resolveScheduledTaskCreateInput,
@@ -114,6 +115,25 @@ describe("conversational scheduling input", () => {
       overlapPolicy: "steer",
       agentConfig: { prompt: message.prompt, tools: [], resources: [], metadata: {} },
     });
+  });
+
+  test("agents' schedule tools never offer Runs as: The workspace", () => {
+    for (const events of [false, true]) {
+      const input = scheduledTaskCreateToolInput({ events });
+      expect(Object.keys(input.shape)).not.toContain("runAs");
+      expect(JSON.stringify(z.toJSONSchema(input, { io: "input" }))).not.toContain("runAs");
+      expect(input.safeParse({ ...message, runAs: "workspace" }).success).toBe(false);
+    }
+    // The HTTP contract a signed-in person uses does accept it.
+    expect(
+      CreateScheduledTaskRequest.parse({
+        name: "Dev watch",
+        schedule: { type: "interval", everySeconds: 3600 },
+        runMode: "new_session_per_run",
+        agentConfig: { prompt: "Check." },
+        runAs: "workspace",
+      }),
+    ).toMatchObject({ runAs: "workspace" });
   });
 
   test("REST accepts an existing-chat message with no duplicated execution settings", () => {

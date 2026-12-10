@@ -41,6 +41,7 @@ import {
 } from "@/components/capabilities/capability-copy";
 import { ConnectionAccessNotice } from "@/components/capabilities/connection-access-notice";
 import {
+  connectorRowDetail,
   connectorRowHealth,
   connectorRowRepairAction,
 } from "@/components/capabilities/connector-row-health";
@@ -790,6 +791,10 @@ function CapabilitiesBody({ workspaceId, initialSection, readyMadeKind }: Capabi
             description: personalExtensionOrigin(item)
               ? `From ${personalExtensionOrigin(item)}`
               : (capabilityDescription(item) ?? undefined),
+            detail: connectorRowDetail(
+              item,
+              connectionHealth(item, accounts ?? [], accounts !== null),
+            ),
             ...connectorRowStatus(item),
             connected: item.enabled,
             onOpen: () => openItem(item),
@@ -2770,25 +2775,41 @@ export function integrationQuickConnect(
  * name and one status line ("Connected"), and what needs you first.
  */
 function ConnectedServiceList({ services }: { services: ConnectionCatalogService[] }) {
+  const rows = services.flatMap((service) =>
+    service.options.map((option) => ({
+      service,
+      option,
+      name:
+        service.options.length > 1 && option.name !== service.name
+          ? `${service.name} · ${option.name}`
+          : service.name,
+    })),
+  );
+  // Two connections with one name read the same; their address tells them apart.
+  const shared = new Set(
+    rows.map((row) => row.name).filter((name, index, names) => names.indexOf(name) !== index),
+  );
   return (
     <ConnectionInstalled
-      title="Connected"
-      items={services.flatMap((service) =>
-        service.options.map((option) => {
-          const name =
-            service.options.length > 1 && option.name !== service.name
-              ? `${service.name} · ${option.name}`
-              : service.name;
-          return {
-            id: `${service.id}/${option.id}`,
-            name,
-            icon: service.logo ?? <LogoTile name={name} />,
-            status: option.status,
-            needsAttention: option.state === "attention" || option.state === "unavailable",
-            onOpen: option.onOpen,
-          };
-        }),
-      )}
+      // Not "Connected": a signed-out connection is listed here too, and its
+      // row says so. The heading names whose they are, not their state.
+      title="Your connections"
+      items={rows.map(({ service, option, name }) => {
+        const needsAttention = option.state === "attention" || option.state === "unavailable";
+        return {
+          id: `${service.id}/${option.id}`,
+          name,
+          icon: service.logo ?? <LogoTile name={name} />,
+          status: option.status,
+          // The account or address that needs signing in again, or that tells
+          // two connections with one name apart.
+          detail: needsAttention || shared.has(name) ? option.detail : undefined,
+          needsAttention,
+          // The row's one fix sits on the row: no second trip to its page.
+          action: needsAttention ? option.action : undefined,
+          onOpen: option.onOpen,
+        };
+      })}
     />
   );
 }

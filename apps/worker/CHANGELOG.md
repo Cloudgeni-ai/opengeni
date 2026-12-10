@@ -1,5 +1,190 @@
 # @opengeni/worker-bundle
 
+## 6.48.0
+
+### Minor Changes
+
+- 845d1f0: NATS now runs with least privilege. The API, the workers and the artifact outbox dispatcher each sign in as their own NATS user, limited to the subjects they use; only the auth-callout responder may read `$SYS`, and authorization requests are sealed to its curve key (xkey). Machine agents answer control requests through a one-reply NATS response permission instead of a publish grant on every reply inbox, and the API and workers sign the control requests they send to machine agents, which agents verify once a deployment enforces signatures. See "NATS least privilege" in docs/deployment.md for the new secrets and the two-step upgrade.
+
+  - New settings: `OPENGENI_NATS_API_USER`/`_PASSWORD`, `OPENGENI_NATS_WORKER_USER`/`_PASSWORD`, `OPENGENI_NATS_ARTIFACT_OUTBOX_USER`/`_PASSWORD`, `OPENGENI_SELFHOSTED_NATS_CALLOUT_XKEY_SEED`, `OPENGENI_SELFHOSTED_CONTROL_SIGNING_KEY` and `OPENGENI_SELFHOSTED_CONTROL_SIGNATURES_ENFORCED`. Each component falls back to `OPENGENI_SELFHOSTED_NATS_CONTROL_USER`/`_PASSWORD` while a deployment migrates.
+  - `@opengeni/events` exports the component permission lists (`NATS_COMPONENT_PERMISSIONS`, `renderNatsAuthCalloutConfig`) and the control-request signing helpers; `EnrollmentCredentials` carries `controlVerificationKeys`.
+  - Helm: `artifactOutboxDispatcher.natsControlPasswordSecretKey` is replaced by `natsPasswordSecretKey`; new `nats.authCallout.componentUsers`, `nats.authCallout.legacyControlUser`, `nats.authCallout.xkey` and `selfhosted.controlSignatures`.
+
+- b5244bb: Sessions keep their system prompt and tool descriptions fixed for each live history and model (prompt epochs, `docs/prompt-epochs.md`), so releases and session state changes no longer rewrite a prefix an earlier request already sent. The session's own instructions changed mid-session arrive as one `<opengeni_session_instructions>` developer item with a line diff against the epoch's instructions (or the full text when that is smaller), a Skill save appends an `<opengeni_skill_catalog_update>` with only the changed entries instead of the whole Skill index, and Skills whose files changed without a new name or description are named in an `<opengeni_skill_updates>` item so the model reads them again. Compaction or a model switch starts the next epoch, which renders afresh. Adds migration 1938 (`session_prompt_epochs`). Existing sessions record their current render on their next request, so their bytes do not change.
+- 21d4bbf: A session whose wake was lost is now woken again whatever its work is. One definition, `sessionHasWork`, says whether a session has work (the admission peek plus the producers' own machine-input wake policy, `systemUpdateMayWakeSession`), and one reconciler, `reconcileSessionWork`, wakes every session that has work and no pending or recent wake. Before, only two kinds were repaired: a recovering turn still owed its quiescence receipt or stranded by a worker death, and a child result for an idle parent with no goal. A queued prompt, an answered approval, a requested compaction, a timed-out `wait_for_input`, a child result for a parent with an active goal or any other machine input whose wake was lost stayed stranded until something else woke the session.
+
+  - `reconcileSessionWork`, `sessionHasWork`, `systemUpdateMayWakeSession`, `classifySessionWorkReconcileFailure`, `SESSION_WORK_RECONCILE_CLOSE_GRACE_SECONDS` and `SESSION_WORK_RECONCILE_WAKE_QUIET_SECONDS` replace `repairMissingQuiescenceReceiptWakes`, `repairPendingChildTerminalResultWakes`, `classifyQuiescenceReceiptWakeRepairFailure`, `QUIESCENCE_REPAIR_CLOSE_GRACE_SECONDS` and `QUIESCENCE_REPAIR_WAKE_QUIET_SECONDS` (same values).
+  - The worker logs "Session work reconciliation failed" and "Session work reconciliation row failed" instead of the two old repair messages.
+  - Work that was already stranded when this release shipped is not run late. The migration records a one-time cutover (`opengeni_private.session_work_cutover_v1()`); a session stranded before it is not woken to run. A recovering turn, a capacity-waiting turn without a live capacity waiter (a live waiter resumes its own turn), or an approval or human input answered (since its current pause) before the cutover, is stopped with the existing worker-loss outcome so the person can resume it; a turn that cannot be stopped yet (its attempt still owes its quiescence receipt, or an ancestor's or the workspace's Pause holds it) gets the existing worker-loss expiry marker instead, so no claim runs a recovering one, and a recovering one owing its receipt is woken only to settle it when nothing else is pending; an approval still unanswered keeps waiting; a pending schedule fire from before the cutover is superseded and its run skipped (`scheduled_update_superseded`), even under Pause or after a later wake, and every claim of this release drops one before admission (`supersedeScheduledFiresBeforeCutover`); queued prompts and agent messages stay pending and recallable but are not dispatched on their own. Any new work for such a session makes it ordinary again. The previous release never sees these sessions: only this release selects the inventory's settlement mode. `stopStrandedBeforeCutover` is exported for this settlement.
+  - An armed goal continuation whose wake was lost is woken too (without materializing anything), unless the goal materializer would decline it (held wait, compaction failure, exhausted Codex failover, capacity waiter, Pause, a turn in flight); a paced continuation's lost `goal_idle_backoff` wake is restored at its original deadline.
+  - A delivered wake is no longer acknowledged while an unclaimed compaction request, an answered approval or human input, an armed goal continuation or a superseded input wait remains (`markSessionWorkflowWakeDelivered` blockers `pending_compaction`, `pending_approval_response`, `pending_goal_continuation`, `pending_input_wait`).
+  - Migrations add small partial indexes on sessions with a requested compaction or an open input wait and on armed active goals, and replace the body of the existing inventory routine (same name, signature, owner and grants). The new inventory is selected by the reconciler's transaction setting; the previous release's call receives exactly its original candidates during a rolling deploy.
+
+- a1f9d49: The worker image no longer carries the recording speaker models (427 MB, 335 MB compressed), so every worker pod, turns included, pulls a smaller image. Control workers download the pinned, checksum-verified artifact into `/var/cache/opengeni/speaker-models`; the chart mounts it as a 1Gi `emptyDir` (`worker.control.speakerModelsCache`) with a matching ephemeral-storage request, so a restarted container reuses it, and when `networkPolicy.egress` restricts egress it allows HTTPS to the registry for control workers (`worker.control.speakerModelsEgress`). A meeting transcript that would use the models (our speaker detection, voiceprints, or a text-only model's word timings) and starts before a control worker has them waits for them, then retries, instead of finishing without our speakers; near the end of its time budget it fails as `speaker_models_unavailable`, which the meetings UI explains. Other meetings never wait. Live speaker scans keep asking while a fetch is pending. The new `OpenGeniRecordingSpeakerModelsUnavailable` alert fires when a control worker has had no models for 30 minutes. Clusters that can't reach `ghcr.io` build the worker image with `--build-arg OPENGENI_WORKER_SPEAKER_MODELS=baked` (or mirror the artifact and set `OPENGENI_RECORDING_SPEAKER_MODELS_ARTIFACT`). The models publish job now fails CI when an anonymous worker can't fetch the artifact.
+- 6d14672: Agents can use AWS through an IAM role, with no long-lived keys. A workspace admin sets the role with `PUT /v1/workspaces/:workspaceId/aws-role` (`putWorkspaceAwsRole` in `@opengeni/sdk/workspace-integrations`); Opengeni generates the external ID for the role's trust policy. The worker assumes the role with its own AWS identity (EC2 instance profile, EKS IRSA or Pod Identity, or environment) and gives agent commands `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN` and, when set, `AWS_REGION`, renewed before they expire. A refused AssumeRole shows the agent and the person why and how to fix it, without blocking the turn. Operators opt in with `OPENGENI_AWS_ROLE_CREDENTIALS_ENABLED=true`; the worker honors `AWS_ENDPOINT_URL_STS`. Setup: `docs/credentials.md#aws-iam-roles`.
+- cca5130: Workspace cloud identities for AWS, Azure and Google Cloud, and cloud secret stores as vaults. Opengeni signs a short-lived token for each workspace (subject `workspace:<id>`) as its organization's OpenID Connect issuer; the customer's cloud trusts it for that workspace and agent commands get the cloud's standard variables and files, renewed before they expire: AWS keys through `AssumeRoleWithWebIdentity` (no worker AWS identity or `OPENGENI_AWS_ROLE_CREDENTIALS_ENABLED` needed), an Azure federated token file (`AZURE_FEDERATED_TOKEN_FILE`, `ARM_USE_OIDC`), and a GCP workload identity federation configuration (`GOOGLE_APPLICATION_CREDENTIALS`). Admins set them with `GET/PUT/DELETE /v1/workspaces/:workspaceId/cloud-identities[/:cloud]` and test them with `POST …/:cloud/verify` (`getWorkspaceCloudIdentities`, `putWorkspaceCloudIdentity`, `deleteWorkspaceCloudIdentity`, `verifyWorkspaceCloudIdentity`). AWS Secrets Manager, Azure Key Vault and Google Secret Manager connect as read-only vault providers that authenticate with the same identity, link per workspace like any provider vault, and resolve values at execution time. The `/aws-role` routes and external-ID roles keep working unchanged. Setup: `docs/credentials.md#cloud-identities`, `docs/external-vaults.md#cloud-secret-stores`. Installs on a private network can publish the issuer's discovery document and public keys to a public bucket (`OPENGENI_IDENTITY_ISSUER_URL`, `OPENGENI_IDENTITY_ISSUER_BUCKET`); the signing key stays in Opengeni. Organization admins rotate the signing key with `POST /v1/organizations/:organizationId/identity/rotate` (the next key is always published ahead and starts signing a day after clouds can read it; the previous one stays published) and publish again with `POST …/identity/publish` (`rotateOrganizationIdentityIssuer`, `publishOrganizationIdentityIssuer`).
+
+### Patch Changes
+
+- f073941: On managed sandboxes the Codemode bearer file now belongs to one turn attempt instead of one chat. Every command a turn runs names that attempt's own file in `OPENGENI_CODEMODE_TOKEN_FILE`, and the attempt seeds and renews only that file. A process left running keeps its own attempt's bearer after the attempt ends, so its Codemode calls get the `agent_attempt_caller_stale` refusal instead of following whichever turn wrote last; this matches Connected Machines, where each command already receives its own attempt's bearer. Files of other attempts are removed once their bearer has expired (65 minutes without a write). Commands a person runs through the app (terminal, file and Git operations) name no bearer file, like the box's terminal server.
+
+  - `codemodeTokenFileForSession(manifestFile, sessionId)` is replaced by `codemodeTokenFileForAttempt(manifestFile, { sessionId, attemptId })`, and `codemodeTokenFileFromEnvironment` takes the same `{ sessionId, attemptId }` owner.
+  - `buildOpenGeniAgent` requires `codemodeTokenAttemptId` together with `codemodeTokenSeed` and `codemodeTokenSessionId`.
+
+- 424ac05: Azure OpenAI usage is priced by the deployment type that serves it. A Global Standard deployment keeps the catalogue rate; a Data Zone Standard deployment pays Azure's published Data Zone rate (+10% in the US data zone, and in the EU data zone +20% for the GPT-6 family and +10% for GPT-5.6 and the embedding models). Regional Standard, and data zones other than the US and EU, have no verified rate and stay unpriced instead of borrowing one. A built-in or registry Azure route takes its type from its residency declaration; an undeclared one is priced as Global Standard. An organization's Azure deployment, or a workspace's Azure model key, priced from a base model can now name its deployment type (`listPrice.azureDeployment`: `global`, `data_zone_us`, `data_zone_eu` or `regional`), set in the price dialog's new Deployment type field. Explicit operator and administrator rates are never changed, and usage already recorded keeps its cost.
+- 35cec06: Add `GET /v1/workspaces/:workspaceId/sessions/:sessionId/details` and `client.getSessionDetails(workspaceId, sessionId)`: a cheap summary of a chat for its Details panel, from stored data and without model calls. It returns the context in use (`usedTokens`, `windowTokens`, `compactAtTokens` and `parts` by kind, summing to `usedTokens`), the chat's connectors and how many need reconnecting, the instruction layers applied, and the Knowledge scopes the chat can search. Values the server cannot know are null. The worker now records a small content-free summary of each model request with that call's usage (migration 1943), so the read takes one small row and never loads the captured request.
+- 0b2aac1: A sandbox request a turn left open no longer pins its box after a Stop, a Steer, or a turn that ended after an earlier attempt paused or waited. The database now marks a turn's open requests as orphaned when the turn finishes (or when an attempt loses its worker), in the closing transaction, and refuses an open, unmarked request of a finished turn at commit. Drains, captures and containment decide from that mark instead of a list of attempt outcomes. Migration 1899 marks existing requests of finished turns.
+- 3bff237: Two more deployment settings let a self-hosted deployment run with a closed egress list. `OPENGENI_PUBLIC_SKILL_SOURCES_ENABLED=false` stops public Skill search and import: the API and workers never contact `skills.sh` or `api.github.com`, the search, preview and install routes answer 404 with the reason, the agent tools and `skills_sync` refuse a public source, the web app hides the public catalog and the import from a URL, and `/v1/config/client` reports the new optional `publicSkillSources: false`. Skills uploaded directly and the built-in library keep working. `OPENGENI_REMOTE_IMAGE_FETCH_ENABLED=false` stops the API fetching images from other hosts for the console: the image proxy and the sidebar link icon route answer 404 without fetching, an icon a custom MCP server names by URL is not requested, the web app shows its own fallback without asking, and `/v1/config/client` reports the new optional `remoteImageFetch: false`. The console's image policy is unchanged, so the browser does not load those images directly either. Both default to `true`, so nothing changes unless an operator sets them.
+- 01ca9c3: A pooled database connection no longer keeps alive the async context of the query that opened it or last used it. On Bun, a socket's handlers and a timer's callback capture the async context active when they are created. A connection opened or re-armed inside an agent turn therefore pinned that turn's whole per-turn state (model request bodies, tool results, the model-context snapshot cache) until the connection retired, up to the pool's maximum lifetime. Under session churn this showed up as a turns worker whose post-GC heap and external memory kept rising. Connections now open their sockets and arm their idle, lifetime and reconnect timers outside the caller's context; query results still resume in the caller's context.
+
+  `undiciFetch` and the pinned request adapter likewise dispatch outside the caller's context, so a keep-alive socket pooled by Undici's global dispatcher no longer pins the caller that opened it.
+
+- b3a3de3: With Opengeni's pinned Agents SDK, a turn no longer fails with "Live sandbox sessions cannot change manifest environment variables" after the chat moves to another sandbox (for example a Connected Machine) and the same turn starts another run, such as after context compaction. A live sandbox keeps the environment it was started with. If, after such a move within the turn, the new sandbox refuses the next run for another manifest reason, the turn continues in a fresh attempt on the committed sandbox instead of failing. A sandbox that conflicts with the agent without a move still fails the turn as before.
+- 9c839d3: The `earlierTurnToolOutput` workspace setting is retired. Chats always keep every earlier turn's tool output in the model's copy, as before the setting existed. The settings API still accepts `"keep"`, `"clear"` or `null` for the field so no caller breaks, but nothing reads it any more. Its types are marked deprecated, and the `OPENGENI_EARLIER_TURN_TOOL_OUTPUT` deployment variable is no longer read.
+
+  The internal exports added with the setting are removed again: `Settings.earlierTurnToolOutput` in `@opengeni/config`, and `getSessionHistoryItemById` and `getSessionFirstRequestToolsRevision` in `@opengeni/db`. They only appeared in canary releases and are not part of the public SDK surface.
+
+- fa0866b: Build each sandbox admission's compute policy once, with every bound required. `acquireLease` takes `computePolicy` (from `sandboxComputePolicy(settings)`, or the named `"unbounded_test_fixture"` opt-out) in place of the separate `sandboxPlanLimits`, `subscriptionPlansEnabled` and `sandboxFleetLimits` fields, so leaving one out can no longer mean "no limit". The spawner result now carries a `createAdmission`, and `establishSandboxSessionFromEnvelope` requires it for `create-or-restore` (it replaces `createIdentity`), so only the holder lease admission elected can create a provider box. A deployment that configures subscription plans, plan limits or fleet limits must enable `OPENGENI_SANDBOX_OWNERSHIP_ENABLED`: startup refuses that configuration otherwise, because the unowned per-run path creates boxes outside any lease.
+- ad07b31: OpenSandbox stack plans now apply a `NetworkPolicy` to the `opensandbox` namespace, before the OpenSandbox chart, that denies sandbox Pods the cloud instance metadata endpoints (`169.254.169.254`, the GKE metadata server address, Azure WireServer, Alibaba Cloud) and allows all other egress. It is enforced only on a cluster with a network policy engine, which none of the Terraform roots installs by default: the Azure root gains an opt-in `aks.network_policy` (`calico` or `azure`), and installing an engine on an existing AKS cluster reimages every node pool at once. `OPENGENI_OPENSANDBOX_METADATA_EGRESS_POLICY=disabled` removes the policy; to replace it with a stricter allowlist, apply yours first and then run the stack with that opt-out, so the namespace is never left without an egress policy. `deployment:opensandbox-verify-cluster` accepts `--expect-metadata-egress-denied`. See "Sandbox egress and the cloud metadata endpoints" in `docs/deployment.md` for the probe that proves enforcement on a live cluster.
+
+  OpenSandbox stack plans also apply a second `NetworkPolicy`, before the chart, that lets sandbox Pods accept connections only from the OpenSandbox lifecycle server, ingress gateway and controller (task executor port 5758 only), so on a cluster that enforces NetworkPolicy code in one sandbox can no longer reach another sandbox's execd, which the pinned release runs without an access token, by Pod IP. `OPENGENI_OPENSANDBOX_SANDBOX_INGRESS_POLICY=disabled` removes it. `deployment:opensandbox-verify-cluster` accepts `--expect-sandbox-ingress-isolated`, and its egress check now counts a policy with egress rules but no `policyTypes` as an egress policy and treats `{matchLabels: {}}` and an empty `matchExpressions` as selecting every Pod. See "Sandbox ingress isolation" in `docs/deployment.md`, including the two Service paths between sandboxes it does not close.
+
+- 096b167: Saved secret values no longer come back to the agent in tool output. When a chat uses a saved secret, its exact value (and its JSON-escaped, URL-encoded and base64 forms) in command output (including what a Codemode program prints), file reads, browser and connector results and tool errors is replaced with `[redacted secret: Item/field]` before the result is stored or sent to the model. Values shorter than 8 characters, usernames, URLs and one-time codes are left as they are, and `secret_get` still returns the value when asked for it. Redacting command output as it is stored for the timeline is off by default for this release; turn it on with `OPENGENI_STORED_COMMAND_OUTPUT_REDACTION_ENABLED=true` once no older release runs.
+- ddbba18: A self-hosted deployment without `OPENGENI_PUBLIC_BASE_URL` no longer hands out Connected Machine commands that point at the hosted Opengeni service. The install scripts it serves (`/install.sh`, `/install.ps1`) default to the address the request reached, and the `connected_machine_enroll_token` and `sandbox_provision` tools refuse with a message naming the setting instead of returning a command for `app.opengeni.ai`. Deployments that set the public base URL behave as before. The control worker also says once which endpoint Knowledge text is embedded by, and its warning for a missing embedding credential now names the settings to set. With Azure OpenAI as the built-in chat provider signed in without a key (managed, workload or deployment identity) and no embedding settings, document embeddings are now unavailable instead of sending text that Azure could only refuse.
+- ab0d8c2: A person's reply in the thread of a Slack direct message an agent sent as the workspace bot now reaches the chat that sent it, under that chat's usual Slack authority; only the person messaged can reply into it, a refused reply says so in the thread, and a reply that arrives before the send has recorded its thread waits for it. Images on a reply into the person's own Only-me chat stay private to them. The bot-send approval card names the person being messaged. Agents can read a direct message only if their chat started there, or the thread of a direct message the chat sent, which `slack_bot_thread_replies` reads by the person's user ID.
+- d28199f: A long agent turn no longer keeps every earlier model request body alive. The per-run model-context snapshot cache reused the previous request body's chunk strings for the shared prefix of the next body. Each chunk is a substring of the body it was cut from, and on Bun a substring keeps its whole parent string alive, so a run with many model calls retained the sum of all its request bodies (quadratic in the run's length) instead of the latest one. Reused prefix chunks are now sliced from the latest body; digests, chunks and byte counts are unchanged.
+
+  A pooled database connection also no longer keeps its last finished transaction alive. postgres.js set each connection's close handler to a closure over the transaction callback and left it in place after the transaction ended, so every pooled connection held its last transaction's state (for an agent turn, including that snapshot cache) until its next transaction. The pinned postgres.js patch now clears the handler when the transaction ends.
+
+- fca0257: Model request failures are now classified once, at the provider boundary, into a closed class (`classifyModelProviderFailure` in `@opengeni/runtime`), and the worker maps that class to its recovery policy instead of matching error text. An HTTP 408 with which a provider says it timed out before answering now retries the same turn within the ordinary provider recovery budget instead of failing it. The six-hour offline wait for an unreachable model endpoint now also requires the worker's own connectivity check to find the machine offline; an online machine whose endpoint refuses connections (for example a misconfigured custom endpoint) keeps the ordinary short budget and fails within about two minutes.
+- b68265e: The "Unusual credit spending" alert now compares the last hour with the busiest hour of the previous seven days instead of the average hour: it fires only when the last hour costs at least $20 and at least twice the busiest 60 minutes of that week. Ordinary working-hours use no longer looks unusual because idle nights and weekends pull the average down. Organizations are sampled in turns, so each sample judges every hour that ended since the previous one (up to an hour back), and a runaway that starts between samples is still caught. The notice is dated at the end of the hour it reports, so the inbox's "used in the last hour" is that hour; the email says "Spent in one hour", and its top spending and the usage link show that hour. The 24-hour minimum history, one email per 24 hours and once-per-incident rules are unchanged. The notice's `baselineHourlySpendMicros` now holds that busiest hour, and the email shows it.
+
+  Organization owners (and API keys granted `billing:manage`) can turn the alert off per organization, like the low-balance threshold. `BillingAlertSettings` gains optional `unusualSpendAlertsEnabled` (on by default; servers from before it omit the field), and `PUT /v1/billing/alerts` changes only the settings it names, so `lowBalanceThresholdMicros` is now optional and a client that sends only the threshold leaves the switch unchanged. Low-balance, exhausted, top-up and cap notices are unaffected. The web billing page shows the switch under Credit alerts when the server reports it.
+
+  The alert sample is also cheaper: it remembers that an organization is funded (the ledger is append-only) instead of searching its whole ledger every minute, and reads the week only when the last hour could be unusual.
+
+- 062843d: `ws` is now 8.23.0 (was 8.21.1), which fixes GHSA-37g9-w4hg-h9qr: a peer could exhaust memory by making `ws` queue automatic pong replies without limit.
+- fd4c5e3: Git on a Connected Machine now acts as the person for a chat's repositories attached through Your GitHub, as it does in a managed sandbox. Each command the chat runs there carries the attempt's short-lived Git broker bearer and the routes for those repositories in its own process environment (`OPENGENI_PERSONAL_GIT_PASS_<n>` and `GIT_CONFIG_COUNT` entries); nothing is written to the machine, and other repositories keep the machine's own credentials. When the person's identity can't be used, Git for those repositories stops with the reason and the link to reconnect Your GitHub instead of using the machine's identity. SSH remotes stay with the machine's own route, and a machine Git rule for exactly a repository's https URL keeps the machine's route for what it rewrites (`pushInsteadOf` for pushes, `insteadOf` for fetches and explicit push URLs); the agent checks the push URL before pushing. The system prompt of a Connected Machine chat, and the workspace layout of a chat that moved onto one, name the remotes that act as the person and point pull request work to the `github_personal__*` tools.
+
+  - `transientExecEnvironment` (Connected Machine sessions, routing and compute deps) may return a promise; a provider that fails no longer affects the command.
+  - `mergeGitConfigEnvironment` merges two `GIT_CONFIG_*` layers of a command environment; a credential profile's Git helper and Opengeni's entries now both apply.
+  - `repositoryIdentitiesFor` takes `{ byRemote: true }` to list only the person's repositories by their https remote.
+
+- Updated dependencies [0c0b9a0]
+- Updated dependencies [dd30ab6]
+- Updated dependencies [5c2a4cc]
+- Updated dependencies [548c7ae]
+- Updated dependencies [f26c15a]
+- Updated dependencies [4fda5d2]
+- Updated dependencies [f073941]
+- Updated dependencies [424ac05]
+- Updated dependencies [c5a00a6]
+- Updated dependencies [de9c5ad]
+- Updated dependencies [77d5478]
+- Updated dependencies [5a0d37d]
+- Updated dependencies [708137a]
+- Updated dependencies [35cec06]
+- Updated dependencies [e04f06b]
+- Updated dependencies [d715ccd]
+- Updated dependencies [f9a27de]
+- Updated dependencies [a69cd98]
+- Updated dependencies [9ffd844]
+- Updated dependencies [f19ce96]
+- Updated dependencies [2d4bdd5]
+- Updated dependencies [b0080ef]
+- Updated dependencies [594b996]
+- Updated dependencies [a766240]
+- Updated dependencies [92930e6]
+- Updated dependencies [b2ab0ae]
+- Updated dependencies [b0c8da1]
+- Updated dependencies [66a28db]
+- Updated dependencies [f26c15a]
+- Updated dependencies [87623c4]
+- Updated dependencies [5d37061]
+- Updated dependencies [d7731b7]
+- Updated dependencies [17e669e]
+- Updated dependencies [b68dfb7]
+- Updated dependencies [5a03283]
+- Updated dependencies [4ca4974]
+- Updated dependencies [5dedc89]
+- Updated dependencies [845d1f0]
+- Updated dependencies [26600c1]
+- Updated dependencies [57b4c48]
+- Updated dependencies [6a78610]
+- Updated dependencies [0b2aac1]
+- Updated dependencies [3bff237]
+- Updated dependencies [7a982a4]
+- Updated dependencies [d950066]
+- Updated dependencies [01ca9c3]
+- Updated dependencies [a7f4851]
+- Updated dependencies [b5244bb]
+- Updated dependencies [b3a3de3]
+- Updated dependencies [91630b3]
+- Updated dependencies [5c90dd0]
+- Updated dependencies [967a523]
+- Updated dependencies [8dd0422]
+- Updated dependencies [ad6813e]
+- Updated dependencies [9c839d3]
+- Updated dependencies [a5b202d]
+- Updated dependencies [fa0866b]
+- Updated dependencies [56e03d6]
+- Updated dependencies [749d0ed]
+- Updated dependencies [580f8b7]
+- Updated dependencies [5d2c26a]
+- Updated dependencies [096b167]
+- Updated dependencies [ddbba18]
+- Updated dependencies [8a877ea]
+- Updated dependencies [634f78c]
+- Updated dependencies [6aa4a07]
+- Updated dependencies [9737669]
+- Updated dependencies [e3095ae]
+- Updated dependencies [e9e310a]
+- Updated dependencies [21d4bbf]
+- Updated dependencies [8397eb4]
+- Updated dependencies [ab0d8c2]
+- Updated dependencies [23de966]
+- Updated dependencies [3b66823]
+- Updated dependencies [d28199f]
+- Updated dependencies [fca0257]
+- Updated dependencies [b68265e]
+- Updated dependencies [a5df33a]
+- Updated dependencies [e700b61]
+- Updated dependencies [2882ee9]
+- Updated dependencies [1d542d2]
+- Updated dependencies [6d14672]
+- Updated dependencies [cca5130]
+- Updated dependencies [b623a30]
+- Updated dependencies [3d4986c]
+- Updated dependencies [062843d]
+- Updated dependencies [fd4c5e3]
+  - @opengeni/config@6.48.0
+  - @opengeni/contracts@6.48.0
+  - @opengeni/core@6.48.0
+  - @opengeni/github@6.48.0
+  - @opengeni/observability@6.48.0
+  - @opengeni/runtime@6.48.0
+  - @opengeni/db@6.48.0
+  - @opengeni/sdk@6.48.0
+  - @opengeni/codemode@6.48.0
+  - @opengeni/events@6.48.0
+  - @opengeni/agent-proto@6.48.0
+  - @opengeni/network@6.48.0
+  - @opengeni/vaults@6.48.0
+  - @opengeni/documents@6.48.0
+  - @opengeni/codex@6.48.0
+  - @opengeni/storage@6.48.0
+  - @opengeni/capabilities@6.48.0
+  - @opengeni/decisions@6.48.0
+  - @opengeni/interaction@6.48.0
+  - @opengeni/tool-gateway@6.48.0
+  - @opengeni/vaults-bitwarden@6.48.0
+  - @opengeni/vaults-keeper@6.48.0
+  - @opengeni/vaults-onepassword@6.48.0
+  - @opengeni/vaults-protonpass@6.48.0
+  - @opengeni/xai-subscription@6.48.0
+  - @opengeni/jev@6.48.0
+  - @opengeni/subscriptions@6.48.0
+
 ## 6.47.0
 
 ### Patch Changes

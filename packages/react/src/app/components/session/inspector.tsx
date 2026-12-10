@@ -35,12 +35,29 @@ import { classifySessionTenancyFailure } from "../../lib/session-tenancy";
 import { repositoryDisplayName } from "../../lib/session-tools";
 import type { Session, SessionEvent } from "../../types";
 
+/**
+ * The inspector's open tab: Overview, or Context whenever "Inspect context"
+ * asks (a new count), whether the inspector opens with it or is already open.
+ */
+export function useInspectorSection(
+  contextRequest: number | undefined,
+): [string, (section: string) => void] {
+  const [section, setSection] = useState(contextRequest ? "context" : "overview");
+  useEffect(() => {
+    if (contextRequest) setSection("context");
+  }, [contextRequest]);
+  return [section, setSection];
+}
+
 export function SessionInspector(props: {
   session: Session;
   events: SessionEvent[];
   connectionState: SessionEventsConnectionState;
   onReloadSession: () => Promise<void>;
+  /** Counts "Inspect context" requests: each one shows the Context tab. */
+  contextRequest?: number | undefined;
 }) {
+  const [section, setSection] = useInspectorSection(props.contextRequest);
   const startupDetails = useStartupDetails();
   const startupPhases = useMemo(
     () => buildTimeline(t, props.events).filter((item) => item.kind === "startup-phase"),
@@ -163,7 +180,11 @@ export function SessionInspector(props: {
         <ConnectionPill state={props.connectionState} />
       </div>
 
-      <LineTabs defaultValue="overview" className="min-h-0 min-w-0 flex-1 overflow-hidden">
+      <LineTabs
+        value={section}
+        onValueChange={setSection}
+        className="min-h-0 min-w-0 flex-1 overflow-hidden"
+      >
         <LineTabsList aria-label="Inspector" barClassName="px-3" className="gap-4">
           <LineTabsTrigger value="overview" className="h-9 text-xs">
             Overview

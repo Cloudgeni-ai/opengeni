@@ -7,7 +7,7 @@ import {
   RECORDING_IMAGE_MAX_BYTES,
   RECORDING_IMAGE_MIME_TYPES,
   type RecordingImageMimeType,
-} from "@opengeni/contracts";
+} from "@opengeni/contracts/recordings";
 import { recordingImagesChanged, type RecordingsClientLike } from "@opengeni/react/recordings";
 import { addRecordingImage } from "@opengeni/sdk/recordings";
 import * as Crypto from "expo-crypto";

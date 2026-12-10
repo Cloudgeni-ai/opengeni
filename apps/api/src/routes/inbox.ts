@@ -3,6 +3,8 @@
 // record the person's own attention. Answering a question or deciding an
 // approval happens through the session's ordinary events, which close the item.
 import {
+  inboxEntryNeedsYou,
+  inboxResponseAttention,
   InboxSettings,
   ListInboxResponse,
   MemberNotificationsSetting,
@@ -139,10 +141,19 @@ export function presentInboxItem(
     ...row,
     title: withoutProviderCitationHandles(row.title),
     body: withoutProviderCitationHandles(row.body),
+    needsYou: inboxEntryNeedsYou(row),
+    thread: row.thread && {
+      ...row.thread,
+      earlier: row.thread.earlier.map((note) => ({
+        ...note,
+        title: withoutProviderCitationHandles(note.title),
+        subtitle: withoutProviderCitationHandles(note.subtitle),
+      })),
+    },
   };
   return sessionAvailable
     ? { ...shown, sessionTitle, sessionAvailable: true }
-    : { ...shown, sessionTitle: null, eventSequence: null, sessionAvailable: false };
+    : { ...shown, sessionTitle: null, eventSequence: null, sessionAvailable: false, thread: null };
 }
 
 /**
@@ -158,6 +169,7 @@ export function presentInboxNotice(
   const url = row.link.url.startsWith("/") && base ? `${base}${row.link.url}` : row.link.url;
   return {
     ...row,
+    needsYou: inboxEntryNeedsYou(row),
     link: { ...row.link, url },
     sessionTitle: null,
     eventSequence: null,
@@ -259,6 +271,8 @@ export function registerInboxRoutes(app: Hono, deps: ApiRouteDeps): void {
         billingNotifications,
         needsYouCount: awake.filter((item) => isNeedsYou(item.kind)).length,
         unreadCount: awake.filter((item) => item.unread).length,
+        // The one count of what the listed items and notices ask of the person.
+        attention: inboxResponseAttention({ items, notices: noticeEntries }, now),
       }),
     );
   });

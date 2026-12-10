@@ -17064,6 +17064,7 @@
         "$.publicSkillSources": "boolean?",
         "$.remoteImageFetch": "boolean?",
         "$.sandboxFiles": "boolean?",
+        "$.scheduledTaskRunAsWorkspace": "const?=[\"true\"]",
         "$.serverVersion": "string?",
         "$.sessionArchive": "object?",
         "$.sessionArchive.enabled": "const!=[\"true\"]",
@@ -18321,6 +18322,14 @@
         "$.label": "string!"
       }
     },
+    "ConnectedModelAzureDeployment": {
+      "io": [
+        "input"
+      ],
+      "shape": {
+        "$": "enum=[\"\\\"data_zone_eu\\\"\",\"\\\"data_zone_us\\\"\",\"\\\"global\\\"\",\"\\\"regional\\\"\"]"
+      }
+    },
     "ConnectedModelListPrice": {
       "io": [
         "input",
@@ -18329,6 +18338,7 @@
       "shape": {
         "$": "union=[\"basis=custom\",\"basis=model\"]",
         "$|basis=model": "object",
+        "$|basis=model.azureDeployment": "ref(ConnectedModelAzureDeployment)?",
         "$|basis=model.basis": "const!=[\"\\\"model\\\"\"]",
         "$|basis=model.modelId": "string!",
         "$|basis=custom": "object",
@@ -19694,6 +19704,7 @@
         "$|1.pinnedAccounts[]": "ref(McpConnectionAccountSelection)",
         "$|1.pinnedAccountsRequired": "boolean?",
         "$|1.rigId": "string? null",
+        "$|1.runAs": "ref(ScheduledTaskRunAs)?",
         "$|1.runMode": "enum?=[\"\\\"existing_session\\\"\",\"\\\"new_session_per_run\\\"\",\"\\\"reusable_session\\\"\"]",
         "$|1.schedule": "ref(ScheduledTaskScheduleSpec)!",
         "$|1.status": "enum?=[\"\\\"active\\\"\",\"\\\"paused\\\"\"]",
@@ -19765,6 +19776,7 @@
         "$.sandbox|2": "object",
         "$.sandbox|2.groupId": "string!",
         "$.sandboxBackend": "ref(SandboxBackend)?",
+        "$.sandboxSize": "ref(SandboxSize)?",
         "$.scopeSubjectId": "unknown?",
         "$.skills": "array?",
         "$.skills[]": "ref(SessionSkill)",
@@ -19886,6 +19898,7 @@
         "$.sandboxBackend": "ref(SandboxBackend)!",
         "$.sandboxGroupId": "string!",
         "$.sandboxOs": "ref(SandboxOs)!",
+        "$.sandboxSize": "ref(SandboxSize)?",
         "$.scheduledRuns": "object?",
         "$.scheduledRuns.count": "integer!",
         "$.scheduledRuns.truncated": "const?=[\"true\"]",
@@ -19938,6 +19951,7 @@
         "$.name": "string!",
         "$.overlapPolicy": "enum?=[\"\\\"allow_concurrent\\\"\",\"\\\"buffer_one\\\"\",\"\\\"skip\\\"\",\"\\\"steer\\\"\"]",
         "$.prompt": "string!",
+        "$.runAs": "ref(ScheduledTaskRunAs)?",
         "$.runMode": "const?=[\"\\\"existing_session\\\"\"]",
         "$.schedule": "ref(ScheduledTaskScheduleSpec)!",
         "$.status": "enum?=[\"\\\"active\\\"\",\"\\\"paused\\\"\"]",
@@ -22772,6 +22786,7 @@
         "$.link": "object? null",
         "$.link.label": "string!",
         "$.link.url": "string!",
+        "$.needsYou": "boolean?",
         "$.resolvedAt": "string! null",
         "$.sender": "object? null",
         "$.sender.label": "string!",
@@ -22787,6 +22802,7 @@
         "$.sourceKey": "string!",
         "$.status": "ref(InboxItemStatus)!",
         "$.subtitle": "string?",
+        "$.thread": "ref(InboxItemThread)? null",
         "$.title": "string!",
         "$.unread": "boolean!",
         "$.updatedAt": "string!",
@@ -22811,6 +22827,25 @@
         "$": "enum=[\"\\\"dismissed\\\"\",\"\\\"open\\\"\",\"\\\"resolved\\\"\",\"\\\"withdrawn\\\"\"]"
       }
     },
+    "InboxItemThread": {
+      "io": [
+        "input",
+        "output"
+      ],
+      "shape": {
+        "$": "object",
+        "$.earlier": "array!",
+        "$.earlier[]": "object",
+        "$.earlier[].createdAt": "string!",
+        "$.earlier[].eventSequence": "integer! null",
+        "$.earlier[].id": "string!",
+        "$.earlier[].sessionId": "string! null",
+        "$.earlier[].subtitle": "string?",
+        "$.earlier[].title": "string!",
+        "$.earlierCount": "integer!",
+        "$.key": "string!"
+      }
+    },
     "InboxNotice": {
       "io": [
         "output"
@@ -22833,6 +22868,7 @@
         "$.link": "object!",
         "$.link.label": "string!",
         "$.link.url": "string!",
+        "$.needsYou": "boolean?",
         "$.resolvedAt": "string! null",
         "$.sender": "object! null",
         "$.sender.label": "string!",
@@ -22848,6 +22884,7 @@
         "$.sourceKey": "string!",
         "$.status": "ref(InboxItemStatus)!",
         "$.subtitle": "string!",
+        "$.thread": "ref(InboxItemThread)? null",
         "$.title": "string!",
         "$.unread": "boolean!",
         "$.updatedAt": "string!",
@@ -24915,6 +24952,9 @@
       ],
       "shape": {
         "$": "object",
+        "$.attention": "object?",
+        "$.attention.needsYou": "integer!",
+        "$.attention.updates": "integer!",
         "$.billingNotifications": "array?",
         "$.billingNotifications[]": "ref(BillingCreditNotification)",
         "$.items": "array!",
@@ -31015,6 +31055,15 @@
         "$.workspaceGeneration": "integer!"
       }
     },
+    "SandboxSize": {
+      "io": [
+        "input",
+        "output"
+      ],
+      "shape": {
+        "$": "enum=[\"\\\"large\\\"\",\"\\\"standard\\\"\"]"
+      }
+    },
     "SaveAtlassianSourcesRequest": {
       "io": [
         "input"
@@ -31551,6 +31600,14 @@
         "$.serverId": "string!"
       }
     },
+    "ScheduledTaskRunAs": {
+      "io": [
+        "input"
+      ],
+      "shape": {
+        "$": "enum=[\"\\\"creator\\\"\",\"\\\"workspace\\\"\"]"
+      }
+    },
     "ScheduledTaskRunAwaitingHuman": {
       "io": [
         "output"
@@ -31866,6 +31923,7 @@
         "$.sandboxBackend": "ref(SandboxBackend)!",
         "$.sandboxGroupId": "string!",
         "$.sandboxOs": "ref(SandboxOs)!",
+        "$.sandboxSize": "ref(SandboxSize)?",
         "$.scheduledRuns": "object?",
         "$.scheduledRuns.count": "integer!",
         "$.scheduledRuns.truncated": "const?=[\"true\"]",
@@ -39284,6 +39342,7 @@
         "$.generatedAt": "string!",
         "$.goalsActive": "integer!",
         "$.goalsCompleted": "integer!",
+        "$.largeSandboxOffered": "boolean?",
         "$.liveWarm": "array!",
         "$.liveWarm[]": "ref(InsightsLiveWarmLease)",
         "$.machinesOnline": "integer!",
@@ -40834,6 +40893,7 @@
       "ConfigureOrganizationRecoveryPolicyRequest": "type",
       "ConfirmBillingCardVerificationRequest": "type",
       "ConfirmExternalIdentityLinkRequest": "type",
+      "ConnectedModelAzureDeployment": "type",
       "ConnectedModelListPrice": "type",
       "ConnectedModelListPricing": "type",
       "ConnectionCredentialPlacement": "type",
@@ -41208,7 +41268,12 @@
       "ImportLegacyWorkspaceInstructionPolicyDraftRequest": "type",
       "InboundEvent": "type",
       "InboundEventSummary": "type",
+      "inboxAttention": "value",
+      "InboxAttention": "type",
+      "inboxBadgeCount": "value",
       "InboxEntry": "type",
+      "inboxEntryNeedsYou": "value",
+      "inboxHasUpdates": "value",
       "InboxItem": "type",
       "InboxItemChoice": "type",
       "InboxItemFact": "type",
@@ -41216,7 +41281,9 @@
       "InboxItemLink": "type",
       "InboxItemSender": "type",
       "InboxItemServerQuestion": "type",
+      "InboxItemThread": "type",
       "InboxNotice": "type",
+      "inboxResponseAttention": "value",
       "InboxSettings": "type",
       "InboxTidyPolicy": "type",
       "InferenceFeatureAvailability": "type",
@@ -41947,6 +42014,7 @@
       "ScheduledTaskPolicyDrift": "type",
       "ScheduledTaskRun": "type",
       "ScheduledTaskRunAccessFailure": "type",
+      "ScheduledTaskRunAs": "type",
       "ScheduledTaskRunEventOccurrence": "type",
       "ScheduledTaskRunMode": "type",
       "ScheduledTaskRunStatus": "type",
@@ -42603,6 +42671,7 @@
       "WorkspaceDraftsChangedEvent": "type",
       "WorkspaceGatewayCustomModel": "type",
       "WorkspaceGatewayCustomModelsResponse": "type",
+      "WorkspaceInboxChangedEvent": "type",
       "WorkspaceInferenceControlResponse": "type",
       "WorkspaceInheritedIntegrationsResponse": "type",
       "WorkspaceInsightsResponse": "type",
@@ -43206,6 +43275,14 @@
       "HonoContextLike": "type",
       "toHonoHandler": "value",
       "WebHandler": "type"
+    },
+    "@opengeni/sdk/inbox-attention": {
+      "inboxAttention": "value",
+      "InboxAttention": "type",
+      "inboxBadgeCount": "value",
+      "inboxEntryNeedsYou": "value",
+      "inboxHasUpdates": "value",
+      "inboxResponseAttention": "value"
     },
     "@opengeni/sdk/insights-usage": {
       "InsightsCall": "type",
@@ -46307,6 +46384,8 @@
       "meetingHereStatus": "value",
       "MeetingHereStatus": "type",
       "meetingImageCaption": "value",
+      "meetingInterrupted": "value",
+      "meetingNeverArrived": "value",
       "meetingPhase": "value",
       "MeetingPhase": "type",
       "meetingStatusLabel": "value",

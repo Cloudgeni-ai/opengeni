@@ -85,7 +85,8 @@ const AUTOMATIC_SESSION_TITLE_FANOUT_RUNTIME_ROUTINES = [
  * and the idle pumps' read of when their work next comes due (1714), and
  * the control worker's content-free count of automations by trigger kind
  * and status (1746), and one keyset page of an organization's shared
- * workspaces (1917).
+ * workspaces (1917), and the control worker's fold and backfill of Spend's
+ * charge rollups, which returns a count (1972).
  * Each is
  * owned by its tables' owner, never PUBLIC, with a pinned search_path. Runtime
  * EXECUTE is required, except while a routine is in
@@ -141,6 +142,8 @@ export const RUNTIME_DEFINER_ROUTINES = [
   "queue_earliest_due_v1(text)",
   "summarize_automation_inventory_v1()",
   "list_organization_workspace_page_v1(uuid, timestamp with time zone, uuid, uuid[], integer)",
+  "maintain_insights_usage_charge_rollups_v1(integer, boolean)",
+  "organization_large_compute_boxes_v1(uuid, uuid)",
 ] as const;
 
 /**
@@ -200,6 +203,12 @@ export const RUNTIME_DEFINER_ROUTINES = [
  * 1715 granted both.
  * 1746 withholds the automation inventory summary; until it is granted, the
  * control worker does not export the opengeni_automations gauge.
+ * 1972 withholds the charge rollups' fold and backfill; until it is granted,
+ * the charge queues only grow, no scope becomes ready and Spend reads the
+ * debits as before. Since 1977 the same routine also folds the day rollups,
+ * so their two queues (call deltas and chat attribute changes) grow too.
+ * 1982 withholds the organization-wide large compute box count; until it is
+ * granted, large-size admission counts workspace by workspace.
  */
 export const DEFERRED_RUNTIME_PRIVATE_ROUTINES = [
   "session_machine_owner_subject_v1(uuid, uuid, uuid)",
@@ -214,6 +223,8 @@ export const DEFERRED_RUNTIME_PRIVATE_ROUTINES = [
   "list_shared_slack_event_sources_v2(uuid, uuid, uuid, text)",
   "summarize_automation_inventory_v1()",
   "list_organization_workspace_page_v1(uuid, timestamp with time zone, uuid, uuid[], integer)",
+  "maintain_insights_usage_charge_rollups_v1(integer, boolean)",
+  "organization_large_compute_boxes_v1(uuid, uuid)",
 ] as const satisfies readonly (typeof RUNTIME_DEFINER_ROUTINES)[number][];
 
 /**
@@ -366,10 +377,27 @@ const RUNTIME_DEFINER_ROUTINE_TABLES: Readonly<
   ],
   "nango_live_connection_owners_v1(text, text, text, integer)": ["connections"],
   "summarize_automation_inventory_v1()": ["scheduled_tasks", "scheduled_task_event_settings"],
+  // It also reads credit_ledger_entries, model_call_facts, sessions and
+  // insights_usage_hourly_rollups; its own private tables, created with it in
+  // 1972 and 1977, pin its owner.
+  "maintain_insights_usage_charge_rollups_v1(integer, boolean)": [
+    "opengeni_private.insights_usage_charge_pending",
+    "opengeni_private.insights_usage_charge_call_changes",
+    "opengeni_private.insights_usage_charge_rollups",
+    "opengeni_private.insights_usage_charge_rollup_scopes",
+    "opengeni_private.insights_usage_charge_fold_cursor",
+    "opengeni_private.insights_usage_call_deltas",
+    "opengeni_private.insights_usage_attr_changes",
+    "opengeni_private.insights_usage_day_rollups",
+    "opengeni_private.insights_usage_day_rollup_scopes",
+    "opengeni_private.insights_usage_dims",
+    "opengeni_private.insights_usage_chat_dims",
+  ],
   "list_organization_workspace_page_v1(uuid, timestamp with time zone, uuid, uuid[], integer)": [
     "workspaces",
     "organization_memberships",
   ],
+  "organization_large_compute_boxes_v1(uuid, uuid)": ["sandbox_leases", "workspaces"],
   "oauth_grant_shared_with_live_connection_v1(uuid, text, text[], text[], text, text[], text[])": [
     "connections",
     "opengeni_private.organization_tenancy_inventory_capabilities",
@@ -559,6 +587,169 @@ export const MAINTENANCE_PROBE_OWNER_ROUTINES = [
   "validate_sandbox_checkpoint_artifact_refs()",
 ];
 
+/**
+ * How every owner SECURITY DEFINER trigger function begins after 1968: a
+ * check that refuses to run for a table whose owner lacks the function
+ * owner's rights (the owner itself, a member of it, or a superuser has them).
+ */
+export const OWNER_TRIGGER_GUARD_PREFIX = [
+  "BEGIN",
+  "  -- Opengeni: an owner trigger lends its owner's rights to no other table owner.",
+  "  IF NOT EXISTS (",
+  "    SELECT 1 FROM pg_catalog.pg_class relation",
+  "    WHERE relation.oid OPERATOR(pg_catalog.=) TG_RELID",
+  "      AND pg_catalog.pg_has_role(relation.relowner, CURRENT_USER, 'USAGE')",
+  "  ) THEN",
+  "    RAISE EXCEPTION 'trigger % runs only on tables whose owner holds its function''s rights', TG_NAME",
+  "      USING ERRCODE = '42501';",
+  "  END IF;",
+  "",
+].join("\n");
+
+/**
+ * Private trigger functions the runtime role still holds EXECUTE on, only
+ * because readiness in releases before 1968 requires the grant (a trigger
+ * fires its function whatever the writing role holds). Role provisioning
+ * revokes EXECUTE on every other private trigger function. Each SECURITY
+ * DEFINER one first refuses a table whose owner lacks its rights (1968). Revoke
+ * these too, and drop this list, once the runtime posture baseline includes
+ * 1968; never add to it.
+ */
+export const RUNTIME_TRIGGER_EXECUTE_PENDING_REVOKE: readonly string[] = [
+  "advance_session_execution_context()",
+  "apply_document_authority()",
+  "apply_document_chunk_authority()",
+  "assign_managed_self_organization_owner()",
+  "attached_browser_devices_update_guard()",
+  "bind_connection_authority()",
+  "bound_workspace_control_event()",
+  "browser_identities_update_guard()",
+  "browser_state_artifacts_update_guard()",
+  "browser_state_uploads_update_guard()",
+  "capture_accepted_turn_connection_authorities()",
+  "capture_host_export_root_session()",
+  "capture_scheduled_turn_connection_authorities()",
+  "clear_command_containment_reason()",
+  "clear_context_compaction_pending_attempt()",
+  "clear_context_compaction_pending_turn()",
+  "clear_deadline_forced_admissions()",
+  "clear_subscription_settings_locked_overrides()",
+  "clear_unobservable_command_drain()",
+  "clear_untracked_writer_since()",
+  "codex_cooldown_revision_guard()",
+  "enforce_automatic_session_title_policy_v1()",
+  "enforce_model_connection_access_update()",
+  "enforce_organization_codex_runtime_update()",
+  "enforce_rig_platform_base_only_v1()",
+  "enforce_sandbox_checkpoint_artifact_immutability()",
+  "enforce_sandbox_recovery_protocol_v2()",
+  "enforce_session_inference_claim()",
+  "enqueue_host_session_event_export()",
+  "enqueue_host_usage_event_export()",
+  "enqueue_native_push_for_session_event_v1()",
+  "enqueue_organization_webhook_deliveries_v1()",
+  "enqueue_session_archive_object_deletion()",
+  "enqueue_workspace_webhook_deliveries_v1()",
+  "fence_inbox_execution_context()",
+  "fence_legacy_lossless_content_update()",
+  "fence_new_session_draft_project_provenance_v1()",
+  "fence_session_execution_context()",
+  "fence_slack_bot_post_claim_mode()",
+  "grant_verified_signup_trial_credit()",
+  "guard_activated_tenancy_writer()",
+  "guard_connect_attempt_origin()",
+  "guard_editable_artifact_mutable_state()",
+  "guard_editable_artifact_transaction_child_insert()",
+  "guard_editable_artifact_update()",
+  "guard_external_identity_link_lifecycle()",
+  "guard_external_link_work_snapshot()",
+  "guard_host_mcp_binding_update()",
+  "guard_host_mcp_child_turn_authority()",
+  "guard_host_mcp_delegation()",
+  "guard_host_mcp_inherited_turn_authority()",
+  "guard_host_mcp_resolver_write()",
+  "guard_host_mcp_scheduled_turn_authority()",
+  "guard_host_mcp_task_authority()",
+  "guard_host_mcp_turn_authority()",
+  "guard_memory_slack_publication_identity()",
+  "guard_pending_tool_event_output_delete()",
+  "guard_scheduled_admission_diagnostic()",
+  "guard_scheduled_admission_refusal()",
+  "guard_scheduled_run_owner()",
+  "guard_scheduled_task_owner()",
+  "guard_subscription_binding_provider()",
+  "guard_subscription_connection_reference()",
+  "guard_subscription_connection_scope()",
+  "guard_subscription_designation_disconnect()",
+  "guard_subscription_disconnect_admission()",
+  "guard_subscription_disconnect_history()",
+  "guard_subscription_operation_lease_reference()",
+  "guard_subscription_provider_connection_kind()",
+  "guard_subscription_provider_registry()",
+  "guard_subscription_request_history()",
+  "guard_subscription_settings_identity()",
+  "guard_subscription_settings_locked_overrides()",
+  "guard_subscription_turn_session_reference()",
+  "guard_unresolved_provider_create()",
+  "guard_workspace_session_activity_revision()",
+  "immutable_memory_lifecycle_event()",
+  "initialize_workspace_session_activity_revision()",
+  "invalidate_stale_verified_install()",
+  "knowledge_memory_relationship_guard()",
+  "knowledge_memory_row_guard()",
+  "lock_nested_agent_workspace_policy_update()",
+  "mark_session_activity_pending()",
+  "normalize_api_key_credential_kind()",
+  "normalize_legacy_member_connection_read_0516()",
+  "organization_membership_history_immutable()",
+  "preserve_credit_grant_scope()",
+  "prevent_connection_account_intent_mutation()",
+  "prevent_connector_action_request_identity_mutation()",
+  "prevent_personal_connection_authority_mutation()",
+  "prevent_scheduled_task_creator_mutation()",
+  "prevent_session_creator_mutation()",
+  "prevent_session_turn_initiator_mutation()",
+  "prevent_workspace_control_revision_rollback()",
+  "project_context_compaction_event()",
+  "project_inbox_for_session_event_v1()",
+  "queue_detached_retained_screenshot()",
+  "reclaim_finished_subscription_runtime_capabilities()",
+  "refresh_concurrent_capture_takeover()",
+  "reject_document_migration_receipt_mutation()",
+  "reject_editable_artifact_history_mutation()",
+  "reject_memory_slack_immutable_mutation()",
+  "reject_session_turn_prompt_routing_mutation()",
+  "reject_session_turn_surface_mutation()",
+  "reject_skill_config_receipt_mutation()",
+  "reject_unfinalized_session_activity()",
+  "require_session_tenancy_fence()",
+  "reset_subscription_binding_cache_clock()",
+  "session_create_idempotency_guard_insert()",
+  "session_depth_policy_defaults()",
+  "session_depth_snapshot_immutable()",
+  "session_spawn_denials_append_only()",
+  "settle_background_command_from_retained_process()",
+  "stamp_document_index_completion()",
+  "stamp_sandbox_drain_teardown_fence()",
+  "stamp_sandbox_lease_holders_changed()",
+  "stamp_session_workflow_control_revision()",
+  "supervised_command_blocker_guard()",
+  "supervised_command_capture_guard()",
+  "supervised_command_guard()",
+  "supervised_provider_loss_commit_guard()",
+  "sync_external_membership_lifecycle()",
+  "sync_slack_action_handle_tenancy()",
+  "sync_slack_installation_binding()",
+  "validate_editable_artifact_projection()",
+  "validate_editable_artifact_transaction_commit()",
+  "validate_editable_artifact_version_projection()",
+  "validate_sandbox_pty_process_v2()",
+  "validate_sandbox_retained_process_v2()",
+  "validate_session_parent_turn()",
+  "validate_usage_event_execution_context()",
+  "validate_user_resource_grant_action()",
+];
+
 const MODEL_FACT_CAPABILITY_ROUTINES = [
   [
     "insights_scoped_usage_rows(uuid, uuid, timestamp with time zone, timestamp with time zone, text, uuid[], boolean)",
@@ -671,6 +862,9 @@ const OWNER_INTERNAL_PRIVATE_ROUTINES = new Set<string>([
   // trigger that calls sync_scheduled_task_blocker_inbox_notice_v1 once the
   // runtime may). Triggers fire without the writing role holding EXECUTE.
   "scheduled_task_blocker_inbox_notice()",
+  // Migration 1957: the inbox live hint trigger (an invoker trigger that only
+  // calls pg_notify). Triggers fire without the writing role holding EXECUTE.
+  "inbox_items_live_hint_v1()",
   "sync_usage_maintenance_due()",
   "arm_usage_allowances_for_membership()",
   ...MAINTENANCE_PROBE_OWNER_ROUTINES,
@@ -679,6 +873,9 @@ const OWNER_INTERNAL_PRIVATE_ROUTINES = new Set<string>([
   "plan_period_usage(plan_credit_periods, timestamp with time zone)",
   "plan_general_balance(uuid)",
   "expire_refunded_plan_credit()",
+  // Migration 1968: only the activity revision trigger calls it, as the owner.
+  // Older readiness still requires the runtime grant; a later release revokes it.
+  "ensure_workspace_session_activity_revision(text, uuid, uuid)",
   "enforce_organization_plan_seats()",
   // Migration 0598's Claude pool activation receipt. Readiness no longer
   // requires it (the retirement migration 0751 dropped the pool routines);
@@ -3613,12 +3810,19 @@ const DEFERRED_PRIVATE_ROUTINE_NAMES = new Set<string>(DEFERRED_RUNTIME_PRIVATE_
 
 /**
  * Whether this binary requires runtime EXECUTE on a private routine: every
- * declared one except owner-internal, retired and deferred routines. A retired
- * routine still present is reported once, as retired (it is never granted
- * again, so its missing EXECUTE is not a second finding).
+ * declared one except owner-internal, retired and deferred routines, and
+ * trigger functions. A trigger fires its function whatever the writing role
+ * holds; EXECUTE would only let the runtime role attach it to a table of its
+ * own (1968 revokes it). A retired routine still present is reported once, as
+ * retired (it is never granted again, so its missing EXECUTE is not a second
+ * finding).
  */
-function runtimeRequiresPrivateRoutineExecute(name: string): boolean {
+function runtimeRequiresPrivateRoutineExecute({
+  name,
+  triggerCallable,
+}: Pick<RuntimeRoutinePosture, "name" | "triggerCallable">): boolean {
   return (
+    triggerCallable !== true &&
     DECLARED_PRIVATE_ROUTINES.has(name) &&
     !OWNER_INTERNAL_PRIVATE_ROUTINES.has(name) &&
     !RETIRED_PRIVATE_ROUTINES.has(name) &&
@@ -5863,7 +6067,9 @@ export function evaluateRuntimeDatabasePosture(
           `automatic session title policy trigger ${routine.name} owner ${routine.owner} does not match table owner ${automaticTitleFanoutOutbox.owner}`,
         );
       }
-      if (!routine.execute) {
+      // A trigger fires whatever the writing role holds (1968); older
+      // readiness alone needs the grant.
+      if (!routine.execute && routine.triggerCallable !== true) {
         violations.push(
           `runtime role lacks rolling-compatible automatic session title policy trigger ${routine.name}`,
         );
@@ -7298,7 +7504,7 @@ export function evaluateRuntimeDatabasePosture(
       const [, tableName, definer] = integrationContract;
       if (
         routine.publicExecute ||
-        !routine.execute ||
+        (!routine.execute && routine.triggerCallable !== true) ||
         routine.securityDefiner !== definer ||
         routine.owner !== tableByName.get(tableName)?.owner ||
         !routine.configuration?.some((value) => integrationSearchPaths.includes(value))
@@ -7389,7 +7595,7 @@ export function evaluateRuntimeDatabasePosture(
         `runtime or PUBLIC has forbidden EXECUTE on Skill cascade guard ${routine.name}`,
       );
     }
-    if (!routine.execute && runtimeRequiresPrivateRoutineExecute(routine.name)) {
+    if (!routine.execute && runtimeRequiresPrivateRoutineExecute(routine)) {
       violations.push(`runtime role lacks EXECUTE on private routine ${routine.name}`);
     }
   }
@@ -7530,7 +7736,7 @@ function withRequiredRuntimeExecuteGranted(
   const granted = {
     ...posture,
     privateRoutines: posture.privateRoutines.map((routine) =>
-      grant(routine, runtimeRequiresPrivateRoutineExecute(routine.name)),
+      grant(routine, runtimeRequiresPrivateRoutineExecute(routine)),
     ),
     targetRoutines: posture.targetRoutines.map((routine) =>
       grant(routine, targetCapabilities.has(routine.name)),

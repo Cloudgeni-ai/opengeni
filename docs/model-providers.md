@@ -314,8 +314,9 @@ With Helm, the JSON and the two model settings go under `config`, and
   example). `Authorization` cannot be set there.
 - A stalled response stream fails the model call after
   `OPENGENI_MODEL_STREAM_IDLE_TIMEOUT_MS` without a byte (default five
-  minutes) or `OPENGENI_MODEL_STREAM_PROGRESS_TIMEOUT_MS` with only keepalives
-  (default ten). `streamIdleTimeoutMs` and `streamProgressTimeoutMs` on the
+  minutes) or `OPENGENI_MODEL_STREAM_PROGRESS_TIMEOUT_MS` without model output,
+  such as only keepalives or status events (default ten). `streamIdleTimeoutMs`
+  and `streamProgressTimeoutMs` on the
   provider override them for that provider.
 - The model SDK retries a connection failure, `408`, `409`, `429` or `5xx`
   up to `OPENGENI_OPENAI_MAX_RETRIES` times (default 5). Lower it if the
@@ -538,6 +539,93 @@ Responses, gets the plain call. Error bodies these endpoints send as a JSON arra
 (`[{"error": {...}}]`) are read for the provider's message and status, so a
 failed turn names the provider's reason.
 
+##### Google Vertex AI
+
+Vertex AI is connected as a compatible endpoint, for a workspace or for the
+organization, from **Connect provider → Google Vertex AI**. Usage is billed
+to the Google Cloud project, so it draws on that project's credits and
+commitments (a Gemini API key from AI Studio is a separate product with its
+own billing). The step asks for a service account key file, the project ID
+(read from the key file), the region (`global` by default) and the first
+model ID, and saves an ordinary compatible endpoint:
+
+- **Base URL**: `vertexAiBaseUrl` builds
+  `https://aiplatform.googleapis.com/v1/projects/<project>/locations/global/endpoints/openapi`,
+  or `https://<region>-aiplatform.googleapis.com/v1/projects/<project>/locations/<region>/endpoints/openapi`
+  for a region, or `aiplatform.<us|eu>.rep.googleapis.com` for the `us` and
+  `eu` multi-regions. The API format is Chat Completions. Current Gemini
+  models are served from `global`, `us` and `eu`; a single region answers 404
+  for a model Google does not offer there.
+- **Key**: the whole JSON key file of a Google service account
+  (`"type": "service_account"`), stored encrypted like any endpoint key and
+  never returned. The service account needs the **Vertex AI User** role
+  (`roles/aiplatform.user`) on the project, and the Vertex AI API must be
+  enabled there.
+- **Model ID**: as Vertex AI names it, with its publisher, such as
+  `google/gemini-3.8-flash`. Vertex AI refuses a bare ID, so the console adds
+  `google/` to one.
+
+The base URL alone decides how the endpoint signs in: there is no separate
+provider kind, connection kind or stored flag. `vertexAiEndpointOf` in
+`packages/contracts/src/direct-model-provider.ts` recognizes exactly the
+addresses above (HTTPS, no port, a host that serves the location in the
+path); anything else on a Google `aiplatform` host is refused when saved.
+
+The key file is never sent to Vertex AI or anywhere else. Opengeni signs a
+short assertion with it, exchanges that at `https://oauth2.googleapis.com/token`
+(a fixed address: the key file's own `token_uri` is ignored) for an access
+token with the `cloud-platform` scope, and sends only that token as the
+request's bearer. Tokens last an hour, are cached per key in the process and
+renewed five minutes before they expire; a 401 from Vertex AI discards the
+token so the next request signs in again. A key Google refuses fails the
+request as a 401 that says to reconnect; a failure to reach Google is retried
+like any transient provider error. `packages/network/src/google-service-account.ts`
+owns the exchange, `compatibleEndpointFetch` in
+`packages/runtime/src/model-provider-client.ts` signs each model request, and
+the setup check in `packages/core/src/domain/direct-model-provider.ts` signs
+in the same way before anything is saved.
+
+Two rules keep the key file from being used as a bearer
+(`compatibleModelCredentialRefusal`, enforced when a connection, endpoint or
+replacement key is saved, and again when a request is built):
+
+- a Vertex AI base URL takes only a service account key file, so it has no
+  keyless form and no **Remove key**;
+- a service account key file is accepted only for a Vertex AI base URL.
+
+Reasoning levels are not read from a model listing for Vertex AI (and the key
+is never sent to one). A Gemini model starts with `low`, `medium` and `high`,
+with `medium` as its default (`vertexAiGeminiReasoning` in
+`packages/config/src/index.ts`): every Gemini model takes those three as
+`reasoning_effort`, while `minimal` and `xhigh` are refused by some, so add
+those only for a model known to take them. An administrator can change the
+levels on the endpoint's page, or remove them so that no reasoning parameter
+is sent and the model's own default thinking applies (a lite model then does
+not think at all). Another publisher's model on Vertex AI starts with no
+levels.
+
+A Gemini model (`google/gemini-…`) on a Vertex AI endpoint is a known model on
+a known host, so it differs from an arbitrary compatible server in three ways:
+it accepts images, its prompt caching is recorded as `implicit` (Vertex AI
+caches a repeated prompt prefix by itself; Opengeni adds no markers and reads
+cached input tokens from `usage.prompt_tokens_details.cached_tokens`), and
+`privacy_facts` describes it with the reviewed Google Vertex (Gemini) row
+instead of `unknown`. Implicit caching is best effort on Google's side: a
+repeated prefix is usually read from the cache, but a request can report no
+cached tokens. Other publishers' models on Vertex AI keep the conservative
+capabilities and the `unknown` row. Residency stays unknown for every Vertex
+AI model, so deployments that require EU-only inference refuse these routes.
+
+Vertex AI counts thinking tokens outside `completion_tokens` (OpenAI counts
+them inside) and adds them to `total_tokens`. `chatOutputTokensWithReasoning`
+in `packages/runtime/src/usage-telemetry.ts` adds them to the output count for
+any Chat Completions server whose own total shows that form, in agent turns
+and in direct model calls alike, so output usage includes thinking.
+
+Not supported yet: signing in without a key file (workload identity, or the
+service account of the machine Opengeni runs on), for Google organizations
+that forbid service account keys.
+
 #### Organization OpenAI and Azure OpenAI
 
 Organization owners/admins can connect **OpenAI** and **Azure OpenAI once for
@@ -670,9 +758,32 @@ administrator sets its price with the price button on its row or
 with `{ expectedVersion, listPrice }`. Each model reports its `listPrice` and
 `listPriceKnown`.
 
-A base model's rate is the model's catalogue list rate. Azure's regional and
-data-zone deployments can cost more than that, so their estimate can be low;
-enter the deployment's own rate when that matters.
+A base model's rate is the model's catalogue list rate, which is Azure's
+Global Standard rate. An Azure deployment priced from a base model can also
+name its **deployment type** (`"azureDeployment"`: `global`, `data_zone_us`,
+`data_zone_eu` or `regional`, the Deployment type field in the price dialog),
+and is then priced at Azure's rate for that type: Data Zone Standard is +10%
+in the US data zone, and in the EU data zone +20% for the GPT-6 family (GPT-5.6
+and the embedding models: +10%), per `reviewedAzureDataZonePriceBps`,
+reviewed against the Azure Retail Prices API. A deployment that names no type
+is priced as Global Standard, the type Azure creates by default. Azure
+publishes no Regional Standard rate for these models, so a base-model price
+can't name `regional` (or a data zone without a reviewed rate); enter the
+deployment's own rate instead. Only Azure OpenAI models accept a deployment
+type.
+
+The same rule prices Azure usage everywhere else. A built-in model on an
+Azure OpenAI route, or a registry Azure model priced from a catalogue model,
+takes its deployment type from its residency declaration
+(`OPENGENI_BUILTIN_MODEL_RESIDENCY_JSON` or the provider's `residency`, see
+[EU-only inference](eu-only-inference.md)); with none it is priced as Global
+Standard. Credit debits, usage events, list-cost estimates, task limits,
+allowances and title pricing all use this served price. A route declared
+`azure_regional`, or a data zone without a reviewed rate, has no catalogue
+price: a credit-charging model there needs an explicit
+`OPENGENI_MODEL_PRICING_JSON` rate, and startup says so. Explicit operator
+and administrator rates are the deployment's own price and are never scaled.
+Usage already recorded keeps the cost it was recorded with.
 
 A workspace's own model key works the same way: a new OpenAI or Azure OpenAI
 key takes the base model the provider reports when it is connected (an
@@ -733,6 +844,8 @@ credential.
 
 Canonical: `packages/contracts/src/direct-model-provider.ts`,
 `packages/core/src/domain/direct-model-provider.ts` for the setup check,
+`apps/web/src/components/models/vertex-ai-connect.tsx` for the
+[Google Vertex AI](#google-vertex-ai) step,
 `withDirectModelProviders` in `packages/config/src/index.ts`,
 `loadDirectModelProviderConnection` in `packages/db/src/index.ts`, and the direct
 provider form in `apps/web/src/components/direct-model-provider-connection.tsx`

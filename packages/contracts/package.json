@@ -1,6 +1,6 @@
 {
   "name": "@opengeni/contracts",
-  "version": "6.47.0",
+  "version": "6.48.0",
   "description": "Shared zod schemas and wire-contract types for the Opengeni API.",
   "license": "Apache-2.0",
   "repository": {
@@ -49,6 +49,10 @@
     "./billing-credit-notifications": {
       "types": "./src/billing-credit-notifications.ts",
       "default": "./src/billing-credit-notifications.ts"
+    },
+    "./inbox-attention": {
+      "types": "./src/inbox-attention.ts",
+      "default": "./src/inbox-attention.ts"
     },
     "./billing-credit-spend": {
       "types": "./src/billing-credit-spend.ts",
@@ -465,6 +469,30 @@
     "./capability-connect-inputs": {
       "types": "./src/capability-connect-inputs.ts",
       "default": "./src/capability-connect-inputs.ts"
+    },
+    "./account-deletion": {
+      "types": "./src/account-deletion.ts",
+      "default": "./src/account-deletion.ts"
+    },
+    "./ai-processing-consent": {
+      "types": "./src/ai-processing-consent.ts",
+      "default": "./src/ai-processing-consent.ts"
+    },
+    "./desktop-app": {
+      "types": "./src/desktop-app.ts",
+      "default": "./src/desktop-app.ts"
+    },
+    "./integration-capability-id": {
+      "types": "./src/integration-capability-id.ts",
+      "default": "./src/integration-capability-id.ts"
+    },
+    "./recordings": {
+      "types": "./src/recordings.ts",
+      "default": "./src/recordings.ts"
+    },
+    "./repository-paths": {
+      "types": "./src/repository-paths.ts",
+      "default": "./src/repository-paths.ts"
     }
   },
   "publishConfig": {

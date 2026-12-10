@@ -6,13 +6,21 @@
  */
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Link } from "@tanstack/react-router";
-import { LayoutTemplateIcon, LockIcon, PlusIcon, RadioTowerIcon, ZapIcon } from "lucide-react";
+import {
+  LayoutTemplateIcon,
+  LockIcon,
+  PlusIcon,
+  RadioTowerIcon,
+  SparklesIcon,
+  ZapIcon,
+} from "lucide-react";
 
 import { eventStatusReasonText, type AutomationTemplate } from "@opengeni/react/automations";
 import { t } from "@opengeni/react/app/lib/console-text";
 import type { EventSource } from "@opengeni/sdk";
 
 import { Button } from "@opengeni/react/ui/button";
+import { DropdownMenuItem } from "@opengeni/react/ui/dropdown-menu";
 import {
   EmptyState,
   EmptyStateTemplate,
@@ -22,11 +30,13 @@ import { ErrorMessage } from "@opengeni/react/ui/error-message";
 import { ListRow, ListRowSkeleton, RowList, type RowListColumn } from "@opengeni/react/ui/list-row";
 import { MetaChip } from "@opengeni/react/ui/meta-chip";
 import { Notice } from "@opengeni/react/ui/notice";
+import { MoreMenu } from "@opengeni/react/ui/page-actions";
 import { PageHeader } from "@opengeni/react/ui/page-header";
 import { StatusBadge } from "@opengeni/react/ui/status-badge";
 import { Switch } from "@opengeni/react/ui/switch";
 import { markScheduledTaskAttentionSeen } from "@/components/rail/use-scheduled-task-attention";
 import { useAppContext } from "@opengeni/react/app/app-context";
+import { isPersonalWorkspace } from "@opengeni/react/app/lib/managed-self-context";
 import { hasWorkspacePermission } from "@opengeni/react/app/lib/permissions";
 import { useSimplifiedInterface } from "@opengeni/react/app/lib/simplified-interface";
 import { listViewState } from "@/lib/load-state";
@@ -45,6 +55,7 @@ import {
   listensForEvents,
   nextRunOf,
   ownsSchedule,
+  runsAsWorkspace,
   scheduleTemplates,
   sortSchedulesForList,
   templateCadenceLabel,
@@ -141,7 +152,7 @@ function useNarrow(): boolean {
 const COLUMNS: RowListColumn[] = [
   { id: "next", label: "Next run", width: 128 },
   { id: "last", label: "Last run", width: 156 },
-  { id: "owner", label: "Owner", width: 112 },
+  { id: "owner", label: "Runs as", width: 112 },
 ];
 
 export function SchedulesListPage({
@@ -152,12 +163,16 @@ export function SchedulesListPage({
   /** Show only the automations that post into this chat (from the chat header). */
   targetSessionId?: string;
 }) {
-  const { client, accessContext } = useAppContext();
+  const { client, accessContext, workspaces, managedSelfContext } = useAppContext();
+  // In a personal workspace everything is only yours: no chip needs to say so.
+  const currentWorkspace = workspaces?.find((row) => row.id === workspaceId) ?? null;
+  const personal =
+    currentWorkspace !== null && isPersonalWorkspace(currentWorkspace, managedSelfContext);
   const access = useScheduleAccess(workspaceId);
   const isAdmin = hasWorkspacePermission(accessContext, workspaceId, "workspace:admin");
   const go = useScheduleNavigation(workspaceId);
   const eventTriggers = useEventTriggersEnabled();
-  const { simplified } = useSimplifiedInterface();
+  const { simplified, productName } = useSimplifiedInterface();
   // Source names for the rows' "When" words; rows read without them meanwhile.
   const { sources } = useEventSources(workspaceId, eventTriggers);
   const [list, setList] = useState<ScheduleListSnapshot>(EMPTY_LIST);
@@ -339,7 +354,10 @@ export function SchedulesListPage({
     }
     setHeldOrder(null);
   };
-  const shared = sorted.some((task) => !ownsSchedule(task, access.viewerSubjectId));
+  // Someone else's, or nobody's: either way the list says who it runs as.
+  const shared = sorted.some(
+    (task) => runsAsWorkspace(task) || !ownsSchedule(task, access.viewerSubjectId),
+  );
   const narrow = useNarrow();
   const columns = narrow
     ? []
@@ -364,44 +382,41 @@ export function SchedulesListPage({
         actions={
           canCreate || eventTriggers ? (
             <>
-              {canCreate && !targetSessionId ? (
+              {/* Only once the list has loaded and holds something: an empty
+                  list's empty state holds the create action instead. */}
+              {canCreate && viewState !== "loading" && !empty ? (
                 <Button
                   type="button"
-                  variant="outline"
-                  onClick={go.templates}
+                  onClick={() =>
+                    go.create(targetSessionId ? { sourceSessionId: targetSessionId } : undefined)
+                  }
                   className="pointer-coarse:h-11"
                 >
-                  <LayoutTemplateIcon aria-hidden="true" />
-                  Templates
+                  <PlusIcon aria-hidden="true" />
+                  New automation
                 </Button>
               ) : null}
-              {eventTriggers && !targetSessionId ? (
-                <Button
-                  type="button"
-                  variant="outline"
-                  onClick={go.sources}
-                  className="pointer-coarse:h-11"
-                >
-                  <RadioTowerIcon aria-hidden="true" />
-                  Event sources
-                </Button>
-              ) : null}
-              {canCreate && !empty && viewState !== "loading" ? (
-                <>
-                  {canAsk && !targetSessionId ? (
-                    <CreateWithOpenGeniButton onClick={ask.open} />
+              {!targetSessionId && (canCreate || eventTriggers) ? (
+                <MoreMenu label="More automation actions" size="md">
+                  {canCreate && canAsk && !empty ? (
+                    <DropdownMenuItem onSelect={ask.open}>
+                      <SparklesIcon />
+                      Create with {productName}
+                    </DropdownMenuItem>
                   ) : null}
-                  <Button
-                    type="button"
-                    onClick={() =>
-                      go.create(targetSessionId ? { sourceSessionId: targetSessionId } : undefined)
-                    }
-                    className="pointer-coarse:h-11"
-                  >
-                    <PlusIcon aria-hidden="true" />
-                    New automation
-                  </Button>
-                </>
+                  {canCreate ? (
+                    <DropdownMenuItem onSelect={go.templates}>
+                      <LayoutTemplateIcon />
+                      Templates
+                    </DropdownMenuItem>
+                  ) : null}
+                  {eventTriggers ? (
+                    <DropdownMenuItem onSelect={go.sources}>
+                      <RadioTowerIcon />
+                      Event sources
+                    </DropdownMenuItem>
+                  ) : null}
+                </MoreMenu>
               ) : null}
             </>
           ) : undefined
@@ -493,7 +508,7 @@ export function SchedulesListPage({
                     // Titles stay in fg; a paused automation says so in its switch and Next run.
                     title={task.name}
                     titleAddon={
-                      task.visibility === "private" ? (
+                      task.visibility === "private" && !personal ? (
                         <MetaChip icon={<LockIcon />}>Only me</MetaChip>
                       ) : undefined
                     }
@@ -519,7 +534,7 @@ export function SchedulesListPage({
                     cells={{
                       next: <NextRunValue task={task} now={clock} />,
                       last: <LastRunValue state={lastRunState(list.lastRuns, task.id)} />,
-                      ...(shared && !perms.own
+                      ...(shared && (!perms.own || runsAsWorkspace(task))
                         ? {
                             owner: (
                               <OwnerValue task={task} viewerSubjectId={access.viewerSubjectId} />

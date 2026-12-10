@@ -2465,6 +2465,12 @@ export async function createRecordingTranscriptVersion(
       throw new RecordingConflictError("This recording is still capturing", "still_capturing");
     }
     if (await recordingWasImported(tx, recording)) throw importedRecordingNoAudioError();
+    if (recording.errorCode === RECORDING_NO_AUDIO_RECEIVED) {
+      throw new RecordingConflictError(
+        "No audio from this meeting reached the server, so there is nothing to transcribe",
+        RECORDING_NO_AUDIO_RECEIVED,
+      );
+    }
     if (recording.audioDeletedAt) {
       throw new RecordingConflictError(
         "The audio was deleted under this workspace's retention, so it can't be transcribed again",
@@ -4884,8 +4890,13 @@ export async function listStalledRecordingWork(
 }
 
 export type DueRecordingRetention = {
-  /** audio: delete the audio, keep the transcript. recording: delete the meeting. */
-  kind: "audio" | "recording";
+  /**
+   * audio: delete the audio, keep the transcript. recording: delete the
+   * meeting (or a dictation whose device never came back).
+   * abandoned_capture: a meeting no device has sent audio for in seven days;
+   * end it with the audio that arrived ({@link endAbandonedRecordingCapture}).
+   */
+  kind: "audio" | "recording" | "abandoned_capture";
   accountId: string;
   workspaceId: string;
   recordingId: string;
@@ -4893,15 +4904,16 @@ export type DueRecordingRetention = {
 };
 
 /**
- * Meetings whose workspace retention has passed, across every workspace.
- * Identity only; the caller acts on each as its owner.
+ * Meetings whose workspace retention has passed, and captures no device has
+ * sent audio for in seven days, across every workspace. Identity only; the
+ * caller acts on each as its owner.
  */
 export async function listDueRecordingRetention(
   db: Database,
   limit = 50,
 ): Promise<DueRecordingRetention[]> {
   const rows = await rawRows<{
-    kind: "audio" | "recording";
+    kind: "audio" | "recording" | "abandoned_capture";
     account_id: string;
     workspace_id: string;
     recording_id: string;
@@ -4914,6 +4926,146 @@ export async function listDueRecordingRetention(
     recordingId: row.recording_id,
     ownerSubjectId: row.owner_subject_id,
   }));
+}
+
+/** How long a capture may go without new audio before its device is no longer expected back. */
+export const RECORDING_ABANDONED_CAPTURE_MILLISECONDS = 7 * 24 * 60 * 60 * 1_000;
+
+/** An abandoned meeting that kept some of its audio: its owner can transcribe it. */
+export const RECORDING_CAPTURE_INTERRUPTED = "capture_interrupted";
+/** An abandoned meeting none of whose audio reached the server. */
+export const RECORDING_NO_AUDIO_RECEIVED = "no_audio_received";
+
+/**
+ * End a meeting whose recording device never came back: still capturing, and
+ * no audio for {@link RECORDING_ABANDONED_CAPTURE_MILLISECONDS}. Each track
+ * keeps its uploaded pieces from the first up to the first one missing; the
+ * rest (never uploaded, or after a gap) are dropped. The meeting becomes
+ * `failed` with `capture_interrupted`, or `no_audio_received` when nothing
+ * arrived, and has no transcript until its owner asks for one. Returns the
+ * dropped pieces' object keys to delete, or null when there is nothing to do
+ * (it is no longer capturing, or audio arrived since it was listed).
+ */
+export async function endAbandonedRecordingCapture(
+  db: Database,
+  input: RecordingActor & { recordingId: string; now?: Date },
+): Promise<{ objectKeys: string[]; errorCode: string } | null> {
+  return await withWorkspaceSubjectRls(db, input.workspaceId, input.subjectId, async (tx) => {
+    const recording = await lockRecording(tx, input.workspaceId, input.recordingId);
+    if (recording.purpose !== "meeting" || recording.state !== "capturing") return null;
+    const quietSince = new Date(
+      (input.now ?? new Date()).getTime() - RECORDING_ABANDONED_CAPTURE_MILLISECONDS,
+    );
+    const chunks = await tx
+      .select({
+        trackNumber: schema.recordingChunks.trackNumber,
+        chunkNumber: schema.recordingChunks.chunkNumber,
+        state: schema.recordingChunks.state,
+        byteLength: schema.recordingChunks.byteLength,
+        startMilliseconds: schema.recordingChunks.startMilliseconds,
+        durationMilliseconds: schema.recordingChunks.durationMilliseconds,
+        objectKey: schema.recordingChunks.objectKey,
+        createdAt: schema.recordingChunks.createdAt,
+        uploadedAt: schema.recordingChunks.uploadedAt,
+      })
+      .from(schema.recordingChunks)
+      .where(
+        and(
+          eq(schema.recordingChunks.workspaceId, input.workspaceId),
+          eq(schema.recordingChunks.recordingId, input.recordingId),
+        ),
+      );
+    const lastActivity = Math.max(
+      recording.startedAt.getTime(),
+      recording.updatedAt.getTime(),
+      ...chunks.map((chunk) =>
+        Math.max(chunk.createdAt.getTime(), chunk.uploadedAt?.getTime() ?? 0),
+      ),
+    );
+    if (lastActivity >= quietSince.getTime()) return null;
+    const tracks = await tx
+      .select({ trackNumber: schema.recordingTracks.trackNumber })
+      .from(schema.recordingTracks)
+      .where(
+        and(
+          eq(schema.recordingTracks.workspaceId, input.workspaceId),
+          eq(schema.recordingTracks.recordingId, input.recordingId),
+        ),
+      );
+    const dropped: typeof chunks = [];
+    let recordingDuration = 0;
+    let kept = 0;
+    for (const track of tracks) {
+      const own = chunks
+        .filter((chunk) => chunk.trackNumber === track.trackNumber)
+        .sort((a, b) => a.chunkNumber - b.chunkNumber);
+      let count = 0;
+      while (own[count]?.chunkNumber === count && own[count]!.state === "uploaded") count += 1;
+      const keep = own.slice(0, count);
+      dropped.push(...own.slice(count));
+      const duration = keep.reduce(
+        (max, chunk) => Math.max(max, chunk.startMilliseconds + chunk.durationMilliseconds),
+        0,
+      );
+      recordingDuration = Math.max(recordingDuration, duration);
+      kept += count;
+      await tx
+        .update(schema.recordingTracks)
+        .set({
+          chunkCount: count,
+          totalBytes: keep.reduce((sum, chunk) => sum + chunk.byteLength, 0),
+          durationMilliseconds: duration,
+        })
+        .where(
+          and(
+            eq(schema.recordingTracks.workspaceId, input.workspaceId),
+            eq(schema.recordingTracks.recordingId, input.recordingId),
+            eq(schema.recordingTracks.trackNumber, track.trackNumber),
+          ),
+        );
+    }
+    for (const chunk of dropped) {
+      await tx
+        .delete(schema.recordingChunks)
+        .where(
+          and(
+            eq(schema.recordingChunks.workspaceId, input.workspaceId),
+            eq(schema.recordingChunks.recordingId, input.recordingId),
+            eq(schema.recordingChunks.trackNumber, chunk.trackNumber),
+            eq(schema.recordingChunks.chunkNumber, chunk.chunkNumber),
+          ),
+        );
+    }
+    await saveUnrecordedStretches(tx, input.workspaceId, input.recordingId);
+    const errorCode = kept > 0 ? RECORDING_CAPTURE_INTERRUPTED : RECORDING_NO_AUDIO_RECEIVED;
+    const [ended] = await tx
+      .update(schema.recordings)
+      .set({
+        state: "failed",
+        captureEndedAt: new Date(recording.startedAt.getTime() + recordingDuration),
+        durationMilliseconds: recordingDuration,
+        errorCode,
+        errorMessage:
+          kept > 0
+            ? "The device recording this meeting stopped sending audio, and the rest never arrived"
+            : "No audio from this meeting reached the server",
+        updatedAt: sql`clock_timestamp()`,
+      })
+      .where(
+        and(
+          eq(schema.recordings.workspaceId, input.workspaceId),
+          eq(schema.recordings.id, input.recordingId),
+        ),
+      )
+      .returning();
+    await insertEvent(tx, ended!, "recording.finished", {
+      durationMilliseconds: recordingDuration,
+      versionId: null,
+      interrupted: true,
+      errorCode,
+    });
+    return { objectKeys: dropped.map((chunk) => chunk.objectKey), errorCode };
+  });
 }
 
 /**

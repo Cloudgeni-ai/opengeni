@@ -5,7 +5,6 @@ import { sql } from "drizzle-orm";
 import {
   createDb,
   createSession,
-  enqueueSessionTurn,
   ensureManagedAccessForUser,
   getOrganizationPrivateSessionSettings,
   readSubscriptionEffectiveSettings,
@@ -16,6 +15,7 @@ import {
   withSessionRlsActorContext,
   type DbClient,
 } from "../src";
+import { enqueueSessionTurnForTest } from "../src/session-turn-fixtures";
 import { rawRows } from "../src/database";
 
 setDefaultTimeout(180_000);
@@ -498,7 +498,7 @@ describe("shared subscription core M2 PostgreSQL contracts", () => {
         }),
       );
       const turn = await withSessionRlsActorContext({ subjectId: fixture.subjectId }, () =>
-        enqueueSessionTurn(client!.db, {
+        enqueueSessionTurnForTest(client!.db, {
           accountId: fixture.accountId,
           workspaceId: fixture.workspaceId,
           sessionId: session.id,
@@ -619,7 +619,7 @@ describe("shared subscription core M2 PostgreSQL contracts", () => {
         }),
       );
       const turn = await withSessionRlsActorContext({ subjectId: fixture.subjectId }, () =>
-        enqueueSessionTurn(client!.db, {
+        enqueueSessionTurnForTest(client!.db, {
           accountId: fixture.accountId,
           workspaceId,
           sessionId: session.id,
@@ -733,7 +733,7 @@ describe("shared subscription core M2 PostgreSQL contracts", () => {
       const authorizedTurn = await withSessionRlsActorContext(
         { subjectId: fixture.subjectId },
         () =>
-          enqueueSessionTurn(client!.db, {
+          enqueueSessionTurnForTest(client!.db, {
             accountId: fixture.accountId,
             workspaceId,
             sessionId: session.id,
@@ -1023,7 +1023,7 @@ describe("shared subscription core M2 PostgreSQL contracts", () => {
         operationKey: `subscription-core-private-${session.id}`,
       });
       const turn = await withSessionRlsActorContext({ subjectId: fixture.subjectId }, () =>
-        enqueueSessionTurn(client!.db, {
+        enqueueSessionTurnForTest(client!.db, {
           accountId: fixture.accountId,
           workspaceId,
           sessionId: session.id,
@@ -1150,7 +1150,7 @@ describe("shared subscription core M2 PostgreSQL contracts", () => {
         }),
       );
       const otherTurn = await withSessionRlsActorContext({ subjectId: fixture.subjectId }, () =>
-        enqueueSessionTurn(client!.db, {
+        enqueueSessionTurnForTest(client!.db, {
           accountId: fixture.accountId,
           workspaceId,
           sessionId: otherSession.id,
@@ -1185,7 +1185,7 @@ describe("shared subscription core M2 PostgreSQL contracts", () => {
       const serviceTurn = await withSessionRlsActorContext(
         { subjectId: "service:subscription-core", initiatingHumanSubjectId: fixture.subjectId },
         () =>
-          enqueueSessionTurn(client!.db, {
+          enqueueSessionTurnForTest(client!.db, {
             accountId: fixture.accountId,
             workspaceId,
             sessionId: session.id,

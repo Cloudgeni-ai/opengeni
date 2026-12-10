@@ -12686,7 +12686,16 @@ export class PrefixedMcpServer implements MCPServer {
       // still fails the turn. For auth cases the actionable tool.auth_needed was
       // already published upstream by the connection-broker fetch before the
       // throw, so degrading here never silences it.
-      if (this.bestEffort && !options?.propagateInvocationErrors) {
+      // The caller's own cancellation (a worker shutdown handing the turn off,
+      // a Pause, an attempt fence) is not a server failure: the tool is fine,
+      // and telling the model or a Codemode program not to retry it would
+      // outlive the cancelled attempt in the turn's history. Rethrow it so the
+      // caller settles the call as cancelled or outcome-unknown.
+      if (
+        this.bestEffort &&
+        !options?.propagateInvocationErrors &&
+        options?.signal?.aborted !== true
+      ) {
         console.warn(
           "[mcp] best-effort server tool call failed; returning an unavailable result for this turn",
           mcpErrorFields(error, "mcp_tool_call_failed", this.registryId),

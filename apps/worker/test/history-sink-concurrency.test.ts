@@ -252,3 +252,35 @@ test("queued checkpoints verify the newly acknowledged prefix before writing", a
   expect(await failure).toBeInstanceOf(Error);
   expect(append).toHaveBeenCalledTimes(1);
 });
+
+test("a completed call ID rides every history write until one makes its result durable", async () => {
+  append.mockClear();
+  append.mockImplementation(async () => true);
+  const { sink, state } = fixture();
+  const completed = () =>
+    append.mock.calls.map(
+      ([, input]) => (input as { completedToolCallIds?: string[] }).completedToolCallIds,
+    );
+  // A native tool search completes before the SDK history holds its pair.
+  await sink.reconcileConversationTruth({ completedToolCallIds: ["search-1"] });
+  state.history = [
+    ...state.history,
+    { type: "tool_search_call", id: "ts_1", call_id: "search-1", arguments: {} },
+    { type: "tool_search_output", call_id: "search-1", tools: [] },
+  ];
+  // A write that is not applied keeps the ID for the next one.
+  append.mockImplementationOnce(async () => {
+    throw new Error("transient history failure");
+  });
+  await sink.reconcileConversationTruth();
+  await sink.reconcileConversationTruth();
+  state.history = [...state.history, { type: "message", role: "assistant", content: "found" }];
+  await sink.reconcileConversationTruth();
+  expect(completed()).toEqual([["search-1"], ["search-1"], ["search-1"], undefined]);
+  expect(append.mock.calls.map(([, input]) => input.items.map((row) => row.position))).toEqual([
+    [0],
+    [1, 2],
+    [1, 2],
+    [3],
+  ]);
+});

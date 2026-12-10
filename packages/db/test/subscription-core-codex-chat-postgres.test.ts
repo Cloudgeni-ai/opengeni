@@ -17,7 +17,6 @@ import {
   createDb,
   createSession,
   disconnectSubscriptionCoreCodexConnection,
-  enqueueSessionTurn,
   ensureManagedAccessForUser,
   loadSubscriptionCoreCodexCredential,
   placeSubscriptionCoreCodexTurn,
@@ -45,6 +44,7 @@ import {
   type DbClient,
   type SubscriptionCoreTurnIdentity,
 } from "../src";
+import { enqueueSessionTurnForTest } from "../src/session-turn-fixtures";
 import { rawRows } from "../src/database";
 import { subscriptionCoreCodexProvider } from "../src/subscription-core-codex-adapter";
 import { subscriptionCoreTurns } from "../src/subscription-core/turns";
@@ -233,7 +233,7 @@ async function runningTurn(
       ? { subjectId: initiator.subjectId }
       : { subjectId: "service:subscription-core", initiatingHumanSubjectId: null };
   const turn = await withSessionRlsActorContext(actor, () =>
-    enqueueSessionTurn(client!.db, {
+    enqueueSessionTurnForTest(client!.db, {
       accountId: org.accountId,
       workspaceId: input.workspaceId,
       sessionId: session.id,

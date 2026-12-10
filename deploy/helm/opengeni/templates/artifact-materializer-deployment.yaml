@@ -99,11 +99,15 @@ spec:
                   key: {{ required "artifactMaterializer.objectStorageAzureConnectionStringSecretKey is required" $materializer.objectStorageAzureConnectionStringSecretKey }}
                   optional: true
             - name: OPENGENI_OBJECT_STORAGE_AZURE_ACCOUNT_NAME
+              {{- with index .Values.config "OPENGENI_OBJECT_STORAGE_AZURE_ACCOUNT_NAME" }}
+              value: {{ . | quote }}
+              {{- else }}
               valueFrom:
                 secretKeyRef:
                   name: {{ $credentialsSecret }}
                   key: {{ required "artifactMaterializer.objectStorageAzureAccountNameSecretKey is required" $materializer.objectStorageAzureAccountNameSecretKey }}
                   optional: true
+              {{- end }}
             - name: OPENGENI_OBJECT_STORAGE_AZURE_ACCOUNT_KEY
               valueFrom:
                 secretKeyRef:
@@ -140,7 +144,7 @@ spec:
             {{- end }}
             {{- end }}
             {{- else if eq $storageBackend "azure-blob" }}
-            {{- range $name := list "OPENGENI_OBJECT_STORAGE_AZURE_ENDPOINT" }}
+            {{- range $name := list "OPENGENI_OBJECT_STORAGE_AZURE_ENDPOINT" "OPENGENI_OBJECT_STORAGE_AZURE_AUTH" }}
             {{- $value := index $.Values.config $name }}
             {{- if $value }}
             - name: {{ $name }}

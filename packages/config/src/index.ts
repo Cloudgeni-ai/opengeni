@@ -72,6 +72,7 @@ import {
 } from "@opengeni/contracts/personal-github";
 import {
   directModelConnectionSpec,
+  vertexAiEndpointOf,
   isDirectModelProviderId,
   BillingMode,
   CAPABILITY_DESCRIPTORS,
@@ -113,6 +114,8 @@ import {
   type FirstPartyMcpToolName as FirstPartyMcpToolNameType,
   type Session,
   ModelResidencyDeclaration,
+  CONNECTED_MODEL_AZURE_DEPLOYMENTS,
+  type ConnectedModelAzureDeployment,
   ModelResidencyV1,
   EU_AWS_REGIONS,
   UNKNOWN_MODEL_RESIDENCY,
@@ -2054,6 +2057,11 @@ const SettingsSchema = z.object({
   // caller that creates a box rebinds it from the organization's plan tier
   // (sandboxResourceClassForPlanTier). "standard" is the paid ceiling.
   sandboxResourceClass: z.enum(["standard", "unpaid"]).default("standard"),
+  // The size a box is created at. Not an environment setting: the caller that
+  // creates a box rebinds it from the session's request
+  // (settingsForSandboxSize). Only compute has a large shape
+  // (OPENGENI_COMPUTE_LARGE_*); elsewhere every box is standard.
+  sandboxSize: z.enum(["standard", "large"]).default("standard"),
   // Optional Modal placement for every new physical box (fresh create and
   // snapshot restore alike). Every setup step and tool call is a round trip from
   // the worker to the box, so placing boxes near the workers cuts per-command
@@ -2248,6 +2256,26 @@ const SettingsSchema = z.object({
   // length. Its host books the whole length while it runs, and a disk at rest
   // holds only what its files use. The control service accepts up to 1 TiB.
   computeDiskMib: z.coerce.number().int().min(1).max(1_048_576).optional(),
+  // The large size a session may ask for (`sandboxSize: "large"`), for heavy
+  // work such as a full typecheck or database test suites. Offered only when
+  // OPENGENI_COMPUTE_LARGE_MEMORY_MIB is set; an unset vCPU count or disk
+  // keeps its standard value, and an unset request scales the standard one by
+  // how much larger the box is (computeSandboxShape). Only sessions that ask
+  // get it, and their warm time counts as that many standard boxes
+  // (sandboxShapeWarmRateFactor).
+  computeLargeVcpus: z.coerce.number().int().min(1).max(64).optional(),
+  computeLargeMemoryMib: z.coerce.number().int().min(512).max(262_144).optional(),
+  computeLargeMemoryRequestMib: z.coerce.number().int().min(128).max(262_144).optional(),
+  computeLargeCpuRequestMillis: z.coerce.number().int().min(10).max(64_000).optional(),
+  computeLargeDiskMib: z.coerce.number().int().min(1).max(1_048_576).optional(),
+  // How many large boxes one organization may run at once; a large request
+  // past it gets the standard size. 0 gives no organization a large box.
+  computeLargeMaxPerOrganization: z.coerce.number().int().min(0).max(1_000).default(3),
+  // The longest a compute sandbox's disk grows to on demand, in MiB. A
+  // running sandbox whose agent reports less than 2 GiB free has its disk made
+  // 8 GiB longer where it runs, up to this. 0 turns growth off. New sandboxes
+  // still start with the disk above.
+  computeDiskGrowthMaxMib: z.coerce.number().int().min(0).max(1_048_576).default(32_768),
   // The agent gateway's public WebSocket URL (wss://). Compute hosts dial it,
   // and it is the exact audience of their host tokens and sandbox tickets, so
   // it must equal the URL the control service is configured with for Opengeni's team.
@@ -2612,6 +2640,16 @@ const SettingsSchema = z.object({
   objectStorageAzureAccountName: z.string().optional(),
   objectStorageAzureAccountKey: z.string().optional(),
   objectStorageAzureEndpoint: z.string().url().optional(),
+  // How the Azure Blob backend signs in (OPENGENI_OBJECT_STORAGE_AZURE_AUTH).
+  // `shared_key` uses the connection string or account key and signs URLs
+  // with it. `deployment_identity` (AZURE_TENANT_ID and AZURE_CLIENT_ID with
+  // AZURE_FEDERATED_TOKEN_FILE or AZURE_CLIENT_SECRET) and `managed_identity`
+  // (the host's managed identity; AZURE_CLIENT_ID picks a user-assigned one)
+  // sign in with a Microsoft Entra token and sign URLs as user delegation SAS,
+  // so the storage account can turn Shared Key access off.
+  objectStorageAzureAuth: z
+    .enum(["shared_key", "deployment_identity", "managed_identity"])
+    .default("shared_key"),
   objectStorageGcsProjectId: z.string().optional(),
   objectStorageGcsCredentialsJson: z.string().optional(),
   objectStorageGcsKeyFilename: z.string().optional(),
@@ -3296,6 +3334,12 @@ const ObjectStorageSettingsSchema = SettingsSchema.pick({
   objectStorageAzureAccountName: true,
   objectStorageAzureAccountKey: true,
   objectStorageAzureEndpoint: true,
+  objectStorageAzureAuth: true,
+  azureTenantId: true,
+  azureClientId: true,
+  azureFederatedTokenFile: true,
+  azureClientSecret: true,
+  azureAuthorityHost: true,
   objectStorageGcsProjectId: true,
   objectStorageGcsCredentialsJson: true,
   objectStorageGcsKeyFilename: true,
@@ -3384,6 +3428,12 @@ export function getArtifactMaterializerSettings(
     objectStorageAzureAccountName: optional("OPENGENI_OBJECT_STORAGE_AZURE_ACCOUNT_NAME"),
     objectStorageAzureAccountKey: optional("OPENGENI_OBJECT_STORAGE_AZURE_ACCOUNT_KEY"),
     objectStorageAzureEndpoint: optional("OPENGENI_OBJECT_STORAGE_AZURE_ENDPOINT"),
+    objectStorageAzureAuth: optional("OPENGENI_OBJECT_STORAGE_AZURE_AUTH"),
+    azureTenantId: optional("AZURE_TENANT_ID"),
+    azureClientId: optional("AZURE_CLIENT_ID"),
+    azureFederatedTokenFile: optional("AZURE_FEDERATED_TOKEN_FILE"),
+    azureClientSecret: optional("AZURE_CLIENT_SECRET"),
+    azureAuthorityHost: optional("AZURE_AUTHORITY_HOST"),
     objectStorageGcsProjectId: optional("OPENGENI_OBJECT_STORAGE_GCS_PROJECT_ID"),
     objectStorageGcsCredentialsJson: optional("OPENGENI_OBJECT_STORAGE_GCS_CREDENTIALS_JSON"),
     objectStorageGcsKeyFilename: optional("OPENGENI_OBJECT_STORAGE_GCS_KEY_FILENAME"),
@@ -4593,6 +4643,12 @@ const RegistryModelSchema = z
     // the definition digest and changing it never strands an accepted turn.
     listPricingModelId: z.string().min(1).max(256).optional(),
     listPricing: ModelPricingSchema.optional(),
+    // An Azure OpenAI deployment priced from `listPricingModelId`: how it is
+    // deployed, which sets its rate (see `azureDeploymentPriceBps`). It wins
+    // over the deployment type of the route's residency declaration; absent,
+    // that declaration decides, and without one the deployment is priced as
+    // Global Standard.
+    listPricingAzureDeployment: z.enum(CONNECTED_MODEL_AZURE_DEPLOYMENTS).optional(),
     // Where this route processes data, overriding the provider's declaration.
     // Only operator registry providers may declare it; see docs/eu-only-inference.md.
     residency: ModelResidencyDeclaration.optional(),
@@ -5223,6 +5279,7 @@ const DeploymentRegistryModelSchema = RegistryModelSchema.safeExtend({
   pricing: z.never().optional(),
   listPricingModelId: z.never().optional(),
   listPricing: z.never().optional(),
+  listPricingAzureDeployment: z.never().optional(),
 }).strict();
 
 const DeploymentRegistryProviderSchema = RegistryProviderSchema.safeExtend({
@@ -7081,7 +7138,9 @@ function objectStorageConfiguredForWorkspaceArchives(settings: Settings): boolea
     case "azure-blob":
       return Boolean(
         settings.objectStorageAzureConnectionString ||
-        (settings.objectStorageAzureAccountName && settings.objectStorageAzureAccountKey),
+        (settings.objectStorageAzureAccountName &&
+          (settings.objectStorageAzureAccountKey ||
+            settings.objectStorageAzureAuth !== "shared_key")),
       );
     case "gcs":
       return Boolean(
@@ -7599,6 +7658,13 @@ export function getSettings(source: NodeJS.ProcessEnv = process.env): Settings {
     computeMemoryRequestMib: optional("OPENGENI_COMPUTE_MEMORY_REQUEST_MIB"),
     computeCpuRequestMillis: optional("OPENGENI_COMPUTE_CPU_REQUEST_MILLIS"),
     computeDiskMib: optional("OPENGENI_COMPUTE_DISK_MIB"),
+    computeLargeVcpus: optional("OPENGENI_COMPUTE_LARGE_VCPUS"),
+    computeLargeMemoryMib: optional("OPENGENI_COMPUTE_LARGE_MEMORY_MIB"),
+    computeLargeMemoryRequestMib: optional("OPENGENI_COMPUTE_LARGE_MEMORY_REQUEST_MIB"),
+    computeLargeCpuRequestMillis: optional("OPENGENI_COMPUTE_LARGE_CPU_REQUEST_MILLIS"),
+    computeLargeDiskMib: optional("OPENGENI_COMPUTE_LARGE_DISK_MIB"),
+    computeLargeMaxPerOrganization: optional("OPENGENI_COMPUTE_LARGE_MAX_PER_ORGANIZATION"),
+    computeDiskGrowthMaxMib: optional("OPENGENI_COMPUTE_DISK_GROWTH_MAX_MIB"),
     computeLinkUrl: optional("OPENGENI_COMPUTE_LINK_URL"),
     computeAgentReadyTimeoutMs: optional("OPENGENI_COMPUTE_AGENT_READY_TIMEOUT_MS"),
     sandboxOwnershipEnabled: optional("OPENGENI_SANDBOX_OWNERSHIP_ENABLED"),
@@ -7680,6 +7746,7 @@ export function getSettings(source: NodeJS.ProcessEnv = process.env): Settings {
     objectStorageAzureAccountName: optional("OPENGENI_OBJECT_STORAGE_AZURE_ACCOUNT_NAME"),
     objectStorageAzureAccountKey: optional("OPENGENI_OBJECT_STORAGE_AZURE_ACCOUNT_KEY"),
     objectStorageAzureEndpoint: optional("OPENGENI_OBJECT_STORAGE_AZURE_ENDPOINT"),
+    objectStorageAzureAuth: optional("OPENGENI_OBJECT_STORAGE_AZURE_AUTH"),
     objectStorageGcsProjectId: optional("OPENGENI_OBJECT_STORAGE_GCS_PROJECT_ID"),
     objectStorageGcsCredentialsJson: optional("OPENGENI_OBJECT_STORAGE_GCS_CREDENTIALS_JSON"),
     objectStorageGcsKeyFilename: optional("OPENGENI_OBJECT_STORAGE_GCS_KEY_FILENAME"),
@@ -8886,8 +8953,20 @@ function gatewayModelCapabilities(
 export function compatibleModelCapabilities(
   settings: Settings,
   reasoning: CompatibleModelReasoning | null | undefined,
+  route?: { baseUrl: string; upstreamModelId: string },
 ): ModelCapabilitiesV1 {
-  const base = openRouterCustomModelCapabilities(settings);
+  const conservative = openRouterCustomModelCapabilities(settings);
+  // Gemini on Google's own Vertex AI endpoint is a known model on a known
+  // host, unlike an arbitrary server: every Gemini model reads images, and
+  // Vertex AI caches a repeated prompt prefix by itself.
+  const base =
+    route && isVertexAiGeminiRoute(route)
+      ? normalizeCapabilities({
+          ...conservative,
+          inputModalities: ["text", "image"],
+          promptCaching: { upstream: "supported", runnable: true, mode: "implicit" },
+        })
+      : conservative;
   if (!reasoning) return base;
   return normalizeCapabilities({
     ...base,
@@ -8899,6 +8978,27 @@ export function compatibleModelCapabilities(
       required: false,
     },
   });
+}
+
+/**
+ * The reasoning levels a Gemini model on Vertex AI starts with when the person
+ * connecting it gives none. Vertex AI lists no levels, but every Gemini model
+ * takes these three as `reasoning_effort`; `minimal` and `xhigh` are refused
+ * by some. `medium` is the default Opengeni gives other routes whose levels it
+ * cannot read.
+ */
+export function vertexAiGeminiReasoning(): CompatibleModelReasoning {
+  return { efforts: ["low", "medium", "high"], defaultEffort: "medium" };
+}
+
+/** Whether a compatible endpoint's model is one of Google's Gemini models on Vertex AI. */
+export function isVertexAiGeminiRoute(route: {
+  baseUrl: string;
+  upstreamModelId: string;
+}): boolean {
+  return (
+    vertexAiEndpointOf(route.baseUrl) !== null && /^google\/gemini-/iu.test(route.upstreamModelId)
+  );
 }
 
 function openRouterCustomModelCapabilities(settings: Settings): ModelCapabilitiesV1 {
@@ -9656,7 +9756,10 @@ export function withDirectModelProviders(
             id: spec.modelId,
             upstreamModelId: spec.model,
             label: spec.model,
-            capabilities: compatibleModelCapabilities(settings, spec.reasoning),
+            capabilities: compatibleModelCapabilities(settings, spec.reasoning, {
+              baseUrl: spec.baseUrl,
+              upstreamModelId: spec.model,
+            }),
             toolOutputTruncationTokens: settings.modelToolOutputTruncationTokens,
             ...connectedModelListPriceFields(
               workspaceModelKeyListPriceFields(connection.listPrice),
@@ -10191,7 +10294,10 @@ export function withOrganizationCompatibleProviders(
         upstreamModelId: model.upstreamModelId,
         aliases: [],
         label: model.label?.trim() || model.upstreamModelId,
-        capabilities: compatibleModelCapabilities(settings, model.reasoning),
+        capabilities: compatibleModelCapabilities(settings, model.reasoning, {
+          baseUrl: endpoint.baseUrl,
+          upstreamModelId: model.upstreamModelId,
+        }),
         toolOutputTruncationTokens: settings.modelToolOutputTruncationTokens,
         ...connectedModelListPriceFields(model),
       });
@@ -12568,6 +12674,220 @@ function claudeSubscriptionPolicyForm(
 }
 
 /**
+ * Azure list prices of the Standard deployment types, relative to Global
+ * Standard, in basis points, by base model and data zone. Global Standard is
+ * the catalogue rate for every model listed here (the same rate as the
+ * OpenAI API list price), so a Global deployment is priced at the catalogue
+ * rate unchanged.
+ *
+ * Reviewed 2026-12-09 against the Azure Retail Prices API
+ * (https://prices.azure.com/api/retail/prices, serviceName 'Foundry Models',
+ * products "Azure OpenAI GPT6", "Azure OpenAI GPT5" and "Azure OpenAI
+ * Embedding"; the same meters as
+ * https://azure.microsoft.com/pricing/details/cognitive-services/openai-service/).
+ * Every Standard "DZ" meter is its "Gl" meter times the factor below, for
+ * input, cached input, cache writes and output alike, in both the short and
+ * long context tiers. The US data zone is +10% for every model. The EU data
+ * zone is +20% for the GPT-6 family and +10% for GPT-5.6 and the embedding
+ * models.
+ *
+ * Not listed means not verified, and an unverified price stays unknown
+ * rather than borrowing another one:
+ * - Regional Standard: Azure publishes no Regional meter for these chat
+ *   models, and the embedding models' Regional price differs by region.
+ * - Data zones other than the US and the EU (the residency record has no
+ *   finer geography than `other`).
+ */
+const AZURE_GPT6_DATA_ZONE_BPS = Object.freeze({ us: 11_000, eu: 12_000 });
+const AZURE_DATA_ZONE_TEN_PERCENT_BPS = Object.freeze({ us: 11_000, eu: 11_000 });
+export const reviewedAzureDataZonePriceBps: Readonly<
+  Record<string, Readonly<Partial<Record<"us" | "eu", number>>>>
+> = Object.freeze({
+  "gpt-6-astra": AZURE_GPT6_DATA_ZONE_BPS,
+  "gpt-6-luna": AZURE_GPT6_DATA_ZONE_BPS,
+  "gpt-6-sol": AZURE_GPT6_DATA_ZONE_BPS,
+  "gpt-6.1-sol": AZURE_GPT6_DATA_ZONE_BPS,
+  "gpt-6.1-terra": AZURE_GPT6_DATA_ZONE_BPS,
+  "gpt-6.2-astra": AZURE_GPT6_DATA_ZONE_BPS,
+  "gpt-6.2-sol": AZURE_GPT6_DATA_ZONE_BPS,
+  "gpt-5.6-luna": AZURE_DATA_ZONE_TEN_PERCENT_BPS,
+  "gpt-5.6-sol": AZURE_DATA_ZONE_TEN_PERCENT_BPS,
+  "gpt-5.6-terra": AZURE_DATA_ZONE_TEN_PERCENT_BPS,
+  "text-embedding-3-large": AZURE_DATA_ZONE_TEN_PERCENT_BPS,
+  "text-embedding-3-small": AZURE_DATA_ZONE_TEN_PERCENT_BPS,
+});
+
+/**
+ * The price of an Azure deployment of `baseModelId` relative to its Global
+ * Standard catalogue rate, in basis points, from the deployment type its
+ * residency record declares; null when that price is not verified.
+ *
+ * The default is explicit: an Azure deployment that declares no deployment
+ * type (`unknown`) is priced as Global Standard, the deployment type Azure
+ * creates by default and its lowest Standard rate. Declare the type
+ * (`OPENGENI_BUILTIN_MODEL_RESIDENCY_JSON` for built-in models, the
+ * provider's or model's `residency` for registry providers) to price a Data
+ * Zone or Regional deployment by its own rate.
+ */
+export function azureDeploymentPriceBps(
+  baseModelId: string,
+  residency: Pick<ModelResidencyV1, "deploymentType" | "geography">,
+): number | null {
+  switch (residency.deploymentType) {
+    case "azure_global":
+    case "unknown":
+      return 10_000;
+    case "azure_data_zone": {
+      const zone =
+        residency.geography === "us" || residency.geography === "eu" ? residency.geography : null;
+      return zone ? (reviewedAzureDataZonePriceBps[baseModelId]?.[zone] ?? null) : null;
+    }
+    default:
+      // Regional Standard, and any non-Azure type on an Azure route.
+      return null;
+  }
+}
+
+function scaledModelPricing(pricing: ModelPricing, bps: number): ModelPricing {
+  const scale = (micros: number) => Math.round((micros * bps) / 10_000);
+  return {
+    ...pricing,
+    inputMicrosPerMillionTokens: scale(pricing.inputMicrosPerMillionTokens),
+    ...(pricing.cachedInputMicrosPerMillionTokens === undefined
+      ? {}
+      : { cachedInputMicrosPerMillionTokens: scale(pricing.cachedInputMicrosPerMillionTokens) }),
+    ...(pricing.cacheWriteMicrosPerMillionTokens === undefined
+      ? {}
+      : { cacheWriteMicrosPerMillionTokens: scale(pricing.cacheWriteMicrosPerMillionTokens) }),
+    outputMicrosPerMillionTokens: scale(pricing.outputMicrosPerMillionTokens),
+  };
+}
+
+/** A connected deployment's declared type, in the residency record's terms. */
+function connectedAzureDeploymentType(
+  deployment: ConnectedModelAzureDeployment,
+): Pick<ModelResidencyV1, "deploymentType" | "geography"> {
+  switch (deployment) {
+    case "global":
+      return { deploymentType: "azure_global", geography: "global" };
+    case "data_zone_us":
+      return { deploymentType: "azure_data_zone", geography: "us" };
+    case "data_zone_eu":
+      return { deploymentType: "azure_data_zone", geography: "eu" };
+    case "regional":
+      return { deploymentType: "azure_regional", geography: "unknown" };
+  }
+}
+
+/**
+ * Whether an Azure deployment priced from `modelId` under `deployment` has a
+ * known rate: the operator's own explicit rate for that model, or a reviewed
+ * Azure price for that deployment type.
+ */
+export function connectedAzureDeploymentPriceKnown(
+  settings: Settings,
+  modelId: string,
+  deployment: ConnectedModelAzureDeployment,
+): boolean {
+  if (parseModelPricingJson(settings.modelPricingJson)[modelId] !== undefined) return true;
+  return azureDeploymentPriceBps(modelId, connectedAzureDeploymentType(deployment)) !== null;
+}
+
+type AzureCatalogueBasis = {
+  /** The catalogue model whose Global Standard rate the model's rate is. */
+  modelId: string;
+  /** A connected deployment's own declared type, which wins over residency. */
+  azureDeployment?: ConnectedModelAzureDeployment | null | undefined;
+};
+
+function scaledModelPricingSchedule(
+  schedule: ModelPricingScheduleV1,
+  bps: number,
+): ModelPricingScheduleV1 {
+  if (bps === 10_000) return schedule;
+  return {
+    ...schedule,
+    default: scaledModelPricing(schedule.default, bps),
+    ...(schedule.inputTokenTiers
+      ? {
+          inputTokenTiers: schedule.inputTokenTiers.map((tier) => ({
+            ...tier,
+            pricing: scaledModelPricing(tier.pricing, bps),
+          })),
+        }
+      : {}),
+  };
+}
+
+/**
+ * Re-prices the Azure-served models of `schedules` whose rate is a catalogue
+ * model's Global Standard rate at the rate of the deployment type that serves
+ * them. `catalogueBasis` names the catalogue model a model's rate came from,
+ * or null when the rate is the operator's or admin's own (an explicit rate
+ * already is that deployment's price and is never changed). A model whose
+ * deployment-type price is not verified loses its rate: its usage has no
+ * estimate instead of the wrong one.
+ *
+ * Pricing only. A built-in model's definition keeps its catalogue schedule;
+ * the deployment type that changes the price is already part of a declared
+ * model's definition version, so accepted turns keep running unchanged.
+ */
+function withAzureDeploymentPricing(
+  settings: Settings,
+  schedules: Record<string, ModelPricingScheduleV1>,
+  catalogueBasis: (model: ConfiguredModel) => AzureCatalogueBasis | null,
+): Record<string, ModelPricingScheduleV1> {
+  const azureProviders = new Set(
+    configuredProviders(settings)
+      .filter((provider) => provider.wireProfile === "azure-openai")
+      .map((provider) => provider.id),
+  );
+  if (azureProviders.size === 0) return schedules;
+  const served = { ...schedules };
+  for (const model of configuredModels(settings)) {
+    if (!azureProviders.has(model.providerId)) continue;
+    const schedule = served[model.id];
+    const basis = schedule ? catalogueBasis(model) : null;
+    if (!schedule || basis === null) continue;
+    const bps = azureDeploymentPriceBps(
+      basis.modelId,
+      basis.azureDeployment ? connectedAzureDeploymentType(basis.azureDeployment) : model.residency,
+    );
+    if (bps === null) delete served[model.id];
+    else served[model.id] = scaledModelPricingSchedule(schedule, bps);
+  }
+  return served;
+}
+
+function registryModelsById(
+  settings: Settings,
+): Map<string, InternalRegistryProvider["models"][number]> {
+  return new Map(
+    configuredRegistryProviders(settings).flatMap((provider) =>
+      provider.models.map((model) => [model.id, model] as const),
+    ),
+  );
+}
+
+/**
+ * The pricing schedules usage is charged and estimated with: the configured
+ * schedules, with every Azure deployment priced by its deployment type (see
+ * `azureDeploymentPriceBps`). `configuredModelPricingSchedules` stays the
+ * catalogue/definition view.
+ */
+export function servedModelPricingSchedules(
+  settings: Settings,
+): Record<string, ModelPricingScheduleV1> {
+  const schedules = configuredModelPricingSchedules(settings);
+  const explicit = parseModelPricingJson(settings.modelPricingJson);
+  const registry = registryModelsById(settings);
+  return withAzureDeploymentPricing(settings, schedules, (model) => {
+    if (explicit[model.id] !== undefined || registry.get(model.id)?.pricing) return null;
+    return defaultModelPricing[model.id] !== undefined ? { modelId: model.id } : null;
+  });
+}
+
+/**
  * Effective per-model pricing schedules. Merge order (later wins): built-in
  * flat defaults → registry model flat/scheduled pricing → explicit
  * OPENGENI_MODEL_PRICING_JSON. Explicit entries may be legacy flat prices or a
@@ -12643,7 +12963,28 @@ export function configuredModelListPricingSchedules(
       if (reviewed) prices[model.id] = reviewed;
     }
   }
-  return prices;
+  // An Azure deployment priced from a catalogue model (a built-in model's
+  // default rate, or a connected deployment's base model) is priced by its
+  // deployment type. Explicit rates are that deployment's own price.
+  const registry = registryModelsById(settings);
+  const builtinId = builtinProviderId(settings);
+  return withAzureDeploymentPricing(settings, prices, (model) => {
+    const entry = registry.get(model.id);
+    if (configured[model.id] !== undefined || entry?.pricing) return null;
+    if (model.providerId !== builtinId) {
+      if (!entry || entry.listPricing || !entry.listPricingModelId) return null;
+      return configured[entry.listPricingModelId] === undefined
+        ? {
+            modelId: entry.listPricingModelId,
+            azureDeployment: entry.listPricingAzureDeployment,
+          }
+        : null;
+    }
+    return defaultModelPricing[model.id] !== undefined ||
+      reviewedModelListPricing[model.id] !== undefined
+      ? { modelId: model.id }
+      : null;
+  });
 }
 
 /**
@@ -12654,27 +12995,40 @@ export function configuredModelListPricingSchedules(
 export type ConnectedModelListPrice = {
   listPricingModelId?: string | null | undefined;
   listPricing?: ModelPricing | null | undefined;
+  /** Azure OpenAI only, with `listPricingModelId`: how the deployment is deployed. */
+  listPricingAzureDeployment?: ConnectedModelAzureDeployment | null | undefined;
 };
 
 function connectedModelListPriceFields(model: ConnectedModelListPrice): {
   listPricingModelId?: string;
   listPricing?: ModelPricing;
+  listPricingAzureDeployment?: ConnectedModelAzureDeployment;
 } {
   if (model.listPricing) return { listPricing: model.listPricing };
-  if (model.listPricingModelId) return { listPricingModelId: model.listPricingModelId };
+  if (model.listPricingModelId)
+    return {
+      listPricingModelId: model.listPricingModelId,
+      ...(model.listPricingAzureDeployment
+        ? { listPricingAzureDeployment: model.listPricingAzureDeployment }
+        : {}),
+    };
   return {};
 }
 
 /** A workspace model key's stored price, in the shape its connection carries. */
 export type WorkspaceModelKeyListPrice =
-  | { basis: "model"; modelId: string }
+  | { basis: "model"; modelId: string; azureDeployment?: ConnectedModelAzureDeployment | undefined }
   | { basis: "custom"; pricing: ModelPricing };
 
 function workspaceModelKeyListPriceFields(
   price: WorkspaceModelKeyListPrice | null | undefined,
 ): ConnectedModelListPrice {
   if (price?.basis === "custom") return { listPricing: price.pricing };
-  if (price?.basis === "model") return { listPricingModelId: price.modelId };
+  if (price?.basis === "model")
+    return {
+      listPricingModelId: price.modelId,
+      listPricingAzureDeployment: price.azureDeployment ?? null,
+    };
   return {};
 }
 
@@ -12747,7 +13101,7 @@ export function organizationConnectedModelListPrice(
   model: { upstreamModelId: string } & ConnectedModelListPrice,
 ): {
   listPrice:
-    | { basis: "model"; modelId: string }
+    | { basis: "model"; modelId: string; azureDeployment?: ConnectedModelAzureDeployment }
     | { basis: "custom"; pricing: ModelPricing }
     | null;
   listPriceKnown: boolean;
@@ -12756,7 +13110,13 @@ export function organizationConnectedModelListPrice(
   const listPrice = stored.listPricing
     ? { basis: "custom" as const, pricing: stored.listPricing }
     : stored.listPricingModelId
-      ? { basis: "model" as const, modelId: stored.listPricingModelId }
+      ? {
+          basis: "model" as const,
+          modelId: stored.listPricingModelId,
+          ...(stored.listPricingAzureDeployment
+            ? { azureDeployment: stored.listPricingAzureDeployment }
+            : {}),
+        }
       : null;
   const entry = { upstreamModelId: model.upstreamModelId, ...stored };
   const endpointId = "00000000-0000-4000-8000-000000000000";
@@ -13075,7 +13435,7 @@ export function calculateModelUsageCostBreakdown(
   usage: ModelUsageInput,
   options?: { latencyMode?: LatencyMode },
 ): ModelUsageCostBreakdown {
-  const schedule = configuredModelPricingSchedules(settings)[model];
+  const schedule = servedModelPricingSchedules(settings)[model];
   return calculateUsageCostBreakdown(settings, model, usage, schedule, options);
 }
 
@@ -14750,6 +15110,208 @@ export function sandboxWarmRateMicrosPerSecond(settings: Settings, backend: stri
   return table[backend] ?? 0;
 }
 
+type ComputeShapeSettings = Pick<
+  Settings,
+  | "sandboxSize"
+  | "sandboxResourceClass"
+  | "computeVcpus"
+  | "computeMemoryMib"
+  | "computeMemoryRequestMib"
+  | "computeCpuRequestMillis"
+  | "computeDiskMib"
+  | "computeLargeVcpus"
+  | "computeLargeMemoryMib"
+  | "computeLargeMemoryRequestMib"
+  | "computeLargeCpuRequestMillis"
+  | "computeLargeDiskMib"
+>;
+
+/** What a compute create asks the control service for. */
+export type ComputeSandboxShape = {
+  size: Settings["sandboxSize"];
+  vcpus: number;
+  memoryMib: number;
+  memoryRequestMib?: number;
+  cpuRequestMillis?: number;
+  diskMib?: number;
+};
+
+/** Whether a session on `backend` asking for `size` can have it here. Only
+ * compute has a large shape, and only once OPENGENI_COMPUTE_LARGE_MEMORY_MIB
+ * is set to a valid large size (computeLargeSizeConfigured). */
+export function sandboxSizeOffered(
+  settings: LargeShapeSettings,
+  backend: string,
+  size: Settings["sandboxSize"],
+): boolean {
+  return size === "standard" || (backend === "compute" && computeLargeSizeConfigured(settings));
+}
+
+/** The acquireLease request for a session's box: `sandboxSize` is present
+ * only when the session asked for the large size and it is offered for its
+ * backend. The admission counts the organization's large boxes under its
+ * organization lock and admits a new box large only below
+ * OPENGENI_COMPUTE_LARGE_MAX_PER_ORGANIZATION. */
+export function largeSandboxRequest(
+  settings: LargeShapeSettings & Pick<Settings, "computeLargeMaxPerOrganization">,
+  session: { sandboxBackend: string; sandboxSize?: Settings["sandboxSize"] | null | undefined },
+): { sandboxSize?: { size: "large"; maxPerOrganization: number } } {
+  return session.sandboxSize === "large" &&
+    sandboxSizeOffered(settings, session.sandboxBackend, "large")
+    ? {
+        sandboxSize: { size: "large", maxPerOrganization: settings.computeLargeMaxPerOrganization },
+      }
+    : {};
+}
+
+type LargeShapeSettings = Pick<
+  Settings,
+  | "computeVcpus"
+  | "computeMemoryMib"
+  | "computeLargeVcpus"
+  | "computeLargeMemoryMib"
+  | "computeLargeMemoryRequestMib"
+  | "computeLargeCpuRequestMillis"
+>;
+
+/** Problems with the configured large size, as human-readable text; empty
+ * when it is valid or not configured. A large size with problems is not
+ * offered (computeLargeSizeConfigured): it never stops the deployment. */
+export function computeLargeSizeIssues(settings: LargeShapeSettings): string[] {
+  const issues: string[] = [];
+  if (settings.computeLargeMemoryMib === undefined) return issues;
+  const largeVcpus = settings.computeLargeVcpus ?? settings.computeVcpus;
+  if (
+    settings.computeLargeMemoryRequestMib !== undefined &&
+    settings.computeLargeMemoryRequestMib > settings.computeLargeMemoryMib
+  ) {
+    issues.push(
+      "OPENGENI_COMPUTE_LARGE_MEMORY_REQUEST_MIB must not exceed OPENGENI_COMPUTE_LARGE_MEMORY_MIB",
+    );
+  }
+  if (
+    settings.computeLargeCpuRequestMillis !== undefined &&
+    settings.computeLargeCpuRequestMillis > largeVcpus * 1000
+  ) {
+    issues.push(
+      "OPENGENI_COMPUTE_LARGE_CPU_REQUEST_MILLIS must not exceed OPENGENI_COMPUTE_LARGE_VCPUS * 1000",
+    );
+  }
+  if (
+    settings.computeLargeMemoryMib < settings.computeMemoryMib ||
+    largeVcpus < settings.computeVcpus ||
+    (settings.computeLargeMemoryMib === settings.computeMemoryMib &&
+      largeVcpus === settings.computeVcpus)
+  ) {
+    issues.push(
+      "the large size (OPENGENI_COMPUTE_LARGE_MEMORY_MIB, OPENGENI_COMPUTE_LARGE_VCPUS) must be bigger than the standard one",
+    );
+  }
+  return issues;
+}
+
+let reportedComputeLargeSizeIssues: string | null = null;
+
+/** Whether the large compute size is configured and valid. An invalid one is
+ * not offered, and its problems are logged once per value; the deployment and
+ * every standard box are unaffected. */
+export function computeLargeSizeConfigured(settings: LargeShapeSettings): boolean {
+  if (settings.computeLargeMemoryMib === undefined) return false;
+  const issues = computeLargeSizeIssues(settings);
+  if (issues.length === 0) return true;
+  const key = issues.join("; ");
+  if (reportedComputeLargeSizeIssues !== key) {
+    reportedComputeLargeSizeIssues = key;
+    console.warn("[opengeni] the large compute sandbox size is not offered", { issues });
+  }
+  return false;
+}
+
+/** The compute shape for `size` (default: the settings' own). The large shape
+ * takes an unset vCPU count or disk from the standard one, and scales an unset
+ * request by how much larger it is (memory by the memory ratio, CPU by the
+ * vCPU ratio), so a large box books what it uses; never a request above its
+ * ceiling. A Free or unpaid organization's box, and any box where the large
+ * size is not offered, gets the standard shape. */
+export function computeSandboxShape(
+  settings: ComputeShapeSettings,
+  size: Settings["sandboxSize"] = settings.sandboxSize,
+): ComputeSandboxShape {
+  const large =
+    size === "large" &&
+    computeLargeSizeConfigured(settings) &&
+    settings.sandboxResourceClass !== "unpaid";
+  const vcpus = large
+    ? (settings.computeLargeVcpus ?? settings.computeVcpus)
+    : settings.computeVcpus;
+  const memoryMib = large ? settings.computeLargeMemoryMib! : settings.computeMemoryMib;
+  const scaled = (request: number | undefined, ratio: number) =>
+    request === undefined ? undefined : Math.round(request * ratio);
+  const memoryRequestMib = large
+    ? (settings.computeLargeMemoryRequestMib ??
+      scaled(settings.computeMemoryRequestMib, memoryMib / settings.computeMemoryMib))
+    : settings.computeMemoryRequestMib;
+  const cpuRequestMillis = large
+    ? (settings.computeLargeCpuRequestMillis ??
+      scaled(settings.computeCpuRequestMillis, vcpus / settings.computeVcpus))
+    : settings.computeCpuRequestMillis;
+  const diskMib = large
+    ? (settings.computeLargeDiskMib ?? settings.computeDiskMib)
+    : settings.computeDiskMib;
+  return {
+    size: large ? "large" : "standard",
+    vcpus,
+    memoryMib,
+    ...(memoryRequestMib !== undefined
+      ? { memoryRequestMib: Math.min(memoryRequestMib, memoryMib) }
+      : {}),
+    ...(cpuRequestMillis !== undefined
+      ? { cpuRequestMillis: Math.min(cpuRequestMillis, vcpus * 1000) }
+      : {}),
+    ...(diskMib !== undefined ? { diskMib } : {}),
+  };
+}
+
+/** `settings` rebound to the size a session asked for (null: standard). */
+export function settingsForSandboxSize<T extends Pick<Settings, "sandboxSize">>(
+  settings: T,
+  size: Settings["sandboxSize"] | null | undefined,
+): T {
+  const sandboxSize = size === "large" ? "large" : "standard";
+  return settings.sandboxSize === sandboxSize ? settings : { ...settings, sandboxSize };
+}
+
+/** The standard shape a large create falls back to when the control service
+ * refuses or cannot place the large one. It keeps the large disk when that is
+ * longer, so a workspace saved from a large box still fits. */
+export function computeSandboxFallbackShape(settings: ComputeShapeSettings): ComputeSandboxShape {
+  const standard = computeSandboxShape(settings, "standard");
+  const large = computeSandboxShape(settings, "large");
+  return large.diskMib !== undefined &&
+    (standard.diskMib === undefined || large.diskMib > standard.diskMib)
+    ? { ...standard, diskMib: large.diskMib }
+    : standard;
+}
+
+/** How many standard boxes a compute box of `shape` counts as: the larger of
+ * its processor and memory ratios to the standard shape, never below 1. A
+ * box's warm time is metered and priced as that many standard boxes. */
+export function sandboxShapeWarmRateFactor(
+  settings: ComputeShapeSettings,
+  shape: { vcpus: number; memoryMib: number },
+): number {
+  const standard = computeSandboxShape(settings, "standard");
+  const factor = Math.max(1, shape.vcpus / standard.vcpus, shape.memoryMib / standard.memoryMib);
+  return Number.isFinite(factor) ? factor : 1;
+}
+
+/** sandboxShapeWarmRateFactor of the configured large shape (1 when the large
+ * size is not offered). */
+export function sandboxSizeWarmRateFactor(settings: ComputeShapeSettings): number {
+  const large = computeSandboxShape({ ...settings, sandboxResourceClass: "standard" }, "large");
+  return large.size === "large" ? sandboxShapeWarmRateFactor(settings, large) : 1;
+}
+
 /**
  * Parse + validate the extra-provider registry JSON. `[]` (or empty/whitespace)
  * yields an empty list. Surfaces JSON and zod errors prefixed with the env-var
@@ -15972,6 +16534,8 @@ function validateSettings(settings: Settings, source: NodeJS.ProcessEnv = proces
       throw new Error(`OPENGENI_SANDBOX_BACKEND=compute: ${issues.join("; ")}`);
     }
   }
+  // An invalid large size is logged here and not offered; never a boot failure.
+  computeLargeSizeConfigured(settings);
   if (settings.sandboxBackend === "opensandbox") {
     if (!/@sha256:[0-9a-f]{64}$/i.test(settings.openSandboxImage ?? "")) {
       throw new Error(
@@ -16375,13 +16939,15 @@ export function validateModelCatalogSettings(
   }
 
   if (settings.billingMode === "stripe" || settings.usageLimitsMode === "managed") {
-    const pricing = configuredModelPricing(settings);
+    // Charged at the served price: an Azure deployment whose deployment-type
+    // price is not verified needs an explicit rate rather than a guessed one.
+    const pricing = servedModelPricingSchedules(settings);
     const missing = models
       .filter((model) => model.cost === "credits" && !pricing[model.id])
       .map((model) => model.id);
     if (missing.length > 0) {
       throw new Error(
-        `Missing model pricing for managed billing model(s): ${missing.join(", ")}. Set OPENGENI_MODEL_PRICING_JSON.`,
+        `Missing model pricing for managed billing model(s): ${missing.join(", ")}. Set OPENGENI_MODEL_PRICING_JSON (an Azure Regional, or Data Zone outside the US and EU, deployment has no reviewed rate).`,
       );
     }
   }
@@ -16564,7 +17130,8 @@ function validateObjectStorageSettings(settings: ObjectStorageSettings): void {
       settings.objectStorageAzureConnectionString ||
       settings.objectStorageAzureAccountName ||
       settings.objectStorageAzureAccountKey ||
-      settings.objectStorageAzureEndpoint
+      settings.objectStorageAzureEndpoint ||
+      settings.objectStorageAzureAuth !== "shared_key"
     ) {
       throw new Error(
         "S3 object storage uses OPENGENI_OBJECT_STORAGE_* S3 settings, not OPENGENI_OBJECT_STORAGE_AZURE_* settings",
@@ -16602,15 +17169,7 @@ function validateObjectStorageSettings(settings: ObjectStorageSettings): void {
         "Azure Blob storage uses OPENGENI_OBJECT_STORAGE_AZURE_* settings, not OPENGENI_OBJECT_STORAGE_GCS_* settings",
       );
     }
-    const hasConnectionString = Boolean(settings.objectStorageAzureConnectionString);
-    const hasSharedKey =
-      Boolean(settings.objectStorageAzureAccountName) &&
-      Boolean(settings.objectStorageAzureAccountKey);
-    if (!hasConnectionString && !hasSharedKey) {
-      throw new Error(
-        "Azure Blob storage requires OPENGENI_OBJECT_STORAGE_AZURE_CONNECTION_STRING or OPENGENI_OBJECT_STORAGE_AZURE_ACCOUNT_NAME plus OPENGENI_OBJECT_STORAGE_AZURE_ACCOUNT_KEY",
-      );
-    }
+    validateAzureBlobSignIn(settings);
   } else {
     if (
       settings.objectStorageEndpoint ||
@@ -16627,7 +17186,8 @@ function validateObjectStorageSettings(settings: ObjectStorageSettings): void {
       settings.objectStorageAzureConnectionString ||
       settings.objectStorageAzureAccountName ||
       settings.objectStorageAzureAccountKey ||
-      settings.objectStorageAzureEndpoint
+      settings.objectStorageAzureEndpoint ||
+      settings.objectStorageAzureAuth !== "shared_key"
     ) {
       throw new Error(
         "GCS object storage uses OPENGENI_OBJECT_STORAGE_GCS_* settings, not OPENGENI_OBJECT_STORAGE_AZURE_* settings",
@@ -16636,6 +17196,43 @@ function validateObjectStorageSettings(settings: ObjectStorageSettings): void {
     if (settings.objectStorageGcsCredentialsJson) {
       parseGcsCredentialsJson(settings.objectStorageGcsCredentialsJson);
     }
+  }
+}
+
+/**
+ * The Azure Blob sign-in is chosen explicitly. A key never silently replaces
+ * an identity or the other way round: a deployment that turned Shared Key off
+ * must not start signing with a leftover key, and one that still relies on
+ * its key must not start depending on an identity it was never given.
+ */
+function validateAzureBlobSignIn(settings: ObjectStorageSettings): void {
+  const auth = settings.objectStorageAzureAuth;
+  if (auth === "shared_key") {
+    const hasConnectionString = Boolean(settings.objectStorageAzureConnectionString);
+    const hasSharedKey =
+      Boolean(settings.objectStorageAzureAccountName) &&
+      Boolean(settings.objectStorageAzureAccountKey);
+    if (!hasConnectionString && !hasSharedKey) {
+      throw new Error(
+        "Azure Blob storage requires OPENGENI_OBJECT_STORAGE_AZURE_CONNECTION_STRING or OPENGENI_OBJECT_STORAGE_AZURE_ACCOUNT_NAME plus OPENGENI_OBJECT_STORAGE_AZURE_ACCOUNT_KEY, or OPENGENI_OBJECT_STORAGE_AZURE_AUTH=deployment_identity or managed_identity with OPENGENI_OBJECT_STORAGE_AZURE_ACCOUNT_NAME to sign in without a key",
+      );
+    }
+    return;
+  }
+  if (settings.objectStorageAzureConnectionString || settings.objectStorageAzureAccountKey) {
+    throw new Error(
+      `OPENGENI_OBJECT_STORAGE_AZURE_AUTH=${auth} signs in without a key; remove OPENGENI_OBJECT_STORAGE_AZURE_CONNECTION_STRING and OPENGENI_OBJECT_STORAGE_AZURE_ACCOUNT_KEY`,
+    );
+  }
+  if (!settings.objectStorageAzureAccountName) {
+    throw new Error(
+      `OPENGENI_OBJECT_STORAGE_AZURE_AUTH=${auth} needs OPENGENI_OBJECT_STORAGE_AZURE_ACCOUNT_NAME, the storage account that signs user delegation SAS`,
+    );
+  }
+  if (auth === "deployment_identity" && !deploymentAzureEntraCredential(settings)) {
+    throw new Error(
+      "OPENGENI_OBJECT_STORAGE_AZURE_AUTH=deployment_identity needs AZURE_TENANT_ID and AZURE_CLIENT_ID with AZURE_FEDERATED_TOKEN_FILE or AZURE_CLIENT_SECRET",
+    );
   }
 }
 

@@ -21,6 +21,7 @@ import {
 } from "@opengeni/config";
 import {
   assertCompatibleModelBaseUrlAllowed,
+  assertCompatibleModelCredentialAllowed,
   discoverCompatibleModelReasoning,
   requireEnvironmentEncryption,
   verifyDirectModelAccess,
@@ -207,6 +208,8 @@ export function registerOrganizationCompatibleModelEndpointRoutes(
     assertCompatibleModelBaseUrlAllowed(payload.baseUrl, deps.settings);
     const key = requireEnvironmentEncryption(deps.settings);
     const apiKey = compatibleModelStoredApiKey(payload.apiKey);
+    // Vertex AI signs in as a Google service account; nothing else does.
+    assertCompatibleModelCredentialAllowed(payload.baseUrl, apiKey);
     await verify(payload, payload.model, apiKey);
     const reasoning = await reasoningFor(payload.reasoning, payload, payload.model, apiKey);
     try {
@@ -239,6 +242,7 @@ export function registerOrganizationCompatibleModelEndpointRoutes(
     const { endpoint } = await activeEndpoint(actor, connectionId);
     // An empty key makes the endpoint keyless: its requests then carry no Authorization.
     const apiKey = compatibleModelStoredApiKey(payload.apiKey);
+    assertCompatibleModelCredentialAllowed(endpoint.baseUrl, apiKey);
     // Check the new key with one of the endpoint's models.
     const [model] = await listOrganizationCompatibleEndpointModels(deps.db, {
       ...actor,
@@ -363,7 +367,7 @@ export function registerOrganizationCompatibleModelEndpointRoutes(
       SetOrganizationCustomModelListPriceRequest,
       "Choose a model to price it like, or enter a price",
     );
-    const price = acceptedListPrice(deps.settings, payload.listPrice);
+    const price = acceptedListPrice(deps.settings, payload.listPrice, { azure: false });
     try {
       const model = await setOrganizationCompatibleEndpointModelListPrice(deps.db, {
         ...actor,

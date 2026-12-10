@@ -60,13 +60,28 @@ export type PageGraph = Readonly<{
  * recordings contract and the desktop app-shot route that sends a shortcut's
  * screenshot to the meeting being recorded add about 6.5 KB raw (1.2 KB gzip)
  * on main's 2.32 MB and 2.34 MB raw then.
+ * The two chat pages were measured again on 9 Dec 2026, when the Inbox became
+ * one calm list (#8722): its grouped rows and the Inbox settings moving to
+ * Preferences shift the entry-aware split, which adds one small shared chunk
+ * and about 4.5 KB raw (1.5 KB gzip) on main's 5.20 MB and 5.48 MB raw then.
+ * The question form's choice rows and secret field, which that split had put
+ * in a chunk every new chat loads, now stay with the form.
+ * The Console pages were measured again on 9 Dec 2026, when the shared list
+ * rows learned a desktop column header and page headers a sized ⋯ menu (calm
+ * management pages): about 2.5 KB raw (0.6 KB gzip) on main's 2.73 MB raw then.
+ * The two chat pages were measured again on 10 Dec 2026 for the calm
+ * workbench (chats side by side, the one-tool session panel,
+ * the calm chat header and the Details tool). It adds about 5.7 KB raw (0.9 KB
+ * gzip) to the first load and every page on it, and about 37-40 KB raw (14 KB
+ * gzip, 4 files) to the chat pages, the side pane and Details loading on
+ * demand.
  */
 export const PAGE_GRAPHS: readonly PageGraph[] = [
   { name: "first load", routes: [], measured: { raw: 2_326_921, gzip: 619_335, files: 53 } },
   {
     name: "chat opened directly",
     routes: ["src/routes/workspace.tsx", "src/routes/session-route.tsx"],
-    measured: { raw: 5_158_274, gzip: 1_516_418, files: 144 },
+    measured: { raw: 5_238_317, gzip: 1_543_473, files: 151 },
   },
   {
     name: "new chat in a workspace",
@@ -75,7 +90,7 @@ export const PAGE_GRAPHS: readonly PageGraph[] = [
       "packages/react/src/app/routes/sessions-index.tsx",
       "src/routes/session-route.tsx",
     ],
-    measured: { raw: 5_432_883, gzip: 1_606_635, files: 162 },
+    measured: { raw: 5_519_464, gzip: 1_635_843, files: 170 },
   },
   {
     name: "sign-in page",
@@ -85,22 +100,22 @@ export const PAGE_GRAPHS: readonly PageGraph[] = [
   {
     name: "Console opened directly",
     routes: ["src/routes/console/shell.tsx", "src/routes/console/overview.tsx"],
-    measured: { raw: 2_707_719, gzip: 751_153, files: 82 },
+    measured: { raw: 2_735_615, gzip: 758_149, files: 81 },
   },
   {
     name: "Console API keys opened directly",
     routes: ["src/routes/console/shell.tsx", "src/routes/console/api-keys.tsx"],
-    measured: { raw: 2_707_346, gzip: 751_042, files: 81 },
+    measured: { raw: 2_735_242, gzip: 758_041, files: 80 },
   },
   {
     name: "Console session opened directly",
     routes: ["src/routes/console/shell.tsx", "src/routes/console/session-detail.tsx"],
-    measured: { raw: 2_726_836, gzip: 757_936, files: 83 },
+    measured: { raw: 2_755_031, gzip: 765_015, files: 82 },
   },
   {
     name: "Console agent opened directly",
     routes: ["src/routes/console/shell.tsx", "src/routes/console/agent-detail.tsx"],
-    measured: { raw: 2_748_283, gzip: 765_862, files: 86 },
+    measured: { raw: 2_776_338, gzip: 772_907, files: 85 },
   },
   {
     name: "Console members or usage opened directly",

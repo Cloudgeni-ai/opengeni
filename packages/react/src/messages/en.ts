@@ -600,6 +600,8 @@ export const englishMessages = {
     "Skipped the owner's private events because this automation's chat is shared. Make its chat Only me, or run it in a new chat each time, to include later ones.",
   "automations.run.error.chatPaused":
     "Skipped because the chat was paused. Resume the chat to let later runs start; skipped runs aren't replayed.",
+  "automations.run.error.previousRunPaused":
+    "Skipped because the previous run's chat is paused with that run unfinished. Resume that chat or stop its run to let later runs start; skipped runs aren't replayed.",
   "automations.run.error.machineUnavailable":
     "The machine it runs on isn't available. Reconnect it or choose another machine.",
   "automations.run.error.modelUnavailable":
@@ -725,7 +727,7 @@ export const englishMessages = {
   "automations.template.meetingNotes.description":
     "A summary, decisions and action items from each meeting you record.",
   "automations.template.meetingNotes.instructions":
-    "Write notes for the meeting from the event; its data.recordingId names the meeting. Read the whole meeting with meeting_read, following nextCursor until it is null; it lists each speaker's label (and personId for a person from the workspace), the notes taken during it and the written-up notes with their revision. Write the notes in Markdown, in this order: a one-paragraph overview; a ## heading for each topic discussed, with nested bullets; ## Decisions; and ## Action items as a checklist, each with its owner and a due date when one was said. Write all of it in the meeting's language, the headings too. Use the names and terms people used, and leave out small talk. Link a person from the workspace as [Name](person:<personId>) and any other speaker as [Name](speaker:<label>), using the labels and ids meeting_read gave. Unless the meeting already has notes (a revision above 0), save them with meeting_notes_save and expectedRevision 0. Reply with the notes.",
+    "Write notes for the meeting from the event; its data.recordingId names the meeting. Read the whole meeting with meeting_read and images true, following nextCursor until it is null; it lists each speaker's label (and personId for a person from the workspace), the notes taken during it and the written-up notes with their revision. Use what its images (screenshots and photos added at moments of the meeting) and their windows' text show where it matters. Write the notes in Markdown, in this order: a one-paragraph overview; a ## heading for each topic discussed, with nested bullets; ## Decisions; and ## Action items as a checklist, each with its owner and a due date when one was said. Write all of it in the meeting's language, the headings too. Use the names and terms people used, and leave out small talk. Link a person from the workspace as [Name](person:<personId>) and any other speaker as [Name](speaker:<label>), using the labels and ids meeting_read gave. Unless the meeting already has notes (a revision above 0), save them with meeting_notes_save and expectedRevision 0. Reply with the notes.",
   "automations.template.meetingNotes.name": "Meeting notes",
   "automations.template.meetingNotes.when": "When a meeting's transcript is ready",
   "automations.template.morningBrief.description":
@@ -2906,6 +2908,8 @@ export const englishMessages = {
   "meetings.detailPage.theNewVersionReplacesThis":
     "The new version replaces this one when it's ready.",
   "meetings.detailPage.theTranscriptFailed": "The transcript failed",
+  /** Title when the device recording the meeting never came back. */
+  "meetings.detailPage.recordingInterrupted": "The recording was interrupted",
   "meetings.detailPage.theTranscriptShowsHereWhen": "The transcript appears here when it's ready.",
   "meetings.detailPage.theUploadDidnTFinish": "The upload didn't finish",
   "meetings.detailPage.they": "they",
@@ -2916,6 +2920,8 @@ export const englishMessages = {
   "meetings.detailPage.title": "Title",
   "meetings.detailPage.transcribe": "Transcribe",
   "meetings.detailPage.transcribeAgain": "Transcribe again",
+  /** Transcribes the part of an interrupted meeting's audio that reached the server. */
+  "meetings.detailPage.transcribeWhatArrived": "Transcribe what arrived",
   "meetings.detailPage.transcribeWithModel": "Transcribe with {modelName}",
   "meetings.detailPage.transcribing": "Transcribing",
   "meetings.detailPage.transcribingAgain": "Transcribing again…",
@@ -3246,6 +3252,8 @@ export const englishMessages = {
   "meetings.recordings.inProgress": "In progress",
   "meetings.recordings.transcribing": "Transcribing",
   "meetings.recordings.transcriptFailed": "Transcript failed",
+  /** The device recording the meeting never came back. */
+  "meetings.recordings.interrupted": "Interrupted",
   "meetings.recordings.noTranscript": "No transcript",
   "meetings.recordings.errorMissingProviderKey":
     "This model's provider isn't connected. Try another model, or an admin can connect it in Organization settings, under Models.",
@@ -3285,7 +3293,13 @@ export const englishMessages = {
     "Transcribing took too long and was stopped. Try again, or try another model.",
   "meetings.recordings.errorWorkerStopped":
     "The server kept stopping while it transcribed this meeting, most likely for lack of memory. Try again later, or ask whoever runs this server.",
+  "meetings.recordings.errorSpeakerModelsUnavailable":
+    "The server couldn't download the models that tell speakers apart. Try again later, or ask whoever runs this server.",
   "meetings.recordings.errorSuperseded": "Replaced by a newer transcript before it finished.",
+  "meetings.recordings.errorCaptureInterrupted":
+    "The device recording this meeting stopped sending audio, and the rest never arrived. You can transcribe the part that did.",
+  "meetings.recordings.errorNoAudioReceived":
+    "None of this meeting's audio reached the server. The device recording it stopped before uploading any.",
   "meetings.recordings.errorUnknown":
     "Something went wrong while transcribing. Try again, or pick another model.",
   /** A speaker nobody has named yet. */
@@ -4731,6 +4745,8 @@ export const englishMessages = {
   "realtime.realtimeControl.voiceModel": "Voice model",
   "realtime.realtimeControl.voiceModelLabel": "Voice model: {label}",
   "realtime.realtimeControl.voiceModelUnavailable": "Voice model unavailable",
+  "realtime.realtimeControl.voiceReady": "Voice ready",
+  "realtime.realtimeControl.voiceSettings": "Voice settings",
   "realtime.realtimeControl.voiceUnavailable": "Voice unavailable",
   "realtime.realtimeControl.yourGateway": "Your Gateway",
   "realtime.realtimeControl.yourElevenlabs": "Your ElevenLabs",
@@ -7063,6 +7079,7 @@ export const englishMessages = {
   "workspaceDock.openWorkspace": "Open workspace",
   "workspaceDock.restoreDock": "Restore dock",
   "workspaceDock.restoreEsc": "Restore (Esc)",
+  "workspaceDock.switchTool": "Switch tool",
   "workspaceDock.workspace": "Workspace",
   "workspaceDock.workspacePanels": "Workspace panels",
 } as const;

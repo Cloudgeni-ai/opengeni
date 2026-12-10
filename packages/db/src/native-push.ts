@@ -185,6 +185,17 @@ export type ClaimedNativePushDelivery = {
      * the web app.
      */
     link?: string;
+    /**
+     * The thread a note belongs to, such as `schedule:<task id>` for a
+     * schedule's notes (1957): its notifications replace one another on the
+     * phone instead of piling up.
+     */
+    collapseKey?: string;
+    /**
+     * Where a thread's push stands among the thread's pushes (1957), in the
+     * order they were queued under the thread lock: a later one is newer.
+     */
+    threadOrder?: number;
   };
   attempts: number;
 };

@@ -1,5 +1,6 @@
 import { subscriptionConnections } from "./subscription-core-schema";
 import type { StoredSessionAdmissionBlock } from "./session-admission-block";
+import { timeOrderedUuid } from "./time-ordered-uuid";
 import type { StoredApiIntegrationRevision } from "./capability-integrations";
 import type { ConnectionOAuthClient } from "./connection-oauth-client";
 import {
@@ -2097,6 +2098,12 @@ export const connections = pgTable(
     // unknown. Never part of `version`, so the model's id is unaffected.
     priceBasisModelId: text("price_basis_model_id"),
     listPricing: jsonb("list_pricing").$type<ConnectedModelListPricing>(),
+    // A workspace Azure OpenAI model key priced from `priceBasisModelId` only:
+    // how the deployment is deployed, which sets its rate (migration 1949).
+    // Null means Global Standard.
+    priceBasisAzureDeployment: text(
+      "price_basis_azure_deployment",
+    ).$type<ConnectedModelAzureDeployment>(),
     // OAuth connections only: the client their refresh authenticates with
     // (connection-oauth-client.ts). Written only by the server's own connect
     // flows and the backfill; null on rows saved before it existed.
@@ -2202,6 +2209,10 @@ export const connections = pgTable(
     listPriceValid: check(
       "connections_list_price_chk",
       sql`(${table.priceBasisModelId} is null or ${table.listPricing} is null) and ((${table.priceBasisModelId} is null and ${table.listPricing} is null) or (${table.subjectId} is null and ${table.kind} = 'api_key' and ${table.metadata} ? 'directModelProvider')) and (${table.priceBasisModelId} is null or (octet_length(${table.priceBasisModelId}) between 1 and 256 and ${table.priceBasisModelId} ~ '^[!-~]+$')) and (${table.listPricing} is null or jsonb_typeof(${table.listPricing}) = 'object')`,
+    ),
+    azureDeploymentValid: check(
+      "connections_azure_deployment_chk",
+      sql`${table.priceBasisAzureDeployment} is null or (${table.subjectId} is null and ${table.kind} = 'api_key' and ${table.metadata} ? 'directModelProvider' and ${table.priceBasisAzureDeployment} in ('global', 'data_zone_us', 'data_zone_eu', 'regional'))`,
     ),
     authority: foreignKey({
       name: "connections_authority_fk",
@@ -5604,6 +5615,9 @@ export const sessions = pgTable(
     // every existing + new row is a behavior-preserving no-op). CHECK-constrained
     // to the SandboxOs enum (linux|macos|windows) in migration 0018.
     sandboxOs: text("sandbox_os").notNull().default("linux"),
+    // NULL: the standard size. 'large': the session asked for the larger
+    // sandbox, and so does every session sharing its box (1952).
+    sandboxSize: text("sandbox_size"),
     // The shared-sandbox group this session's box belongs to. Defaults to the
     // session's OWN id (a singleton group: group === session — today's 1:1
     // behavior). When spawned shared via session_create, set to the PARENT's
@@ -5870,6 +5884,11 @@ export const sessions = pgTable(
     contentArchiveStateIndex: index("sessions_content_archive_state_idx")
       .on(table.contentArchiveState, table.contentArchiveStartedAt)
       .where(sql`${table.contentArchiveState} is not null`),
+    // The session-work reconciler's inventory finds requested compactions and
+    // open input waits through this; both are rare at any moment.
+    pendingSessionWork: index("sessions_pending_session_work_idx")
+      .on(table.workspaceId, table.id)
+      .where(sql`${table.compactRequested} or ${table.inputWaitTurnId} is not null`),
     importedArchiveInert: check(
       "sessions_imported_archive_inert_check",
       sql`
@@ -8468,6 +8487,21 @@ export const sessionTurns = pgTable(
         'voice', 'site', 'automation', 'mcp', 'system'
       )`,
     ),
+    // A turn that can still run carries its accepted authority (1941/1942);
+    // only settled turns from before v2 authority keep NULL.
+    liveSubscriptionAuthority: check(
+      "session_turns_live_subscription_authority_check",
+      sql`${table.subscriptionAuthority} is not null
+        or ${table.status} in ('completed', 'failed', 'cancelled', 'superseded', 'withdrawn_for_edit')`,
+    ),
+    // The origin and initiator every creation path supplies (1941/1942).
+    creationAttribution: check(
+      "session_turns_creation_attribution_check",
+      sql`${table.source} in ('user', 'scheduled_task', 'api', 'goal', 'system', 'compaction')
+        and ${table.initiatorKind} in ('subject', 'service')
+        and btrim(${table.initiatorSubjectId}) <> ''
+        and jsonb_typeof(${table.initiatorContext}) = 'object'`,
+    ),
   }),
 );
 
@@ -9289,6 +9323,7 @@ export const sessionAttemptCodemodeCalls = pgTable(
     result: jsonb("result").$type<AttemptToolResult>(),
     errorCode: text("error_code"),
     errorMessage: text("error_message"),
+    outcomeCodecVersion: losslessCodecVersion("outcome_codec_version"),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     claimedAt: timestamp("claimed_at", { withTimezone: true }),
     executionStartedAt: timestamp("execution_started_at", {
@@ -9357,6 +9392,10 @@ export const sessionAttemptCodemodeCalls = pgTable(
     activeAttempt: index("session_attempt_codemode_calls_active_attempt_idx")
       .on(table.workspaceId, table.attemptId, table.state)
       .where(sql`${table.state} in ('queued', 'running')`),
+    // The per-turn active-operation budget counted at Codemode admission.
+    activeTurn: index("session_attempt_codemode_calls_active_turn_idx")
+      .on(table.workspaceId, table.turnId)
+      .where(sql`${table.state} in ('queued', 'running', 'waiting_for_approval')`),
     generationsValid: check(
       "session_attempt_codemode_calls_generation_check",
       sql`${table.executionGeneration} > 0`,
@@ -9377,10 +9416,11 @@ export const sessionAttemptCodemodeCalls = pgTable(
         and octet_length(${table.arguments}::text) between 2 and 4194304`,
     ),
     resultSize: check(
-      "session_attempt_codemode_calls_result_size_check",
+      "session_attempt_codemode_calls_result_storage_check",
       sql`${table.result} is null or (
         jsonb_typeof(${table.result}) = 'object'
-        and octet_length(${table.result}::text) between 2 and 16777216
+        and octet_length(${table.result}::text) between 2 and
+          case when ${table.outcomeCodecVersion} = 1 then 134217728 else 16777216 end
       )`,
     ),
     lifecycleValid: check(
@@ -10254,6 +10294,13 @@ export const sessionGoals = pgTable(
       table.sessionId,
     ),
     status: index("session_goals_workspace_status_idx").on(table.workspaceId, table.status),
+    // The session-work reconciler's inventory finds armed goal continuations
+    // (a wake revision ahead of the observed one) through this.
+    armedWork: index("session_goals_armed_work_idx")
+      .on(table.workspaceId, table.sessionId)
+      .where(
+        sql`${table.status} = 'active' and ${table.continuationWakeRevision} > ${table.continuationObservedRevision}`,
+      ),
     continuationRevisionValid: check(
       "session_goals_continuation_revision_check",
       sql`${table.continuationWakeRevision} >= 0 and ${table.continuationObservedRevision} >= 0 and ${table.continuationObservedRevision} <= ${table.continuationWakeRevision} and ${table.continuationWakeRevision} <= 9007199254740991 and ${table.continuationObservedRevision} <= 9007199254740991`,
@@ -10501,7 +10548,7 @@ export const sessionImportBatches = opengeniPrivateSchema.table(
 export const sessionEvents = pgTable(
   "session_events",
   {
-    id: uuid("id").primaryKey().defaultRandom(),
+    id: uuid("id").primaryKey().defaultRandom().$defaultFn(timeOrderedUuid),
     accountId: uuid("account_id")
       .notNull()
       .references(() => managedAccounts.id, { onDelete: "cascade" }),
@@ -10969,7 +11016,7 @@ export const sessionHumanInputRequests = pgTable(
 export const sessionHistoryItems = pgTable(
   "session_history_items",
   {
-    id: uuid("id").primaryKey().defaultRandom(),
+    id: uuid("id").primaryKey().defaultRandom().$defaultFn(timeOrderedUuid),
     accountId: uuid("account_id")
       .notNull()
       .references(() => managedAccounts.id, { onDelete: "cascade" }),
@@ -11007,6 +11054,13 @@ export const sessionHistoryItems = pgTable(
     }),
     providerArtifactInvalidationReason: text("provider_artifact_invalidation_reason"),
     providerArtifactInvalidatedByAttemptId: uuid("provider_artifact_invalidated_by_attempt_id"),
+    // Migration 1979: the call ID of a tool call or result row (the stored
+    // string of callId, call_id, providerData.callId, providerData.call_id or
+    // id, in that order), else NULL. The
+    // session_history_items_tool_call_id trigger derives it on every write;
+    // no writer sets it. Receipt proofs look calls up by it instead of reading
+    // the turn.
+    toolCallId: text("tool_call_id"),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (table) => ({
@@ -11022,6 +11076,10 @@ export const sessionHistoryItems = pgTable(
     scopeTurnPositionIdx: index("session_history_items_scope_turn_position_idx")
       .on(table.workspaceId, table.sessionId, table.turnId, table.position)
       .where(sql`${table.turnId} IS NOT NULL`),
+    // Migration 1980: receipt proofs find one turn's rows for given calls.
+    scopeTurnToolCallIdx: index("session_history_items_scope_turn_tool_call_idx")
+      .on(table.workspaceId, table.sessionId, table.turnId, table.toolCallId)
+      .where(sql`${table.toolCallId} IS NOT NULL`),
   }),
 );
 
@@ -13787,7 +13845,7 @@ export const githubInstallationRepositoryRemovals = pgTable(
 export const usageEvents = pgTable(
   "usage_events",
   {
-    id: uuid("id").primaryKey().defaultRandom(),
+    id: uuid("id").primaryKey().defaultRandom().$defaultFn(timeOrderedUuid),
     accountId: uuid("account_id")
       .notNull()
       .references(() => managedAccounts.id, { onDelete: "cascade" }),
@@ -13949,7 +14007,7 @@ export const modelCallFactReconciliationCandidates = pgTable(
 export const modelCallFacts = pgTable(
   "model_call_facts",
   {
-    id: uuid("id").primaryKey().defaultRandom(),
+    id: uuid("id").primaryKey().defaultRandom().$defaultFn(timeOrderedUuid),
     accountId: uuid("account_id")
       .notNull()
       .references(() => managedAccounts.id, { onDelete: "cascade" }),
@@ -14031,6 +14089,12 @@ export const modelCallFacts = pgTable(
     workspaceSessionOccurred: index("model_call_facts_workspace_session_occurred_idx").on(
       table.workspaceId,
       table.sessionId,
+      table.occurredAt,
+    ),
+    // Recent calls filtered on a payer the workspace's calls rarely have (1975).
+    workspaceBillingOccurred: index("model_call_facts_workspace_billing_occurred_idx").on(
+      table.workspaceId,
+      table.billingPath,
       table.occurredAt,
     ),
     subscriptionConnectionOccurred: index("model_call_facts_connection_occurred_idx")
@@ -14404,6 +14468,14 @@ export const creditLedgerEntries = pgTable(
       ),
     modelDebitSource: index("credit_ledger_entries_model_debit_source_idx")
       .on(table.accountId, table.sourceId)
+      .where(
+        sql`${table.type}='model_usage_debit' and ${table.sourceType}='model_response' and ${table.amountMicros}<0`,
+      ),
+    // One workspace's model debits in time order (or the account's debits
+    // without one), so the charge rollup backfill finds a scope's next range
+    // by index probes, however few its debits in a busy account (1976).
+    modelDebitWorkspace: index("credit_ledger_entries_model_debit_workspace_idx")
+      .on(table.accountId, table.workspaceId, table.occurredAt)
       .where(
         sql`${table.type}='model_usage_debit' and ${table.sourceType}='model_response' and ${table.amountMicros}<0`,
       ),
@@ -16331,6 +16403,13 @@ export const organizationModelProviderCustomModels = pgTable(
     /** The administrator's own list rate for the model, in USD micros per 1M tokens. */
     listPricing: jsonb("list_pricing").$type<ConnectedModelListPricing>(),
     /**
+     * Azure OpenAI deployments priced from `priceBasisModelId` only: how the
+     * deployment is deployed, which sets its rate. Null means Global Standard.
+     */
+    priceBasisAzureDeployment: text(
+      "price_basis_azure_deployment",
+    ).$type<ConnectedModelAzureDeployment>(),
+    /**
      * `chat` for a model agents and chat completions use; `embedding`
      * (OpenAI and Azure OpenAI only) for a model that only serves embeddings.
      */
@@ -16411,6 +16490,10 @@ export const organizationModelProviderCustomModels = pgTable(
       "organization_model_provider_custom_models_list_price_chk",
       sql`(${table.priceBasisModelId} is null or ${table.listPricing} is null) and ((${table.priceBasisModelId} is null and ${table.listPricing} is null) or ${table.providerKind} in ('openai', 'azure_openai', 'openai_compatible')) and (${table.priceBasisModelId} is null or (octet_length(${table.priceBasisModelId}) between 1 and 256 and ${table.priceBasisModelId} ~ '^[!-~]+$')) and (${table.listPricing} is null or jsonb_typeof(${table.listPricing}) = 'object')`,
     ),
+    azureDeploymentCheck: check(
+      "organization_model_provider_custom_models_azure_deployment_chk",
+      sql`${table.priceBasisAzureDeployment} is null or (${table.providerKind} = 'azure_openai' and ${table.priceBasisAzureDeployment} in ('global', 'data_zone_us', 'data_zone_eu', 'regional'))`,
+    ),
     kindCheck: check(
       "organization_model_provider_custom_models_kind_chk",
       sql`${table.kind} in ('chat', 'embedding') and (${table.kind} = 'chat' or ${table.providerKind} in ('openai', 'azure_openai'))`,
@@ -16425,6 +16508,9 @@ export type ConnectedModelListPricing = {
   cacheWriteMicrosPerMillionTokens?: number | undefined;
   outputMicrosPerMillionTokens: number;
 };
+
+/** How an Azure OpenAI deployment priced like a catalogue model is deployed. */
+export type ConnectedModelAzureDeployment = "global" | "data_zone_us" | "data_zone_eu" | "regional";
 
 export * from "./workspace-instruction-policies-schema";
 export * from "./company-profile-schema";

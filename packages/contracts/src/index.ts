@@ -26,6 +26,7 @@ export * from "./provider-citation-handles";
 export * from "./machine-access";
 export * from "./no-reply";
 export * from "./connection-card-notice";
+export * from "./inbox-attention";
 import { NO_REPLY_SENTINEL } from "./no-reply";
 export * from "./integration-capability-id";
 import {
@@ -241,6 +242,17 @@ export * from "./work-claims";
 export * from "./product-analytics";
 export * from "./billing-origin";
 export * from "./desktop-app";
+export * from "./repository-paths";
+export * from "./integration-instance-key";
+import { IntegrationInstanceKey } from "./integration-instance-key";
+import {
+  defaultRepositoryMountPath,
+  gitRemoteIdentity,
+  gitRemoteUriAliases,
+  normalizeResourceMountPath,
+  repositoryMembershipKey,
+  resourceMountPathCollisionKey,
+} from "./repository-paths";
 export * from "./event-triggers";
 export * from "./automation-templates";
 export * from "./bots";
@@ -489,6 +501,13 @@ export type SandboxProviderContinuityRecovery = {
 // OS axis. Only "linux" is reachable in v1; macos/windows are seam placeholders.
 export const SandboxOs = /* @__PURE__ */ defineSchema(() => z.enum(["linux", "macos", "windows"]));
 export type SandboxOs = z.infer<typeof SandboxOs>;
+
+// How big a session's managed sandbox is. `standard` is the deployment's
+// ordinary shape; `large` is the larger shape a deployment may offer for heavy
+// work (Opengeni compute: OPENGENI_COMPUTE_LARGE_*), charged at a rate that
+// scales with it. A box keeps the size it was created with.
+export const SandboxSize = /* @__PURE__ */ defineSchema(() => z.enum(["standard", "large"]));
+export type SandboxSize = z.infer<typeof SandboxSize>;
 
 // The five surfaceable sandbox capabilities (PascalCase, the canonical names).
 export const SandboxCapabilityName = /* @__PURE__ */ defineSchema(() =>
@@ -4133,10 +4152,27 @@ export const ConnectedModelListPricing = /* @__PURE__ */ defineSchema(() => {
 export type ConnectedModelListPricing = z.infer<typeof ConnectedModelListPricing>;
 
 /**
+ * How an Azure OpenAI deployment priced like a catalogue model is deployed,
+ * which sets its price: Global Standard is the catalogue rate, a Data Zone
+ * Standard deployment (US or EU zone) costs more, and Regional Standard has
+ * no verified rate for most models. Azure only; absent means Global Standard.
+ */
+export const CONNECTED_MODEL_AZURE_DEPLOYMENTS = [
+  "global",
+  "data_zone_us",
+  "data_zone_eu",
+  "regional",
+] as const;
+export const ConnectedModelAzureDeployment = /* @__PURE__ */ defineSchema(() =>
+  z.enum(CONNECTED_MODEL_AZURE_DEPLOYMENTS),
+);
+export type ConnectedModelAzureDeployment = z.infer<typeof ConnectedModelAzureDeployment>;
+
+/**
  * What a connected model's usage costs, for usage estimates, spend limits
  * and Insights (never a charge): the catalogue model whose list rate it
- * shares, such as an Azure deployment's base model, or the administrator's
- * own rate.
+ * shares, such as an Azure deployment's base model (at the rate of the
+ * deployment's type), or the administrator's own rate.
  */
 export const ConnectedModelListPrice = /* @__PURE__ */ defineSchema(() =>
   z.discriminatedUnion("basis", [
@@ -4147,6 +4183,8 @@ export const ConnectedModelListPrice = /* @__PURE__ */ defineSchema(() =>
           .min(1)
           .max(256)
           .regex(/^[!-~]+$/),
+        /** Azure OpenAI deployments only; absent means Global Standard. */
+        azureDeployment: ConnectedModelAzureDeployment.optional(),
       })
       .strict(),
     z.object({ basis: z.literal("custom"), pricing: ConnectedModelListPricing }).strict(),
@@ -6497,6 +6535,10 @@ export const WorkspaceInsightsSnapshot = /* @__PURE__ */ defineSchema(() =>
     liveWarm: z.array(InsightsLiveWarmLease),
     floor: z.array(InsightsFloorSession),
     selfhostedEnabled: primitives.boolean,
+    /** Whether a session here can ask for a large compute sandbox; warm time
+     * then counts a large one as that many standard ones. Absent from older
+     * servers, which offer none. */
+    largeSandboxOffered: primitives.boolean.optional(),
     machinesOnline: primitives.nonnegativeInteger,
     /** Workspace-wide Opengeni credit $ from usage_events.model.cost (unfiltered). */
     workspaceCreditUsd: z.number().nonnegative(),
@@ -7836,99 +7878,6 @@ export function gitCredentialBindingIdForRepository(
   );
 }
 
-type GitRemotePathSemantics = "dot_git_alias" | "exact";
-
-/**
- * Provider-declared remote-path behavior. Keeping this exhaustive makes a new
- * provider choose its semantics instead of inheriting GitHub conventions.
- */
-const GIT_REMOTE_PATH_SEMANTICS = {
-  github: "dot_git_alias",
-  gitlab: "dot_git_alias",
-  azure_devops: "exact",
-} as const satisfies Record<GitCredentialProvider, GitRemotePathSemantics>;
-
-function gitRemotePathSemantics(
-  provider: GitCredentialProvider | null | undefined,
-): GitRemotePathSemantics {
-  return provider ? GIT_REMOTE_PATH_SEMANTICS[provider] : "exact";
-}
-
-export class RepositoryUriError extends Error {
-  constructor(message: string) {
-    super(message);
-    this.name = "RepositoryUriError";
-  }
-}
-
-/**
- * Normalize only the safe, provider-neutral parts of an HTTPS clone URI.
- *
- * The provider-defined path is opaque: this helper never adds or removes a
- * `.git` suffix. Embedded user info, query parameters, and fragments are not
- * durable resource identity and are omitted, matching the existing secret-free
- * resource contract.
- */
-export function normalizeRepositoryTransportUri(uri: string): string {
-  let url: URL;
-  try {
-    url = new URL(uri.trim());
-  } catch {
-    throw new RepositoryUriError(`invalid repository URI: ${uri}`);
-  }
-  if (url.protocol !== "https:" || !url.hostname) {
-    throw new RepositoryUriError("repository resources must use HTTPS Git URLs");
-  }
-  const path = url.pathname.replace(/^\/+|\/+$/g, "");
-  if (path.split("/").filter(Boolean).length < 2) {
-    throw new RepositoryUriError("repository URL must include owner and repo");
-  }
-  return `https://${url.host.toLowerCase()}/${path}`;
-}
-
-/**
- * Return every URI spelling that a provider explicitly declares equivalent.
- * Exact-path and unqualified providers return only the normalized input URI.
- */
-export function gitRemoteUriAliases(
-  uri: string,
-  provider: GitCredentialProvider | null | undefined,
-): string[] {
-  const normalizedUri = normalizeRepositoryTransportUri(uri);
-  if (gitRemotePathSemantics(provider) === "exact") {
-    return [normalizedUri];
-  }
-  const base = normalizedUri.replace(/\.git$/, "");
-  return [...new Set([normalizedUri, base, `${base}.git`])];
-}
-
-/** Stable remote identity for deduplication and credential-binding ownership. */
-export function gitRemoteIdentity(
-  uri: string,
-  provider: GitCredentialProvider | null | undefined,
-): string {
-  const normalizedUri = normalizeRepositoryTransportUri(uri);
-  return gitRemotePathSemantics(provider) === "dot_git_alias"
-    ? normalizedUri.replace(/\.git$/, "")
-    : normalizedUri;
-}
-
-/**
- * Comparison key for "the same repository" across stored session resources,
- * provider-bound turn resources and provider repository identities. It
- * ignores letter case and a trailing `.git`, so a bare stored URI and its
- * bound form compare equal. An unparsable URI has no key.
- */
-export function repositoryMembershipKey(uri: string): string | null {
-  try {
-    return normalizeRepositoryTransportUri(uri)
-      .replace(/\.git$/i, "")
-      .toLowerCase();
-  } catch {
-    return null;
-  }
-}
-
 /** Whether `resources` currently attach the repository at `uri`. */
 export function resourcesIncludeRepository(
   resources: readonly ResourceRef[],
@@ -8092,95 +8041,6 @@ export const ResourceRef = /* @__PURE__ */ defineSchema(() =>
   z.discriminatedUnion("kind", [RepositoryResourceRef, FileResourceRef]),
 );
 export type ResourceRef = z.infer<typeof ResourceRef>;
-
-export class ResourceMountPathError extends Error {
-  constructor(message: string) {
-    super(message);
-    this.name = "ResourceMountPathError";
-  }
-}
-
-/**
- * Normalize one workspace-relative resource mount path for every runtime.
- *
- * Backslashes are treated as separators so a path cannot be harmless on Linux
- * but become traversal on a connected Windows machine. Empty, absolute,
- * drive-qualified, dot-segment, NUL-containing, and repeated-separator paths
- * fail closed instead of being silently reinterpreted.
- */
-export function normalizeResourceMountPath(path: string): string {
-  const normalizedSeparators = path.trim().replace(/\\/g, "/");
-  if (
-    !normalizedSeparators ||
-    normalizedSeparators.startsWith("/") ||
-    /^[A-Za-z]:\//.test(normalizedSeparators) ||
-    normalizedSeparators.includes("\0")
-  ) {
-    throw new ResourceMountPathError(`invalid resource mount path: ${path}`);
-  }
-  const segments = normalizedSeparators.split("/");
-  if (
-    segments.some(
-      (segment) =>
-        !segment ||
-        segment === "." ||
-        segment === ".." ||
-        /[<>:"|?*\u0000-\u001f]/.test(segment) ||
-        /[ .]$/.test(segment) ||
-        /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(segment),
-    )
-  ) {
-    throw new ResourceMountPathError(`invalid resource mount path: ${path}`);
-  }
-  return segments.join("/");
-}
-
-/** Normalize a repository-internal subpath while preserving legacy `/path/` input. */
-export function normalizeRepositorySubpath(path: string): string {
-  const relative = path
-    .trim()
-    .replace(/\\/g, "/")
-    .replace(/^\/+|\/+$/g, "");
-  return normalizeResourceMountPath(relative);
-}
-
-/** A conservative collision identity that is portable to case-insensitive hosts. */
-export function resourceMountPathCollisionKey(path: string): string {
-  return normalizeResourceMountPath(path).normalize("NFKC").toLowerCase();
-}
-
-/**
- * Default repository mount identity. The normalized remote host (including a
- * non-default port) is part of the path, so equal owner/repo names on GitHub,
- * GitLab, Azure DevOps, or a custom host do not collide. Encoding the host keeps
- * IPv6/custom-port identities inside one portable path segment.
- */
-export function defaultRepositoryMountPath(
-  uri: string,
-  provider?: GitCredentialProvider | null,
-): string {
-  let url: URL;
-  try {
-    url = new URL(uri);
-  } catch {
-    throw new ResourceMountPathError(`invalid repository URI for mount path: ${uri}`);
-  }
-  if (url.protocol !== "https:" || !url.host) {
-    throw new ResourceMountPathError(`invalid repository URI for mount path: ${uri}`);
-  }
-  const remotePath = url.pathname.replace(/^\/+|\/+$/g, "");
-  const repositoryPath =
-    gitRemotePathSemantics(provider) === "dot_git_alias"
-      ? remotePath.replace(/\.git$/, "")
-      : remotePath;
-  const segments = repositoryPath.split("/").filter(Boolean);
-  if (segments.length < 2) {
-    throw new ResourceMountPathError(`repository URI must include owner and repo: ${uri}`);
-  }
-  return normalizeResourceMountPath(
-    `repos/${encodeURIComponent(url.host.toLowerCase())}/${segments.join("/")}`,
-  );
-}
 
 /** Durable SDK/UI artifact root. Provisioned boxes also mount this path;
  * Connected Machine execution does not treat it as an alias. */
@@ -12681,6 +12541,14 @@ export const SessionSystemUpdatePayload = /* @__PURE__ */ defineSchema(() =>
         waitTurnId: primitives.uuid,
         deadlineAt: primitives.string.datetime({ offset: true }),
         reason: boundedUtf8String(2 * 1024),
+        // Present when a person's message was answered after the wait began.
+        answeredPerson: z
+          .object({
+            turnId: primitives.uuid,
+            messageAt: primitives.string.datetime({ offset: true }),
+            finishedAt: primitives.string.datetime({ offset: true }),
+          })
+          .optional(),
       })
       .passthrough(),
     z
@@ -13827,6 +13695,20 @@ export const ScheduledTaskRunMode = /* @__PURE__ */ /* @__PURE__ */ defineSchema
   z.enum(["new_session_per_run", "reusable_session", "existing_session"]),
 );
 export type ScheduledTaskRunMode = z.infer<typeof ScheduledTaskRunMode>;
+
+/**
+ * Whose authority a new schedule runs with, chosen once at creation.
+ * `creator` (the default): the person who saves it owns it and its runs use
+ * their accounts. `workspace`: it has no owner, like a schedule an API key
+ * creates; its runs use only workspace connections and secrets, nobody is
+ * notified, and anyone who can manage automations may change it. Only a
+ * signed-in person (or a key or service, whose schedules are ownerless
+ * anyway) may choose it; agents cannot.
+ */
+export const ScheduledTaskRunAs = /* @__PURE__ */ defineSchema(() =>
+  z.enum(["creator", "workspace"]),
+);
+export type ScheduledTaskRunAs = z.infer<typeof ScheduledTaskRunAs>;
 
 /**
  * What a run does when the automation's previous run is still working. Only an
@@ -15464,6 +15346,12 @@ const CreateAgentScheduledTaskRequest = /* @__PURE__ */ rejectingRemovedFields(
        * A workspace admin can still pause it. Set once at creation.
        */
       creatorLocked: z.boolean().optional(),
+      /**
+       * `workspace` makes a schedule nobody owns: its runs use only workspace
+       * connections and secrets and can't notify anyone. Omitted or
+       * `creator`: the person who saves it owns it. Set once at creation.
+       */
+      runAs: ScheduledTaskRunAs.optional(),
     })
     .superRefine((value, context) => {
       if (value.runMode === "existing_session" && !value.targetSessionId) {
@@ -15565,6 +15453,8 @@ export const CreateSessionScheduledTaskRequest = /* @__PURE__ */ /* @__PURE__ */
       events: ScheduledTaskEventsInput.optional(),
       /** Lock the task to its creator; see the agent-task request. */
       creatorLocked: z.boolean().optional(),
+      /** `workspace` makes a schedule nobody owns; see the agent-task request. */
+      runAs: ScheduledTaskRunAs.optional(),
     })
     .strict()
     .superRefine((value, context) => {
@@ -16884,34 +16774,6 @@ export const CapabilityCatalogItem = /* @__PURE__ */ defineSchema(() =>
 );
 export type CapabilityCatalogItem = z.infer<typeof CapabilityCatalogItem>;
 
-/**
- * Shared trust gate for catalog visibility and runtime selection. Registry rows
- * remain durable for provenance and audit, but only a reviewed real-MCP probe
- * with known authentication is exposable. API-key rows additionally need a
- * machine-actionable header contract; prose credential instructions are not a
- * runtime contract and must fail closed.
- */
-export function capabilityCatalogItemIsTrustedForExposure(
-  item: Pick<CapabilityCatalogItem, "source" | "stale" | "authKind" | "metadata">,
-): boolean {
-  if (item.stale) return false;
-  if (item.source !== "registry") return true;
-  const probe = item.metadata.mcpProbe;
-  if (!probe || typeof probe !== "object" || Array.isArray(probe)) return false;
-  if ((probe as Record<string, unknown>).status !== "real") return false;
-  if (item.authKind === null || item.authKind === "unknown") return false;
-  if (item.authKind !== "api_key") return true;
-  const contract = item.metadata.authContract;
-  if (!contract || typeof contract !== "object" || Array.isArray(contract)) return false;
-  const record = contract as Record<string, unknown>;
-  return (
-    typeof record.headerName === "string" &&
-    /^[A-Za-z0-9!#$%&'*+.^_`|~-]+$/.test(record.headerName) &&
-    typeof record.scheme === "string" &&
-    record.scheme.trim().length > 0
-  );
-}
-
 export const CapabilityInstallation = /* @__PURE__ */ defineSchema(() =>
   z.object({
     id: primitives.uuid,
@@ -17300,15 +17162,6 @@ export const ListIntegrationDefinitionsResponse = /* @__PURE__ */ defineSchema((
   z.object({ definitions: z.array(IntegrationDefinitionSummary).max(128) }).strict(),
 );
 export type ListIntegrationDefinitionsResponse = z.infer<typeof ListIntegrationDefinitionsResponse>;
-
-export const IntegrationInstanceKey = /* @__PURE__ */ defineSchema(() =>
-  z
-    .string()
-    .min(1)
-    .max(128)
-    .regex(/^[a-z0-9](?:[a-z0-9._/-]*[a-z0-9])?$/),
-);
-export type IntegrationInstanceKey = z.infer<typeof IntegrationInstanceKey>;
 
 export const IntegrationFacetBindingSummary = /* @__PURE__ */ defineSchema(() =>
   z
@@ -18306,6 +18159,10 @@ export const Session = /* @__PURE__ */ defineSkillContractSchema(() =>
     sandboxBackend: SandboxBackend,
     // The OS the session's box runs. Defaults to 'linux' (today's only OS).
     sandboxOs: SandboxOs,
+    // Present only when the session asked for a larger sandbox (`large`);
+    // omitted means the standard size. Its box may still be standard when the
+    // large size was unavailable at creation.
+    sandboxSize: SandboxSize.optional(),
     // The shared-sandbox group the session's box belongs to. Equals the session's
     // own id for a singleton group (today's 1:1 default); equals the parent's
     // group when spawned shared (both sessions run in ONE box).
@@ -19625,6 +19482,36 @@ export const InboxItemStatus = /* @__PURE__ */ defineSchema(() =>
 );
 export type InboxItemStatus = z.infer<typeof InboxItemStatus>;
 
+/**
+ * The earlier notes a schedule's current note replaced: how many, and the
+ * newest of them (at most 20), each still in the chat it was posted in.
+ */
+export const InboxItemThread = /* @__PURE__ */ defineSchema(() =>
+  z.object({
+    /** The schedule the notes come from, as `schedule:<task id>`. */
+    key: primitives.string,
+    /**
+     * How many notes the thread replaced in all, up to 1000 (1000 means 1000
+     * or more). Every open note of the thread carries the same total: count
+     * it once per thread.
+     */
+    earlierCount: primitives.nonnegativeInteger,
+    earlier: z
+      .array(
+        z.object({
+          id: primitives.uuid,
+          title: primitives.string,
+          subtitle: primitives.string.default(""),
+          sessionId: primitives.uuid.nullable(),
+          eventSequence: z.number().int().positive().nullable(),
+          createdAt: primitives.string,
+        }),
+      )
+      .max(20),
+  }),
+);
+export type InboxItemThread = z.infer<typeof InboxItemThread>;
+
 export const InboxItem = /* @__PURE__ */ defineSchema(() =>
   z.object({
     id: primitives.uuid,
@@ -19692,6 +19579,19 @@ export const InboxItem = /* @__PURE__ */ defineSchema(() =>
      * another member's private session: the item then shows no session link.
      */
     sessionAvailable: primitives.boolean.default(true),
+    /**
+     * Whether the item waits on the person: a question, an approval, a paused
+     * goal, or a connection card the agent waits on. Absent from older servers;
+     * `inboxEntryNeedsYou` gives the same answer from the item.
+     */
+    needsYou: primitives.boolean.optional(),
+    /**
+     * For a note from a schedule: the notes it replaced. Each run's note
+     * replaces the previous runs' (only the current one stays open, counts
+     * and alerts the phone); the earlier ones stay in their chats and are
+     * listed here. Null or absent otherwise.
+     */
+    thread: InboxItemThread.nullable().optional(),
   }),
 );
 export type InboxItem = z.infer<typeof InboxItem>;
@@ -19726,6 +19626,18 @@ export const ListInboxResponse = /* @__PURE__ */ defineSchema(() =>
     needsYouCount: primitives.nonnegativeInteger,
     /** Open, unread, unsnoozed items of any kind. */
     unreadCount: primitives.nonnegativeInteger,
+    /**
+     * What the listed inbox asks of the person, counted by
+     * `inboxResponseAttention`: `needsYou` waits on them (read or not),
+     * `updates` are unread notes, replies and notices; awake (unsnoozed)
+     * only. Billing notices are not counted. Absent from older servers.
+     */
+    attention: z
+      .object({
+        needsYou: primitives.nonnegativeInteger,
+        updates: primitives.nonnegativeInteger,
+      })
+      .optional(),
   }),
 );
 export type ListInboxResponse = z.infer<typeof ListInboxResponse>;
@@ -22278,6 +22190,14 @@ export const CreateSessionRequest = /* @__PURE__ */ defineSkillContractSchema(()
         reasoningEffort: ReasoningEffort.optional(),
         latencyMode: LatencyMode.optional(),
         sandboxBackend: SandboxBackend.optional(),
+        // A larger managed sandbox (more memory, processors and disk) for heavy
+        // work, charged at a rate that scales with it. Omitted: a child sharing
+        // its creator's box takes that box's size, any other session the
+        // standard size. A child asking for a size its creator's box does not
+        // have gets its own box unless it names `sandbox` explicitly, in which
+        // case it joins and keeps that box's size. Never refuses a create: where
+        // the size is unavailable the session gets the standard size.
+        sandboxSize: SandboxSize.optional(),
         // The enrolled machine (a sandbox id) to run this session on; seeds the
         // active-sandbox pointer at creation so the FIRST turn routes to the chosen
         // machine (race-free: the pointer is committed before the worker turn
@@ -25376,6 +25296,12 @@ export const ClientConfig = /* @__PURE__ */ defineModelContractSchema(() =>
      * sources, the webhook intake and event runs. Omitted by older servers.
      */
     eventTriggers: z.object({ enabled: z.boolean() }).strict().optional(),
+    /**
+     * Present on servers that accept `runAs: "workspace"` when a schedule is
+     * created. Omitted by older servers, which ignore the field and make the
+     * person who saves it the owner, so clients offer the choice only here.
+     */
+    scheduledTaskRunAsWorkspace: z.literal(true).optional(),
     // Whether this deployment offers the Jev-backed code_search agent tool and
     // whether workspaces without their own setting get it.
     codeSearch: z

@@ -103,7 +103,8 @@ describe("Session rail row metadata in Chromium", () => {
       const waitChip = preview.getByTestId("session-chrome-wait");
       expect(await waitChip.getAttribute("aria-label")).toContain("Checks again at");
       expect(await preview.locator("header").innerText()).not.toContain("recheck");
-      expect(await preview.locator("header [data-session-wait-badge]").innerText()).toBe("Waiting");
+      // The wait chip above the composer says it; the calm header shows no status.
+      expect(await preview.locator("header [data-session-wait-badge]").count()).toBe(0);
       expect(await waitChip.count()).toBe(1);
       const row = page.getByTestId("waiting-row");
       expect(await row.locator("[data-session-row-state]").count()).toBe(0);

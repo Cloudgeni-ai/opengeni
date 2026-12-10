@@ -19,8 +19,10 @@ import {
   importRecordingTranscript,
   listRecordingNotes,
   markRecordingChunksUploaded,
+  markRecordingImageUploaded,
   rememberEndUserLabel,
   reserveRecordingChunks,
+  reserveRecordingImage,
   saveRecordingNote,
   startRecordingLiveTrack,
   updateRecording,
@@ -34,6 +36,7 @@ import {
   parseMeetingTimestamp,
   registerMeetingTools,
 } from "../src/mcp/meeting-tools";
+import sharp from "sharp";
 
 let shared: SharedTestDatabase | null = null;
 let client: DbClient | null = null;
@@ -47,12 +50,35 @@ afterAll(async () => {
 });
 
 type Handler = (input: Record<string, unknown>) => Promise<{
-  content: { type: "text"; text: string }[];
+  content: Array<
+    { type: "text"; text: string } | { type: "image"; data: string; mimeType: string }
+  >;
   isError?: boolean;
 }>;
 
 /** The meeting tools as an agent acting for `subjectId` calls them. */
-function toolsFor(grant: AccessGrant, sessionId: string = crypto.randomUUID()) {
+function toolsFor(
+  grant: AccessGrant,
+  sessionId: string = crypto.randomUUID(),
+  extraDeps: Partial<ApiRouteDeps> = {},
+) {
+  const raw = rawToolsFor(grant, sessionId, extraDeps);
+  return async (name: string, input: Record<string, unknown>) => {
+    const result = await raw(name, input);
+    const first = result.content[0]!;
+    return {
+      ...JSON.parse(first.type === "text" ? first.text : "{}"),
+      isError: result.isError === true,
+    };
+  };
+}
+
+/** The tools' whole results, pictures included. */
+function rawToolsFor(
+  grant: AccessGrant,
+  sessionId: string = crypto.randomUUID(),
+  extraDeps: Partial<ApiRouteDeps> = {},
+) {
   const handlers = new Map<string, { handler: Handler; schema: Record<string, unknown> }>();
   const server = {
     registerTool(name: string, config: { inputSchema: Record<string, unknown> }, handler: Handler) {
@@ -61,7 +87,7 @@ function toolsFor(grant: AccessGrant, sessionId: string = crypto.randomUUID()) {
   };
   registerMeetingTools({
     server: server as never,
-    deps: { db: client!.db } as unknown as ApiRouteDeps,
+    deps: { db: client!.db, ...extraDeps } as unknown as ApiRouteDeps,
     grant,
     sessionId,
     authorize: async () => undefined,
@@ -72,8 +98,7 @@ function toolsFor(grant: AccessGrant, sessionId: string = crypto.randomUUID()) {
     // Apply the declared defaults the way the MCP server does.
     const { z } = await import("zod/v4");
     const parsed = z.object(tool.schema as never).parse(input) as Record<string, unknown>;
-    const result = await tool.handler(parsed);
-    return { ...JSON.parse(result.content[0]!.text), isError: result.isError === true };
+    return await tool.handler(parsed);
   };
 }
 
@@ -452,6 +477,138 @@ describe("meeting tools", () => {
       isError: true,
       error: { code: "invalid_time" },
     });
+  });
+
+  test("images show at their moments in every part, and come with their pictures when asked", async () => {
+    if (!client) return;
+    const scope = await fixture();
+    const segments = Array.from({ length: 60 }, (_, index) => ({
+      at: index * 5_000,
+      label: "speaker_0",
+      text: `Point number ${index} about the release, which runs long enough to fill a line.`,
+    }));
+    const recordingId = await scope.meeting({
+      title: "Release",
+      visibility: "workspace",
+      segments,
+    });
+    const stored = new Map<string, Uint8Array>();
+    const picture = await sharp({
+      create: { width: 3_000, height: 2_000, channels: 3, background: "#3366cc" },
+    })
+      .png()
+      .toBuffer();
+    async function addImage(
+      positionMilliseconds: number,
+      source: "screenshot" | "camera",
+      context?: Record<string, unknown>,
+    ) {
+      const imageId = crypto.randomUUID();
+      const reserved = await reserveRecordingImage(client!.db, {
+        ...scope.actor,
+        recordingId,
+        image: {
+          imageId,
+          positionMilliseconds,
+          source,
+          mimeType: "image/png",
+          byteLength: picture.byteLength,
+          sha256: "b".repeat(64),
+          ...(context ? { context } : {}),
+        } as never,
+      });
+      stored.set(reserved.objectKey, new Uint8Array(picture));
+      await markRecordingImageUploaded(client!.db, { ...scope.actor, recordingId, imageId });
+    }
+    const windowText = "Release checklist. ".repeat(400);
+    await addImage(12_000, "screenshot", {
+      app: "Safari",
+      title: "Release checklist",
+      url: "https://tracker.example.test/release/12",
+      text: windowText,
+    });
+    await addImage(150_000, "camera");
+    // After the last line (4:55): it comes at the end.
+    await addImage(400_000, "camera");
+    const deps = {
+      objectStorage: {
+        getObjectBytes: async (key: string) => {
+          const bytes = stored.get(key);
+          return bytes ? { bytes, contentType: "image/png" } : null;
+        },
+      },
+    } as unknown as Partial<ApiRouteDeps>;
+    const call = toolsFor(scope.grantFor(scope.owner), undefined, deps);
+
+    // Read part by part: each image once, before the first line at its moment or later.
+    const parts: string[] = [];
+    let read = await call("meeting_read", { meetingId: recordingId, maxChars: 1_500 });
+    expect(read.meeting.images).toBe(3);
+    expect(Object.keys(read.meeting).at(-1)).toBe("link");
+    parts.push(read.lines);
+    while (read.nextCursor) {
+      read = await call("meeting_read", {
+        meetingId: recordingId,
+        maxChars: 1_500,
+        cursor: read.nextCursor,
+      });
+      expect(read.meeting).toBeUndefined();
+      parts.push(read.lines);
+    }
+    expect(parts.length).toBeGreaterThan(3);
+    const lines = parts.join("\n").split("\n");
+    const imageLines = lines.filter((line) => /\] Image \d/u.test(line));
+    expect(imageLines).toEqual([
+      '[0:12] Image 1: screenshot of Safari, "Release checklist" (tracker.example.test)',
+      "[2:30] Image 2: photo",
+      "[6:40] Image 3: photo",
+    ]);
+    const at = (text: string) => lines.findIndex((line) => line.includes(text));
+    expect(at("Image 1")).toBe(at("Point number 3 ") - 1);
+    expect(lines[at("Image 1") - 1]).toContain("Point number 0 ");
+    expect(at("Image 2")).toBe(at("Point number 30 ") - 1);
+    expect(at("Image 3")).toBe(lines.length - 1);
+
+    // A stretch holds only its own images; with images true, their pictures too.
+    const raw = rawToolsFor(scope.grantFor(scope.owner), undefined, deps);
+    const stretch = await raw("meeting_read", {
+      meetingId: recordingId,
+      from: "0:00",
+      to: "1:00",
+      images: true,
+    });
+    const [text, details, image, ...rest] = stretch.content;
+    expect(rest).toEqual([]);
+    const body = JSON.parse((text as { text: string }).text);
+    expect(body.lines).toContain("Image 1");
+    expect(body.lines).not.toContain("Image 2");
+    const about = JSON.parse((details as { text: string }).text);
+    expect(about).toMatchObject({
+      image: 1,
+      at: "0:12",
+      source: "screenshot",
+      app: "Safari",
+      title: "Release checklist",
+      url: "https://tracker.example.test/release/12",
+      windowTextCut: true,
+    });
+    expect(about.windowText.length).toBe(4_000);
+    expect(image).toMatchObject({ type: "image", mimeType: "image/jpeg" });
+    const sent = await sharp(Buffer.from((image as { data: string }).data, "base64")).metadata();
+    expect([sent.width, sent.height]).toEqual([1_568, 1_045]);
+
+    // Without images true, no pictures; and a picture storage lost says so.
+    const plain = await raw("meeting_read", { meetingId: recordingId, from: "0:00", to: "1:00" });
+    expect(plain.content).toHaveLength(1);
+    stored.clear();
+    const lost = await raw("meeting_read", {
+      meetingId: recordingId,
+      from: "2:00",
+      to: "3:00",
+      images: true,
+    });
+    expect(lost.content.slice(1).map((item) => item.type)).toEqual(["text", "text"]);
+    expect((lost.content[2] as { text: string }).text).toBe("Image 2: its picture can't be read.");
   });
 
   test("someone else's Only me meeting is not visible, and a live one reads its preview", async () => {

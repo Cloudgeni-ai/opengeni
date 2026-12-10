@@ -122,6 +122,11 @@ impl<E: Engine, S: Store> HostAgent<E, S> {
                 reply,
             } => self.sleep(id, generation, level, reply),
             Command::Restart { id, reply } => self.restart(id, reply),
+            Command::GrowDisk {
+                id,
+                disk_mib,
+                reply,
+            } => self.grow_disk(id, disk_mib, reply),
             Command::Capture {
                 id,
                 generation,
@@ -903,7 +908,8 @@ impl<E: Engine, S: Store> HostAgent<E, S> {
             | AfterReading::Claimed(..)
             | AfterReading::Fetch(..)
             | AfterReading::Sleep(..)
-            | AfterReading::HandOff(..) => None,
+            | AfterReading::HandOff(..)
+            | AfterReading::Grow(..) => None,
         });
         fetching
             .chain(reading)

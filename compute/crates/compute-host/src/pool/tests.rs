@@ -94,9 +94,91 @@ fn shapes_parse_and_print_alike() {
     let parsed: Shape = "2x1024".parse().unwrap();
     assert_eq!(parsed, shape(2, 1024));
     assert_eq!(parsed.to_string(), "2x1024");
-    for bad in ["2", "x1024", "0x1024", "2x64", "2x1024x1", "ax1024"] {
+    let scratch: Shape = "2x1024+scratch".parse().unwrap();
+    assert_eq!(
+        scratch,
+        Shape {
+            scratch_disk: true,
+            ..shape(2, 1024)
+        }
+    );
+    assert_eq!(scratch.to_string(), "2x1024+scratch");
+    let image = ImageId([7; 32]);
+    let both = Shape {
+        image: Some(image),
+        ..scratch
+    };
+    assert_eq!(both.to_string().parse::<Shape>().unwrap(), both);
+    assert!(both.to_string().ends_with("+scratch"), "{both}");
+    for bad in [
+        "2",
+        "x1024",
+        "0x1024",
+        "2x64",
+        "2x1024x1",
+        "ax1024",
+        "2x1024+",
+        "2x1024+scratch+scratch",
+        "+scratch",
+    ] {
         assert!(bad.parse::<Shape>().is_err(), "{bad}");
     }
+}
+
+/// A restore keeps the drive its template booted with, so a sandbox
+/// asking for a scratch disk has a shape of its own, whose template's VM
+/// boots with a scratch drive, and other shapes' do not.
+#[test]
+fn a_scratch_shape_has_its_own_template_booted_with_a_scratch_drive() {
+    let config =
+        crate::protocol::SandboxConfig::new(2, 1024, crate::protocol::SleepConfig::default());
+    let durable = Shape::of(&config);
+    let scratch = Shape::of(&config.clone().with_scratch_disk(true));
+    assert!(!durable.scratch_disk);
+    assert!(scratch.scratch_disk);
+    assert_ne!(durable, scratch, "each restores only its own template");
+
+    let dir = tempfile::tempdir().unwrap();
+    let file = |name: &str| {
+        let path = dir.path().join(name);
+        fs::write(&path, name).unwrap();
+        path
+    };
+    let sources = Sources {
+        kernel: file("vmlinux"),
+        base_image: file("base.img"),
+        rootfs: Arc::new(
+            Cache::open(
+                dir.path().join("rootfs"),
+                PoolConfig::UNUSED_AFTER,
+                crate::state::Ownership::detached(),
+            )
+            .unwrap(),
+        ),
+        depends_on: Vec::new(),
+        boot_args: String::new(),
+        networked: false,
+        memory: String::new(),
+        runtime: String::new(),
+        ready_port: 52,
+        hashes: Hashes::default(),
+    };
+    let drive = |shape: Shape| {
+        let (_, spec) = template_vm(dir.path(), "template-x", shape, 1000, &sources);
+        assert_eq!(spec.drives.len(), 1);
+        assert!(!spec.drives[0].read_only);
+        spec.drives[0].scratch
+    };
+    assert!(drive(scratch));
+    assert!(!drive(durable));
+
+    let (one, other) = (
+        sources.inputs(durable).unwrap(),
+        sources.inputs(scratch).unwrap(),
+    );
+    assert_ne!(one.key(), other.key());
+    assert_ne!(one.dir_name(), other.dir_name());
+    assert!(other.dir_name().starts_with("2x1024+scratch-"));
 }
 
 /// One build per shape at a time; a failed build waits before the next

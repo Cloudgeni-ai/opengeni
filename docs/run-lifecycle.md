@@ -296,7 +296,7 @@ way the settlement enqueues a session workflow wake
 (`exited_worker_admissions_settled`), so the workflow run that is about to
 close comes back, resumes the interrupted turn or claims the next queued
 input. Before the settlement runs at all, queued input wakes the session, and
-the quiescence-receipt wake repair wakes a recovering session whose attempt
+the session-work reconciler wakes a recovering session whose attempt
 closed more than two minutes ago and that had no wake for two minutes,
 including a worker death (migration 1724).
 
@@ -1778,7 +1778,126 @@ paused, already quiesced session is excluded until Resume. The critical
 more than 10 minutes past due (overdue > 5 min held for 5 min), so sustained
 429s that always keep some session in backoff do not page. Never alert on the
 backlog count alone.
-The workflow-wake reaper also repairs `quiescence_missing` sessions: when the
+### Session-work reconciliation (lost wakes)
+
+A session moves only when a workflow wake arrives. Every producer commits its
+wake in the transaction that creates the work, and the dispatcher delivers
+committed wakes, but a delivered wake can still be lost: a closing activity can
+die before its receipt and wake, a workflow can accept a signal and close
+without reclaiming, a worker can die. One definition says whether a session
+has work: `sessionHasWork` is the admission peek (`peekSessionWork`) plus the
+machine-input wake policy every producer applies
+(`systemUpdateMayWakeSession`), returning why (`control_settlement`,
+`approval`, `input_wait`, `active_turn`, `prompt`, `compaction`,
+`machine_input`, `goal_continuation`) or null while the session waits on something whose own
+transaction or timer wakes it (a live attempt, Pause, an admission block, a
+capacity or held input wait, a held machine input, a cancelled, archived or
+idle session). An armed goal continuation (an active goal whose continuation
+wake revision is ahead of the observed one) is work only while the goal
+materializer would act on it: not while the session is failed, paused,
+blocked or has a turn in flight or waiting, not under a held
+`wait_for_input`, a terminal compaction failure, an exhausted Codex failover
+or a live subscription capacity waiter, since each of those declines without
+observing the obligation and has its own wake. The reconciler wakes it
+without materializing anything; a paced continuation whose delayed
+`goal_idle_backoff` wake was lost gets it back at its original deadline.
+One reconciler, `reconcileSessionWork`, run by the wake
+maintenance cadence, wakes every session that has work and no wake pending or
+delivered within `SESSION_WORK_RECONCILE_WAKE_QUIET_SECONDS`, no live attempt
+and no attempt closed within `SESSION_WORK_RECONCILE_CLOSE_GRACE_SECONDS`. Its
+inventory (`list_quiescence_receipt_wake_repairs_v1`, which keeps its historical
+name) is a superset discovered from the indexed places work lives; the
+reconciler rechecks quietness and `sessionHasWork` under the session locks and
+registers one ordinary queue wake. The reconciler selects that inventory by
+setting `opengeni.session_work_inventory = 'v2'` for its listing transaction;
+the previous release's quiescence repair calls the same routine without it
+and receives exactly its original candidates while a deployment rolls. It replaced two special-case scanners, the
+quiescence-receipt repair described below and the child-result repair, which
+covered only those two kinds: a queued prompt, an answered approval, a
+requested compaction, a timed-out input wait or any other machine input with a
+lost wake had no repair. Enforcing a pending wake in every transaction that
+leaves work was rejected: most stranding becomes actionable only through
+elapsed time (a lease expiry, a process-exit deadline, the close grace), and a
+delivered wake the workflow did not act on cannot be seen at commit.
+
+The same work keeps a delivered wake from being acknowledged before it is
+consumed (`markSessionWorkflowWakeDelivered`): besides a pending Agent Steer,
+quiescence, prompt, machine input or due input wait, a closing workflow cannot
+acknowledge an unclaimed compaction request (`pending_compaction`), an answer
+recorded for its turn that requires action (`pending_approval_response`), an
+armed goal continuation the materializer would act on
+(`pending_goal_continuation`, except for a paced `goal_idle_backoff` wake,
+which the workflow re-arms at its deadline) or a superseded input wait whose
+settlement has not run (`pending_input_wait`).
+
+The reconciler never wakes work that was already stranded when it shipped.
+Migration `*_session_work_inventory.sql` records its own commit time once as
+`opengeni_private.session_work_cutover_v1()` (replay keeps the recorded value).
+A session is stranded before the cutover when it was created before it, its
+wake is missing or was last updated before it, its latest attempt started
+before it, and it has no queued turn and no pending non-child machine input
+created since. Resuming such a turn, running an approval answered weeks ago or
+firing a late schedule would act on stale context with possible external side
+effects, so the ordinary inventory leaves these sessions out unless they are
+directly paused (a wake under Pause only settles a missing quiescence receipt
+or a recovering projection parked idle, and runs nothing, in both releases).
+The rest are settled once. Each reconciler lap starts with the inventory's
+settlement mode, selected by setting `opengeni.session_work_cutover_settlement`
+for the listing transaction; the previous release's repair never sets it, so
+during a rolling deploy it never sees (and cannot resume) these sessions. A new
+routine was not used because the previous release's runtime posture rejects an
+unknown callable SECURITY DEFINER routine. The settlement mode lists only
+quiet sessions (no wake pending or delivered in the last two minutes, no live
+attempt, none closed in the last two minutes) and only work the reconciler
+settles, so it empties after the first laps. The settlement:
+
+- supersedes every pending schedule fire from before the cutover, on a stranded
+  session or not, paused or not, and skips its run with
+  `scheduled_update_superseded`; the schedule's next fire happens normally. A
+  settlement-only wake under Pause after the cutover (from either release) or
+  a new message does not make a weeks-old fire current. Every claim of this
+  release also drops them before admission
+  (`supersedeScheduledFiresBeforeCutover`), so a fresh wake that reaches the
+  session before the settlement lap does not deliver one. A fire that was
+  pending at the cutover only because a turn was still running is dropped the
+  same way (one run of that schedule is skipped); during the rolling window a
+  claim of the previous release delivers such a fire as before, whether the
+  session was claimed for a new message or woken by one of that release's
+  two repairs (its child-result repair, or its quiescence repair for a
+  recovering turn its original inventory selects, as it does today);
+- stops an active turn that is recovering, waiting for capacity with no live
+  subscription capacity waiter (a live waiter's own capacity transaction
+  resumes its turn, so it is left to it), or in `requires_action` with its
+  approval or human input answered since its current pause (an answer to an
+  earlier pause of the same turn does not count), with the existing
+  worker-loss outcome (`stopStrandedBeforeCutover`, ancestors first so a
+  stopped parent is not woken by its child's result), under no Pause, so the
+  person sees it ended and can resume it. A stop that fails or is interrupted
+  records nothing and is retried on the next lap; one that declines only
+  because the attempt still owes a writer records the worker-loss expiry
+  marker in its own transaction. An approval still unanswered waits for its
+  person and is not selected;
+- when such a turn cannot be stopped yet, because its attempt still owes its
+  quiescence receipt or an ancestor's or the workspace's Pause holds it, sets
+  the existing worker-loss expiry marker (`workerLossResumeExpired` for its
+  execution generation) instead. Both releases' claims stop a marked
+  recovering turn instead of running it, also after a Resume. A recovering
+  turn owing its receipt also gets a settlement wake, only when no queued
+  turn or pending input would otherwise run with it. A directly paused
+  session, selected only for its old fire, keeps its turn unmarked for the
+  person's Resume.
+
+Queued prompts and agent messages are kept, visible and recallable, but are
+not dispatched on their own. Only marked, not settled further: a
+`waiting_capacity` or answered `requires_action` turn that still owes its
+receipt or is held by an ancestor's or the workspace's Pause (the claim honours
+the marker only for recovering turns, as before; nothing wakes them on their
+own). New work created after the cutover makes such a session ordinary again,
+and the reconciler wakes it like any
+other. Remove the settlement mode, its application code and the cutover
+function once the release has run everywhere.
+
+The reconciler also repairs `quiescence_missing` sessions: when the
 closing activity died before its receipt (or the workflow saw a still-leased
 activity and closed), nothing else revisits the session. A bounded,
 identity-only inventory (`list_quiescence_receipt_wake_repairs_v1`, migration
@@ -1786,8 +1905,8 @@ identity-only inventory (`list_quiescence_receipt_wake_repairs_v1`, migration
 heartbeat lease, after which the workflow can prove the activity gone) with no
 undelivered wake and no wake in the last two minutes (migration 1260; it was
 ten, which coincided with the alert below so a normal self-repair paged).
-Both windows are `QUIESCENCE_REPAIR_CLOSE_GRACE_SECONDS` and
-`QUIESCENCE_REPAIR_WAKE_QUIET_SECONDS`, so a stranded recovery is re-woken
+Both windows are `SESSION_WORK_RECONCILE_CLOSE_GRACE_SECONDS` and
+`SESSION_WORK_RECONCILE_WAKE_QUIET_SECONDS`, so a stranded recovery is re-woken
 about four minutes after its close, and
 `apps/worker/test/session-recovery-repair-alert.test.ts` keeps that clear of
 `OpenGeniSessionRecoveryBacklogStale`. The scoped repair rechecks them under
@@ -1795,11 +1914,10 @@ the session locks and registers one ordinary queue wake. It writes no receipt:
 the woken workflow still proves through Temporal that the exact activity is
 gone and rechecks both writer gates before `reconcileSessionAttemptQuiescence`
 commits. A paused session then parks idle for Resume as usual.
-This inventory and the child-result one
-(`list_pending_child_terminal_wake_repairs_v1`) read every tenant's sessions,
+This inventory reads every tenant's sessions,
 so each call opens the wake dispatcher's `wakes` maintenance claim for its own
 transaction (migrations 1672-1677). Under an owner without `BYPASSRLS` (the
-posture in `docs/deployment.md`), they previously saw no rows and repaired nothing.
+posture in `docs/deployment.md`), it previously saw no rows and repaired nothing.
 Migration 0764 extends that same inventory to quiesced recovering logical turns,
 regardless of a stale idle/queued session projection. Its scoped repair uses
 `peekSessionWork` before waking a quiesced turn, preserving Pause, admission,
@@ -2113,18 +2231,35 @@ Generic OpenAI-compatible model streams (the built-in OpenAI/Azure client and
 registry chat/responses providers) carry two stall bounds in
 `packages/runtime/src/model-stream-idle-timeout.ts`, measured only while the
 consumer is waiting for the next chunk: no response byte for
-`OPENGENI_MODEL_STREAM_IDLE_TIMEOUT_MS` (default 5 min), or no model-progress
-SSE event across keepalive-only traffic (comments, `ping`/`keepalive`, repeated
-`response.in_progress`) for `OPENGENI_MODEL_STREAM_PROGRESS_TIMEOUT_MS`
-(default 10 min, never below the byte bound). Registry providers may override
+`OPENGENI_MODEL_STREAM_IDLE_TIMEOUT_MS` (default 5 min), or no SSE event that
+carries model output for `OPENGENI_MODEL_STREAM_PROGRESS_TIMEOUT_MS` (default
+10 min, never below the byte bound). Model output is a content delta (any
+`*.delta` or `*_delta` event: text, reasoning, tool-call arguments), a finished
+output item, a partial image, the end of the response, or untyped data such as
+a chat-completion chunk (`isModelOutputStreamEventType` in
+`@opengeni/network/stream-progress`). Comments, keepalives, status events
+(`response.in_progress`), structural events (`response.output_item.added`,
+`*.part.added`/`*.part.done`) and unknown event types keep only the byte
+window alive. Registry providers may override
 either with `streamIdleTimeoutMs` / `streamProgressTimeoutMs`. Every byte or
 progress event resets its window, so neither is a model-call or run-length cap;
 they bound a wedged stream that would otherwise hold the turn `running` with no
-output. A stall raises a typed `ModelStreamIdleTimeoutError`; it and a
+output. A stall raises a typed `ModelStreamIdleTimeoutError`, which records
+what the stream sent (`streamEvidence`: event and progress counts, the latest
+event type, and the waiting time since progress); it and a
 fetch-layer `TimeoutError` ("The operation timed out.", raised by the runtime's
 own socket idle timeout) classify as retryable `provider_unavailable` and use
 the recovery below. Codex, SuperGrok, and Anthropic Messages keep their own
-transport timers and classification.
+transport timers, with the same progress classifier where they bound progress.
+The Codex WebSocket transport bounds progress the same way; Codex HTTP SSE keeps
+only the silence bound, because its in-band keepalive during long silent
+reasoning is indistinguishable from a wedged stream. Every Codex request
+timeout records the same stream evidence on its `agent.model.request`
+`timed_out` event, and the worker logs each failed or timed-out model request
+(`model request did not complete`) under the attempt's hashed `correlationId`,
+the key every other worker line for that attempt carries, with the timeout
+class, transport and stream counts. Raw session, turn and attempt IDs stay out
+of public logs; the session's events resolve the rest.
 
 Required first-party MCP connect/tools-list connectivity failures (a refused,
 reset or timed-out connection, including undici's `UND_ERR_CONNECT_TIMEOUT`, or
@@ -2533,6 +2668,17 @@ Once the SDK's entire parallel batch is stable, its canonical history append
 and proven receipt retirement share one transaction. History content, ordering,
 prefix verification and the call/result-pair proof are unchanged.
 
+That proof runs under the session's append fence, so it never reads the turn.
+It looks the pending calls up by `session_history_items.tool_call_id`, which a
+trigger derives from every written item (migration 1979, indexed by 1980), and
+checks each match against the decoded item. A call whose pair the SDK history
+does not hold yet (a native tool search completes first) costs one empty index
+probe: the turn history sink carries its ID on every later history write until
+one makes its result durable, and that write retires the receipt. Rows written
+before 1979 have no derived ID, so a receipt whose call is only there stays
+until its turn settles; rolling migration 1981 retired the completed receipts
+whose pairs earlier releases had already written.
+
 A newly committed completed-tool checkpoint permits final acknowledgement of that exact tool's completed
 Connected Machine foreground operations. It does not wait for parallel SDK
 history to stabilize: attempt-ending recovery preserves the recorded result.
@@ -2606,7 +2752,8 @@ invocation boundary also records
 outcome: `success`, `provider_declared_error`, `auth_needed`,
 `outcome_uncertain`, `timeout`, `cancelled`, `thrown_transport_error`, or
 `thrown_protocol_error`, plus `rejected` when the server reports that it
-refused the caller's own arguments. See the
+refused the call as designed (the caller's arguments or the current state do
+not allow it). See the
 [server contract](mcp-surfaces.md#reporting-rejected-arguments-from-an-mcp-server).
 The `OpenGeniMcpToolFailureRatio` alert leaves `rejected` out of both the failures
 and the total. `tool` is bounded (`mcpToolMetricLabel` in

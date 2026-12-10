@@ -29,6 +29,7 @@ enablePierreDiffs();
 const MOCK_WORKSPACE_ID = "11111111-2222-4333-8444-555555555555";
 const params = new URLSearchParams(window.location.search);
 const mode = params.get("mode") === "live" ? "live" : "mock";
+const modelMenu = params.get("voiceMenu") === "settings-only" ? "settings-only" : undefined;
 const initialWorkspaceId = params.get("workspaceId") ?? MOCK_WORKSPACE_ID;
 const initialSessionId = params.get("sessionId") ?? (mode === "mock" ? MANAGER_SESSION_ID : "");
 const deterministicRealtime = createDeterministicRealtimeHarness();
@@ -187,6 +188,7 @@ function ExistingSession(props: {
               codexConnected={mode === "mock"}
               realtimeAutostartModel={props.autostartModel ?? undefined}
               onRealtimeAutostartConsumed={props.onAutostartConsumed}
+              modelMenu={modelMenu}
               showDiagnostics
               controllerFactory={mode === "mock" ? deterministicRealtime.factory : undefined}
             />
@@ -221,7 +223,11 @@ function NewSessionComposer(props: { onStart(model: SessionRealtimeModel): Promi
           composer={composer}
           placeholder="Optional first typed message…"
           actionsStart={
-            <NewSessionRealtimeControl codexConnected={mode === "mock"} onStart={props.onStart} />
+            <NewSessionRealtimeControl
+              codexConnected={mode === "mock"}
+              modelMenu={modelMenu}
+              onStart={props.onStart}
+            />
           }
         />
       </div>

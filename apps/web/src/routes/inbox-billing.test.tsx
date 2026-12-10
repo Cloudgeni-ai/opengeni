@@ -7,11 +7,16 @@ import {
 } from "@tanstack/react-router";
 import type { BillingCreditNotification, InboxItem, ListInboxResponse } from "@opengeni/sdk";
 import { AppContext, type AppContextValue } from "@opengeni/react/app/app-context";
-import { inboxStoreFor, inboxAttentionCount } from "@opengeni/react/app/lib/inbox";
+import { inboxStoreFor, inboxRailBadge } from "@opengeni/react/app/lib/inbox";
 import { actRun, registerDom, renderComponent } from "../../../../packages/react/test/render-hook";
 import { InboxRoute } from "./inbox";
 
 registerDom();
+/** What the rail shows, as rows: its number plus the unread rows behind its dot. */
+const railRows = (...args: Parameters<typeof inboxRailBadge>) => {
+  const badge = inboxRailBadge(...args);
+  return badge.count + badge.updates;
+};
 const accountId = "11111111-1111-4111-8111-111111111111";
 const workspaceId = "22222222-2222-4222-8222-222222222222";
 const otherWorkspaceId = "33333333-3333-4333-8333-333333333333";
@@ -106,7 +111,7 @@ test("billing remains reachable when a workspace filter outlives the final chat 
     data = { ...data, items: [] };
     await actRun(() => inboxStoreFor(context).refresh());
     expect(radio("All workspaces")).toBeDefined();
-    expect(inboxAttentionCount(inboxStoreFor(context).snapshot.data)).toBe(1);
+    expect(railRows(inboxStoreFor(context).snapshot.data)).toBe(1);
     await actRun(() => radio("All workspaces").click());
     expect(view.container.querySelector('ul[aria-label="Billing notifications"]')).not.toBeNull();
     expect(view.container.textContent).not.toContain("Nothing is waiting on you");
@@ -267,7 +272,7 @@ test("what needs the person comes first: repeated billing alerts are one dismiss
       view.container.querySelector('[aria-label="More actions for Spending is higher than usual"]'),
     ).toBeNull();
     // Unread repeats are one row of attention; the failed top-up counts until dismissed.
-    expect(inboxAttentionCount(inboxStoreFor(context).snapshot.data)).toBe(3);
+    expect(railRows(inboxStoreFor(context).snapshot.data)).toBe(3);
     // Shown notices are read, like an agent's note.
     await actRun(() => new Promise((resolve) => setTimeout(resolve, 1600)));
     expect([...reads].sort()).toEqual(repeats.map((repeat) => repeat.id).sort());

@@ -3053,6 +3053,14 @@ function baseAgentRunFailurePayload(
       retryable: true,
       timeoutClass: streamIdle.kind === "progress" ? "progress_stream" : "idle_stream",
       responseObserved: true,
+      ...(streamIdle.streamEvidence
+        ? {
+            eventCount: streamIdle.streamEvidence.events,
+            ...(streamIdle.streamEvidence.lastEventType
+              ? { lastEventType: streamIdle.streamEvidence.lastEventType }
+              : {}),
+          }
+        : {}),
       detail: streamIdle.message,
     };
   }

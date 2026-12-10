@@ -424,7 +424,7 @@ secret and a subset of:
 | `session.humanInput.requested` | The agent asks the user a structured question |
 | `session.notification.posted` / `session.notification.withdrawn` | An agent notified a person, or withdrew a notification; see [Notifications](#notifications) |
 | `usage.threshold_reached` / `usage.exhausted` / `usage.period_reset` | Allowance lifecycle signals; see [usage allowances](usage-allowances.md#errors-and-event-handling) |
-| `recording.started` / `recording.finished` | A meeting recording began, or stopped with all its audio uploaded; see [recordings](recordings.md#events) |
+| `recording.started` / `recording.finished` | A meeting recording began, or stopped with all its audio uploaded (or, with `interrupted: true`, was ended because its device never came back); see [recordings](recordings.md#events) |
 | `recording.transcript.ready` / `recording.transcript.failed` | A transcript version finished or failed, including re-runs; `errorCode: "superseded"` means a newer version replaced it |
 | `recording.transcript.current_changed` / `recording.speakers.updated` | Someone switched the shown transcript version, or named, moved or edited speakers and text |
 | `recording.notes.updated` | Someone, or an agent, saved a meeting's written-up notes |
