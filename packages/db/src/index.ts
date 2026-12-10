@@ -1378,7 +1378,7 @@ import {
   historyItemType,
   TOOL_RESULT_TYPE_BY_CALL_TYPE,
 } from "./session-tool-call-settlement";
-import { readSessionHistoryToolIdentityPage } from "./session-history-tool-identities";
+import { readSessionHistoryToolIdentities } from "./session-history-tool-identities";
 import {
   assertAgentCommandAuthorityInTransaction,
   canonicalSessionCommandHash,
@@ -1629,7 +1629,7 @@ export * from "./session-title-operations";
 export * from "./user-resource-authority";
 import { acceptTurnPersonalResourceAttachmentInTransaction } from "./user-resource-authority";
 export * from "./connection-authority";
-export { interruptedToolCallResult } from "./session-tool-call-settlement";
+export { interruptedToolCallResult, toolResultCallId } from "./session-tool-call-settlement";
 export { decryptEnvironmentValue, encryptEnvironmentValue } from "./environment-crypto";
 export {
   loadIntegrationOAuthPendingState,
@@ -49927,16 +49927,19 @@ export async function clearDurablePendingSessionToolCalls(
   );
 }
 
-const DURABLE_TOOL_CALL_SCAN_PAGE = 32;
-
 /**
  * A pending call is durable once its call item and a later result item are in
- * the turn's history. The batch being cleared was just appended, so read the
- * turn newest-first a page at a time and stop as soon as every pending call is
- * proven: the cost follows the batch, not the whole turn transcript. A result
- * after any matching call item is a result after the earliest one, so the
- * newest-first proof is the same predicate as a whole-turn scan. Unproven
- * calls still read the whole turn before staying pending.
+ * the turn's history. This runs under the session's append fence, so it reads
+ * only the turn's rows whose derived tool_call_id names a pending call, through
+ * that column's index: the cost follows the calls, never the turn's length, and
+ * a call whose pair is not written yet (a native tool search completes before
+ * the SDK history holds its pair) costs one empty index probe. Its receipt
+ * stays until a later history write carries both items and its ID again; the
+ * turn history sink keeps such IDs until then. Rows written before migration
+ * 1972 have no tool_call_id, so a call whose items are only there stays pending
+ * as well, for its turn's settlement, which pairs every receipt with history.
+ * A result after any matching call item is a result after the earliest one, so
+ * the newest-first walk is the same predicate as a whole-turn scan.
  */
 async function durableToolCallPairIdsTx(
   tx: Pick<Database, "execute">,
@@ -49948,33 +49951,24 @@ async function durableToolCallPairIdsTx(
     const resultType = TOOL_RESULT_TYPE_BY_CALL_TYPE[call.callType];
     if (resultType) unproven.set(call.callId, { id: call.id, callType: call.callType, resultType });
   }
+  if (unproven.size === 0) return [];
   // Pending calls whose result item was already seen at a later position.
   const resultSeen = new Set<string>();
   const durable: string[] = [];
-  let before: number | null = null;
-  while (unproven.size > 0) {
-    const page = await readSessionHistoryToolIdentityPage(
-      tx,
-      scope,
-      before,
-      DURABLE_TOOL_CALL_SCAN_PAGE,
-    );
-    // Positions are unique per session, so each row is strictly older than
-    // every row already seen.
-    for (const row of page) {
-      const { callId, type } = row;
-      if (callId === null || type === null) continue;
-      const call = unproven.get(callId);
-      if (!call) continue;
-      if (type === call.callType && resultSeen.has(callId)) {
-        durable.push(call.id);
-        unproven.delete(callId);
-      } else if (type === call.resultType) {
-        resultSeen.add(callId);
-      }
+  const rows = await readSessionHistoryToolIdentities(tx, scope, [...unproven.keys()]);
+  // Positions are unique per session, so each row is strictly older than
+  // every row already seen.
+  for (const row of rows) {
+    const { callId, type } = row;
+    if (callId === null || type === null) continue;
+    const call = unproven.get(callId);
+    if (!call) continue;
+    if (type === call.callType && resultSeen.has(callId)) {
+      durable.push(call.id);
+      unproven.delete(callId);
+    } else if (type === call.resultType) {
+      resultSeen.add(callId);
     }
-    if (page.length < DURABLE_TOOL_CALL_SCAN_PAGE) break;
-    before = page[page.length - 1]!.position;
   }
   return durable;
 }

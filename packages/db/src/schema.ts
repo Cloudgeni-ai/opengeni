@@ -11051,6 +11051,13 @@ export const sessionHistoryItems = pgTable(
     }),
     providerArtifactInvalidationReason: text("provider_artifact_invalidation_reason"),
     providerArtifactInvalidatedByAttemptId: uuid("provider_artifact_invalidated_by_attempt_id"),
+    // Migration 1972: the call ID of a tool call or result row (the stored
+    // string of callId, call_id, providerData.callId, providerData.call_id or
+    // id, in that order), else NULL. The
+    // session_history_items_tool_call_id trigger derives it on every write;
+    // no writer sets it. Receipt proofs look calls up by it instead of reading
+    // the turn.
+    toolCallId: text("tool_call_id"),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (table) => ({
@@ -11066,6 +11073,10 @@ export const sessionHistoryItems = pgTable(
     scopeTurnPositionIdx: index("session_history_items_scope_turn_position_idx")
       .on(table.workspaceId, table.sessionId, table.turnId, table.position)
       .where(sql`${table.turnId} IS NOT NULL`),
+    // Migration 1973: receipt proofs find one turn's rows for given calls.
+    scopeTurnToolCallIdx: index("session_history_items_scope_turn_tool_call_idx")
+      .on(table.workspaceId, table.sessionId, table.turnId, table.toolCallId)
+      .where(sql`${table.toolCallId} IS NOT NULL`),
   }),
 );
 

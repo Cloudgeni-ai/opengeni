@@ -2651,6 +2651,17 @@ Once the SDK's entire parallel batch is stable, its canonical history append
 and proven receipt retirement share one transaction. History content, ordering,
 prefix verification and the call/result-pair proof are unchanged.
 
+That proof runs under the session's append fence, so it never reads the turn.
+It looks the pending calls up by `session_history_items.tool_call_id`, which a
+trigger derives from every written item (migration 1972, indexed by 1973), and
+checks each match against the decoded item. A call whose pair the SDK history
+does not hold yet (a native tool search completes first) costs one empty index
+probe: the turn history sink carries its ID on every later history write until
+one makes its result durable, and that write retires the receipt. Rows written
+before 1972 have no derived ID, so a receipt whose call is only there stays
+until its turn settles; rolling migration 1974 retired the completed receipts
+whose pairs earlier releases had already written.
+
 A newly committed completed-tool checkpoint permits final acknowledgement of that exact tool's completed
 Connected Machine foreground operations. It does not wait for parallel SDK
 history to stabilize: attempt-ending recovery preserves the recorded result.
