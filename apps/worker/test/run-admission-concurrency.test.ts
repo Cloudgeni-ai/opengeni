@@ -11,6 +11,7 @@ import {
   SessionUsageLimitReachedError,
   TurnAdmissionRefusedError,
 } from "../src/activities/agent-turn/admission";
+import { isPostClaimDatabaseRecoveryCandidate } from "../src/activities/agent-turn/errors";
 import * as custody from "../src/activities/agent-turn/session-usage-custody";
 
 // The checks before each model request read concurrently, but the refusal
@@ -27,7 +28,11 @@ const settings = testSettings({
 });
 
 type Check = "session" | "funding" | "allowance" | "runs";
-type Refusals = Partial<Record<Check, boolean>> & { sessionUnavailable?: boolean };
+type Refusals = Partial<Record<Check, boolean>> & {
+  sessionUnavailable?: boolean;
+  /** A check whose read itself fails, with this error. */
+  fail?: Partial<Record<Check, unknown>>;
+};
 const CHECKS: Check[] = ["session", "funding", "allowance", "runs"];
 
 function deferred() {
@@ -56,6 +61,7 @@ function harness(refusals: Refusals) {
   const wait = async (name: Check) => {
     started.push(name);
     await gates[name].promise;
+    if (refusals.fail?.[name] !== undefined) throw refusals.fail[name];
   };
   const sessionId = crypto.randomUUID();
   restoreAfter.push(
@@ -267,6 +273,69 @@ test("between calls, the reported refusal is wrapped as the same budget stop", a
       allowance: expect.objectContaining({ code: "allowance_exhausted" }),
       sessionUsageLimit: null,
     });
+  } finally {
+    restore();
+  }
+});
+
+function betweenCalls(sessionId: string) {
+  return settle(
+    ensureRunAllowedBetweenModelCalls({
+      settings,
+      db: database,
+      accountId: crypto.randomUUID(),
+      workspaceId: crypto.randomUUID(),
+      isExternallyBilledTurn: false,
+      chargesOpenGeniCredits: true,
+      countsTowardTokenCap: false,
+      initiatingHumanSubjectId: null,
+      modelId: "scripted-model",
+      sessionId,
+      serializedRunState: () => "state",
+    }),
+  );
+}
+
+test("between calls, a lost database connection is not a budget stop but enters database recovery", async () => {
+  // A connection lost while a check commits (a Postgres restart or network
+  // cut) used to be wrapped as a budget stop: the turn completed with no
+  // answer and its trigger (for example a timer wake) was consumed.
+  for (const check of CHECKS) {
+    const closed = Object.assign(new Error("own connection closed"), {
+      code: "CONNECTION_CLOSED",
+    });
+    const failure = new db.DatabaseTransactionError("settlement", closed);
+    const run = harness({ fail: { [check]: failure } });
+    try {
+      const result = betweenCalls(run.sessionId);
+      await run.releaseReversed();
+      const error = (await result).error;
+      expect(error).toBe(failure);
+      expect(error).not.toBeInstanceOf(BudgetExhaustedError);
+      expect(isPostClaimDatabaseRecoveryCandidate(error)).toBe(true);
+    } finally {
+      restore();
+    }
+  }
+});
+
+test("between calls, an unexpected check failure surfaces unchanged, a refusal still stops", async () => {
+  const failure = new Error("unexpected read failure");
+  const failed = harness({ fail: { allowance: failure } });
+  try {
+    const result = betweenCalls(failed.sessionId);
+    await failed.releaseReversed();
+    expect((await result).error).toBe(failure);
+  } finally {
+    restore();
+  }
+  // The earlier refusal still wins over a later failing read, as the
+  // sequential checks would report it.
+  const refused = harness({ funding: true, fail: { allowance: failure } });
+  try {
+    const result = betweenCalls(refused.sessionId);
+    await refused.releaseReversed();
+    expect((await result).error).toBeInstanceOf(BudgetExhaustedError);
   } finally {
     restore();
   }
