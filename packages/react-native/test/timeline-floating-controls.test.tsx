@@ -53,6 +53,8 @@ type HostProps = {
 };
 /** The prompt row's layout callback, so a test can place the reader's message. */
 let promptLayout: ((event: Layout) => void) | undefined;
+/** The floating lane's layout callback, so a test can report its measured height. */
+let laneLayout: ((event: Layout) => void) | undefined;
 function host(kind: "view" | "text" | "button") {
   return function Host(props: HostProps) {
     const child = props.children as {
@@ -61,6 +63,7 @@ function host(kind: "view" | "text" | "button") {
     if (child?.props?.group?.kind === "item" && child.props.group.item?.kind === "user-message") {
       promptLayout = props.onLayout;
     }
+    if (props.testID === "timeline-floating-lane") laneLayout = props.onLayout;
     const children =
       typeof props.children === "function" ? props.children({ pressed: false }) : props.children;
     return createElement(
@@ -362,10 +365,10 @@ function conversation(): SessionEvent[] {
     event("turn.completed", {}),
   ];
 }
-const Chips = () =>
+const Chips = (props: { height?: number | undefined }) =>
   createElement(host("button"), {
     accessibilityLabel: "Goal, active",
-    style: { minHeight: 30, width: 90 },
+    style: { minHeight: props.height ?? 30, width: 90 },
   });
 
 let unmount: (() => Promise<void>) | null = null;
@@ -378,8 +381,15 @@ afterEach(async () => {
  * The timeline in a phone-sized room, with the reader scrolled mid-way when
  * `reading`: by default past their own message (both buttons), or at `offset`.
  */
-async function render(options: { chips: boolean; reading: boolean; offset?: number }) {
+async function render(options: {
+  chips: boolean;
+  reading: boolean;
+  offset?: number;
+  /** A taller leading control, as at the largest text sizes. */
+  chipHeight?: number;
+}) {
   promptLayout = undefined;
+  laneLayout = undefined;
   const View = host("view");
   const rendered = await renderComponent(
     createElement(
@@ -389,7 +399,9 @@ async function render(options: { chips: boolean; reading: boolean; offset?: numb
         events: conversation(),
         contentInsetBottom: COMPOSER + 20,
         overlayInsetBottom: COMPOSER,
-        floatingLeading: options.chips ? createElement(Chips) : null,
+        floatingLeading: options.chips
+          ? createElement(Chips, { height: options.chipHeight })
+          : null,
       }),
     ),
   );
@@ -415,7 +427,16 @@ async function render(options: { chips: boolean; reading: boolean; offset?: numb
     });
   }
   const root = rendered.container.firstElementChild!;
-  const boxes = layOutTree(root, SCREEN.width, SCREEN.height);
+  let boxes = layOutTree(root, SCREEN.width, SCREEN.height);
+  const laneElement = rendered.container.querySelector('[data-testid="timeline-floating-lane"]');
+  if (laneElement && laneLayout) {
+    // React Native reports the lane's laid-out height, as on a device.
+    const measured = boxes.get(laneElement)!;
+    await act(async () => {
+      laneLayout!({ nativeEvent: { layout: { y: measured.top, height: measured.height } } });
+    });
+    boxes = layOutTree(root, SCREEN.width, SCREEN.height);
+  }
   const box = (element: Element | null | undefined) => {
     const found = element ? boxes.get(element) : undefined;
     if (!found) throw new Error("element was not laid out");
@@ -489,6 +510,13 @@ describe("phone chat: floating controls", () => {
     const without = await render({ chips: false, reading: false });
     expect(without.contentPadding).toBe(padding);
     expect(without.scroll.bottom).toBe(withChips.scroll.bottom);
+  });
+
+  test("a taller lane (larger text) still clears the last row", async () => {
+    const screen = await render({ chips: true, reading: false, chipHeight: 72 });
+    expect(screen.lane!.height).toBeGreaterThan(FLOATING_LANE_PX);
+    expect(screen.contentPadding).toBe(20 + screen.lane!.height);
+    expect(screen.scroll.bottom - screen.contentPadding).toBeLessThanOrEqual(screen.lane!.top);
   });
 
   test("at the bottom no jump button shows; the chips stay", async () => {

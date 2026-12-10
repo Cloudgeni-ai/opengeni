@@ -109,7 +109,8 @@ import {
 
 export interface NativeSessionScreenProps extends Omit<
   NativeMessageTimelineProps,
-  "items" | "events" | "status" | "trailing"
+  // The screen owns its floating chips and scroll-edge fade.
+  "items" | "events" | "status" | "trailing" | "floatingLeading" | "overlayScrollEdge"
 > {
   controller: OpenGeniNativeSessionController<ChatClient>;
   /** The submitted first message, until its durable history is available. */

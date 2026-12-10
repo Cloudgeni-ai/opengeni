@@ -346,6 +346,13 @@ export function MessageTimeline(props: NativeMessageTimelineProps) {
   // "Back to your message": prompt rows' content offsets, read on scroll.
   const promptFrames = useRef(new Map<string, { top: number; bottom: number }>()).current;
   const [questionNav, setQuestionNav] = useState<string | null>(null);
+  // The floating lane's height: 44pt, or more when its chips grow (larger
+  // text, a host's taller controls). The content's end and a focused card
+  // field both clear it. It keeps its last height when the chips leave, so
+  // they never move the conversation.
+  const [laneHeight, setLaneHeight] = useState(FLOATING_LANE_PX);
+  const laneHeightRef = useRef(FLOATING_LANE_PX);
+  laneHeightRef.current = laneHeight;
   // A field in a card is being filled in: room for the keyboard below the
   // content (the composer floats over the timeline, so it does not shrink),
   // and no floating buttons over the card.
@@ -432,7 +439,7 @@ export function MessageTimeline(props: NativeMessageTimelineProps) {
         node.measureInWindow((_x, top, _width, height) => {
           // Above the floating lane too: its chips stay up while a card is filled in.
           const bottom =
-            Math.min(scrollTop + scrollHeight - FLOATING_LANE_PX, keyboard.screenY) - 12;
+            Math.min(scrollTop + scrollHeight - laneHeightRef.current, keyboard.screenY) - 12;
           const above = scrollTop + INLINE_INPUT_CONTEXT_PX;
           let delta = 0;
           if (top + height > bottom) delta = Math.min(top + height - bottom, top - scrollTop - 8);
@@ -831,7 +838,7 @@ export function MessageTimeline(props: NativeMessageTimelineProps) {
                           0,
                           (props.contentInsetBottom ?? 24) - (props.overlayInsetBottom ?? 0),
                         ) +
-                        FLOATING_LANE_PX +
+                        laneHeight +
                         (keyboardLifted ? 0 : (inlineInput?.keyboard ?? 0)),
                       gap: ROW_GAP_PX,
                       flexGrow: 1,
@@ -923,6 +930,13 @@ export function MessageTimeline(props: NativeMessageTimelineProps) {
                       testID="timeline-floating-lane"
                       pointerEvents="box-none"
                       {...dragScroll}
+                      onLayout={(event: LayoutChangeEvent) => {
+                        const height = Math.max(
+                          FLOATING_LANE_PX,
+                          Math.ceil(event.nativeEvent.layout.height),
+                        );
+                        setLaneHeight((current) => (current === height ? current : height));
+                      }}
                       style={{
                         position: "absolute",
                         left: 0,
