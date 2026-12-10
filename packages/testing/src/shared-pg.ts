@@ -1374,6 +1374,20 @@ export async function grantDeferredRuntimeAccess(
 }
 
 /**
+ * Applies a workspace's queued allowance debits and unbilled usage (1979) to
+ * the private counters, grants and video allocations, as the worker's fold
+ * does, so a test can read those tables directly. Allowance reads through
+ * usage_allowance_command include the queue already.
+ */
+export async function foldUsageAllowances(admin: postgres.Sql, workspaceId: string): Promise<void> {
+  await admin.begin(async (tx) => {
+    await tx`select pg_advisory_xact_lock(hashtextextended(${`usage-allowance:${workspaceId}`}, 0))`;
+    await tx`select fold_usage_allowance_pending(w.account_id, w.id, null)
+      from workspaces w where w.id = ${workspaceId}::uuid`;
+  });
+}
+
+/**
  * Acquire a fresh, PRISTINE (un-migrated, no app role grants) database in the
  * shared container. For tests that drive the migration chain themselves (e.g.
  * applying individual .sql files to assert a single migration's behaviour). The

@@ -9,7 +9,11 @@ import {
   type KnowledgeContext,
 } from "@opengeni/db";
 import { knowledgeIndexChunks, type DocumentServices } from "@opengeni/documents";
-import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
+import {
+  acquireSharedTestDatabase,
+  foldUsageAllowances,
+  type SharedTestDatabase,
+} from "@opengeni/testing/shared-pg";
 import { createKnowledgeIndexingActivities } from "../src/activities/knowledge-indexing";
 import type { ControlActivityServices } from "../src/activities/types";
 
@@ -542,6 +546,7 @@ test("a frozen paid generation pauses across a billing-mode rollback and resumes
   expect(attribution?.debit_metadata).toMatchObject({
     initiatingHumanSubjectId: "user:rollback-index-owner",
   });
+  await foldUsageAllowances(shared.admin, workspaceId);
   const [memberUsage] = await shared.admin`
     SELECT coalesce(sum(used),0)::bigint AS used FROM opengeni_private.workspace_allowance_counters
     WHERE workspace_id=${workspaceId} AND subject_id='user:rollback-index-owner'`;

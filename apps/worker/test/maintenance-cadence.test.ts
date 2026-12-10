@@ -217,6 +217,7 @@ describe("internal maintenance jobs", () => {
       workflow: { start: async () => undefined, signalWithStart: async () => undefined } as never,
     });
     expect(Object.fromEntries(cadences.map((c) => [c.job, c.periodMs]))).toEqual({
+      "usage-allowance-fold": 1_000,
       "insights-usage-charge-fold": 5_000,
       "automation-run-counter-compaction": 60_000,
       "billing-credit-alerts": 60_000,

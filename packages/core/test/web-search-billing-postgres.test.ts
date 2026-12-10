@@ -13,7 +13,11 @@ import {
   upsertOrganizationPlan,
   withWorkspaceSubjectSessionActivityRls,
 } from "@opengeni/db";
-import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
+import {
+  acquireSharedTestDatabase,
+  foldUsageAllowances,
+  type SharedTestDatabase,
+} from "@opengeni/testing/shared-pg";
 import { testSettings } from "@opengeni/testing/settings";
 import {
   WEB_SEARCH_CREDITS_DISABLED_MESSAGE,
@@ -223,6 +227,7 @@ describe("web search credit billing", () => {
       ["web_search.search_requests", 1],
     ]);
     expect(usage.every((row) => row.turn_attempt_id === scope.attemptId)).toBe(true);
+    await foldUsageAllowances(shared.admin, scope.workspaceId);
     const counters = await shared.admin<{ subject_id: string; used: string }[]>`
         select subject_id, used from opengeni_private.workspace_allowance_counters
         where workspace_id=${scope.workspaceId} order by subject_id`;

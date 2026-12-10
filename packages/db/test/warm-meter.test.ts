@@ -1,5 +1,9 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
+import {
+  acquireSharedTestDatabase,
+  foldUsageAllowances,
+  type SharedTestDatabase,
+} from "@opengeni/testing/shared-pg";
 import postgres from "postgres";
 import { DEFAULT_SANDBOX_PLAN_LIMITS } from "@opengeni/config";
 import {
@@ -264,6 +268,7 @@ describe("P2.1 warm-time metering (real packages/db + RLS)", () => {
       SELECT metadata FROM credit_ledger_entries
       WHERE idempotency_key=${`debit:sandbox.warm_cost:${ws.groupId}:${epoch}:1`}`;
     expect(debit?.metadata).toEqual({ initiatingHumanSubjectId: "human:initiator" });
+    await foldUsageAllowances(admin, ws.workspaceId);
     const [memberUsage] = await admin`
       SELECT coalesce(sum(used),0)::bigint AS used FROM opengeni_private.workspace_allowance_counters
       WHERE workspace_id=${ws.workspaceId} AND subject_id='human:initiator'`;

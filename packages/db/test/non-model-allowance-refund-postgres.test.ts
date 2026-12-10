@@ -1,5 +1,9 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
-import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
+import {
+  acquireSharedTestDatabase,
+  foldUsageAllowances,
+  type SharedTestDatabase,
+} from "@opengeni/testing/shared-pg";
 import {
   applyCreditDebitAfterUse,
   applyCreditLedgerEntry,
@@ -101,6 +105,7 @@ test("video refund reverses exact original member/included/FEFO allocation, not 
     idempotencyKey: `credit:video_generation_debit:${operationId}`,
     metadata: { turnId: claim.turn.id },
   });
+  await foldUsageAllowances(shared.admin, scope.workspaceId);
   const [allocation] = await shared.admin`
     SELECT amount,included_used,grants_used,grant_allocations,human_subject_id,period_key
     FROM opengeni_private.workspace_video_allowance_allocations WHERE operation_id=${operationId}`;
@@ -130,6 +135,7 @@ test("video refund reverses exact original member/included/FEFO allocation, not 
   };
   await applyCreditLedgerEntry(client.db, refund);
   await applyCreditLedgerEntry(client.db, refund);
+  await foldUsageAllowances(shared.admin, scope.workspaceId);
   const originalCounters = await shared.admin`
     SELECT subject_id,used,included_used,grants_used FROM opengeni_private.workspace_allowance_counters
     WHERE workspace_id=${scope.workspaceId} AND period_key=${allocation!.period_key}`;

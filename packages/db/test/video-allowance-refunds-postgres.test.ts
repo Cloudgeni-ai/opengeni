@@ -2,6 +2,7 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import {
   acquireOwnerMigratedTestDatabase,
   acquireSharedTestDatabase,
+  foldUsageAllowances,
   type SharedTestDatabase,
 } from "@opengeni/testing/shared-pg";
 import { sql } from "drizzle-orm";
@@ -122,7 +123,11 @@ async function debit(scope: Scope, db: Database = app.db) {
 async function refund(scope: Scope, db: Database = app.db) {
   await applyCreditLedgerEntry(db, ledgerInput(scope, true));
 }
+async function fold(scope: Scope, admin = shared.admin) {
+  await foldUsageAllowances(admin, scope.workspaceId);
+}
 async function grantBalances(scope: Scope, admin = shared.admin) {
+  await fold(scope, admin);
   const rows =
     await admin`select operation_id,remaining from opengeni_private.workspace_allowance_grants
     where workspace_id=${scope.workspaceId} order by operation_id`;
@@ -130,6 +135,7 @@ async function grantBalances(scope: Scope, admin = shared.admin) {
 }
 
 async function workspaceCounters(scope: Scope, period: string | null = null, admin = shared.admin) {
+  await fold(scope, admin);
   const [row] = await admin`
     select used::integer as used,included_used::integer as "includedUsed",
       grants_used::integer as "grantsUsed" from opengeni_private.workspace_allowance_counters
@@ -143,6 +149,7 @@ describe("existing prepaid video allowance refunds", () => {
   test("concurrent duplicate refund restores exact included/FEFO/member facts once and preserves another debit", async () => {
     const scope = await fixture();
     await Promise.all([debit(scope), debit(scope)]);
+    await fold(scope);
     const [allocation] =
       await shared.admin`select * from opengeni_private.workspace_video_allowance_allocations
       where workspace_id=${scope.workspaceId}`;
@@ -220,6 +227,7 @@ describe("existing prepaid video allowance refunds", () => {
   test("refund across rollover updates only original counters/snapshot; expired restored grants stay unavailable", async () => {
     const scope = await fixture();
     await debit(scope);
+    await fold(scope);
     // Move the observed settlement facts to an original period. No production
     // clock override or caller occurred_at affects settlement-time admission.
     await shared.admin`update opengeni_private.workspace_allowance_counters set period_key='2000-01'
