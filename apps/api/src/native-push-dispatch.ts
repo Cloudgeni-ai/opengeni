@@ -139,7 +139,7 @@ async function markSecretQuestionDeliveries(
 }
 
 /**
- * Reply pushes (1979) whose person already read the answer, on any device:
+ * Reply pushes (1982) whose person already read the answer, on any device:
  * the web and phone apps advance the chat's read marker while it is on
  * screen, and the push waited long enough for that to land. A failed read
  * sends the push, as before. Each reply push checks on its own, so other
@@ -765,7 +765,7 @@ export function startNativePushDispatchPump(deps: NativePushDispatchDeps): () =>
     queues: ["native_push"],
     source: sessionListChangesFor(deps.db),
     intervalMs: POLL_INTERVAL_MS,
-    // A held reply push (1979) hints when it comes due.
+    // A held reply push (1982) hints when it comes due.
     hintsReady: queueWakeTriggersReady(deps.db, QUEUE_DUE_WAKE_TRIGGERS.native_push),
     pass: async (context) => {
       try {
