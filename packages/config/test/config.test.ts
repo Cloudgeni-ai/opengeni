@@ -2521,6 +2521,88 @@ describe("sandbox preparation profiles", () => {
     );
   });
 
+  test("chooses the Azure Blob sign-in explicitly and fails fast when it cannot work", () => {
+    const base = {
+      OPENGENI_OBJECT_STORAGE_BACKEND: "azure-blob",
+      OPENGENI_OBJECT_STORAGE_BUCKET: "opengeni-files",
+      OPENGENI_OBJECT_STORAGE_AZURE_ACCOUNT_NAME: "opengeni",
+    };
+    const workloadIdentity = {
+      AZURE_TENANT_ID: "00000000-0000-0000-0000-000000000001",
+      AZURE_CLIENT_ID: "00000000-0000-0000-0000-000000000002",
+      AZURE_FEDERATED_TOKEN_FILE: "/var/run/secrets/azure/tokens/azure-identity-token",
+    };
+
+    // A key keeps the existing Shared Key sign-in; identity variables alone never switch it.
+    withEnv({ ...base, OPENGENI_OBJECT_STORAGE_AZURE_ACCOUNT_KEY: "storage-key" }, () => {
+      expect(getSettings().objectStorageAzureAuth).toBe("shared_key");
+    });
+    withEnv({ ...base, ...workloadIdentity }, () => {
+      expect(() => getSettings()).toThrow("OPENGENI_OBJECT_STORAGE_AZURE_AUTH=deployment_identity");
+    });
+
+    withEnv(
+      { ...base, ...workloadIdentity, OPENGENI_OBJECT_STORAGE_AZURE_AUTH: "deployment_identity" },
+      () => {
+        const settings = getSettings();
+        expect(settings.objectStorageAzureAuth).toBe("deployment_identity");
+        expect(settings.objectStorageAzureAccountKey).toBeUndefined();
+      },
+    );
+    withEnv({ ...base, OPENGENI_OBJECT_STORAGE_AZURE_AUTH: "managed_identity" }, () => {
+      expect(getSettings().objectStorageAzureAuth).toBe("managed_identity");
+    });
+
+    withEnv({ ...base, OPENGENI_OBJECT_STORAGE_AZURE_AUTH: "deployment_identity" }, () => {
+      expect(() => getSettings()).toThrow(
+        "OPENGENI_OBJECT_STORAGE_AZURE_AUTH=deployment_identity needs AZURE_TENANT_ID",
+      );
+    });
+    withEnv(
+      {
+        ...base,
+        ...workloadIdentity,
+        OPENGENI_OBJECT_STORAGE_AZURE_AUTH: "deployment_identity",
+        OPENGENI_OBJECT_STORAGE_AZURE_ACCOUNT_KEY: "storage-key",
+      },
+      () => {
+        expect(() => getSettings()).toThrow("signs in without a key");
+      },
+    );
+    withEnv(
+      {
+        OPENGENI_OBJECT_STORAGE_BACKEND: "azure-blob",
+        OPENGENI_OBJECT_STORAGE_AZURE_AUTH: "managed_identity",
+        OPENGENI_OBJECT_STORAGE_AZURE_CONNECTION_STRING:
+          "DefaultEndpointsProtocol=https;AccountName=opengeni;AccountKey=a2V5;EndpointSuffix=core.windows.net",
+      },
+      () => {
+        expect(() => getSettings()).toThrow("signs in without a key");
+      },
+    );
+    withEnv(
+      {
+        OPENGENI_OBJECT_STORAGE_BACKEND: "azure-blob",
+        OPENGENI_OBJECT_STORAGE_AZURE_AUTH: "managed_identity",
+      },
+      () => {
+        expect(() => getSettings()).toThrow("needs OPENGENI_OBJECT_STORAGE_AZURE_ACCOUNT_NAME");
+      },
+    );
+    withEnv({ ...base, OPENGENI_OBJECT_STORAGE_AZURE_AUTH: "account_key" }, () => {
+      expect(() => getSettings()).toThrow();
+    });
+    withEnv(
+      {
+        OPENGENI_OBJECT_STORAGE_BACKEND: "aws-s3",
+        OPENGENI_OBJECT_STORAGE_AZURE_AUTH: "managed_identity",
+      },
+      () => {
+        expect(() => getSettings()).toThrow("not OPENGENI_OBJECT_STORAGE_AZURE_* settings");
+      },
+    );
+  });
+
   test("parses native AWS S3 object storage without static key assumptions", () => {
     withEnv(
       {
