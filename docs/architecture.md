@@ -2793,6 +2793,18 @@ Where pasta fails that probe, or pasta or user namespaces are unavailable, it
 launches on the shared network and `browser_open` says so in one line. Managed
 sandbox VMs turn it off (`OPENGENI_BROWSERD_NETWORK_ISOLATION=off`).
 
+Stock pasta fails that probe, and most machines have none, so the Linux agent
+ships its own: a static build of a pinned passt release plus the patches in
+[`agent/vendor/pasta`](../agent/vendor/pasta/README.md), which forward each
+port only on the host's families, keep an idle instance at about 4 MB, and
+scan for host listeners with sock_diag rather than `/proc/net/tcp`.
+[`build-static-pasta.sh`](../scripts/build-static-pasta.sh) rebuilds it
+byte for byte. The agent embeds it with the interaction runtime for x86_64 and
+aarch64 Linux, writes it out beside browserd and passes it as
+`OPENGENI_BROWSERD_PASTA_BINARY`; browserd prefers it over a system pasta.
+The sandbox and desktop images don't carry it: a sandbox VM's network already
+belongs to its own browsers.
+
 Explicit managed Chromium working-directory recovery uses the internal
 [`working-runtime-journal.ts`](../packages/browserd/src/working-runtime-journal.ts)
 launch/suspension/retirement receipt. Exact directory, controller, token, placement and

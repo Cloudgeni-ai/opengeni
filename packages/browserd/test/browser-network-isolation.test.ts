@@ -1,14 +1,16 @@
 import { describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import {
   BROWSER_NAMESPACE_DNS,
   BROWSER_SHARED_NETWORK_NOTICE,
+  BUNDLED_PASTA_ENV,
   browserNetworkIsolationScript,
   isolatedChromeLaunch,
   namespaceResolvConf,
   pastaArguments,
+  pastaExecutable,
   type BrowserNetworkIsolationTools,
 } from "../src/browser-network-isolation";
 
@@ -103,6 +105,31 @@ describe("browser network isolation", () => {
   test("the shared-network notice is one plain line", () => {
     expect(BROWSER_SHARED_NETWORK_NOTICE).not.toContain("\n");
     expect(BROWSER_SHARED_NETWORK_NOTICE).not.toMatch(/namespace|pasta|sandbox/iu);
+  });
+
+  test("the pasta the agent ships wins over one installed on the machine", async () => {
+    const root = await mkdtemp("/tmp/og-bundled-pasta-");
+    try {
+      const system = join(root, "bin");
+      const bundled = join(root, "runtime", "pasta");
+      await mkdir(system);
+      await mkdir(join(root, "runtime"));
+      for (const path of [join(system, "pasta"), bundled]) {
+        await writeFile(path, "#!/bin/sh\n", { mode: 0o700 });
+      }
+      expect(await pastaExecutable({ [BUNDLED_PASTA_ENV]: bundled, PATH: system })).toBe(bundled);
+      // A bundled copy that isn't there (an agent built without one, or a
+      // runtime directory removed underneath it) leaves the machine's own.
+      expect(
+        await pastaExecutable({ [BUNDLED_PASTA_ENV]: join(root, "missing"), PATH: system }),
+      ).toBe(join(system, "pasta"));
+      await chmod(bundled, 0o600);
+      expect(await pastaExecutable({ [BUNDLED_PASTA_ENV]: bundled, PATH: system })).toBe(
+        join(system, "pasta"),
+      );
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
   });
 });
 

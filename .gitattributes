@@ -1,2 +1,4 @@
 packages/artifact-tool/kernel/** text=auto eol=lf
 agent/vendor/jq/* binary
+agent/vendor/pasta/pasta-* binary
+agent/vendor/pasta/patches/*.patch -text
