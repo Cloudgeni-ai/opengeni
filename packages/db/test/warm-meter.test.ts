@@ -717,7 +717,7 @@ describe("P2.1 warm-time metering (real packages/db + RLS)", () => {
     const sizeOf = (result: Awaited<ReturnType<typeof acquire>>) =>
       result.role === "spawner" ? (result.sandboxSize ?? "standard") : result.role;
     const routine = "opengeni_private.organization_large_compute_boxes_v1(uuid, uuid)";
-    // Migration 1979 creates the definer without runtime EXECUTE.
+    // Migration 1982 creates the definer without runtime EXECUTE.
     const [withheld] = await admin<{ granted: boolean }[]>`
       select has_function_privilege('opengeni_app', ${routine}, 'EXECUTE') as granted`;
     expect(withheld!.granted).toBe(false);

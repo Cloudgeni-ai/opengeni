@@ -207,7 +207,7 @@ export const RUNTIME_DEFINER_ROUTINES = [
  * the charge queues only grow, no scope becomes ready and Spend reads the
  * debits as before. Since 1977 the same routine also folds the day rollups,
  * so their two queues (call deltas and chat attribute changes) grow too.
- * 1979 withholds the organization-wide large compute box count; until it is
+ * 1982 withholds the organization-wide large compute box count; until it is
  * granted, large-size admission counts workspace by workspace.
  */
 export const DEFERRED_RUNTIME_PRIVATE_ROUTINES = [

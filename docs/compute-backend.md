@@ -508,7 +508,7 @@ large one and pay for it.
   at the cap: a wake is never refused, delayed or resized for it (resizing
   would end the programs it keeps in memory), so an organization can briefly
   run more large boxes than the cap until some sleep again. The count runs
-  workspace by workspace until the organization-wide count (migration 1979,
+  workspace by workspace until the organization-wide count (migration 1982,
   created without runtime EXECUTE) is granted by a later migration.
 - **Never refused.** A session asking where the large size is not offered is
   created at the standard size; the `session_create` receipt says so. A large
