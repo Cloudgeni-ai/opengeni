@@ -150,9 +150,8 @@ export async function requestOrchestratorWorkspaceEngine(
 /** A move request refused while the workspace's current move has not switched yet. */
 export class OrchestratorWorkspaceMoveSwitchPending extends Error {
   constructor(readonly current: OrchestratorWorkspaceEngineRow) {
-    const at = new Date(current.effectiveAtMs).toISOString();
     super(
-      `Workspace ${current.workspaceId} switches to ${current.engine === "postgres" ? "Postgres" : "Temporal"} at ${at}: retry after ${at}.`,
+      `Workspace ${current.workspaceId} switches to ${current.engine === "postgres" ? "Postgres" : "Temporal"} at ${new Date(current.effectiveAtMs).toISOString()}; retry after that.`,
     );
     this.name = "OrchestratorWorkspaceMoveSwitchPending";
   }

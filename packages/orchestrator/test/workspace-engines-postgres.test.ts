@@ -242,7 +242,7 @@ describe("orchestrator workspace engines", () => {
     expect(acknowledged.effectiveAtMs - listed.nowMs).toBeGreaterThan(9_000);
     const at = new Date(acknowledged.effectiveAtMs).toISOString();
     expect(await refusal("temporal")).toBe(
-      `Workspace ${workspaceId} switches to Postgres at ${at}: retry after ${at}.`,
+      `Workspace ${workspaceId} switches to Postgres at ${at}; retry after that.`,
     );
     expect(await row()).toEqual(acknowledged);
     // The same target changes nothing and is not refused.
@@ -259,8 +259,8 @@ describe("orchestrator workspace engines", () => {
       engine: "temporal",
     });
     expect(back.effectiveAtMs - back.requestedAtMs).toBeCloseTo(10_000, -1);
-    expect(await refusal("postgres")).toContain(
-      `retry after ${new Date(back.effectiveAtMs).toISOString()}`,
+    expect(await refusal("postgres")).toBe(
+      `Workspace ${workspaceId} switches to Temporal at ${new Date(back.effectiveAtMs).toISOString()}; retry after that.`,
     );
     expect(await row()).toEqual(back);
     await reachEffective(workspaceId);

@@ -189,7 +189,7 @@ describe("orchestrator-workspace-engine", () => {
     await expect(
       runWorkspaceEngineCommand(operator!.db, ["move", workspaceId, "postgres"], print),
     ).rejects.toThrow(
-      `Workspace ${workspaceId} switches to Temporal at ${switchAt}: retry after ${switchAt}.`,
+      `Workspace ${workspaceId} switches to Temporal at ${switchAt}; retry after that.`,
     );
     expect((await listOrchestratorWorkspaceEngines(db)).rows).toEqual([back!]);
     await deregisterOrchestratorProcess(db, live);
