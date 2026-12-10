@@ -481,11 +481,12 @@ large one and pay for it.
 - **Cap.** `OPENGENI_COMPUTE_LARGE_MAX_PER_ORGANIZATION` (default 3; 0 for
   none) bounds how many large boxes one organization runs at once, so one
   organization cannot fill the fleet. The cap is exact: a new box's admission
-  counts the organization's large boxes (starting, warm or draining, leaving
-  out sleeping boxes no turn holds) under the same organization lock as the
-  running-box limits, for turns and for opening a desktop, terminal or file
-  editor alike. A box past the cap, or one whose count cannot be read, is
-  made at the standard size.
+  counts the organization's large boxes (starting, warm, sleeping or draining)
+  under the same organization lock as the running-box limits, for turns and
+  for opening a desktop, terminal or file editor alike. A sleeping large box
+  counts because it can wake at its own size at any time, so waking boxes
+  never takes the organization past the cap. A box past the cap, or one whose
+  count cannot be read, is made at the standard size.
 - **Never refused.** A session asking where the large size is not offered is
   created at the standard size; the `session_create` receipt says so. A large
   create the control service refuses (`invalid`) or cannot place
@@ -516,8 +517,8 @@ large one and pay for it.
   standard-box seconds (`initiator_context` carries `sandboxSize`,
   `boxFactor` and the `wallSeconds` they were weighted from). Every limit and
   report that sums them (the daily box-time budgets, the card-trial budget,
-  the workspace monthly warm cap and Insights warm time, shown in
-  standard-sandbox hours) therefore weighs
+  the workspace monthly warm cap and Insights warm time, captioned as
+  standard-sandbox hours where the large size is offered) therefore weighs
   a large box by its factor. The running-box limits count boxes, so a large
   box counts once there; the cap above bounds how many of them are large. A
   large request that fell back is metered and billed as standard. Nothing
@@ -526,9 +527,7 @@ large one and pay for it.
   shape; when no host has room for it, the wake waits or fails like any wake
   at capacity, without falling back to standard.
 - **Rollout.** The column is nullable and additive (migration 1952, which also
-  lets agent-created children carry it); migration 1953 adds the large count
-  to the organization-wide count definer, which the previous release reads
-  unchanged. Every part tolerates the others
+  lets agent-created children carry it). Every part tolerates the others
   being older: an older API stores no size, an older worker or API creates
   standard sandboxes and leaves the warm price as admitted, and the control
   service already accepts any shape within its limits. Set the large settings

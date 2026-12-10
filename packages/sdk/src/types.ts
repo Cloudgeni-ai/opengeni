@@ -11983,6 +11983,10 @@ export type WorkspaceInsightsSnapshot = {
   liveWarm: InsightsLiveWarmLease[];
   floor: InsightsFloorSession[];
   selfhostedEnabled: boolean;
+  /** Whether a session here can ask for a large compute sandbox; warm time
+   * then counts a large one as that many standard ones. Absent from older
+   * servers, which offer none. */
+  largeSandboxOffered?: boolean | undefined;
   machinesOnline: number;
   workspaceCreditUsd: number;
   priorWorkspaceCreditUsd: number;

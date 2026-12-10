@@ -6533,6 +6533,10 @@ export const WorkspaceInsightsSnapshot = /* @__PURE__ */ defineSchema(() =>
     liveWarm: z.array(InsightsLiveWarmLease),
     floor: z.array(InsightsFloorSession),
     selfhostedEnabled: primitives.boolean,
+    /** Whether a session here can ask for a large compute sandbox; warm time
+     * then counts a large one as that many standard ones. Absent from older
+     * servers, which offer none. */
+    largeSandboxOffered: primitives.boolean.optional(),
     machinesOnline: primitives.nonnegativeInteger,
     /** Workspace-wide Opengeni credit $ from usage_events.model.cost (unfiltered). */
     workspaceCreditUsd: z.number().nonnegative(),

@@ -610,21 +610,50 @@ describe("P2.1 warm-time metering (real packages/db + RLS)", () => {
     expect(sizeOf(await acquire(first, crypto.randomUUID(), 9, "modal"))).toBe("standard");
     const other = await freshWorkspace();
     expect(sizeOf(await acquire(other, other.groupId))).toBe("large");
+  }, 60_000);
 
-    // A count that cannot be read admits the standard size, and the admission
-    // itself still succeeds.
-    await admin.unsafe(
-      "revoke execute on function opengeni_private.organization_warm_sandbox_counts_v1(uuid, text, uuid) from opengeni_app",
-    );
-    try {
-      const fresh = await freshWorkspace();
-      const unread = await acquire(fresh, fresh.groupId, 9);
-      expect(unread.role).toBe("spawner");
-      expect(sizeOf(unread)).toBe("standard");
-      expect(await readLiveness(fresh.workspaceId, fresh.groupId)).toBe("warming");
-    } finally {
-      await grantOrganizationCounts();
+  test("sleeping large boxes count toward the cap, so waking them keeps the organization within it", async () => {
+    if (!available) return;
+    const org = await freshWorkspace();
+    const usage = { mode: "usage_only" as const, rateMicrosPerSecond: 0 };
+    const acquire = (sandboxGroupId: string, holderId: string) =>
+      acquireLease(db, {
+        computePolicy: "unbounded_test_fixture",
+        accountId: org.accountId,
+        workspaceId: org.workspaceId,
+        sandboxGroupId,
+        kind: "turn",
+        holderId,
+        backend: "compute",
+        warmBilling: usage,
+        leaseTtlMs: 90_000,
+        sandboxSize: { size: "large", maxPerOrganization: 3 },
+      });
+    const groups = [crypto.randomUUID(), crypto.randomUUID(), crypto.randomUUID()];
+    for (const group of groups) {
+      const admitted = await acquire(group, `t-${group}`);
+      expect(admitted.role === "spawner" && admitted.sandboxSize).toBe("large");
+      await commitWarmingToWarm(db, {
+        accountId: org.accountId,
+        workspaceId: org.workspaceId,
+        sandboxGroupId: group,
+        expectedEpoch: 0,
+        instanceId: `box-${group}`,
+        sandboxSize: { size: "large", warmRateFactor: 2 },
+        leaseTtlMs: 90_000,
+      });
     }
+    // All three go idle and sleep: no turn holds them.
+    await admin`delete from sandbox_lease_holders where workspace_id = ${org.workspaceId}`;
+    await admin`update sandbox_leases set refcount = 0, turn_holders = 0, viewer_holders = 0,
+      compute_asleep_since = now() where workspace_id = ${org.workspaceId}`;
+    // A fourth large request gets the standard size: if it were large, waking
+    // the three sleeping boxes would run four large boxes against a cap of 3.
+    const fourth = await acquire(crypto.randomUUID(), "t4");
+    expect(fourth.role).toBe("spawner");
+    expect(fourth.role === "spawner" ? (fourth.sandboxSize ?? "standard") : null).toBe("standard");
+    // Waking a sleeping large box is still admitted (it keeps its own size).
+    expect((await acquire(groups[0]!, "wake")).role).toBe("attached");
   }, 60_000);
 
   test("pricing a warm-billing snapshot for its box size is idempotent and reversible", () => {

@@ -39305,6 +39305,7 @@
         "$.generatedAt": "string!",
         "$.goalsActive": "integer!",
         "$.goalsCompleted": "integer!",
+        "$.largeSandboxOffered": "boolean?",
         "$.liveWarm": "array!",
         "$.liveWarm[]": "ref(InsightsLiveWarmLease)",
         "$.machinesOnline": "integer!",

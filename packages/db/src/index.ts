@@ -54154,7 +54154,7 @@ type SandboxWarmBillingSnapshot = {
   /** Set once a chat that asked for a large box was told its box is standard. */
   sizeFallbackNoted?: true;
   /** Set when the admission granted a new box the large size, so the
-   * organization's large-box count includes it while it starts (1953). */
+   * organization's large-box count includes it while it starts. */
   sizeAdmitted?: "large";
 };
 
@@ -54244,13 +54244,63 @@ export async function claimSandboxSizeFallbackNote(
   );
 }
 
+/** How many large compute boxes `accountId` keeps, leaving out
+ * `excludeLeaseId`: starting, warm or draining compute leases that are large
+ * (by the size the spawner recorded once it established the box, before then
+ * by the size the admission granted). A sleeping large box counts too: it can
+ * wake at its own size at any time, so counting it keeps the organization's
+ * running large boxes within its cap. Leases are workspace-scoped, so each
+ * workspace is read in its own RLS context, nested in the caller's
+ * transaction (each restores the caller's scope). */
+async function countOrganizationLargeComputeBoxes(
+  tx: Database,
+  input: { accountId: string; excludeLeaseId: string },
+): Promise<number> {
+  const workspaces = await withRlsContext(
+    tx,
+    { accountId: input.accountId, workspaceId: null },
+    async (scoped) =>
+      await rawRows<{ id: string }>(
+        scoped,
+        sql`select id from workspaces where account_id = ${input.accountId}::uuid order by id`,
+      ),
+    undefined,
+    "none",
+  );
+  let total = 0;
+  for (const workspace of workspaces) {
+    total += await withRlsContext(
+      tx,
+      { accountId: input.accountId, workspaceId: workspace.id },
+      async (scoped) => {
+        const [row] = await rawRows<{ boxes: string | number }>(
+          scoped,
+          sql`select count(*) as boxes from sandbox_leases lease
+            where lease.account_id = ${input.accountId}::uuid
+              and lease.workspace_id = ${workspace.id}::uuid
+              and lease.id <> ${input.excludeLeaseId}::uuid
+              and lease.backend = 'compute'
+              and lease.liveness in ('warming', 'warm', 'draining')
+              and case when lease.resume_state -> 'opengeniWarmBilling' ? 'sizeRecorded'
+                then lease.resume_state #>> '{opengeniWarmBilling,sandboxSize}' = 'large'
+                else lease.resume_state #>> '{opengeniWarmBilling,sizeAdmitted}' = 'large'
+              end`,
+        );
+        return Number(row?.boxes ?? 0);
+      },
+      undefined,
+      "none",
+    );
+  }
+  return total;
+}
+
 /** Whether a new compute box asked for at the large size is admitted large:
- * only while the organization runs fewer large boxes than its cap. The count
- * is taken under the organization lock every running-box limit takes, from
- * the organization-wide count definer (1953), which counts a box admitted
- * large while it starts and by its recorded size once established. A read
- * that fails (for example before 1953 is applied) admits the standard size,
- * in a savepoint so the admission itself goes on. */
+ * only while the organization keeps fewer large boxes than its cap
+ * (countOrganizationLargeComputeBoxes). The count is taken under the
+ * organization lock every running-box limit takes, so concurrent admissions
+ * see each other and the cap is exact. A count that cannot be read admits the
+ * standard size, in a savepoint so the admission itself goes on. */
 async function admitLargeSandbox(
   tx: Database,
   input: {
@@ -54264,16 +54314,14 @@ async function admitLargeSandbox(
   if (request?.size !== "large" || !(request.maxPerOrganization > 0)) return false;
   await lockOrganizationSandboxLimit(tx, input.accountId);
   try {
-    const running = await tx.transaction(async (savepoint) => {
-      const [row] = await rawRows<{ large_boxes: number }>(
-        savepoint as unknown as Database,
-        sql`select large_boxes
-          from opengeni_private.organization_warm_sandbox_counts_v1(
-            ${input.accountId}::uuid, null::text, ${input.leaseId}::uuid)`,
-      );
-      return Number(row?.large_boxes ?? Number.POSITIVE_INFINITY);
-    });
-    return running < request.maxPerOrganization;
+    const large = await tx.transaction(
+      async (savepoint) =>
+        await countOrganizationLargeComputeBoxes(savepoint as unknown as Database, {
+          accountId: input.accountId,
+          excludeLeaseId: input.leaseId,
+        }),
+    );
+    return large < request.maxPerOrganization;
   } catch (error) {
     reportSandboxComputeStandingFallback(input.onFallback, error, "organization");
     return false;
@@ -56340,9 +56388,9 @@ async function acquireLeaseOnce(
           const capacity = await admitRunningBox();
           if (capacity !== null) return capacity;
           // A large request is admitted large only below its organization's
-          // cap, counted with every other running-box limit (1953); the box is
-          // marked large from here so the next admission counts it while it
-          // starts. Otherwise it is admitted standard, never refused.
+          // cap, counted under the organization lock; the box is marked large
+          // from here so the next admission counts it while it starts.
+          // Otherwise it is admitted standard, never refused.
           const admittedLarge = await admitLargeSandbox(tx, {
             request: backend === "compute" ? input.sandboxSize : undefined,
             accountId,
