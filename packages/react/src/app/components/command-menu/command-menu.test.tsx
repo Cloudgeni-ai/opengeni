@@ -719,6 +719,31 @@ describe("messages as you type", () => {
     expect(openedMessages).toEqual([[match, "deploy", { newTab: true }]]);
   });
 
+  test("a page the server ended early is continued until messages are found", async () => {
+    const requests: Array<Record<string, unknown>> = [];
+    client.searchSessionMessages = async (_id, request) => {
+      requests.push(request);
+      const first = !request.cursor;
+      return {
+        matches: first ? [] : [match],
+        nextCursor: first ? "next-page" : null,
+        hasMore: first,
+        scannedMessages: 1,
+        matchedMessageCount: first ? 0 : 1,
+        matchedOccurrenceCount: first ? 0 : 1,
+        countIsExact: !first,
+      };
+    };
+    await openMenu();
+    await type("deploy");
+    expect(requests.map((request) => request.cursor ?? null)).toEqual([null, "next-page"]);
+    expect(requests[1]?.limit).toBe(5);
+    expect(groups().find((group) => group.label === "Messages")?.options).toEqual([
+      "… then we deploy the api to staging",
+      "Search messages for “deploy”",
+    ]);
+  });
+
   test("a server without the search lists no messages, is not asked again, and the rest still works", async () => {
     let asked = 0;
     client.searchSessionMessages = async () => {

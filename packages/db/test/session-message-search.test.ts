@@ -1399,6 +1399,31 @@ test("the workspace picker returns the most recently active matching chats first
       ]),
     );
   }
+  // Activity deliberately opposite to session id order: the lowest id is the
+  // most recently active. An existing `{order: "newest", limit: 1}` caller
+  // still gets the highest session id first.
+  const rank = sessions.map((s) => byId.indexOf(s.id));
+  await pinTimes(
+    sessions,
+    rank.map((r) => (r < 0 ? 1 : 100 - r * 10)),
+    [40, 20, 50, 10, 30],
+  );
+  for (const query of ["recent-chat-token", "ch"]) {
+    const legacy = await searchSessionMessagesForSubject(
+      client.db,
+      workspaceId,
+      { query, order: "newest", limit: 1 },
+      authority,
+    );
+    expect(legacy.matches.map((m) => m.sessionId)).toEqual([byId.at(-1)!]);
+    const grouped = await searchSessionMessagesForSubject(
+      client.db,
+      workspaceId,
+      { query, groupBy: "session", order: "newest", limit: 1 },
+      authority,
+    );
+    expect(grouped.matches.map((m) => m.sessionId)).toEqual([byId[0]!]);
+  }
 }, 180_000);
 
 test("common literals walk chats in bounded chunks and still reach every match exactly", async () => {
@@ -1548,6 +1573,7 @@ test("recentSessions searches only the most recently active sessions", async () 
   await pinTimes(sessions, [60, 50, 40, 30, 20, 10], [1, 2, 3, 4, 5, 6]);
   const authority = scopedTo(sessions);
   const ids = (indexes: number[]) => indexes.map((index) => sessions[index]!.id);
+  let sequence = 1;
   // "recent-only-token" is ranked from the index; "y-t" has no trigram and
   // walks chats.
   for (const query of ["recent-only-token", "y-t"])
@@ -1562,16 +1588,21 @@ test("recentSessions searches only the most recently active sessions", async () 
       expect(all.matches.map((m) => m.sessionId)).toEqual(ids([0, 2, 3]));
       const paged = await collect({ ...request, limit: 1 }, authority);
       expect(paged.matches.map((m) => m.sessionId)).toEqual(ids([0, 2, 3]));
-      // The first page fixes which sessions are recent: one that becomes
-      // active later is not added.
+      // A recent session not yet reached and one outside the set both become
+      // active after the first page: the first is still reached, and the
+      // second, now among the most recent, is searched too.
       const first = await searchSessionMessagesForSubject(
         client.db,
         workspaceId,
         { ...request, limit: 1 },
         authority,
       );
-      await shared.admin`update session_event_cursors set activity_at = now() where session_id = ${sessions[5]!.id}`;
+      expect(first.matches.map((m) => m.sessionId)).toEqual(ids([0]));
+      sequence++;
+      for (const index of [3, 5])
+        await insert(sessions[index]!.id, sequence, "user.message", { text: "unrelated" });
       const seen = first.matches.map((m) => m.sessionId);
+      let last = first;
       for (let cursor = first.nextCursor; cursor;) {
         const page = await searchSessionMessagesForSubject(
           client.db,
@@ -1581,8 +1612,13 @@ test("recentSessions searches only the most recently active sessions", async () 
         );
         seen.push(...page.matches.map((m) => m.sessionId));
         cursor = page.nextCursor;
+        last = page;
       }
-      expect(seen).toEqual(ids([0, 2, 3]));
+      // Main pass (2), then the changed chats in session id order.
+      expect(seen.slice(0, 2)).toEqual(ids([0, 2]));
+      expect(new Set(seen.slice(2))).toEqual(new Set(ids([3, 5])));
+      expect(seen).toHaveLength(4);
+      expect(last.countIsExact).toBe(false);
       await pinTimes(sessions, [60, 50, 40, 30, 20, 10], [1, 2, 3, 4, 5, 6]);
       // Fewer sessions than asked for: all of them.
       const wide = await collect({ ...request, recentSessions: 500 }, authority);

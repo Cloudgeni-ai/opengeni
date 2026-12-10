@@ -32,8 +32,7 @@ export function plainMessageSnippet(snippet: {
     let tail = before.slice(-LEAD);
     const space = tail.slice(0, -1).search(/\s/);
     if (space !== -1) tail = tail.slice(space + 1);
-    else if (/^[\uDC00-\uDFFF]/.test(tail)) tail = tail.slice(1);
-    before = tail;
+    before = space !== -1 ? tail : narrowTail(before);
     leading = true;
   }
   const trailing = text.length - matchEnd >= SERVER_CONTEXT - 1 && /\s\S+$/.test(after);
@@ -47,6 +46,23 @@ export function plainMessageSnippet(snippet: {
 }
 
 const LIST_ITEM = /^[ \t]*(?:[-*+]|\d+[.)])[ \t]+/;
+/** Characters about twice as wide as a Latin letter: CJK, Hangul, full-width
+ * forms and emoji. */
+const WIDE = /[\u1100-\u115F\u2E80-\uA4CF\uAC00-\uD7A3\uF900-\uFAFF\uFE30-\uFE4F\uFF00-\uFF60\uFFE0-\uFFE6]|\p{Extended_Pictographic}/u;
+
+/** The end of `text` about LEAD Latin letters wide, whole characters only. */
+function narrowTail(text: string): string {
+  const chars = Array.from(text);
+  let width = 0;
+  let start = chars.length;
+  while (start > 0) {
+    const next = width + (WIDE.test(chars[start - 1]!) ? 2 : 1);
+    if (next > LEAD) break;
+    width = next;
+    start--;
+  }
+  return chars.slice(start).join("");
+}
 
 /** Message text as a plain sentence, line by line: code fence lines,
  * heading, quote, comment and list markers at the start of a line, inline

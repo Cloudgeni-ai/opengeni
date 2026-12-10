@@ -83,12 +83,16 @@ original order.
 `recentSessions` (1–500, workspace-wide with `order: "newest"` only) limits the
 search to that many of the searcher's most recently active sessions that pass
 the list filters. The first page fixes that set's boundary in the cursor, so
-later pages stay inside it, and there is no changed-session pass. Where the
+later pages stay inside it. A session of the set that becomes active while the
+search pages is still reached by the changed-session pass, which keeps to
+sessions at least as recent as the boundary. Where the
 searcher sees few of the workspace's sessions, finding them stops after half
 the request budget and the set ends at the sessions found by then. The search
 walks the set without the workspace-wide index probe. ⌘K sends
 `recentSessions: 500` with `groupBy: "session"` and `limit: 5` to list matching
-messages as the person types; "Search messages for …" searches all history.
+messages as the person types, and follows a page that ended early on the
+request budget for up to three requests; "Search messages for …" searches all
+history.
 
 `matchedMessageCount` and `matchedOccurrenceCount` are cumulative counts for this
 traversal. `scannedMessages` counts distinct visited candidate messages (those

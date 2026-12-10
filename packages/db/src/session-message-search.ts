@@ -795,7 +795,6 @@ async function scanRecentWorkspace(
         cursor.matched > cursor.occurrences ||
         (cursor.since === null) === byActivity ||
         (cursor.phase === "changed" && !byActivity) ||
-        (cursor.phase === "changed" && recentLimit !== null) ||
         (cursor.edge !== null && recentLimit === null) ||
         (cursor.position === null && cursor.phase === "main") ||
         (cursor.position?.key != null && cursor.phase === "changed") ||
@@ -875,7 +874,7 @@ async function scanRecentWorkspace(
   /** Ends the current pass: a newest-first search goes on with the chats
    * changed since it started; otherwise the traversal is exhausted. */
   const finishPass = () => {
-    if (byActivity && phase === "main" && recentLimit === null) {
+    if (byActivity && phase === "main") {
       phase = "changed";
       changedFrom = state.matched;
       order = recencyOrder(newest, byActivity, since);
@@ -894,8 +893,16 @@ async function scanRecentWorkspace(
    * following window starts (null: none follows). */
   const chatWindow = async (from: RecentKey | null, limit: number) => {
     const k = schema.sessionEventCursors;
-    // With recentSessions, nothing past the edge.
-    const within = edge ? sql`not ${afterSql(order, edge)}` : sql`true`;
+    // With recentSessions, nothing past the edge. A recent chat that changed
+    // since the search started is now at least as recent as it was, so the
+    // changed pass keeps the chats at or above the edge's time.
+    const within = !edge
+      ? sql`true`
+      : phase === "main"
+        ? sql`not ${afterSql(order, edge)}`
+        : edge.key === null
+          ? sql`true`
+          : sql`${k.activityAt} >= ${edge.key}::timestamptz`;
     const read = (tx: Database, bound?: SQL) =>
       recentSessions(tx, workspaceId, filters, order, {
         after: from,
@@ -974,7 +981,7 @@ async function scanRecentWorkspace(
       delta = maxBig(1n, (maxBig(1n, covered) * BigInt(Math.round(factor * 1_024))) / 1_024n);
       if (full) return { rows, next: next(rows) };
       // The range reached the edge: nothing after it is searched.
-      if (edge?.key != null && far! < keyMicros(edge.key)) return { rows, next: null };
+      if (byTime && edge?.key != null && far! < keyMicros(edge.key)) return { rows, next: null };
       return {
         rows,
         next: byTime
@@ -985,7 +992,7 @@ async function scanRecentWorkspace(
   };
 
   search: for (;;) {
-    if (recentLimit !== null && !request.cursor && !queue) {
+    if (recentLimit !== null && phase === "main" && !request.cursor && !queue) {
       // The first page fixes which sessions are recent: the walk queues them
       // all, and ranking stops at the last one (the edge). Where the searcher
       // sees few of the workspace's chats, finding them all could take long:

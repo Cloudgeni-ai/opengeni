@@ -173,6 +173,8 @@ const MESSAGE_RESULT_LIMIT = 5;
 const MIN_SERVER_MESSAGE_QUERY = 3;
 /** Messages are found in this many of the most recently active chats. */
 const RECENT_MESSAGE_CHATS = 500;
+/** A page the server ended early is continued at most this many times over. */
+const MESSAGE_SEARCH_PAGES = 3;
 /** The longest query the message search accepts. */
 const MAX_SERVER_MESSAGE_QUERY = 200;
 type FoundMessage = {
@@ -409,16 +411,19 @@ function useServerSiteSearch(workspaceId: string, query: string, open: boolean) 
  * here, one per chat, newest first. A failure (or a server that does not know
  * the search yet) just lists no messages; a workspace that refuses access, or
  * whose server rejects the request, is not asked again until the menu opens
- * next. `query` is the text the listed messages were found for.
+ * next. `query` is the text the listed messages were found for. A page that
+ * ends early (the server's time budget) is continued, up to
+ * MESSAGE_SEARCH_PAGES requests, until enough messages are found.
  */
 function useServerMessageSearch(workspaceId: string, query: string, open: boolean) {
   const { client } = useAppContext();
   const [state, setState] = useState<{
     key: string;
+    workspaceId: string;
     query: string;
     messages: readonly FoundMessage[];
     loading: boolean;
-  }>({ key: "", query: "", messages: NO_MESSAGES, loading: false });
+  }>({ key: "", workspaceId: "", query: "", messages: NO_MESSAGES, loading: false });
   const denied = useRef<string | null>(null);
   useEffect(() => {
     if (!open) denied.current = null;
@@ -435,37 +440,46 @@ function useServerMessageSearch(workspaceId: string, query: string, open: boolea
     if (!enabled || denied.current === workspaceId) {
       setState((current) =>
         current.loading || current.messages.length > 0
-          ? { key: "", query: "", messages: NO_MESSAGES, loading: false }
+          ? { key: "", workspaceId: "", query: "", messages: NO_MESSAGES, loading: false }
           : current,
       );
       return;
     }
     setState((current) => ({ ...current, loading: true }));
     const controller = new AbortController();
+    const search = async () => {
+      const found: FoundMessage[] = [];
+      let cursor: string | undefined;
+      for (let page = 0; page < MESSAGE_SEARCH_PAGES; page++) {
+        const result = await client.searchSessionMessages(
+          workspaceId,
+          {
+            query: trimmed,
+            groupBy: "session",
+            order: "newest",
+            recentSessions: RECENT_MESSAGE_CHATS,
+            limit: MESSAGE_RESULT_LIMIT - found.length,
+            ...(cursor ? { cursor } : {}),
+          },
+          { signal: controller.signal },
+        );
+        found.push(...result.matches);
+        if (found.length >= MESSAGE_RESULT_LIMIT || !result.hasMore || !result.nextCursor) break;
+        cursor = result.nextCursor;
+      }
+      return found;
+    };
     const timer = window.setTimeout(() => {
-      Promise.resolve()
-        .then(() =>
-          client.searchSessionMessages(
-            workspaceId,
-            {
-              query: trimmed,
-              groupBy: "session",
-              order: "newest",
-              recentSessions: RECENT_MESSAGE_CHATS,
-              limit: MESSAGE_RESULT_LIMIT,
-            },
-            { signal: controller.signal },
-          ),
-        )
-        .then((page) => {
+      search()
+        .then((messages) => {
           if (controller.signal.aborted) return;
-          setState({ key, query: trimmed, messages: page.matches, loading: false });
+          setState({ key, workspaceId, query: trimmed, messages, loading: false });
         })
         .catch((error: unknown) => {
           if (controller.signal.aborted) return;
           // A 400 here is a server that does not know this search yet.
           if (isAccessFailure(error) || errorStatus(error) === 400) denied.current = workspaceId;
-          setState({ key, query: trimmed, messages: NO_MESSAGES, loading: false });
+          setState({ key, workspaceId, query: trimmed, messages: NO_MESSAGES, loading: false });
         });
     }, SERVER_DEBOUNCE_MS);
     return () => {
@@ -475,8 +489,9 @@ function useServerMessageSearch(workspaceId: string, query: string, open: boolea
   }, [client, workspaceId, trimmed, key, enabled]);
   return {
     // While the next answer loads, the last one's messages stay, so the list
-    // does not jump on every keystroke.
-    messages: enabled ? state.messages : NO_MESSAGES,
+    // does not jump on every keystroke; they open with the query they were
+    // found for. Never another workspace's.
+    messages: enabled && state.workspaceId === workspaceId ? state.messages : NO_MESSAGES,
     query: state.query,
     loading: enabled && state.loading,
   };

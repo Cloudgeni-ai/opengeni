@@ -82,3 +82,17 @@ test("a lead without spaces keeps its last characters", () => {
     match: "deploy",
   });
 });
+
+test("wide characters count double in a lead without spaces, and emoji stay whole", () => {
+  const text = "我们明天部署到生产环境然后检查日志再deploy";
+  const start = text.indexOf("deploy");
+  expect(shown(text, start, start + 6)).toEqual({
+    text: "… 境然后检查日志再deploy",
+    match: "deploy",
+  });
+  const emoji = `${"😀".repeat(12)}deploy`;
+  expect(shown(emoji, 24, 30)).toEqual({
+    text: `… ${"😀".repeat(8)}deploy`,
+    match: "deploy",
+  });
+});
