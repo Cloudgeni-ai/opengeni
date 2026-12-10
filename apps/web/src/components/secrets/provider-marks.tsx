@@ -76,11 +76,76 @@ export function BitwardenMark({ className }: { className?: string }) {
   );
 }
 
+/** AWS: the wordmark and its orange smile on the brand's dark blue. */
+export function AwsMark({ className }: { className?: string }) {
+  return (
+    <svg viewBox="0 0 24 24" aria-hidden="true" className={cn("size-full", className)} fill="none">
+      <rect x="1.75" y="1.75" width="20.5" height="20.5" rx="5" fill="#232F3E" />
+      <text
+        x="12"
+        y="12.6"
+        fill="#fff"
+        fontFamily="Arial, Helvetica, sans-serif"
+        fontSize="7.4"
+        fontWeight="700"
+        textAnchor="middle"
+      >
+        aws
+      </text>
+      <path
+        d="M6.2 15.3c3.7 2.1 7.9 2.1 11.6 0"
+        stroke="#FF9900"
+        strokeWidth="1.5"
+        strokeLinecap="round"
+      />
+      <path
+        d="M16 14.4l2 .8-.6 2"
+        stroke="#FF9900"
+        strokeWidth="1.3"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </svg>
+  );
+}
+
+/** Azure: the blue A of two slanted shapes. */
+export function AzureMark({ className }: { className?: string }) {
+  return (
+    <svg viewBox="0 0 24 24" aria-hidden="true" className={cn("size-full", className)} fill="none">
+      <path d="M9.3 3h5L8.2 21H2.6z" fill="#0A5BB8" />
+      <path d="M14.6 9.2 21.4 21H9.9l4.2-3.8h3.1l-4-5.4z" fill="#1E90E6" />
+    </svg>
+  );
+}
+
+/** Google Cloud: a cloud outline in the four Google colors. */
+export function GoogleCloudMark({ className }: { className?: string }) {
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      aria-hidden="true"
+      className={cn("size-full", className)}
+      fill="none"
+      strokeWidth="2.2"
+      strokeLinecap="round"
+    >
+      <path d="M17.5 10.2a5.9 5.9 0 0 0-11 -.6" stroke="#EA4335" />
+      <path d="M17.5 10.2a3.9 3.9 0 0 1 .5 7.8" stroke="#4285F4" />
+      <path d="M18 18H6.3" stroke="#34A853" />
+      <path d="M6.3 18a4.2 4.2 0 0 1 .2-8.4" stroke="#FBBC05" />
+    </svg>
+  );
+}
+
 const MARKS: Partial<Record<VaultProviderId, () => ReactElement>> = {
   onepassword: () => <OnePasswordMark />,
   protonpass: () => <ProtonPassMark />,
   keeper: () => <KeeperMark />,
   bitwarden: () => <BitwardenMark />,
+  awssecretsmanager: () => <AwsMark />,
+  azurekeyvault: () => <AzureMark />,
+  gcpsecretmanager: () => <GoogleCloudMark />,
 };
 
 /**

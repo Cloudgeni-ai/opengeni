@@ -13,7 +13,7 @@ import {
   type VerifyWorkspaceCloudIdentityResponse,
   type WorkspaceCloud,
 } from "@opengeni/sdk/workspace-integrations";
-import { CloudIcon, Trash2Icon } from "lucide-react";
+import { PlayIcon, Trash2Icon } from "lucide-react";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { toast } from "sonner";
 
@@ -33,6 +33,7 @@ import { StatusBadge } from "@opengeni/react/ui/status-badge";
 import { userErrorText } from "@opengeni/react/ui/api-error";
 
 import { LoadFailure, Unavailable, useLoad, type Load } from "@/components/developer/shared";
+import { AwsMark, AzureMark, GoogleCloudMark } from "@/components/secrets/provider-marks";
 import { CLOUD_IDENTITY_CLOUDS as CLOUD_IDS } from "@/lib/cloud-identities-route";
 
 export type CloudIdentitiesClient = Pick<ChatClient<OpenGeniBrowserClient>, "requestJson">;
@@ -50,7 +51,7 @@ const CLOUDS: Record<
   WorkspaceCloud,
   {
     name: string;
-    hue: number;
+    mark: () => ReactNode;
     audience: string | null;
     steps: string;
     fields: FieldSpec[];
@@ -58,7 +59,7 @@ const CLOUDS: Record<
 > = {
   aws: {
     name: "AWS",
-    hue: 60,
+    mark: () => <AwsMark />,
     audience: "sts.amazonaws.com",
     steps:
       "Add an OpenID Connect identity provider with this issuer and audience. Then create a role that trusts it for this subject, with the permissions agents need.",
@@ -78,7 +79,7 @@ const CLOUDS: Record<
   },
   azure: {
     name: "Azure",
-    hue: 250,
+    mark: () => <AzureMark />,
     audience: "api://AzureADTokenExchange",
     steps:
       "On an app registration or a managed identity, add a federated credential for another issuer with these values. Then give it Azure roles on what agents may use.",
@@ -104,7 +105,7 @@ const CLOUDS: Record<
   },
   gcp: {
     name: "Google Cloud",
-    hue: 145,
+    mark: () => <GoogleCloudMark />,
     audience: null,
     steps:
       "Create a workload identity pool with an OIDC provider for this issuer, mapping google.subject to assertion.sub, with this attribute condition. Then grant roles to the principal, or let it act as a service account.",
@@ -135,7 +136,7 @@ const GCP_PROVIDER =
   /^projects\/(\d{1,20})\/locations\/global\/workloadIdentityPools\/([a-z0-9-]{4,32})\/providers\/[a-z0-9-]{4,32}$/u;
 
 function CloudTile({ cloud }: { cloud: WorkspaceCloud }) {
-  return <LogoTile icon={<CloudIcon />} hue={CLOUDS[cloud].hue} />;
+  return <LogoTile icon={CLOUDS[cloud].mark()} />;
 }
 
 /** What a saved identity is, in one line; null when the cloud has none. */
@@ -159,13 +160,15 @@ function savedValues(identities: Identities, cloud: WorkspaceCloud): Record<stri
 function cloudApi(client: CloudIdentitiesClient, workspaceId: string) {
   return {
     read: () => getWorkspaceCloudIdentities(client, workspaceId),
-    save: (cloud: WorkspaceCloud, values: Record<string, string>) => {
+    /** Saving keeps a paused identity paused unless `enabled` says otherwise. */
+    save: (cloud: WorkspaceCloud, values: Record<string, string>, enabled: boolean) => {
       const optional = (key: string) => values[key]?.trim() || null;
       if (cloud === "aws") {
         return putWorkspaceCloudIdentity(client, workspaceId, "aws", {
           roleArn: values.roleArn ?? "",
           region: optional("region"),
           federation: "web_identity",
+          enabled,
         });
       }
       if (cloud === "azure") {
@@ -173,12 +176,14 @@ function cloudApi(client: CloudIdentitiesClient, workspaceId: string) {
           tenantId: values.tenantId ?? "",
           clientId: values.clientId ?? "",
           subscriptionId: optional("subscriptionId"),
+          enabled,
         });
       }
       return putWorkspaceCloudIdentity(client, workspaceId, "gcp", {
         workloadIdentityProvider: values.workloadIdentityProvider ?? "",
         serviceAccountEmail: optional("serviceAccountEmail"),
         projectId: optional("projectId"),
+        enabled,
       });
     },
     remove: (cloud: WorkspaceCloud) => deleteWorkspaceCloudIdentity(client, workspaceId, cloud),
@@ -351,6 +356,7 @@ function CloudIdentityForm({
 }) {
   const spec = CLOUDS[cloud];
   const saved = identities[cloud];
+  const paused = saved?.enabled === false;
   const initial = savedValues(identities, cloud);
   const [values, setValues] = useState(initial);
   const [result, setResult] = useState<VerifyWorkspaceCloudIdentityResponse | null>(null);
@@ -360,14 +366,18 @@ function CloudIdentityForm({
   useEffect(() => {
     if (result) resultRef.current?.scrollIntoView?.({ block: "nearest", behavior: "smooth" });
   }, [result]);
-  const changed = !saved || spec.fields.some((field) => values[field.key] !== initial[field.key]);
+  // The server trims what it saves, so surrounding spaces are no change.
+  const changed =
+    !saved || spec.fields.some((field) => (values[field.key] ?? "").trim() !== initial[field.key]);
   const missing = spec.fields.find((field) => !field.optional && !values[field.key]?.trim());
 
   const submit = async () => {
     setResult(null);
     if (changed) {
       try {
-        onSaved(await api.save(cloud, values));
+        const next = await api.save(cloud, values, !paused);
+        onSaved(next);
+        setValues(savedValues(next, cloud));
       } catch (error) {
         throw new Error(userErrorText(error, "Couldn't save it. Try again."), {
           cause: error,
@@ -386,6 +396,15 @@ function CloudIdentityForm({
     return false;
   };
 
+  const resume = async () => {
+    try {
+      onSaved(await api.save(cloud, initial, true));
+      toast(`${spec.name} identity resumed`);
+    } catch (error) {
+      toast.error(userErrorText(error, "Couldn't resume it. Try again."));
+    }
+  };
+
   const trust = trustValues(cloud, identities, values);
   return (
     <FormPage
@@ -395,6 +414,12 @@ function CloudIdentityForm({
       headerAside={
         saved ? (
           <MoreMenu label={`More actions for the ${spec.name} identity`}>
+            {paused ? (
+              <DropdownMenuItem onSelect={() => void resume()}>
+                <PlayIcon aria-hidden="true" />
+                Resume
+              </DropdownMenuItem>
+            ) : null}
             <DropdownMenuItem variant="destructive" onSelect={() => setRemoving(true)}>
               <Trash2Icon aria-hidden="true" />
               Remove
@@ -414,6 +439,11 @@ function CloudIdentityForm({
       onSubmit={submit}
     >
       <FieldStack>
+        {paused ? (
+          <Notice tone="info" title="Paused">
+            Agent commands don't get {spec.name} credentials.
+          </Notice>
+        ) : null}
         {cloud === "aws" && saved && identities.aws?.federation === "external_id" ? (
           <Notice tone="info">
             This role uses an external ID. Saving it here switches it to the workspace's token.
@@ -446,7 +476,7 @@ function CloudIdentityForm({
         ))}
         {result ? (
           <div ref={resultRef} className="scroll-mb-24">
-            <VerifyResult cloud={cloud} result={result} />
+            <VerifyResult cloud={cloud} result={result} paused={paused} />
           </div>
         ) : null}
       </FieldStack>
@@ -516,13 +546,16 @@ function trustValues(
 function VerifyResult({
   cloud,
   result,
+  paused,
 }: {
   cloud: WorkspaceCloud;
   result: VerifyWorkspaceCloudIdentityResponse;
+  paused: boolean;
 }): ReactNode {
   return result.ok ? (
     <Notice tone="success" title="Verified">
-      {CLOUDS[cloud].name} accepted the workspace's token. Agent commands get its credentials.
+      {CLOUDS[cloud].name} accepted the workspace's token.
+      {paused ? null : " Agent commands get its credentials."}
     </Notice>
   ) : (
     <Notice tone="failed" title="Not verified">

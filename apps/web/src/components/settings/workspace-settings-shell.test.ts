@@ -364,6 +364,8 @@ describe("settings rail", () => {
       expect(linkLabels(view.section("advanced"))).toEqual(
         expect.arrayContaining(["Outside agents", "Security & data"]),
       );
+      // Cloud identities are for workspace admins.
+      expect(linkLabels(view.section("advanced"))).not.toContain("Cloud identities");
       // Usage is open to a member: their own usage. Spend and Activity need workspace admin.
       expect(linkLabels(view.section("workspace"))).toContain("Usage");
       expect(view.rail().textContent).not.toContain("Spend");

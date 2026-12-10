@@ -47,7 +47,8 @@ const client = {
       current = identities({
         aws: {
           workspaceId,
-          roleArn: request.roleArn,
+          // The server trims what it saves.
+          roleArn: request.roleArn.trim(),
           externalId: "external",
           region: request.region,
           durationSeconds: null,
@@ -56,6 +57,24 @@ const client = {
           updatedAt: "2026-12-10T11:00:00.000Z",
           federation: "web_identity",
           audience: "sts.amazonaws.com",
+        },
+      });
+      return current;
+    }
+    if (method === "PUT" && path.endsWith("/cloud-identities/azure")) {
+      const request = body as {
+        tenantId: string;
+        clientId: string;
+        subscriptionId: string | null;
+        enabled?: boolean;
+      };
+      current = identities({
+        azure: {
+          ...(current.azure as Record<string, unknown>),
+          tenantId: request.tenantId.trim(),
+          clientId: request.clientId.trim(),
+          subscriptionId: request.subscriptionId,
+          enabled: request.enabled ?? true,
         },
       });
       return current;
@@ -172,7 +191,8 @@ describe("Settings > Cloud identities", () => {
     expect(text).toContain(`workspace:${workspaceId}`);
     expect(submitButton(view).disabled).toBe(true);
     const [roleArn] = Array.from(view.querySelectorAll("input"));
-    await type(roleArn!, "arn:aws:iam::004896737221:role/opengeni-agent");
+    // Pasted with a trailing space, which the server trims.
+    await type(roleArn!, "arn:aws:iam::004896737221:role/opengeni-agent ");
     expect(submitButton(view).textContent).toBe("Save and verify");
     await act(async () => submitButton(view).click());
     await flush();
@@ -181,13 +201,38 @@ describe("Settings > Cloud identities", () => {
       calls.map((call) => `${call.method} ${call.path.split("/cloud-identities")[1]}`),
     ).toEqual(["GET ", "PUT /aws", "POST /aws/verify"]);
     expect(calls[1]?.body).toEqual({
-      roleArn: "arn:aws:iam::004896737221:role/opengeni-agent",
+      roleArn: "arn:aws:iam::004896737221:role/opengeni-agent ",
       region: null,
       federation: "web_identity",
+      enabled: true,
     });
     expect(view.textContent).toContain("Verified");
     // Saved and unchanged: the one action verifies again.
     expect(submitButton(view).textContent).toBe("Verify");
+  });
+
+  test("a paused identity says so, and saving it keeps it paused", async () => {
+    current = identities({
+      azure: { ...(identities().azure as Record<string, unknown>), enabled: false },
+    });
+    const view = await render(
+      <CloudIdentitiesSettings
+        client={client as never}
+        workspaceId={workspaceId}
+        cloud="azure"
+        onOpen={() => undefined}
+      />,
+    );
+    expect(view.textContent).toContain("Paused");
+    const inputs = Array.from(view.querySelectorAll("input"));
+    await type(inputs[2]!, "44444444-4444-4444-8444-444444444444");
+    await act(async () => submitButton(view).click());
+    await flush();
+    await flush();
+    const put = calls.find((call) => call.method === "PUT");
+    expect((put?.body as { enabled?: boolean } | undefined)?.enabled).toBe(false);
+    expect(view.textContent).toContain("Verified");
+    expect(view.textContent).not.toContain("Agent commands get its credentials");
   });
 
   test("a refused verify shows what the cloud said", async () => {

@@ -763,6 +763,13 @@ async function materializeRunCredentialsUnscoped(
                 "done",
               ]
             : []),
+      // The Azure CLI's sign-in holds the identity's tokens: it goes when the
+      // credentials no longer carry that identity or replace every earlier one.
+      ...(!azureCliSignIn || options.prunePreviousGenerations === true
+        ? [
+            `rm -rf -- ${shellQuote(azureCliConfigDirectory(root))}${azureCliSignIn ? "" : ` ${shellQuote(commandDirectory)}`}`,
+          ]
+        : []),
       ...pointerLockReleaseCommands(),
     ].join("\n"),
   );

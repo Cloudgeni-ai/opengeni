@@ -496,8 +496,10 @@ export function useSettingsRail(input: {
     // Nobody administers a Personal workspace, so its API keys and Developer
     // pages could only say they aren't available. Budgets apply to shared
     // workspaces only, so a Personal workspace has no Your usage either.
+    // Cloud identities are for workspace admins only (canReadInsights).
     const lists = (section: WorkspaceSettingsSection) =>
       interfaceListsSettingsSection(simplified, section) &&
+      (section !== "cloud" || canReadInsights) &&
       (!personal ||
         (section !== "api-keys" &&
           section !== "developer" &&
