@@ -793,9 +793,10 @@ export function speakerScanMilliseconds(scan: Uint8Array): number {
 
 /**
  * Whether enough new audio arrived to scan again: a minute, or a tenth of
- * what was scanned (at most five minutes) once a meeting runs long, since
- * every scan reads the track from its start. After the meeting ends, at most
- * that much is left for the final transcript to go through.
+ * what was scanned (at most five minutes) once a meeting runs long. The model
+ * only goes through the new audio, but every scan still decodes the track
+ * from its start. After the meeting ends, at most that much is left for the
+ * final transcript to go through.
  */
 export function speakerScanDue(input: {
   audioMilliseconds: number;
@@ -911,7 +912,7 @@ export function createRecordingActivities(
       return await storage
         .getObjectBytes(key)
         .then((found) => found?.bytes ?? null)
-        // Without it every window is scanned now, which is only slower.
+        // Without it the whole track is scanned now, which is only slower.
         .catch(() => null);
     };
     const leased = await claimRecordingTranscriptVersion(db, {
@@ -1532,7 +1533,6 @@ export function createRecordingActivities(
                       ...(requested.speakers !== undefined && prepared.length === 1
                         ? { speakers: requested.speakers }
                         : { maxSpeakers: requested.speakers ?? requested.maxSpeakers }),
-                      callAudio: track.source === "system" || track.source === "browser_tab",
                       signal,
                     }),
                   ).catch((error: unknown) => {
@@ -2386,8 +2386,9 @@ export function createRecordingActivities(
   /**
    * Tell the speakers apart in a meeting's audio while it is still being
    * recorded, so after it ends only the last minutes are left to go through.
-   * Each audio track's windows so far are kept beside its audio, and the
-   * next scan and the final transcript reuse them. `again` is false once
+   * Each audio track's scan so far (the model's state and what it found)
+   * is kept beside its audio, and the next scan and the final transcript
+   * carry on from it. `again` is false once
    * there is nothing more to do: the meeting ended, it never uses our
    * diarizer, or no audio has arrived for a long while. While this worker
    * is still fetching the speaker models it scans nothing but asks again.
