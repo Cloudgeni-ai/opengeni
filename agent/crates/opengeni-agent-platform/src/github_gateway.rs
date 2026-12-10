@@ -440,9 +440,15 @@ pub(crate) fn prepare(
     }
 }
 
-/// A gh binary (path, size, modification time) and the working directory: a
-/// version manager's shim picks its gh by directory.
-type GhKey = (PathBuf, u64, Option<std::time::SystemTime>, PathBuf);
+/// A gh binary (its real path, size and modification time) and the account
+/// that runs it.
+type GhBinary = (PathBuf, u64, Option<std::time::SystemTime>, Option<u32>);
+/// What a version manager's shim picks its gh by: the working directory and
+/// the variables in `gh_selection`.
+type GhSelection = (PathBuf, Vec<(String, OsString)>);
+/// A check is kept per binary when that binary is gh itself, and per
+/// selection when it is a shim.
+type GhKey = (GhBinary, Option<GhSelection>);
 /// Whether it uses the socket, and until when that holds: a check that failed
 /// or timed out is repeated after `GH_RECHECK_AFTER`.
 type GhAnswer = (bool, Option<std::time::Instant>);
@@ -466,12 +472,17 @@ const MIN_GH_VERSION: (u64, u64) = (1, 12);
 /// How long the version check may take.
 const GH_VERSION_TIMEOUT: Duration = Duration::from_secs(5);
 const GH_RECHECK_AFTER: Duration = Duration::from_secs(60);
+/// The most checks remembered; past it they start over.
+const MAX_GH_CHECKS: usize = 4096;
 
 /// Whether the `gh` on the command's `PATH`, if any, sends its requests over
 /// the proxy's socket. Checked by running `gh --version` (as the command's
-/// account) once per binary. A version that can't be read, or a check that
-/// timed out, counts as too old; a gh that fails to run can't use the
-/// command's login either.
+/// account). A version that can't be read, or a check that timed out, counts
+/// as too old; a gh that fails to run can't use the command's login either.
+/// The answer is kept for gh itself. A shim (a script, or a link to a version
+/// manager) may pick another gh whenever its configuration changes, so it is
+/// checked for every command, and only an answer that fails closed is kept
+/// for a while.
 fn gh_uses_the_socket(
     lookup: &dyn Fn(&str) -> Option<OsString>,
     request_env: &HashMap<String, String>,
@@ -481,23 +492,34 @@ fn gh_uses_the_socket(
     let Some(gh) = find_gh(lookup, cwd) else {
         return true;
     };
-    let Ok(metadata) = std::fs::metadata(&gh) else {
+    // Resolving links reads no file, so a FIFO can't block it.
+    let Ok(real) = std::fs::canonicalize(&gh) else {
         return true;
     };
-    let key = (
-        gh.clone(),
+    let Ok(metadata) = std::fs::metadata(&real) else {
+        return true;
+    };
+    let binary: GhBinary = (
+        real.clone(),
         metadata.len(),
         metadata.modified().ok(),
-        cwd.to_path_buf(),
+        run_as.map(|identity| identity.uid),
     );
+    let selection: GhSelection = (cwd.to_path_buf(), gh_selection(lookup, request_env));
     let checked = CHECKED.get_or_init(Mutex::default);
-    if let Some(&(uses, until)) = checked
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .get(&key)
     {
-        if until.is_none_or(|until| std::time::Instant::now() < until) {
-            return uses;
+        let checked = checked
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        for key in [
+            (binary.clone(), None),
+            (binary.clone(), Some(selection.clone())),
+        ] {
+            if let Some(&(uses, until)) = checked.get(&key) {
+                if until.is_none_or(|until| std::time::Instant::now() < until) {
+                    return uses;
+                }
+            }
         }
     }
     // The command's own environment, so a version manager's shim picks the
@@ -521,20 +543,22 @@ fn gh_uses_the_socket(
         if let Some(identity) = run_as {
             let (gh, cwd) = (gh.clone(), cwd.to_path_buf());
             // A check that can't switch to the user fails closed.
-            crate::run_as::on_identity_thread(identity, move || Ok(gh_version(&gh, &cwd, env)))
-                .unwrap_or(GhRun::TimedOut)
+            crate::run_as::on_identity_thread(identity, move || {
+                Ok((gh_version(&gh, &cwd, env), is_gh_itself(&real)))
+            })
+            .unwrap_or((GhRun::TimedOut, false))
         } else {
-            gh_version(&gh, cwd, env)
+            (gh_version(&gh, cwd, env), is_gh_itself(&real))
         }
     };
     #[cfg(not(target_os = "linux"))]
     let check = move || {
         let _ = run_as;
-        gh_version(&gh, cwd, env)
+        (gh_version(&gh, cwd, env), is_gh_itself(&real))
     };
     // Commands start on the agent's runtime: let its other work move off
     // this thread while gh runs.
-    let version = match tokio::runtime::Handle::try_current() {
+    let (version, gh_itself) = match tokio::runtime::Handle::try_current() {
         Ok(handle) if handle.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread => {
             tokio::task::block_in_place(check)
         }
@@ -547,11 +571,73 @@ fn gh_uses_the_socket(
         GhRun::Failed => (true, later),
         GhRun::TimedOut => (false, later),
     };
-    checked
+    let key = if gh_itself {
+        (binary, None)
+    } else if !uses {
+        (binary, Some(selection))
+    } else {
+        return uses;
+    };
+    let mut checked = checked
         .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .insert(key, (uses, until));
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if checked.len() >= MAX_GH_CHECKS {
+        checked.clear();
+    }
+    checked.insert(key, (uses, if gh_itself { until } else { later }));
     uses
+}
+
+/// Whether `real` (a resolved path) is gh itself rather than a shim that
+/// picks one: it is named `gh` (`gh.exe`) and isn't a script. Runs as the
+/// command's account, and never blocks on a FIFO.
+fn is_gh_itself(real: &Path) -> bool {
+    let named_gh = real.file_name().is_some_and(|name| {
+        if cfg!(windows) {
+            name.eq_ignore_ascii_case("gh.exe")
+        } else {
+            name == "gh"
+        }
+    });
+    if !named_gh {
+        return false;
+    }
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::custom_flags(&mut options, nix::libc::O_NONBLOCK);
+    let Ok(mut file) = options.open(real) else {
+        return false;
+    };
+    if !file.metadata().is_ok_and(|metadata| metadata.is_file()) {
+        return false;
+    }
+    let mut start = [0_u8; 2];
+    file.read_exact(&mut start).is_ok() && &start != b"#!"
+}
+
+/// The variables a version manager picks gh by: `PATH`, and the command's
+/// `*_VERSION`, `ASDF_*`, `MISE_*` and `RTX_*` variables, sorted.
+fn gh_selection(
+    lookup: &dyn Fn(&str) -> Option<OsString>,
+    request_env: &HashMap<String, String>,
+) -> Vec<(String, OsString)> {
+    let mut selection: Vec<(String, OsString)> = request_env
+        .iter()
+        .filter(|(name, _)| {
+            let name = name.to_ascii_uppercase();
+            name.ends_with("_VERSION")
+                || ["ASDF_", "MISE_", "RTX_"]
+                    .iter()
+                    .any(|prefix| name.starts_with(prefix))
+        })
+        .map(|(name, value)| (name.clone(), OsString::from(value)))
+        .collect();
+    if let Some(path) = lookup("PATH") {
+        selection.push(("PATH".to_string(), path));
+    }
+    selection.sort();
+    selection
 }
 
 /// The first `gh` on the command's `PATH`, as its shell finds it.
@@ -603,6 +689,19 @@ fn gh_version(gh: &Path, cwd: &Path, env: Vec<(OsString, OsString)>) -> GhRun {
     // Its own process group, so a shim's children end with it on a timeout.
     #[cfg(unix)]
     std::os::unix::process::CommandExt::process_group(&mut command, 0);
+    // Its own kill-on-close Job Object, so whatever it starts ends with it.
+    #[cfg(windows)]
+    let Ok(job) = opengeni_agent_windows_ffi::ProcessJob::new() else {
+        return GhRun::TimedOut;
+    };
+    #[cfg(windows)]
+    {
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        std::os::windows::process::CommandExt::creation_flags(
+            &mut command,
+            opengeni_agent_windows_ffi::ProcessJob::SUSPENDED | CREATE_NO_WINDOW,
+        );
+    }
     let child = command
         .arg("--version")
         .current_dir(cwd)
@@ -617,6 +716,13 @@ fn gh_version(gh: &Path, cwd: &Path, env: Vec<(OsString, OsString)>) -> GhRun {
     let Ok(mut child) = child else {
         return GhRun::Failed;
     };
+    // Nothing runs until the suspended child is in its job.
+    #[cfg(windows)]
+    if job.assign_and_resume(child.id()).is_err() {
+        let _ = child.kill();
+        let _ = child.wait();
+        return GhRun::TimedOut;
+    }
     let deadline = std::time::Instant::now() + GH_VERSION_TIMEOUT;
     // Its output is read on another thread, so one deadline covers both the
     // exit and the output (a helper it started may keep the pipe open).
@@ -652,7 +758,8 @@ fn gh_version(gh: &Path, cwd: &Path, env: Vec<(OsString, OsString)>) -> GhRun {
                 Ok(None) => break GhRun::TimedOut,
             }
         },
-        _ => GhRun::Failed,
+        // No reader: the version is unknown.
+        _ => GhRun::TimedOut,
     };
     // On a timeout, whatever it started ends with it. (Only then: once gh
     // has exited and been collected, its process ID may be reused.)
@@ -665,6 +772,9 @@ fn gh_version(gh: &Path, cwd: &Path, env: Vec<(OsString, OsString)>) -> GhRun {
             );
         }
     }
+    // A job can't be reused, so its leftovers end in every case.
+    #[cfg(windows)]
+    let _ = job.terminate();
     let _ = child.kill();
     let _ = child.wait();
     run
@@ -2199,20 +2309,98 @@ mod tests {
         // A gh that fails to run can't use the command's login either.
         let broken = fake_gh_script("echo 'No version is set for command gh' >&2; exit 126");
         assert!(prepare_with(&broken, "machine-token").guard.is_some());
-        // The check sees the command's environment, as a shim would.
-        let chosen = fake_gh_script("printf 'gh version %s\\n' \"$GH_PICKED\"");
-        let env = HashMap::from([
-            ("PASS".to_string(), "secret".to_string()),
-            ("PATH".to_string(), chosen.path().display().to_string()),
-            ("GH_TOKEN".to_string(), "machine-token".to_string()),
-            ("GH_PICKED".to_string(), "2.40.1".to_string()),
-        ]);
-        assert!(prepare(&gateway_request(), &env, None, Path::new("/"))
-            .guard
-            .is_some());
+        // The check sees the command's environment, as a shim would, and a
+        // shim's choice by variable is checked for each choice.
+        let chosen = fake_gh_script("printf 'gh version %s\\n' \"$GH_PICK_VERSION\"");
+        let with_pick = |version: &str| {
+            let env = HashMap::from([
+                ("PASS".to_string(), "secret".to_string()),
+                ("PATH".to_string(), chosen.path().display().to_string()),
+                ("GH_TOKEN".to_string(), "machine-token".to_string()),
+                ("GH_PICK_VERSION".to_string(), version.to_string()),
+            ]);
+            prepare(&gateway_request(), &env, None, Path::new("/"))
+        };
+        assert!(with_pick("2.40.1").guard.is_some());
+        assert!(with_pick("1.11.0").guard.is_none());
+        // A shim's configuration can change in the same directory: its next
+        // command is checked again.
+        let configured = tempfile::tempdir().expect("config");
+        let pick = configured.path().join("pick");
+        std::fs::write(&pick, "2.40.1").expect("pick");
+        let shim = fake_gh_script(&format!(
+            "read -r v < '{}'; printf 'gh version %s\\n' \"$v\"",
+            pick.display()
+        ));
+        assert!(prepare_with(&shim, "machine-token").guard.is_some());
+        std::fs::write(&pick, "1.11.0").expect("pick");
+        assert!(prepare_with(&shim, "machine-token").guard.is_none());
         // Without a login of its own, an old gh can only send the placeholder.
         let old = fake_gh("gh version 1.0.0 (2020-09-16)");
         assert!(prepare_with(&old, "").guard.is_some());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_shim_is_told_apart_from_gh_itself() {
+        let dir = tempfile::tempdir().expect("dir");
+        let gh = dir.path().join("gh");
+        std::fs::write(&gh, b"\x7fELF binary").expect("gh");
+        let script = dir.path().join("script");
+        std::fs::create_dir(&script).expect("script dir");
+        std::fs::write(script.join("gh"), "#!/bin/sh\n").expect("script");
+        let manager = dir.path().join("mise");
+        std::fs::write(&manager, b"\x7fELF binary").expect("mise");
+        let shims = dir.path().join("shims");
+        std::fs::create_dir(&shims).expect("shims");
+        std::os::unix::fs::symlink(&manager, shims.join("gh")).expect("link");
+        let linked = dir.path().join("linked");
+        std::fs::create_dir(&linked).expect("linked");
+        std::os::unix::fs::symlink(&gh, linked.join("gh")).expect("link");
+        let fifo = dir.path().join("fifo");
+        std::fs::create_dir(&fifo).expect("fifo dir");
+        nix::unistd::mkfifo(&fifo.join("gh"), nix::sys::stat::Mode::S_IRWXU).expect("fifo");
+        let itself = |path: PathBuf| is_gh_itself(&std::fs::canonicalize(path).expect("canonical"));
+
+        assert!(itself(gh));
+        assert!(itself(linked.join("gh")));
+        assert!(!itself(script.join("gh")));
+        assert!(!itself(shims.join("gh")));
+        // A FIFO is not read (nor waited on).
+        assert!(!itself(fifo.join("gh")));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_gh_check_s_helpers_end_with_it_on_windows() {
+        let dir = tempfile::tempdir().expect("gh dir");
+        let finished = dir.path().join("helper-finished");
+        // The helper keeps the output open after gh.cmd ends, and would
+        // write `finished` after about 15 seconds.
+        std::fs::write(
+            dir.path().join("gh.cmd"),
+            format!(
+                "@echo off\r\nstart \"\" /b cmd /c \"ping -n 16 127.0.0.1 >nul & echo done> {}\"\r\necho gh version 2.40.1\r\n",
+                finished.display()
+            ),
+        )
+        .expect("gh");
+        let system = std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".to_string());
+        let env = HashMap::from([
+            ("PASS".to_string(), "secret".to_string()),
+            (
+                "PATH".to_string(),
+                format!("{};{system}\\System32", dir.path().display()),
+            ),
+            ("PATHEXT".to_string(), ".COM;.EXE;.BAT;.CMD".to_string()),
+            ("GH_TOKEN".to_string(), "machine-token".to_string()),
+        ]);
+        let started = std::time::Instant::now();
+        let gateway = prepare(&gateway_request(), &env, None, dir.path());
+        assert!(gateway.guard.is_none());
+        assert!(started.elapsed() < Duration::from_secs(15));
+        std::thread::sleep(Duration::from_secs(25).saturating_sub(started.elapsed()));
+        assert!(!finished.exists(), "the helper outlived the check");
     }
 
     #[test]
