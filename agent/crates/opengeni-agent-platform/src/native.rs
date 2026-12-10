@@ -1291,6 +1291,11 @@ impl ContainedExec {
         match prepared {
             Err(error) => Err((self, error)),
             Ok((anchor, child, pipes)) => {
+                // The command outlives this process's gh proxy; its directory
+                // stays, so gh in it fails instead of using another login.
+                if let Some(gateway) = self.github_gateway.take() {
+                    gateway.stop_keeping_directory();
+                }
                 // The duplicates keep every pipe open; these registrations go.
                 self.stdin = None;
                 self.stdout = None;

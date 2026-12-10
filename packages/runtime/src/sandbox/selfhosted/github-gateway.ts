@@ -24,6 +24,19 @@ export type GitHubGatewayRequest =
 const FALLBACK_UNAVAILABLE_MESSAGE =
   "Opengeni: gh acts as the person through Your GitHub, which is unavailable for this command. Opengeni does not fall back to another GitHub identity for it.";
 
+/**
+ * For a session that told the agent gh acts as the person, when the runner
+ * that takes the command no longer offers the proxy (an older agent replaced
+ * it): gh finds no configuration and only a token GitHub refuses, so it fails
+ * instead of using the machine's own login.
+ */
+export const GH_WITHOUT_PROXY_ENVIRONMENT: Readonly<Record<string, string>> = {
+  GH_CONFIG_DIR: ".opengeni-gh-unavailable",
+  GH_TOKEN: "opengeni-gateway",
+  GITHUB_TOKEN: "",
+  GH_HOST: "",
+};
+
 /** The environment variable that carries `request` to the session. */
 export function githubGatewayRequestEnvironment(
   request: GitHubGatewayRequest,

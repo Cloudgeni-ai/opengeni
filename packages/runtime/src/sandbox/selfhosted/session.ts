@@ -115,7 +115,7 @@ import {
 } from "../secret-delivery";
 import { errorMessage } from "@opengeni/contracts/values";
 import { mergeGitConfigEnvironment } from "../git-config-environment";
-import { takeGitHubGatewayRequest } from "./github-gateway";
+import { GH_WITHOUT_PROXY_ENVIRONMENT, takeGitHubGatewayRequest } from "./github-gateway";
 
 const decoder = new TextDecoder();
 const encoder = new TextEncoder();
@@ -1439,6 +1439,12 @@ export class SelfhostedSession {
         // The person's gh proxy request rides the transient environment; it is
         // always taken out, and sent only to a runner that advertises it.
         const gateway = takeGitHubGatewayRequest(transientEnv);
+        // This session told the agent gh acts as the person; a runner that
+        // took over without the proxy must not let gh use the machine's login.
+        const ghWithoutProxy =
+          gateway.proxy !== undefined &&
+          this.githubGatewayProxySupported &&
+          !admission.githubGatewayProxySupported;
         execReq = {
           // An explicit shell is encoded as direct argv so every agent version honors
           // it. With no explicit shell, preserve the existing machine-owned default
@@ -1461,6 +1467,7 @@ export class SelfhostedSession {
           env: {
             ...mergeGitConfigEnvironment(secret?.profileEnv ?? {}, gateway.environment),
             ...(secret?.env ?? {}),
+            ...(ghWithoutProxy ? GH_WITHOUT_PROXY_ENVIRONMENT : {}),
           },
           stdin,
           timeoutMs: executionTimeoutMs,

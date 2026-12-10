@@ -716,25 +716,31 @@ itself travels only in the command's environment. For that command alone the
 agent:
 
 - starts a proxy in its own process, listening on a Unix socket in a new
-  `0700` temporary directory (owned by the command's run-as user, when one is
-  set; Windows 10 and later support Unix sockets and `gh`'s
-  `http_unix_socket`);
+  `0700` temporary directory (in `/tmp` and owned by the command's run-as
+  user, when one is set). The agent advertises the capability only where a
+  Unix socket binds (Windows 10 1803 and later, macOS, Linux); `gh`'s
+  `http_unix_socket` works on all three;
 - writes `config.yml` there (`http_unix_socket`, `git_protocol: https`,
   `prompt: disabled`) and points the command's `GH_CONFIG_DIR` at it; it sets
   `GH_PROMPT_DISABLED` and the update-notifier variables and removes
   `GH_HOST`, in that command's environment only;
-- links the machine's own `hosts.yml` into that directory when it lists a
-  login, else sets `GH_TOKEN` to a placeholder (unless the command already
-  has `GH_TOKEN` or `GITHUB_TOKEN`), so `gh` starts. Whatever token `gh`
-  sends, the proxy drops it;
+- lets `gh` start logged in to github.com without changing what the
+  command's other programs see: when the command has no `GH_TOKEN` or
+  `GITHUB_TOKEN`, it links the machine's own `hosts.yml` into the directory
+  if that lists github.com (read without following a final symlink, at most
+  64 KiB, and only if the run-as user owns it), and otherwise writes one with
+  a placeholder token GitHub refuses. Whatever token `gh` sends, the proxy
+  drops it, so `gh`'s GitHub API requests never carry the machine's login;
 - forwards `api.github.com` and `uploads.github.com` requests to the gateway
   with the bearer, without hop-by-hop or credential headers, streaming both
   ways, without following redirects. Requests for any other host (log and
   archive downloads GitHub redirects to) are fetched directly over https
-  without `Authorization` or cookies;
+  without `Authorization` or cookies. A response body without a length is
+  passed on chunked and completed only when it arrived whole;
 - stops the proxy and removes the directory when the command ends, is killed,
-  times out or is cancelled. A command handed to a restarted agent loses its
-  proxy, so `gh` in it fails.
+  times out or is cancelled, ending any request still open. A command handed
+  to a restarted agent keeps the directory but loses its proxy, so `gh` in it
+  fails on the closed socket.
 
 `gh` never falls back to the machine's own login in such a chat. When the
 person's identity can't be used (reconnect needed, repository detached, no
@@ -742,13 +748,23 @@ public origin), the proxy answers every GitHub request with the same reason
 and link as Git. A chat with repositories from more than one Your GitHub
 account can't pick one for `gh`, so `gh` fails with that reason; if the proxy
 cannot start, `gh` gets a configuration directory that does not exist and a
-placeholder token, and fails.
+placeholder token, and fails. So does `gh` in a chat whose machine's agent
+was replaced, during the session, by one without the capability: the
+workspace layout already says `gh` acts as the person there.
+
+The bearer is the command's Git pass, so like Git on the machine it lasts a
+few minutes from the start of the command and is not renewed while the
+command runs. A `gh` request after it expires (for example late in
+`gh run watch`) fails with a message to run the `gh` command again on its own.
 
 Git that `gh` runs (`gh repo clone`, `gh pr checkout`) follows
 [Git on Connected Machines](#git-on-connected-machines): the chat's personal
 repositories go through the Git broker as the person, and other repositories
-use the machine's own Git credentials (including `gh`'s own credential helper,
-which reads the linked login). Unlike a managed sandbox, Git is not rewritten
+use the machine's own Git credentials, as before (including `gh`'s credential
+helper, which reads the linked login, and which `gh auth setup-git` installs
+for plain `git` too). `gh`'s own API requests for those other repositories go
+through the gateway and are refused, so `gh` acts only as the person. Unlike
+a managed sandbox, Git is not rewritten
 to the gateway's Git route: on a machine the environment applies to every
 program the command runs, so that would change Git for the machine's
 unrelated repositories. Because Git rewrites the remote of a personal
@@ -756,7 +772,9 @@ repository's clone to its broker route, `gh` can't tell the repository from
 the clone; the agent passes `--repo <owner>/<repo>` and pushes with git
 before `gh pr create --head <branch>`.
 
-Raw GitHub API calls (`curl`) are not proxied. Commands running as the same
+Raw GitHub API calls (`curl`, or a token from `gh auth token`) are not
+proxied, and `gh` reaches only github.com: requests for other hosts, such as
+a GitHub Enterprise server, carry no credentials, as in a managed sandbox. Commands running as the same
 operating-system account can read each other's environment and sockets, as
 with Git; commands with different run-as users each get a directory only
 their user can open. On an older agent, `github_gateway` is not sent, `gh`

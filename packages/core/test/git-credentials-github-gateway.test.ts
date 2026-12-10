@@ -242,6 +242,33 @@ describe("run_on's Your GitHub for one exact attempt", () => {
     expect(request(environment ?? {})).toEqual({ origin: ORIGIN, passEnv: PASS });
   });
 
+  test("an accepted repository detached since fails with the reason, never as the machine", async () => {
+    const session = "33333333-3333-4333-8333-3333333333f6";
+    turns.set(session, acceptedTurn(["https://github.com/octocat/detached"]));
+    resources.set(session, []);
+    const environment = await personalGitExecEnvironmentForAttempt({
+      db: {} as never,
+      settings: testSettings({
+        sandboxBackend: "selfhosted",
+        publicBaseUrl: ORIGIN,
+        webBaseUrl: "https://app.example.test",
+      }),
+      accountId: ACCOUNT,
+      workspaceId: WORKSPACE,
+      sessionId: session,
+      attemptId: ATTEMPT,
+      personalGitHubCredentials: async () => {
+        throw new Error("must not mint a detached repository");
+      },
+    });
+    expect(environment).toBeDefined();
+    expect(JSON.stringify(environment)).toContain("octocat/detached");
+    expect(JSON.stringify(environment)).not.toContain("pass-");
+    expect(request(environment ?? {})).toMatchObject({
+      unavailableMessage: expect.any(String),
+    });
+  });
+
   test("an attempt without Your GitHub repositories runs as before", async () => {
     const session = "33333333-3333-4333-8333-3333333333e5";
     turns.set(session, { ...acceptedTurn([]), personalConnectionDelegations: [] });

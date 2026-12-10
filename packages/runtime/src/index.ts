@@ -15299,7 +15299,7 @@ function connectedMachinePersonalGitGuidance(
 
 /** gh on a machine whose agent runs it through the person's GitHub gateway. */
 const GH_ACTS_AS_THE_PERSON_GUIDANCE =
-  "gh on this machine also acts as the person through Your GitHub; raw GitHub API calls don't. In clones of the chat's Your GitHub repositories, pass `--repo <owner>/<repo>` to gh and push with git before `gh pr create --head <branch>`.";
+  "gh on this machine acts only as the person through Your GitHub, for every repository; raw GitHub API calls don't. In clones of the chat's Your GitHub repositories, pass `--repo <owner>/<repo>` to gh and push with git before `gh pr create --head <branch>`.";
 
 /** What gh acts as on this machine, for a chat whose system prompt describes Connected Machines. */
 function connectedMachinePersonalGitHubCliGuidance(

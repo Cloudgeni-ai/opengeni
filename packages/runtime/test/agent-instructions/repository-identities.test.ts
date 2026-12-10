@@ -187,7 +187,7 @@ describe("GitHub identity per mounted repository", () => {
       ...placement,
       connectedMachineGitHubGateway: true,
     });
-    expect(supporting).toContain("gh on this machine also acts as the person through Your GitHub");
+    expect(supporting).toContain("gh on this machine acts only as the person through Your GitHub");
     expect(supporting).toContain("pass `--repo <owner>/<repo>` to gh");
     expect(supporting).not.toContain("use its own login");
     // Without Your GitHub repositories, the layout is the manifest alone.
@@ -220,7 +220,7 @@ describe("GitHub identity per mounted repository", () => {
       sandboxWorkspaceRoot: "/home/user",
       connectedMachineGitHubGateway: true,
     });
-    expect(supporting).toContain("gh on this machine also acts as the person through Your GitHub");
+    expect(supporting).toContain("gh on this machine acts only as the person through Your GitHub");
     expect(supporting).not.toContain("still use its own login");
     // Without Your GitHub repositories the layout is unchanged.
     expect(

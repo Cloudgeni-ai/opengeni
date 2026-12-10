@@ -20,8 +20,8 @@ use std::collections::HashMap;
 use std::ffi::OsString;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, OnceLock};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use opengeni_agent_proto::v1;
@@ -53,20 +53,40 @@ const DROPPED_HEADERS: [&str; 10] = [
     "upgrade",
 ];
 
-/// The token `gh` is given when the machine has no GitHub login of its own, so
-/// it does not refuse to start. The proxy drops it like any other token.
+/// The token `gh` gets when the machine has no github.com login of its own,
+/// so it starts. The proxy drops it like any other token, and GitHub refuses
+/// it.
 pub(crate) const PLACEHOLDER_TOKEN: &str = "opengeni-gateway";
+
+/// The `hosts.yml` written when the machine has no github.com login: the
+/// placeholder reaches `gh` only, not the other programs the command runs.
+const PLACEHOLDER_HOSTS: &str = "github.com:\n    users:\n        opengeni:\n            oauth_token: opengeni-gateway\n    oauth_token: opengeni-gateway\n    user: opengeni\n    git_protocol: https\n";
+
+/// The most of the machine's `hosts.yml` read to find its github.com login.
+const MAX_HOSTS_BYTES: u64 = 64 * 1024;
 
 /// Sent when the request names no usable pass, mirroring the managed proxy.
 const MISSING_PASS_MESSAGE: &str =
     "GitHub access is unavailable for this session. Run the command again in a new message.";
+/// Sent when the gateway refuses the pass: it lasts a few minutes from the
+/// start of a command, like Git's on the machine.
+const PASS_REFUSED_MESSAGE: &str = "Opengeni: the Your GitHub credentials this command started with were refused. They last a few minutes from the start of a command, so run the gh command again on its own.";
 const UNREACHABLE_MESSAGE: &str = "The GitHub gateway is unreachable. Try again.";
+const BUSY_MESSAGE: &str = "Too many GitHub requests at once from this command. Try again.";
 
 const MAX_CONNECTIONS: usize = 64;
 const MAX_HEAD_BYTES: usize = 64 * 1024;
 const MAX_HEADERS: usize = 128;
 const READ_TIMEOUT: Duration = Duration::from_secs(300);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
+/// Detects a gateway or download connection that died silently (for example
+/// after the machine slept), so its thread does not wait forever.
+const TCP_KEEPALIVE: Duration = Duration::from_secs(30);
+const MAX_ACCEPT_BACKOFF: Duration = Duration::from_secs(1);
+/// How often an idle listener checks whether its command ended. It is never
+/// woken by connecting to it: the command's account could have replaced the
+/// socket.
+const ACCEPT_POLL: Duration = Duration::from_millis(20);
 
 /// The socket's file name inside the proxy directory; short, because a Unix
 /// socket path is limited to about a hundred bytes.
@@ -91,6 +111,55 @@ struct ProxyState {
     active: AtomicUsize,
     /// Built on first use, on a proxy thread: most commands never run `gh`.
     client: OnceLock<Option<reqwest::blocking::Client>>,
+    /// The open connections from `gh`, shut down when the command ends.
+    connections: Arc<Connections>,
+}
+
+/// The proxy's open connections, so teardown can end the ones still in use.
+#[derive(Default)]
+struct Connections {
+    open: Mutex<HashMap<u64, UnixStream>>,
+    next: AtomicU64,
+}
+
+impl Connections {
+    /// Registers a connection; `None` (and the connection shut) once the proxy
+    /// has stopped.
+    fn track(&self, stream: &UnixStream, stop: &AtomicBool) -> Option<u64> {
+        let clone = stream.try_clone().ok()?;
+        let mut open = self
+            .open
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        // Teardown sets `stop` before it takes the lock, so a connection
+        // registered after it drained the map sees the flag here.
+        if stop.load(Ordering::SeqCst) {
+            let _ = clone.shutdown(std::net::Shutdown::Both);
+            return None;
+        }
+        let id = self.next.fetch_add(1, Ordering::SeqCst);
+        open.insert(id, clone);
+        Some(id)
+    }
+
+    fn forget(&self, id: u64) {
+        self.open
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(&id);
+    }
+
+    fn shut_all(&self) {
+        let open = std::mem::take(
+            &mut *self
+                .open
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        );
+        for stream in open.into_values() {
+            let _ = stream.shutdown(std::net::Shutdown::Both);
+        }
+    }
 }
 
 impl ProxyState {
@@ -101,10 +170,10 @@ impl ProxyState {
                     .redirect(reqwest::redirect::Policy::none())
                     .timeout(None)
                     .connect_timeout(CONNECT_TIMEOUT)
+                    .tcp_keepalive(TCP_KEEPALIVE)
                     .no_gzip()
                     .no_brotli()
                     .no_deflate()
-                    .no_proxy()
                     .build()
                     .ok()
             })
@@ -115,8 +184,11 @@ impl ProxyState {
 /// Stops a command's proxy and removes its directory when dropped.
 pub struct GitHubGatewayGuard {
     stop: Arc<AtomicBool>,
+    connections: Arc<Connections>,
+    #[cfg_attr(not(test), allow(dead_code))]
     socket: PathBuf,
     directory: PathBuf,
+    keep_directory: bool,
 }
 
 impl std::fmt::Debug for GitHubGatewayGuard {
@@ -133,14 +205,26 @@ impl GitHubGatewayGuard {
     pub fn directory(&self) -> &Path {
         &self.directory
     }
+
+    /// Stops the proxy of a command that keeps running without this process
+    /// (handed to a restarted agent), but keeps its directory: `gh` there
+    /// still reads the configuration and fails on the closed socket instead of
+    /// reaching GitHub with whatever login the command has.
+    pub fn stop_keeping_directory(mut self) {
+        self.keep_directory = true;
+    }
 }
 
 impl Drop for GitHubGatewayGuard {
     fn drop(&mut self) {
+        // The listener sees the flag within `ACCEPT_POLL` and closes the
+        // socket; the connections still open end now, so their threads finish
+        // with the command.
         self.stop.store(true, Ordering::SeqCst);
-        // Wake the listener so it sees the stop flag and closes the socket.
-        let _ = UnixStream::connect(&self.socket);
-        let _ = std::fs::remove_dir_all(&self.directory);
+        self.connections.shut_all();
+        if !self.keep_directory {
+            let _ = std::fs::remove_dir_all(&self.directory);
+        }
     }
 }
 
@@ -156,6 +240,34 @@ pub(crate) struct GatewayEnvironment {
     pub guard: Option<GitHubGatewayGuard>,
 }
 
+/// Whether this machine can run the proxy: a Unix socket binds in its
+/// temporary directory. Checked once per agent process.
+#[must_use]
+pub fn proxy_supported() -> bool {
+    static SUPPORTED: OnceLock<bool> = OnceLock::new();
+    *SUPPORTED.get_or_init(|| {
+        let Ok(directory) = create_private_directory(false) else {
+            return false;
+        };
+        let bound = UnixListener::bind(directory.join(SOCKET_NAME)).is_ok();
+        let _ = std::fs::remove_dir_all(&directory);
+        bound
+    })
+}
+
+/// How `gh` starts logged in to github.com. Whatever token it then sends,
+/// the proxy drops.
+#[derive(Debug, PartialEq, Eq)]
+enum Login {
+    /// The command already has `GH_TOKEN` or `GITHUB_TOKEN`.
+    Environment,
+    /// The machine's own `hosts.yml`, linked in, so Git that `gh` runs for
+    /// the machine's other repositories keeps its credentials.
+    Machine(PathBuf),
+    /// No github.com login: the placeholder.
+    Placeholder,
+}
+
 /// Starts the proxy for one command and returns its environment changes.
 /// `env` is the request's environment; `run_as` the account the command runs
 /// as, which then owns the proxy directory.
@@ -166,40 +278,45 @@ pub(crate) fn prepare(
 ) -> GatewayEnvironment {
     let lookup = |name: &str| effective_var(name, env, run_as);
     let upstream = resolve_upstream(request, env, false);
-    let machine_hosts = gh_config_dir(&lookup).map(|dir| dir.join("hosts.yml"));
-    let env_token = ["GH_TOKEN", "GITHUB_TOKEN"]
+    let login = if ["GH_TOKEN", "GITHUB_TOKEN"]
         .iter()
-        .any(|name| lookup(name).is_some_and(|value| !value.is_empty()));
-    match start(upstream, "https", machine_hosts.as_deref(), run_as) {
-        Ok((guard, linked_login)) => {
-            let mut set = vec![
-                ("GH_CONFIG_DIR", guard.directory.clone().into_os_string()),
-                ("GH_PROMPT_DISABLED", OsString::from("1")),
-                ("GH_NO_UPDATE_NOTIFIER", OsString::from("1")),
-                ("GH_NO_EXTENSION_UPDATE_NOTIFIER", OsString::from("1")),
-            ];
-            if !linked_login && !env_token {
-                set.push(("GH_TOKEN", OsString::from(PLACEHOLDER_TOKEN)));
-            }
-            GatewayEnvironment {
-                set,
-                remove: vec!["GH_HOST"],
-                guard: Some(guard),
-            }
-        }
+        .any(|name| lookup(name).is_some_and(|value| !value.is_empty()))
+    {
+        Login::Environment
+    } else {
+        gh_config_dir(&lookup)
+            .map(|dir| dir.join("hosts.yml"))
+            .filter(|hosts| has_github_login(hosts, run_as))
+            .map_or(Login::Placeholder, Login::Machine)
+    };
+    let quiet = [
+        ("GH_PROMPT_DISABLED", OsString::from("1")),
+        ("GH_NO_UPDATE_NOTIFIER", OsString::from("1")),
+        ("GH_NO_EXTENSION_UPDATE_NOTIFIER", OsString::from("1")),
+    ];
+    match start(upstream, "https", &login, run_as) {
+        Ok(guard) => GatewayEnvironment {
+            set: [("GH_CONFIG_DIR", guard.directory.clone().into_os_string())]
+                .into_iter()
+                .chain(quiet)
+                .collect(),
+            remove: vec!["GH_HOST"],
+            guard: Some(guard),
+        },
         Err(error) => {
             tracing::warn!(%error, "the GitHub gateway proxy could not start; gh fails for this command");
-            // A configuration directory that does not exist and a placeholder
-            // token: gh fails rather than using the machine's own login.
+            // A configuration directory that does not exist and only the
+            // placeholder token: gh fails rather than using the machine's own
+            // login.
             let missing = std::env::temp_dir().join(format!("ogh-unavailable-{}", short_id()));
             GatewayEnvironment {
-                set: vec![
+                set: [
                     ("GH_CONFIG_DIR", missing.into_os_string()),
                     ("GH_TOKEN", OsString::from(PLACEHOLDER_TOKEN)),
-                    ("GH_PROMPT_DISABLED", OsString::from("1")),
-                    ("GH_NO_UPDATE_NOTIFIER", OsString::from("1")),
-                    ("GH_NO_EXTENSION_UPDATE_NOTIFIER", OsString::from("1")),
-                ],
+                ]
+                .into_iter()
+                .chain(quiet)
+                .collect(),
                 remove: vec!["GH_HOST", "GITHUB_TOKEN"],
                 guard: None,
             }
@@ -252,6 +369,49 @@ fn gh_config_dir(lookup: &dyn Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
         set("HOME")
     };
     home.map(|home| PathBuf::from(home).join(".config").join("gh"))
+}
+
+/// Whether `hosts` is a regular file listing a github.com login. It is read
+/// carefully, because the agent may run as root while the file belongs to
+/// the command's account: never through a final symlink, never blocking on a
+/// FIFO or device, at most `MAX_HOSTS_BYTES`, and only when that account owns
+/// it.
+fn has_github_login(hosts: &Path, run_as: Option<&RunAsIdentity>) -> bool {
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::custom_flags(
+        &mut options,
+        nix::libc::O_NOFOLLOW | nix::libc::O_NONBLOCK,
+    );
+    let Ok(file) = options.open(hosts) else {
+        return false;
+    };
+    let Ok(metadata) = file.metadata() else {
+        return false;
+    };
+    if !metadata.is_file() {
+        return false;
+    }
+    #[cfg(unix)]
+    if let Some(identity) = run_as {
+        if std::os::unix::fs::MetadataExt::uid(&metadata) != identity.uid {
+            return false;
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = run_as;
+    let mut contents = String::new();
+    if file
+        .take(MAX_HOSTS_BYTES)
+        .read_to_string(&mut contents)
+        .is_err()
+    {
+        return false;
+    }
+    contents
+        .lines()
+        .any(|line| line.trim_end() == "github.com:")
 }
 
 /// Where gateway requests go, from the request and the command's environment.
@@ -310,54 +470,80 @@ fn short_id() -> String {
 }
 
 /// Creates the proxy directory, socket and configuration and starts the
-/// listener. Returns the guard and whether the machine's own gh login file
-/// was linked in (so gh starts without a placeholder token and the machine's
-/// `gh auth git-credential` keeps working for its other repositories).
+/// listener.
 fn start(
     upstream: Upstream,
     direct_scheme: &'static str,
-    machine_hosts: Option<&Path>,
+    login: &Login,
     run_as: Option<&RunAsIdentity>,
-) -> io::Result<(GitHubGatewayGuard, bool)> {
-    let directory = create_private_directory()?;
+) -> io::Result<GitHubGatewayGuard> {
+    let directory = create_private_directory(run_as.is_some())?;
     // From here on the guard removes the directory on any failure.
     let stop = Arc::new(AtomicBool::new(false));
+    let connections = Arc::new(Connections::default());
     let socket = directory.join(SOCKET_NAME);
     let guard = GitHubGatewayGuard {
         stop: Arc::clone(&stop),
+        connections: Arc::clone(&connections),
         socket: socket.clone(),
         directory: directory.clone(),
+        keep_directory: false,
     };
     let listener = UnixListener::bind(&socket)?;
-    write_private_file(
-        &directory.join("config.yml"),
-        config_yaml(&socket).as_bytes(),
-    )?;
-    let linked_login = machine_hosts.is_some_and(|hosts| link_machine_login(hosts, &directory));
+    listener.set_nonblocking(true)?;
+    let config = directory.join("config.yml");
+    write_private_file(&config, config_yaml(&socket).as_bytes())?;
+    let hosts = directory.join("hosts.yml");
+    let linked = match login {
+        Login::Machine(machine) => link(machine, &hosts),
+        Login::Environment | Login::Placeholder => false,
+    };
+    if *login == Login::Placeholder || (matches!(login, Login::Machine(_)) && !linked) {
+        write_private_file(&hosts, PLACEHOLDER_HOSTS.as_bytes())?;
+    }
     #[cfg(unix)]
     if let Some(identity) = run_as {
-        for path in [&directory, &socket, &directory.join("config.yml")] {
-            std::os::unix::fs::lchown(path, Some(identity.uid), Some(identity.gid))?;
+        for path in [&directory, &socket, &config, &hosts] {
+            if path.symlink_metadata().is_ok() {
+                std::os::unix::fs::lchown(path, Some(identity.uid), Some(identity.gid))?;
+            }
         }
     }
-    #[cfg(not(unix))]
-    let _ = run_as;
     let state = Arc::new(ProxyState {
         upstream,
         direct_scheme,
         stop,
         active: AtomicUsize::new(0),
         client: OnceLock::new(),
+        connections,
     });
     std::thread::Builder::new()
         .name("gh-gateway".to_string())
         .spawn(move || accept_loop(&listener, &state))?;
-    Ok((guard, linked_login))
+    Ok(guard)
+}
+
+/// Links the machine's `hosts.yml` into the proxy directory. `gh` may update
+/// it through the link (as it would outside the chat); the proxy directory's
+/// removal never touches it.
+fn link(machine: &Path, hosts: &Path) -> bool {
+    #[cfg(unix)]
+    let linked = std::os::unix::fs::symlink(machine, hosts).is_ok();
+    #[cfg(windows)]
+    let linked = std::os::windows::fs::symlink_file(machine, hosts).is_ok()
+        || std::fs::hard_link(machine, hosts).is_ok();
+    linked
 }
 
 /// A fresh directory only the agent (and later the command's account) can use.
-fn create_private_directory() -> io::Result<PathBuf> {
-    let root = std::env::temp_dir();
+/// For another account it is made in `/tmp`, which that account can reach
+/// even when the agent's own temporary directory is private.
+fn create_private_directory(for_other_account: bool) -> io::Result<PathBuf> {
+    let root = if cfg!(unix) && for_other_account {
+        PathBuf::from("/tmp")
+    } else {
+        std::env::temp_dir()
+    };
     let mut last = None;
     for _ in 0..8 {
         let directory = root.join(format!("ogh-{}", short_id()));
@@ -388,51 +574,33 @@ fn config_yaml(socket: &Path) -> String {
     format!("git_protocol: https\nprompt: disabled\nhttp_unix_socket: '{quoted}'\n")
 }
 
-/// Links the machine's gh login file into the proxy directory, so gh starts
-/// and the machine's `gh auth git-credential` helper still answers for its
-/// own repositories. True only when it lists a host. The proxy drops any
-/// token gh sends, so that login never reaches GitHub through gh.
-fn link_machine_login(hosts: &Path, directory: &Path) -> bool {
-    let Ok(contents) = std::fs::read_to_string(hosts) else {
-        return false;
-    };
-    let lists_host = contents.lines().any(|line| {
-        line.chars()
-            .next()
-            .is_some_and(|first| !first.is_whitespace() && first != '#' && first != '-')
-            && line.contains(':')
-    });
-    drop(contents);
-    if !lists_host {
-        return false;
-    }
-    let link = directory.join("hosts.yml");
-    #[cfg(unix)]
-    let linked = std::os::unix::fs::symlink(hosts, &link).is_ok();
-    #[cfg(windows)]
-    let linked = std::os::windows::fs::symlink_file(hosts, &link).is_ok()
-        || std::fs::hard_link(hosts, &link).is_ok();
-    linked
-}
-
+/// Accepts `gh`'s connections until the command ends. A failing accept (for
+/// example too many open files) is retried with a backoff, never given up.
 fn accept_loop(listener: &UnixListener, state: &Arc<ProxyState>) {
-    let mut failures = 0u32;
-    loop {
-        let accepted = listener.accept();
-        if state.stop.load(Ordering::SeqCst) {
-            return;
-        }
-        let Ok((stream, _)) = accepted else {
-            failures += 1;
-            if failures > 100 {
-                return;
+    let mut backoff = Duration::from_millis(10);
+    while !state.stop.load(Ordering::SeqCst) {
+        let mut stream = match listener.accept() {
+            Ok((stream, _)) => stream,
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                std::thread::sleep(ACCEPT_POLL);
+                continue;
             }
-            std::thread::sleep(Duration::from_millis(20));
-            continue;
+            Err(_) => {
+                std::thread::sleep(backoff);
+                backoff = (backoff * 2).min(MAX_ACCEPT_BACKOFF);
+                continue;
+            }
         };
-        failures = 0;
+        backoff = Duration::from_millis(10);
+        // Some systems hand the listener's non-blocking mode on.
+        if stream.set_nonblocking(false).is_err() {
+            continue;
+        }
         if state.active.fetch_add(1, Ordering::SeqCst) >= MAX_CONNECTIONS {
             state.active.fetch_sub(1, Ordering::SeqCst);
+            let _ = stream.set_write_timeout(Some(Duration::from_secs(1)));
+            let _ = respond_error(&mut stream, 503, BUSY_MESSAGE);
+            let _ = stream.shutdown(std::net::Shutdown::Both);
             continue;
         }
         let connection_state = Arc::clone(state);
@@ -523,8 +691,18 @@ fn read_head(reader: &mut impl BufRead) -> io::Result<Option<RequestHead>> {
     }))
 }
 
-/// Serves one connection: gh's transport sends one request per connection.
+/// Serves one request per connection: every response says `connection:
+/// close`, so `gh` opens a new connection for its next request.
 fn serve(stream: UnixStream, state: &ProxyState) -> io::Result<()> {
+    let Some(id) = state.connections.track(&stream, &state.stop) else {
+        return Ok(());
+    };
+    let result = serve_request(stream, state);
+    state.connections.forget(id);
+    result
+}
+
+fn serve_request(stream: UnixStream, state: &ProxyState) -> io::Result<()> {
     stream.set_read_timeout(Some(READ_TIMEOUT))?;
     let mut writer = stream.try_clone()?;
     let mut reader = BufReader::new(stream);
@@ -655,6 +833,7 @@ fn forward(
         writer.flush()?;
     }
 
+    let head_request = method == reqwest::Method::HEAD;
     let mut builder = client.request(method, url).headers(headers);
     if chunked {
         builder = builder.body(reqwest::blocking::Body::new(ChunkedReader::new(reader)));
@@ -668,7 +847,10 @@ fn forward(
     let Ok(response) = builder.send() else {
         return respond_error(writer, 502, UNREACHABLE_MESSAGE);
     };
-    write_response(writer, response)
+    if route.is_some() && response.status() == reqwest::StatusCode::UNAUTHORIZED {
+        return respond_error(writer, 401, PASS_REFUSED_MESSAGE);
+    }
+    write_response(writer, response, head_request)
 }
 
 /// The headers sent upstream: `gh`'s own minus hop-by-hop and credential
@@ -715,11 +897,24 @@ fn upstream_headers(
 }
 
 /// Streams the upstream response back to `gh`, without hop-by-hop headers.
+/// A body without a length is sent chunked, and its last chunk only once the
+/// whole body arrived: if the upstream fails part way, `gh` sees the
+/// connection end early (as it does for a sized body) and reports an error
+/// instead of keeping a truncated body.
 fn write_response(
     writer: &mut UnixStream,
     mut response: reqwest::blocking::Response,
+    head_request: bool,
 ) -> io::Result<()> {
     let status = response.status();
+    let bodiless = head_request
+        || status.is_informational()
+        || status == reqwest::StatusCode::NO_CONTENT
+        || status == reqwest::StatusCode::NOT_MODIFIED;
+    let chunked = !bodiless
+        && !response
+            .headers()
+            .contains_key(reqwest::header::CONTENT_LENGTH);
     let mut head_bytes = format!(
         "HTTP/1.1 {} {}\r\n",
         status.as_u16(),
@@ -735,9 +930,29 @@ fn write_response(
         head_bytes.extend_from_slice(value.as_bytes());
         head_bytes.extend_from_slice(b"\r\n");
     }
+    if chunked {
+        head_bytes.extend_from_slice(b"transfer-encoding: chunked\r\n");
+    }
     head_bytes.extend_from_slice(b"connection: close\r\n\r\n");
     writer.write_all(&head_bytes)?;
-    io::copy(&mut response, writer)?;
+    if bodiless {
+        return writer.flush();
+    }
+    if !chunked {
+        io::copy(&mut response, writer)?;
+        return writer.flush();
+    }
+    let mut buffer = vec![0u8; 64 * 1024];
+    loop {
+        let read = response.read(&mut buffer)?;
+        if read == 0 {
+            break;
+        }
+        write!(writer, "{read:x}\r\n")?;
+        writer.write_all(&buffer[..read])?;
+        writer.write_all(b"\r\n")?;
+    }
+    writer.write_all(b"0\r\n\r\n")?;
     writer.flush()
 }
 
@@ -900,7 +1115,7 @@ mod tests {
     }
 
     fn started(upstream: Upstream) -> GitHubGatewayGuard {
-        start(upstream, "http", None, None).expect("proxy starts").0
+        start(upstream, "http", &Login::Placeholder, None).expect("proxy starts")
     }
 
     #[test]
@@ -1189,6 +1404,194 @@ mod tests {
         assert!(directories.iter().all(|directory| !directory.exists()));
     }
 
+    /// An upstream that answers every request with `response` and then
+    /// closes the connection (a body delimited by the connection's end).
+    fn closing_upstream(response: &'static [u8]) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind upstream");
+        let address = listener.local_addr().expect("address").to_string();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { return };
+                std::thread::spawn(move || {
+                    let mut reader = BufReader::new(stream.try_clone().expect("clone"));
+                    let mut line = String::new();
+                    while reader.read_line(&mut line).unwrap_or(0) > 0 && line != "\r\n" {
+                        line.clear();
+                    }
+                    let _ = stream.write_all(response);
+                    let _ = stream.shutdown(std::net::Shutdown::Both);
+                });
+            }
+        });
+        address
+    }
+
+    const GET_USER: &[u8] = b"GET /user HTTP/1.1\r\nHost: api.github.com\r\n\r\n";
+
+    #[test]
+    fn a_body_without_a_length_is_chunked_and_ends_only_when_complete() {
+        let address =
+            closing_upstream(b"HTTP/1.1 200 OK\r\ncontent-type: text/plain\r\n\r\nall of it");
+        let guard = started(gateway(&address, "pass-s"));
+        let response = send(&guard, GET_USER);
+        assert!(
+            response.contains("transfer-encoding: chunked\r\n"),
+            "{response}"
+        );
+        assert!(
+            response.ends_with("\r\n\r\n9\r\nall of it\r\n0\r\n\r\n"),
+            "{response}"
+        );
+
+        // The upstream fails part way through a chunked body: gh never gets
+        // the last chunk, so it cannot take the part for the whole.
+        let address = closing_upstream(
+            b"HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\n\r\n4\r\npart\r\n10\r\ncut",
+        );
+        let guard = started(gateway(&address, "pass-t"));
+        let response = send(&guard, GET_USER);
+        assert!(response.contains("4\r\npart\r\n"), "{response}");
+        assert!(!response.ends_with("0\r\n\r\n"), "{response}");
+
+        // A sized body that ends early stays short of its length.
+        let address = closing_upstream(b"HTTP/1.1 200 OK\r\ncontent-length: 100\r\n\r\nshort");
+        let guard = started(gateway(&address, "pass-v"));
+        let response = send(&guard, GET_USER);
+        assert!(response.contains("content-length: 100\r\n"), "{response}");
+        assert!(!response.contains("transfer-encoding"), "{response}");
+        let body = response.split("\r\n\r\n").nth(1).unwrap_or("");
+        assert!(body.len() < 100, "{response}");
+
+        // No body: no chunked framing.
+        let address = closing_upstream(b"HTTP/1.1 204 No Content\r\n\r\n");
+        let guard = started(gateway(&address, "pass-w"));
+        let response = send(&guard, GET_USER);
+        assert!(response.starts_with("HTTP/1.1 204"), "{response}");
+        assert!(!response.contains("transfer-encoding"), "{response}");
+    }
+
+    #[test]
+    fn a_refused_pass_tells_gh_to_run_again() {
+        let address = closing_upstream(
+            b"HTTP/1.1 401 Unauthorized\r\ncontent-type: application/json\r\ncontent-length: 2\r\n\r\n{}",
+        );
+        let guard = started(gateway(&address, "pass-x"));
+        let response = send(&guard, GET_USER);
+        assert!(
+            response.starts_with("HTTP/1.1 401 Unauthorized\r\n"),
+            "{response}"
+        );
+        assert!(
+            response.contains("run the gh command again on its own"),
+            "{response}"
+        );
+    }
+
+    #[test]
+    fn teardown_ends_open_connections_and_excess_ones_are_answered_busy() {
+        let guard = started(Upstream::Unavailable {
+            status: 403,
+            message: "x".to_string(),
+        });
+        // Connections that never send a request hold their threads.
+        let held: Vec<UnixStream> = (0..MAX_CONNECTIONS)
+            .map(|_| UnixStream::connect(&guard.socket).expect("connect"))
+            .collect();
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        let response = loop {
+            let mut stream = UnixStream::connect(&guard.socket).expect("connect");
+            // The answer may come before the request is written.
+            let _ = stream.write_all(GET_USER);
+            let mut response = Vec::new();
+            let _ = stream.read_to_end(&mut response);
+            let response = String::from_utf8_lossy(&response).into_owned();
+            if response.starts_with("HTTP/1.1 503 ") || std::time::Instant::now() > deadline {
+                break response;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        assert!(response.starts_with("HTTP/1.1 503 "), "{response}");
+        assert!(response.contains(BUSY_MESSAGE));
+
+        drop(guard);
+        for mut stream in held {
+            stream
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .expect("timeout");
+            let mut rest = Vec::new();
+            // Ended by the teardown, not by the 300-second read timeout.
+            stream.read_to_end(&mut rest).expect("closed by teardown");
+        }
+    }
+
+    fn gateway_request() -> v1::GitHubGatewayProxy {
+        v1::GitHubGatewayProxy {
+            origin: "https://api.example.test".to_string(),
+            pass_env: "PASS".to_string(),
+            unavailable_message: String::new(),
+        }
+    }
+
+    fn entries(directory: &Path) -> Vec<String> {
+        let mut entries: Vec<String> = std::fs::read_dir(directory)
+            .expect("dir")
+            .map(|entry| {
+                entry
+                    .expect("entry")
+                    .file_name()
+                    .to_string_lossy()
+                    .into_owned()
+            })
+            .collect();
+        entries.sort();
+        entries
+    }
+
+    #[test]
+    fn gh_starts_with_a_placeholder_seen_only_by_gh_when_the_machine_has_no_login() {
+        let home = tempfile::tempdir().expect("home");
+        let env = HashMap::from([
+            ("PASS".to_string(), "secret".to_string()),
+            ("HOME".to_string(), home.path().display().to_string()),
+            ("USERPROFILE".to_string(), home.path().display().to_string()),
+            ("GH_CONFIG_DIR".to_string(), String::new()),
+            ("XDG_CONFIG_HOME".to_string(), String::new()),
+            ("AppData".to_string(), String::new()),
+            ("GH_TOKEN".to_string(), String::new()),
+            ("GITHUB_TOKEN".to_string(), String::new()),
+        ]);
+        let gateway = prepare(&gateway_request(), &env, None);
+        let set: HashMap<&str, OsString> = gateway.set.iter().cloned().collect();
+        let guard = gateway.guard.expect("proxy started");
+        assert_eq!(set["GH_CONFIG_DIR"], guard.directory().as_os_str());
+        assert_eq!(set["GH_PROMPT_DISABLED"], "1");
+        // No token in the environment the command's other programs see.
+        assert!(!set.contains_key("GH_TOKEN"));
+        assert_eq!(gateway.remove, ["GH_HOST"]);
+        assert_eq!(
+            entries(guard.directory()),
+            ["config.yml", "gh.sock", "hosts.yml"]
+        );
+        let hosts = std::fs::read_to_string(guard.directory().join("hosts.yml")).expect("hosts");
+        assert_eq!(hosts, PLACEHOLDER_HOSTS);
+    }
+
+    #[test]
+    fn a_command_with_its_own_token_gets_no_hosts_file() {
+        let env = HashMap::from([
+            ("PASS".to_string(), "secret".to_string()),
+            ("GH_TOKEN".to_string(), "machine-token".to_string()),
+        ]);
+        let gateway = prepare(&gateway_request(), &env, None);
+        let guard = gateway.guard.expect("proxy started");
+        assert_eq!(entries(guard.directory()), ["config.yml", "gh.sock"]);
+    }
+
+    #[test]
+    fn the_proxy_is_supported_where_unix_sockets_bind() {
+        assert!(proxy_supported());
+    }
+
     #[test]
     fn gh_config_dir_is_resolved_like_gh_does() {
         let lookup = |vars: &'static [(&'static str, &'static str)]| {
@@ -1216,28 +1619,141 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn the_machine_login_is_linked_only_when_it_lists_a_host() {
+    fn only_a_regular_hosts_file_with_a_github_login_counts() {
         let machine = tempfile::tempdir().expect("machine config");
         let hosts = machine.path().join("hosts.yml");
-        let guard = started(Upstream::Unavailable {
-            status: 403,
-            message: "x".to_string(),
-        });
-        assert!(!link_machine_login(&hosts, guard.directory()));
+        assert!(!has_github_login(&hosts, None));
         std::fs::write(&hosts, "# nothing\n").expect("hosts");
-        assert!(!link_machine_login(&hosts, guard.directory()));
+        assert!(!has_github_login(&hosts, None));
+        std::fs::write(&hosts, "ghe.example.test:\n    user: octo\n").expect("hosts");
+        assert!(!has_github_login(&hosts, None));
         std::fs::write(
             &hosts,
-            "github.com:\n    user: octo\n    git_protocol: https\n",
+            "ghe.example.test:\n    user: o\ngithub.com:\n    user: octo\n",
         )
         .expect("hosts");
-        assert!(link_machine_login(&hosts, guard.directory()));
+        assert!(has_github_login(&hosts, None));
+        // Never through a symlink, a FIFO or a device.
+        let link = machine.path().join("link.yml");
+        std::os::unix::fs::symlink(&hosts, &link).expect("symlink");
+        assert!(!has_github_login(&link, None));
+        let fifo = machine.path().join("fifo.yml");
+        nix::unistd::mkfifo(&fifo, nix::sys::stat::Mode::S_IRWXU).expect("fifo");
+        assert!(!has_github_login(&fifo, None));
+        assert!(!has_github_login(Path::new("/dev/zero"), None));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_machine_login_is_linked_and_never_touched_by_teardown() {
+        let home = tempfile::tempdir().expect("home");
+        let machine = home.path().join(".config").join("gh");
+        std::fs::create_dir_all(&machine).expect("gh dir");
+        let hosts = machine.join("hosts.yml");
+        std::fs::write(&hosts, "github.com:\n    user: octo\n").expect("hosts");
+        let env = HashMap::from([
+            ("PASS".to_string(), "secret".to_string()),
+            ("HOME".to_string(), home.path().display().to_string()),
+            ("GH_CONFIG_DIR".to_string(), String::new()),
+            ("XDG_CONFIG_HOME".to_string(), String::new()),
+            ("GH_TOKEN".to_string(), String::new()),
+            ("GITHUB_TOKEN".to_string(), String::new()),
+        ]);
+        let gateway = prepare(&gateway_request(), &env, None);
+        let guard = gateway.guard.expect("proxy started");
         let link = guard.directory().join("hosts.yml");
         assert_eq!(std::fs::read_link(&link).expect("symlink"), hosts);
         let directory = guard.directory().to_path_buf();
         drop(guard);
         assert!(!directory.exists());
-        // Removing the proxy directory never touches the machine's own file.
         assert!(hosts.exists());
+    }
+
+    #[test]
+    fn a_handed_over_command_keeps_a_directory_whose_socket_is_closed() {
+        let guard = started(Upstream::Unavailable {
+            status: 403,
+            message: "x".to_string(),
+        });
+        let directory = guard.directory().to_path_buf();
+        let socket = guard.socket.clone();
+        guard.stop_keeping_directory();
+        assert!(directory.join("config.yml").exists());
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while UnixStream::connect(&socket).is_ok() {
+            assert!(std::time::Instant::now() < deadline, "socket still open");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        std::fs::remove_dir_all(&directory).expect("clean up");
+    }
+
+    /// The `gh` binary to drive through the proxy: `OPENGENI_TEST_GH`, else
+    /// the first `gh` on `PATH`. `None` skips the test.
+    fn real_gh() -> Option<PathBuf> {
+        if let Some(path) = std::env::var_os("OPENGENI_TEST_GH") {
+            return Some(PathBuf::from(path));
+        }
+        let name = if cfg!(windows) { "gh.exe" } else { "gh" };
+        std::env::split_paths(&std::env::var_os("PATH")?)
+            .map(|dir| dir.join(name))
+            .find(|path| path.is_file())
+    }
+
+    /// The real `gh` reaches the gateway, with the pass, through the socket
+    /// (`http_unix_socket`), on every OS this runs on.
+    #[test]
+    fn the_real_gh_reaches_the_gateway_through_the_socket() {
+        let Some(gh) = real_gh() else {
+            eprintln!("gh is not installed; skipped");
+            return;
+        };
+        let (address, seen) = upstream(OK_RESPONSE);
+        let guard = started(gateway(&address, "pass-gh"));
+        let state = tempfile::tempdir().expect("gh state");
+        for args in [
+            &["api", "user"][..],
+            &["api", "graphql", "-f", "query={viewer{login}}"],
+        ] {
+            let output = std::process::Command::new(&gh)
+                .args(args)
+                .env("GH_CONFIG_DIR", guard.directory())
+                .env("GH_PROMPT_DISABLED", "1")
+                .env("GH_NO_UPDATE_NOTIFIER", "1")
+                .env("GH_NO_EXTENSION_UPDATE_NOTIFIER", "1")
+                .env("XDG_STATE_HOME", state.path())
+                .env("XDG_DATA_HOME", state.path())
+                .env("XDG_CACHE_HOME", state.path())
+                .env("LOCALAPPDATA", state.path())
+                .env_remove("GH_HOST")
+                .env_remove("GH_TOKEN")
+                .env_remove("GITHUB_TOKEN")
+                .env_remove("GH_ENTERPRISE_TOKEN")
+                .env_remove("GITHUB_ENTERPRISE_TOKEN")
+                .output()
+                .expect("run gh");
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            assert!(
+                output.status.success() && stdout.contains("octo"),
+                "gh {args:?}: {stdout} {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            let request = seen
+                .recv_timeout(Duration::from_secs(10))
+                .expect("the gateway saw gh's request");
+            assert!(
+                request
+                    .request_line()
+                    .starts_with("GET /v1/github/personal/gateway/api/user ")
+                    || request
+                        .request_line()
+                        .starts_with("POST /v1/github/personal/gateway/api/graphql "),
+                "{}",
+                request.request_line()
+            );
+            assert_eq!(
+                request.header("authorization").as_deref(),
+                Some("Bearer pass-gh")
+            );
+        }
     }
 }

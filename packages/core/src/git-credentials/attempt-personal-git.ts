@@ -76,7 +76,9 @@ export function acceptedPersonalRepositoriesForAttempt(
  * connection and the accepted repository set itself.
  *
  * Undefined when the attempt has no Your GitHub repositories (the command
- * then runs exactly as before).
+ * then runs exactly as before). Every repository the attempt accepted is
+ * routed: one detached since stops with the reason, as on the turn's own
+ * machine, instead of reaching GitHub as the machine.
  */
 export async function personalGitExecEnvironmentForAttempt(
   input: AttemptPersonalGitEnvironmentInput,
@@ -88,16 +90,23 @@ export async function personalGitExecEnvironmentForAttempt(
     input.attemptId,
   );
   if (!turn) return undefined;
-  const acceptsAny = (turn.personalConnectionDelegations ?? []).some(
-    (delegation) => (delegation.personalGitHubRepositorySelection?.repositories.length ?? 0) > 0,
+  const acceptedUris = (turn.personalConnectionDelegations ?? []).flatMap(
+    (delegation) =>
+      delegation.personalGitHubRepositorySelection?.repositories.map(
+        (repository) => repository.canonicalUrl,
+      ) ?? [],
   );
-  if (!acceptsAny) return undefined;
+  if (acceptedUris.length === 0) return undefined;
   const resources = acceptedPersonalRepositoriesForAttempt(
     turn,
     await getSessionResourcesForAuthority(input.db, input.workspaceId, input.sessionId),
   );
-  const repositoryUris = personalRepositoryUrisForMachine(resources);
-  if (repositoryUris.length === 0) return undefined;
+  const attachedUris = personalRepositoryUrisForMachine(resources);
+  const attached = new Set(attachedUris.map((uri) => gitRemoteIdentity(uri, "github")));
+  const repositoryUris = [
+    ...attachedUris,
+    ...acceptedUris.filter((uri) => !attached.has(gitRemoteIdentity(uri, "github"))),
+  ];
   const brokerOrigin = connectedMachinePersonalGitBrokerOrigin(input.settings);
   const provider = createPersonalGitExecEnvironment({
     mint: async () => {

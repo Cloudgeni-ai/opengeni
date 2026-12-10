@@ -2192,6 +2192,34 @@ describe("SelfhostedSession — on-demand transient values", () => {
     expect(exec.githubGateway?.unavailableMessage).toBe("Reconnect Your GitHub.");
   });
 
+  test("a runner that lost the proxy since the session began leaves gh nothing to use", async () => {
+    const mock = new MockAgentResponder();
+    const session = sessionWith(mock, 0, undefined, {
+      githubGatewayProxySupported: true,
+      resolveOperationAdmission: async () => ({
+        connectionInstanceId: CONNECTION_INSTANCE,
+        githubGatewayProxySupported: false,
+      }),
+      transientExecEnvironment: async () => ({
+        OPENGENI_PERSONAL_GIT_PASS_0: "broker-pass",
+        ...githubGatewayRequestEnvironment({
+          origin: "https://api.example.test",
+          passEnv: "OPENGENI_PERSONAL_GIT_PASS_0",
+        }),
+      }),
+    });
+    await session.exec({ cmd: "gh api user" });
+    const exec = streamedExecRequest(mock);
+    expect(exec.githubGateway).toBeUndefined();
+    expect(exec.env).toEqual({
+      OPENGENI_PERSONAL_GIT_PASS_0: "broker-pass",
+      GH_CONFIG_DIR: ".opengeni-gh-unavailable",
+      GH_TOKEN: "opengeni-gateway",
+      GITHUB_TOKEN: "",
+      GH_HOST: "",
+    });
+  });
+
   test("an older runner receives exactly the environment it did before", async () => {
     const mock = new MockAgentResponder();
     const session = sessionWith(mock, 0, undefined, {

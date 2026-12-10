@@ -70,10 +70,13 @@ mod unix {
         let line = lines.next_line().await.expect("read").expect("a line");
         let fields: Vec<&str> = line.split('|').collect();
         let directory = PathBuf::from(fields[0]);
-        // GH_HOST removed, a placeholder token (no machine login), no prompts.
-        assert_eq!(&fields[1..], ["unset", "opengeni-gateway", "1", "1"]);
+        // GH_HOST removed, the environment's (empty) token untouched, no prompts.
+        assert_eq!(&fields[1..], ["unset", "", "1", "1"]);
         let config = std::fs::read_to_string(directory.join("config.yml")).expect("config");
         assert!(config.contains("http_unix_socket: '"));
+        // No machine login: gh alone gets the placeholder.
+        let hosts = std::fs::read_to_string(directory.join("hosts.yml")).expect("hosts");
+        assert!(hosts.contains("oauth_token: opengeni-gateway"));
         let response = ask(&directory.join("gh.sock"));
         assert!(response.starts_with("HTTP/1.1 403 Forbidden"), "{response}");
         assert!(response.contains("Opengeni: reconnect Your GitHub."));
@@ -119,7 +122,7 @@ mod unix {
     }
 
     #[tokio::test]
-    async fn a_machine_login_is_kept_for_its_git_helper_without_a_placeholder() {
+    async fn a_machine_login_is_linked_for_git_and_other_programs_keep_their_tokens() {
         let root = tempfile::tempdir().expect("root");
         let machine = root.path().join(".config").join("gh");
         std::fs::create_dir_all(&machine).expect("gh dir");
@@ -129,6 +132,21 @@ mod unix {
         )
         .expect("hosts");
         let platform = NativePlatform::with_root(root.path());
+        let mut with_tokens = request(
+            format!(
+                "{REPORT}; printf '%s\\n' \"${{GITHUB_TOKEN-unset}}\"; cat \"$GH_CONFIG_DIR/hosts.yml\""
+            ),
+            root.path(),
+            unavailable("x"),
+        );
+        with_tokens
+            .env
+            .insert("GITHUB_TOKEN".into(), "machine-token".into());
+        let response = platform.exec(&with_tokens).await.expect("exec");
+        let stdout = String::from_utf8(response.stdout.to_vec()).expect("utf-8");
+        let lines: Vec<&str> = stdout.lines().collect();
+        assert_eq!(lines[1], "machine-token");
+
         let response = platform
             .exec(&request(
                 format!("{REPORT}; cat \"$GH_CONFIG_DIR/hosts.yml\""),
@@ -142,6 +160,7 @@ mod unix {
         let fields: Vec<&str> = lines.next().expect("report").split('|').collect();
         assert_eq!(fields[2], "");
         assert_eq!(lines.next(), Some("github.com:"));
+        assert_eq!(lines.next(), Some("    user: machine"));
     }
 
     #[tokio::test]

@@ -3296,7 +3296,9 @@ impl<P: Platform + 'static> Supervisor<P> {
             op_release: true,
             // ExecRequest.github_gateway is honored: gh in that one command
             // reaches GitHub through a private proxy to the Opengeni gateway.
-            github_gateway_proxy: true,
+            // Not where Unix sockets don't work (Windows before 10 1803): gh
+            // there keeps the machine's login, as with an older agent.
+            github_gateway_proxy: opengeni_agent_platform::github_gateway_proxy_supported(),
         }
     }
 

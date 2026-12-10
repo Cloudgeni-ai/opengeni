@@ -5542,7 +5542,9 @@ function registerFleetTools(
   // An exact agent attempt's run_on exec also carries the same Your GitHub
   // environment an agent-turn command gets on a Connected Machine: Git (and gh,
   // on agents that support it) act as the person for that attempt's accepted
-  // repositories. Without them, the command runs as before.
+  // repositories. Without them, the command runs as before. If the chat's
+  // repositories can't be read, the command does not run, so it never falls
+  // back to the machine's own GitHub login.
   const oneOffExecEnvironment = async (
     op: RunOnOp,
     target: string,
@@ -5557,7 +5559,9 @@ function registerFleetTools(
       workspaceId: grant.workspaceId,
       sessionId,
       attemptId: claims.attemptId,
-    }).catch(() => undefined);
+    }).catch(() => {
+      throw new ToolRefusal("Your GitHub could not be prepared for this command. Try again.");
+    });
     return personal ? mergeGitConfigEnvironment(codemode ?? {}, personal) : codemode;
   };
 
