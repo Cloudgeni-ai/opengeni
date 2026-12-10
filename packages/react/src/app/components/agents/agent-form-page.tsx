@@ -221,10 +221,16 @@ function AgentForm({
   const [instructions, setInstructions] = useState(initial.instructions);
   const [memoryEnabled, setMemoryEnabled] = useState(initial.memoryEnabled);
   const [visibility, setVisibility] = useState<AgentVisibility>(initial.visibility);
-  const [repositories, setRepositories] = useState<AgentRepository[]>(initial.repositories);
+  // One only Your GitHub opened has no App installation until the catalog
+  // supplies it: left out (and counted) until then.
+  const [repositories, setRepositories] = useState<AgentRepository[]>(() =>
+    initial.repositories.filter((repo) => repo.githubInstallationId > 0),
+  );
   // Made from a chat: keep the chat's repositories GitHub still shares, up to
   // the limit, once the catalog is known, and say how many were left out.
-  const [repositoriesLeftOut, setRepositoriesLeftOut] = useState(0);
+  const [repositoriesLeftOut, setRepositoriesLeftOut] = useState(
+    () => initial.repositories.filter((repo) => repo.githubInstallationId <= 0).length,
+  );
   const [repositoriesChecked, setRepositoriesChecked] = useState(
     agent !== undefined || initial.repositories.length === 0,
   );

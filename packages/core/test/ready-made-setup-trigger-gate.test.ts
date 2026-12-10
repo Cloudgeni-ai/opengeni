@@ -234,7 +234,6 @@ test("an edit of an active automation is checked again when it changes where its
   } as never;
   const same = {
     runMode: "new_session_per_run" as const,
-    eventsProvided: false,
     targetSessionId: null,
   };
   // A rename or a new prompt doesn't.
@@ -246,8 +245,21 @@ test("an edit of an active automation is checked again when it changes where its
       agentConfig: { resources: [], prompt: "New" } as never,
     }),
   ).toBe(false);
+  // Its event triggers sent again with the same sources don't.
+  const github = { triggers: [{ sourceId: "source-github" }] };
+  expect(
+    automationRepositorySourceChanges({ ...(existing as object), events: github } as never, {
+      ...same,
+      events: github,
+    }),
+  ).toBe(false);
   // Adding a webhook trigger, a schedule, another run mode, or dropping its repository does.
-  expect(automationRepositorySourceChanges(existing, { ...same, eventsProvided: true })).toBe(true);
+  expect(
+    automationRepositorySourceChanges({ ...(existing as object), events: github } as never, {
+      ...same,
+      events: { triggers: [...github.triggers, { sourceId: "hook" }] },
+    }),
+  ).toBe(true);
   expect(
     automationRepositorySourceChanges(existing, {
       ...same,

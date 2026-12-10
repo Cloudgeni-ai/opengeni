@@ -1367,21 +1367,28 @@ async function targetChatHasRepository(
  * repositories, or the chat it posts into.
  */
 export function automationRepositorySourceChanges(
-  existing: Pick<ScheduledTask, "runMode" | "schedule" | "agentConfig" | "targetSessionId">,
+  existing: Pick<
+    ScheduledTask,
+    "runMode" | "schedule" | "agentConfig" | "targetSessionId" | "events"
+  >,
   next: {
     runMode: ScheduledTask["runMode"];
     schedule?: ScheduledTask["schedule"] | undefined;
-    eventsProvided: boolean;
+    /** The edit's event triggers, when it sends them; only their sources matter. */
+    events?: { triggers?: readonly { sourceId: string }[] } | null | undefined;
     agentConfig?: ScheduledTask["agentConfig"] | undefined;
     targetSessionId: string | null | undefined;
   },
 ): boolean {
   const repositories = (config: ScheduledTask["agentConfig"]) =>
     (config.resources ?? []).filter((resource) => resource.kind === "repository");
+  const sources = (events: { triggers?: readonly { sourceId: string }[] } | null | undefined) =>
+    [...new Set((events?.triggers ?? []).map((trigger) => trigger.sourceId))].sort();
   return (
     next.runMode !== existing.runMode ||
     (next.schedule !== undefined && !isDeepStrictEqual(next.schedule, existing.schedule)) ||
-    next.eventsProvided ||
+    (next.events !== undefined &&
+      !isDeepStrictEqual(sources(next.events), sources(existing.events))) ||
     (next.agentConfig !== undefined &&
       !isDeepStrictEqual(repositories(next.agentConfig), repositories(existing.agentConfig))) ||
     (next.runMode === "existing_session" &&
@@ -1961,20 +1968,28 @@ export async function validatedScheduledTaskUpdate(
         ),
     });
   // An active one that keeps running: an edit that changes where its runs'
-  // repository comes from must still leave it one. Its connections aren't
-  // asked again.
+  // repository comes from mustn't take away the one it had. Its connections
+  // aren't asked again, and one that already had none isn't refused for it.
   else if (
     nextStatus === "active" &&
     automationRepositorySourceChanges(input.existing, {
       runMode,
       schedule: update.schedule,
-      eventsProvided: input.payload.events !== undefined,
+      events: input.payload.events,
       agentConfig: update.agentConfig,
       targetSessionId,
     })
   )
     await requireAgentTriggerReady(input, input.grant, nextAgentId, {
-      ownRepository,
+      ownRepository: async () =>
+        (await ownRepository()) ||
+        !(await triggerBringsRepository(input.db, input.grant.workspaceId, input.existing, () =>
+          targetChatHasRepository(
+            input.db,
+            input.existing.workspaceId,
+            input.existing.targetSessionId,
+          ),
+        )),
       repositoryOnly: true,
     });
   const audited = withScheduledTaskAgentChatChangeAudit(

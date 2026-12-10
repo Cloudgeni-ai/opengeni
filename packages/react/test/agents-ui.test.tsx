@@ -1515,6 +1515,33 @@ test("Make this an agent keeps a repository the chat opened through Your GitHub,
   });
 });
 
+test("Make this an agent: a Your GitHub repository is left out, and counted, while the catalog can't load", async () => {
+  const sessionId = "dddddddd-dddd-4ddd-8ddd-000000000012";
+  const client = fakeAgentsClient([], {
+    session: {
+      title: "Release check",
+      resources: [
+        {
+          kind: "repository",
+          uri: "https://github.com/acme/api.git",
+          ref: "main",
+          provider: "github",
+          connectionType: "github_personal",
+          repositoryId: "1",
+        },
+      ],
+    },
+  });
+  const container = await render(
+    <AgentsTestHost context={appContext(client, { githubCatalogReady: false, githubRepos: [] })}>
+      <NewAgentPage workspaceId={WORKSPACE_ID} sourceSessionId={sessionId} />
+    </AgentsTestHost>,
+  );
+  await flush();
+  expect(container.querySelector("[data-agent-repository-chip='acme/api']")).toBeNull();
+  expect(container.textContent).toContain("1 of the chat's repositories left out");
+});
+
 test("a new agent with no repositories doesn't send them, so an older server still creates it", async () => {
   const client = fakeAgentsClient([]);
   const container = await render(

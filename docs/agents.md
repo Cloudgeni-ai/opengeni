@@ -1051,8 +1051,9 @@ one that starts only on GitHub events with a new chat per run, which opens the
 repository each event is about). Without one it is the same 409, with an empty
 `details.missing` and "It needs a repository to work on." Editing an active
 automation in a way that changes where its repository comes from (its run
-mode, schedule, event triggers, own repositories or chat) is checked for a
-repository again, though not for its connections. On the agent page
+mode, schedule, event sources, own repositories or chat) is refused the same
+way when the edit takes away the repository it had; its connections aren't
+asked again. On the agent page
 the switch of such a paused automation stays off and its row says "needs a
 repository". A check that can't run doesn't block
 either; it is logged and counted (`opengeni_agent_setup_readiness_unchecked_total`).
