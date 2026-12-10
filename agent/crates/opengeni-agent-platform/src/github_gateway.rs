@@ -403,7 +403,7 @@ pub(crate) fn prepare(
     ];
     // gh before 1.12 ignores the socket and would reach GitHub with the
     // command's own login. Without one it can only send the placeholder.
-    let started = if login != Login::Placeholder && !gh_uses_the_socket(&lookup, cwd, run_as) {
+    let started = if login != Login::Placeholder && !gh_uses_the_socket(&lookup, env, cwd, run_as) {
         Err(io::Error::other(
             "the command's gh is older than 1.12, which the proxy needs",
         ))
@@ -440,9 +440,9 @@ pub(crate) fn prepare(
     }
 }
 
-/// A gh binary (path, size, modification time), and for a script (a version
-/// manager's shim, whose gh depends on the directory) the working directory.
-type GhKey = (PathBuf, u64, Option<std::time::SystemTime>, Option<PathBuf>);
+/// A gh binary (path, size, modification time) and the working directory: a
+/// version manager's shim picks its gh by directory.
+type GhKey = (PathBuf, u64, Option<std::time::SystemTime>, PathBuf);
 /// Whether it uses the socket, and until when that holds: a check that failed
 /// or timed out is repeated after `GH_RECHECK_AFTER`.
 type GhAnswer = (bool, Option<std::time::Instant>);
@@ -474,6 +474,7 @@ const GH_RECHECK_AFTER: Duration = Duration::from_secs(60);
 /// command's login either.
 fn gh_uses_the_socket(
     lookup: &dyn Fn(&str) -> Option<OsString>,
+    request_env: &HashMap<String, String>,
     cwd: &Path,
     run_as: Option<&RunAsIdentity>,
 ) -> bool {
@@ -483,15 +484,11 @@ fn gh_uses_the_socket(
     let Ok(metadata) = std::fs::metadata(&gh) else {
         return true;
     };
-    let mut start = [0u8; 2];
-    let script = std::fs::File::open(&gh)
-        .and_then(|mut file| file.read_exact(&mut start))
-        .is_ok_and(|()| &start == b"#!");
     let key = (
         gh.clone(),
         metadata.len(),
         metadata.modified().ok(),
-        script.then(|| cwd.to_path_buf()),
+        cwd.to_path_buf(),
     );
     let checked = CHECKED.get_or_init(Mutex::default);
     if let Some(&(uses, until)) = checked
@@ -503,24 +500,29 @@ fn gh_uses_the_socket(
             return uses;
         }
     }
-    // The command's PATH, for a gh that is a version manager's shim.
-    #[cfg_attr(not(target_os = "linux"), allow(unused_mut))]
-    let mut env: Vec<(&'static str, OsString)> = lookup("PATH")
-        .map(|path| ("PATH", path))
-        .into_iter()
-        .collect();
+    // The command's own environment, so a version manager's shim picks the
+    // gh the command would: the run-as login environment, then the request's.
+    let mut env: Vec<(OsString, OsString)> = run_as
+        .map(|identity| {
+            identity
+                .login_env()
+                .into_iter()
+                .map(|(name, value)| (OsString::from(name), OsString::from(value)))
+                .collect()
+        })
+        .unwrap_or_default();
+    env.extend(
+        request_env
+            .iter()
+            .map(|(name, value)| (OsString::from(name), OsString::from(value))),
+    );
     #[cfg(target_os = "linux")]
     let check = move || {
         if let Some(identity) = run_as {
-            env.extend(
-                identity
-                    .login_env()
-                    .into_iter()
-                    .map(|(name, value)| (name, OsString::from(value))),
-            );
             let (gh, cwd) = (gh.clone(), cwd.to_path_buf());
+            // A check that can't switch to the user fails closed.
             crate::run_as::on_identity_thread(identity, move || Ok(gh_version(&gh, &cwd, env)))
-                .unwrap_or(GhRun::Failed)
+                .unwrap_or(GhRun::TimedOut)
         } else {
             gh_version(&gh, cwd, env)
         }
@@ -595,7 +597,7 @@ fn is_executable(path: &Path) -> bool {
 }
 
 /// Runs `gh --version`.
-fn gh_version(gh: &Path, cwd: &Path, env: Vec<(&'static str, OsString)>) -> GhRun {
+fn gh_version(gh: &Path, cwd: &Path, env: Vec<(OsString, OsString)>) -> GhRun {
     let missing = std::env::temp_dir().join(format!("ogh-unavailable-{}", short_id()));
     let mut command = std::process::Command::new(gh);
     // Its own process group, so a shim's children end with it on a timeout.
@@ -652,13 +654,16 @@ fn gh_version(gh: &Path, cwd: &Path, env: Vec<(&'static str, OsString)>) -> GhRu
         },
         _ => GhRun::Failed,
     };
-    // Whatever it started ends with it.
+    // On a timeout, whatever it started ends with it. (Only then: once gh
+    // has exited and been collected, its process ID may be reused.)
     #[cfg(unix)]
-    if let Ok(pid) = i32::try_from(child.id()) {
-        let _ = nix::sys::signal::killpg(
-            nix::unistd::Pid::from_raw(pid),
-            nix::sys::signal::Signal::SIGKILL,
-        );
+    if run == GhRun::TimedOut {
+        if let Ok(pid) = i32::try_from(child.id()) {
+            let _ = nix::sys::signal::killpg(
+                nix::unistd::Pid::from_raw(pid),
+                nix::sys::signal::Signal::SIGKILL,
+            );
+        }
     }
     let _ = child.kill();
     let _ = child.wait();
@@ -2194,6 +2199,17 @@ mod tests {
         // A gh that fails to run can't use the command's login either.
         let broken = fake_gh_script("echo 'No version is set for command gh' >&2; exit 126");
         assert!(prepare_with(&broken, "machine-token").guard.is_some());
+        // The check sees the command's environment, as a shim would.
+        let chosen = fake_gh_script("printf 'gh version %s\\n' \"$GH_PICKED\"");
+        let env = HashMap::from([
+            ("PASS".to_string(), "secret".to_string()),
+            ("PATH".to_string(), chosen.path().display().to_string()),
+            ("GH_TOKEN".to_string(), "machine-token".to_string()),
+            ("GH_PICKED".to_string(), "2.40.1".to_string()),
+        ]);
+        assert!(prepare(&gateway_request(), &env, None, Path::new("/"))
+            .guard
+            .is_some());
         // Without a login of its own, an old gh can only send the placeholder.
         let old = fake_gh("gh version 1.0.0 (2020-09-16)");
         assert!(prepare_with(&old, "").guard.is_some());

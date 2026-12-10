@@ -752,9 +752,11 @@ agent:
 
 `gh` before 1.12 ignores `http_unix_socket`. When the command has a login of
 its own (`GH_TOKEN`, `GITHUB_TOKEN` or the machine's `hosts.yml`), the agent
-runs the `gh` on the command's `PATH` with `--version` once per binary (as
-the run-as user, when there is one). If that `gh` is older, its version
-can't be read or the check times out, the command gets the fail-closed
+runs the `gh` on the command's `PATH` with `--version`, with the command's
+environment and as the run-as user when there is one, once per binary and
+working directory (a version manager's shim picks its `gh` by directory).
+If that `gh` is older, its version can't be read or the check times out,
+the command gets the fail-closed
 environment below instead of the proxy; a `gh` that fails to run keeps the
 proxy, since it can't use the login either (both are checked again after a
 minute). Without a login, an old `gh` can only send the placeholder, which
