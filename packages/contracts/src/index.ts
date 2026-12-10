@@ -19466,6 +19466,10 @@ export const InboxItemThread = /* @__PURE__ */ defineSchema(() =>
   z.object({
     /** The schedule the notes come from, as `schedule:<task id>`. */
     key: primitives.string,
+    /**
+     * How many notes the thread replaced in all. Every open note of the
+     * thread carries the same total: count it once per thread.
+     */
     earlierCount: primitives.nonnegativeInteger,
     earlier: z
       .array(

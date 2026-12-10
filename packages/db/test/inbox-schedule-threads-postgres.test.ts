@@ -527,6 +527,28 @@ describe("1954-1957 a schedule's notes collapse to one current note", () => {
     ]);
   });
 
+  test("every open note of a thread lists the thread's whole history, past the 20 shown", async () => {
+    if (!client) return;
+    const owner = await person("split-history");
+    const task = await schedule(owner, "new_session_per_run");
+    const older = await run(owner, task.id, "older");
+    for (let day = 0; day < 21; day += 1) {
+      const daily = await run(owner, task.id, `day ${day}`);
+      await note(owner, daily.chat.id, daily.turnId, { key: "a", title: `Report ${day}` });
+    }
+    // Today's run replaces the 21 earlier reports, then posts a second finding.
+    const today = await run(owner, task.id, "today");
+    await note(owner, today.chat.id, today.turnId, { key: "a", title: "Report today" });
+    await note(owner, today.chat.id, today.turnId, { key: "b", title: "Also today" });
+    // An overlapping older run reports late: it is filed under one of today's notes.
+    await note(owner, older.chat.id, older.turnId, { key: "b", title: "Late report" });
+    const open = await openNotes(owner);
+    expect(open.map((entry) => entry.title).sort()).toEqual(["Also today", "Report today"]);
+    // 22 replaced notes in all, whichever open note each is filed under.
+    expect(open.map((entry) => entry.thread!.earlierCount)).toEqual([22, 22]);
+    expect(open.every((entry) => entry.thread!.earlier.length === 20)).toBe(true);
+  });
+
   test("a run between a late time-sensitive note and the newer run it replaced can't bury it", async () => {
     if (!client) return;
     const owner = await person("late-between");

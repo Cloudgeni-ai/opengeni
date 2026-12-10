@@ -8198,6 +8198,10 @@ export type InboxItem = {
 export type InboxItemThread = {
   /** The schedule the notes come from, as `schedule:<task id>`. */
   key: string;
+  /**
+   * How many notes the thread replaced in all. Every open note of the
+   * thread carries the same total: count it once per thread.
+   */
   earlierCount: number;
   earlier: Array<{
     id: string;
