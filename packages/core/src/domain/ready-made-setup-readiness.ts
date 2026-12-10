@@ -508,7 +508,6 @@ export function ownerMissingMessage(
 }
 
 /**
- * Whether a trigger of a template that works only in repositories
  * The agent's repositories its chats still open: those the workspace's GitHub
  * allowlist offers now through the installation saved with them, as session
  * admission decides.
@@ -589,6 +588,8 @@ export async function requireAgentTriggerReady(
   let readiness: SetupReadiness | null = null;
   let githubEvents = false;
   let repositoryMissing = false;
+  // It has repositories, but GitHub no longer shares any of them.
+  let repositoriesUnshared = false;
   try {
     const agent = await getAgent(
       deps.db,
@@ -596,18 +597,15 @@ export async function requireAgentTriggerReady(
       agentId,
     );
     const setup = agent?.templateKey ? agentTemplateByKey(agent.templateKey)?.setup : null;
+    const saved = agentRepositoriesToAttach(agent?.repositories ?? []);
+    const shared =
+      setup?.repository === "required"
+        ? await agentRepositoriesStillShared(deps.db, grant.workspaceId, saved)
+        : saved;
     repositoryMissing =
-      agentTriggerLacksRepository(
-        setup,
-        setup?.repository === "required"
-          ? await agentRepositoriesStillShared(
-              deps.db,
-              grant.workspaceId,
-              agent?.repositories ?? [],
-            )
-          : (agent?.repositories ?? []),
-        { ownRepository: false },
-      ) && !(options.ownRepository ? await options.ownRepository() : false);
+      agentTriggerLacksRepository(setup, shared, { ownRepository: false }) &&
+      !(options.ownRepository ? await options.ownRepository() : false);
+    repositoriesUnshared = repositoryMissing && saved.length > 0;
     if (
       !options.repositoryOnly &&
       setup &&
@@ -626,9 +624,13 @@ export async function requireAgentTriggerReady(
   if (!readiness || readiness.ready) {
     if (!repositoryMissing) return;
     throw new HTTPException(409, {
-      message: options.forOwner
-        ? "It needs a repository to work on. Its owner or an editor can choose one on the agent."
-        : "It needs a repository to work on. Choose one on the agent first.",
+      message: repositoriesUnshared
+        ? options.forOwner
+          ? "GitHub no longer shares its repositories with this workspace. Its owner or an editor can reconnect them on the agent."
+          : "GitHub no longer shares its repositories with this workspace. Reconnect them on the agent first."
+        : options.forOwner
+          ? "It needs a repository to work on. Its owner or an editor can choose one on the agent."
+          : "It needs a repository to work on. Choose one on the agent first.",
       cause: { code: "agent_setup_incomplete", missing: [] } satisfies AgentSetupIncompleteCause,
     });
   }

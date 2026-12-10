@@ -1050,7 +1050,9 @@ with its own repository before agents had repositories, one that posts into
 a chat that has a repository, an existing chat or its own reusable chat, or
 one that starts only on GitHub events with a new chat per run, which opens the
 repository each event is about). Without one it is the same 409, with an empty
-`details.missing` and "It needs a repository to work on." Editing an active
+`details.missing` and "It needs a repository to work on." (or, when the
+agent has repositories GitHub no longer shares, a message pointing to
+Reconnect on the agent). Editing an active
 automation in a way that changes where its repository comes from (its run
 mode, schedule, event sources, own repositories or chat) is refused the same
 way when the edit takes away the repository it had; its connections aren't

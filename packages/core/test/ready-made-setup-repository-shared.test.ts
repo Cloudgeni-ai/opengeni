@@ -44,6 +44,8 @@ test("a required repository the App no longer shares doesn't let a trigger turn 
   }).catch((error: unknown) => error);
   expect(refused).toBeInstanceOf(HTTPException);
   expect((refused as HTTPException).status).toBe(409);
+  // It says why: its repository is there, but no longer shared.
+  expect((refused as HTTPException).message).toContain("no longer shares");
   // Another way to a repository still counts.
   await expect(
     requireAgentTriggerReady(deps, grant, "agent-1", {
