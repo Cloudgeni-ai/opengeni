@@ -2,6 +2,8 @@ export * from "./billing-credit-notifications";
 export { readSessionAttachmentFiles } from "./domain/session-file-access";
 export {
   assertCompatibleModelBaseUrlAllowed,
+  assertCompatibleModelCredentialAllowed,
+  compatibleModelCredentialRefusal,
   COMPATIBLE_MODEL_PRIVATE_URL_REFUSAL,
   compatibleModelBaseUrlRefusal,
   discoverCompatibleModelReasoning,

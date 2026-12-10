@@ -11,6 +11,7 @@ import type { AuthNeededItem } from "../../../timeline";
 import type { OpenGeniBrowserClient } from "@opengeni/sdk/browser";
 import { Button } from "../../../ui/button";
 import { SessionCapabilityFrame } from "../../../components/session-capability-frame";
+import { proposedServerLogo } from "./capability-logo-source";
 import "../../../../styles/connect.css";
 import { usePage } from "../../lib/navigation";
 
@@ -82,7 +83,7 @@ function ScopedCard({ item, client, workspaceId, sessionId, canConfigure, onConf
     <SessionCapabilityFrame
       name={proposal.name}
       subtitle={proposal.endpointUrl}
-      logo={null}
+      logo={proposedServerLogo(proposal.endpointUrl)}
       typeLabel={t("sessionMcpCapabilityCard.mcpServer")}
       description={proposal.rationale}
       clampDescription

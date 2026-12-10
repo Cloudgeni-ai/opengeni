@@ -115,6 +115,7 @@ mock.module("@opengeni/react-native", () => ({
       invalidated.push(namespace);
     },
   }),
+  useNativeImageProxy: () => undefined,
 }));
 mock.module("@opengeni/react-native/expo", () => ({
   createExpoOpenGeniAdapters: (adapters: object) => ({ ...adapters }),

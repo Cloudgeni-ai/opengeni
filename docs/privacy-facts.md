@@ -61,8 +61,9 @@ resolved when the turn starts, like the rest of the turn's tools.
 per provider family. Statements come only from the provider's own current
 documentation, listed with the date checked. Where the documentation is silent
 the row says "not stated (unknown)". A route is matched to a row by explicit
-evidence in this order: provider kind (a workspace's own compatible server is
-always `unknown`), residency deployment type, a Bedrock model id on a Bedrock
+evidence in this order: provider kind (a workspace's or organization's own
+compatible server is `unknown`, except a `google/gemini…` model on a Vertex AI
+endpoint, which is the Google Vertex row), residency deployment type, a Bedrock model id on a Bedrock
 host or bridge, then an Azure endpoint, then an exact provider host; anything
 else is the `unknown` row. On Azure, a model named `FW-…` is Fireworks on
 Foundry, and only the Responses API (or a declared Azure deployment that is not

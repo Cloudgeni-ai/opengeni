@@ -3,7 +3,7 @@ import type { ListInboxResponse } from "@opengeni/sdk";
 
 import {
   hasInbox,
-  inboxAttentionCount,
+  inboxRailBadge,
   inboxItemSessionId,
   inboxLinkAppPath,
   inboxView,
@@ -97,7 +97,7 @@ describe("InboxStore", () => {
     expect(reads).toBe(4);
   });
 
-  test("the rail counts what the server's attention counts, plus the billing notices it shows", async () => {
+  test("the rail's number is what waits on the person; unread updates and billing are its dot", async () => {
     const response = {
       items: [
         { kind: "question", sourceKey: "q", unread: false, snoozedUntil: null },
@@ -108,7 +108,11 @@ describe("InboxStore", () => {
       needsYouCount: 1,
       unreadCount: 1,
     } as unknown as ListInboxResponse;
-    expect(inboxAttentionCount(response)).toBe(4);
+    // The question and the connection card wait (read or not); the unread note
+    // and the unread, non-blocking billing notice are updates.
+    expect(inboxRailBadge(response)).toEqual({ count: 2, updates: 2 });
+    // A blocking billing notice the person can act on joins the number.
+    expect(inboxRailBadge(response, () => true)).toEqual({ count: 3, updates: 1 });
   });
 
   test("an item marked read here stays read when a read lands before the server has it", async () => {
@@ -146,17 +150,17 @@ describe("InboxStore", () => {
     });
     await store.refresh();
     store.patchItems((items) => items.map((entry) => ({ ...entry, unread: false })));
-    expect(inboxAttentionCount(store.snapshot.data)).toBe(0);
+    expect(inboxRailBadge(store.snapshot.data)).toEqual({ count: 0, updates: 0 });
     // The server has not recorded the read yet: still read here, counts included.
     await store.refresh();
     expect(store.snapshot.data!.items[0]!.unread).toBe(false);
     expect(store.snapshot.data!.unreadCount).toBe(0);
-    expect(inboxAttentionCount(store.snapshot.data)).toBe(0);
+    expect(inboxRailBadge(store.snapshot.data)).toEqual({ count: 0, updates: 0 });
     // The note changed since it was read: unread again.
     listed = [{ ...item, updatedAt: "2026-12-08T01:00:00Z" }];
     await store.refresh();
     expect(store.snapshot.data!.items[0]!.unread).toBe(true);
-    expect(inboxAttentionCount(store.snapshot.data)).toBe(1);
+    expect(inboxRailBadge(store.snapshot.data)).toEqual({ count: 0, updates: 1 });
   });
 });
 
@@ -176,7 +180,7 @@ describe("notices about something other than a chat", () => {
     expect(() => inboxItemSessionId({ sessionId: null, kind: "notification" })).toThrow();
   });
 
-  test("show in one list with the chat items, newest first, and count toward attention", () => {
+  test("show in one list with the chat items, newest first, and count toward the dot", () => {
     const base = {
       workspaceId: "w",
       sessionTitle: null,
@@ -222,6 +226,6 @@ describe("notices about something other than a chat", () => {
     });
     expect(view.items.map((entry) => entry.id)).toEqual(["notice", "item"]);
     expect("notices" in view).toBe(false);
-    expect(inboxAttentionCount(view)).toBe(1);
+    expect(inboxRailBadge(view)).toEqual({ count: 0, updates: 1 });
   });
 });

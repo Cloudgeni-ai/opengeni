@@ -1386,6 +1386,7 @@ import {
   evaluateSessionControl,
   evaluateSessionControls,
   evaluateSessionDiscoveryControls,
+  SessionMissingFromWorkspaceError,
   evaluateSessionWriteAdmissionControl,
   lockSessionEventWriteRows,
   boundedLockStep,
@@ -24457,16 +24458,18 @@ export async function isWorkspaceAgentActivityPaused(
 }
 
 /**
- * Whether the chat of a task's latest earlier run is still working: it has an
- * active turn, or work queued or waiting in it. A `skip` task that starts a
- * new chat per run skips an occurrence while this holds. A chat that is idle,
- * failed, cancelled, gone or only shows an empty queued projection does not
- * hold it.
+ * Why the chat of a task's latest earlier run still holds a `skip` task that
+ * starts a new chat per run, or null when it does not. It holds while that
+ * chat has an active turn, or work queued or waiting in it: `paused` when the
+ * chat is under an effective Pause (its own, an ancestor's or the
+ * workspace's), which only a person's Resume or Stop ends, else `busy`. A chat
+ * that is idle, failed, cancelled, gone or only shows an empty queued
+ * projection does not hold it.
  */
-export async function scheduledTaskPreviousRunSessionBusy(
+export async function scheduledTaskPreviousRunOverlap(
   db: Database,
   input: { workspaceId: string; taskId: string; runId: string },
-): Promise<boolean> {
+): Promise<"busy" | "paused" | null> {
   return withWorkspaceRls(db, input.workspaceId, async (scopedDb) => {
     const [previous] = await scopedDb
       .select({
@@ -24492,21 +24495,40 @@ export async function scheduledTaskPreviousRunSessionBusy(
       )
       .orderBy(desc(schema.scheduledTaskRuns.createdAt))
       .limit(1);
-    if (!previous) return false;
-    if (previous.activeTurnId !== null) return true;
-    if (
-      previous.status === "idle" ||
-      previous.status === "failed" ||
-      previous.status === "cancelled"
-    ) {
-      return false;
+    if (!previous) return null;
+    const holds = async (): Promise<boolean> => {
+      if (previous.activeTurnId !== null) return true;
+      if (
+        previous.status === "idle" ||
+        previous.status === "failed" ||
+        previous.status === "cancelled"
+      ) {
+        return false;
+      }
+      if (previous.status !== "queued") return true;
+      return !(await sessionQueueIsEmptyInTransaction(
+        scopedDb,
+        input.workspaceId,
+        previous.sessionId,
+      ));
+    };
+    if (!(await holds())) return null;
+    // An advisory read like the one above: no workspace-control lock. A chat
+    // paused with its run unfinished (for example parked recovering for
+    // Resume) holds the schedule until a person acts, not until it finishes.
+    try {
+      const control = await evaluateSessionControl(
+        scopedDb,
+        input.workspaceId,
+        previous.sessionId,
+        { lock: "none" },
+      );
+      return control.state === "paused" ? "paused" : "busy";
+    } catch (error) {
+      // Deleted between the two reads: it holds nothing any more.
+      if (error instanceof SessionMissingFromWorkspaceError) return null;
+      throw error;
     }
-    if (previous.status !== "queued") return true;
-    return !(await sessionQueueIsEmptyInTransaction(
-      scopedDb,
-      input.workspaceId,
-      previous.sessionId,
-    ));
   });
 }
 
@@ -34002,6 +34024,8 @@ export type SessionCreateInput = {
 
   sandboxGroupId?: string | null;
   sandboxOs?: SandboxOs;
+  /** "large": the session asked for the larger sandbox. Omitted or null: standard. */
+  sandboxSize?: "standard" | "large" | null;
   /** Exact accepted generated-session compaction policy; internal lifecycle callers only. */
   frozenCodexCompactionMode?: Session["codexCompactionMode"];
   /** Exact accepted root-session depth policy; internal lifecycle callers only. */
@@ -35103,6 +35127,9 @@ async function createSessionInTransaction(
         latencyMode: input.latencyMode,
         sandboxBackend: input.sandboxBackend,
         sandboxOs: input.sandboxOs ?? "linux",
+        // Only a large session names the column, so a standard session's
+        // values (and the agent-child creation seam's allow-list) are as before.
+        ...(input.sandboxSize === "large" ? { sandboxSize: "large" as const } : {}),
         sandboxGroupId: input.sandboxGroupId ?? id,
         rigId: input.rigId ?? null,
         rigVersionId: input.rigVersionId ?? null,
@@ -52693,6 +52720,12 @@ interface AcquireLeaseAdmissionInput {
    * interaction, when the client reports it (see
    * normalizeViewerInteractionAgeMs). Recorded on the holder. */
   viewerInteractionAgeMs?: number | null;
+  /** A session that asked for the large compute size, where it is offered
+   * (largeSandboxAdmission). A new compute box is admitted large only while
+   * the organization runs fewer large boxes than `maxPerOrganization`,
+   * counted under the organization lock; otherwise, or when the count cannot
+   * be read, it is admitted at the standard size. Never refuses. */
+  sandboxSize?: { size: "large"; maxPerOrganization: number };
 }
 
 export type AcquireLeaseResult =
@@ -52712,6 +52745,8 @@ export type AcquireLeaseResult =
       createAdmission: SandboxCreateAdmission;
       sandboxPlanTier?: string;
       sandboxPaidHistory?: true;
+      /** Set when the new box was admitted at the large size. */
+      sandboxSize?: "large";
     }
   // Box live or being built by someone else: attach (and, for warming, wait).
   | { role: "attached"; lease: LeaseSnapshot; sandboxPlanTier?: string; sandboxPaidHistory?: true }
@@ -54150,7 +54185,214 @@ type SandboxWarmBillingSnapshot = {
   workspaceId: string;
   attribution?: CreditDebitAttribution;
   stopChargeAt?: string;
+  /** Set on a box created at the large size: `rateMicrosPerSecond` is the
+   * admitted standard rate times how much larger it is. */
+  sandboxSize?: "large";
+  /** The admitted standard rate a large box's rate was scaled from. */
+  standardRateMicrosPerSecond?: number;
+  /** How many standard boxes a large box counts as. Its `sandbox.warm_seconds`
+   * are metered as that many standard-box seconds, so every box-time limit and
+   * report weighs it. */
+  warmRateFactor?: number;
+  /** Set once a spawner that knows sizes priced this snapshot for its box;
+   * absent on a box an older worker established. */
+  sizeRecorded?: true;
+  /** Set once a chat that asked for a large box was told its box is standard. */
+  sizeFallbackNoted?: true;
+  /** Set when the admission granted a new box the large size, so the
+   * organization's large-box count includes it while it starts. */
+  sizeAdmitted?: "large";
 };
+
+/** How big a box a spawner established, for its warm-billing snapshot. */
+export type EstablishedSandboxSizeBilling = {
+  size: "standard" | "large";
+  /** How many standard boxes a large one counts as (>= 1). */
+  warmRateFactor: number;
+};
+
+/** The warm-billing snapshot admitted at cold->warming, priced for the size of
+ * the box actually established. Admission always freezes the standard rate; a
+ * large box scales it, and a standard box (including a large request that fell
+ * back) keeps or restores it. Idempotent, and `size` omitted (an older caller)
+ * leaves the snapshot as admitted. */
+export function warmBillingForSandboxSize(
+  value: unknown,
+  size: EstablishedSandboxSizeBilling | undefined,
+): unknown {
+  if (!size || !value || typeof value !== "object" || Array.isArray(value)) return value;
+  const {
+    sandboxSize: _size,
+    standardRateMicrosPerSecond,
+    warmRateFactor: _factor,
+    ...admitted
+  } = value as Record<string, unknown>;
+  const base =
+    typeof standardRateMicrosPerSecond === "number"
+      ? standardRateMicrosPerSecond
+      : admitted.rateMicrosPerSecond;
+  if (typeof base !== "number" || !Number.isFinite(base) || base < 0) return value;
+  if (size.size !== "large") return { ...admitted, rateMicrosPerSecond: base, sizeRecorded: true };
+  const factor =
+    Number.isFinite(size.warmRateFactor) && size.warmRateFactor >= 1 ? size.warmRateFactor : 1;
+  return {
+    ...admitted,
+    rateMicrosPerSecond: Math.round(base * factor),
+    standardRateMicrosPerSecond: base,
+    warmRateFactor: factor,
+    sandboxSize: "large",
+    sizeRecorded: true,
+  };
+}
+
+/** The metered quantity of `elapsedS` warm seconds of a box with `snapshot`:
+ * a large box's seconds count as its factor of standard-box seconds. */
+function warmSecondsQuantity(
+  elapsedS: number,
+  snapshot: SandboxWarmBillingSnapshot | null,
+): { quantity: number; factor: number } {
+  const factor =
+    snapshot?.sandboxSize === "large" &&
+    typeof snapshot.warmRateFactor === "number" &&
+    Number.isFinite(snapshot.warmRateFactor) &&
+    snapshot.warmRateFactor > 1
+      ? snapshot.warmRateFactor
+      : 1;
+  return { quantity: factor === 1 ? elapsedS : Math.round(elapsedS * factor), factor };
+}
+
+/** Whether to tell a chat that asked for a large box that its warm box is
+ * standard (the large size was unavailable when it was created): true once
+ * per box, the first time it is asked; false for a large box, a group with no
+ * warm box, and a box an older worker established without recording its size. */
+export async function claimSandboxSizeFallbackNote(
+  db: Database,
+  input: { accountId: string; workspaceId: string; sandboxGroupId: string },
+): Promise<boolean> {
+  return await withRlsContext(
+    db,
+    { accountId: input.accountId, workspaceId: input.workspaceId },
+    async (scopedDb) => {
+      const rows = await (scopedDb as unknown as Database).execute<{ id: string }>(sql`
+        update sandbox_leases
+        set resume_state = jsonb_set(resume_state, '{opengeniWarmBilling,sizeFallbackNoted}', 'true'::jsonb)
+        where workspace_id = ${input.workspaceId}
+          and sandbox_group_id = ${input.sandboxGroupId}
+          and liveness = 'warm'
+          and jsonb_typeof(resume_state -> 'opengeniWarmBilling') = 'object'
+          and resume_state -> 'opengeniWarmBilling' ? 'sizeRecorded'
+          and coalesce(resume_state #>> '{opengeniWarmBilling,sandboxSize}', '') <> 'large'
+          and not coalesce(resume_state -> 'opengeniWarmBilling' ? 'sizeFallbackNoted', false)
+        returning id
+      `);
+      return rows.length > 0;
+    },
+  );
+}
+
+const ORGANIZATION_LARGE_COMPUTE_BOXES_ROUTINE =
+  "opengeni_private.organization_large_compute_boxes_v1(uuid,uuid)";
+
+/** How many large compute boxes `accountId` runs, leaving out
+ * `excludeLeaseId`: starting, warm or draining compute leases that are large
+ * (by the size the spawner recorded once it established the box, before then
+ * by the size the admission granted), except a sleeping box no turn holds
+ * (migration 1574), so sleeping boxes don't hold the organization's large
+ * slots. Through the organization-wide definer (migration 1982) once it is
+ * granted; until then each workspace is read in its own RLS context, nested
+ * in the caller's transaction (each restores the caller's scope). */
+async function countOrganizationLargeComputeBoxes(
+  tx: Database,
+  input: { accountId: string; excludeLeaseId: string },
+): Promise<number> {
+  // A separate statement: EXECUTE is checked when a statement starts.
+  const [grant] = await rawRows<{ granted: boolean | null }>(
+    tx,
+    sql`select has_function_privilege(to_regprocedure(${ORGANIZATION_LARGE_COMPUTE_BOXES_ROUTINE})::oid, 'EXECUTE')
+      as granted`,
+  );
+  // Migration 1982 creates the definer withheld; a later migration grants it.
+  if (grant?.granted === true) {
+    const [row] = await rawRows<{ boxes: string | number | null }>(
+      tx,
+      sql`select opengeni_private.organization_large_compute_boxes_v1(
+        ${input.accountId}::uuid, ${input.excludeLeaseId}::uuid) as boxes`,
+    );
+    return Number(row?.boxes ?? 0);
+  }
+  const workspaces = await withRlsContext(
+    tx,
+    { accountId: input.accountId, workspaceId: null },
+    async (scoped) =>
+      await rawRows<{ id: string }>(
+        scoped,
+        sql`select id from workspaces where account_id = ${input.accountId}::uuid order by id`,
+      ),
+    undefined,
+    "none",
+  );
+  let total = 0;
+  for (const workspace of workspaces) {
+    total += await withRlsContext(
+      tx,
+      { accountId: input.accountId, workspaceId: workspace.id },
+      async (scoped) => {
+        const [row] = await rawRows<{ boxes: string | number }>(
+          scoped,
+          sql`select count(*) as boxes from sandbox_leases lease
+            where lease.account_id = ${input.accountId}::uuid
+              and lease.workspace_id = ${workspace.id}::uuid
+              and lease.id <> ${input.excludeLeaseId}::uuid
+              and lease.backend = 'compute'
+              and lease.liveness in ('warming', 'warm', 'draining')
+              -- A sleeping compute box no turn holds runs nothing (migration 1574).
+              and not (lease.compute_asleep_since is not null and lease.turn_holders = 0)
+              and case when lease.resume_state -> 'opengeniWarmBilling' ? 'sizeRecorded'
+                then lease.resume_state #>> '{opengeniWarmBilling,sandboxSize}' = 'large'
+                else lease.resume_state #>> '{opengeniWarmBilling,sizeAdmitted}' = 'large'
+              end`,
+        );
+        return Number(row?.boxes ?? 0);
+      },
+      undefined,
+      "none",
+    );
+  }
+  return total;
+}
+
+/** Whether a new compute box asked for at the large size is admitted large:
+ * only while the organization keeps fewer large boxes than its cap
+ * (countOrganizationLargeComputeBoxes). The count is taken under the
+ * organization lock every running-box limit takes, so concurrent admissions
+ * see each other and the cap is exact. A count that cannot be read admits the
+ * standard size, in a savepoint so the admission itself goes on. */
+async function admitLargeSandbox(
+  tx: Database,
+  input: {
+    request: AcquireLeaseAdmissionInput["sandboxSize"];
+    accountId: string;
+    leaseId: string;
+    onFallback: SandboxComputeStandingFallback | undefined;
+  },
+): Promise<boolean> {
+  const { request } = input;
+  if (request?.size !== "large" || !(request.maxPerOrganization > 0)) return false;
+  await lockOrganizationSandboxLimit(tx, input.accountId);
+  try {
+    const large = await tx.transaction(
+      async (savepoint) =>
+        await countOrganizationLargeComputeBoxes(savepoint as unknown as Database, {
+          accountId: input.accountId,
+          excludeLeaseId: input.leaseId,
+        }),
+    );
+    return large < request.maxPerOrganization;
+  } catch (error) {
+    reportSandboxComputeStandingFallback(input.onFallback, error, "organization");
+    return false;
+  }
+}
 
 export class SandboxDebitAttributionUnavailableError extends SandboxPaidComputeAdmissionError {
   readonly code = "credit_debit_attribution_unavailable";
@@ -56211,6 +56453,16 @@ async function acquireLeaseOnce(
           // A new box counts against the running-box limits (admitRunningBox).
           const capacity = await admitRunningBox();
           if (capacity !== null) return capacity;
+          // A large request is admitted large only below its organization's
+          // cap, counted under the organization lock; the box is marked large
+          // from here so the next admission counts it while it starts.
+          // Otherwise it is admitted standard, never refused.
+          const admittedLarge = await admitLargeSandbox(tx, {
+            request: backend === "compute" ? input.sandboxSize : undefined,
+            accountId,
+            leaseId: row.id,
+            onFallback: input.onComputeStandingFallback,
+          });
           const unpaidBox = backend !== "selfhosted" && sandboxFleetBounded(standing);
           const casRows = await tx.execute<{ id: string }>(sql`
           update sandbox_leases set
@@ -56226,6 +56478,7 @@ async function acquireLeaseOnce(
                 accountId,
                 workspaceId,
                 attribution: await resolveAdmittedAttribution(),
+                ...(admittedLarge ? { sizeAdmitted: "large" } : {}),
               })}::jsonb),`
                 : sql``
             }
@@ -56248,6 +56501,7 @@ async function acquireLeaseOnce(
             role,
             ...(planTier !== null ? { sandboxPlanTier: planTier } : {}),
             ...(planStanding?.paidHistory ? { sandboxPaidHistory: true } : {}),
+            ...(role === "spawner" && admittedLarge ? { sandboxSize: "large" as const } : {}),
             lease: {
               ...mapLeaseRow(updated),
               historicalRecoveryAuthorized:
@@ -59566,6 +59820,10 @@ export async function commitWarmingToWarm(
      * fulfils. Required while such a decision is pending; exclusive with
      * archive hydration and provider continuity. */
     freshWorkspace?: { operationId: string };
+    /** The size of the box this spawner established. Prices the admitted
+     * warm-billing snapshot for it (warmBillingForSandboxSize); omitted
+     * keeps the snapshot as admitted. */
+    sandboxSize?: EstablishedSandboxSizeBilling;
     leaseTtlMs: number;
   },
 ): Promise<{
@@ -59794,7 +60052,12 @@ export async function commitWarmingToWarm(
           {
             ...(withArchives ?? {}),
             ...(row.resume_state?.opengeniWarmBilling
-              ? { opengeniWarmBilling: row.resume_state.opengeniWarmBilling }
+              ? {
+                  opengeniWarmBilling: warmBillingForSandboxSize(
+                    row.resume_state.opengeniWarmBilling,
+                    input.sandboxSize,
+                  ),
+                }
               : {}),
             ...(automaticVerified
               ? {
@@ -78982,17 +79245,27 @@ export async function accrueWarmSeconds(
 
         // (1) The warm-seconds meter — GROUP+epoch+tick keyed, ON CONFLICT DO
         // NOTHING (the idempotency that makes a shared box one stream + a re-fire a
-        // no-op). sourceResourceId is keyed on (group, epoch).
+        // no-op). sourceResourceId is keyed on (group, epoch). A large box's
+        // seconds are metered as its factor of standard-box seconds, so the
+        // box-time limits, the workspace warm cap and Insights weigh it.
+        const metered = warmSecondsQuantity(elapsedS, snapshot);
         await tx.execute(sql`
         insert into usage_events
           (account_id, workspace_id, subject_id, event_type, quantity, unit,
            source_resource_type, source_resource_id, idempotency_key, initiator_context, occurred_at)
         values
           (${input.accountId}, ${input.workspaceId}, ${input.subjectId ?? null},
-           'sandbox.warm_seconds', ${elapsedS}, 'seconds',
+           'sandbox.warm_seconds', ${metered.quantity}, 'seconds',
            'sandbox_lease', ${`${input.sandboxGroupId}:${input.expectedEpoch}`},
            ${`usage:sandbox.warm_seconds:${input.sandboxGroupId}:${input.expectedEpoch}:${tick}`},
-           ${JSON.stringify(mode === "shadow" ? { warmCostShadowMicros: costMicros } : {})}::jsonb, now())
+           ${JSON.stringify({
+             ...(mode === "shadow" ? { warmCostShadowMicros: costMicros } : {}),
+             // A large box's seconds are told apart from standard ones, with
+             // the wall-clock seconds its quantity was weighted from.
+             ...(snapshot?.sandboxSize === "large"
+               ? { sandboxSize: "large", boxFactor: metered.factor, wallSeconds: elapsedS }
+               : {}),
+           })}::jsonb, now())
         on conflict (idempotency_key) do nothing
       `);
 
@@ -105178,6 +105451,7 @@ function mapSessionFields(
     latencyMode: row.latencyMode as LatencyMode,
     sandboxBackend: row.sandboxBackend as SandboxBackend,
     sandboxOs: row.sandboxOs as SandboxOs,
+    ...(row.sandboxSize === "large" ? { sandboxSize: "large" as const } : {}),
     sandboxGroupId: row.sandboxGroupId,
     // The first-class swappable-sandbox pointer (M2). null == use the group
     // sandbox; active_epoch is the swap fence. Defensive Number() coercion keeps

@@ -210,6 +210,8 @@ import {
   codemodeWorkspaceUrl,
   personalGitHubOffersWorkflowScope,
   servedSandboxBackends,
+  sandboxSizeOffered,
+  type Settings,
 } from "@opengeni/config";
 import {
   createSignedState,
@@ -322,6 +324,7 @@ import {
 } from "@opengeni/core";
 import {
   recordWorkspaceUsage,
+  organizationPlanAllowsLargeSandbox,
   requireLimit,
   resolveScheduledTaskPreflightModel,
   workflowIdForSession,
@@ -1137,17 +1140,28 @@ const scheduledTaskUpdateToolInput = (events: boolean) =>
 
 const sessionCreateToolInputs = new Map<string, ReturnType<typeof buildSessionCreateToolInput>>();
 
+/** Whether a child on `backend` (omitted: the deployment's) can be large. */
+function largeSandboxOfferedFor(settings: Settings, backend: SandboxBackend | undefined): boolean {
+  const chosen = backend ?? settings.sandboxBackend;
+  return sandboxSizeOffered(
+    settings,
+    chosen === "selfhosted" ? settings.sandboxBackend : chosen,
+    "large",
+  );
+}
+
 /** Distinct selections are few; cache each built contract for reuse. */
 function sessionCreateToolInput(
   allowedTools: readonly FirstPartyMcpToolName[],
   servedBackends: readonly SandboxBackend[],
   personalGitHub = false,
+  largeSandbox = false,
 ) {
-  const key = `${allowedTools.join(",")}|${servedBackends.join(",")}|${personalGitHub}`;
+  const key = `${allowedTools.join(",")}|${servedBackends.join(",")}|${personalGitHub}|${largeSandbox}`;
   let input = sessionCreateToolInputs.get(key);
   if (!input) {
     if (sessionCreateToolInputs.size >= 256) sessionCreateToolInputs.clear();
-    input = buildSessionCreateToolInput(allowedTools, servedBackends, personalGitHub);
+    input = buildSessionCreateToolInput(allowedTools, servedBackends, personalGitHub, largeSandbox);
     sessionCreateToolInputs.set(key, input);
   }
   return input;
@@ -1157,6 +1171,8 @@ function buildSessionCreateToolInput(
   allowedTools: readonly FirstPartyMcpToolName[],
   servedBackends: readonly SandboxBackend[],
   personalGitHub = false,
+  // Offered only where the deployment has a large sandbox size.
+  largeSandbox = false,
 ) {
   const capabilityToggle = z4.boolean().optional();
   const sessionCreateAgentInput = z4
@@ -1287,6 +1303,16 @@ function buildSessionCreateToolInput(
       // from the model surface because it turns compatibility drift into a
       // deterministic failure instead of the omission path's safe own-box fallback.
       sandbox: z4.union([z4.literal("new"), z4.object({ groupId: z4.string().uuid() })]).optional(),
+      ...(largeSandbox
+        ? {
+            sandboxSize: z4
+              .literal("large")
+              .optional()
+              .describe(
+                "A larger sandbox (more memory and processors) for heavy work such as a full typecheck or database test suites, at a higher cost. Omit to keep the standard size or share the creator's box.",
+              ),
+          }
+        : {}),
       agent: sessionCreateAgentInput,
       agentName: agentRefToolInput().optional(),
     })
@@ -7438,6 +7464,8 @@ function registerWorkspaceOrchestrationTools(
           childSelectableTools,
           servedSandboxBackends(deps.settings).filter((backend) => backend !== "selfhosted"),
           deps.settings.githubPersonalOauthEnabled,
+          servedSandboxBackends(deps.settings).includes("compute") &&
+            sandboxSizeOffered(deps.settings, "compute", "large"),
         ),
       },
       async (args) => {
@@ -7540,11 +7568,29 @@ function registerWorkspaceOrchestrationTools(
               ...(organizationAuthority ? { organizationAuthority } : {}),
             },
           );
+          // Why a child that asked for a large sandbox did not get one.
+          const largeOffered =
+            "sandboxSize" in request &&
+            request.sandboxSize === "large" &&
+            result.session.sandboxSize !== "large"
+              ? largeSandboxOfferedFor(deps.settings, request.sandboxBackend)
+              : null;
           return json(
             sessionCreateMutationReceipt(
               result,
               Boolean(request.idempotencyKey),
               chatUrlFor(result.session.id),
+              "sandboxSize" in request && request.sandboxSize === "large"
+                ? {
+                    offered: largeOffered ?? true,
+                    planAllows: largeOffered
+                      ? await organizationPlanAllowsLargeSandbox(deps.db, deps.settings, {
+                          accountId: grant.accountId,
+                          workspaceId: grant.workspaceId,
+                        })
+                      : true,
+                  }
+                : undefined,
             ),
           );
         } catch (error) {

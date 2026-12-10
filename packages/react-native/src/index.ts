@@ -19,6 +19,7 @@ export {
   type OpenGeniReactNativeProviderProps,
 } from "./environment";
 export { useOpenNativeLink } from "./links";
+export { useNativeImageProxy } from "./image-proxy";
 export {
   NATIVE_ATTACHMENT_PREPARATION_TIMEOUT_MS,
   prepareNativeAttachmentUpload,

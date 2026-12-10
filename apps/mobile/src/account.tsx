@@ -17,6 +17,7 @@ import {
 import {
   createHydratedPersistenceAdapter,
   type OpenGeniReactNativeAdapters,
+  useNativeImageProxy,
 } from "@opengeni/react-native";
 import { createExpoOpenGeniAdapters, expoStreamingFetch } from "@opengeni/react-native/expo";
 import { forgetAccountRecordings, prepareAccountRecordingsForSignOut } from "@/sign-out-recordings";
@@ -296,6 +297,13 @@ export function AccountProvider({ children }: { children: ReactNode }) {
   const [accessContext, setAccessContext] = useState<AccessContext | null>(null);
   const [workspaces, setWorkspaces] = useState<Workspace[]>([]);
   const [config, setConfig] = useState<ClientConfig | null>(null);
+  // Third-party images (connectors' logos, site icons) load through the API's
+  // image proxy with a short-lived ticket, unless the deployment turned it off.
+  useNativeImageProxy({
+    baseUrl,
+    token: activeToken,
+    enabled: config?.remoteImageFetch !== false,
+  });
   const [error, setError] = useState<Error | null>(null);
   const retries = useRef(0);
   const retryTimer = useRef<ReturnType<typeof setTimeout> | null>(null);

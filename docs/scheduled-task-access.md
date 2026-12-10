@@ -71,7 +71,14 @@ schedule rejects them. The agent schedule tools do not offer these fields.
 
 With `overlapPolicy: "skip"`, a `new_session_per_run` occurrence is skipped
 (`scheduled_session_not_idle`) while the chat of the task's previous run is
-still working, so a slow run is never doubled up.
+still working, so a slow run is never doubled up. When that chat is paused
+(directly, through an ancestor or by the workspace) with its run unfinished,
+for example parked recovering for Resume, the skip is recorded as
+`scheduled_previous_run_paused` instead: it does not clear by itself, so the
+schedule's owner is told on the first such skip, once (the blocker notice is
+deduplicated across fires and withdrawn when a later run succeeds). The
+schedule keeps its place and runs again once that chat is resumed and its run
+finishes, or the run is stopped.
 
 ## Editing messages and destinations
 

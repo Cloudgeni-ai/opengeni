@@ -115,10 +115,7 @@ export function SessionPersonalGitHubCapabilityCard({
       cardRef={cardRef}
       details={
         connected && count > 0 && canConnect ? (
-          <div
-            data-slot="personal-github-repos"
-            className="border-t border-border px-[19px] pt-3 pb-4 max-[480px]:px-3.5"
-          >
+          <div data-slot="personal-github-repos" className="px-[19px] pt-3 pb-4 max-[480px]:px-3.5">
             <Button
               type="button"
               size="sm"

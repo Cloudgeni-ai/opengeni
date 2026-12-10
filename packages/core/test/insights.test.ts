@@ -306,6 +306,29 @@ describe("getWorkspaceInsights", () => {
     expect(snapshot.machinesOnline).toBe(0);
   });
 
+  test("says warm time is in standard-sandbox hours only where a large sandbox is offered", async () => {
+    stubEmptyWorkspace();
+    const read = async (settings: Parameters<typeof getWorkspaceInsights>[1]) =>
+      (
+        await getWorkspaceInsights(db, settings, {
+          workspaceId: WORKSPACE,
+          range: "today",
+          now: new Date("2026-07-15T12:00:00.000Z"),
+        })
+      ).snapshot.largeSandboxOffered;
+    expect(await read(testSettings({ sandboxSelfhostedEnabled: false }))).toBeUndefined();
+    expect(
+      await read(
+        testSettings({
+          sandboxSelfhostedEnabled: false,
+          computeVcpus: 4,
+          computeMemoryMib: 8192,
+          computeLargeMemoryMib: 16_384,
+        }),
+      ),
+    ).toBe(true);
+  });
+
   test("uses elapsed UTC-hour buckets for today and daily buckets for longer ranges", async () => {
     const { modelBundle, usageBundle, usageDay, usageHour } = stubEmptyWorkspace();
 

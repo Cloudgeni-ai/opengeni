@@ -186,6 +186,68 @@ describe("Codex stream progress deadline", () => {
     expect(elapsedMs).toBeLessThan(1_000);
   });
 
+  test("structural and unknown events without model output fail as a progress timeout and say what kept the socket busy", async () => {
+    // A wedged generation that keeps the socket busy with events other than
+    // `response.in_progress`: item and part boundaries that never get content,
+    // and an event type this client does not know. None of them is model
+    // output, so none renews the progress window.
+    const noOutput = [
+      { type: "response.output_item.added", output_index: 1, item: { type: "message" } },
+      { type: "response.reasoning_summary_part.added", item_id: "rs_1", summary_index: 1 },
+      { type: "response.content_part.added", item_id: "msg_1", content_index: 0 },
+      { type: "response.reasoning_summary_part.done", item_id: "rs_1", summary_index: 1 },
+      { type: "response.provider_status", detail: "working" },
+    ];
+    const { error, events, sockets, elapsedMs } = await run((socket) =>
+      play(socket, [
+        { type: "response.created", response: { id: "resp_1", status: "in_progress" } },
+        reasoningDelta("**Reading the plan**"),
+        // Every 10 ms: far inside the 60 ms silence bound.
+        ...Array.from({ length: 1_000 }, (_, index) => noOutput[index % noOutput.length]!),
+      ]),
+    );
+    expect(classifyCodexResponseTimeoutError(error)).toMatchObject({
+      timeoutClass: "progress_stream",
+      responseObserved: true,
+    });
+    // About one progress window after the heading, nowhere near the 3 s
+    // whole-request deadline that used to be the only bound.
+    expect(elapsedMs).toBeGreaterThanOrEqual(200);
+    expect(elapsedMs).toBeLessThan(1_000);
+    const timedOut = events.find((event) => event.phase === "timed_out");
+    expect(timedOut).toMatchObject({ timeoutClass: "progress_stream" });
+    const evidence = timedOut!.streamEvidence!;
+    // Only the heading was model output; everything after it was not.
+    expect(evidence.progressEvents).toBe(1);
+    expect(evidence.events).toBeGreaterThan(10);
+    expect(noOutput.map((event) => event.type)).toContain(evidence.lastEventType!);
+    expect(evidence.msSinceProgress).toBeGreaterThanOrEqual(190);
+    expect(sockets[0]!.closed).toBe(true);
+  });
+
+  test("a long tool-call argument stream is model output and keeps the response alive", async () => {
+    // Tool arguments do not reach the session until the call is complete, but
+    // they are the model writing: they renew the progress window.
+    const argumentDeltas = Array.from({ length: 60 }, (_, index) => ({
+      type: "response.function_call_arguments.delta",
+      item_id: "fc_1",
+      output_index: 1,
+      delta: `"line ${index}\\n`,
+    }));
+    const { body, error, events, elapsedMs } = await run((socket) =>
+      play(socket, [
+        { type: "response.created", response: { id: "resp_1", status: "in_progress" } },
+        { type: "response.output_item.added", output_index: 1, item: { type: "function_call" } },
+        ...argumentDeltas,
+        completed,
+      ]),
+    );
+    expect(error).toBeUndefined();
+    expect(body).toContain("response.completed");
+    expect(events.at(-1)?.phase).toBe("completed");
+    expect(elapsedMs).toBeGreaterThan(POLICY.streamProgressTimeoutMs!);
+  });
+
   test("true silence still fails as an idle-stream timeout", async () => {
     const { error, events, elapsedMs } = await run((socket) =>
       play(socket, [
@@ -197,7 +259,15 @@ describe("Codex stream progress deadline", () => {
       timeoutClass: "idle_stream",
       responseObserved: true,
     });
-    expect(events.at(-1)).toMatchObject({ phase: "timed_out", timeoutClass: "idle_stream" });
+    expect(events.at(-1)).toMatchObject({
+      phase: "timed_out",
+      timeoutClass: "idle_stream",
+      streamEvidence: {
+        events: 2,
+        progressEvents: 1,
+        lastEventType: "response.reasoning_summary_text.delta",
+      },
+    });
     expect(elapsedMs).toBeLessThan(200);
   });
 
