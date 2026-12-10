@@ -13,6 +13,7 @@ import {
   CircleAlertIcon,
   CopyPlusIcon,
   Loader2Icon,
+  LockIcon,
   LockKeyholeIcon,
   UsersIcon,
 } from "lucide-react";
@@ -173,11 +174,13 @@ export function SessionTenancyRouteControl({
   events,
   sourceEventId,
   onForkClose,
+  variant,
 }: {
   session: Session;
   events: SessionEvent[];
   sourceEventId?: string | undefined;
   onForkClose?: (() => void) | undefined;
+  variant?: SessionTenancyVariant | undefined;
 }) {
   const context = useAppContext();
   const navigate = useNavigate();
@@ -204,6 +207,7 @@ export function SessionTenancyRouteControl({
       events={events}
       sourceEventId={sourceEventId}
       onForkClose={onForkClose}
+      variant={variant}
       client={context.client}
       managedSession={managedSession}
       canForkPrivately={canForkPrivately}
@@ -227,9 +231,17 @@ export function SessionTenancyRouteControl({
   );
 }
 
+/**
+ * `titlebar`: a labelled chip in the session header. `composer`: just the
+ * icon, in the quiet row above the chat's composer, where Home shows who can
+ * see a new chat; its name is the tooltip.
+ */
+export type SessionTenancyVariant = "titlebar" | "composer";
+
 export function SessionTenancyControl({
   sourceEventId,
   onForkClose,
+  variant = "titlebar",
   session,
   events,
   client,
@@ -246,6 +258,7 @@ export function SessionTenancyControl({
   events?: SessionEvent[] | undefined;
   sourceEventId?: string | undefined;
   onForkClose?: (() => void) | undefined;
+  variant?: SessionTenancyVariant | undefined;
   client: ChatClient<OpenGeniBrowserClient>;
   managedSession: boolean;
   /** False also covers "not yet known": a private fork is never offered on a
@@ -734,7 +747,23 @@ export function SessionTenancyControl({
     ? "Only you can open this session."
     : `Visible to people in ${scopeLabel}.`;
   const retryingFork = pendingFork !== null;
-  const stateChip = (
+  const composerVariant = variant === "composer";
+  const stateChip = composerVariant ? (
+    // The same round icon button as Home's privacy control.
+    <span className="inline-flex size-8 shrink-0 items-center justify-center rounded-full text-fg-muted transition-colors hover:bg-hover hover:text-fg pointer-coarse:size-11 group-data-[state=open]/access:bg-surface-2 group-data-[state=open]/access:text-fg">
+      {privateSession ? (
+        <LockIcon className="size-3.5" aria-hidden="true" />
+      ) : (
+        <UsersIcon className="size-3.5" aria-hidden="true" />
+      )}
+      {failure ? (
+        <CircleAlertIcon
+          className="absolute size-2.5 translate-x-2 -translate-y-2 text-status-waiting"
+          aria-hidden
+        />
+      ) : null}
+    </span>
+  ) : (
     // Phones show just the icon (a 44px target, no chip chrome); the labelled
     // chip with its chevron returns from sm. A narrow title bar (a small app
     // window beside the sidebar) also gets just the icon, so the title keeps
@@ -764,29 +793,44 @@ export function SessionTenancyControl({
       >
         {mayFork ? (
           <DropdownMenu>
-            <DropdownMenuTrigger asChild disabled={busy}>
-              <button
-                ref={accessTriggerRef}
-                type="button"
-                aria-label={
-                  mayManage
-                    ? `${stateLabel} session access. Manage session access`
-                    : `${stateLabel} session access. Session actions`
-                }
-                aria-busy={busy}
-                className="rounded-full focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring"
-              >
-                {busy ? (
-                  <span className="inline-flex min-h-8 items-center justify-center gap-1.5 rounded-full border border-border bg-surface/55 px-2.5 text-xs font-medium pointer-coarse:min-h-11 pointer-coarse:min-w-11">
-                    <Loader2Icon className="size-3.5 animate-spin motion-reduce:animate-none" />
-                    <span className="hidden sm:inline">Updating</span>
-                  </span>
-                ) : (
-                  stateChip
-                )}
-              </button>
-            </DropdownMenuTrigger>
-            <DropdownMenuContent align="end" className="w-72">
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <DropdownMenuTrigger asChild disabled={busy}>
+                  <button
+                    ref={accessTriggerRef}
+                    type="button"
+                    data-session-access={composerVariant ? "composer" : undefined}
+                    aria-label={
+                      mayManage
+                        ? `${stateLabel} session access. Manage session access`
+                        : `${stateLabel} session access. Session actions`
+                    }
+                    aria-busy={busy}
+                    className="group/access relative rounded-full focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring"
+                  >
+                    {busy ? (
+                      <span className="inline-flex min-h-8 items-center justify-center gap-1.5 rounded-full border border-border bg-surface/55 px-2.5 text-xs font-medium pointer-coarse:min-h-11 pointer-coarse:min-w-11">
+                        <Loader2Icon className="size-3.5 animate-spin motion-reduce:animate-none" />
+                        <span className="hidden sm:inline">Updating</span>
+                      </span>
+                    ) : (
+                      stateChip
+                    )}
+                  </button>
+                </DropdownMenuTrigger>
+              </TooltipTrigger>
+              {composerVariant ? (
+                <TooltipContent side="top">
+                  {privateSession ? "Only me" : "Workspace"}
+                </TooltipContent>
+              ) : null}
+            </Tooltip>
+            <DropdownMenuContent
+              align={composerVariant ? "start" : "end"}
+              side={composerVariant ? "top" : "bottom"}
+              sideOffset={composerVariant ? 8 : 4}
+              className="w-72"
+            >
               <div className="px-2.5 py-1.5">
                 <p className="text-sm font-medium text-fg">{stateLabel} session</p>
                 <p className="mt-0.5 text-xs leading-4.5 text-fg-muted">{stateDescription}</p>
@@ -837,7 +881,9 @@ export function SessionTenancyControl({
                 {stateChip}
               </span>
             </TooltipTrigger>
-            <TooltipContent side="bottom">{stateDescription}</TooltipContent>
+            <TooltipContent side={composerVariant ? "top" : "bottom"}>
+              {stateDescription}
+            </TooltipContent>
           </Tooltip>
         )}
         <span className="sr-only" aria-live="polite" aria-atomic="true">

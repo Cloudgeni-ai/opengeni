@@ -508,7 +508,8 @@ export function VisibilityMenuBody(props: {
             disabled={props.disabled || Boolean(props.workspaceUnavailable)}
             icon={<UsersIcon />}
             label="Workspace"
-            meta={props.workspaceUnavailable || "People in this workspace"}
+            // The names say it; a reason shows only when Workspace is unavailable.
+            meta={props.workspaceUnavailable || undefined}
             onSelect={() => props.onChange("workspace")}
           />
           <RadioRow
@@ -516,7 +517,6 @@ export function VisibilityMenuBody(props: {
             disabled={props.disabled}
             icon={<LockIcon />}
             label="Only me"
-            meta="Just you"
             onSelect={() => props.onChange("private")}
           />
         </RadioGroup>
@@ -536,7 +536,7 @@ export function VisibilityMenuBody(props: {
  */
 export function UsageLimitMenuBody(props: {
   leading?: ReactNode | undefined;
-  /** Accepted for the shared drill-in contract; this body is always a dialog. */
+  /** In the "+" menu (default) its rows are menu items and the field sits inline. */
   presentation?: MenuBodyPresentation | undefined;
   value: SessionUsageLimitDraft;
   disabled: boolean;
@@ -551,14 +551,16 @@ export function UsageLimitMenuBody(props: {
   const errorId = `${inputId}-error`;
   const helpId = `${inputId}-help`;
   const value = props.value;
-  // Open on the checked choice (the dialog would otherwise focus Back).
+  const presentation = props.presentation ?? "menu";
+  // Open on the checked choice (a dialog would otherwise focus Back).
+  useFocusCheckedRow(bodyRef, presentation);
   useEffect(() => {
     const body = bodyRef.current;
-    if (!body || body.contains(document.activeElement)) return;
+    if (presentation !== "dialog" || !body || body.contains(document.activeElement)) return;
     body
       .querySelector<HTMLElement>('[role="radio"][aria-checked="true"]:not(:disabled)')
       ?.focus({ preventScroll: true });
-  }, []);
+  }, [presentation]);
   useEffect(() => {
     if (focusInput.current && inputRef.current) {
       focusInput.current = false;
@@ -579,7 +581,7 @@ export function UsageLimitMenuBody(props: {
         data-usage-limit-menu
         className="min-h-0 overflow-y-auto overscroll-contain pb-1"
       >
-        <RadioGroup presentation="dialog" label={labels.title} value={value.kind}>
+        <RadioGroup presentation={presentation} label={labels.title} value={value.kind}>
           <RadioRow
             value="none"
             disabled={props.disabled}
@@ -626,6 +628,9 @@ export function UsageLimitMenuBody(props: {
                 aria-describedby={error ? `${errorId} ${helpId}` : helpId}
                 onChange={(event) => props.onChange({ kind: "limit", text: event.target.value })}
                 onKeyDown={(event) => {
+                  // Typing stays in the field: the menu around it would
+                  // otherwise jump to the row whose name starts with the key.
+                  if (event.key !== "Escape" && event.key !== "Tab") event.stopPropagation();
                   // The value applies as typed; Enter must not submit anything.
                   if (event.key === "Enter" && !event.nativeEvent.isComposing) {
                     event.preventDefault();

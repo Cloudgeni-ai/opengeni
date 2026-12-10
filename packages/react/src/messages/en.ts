@@ -4738,6 +4738,8 @@ export const englishMessages = {
     "The voice listens and replies in this language.",
   "realtime.realtimeControl.voiceModel": "Voice model",
   "realtime.realtimeControl.voiceModelLabel": "Voice model: {label}",
+  "realtime.realtimeControl.voiceSettingsHint": "Right-click for voice settings",
+  "realtime.realtimeControl.otherVoices": "Other voices",
   "realtime.realtimeControl.voiceModelUnavailable": "Voice model unavailable",
   "realtime.realtimeControl.voiceReady": "Voice ready",
   "realtime.realtimeControl.voiceSettings": "Voice settings",

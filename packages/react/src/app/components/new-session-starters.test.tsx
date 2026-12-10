@@ -71,33 +71,33 @@ test("six always-visible suggestions emit only editable prompt text on explicit 
   }
 });
 
-test("route keeps suggestions below recent sessions and uses the ordinary draft/send boundary", () => {
+test("route keeps a host's suggestions above the composer and uses the ordinary draft/send boundary", () => {
   const route = readFileSync(new URL("../routes/sessions-index.tsx", import.meta.url), "utf8");
-  expect(route.indexOf("<NewSessionStarters")).toBeGreaterThan(route.indexOf("<RecentSessions"));
-  expect(route).toContain('data-workspace-scroll-owner="self-managed"');
-  expect(route).toContain("[&_textarea]:min-h-[calc(2lh+1rem)]");
-  expect(route).toContain('querySelector("textarea")?.focus({ preventScroll: true })');
+  // Recent chats sit above the composer; a host's own suggestions go with the
+  // notices, right above the message.
+  expect(route).toContain("<NewChatLayout");
+  expect(route).toContain("<RecentSessions");
+  expect(route).toContain("<NewSessionStarters");
+  expect(route).toContain(".focus({ preventScroll: true })");
   expect(route).toContain("setMessage(prompt)");
   expect(route).toContain("value: message");
   expect(route).toContain("setValue: setMessage");
-  // Visibility and where it runs are setup chips above the message, not "+"
-  // drill-ins or controls under the composer.
+  // Who can see it is an icon in the quiet row above the message; where it
+  // runs is a "+" drill-in.
   expect(route).toContain("<VisibilityMenuBody");
+  expect(route).toContain("<ComposerPrivacyButton");
   expect(route).toContain("<RunsOnMenuBody");
   expect(route).toContain("<ComputeTargetControl");
-  expect(route).toContain("runsOn={runsOnSetup}");
-  expect(route).toContain("visibility={visibilitySetup}");
-  expect(route).not.toMatch(/\n\s+runsOn: \{\n\s+summary: runsOnSummary/);
+  expect(route).toContain("runsOn={null}");
+  expect(route).toMatch(/\n\s+runsOn: \{\n\s+summary: runsOnSetup\.summary/);
 });
 
 test("without the chat list, the new-chat page shows no recent chats or project picker", () => {
   const route = readFileSync(new URL("../routes/sessions-index.tsx", import.meta.url), "utf8");
   expect(route).toContain('const chatList = useSessionUiFeature("chatList");');
-  expect(route).toContain("{chatList ? <RecentSessions workspaceId={workspaceId} /> : null}");
-  // The strip still shows Runs on and Visibility; only the project chip goes.
-  expect(route).toMatch(
-    /chatList \|\| agentChip \|\| runsOnSetup \|\| visibilitySetup \? \(\s*<SessionSetupStrip/,
-  );
+  expect(route).toContain("chats={chatList ? <RecentSessions workspaceId={workspaceId} /> : null}");
+  // The row still shows who can see the chat; only the project chip goes.
+  expect(route).toMatch(/chatList \|\| agentChip \|\| visibilitySetup \? \(\s*<SessionSetupStrip/);
   expect(route).toMatch(/project=\{\s*chatList\s*\?/);
 });
 

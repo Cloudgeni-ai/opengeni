@@ -123,7 +123,7 @@ test("an existing chat's Chat settings opens its Agent tab instead of a second e
   const panels: string[] = [];
   const openStates: boolean[] = [];
   await render({
-    ...panelProps("root", false),
+    ...panelProps("more", false),
     setPanel: (panel) => panels.push(panel),
     setOpen: (open) => openStates.push(open),
     chatSettings: {
@@ -148,7 +148,7 @@ test("an existing chat's Chat settings opens its Agent tab instead of a second e
 test("a new chat's Chat settings still drills into its draft Agent learning", async () => {
   const panels: string[] = [];
   await render({
-    ...panelProps("root", false),
+    ...panelProps("more", false),
     setPanel: (panel) => panels.push(panel),
     draftChatSettings: {
       workspaceId: "workspace-1",

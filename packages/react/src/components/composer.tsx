@@ -253,7 +253,32 @@ function measureComposerContentHeight(textarea: HTMLTextAreaElement): number {
 }
 
 /**
- * Autosize a composer textarea up to `maxPx`. Never writes intermediate
+ * How many lines the message box grows to before it scrolls, unless the
+ * `--og-composer-max-lines` token says otherwise: 9 on wider screens, 5 on a
+ * phone, where the keyboard leaves little room.
+ */
+export const COMPOSER_MAX_LINES = 9;
+export const COMPOSER_PHONE_MAX_LINES = 5;
+
+function defaultComposerMaxLines(): number {
+  return typeof window !== "undefined" && window.matchMedia?.("(max-width: 639px)").matches
+    ? COMPOSER_PHONE_MAX_LINES
+    : COMPOSER_MAX_LINES;
+}
+
+/** The message box's height at its line cap, from its own line height and padding. */
+export function composerTextareaMaxHeight(textarea: HTMLTextAreaElement): number {
+  const style = getComputedStyle(textarea);
+  const lineHeight = Number.parseFloat(style.lineHeight);
+  const line = Number.isFinite(lineHeight) ? lineHeight : 24;
+  const padding =
+    (Number.parseFloat(style.paddingTop) || 0) + (Number.parseFloat(style.paddingBottom) || 0);
+  const lines = Number.parseFloat(style.getPropertyValue("--og-composer-max-lines"));
+  return Math.round(line * (lines > 0 ? lines : defaultComposerMaxLines()) + padding);
+}
+
+/**
+ * Autosize a composer textarea up to `maxPx` (five lines by default). Never writes intermediate
  * `height: auto` / `0` on the live element — only the final pixel height.
  *
  * `measure` is injectable for unit tests; production always uses the off-DOM
@@ -261,7 +286,7 @@ function measureComposerContentHeight(textarea: HTMLTextAreaElement): number {
  */
 export function applyComposerTextareaHeight(
   textarea: HTMLTextAreaElement,
-  maxPx: number = 220,
+  maxPx: number = composerTextareaMaxHeight(textarea),
   measure: (el: HTMLTextAreaElement) => number = measureComposerContentHeight,
 ): void {
   const before = textarea.offsetHeight;
@@ -536,7 +561,7 @@ export function useChatComposerController({
       if (!textarea) {
         return;
       }
-      applyComposerTextareaHeight(textarea, 220);
+      applyComposerTextareaHeight(textarea);
     });
   }, []);
   useEffect(() => resizeInput(), [resizeInput, visibleValue]);
@@ -1131,13 +1156,21 @@ export const Surface = forwardRef<HTMLDivElement, ComposerSurfaceProps>(function
   return (
     <div
       data-og-composer-surface=""
+      // Nothing to send and nothing running: a voice control styled
+      // `primary="when-empty"` becomes the one filled button.
+      data-og-composer-empty={
+        controller.submitBlocker === "empty" && !controller.working && !controller.running
+          ? ""
+          : undefined
+      }
       {...props}
       ref={ref}
       onDragOver={controller.attachments ? controller.handleDragOver : undefined}
       onDragLeave={controller.attachments ? controller.handleDragLeave : undefined}
       onDrop={controller.attachments ? controller.handleDrop : undefined}
       className={cn(
-        "relative rounded-og-lg border border-og-border/90 bg-og-surface-1 shadow-og-sm",
+        // Round like a pill, yet roomy enough for five lines of text.
+        "relative rounded-og-composer border border-og-border/90 bg-og-surface-1 shadow-og-sm",
         "transition-[border-color,box-shadow] duration-200 ease-og-out",
         "focus-within:border-og-accent/50 focus-within:shadow-og-glow",
         controller.dragging && "border-dashed border-og-accent",
@@ -1149,7 +1182,7 @@ export const Surface = forwardRef<HTMLDivElement, ComposerSurfaceProps>(function
           aria-hidden
           className={cn(
             "pointer-events-none absolute inset-0 z-10 flex items-center justify-center",
-            "rounded-og-lg bg-og-surface-1/85 text-og-menu font-medium text-og-accent backdrop-blur-[1px]",
+            "rounded-og-composer bg-og-surface-1/85 text-og-menu font-medium text-og-accent backdrop-blur-[1px]",
           )}
         >
           <span className="inline-flex items-center gap-2">
@@ -1390,7 +1423,7 @@ export const Input = forwardRef<HTMLTextAreaElement, ComposerInputProps>(functio
       if (frame !== null) return;
       frame = window.requestAnimationFrame(() => {
         frame = null;
-        applyComposerTextareaHeight(textarea, 220);
+        applyComposerTextareaHeight(textarea);
       });
     });
     observer.observe(textarea);
@@ -1425,7 +1458,7 @@ export const Input = forwardRef<HTMLTextAreaElement, ComposerInputProps>(functio
         paletteOpen ? `${controller.listboxId}-option-${controller.palette.highlight}` : undefined
       }
       className={cn(
-        "og-composer-input block w-full resize-none bg-transparent px-3.5 pt-3 pb-1 text-og-composer md:px-4 md:text-og-composer-wide pointer-coarse:min-h-11",
+        "og-composer-input block w-full resize-none bg-transparent px-4 pt-3.5 pb-1 text-og-composer md:px-5 md:text-og-composer-wide pointer-coarse:min-h-11",
         "text-og-fg placeholder:text-og-fg-subtle focus:outline-hidden focus-visible:outline-hidden",
         "disabled:cursor-not-allowed disabled:opacity-60",
         className,
@@ -1570,7 +1603,7 @@ export const AttachButton = forwardRef<HTMLButtonElement, ComposerAttachButtonPr
             onClick={() => controller.fileInputRef.current?.click()}
             aria-label={ariaLabel ?? tip}
             className={cn(
-              "inline-flex size-8 items-center justify-center rounded-og-md",
+              "inline-flex size-8 items-center justify-center rounded-full",
               "text-og-fg-muted transition-colors duration-150 hover:bg-og-surface-2 hover:text-og-fg",
               "disabled:cursor-not-allowed disabled:opacity-50 pointer-coarse:size-11",
               className,
@@ -1696,7 +1729,7 @@ export const PauseButton = forwardRef<HTMLButtonElement, ComposerPauseButtonProp
           aria-label={ariaLabel ?? controller.messages.pauseAriaLabel}
           className={cn(
             PAUSE_BOX_CLASS,
-            "rounded-og-md border border-og-border",
+            "rounded-full border border-og-border",
             "bg-og-surface-2 text-og-fg-muted transition-colors duration-150",
             "hover:border-og-status-waiting/50 hover:text-og-status-waiting",
             "disabled:opacity-50",
@@ -1722,9 +1755,23 @@ export type ComposerStopButtonProps = Omit<
 >;
 
 /**
- * Stop the running response. Rendered only under `runControl="stop"` while a
- * response runs; stopping pauses this conversation and the next message
- * continues it.
+ * Whether Stop is offered right now: under `runControl="stop"` while a
+ * response runs and this conversation is not paused.
+ */
+function stopOffered(controller: ChatComposerController): boolean {
+  return (
+    controller.runControl === "stop" &&
+    controller.running &&
+    controller.hasControl &&
+    controller.effectiveControl?.state !== "paused"
+  );
+}
+
+/**
+ * Stop the running response, in Send's place: Send renders it while a
+ * response runs and there is nothing to send, so the composer keeps one round
+ * primary button. Typing turns it back into Send (Escape still stops).
+ * Rendered only under `runControl="stop"` while a response runs.
  */
 export const StopButton = forwardRef<HTMLButtonElement, ComposerStopButtonProps>(
   function ComposerStopButton(
@@ -1733,13 +1780,7 @@ export const StopButton = forwardRef<HTMLButtonElement, ComposerStopButtonProps>
   ) {
     const t = useOpenGeniText();
     const controller = useComposerController();
-    if (
-      controller.runControl !== "stop" ||
-      !controller.running ||
-      !controller.hasControl ||
-      controller.effectiveControl?.state === "paused"
-    )
-      return null;
+    if (!stopOffered(controller)) return null;
     const busy = controller.pausing;
     const label = ariaLabel ?? controller.messages.stopAriaLabel ?? t("composer.stop");
     const tip = title ?? controller.messages.stopTitle ?? label;
@@ -1755,9 +1796,10 @@ export const StopButton = forwardRef<HTMLButtonElement, ComposerStopButtonProps>
           disabled={busy}
           aria-label={label}
           className={cn(
-            "inline-flex size-8 items-center justify-center rounded-og-md border border-og-border pointer-coarse:size-11",
-            "bg-og-surface-1 text-og-fg transition-colors duration-150",
-            "hover:bg-og-surface-2 disabled:opacity-50",
+            // A round stop control, filled like Send: the one primary action while it runs.
+            "inline-flex size-8 items-center justify-center rounded-full border border-og-primary-border pointer-coarse:size-11",
+            "bg-og-primary text-og-primary-fg transition-colors duration-150",
+            "hover:bg-og-primary-hover disabled:opacity-50",
             className,
           )}
         >
@@ -1776,9 +1818,16 @@ export const StopButton = forwardRef<HTMLButtonElement, ComposerStopButtonProps>
 export type ComposerSendButtonProps = Omit<
   ButtonHTMLAttributes<HTMLButtonElement>,
   OwnedButtonProps
->;
+> & {
+  /**
+   * Shown in Send's place while there is nothing to send and nothing runs (for
+   * example voice). `null`: Send just hides then, for a host whose voice
+   * control already sits beside it.
+   */
+  idleAction?: ReactNode | undefined;
+};
 
-export type ComposerAlternateSendButtonProps = ComposerSendButtonProps;
+export type ComposerAlternateSendButtonProps = Omit<ComposerSendButtonProps, "idleAction">;
 
 /**
  * The other way to send while the agent works, beside Send: Steer when Send
@@ -1834,7 +1883,7 @@ export const AlternateSendButton = forwardRef<HTMLButtonElement, ComposerAlterna
           aria-label={ariaLabel ?? label}
           aria-keyshortcuts="Meta+Enter Control+Enter"
           className={cn(
-            "inline-flex h-8 shrink-0 items-center justify-center gap-1.5 rounded-og-md px-2.5 pointer-coarse:h-11 pointer-coarse:px-3.5",
+            "inline-flex h-8 shrink-0 items-center justify-center gap-1.5 rounded-full px-3 pointer-coarse:h-11 pointer-coarse:px-4",
             "border border-og-border bg-og-surface-1 text-og-control font-medium text-og-fg",
             "transition-[background-color,transform,opacity] duration-150 ease-og-spring",
             "hover:bg-og-surface-2 active:scale-95",
@@ -1859,10 +1908,29 @@ export const AlternateSendButton = forwardRef<HTMLButtonElement, ComposerAlterna
 
 export const SendButton = forwardRef<HTMLButtonElement, ComposerSendButtonProps>(
   function ComposerSendButton(
-    { className, "aria-label": ariaLabel, title, children, ...props },
+    { className, "aria-label": ariaLabel, title, children, idleAction, ...props },
     ref,
   ) {
     const controller = useComposerController();
+    // While it runs with nothing to send, the one round button is Stop, in
+    // Send's place and size. Typing brings Send back (it queues or steers as
+    // usual); Escape still stops, and clearing the text brings Stop back.
+    if (controller.submitBlocker === "empty" && stopOffered(controller)) {
+      return <StopButton className={className} />;
+    }
+    // With nothing to send and nothing running, the host's idle action (voice)
+    // takes Send's place: one round primary button, as in a pill composer.
+    if (
+      idleAction !== undefined &&
+      controller.submitBlocker === "empty" &&
+      !controller.working &&
+      !controller.running
+    ) {
+      return <>{idleAction}</>;
+    }
+    // The same single-button mode while it runs: Stop (or Pause) is the one
+    // primary button until there is something to send.
+    if (idleAction !== undefined && controller.submitBlocker === "empty") return null;
     const tip =
       title ??
       (controller.submitBlocker === "annotations"
@@ -1898,7 +1966,7 @@ export const SendButton = forwardRef<HTMLButtonElement, ComposerSendButtonProps>
               : controller.messages.sendMessageAriaLabel)
           }
           className={cn(
-            "inline-flex size-8 items-center justify-center rounded-og-md pointer-coarse:size-11",
+            "inline-flex size-8 items-center justify-center rounded-full pointer-coarse:size-11",
             "border border-og-primary-border bg-og-primary text-og-primary-fg",
             "transition-[background-color,transform,opacity] duration-150 ease-og-spring",
             "hover:bg-og-primary-hover active:scale-95",
