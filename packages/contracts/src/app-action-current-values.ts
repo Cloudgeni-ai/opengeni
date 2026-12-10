@@ -476,7 +476,8 @@ const pausedTurnsOn = (record: Record<string, unknown>, sent: Record<string, unk
     : undefined;
 /** The optional fields of each cloud identity, cleared when a PUT leaves them out. */
 const CLOUD_IDENTITY_OPTIONAL: Readonly<Record<string, Readonly<Record<string, string>>>> = {
-  aws: { region: "region", durationSeconds: "durationSeconds" },
+  // An omitted durationSeconds keeps the saved lifetime here (unlike /aws-role).
+  aws: { region: "region" },
   azure: { subscriptionId: "subscriptionId" },
   gcp: { serviceAccountEmail: "serviceAccountEmail", projectId: "projectId" },
 };
@@ -492,7 +493,8 @@ const READ_OVERRIDES: Readonly<Record<string, AppActionReadOverride>> = {
     return {
       action: "getWorkspaceCloudIdentities",
       read: fields
-        ? { at: cloud, fields, replacesAll: true, derive: pausedTurnsOn }
+        ? // An omitted `enabled` keeps a paused identity paused here.
+          { at: cloud, fields, replacesAll: true }
         : { at: cloud },
     };
   },

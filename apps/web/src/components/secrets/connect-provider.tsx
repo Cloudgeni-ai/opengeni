@@ -188,19 +188,19 @@ const CLOUD_STORES: Partial<
 > = {
   awssecretsmanager: {
     label: "Regions",
-    hint: "Each region becomes a vault. First give the workspace an AWS identity with the cloud identities API (Cloud identities in the docs).",
+    hint: "Each region becomes a vault. First set up the workspace's AWS identity in Settings > Cloud identities.",
     placeholder: "eu-north-1, us-east-1",
     error: "Enter region names, like eu-north-1.",
   },
   azurekeyvault: {
     label: "Key vaults",
-    hint: "Their names, as in https://<name>.vault.azure.net. First give the workspace an Azure identity with the cloud identities API.",
+    hint: "Their names, as in https://<name>.vault.azure.net. First set up the workspace's Azure identity in Settings > Cloud identities.",
     placeholder: "contoso-prod, contoso-shared",
     error: "Enter key vault names, like contoso-prod.",
   },
   gcpsecretmanager: {
     label: "Projects",
-    hint: "Each project becomes a vault. First give the workspace a GCP identity with the cloud identities API.",
+    hint: "Each project becomes a vault. First set up the workspace's Google Cloud identity in Settings > Cloud identities.",
     placeholder: "my-project",
     error: "Enter project IDs, like my-project.",
   },

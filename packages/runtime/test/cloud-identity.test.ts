@@ -3,6 +3,7 @@ import { assumeAwsRole, signAwsRequest } from "../src/aws-sts";
 import {
   AZURE_KEY_VAULT_SCOPE,
   azureFederatedAccessToken,
+  azureSubscriptionReadable,
   CloudIdentityExchangeError,
   gcpFederatedAccessToken,
   gcpWorkloadIdentityAudience,
@@ -40,6 +41,40 @@ async function refusal(promise: Promise<unknown>): Promise<CloudIdentityExchange
   }
   throw new Error("expected a refusal");
 }
+
+describe("azureSubscriptionReadable", () => {
+  const subscriptionId = "22222222-2222-4222-8222-222222222222";
+
+  test("reads the subscription with the access token", async () => {
+    const { calls, fetch } = endpoint({ status: 200, body: { subscriptionId } });
+    await azureSubscriptionReadable({ accessToken: "arm-token", subscriptionId }, { fetch });
+    expect(calls[0]!.url).toBe(
+      `https://management.azure.com/subscriptions/${subscriptionId}?api-version=2022-12-01`,
+    );
+    expect(calls[0]!.headers.authorization).toBe("Bearer arm-token");
+  });
+
+  test("a subscription the identity can't read is refused at the subscription step", async () => {
+    const { fetch } = endpoint({
+      status: 404,
+      body: {
+        error: {
+          code: "SubscriptionNotFound",
+          message: `The subscription '${subscriptionId}' could not be found.`,
+        },
+      },
+    });
+    const error = await refusal(
+      azureSubscriptionReadable({ accessToken: "arm-token", subscriptionId }, { fetch }),
+    );
+    expect(error.details).toMatchObject({
+      status: 404,
+      step: "subscription",
+      code: "SubscriptionNotFound",
+    });
+    expect(error.details.detail).toContain("could not be found");
+  });
+});
 
 describe("azureFederatedAccessToken", () => {
   test("sends the Opengeni token as the client assertion for the scope", async () => {

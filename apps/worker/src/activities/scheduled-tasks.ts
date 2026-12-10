@@ -127,7 +127,7 @@ import {
   materializeScheduledTaskReusableSessionFromRun,
   listInstalledApiIntegrationServerIdsForDelegations,
   isWorkspaceAgentActivityPaused,
-  scheduledTaskPreviousRunSessionBusy,
+  scheduledTaskPreviousRunOverlap,
   markScheduledTaskRunFailedIfQueued,
   markScheduledTaskRunSkippedIfQueued,
   recordUsageEvent,
@@ -1902,27 +1902,31 @@ export function createScheduledTaskActivities(services: () => Promise<ControlAct
               };
             }
             // `skip` on a new chat per run: an occurrence that finds the
-            // previous run's chat still working is skipped, like a busy chat.
-            if (
+            // previous run's chat still working is skipped, like a busy chat;
+            // one paused with its run unfinished says so, since only a person
+            // ends that.
+            const overlap =
               !run.sessionId &&
               task.runMode === "new_session_per_run" &&
-              task.overlapPolicy === "skip" &&
-              (await scheduledTaskPreviousRunSessionBusy(dispatchDb, {
-                workspaceId: task.workspaceId,
-                taskId: task.id,
-                runId: run.id,
-              }))
-            ) {
+              task.overlapPolicy === "skip"
+                ? await scheduledTaskPreviousRunOverlap(dispatchDb, {
+                    workspaceId: task.workspaceId,
+                    taskId: task.id,
+                    runId: run.id,
+                  })
+                : null;
+            if (overlap) {
+              const error = scheduledOverlapSkipError(overlap);
               await markScheduledTaskRunSkippedIfQueued(dispatchDb, {
                 workspaceId: task.workspaceId,
                 runId: run.id,
                 sessionId: null,
-                error: "scheduled_session_not_idle",
+                error,
               });
               return {
                 kind: "blocked" as const,
                 result: { action: "blocked" as const, reason: "scheduled_run_terminal" as const },
-                run: { ...run, status: "skipped" as const, error: "scheduled_session_not_idle" },
+                run: { ...run, status: "skipped" as const, error },
               };
             }
             // RIG BINDING (M3): resolve the task's rig to its CURRENTLY-ACTIVE
@@ -2985,6 +2989,13 @@ function scheduledRunTerminalResult(
   return { action: "blocked", reason: "scheduled_run_terminal" };
 }
 
+/** The recorded skip of a `skip` occurrence whose previous run's chat still holds it. */
+function scheduledOverlapSkipError(
+  overlap: "busy" | "paused",
+): "scheduled_session_not_idle" | "scheduled_previous_run_paused" {
+  return overlap === "paused" ? "scheduled_previous_run_paused" : "scheduled_session_not_idle";
+}
+
 function scheduledSessionRejectionError(
   rejectionReason:
     | "session_cancelled"
@@ -3335,24 +3346,24 @@ async function recoverBoundScheduledTaskDispatch(input: {
       : [],
   );
   let session: Awaited<ReturnType<typeof createSession>>;
+  const overlap =
+    !input.run.sessionId && task.runMode === "new_session_per_run" && task.overlapPolicy === "skip"
+      ? await scheduledTaskPreviousRunOverlap(input.db, {
+          workspaceId: task.workspaceId,
+          taskId: task.id,
+          runId: input.run.id,
+        })
+      : null;
   if (input.run.sessionId) {
     session = await requireSession(input.db, task.workspaceId, input.run.sessionId);
     // Preserve the reusable chat's Slack routing.
     if (!generatedSession) assertReusableSessionBindingMatches(session, task);
-  } else if (
-    task.runMode === "new_session_per_run" &&
-    task.overlapPolicy === "skip" &&
-    (await scheduledTaskPreviousRunSessionBusy(input.db, {
-      workspaceId: task.workspaceId,
-      taskId: task.id,
-      runId: input.run.id,
-    }))
-  ) {
+  } else if (overlap) {
     await markScheduledTaskRunSkippedIfQueued(input.db, {
       workspaceId: task.workspaceId,
       runId: input.run.id,
       sessionId: null,
-      error: "scheduled_session_not_idle",
+      error: scheduledOverlapSkipError(overlap),
     });
     return { action: "blocked", reason: "scheduled_run_terminal" };
   } else if (generatedSession) {

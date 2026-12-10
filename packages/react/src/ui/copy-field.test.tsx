@@ -78,6 +78,11 @@ describe("CopyField", () => {
       ),
     );
     const input = container.querySelector("input")!;
+    // One quiet icon, no visible word; the accessible name says what it copies.
+    expect(container.querySelector("button")!.textContent).toBe("");
+    expect(container.querySelector("button")!.getAttribute("aria-label")).toBe(
+      "Copy organization ID",
+    );
     await act(async () => {
       container.querySelector("button")!.click();
       await flush();

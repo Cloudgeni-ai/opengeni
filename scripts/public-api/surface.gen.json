@@ -4202,7 +4202,9 @@
       "sdk": [
         "deleteWorkspaceCloudIdentity"
       ],
-      "request": [],
+      "request": [
+        "DeleteWorkspaceCloudIdentityRequest"
+      ],
       "response": []
     },
     {
@@ -19777,6 +19779,7 @@
         "$.sandbox|2": "object",
         "$.sandbox|2.groupId": "string!",
         "$.sandboxBackend": "ref(SandboxBackend)?",
+        "$.sandboxSize": "ref(SandboxSize)?",
         "$.scopeSubjectId": "unknown?",
         "$.skills": "array?",
         "$.skills[]": "ref(SessionSkill)",
@@ -19898,6 +19901,7 @@
         "$.sandboxBackend": "ref(SandboxBackend)!",
         "$.sandboxGroupId": "string!",
         "$.sandboxOs": "ref(SandboxOs)!",
+        "$.sandboxSize": "ref(SandboxSize)?",
         "$.scheduledRuns": "object?",
         "$.scheduledRuns.count": "integer!",
         "$.scheduledRuns.truncated": "const?=[\"true\"]",
@@ -20205,6 +20209,15 @@
         "$.clientEventId": "string!",
         "$.expectedTurnVersion": "integer!",
         "$.reason": "string?"
+      }
+    },
+    "DeleteWorkspaceCloudIdentityRequest": {
+      "io": [
+        "input"
+      ],
+      "shape": {
+        "$": "object",
+        "$.expectedUpdatedAt": "string?"
       }
     },
     "DeleteWorkspaceGatewayCustomModelRequest": {
@@ -29344,6 +29357,7 @@
         "$": "object",
         "$.durationSeconds": "integer? null",
         "$.enabled": "boolean?",
+        "$.expectedUpdatedAt": "string? null",
         "$.federation": "enum?=[\"\\\"external_id\\\"\",\"\\\"web_identity\\\"\"]",
         "$.region": "string? null",
         "$.roleArn": "string!"
@@ -29357,6 +29371,7 @@
         "$": "object",
         "$.clientId": "string!",
         "$.enabled": "boolean?",
+        "$.expectedUpdatedAt": "string? null",
         "$.subscriptionId": "string? null",
         "$.tenantId": "string!"
       }
@@ -29368,6 +29383,7 @@
       "shape": {
         "$": "object",
         "$.enabled": "boolean?",
+        "$.expectedUpdatedAt": "string? null",
         "$.projectId": "string? null",
         "$.serviceAccountEmail": "string? null",
         "$.workloadIdentityProvider": "string!"
@@ -31054,6 +31070,15 @@
         "$.workspaceGeneration": "integer!"
       }
     },
+    "SandboxSize": {
+      "io": [
+        "input",
+        "output"
+      ],
+      "shape": {
+        "$": "enum=[\"\\\"large\\\"\",\"\\\"standard\\\"\"]"
+      }
+    },
     "SaveAtlassianSourcesRequest": {
       "io": [
         "input"
@@ -31913,6 +31938,7 @@
         "$.sandboxBackend": "ref(SandboxBackend)!",
         "$.sandboxGroupId": "string!",
         "$.sandboxOs": "ref(SandboxOs)!",
+        "$.sandboxSize": "ref(SandboxSize)?",
         "$.scheduledRuns": "object?",
         "$.scheduledRuns.count": "integer!",
         "$.scheduledRuns.truncated": "const?=[\"true\"]",
@@ -32973,6 +32999,7 @@
         "$.limit": "integer?",
         "$.order": "enum?=[\"\\\"newest\\\"\",\"\\\"oldest\\\"\"]",
         "$.query": "string!",
+        "$.recentSessions": "integer?",
         "$.sessionId": "string?"
       }
     },
@@ -38344,6 +38371,7 @@
       ],
       "shape": {
         "$": "object",
+        "$.brief": "string? null",
         "$.message": "string! null",
         "$.ok": "boolean!"
       }
@@ -39331,6 +39359,7 @@
         "$.generatedAt": "string!",
         "$.goalsActive": "integer!",
         "$.goalsCompleted": "integer!",
+        "$.largeSandboxOffered": "boolean?",
         "$.liveWarm": "array!",
         "$.liveWarm[]": "ref(InsightsLiveWarmLease)",
         "$.machinesOnline": "integer!",
@@ -44238,6 +44267,7 @@
       "deleteOrganizationWebhook": "value",
       "deleteWorkspaceAwsRole": "value",
       "deleteWorkspaceCloudIdentity": "value",
+      "DeleteWorkspaceCloudIdentityRequest": "type",
       "getOrganizationCredentialProvider": "value",
       "GetOrganizationCredentialProviderResponse": "type",
       "getOrganizationWebhook": "value",
@@ -44306,6 +44336,7 @@
       "verifyWebhookEvent": "value",
       "verifyWorkspaceCloudIdentity": "value",
       "VerifyWorkspaceCloudIdentityResponse": "type",
+      "WORKSPACE_CLOUD_IDENTITY_CHANGED_CODE": "value",
       "WORKSPACE_WEBHOOK_EVENT_TYPES": "value",
       "WorkspaceAwsRole": "type",
       "WorkspaceCloud": "type",

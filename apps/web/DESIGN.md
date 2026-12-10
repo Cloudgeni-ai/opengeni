@@ -726,11 +726,11 @@ way.
   `src/lib/simplified-interface-landing.ts` removes the parameter. Someone arriving with the flag
   and no appearance of their own starts in the light look. The account menu always shows a
   "Simplified interface" switch, so anyone can turn it on or off in this browser.
-  Onboarding's first question sets it too: **Not an engineer** turns it on,
-  **Software engineer** turns it off only if it was on, then ends on Get started's
+  Onboarding's first question sets it too: **For everything else** turns it on,
+  **For engineering** turns it off only if it was on, then ends on Get started's
   guided setups (`docs/agents.md`). Like the landing URL it sets this browser only; another
-  device starts in the full console until the switch is used there. Adding agents to your own
-  product is a small link under the two cards, not a third card, left out for people who
+  device starts in the full console until the switch is used there. **Opengeni inside your
+  product** is a small link under the two cards, not a third card, left out for people who
   arrived in the simplified interface.
 - **Reading it.** `useSimplifiedInterface()` from `@opengeni/react/app/lib/simplified-interface`
   gives `simplified` and `productName`. `<html data-og-simplified-interface>` is the hook for

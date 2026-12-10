@@ -137,6 +137,7 @@ beforeAll(async () => {
   // migrations introduce (each adds them idempotently) so seeding works on
   // the pre-1899 schema.
   await owned.admin`alter table sessions add column if not exists scheduled_task_id text`;
+  await owned.admin`alter table sessions add column if not exists sandbox_size text`;
   await owned.admin`alter table session_event_cursors add column if not exists scheduled_task_id text`;
   await owned.admin`alter table session_history_items add column if not exists tool_call_id text`;
   // Today's claim drops schedule fires from before the session-work cutover,

@@ -5,10 +5,9 @@ import { SiteDataError } from "@opengeni/db";
 import * as z4 from "zod/v4";
 import {
   AppServerError,
-  appServerRun,
+  appServerRunAnswer,
   appServerRuns,
   appServerStatus,
-  testAppServer,
 } from "../app-server/service";
 import {
   SITE_AGENT_MANAGEMENT_MESSAGE,
@@ -20,9 +19,6 @@ type JsonResult = (value: unknown) => {
 };
 
 const AppIdInput = z4.string().uuid().describe("The app (published Site) id.");
-
-/** The most response body `app_server_run` hands the agent; the page gets all of it. */
-const RUN_BODY_PREVIEW_CHARS = 16_000;
 
 /**
  * App server code tools (docs/app-server-code.md): read an app's server code
@@ -122,26 +118,13 @@ export function registerAppServerTools(
         method?: string | undefined;
         headers?: Record<string, string> | undefined;
         body?: string | undefined;
-      }) => {
-        const response = await testAppServer(deps, grant, args.siteId, {
+      }) =>
+        await appServerRunAnswer(deps, grant, args.siteId, {
           path: args.path,
           method: args.method ?? "GET",
           ...(args.headers ? { headers: args.headers } : {}),
           ...(args.body === undefined ? {} : { body: args.body }),
-        });
-        const run = await appServerRun(deps, grant, args.siteId, response.runId);
-        const cut = response.body.length > RUN_BODY_PREVIEW_CHARS;
-        return {
-          response: {
-            ...response,
-            body: cut ? response.body.slice(0, RUN_BODY_PREVIEW_CHARS) : response.body,
-            ...(cut ? { bodyTruncated: true, bodyLength: response.body.length } : {}),
-          },
-          logs: run?.logs ?? "",
-          error: run?.error ?? null,
-          durationMs: run?.durationMs ?? null,
-        };
-      },
+        }),
     ),
   );
 }
