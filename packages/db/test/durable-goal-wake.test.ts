@@ -2908,7 +2908,33 @@ describe("session-level wait_for_input", () => {
     expect(answer.claimed.turn.id).toBe(question.turn.id);
     expect(answer.claimed.turn.source).toBe(source);
     await settleClaimedIdle(ctx, answer.claimed, answer.attemptId);
-    return waiting;
+    return { ...waiting, answerTurnId: answer.claimed.turn.id };
+  }
+
+  // What the deadline wake tells an agent that already answered a person.
+  const ANSWERED_TIMEOUT_SUMMARY =
+    /^The wait_for_input deadline passed\. A person wrote at \d{4}-\d\d-\d\d \d\d:\d\d:\d\d UTC, and you already answered in a turn that finished at \d{4}-\d\d-\d\d \d\d:\d\d:\d\d UTC; do not repeat that answer\. Recheck only what you were waiting for: Waiting for the child count$/;
+
+  async function expectAnsweredTimeoutInput(ctx: GoalFixture, answerTurnId: string) {
+    const updates = await listOutstandingSessionSystemUpdates(
+      client.db,
+      ctx.grant.workspaceId!,
+      ctx.session.id,
+    );
+    expect(updates.map((update) => update.kind)).toEqual(["session_wait_timeout"]);
+    expect(updates[0]!.summary).toMatch(ANSWERED_TIMEOUT_SUMMARY);
+    const [turn] = await shared.admin<Array<{ created_at: Date; finished_at: Date }>>`
+      select created_at, finished_at from session_turns where id = ${answerTurnId}`;
+    expect(updates[0]!.payload).toMatchObject({
+      type: "session_wait_timeout",
+      waitTurnId: ctx.turn.id,
+      reason: "Waiting for the child count",
+      answeredPerson: {
+        turnId: answerTurnId,
+        messageAt: turn!.created_at.toISOString(),
+        finishedAt: turn!.finished_at.toISOString(),
+      },
+    });
   }
 
   test.each(["user", "api"] as const)(
@@ -2966,15 +2992,45 @@ describe("session-level wait_for_input", () => {
       expect((await waitFinishedEvents(ctx)).map((event) => event.payload.outcome)).toEqual([
         "timeout",
       ]);
+      // The deadline still wakes the agent once to recheck, and says that the
+      // person was already answered.
+      await expectAnsweredTimeoutInput(ctx, waiting.answerTurnId);
+    },
+  );
+
+  test.each(["user", "api"] as const)(
+    "a person's %s answer turn that ends after the deadline still gets one wake, which says the person was answered",
+    async (source) => {
+      const ctx = await runningGoalFixture();
+      await clearSessionGoal(client.db, ctx.grant.workspaceId!, ctx.session.id);
+      await submitPrompt(ctx, source, "and the result?");
+      await wait(ctx, { timeoutSeconds: 600, reason: "Waiting for the child count" });
+      await settleIdle(ctx);
+      const answer = await claimNext(ctx);
+      expect(answer.claimed.turn.source).toBe(source);
+      // The deadline passes while the answer turn runs; it ends without
+      // waiting again, as the tool contract allows.
+      await shared.admin`update sessions set input_wait_until = now() - interval '1 second'
+        where id = ${ctx.session.id}`;
+      await settleClaimedIdle(ctx, answer.claimed, answer.attemptId);
+
       expect(
-        (
-          await listOutstandingSessionSystemUpdates(
-            client.db,
-            ctx.grant.workspaceId!,
-            ctx.session.id,
-          )
-        ).map((update) => update.kind),
-      ).toEqual(["session_wait_timeout"]);
+        await peekSessionWork(client.db, ctx.grant.workspaceId!, ctx.session.id),
+      ).toMatchObject({ kind: "input-wait", disposition: "timeout", waitTurnId: ctx.turn.id });
+      const settle = (disposition: "held" | "timeout" | "superseded") =>
+        settleSessionInputWait(client.db, {
+          accountId: ctx.grant.accountId,
+          workspaceId: ctx.grant.workspaceId!,
+          sessionId: ctx.session.id,
+          waitTurnId: ctx.turn.id,
+          disposition,
+        });
+      expect((await settle("timeout")).action).toBe("timeout");
+      expect((await settle("timeout")).action).toBe("stale");
+      await expectAnsweredTimeoutInput(ctx, answer.claimed.turn.id);
+      expect(await peekSessionWork(client.db, ctx.grant.workspaceId!, ctx.session.id)).toEqual({
+        kind: "runnable",
+      });
     },
   );
 
@@ -4207,14 +4263,17 @@ describe("session-level wait_for_input", () => {
       ctx.session.id,
     );
     expect(updates).toHaveLength(1);
+    // With no person's turn since the wait began, the input is exactly what
+    // it always was.
     expect(updates[0]).toMatchObject({
       kind: "session_wait_timeout",
-      payload: {
-        type: "session_wait_timeout",
-        waitTurnId: ctx.turn.id,
-        deadlineAt: expiredDeadline,
-        reason: "waiting for CI",
-      },
+      summary: "The wait_for_input timeout elapsed without newer input.",
+    });
+    expect(updates[0]!.payload).toEqual({
+      type: "session_wait_timeout",
+      waitTurnId: ctx.turn.id,
+      deadlineAt: expiredDeadline,
+      reason: "waiting for CI",
     });
     expect((await waitColumns(ctx)).input_wait_turn_id).toBeNull();
     expect(await peekSessionWork(client.db, ctx.grant.workspaceId!, ctx.session.id)).toEqual({

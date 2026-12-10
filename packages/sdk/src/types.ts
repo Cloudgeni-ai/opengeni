@@ -8920,6 +8920,8 @@ export type SessionSystemUpdatePayload =
       waitTurnId: string;
       deadlineAt: string;
       reason: string;
+      /** Present when a person's message was answered after the wait began. */
+      answeredPerson?: { turnId: string; messageAt: string; finishedAt: string } | undefined;
       [key: string]: unknown;
     }
   | {
