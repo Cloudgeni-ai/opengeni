@@ -245,5 +245,24 @@ describe("Escape stops a running chat", () => {
       new URL("../src/components/timeline-annotation-selection.tsx", import.meta.url),
     ).text();
     expect(source).toContain("if (candidateOpenRef.current) event.preventDefault();");
+    expect(source).toContain('document.addEventListener("keydown", onDocumentKeyDown);');
+    // And a document listener that handles Escape (as the bubble's does)
+    // runs before the composer's window listener, which then leaves it alone.
+    const spy = { stops: 0, pauses: 0 };
+    mounted = await renderComponent(
+      <ChatComposer composer={composer(spy)} effectiveControl={active} />,
+    );
+    const dismissBubble = (event: KeyboardEvent) => {
+      if (event.key === "Escape") event.preventDefault();
+    };
+    document.addEventListener("keydown", dismissBubble);
+    try {
+      await escape(document.body);
+    } finally {
+      document.removeEventListener("keydown", dismissBubble);
+    }
+    expect(spy.stops).toBe(0);
+    await escape(document.body);
+    expect(spy.stops).toBe(1);
   });
 });

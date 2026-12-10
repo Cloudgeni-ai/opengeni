@@ -702,7 +702,7 @@ export type ComposerState = {
   /**
    * Stop what the session and the sessions it started are doing now. The
    * session is left idle, not paused: nothing starts again until the next
-   * message, and the person's own queued messages come back to the composer.
+   * message, and queued messages go back to the composer of whoever sent them.
    * Resolves false when the stop was not accepted. Optional so custom
    * composer states without it keep Pause.
    */

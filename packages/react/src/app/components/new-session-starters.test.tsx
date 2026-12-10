@@ -117,7 +117,9 @@ test("who can see a chat: an icon above the composer on Home, the header chip in
 test("without the chat list, the new-chat page shows no recent chats or project picker", () => {
   const route = readFileSync(new URL("../routes/sessions-index.tsx", import.meta.url), "utf8");
   expect(route).toContain('const chatList = useSessionUiFeature("chatList");');
-  expect(route).toContain("chats={chatList ? <RecentSessions workspaceId={workspaceId} /> : null}");
+  expect(route).toMatch(
+    /chats=\{\s*chatList \? \(\s*<RecentSessions workspaceId=\{workspaceId\}[^>]*\/>\s*\) : null\s*\}/,
+  );
   // The row still shows who can see the chat; only the project chip goes.
   expect(route).toMatch(/chatList \|\| agentChip \|\| visibilitySetup \? \(\s*<SessionSetupStrip/);
   expect(route).toMatch(/project=\{\s*chatList\s*\?/);
