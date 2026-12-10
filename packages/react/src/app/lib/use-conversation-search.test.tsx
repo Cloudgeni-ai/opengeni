@@ -450,6 +450,46 @@ test("the workspace picker asks for the most recent chats and falls back on an o
   }
 });
 
+test("a cancelled picker search answering late keeps the active search's page order", async () => {
+  // The old search ignores its abort and answers after a newer one fell back
+  // to the older server order: the newer one's next page keeps its order.
+  const late = deferred<ConversationSearchPage>();
+  const requests: Array<{
+    query: string;
+    order?: string | undefined;
+    cursor?: string | undefined;
+  }> = [];
+  const view = await harness(async (_workspace, request) => {
+    requests.push({ query: request.query, order: request.order, cursor: request.cursor });
+    if (request.query === "needle") return late.promise;
+    if (request.order === "newest")
+      throw new OpenGeniApiError(400, "groupBy=session only supports order=oldest");
+    return request.cursor
+      ? page({ matches: [hit("page two")] })
+      : page({
+          matches: Array.from({ length: 50 }, (_, index) => hit(String(index))),
+          hasMore: true,
+          nextCursor: "next",
+        });
+  });
+  try {
+    await flush();
+    await view.render({ query: "other" });
+    await flush(60);
+    await flush();
+    expect(view.state().page?.matches).toHaveLength(50);
+    late.resolve(page({ matches: [hit("stale")] }));
+    await flush();
+    await act(async () => view.state().next());
+    await flush();
+    expect(view.state().error).toBeNull();
+    expect(view.state().page?.matches.map((match) => match.eventId)).toEqual(["page two"]);
+    expect(requests.at(-1)).toEqual({ query: "other", order: undefined, cursor: "next" });
+  } finally {
+    await view.unmount();
+  }
+});
+
 test("client replacement resets navigation even when the old client returns later", async () => {
   const cursors: Array<string | undefined> = [];
   const read: ChatClient<OpenGeniBrowserClient>["searchSessionMessages"] = async (

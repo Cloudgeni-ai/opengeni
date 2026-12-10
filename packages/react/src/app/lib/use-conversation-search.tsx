@@ -187,7 +187,9 @@ export function useConversationSearch(input: {
           { signal: controller.signal },
         )
         .then((page) => {
-          if (!sessionId && !nextCursor)
+          // Only the active search records its order: a cancelled one that
+          // still answers must not change what the next page sends.
+          if (active && !sessionId && !nextCursor)
             pickerOrderRef.current = { identity, client, newest: pickerNewest };
           return page;
         });
