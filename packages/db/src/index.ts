@@ -52755,6 +52755,11 @@ interface AcquireLeaseAdmissionInput {
    * counted under the organization lock; otherwise, or when the count cannot
    * be read, it is admitted at the standard size. Never refuses. */
   sandboxSize?: { size: "large"; maxPerOrganization: number };
+  /** Where the large compute size is offered: how many standard boxes a
+   * large box counts as in the organization's running-box limit
+   * (SandboxComputePolicy.largeBoxFactor). Omitted, only a waking box's own
+   * recorded factor weighs, and the organization's other boxes count one each. */
+  sandboxLargeBoxFactor?: number;
 }
 
 export type AcquireLeaseResult =
@@ -54322,18 +54327,30 @@ export async function claimSandboxSizeFallbackNote(
 const ORGANIZATION_LARGE_COMPUTE_BOXES_ROUTINE =
   "opengeni_private.organization_large_compute_boxes_v1(uuid,uuid)";
 
-/** How many large compute boxes `accountId` runs, leaving out
- * `excludeLeaseId`: starting, warm or draining compute leases that are large
- * (by the size the spawner recorded once it established the box, before then
- * by the size the admission granted), except a sleeping box no turn holds
- * (migration 1574), so sleeping boxes don't hold the organization's large
- * slots. Through the organization-wide definer (migration 1982) once it is
- * granted; until then each workspace is read in its own RLS context, nested
- * in the caller's transaction (each restores the caller's scope). */
-async function countOrganizationLargeComputeBoxes(
+type OrganizationLargeComputeBoxes = {
+  /** How many large boxes run or start. */
+  boxes: number;
+  /** How many standard boxes they count as beyond one each (the sum of each
+   * box's factor less one), for the running-box limit. */
+  extraWeight: number;
+};
+
+/** The large compute boxes `accountId` runs, leaving out `excludeLeaseId`:
+ * starting, warm or draining compute leases that are large (by the size the
+ * spawner recorded once it established the box, before then by the size the
+ * admission granted), except a sleeping box no turn holds (migration 1574),
+ * so sleeping boxes don't hold the organization's large slots. Every one of
+ * them is also a running box (organization_warm_sandbox_counts_v1). A box
+ * weighs the factor its spawner recorded (the one its warm time is metered
+ * at), and `factor` while it starts. Through the organization-wide definer
+ * (migration 1982) once it is granted, which counts boxes only, so each
+ * weighs `factor`; until then each workspace is read in its own RLS context,
+ * nested in the caller's transaction (each restores the caller's scope). */
+async function organizationLargeComputeBoxes(
   tx: Database,
-  input: { accountId: string; excludeLeaseId: string },
-): Promise<number> {
+  input: { accountId: string; excludeLeaseId: string; factor: number },
+): Promise<OrganizationLargeComputeBoxes> {
+  const factor = Number.isFinite(input.factor) && input.factor > 1 ? input.factor : 1;
   // A separate statement: EXECUTE is checked when a statement starts.
   const [grant] = await rawRows<{ granted: boolean | null }>(
     tx,
@@ -54347,7 +54364,8 @@ async function countOrganizationLargeComputeBoxes(
       sql`select opengeni_private.organization_large_compute_boxes_v1(
         ${input.accountId}::uuid, ${input.excludeLeaseId}::uuid) as boxes`,
     );
-    return Number(row?.boxes ?? 0);
+    const boxes = Number(row?.boxes ?? 0);
+    return { boxes, extraWeight: boxes * (factor - 1) };
   }
   const workspaces = await withRlsContext(
     tx,
@@ -54360,15 +54378,22 @@ async function countOrganizationLargeComputeBoxes(
     undefined,
     "none",
   );
-  let total = 0;
+  const total: OrganizationLargeComputeBoxes = { boxes: 0, extraWeight: 0 };
   for (const workspace of workspaces) {
-    total += await withRlsContext(
+    const part = await withRlsContext(
       tx,
       { accountId: input.accountId, workspaceId: workspace.id },
       async (scoped) => {
-        const [row] = await rawRows<{ boxes: string | number }>(
+        const [row] = await rawRows<{ boxes: string | number; extra: string | number | null }>(
           scoped,
-          sql`select count(*) as boxes from sandbox_leases lease
+          sql`select count(*) as boxes,
+              coalesce(sum(greatest(1, case
+                when lease.resume_state -> 'opengeniWarmBilling' ? 'sizeRecorded'
+                  and jsonb_typeof(lease.resume_state #> '{opengeniWarmBilling,warmRateFactor}') = 'number'
+                then (lease.resume_state #>> '{opengeniWarmBilling,warmRateFactor}')::float8
+                else ${factor}::float8
+              end) - 1), 0) as extra
+            from sandbox_leases lease
             where lease.account_id = ${input.accountId}::uuid
               and lease.workspace_id = ${workspace.id}::uuid
               and lease.id <> ${input.excludeLeaseId}::uuid
@@ -54381,46 +54406,71 @@ async function countOrganizationLargeComputeBoxes(
                 else lease.resume_state #>> '{opengeniWarmBilling,sizeAdmitted}' = 'large'
               end`,
         );
-        return Number(row?.boxes ?? 0);
+        return { boxes: Number(row?.boxes ?? 0), extraWeight: Number(row?.extra ?? 0) };
       },
       undefined,
       "none",
     );
+    total.boxes += part.boxes;
+    total.extraWeight += part.extraWeight;
   }
   return total;
 }
 
+/** organizationLargeComputeBoxes in a savepoint, so a read that fails leaves
+ * the admission's transaction usable; null when it failed (reported). */
+async function readOrganizationLargeComputeBoxes(
+  tx: Database,
+  input: {
+    accountId: string;
+    excludeLeaseId: string;
+    factor: number;
+    onFallback: SandboxComputeStandingFallback | undefined;
+  },
+): Promise<OrganizationLargeComputeBoxes | null> {
+  try {
+    return await tx.transaction(
+      async (savepoint) =>
+        await organizationLargeComputeBoxes(savepoint as unknown as Database, input),
+    );
+  } catch (error) {
+    reportSandboxComputeStandingFallback(input.onFallback, error, "organization");
+    return null;
+  }
+}
+
 /** Whether a new compute box asked for at the large size is admitted large:
  * only while the organization keeps fewer large boxes than its cap
- * (countOrganizationLargeComputeBoxes). The count is taken under the
+ * (organizationLargeComputeBoxes). The count is taken under the
  * organization lock every running-box limit takes, so concurrent admissions
  * see each other and the cap is exact. A count that cannot be read admits the
- * standard size, in a savepoint so the admission itself goes on. */
+ * standard size, in a savepoint so the admission itself goes on. `known` is a
+ * count this admission already read under the lock, or "failed" when that
+ * read failed (already reported). */
 async function admitLargeSandbox(
   tx: Database,
   input: {
     request: AcquireLeaseAdmissionInput["sandboxSize"];
     accountId: string;
     leaseId: string;
+    factor: number;
+    known: OrganizationLargeComputeBoxes | "failed" | null;
     onFallback: SandboxComputeStandingFallback | undefined;
   },
 ): Promise<boolean> {
   const { request } = input;
   if (request?.size !== "large" || !(request.maxPerOrganization > 0)) return false;
+  if (input.known === "failed") return false;
   await lockOrganizationSandboxLimit(tx, input.accountId);
-  try {
-    const large = await tx.transaction(
-      async (savepoint) =>
-        await countOrganizationLargeComputeBoxes(savepoint as unknown as Database, {
-          accountId: input.accountId,
-          excludeLeaseId: input.leaseId,
-        }),
-    );
-    return large < request.maxPerOrganization;
-  } catch (error) {
-    reportSandboxComputeStandingFallback(input.onFallback, error, "organization");
-    return false;
-  }
+  const large =
+    input.known ??
+    (await readOrganizationLargeComputeBoxes(tx, {
+      accountId: input.accountId,
+      excludeLeaseId: input.leaseId,
+      factor: input.factor,
+      onFallback: input.onFallback,
+    }));
+  return large !== null && large.boxes < request.maxPerOrganization;
 }
 
 export class SandboxDebitAttributionUnavailableError extends SandboxPaidComputeAdmissionError {
@@ -56018,7 +56068,20 @@ async function acquireLeaseOnce(
         // (wakesSleepingComputeBox).
         // At a limit a turn parks (organization_sandbox_capacity) and every
         // other holder is refused.
-        const admitRunningBox = async () => {
+        // The organization's limit counts standard boxes: a large box counts
+        // as its factor (the one its warm time is metered at), so the box
+        // being admitted adds `boxFactor` and the organization's other large
+        // boxes their factors. The others are weighed only where the large
+        // size is offered (sandboxLargeBoxFactor), and read only near the
+        // limit: an organization whose box fits at `mostFactor` (a new large
+        // request's factor, else `boxFactor`) even if every running box were
+        // large reads nothing more and is weighed at that bound. A read that
+        // fails counts them one each, as before, and is not repeated for the
+        // large cap.
+        const largeBoxFactor = input.sandboxLargeBoxFactor ?? 1;
+        let largeBoxesRead: OrganizationLargeComputeBoxes | "failed" | null = null;
+        let organizationStandardBoxes: number | null = null;
+        const admitRunningBox = async (boxFactor = 1, mostFactor = boxFactor) => {
           const youngLimit =
             backend !== "selfhosted" &&
             kind !== "viewer" &&
@@ -56058,10 +56121,32 @@ async function acquireLeaseOnce(
                 "card_required",
               );
             }
+            organizationStandardBoxes = counts?.runningBoxes ?? null;
+            if (
+              counts !== null &&
+              runningBoxLimit !== undefined &&
+              largeBoxFactor > 1 &&
+              counts.runningBoxes > 0
+            ) {
+              const bound = counts.runningBoxes * largeBoxFactor;
+              if (bound + Math.max(boxFactor, mostFactor) <= runningBoxLimit) {
+                organizationStandardBoxes = bound;
+              } else if (counts.runningBoxes + boxFactor <= runningBoxLimit) {
+                const read = await readOrganizationLargeComputeBoxes(tx, {
+                  accountId,
+                  excludeLeaseId: row.id,
+                  factor: largeBoxFactor,
+                  onFallback: input.onComputeStandingFallback,
+                });
+                largeBoxesRead = read ?? "failed";
+                organizationStandardBoxes = counts.runningBoxes + (read?.extraWeight ?? 0);
+              }
+            }
             const organizationFull =
               runningBoxLimit !== undefined &&
               (runningBoxLimit === 0 ||
-                (counts !== null && counts.runningBoxes >= runningBoxLimit));
+                (organizationStandardBoxes !== null &&
+                  organizationStandardBoxes + boxFactor > runningBoxLimit + 1e-9));
             const youngFull =
               !organizationFull &&
               youngLimit !== undefined &&
@@ -56129,6 +56214,9 @@ async function acquireLeaseOnce(
               `)
             )[0]?.held ?? false
           );
+        // A sleeping box wakes at the size it was created: a large one counts
+        // as the factor its warm time is metered at.
+        const sleepingBoxFactor = () => warmSecondsQuantity(1, warmBillingSnapshot(row)).factor;
         const organizationViewerLimit = planLimit.viewerOnlyBoxesPerOrganization;
         const memberViewerLimit = input.viewerSubjectId
           ? planLimit.viewerOnlyBoxesPerMember
@@ -56399,7 +56487,7 @@ async function acquireLeaseOnce(
         // whichever wins first owns the next state without an availability gap.
         if (liveness === "draining") {
           if (await wakesSleepingComputeBox()) {
-            const capacity = await admitRunningBox();
+            const capacity = await admitRunningBox(sleepingBoxFactor());
             if (capacity !== null) return capacity;
           }
           // Capture may have failed after an earlier stop attempt recorded a
@@ -56480,7 +56568,12 @@ async function acquireLeaseOnce(
             };
           }
           // A new box counts against the running-box limits (admitRunningBox).
-          const capacity = await admitRunningBox();
+          // It is admitted as one standard box; a large request may count as
+          // the large factor, so the limit's count is read with that in mind.
+          const capacity = await admitRunningBox(
+            1,
+            backend === "compute" && input.sandboxSize?.size === "large" ? largeBoxFactor : 1,
+          );
           if (capacity !== null) return capacity;
           // A large request is admitted large only below its organization's
           // cap, counted under the organization lock; the box is marked large
@@ -56490,8 +56583,19 @@ async function acquireLeaseOnce(
             request: backend === "compute" ? input.sandboxSize : undefined,
             accountId,
             leaseId: row.id,
+            factor: largeBoxFactor,
+            known: largeBoxesRead,
             onFallback: input.onComputeStandingFallback,
-          });
+          }).then(
+            // Large only while the organization's running-box limit has room
+            // for the box at its factor; otherwise standard, as the cap does.
+            (large) =>
+              large &&
+              (planLimit.runningBoxesPerOrganization === undefined ||
+                organizationStandardBoxes === null ||
+                organizationStandardBoxes + largeBoxFactor <=
+                  planLimit.runningBoxesPerOrganization + 1e-9),
+          );
           const unpaidBox = backend !== "selfhosted" && sandboxFleetBounded(standing);
           const casRows = await tx.execute<{ id: string }>(sql`
           update sandbox_leases set
@@ -56561,7 +56665,7 @@ async function acquireLeaseOnce(
         // A sleeping compute box is not a running box: waking it is admitted
         // like a new one. A warming box is never asleep.
         if (liveness === "warm" && (await wakesSleepingComputeBox())) {
-          const capacity = await admitRunningBox();
+          const capacity = await admitRunningBox(sleepingBoxFactor());
           if (capacity !== null) return capacity;
         }
 
@@ -56840,6 +56944,9 @@ export async function acquireLease(
           sandboxPlanLimits: computePolicy.planLimits,
           subscriptionPlansEnabled: computePolicy.subscriptionPlansEnabled,
           sandboxFleetLimits: computePolicy.fleetLimits,
+          ...(computePolicy.largeBoxFactor !== undefined
+            ? { sandboxLargeBoxFactor: computePolicy.largeBoxFactor }
+            : {}),
         };
   const captureWaitMs = input.captureWaitMs ?? 0;
   if (!Number.isSafeInteger(captureWaitMs) || captureWaitMs < 0 || captureWaitMs > 60 * 60_000) {

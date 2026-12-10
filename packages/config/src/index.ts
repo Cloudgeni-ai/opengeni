@@ -14832,6 +14832,10 @@ export interface SandboxComputePolicy {
   readonly subscriptionPlansEnabled: boolean;
   /** Fleet-wide bounds on unpaid compute (OPENGENI_SANDBOX_FLEET_LIMITS_JSON). */
   readonly fleetLimits: SandboxFleetLimits;
+  /** How many standard boxes a large compute box counts as in the
+   * organization's running-box limit (sandboxSizeWarmRateFactor). Present
+   * only where the large size is offered; omitted, every box counts as one. */
+  readonly largeBoxFactor?: number;
 }
 
 export type SandboxComputePolicySettings = Pick<
@@ -14840,11 +14844,15 @@ export type SandboxComputePolicySettings = Pick<
 >;
 
 /** The deployment's compute policy for one sandbox admission. */
-export function sandboxComputePolicy(settings: SandboxComputePolicySettings): SandboxComputePolicy {
+export function sandboxComputePolicy(
+  settings: SandboxComputePolicySettings & ComputeShapeSettings,
+): SandboxComputePolicy {
+  const largeBoxFactor = sandboxSizeWarmRateFactor(settings);
   return {
     planLimits: sandboxPlanLimits(settings),
     subscriptionPlansEnabled: settings.subscriptionPlansEnabled,
     fleetLimits: sandboxFleetLimits(settings),
+    ...(largeBoxFactor > 1 ? { largeBoxFactor } : {}),
   };
 }
 
