@@ -2366,6 +2366,9 @@
 :where(.og-root).max-w-\[18rem\],:where(.og-root) .max-w-\[18rem\] {
     max-width: 18rem;
   }
+:where(.og-root).max-w-\[30\%\],:where(.og-root) .max-w-\[30\%\] {
+    max-width: 30%;
+  }
 :where(.og-root).max-w-\[30ch\],:where(.og-root) .max-w-\[30ch\] {
     max-width: 30ch;
   }
@@ -10612,6 +10615,11 @@
 :where(.og-root).sm\:max-w-\[36rem\],:where(.og-root) .sm\:max-w-\[36rem\] {
     @media (width >= 40rem) {
       max-width: 36rem;
+    }
+  }
+:where(.og-root).sm\:max-w-\[40\%\],:where(.og-root) .sm\:max-w-\[40\%\] {
+    @media (width >= 40rem) {
+      max-width: 40%;
     }
   }
 :where(.og-root).sm\:max-w-\[42rem\],:where(.og-root) .sm\:max-w-\[42rem\] {

@@ -66,7 +66,7 @@ limit continues on the next page. The order is bound to the cursor.
   page shows the most recent matching chats.
 - **Workspace-wide, `newest`, otherwise**: session UUID descending, each
   session's messages newest first, every occurrence once. This is a stable
-  order, not recency.
+  order, not recency, so it needs no snapshot and visits no session twice.
 - **Workspace-wide, `oldest`** (the default): session UUID ascending, each
   session's messages oldest first. This is a stable order, not recency.
 
@@ -158,7 +158,9 @@ must be allowed on managed services with an extension allowlist (see
 [deployment](deployment.md)).
 
 The walk finds its sessions in windows over the traversal key (activity time,
-or session id when oldest first). Row security and the list filters check
+or session id, including the pass over changed sessions, which can be most
+of the workspace when a cursor resumes long after its first page). Row
+security and the list filters check
 every session a window reads, including ones the searcher cannot see, so a
 window is a key range sized from measured statement time, not "the next N
 visible sessions": a workspace where the searcher sees few sessions costs

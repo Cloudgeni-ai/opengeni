@@ -844,17 +844,16 @@ test("searches read bounded windows and resume exactly across window boundaries"
     authority,
   );
   expect(pagedGroups.matches.map((m) => m.sessionId)).toEqual([first!.id, third!.id]);
-  // Ungrouped newest first keeps the session-id key order, walking the same
-  // windows backwards and visiting every candidate once, with or without a
-  // page cut after each hit. That scan counts the never-claimed prompts too.
-  const keyOrderTotal = span + 1 + SESSION_MESSAGE_SEARCH_WINDOW;
+  // Ungrouped newest first keeps the documented session id order, walking it
+  // backwards and visiting every candidate once, with or without a page cut
+  // after each hit.
   const newest = await collect({ query: "window-needle", order: "newest" }, authority);
   expect(newest.matches.map((m) => [m.sessionId, m.sequence])).toEqual([
     [third!.id, SESSION_MESSAGE_SEARCH_WINDOW],
     [first!.id, span + 1],
     [first!.id, 1],
   ]);
-  expect(newest.page.scannedMessages).toBe(keyOrderTotal);
+  expect(newest.page.scannedMessages).toBe(total);
   const pagedNewest = await collect(
     { query: "window-needle", order: "newest", limit: 1 },
     authority,
@@ -864,7 +863,7 @@ test("searches read bounded windows and resume exactly across window boundaries"
     span + 1,
     1,
   ]);
-  expect(pagedNewest.page.scannedMessages).toBe(keyOrderTotal);
+  expect(pagedNewest.page.scannedMessages).toBe(total);
   const inSession = await collect(
     { query: "window-needle", sessionId: first!.id, order: "newest", limit: 1 },
     authority,
@@ -1755,4 +1754,82 @@ test("chat windows bound each statement by key range and stay exact across windo
       }
       expect(ids).toEqual(order === "newest" ? byActivity : byId);
     }
+}, 180_000);
+
+test("the changed-chats pass reads bounded session id windows and stays exact", async () => {
+  // A cursor resumed long after its first page can find most of the
+  // workspace changed: the pass over those chats reads session id windows
+  // like the main pass, instead of one statement over the whole changed set.
+  const visible = await Promise.all(Array.from({ length: 6 }, () => makeSession()));
+  const hidden = await Promise.all(Array.from({ length: 30 }, () => makeSession()));
+  const all = [...visible, ...hidden];
+  for (const session of all)
+    await insert(session.id, 1, "user.message", { text: "changed-window-token" });
+  await pinTimes(
+    all,
+    all.map((_, i) => 1_000 - i),
+    all.map((_, i) => i),
+  );
+  const authority = scopedTo(visible);
+  const request = {
+    query: "changed-window-token",
+    groupBy: "session" as const,
+    order: "newest" as const,
+    limit: 1,
+  };
+  const changedReads: string[] = [];
+  const wire = postgres(shared.appUrl, {
+    max: 1,
+    debug: (_connection, query) => {
+      if (query.includes("pg_visible_in_snapshot")) changedReads.push(query);
+    },
+  });
+  const observed = drizzle(wire, { schema });
+  try {
+    const first = await searchSessionMessagesForSubject(observed, workspaceId, request, authority);
+    const ids = first.matches.map((m) => m.sessionId);
+    // Every chat changes after the first page.
+    await shared.admin`update session_event_cursors set activity_xid = pg_current_xact_id()
+      where session_id = any(${all.map((s) => s.id)}::uuid[])`;
+    let cursor = first.nextCursor;
+    let forced = false;
+    let pages = 1;
+    let last = first;
+    while (cursor) {
+      const decoded = decodeCursor(cursor);
+      if (decoded.phase === "changed" && !forced) {
+        // Small windows: 2^-20 of the session ids, growing at most fourfold
+        // per statement.
+        cursor = encodeCursor({ ...decoded, window: (1n << 108n).toString() });
+        forced = true;
+        changedReads.length = 0;
+      }
+      last = await searchSessionMessagesForSubject(
+        observed,
+        workspaceId,
+        { ...request, cursor },
+        authority,
+      );
+      ids.push(...last.matches.map((m) => m.sessionId));
+      cursor = last.nextCursor;
+      expect(++pages).toBeLessThan(200);
+    }
+    expect(forced).toBe(true);
+    const bounded = changedReads.filter((query) =>
+      query.includes('"session_event_cursors"."session_id" >= '),
+    );
+    expect(bounded.length).toBeGreaterThanOrEqual(3);
+    // The main pass in activity order, then every changed chat again in
+    // session id order, descending.
+    expect(ids).toEqual([
+      ...visible.map((s) => s.id),
+      ...visible
+        .map((s) => s.id)
+        .sort()
+        .reverse(),
+    ]);
+    expect(last.countIsExact).toBe(false);
+  } finally {
+    await wire.end();
+  }
 }, 180_000);

@@ -650,7 +650,9 @@ describe("messages as you type", () => {
       };
     };
     const openedMessages: unknown[] = [];
-    currentEnv = env({ openMessage: (found, query) => openedMessages.push([found, query]) });
+    currentEnv = env({
+      openMessage: (found, query, options) => openedMessages.push([found, query, options]),
+    });
     await openMenu();
     await type("de");
     expect(calls).toEqual([]);
@@ -670,9 +672,9 @@ describe("messages as you type", () => {
         },
       },
     ]);
-    // The text just before the match, the match, then the rest; the chat's
+    // A word or two before the match, the match, then the rest; the chat's
     // title follows quietly.
-    const snippet = `…${"x".repeat(15)} then we deploy the api to staging`;
+    const snippet = "… then we deploy the api to staging";
     expect(groups().find((group) => group.label === "Messages")?.options).toEqual([
       snippet,
       "Search messages for “deploy”",
@@ -684,12 +686,43 @@ describe("messages as you type", () => {
     await act(async () => {
       option(snippet).dispatchEvent(new MouseEvent("click", { bubbles: true }));
     });
-    expect(openedMessages).toEqual([[match, "deploy"]]);
+    expect(openedMessages).toEqual([[match, "deploy", { newTab: false }]]);
     expect(closes).toEqual([false]);
   });
 
-  test("a server without the search lists no messages and the rest still works", async () => {
+  test("a message row found for earlier text opens with that text, and ⌘-click opens a new tab", async () => {
+    client.searchSessionMessages = async (_id, request) => {
+      if (request.query !== "deploy") await new Promise((resolve) => setTimeout(resolve, 2_000));
+      return {
+        matches: [match],
+        nextCursor: null,
+        hasMore: false,
+        scannedMessages: 1,
+        matchedMessageCount: 1,
+        matchedOccurrenceCount: 1,
+        countIsExact: true,
+      };
+    };
+    const openedMessages: unknown[] = [];
+    currentEnv = env({
+      openMessage: (found, query, options) => openedMessages.push([found, query, options]),
+    });
+    const snippet = "… then we deploy the api to staging";
+    await openMenu();
+    await type("deploy");
+    // The answer for "deploy now" is still loading: the rows found for
+    // "deploy" stay, and open with Find on "deploy".
+    await type("deploy now");
+    await act(async () => {
+      option(snippet).dispatchEvent(new MouseEvent("click", { bubbles: true, metaKey: true }));
+    });
+    expect(openedMessages).toEqual([[match, "deploy", { newTab: true }]]);
+  });
+
+  test("a server without the search lists no messages, is not asked again, and the rest still works", async () => {
+    let asked = 0;
     client.searchSessionMessages = async () => {
+      asked++;
       throw Object.assign(new Error("Invalid session message search request"), { status: 400 });
     };
     await openMenu();
@@ -698,6 +731,8 @@ describe("messages as you type", () => {
       "Search messages for “usage”",
     ]);
     expect(option("Usage report follow-up")).toBeTruthy();
+    await type("usage r");
+    expect(asked).toBe(1);
   });
 });
 

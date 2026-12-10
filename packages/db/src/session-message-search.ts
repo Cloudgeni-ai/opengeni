@@ -251,12 +251,9 @@ export function sessionMessageSearchSnippet(text: string, start: number, length:
  * Work/transfer is bounded by 32 scalar windows per request. No history cutoff:
  * an unfinished scan ALWAYS returns an advancing cursor, even with zero hits.
  *
- * Workspace-wide searches walk chats by recency (see scanRecentWorkspace),
- * except ungrouped `newest` without `recentSessions`: its documented order is
- * session id descending with each occurrence returned once, which a traversal
- * by mutable activity cannot keep. That search, Find inside one chat, and
- * workspace cursors issued before the recency traversal existed keep the
- * session-id key order.
+ * Workspace-wide searches walk chats in bounded windows (see
+ * scanRecentWorkspace); Find inside one chat, and workspace cursors issued
+ * before that traversal existed, keep the session-id key order.
  *
  * `firstHitPerMessage` (Find inside one chat only) returns each matching
  * message once, at its first occurrence, so `limit` counts messages.
@@ -271,13 +268,7 @@ export async function scanSessionMessages(
   options: { firstHitPerMessage?: boolean } = {},
 ): Promise<SessionMessageSearchResponse> {
   signal?.throwIfAborted();
-  if (
-    !request.sessionId &&
-    cursorVersion(request.cursor) !== 1 &&
-    (request.order !== "newest" ||
-      request.groupBy === "session" ||
-      request.recentSessions !== undefined)
-  )
+  if (!request.sessionId && cursorVersion(request.cursor) !== 1)
     return scanRecentWorkspace(db, workspaceId, request, filters, authorityIdentity, signal);
   return scanInKeyOrder(db, workspaceId, request, filters, authorityIdentity, signal, options);
 }
@@ -715,20 +706,21 @@ export function sessionMessageTrigramIndexable(query: string): boolean {
   return false;
 }
 
-/** Exact workspace search in chat recency order.
+/** Exact workspace search in chat order.
  *
- * `newest` visits the most recently active chats first
- * and each chat's messages newest first; `oldest` keeps the documented session
- * id order, messages oldest first.
+ * Grouped `newest`, and `newest` with `recentSessions`, visit the most
+ * recently active chats first and each chat's messages newest first. Other
+ * requests keep their documented session id order, each occurrence once:
+ * `oldest` ascending with messages oldest first, ungrouped `newest`
+ * descending with messages newest first.
  *
- * A chat that becomes active while a newest-first search pages moves ahead of
- * the cursor. So the first page records its database snapshot, and after the
- * main pass a second pass visits, in session id order, every chat whose
+ * A chat that becomes active while an activity-ordered search pages moves
+ * ahead of the cursor. So the first page records its database snapshot, and
+ * after the main pass a second pass visits, in session id order, every chat whose
  * activity changed since that snapshot (`activity_xid` is stamped with every
  * activity change). Every message that existed when the search started is
  * reached; a chat that changed mid-search may be visited twice, so once that
- * pass returns a hit the counts are no longer reported exact. Ungrouped
- * `newest` without `recentSessions` never comes here (see scanSessionMessages).
+ * pass returns a hit the counts are no longer reported exact.
  *
  * Chats are read in windows: key ranges (activity time, or session id when
  * oldest first) sized from measured statement time, so a statement reads a
@@ -756,6 +748,9 @@ async function scanRecentWorkspace(
   const grouped = request.groupBy === "session";
   const newest = request.order === "newest";
   const recentLimit = newest ? (request.recentSessions ?? null) : null;
+  // Ungrouped newest keeps its documented session id order (descending),
+  // which never moves: no snapshot and no changed pass.
+  const byActivity = newest && (grouped || recentLimit !== null);
   const binding = createHash("sha256")
     .update(
       JSON.stringify([
@@ -793,8 +788,8 @@ async function scanRecentWorkspace(
         cursor.binding !== binding ||
         cursor.matched > cursor.scanned ||
         cursor.matched > cursor.occurrences ||
-        (cursor.since === null) === newest ||
-        (cursor.phase === "changed" && !newest) ||
+        (cursor.since === null) === byActivity ||
+        (cursor.phase === "changed" && !byActivity) ||
         (cursor.phase === "changed" && recentLimit !== null) ||
         (cursor.edge !== null && recentLimit === null) ||
         (cursor.position === null && cursor.phase === "main") ||
@@ -815,8 +810,8 @@ async function scanRecentWorkspace(
     } catch {
       throw new SessionMessageSearchCursorError();
     }
-    if (!newest && start?.key != null) throw new SessionMessageSearchCursorError();
-  } else if (newest) {
+    if (!byActivity && start?.key != null) throw new SessionMessageSearchCursorError();
+  } else if (byActivity) {
     const [snapshot] = await db.execute<{ text: string; xmin: string }>(sql`
       select pg_catalog.pg_current_snapshot()::text as text,
         pg_catalog.pg_snapshot_xmin(pg_catalog.pg_current_snapshot())::text as xmin`);
@@ -831,7 +826,7 @@ async function scanRecentWorkspace(
   const startPhase = phase;
   // Hits counted before the changed pass began, while this request is in it.
   let changedFrom: number | null = phase === "changed" ? matchedBefore : null;
-  let order = recencyOrder(newest, phase === "changed" ? since : null);
+  let order = recencyOrder(newest, byActivity, phase === "changed" ? since : null);
   let position: RecentPosition | null = start;
   let exhausted = false;
   await setSearchPattern(db, request.query);
@@ -875,10 +870,10 @@ async function scanRecentWorkspace(
   /** Ends the current pass: a newest-first search goes on with the chats
    * changed since it started; otherwise the traversal is exhausted. */
   const finishPass = () => {
-    if (newest && phase === "main" && recentLimit === null) {
+    if (byActivity && phase === "main" && recentLimit === null) {
       phase = "changed";
       changedFrom = state.matched;
-      order = recencyOrder(newest, since);
+      order = recencyOrder(newest, byActivity, since);
       position = null;
       queue = null;
       windowFrom = null;
@@ -907,40 +902,43 @@ async function scanRecentWorkspace(
       const tail = rows.at(-1)!;
       return { key: tail.key, sessionId: tail.sessionId };
     };
-    // The changed set is small, and chats without an activity time (none
-    // since migration 1878) have no range to bound.
-    if (order.mode === "changed" || (order.mode === "newest" && from?.key == null)) {
-      const rows = await read(
-        db,
-        order.mode === "newest" ? sql`${k.activityAt} is null` : undefined,
-      );
+    // Chats without an activity time (none since migration 1878) have no
+    // range to bound.
+    if (order.mode === "newest" && from?.key == null) {
+      const rows = await read(db, sql`${k.activityAt} is null`);
       if (rows.length >= limit) return { rows, next: next(rows) };
       return {
         rows,
-        next:
-          order.mode === "newest" && edge?.key !== null
-            ? { key: TOP_KEY, sessionId: MAX_UUID }
-            : null,
+        next: edge?.key !== null ? { key: TOP_KEY, sessionId: MAX_UUID } : null,
       };
     }
+    // Activity time descending (newest), or session id descending (the
+    // changed pass, whose set can be large when a cursor resumes long after
+    // the search started, or ungrouped newest) or ascending (oldest).
     const byTime = order.mode === "newest";
+    const descending = order.mode !== "oldest";
     const top = byTime
       ? minBig(keyMicros(from!.key!), BigInt(Date.now()) * 1_000n)
       : from
         ? uuidValue(from.sessionId)
-        : -1n;
+        : descending
+          ? UUID_MAX + 1n
+          : -1n;
     for (;;) {
       signal?.throwIfAborted();
       // No range yet (null) reads the rest of the workspace, as does a range
       // past the first or last possible key.
       const range = delta;
-      const far = range === null ? null : byTime ? top - range : top + range;
-      const bounded = far !== null && (byTime ? far > FLOOR_MICROS : far < UUID_MAX);
+      const far = range === null ? null : descending ? top - range : top + range;
+      const bounded =
+        far !== null && (byTime ? far > FLOOR_MICROS : descending ? far > 0n : far < UUID_MAX);
       const bound = !bounded
         ? undefined
         : byTime
           ? sql`${k.activityAt} > ${microsKey(far!)}::timestamptz`
-          : sql`chat.id <= ${valueUuid(far!)}::uuid`;
+          : descending
+            ? sql`${k.sessionId} >= ${valueUuid(far!)}::uuid`
+            : sql`chat.id <= ${valueUuid(far!)}::uuid`;
       const statementStarted = performance.now();
       const rows =
         range !== null && range <= 1n
@@ -964,7 +962,9 @@ async function scanRecentWorkspace(
         ? range!
         : byTime
           ? top - keyMicros(rows.at(-1)!.key!)
-          : uuidValue(rows.at(-1)!.sessionId) - top;
+          : descending
+            ? top - uuidValue(rows.at(-1)!.sessionId)
+            : uuidValue(rows.at(-1)!.sessionId) - top;
       const factor = Math.min(4, Math.max(0.125, WINDOW_TARGET_MS / took));
       delta = maxBig(1n, (maxBig(1n, covered) * BigInt(Math.round(factor * 1_024))) / 1_024n);
       if (full) return { rows, next: next(rows) };
@@ -1194,9 +1194,10 @@ async function scanRecentWorkspace(
 }
 
 type RecencyOrder = {
-  /** `newest`: activity time; `changed`: chats changed since the search
-   * started, session id descending; `oldest`: session id ascending. */
-  mode: "newest" | "changed" | "oldest";
+  /** `newest`: activity time; `descending`: session id descending (every
+   * chat, or the chats changed since the search started); `oldest`: session
+   * id ascending. */
+  mode: "newest" | "descending" | "oldest";
   newest: boolean;
   /** The chat's sort time as cursor text (UTC, microseconds); null when
    * chats are ordered by session id alone. */
@@ -1207,7 +1208,11 @@ type RecencyOrder = {
   scope: SQL;
 };
 
-function recencyOrder(newest: boolean, changedSince: string | null): RecencyOrder {
+function recencyOrder(
+  newest: boolean,
+  byActivity: boolean,
+  changedSince: string | null,
+): RecencyOrder {
   const k = schema.sessionEventCursors;
   const s = schema.sessions;
   if (!newest)
@@ -1221,17 +1226,20 @@ function recencyOrder(newest: boolean, changedSince: string | null): RecencyOrde
       sessionOrder: sql`${s.id} asc`,
       scope: sql`true`,
     };
-  if (changedSince !== null)
-    // Membership only grows (xids increase) and a chat's place never moves,
-    // so the pass reaches every chat that changed before it got there
-    // (session_event_cursors_workspace_activity_idx).
+  if (changedSince !== null || !byActivity)
+    // Every chat (session_event_cursors_workspace_session_idx), or the
+    // changed pass: membership only grows (xids increase) and a chat's place
+    // never moves, so it reaches every chat that changed before it got there.
     return {
-      mode: "changed",
+      mode: "descending",
       newest,
       key: sql`null::timestamptz`,
       keyText: sql`null::text`,
       sessionOrder: sql`${k.sessionId} desc`,
-      scope: sql`${k.activityXid} >= pg_catalog.pg_snapshot_xmin(${changedSince}::pg_snapshot)
+      scope:
+        changedSince === null
+          ? sql`true`
+          : sql`${k.activityXid} >= pg_catalog.pg_snapshot_xmin(${changedSince}::pg_snapshot)
         and not pg_catalog.pg_visible_in_snapshot(${k.activityXid}, ${changedSince}::pg_snapshot)`,
     };
   const key = sql`${k.activityAt}`;
@@ -1251,7 +1259,7 @@ function afterSql(order: RecencyOrder, from: RecentKey): SQL {
   const k = schema.sessionEventCursors;
   const s = schema.sessions;
   if (order.mode === "oldest") return sql`${s.id} > ${from.sessionId}::uuid`;
-  if (order.mode === "changed") return sql`${k.sessionId} < ${from.sessionId}::uuid`;
+  if (order.mode === "descending") return sql`${k.sessionId} < ${from.sessionId}::uuid`;
   // Newest first puts chats without an activity time first.
   // The redundant `<=` is the index bound: the OR alone is only a filter, so
   // each window would read the workspace from its newest chat down.
