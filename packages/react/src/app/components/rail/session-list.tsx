@@ -61,6 +61,7 @@ import {
   UsersIcon,
   LinkIcon,
   ChevronsDownUpIcon,
+  Columns2Icon,
 } from "lucide-react";
 import { ChatAvatar } from "../session/chat-avatar";
 import { ProjectGlyph } from "./project-glyph";
@@ -313,6 +314,12 @@ import { useChatOperations } from "../../lib/actions/chat-operations";
 import { TooltipWithKeys } from "../command-menu/keycaps";
 import { userErrorText } from "../../../ui/api-error";
 import { formatAbsoluteTime } from "../../../ui/time-format";
+import { useSessionUiFeature } from "../../lib/session-ui-features";
+import {
+  SESSION_DRAG_TYPE,
+  SESSION_WORKSPACE_DRAG_TYPE,
+  useOpenToSideAction,
+} from "../../lib/workbench";
 
 /** True when the browser should own navigation (new tab / window / modified click). */
 function isModifiedNavigationClick(
@@ -320,6 +327,28 @@ function isModifiedNavigationClick(
 ): boolean {
   return event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0;
 }
+
+/** "Open to the side" (⌥-click) for a chat, where the app can show two side by side. */
+function useOpenToSide(session: Session): (() => void) | null {
+  const action = useOpenToSideAction();
+  const feature = useSessionUiFeature("workbench");
+  const rail = useRail();
+  // The chat already open on the page has nowhere else to go.
+  const onPage = useRouterState({
+    select: (state): boolean => railRouteSelection(state.location).sessionId === session.id,
+  });
+  if (!action?.available || !feature || rail.isMobile || session.archived || onPage) return null;
+  return () => action.openToSide({ workspaceId: session.workspaceId, sessionId: session.id });
+}
+
+/** Whether a click on a chat row asks to open it to the side (⌥-click). */
+export function isOpenToSideClick(
+  event: Pick<MouseEvent, "metaKey" | "ctrlKey" | "shiftKey" | "altKey" | "button">,
+): boolean {
+  return event.altKey && !event.metaKey && !event.ctrlKey && !event.shiftKey && event.button === 0;
+}
+
+const OPEN_TO_SIDE_KEYS = currentPlatform() === "mac" ? "⌥ Click" : "Alt+Click";
 
 /**
  * Composer / sessions-index entry — real link so Cmd/Ctrl-click opens a new tab.
@@ -376,7 +405,6 @@ type MoveToChannelFn = (
   channelId: string | null,
   restoreFocusTo?: SessionFocusTarget,
 ) => Promise<void>;
-const SESSION_DRAG_TYPE = "application/x-opengeni-session";
 const PROJECT_DRAG_TYPE = "application/x-opengeni-project";
 type UpdateAttentionFn = (
   session: Session,
@@ -6049,6 +6077,7 @@ function SessionRow(props: {
     }),
   );
   const waiting = Boolean(sessionInputWait(props.session));
+  const openToSide = useOpenToSide(props.session);
   const [, refreshWaitClock] = useState(0);
   useEffect(() => {
     if (!waiting) return;
@@ -6181,6 +6210,10 @@ function SessionRow(props: {
                   event.stopPropagation();
                   event.dataTransfer.effectAllowed = "move";
                   event.dataTransfer.setData(SESSION_DRAG_TYPE, props.session.id);
+                  event.dataTransfer.setData(
+                    SESSION_WORKSPACE_DRAG_TYPE,
+                    props.session.workspaceId,
+                  );
                 }}
                 {...openPrefetch}
                 data-session-index={props.index}
@@ -6205,6 +6238,12 @@ function SessionRow(props: {
                 aria-describedby={hoverDescription ? hoverDescriptionId : undefined}
                 onFocus={props.onFocus}
                 onClick={(event) => {
+                  if (openToSide && isOpenToSideClick(event)) {
+                    // Alt-click would otherwise download the link.
+                    event.preventDefault();
+                    openToSide();
+                    return;
+                  }
                   if (isModifiedNavigationClick(event)) return;
                   if (
                     props.session.unread &&
@@ -6339,6 +6378,16 @@ function SessionRow(props: {
             <ContextMenuItem onSelect={props.onShowLessRuns}>
               <ChevronsDownUpIcon aria-hidden="true" />
               Show less
+            </ContextMenuItem>
+            <ContextMenuSeparator />
+          </>
+        ) : null}
+        {openToSide ? (
+          <>
+            <ContextMenuItem onSelect={openToSide}>
+              <Columns2Icon className="size-4" />
+              Open to the side
+              <ContextMenuShortcut>{OPEN_TO_SIDE_KEYS}</ContextMenuShortcut>
             </ContextMenuItem>
             <ContextMenuSeparator />
           </>
@@ -6569,6 +6618,7 @@ function RowActionsMenu({
   const chatOps = useChatOperations();
   const copyLinkKeys = useActionShortcut("chat.copyLink");
   const pinKeys = useActionShortcut("chat.pin");
+  const openToSide = useOpenToSide(session);
   // Filing is a root-session concept: the rail groups a whole tree by its
   // root's channel, so children offer no move affordance.
   const canMove = channels.length > 0 && session.parentSessionId === null && !session.archived;
@@ -6601,6 +6651,16 @@ function RowActionsMenu({
           remountSelection.current = false;
         }}
       >
+        {openToSide ? (
+          <>
+            <DropdownMenuItem onSelect={openToSide} onClick={(event) => event.stopPropagation()}>
+              <Columns2Icon className="size-4" />
+              Open to the side
+              <DropdownMenuShortcut>{OPEN_TO_SIDE_KEYS}</DropdownMenuShortcut>
+            </DropdownMenuItem>
+            <DropdownMenuSeparator />
+          </>
+        ) : null}
         <DropdownMenuItem
           onSelect={onRename}
           // The menu item lives inside the row; stop the synthetic click from

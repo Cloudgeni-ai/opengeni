@@ -1,4 +1,5 @@
 import type { ReactNode } from "react";
+import { registrableHostDomain } from "@opengeni/contracts/service-domains";
 import type { CapabilityCatalogStatus } from "@opengeni/react/connect";
 import {
   catalogStatusForChip,
@@ -43,8 +44,16 @@ export function connectorRowHealth({
     status: connectionAttentionLabel(health.reason),
     state: "attention",
     action: (
-      <Button type="button" size="sm" variant="outline" disabled={busy} onClick={onRepair}>
-        {connectionRepairLabel(repair, capabilityTitle(item))}
+      <Button
+        type="button"
+        size="sm"
+        variant="outline"
+        disabled={busy}
+        onClick={onRepair}
+        // The row already names it: the button says only what it does.
+        aria-label={connectionRepairLabel(repair, capabilityTitle(item))}
+      >
+        {repair === "connect" ? "Connect" : connectionRepairLabel(repair, capabilityTitle(item))}
       </Button>
     ),
   };
@@ -75,4 +84,39 @@ export function connectorRowRepairAction(
     ownership: plan.ownership,
     ...(plan.connectionWorkspaceId ? { connectionWorkspaceId: plan.connectionWorkspaceId } : {}),
   };
+}
+
+/**
+ * Which account a connector row is about: a signed-out account by the name it
+ * signed in with, else the connection's address. An address the name already
+ * says ("sentry" under Sentry) is left out; one that tells it apart
+ * ("opengeni-sales-demo" under Microsoft Dynamics) stays.
+ */
+export function connectorRowDetail(
+  item: Pick<CapabilityCatalogItem, "name" | "providerDomain">,
+  health: ConnectionHealth,
+): string | undefined {
+  const accountLabel = health.state === "attention" ? health.connection?.accountLabel : null;
+  if (accountLabel) return accountLabel;
+  if (!item.providerDomain) return undefined;
+  const address = connectionAddressLabel(item.providerDomain);
+  if (!address) return undefined;
+  const plain = (text: string) => text.toLowerCase().replace(/[^a-z0-9]/gu, "");
+  return plain(item.name).includes(plain(address)) ? undefined : address;
+}
+
+/** Host words that name no tenant: "mcp.linear.app" says nothing beyond Linear. */
+const GENERIC_HOST_LABELS = new Set(["api", "app", "auth", "login", "mcp", "www"]);
+
+/**
+ * The tenant part of an address, or undefined when there is none:
+ * "opengeni-sales-demo.crm17.dynamics.com" reads "opengeni-sales-demo";
+ * "mcp.linear.app", "api.atlassian.com" and "sentry.io" have none.
+ */
+export function connectionAddressLabel(domain: string): string | undefined {
+  const host = domain.trim().toLowerCase();
+  const registrable = registrableHostDomain(host);
+  if (!registrable || host === registrable) return undefined;
+  const label = host.slice(0, -registrable.length - 1).split(".")[0];
+  return label && !GENERIC_HOST_LABELS.has(label) ? label : undefined;
 }

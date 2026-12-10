@@ -4279,7 +4279,7 @@ The runtime secret must provide values such as:
   `opperModels` entry schemas; see "Code-mode managed model lists" in
   [`model-providers.md`](model-providers.md)
 - `OPENGENI_OBJECT_STORAGE_BACKEND=s3-compatible` plus endpoint/access-key settings for local/self-contained modes
-- `OPENGENI_OBJECT_STORAGE_BACKEND=azure-blob` plus Azure Blob connection string/account-key settings
+- `OPENGENI_OBJECT_STORAGE_BACKEND=azure-blob` plus Azure Blob connection string/account-key settings, or `OPENGENI_OBJECT_STORAGE_AZURE_AUTH=deployment_identity|managed_identity` to sign in without a key (see "Azure Blob without Shared Key" below)
 - `OPENGENI_OBJECT_STORAGE_BACKEND=aws-s3` plus `OPENGENI_OBJECT_STORAGE_REGION`; prefer IRSA/EKS Pod Identity over static keys
 - `OPENGENI_OBJECT_STORAGE_BACKEND=gcs` plus `OPENGENI_OBJECT_STORAGE_GCS_PROJECT_ID`; prefer GKE Workload Identity over service-account JSON
 - `OPENGENI_PRODUCT_ACCESS_MODE=local|configured|managed`, independent of cloud/infrastructure profile
@@ -5004,6 +5004,77 @@ separate migration-only Secret referenced by `migrations.secret.existingSecret`.
 Opengeni's storage package intentionally exposes a small provider-neutral boundary instead of calling provider SDKs directly from routes. The current shipped backends are `s3-compatible`, `azure-blob`, `aws-s3`, and `gcs`. Additional providers should be added behind the same boundary, or bridged through a library such as `files-sdk` if that becomes the lowest-maintenance adapter layer.
 
 Attached files reach every sandbox backend, with every storage provider, as short-lived signed downloads materialized under `.opengeni/files/<file-id>/`. They are never storage mounts: a sandbox outlives the turn that created it, later turns resume or restore it, and a live sandbox cannot gain new mounts, so a file attached to a later message would otherwise never appear.
+
+### Azure Blob without Shared Key
+
+`OPENGENI_OBJECT_STORAGE_AZURE_AUTH` chooses how the `azure-blob` backend signs
+in. It is explicit: identity variables in the environment never switch a
+deployment off its key, and a key never quietly stands in for an identity.
+
+| `OPENGENI_OBJECT_STORAGE_AZURE_AUTH` | Server-side calls | Signed URLs | Needs |
+| --- | --- | --- | --- |
+| `shared_key` (default) | Account key | Service SAS signed with the account key | `OPENGENI_OBJECT_STORAGE_AZURE_CONNECTION_STRING`, or `OPENGENI_OBJECT_STORAGE_AZURE_ACCOUNT_NAME` plus `OPENGENI_OBJECT_STORAGE_AZURE_ACCOUNT_KEY` |
+| `deployment_identity` | Microsoft Entra token | User delegation SAS | `OPENGENI_OBJECT_STORAGE_AZURE_ACCOUNT_NAME`, and `AZURE_TENANT_ID` and `AZURE_CLIENT_ID` with `AZURE_FEDERATED_TOKEN_FILE` (AKS workload identity sets all three) or `AZURE_CLIENT_SECRET` (an app registration) |
+| `managed_identity` | Microsoft Entra token | User delegation SAS | `OPENGENI_OBJECT_STORAGE_AZURE_ACCOUNT_NAME`; the host's managed identity, or the user-assigned one named by `AZURE_CLIENT_ID` |
+
+`OPENGENI_OBJECT_STORAGE_AZURE_ENDPOINT` stays optional in every mode (a
+private endpoint or a sovereign cloud); without it the address is
+`https://<account>.blob.core.windows.net`. `AZURE_AUTHORITY_HOST` selects a
+sovereign cloud's sign-in host. With an identity mode the API, both workers and
+the artifact materializer refuse to start while
+`OPENGENI_OBJECT_STORAGE_AZURE_CONNECTION_STRING` or
+`OPENGENI_OBJECT_STORAGE_AZURE_ACCOUNT_KEY` is still set, or while the identity
+variables or the account name are missing; remove the key from the runtime
+Secret when you switch.
+
+Give the identity two roles:
+
+- **Storage Blob Data Contributor** on the container (or the storage account):
+  reads, writes and deletes, for every server-side call and for what the signed
+  URLs allow. A user delegation SAS grants at most what its identity may do.
+- **Storage Blob Delegator** on the storage account: lets the identity request
+  the user delegation key that signs URLs. Azure checks that permission at the
+  storage account (or resource group or subscription), so a Data Contributor
+  assignment on only the container needs it. A Data Contributor assignment on
+  the whole account already includes it.
+
+Then turn Shared Key off on the account (`az storage account update
+--allow-shared-key-access false`, or `shared_access_key_enabled = false` in
+Terraform). Every upload, download, attachment, artifact, site and recording
+URL and every sandbox file materialization keeps working, because each is a
+user delegation SAS or an Entra-signed call. Role assignments can take a few
+minutes to apply.
+
+How it behaves:
+
+- One Entra token for `https://storage.azure.com/.default` is cached per
+  identity and refreshed before it expires; a workload identity's projected
+  token file is read again for every refresh.
+- One user delegation key is cached per process, requested for 24 hours, and
+  replaced an hour before it expires. A URL is never signed with a key that
+  expires before the URL does; a URL that needs longer gets a longer key, up to
+  Azure's 7-day limit, and a URL longer than that is refused. While a key
+  refresh fails, a cached key that still covers the URL keeps signing and the
+  refresh is retried after 30 seconds.
+- Revoking the identity's roles, or calling Azure's Revoke User Delegation
+  Keys, invalidates every outstanding URL.
+- Pods and the API need outbound HTTPS to the Entra sign-in host
+  (`login.microsoftonline.com`, or `AZURE_AUTHORITY_HOST`) or, for
+  `managed_identity`, the instance metadata endpoint. Allow it in a restrictive
+  `networkPolicy.egress`.
+
+On AKS with workload identity, annotate the chart's ServiceAccount with
+`azure.workload.identity/client-id`, label the API, worker and (when enabled)
+artifact materializer pods with `azure.workload.identity/use: "true"` through
+their `podLabels`, federate the ServiceAccount's subject with the identity,
+and set `OPENGENI_OBJECT_STORAGE_AZURE_AUTH` and
+`OPENGENI_OBJECT_STORAGE_AZURE_ACCOUNT_NAME` in `config`
+(`deploy/helm/opengeni/values.azure-managed.example.yaml` shows the shape). The
+artifact materializer projects only dedicated keys, so it signs in through the
+webhook-injected workload identity variables, not an `AZURE_CLIENT_SECRET`.
+
+Workspace backups (`docs/backups.md`) use their own storage credentials and are
+not covered by this setting.
 
 ## Provider web search
 

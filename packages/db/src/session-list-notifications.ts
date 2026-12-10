@@ -174,6 +174,12 @@ export type SessionListDatabaseChange = {
    * Older readers treat it as a change of nothing.
    */
   appBadges?: string;
+  /**
+   * The recipient's inbox changed (an item opened, closed, was read or
+   * snoozed; migration 1957): only that person's streams, in any of their
+   * workspaces, hint a re-read. Older readers treat it as a change of nothing.
+   */
+  inbox?: true;
 };
 export type SessionListNotification =
   | { type: "connected" | "disconnected" }
@@ -215,7 +221,9 @@ function parseChange(payload: string): SessionListDatabaseChange | null {
     typeof row.all !== "boolean" ||
     (row.draft !== undefined && row.draft !== true) ||
     (row.draft === true && typeof row.subjectId !== "string") ||
-    (row.appBadges !== undefined && typeof row.appBadges !== "string")
+    (row.appBadges !== undefined && typeof row.appBadges !== "string") ||
+    (row.inbox !== undefined && row.inbox !== true) ||
+    (row.inbox === true && typeof row.subjectId !== "string")
   )
     return null;
   return row as SessionListDatabaseChange;

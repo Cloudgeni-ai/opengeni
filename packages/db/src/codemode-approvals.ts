@@ -220,7 +220,13 @@ export async function adoptCodemodeApproval(
             ),
           )
           .limit(1);
-        const stale = input.effectDigest === null || row.effectDigest !== input.effectDigest;
+        // Preparation binds the executable identity before any review exists.
+        // An operation lost before that (queued, or claimed but unprepared) has
+        // nothing to be stale against: the adopting attempt binds it when it
+        // prepares the call, exactly like a first preparation.
+        const unbound = row.effectDigest === null && !request;
+        const stale =
+          input.effectDigest === null || (!unbound && row.effectDigest !== input.effectDigest);
         const now = new Date();
         if (request?.status === "pending" && !stale) {
           // Repair a crash after request creation but before the waiting link committed.

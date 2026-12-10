@@ -6,14 +6,21 @@ import type {
   OpenGeniClient,
 } from "@opengeni/sdk";
 import type { ChatClient } from "@opengeni/sdk";
+import { inboxAttention, inboxBadgeCount } from "@opengeni/sdk";
 import * as Application from "expo-application";
 import Constants from "expo-constants";
 import * as Notifications from "expo-notifications";
 import { router, usePathname } from "expo-router";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { AppState, Linking, Platform } from "react-native";
+import { Linking, Platform } from "react-native";
 import { useAccount } from "@/account";
 import { appSessionPath } from "@/app-links";
+import {
+  closedNotifications,
+  deliveredAtMs,
+  deliveryGate,
+  notificationTapKey,
+} from "@/inbox-badge";
 import type { SettingsSection } from "@/settings-model";
 import {
   useFullScreenRings,
@@ -63,6 +70,10 @@ export interface PushData {
   eventType?: string;
   /** The session event the push is about; opening lands on it. */
   sequence?: number;
+  /** A schedule's note: the thread whose open note the alert stands for. */
+  thread?: string;
+  /** Where the alert stands among its thread's alerts: a later one is newer. */
+  threadOrder?: number;
   /**
    * A notice about something other than a chat (such as a subscription
    * account that needs signing in again): the web address a tap opens.
@@ -167,47 +178,57 @@ async function actOnNotification(
   return true;
 }
 
+/** Keeps the app's dismissals from taking a newer alert under the same identifier. */
+const deliveries = deliveryGate();
+
 /**
  * Keep the phone in step with the inbox: the app badge counts what waits on
  * the person, and delivered notifications whose item was answered, decided or
  * withdrawn (here or anywhere else) leave Notification Center.
  */
-export async function syncInboxBadge(inbox: {
-  items: readonly InboxEntry[];
-  notices?: readonly InboxEntry[] | undefined;
-}): Promise<void> {
-  const now = Date.now();
-  // Notices about something other than a chat count too while unread.
-  const awake = [...inbox.items, ...(inbox.notices ?? [])].filter(
-    (item) => item.snoozedUntil === null || Date.parse(item.snoozedUntil) <= now,
-  );
-  const count = awake.filter(
-    (item) =>
-      item.kind === "question" ||
-      item.kind === "approval" ||
-      item.kind === "goal_paused" ||
-      item.unread,
-  ).length;
+export async function syncInboxBadge(
+  inbox: {
+    items: readonly InboxEntry[];
+    notices?: readonly InboxEntry[] | undefined;
+    /** When the read was sent (device clock); without it nothing is cleared. */
+    readStartedAt?: number | undefined;
+  },
+  activeSubjectId: string | null = null,
+): Promise<void> {
+  // Counted as the web rail and the desktop Dock count, notices included;
+  // billing notices, which the app does not show, are left out.
+  const count = inboxBadgeCount(inboxAttention([...inbox.items, ...(inbox.notices ?? [])]));
   await Notifications.setBadgeCountAsync(count).catch(() => undefined);
-  const presented = await Notifications.getPresentedNotificationsAsync().catch(() => []);
-  for (const notification of presented) {
-    const data = notification.request.content.data as PushData | undefined;
-    if (!data?.sessionId) continue;
-    const kinds =
-      data.rule === "needs_input"
-        ? ["question", "approval", "goal_paused"]
-        : data.rule === "agent"
-          ? ["notification"]
-          : null;
-    if (!kinds) continue;
-    const stillOpen = inbox.items.some(
-      (item) => item.sessionId === data.sessionId && kinds.includes(item.kind),
+  const readStartedAt = inbox.readStartedAt;
+  if (readStartedAt === undefined) return;
+  const delivered = async () =>
+    (await Notifications.getPresentedNotificationsAsync().catch(() => [])).map((notification) => ({
+      identifier: notification.request.identifier,
+      date: deliveredAtMs(notification.date),
+      data: notification.request.content.data as PushData | undefined,
+    }));
+  const closed = closedNotifications(
+    await delivered(),
+    inbox.items,
+    activeSubjectId,
+    readStartedAt,
+  );
+  if (closed.length === 0) return;
+  for (const identifier of closed) {
+    // A newer alert can have replaced it under the same identifier (a
+    // schedule's iOS collapse id) meanwhile: checked right before each, and
+    // one arriving during the dismissal waits for it in the handler, so a
+    // newer one stays.
+    await deliveries.dismiss(
+      identifier,
+      readStartedAt,
+      async () => {
+        const date = (await delivered()).find((each) => each.identifier === identifier)?.date;
+        return date !== undefined && date < readStartedAt;
+      },
+      (closedIdentifier) =>
+        Notifications.dismissNotificationAsync(closedIdentifier).catch(() => undefined),
     );
-    if (!stillOpen) {
-      await Notifications.dismissNotificationAsync(notification.request.identifier).catch(
-        () => undefined,
-      );
-    }
   }
 }
 
@@ -508,6 +529,8 @@ Notifications.setNotificationHandler({
         shouldSetBadge: false,
       };
     }
+    // Shown only after a dismissal under its identifier is done.
+    await deliveries.received(notification.request.identifier);
     const quiet = Boolean(data?.sessionId && data.sessionId === visibleSessionId);
     return {
       shouldShowBanner: !quiet,
@@ -564,10 +587,12 @@ export function NotificationRouting() {
   openRef.current = open;
   const clientRef = useRef(client);
   clientRef.current = client;
+  const subjectRef = useRef(account?.subjectId ?? null);
+  subjectRef.current = account?.subjectId ?? null;
   const respond = useCallback((response: Notifications.NotificationResponse) => {
     const id = response.notification.request.identifier;
     const action = response.actionIdentifier;
-    const key = `${id}:${action}`;
+    const key = notificationTapKey({ identifier: id, date: response.notification.date, action });
     if (handledResponses.has(key)) return;
     handledResponses.add(key);
     // Nothing should open this tap again: not a later launch, not a remount.
@@ -583,8 +608,9 @@ export function NotificationRouting() {
             return;
           }
           await Notifications.dismissNotificationAsync(id).catch(() => undefined);
+          const readStartedAt = Date.now();
           const inbox = await clientRef.current.listInbox().catch(() => null);
-          if (inbox) await syncInboxBadge(inbox);
+          if (inbox) await syncInboxBadge({ ...inbox, readStartedAt }, subjectRef.current);
         })
         .catch(() => openRef.current(data));
       return;
@@ -604,21 +630,8 @@ export function NotificationRouting() {
     });
   }, [respond, status]);
 
-  // Coming to the foreground brings the badge and Notification Center in step
-  // with the inbox, so answered or withdrawn items don't linger on the phone.
-  useEffect(() => {
-    if (status !== "ready") return;
-    const sync = () =>
-      void client
-        .listInbox()
-        .then(syncInboxBadge)
-        .catch(() => undefined);
-    sync();
-    const subscription = AppState.addEventListener("change", (next) => {
-      if (next === "active") sync();
-    });
-    return () => subscription.remove();
-  }, [client, status]);
+  // The badge and Notification Center follow every read of the shared inbox,
+  // coming to the foreground included (AppInboxProvider).
 
   // Tokens rotate: re-register the current tokens for the active account.
   const voipToken = useNativeVoipToken(sharedCallAdapter());
@@ -800,6 +813,7 @@ export async function markSessionInboxRead(
   client: ChatClient<OpenGeniClient>,
   sessionId: string,
 ): Promise<void> {
+  const readStartedAt = Date.now();
   const inbox = await client.listInbox().catch(() => null);
   if (!inbox) return;
   const unread = inbox.items.filter(
@@ -814,6 +828,7 @@ export async function markSessionInboxRead(
   );
   await syncInboxBadge({
     ...inbox,
+    readStartedAt,
     items: inbox.items.map((item) =>
       unread.some((each) => each.id === item.id) ? { ...item, unread: false } : item,
     ),
@@ -856,8 +871,9 @@ export function useSessionRepliesMute(
         repliesMuted: !muted,
       });
       setMuted(value.repliesMuted);
+      const readStartedAt = Date.now();
       const inbox = await client.listInbox().catch(() => null);
-      if (inbox) await syncInboxBadge(inbox);
+      if (inbox) await syncInboxBadge({ ...inbox, readStartedAt });
       return value.repliesMuted;
     } catch {
       return null;

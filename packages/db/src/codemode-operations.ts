@@ -103,8 +103,12 @@ export type SubmitCodemodeOperationInput = {
  * Bind one caller-provided operation id to one exact catalog call. Duplicate
  * submission of identical bytes is free and returns the same row; repurposing
  * the id fails. Admission reads the turn and attempt under the shared
- * admission fence, so parallel calls of one session admit concurrently; only
- * the active-operation budget check and insert serialize, per turn.
+ * admission fence, so it never queues behind other admissions on the session
+ * row. A new operation consumes the turn's active-operation budget, so its
+ * admission serializes per turn on the budget mutex, which it takes before any
+ * row lock: a submit waiting for the mutex holds no session, turn or attempt
+ * lock, and an event append of the session waits for at most the one
+ * admission that holds the mutex, never for the queue behind it.
  */
 export async function submitCodemodeOperation(
   db: Database,
@@ -134,6 +138,27 @@ export async function submitCodemodeOperation(
             hashtextextended(${`codemode-operation:${input.workspaceId}:${call.operationId}`}, 0)
           )
         `);
+            // A replay of an existing id consumes no budget: it takes the
+            // admission fence without the per-turn mutex. The operation lock
+            // above keeps the id's absence stable until this transaction ends.
+            const [known] = await tx
+              .select({ operationId: schema.sessionAttemptCodemodeCalls.operationId })
+              .from(schema.sessionAttemptCodemodeCalls)
+              .where(eq(schema.sessionAttemptCodemodeCalls.operationId, call.operationId))
+              .limit(1);
+            if (!known) {
+              // The per-turn budget mutex comes before every row lock. Taken
+              // after the shared admission fence, each submit queued on it kept
+              // the session, turn and attempt share-locked while it waited, so
+              // a burst of parallel calls held off the session's event appends
+              // (which lock those rows for update) until the whole queue had
+              // drained. It covers the count and insert below until commit.
+              await tx.execute(sql`
+          select pg_advisory_xact_lock(
+            hashtextextended(${`codemode-turn-budget:${input.workspaceId}:${input.turnId}`}, 0)
+          )
+        `);
+            }
             const fence = await lockTurnAttemptAdmissionFenceTx(tx as unknown as Database, input);
             if (
               !fence.allowed ||
@@ -150,6 +175,11 @@ export async function submitCodemodeOperation(
             if (existing) {
               assertExistingRequest(existing, input, requestDigest);
               return { operation: mapCodemodeOperation(existing), created: false };
+            }
+            if (known) {
+              // Removed after the first read (its turn's cascade). Nothing to
+              // replay; the next attempt re-reads and takes the budget mutex.
+              throw new CodemodeOperationNotExecutableError();
             }
 
             const catalog = await loadVerifiedAttemptToolCatalogTx(tx, {
@@ -180,15 +210,8 @@ export async function submitCodemodeOperation(
               throw new CodemodeToolApprovalRequiredError();
             }
 
-            // The shared admission fence lets admissions of one turn run
-            // concurrently, so the budget needs its own per-turn mutex. It is
-            // taken last, after every row lock, and covers only this count and
-            // the insert below; completed receipts never consume the budget.
-            await tx.execute(sql`
-          select pg_advisory_xact_lock(
-            hashtextextended(${`codemode-turn-budget:${input.workspaceId}:${input.turnId}`}, 0)
-          )
-        `);
+            // Under the per-turn budget mutex taken above; completed receipts
+            // never consume the budget.
             const active = await tx
               .select({ operationId: schema.sessionAttemptCodemodeCalls.operationId })
               .from(schema.sessionAttemptCodemodeCalls)

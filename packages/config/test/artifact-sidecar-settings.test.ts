@@ -153,5 +153,26 @@ describe("artifact service configuration boundary", () => {
         OPENGENI_OBJECT_STORAGE_AZURE_ACCOUNT_KEY: "synthetic",
       }).objectStorageBackend,
     ).toBe("azure-blob");
+    const keyless = getArtifactMaterializerSettings({
+      ...managedModal,
+      OPENGENI_OBJECT_STORAGE_BACKEND: "azure-blob",
+      OPENGENI_OBJECT_STORAGE_AZURE_ACCOUNT_NAME: "synthetic",
+      OPENGENI_OBJECT_STORAGE_AZURE_AUTH: "deployment_identity",
+      AZURE_TENANT_ID: "00000000-0000-0000-0000-000000000001",
+      AZURE_CLIENT_ID: "00000000-0000-0000-0000-000000000002",
+      AZURE_FEDERATED_TOKEN_FILE: "/var/run/secrets/azure/tokens/azure-identity-token",
+    });
+    expect(keyless.objectStorageAzureAuth).toBe("deployment_identity");
+    expect(keyless.azureFederatedTokenFile).toBe(
+      "/var/run/secrets/azure/tokens/azure-identity-token",
+    );
+    expect(() =>
+      getArtifactMaterializerSettings({
+        ...managedModal,
+        OPENGENI_OBJECT_STORAGE_BACKEND: "azure-blob",
+        OPENGENI_OBJECT_STORAGE_AZURE_ACCOUNT_NAME: "synthetic",
+        OPENGENI_OBJECT_STORAGE_AZURE_AUTH: "deployment_identity",
+      }),
+    ).toThrow("needs AZURE_TENANT_ID");
   });
 });

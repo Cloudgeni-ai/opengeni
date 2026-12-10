@@ -184,6 +184,7 @@ import { sessionAgentsSignal } from "../../session-agents-model";
 import { useNavigate, usePage, useRouterState } from "../lib/navigation";
 import {
   BugIcon,
+  InfoIcon,
   GitPullRequestIcon,
   LinkIcon,
   Loader2Icon,
@@ -241,7 +242,7 @@ import {
   ReadOnlySessionNotice,
   sessionReadOnlyArchive,
 } from "../components/session/session-retention";
-import { useRail } from "../components/rail/rail-context";
+import { useOptionalRail, useRail } from "../components/rail/rail-context";
 import { machineDisplayName, sessionComputeLabel } from "../../sandbox-label-model";
 import { useBackgroundAttentionTitle } from "../lib/background-attention-title";
 import { ChatViewportFileDropTarget } from "../components/session/chat-viewport-file-drop-target";
@@ -253,6 +254,7 @@ import { EmptyState } from "../../ui/empty-state";
 import {
   createSessionEventFeedStore,
   useAppContext,
+  type AppContextValue,
   type SessionCreationHandoff,
 } from "../app-context";
 import {
@@ -409,7 +411,9 @@ import type {
   UpdateSessionToolPolicyRequest,
 } from "@opengeni/sdk";
 import type { ConnectionMetadata, Session, SessionEvent } from "../types";
+import { PaneEventTarget } from "../lib/pane-ui-events";
 import { useUiEventTarget } from "../lib/ui-events";
+import { panelToolShortcut, usePanelToolRequest } from "../lib/panel-tools";
 import { FORK_CURRENT_CHAT_EVENT } from "../lib/actions/events";
 import { usePortalContainer } from "../../ui/portal-container";
 import { sessionHasPendingWake, withLineageAutomationFacts } from "../../session-list-model";
@@ -496,6 +500,11 @@ const LazyAgentConfigurationPanel = lazy(() =>
     default: AgentConfigurationPanel,
   })),
 );
+const LazyChatDetailsPanel = lazy(() =>
+  import("../components/session/chat-details-panel").then(({ ChatDetailsPanel }) => ({
+    default: ChatDetailsPanel,
+  })),
+);
 const LazySessionInspector = lazy(() =>
   import("../components/session/inspector").then(({ SessionInspector }) => ({
     default: SessionInspector,
@@ -538,6 +547,7 @@ export function SessionRoute({
   initialDraft,
   onNewSession,
   onRealtimeAutostartConsumed,
+  onSessionChange,
 }: {
   workspaceId: string;
   sessionId: string;
@@ -565,6 +575,11 @@ export function SessionRoute({
   onNewSession?: (() => void) | undefined;
   /** The voice call a new chat asked for has started; defaults to dropping it from the address. */
   onRealtimeAutostartConsumed?: (() => void) | undefined;
+  /**
+   * With `placement="panel"`: receives this chat's session as the route reads
+   * it (the page's chat state otherwise), so a side pane can name its chat.
+   */
+  onSessionChange?: AppContextValue["setSession"] | undefined;
 }) {
   const uiEvents = useUiEventTarget("document");
   const showPurchasePrompts = useShowPurchasePrompts();
@@ -889,7 +904,7 @@ export function SessionRoute({
     setSession: setContextSession,
     setConnectionState: setContextConnectionState,
     sessionEventFeedStore,
-  } = sessionRouteAppState(placement, context, panelEventFeed);
+  } = sessionRouteAppState(placement, context, panelEventFeed, onSessionChange);
   const acknowledgedProjectionRef = useRef<string | null>(null);
   const confirmedProjectionRef = useRef<string | null>(null);
   const retriedProjectionRef = useRef<string | null>(null);
@@ -1407,6 +1422,7 @@ export function SessionRoute({
         if (item.capability.id === "api:github-personal") {
           await (personalGitHubNeedsReconnect ? reconnectPersonalGitHub : connectPersonalGitHub)(
             workspaceId,
+            page,
           );
           return;
         }
@@ -2109,6 +2125,10 @@ function SessionDockPanel(props: SessionDockProps) {
   const agentSettingsTarget = props.openAgentSettingsRequest?.target ?? "learning";
   const [agentLearningFocus, setAgentLearningFocus] = useState(0);
   const [usageLimitFocus, setUsageLimitFocus] = useState(0);
+  const [inspectContextRequest, setInspectContextRequest] = useState<{
+    sessionId: string;
+    count: number;
+  } | null>(null);
   useEffect(() => {
     if (agentSettingsRequestId === null) return;
     setTabRequest({
@@ -2122,6 +2142,14 @@ function SessionDockPanel(props: SessionDockProps) {
   }, [agentSettingsRequestId, props.sessionId]);
   const goalPausedAtLimit = useMemo(() => goalPausedAtUsageLimit(props.events), [props.events]);
   const currentTabRequest = tabRequest?.sessionId === props.sessionId ? tabRequest : null;
+  // The calm workbench's panel: one tool at a time, from a list with
+  // shortcuts (⌥⌘1 – ⌥⌘9 open the tools in the list's order).
+  const workbench = useSessionUiFeature("workbench");
+  // The tools' chords work where the app's shortcuts are on and the panel sits
+  // beside the chat (ActionsProvider's panelTools), so only there do they show.
+  const narrow = useOptionalRail()?.isMobile ?? false;
+  const panelToolKeys = useSessionUiFeature("keyboardShortcuts") && !narrow;
+  const toolRequest = usePanelToolRequest(workbench);
   const dockLayoutStorageId = sessionDockLayoutStorageId(
     context.accessContext.subjectId,
     props.sessionId,
@@ -2384,6 +2412,34 @@ function SessionDockPanel(props: SessionDockProps) {
       </LazyPart>
     ),
   });
+  if (props.session && workbench) {
+    const openTab = (tab: string) =>
+      setTabRequest({ sessionId: props.sessionId, tab, requestId: ++tabRequestSeq.current });
+    trailingTabs.push({
+      id: "details",
+      label: "Details",
+      icon: <InfoIcon />,
+      optional: true,
+      inMenu: true,
+      content: (
+        <LazyPart fallback={<LoadingPanel label="Opening details" />}>
+          <LazyChatDetailsPanel
+            key={props.session.id}
+            session={props.session}
+            events={props.events}
+            onOpenSettings={() => openTab("agent")}
+            onInspectContext={() => {
+              setInspectContextRequest((value) => ({
+                sessionId: props.sessionId,
+                count: (value?.count ?? 0) + 1,
+              }));
+              openTab("debug");
+            }}
+          />
+        </LazyPart>
+      ),
+    });
+  }
   if (props.session) {
     trailingTabs.push({
       id: "agent",
@@ -2421,6 +2477,11 @@ function SessionDockPanel(props: SessionDockProps) {
             events={props.events}
             connectionState={props.connectionState}
             onReloadSession={props.onReloadSession}
+            contextRequest={
+              inspectContextRequest?.sessionId === props.sessionId
+                ? inspectContextRequest.count
+                : undefined
+            }
           />
         </LazyPart>
       ),
@@ -2471,6 +2532,13 @@ function SessionDockPanel(props: SessionDockProps) {
         </ArtifactLinkBoundary>
       }
       openTabRequest={currentTabRequest}
+      {...(workbench
+        ? {
+            launcher: true,
+            toolRequest,
+            ...(panelToolKeys ? { toolShortcut: panelToolShortcut } : {}),
+          }
+        : {})}
       leadingTabs={leadingTabs}
       trailingTabs={trailingTabs}
       pullRequest={linkedPullRequest}
@@ -2720,6 +2788,10 @@ function SessionChatPane(props: {
 }) {
   const chatPaneNavigate = useNavigate();
   const findEvents = useUiEventTarget("document");
+  // Beside another chat, the page's key events reach this chat only while
+  // it is the pane the person works in (lib/ui-events.tsx).
+  const paneWindow = useUiEventTarget("window");
+  const findKeyEvents = paneWindow instanceof PaneEventTarget ? paneWindow : window;
   const portalContainer = usePortalContainer();
   // A chat in a panel beside another view takes the find shortcut only while
   // focus is inside it, so the view (or the browser) keeps its own find.
@@ -2818,8 +2890,21 @@ function SessionChatPane(props: {
     props.searchTarget.matchOffset,
     openFind,
   ]);
+  // The side chat of a workbench is a pane of its own: it takes the find
+  // shortcut while it is the focused pane, wherever focus sits in it (its
+  // header included). A chat beside an app keeps the element-scoped find.
+  // Each pane takes the key only while it is the focused one, also where
+  // both listen on an embed's root.
+  const sidePane = paneWindow instanceof PaneEventTarget && paneWindow.pane === "side";
+  const findHears = useMemo(
+    () =>
+      paneWindow instanceof PaneEventTarget ? (event: Event) => paneWindow.hears(event) : undefined,
+    [paneWindow],
+  );
   useFindShortcut(
-    props.placement === "panel" ? { scope: panelRoot } : { scope: portalContainer ?? window },
+    props.placement === "panel" && !sidePane
+      ? { scope: panelRoot, hears: findHears }
+      : { scope: portalContainer ?? findKeyEvents, hears: findHears },
     openFind,
   );
   const fundingRevision = useMemo(() => {

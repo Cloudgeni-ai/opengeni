@@ -33,6 +33,7 @@ import {
   getRecordingSearchDetails,
   getRecordingTranscriptPage,
   listRecordingLiveSegments,
+  listRecordingImages,
   listRecordingNotes,
   listRecordingsWithOwnElsewhere,
   listRecordingTranscriptVersions,
@@ -55,8 +56,10 @@ import {
   updateRecordingSpeakers,
   type OwnRecordingWorkspace,
   type RecordingActor,
+  type RecordingImageRecord,
 } from "@opengeni/db";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import sharp from "sharp";
 import * as z from "zod/v4";
 
 type JsonResult = (value: unknown) => {
@@ -78,6 +81,12 @@ export const MEETING_READ_DEFAULT_CHARS = 20_000;
 export const MEETING_READ_MAX_CHARS = 60_000;
 /** The most of each note meeting_read shows; longer notes end with a cut mark. */
 export const MEETING_READ_NOTE_CHARS = 20_000;
+/** The most pictures one meeting_read returns; more ask for a shorter stretch. */
+export const MEETING_READ_IMAGE_LIMIT = 8;
+/** The most of an image's window text meeting_read gives with its picture. */
+export const MEETING_READ_IMAGE_TEXT_CHARS = 4_000;
+/** Pictures are sent at most this many pixels on their long side. */
+const MEETING_READ_IMAGE_EDGE = 1_568;
 const TRANSCRIPT_FETCH = 2_000;
 const LIVE_FETCH = 1_000;
 
@@ -159,24 +168,31 @@ function renderLine(line: Line): string {
 }
 
 type ReadCursor =
-  | { kind: "transcript"; after: number; toMilliseconds: number | null }
+  | {
+      kind: "transcript";
+      after: number;
+      toMilliseconds: number | null;
+      /** Where the last line of the part before starts: its images came with it. */
+      lastStartMilliseconds: number | null;
+    }
   | { kind: "live"; after: number };
 
 function encodeCursor(cursor: ReadCursor): string {
   return cursor.kind === "live"
     ? `live:${cursor.after}`
-    : `t:${cursor.after}:${cursor.toMilliseconds ?? ""}`;
+    : `t:${cursor.after}:${cursor.toMilliseconds ?? ""}:${cursor.lastStartMilliseconds ?? ""}`;
 }
 
 function decodeCursor(value: string): ReadCursor | null {
   const live = /^live:(\d+)$/u.exec(value);
   if (live) return { kind: "live", after: Number(live[1]) };
-  const transcript = /^t:(\d+):(\d*)$/u.exec(value);
+  const transcript = /^t:(\d+):(\d*)(?::(\d*))?$/u.exec(value);
   if (!transcript) return null;
   return {
     kind: "transcript",
     after: Number(transcript[1]),
     toMilliseconds: transcript[2] ? Number(transcript[2]) : null,
+    lastStartMilliseconds: transcript[3] ? Number(transcript[3]) : null,
   };
 }
 
@@ -436,7 +452,7 @@ export function registerMeetingTools(input: RegisterMeetingToolsInput): void {
     "meeting_read",
     {
       description:
-        'Read a recorded meeting the person you act for can see: its details, speakers (each with its label, and its personId when it is a person from the workspace), notes and transcript, as lines like "[12:31] Ingrid Solberg: …" with names and corrections applied. The notepad is what people jotted down during the meeting; the notes are its written-up summary, with their revision for meeting_notes_save. Long transcripts come in parts: pass nextCursor to continue, or from and to (such as "12:00" and "1:05:00") to read one stretch. While a meeting is still being recorded, the lines are its rough live preview if one is on. Link a meeting for the person as [its title](meeting:<id>).',
+        'Read a recorded meeting the person you act for can see: its details, speakers (each with its label, and its personId when it is a person from the workspace), notes and transcript, as lines like "[12:31] Ingrid Solberg: …" with names and corrections applied. The notepad is what people jotted down during the meeting; the notes are its written-up summary, with their revision for meeting_notes_save. Long transcripts come in parts: pass nextCursor to continue, or from and to (such as "12:00" and "1:05:00") to read one stretch. While a meeting is still being recorded, the lines are its rough live preview if one is on. Images people added at a moment (screenshots and photos) show as lines like "[12:40] Image 2: screenshot of Safari, …"; pass images true to also get those pictures, each with the text of the window it shows. Link a meeting for the person as [its title](meeting:<id>).',
       inputSchema: {
         meetingId: z.uuid().describe("A meeting id from meetings_search."),
         from: z
@@ -460,6 +476,12 @@ export function registerMeetingTools(input: RegisterMeetingToolsInput): void {
           .min(1_000)
           .max(MEETING_READ_MAX_CHARS)
           .default(MEETING_READ_DEFAULT_CHARS),
+        images: z
+          .boolean()
+          .default(false)
+          .describe(
+            `Also return the pictures of the images in what this call reads (at most ${MEETING_READ_IMAGE_LIMIT}), each with its window's text. A picture costs about 1,000 to 2,000 tokens.`,
+          ),
       },
     },
     async (request) => {
@@ -561,18 +583,64 @@ export function registerMeetingTools(input: RegisterMeetingToolsInput): void {
         request.maxChars,
       );
       const more = rendered.lastKey !== null && (rendered.truncated || page.nextAfter !== null);
-      return json({
-        ...(first ? { meeting: await details(recording, who, page.speakers, recordedIn) } : {}),
+      const lastStart = rendered.kept.at(-1)?.startMilliseconds ?? null;
+      // Each image goes before the first line at its moment or later, so a
+      // part holds the images after the part before's last line, up to its
+      // own last line (all the rest, in the last part).
+      const allImages = await listRecordingImages(deps.db, {
+        ...who,
+        recordingId: recording.id,
+      });
+      const previousLast = cursor?.kind === "transcript" ? cursor.lastStartMilliseconds : null;
+      const firstStart = rendered.kept[0]?.startMilliseconds ?? 0;
+      const afterPrevious = (at: number) =>
+        cursor?.kind === "transcript"
+          ? previousLast !== null
+            ? at > previousLast
+            : at >= firstStart
+          : from === undefined || at >= from;
+      const beforeNext = (at: number) =>
+        more ? at <= lastStart! : toMilliseconds === undefined || at < toMilliseconds;
+      const shown = allImages.flatMap((image, index) =>
+        afterPrevious(image.positionMilliseconds) && beforeNext(image.positionMilliseconds)
+          ? [{ number: index + 1, image }]
+          : [],
+      );
+      const pictures = request.images ? shown.slice(0, MEETING_READ_IMAGE_LIMIT) : [];
+      const result = json({
+        ...(first
+          ? {
+              meeting: await details(recording, who, page.speakers, recordedIn, allImages.length),
+            }
+          : {}),
         transcript: versionSummary(page.version),
-        lines: rendered.text,
+        lines: renderWithImages(rendered.kept, shown),
+        ...(request.images && shown.length > pictures.length
+          ? {
+              imagesNotShown: shown.length - pictures.length,
+              imagesNote: `Only the first ${pictures.length} pictures are here; read a shorter stretch with from and to for the rest.`,
+            }
+          : {}),
         nextCursor: more
           ? encodeCursor({
               kind: "transcript",
               after: rendered.lastKey!,
               toMilliseconds: toMilliseconds ?? null,
+              lastStartMilliseconds: lastStart,
             })
           : null,
       });
+      if (pictures.length === 0) return result;
+      const content: Array<
+        { type: "text"; text: string } | { type: "image"; data: string; mimeType: string }
+      > = [...result.content];
+      for (const { number, image } of pictures) {
+        content.push({ type: "text", text: JSON.stringify(imageDetails(number, image)) });
+        const picture = await modelPicture(image);
+        if (picture) content.push({ type: "image", ...picture });
+        else content.push({ type: "text", text: `Image ${number}: its picture can't be read.` });
+      }
+      return { content };
     },
   );
 
@@ -970,12 +1038,27 @@ export function registerMeetingTools(input: RegisterMeetingToolsInput): void {
     return matches.length === 1 ? matches[0]! : null;
   }
 
+  /** An image's picture as the model gets it; null when it can't be read. */
+  async function modelPicture(
+    image: RecordingImageRecord,
+  ): Promise<{ data: string; mimeType: string } | null> {
+    if (!deps.objectStorage) return null;
+    try {
+      const stored = await deps.objectStorage.getObjectBytes(image.objectKey);
+      return stored ? await shrinkMeetingPicture(stored.bytes) : null;
+    } catch {
+      return null;
+    }
+  }
+
   async function details(
     recording: Recording,
     who: RecordingActor,
     speakers: readonly RecordingSpeaker[],
     /** The other workspace of the organization storing the person's own meeting. */
     recordedIn: string | null,
+    /** How many images people added to it. */
+    imageCount = 0,
   ) {
     const recorder = (
       await readWorkspacePeople(deps.db, grant.workspaceId, [recording.ownerSubjectId])
@@ -1018,6 +1101,7 @@ export function registerMeetingTools(input: RegisterMeetingToolsInput): void {
       notes: written
         ? { revision: written.revision, text: noteText(written) }
         : { revision: 0, text: null },
+      ...(imageCount > 0 ? { images: imageCount } : {}),
       link: meetingLink(recording.id),
     };
   }
@@ -1042,8 +1126,7 @@ function transcriptNote(recording: Recording): string {
 function renderWithin(
   segments: ReadonlyArray<Line & { key: number }>,
   maxChars: number,
-): { text: string; lastKey: number | null; truncated: boolean } {
-  let text = "";
+): { text: string; kept: Line[]; lastKey: number | null; truncated: boolean } {
   let lastKey: number | null = null;
   // Turns are joined after choosing what fits, so a cut never splits a segment.
   const kept: Array<Line & { key: number }> = [];
@@ -1051,15 +1134,109 @@ function renderWithin(
   for (const segment of segments) {
     const cost = segment.text.length + 24 + (segment.speaker?.length ?? 0);
     if (kept.length > 0 && used + cost > maxChars) {
-      text = joinTurns(kept).map(renderLine).join("\n");
-      return { text, lastKey: kept.at(-1)!.key, truncated: true };
+      const text = joinTurns(kept).map(renderLine).join("\n");
+      return { text, kept, lastKey: kept.at(-1)!.key, truncated: true };
     }
     kept.push(segment);
     used += cost;
     lastKey = segment.key;
   }
-  text = joinTurns(kept).map(renderLine).join("\n");
-  return { text, lastKey, truncated: false };
+  const text = joinTurns(kept).map(renderLine).join("\n");
+  return { text, kept, lastKey, truncated: false };
+}
+
+type NumberedImage = { number: number; image: RecordingImageRecord };
+
+/**
+ * The lines with each image's line before the first line at its moment or
+ * later (after them all when none is). A turn is never joined across an
+ * image, so its line sits where it was taken.
+ */
+export function renderWithImages(segments: readonly Line[], images: readonly NumberedImage[]) {
+  const out: string[] = [];
+  let run: Line[] = [];
+  let next = 0;
+  const flush = () => {
+    out.push(...joinTurns(run).map(renderLine));
+    run = [];
+  };
+  for (const segment of segments) {
+    while (
+      next < images.length &&
+      images[next]!.image.positionMilliseconds <= segment.startMilliseconds
+    ) {
+      flush();
+      out.push(imageLine(images[next]!));
+      next += 1;
+    }
+    run.push(segment);
+  }
+  flush();
+  for (; next < images.length; next += 1) out.push(imageLine(images[next]!));
+  return out.join("\n");
+}
+
+/** `[12:40] Image 2: screenshot of Safari, "Pull request #12" (example.com)`. */
+function imageLine({ number, image }: NumberedImage): string {
+  const context = image.context;
+  const kind = image.source === "camera" ? "photo" : image.source;
+  const what = [
+    context?.app ? `${kind} of ${context.app}` : kind,
+    context?.title
+      ? `"${context.title.replace(/\s+/gu, " ").replaceAll('"', "'").slice(0, 200)}"`
+      : null,
+  ]
+    .filter(Boolean)
+    .join(", ");
+  const host = context?.url ? hostOf(context.url) : null;
+  return `[${formatMeetingTimestamp(image.positionMilliseconds)}] Image ${number}: ${what}${host ? ` (${host})` : ""}`;
+}
+
+function hostOf(url: string): string | null {
+  try {
+    return new URL(url).host || null;
+  } catch {
+    return null;
+  }
+}
+
+/** What goes with a picture: when, what kind, and the text of its window. */
+export function imageDetails(number: number, image: RecordingImageRecord) {
+  const context = image.context;
+  const text = context?.text ?? "";
+  const cut = text.length > MEETING_READ_IMAGE_TEXT_CHARS;
+  return {
+    image: number,
+    at: formatMeetingTimestamp(image.positionMilliseconds),
+    source: image.source,
+    ...(context?.app ? { app: context.app } : {}),
+    ...(context?.title ? { title: context.title } : {}),
+    ...(context?.url ? { url: context.url } : {}),
+    ...(text
+      ? {
+          windowText: cut ? text.slice(0, MEETING_READ_IMAGE_TEXT_CHARS) : text,
+          ...(cut || context?.textTruncated ? { windowTextCut: true } : {}),
+        }
+      : {}),
+  };
+}
+
+/** A picture at most MEETING_READ_IMAGE_EDGE pixels on its long side, as JPEG. */
+export async function shrinkMeetingPicture(
+  bytes: Uint8Array,
+): Promise<{ data: string; mimeType: string }> {
+  const output = await sharp(bytes, { limitInputPixels: 100_000_000 })
+    .rotate()
+    .resize({
+      width: MEETING_READ_IMAGE_EDGE,
+      height: MEETING_READ_IMAGE_EDGE,
+      fit: "inside",
+      withoutEnlargement: true,
+    })
+    .flatten({ background: "#ffffff" })
+    .jpeg({ quality: 82 })
+    .toBuffer();
+  return { data: output.toString("base64"), mimeType: "image/jpeg" };
 }
 
 /**

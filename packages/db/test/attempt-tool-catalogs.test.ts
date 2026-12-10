@@ -850,7 +850,14 @@ describe("durable programmatic review", () => {
       availableActions: ["approve", "reject"],
     });
   });
-  for (const crash of ["before_review", "after_review", "after_effect_start"] as const) {
+  for (const crash of [
+    // Lost before its worker claimed or prepared it: no effect digest is bound yet.
+    "before_claim",
+    "before_bind",
+    "before_review",
+    "after_review",
+    "after_effect_start",
+  ] as const) {
     test(`recovers without replay after crash ${crash}`, async () => {
       if (!available) throw new Error("Real database is required");
       const original = await fixture();
@@ -881,23 +888,25 @@ describe("durable programmatic review", () => {
         caller: { kind: "codemode" as const, subjectId: `sandbox:${original.attemptId}` },
       };
       await submitCodemodeOperation(client.db, { ...original, call, durableApproval: true });
-      expect(
-        await claimCodemodeOperation(client.db, {
-          ...original,
-          operationId,
-          claimId,
-          catalogDigest: call.catalogDigest,
-        }),
-      ).toMatchObject({ status: "claimed" });
+      if (crash !== "before_claim")
+        expect(
+          await claimCodemodeOperation(client.db, {
+            ...original,
+            operationId,
+            claimId,
+            catalogDigest: call.catalogDigest,
+          }),
+        ).toMatchObject({ status: "claimed" });
       const effectDigest = environment.effectDigest(call.identity);
-      expect(
-        await bindCodemodePreparation(client.db, {
-          ...original,
-          operationId,
-          claimId,
-          effectDigest,
-        }),
-      ).toBe(true);
+      if (crash !== "before_claim" && crash !== "before_bind")
+        expect(
+          await bindCodemodePreparation(client.db, {
+            ...original,
+            operationId,
+            claimId,
+            effectDigest,
+          }),
+        ).toBe(true);
       if (crash === "after_review") {
         const request = await prepareConnectorActionApproval(
           client.db,
@@ -980,6 +989,26 @@ describe("durable programmatic review", () => {
           claimId,
         }),
       ).toBe(false);
+      if (crash === "before_claim" || crash === "before_bind") {
+        // The adopting attempt binds the executable identity at its own preparation.
+        const nextClaimId = crypto.randomUUID();
+        expect(
+          await claimCodemodeOperation(client.db, {
+            ...current,
+            operationId,
+            claimId: nextClaimId,
+            catalogDigest: next.catalog.digest,
+          }),
+        ).toMatchObject({ status: "claimed" });
+        expect(
+          await bindCodemodePreparation(client.db, {
+            ...current,
+            operationId,
+            claimId: nextClaimId,
+            effectDigest,
+          }),
+        ).toBe(true);
+      }
     });
   }
   for (const outcome of ["approve", "reject", "stale"] as const) {

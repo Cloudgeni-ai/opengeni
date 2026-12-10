@@ -556,7 +556,7 @@ describe("custom API control center browser acceptance", () => {
       await setTheme(page, "dark");
 
       const row = page
-        .getByRole("region", { name: "Connected", exact: true })
+        .getByRole("region", { name: "Your connections", exact: true })
         .locator("button.og-capability-catalog-row")
         .filter({ has: page.locator("strong", { hasText: /^Outlook Mail$/ }) });
       await expectVisible(row);
@@ -702,7 +702,7 @@ async function openOutlookMailSheet(page: Page) {
   // These fixtures have a connected account; an unhealthy one adds a notice
   // to the same row.
   const row = page
-    .getByRole("region", { name: "Connected", exact: true })
+    .getByRole("region", { name: "Your connections", exact: true })
     .locator("button.og-capability-catalog-row")
     .filter({ has: page.locator("strong", { hasText: /^Outlook Mail$/ }) });
   await expectVisible(row);

@@ -343,7 +343,9 @@ describe("PrefixedMcpServer account parameters", () => {
       .executeCatalogTool("search", { query: "q" }, null, { signal: controller.signal })
       .catch((reason: unknown) => reason);
     expect(performance.now() - startedAt).toBeLessThan(2_000);
-    expect((result as { isError?: boolean }).isError).toBe(true);
+    // The caller's own abort is not a tool failure: it rejects, so the caller
+    // settles the call as cancelled instead of reading an "unavailable" result.
+    expect(result).toBeInstanceOf(Error);
     expect(providerCalls()).toEqual([]);
   });
 

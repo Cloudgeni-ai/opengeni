@@ -108,7 +108,12 @@ it, the answer turn retired the wait and the result stayed pending with nothing
 to wake it. Goal, system, scheduled, and other machine-input turns still
 supersede the wait. If the person's message replaced the task and the agent
 neither waits again nor stops the child, the child's result or the deadline
-wakes the agent once more; the deadline bounds that cost.
+wakes the agent once more; the deadline bounds that cost. When a human or API
+turn finished after the wait began, the `session_wait_timeout` input says so:
+its summary gives when the person wrote and when the answer turn finished,
+tells the agent not to repeat that answer and to recheck only the wait's
+reason, and its payload carries `answeredPerson` (`turnId`, `messageAt`,
+`finishedAt`). Otherwise the input is unchanged.
 `sessionInputWaitDecidingTurnSql` in `packages/db/src/index.ts` is the single
 predicate for this rule. Worker peek and settlement, wake and claim admission,
 public `inputWait`, and waiting-descendant counts all read it.
