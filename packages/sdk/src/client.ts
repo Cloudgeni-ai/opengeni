@@ -3830,11 +3830,16 @@ export class OpenGeniClient {
     sessionId: string,
     options: { reason?: string; clientEventId?: string } = {},
   ): Promise<SessionControlResponse> {
-    return await this.controlSession(workspaceId, sessionId, {
-      action: "stop",
-      clientEventId: options.clientEventId ?? crypto.randomUUID(),
-      ...(options.reason ? { reason: options.reason } : {}),
-    });
+    // The same control route; controlSession's own signature stays unchanged.
+    return await this.requestSessionCommand<SessionControlResponse>(
+      "POST",
+      `${sessionPath(workspaceId, sessionId)}/control`,
+      {
+        action: "stop",
+        clientEventId: options.clientEventId ?? crypto.randomUUID(),
+        ...(options.reason ? { reason: options.reason } : {}),
+      },
+    );
   }
 
   async sendApprovalDecision(
@@ -4104,7 +4109,7 @@ export class OpenGeniClient {
     workspaceId: string,
     sessionId: string,
     request: {
-      action: "pause" | "resume" | "cancel" | "stop";
+      action: "pause" | "resume" | "cancel";
       reason?: string;
       clientEventId: string;
       expectedControlEtag?: string;
