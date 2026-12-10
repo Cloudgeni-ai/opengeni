@@ -966,6 +966,9 @@
 :where(.og-root).inset-y-1\.5,:where(.og-root) .inset-y-1\.5 {
     inset-block: calc(var(--spacing) * 1.5);
   }
+:where(.og-root).inset-y-2,:where(.og-root) .inset-y-2 {
+    inset-block: calc(var(--spacing) * 2);
+  }
 :where(.og-root).inset-y-\[-2px\],:where(.og-root) .inset-y-\[-2px\] {
     inset-block: -2px;
   }
@@ -1280,6 +1283,9 @@
   }
 :where(.og-root).mx-1,:where(.og-root) .mx-1 {
     margin-inline: calc(var(--spacing) * 1);
+  }
+:where(.og-root).mx-2,:where(.og-root) .mx-2 {
+    margin-inline: calc(var(--spacing) * 2);
   }
 :where(.og-root).mx-3,:where(.og-root) .mx-3 {
     margin-inline: calc(var(--spacing) * 3);
@@ -2040,6 +2046,9 @@
 :where(.og-root).min-h-min,:where(.og-root) .min-h-min {
     min-height: min-content;
   }
+:where(.og-root).w-\(--og-side-pane-width\),:where(.og-root) .w-\(--og-side-pane-width\) {
+    width: var(--og-side-pane-width);
+  }
 :where(.og-root).w-0,:where(.og-root) .w-0 {
     width: calc(var(--spacing) * 0);
   }
@@ -2223,6 +2232,9 @@
 :where(.og-root).w-\[200px\],:where(.og-root) .w-\[200px\] {
     width: 200px;
   }
+:where(.og-root).w-\[calc\(50\%-0\.75rem\)\],:where(.og-root) .w-\[calc\(50\%-0\.75rem\)\] {
+    width: calc(50% - 0.75rem);
+  }
 :where(.og-root).w-\[calc\(100\%\+0\.75rem\)\],:where(.og-root) .w-\[calc\(100\%\+0\.75rem\)\] {
     width: calc(100% + 0.75rem);
   }
@@ -2363,6 +2375,9 @@
   }
 :where(.og-root).max-w-\[14rem\],:where(.og-root) .max-w-\[14rem\] {
     max-width: 14rem;
+  }
+:where(.og-root).max-w-\[17rem\],:where(.og-root) .max-w-\[17rem\] {
+    max-width: 17rem;
   }
 :where(.og-root).max-w-\[18em\],:where(.og-root) .max-w-\[18em\] {
     max-width: 18em;
@@ -2588,6 +2603,9 @@
   }
 :where(.og-root).min-w-\[12rem\],:where(.og-root) .min-w-\[12rem\] {
     min-width: 12rem;
+  }
+:where(.og-root).min-w-\[14rem\],:where(.og-root) .min-w-\[14rem\] {
+    min-width: 14rem;
   }
 :where(.og-root).min-w-\[180px\],:where(.og-root) .min-w-\[180px\] {
     min-width: 180px;
@@ -4115,6 +4133,12 @@
 :where(.og-root).bg-fg-muted,:where(.og-root) .bg-fg-muted {
     background-color: var(--color-fg-muted);
   }
+:where(.og-root).bg-fg-muted\/60,:where(.og-root) .bg-fg-muted\/60 {
+    background-color: var(--color-fg-muted);
+    @supports (color: color-mix(in lab, red, red)) {
+      background-color: color-mix(in oklab, var(--color-fg-muted) 60%, transparent);
+    }
+  }
 :where(.og-root).bg-fg-subtle,:where(.og-root) .bg-fg-subtle {
     background-color: var(--color-fg-subtle);
   }
@@ -4936,6 +4960,9 @@
   }
 :where(.og-root).px-\[19px\],:where(.og-root) .px-\[19px\] {
     padding-inline: 19px;
+  }
+:where(.og-root).px-\[clamp\(0\.5rem\,2\.5vw\,1\.25rem\)\],:where(.og-root) .px-\[clamp\(0\.5rem\,2\.5vw\,1\.25rem\)\] {
+    padding-inline: clamp(0.5rem, 2.5vw, 1.25rem);
   }
 :where(.og-root).px-\[var\(--og-model-picker-row-padding-x\)\],:where(.og-root) .px-\[var\(--og-model-picker-row-padding-x\)\] {
     padding-inline: var(--og-model-picker-row-padding-x);
@@ -6901,6 +6928,11 @@
 :where(.og-root).group-data-\[orientation\=vertical\]\/tabs\:justify-start,:where(.og-root) .group-data-\[orientation\=vertical\]\/tabs\:justify-start {
     &:is(:where(.group\/tabs)[data-orientation="vertical"] *) {
       justify-content: flex-start;
+    }
+  }
+:where(.og-root).group-data-\[pane-unfocused\]\/pane\:opacity-55,:where(.og-root) .group-data-\[pane-unfocused\]\/pane\:opacity-55 {
+    &:is(:where(.group\/pane)[data-pane-unfocused] *) {
+      opacity: 55%;
     }
   }
 :where(.og-root).group-data-\[separator-state\=dragging\]\:bg-og-accent,:where(.og-root) .group-data-\[separator-state\=dragging\]\:bg-og-accent {
@@ -9642,6 +9674,11 @@
       }
     }
   }
+:where(.og-root).data-\[disabled\]\:pointer-events-auto,:where(.og-root) .data-\[disabled\]\:pointer-events-auto {
+    &[data-disabled] {
+      pointer-events: auto;
+    }
+  }
 :where(.og-root).data-\[disabled\]\:pointer-events-none,:where(.og-root) .data-\[disabled\]\:pointer-events-none {
     &[data-disabled] {
       pointer-events: none;
@@ -10101,6 +10138,11 @@
 :where(.og-root).max-\[1023px\]\:-mx-\[19px\],:where(.og-root) .max-\[1023px\]\:-mx-\[19px\] {
     @media (width < 1023px) {
       margin-inline: calc(19px * -1);
+    }
+  }
+:where(.og-root).max-\[1023px\]\:hidden,:where(.og-root) .max-\[1023px\]\:hidden {
+    @media (width < 1023px) {
+      display: none;
     }
   }
 :where(.og-root).max-\[1023px\]\:size-8,:where(.og-root) .max-\[1023px\]\:size-8 {

@@ -21,9 +21,13 @@ code disagree, this file wins; bring the code in line when you touch it.
 
 1. **Flat lists, one detail page.** A resource is a row. Clicking the row opens its own page where
    everything about it lives. At most one level of disclosure, never a card inside a card.
-2. **Pages, not panels.** Nothing slides in from the side. Opening, creating and editing all happen
-   on full pages in the content area with a "← Back to list" link, like Claude's and Codex's
-   settings. Small centered modals are only for short confirmations and one-field prompts
+2. **Pages by default, panes when the person arranges them.** Nothing slides in on its own.
+   Opening, creating and editing happen on full pages in the content area with a "← Back to list"
+   link, like Claude's and Codex's settings. Panes appear only when the person asks for them: a
+   chat opened to the side (⌥-click or dragged onto the right half), a chat beside an app, or one
+   tool in the session panel picked from its quiet list. Panes stay calm: a plain title, ⋯ and ×,
+   no status and no highlighted tab strip, and the arrangement is remembered. Phones and embeds
+   keep one pane. Small centered modals are only for short confirmations and one-field prompts
    (section 8).
 3. **One row anatomy everywhere.** Leading tile, title (with an optional small chip), one line of
    quiet meta ("by Maja Berg · Read-only IAM credentials…", truncated), a right-aligned date and a

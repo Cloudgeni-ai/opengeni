@@ -29,6 +29,8 @@ import { requestSessionSearch } from "../session-search-route";
 import { requestSessionComposerFocus } from "../session-focus";
 import { useSessionUiFeature } from "../session-ui-features";
 import { useUiEventTarget } from "../ui-events";
+import { useWorkbench } from "../workbench";
+import { requestPanelTool } from "../panel-tools";
 import { t } from "../console-text";
 import { isPersonalWorkspace, navigableWorkspaces } from "../managed-self-context";
 import { workspacesByOrganization } from "../org";
@@ -209,10 +211,25 @@ export function ActionsProvider(props: { children: ReactNode }) {
   const routeMeetingId = /\/meetings\/([^/]+)/.exec(pathname)?.[1] ?? null;
   const meetingOnScreen = useMeetingOnScreen(uiEvents);
   const toggleModelPicker = useComposerModelPicker(uiEvents);
-  const currentChat =
+  // With two chats side by side, chat actions act on the one the person
+  // works in (lib/workbench.tsx).
+  const workbench = useWorkbench();
+  const sideChat =
+    workbench?.sideShown &&
+    workbench.focused === "side" &&
+    workbench.sideSession &&
+    workbench.sideSession.id === workbench.layout.side?.sessionId &&
+    workbench.sideSession.workspaceId === workspaceId
+      ? workbench.sideSession
+      : null;
+  // The panel's tools by number, always for the page's chat (a chat beside it
+  // has no panel), whichever pane is focused.
+  const panelTools = useSessionUiFeature("workbench") && workspacePanel && !rail.isMobile;
+  const pageChat =
     app.session && app.session.id === routeChatId && app.session.workspaceId === workspaceId
       ? app.session
       : null;
+  const currentChat = sideChat ?? pageChat;
 
   // Every workspace open to the person, in the workspace picker's order (so
   // not a Personal one the organization turned off, unless the person is in it).
@@ -237,7 +254,7 @@ export function ActionsProvider(props: { children: ReactNode }) {
     currentChat !== null &&
     app.clientConfig.auth.mode === "managedSession" &&
     app.authSession !== null &&
-    Boolean(app.session?.tenancy) &&
+    Boolean(currentChat?.tenancy) &&
     hasWorkspacePermission(app.accessContext, workspaceId, "sessions:create");
 
   // Meetings record where a host mounts the recorder, in a browser that can;
@@ -408,10 +425,12 @@ export function ActionsProvider(props: { children: ReactNode }) {
       surface,
       platform,
       currentChat,
+      pageChat,
       currentSiteId: routeSiteId,
       ops,
       chatList,
       workspacePanel,
+      panelTools,
       workspaces,
       canForkCurrentChat,
       toggleModelPicker,
@@ -439,6 +458,10 @@ export function ActionsProvider(props: { children: ReactNode }) {
         if (!inspectorOpen && rail.isMobile) rail.setDrawerOpen(false);
         setInspectorOpen((open) => !open);
       },
+      openPanelTool: (index) => {
+        setInspectorOpen(true);
+        requestPanelTool(uiEvents, index);
+      },
       findInChat: () => requestConversationFind(uiEvents),
       searchMessages: (query) => requestSessionSearch(windowEvents, workspaceId, undefined, query),
       renameCurrentChat: () => uiEvents.dispatchEvent(new Event(RENAME_CURRENT_CHAT_EVENT)),
@@ -459,11 +482,13 @@ export function ActionsProvider(props: { children: ReactNode }) {
       subjectId,
       platform,
       currentChat,
+      pageChat,
       routeSiteId,
       routeChatId,
       ops,
       chatList,
       workspacePanel,
+      panelTools,
       workspaces,
       canForkCurrentChat,
       toggleModelPicker,

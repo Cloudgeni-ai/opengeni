@@ -57,8 +57,8 @@ export function SessionPersonalGitHubCapabilityCard({
     if (starting) return;
     setStarting(true);
     const begin = needsReconnect
-      ? context.reconnectPersonalGitHub(workspaceId)
-      : context.connectPersonalGitHub(workspaceId);
+      ? context.reconnectPersonalGitHub(workspaceId, page)
+      : context.connectPersonalGitHub(workspaceId, page);
     // Success leaves the page for GitHub; a failure toasts and the card stays.
     void begin.finally(() => setStarting(false));
   };

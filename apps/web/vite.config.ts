@@ -1002,6 +1002,10 @@ const config = defineConfig({
     // management-ui-primitives chunk those pages already load, so its ~17.5 KB
     // turned from used into unused without any new download; that allowance
     // grew by 16 KB to match.
+    // On 10 Dec 2026 (#8729) the shared management primitives gained the
+    // quiet icon button and the detail header's inline actions, which the
+    // Members and Usage pages load but don't render: about 3.6 KB over, so
+    // that allowance grew by 8 KB.
     eagerGraphPlugin({
       directRoutes: [
         {
@@ -1046,7 +1050,7 @@ const config = defineConfig({
         {
           name: "Console members or usage opened directly",
           routes: ["src/routes/console/shell.tsx", "src/routes/console/organization-pages.tsx"],
-          allowanceBytes: 176 * 1024,
+          allowanceBytes: 184 * 1024,
         },
       ],
       allowanceBytes: 32 * 1024,
