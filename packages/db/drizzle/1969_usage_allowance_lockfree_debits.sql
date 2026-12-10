@@ -108,7 +108,8 @@ CREATE TABLE opengeni_private.usage_allowance_fold_state (
     -- no earlier.
     watermark timestamp with time zone NOT NULL,
     -- The last background fold failure (SQLSTATE) and when; the pass backs
-    -- off from the workspace for a minute. Cleared by its next fold.
+    -- off from the workspace for a minute. Cleared by any later fold that
+    -- applies rows.
     fold_error text,
     fold_failed_at timestamp with time zone,
     FOREIGN KEY (workspace_id, account_id) REFERENCES workspaces(id, account_id) ON DELETE CASCADE
@@ -387,6 +388,10 @@ BEGIN
       WHERE workspace_id=p_workspace;
   END IF;
   PERFORM usage_allowance_fold_mark(p_account,p_workspace,wm);
+  -- Any fold that applies rows (background, edit, refund, maintenance)
+  -- clears a failure recorded by an earlier background fold.
+  UPDATE opengeni_private.usage_allowance_fold_state SET fold_error=NULL,fold_failed_at=NULL
+    WHERE workspace_id=p_workspace AND fold_error IS NOT NULL;
   DELETE FROM opengeni_private.usage_allowance_pending WHERE id=ANY(r_id);
   IF opened=1 THEN
     DELETE FROM opengeni_private.usage_allowance_capabilities WHERE backend_pid=pg_backend_pid()
@@ -1124,8 +1129,6 @@ BEGIN
           fold_rows:=fold_usage_allowance_pending(target.account_id,target.workspace_id,least(20000,fold_budget));
           fold_budget:=fold_budget-fold_rows;
           folded:=folded+1;
-          UPDATE opengeni_private.usage_allowance_fold_state SET fold_error=NULL,fold_failed_at=NULL
-            WHERE workspace_id=target.workspace_id AND fold_error IS NOT NULL;
         EXCEPTION WHEN OTHERS THEN
           -- Kept on the workspace (and in the server log); the next pass
           -- skips it for a minute so it cannot hold the others back.

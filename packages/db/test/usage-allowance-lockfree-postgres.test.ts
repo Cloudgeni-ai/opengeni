@@ -466,6 +466,16 @@ describe("allowance writes take no workspace-wide lock (1969)", () => {
       await shared.admin`select used::int from opengeni_private.workspace_allowance_counters
       where workspace_id=${failing!.workspaceId} and subject_id=''`;
     expect(counter!.used).toBe(11);
+
+    // A failure is also cleared when an edit or refund folds the queue.
+    await applyCreditLedgerEntry(app.db, debitInput(failing!, 4));
+    await shared.admin`update opengeni_private.usage_allowance_fold_state
+      set fold_error='P0001',fold_failed_at=now() where workspace_id=${failing!.workspaceId}`;
+    await foldUsageAllowances(shared.admin, failing!.workspaceId);
+    const [afterEdit] =
+      await shared.admin`select fold_error,fold_failed_at from opengeni_private.usage_allowance_fold_state
+      where workspace_id=${failing!.workspaceId}`;
+    expect(afterEdit).toEqual({ fold_error: null, fold_failed_at: null });
   });
 
   test("a queue spanning a period end is read exactly without writing, then folded into both periods", async () => {
