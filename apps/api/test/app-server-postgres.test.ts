@@ -1101,6 +1101,7 @@ test("a shared data sync runs the app's own server code on its schedule, as its 
     recordsPath: "response",
     key: "runId",
     fields: ["runId", "status", "body"],
+    removeMissing: true,
     schedule: { type: "interval", everySeconds: 900 },
   };
   // Only a shared sync of its own app's code.
@@ -1114,22 +1115,42 @@ test("a shared data sync runs the app's own server code on its schedule, as its 
     arguments: { ...settings.arguments, siteId: crypto.randomUUID() },
   });
   expect(otherApp.status, JSON.stringify(otherApp.json)).toBe(422);
+  // One answer per run, and the arguments must be a request the code takes.
+  const paged = await f.request(syncOwner, "POST", `/${f.siteId}/syncs`, {
+    ...settings,
+    paging: { mode: "page", pageArgument: "page" },
+  });
+  expect(paged.status, JSON.stringify(paged.json)).toBe(422);
+  for (const bad of [{ method: "POST" }, { path: "/refresh", extra: 1 }]) {
+    const refused = await f.request(syncOwner, "POST", `/${f.siteId}/syncs`, {
+      ...settings,
+      arguments: bad,
+    });
+    expect(refused.status, JSON.stringify(refused.json)).toBe(422);
+  }
+  // Its own app's id is dropped, so an exported sync names no app.
   const created = await f.request(syncOwner, "POST", `/${f.siteId}/syncs`, {
     ...settings,
     arguments: { ...settings.arguments, siteId: f.siteId },
   });
   expect(created.status, JSON.stringify(created.json)).toBe(201);
+  expect(created.json.arguments).toEqual({ path: "/refresh", method: "POST" });
   const syncId = String(created.json.id);
 
   // What the worker does for a scheduled fire; no session or agent is involved.
-  const fire = async () => {
+  const fire = async (chainDepth?: number) => {
     const run = await createScheduledTaskRun(db.db, {
       workspaceId: f.scope.workspaceId,
       taskId: syncId,
-      triggerType: "schedule",
+      triggerType: "scheduled",
       producerKey: `test-fire:${crypto.randomUUID()}`,
     });
-    await enqueueAppSyncRun(db.db, { ...f.scope, taskId: syncId, runId: run.id });
+    await enqueueAppSyncRun(db.db, {
+      ...f.scope,
+      taskId: syncId,
+      runId: run.id,
+      ...(chainDepth ? { chainDepth } : {}),
+    });
     for (let pass = 0; pass < 5; pass += 1)
       if ((await drainAppSyncRuns(f.deps, { limit: 50 })).claimed > 0) break;
     return (await listScheduledTaskRuns(db.db, f.scope.workspaceId, syncId)).find(
@@ -1179,13 +1200,62 @@ test("a shared data sync runs the app's own server code on its schedule, as its 
     collection: "refreshes",
   });
   expect(refused.status, JSON.stringify(refused.json)).toBe(403);
+  // Refused for the code's connector (Linear), so the run's own mark is what refuses it.
+  expect(JSON.stringify(refused.json)).toContain("Linear");
+  f.setInventory(reachable);
 
-  // Code that fails fails the run, and nothing is written.
-  f.setIsolate(async () => ({ status: 500, error: "boom" }));
-  const failed = await fire();
-  expect(failed).toMatchObject({ status: "failed" });
-  expect(failed!.error).toContain("boom");
-  expect(failed!.syncSummary?.written ?? 0).toBe(0);
+  // The code's own writes carry the sync run's chain depth, so a sync woken
+  // by its own changes stops at the chain limit.
+  await shared.admin`insert into workspace_webhooks (account_id, workspace_id, url, secret_encrypted, event_types)
+    values (${f.scope.accountId}, ${f.scope.workspaceId}, 'https://example.test', 'sealed', array['app.record.added'])`;
+  let marker = 0;
+  f.setIsolate(async (_run, host) => {
+    const wrote = await host("data.write", {
+      operations: [
+        { op: "insert", collection: "refreshes", key: `marker-${(marker += 1)}`, data: {} },
+      ],
+    });
+    expect(wrote.status, JSON.stringify(wrote.json)).toBe(200);
+    return { bodyBase64: Buffer.from("{}").toString("base64") };
+  });
+  const codeWriteDepth = async () => {
+    const [row] = await shared.admin<{ chain_depth: number }[]>`
+      select chain_depth from workspace_activity_events
+      where workspace_id = ${f.scope.workspaceId} and type = 'app.record.added'
+        and data->>'recordKey' = ${`marker-${marker}`}
+      order by created_at desc limit 1`;
+    return Number(row?.chain_depth);
+  };
+  expect(await fire(3)).toMatchObject({ status: "succeeded" });
+  expect(await codeWriteDepth()).toBe(3);
+  // A scheduled run (depth 1) keeps server code's own hop.
+  expect(await fire()).toMatchObject({ status: "succeeded" });
+  expect(await codeWriteDepth()).toBe(1);
+
+  // The sync stores the whole body, not the agent's 16,000-character preview.
+  const long = "x".repeat(20_000);
+  f.setIsolate(async () => ({
+    bodyBase64: Buffer.from(JSON.stringify({ long })).toString("base64"),
+  }));
+  expect(await fire()).toMatchObject({ status: "succeeded" });
+  const latest = await f.request(f.member, "POST", `/${f.siteId}/data/query`, {
+    collection: "refreshes",
+    where: [{ field: "runId", op: "eq", value: f.runs.at(-1)!.context.runId }],
+  });
+  expect(JSON.parse(latest.json.records[0].data.body)).toEqual({ long });
+
+  // Code that fails, or answers 4xx or 5xx, fails the run, and nothing is written.
+  for (const [answer, says] of [
+    [{ status: 500, error: "boom" }, "boom"],
+    [{ status: 502 }, "HTTP 502"],
+    [{ status: 404, bodyBase64: Buffer.from("no route").toString("base64") }, "HTTP 404"],
+  ] as const) {
+    f.setIsolate(async () => answer);
+    const failed = await fire();
+    expect(failed).toMatchObject({ status: "failed" });
+    expect(failed!.error).toContain(says);
+    expect(failed!.syncSummary?.written ?? 0).toBe(0);
+  }
 
   // A paused sync never runs the code.
   f.setIsolate(async () => ({ bodyBase64: Buffer.from("{}").toString("base64") }));

@@ -15,6 +15,7 @@ import {
   AppSyncCreateRequest,
   AppSyncDefinition,
   AppSyncUpdateRequest,
+  AppServerFetchRequest,
   FIRST_PARTY_TOOL_AUTHORIZATION,
   isAppSyncServerCodeTool,
   ScheduledTaskAgentConfig,
@@ -832,16 +833,38 @@ function argumentsWith(
 
 /**
  * A sync that runs its app's server code is shared (the code runs as the app,
- * not as each person) and runs only its own app's code.
+ * not as each person), runs only its own app's code, reads one answer per run
+ * (no paging) and takes `app_server_run`'s request as its arguments.
  */
 function requireServerCodeSync(
-  sync: { tool: ToolGatewayIdentity; mode: "shared" | "personal"; siteId: string },
+  sync: Pick<AppSyncAction, "tool" | "mode" | "siteId" | "paging">,
   args: Record<string, unknown>,
 ): void {
   if (!isAppSyncServerCodeTool(sync.tool)) return;
   if (sync.mode !== "shared") throw invalid("Only a shared sync can run the app's server code.");
-  if (args.siteId !== undefined && args.siteId !== sync.siteId)
+  if (sync.paging)
+    throw invalid("A sync of the app's server code reads one answer; leave out paging.");
+  const { siteId, ...request } = args;
+  if (siteId !== undefined && siteId !== sync.siteId)
     throw invalid("A sync runs only its own app's server code. Leave out siteId.");
+  const parsed = AppServerFetchRequest.safeParse(request);
+  if (!parsed.success)
+    throw invalid(
+      `The arguments are the request for the app's server code: path, and optionally method, headers and body. ${parsed.error.issues
+        .slice(0, 3)
+        .map((issue) => `${issue.path.map(String).join(".") || "arguments"}: ${issue.message}`)
+        .join("; ")}`,
+    );
+}
+
+/** A server-code sync's stored arguments: the request, without its own app's id. */
+function serverCodeSyncArguments(
+  tool: ToolGatewayIdentity,
+  args: Record<string, unknown>,
+): Record<string, unknown> {
+  if (!isAppSyncServerCodeTool(tool)) return args;
+  const { siteId: _siteId, ...request } = args;
+  return request;
 }
 
 // app-server/service imports this module; loading it lazily keeps the two apart.
@@ -850,27 +873,37 @@ const appServer = () => import("../app-server/service");
 /**
  * One call of a sync that names `app_server_run`: its own app's current
  * server code, run as `app_server_run` runs it for the owner (a manager of
- * the app who may publish), recorded as a `sync` run. Its answer is the
- * tool's answer; code that throws, times out or answers 5xx fails the run.
+ * the app who may publish), recorded as a `sync` run whose writes carry the
+ * sync run's chain depth. Its answer is the tool's answer with the whole
+ * body; code that throws, times out or answers 4xx or 5xx fails the run.
  */
 async function runServerCodeForSync(
   deps: AppSyncDeps,
   grant: AccessGrant,
   action: AppSyncAction,
   args: Record<string, unknown>,
-): Promise<unknown> {
+  context: AppSyncRunContext,
+): Promise<{ value: unknown; versionId: string | null }> {
   requireServerCodeSync(action, args);
-  const { siteId: _siteId, ...request } = args;
+  const request = serverCodeSyncArguments(action.tool, args);
   for (const permission of FIRST_PARTY_TOOL_AUTHORIZATION.app_server_run.allOf)
     if (!hasPermission(grant.permissions, permission, grant.permissionMode))
       throw forbidden(
         "The sync's owner can no longer publish apps here, so the sync can't run the app's server code. Someone who manages the app should save the sync again.",
       );
-  const answer = await (
+  const { versionId = null, ...answer } = await (
     await appServer()
-  ).appServerRunAnswer(deps, grant, action.siteId, request, "sync");
+  ).appServerRunAnswer(deps, grant, action.siteId, request, { chainDepth: context.chainDepth });
   if (answer.error) throw invalid(clip(`The app's server code failed: ${answer.error}`, 1000));
-  return answer;
+  // A wrong path or a refusal fails the run instead of being stored as data.
+  if (answer.response.status >= 400)
+    throw invalid(
+      clip(
+        `The app's server code answered HTTP ${answer.response.status}: ${answer.response.body.slice(0, 300)}`,
+        1000,
+      ),
+    );
+  return { value: answer, versionId };
 }
 
 type PersonRun = { summary: AppSyncRunSummary; error: string | null };
@@ -923,12 +956,15 @@ async function runForPerson(
     // page keeps it marked if a manager resets the data while this run is
     // still writing (a reset removes earlier marks).
     let markTarget = async () => {};
+    /** The version of the app's server code whose answer is written next. */
+    let ranVersion: string | null = null;
     if (serverCode) {
-      // Marked as the code's own writes are: with what the code may reach.
+      // Marked as the code's own writes are: with what the version that ran may reach.
       markTarget = async () => {
+        if (!ranVersion) return;
         const sources = await (
           await appServer()
-        ).appServerSyncDataSources(deps, task, action.siteId);
+        ).appServerSyncDataSources(deps, task, action.siteId, ranVersion);
         if (sources.length > 0)
           await markToolData(
             deps,
@@ -979,7 +1015,9 @@ async function runForPerson(
       if (summary.pages > 0) await holdLease(context);
       let value: unknown;
       if (serverCode) {
-        value = await runServerCodeForSync(deps, grant, action, args);
+        const ran = await runServerCodeForSync(deps, grant, action, args, context);
+        value = ran.value;
+        ranVersion = ran.versionId;
         summary.pages += 1;
         await holdLease(context);
       } else {
@@ -1665,13 +1703,13 @@ async function insertSync(
     collection: request.target ? request.target.table : request.collection,
     mode: request.mode,
     ...routedFields(routed),
-    arguments: request.arguments,
+    arguments: serverCodeSyncArguments(request.tool, request.arguments),
     recordsPath: request.recordsPath,
     key: request.key,
     fields: request.fields,
     ...syncOptions(request),
   });
-  requireServerCodeSync(action, action.arguments);
+  requireServerCodeSync(action, request.arguments);
   const events =
     request.events && request.events.triggers.length > 0
       ? await validateScheduledTaskEvents({
@@ -1800,7 +1838,7 @@ export async function updateAppSync(
     collection: target ? target.table : collection,
     mode,
     ...routedFields(routed),
-    ...(patch.arguments !== undefined ? { arguments: patch.arguments } : {}),
+    arguments: serverCodeSyncArguments(routed.tool, patch.arguments ?? action.arguments),
     ...(patch.recordsPath !== undefined ? { recordsPath: patch.recordsPath } : {}),
     ...(patch.key !== undefined ? { key: patch.key } : {}),
     ...(patch.fields !== undefined ? { fields: patch.fields } : {}),
@@ -1811,7 +1849,7 @@ export async function updateAppSync(
       removeMissing: patch.removeMissing ?? action.removeMissing,
     }),
   });
-  requireServerCodeSync(nextAction, nextAction.arguments);
+  requireServerCodeSync(nextAction, patch.arguments ?? action.arguments);
   const events = patch.events
     ? await validateScheduledTaskEvents({
         settings: deps.settings,

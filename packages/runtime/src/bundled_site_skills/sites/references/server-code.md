@@ -17,7 +17,10 @@ already do: workspace tools as the viewer, AI, app data, and scheduled refills
 (`app_sync_save`) or inbound events (`app_webhook_save`) need no server code.
 To run the code itself on a schedule, save a shared sync whose `tool` is
 `{serverId: "opengeni", toolName: "app_server_run"}` with `{path, method}` as
-arguments; it stores the answer (`recordsPath: "response"`, `key: "runId"`).
+arguments (no paging), `recordsPath: "response"`, `key: "runId"` and
+`removeMissing: true`; it stores the latest answer (`body` as text), and a 4xx
+or 5xx answer fails the run. Its `env.viewer` is the sync's owner; keep the
+code safe to run twice.
 
 ## Who can run it
 
@@ -56,7 +59,7 @@ export default {
 
 | Field | What it is |
 | --- | --- |
-| `env.viewer` | Who is asking: `{id, email, name, kind}`, or null for a run nobody started from a page. Trustworthy. |
+| `env.viewer` | Who is asking: `{id, email, name, kind}` (a sync's owner for a `sync` run), or null for a run nobody started from a page. Trustworthy. |
 | `env.app` | `{id, versionId}`. |
 | `env.trigger` | `"request"` from `site.server.fetch`, `"manual"` from `app_server_run`, `"sync"` from a data sync. |
 | `env.runId` | This run's id, as `app_server_runs` lists it. |

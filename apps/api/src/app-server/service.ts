@@ -656,17 +656,25 @@ async function toolDataSourcesOf(
 }
 
 /**
- * What a data sync must mark before it stores an answer of the app's current
- * server code, as the code's own writes are marked: nothing for code that
- * reaches no shared accounts. Refused while the deployer can't run it.
+ * What a data sync must mark before it stores an answer of the app's server
+ * code, as the code's own writes are marked: from the version that ran,
+ * nothing for code that reaches no shared accounts. Refused once that version
+ * is no longer current or the deployer can't run it.
  */
 export async function appServerSyncDataSources(
   deps: AppServerDeps,
   scope: { accountId: string; workspaceId: string },
   siteId: string,
+  versionId: string,
 ): Promise<SiteToolDataSource[]> {
-  const deployment = await getAppServerDeployment(deps.db, scope.workspaceId, siteId);
-  if (!deployment?.manifest || !appServerReachesSharedAccounts(deployment.manifest)) return [];
+  const deployment = await getAppServerDeployment(deps.db, scope.workspaceId, siteId, versionId);
+  if (!deployment)
+    throw new AppServerError(
+      "conflict",
+      "The app's server code changed during this run, so nothing was stored. The next run uses the new code.",
+      { reason: "version_replaced" },
+    );
+  if (!deployment.manifest || !appServerReachesSharedAccounts(deployment.manifest)) return [];
   const authority = await serverAuthority(deps, deployment);
   return await toolDataSourcesOf(deps, deployment.manifest, authority.grant, {});
 }
@@ -744,6 +752,8 @@ export type AppServerRunInput = {
   viewer: AppServerViewer | null;
   trigger: AppServerTrigger;
   request: unknown;
+  /** The automation chain depth of the sync run that started it, carried by its writes. */
+  chainDepth?: number;
 };
 
 /**
@@ -825,6 +835,7 @@ export async function runAppServer(
       siteId: input.siteId,
       versionId: deployment.versionId,
       expiresAt: startedAt + APP_SERVER_RUN_TIMEOUT_MS + 5_000,
+      ...(input.chainDepth === undefined ? {} : { chainDepth: input.chainDepth }),
     });
     const headers = Object.entries(request.headers ?? {})
       .filter(([name]) => !/^(?:host|cookie|authorization|content-length|x-opengeni-)/iu.test(name))
@@ -1630,7 +1641,14 @@ export async function handleAppServerHostCall(
         return {
           result: await writeSiteDataWithAccess(
             deps,
-            asAppAutomation({ ...authority.access }),
+            asAppAutomation({
+              ...authority.access,
+              // A sync run's depth carries on, so a loop through change events stops.
+              caller: {
+                ...authority.access.caller,
+                chainDepth: Math.max(APP_SERVER_CHAIN_DEPTH, claims.chainDepth ?? 0),
+              },
+            }),
             write.operations as SiteDataWriteOp[],
           ),
         };
@@ -1828,7 +1846,7 @@ export async function testAppServer(
   grant: AccessGrant,
   siteId: string,
   request: unknown,
-  trigger: "manual" | "sync" = "manual",
+  sync?: { chainDepth: number },
 ): Promise<AppServerFetchResponse> {
   const { access, scope } = await managerScope(deps, grant, siteId);
   // An agent runs it as the person whose turn it is (its own subject is never a member).
@@ -1837,8 +1855,9 @@ export async function testAppServer(
     scope,
     siteId: access.site.id,
     viewer: person ? await appServerViewerForGrant(deps, grant, person) : null,
-    trigger,
+    trigger: sync ? "sync" : "manual",
     request,
+    ...(sync ? { chainDepth: sync.chainDepth } : {}),
   });
 }
 
@@ -1846,20 +1865,20 @@ export async function testAppServer(
 const RUN_BODY_PREVIEW_CHARS = 16_000;
 
 /**
- * `app_server_run`'s answer, for the agent tool (`manual`) and for a data sync
- * that runs the app's code (`sync`): the response (body cut to 16,000
- * characters), the run's logs and error.
+ * `app_server_run`'s answer: the response (body cut to 16,000 characters for
+ * the agent), the run's logs and error. A data sync (`sync`) gets the whole
+ * body, and the version that ran.
  */
 export async function appServerRunAnswer(
   deps: AppServerDeps,
   grant: AccessGrant,
   siteId: string,
   request: unknown,
-  trigger: "manual" | "sync" = "manual",
+  sync?: { chainDepth: number },
 ) {
-  const response = await testAppServer(deps, grant, siteId, request, trigger);
+  const response = await testAppServer(deps, grant, siteId, request, sync);
   const run = await appServerRun(deps, grant, siteId, response.runId);
-  const cut = response.body.length > RUN_BODY_PREVIEW_CHARS;
+  const cut = !sync && response.body.length > RUN_BODY_PREVIEW_CHARS;
   return {
     response: {
       ...response,
@@ -1869,5 +1888,6 @@ export async function appServerRunAnswer(
     logs: run?.logs ?? "",
     error: run?.error ?? null,
     durationMs: run?.durationMs ?? null,
+    ...(sync ? { versionId: run?.versionId ?? null } : {}),
   };
 }

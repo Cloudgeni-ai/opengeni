@@ -14,6 +14,12 @@ export type AppServerRunClaims = {
   versionId: string;
   /** Expiry, unix milliseconds. */
   expiresAt: number;
+  /**
+   * The automation chain depth the run's writes carry, when a sync run deeper
+   * than one hop started it. Absent (the depth of server code's own hop) in
+   * every other token, so tokens older releases verify stay the same.
+   */
+  chainDepth?: number;
 };
 
 const PURPOSE = "opengeni-app-server-run-token-v1";
@@ -35,6 +41,7 @@ export function mintAppServerRunToken(secret: string, claims: AppServerRunClaims
       claims.siteId,
       claims.versionId,
       claims.expiresAt,
+      ...(claims.chainDepth !== undefined && claims.chainDepth > 1 ? [claims.chainDepth] : []),
     ]),
   ).toString("base64url");
   return `${payload}.${mac(secret, payload)}`;
@@ -65,19 +72,29 @@ export function verifyAppServerRunToken(
   }
   if (
     !Array.isArray(fields) ||
-    fields.length !== 6 ||
+    (fields.length !== 6 && fields.length !== 7) ||
     !fields.slice(0, 5).every((field) => typeof field === "string") ||
-    typeof fields[5] !== "number"
+    typeof fields[5] !== "number" ||
+    (fields.length === 7 && !(Number.isInteger(fields[6]) && fields[6] > 1))
   )
     return null;
-  const [runId, accountId, workspaceId, siteId, versionId, expiresAt] = fields as [
+  const [runId, accountId, workspaceId, siteId, versionId, expiresAt, chainDepth] = fields as [
     string,
     string,
     string,
     string,
     string,
     number,
+    number | undefined,
   ];
   if (expiresAt <= now) return null;
-  return { runId, accountId, workspaceId, siteId, versionId, expiresAt };
+  return {
+    runId,
+    accountId,
+    workspaceId,
+    siteId,
+    versionId,
+    expiresAt,
+    ...(chainDepth === undefined ? {} : { chainDepth }),
+  };
 }

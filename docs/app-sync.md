@@ -124,20 +124,26 @@ A shared sync can run its own app's [server code](app-server-code.md)
 instead of a connected tool, so code that refreshes the app's data runs on
 the sync's schedule with no session. Its `tool` is
 `APP_SYNC_SERVER_CODE_TOOL` (`{serverId: "opengeni", toolName:
-"app_server_run"}`) and its arguments are that tool's (`path`, optionally
-`method`, `headers`, `body`); a `siteId` other than the sync's own app is
-refused, and so is a personal sync. Each call runs the app's current code
-exactly as `app_server_run` does for the owner (`appServerRunAnswer`): the
-owner must still be a member who manages the app and may publish
-(`artifacts:publish`), the code runs as the app on its publisher's authority
-with the app's rate limits, and the run is recorded as an app server run
-with trigger `sync` (migration 1982). The sync reads records from that
-answer (`response.status`, `response.body`, `logs`), usually one per run
-with `recordsPath: "response"` and `key: "runId"`. Code that throws, times
-out or answers 5xx fails the sync run. Before each write the target is
-marked with what the code may reach, as the code's own writes are
-([Stored tool data](app-server-code.md#stored-tool-data)). Paused, deleted
-and other syncs behave as before.
+"app_server_run"}`) and its arguments are that tool's request (`path`,
+optionally `method`, `headers`, `body`), checked when the sync is saved; a
+`siteId` is dropped (another app's is refused), and personal syncs and
+`paging` are refused. Each run runs the app's current code once, exactly as
+`app_server_run` does for the owner (`appServerRunAnswer`): the owner must
+still be a member who manages the app and may publish (`artifacts:publish`),
+the code runs as the app on its publisher's authority with the app's rate
+limits, `env.viewer` is the owner, and the run is recorded as an app server
+run with trigger `sync` (migration 1983). The code's own writes carry the
+sync run's chain depth (in the run token), so a sync woken by its own
+changes stops at the chain limit. The sync reads records from the answer
+(`response.status`, `response.body` as text, never cut, `logs`): usually
+one record per run with `recordsPath: "response"`, `key: "runId"` and
+`removeMissing: true`, which keeps only the latest. Code that throws, times
+out or answers 4xx or 5xx fails the sync run. A run can be retried after a
+lost lease, so the code may run again: keep it safe to repeat. Before the
+write the target is marked with what the version that ran may reach, as the
+code's own writes are ([Stored tool data](app-server-code.md#stored-tool-data));
+if a new version was published meanwhile, nothing is stored. Other syncs
+behave as before.
 
 ### Reading records
 

@@ -5,9 +5,9 @@
 --
 -- Rolling: the previous release writes only 'request' and 'manual', which
 -- both checks accept, and reads the trigger as text. The new check is added
--- NOT VALID in a short transaction (new rows are checked at once); 1983
--- validates the existing rows without blocking writes.
-SET LOCAL lock_timeout = '5s';
+-- NOT VALID in a short transaction (new rows are checked at once), with the
+-- runner's lock timeout and retries; 1984 validates the existing rows
+-- without blocking writes.
 SET LOCAL statement_timeout = '1min';
 
 ALTER TABLE app_server_runs DROP CONSTRAINT app_server_runs_trigger_check;
