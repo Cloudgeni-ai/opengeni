@@ -215,6 +215,7 @@ import {
   exposedPortEndpointFromUrl,
   buildSelfhostedBackendSession,
   ensureDisplayStack,
+  isMissingBrowserControllerSession,
   mintStreamToken,
   NatsControlRpc,
   NatsOpStreamTransport,
@@ -6398,16 +6399,6 @@ function isDefiniteBrowserControllerFailure(error: unknown): boolean {
     error instanceof BrowserControlRequestError &&
     !error.error.retryable &&
     error.error.code !== "outcome_unknown"
-  );
-}
-
-function isMissingBrowserControllerSession(error: unknown): boolean {
-  if (!(error instanceof BrowserControlRequestError)) return false;
-  if (error.status === 401 && error.error.code === "permission_denied") return true;
-  return (
-    error.status === 404 &&
-    error.error.code === "resource_not_found" &&
-    ["browser session not found", "browser session is not active"].includes(error.error.message)
   );
 }
 
