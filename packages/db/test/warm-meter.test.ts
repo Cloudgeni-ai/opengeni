@@ -666,6 +666,35 @@ describe("P2.1 warm-time metering (real packages/db + RLS)", () => {
     expect(sizeOf(await acquire(crypto.randomUUID(), "t7"))).toBe("standard");
   }, 60_000);
 
+  test("concurrent large creates across an organization's workspaces get exactly its cap", async () => {
+    if (!available) return;
+    const first = await freshWorkspace();
+    const second = await workspaceOf(first.accountId);
+    const usage = { mode: "usage_only" as const, rateMicrosPerSecond: 0 };
+    const results = await Promise.all(
+      Array.from({ length: 10 }, (_, index) =>
+        acquireLease(db, {
+          computePolicy: "unbounded_test_fixture",
+          ...(index % 2 === 0 ? first : second),
+          sandboxGroupId: crypto.randomUUID(),
+          kind: "turn",
+          holderId: crypto.randomUUID(),
+          backend: "compute",
+          warmBilling: usage,
+          leaseTtlMs: 90_000,
+          sandboxSize: { size: "large", maxPerOrganization: 3 },
+        }),
+      ),
+    );
+    // Every create is admitted; the organization lock serializes the counts,
+    // so exactly three are large and the rest standard.
+    expect(results.every((result) => result.role === "spawner")).toBe(true);
+    const large = results.filter(
+      (result) => result.role === "spawner" && result.sandboxSize === "large",
+    );
+    expect(large.length).toBe(3);
+  }, 60_000);
+
   test("the large count goes through the organization-wide definer once granted, and a count that fails admits standard", async () => {
     if (!available) return;
     const first = await freshWorkspace();
