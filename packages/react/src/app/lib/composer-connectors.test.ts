@@ -333,6 +333,16 @@ describe("connection logos", () => {
     expect([...logos]).toEqual([["bare", "/v1/catalog-assets/mail.svg"]]);
   });
 
+  test("a capability id missing from the catalog falls back to the server id", () => {
+    const items = [item("mail", { logoAssetPath: "mail.svg" })];
+    const logos = connectorLogoSources(
+      [{ id: "mail", name: "Mail", capabilityId: "mcp:stale" }] as McpServerOption[],
+      items,
+      asset,
+    );
+    expect([...logos]).toEqual([["mail", "/v1/catalog-assets/mail.svg"]]);
+  });
+
   test("a service's site icon comes only after a logo filed under its domain", () => {
     configureContentHosting({ imageProxy: { url: "/v1/image-proxy", directOrigins: [] } });
     try {

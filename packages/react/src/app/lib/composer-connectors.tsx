@@ -28,10 +28,14 @@ export function connectorLogoSources(
   assetUrl: (path: string | null) => string | null,
 ): Map<string, string> {
   const resolve = connectionLogos(items, assetUrl);
+  const ids = new Set(items.map((item) => item.id));
   const logos = new Map<string, string>();
   for (const server of servers) {
+    // By capability id, else by server id, else by domain.
+    const known = server.capabilityId && ids.has(server.capabilityId);
     const logo =
-      server.logoSrc || resolve.forServer(server.capabilityId ?? server.id, server.providerDomain);
+      server.logoSrc ||
+      resolve.forServer(known ? server.capabilityId : server.id, server.providerDomain);
     if (logo) logos.set(server.id, logo);
   }
   return logos;

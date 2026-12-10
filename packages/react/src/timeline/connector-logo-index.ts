@@ -7,6 +7,8 @@
  * and embedded surfaces resolve logos the same way.
  */
 
+import { sharedServerHost } from "../capability-logo-fallback";
+
 /** The catalog fields that name a connector's domains and logo. */
 export type ConnectorLogoSource = {
   providerDomain?: string | null | undefined;
@@ -54,12 +56,17 @@ export function connectorDomainIndex<T extends ConnectorLogoSource, V>(
     const key = normalizeConnectorDomain(domain);
     if (key && !values.has(key)) values.set(key, value);
   };
+  // A host many services share (an MCP gateway) names none of them.
+  const server = (url: string | null | undefined) => {
+    const host = urlHost(url);
+    return host && !sharedServerHost(host) ? host : null;
+  };
   for (const { item, value } of entries) claim(item.providerDomain, value);
   for (const { item, value } of entries) {
     claim(item.connectionRef?.providerDomain, value);
-    claim(urlHost(item.mcpUrl), value);
+    claim(server(item.mcpUrl), value);
   }
-  for (const { item, value } of entries) claim(urlHost(item.endpointUrl), value);
+  for (const { item, value } of entries) claim(server(item.endpointUrl), value);
   return values;
 }
 

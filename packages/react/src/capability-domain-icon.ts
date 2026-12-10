@@ -84,6 +84,20 @@ function hostOf(value: string | null | undefined): string | null {
 }
 
 /**
+ * Whether a server host is shared by many unrelated services, told apart only
+ * by path (an MCP gateway, a path-tenant platform, a bare shared-hosting
+ * domain), so the host alone never names one service or its logo.
+ */
+export function sharedServerHost(host: string): boolean {
+  const name = host.trim().toLowerCase().replace(/\.$/u, "");
+  if (pathTenantHost(name)) return true;
+  const shared = sharedHostingDomain(name);
+  if (shared) return name === shared;
+  const site = registrableHostDomain(name);
+  return site !== null && MCP_GATEWAY_DOMAINS.has(site);
+}
+
+/**
  * The public site that owns a host: its registrable domain, or the full host
  * on shared hosting. Null for IP addresses, single labels and private or
  * reserved names, which never get a remote icon.

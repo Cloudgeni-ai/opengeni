@@ -157,4 +157,24 @@ describe("connection logos", () => {
     expect(logos.forDomain("server.smithery.ai")).toBeNull();
     expect(logos.forDomain("notion.so")).toBe("https://notion.so/favicon.ico");
   });
+
+  test("a hand-added server on a gateway never borrows another row's logo or a site icon", () => {
+    withImageProxy();
+    const logos = connectionLogos(
+      [
+        item("my-gmail", { source: "manual", mcpUrl: "https://server.smithery.ai/@y/gmail/mcp" }),
+        // An uncurated registry row on the same gateway, with a stored logo.
+        item("notion-gw", {
+          logoAssetPath: "catalog-assets/notion.png",
+          mcpUrl: "https://server.smithery.ai/notion/mcp",
+        }),
+      ],
+      asset,
+    );
+    expect(logos.forServer("my-gmail", "server.smithery.ai")).toBeNull();
+    expect(logos.forServer("my-gmail")).toBeNull();
+    expect(logos.forDomain("server.smithery.ai")).toBeNull();
+    // The row's own logo still shows on its own entry.
+    expect(logos.forServer("notion-gw")).toBe("/v1/catalog-assets/notion.png");
+  });
 });

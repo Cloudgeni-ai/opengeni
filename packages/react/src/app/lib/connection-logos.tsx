@@ -1,7 +1,7 @@
 import { isReviewedCatalogSource } from "@opengeni/contracts/personal-integration-setup";
 import type { CapabilityCatalogItem } from "../types";
 import { capabilityOwnLogoSource } from "../components/capabilities/capability-logo-source";
-import { capabilitySiteIcon } from "../../capability-logo-fallback";
+import { capabilitySiteIcon, sharedServerHost } from "../../capability-logo-fallback";
 import { bundledServiceLogoForDomain } from "../../connection-service-presentation";
 import {
   connectorDomainIndex,
@@ -117,7 +117,9 @@ export function connectionLogos<T extends ConnectionLogoEntry = CapabilityCatalo
   const domainsOf = (item: T, domains: readonly (string | null | undefined)[]) =>
     isReviewedCatalogSource(item.source)
       ? domains
-      : [urlHost(item.mcpUrl), urlHost(item.endpointUrl)];
+      : [urlHost(item.mcpUrl), urlHost(item.endpointUrl)].filter(
+          (host) => host !== null && !sharedServerHost(host),
+        );
   const forItem = (item: T | undefined, domain?: string | null) =>
     item ? resolveItem(item, domainsOf(item, [domain])) : domain ? filed(domain) : null;
   const forDomain = (domain: string | null | undefined): string | null => {
