@@ -72,7 +72,7 @@ export const INSIGHTS_USAGE_CHARGE_FOLD_PERIOD_MS = 5_000;
 /** Each tick folds and backfills for at most this long, so ticks stay short. */
 export const INSIGHTS_USAGE_CHARGE_FOLD_BUDGET_MS = 3_000;
 /**
- * Allowance debits are queued (1969) and folded into the counters here, then
+ * Allowance debits are queued (1979) and folded into the counters here, then
  * maintained (rollover, notifications). Reads add the queue, so admission
  * never waits for this; it bounds the backlog and notification delay.
  */

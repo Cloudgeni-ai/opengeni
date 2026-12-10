@@ -99,7 +99,7 @@ CREATE TABLE opengeni_private.usage_allowance_pending (
 CREATE INDEX usage_allowance_pending_workspace_idx
   ON opengeni_private.usage_allowance_pending (workspace_id, id);
 COMMENT ON TABLE opengeni_private.usage_allowance_pending IS
-  'Allowance debits and unbilled usage not folded into the allowance counters yet (1969).';
+  'Allowance debits and unbilled usage not folded into the allowance counters yet (1979).';
 
 CREATE TABLE opengeni_private.usage_allowance_fold_state (
     workspace_id uuid PRIMARY KEY,
@@ -115,7 +115,7 @@ CREATE TABLE opengeni_private.usage_allowance_fold_state (
     FOREIGN KEY (workspace_id, account_id) REFERENCES workspaces(id, account_id) ON DELETE CASCADE
 );
 COMMENT ON TABLE opengeni_private.usage_allowance_fold_state IS
-  'Per workspace: the allowance fold watermark (1969).';
+  'Per workspace: the allowance fold watermark (1979).';
 
 REVOKE ALL ON TABLE opengeni_private.usage_allowance_pending FROM PUBLIC;
 REVOKE ALL ON TABLE opengeni_private.usage_allowance_fold_state FROM PUBLIC;
@@ -232,7 +232,7 @@ $body$
 $create$, data_schema);
 
   -- Applies up to p_limit (null: all) queued rows of one workspace, in id
-  -- order, exactly as the triggers applied each before 1969. The caller holds
+  -- order, exactly as the triggers applied each before 1979. The caller holds
   -- the workspace's 'usage-allowance:' lock. Returns the rows taken.
   EXECUTE format($create$
 CREATE OR REPLACE FUNCTION fold_usage_allowance_pending(p_account uuid, p_workspace uuid, p_limit integer)
@@ -716,7 +716,9 @@ BEGIN
     RAISE EXCEPTION 'allowance workspace scope denied' USING ERRCODE = '42501';
   END IF;
   IF action IN ('set','clear','member','grant') THEN
-    PERFORM pg_advisory_xact_lock(hashtextextended('organization-membership:'||a::text,0));
+    -- Shared, as 1962 made it: the new binary already holds this key shared,
+    -- and a shared hold must never be upgraded.
+    PERFORM pg_advisory_xact_lock_shared(hashtextextended('organization-membership:'||a::text,0));
     IF p_input->>'actorType' NOT IN ('subject','human_session','api_key')
       OR p_input->>'actorSubjectId' IS DISTINCT FROM opengeni_private.current_subject_id() THEN
       RAISE EXCEPTION 'allowance actor scope denied' USING ERRCODE='42501';
@@ -1255,3 +1257,58 @@ $create$, data_schema);
 
 END
 $install$;
+
+-- The two trigger functions this migration replaces begin with the owner
+-- trigger guard again, as 1968 wrapped them: each refuses to run for a table
+-- whose owner lacks the function owner's rights. The body is otherwise
+-- unchanged and runs as a nested block; owner, grants, SET clauses and
+-- triggers stay as they are. A body that cannot be wrapped fails the
+-- migration.
+DO $guard$
+DECLARE
+  guard constant text :=
+    E'BEGIN\n'
+    '  -- Opengeni: an owner trigger lends its owner''s rights to no other table owner.\n'
+    '  IF NOT EXISTS (\n'
+    '    SELECT 1 FROM pg_catalog.pg_class relation\n'
+    '    WHERE relation.oid OPERATOR(pg_catalog.=) TG_RELID\n'
+    '      AND pg_catalog.pg_has_role(relation.relowner, CURRENT_USER, ''USAGE'')\n'
+    '  ) THEN\n'
+    '    RAISE EXCEPTION ''trigger % runs only on tables whose owner holds its function''''s rights'', TG_NAME\n'
+    '      USING ERRCODE = ''42501'';\n'
+    '  END IF;\n';
+  data_namespace constant oid := pg_catalog.to_regnamespace(pg_catalog.quote_ident(pg_catalog.current_schema()));
+  routine record;
+  body text;
+  definition text;
+  original_path constant text := pg_catalog.current_setting('search_path');
+BEGIN
+  -- Render every name fully qualified.
+  PERFORM pg_catalog.set_config('search_path', 'pg_catalog', true);
+  FOR routine IN
+    SELECT p.oid, p.oid::pg_catalog.regprocedure::text AS signature, p.prosrc AS source
+    FROM pg_catalog.pg_proc p
+    WHERE p.pronamespace = data_namespace
+      AND p.proname IN ('count_workspace_allowance_debit', 'reverse_video_allowance_refund')
+      AND p.prosecdef AND p.prorettype = 'pg_catalog.trigger'::pg_catalog.regtype
+    ORDER BY 2
+  LOOP
+    CONTINUE WHEN pg_catalog.starts_with(routine.source, guard);
+    body := pg_catalog.rtrim(routine.source, E' \t\r\n');
+    definition := pg_catalog.pg_get_functiondef(routine.oid);
+    IF body ~ '(^|\n)\s*#' OR body !~* '(^|\s)END(\s+[a-z_][a-z0-9_]*)?\s*;?$'
+      OR pg_catalog.strpos(definition, routine.source) = 0
+      OR pg_catalog.strpos(
+        pg_catalog.substr(definition, pg_catalog.strpos(definition, routine.source) + 1),
+        routine.source) <> 0
+    THEN
+      RAISE EXCEPTION 'allowance queue: trigger function % cannot be guarded', routine.signature;
+    END IF;
+    IF pg_catalog.right(body, 1) <> ';' THEN
+      body := body || ';';
+    END IF;
+    EXECUTE pg_catalog.replace(definition, routine.source, guard || body || E'\nEND\n');
+  END LOOP;
+  PERFORM pg_catalog.set_config('search_path', original_path, true);
+END
+$guard$;

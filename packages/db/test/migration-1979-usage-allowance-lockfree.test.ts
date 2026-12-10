@@ -21,10 +21,10 @@ import {
 import { migrate } from "../src/migrate";
 import { provisionRoles } from "../src/provision-roles";
 
-// 1969 queues allowance debits and folds them later. The same random
+// 1979 queues allowance debits and folds them later. The same random
 // sequences of debits, video debits and refunds, unbilled usage, grants,
-// policy edits, grant expiry and a period rollover run through the 1968
-// triggers on one set of workspaces and, after 1969, through the queue with
+// policy edits, grant expiry and a period rollover run through the 1978
+// triggers on one set of workspaces and, after 1979, through the queue with
 // folds at random points on another. Every read in between and every
 // counter, grant, video allocation, period and policy row afterwards must be
 // the same. A transaction that counted a debit with the old trigger stays
@@ -51,12 +51,12 @@ async function linkThrough(last: number) {
 }
 
 beforeAll(async () => {
-  owned = await acquireOwnerMigratedTestDatabase("migration-1969-allowance-lockfree");
+  owned = await acquireOwnerMigratedTestDatabase("migration-1979-allowance-lockfree");
   if (!owned) {
     if (requireRealDatabase) throw new Error("PostgreSQL fixture is unavailable");
     return;
   }
-  directory = await mkdtemp(join(tmpdir(), "og-migration-1969-"));
+  directory = await mkdtemp(join(tmpdir(), "og-migration-1979-"));
   shippedFiles = (await readdir(SHIPPED)).filter((file) => file.endsWith(".sql")).sort();
   ours = shippedFiles.findIndex((file) => file.endsWith("_usage_allowance_lockfree_debits.sql"));
   if (ours < 0) throw new Error("the allowance queue migration is missing");
@@ -369,7 +369,7 @@ async function tables(run: Run) {
   });
 }
 
-test("1969 gives the 1968 triggers' results row for row and stays exact across a rolling deploy", async () => {
+test("1979 gives the 1978 triggers' results row for row and stays exact across a rolling deploy", async () => {
   if (!owned || !client) return;
   const admin = owned.admin;
   const [{ data_schema: dataSchema }] = (await admin`select n.nspname as data_schema from pg_class c
@@ -378,7 +378,7 @@ test("1969 gives the 1968 triggers' results row for row and stays exact across a
   ];
   const phases = SEEDS.map(sequence);
 
-  // The triggers before 1969.
+  // The triggers before 1979.
   const before: Run[] = [];
   for (const [index] of SEEDS.entries()) {
     const scope = await workspace(`old-${index}`);
@@ -395,7 +395,7 @@ test("1969 gives the 1968 triggers' results row for row and stays exact across a
   }
 
   // Rolling deploy: a debit counted by the old trigger is still uncommitted
-  // when 1969 applies and new debits queue.
+  // when 1979 applies and new debits queue.
   const rolling = await workspace("rolling");
   await setWorkspaceAllowance(client.db, {
     ...rolling,

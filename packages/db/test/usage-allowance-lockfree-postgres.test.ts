@@ -16,7 +16,7 @@ import {
   withRlsContext,
 } from "../src/index";
 
-// 1969: recording a debit or unbilled usage appends one queue row and takes
+// 1979: recording a debit or unbilled usage appends one queue row and takes
 // no lock or row that the workspace's other writers share; the fold applies
 // the queue later and usage/check add what is not folded yet.
 
@@ -126,9 +126,9 @@ async function hold(statement: (tx: typeof shared.admin) => Promise<unknown>) {
   };
 }
 
-describe("allowance writes take no workspace-wide lock (1969)", () => {
+describe("allowance writes take no workspace-wide lock (1979)", () => {
   test("a debit and unbilled usage complete while the allowance fence and its rows are held", async () => {
-    // Fails before 1969: the debit waits for the fence and the rows.
+    // Fails before 1979: the debit waits for the fence and the rows.
     const scope = await fixture(100, [["bought", 50]]);
     await applyCreditLedgerEntry(app.db, debitInput(scope, 10));
     await maintainWorkspaceAllowances(app.db, { limit: 100 });

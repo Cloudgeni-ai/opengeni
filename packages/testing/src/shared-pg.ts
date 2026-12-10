@@ -1374,7 +1374,7 @@ export async function grantDeferredRuntimeAccess(
 }
 
 /**
- * Applies a workspace's queued allowance debits and unbilled usage (1969) to
+ * Applies a workspace's queued allowance debits and unbilled usage (1979) to
  * the private counters, grants and video allocations, as the worker's fold
  * does, so a test can read those tables directly. Allowance reads through
  * usage_allowance_command include the queue already.
