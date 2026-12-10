@@ -1606,6 +1606,7 @@ function UserMessageRow({ item, context }: { item: UserMessageItem; context: Gro
   const theme = useNativeTimelineTheme();
   const m = useNativeTimelineMessages();
   const failed = item.delivery?.state === "failed";
+  const waiting = item.delivery?.state === "sending" ? item.delivery.waiting : undefined;
   const annotations = item.annotations ?? [];
   const sourceKey = item.annotationSource?.eventId;
   // A send with only attachments carries a stand-in for the agent; show none.
@@ -1676,6 +1677,25 @@ function UserMessageRow({ item, context }: { item: UserMessageItem; context: Gro
           actions={context.renderMessageActions?.(item)}
           onCopy={context.onCopy}
         />
+        {waiting ? (
+          <View
+            accessibilityRole="text"
+            style={{ flexDirection: "row", alignItems: "center", gap: 4, paddingHorizontal: 4 }}
+          >
+            <Icon scaleWithText name="clock" size={14} color={theme.colors["fg-muted"]} />
+            <Text
+              style={{
+                ...fontStyle(theme),
+                fontSize: theme.size.xs,
+                color: theme.colors["fg-muted"],
+              }}
+            >
+              {waiting === "connection"
+                ? t("native.timeline.messageTimeline.waitingForConnection")
+                : t("native.timeline.messageTimeline.waitingToSend")}
+            </Text>
+          </View>
+        ) : null}
         {failed ? (
           <View
             style={{ flexDirection: "row", alignItems: "center", gap: 4, paddingHorizontal: 4 }}
@@ -1695,28 +1715,56 @@ function UserMessageRow({ item, context }: { item: UserMessageItem; context: Gro
             >
               {item.delivery?.error || m.messageNotSent}
             </Text>
+            {item.delivery?.onEdit ? (
+              <FailedSendAction
+                label={t("messageTimeline.editMessage")}
+                onPress={item.delivery.onEdit}
+              />
+            ) : null}
             {item.delivery?.onRetry ? (
-              <Pressable
-                hitSlop={TEXT_CONTROL_SLOP}
+              <FailedSendAction
+                label={t("native.timeline.messageTimeline.retry")}
                 onPress={item.delivery.onRetry}
-                accessibilityRole="button"
-              >
-                <Text
-                  style={{
-                    ...fontStyle(theme, 500),
-                    fontSize: theme.size.xs,
-                    color: theme.colors["status-failed"],
-                    textDecorationLine: "underline",
-                  }}
-                >
-                  {t("native.timeline.messageTimeline.retry")}
-                </Text>
-              </Pressable>
+              />
+            ) : null}
+            {item.delivery?.onRemove ? (
+              <FailedSendAction
+                label={t("messageTimeline.remove")}
+                onPress={item.delivery.onRemove}
+                quiet
+              />
             ) : null}
           </View>
         ) : null}
       </View>
     </Animated.View>
+  );
+}
+
+/** A failed send's Edit, Retry or Remove, as on web: underlined words in the error line. */
+function FailedSendAction({
+  label,
+  onPress,
+  quiet = false,
+}: {
+  label: string;
+  onPress: () => void;
+  quiet?: boolean;
+}) {
+  const theme = useNativeTimelineTheme();
+  return (
+    <Pressable hitSlop={TEXT_CONTROL_SLOP} onPress={onPress} accessibilityRole="button">
+      <Text
+        style={{
+          ...fontStyle(theme, 500),
+          fontSize: theme.size.xs,
+          color: quiet ? theme.colors["fg-subtle"] : theme.colors["status-failed"],
+          textDecorationLine: "underline",
+        }}
+      >
+        {label}
+      </Text>
+    </Pressable>
   );
 }
 

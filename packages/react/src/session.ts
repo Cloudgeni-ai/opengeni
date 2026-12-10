@@ -67,8 +67,11 @@ export {
   shouldSteerOnKey,
   shouldSubmitOnKey,
   FILE_ONLY_MESSAGE_TEXT,
+  listPendingComposerSendTargets,
+  subscribeComposerSends,
 } from "./hooks/use-composer";
 export type {
+  PendingComposerSendTarget,
   ComposerBusySend,
   ComposerControllerState,
   ComposerPolicy,

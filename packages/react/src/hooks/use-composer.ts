@@ -31,6 +31,7 @@ import {
   isActionFailure,
   isCalmServiceFailure,
   isTransientServiceFailure,
+  isUnreachableFailure,
   markActionFailure,
   TRANSIENT_RECONNECT_INTERVAL_MS,
 } from "../lib/transient-retry";
@@ -128,6 +129,15 @@ export type UseComposerOptions = EmbeddedSessionClientOverride<ChatClient> &
     offerQueue?: boolean | undefined;
     /** `local` keeps the draft and pending sends in memory, without server or browser storage. Defaults to `durable`. */
     draftPersistence?: "durable" | "local" | "disabled" | undefined;
+    /**
+     * Keep sends made without a connection on the device until it is back,
+     * for as long as that takes, instead of failing them after a while.
+     * Sends go out strictly in order: one that failed holds the ones behind
+     * it until it is retried, edited or removed. Pending messages say why
+     * they wait (`waiting`). For apps whose storage outlives a restart, such
+     * as the React Native environment; see `listPendingComposerSendTargets`.
+     */
+    offlineSendQueue?: boolean | undefined;
     /** Required explicit authority when durable draft persistence is disabled. */
     initialPolicy?: ComposerPolicy | undefined;
     /**
@@ -212,6 +222,12 @@ export type ComposerOptimisticMessage = {
   /** False for a definitive refusal that requires changing payment or allowance settings. */
   retryable?: boolean | undefined;
   outcomeUnknown?: boolean | undefined;
+  /**
+   * Under `offlineSendQueue`, why a message that is still sending waits:
+   * `connection` until the device is online again, `earlier` until an
+   * earlier message is sent, retried or removed.
+   */
+  waiting?: "connection" | "earlier" | undefined;
 };
 
 type OptimisticSendOperation = ComposerOptimisticMessage & {
@@ -241,8 +257,101 @@ const OPTIMISTIC_SEND_STORAGE_PREFIX = "opengeni.optimistic-sends.v1:";
 // is still outcome-unknown. Keep only non-credential request fields here; the
 // mounted hook retains the exact input, including any credential updates. The
 // safe shadow is also session-scoped so a refresh cannot lose newer edits.
-const pendingComposerOperations = new Map<string, StoredPendingComposerOperation>();
-const optimisticSendOperations = new Map<string, StoredOptimisticSendOperation[]>();
+// The in-memory copies belong to the storage they mirror: a host that swaps
+// storage per signed-in account (React Native) never shows one account's
+// unsent messages to another.
+type ComposerOperationMemory = {
+  pending: Map<string, StoredPendingComposerOperation>;
+  sends: Map<string, StoredOptimisticSendOperation[]>;
+};
+const composerMemoryByStorage = new WeakMap<Storage, ComposerOperationMemory>();
+const composerMemoryWithoutStorage: ComposerOperationMemory = {
+  pending: new Map(),
+  sends: new Map(),
+};
+
+function composerOperationMemory(): ComposerOperationMemory {
+  const storage = pendingComposerStorage();
+  if (!storage) return composerMemoryWithoutStorage;
+  let memory = composerMemoryByStorage.get(storage);
+  if (!memory) {
+    memory = { pending: new Map(), sends: new Map() };
+    composerMemoryByStorage.set(storage, memory);
+  }
+  return memory;
+}
+
+const composerSendListeners = new Set<() => void>();
+
+/**
+ * Be told whenever unsent messages change anywhere in this app, for example
+ * to read `listPendingComposerSendTargets` again. Returns the unsubscribe.
+ */
+export function subscribeComposerSends(listener: () => void): () => void {
+  composerSendListeners.add(listener);
+  return () => {
+    composerSendListeners.delete(listener);
+  };
+}
+
+let composerSendNotificationScheduled = false;
+
+// After the current task, once per batch of changes, so a listener never
+// runs inside the write that caused it.
+function notifyComposerSends(): void {
+  if (composerSendNotificationScheduled || composerSendListeners.size === 0) return;
+  composerSendNotificationScheduled = true;
+  queueMicrotask(() => {
+    composerSendNotificationScheduled = false;
+    for (const listener of [...composerSendListeners]) {
+      try {
+        listener();
+      } catch {
+        // A listener's failure never changes delivery.
+      }
+    }
+  });
+}
+
+/** A chat with unsent messages kept on this device. */
+export type PendingComposerSendTarget = { workspaceId: string; sessionId: string };
+
+/**
+ * The chats whose next unsent message is ready to go: kept in this app's
+ * storage and not held behind a failed one. A host mounts `useComposer` with
+ * `offlineSendQueue` for each chat that no screen has open, so messages
+ * written without a connection are sent once it is back, after a restart too.
+ */
+export function listPendingComposerSendTargets(): PendingComposerSendTarget[] {
+  const memory = composerOperationMemory();
+  const keys = new Set(memory.sends.keys());
+  const storage = pendingComposerStorage();
+  if (storage) {
+    try {
+      for (let index = 0; index < storage.length; index += 1) {
+        const stored = storage.key(index);
+        if (!stored?.startsWith(OPTIMISTIC_SEND_STORAGE_PREFIX)) continue;
+        try {
+          keys.add(decodeURIComponent(stored.slice(OPTIMISTIC_SEND_STORAGE_PREFIX.length)));
+        } catch {
+          // Not a key this hook wrote.
+        }
+      }
+    } catch {
+      // A blocked store lists only what is in memory.
+    }
+  }
+  const targets: PendingComposerSendTarget[] = [];
+  for (const key of keys) {
+    const [workspaceId, sessionId, extra] = key.split("\u0000");
+    if (!workspaceId || !sessionId || extra !== undefined) continue;
+    const next = storedOptimisticSendOperations(key).find(
+      (operation) => operation.state !== "queued",
+    );
+    if (next?.state === "sending") targets.push({ workspaceId, sessionId });
+  }
+  return targets;
+}
 
 function pendingComposerOperationKey(
   workspaceId: string,
@@ -265,8 +374,11 @@ function pendingComposerStorage(): Storage | null {
  * in the tab never sees another person's unsent message.
  */
 export function forgetAllComposerOperations(): void {
-  pendingComposerOperations.clear();
-  optimisticSendOperations.clear();
+  for (const memory of [composerOperationMemory(), composerMemoryWithoutStorage]) {
+    memory.pending.clear();
+    memory.sends.clear();
+  }
+  notifyComposerSends();
   const storage = pendingComposerStorage();
   if (!storage) return;
   try {
@@ -293,6 +405,32 @@ function optimisticSendStorageKey(key: string): string {
   return `${OPTIMISTIC_SEND_STORAGE_PREFIX}${encodeURIComponent(key)}`;
 }
 
+function storedOptimisticSendOperations(key: string): StoredOptimisticSendOperation[] {
+  const remembered = composerOperationMemory().sends.get(key);
+  if (remembered) return remembered;
+  const storage = pendingComposerStorage();
+  try {
+    const parsed: unknown = JSON.parse(storage?.getItem(optimisticSendStorageKey(key)) ?? "[]");
+    return Array.isArray(parsed)
+      ? (parsed.filter(
+          (candidate): candidate is StoredOptimisticSendOperation =>
+            typeof candidate === "object" &&
+            candidate !== null &&
+            typeof candidate.clientEventId === "string" &&
+            typeof candidate.text === "string" &&
+            typeof candidate.occurredAt === "string" &&
+            (candidate.state === "sending" || candidate.state === "failed") &&
+            typeof candidate.input === "object" &&
+            candidate.input !== null &&
+            typeof candidate.input.text === "string" &&
+            typeof candidate.hasMcpCredentialUpdates === "boolean",
+        ) as StoredOptimisticSendOperation[])
+      : [];
+  } catch {
+    return [];
+  }
+}
+
 function restoreOptimisticSendOperations(
   t: OpenGeniText,
   key: string | null,
@@ -300,31 +438,7 @@ function restoreOptimisticSendOperations(
   showPurchasePrompts = true,
 ): OptimisticSendOperation[] {
   if (!key) return [];
-  let stored = optimisticSendOperations.get(key);
-  if (!stored) {
-    const storage = pendingComposerStorage();
-    try {
-      const parsed: unknown = JSON.parse(storage?.getItem(optimisticSendStorageKey(key)) ?? "[]");
-      stored = Array.isArray(parsed)
-        ? (parsed.filter(
-            (candidate): candidate is StoredOptimisticSendOperation =>
-              typeof candidate === "object" &&
-              candidate !== null &&
-              typeof candidate.clientEventId === "string" &&
-              typeof candidate.text === "string" &&
-              typeof candidate.occurredAt === "string" &&
-              (candidate.state === "sending" || candidate.state === "failed") &&
-              typeof candidate.input === "object" &&
-              candidate.input !== null &&
-              typeof candidate.input.text === "string" &&
-              typeof candidate.hasMcpCredentialUpdates === "boolean",
-          ) as StoredOptimisticSendOperation[])
-        : [];
-    } catch {
-      stored = [];
-    }
-  }
-  return stored.map(({ hasMcpCredentialUpdates, ...operation }) => ({
+  return storedOptimisticSendOperations(key).map(({ hasMcpCredentialUpdates, ...operation }) => ({
     ...operation,
     delivery: "send",
     steerOrSend: operation.steerOrSend === true,
@@ -414,7 +528,8 @@ function rememberOptimisticSendOperations(
       } satisfies StoredOptimisticSendOperation;
     });
   if (stored.length === 0) {
-    optimisticSendOperations.delete(key);
+    composerOperationMemory().sends.delete(key);
+    notifyComposerSends();
     try {
       pendingComposerStorage()?.removeItem(optimisticSendStorageKey(key));
     } catch {
@@ -422,7 +537,8 @@ function rememberOptimisticSendOperations(
     }
     return;
   }
-  optimisticSendOperations.set(key, stored);
+  composerOperationMemory().sends.set(key, stored);
+  notifyComposerSends();
   try {
     pendingComposerStorage()?.setItem(optimisticSendStorageKey(key), JSON.stringify(stored));
   } catch {
@@ -554,7 +670,7 @@ function writePendingComposerOperation(
 
 function restorePendingComposerOperation(key: string | null): PendingComposerOperation | null {
   const stored =
-    (key && pendingComposerOperations.get(key)) ?? readStoredPendingComposerOperation(key);
+    (key && composerOperationMemory().pending.get(key)) ?? readStoredPendingComposerOperation(key);
   if (!stored) return null;
   return {
     ...stored,
@@ -587,13 +703,13 @@ function rememberPendingComposerOperation(
       ...(operation.newerShadow.policy ? { policy: { ...operation.newerShadow.policy } } : {}),
     },
   } satisfies StoredPendingComposerOperation;
-  pendingComposerOperations.set(key, stored);
+  composerOperationMemory().pending.set(key, stored);
   writePendingComposerOperation(key, stored);
 }
 
 function forgetPendingComposerOperation(key: string | null): void {
   if (!key) return;
-  pendingComposerOperations.delete(key);
+  composerOperationMemory().pending.delete(key);
   const storage = pendingComposerStorage();
   if (!storage) return;
   try {
@@ -843,6 +959,33 @@ function steeringSettledByEvents(
   });
 }
 
+/**
+ * Why each unsent message waits, in order: the first one held for a
+ * connection waits for it and so does everything behind it; anything behind
+ * a failed message waits for that one.
+ */
+function optimisticSendWaiting(
+  operations: readonly OptimisticSendOperation[],
+  holds: ReadonlyMap<string, { offline: boolean }>,
+): Map<string, "connection" | "earlier"> {
+  const waiting = new Map<string, "connection" | "earlier">();
+  let blocked: "connection" | "earlier" | null = null;
+  for (const operation of operations) {
+    if (operation.state === "failed") {
+      blocked ??= "earlier";
+      continue;
+    }
+    if (operation.state !== "sending") continue;
+    if (blocked) {
+      waiting.set(operation.clientEventId, blocked);
+    } else if (holds.get(operation.clientEventId)?.offline) {
+      blocked = "connection";
+      waiting.set(operation.clientEventId, blocked);
+    }
+  }
+  return waiting;
+}
+
 function reconcileOptimisticSendFromEvents(
   operation: OptimisticSendOperation,
   events: readonly SessionEvent[],
@@ -994,8 +1137,9 @@ export function useComposer(
   // Sends held while Opengeni is updating: first calm failure, attempts and
   // the next retry time, keyed by client event ID. Never persisted: a
   // remount retries a restored send through its ordinary reconciliation.
+  // `offline` marks a send held because the device has no connection.
   const serviceWaitRef = useRef(
-    new Map<string, { since: number; attempts: number; retryAt: number }>(),
+    new Map<string, { since: number; attempts: number; retryAt: number; offline: boolean }>(),
   );
   const serviceRetryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const processOptimisticSendsRef = useRef<() => void>(() => undefined);
@@ -1109,6 +1253,19 @@ export function useComposer(
   // Who is viewing decides a credit refusal's fix, without invalidating `send`.
   const canBuyCreditsRef = useRef(options.canBuyCredits ?? true);
   canBuyCreditsRef.current = options.canBuyCredits ?? true;
+  const offlineSendQueue = options.offlineSendQueue === true;
+  const offlineSendQueueRef = useRef(offlineSendQueue);
+  offlineSendQueueRef.current = offlineSendQueue;
+  // An unmounted composer never writes the chat's unsent messages again: a
+  // newer mount for the same chat owns them and reconciles what this one
+  // left in flight.
+  const disposedRef = useRef(false);
+  useEffect(() => {
+    disposedRef.current = false;
+    return () => {
+      disposedRef.current = true;
+    };
+  }, []);
   const showPurchasePromptsRef = useRef(showPurchasePrompts);
   showPurchasePromptsRef.current = showPurchasePrompts;
   const effectiveControlRef = useRef<EffectiveSessionControl | null>(
@@ -1237,7 +1394,7 @@ export function useComposer(
 
   const setOptimisticDraftShadow = useCallback(
     (shadow: ComposerDraftShadow): void => {
-      if (optimisticSendsRef.current.length === 0) return;
+      if (optimisticSendsRef.current.length === 0 || disposedRef.current) return;
       const next = optimisticSendsRef.current.map((operation) => ({
         ...operation,
         newerShadow: {
@@ -2223,6 +2380,7 @@ export function useComposer(
     (
       update: (current: OptimisticSendOperation[]) => OptimisticSendOperation[],
     ): OptimisticSendOperation[] => {
+      if (disposedRef.current) return optimisticSendsRef.current;
       const next = update(optimisticSendsRef.current);
       optimisticSendsRef.current = next;
       rememberOptimisticSendOperations(pendingOperationKey, next);
@@ -2295,13 +2453,29 @@ export function useComposer(
   ]);
 
   const processOptimisticSends = useCallback((): void => {
-    if (!sessionId || optimisticProcessorBusyRef.current) return;
+    if (!sessionId || optimisticProcessorBusyRef.current || disposedRef.current) return;
     const currentOperations = optimisticSendsRef.current;
+    // Under the offline queue a failed send holds the ones behind it, so
+    // messages always arrive in the order they were written.
     const operationIndex = currentOperations.findIndex(
-      (candidate) => candidate.state === "sending",
+      (candidate) =>
+        candidate.state === "sending" ||
+        (offlineSendQueueRef.current && candidate.state === "failed"),
     );
     const operation = operationIndex < 0 ? undefined : currentOperations[operationIndex];
-    if (!operation) return;
+    if (!operation || operation.state !== "sending") return;
+    // A durable send goes ahead from the chat's saved draft. One restored
+    // before that draft has loaded waits for it (the draft arriving runs this
+    // again) instead of failing; an unconfirmed one is reconciled first.
+    if (
+      durableDrafts &&
+      draftRef.current === null &&
+      operation.draftPayload &&
+      operation.expectedDraftRevision === undefined &&
+      !operation.outcomeUnknown
+    ) {
+      return;
+    }
     const held = serviceWaitRef.current.get(operation.clientEventId);
     if (held && held.retryAt > Date.now()) {
       // Opengeni is updating: this send (and everything behind it, in order)
@@ -2339,7 +2513,11 @@ export function useComposer(
         const now = Date.now();
         const previous = serviceWaitRef.current.get(operation.clientEventId);
         const since = isMaintenanceError(cause) ? now : (previous?.since ?? now);
-        if (!isCalmServiceFailure(cause, since, now)) return false;
+        // Without a connection the send waits on the device for as long as
+        // that lasts; retries stay cheap and the next one comes at once when
+        // the app is back in front.
+        const offline = offlineSendQueueRef.current && isUnreachableFailure(cause);
+        if (!offline && !isCalmServiceFailure(cause, since, now)) return false;
         const attempts = (previous?.attempts ?? 0) + 1;
         const delayMs = Math.round(
           Math.min(SERVICE_SEND_RETRY_MAX_DELAY_MS, 1_000 * 2 ** (attempts - 1)) *
@@ -2349,6 +2527,7 @@ export function useComposer(
           since,
           attempts,
           retryAt: now + delayMs,
+          offline,
         });
         holding = true;
         setServiceWaiting(true);
@@ -2461,6 +2640,23 @@ export function useComposer(
           }
           if (!operation.canRetry) {
             throw new ComposerReconciliationRequiredError();
+          }
+          if (
+            durableDrafts &&
+            draftRef.current === null &&
+            operation.draftPayload &&
+            operation.expectedDraftRevision === undefined
+          ) {
+            // Not admitted, and nothing to send it from yet: it now waits
+            // for the draft like a send that was never tried.
+            replaceOptimisticSends((current) =>
+              current.map((candidate) =>
+                candidate.clientEventId === operation.clientEventId
+                  ? { ...candidate, outcomeUnknown: false }
+                  : candidate,
+              ),
+            );
+            return;
           }
         }
         let expectedDraftRevision: number | undefined;
@@ -2709,7 +2905,9 @@ export function useComposer(
         if (!heldForService) {
           notifyComposerObserver(onDeliveryErrorRef.current, problem, operation.input, "send");
         }
-        if (releaseDraftSlot) {
+        // Under the offline queue this device owns a held send: copying it
+        // into the shared draft would let another device send it as well.
+        if (releaseDraftSlot && !(heldForService && offlineSendQueueRef.current)) {
           // Refused, held for an update, or no answer: either way the
           // message is not delivered yet, and its bubble is the only copy.
           await keepUndeliveredSendInDraft(operation.draftPayload, current.expectedDraftRevision, {
@@ -2766,6 +2964,37 @@ export function useComposer(
   useEffect(() => {
     processOptimisticSends();
   }, [optimisticSends, processOptimisticSends]);
+  // A send waiting for the chat's draft goes once the draft has loaded.
+  useEffect(() => {
+    if (draft) processOptimisticSendsRef.current();
+  }, [draft]);
+  // Under the offline queue, a send waiting for a connection tries again at
+  // once when the device says it is online or the app comes back to the
+  // front, instead of waiting out its backoff.
+  useEffect(() => {
+    if (!offlineSendQueue) return;
+    const nudge = () => {
+      if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
+      let waiting = false;
+      for (const [id, held] of serviceWaitRef.current) {
+        if (!held.offline) continue;
+        serviceWaitRef.current.set(id, { ...held, retryAt: 0 });
+        waiting = true;
+      }
+      if (!waiting) return;
+      if (serviceRetryTimerRef.current !== null) clearTimeout(serviceRetryTimerRef.current);
+      serviceRetryTimerRef.current = null;
+      processOptimisticSendsRef.current();
+    };
+    window.addEventListener("online", nudge);
+    window.addEventListener("pageshow", nudge);
+    document.addEventListener("visibilitychange", nudge);
+    return () => {
+      window.removeEventListener("online", nudge);
+      window.removeEventListener("pageshow", nudge);
+      document.removeEventListener("visibilitychange", nudge);
+    };
+  }, [offlineSendQueue]);
   // A held send can also leave "sending" without its retry (the event stream
   // confirms it, or the person removes it): drop the hold so the updating
   // line clears with it.
@@ -4237,10 +4466,16 @@ export function useComposer(
 
   const identityMatches = stateTargetKey === targetKey;
   const visibleSteering = identityMatches ? steering : null;
+  const waitingFor = offlineSendQueue
+    ? optimisticSendWaiting(optimisticSends, serviceWaitRef.current)
+    : null;
   const visibleOptimisticMessages: ComposerOptimisticMessage[] = identityMatches
     ? [
         ...optimisticSends.map(
-          ({ input: _input, draftPayload: _payload, canRetry: _retry, ...item }) => item,
+          ({ input: _input, draftPayload: _payload, canRetry: _retry, ...item }) => {
+            const waiting = waitingFor?.get(item.clientEventId);
+            return waiting ? { ...item, waiting } : item;
+          },
         ),
         ...(visibleSteering?.clientEventId
           ? [

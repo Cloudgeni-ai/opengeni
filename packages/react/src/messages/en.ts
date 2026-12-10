@@ -4277,6 +4277,8 @@ export const englishMessages = {
   "native.timeline.messageTimeline.agentAsked": "Agent asked",
   "native.timeline.messageTimeline.loadEarlierMessages": "Load earlier messages",
   "native.timeline.messageTimeline.retry": "Retry",
+  "native.timeline.messageTimeline.waitingForConnection": "Waiting for connection",
+  "native.timeline.messageTimeline.waitingToSend": "Waiting to send",
   "native.timeline.modelPicker.done": "Done",
   "native.timeline.previews.close": "Close",
   "native.timeline.previews.fullScreen": "Full screen",

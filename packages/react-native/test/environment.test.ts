@@ -68,6 +68,41 @@ function installWithLifecycle() {
 }
 
 describe("installOpenGeniReactNativeEnvironment", () => {
+  test("session storage lists the persistence adapter's keys", () => {
+    const held = new Map([["opengeni.optimistic-sends.v1:a", "[]"]]);
+    const base = adapters();
+    const installed = installOpenGeniReactNativeEnvironment({
+      ...base,
+      persistence: {
+        ...base.persistence,
+        getItem: (key) => held.get(key) ?? null,
+        setItem: (key, value) => void held.set(key, value),
+        keys: () => [...held.keys()],
+      },
+    });
+    try {
+      const storage = Reflect.get(globalThis, "sessionStorage") as Storage;
+      expect(storage.length).toBe(1);
+      expect(storage.key(0)).toBe("opengeni.optimistic-sends.v1:a");
+      expect(storage.key(1)).toBeNull();
+      storage.setItem("b", "1");
+      expect(storage.length).toBe(2);
+    } finally {
+      installed.cleanup();
+    }
+  });
+
+  test("without a key listing, session storage reads as empty, as before", () => {
+    const installed = installOpenGeniReactNativeEnvironment(adapters());
+    try {
+      const storage = Reflect.get(globalThis, "sessionStorage") as Storage;
+      expect(storage.length).toBe(0);
+      expect(storage.key(0)).toBeNull();
+    } finally {
+      installed.cleanup();
+    }
+  });
+
   test("installs isolated browser-compatible globals and restores the previous environment", () => {
     const previousWindow = Reflect.get(globalThis, "window");
     const previousDocument = Reflect.get(globalThis, "document");

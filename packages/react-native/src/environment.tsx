@@ -132,6 +132,16 @@ interface InstalledEnvironment {
   cleanup(): void;
 }
 
+// The adapters whose primitives are installed right now. A provider whose
+// adapters were just replaced (another account) renders once before its own
+// install; code that reads storage checks this first.
+let installedAdapters: OpenGeniReactNativeAdapters | null = null;
+
+/** True once `adapters` back the installed browser primitives (storage included). */
+export function nativeEnvironmentInstalledFor(adapters: OpenGeniReactNativeAdapters): boolean {
+  return installedAdapters === adapters;
+}
+
 /** Install only the browser-compatible primitives currently read by the official session hooks. */
 export function installOpenGeniReactNativeEnvironment(
   adapters: OpenGeniReactNativeAdapters,
@@ -151,9 +161,9 @@ export function installOpenGeniReactNativeEnvironment(
     setItem: (key: string, value: string) => adapters.persistence.setItem(key, value),
     removeItem: (key: string) => adapters.persistence.removeItem(key),
     clear: () => adapters.persistence.clear(),
-    key: () => null,
+    key: (index: number) => adapters.persistence.keys?.()[index] ?? null,
     get length() {
-      return 0;
+      return adapters.persistence.keys?.().length ?? 0;
     },
   };
 
@@ -228,8 +238,11 @@ export function installOpenGeniReactNativeEnvironment(
     if (!wasActive && next === "active") windowTarget.dispatch("pageshow", nativeWindow);
   });
 
+  installedAdapters = adapters;
+
   return {
     cleanup: () => {
+      if (installedAdapters === adapters) installedAdapters = null;
       unsubscribe();
       restoreGlobal(globals, "window", nativeWindow, existingWindow);
       restoreGlobal(globals, "sessionStorage", sessionStorage, existingSessionStorage);

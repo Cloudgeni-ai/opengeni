@@ -27,6 +27,11 @@ export {
   type NativeFileAttachmentsResult,
 } from "./attachments";
 export {
+  OpenGeniNativePendingSends,
+  useNativeOpenChat,
+  type OpenGeniNativePendingSendsProps,
+} from "./pending-sends";
+export {
   useOpenGeniNativeSession,
   type OpenGeniNativeSessionClient,
   type OpenGeniNativeSessionController,

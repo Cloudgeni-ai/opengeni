@@ -54,6 +54,17 @@ The new-chat and follow-up composers follow the web composer:
 - **New-chat options** in the same menu: visibility, a GitHub repository and a
   self-hosted machine when the workspace has them, with the rest on the web.
 - **Model and reasoning** from the workspace's model catalog.
+- **Sending without a connection.** A follow-up sent while the phone is
+  offline stays in the chat with "Waiting for connection" and goes out on its
+  own when the connection is back, also after the app restarts or if the chat
+  is closed. Messages go out once each (every message keeps its own client
+  event ID, which the API uses as its idempotency key) and in the order they
+  were written: one behind another waiting shows "Waiting to send". A message
+  the API refuses shows its error with Edit, Retry and Remove, and holds the
+  ones behind it until one of those is chosen. The queue lives in the
+  account's on-device storage, so another account never sees it, and signing
+  out clears it. A new chat is not queued: its first message stays in the box
+  until it can be created.
 
 The home header names the current workspace and organization; tapping it opens
 the workspace switcher.

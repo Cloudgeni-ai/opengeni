@@ -62,6 +62,17 @@ export function isTransientServiceFailure(error: unknown): boolean {
 }
 
 /**
+ * True for a request that never reached Opengeni because the device has no
+ * connection, as opposed to Opengeni answering with an error.
+ */
+export function isUnreachableFailure(error: unknown): boolean {
+  if (isAbort(error)) return false;
+  if (error instanceof OpenGeniApiError)
+    return error.status === 0 && error.code === "network_error";
+  return error instanceof TypeError && NETWORK_FAILURE.test(error.message);
+}
+
+/**
  * How long an ordinary transient failure stays calm (shown as "updating"
  * rather than as an error). A normal deploy or failover ends well inside it;
  * a failure that outlasts it is reported as the error it is. The maintenance

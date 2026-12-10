@@ -21,6 +21,7 @@ import {
 import { createExpoOpenGeniAdapters, expoStreamingFetch } from "@opengeni/react-native/expo";
 import { forgetAccountRecordings, prepareAccountRecordingsForSignOut } from "@/sign-out-recordings";
 import { forgetArtifactPreviews } from "@/site-preview-store";
+import { forgetAccountUnsentMessages } from "@/sign-out-unsent";
 import {
   createContext,
   type ReactNode,
@@ -516,6 +517,8 @@ export function AccountProvider({ children }: { children: ReactNode }) {
       });
       // Nothing of theirs stays here, not even what a capture half-wrote.
       forgetAccountRecordings(id);
+      // Nor messages they wrote without a connection.
+      await forgetAccountUnsentMessages(AsyncStorage, id);
       // Nor pictures of its apps.
       forgetArtifactPreviews();
       return true;

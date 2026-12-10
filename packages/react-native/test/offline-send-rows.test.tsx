@@ -1,0 +1,293 @@
+import { expect, mock, test } from "bun:test";
+import { act, createElement, forwardRef, useImperativeHandle, type ReactNode } from "react";
+import type { TimelineItem } from "@opengeni/react/timeline-model";
+import { registerDom, renderComponent } from "../../react/test/render-hook";
+
+/*
+ * A message still on the device says why it waits (no connection, or an
+ * earlier message first), quietly under the bubble. A failed one offers
+ * Edit, Retry and Remove in its error line, as on web. Host components are
+ * DOM stand-ins.
+ */
+type Recorded = { props: Record<string, unknown>; clears: number };
+const inputs = new Map<string, Recorded>();
+type Layout = { nativeEvent: { layout: { y: number; height: number } } };
+type Scroll = {
+  nativeEvent: {
+    contentOffset: { y: number };
+    contentSize: { height: number };
+    layoutMeasurement: { height: number };
+  };
+};
+type ScrollProps = {
+  children?: ReactNode;
+  onLayout(event: Layout): void;
+  onContentSizeChange(width: number, height: number): void;
+  onScrollBeginDrag(): void;
+  onScroll(event: Scroll): void;
+  onScrollEndDrag(event: Scroll): void;
+  onMomentumScrollEnd(event: Scroll): void;
+};
+const scrollOffsets: number[] = [];
+/** The system text size a test reads with. */
+let fontScale = 1;
+
+function host(tag: string) {
+  return function Host(props: {
+    children?: ReactNode;
+    accessibilityLabel?: string;
+    accessibilityRole?: string;
+    testID?: string;
+    onLayout?: (event: Layout) => void;
+  }) {
+    return createElement(
+      tag,
+      {
+        "aria-label": props.accessibilityLabel,
+        "data-role": props.accessibilityRole,
+        "data-testid": props.testID,
+      },
+      props.children,
+    );
+  };
+}
+
+mock.module("react-native", () => {
+  const TextInput = forwardRef(function TextInput(props: Record<string, unknown>, ref) {
+    const key = String(props.testID ?? props.accessibilityLabel);
+    const entry = inputs.get(key) ?? { props, clears: 0 };
+    entry.props = props;
+    inputs.set(key, entry);
+    useImperativeHandle(ref, () => ({
+      clear: () => {
+        entry.clears += 1;
+      },
+      focus: () => undefined,
+    }));
+    return createElement("input", {
+      "data-key": key,
+      "aria-label": props.accessibilityLabel,
+    });
+  });
+  function Pressable(props: {
+    children?: ReactNode | ((state: { pressed: boolean }) => ReactNode);
+    onPress?: () => void;
+    disabled?: boolean;
+    accessibilityLabel?: string;
+    accessibilityRole?: string;
+    accessibilityState?: { checked?: boolean };
+  }) {
+    return createElement(
+      "button",
+      {
+        type: "button",
+        disabled: props.disabled,
+        onClick: () => props.onPress?.(),
+        "aria-label": props.accessibilityLabel,
+        "data-role": props.accessibilityRole,
+        "data-checked": props.accessibilityState?.checked ? "true" : undefined,
+      },
+      typeof props.children === "function" ? props.children({ pressed: false }) : props.children,
+    );
+  }
+  return {
+    View: host("div"),
+    Text: host("span"),
+    ScrollView: forwardRef(function ScrollView(props: ScrollProps, ref) {
+      useImperativeHandle(ref, () => ({
+        scrollTo: ({ y }: { y: number }) => scrollOffsets.push(y),
+        scrollToEnd: () => scrollOffsets.push(Number.POSITIVE_INFINITY),
+      }));
+      return createElement("div", {}, props.children);
+    }),
+    ActivityIndicator: () => null,
+    Pressable,
+    TextInput,
+    Platform: {
+      OS: "ios",
+      select: (options: Record<string, unknown>) => options.ios,
+    },
+    StyleSheet: { create: (styles: unknown) => styles, hairlineWidth: 1 },
+    // Bun keeps one "react-native" module per test process: expose every
+    // export a later test file's component graph links against.
+    Modal: host("div"),
+    KeyboardAvoidingView: host("div"),
+    Keyboard: {
+      isVisible: () => false,
+      addListener: () => ({ remove: () => {} }),
+      dismiss: () => {},
+    },
+    Animated: {
+      View: host("div"),
+      Text: host("span"),
+      Value: class AnimatedValue {
+        interpolate() {
+          return "transparent";
+        }
+        setValue() {}
+        stopAnimation() {}
+      },
+      add: () => 0,
+      loop: () => ({ start: () => {}, stop: () => {} }),
+      sequence: () => ({ start: () => {}, stop: () => {} }),
+      spring: () => ({ start: () => {}, stop: () => {} }),
+      timing: () => ({ start: () => {}, stop: () => {} }),
+    },
+    Easing: {
+      out: () => (value: number) => value,
+      cubic: (value: number) => value,
+    },
+    PanResponder: { create: () => ({ panHandlers: {} }) },
+    ActionSheetIOS: { showActionSheetWithOptions: () => {} },
+    Alert: { alert: () => {} },
+    AppState: {
+      addEventListener: () => ({ remove: () => {} }),
+      currentState: "active",
+    },
+    FlatList: host("div"),
+    Image: host("img"),
+    Linking: { openURL: async () => {} },
+    Share: { share: async () => ({}) },
+    AccessibilityInfo: {
+      isReduceMotionEnabled: async () => false,
+      addEventListener: () => ({ remove: () => {} }),
+    },
+    useWindowDimensions: () => ({ width: 390, height: 844, fontScale }),
+  };
+});
+mock.module("react-native-svg", () => {
+  const nothing = () => null;
+  return {
+    // Only the drawing surface is a DOM stand-in, so a test can find the orb.
+    default: (props: { testID?: string; width?: number }) =>
+      createElement("svg", { "data-testid": props.testID, width: props.width }),
+    Circle: nothing,
+    Defs: nothing,
+    Line: nothing,
+    LinearGradient: nothing,
+    Path: nothing,
+    Polyline: nothing,
+    Rect: nothing,
+    Stop: nothing,
+  };
+});
+const layoutAnimation = {
+  duration: () => layoutAnimation,
+  delay: () => layoutAnimation,
+};
+mock.module("react-native-reanimated", () => ({
+  default: { View: host("div"), Text: host("span"), ScrollView: host("div") },
+  cancelAnimation: () => undefined,
+  Easing: {
+    linear: (value: number) => value,
+    inOut: () => (value: number) => value,
+  },
+  FadeIn: layoutAnimation,
+  FadeInDown: layoutAnimation,
+  FadeOut: layoutAnimation,
+  FadeOutDown: layoutAnimation,
+  FadeOutUp: layoutAnimation,
+  LinearTransition: layoutAnimation,
+  interpolateColor: () => "#000",
+  KeyboardState: { UNKNOWN: 0, OPENING: 1, OPEN: 2, CLOSING: 3, CLOSED: 4 },
+  useAnimatedKeyboard: () => ({ state: { value: 2 }, height: { value: 0 } }),
+  useAnimatedStyle: () => ({}),
+  useReducedMotion: () => true,
+  useSharedValue: (value: unknown) => ({ value }),
+  withRepeat: (value: unknown) => value,
+  withTiming: (value: unknown) => value,
+}));
+mock.module("react-native-safe-area-context", () => ({
+  useSafeAreaInsets: () => ({ top: 0, right: 0, bottom: 0, left: 0 }),
+}));
+mock.module("react-native-webview", () => ({ WebView: host("div") }));
+mock.module("expo-glass-effect", () => ({
+  GlassView: host("div"),
+  isLiquidGlassAvailable: () => false,
+}));
+mock.module("expo-file-system", () => ({ Directory: Object, File: Object, Paths: {} }));
+
+registerDom();
+
+const { MessageTimeline } = await import("../src/timeline/message-timeline");
+
+function userMessage(
+  id: string,
+  text: string,
+  delivery: NonNullable<Extract<TimelineItem, { kind: "user-message" }>["delivery"]>,
+): TimelineItem {
+  return {
+    kind: "user-message",
+    id: `optimistic:${id}`,
+    reconciliationKey: `user-message:${id}`,
+    text,
+    annotations: [],
+    resources: [],
+    tools: [],
+    occurredAt: new Date(1718000000000).toISOString(),
+    delivery,
+  } as TimelineItem;
+}
+
+function buttons(container: HTMLElement): HTMLButtonElement[] {
+  return [...container.querySelectorAll("button")];
+}
+
+test("a message waiting for a connection says so, and the one behind it waits its turn", async () => {
+  const view = await renderComponent(
+    <MessageTimeline
+      items={[
+        userMessage("a", "first", { state: "sending", waiting: "connection" }),
+        userMessage("b", "second", { state: "sending", waiting: "earlier" }),
+      ]}
+    />,
+  );
+  try {
+    const text = view.container.textContent ?? "";
+    expect(text).toContain("Waiting for connection");
+    expect(text).toContain("Waiting to send");
+    expect(text).not.toContain("Message not sent");
+  } finally {
+    await view.unmount();
+  }
+});
+
+test("a message that is sending without waiting shows no extra line", async () => {
+  const view = await renderComponent(
+    <MessageTimeline items={[userMessage("a", "first", { state: "sending" })]} />,
+  );
+  try {
+    const text = view.container.textContent ?? "";
+    expect(text).not.toContain("Waiting");
+  } finally {
+    await view.unmount();
+  }
+});
+
+test("a failed message offers Edit, Retry and Remove", async () => {
+  const pressed: string[] = [];
+  const view = await renderComponent(
+    <MessageTimeline
+      items={[
+        userMessage("a", "first", {
+          state: "failed",
+          error: "Refused",
+          onEdit: () => pressed.push("edit"),
+          onRetry: () => pressed.push("retry"),
+          onRemove: () => pressed.push("remove"),
+        }),
+      ]}
+    />,
+  );
+  try {
+    expect(view.container.textContent ?? "").toContain("Refused");
+    for (const label of ["Edit message", "Retry", "Remove"]) {
+      const button = buttons(view.container).find((each) => each.textContent === label);
+      expect(button).toBeDefined();
+      await act(async () => button!.click());
+    }
+    expect(pressed).toEqual(["edit", "retry", "remove"]);
+  } finally {
+    await view.unmount();
+  }
+});
