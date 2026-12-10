@@ -374,8 +374,11 @@ afterEach(async () => {
   unmount = null;
 });
 
-/** The timeline in a phone-sized room, with the reader scrolled mid-way when `reading`. */
-async function render(options: { chips: boolean; reading: boolean }) {
+/**
+ * The timeline in a phone-sized room, with the reader scrolled mid-way when
+ * `reading`: by default past their own message (both buttons), or at `offset`.
+ */
+async function render(options: { chips: boolean; reading: boolean; offset?: number }) {
   promptLayout = undefined;
   const View = host("view");
   const rendered = await renderComponent(
@@ -397,7 +400,7 @@ async function render(options: { chips: boolean; reading: boolean }) {
     // the screen and the latest is far below, so both jump buttons apply.
     const reading: Scroll = {
       nativeEvent: {
-        contentOffset: { y: 1000 },
+        contentOffset: { y: options.offset ?? 1000 },
         contentSize: { height: 3000 },
         layoutMeasurement: { height: 500 },
       },
@@ -493,5 +496,40 @@ describe("phone chat: floating controls", () => {
     expect(screen.button("Jump to latest")).toBeNull();
     expect(screen.button("Back to your message")).toBeNull();
     expect(screen.chip).not.toBeNull();
+  });
+
+  test("↓ stays put when ↑ comes or goes", async () => {
+    // Layout animations move a button within its column, so the column must
+    // keep its frame and ↓ its place in it; a column sized to its buttons
+    // shifted by a whole slot and ↓ jumped over the composer and back.
+    const frames = (screen: Awaited<ReturnType<typeof render>>) => {
+      const column = screen.box(
+        screen.container.querySelector('[data-testid="timeline-nav"]') as Element,
+      );
+      const down = screen.box(screen.button("Jump to latest"));
+      return { column, downInColumn: down.top - column.top };
+    };
+    const both = await render({ chips: true, reading: true });
+    expect(both.button("Back to your message")).not.toBeNull();
+    const withUp = frames(both);
+    await unmount?.();
+    unmount = null;
+    // Their own message is in view, so only ↓ applies.
+    const downOnly = await render({ chips: true, reading: true, offset: 0 });
+    expect(downOnly.button("Back to your message")).toBeNull();
+    const alone = frames(downOnly);
+    expect(alone.column).toEqual(withUp.column);
+    expect(alone.downInColumn).toBe(withUp.downInColumn);
+  });
+
+  test("each chip is a whole 44pt target inside its scrolling row", async () => {
+    const { SIGNAL_SHADOW_ROOM_PX, signalChipStyle } =
+      await import("../src/timeline/session-signals");
+    const { createNativeTimelineTheme } = await import("../src/timeline/theme");
+    const chip = signalChipStyle(createNativeTimelineTheme("light"), false);
+    // The row clips touches to its bounds, so its room around the chip is
+    // what makes the target whole, and the floating lane still holds it.
+    expect(chip.minHeight + 2 * SIGNAL_SHADOW_ROOM_PX).toBeGreaterThanOrEqual(44);
+    expect(chip.minHeight + 2 * SIGNAL_SHADOW_ROOM_PX).toBeLessThanOrEqual(FLOATING_LANE_PX);
   });
 });

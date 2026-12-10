@@ -954,6 +954,10 @@ export function MessageTimeline(props: NativeMessageTimelineProps) {
                       // The bottom button centres on the lane, level with the chips.
                       bottom:
                         (props.overlayInsetBottom ?? 0) + (FLOATING_LANE_PX - NAV_BUTTON_PX) / 2,
+                      // Always room for both, filled from the bottom: ↓ never moves
+                      // when ↑ comes or goes, and either one slides within it.
+                      height: 2 * NAV_BUTTON_PX + NAV_STACK_GAP_PX,
+                      justifyContent: "flex-end",
                       alignItems: "center",
                       gap: NAV_STACK_GAP_PX,
                     }}

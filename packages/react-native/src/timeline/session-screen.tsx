@@ -188,6 +188,9 @@ export interface NativeSessionScreenProps extends Omit<
    * `SessionComposer` would get (queue dock, approvals and attachment chips
    * included), so a host can restyle it or render its own native composer.
    * A floating composer must report its height through `onHeightChange`.
+   * With Liquid Glass (iOS 26), the screen draws the scroll-edge fade above
+   * the composer itself, under the floating chips and jump buttons, and
+   * passes `scrollEdge: false`.
    */
   renderComposer?: ((props: SessionComposerProps) => ReactNode) | undefined;
   /**

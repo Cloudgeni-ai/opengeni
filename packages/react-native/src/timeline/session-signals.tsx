@@ -24,8 +24,12 @@ import { blendOver } from "./primitives";
 
 /** True where the signals share their row (beside the queue): icon chips only. */
 export const CompactSignalsContext = createContext(false);
-/** Room around the chips inside their scrolling row, so it never clips their shadows. */
-export const SIGNAL_SHADOW_ROOM_PX = 6;
+/**
+ * Room around the chips inside their scrolling row, so it never clips their
+ * shadows or their touch slop: a 30pt chip plus 7pt on each side is a whole
+ * 44pt target (a scroll view drops touches outside its own bounds).
+ */
+export const SIGNAL_SHADOW_ROOM_PX = 7;
 
 /* ----------------------------------------------------------------------------
    The web session chrome's goal, agents and commands segments: one row of

@@ -159,8 +159,6 @@ export interface ComposerCall {
   disabled?: boolean | undefined;
 }
 
-export { useLiquidGlass };
-
 /**
  * A floating surface for composer-adjacent chrome: glass on iOS 26, a solid
  * raised surface elsewhere.
