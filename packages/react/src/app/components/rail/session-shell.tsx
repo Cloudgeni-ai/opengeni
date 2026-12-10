@@ -11,10 +11,12 @@ import {
   useCallback,
   useContext,
   useEffect,
+  lazy,
   useId,
   useRef,
   useState,
   useSyncExternalStore,
+  Suspense,
   type PointerEvent as ReactPointerEvent,
   type ReactNode,
   type RefObject,
@@ -74,6 +76,12 @@ import { cn } from "../../lib/utils";
 import { useSessionUiFeature } from "../../lib/session-ui-features";
 import { useUiEventTarget } from "../../lib/ui-events";
 import { userErrorText } from "../../../ui/api-error";
+
+const LazySessionTenancyRouteControl = lazy(() =>
+  import("../session/session-tenancy-control").then(({ SessionTenancyRouteControl }) => ({
+    default: SessionTenancyRouteControl,
+  })),
+);
 
 /** The rail body — shared between the fixed desktop column and the mobile drawer. */
 export function RailBody() {
@@ -657,8 +665,11 @@ function SessionRouteHeader({
       modelLogoUrl={selectedRow?.catalog.logoUrl}
       policyLoading={policyLoading}
       accessSlot={
-        // Who can see a shared chat sits above its composer, as on Home.
-        session.tenancy ? null : isPersonalWorkspace(
+        session.tenancy ? (
+          <Suspense fallback={null}>
+            <LazySessionTenancyRouteControl session={session} events={events} />
+          </Suspense>
+        ) : isPersonalWorkspace(
             context.workspaces.find((candidate) => candidate.id === session.workspaceId) ?? null,
             context.managedSelfContext,
           ) ? (
