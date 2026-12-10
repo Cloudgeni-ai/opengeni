@@ -180,6 +180,7 @@ const POLICY: ScalePolicy = ScalePolicy {
     host_memory_mib: 64 * GIB,
     min_hosts: 1,
     max_hosts: 10,
+    shrink_to_target: false,
 };
 
 fn member(name: &str) -> Member {

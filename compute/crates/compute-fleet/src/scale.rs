@@ -8,6 +8,17 @@
 //! falls below the target, and shrinks one host at a time, by draining the
 //! emptiest, only when it has more than two hosts' worth beyond it.
 //!
+//! That margin keeps a shrink from ever being undone at once, but a group
+//! of two hosts never has two hosts' worth spare beyond its target, so by
+//! default it never shrinks to one. With
+//! [`ScalePolicy::shrink_to_target`], a group shrinks instead as soon as
+//! the hosts left once one has drained keep the target, measured as
+//! growing measures it, with one more of the largest sandboxes awake: the
+//! state a shrink leaves never grows the group, so it cannot flap. What
+//! idle sandboxes hold counts as spare either way, as it does for growing:
+//! a host frees it at once by ending their VM processes, their state saved,
+//! and the drain puts them to sleep in the store.
+//!
 //! Hosts that guarantee processor time keep spare processor time the same
 //! way, to the same share: the group grows for whichever runs short first
 //! and shrinks only with plenty of both. What a host guarantees falls
@@ -45,6 +56,13 @@ pub struct ScalePolicy {
     /// Most hosts that take sandboxes the group may have. Draining hosts
     /// take none and come on top (see compute-control's leader).
     pub max_hosts: u32,
+    /// Whether the group shrinks as soon as the live hosts left once one
+    /// has drained keep its target, measured as growing measures it, with
+    /// one more of the largest sandboxes awake
+    /// ([`ScalePolicy::without_a_host`]); otherwise only with a whole new
+    /// host's worth beyond the target besides, which a group of two hosts
+    /// never has.
+    pub shrink_to_target: bool,
 }
 
 /// A group as the service sees it.
@@ -137,6 +155,26 @@ impl ScalePolicy {
     /// What to do with the group `view` describes.
     #[must_use]
     pub fn decide(&self, view: &GroupView) -> ScaleDecision {
+        let size = view.hosts + view.booting;
+        let wanted = self.wanted(view).min(self.max_hosts);
+        if wanted > size {
+            return ScaleDecision::Grow { to: wanted };
+        }
+        let settled = view.booting == 0 && view.draining == 0 && view.stalled == 0;
+        let plenty = if self.shrink_to_target {
+            self.spare_without_a_host(view)
+        } else {
+            self.plenty(view)
+        };
+        if settled && plenty && view.hosts > self.min_hosts {
+            return ScaleDecision::Shrink;
+        }
+        ScaleDecision::Hold
+    }
+
+    /// How many usable hosts `view` should have, not bounded by the most it
+    /// may have: its minimum, and as many more as its spare runs short by.
+    fn wanted(&self, view: &GroupView) -> u32 {
         let target = self.target_mib(view);
         let cpu_target = self.target_cpu_millis(view);
         let size = view.hosts + view.booting;
@@ -152,12 +190,20 @@ impl ScalePolicy {
         if let Some(cpu_target) = cpu_target {
             short_of(view.free_cpu_millis, cpu_target, view.host_cpu_millis);
         }
+        let (rooms, host_rooms, _) = self.rooms_of(view);
+        short_of(rooms, u64::from(self.spare_largest), host_rooms);
+        wanted
+    }
+
+    /// The rooms for the largest sandbox the live hosts of `view` have,
+    /// those a new host brings, and those removing one may take away.
+    fn rooms_of(&self, view: &GroupView) -> (u64, u64, u64) {
         // What a new host brings of rooms, those removing one may take
         // away, and those the live hosts have, by processor time too while
         // it decides. A group whose hosts guaranteed no processor time
         // when they registered cannot tell what a new one would bring,
         // and does not grow for it.
-        let (rooms, host_rooms, removed_rooms) = if cpu_target.is_some() {
+        if self.target_cpu_millis(view).is_some() {
             (
                 view.rooms,
                 self.rooms(self.host_memory_mib, Some(view.host_cpu_millis)),
@@ -166,26 +212,74 @@ impl ScalePolicy {
         } else {
             let rooms = self.rooms(self.host_memory_mib, None);
             (view.memory_rooms, rooms, rooms)
-        };
-        let rooms_target = u64::from(self.spare_largest);
-        short_of(rooms, rooms_target, host_rooms);
-        let wanted = wanted.min(self.max_hosts);
-        if wanted > size {
-            return ScaleDecision::Grow { to: wanted };
         }
-        let settled = view.booting == 0 && view.draining == 0 && view.stalled == 0;
+    }
+
+    /// Whether `view` has, with one host gone, still a new host's worth
+    /// beyond its target: when it shrinks by default.
+    fn plenty(&self, view: &GroupView) -> bool {
+        let target = self.target_mib(view);
+        let cpu_target = self.target_cpu_millis(view);
+        let (rooms, host_rooms, removed_rooms) = self.rooms_of(view);
+        let rooms_target = u64::from(self.spare_largest);
         // With one host gone, still a new host's worth beyond the target.
-        let plenty = view.free_memory_mib >= target + 2 * self.host_memory_mib
+        view.free_memory_mib >= target + 2 * self.host_memory_mib
             && cpu_target.is_none_or(|cpu_target| {
                 view.free_cpu_millis >= cpu_target + view.most_cpu_millis + view.host_cpu_millis
             })
             // A host too small for the largest sandbox has no rooms to lose.
             && (host_rooms.max(removed_rooms) == 0
-                || rooms >= rooms_target.saturating_add(host_rooms).saturating_add(removed_rooms));
-        if settled && plenty && view.hosts > self.min_hosts {
-            return ScaleDecision::Shrink;
+                || rooms >= rooms_target.saturating_add(host_rooms).saturating_add(removed_rooms))
+    }
+
+    /// Whether the live hosts `view` has left once one has drained and gone
+    /// would keep the group from growing even with one more of the largest
+    /// sandboxes awake: when it shrinks with
+    /// [`ScalePolicy::shrink_to_target`]. Growing never asks more of a
+    /// group with more spare, so the group a shrink leaves does not grow,
+    /// and takes a sandbox of the largest more before it would.
+    fn spare_without_a_host(&self, view: &GroupView) -> bool {
+        let left = self.without_a_host(view);
+        let busier = GroupView {
+            free_memory_mib: left.free_memory_mib.saturating_sub(self.largest_mib),
+            free_cpu_millis: left.free_cpu_millis.saturating_sub(self.largest_cpu_millis),
+            memory_rooms: left.memory_rooms.saturating_sub(1),
+            rooms: left.rooms.saturating_sub(1),
+            ..left
+        };
+        self.wanted(&busier) <= left.hosts + left.booting
+    }
+
+    /// The group `view` describes once one of its live hosts has drained:
+    /// the host's place draining, and what it brings gone, counted so that
+    /// what is left never looks roomier than it is. Hosts of a group are of
+    /// one kind, so the host has the group's memory over its hosts, and
+    /// gone from what the others have free is the larger of that and what a
+    /// new host brings: as if every sandbox it holds awake moved to them,
+    /// though one in use stays on it until it is idle, and an idle one goes
+    /// to sleep in the store, as every sandbox asleep there, whose waking
+    /// the spare is kept for. Of processor time, what the host guaranteeing
+    /// the most guarantees goes from what is free, and the hosts' average
+    /// from what the share to keep is of, which leaves the share no smaller
+    /// than it is.
+    #[must_use]
+    pub fn without_a_host(&self, view: &GroupView) -> GroupView {
+        let hosts = u64::from(view.hosts.max(1));
+        let gone_mib = self.host_memory_mib.max(view.memory_mib.div_ceil(hosts));
+        let gone_cpu = view.most_cpu_millis;
+        GroupView {
+            hosts: view.hosts.saturating_sub(1),
+            draining: view.draining.saturating_add(1),
+            memory_mib: view.memory_mib - view.memory_mib / hosts,
+            free_memory_mib: view.free_memory_mib.saturating_sub(gone_mib),
+            cpu_millis: view.cpu_millis - view.cpu_millis / hosts,
+            free_cpu_millis: view.free_cpu_millis.saturating_sub(gone_cpu),
+            memory_rooms: view.memory_rooms.saturating_sub(self.rooms(gone_mib, None)),
+            rooms: view
+                .rooms
+                .saturating_sub(self.rooms(gone_mib, Some(gone_cpu))),
+            ..*view
         }
-        ScaleDecision::Hold
     }
 }
 
@@ -201,6 +295,7 @@ mod tests {
         host_memory_mib: 100 * 1024,
         min_hosts: 2,
         max_hosts: 50,
+        shrink_to_target: false,
     };
 
     /// Hosts of 30 guaranteed processors each, all of them free, so memory
@@ -402,5 +497,322 @@ mod tests {
     fn it_never_passes_the_maximum() {
         assert_eq!(POLICY.decide(&view(49, 0)), ScaleDecision::Grow { to: 50 });
         assert_eq!(POLICY.decide(&view(50, 0)), ScaleDecision::Hold);
+    }
+
+    /// Staging's group: hosts that give sandboxes 30082 MiB and guarantee
+    /// 7.5 processors, counted as bringing 29184 MiB when new; sandboxes of
+    /// up to 4 GiB and 2 processors; one host at least, five at most.
+    const STAGING: ScalePolicy = ScalePolicy {
+        spare_per_mille: 200,
+        spare_largest: 2,
+        largest_mib: 4096,
+        largest_cpu_millis: 2000,
+        host_memory_mib: 29_184,
+        min_hosts: 1,
+        max_hosts: 5,
+        shrink_to_target: false,
+    };
+
+    const TO_TARGET: ScalePolicy = ScalePolicy {
+        shrink_to_target: true,
+        ..STAGING
+    };
+
+    const HOST_MIB: u64 = 30_082;
+    const HOST_CPU: u64 = 7500;
+    /// What a sandbox awake takes of its host, as on staging.
+    const AWAKE_MIB: u64 = 4096;
+    const AWAKE_CPU: u64 = 70;
+    /// The most sandboxes awake one host holds.
+    const FULL: u64 = HOST_MIB / AWAKE_MIB;
+
+    /// A group of live staging hosts, each with `free` MiB of memory and
+    /// `free_cpu` millicores free, as the leader counts them: what idle
+    /// sandboxes hold in memory is free, since their host frees it at once
+    /// by ending their VM processes, their state saved.
+    fn hosts(free: &[(u64, u64)]) -> GroupView {
+        let mut view = GroupView::default();
+        for &(free, free_cpu) in free {
+            view.hosts += 1;
+            view.memory_mib += HOST_MIB;
+            view.free_memory_mib += free;
+            view.memory_rooms += STAGING.rooms(free, None);
+            view.cpu_millis += HOST_CPU;
+            view.free_cpu_millis += free_cpu;
+            view.most_cpu_millis = HOST_CPU;
+            view.host_cpu_millis = HOST_CPU;
+            view.rooms += STAGING.rooms(free, Some(free_cpu));
+        }
+        view
+    }
+
+    /// A group of live staging hosts with this many sandboxes awake on
+    /// each, the rest of their memory free or held by idle sandboxes.
+    fn awake(on: &[u64]) -> GroupView {
+        let free: Vec<(u64, u64)> = on
+            .iter()
+            .map(|&awake| {
+                assert!(awake <= FULL, "{on:?}");
+                (HOST_MIB - awake * AWAKE_MIB, HOST_CPU - awake * AWAKE_CPU)
+            })
+            .collect();
+        hosts(&free)
+    }
+
+    /// `total` sandboxes awake on `hosts` hosts, spread as evenly as they
+    /// go.
+    fn spread(hosts: u32, total: u64) -> Vec<u64> {
+        let hosts = u64::from(hosts);
+        (0..hosts)
+            .map(|host| total / hosts + u64::from(host < total % hosts))
+            .collect()
+    }
+
+    /// Every way of having `total` sandboxes awake on `hosts` hosts, at
+    /// most a full host's on each, fewest first.
+    fn ways(hosts: u32, total: u64) -> Vec<Vec<u64>> {
+        fn go(hosts: u32, total: u64, most: u64, out: &mut Vec<Vec<u64>>, way: &mut Vec<u64>) {
+            if hosts == 0 {
+                if total == 0 {
+                    out.push(way.clone());
+                }
+                return;
+            }
+            for here in 0..=total.min(most) {
+                way.push(here);
+                go(hosts - 1, total - here, here, out, way);
+                way.pop();
+            }
+        }
+        let mut out = Vec::new();
+        go(hosts, total, FULL, &mut out, &mut Vec::new());
+        for way in &mut out {
+            way.reverse();
+        }
+        out
+    }
+
+    /// 10 December, 02:00: three hosts, one sandbox awake, and most of the
+    /// rest of their memory held by idle sandboxes (MiB free and
+    /// reclaimable, millicores free).
+    fn overnight() -> GroupView {
+        hosts(&[
+            (12_354 + 17_727, 7500),
+            (9970 + 15_893, 7430),
+            (29_146 + 936, 7500),
+        ])
+    }
+
+    /// Off, the default, a group shrinks as it always has: with one host
+    /// gone still a new host's worth beyond its target, which two hosts
+    /// never have, however idle.
+    #[test]
+    fn by_default_two_hosts_never_shrink_to_one() {
+        for total in 0..=2 * FULL {
+            for way in ways(2, total) {
+                assert_ne!(
+                    STAGING.decide(&awake(&way)),
+                    ScaleDecision::Shrink,
+                    "{way:?}"
+                );
+            }
+        }
+        assert_eq!(STAGING.decide(&awake(&[0, 0])), ScaleDecision::Hold);
+        // Three hosts with four sandboxes awake keep less than two hosts'
+        // worth beyond their target: they hold.
+        assert_eq!(STAGING.decide(&awake(&[2, 1, 1])), ScaleDecision::Hold);
+        // Three with all but one sandbox idle have it, idle sandboxes'
+        // memory counting as spare: they shrink.
+        assert_eq!(STAGING.decide(&overnight()), ScaleDecision::Shrink);
+    }
+
+    /// With [`ScalePolicy::shrink_to_target`], the group shrinks while the
+    /// hosts left would keep its target, the memory idle sandboxes hold
+    /// counting as spare: two idle hosts go to one, three to two.
+    #[test]
+    fn to_target_shrinks_while_what_is_left_keeps_the_target() {
+        assert_eq!(TO_TARGET.decide(&awake(&[0, 0])), ScaleDecision::Shrink);
+        assert_eq!(TO_TARGET.decide(&awake(&[1, 0])), ScaleDecision::Shrink);
+        assert_eq!(TO_TARGET.decide(&awake(&[2, 1, 1])), ScaleDecision::Shrink);
+        assert_eq!(TO_TARGET.decide(&overnight()), ScaleDecision::Shrink);
+        // Never below the group's minimum.
+        assert_eq!(TO_TARGET.decide(&awake(&[0])), ScaleDecision::Hold);
+        let two = ScalePolicy {
+            min_hosts: 2,
+            ..TO_TARGET
+        };
+        assert_eq!(two.decide(&awake(&[0, 0])), ScaleDecision::Hold);
+        // Nor while a host boots, drains or stalls.
+        for unsettled in [
+            GroupView {
+                booting: 1,
+                ..awake(&[0, 0])
+            },
+            GroupView {
+                draining: 1,
+                ..awake(&[0, 0])
+            },
+            GroupView {
+                stalled: 1,
+                ..awake(&[0, 0])
+            },
+        ] {
+            assert_eq!(TO_TARGET.decide(&unsettled), ScaleDecision::Hold);
+        }
+    }
+
+    /// Sandboxes awake hold memory that does not leave with a drain: the
+    /// group keeps its hosts while the ones left could not take them and
+    /// the largest sandbox besides.
+    #[test]
+    fn to_target_keeps_the_hosts_awake_sandboxes_need() {
+        // One host takes five, and grows the group at six.
+        assert_eq!(TO_TARGET.decide(&awake(&[5])), ScaleDecision::Hold);
+        assert_eq!(
+            TO_TARGET.decide(&awake(&[6])),
+            ScaleDecision::Grow { to: 2 }
+        );
+        // So two hosts with five or more awake hold.
+        assert_eq!(TO_TARGET.decide(&awake(&[4, 0])), ScaleDecision::Shrink);
+        assert_eq!(TO_TARGET.decide(&awake(&[3, 2])), ScaleDecision::Hold);
+        assert_eq!(TO_TARGET.decide(&awake(&[5, 0])), ScaleDecision::Hold);
+        assert_eq!(TO_TARGET.decide(&awake(&[4, 3])), ScaleDecision::Hold);
+        // Three hosts hold with twelve awake, more than two take with the
+        // largest besides.
+        assert_eq!(TO_TARGET.decide(&awake(&[4, 4, 4])), ScaleDecision::Hold);
+        // Processor time too: hosts of 30 processors with plenty of
+        // memory, which keep 54 of the 270 left with one gone, and the
+        // largest's 4.
+        let policy = ScalePolicy {
+            shrink_to_target: true,
+            ..POLICY
+        };
+        assert_eq!(
+            policy.decide(&with_cpu(view(10, 500), 87)),
+            ScaleDecision::Hold
+        );
+        assert_eq!(
+            policy.decide(&with_cpu(view(10, 500), 88)),
+            ScaleDecision::Shrink
+        );
+        // And hosts that guarantee no processor time now never shrink.
+        let mut none = with_cpu(view(4, 400), 0);
+        none.cpu_millis = 0;
+        none.most_cpu_millis = 0;
+        none.rooms = 0;
+        let most = ScalePolicy {
+            max_hosts: 4,
+            min_hosts: 1,
+            ..policy
+        };
+        assert_eq!(most.decide(&none), ScaleDecision::Hold);
+    }
+
+    /// The setting changes when a group shrinks, never when or how far it
+    /// grows.
+    #[test]
+    fn to_target_grows_the_group_exactly_as_by_default() {
+        for policy in [POLICY, STAGING] {
+            let to_target = ScalePolicy {
+                shrink_to_target: true,
+                ..policy
+            };
+            for hosts in 0..=12 {
+                for free_gib in (0..=1200).step_by(10) {
+                    for free_cpu in (0..=360).step_by(15) {
+                        for booting in 0..=2 {
+                            let mut seen = with_cpu(view(hosts, free_gib), free_cpu);
+                            seen.booting = booting;
+                            let grows = |decision| matches!(decision, ScaleDecision::Grow { .. });
+                            let (by_default, by_target) =
+                                (policy.decide(&seen), to_target.decide(&seen));
+                            if grows(by_default) || grows(by_target) {
+                                assert_eq!(by_default, by_target, "{seen:?}");
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// A shrink never leaves a group that grows: not while its host drains
+    /// (its sandboxes in use stay on it until idle), nor once it is gone,
+    /// wherever the sandboxes awake land on the hosts left, with one more
+    /// awake besides.
+    #[test]
+    fn to_target_never_shrinks_into_growing() {
+        let grows = |view: &GroupView| matches!(TO_TARGET.decide(view), ScaleDecision::Grow { .. });
+        let mut shrinks = 0;
+        for hosts in 1..=5 {
+            for total in 0..=u64::from(hosts) * FULL {
+                for way in ways(hosts, total) {
+                    if TO_TARGET.decide(&awake(&way)) != ScaleDecision::Shrink {
+                        continue;
+                    }
+                    shrinks += 1;
+                    // The leader drains the host with the most memory free.
+                    let draining = GroupView {
+                        draining: 1,
+                        ..awake(&way[1..])
+                    };
+                    assert!(!grows(&draining), "{way:?} draining {draining:?}");
+                    for total in [total, total + 1] {
+                        for left in ways(hosts - 1, total) {
+                            assert!(!grows(&awake(&left)), "{way:?} left {left:?}");
+                        }
+                    }
+                }
+            }
+        }
+        assert!(shrinks > 100, "{shrinks}");
+    }
+
+    /// Sandboxes waking and sleeping one at a time around where one host
+    /// gives way to two, and two to three, never grow and shrink the group
+    /// in turn, even acting on every look at once.
+    #[test]
+    fn to_target_does_not_flap_on_small_bursts() {
+        let act =
+            |hosts: &mut u32, total: u64| match TO_TARGET.decide(&awake(&spread(*hosts, total))) {
+                ScaleDecision::Grow { to } => *hosts = to,
+                ScaleDecision::Shrink => *hosts -= 1,
+                ScaleDecision::Hold => {}
+            };
+        for base in 0..=12_u64 {
+            let mut hosts = u32::try_from(base.div_ceil(FULL)).unwrap().max(1);
+            for _ in 0..5 {
+                act(&mut hosts, base);
+            }
+            let settled = hosts;
+            let mut seen = vec![hosts];
+            for step in 0..20 {
+                act(&mut hosts, base + step % 2);
+                seen.push(hosts);
+            }
+            let changes = seen.windows(2).filter(|pair| pair[0] != pair[1]).count();
+            assert!(changes <= 1, "around {base}: {settled} then {seen:?}");
+        }
+        // From idle to busy and back, the group grows and then shrinks,
+        // never both in turn.
+        let mut hosts = 1;
+        let mut seen = vec![];
+        for total in (0..=20).chain((0..=20).rev()).chain([0; 5]) {
+            act(&mut hosts, total);
+            seen.push(hosts);
+        }
+        let top = seen
+            .iter()
+            .position(|&hosts| hosts == *seen.iter().max().unwrap())
+            .unwrap();
+        assert!(
+            seen[..=top].windows(2).all(|pair| pair[0] <= pair[1]),
+            "{seen:?}"
+        );
+        assert!(
+            seen[top..].windows(2).all(|pair| pair[0] >= pair[1]),
+            "{seen:?}"
+        );
+        assert_eq!(seen.last(), Some(&1), "{seen:?}");
     }
 }

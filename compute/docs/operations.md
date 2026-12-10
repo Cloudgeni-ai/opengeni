@@ -611,7 +611,15 @@ to hosts that offer them; other pools' teams reach none.
   leader's drain, so a new leader goes on with it, and when it took a
   host back as too slow, so a new leader leaves that host be too. With
   the chart, `computeControl.scaling.shrinkAfterSeconds` sets
-  `--scale-shrink-after-s`. A host of the group
+  `--scale-shrink-after-s`. By default the group has more spare than it
+  needs when, with one host gone, it still keeps a whole new host's worth
+  beyond its target, which a group of two hosts never has, so it never
+  shrinks below two. With `--scale-shrink-to-target`
+  (`computeControl.scaling.shrinkToTarget: true`) it shrinks as soon as
+  the hosts left would keep the target, with room for one more of the
+  largest sandboxes, so it can reach `--scale-min=1`; the group a shrink
+  leaves never grows at once, and growing is unchanged. Either way, memory
+  idle sandboxes hold counts as spare. A host of the group
   that you drain yourself (or drain again while the leader drains it)
   is yours: the leader removes it only with
   `--scale-adopt-drained-after-s` set (off by default). The leader logs

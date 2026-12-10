@@ -1980,15 +1980,21 @@ computeControl:
   # shrinkAfterSeconds is how long the group must have more spare than it
   # needs, and since it last grew or lost a host, before the leader drains
   # a host to remove it (--scale-shrink-after-s; 0 never shrinks it). Unset,
-  # the service's default of 30 minutes holds. rotateAfterSeconds is how
-  # long a host may run before the leader replaces it with a new one from
-  # the group's template, one at a time (--scale-rotate-after-s; unset or 0
-  # never). Other --scale-* flags go in extraArgs.
+  # the service's default of 30 minutes holds. shrinkToTarget true lets the
+  # group shrink as soon as the hosts left would keep its spare, with room
+  # for one more of the largest sandboxes, so it can reach min even at one
+  # host (--scale-shrink-to-target); false, the default, shrinks only with a
+  # whole host's worth beyond that, so two hosts never become one.
+  # rotateAfterSeconds is how long a host may run before the leader replaces
+  # it with a new one from the group's template, one at a time
+  # (--scale-rotate-after-s; unset or 0 never). Other --scale-* flags go in
+  # extraArgs.
   scaling:
     hostMemoryMib: 0
     min: 1
     max: 10
     shrinkAfterSeconds: null
+    shrinkToTarget: false
     rotateAfterSeconds: null
   # The E2B-compatible front door (compute/docs/adr/0019): E2B's REST API and
   # the sandboxes' envd behind it, on a port of its own of the pods and of
