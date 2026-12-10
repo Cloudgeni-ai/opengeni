@@ -4616,6 +4616,11 @@ const ModelLogoUrlSchema = z
     "model logoUrl must be an HTTPS URL without embedded credentials, at most 2048 characters",
   );
 
+// The model this one replaces on the same provider: its id, an alias, or its
+// exact upstream model id. Lenient on purpose: a reference that names no model
+// on the provider is ignored, never a catalog error.
+const ModelSupersedesSchema = z.string().min(1).max(256);
+
 const RegistryModelSchema = z
   .object({
     id: z.string().min(1), // canonical Opengeni product id
@@ -4652,6 +4657,12 @@ const RegistryModelSchema = z
     // Where this route processes data, overriding the provider's declaration.
     // Only operator registry providers may declare it; see docs/eu-only-inference.md.
     residency: ModelResidencyDeclaration.optional(),
+    // The model on the same provider this one replaces (its id, alias or
+    // upstream id): a model policy that includes newer models and allows that
+    // model allows this one too. Policy metadata only, outside the definition
+    // digest; see `policyPredecessorIdsForModel` for the boundaries it never
+    // crosses.
+    supersedes: ModelSupersedesSchema.optional(),
     // Reserved normalized contracts are derived by Opengeni in V1. Generic
     // registry JSON must not opt itself into workspace BYOK or reattribute cost.
     credentialSource: z.never().optional(),
@@ -5178,6 +5189,8 @@ export const GatewayCatalogModel = z
     shortLabel: z.string().min(1).max(64).optional(),
     logoUrl: ModelLogoUrlSchema.optional(),
     providers: z.array(z.string().min(1)).min(1),
+    /** The `upstreamModelId` of the curated model this one replaces (see `RegistryModelSchema`). */
+    supersedes: ModelSupersedesSchema.optional(),
     implicitCaching: z.boolean().default(false),
     vision: z.boolean().default(false),
     inputFileMediaTypes: z.array(z.string().min(1)).default([]),
@@ -5199,6 +5212,8 @@ export const OpenRouterCatalogModel = z
     shortLabel: z.string().min(1).max(64).optional(),
     logoUrl: ModelLogoUrlSchema.optional(),
     aliases: z.array(z.string().min(1)).default([]),
+    /** The `upstreamModelId` of the curated model this one replaces (see `RegistryModelSchema`). */
+    supersedes: ModelSupersedesSchema.optional(),
     capabilities: ModelCapabilitiesV1Schema,
     contextWindowTokens: z.number().int().positive().optional(),
     effectiveContextWindowTokens: z.number().int().positive().optional(),
@@ -5229,6 +5244,8 @@ export const OpperCatalogModel = z
     shortLabel: z.string().min(1).max(64).optional(),
     logoUrl: ModelLogoUrlSchema.optional(),
     aliases: z.array(z.string().min(1)).default([]),
+    /** The `upstreamModelId` of the curated model this one replaces (see `RegistryModelSchema`). */
+    supersedes: ModelSupersedesSchema.optional(),
     capabilities: ModelCapabilitiesV1Schema,
     contextWindowTokens: z.number().int().positive().optional(),
     effectiveContextWindowTokens: z.number().int().positive().optional(),
@@ -9062,6 +9079,7 @@ function gatewayRegistryProvider(
       label: model.label,
       ...(model.shortLabel ? { shortLabel: model.shortLabel } : {}),
       ...(model.logoUrl ? { logoUrl: model.logoUrl } : {}),
+      ...(model.supersedes ? { supersedes: model.supersedes } : {}),
       capabilities: gatewayModelCapabilities(settings, {
         implicitCaching: model.implicitCaching,
         vision: model.vision,
@@ -9181,6 +9199,7 @@ function openRouterRegistryProvider(
       label: model.label,
       ...(model.shortLabel ? { shortLabel: model.shortLabel } : {}),
       ...(model.logoUrl ? { logoUrl: model.logoUrl } : {}),
+      ...(model.supersedes ? { supersedes: model.supersedes } : {}),
       capabilities: model.capabilities,
       ...(model.contextWindowTokens === undefined
         ? {}
@@ -9297,6 +9316,7 @@ function opperRegistryProvider(
       label: model.label,
       ...(model.shortLabel ? { shortLabel: model.shortLabel } : {}),
       ...(model.logoUrl ? { logoUrl: model.logoUrl } : {}),
+      ...(model.supersedes ? { supersedes: model.supersedes } : {}),
       capabilities: model.capabilities,
       ...(model.contextWindowTokens === undefined
         ? {}
@@ -11955,6 +11975,128 @@ export function policyChargesCreditsForModel(settings: Settings, modelId: string
     return false;
   }
   return (configuredModelCostPolicy(settings)[canonicalModelId] ?? "credits") === "credits";
+}
+
+/**
+ * What a model may never cross to inherit an allowance from the model it
+ * replaces: its provider route, who supplies the credential, who pays and
+ * how, its cost class, and where it processes data (geography, deployment
+ * type and regions).
+ */
+function policySuccessionBoundary(model: ConfiguredModel): string {
+  return canonicalJson({
+    providerId: model.providerId,
+    credentialSource: model.credentialSource,
+    billing: model.billing,
+    cost: model.cost,
+    geography: model.residency.geography,
+    deploymentType: model.residency.deploymentType,
+    regions: [...model.residency.regions].sort(),
+  });
+}
+
+const POLICY_SUCCESSION_MAX_DEPTH = 64;
+const policyPredecessorGraphs = new WeakMap<Settings, ReadonlyMap<string, readonly string[]>>();
+
+/**
+ * The catalog with every Codex model, retired ones included, so a chain from a
+ * current model still reaches the older model a policy lists after that model
+ * retires from new selection.
+ */
+function policySuccessionSettings(settings: Settings): Settings {
+  if (settings.resolvedCodexModelsJson === undefined) return withCodexCatalogProvider(settings);
+  const codexModels = z
+    .array(CodexCatalogModelSchema)
+    .parse(JSON.parse(settings.resolvedCodexModelsJson))
+    .map((model) => ({ ...model, retired: false }));
+  return withCodexCatalogProvider({
+    ...settings,
+    modelProvidersJson: JSON.stringify(
+      parseModelProvidersJson(settings.modelProvidersJson).filter(
+        (provider) => provider.id !== CODEX_PROVIDER_ID,
+      ),
+    ),
+    resolvedCodexModelsJson: JSON.stringify(codexModels),
+  });
+}
+
+function buildPolicyPredecessorGraph(settings: Settings): ReadonlyMap<string, readonly string[]> {
+  const graphSettings = policySuccessionSettings(settings);
+  const models = configuredModels(graphSettings);
+  const byProvider = new Map<string, ConfiguredModel[]>();
+  for (const model of models) {
+    byProvider.set(model.providerId, [...(byProvider.get(model.providerId) ?? []), model]);
+  }
+  // A reference names the model on the same provider by id, then alias, then
+  // a unique upstream id. Anything else is ignored.
+  const resolve = (providerId: string, reference: string): ConfiguredModel | undefined => {
+    const candidates = byProvider.get(providerId) ?? [];
+    const upstream = candidates.filter((model) => model.upstreamModelId === reference);
+    return (
+      candidates.find((model) => model.id === reference) ??
+      candidates.find((model) => model.aliases.includes(reference)) ??
+      (upstream.length === 1 ? upstream[0] : undefined)
+    );
+  };
+  const direct = new Map<string, ConfiguredModel>();
+  for (const provider of configuredRegistryProviders(graphSettings)) {
+    for (const declared of provider.models) {
+      if (!declared.supersedes) continue;
+      const model = resolve(provider.id, declared.id);
+      const predecessor = resolve(provider.id, declared.supersedes);
+      if (!model || !predecessor || predecessor.id === model.id) continue;
+      if (policySuccessionBoundary(predecessor) !== policySuccessionBoundary(model)) continue;
+      direct.set(model.id, predecessor);
+    }
+  }
+  const graph = new Map<string, readonly string[]>();
+  for (const modelId of direct.keys()) {
+    const chain: string[] = [];
+    const seen = new Set([modelId]);
+    for (
+      let next = direct.get(modelId);
+      next && !seen.has(next.id) && chain.length < POLICY_SUCCESSION_MAX_DEPTH;
+      next = direct.get(next.id)
+    ) {
+      seen.add(next.id);
+      chain.push(next.id);
+    }
+    graph.set(modelId, chain);
+  }
+  return graph;
+}
+
+/**
+ * The older models a model is a newer version of, nearest first, for a model
+ * policy that includes newer models (`modelAllowlistAllows`). Read only from
+ * the catalog's `supersedes` declarations, never guessed from ids. Each step
+ * stays on the same provider route with the same credential source, billing,
+ * cost class and residency (`policySuccessionBoundary`), so a policy never
+ * widens to another provider, payer or region through it. Empty when the
+ * catalog declares nothing, or when the catalog can't be read, so a policy
+ * then matches exact ids only, as before.
+ */
+export function policyPredecessorIdsForModel(
+  settings: Settings,
+  modelId: string,
+): readonly string[] {
+  let graph = policyPredecessorGraphs.get(settings);
+  if (!graph) {
+    try {
+      graph = buildPolicyPredecessorGraph(settings);
+    } catch {
+      graph = new Map();
+    }
+    policyPredecessorGraphs.set(settings, graph);
+  }
+  if (graph.size === 0) return [];
+  const direct = graph.get(modelId);
+  if (direct) return direct;
+  try {
+    return graph.get(canonicalizeConfiguredModelId(settings, modelId)) ?? [];
+  } catch {
+    return [];
+  }
 }
 
 function resolvedExecutionLimits(

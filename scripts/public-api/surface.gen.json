@@ -27554,6 +27554,7 @@
         "$.allowedModels[]": "string",
         "$.allowedProviders": "array! null",
         "$.allowedProviders[]": "string",
+        "$.includeNewerModels": "boolean?",
         "$.modelCompactionThresholds": "object!",
         "$.modelCompactionThresholds{}": "integer",
         "$.realtimeDefaultModel": "string! null",
@@ -37808,7 +37809,8 @@
         "$.allowedModels": "array? null",
         "$.allowedModels[]": "string",
         "$.allowedProviders": "array? null",
-        "$.allowedProviders[]": "string"
+        "$.allowedProviders[]": "string",
+        "$.includeNewerModels": "boolean?"
       }
     },
     "UpdateWorkspaceRequest": {
@@ -39894,6 +39896,8 @@
         "$.id": "string!",
         "$.label": "string!",
         "$.logoUrl": "string?",
+        "$.newerVersionOf": "array?",
+        "$.newerVersionOf[]": "string",
         "$.organizationAllowed": "boolean?",
         "$.policyAllowed": "boolean?",
         "$.pricing": "ref(ModelPricingScheduleV1)?",

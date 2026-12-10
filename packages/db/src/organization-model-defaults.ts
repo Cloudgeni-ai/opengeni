@@ -42,6 +42,7 @@ function mapRow(row: Row | undefined): OrganizationModelDefaults {
     sessionDefaults: sessionDefaults.success ? sessionDefaults.data : null,
     allowedProviders: row.allowedProviders ?? null,
     allowedModels: row.allowedModels ?? null,
+    includeNewerModels: row.includeNewerModels === true,
     modelCompactionThresholds: thresholds,
     realtimeVoice,
     realtimeDefaultModel:
@@ -110,11 +111,15 @@ export async function getOrganizationModelDefaultsForAdministrator(
 export type OrganizationModelDefaultsPatch = {
   /** Undefined keeps it; null makes the default model automatic again. */
   sessionDefaults?: OrganizationModelDefaults["sessionDefaults"] | undefined;
-  /** Undefined keeps both allowlists; otherwise replaces them (null = everything). */
+  /**
+   * Undefined keeps both allowlists; otherwise replaces them (null =
+   * everything). Its undefined `includeNewerModels` keeps the saved choice.
+   */
   modelPolicy?:
     | {
         allowedProviders: string[] | null;
         allowedModels: string[] | null;
+        includeNewerModels?: boolean | undefined;
       }
     | null
     | undefined;
@@ -180,6 +185,11 @@ export async function updateOrganizationModelDefaults(
             allowedProviders: input.patch.modelPolicy?.allowedProviders ?? null,
             allowedModels: input.patch.modelPolicy?.allowedModels ?? null,
           };
+    // Allowing every model (a null policy) clears the choice; an omitted one keeps it.
+    const includeNewerModels =
+      input.patch.modelPolicy === null
+        ? false
+        : (input.patch.modelPolicy?.includeNewerModels ?? current.includeNewerModels === true);
     const [row] = await scopedDb
       .update(schema.organizationModelDefaults)
       .set({
@@ -189,6 +199,7 @@ export async function updateOrganizationModelDefaults(
             : input.patch.sessionDefaults,
         allowedProviders: policy.allowedProviders,
         allowedModels: policy.allowedModels,
+        includeNewerModels,
         modelCompactionThresholds: thresholds,
         realtimeVoice,
         realtimeDefaultModel:

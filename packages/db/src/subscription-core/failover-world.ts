@@ -1,6 +1,5 @@
 import { sql } from "drizzle-orm";
 import {
-  evaluateWorkspaceModelPolicy,
   modelServiceTierCatalogEntry,
   readTurnExecutionPolicyV1,
   SubscriptionPersonalAuthorityV2,
@@ -17,7 +16,11 @@ import {
   type PlacementInput,
 } from "@opengeni/subscriptions";
 import { rawRows, type Database } from "../database";
-import { withSubscriptionCoreAcceptedTurn } from "../subscription-core-placement-world";
+import {
+  modelIdsAllowedByWorkspacePolicy,
+  sessionModelAllowlists,
+  withSubscriptionCoreAcceptedTurn,
+} from "../subscription-core-placement-world";
 import {
   listSubscriptionConnectionsForPlacement,
   readSubscriptionEffectiveSettings,
@@ -196,6 +199,10 @@ export async function withSubscriptionCoreFailoverPlacementWorld<T>(
       workspace_kind: string;
       allowed_providers: string[] | null;
       allowed_models: string[] | null;
+      workspace_allowed_models: string[] | null;
+      workspace_include_newer_models: boolean | null;
+      organization_allowed_models: string[] | null;
+      organization_include_newer_models: boolean | null;
     }>(
       tx,
       sql`select turn.metadata, session.visibility,
@@ -207,7 +214,11 @@ export async function withSubscriptionCoreFailoverPlacementWorld<T>(
       case when policy.allowed_models is null then defaults.allowed_models
         when defaults.allowed_models is null then policy.allowed_models
         else array(select allowed from unnest(policy.allowed_models) allowed
-          where allowed = any(defaults.allowed_models)) end as allowed_models
+          where allowed = any(defaults.allowed_models)) end as allowed_models,
+      policy.allowed_models as workspace_allowed_models,
+      policy.include_newer_models as workspace_include_newer_models,
+      defaults.allowed_models as organization_allowed_models,
+      defaults.include_newer_models as organization_include_newer_models
       from sessions session join session_turns turn on turn.account_id = session.account_id
         and turn.workspace_id = session.workspace_id and turn.session_id = session.id
       join workspaces workspace on workspace.account_id = session.account_id and workspace.id = session.workspace_id
@@ -267,6 +278,7 @@ export async function withSubscriptionCoreFailoverPlacementWorld<T>(
     const workspacePolicy = {
       allowedProviders: session.allowed_providers,
       allowedModels: session.allowed_models,
+      ...sessionModelAllowlists(session),
     };
     const kind = session.workspace_kind === "personal" ? "personal" : "shared";
     const input: PlacementInput = {
@@ -278,21 +290,12 @@ export async function withSubscriptionCoreFailoverPlacementWorld<T>(
         allowedModelIds:
           session.allowed_providers === null && session.allowed_models === null
             ? null
-            : models
-                .filter((model) =>
-                  subscriptionCoreModelPolicyProviderIds(
-                    providers.get(model.provider)!.adapter,
-                    model.id,
-                  ).every(
-                    (providerId) =>
-                      evaluateWorkspaceModelPolicy(workspacePolicy, {
-                        providerId,
-                        modelId: model.id,
-                        chargesCredits: false,
-                      }).allowed,
-                  ),
-                )
-                .map((model) => model.id),
+            : await modelIdsAllowedByWorkspacePolicy(workspacePolicy, models, (model) =>
+                subscriptionCoreModelPolicyProviderIds(
+                  providers.get(model.provider)!.adapter,
+                  model.id,
+                ),
+              ),
       },
       session: {
         id: identity.sessionId,

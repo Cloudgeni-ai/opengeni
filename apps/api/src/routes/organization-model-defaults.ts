@@ -95,6 +95,8 @@ export function registerOrganizationModelDefaultsRoutes(app: Hono, deps: ApiRout
                       allowedModels: patch.modelPolicy?.allowedModels
                         ? [...new Set(patch.modelPolicy.allowedModels.map(canonical))]
                         : null,
+                      // Omitted keeps the saved choice.
+                      includeNewerModels: patch.modelPolicy?.includeNewerModels,
                     },
                   }),
               ...(patch.modelCompactionThresholds === undefined

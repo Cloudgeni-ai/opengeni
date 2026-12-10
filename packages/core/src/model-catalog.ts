@@ -11,6 +11,7 @@ import {
   configuredModels,
   isModelAvailableForNewSelection,
   modelSpendsCredits,
+  policyPredecessorIdsForModel,
   configuredModelNotes,
   configuredOpenRouterWorkspaceProductModelIds,
   configuredOpenRouterOrganizationProductModelIds,
@@ -324,6 +325,41 @@ export async function resolveCatalogSettings(
     version: row.version,
     modelNotes: configuredModelNotes(settings),
   };
+}
+
+const POLICY_PREDECESSOR_CATALOG_TTL_MS = 30_000;
+
+/**
+ * Catalog predecessors for the model-policy checks inside the database layer
+ * (subscription placement and funding), read from the deployment catalog with
+ * the subscription overlays. The catalog is re-read at most every 30 seconds,
+ * so a catalog update reaches these checks as it reaches the rest of the
+ * process. Install it with `configurePolicyPredecessorResolver`; a catalog
+ * that can't be read gives no predecessors, so those checks match exact ids.
+ */
+export function deploymentPolicyPredecessorResolver(
+  db: Database,
+  envSettings: Settings,
+): (modelId: string) => Promise<readonly string[]> {
+  let cached: { expiresAt: number; settings: Promise<Settings> } | null = null;
+  const catalog = () => {
+    const now = Date.now();
+    if (!cached || cached.expiresAt <= now) {
+      const settings = resolveCatalogSettings(db, envSettings).then((resolved) => {
+        let overlay = resolved.settings;
+        if (overlay.codexSubscriptionEnabled) overlay = withCodexCatalogProvider(overlay);
+        if (overlay.supergrokSubscriptionEnabled)
+          overlay = withXaiSubscriptionCatalogProvider(overlay);
+        return overlay;
+      });
+      settings.catch(() => {
+        cached = null;
+      });
+      cached = { expiresAt: now + POLICY_PREDECESSOR_CATALOG_TTL_MS, settings };
+    }
+    return cached.settings;
+  };
+  return async (modelId) => policyPredecessorIdsForModel(await catalog(), modelId);
 }
 
 /**
@@ -757,6 +793,11 @@ export type WorkspaceModelSelection = {
   credentialReadiness: ModelCredentialReadinessV1;
   policyAllowed: boolean;
   availability: ModelAvailabilityV1;
+  /**
+   * The older models on the same route this model is a newer version of,
+   * nearest first (`policyPredecessorIdsForModel`). Omitted when none.
+   */
+  newerVersionOf?: readonly string[];
   /** Declared speeds no account serving this workspace offers; see the observation. */
   unavailableLatencyModes?: readonly LatencyMode[];
 };
@@ -1078,10 +1119,12 @@ export function resolveWorkspaceModelSelection(
     .filter((model) => isModelAvailableForNewSelection(catalogSettings, model.id))
     .map((model) => {
       const provider = providers.get(model.providerId);
+      const predecessorModelIds = () => policyPredecessorIdsForModel(catalogSettings, model.id);
       const verdict = evaluateWorkspaceModelPolicy(input.policy, {
         providerId: model.providerId,
         modelId: model.id,
         chargesCredits: modelSpendsCredits(catalogSettings, model),
+        predecessorModelIds,
       });
       const allowedByConnections = modelAllowedByConnections(
         input.connectionModelRestrictions ?? {},
@@ -1097,7 +1140,12 @@ export function resolveWorkspaceModelSelection(
         input.policy != null &&
         evaluateWorkspaceModelPolicy(
           { ...input.policy, allowCreditModels: true },
-          { providerId: model.providerId, modelId: model.id, chargesCredits: true },
+          {
+            providerId: model.providerId,
+            modelId: model.id,
+            chargesCredits: true,
+            predecessorModelIds,
+          },
         ).allowed;
       const credentialReadiness = credentialReadinessFor({
         model,
@@ -1120,10 +1168,12 @@ export function resolveWorkspaceModelSelection(
       });
       const unavailableLatencyModes =
         input.observations?.[model.definitionVersion]?.unavailableLatencyModes;
+      const newerVersionOf = predecessorModelIds();
       return {
         model,
         credentialReadiness,
         policyAllowed,
+        ...(newerVersionOf.length ? { newerVersionOf } : {}),
         ...(unavailableLatencyModes?.length ? { unavailableLatencyModes } : {}),
         availability: availabilityFor({
           model,

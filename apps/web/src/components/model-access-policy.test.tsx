@@ -69,6 +69,7 @@ mock.module("@opengeni/react/ui/confirm-dialog", () => ({
 const {
   AllowedModelsFormPage,
   AllowedModelsRow,
+  allowedAsNewerVersion,
   OpengeniCreditsSwitchRow,
   allowedModelsSummary,
   modelAccessPolicyDraft,
@@ -855,5 +856,87 @@ describe("Use Opengeni credits", () => {
         false,
       ),
     ).toBe(0);
+  });
+
+  const newerCatalog: WorkspaceModelCatalogModel[] = [
+    model("codex/gpt-6.1-sol", "codex", "Codex"),
+    {
+      ...model("codex/gpt-6.2-sol", "codex", "Codex", false),
+      newerVersionOf: ["codex/gpt-6.1-sol"],
+    },
+    model("codex/gpt-6-astra", "codex", "Codex"),
+  ];
+
+  test("Include newer versions shows only where the server reports it", () => {
+    const older = modelAccessPolicyDraft(
+      { allowedProviders: null, allowedModels: ["codex/gpt-6.1-sol"] },
+      newerCatalog,
+    );
+    expect(older.includeNewerModels).toBeUndefined();
+    expect(modelAccessPolicyRequest(older)).not.toHaveProperty("includeNewerModels");
+    expect(allowedAsNewerVersion({ ...older, includeNewerModels: true }, newerCatalog[1])).toBe(
+      true,
+    );
+    expect(allowedAsNewerVersion(older, newerCatalog[1])).toBe(false);
+    const exact = modelAccessPolicyDraft(
+      { allowedProviders: null, allowedModels: ["codex/gpt-6.1-sol"], includeNewerModels: false },
+      newerCatalog,
+    );
+    expect(allowedModelsSummary({ saved: exact, models: newerCatalog })).toBe("1 model");
+    const newer = modelAccessPolicyDraft(
+      { allowedProviders: null, allowedModels: ["codex/gpt-6.1-sol"], includeNewerModels: true },
+      newerCatalog,
+    );
+    expect(allowedModelsSummary({ saved: newer, models: newerCatalog })).toBe("2 models");
+    expect(modelAccessPolicyRequest(newer)).toEqual({
+      allowedProviders: null,
+      allowedModels: ["codex/gpt-6.1-sol"],
+      includeNewerModels: true,
+    });
+    // Allowing every model turns the choice off with it.
+    expect(modelAccessPolicyRequest({ ...newer, mode: "unrestricted" })).toEqual({
+      allowedProviders: null,
+      allowedModels: null,
+      includeNewerModels: false,
+    });
+  });
+
+  test("a list that includes newer versions shows them checked and locked, and saves the choice", async () => {
+    getWorkspaceModelAccessPolicy.mockImplementation(async () => ({
+      allowedProviders: null,
+      allowedModels: ["codex/gpt-6.1-sol"],
+      includeNewerModels: false,
+    }));
+    getWorkspaceModelCatalog.mockImplementation(async () => ({ models: newerCatalog }));
+    const view = await render(<ModelAccessPolicySection workspaceId="workspace-a" canManage />);
+    try {
+      const box = (label: string) =>
+        view.container.querySelector<HTMLInputElement>(`input[aria-label="${label}"]`)!;
+      expect(view.container.textContent).toContain("Include newer versions");
+      expect(box("codex/gpt-6.2-sol").checked).toBe(false);
+      expect(box("codex/gpt-6.2-sol").disabled).toBe(false);
+      const switches = view.container.querySelectorAll<HTMLButtonElement>('button[role="switch"]');
+      // "Allow every model", then "Include newer versions".
+      expect(switches).toHaveLength(2);
+      await act(async () => switches[1]!.click());
+      expect(box("codex/gpt-6.2-sol").checked).toBe(true);
+      expect(box("codex/gpt-6.2-sol").disabled).toBe(true);
+      expect(box("codex/gpt-6-astra").checked).toBe(false);
+      expect(view.container.textContent).toContain("Newer version");
+      const save = [...view.container.querySelectorAll("button")].find(
+        (button) => button.textContent?.trim() === "Save",
+      );
+      await act(async () => {
+        save!.click();
+        await flush();
+      });
+      expect(updateWorkspaceModelAccessPolicy.mock.calls[0]![1]).toEqual({
+        allowedProviders: null,
+        allowedModels: ["codex/gpt-6.1-sol"],
+        includeNewerModels: true,
+      });
+    } finally {
+      await view.cleanup();
+    }
   });
 });

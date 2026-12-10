@@ -1058,12 +1058,14 @@ export function registerWorkspaceRoutes(app: Hono, deps: ApiRouteDeps): void {
           {
             allowedProviders: organizationDefaults.allowedProviders,
             allowedModels: organizationDefaults.allowedModels,
+            includeNewerModels: organizationDefaults.includeNewerModels === true,
             allowCreditModels: true,
           },
           {
             providerId: providerByModel.get(model.id) ?? model.provider,
             modelId: model.id,
             chargesCredits: false,
+            predecessorModelIds: model.newerVersionOf ?? [],
           },
         ).allowed;
       }
@@ -1734,6 +1736,8 @@ export function registerWorkspaceRoutes(app: Hono, deps: ApiRouteDeps): void {
       workspaceId,
       allowedProviders: payload.allowedProviders ?? null,
       allowedModels: canonicalWorkspacePolicyModelIds(catalog.settings, payload.allowedModels),
+      // Omitted keeps the saved choice: a client that predates it never turns it off.
+      includeNewerModels: payload.includeNewerModels,
     });
     return c.json(await workspaceModelPolicyResponse(deps, workspaceId));
   });
@@ -2089,6 +2093,7 @@ async function workspaceModelPolicyResponse(
   return WorkspaceModelPolicyResponse.parse({
     allowedProviders: effective?.allowedProviders ?? null,
     allowedModels: effective?.allowedModels ?? null,
+    includeNewerModels: effective?.includeNewerModels === true,
     source: layers.workspace ? "workspace" : layers.organization ? "organization" : "none",
     organization: layers.organization,
     allowCreditModels: layers.allowCreditModels,
