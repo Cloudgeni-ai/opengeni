@@ -41,6 +41,7 @@ describe("passive SVG", () => {
       `<?xml-stylesheet href="https://tracker.example/a.css"?>${svg("")}`,
       svg("<script>fetch('https://tracker.example')</script>"),
       svg("<foreignObject><img src='https://tracker.example/p.png'/></foreignObject>"),
+      `<svg><image a='q' href="data:image/png;base64,AAAA href="http://e.x/a.png"/></svg>`,
       "<html><body>not a logo</body></html>",
       svg("x".repeat(300 * 1024)),
     ])
@@ -90,5 +91,8 @@ describe("remote logos", () => {
     // Each address is fetched once.
     await loadRemoteLogo("https://api.test/logo/a");
     expect(asked.filter((url) => url.endsWith("/a"))).toHaveLength(1);
+    // A failed one is tried again.
+    await loadRemoteLogo("https://api.test/logo/offline");
+    expect(asked.filter((url) => url.endsWith("/offline"))).toHaveLength(2);
   });
 });

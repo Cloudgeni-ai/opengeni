@@ -13,7 +13,7 @@ const MAX_CACHED_LOGOS = 64;
 
 /** A reference inside the document, or an inline raster image. */
 const LOCAL_REFERENCE =
-  /^(?:#[\w.:-]*|data:image\/(?:png|jpe?g|gif|webp);base64,[a-z0-9+/=\s]*)$/iu;
+  /^(?:#[\w.:-]*|data:image\/(?:png|jpe?g|gif|webp);base64,[a-z0-9+/]*={0,2})$/iu;
 
 /**
  * The SVG to draw, when it is passive: no script or embedded document, and
@@ -64,12 +64,19 @@ async function fetchLogo(uri: string): Promise<RemoteLogo> {
   }
 }
 
-/** The remote logo at `uri`, fetched once per address while the app runs. */
+/**
+ * The remote logo at `uri`, fetched once per address while the app runs; a
+ * failed fetch is tried again next time.
+ */
 export function loadRemoteLogo(uri: string): Promise<RemoteLogo> {
   let logo = loaded.get(uri);
   if (!logo) {
     if (loaded.size >= MAX_CACHED_LOGOS) loaded.delete(loaded.keys().next().value!);
-    logo = fetchLogo(uri);
+    const fetched: Promise<RemoteLogo> = fetchLogo(uri).then((result) => {
+      if (result === null && loaded.get(uri) === fetched) loaded.delete(uri);
+      return result;
+    });
+    logo = fetched;
     loaded.set(uri, logo);
   }
   return logo;
