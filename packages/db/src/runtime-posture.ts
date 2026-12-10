@@ -204,7 +204,8 @@ export const RUNTIME_DEFINER_ROUTINES = [
  * control worker does not export the opengeni_automations gauge.
  * 1962 withholds the charge rollups' fold and backfill; until it is granted,
  * the charge queues only grow, no scope becomes ready and Spend reads the
- * debits as before.
+ * debits as before. Since 1967 the same routine also folds the day rollups,
+ * so their two queues (call deltas and chat attribute changes) grow too.
  */
 export const DEFERRED_RUNTIME_PRIVATE_ROUTINES = [
   "session_machine_owner_subject_v1(uuid, uuid, uuid)",
@@ -372,8 +373,9 @@ const RUNTIME_DEFINER_ROUTINE_TABLES: Readonly<
   ],
   "nango_live_connection_owners_v1(text, text, text, integer)": ["connections"],
   "summarize_automation_inventory_v1()": ["scheduled_tasks", "scheduled_task_event_settings"],
-  // It also reads credit_ledger_entries and model_call_facts; its own private
-  // tables, created with it in 1962, pin its owner.
+  // It also reads credit_ledger_entries, model_call_facts, sessions and
+  // insights_usage_hourly_rollups; its own private tables, created with it in
+  // 1962 and 1967, pin its owner.
   "maintain_insights_usage_charge_rollups_v1(integer, boolean)": [
     "opengeni_private.insights_usage_charge_pending",
     "opengeni_private.insights_usage_charge_call_changes",

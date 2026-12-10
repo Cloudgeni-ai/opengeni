@@ -1317,7 +1317,6 @@ test("Spend's day buckets read per kind of chat exactly as per chat through ever
   expect(await same()).toEqual(settled);
 }, 900_000);
 
-// A backfill step's range ends on UTC hours whatever the session time zone:
 // What a day bucket reads grows with days and kinds of chat, not with chats:
 // many chats of one kind add no day rollup row (before 1967, Spend read and
 // classified one row per chat and hour).
@@ -1350,6 +1349,47 @@ test("Spend's day rollups hold one row per day and kind of chat, whatever the nu
     }),
   )) as { totals: { calls: number; chargedMicros: number } };
   expect(usage.totals).toMatchObject({ calls: 120, chargedMicros: 1_200 });
+}, 300_000);
+
+// A workspace whose calls are all billed to its own key has no debit, so no
+// charge scope: its day rollups still become ready.
+test("a workspace with calls but no charges reads Spend from its day rollups", async () => {
+  const grant = await workspace();
+  const { accountId, workspaceId } = grant;
+  const sessionId = await chat(grant);
+  const at = new Date(Math.floor((Date.now() - 2 * DAY) / HOUR) * HOUR + 10 * MINUTE);
+  await call(grant, { sessionId, at, billing: "external" });
+  await maintain();
+  await expectRollupsExact(accountId, [workspaceId]);
+  const [state] = await shared.admin<{ ready: boolean; charge_scopes: number }[]>`
+    select opengeni_insights_internal.insights_usage_day_ready(${accountId}::uuid, ${workspaceId}::uuid) as ready,
+      (select count(*)::int from opengeni_private.insights_usage_charge_rollup_scopes
+        where account_id = ${accountId}::uuid and workspace_id = ${workspaceId}::uuid) as charge_scopes`;
+  expect(state).toEqual({ ready: true, charge_scopes: 0 });
+}, 300_000);
+
+// A chat's folded amounts are summed per day, however many hours it spans,
+// so moving a chat between kinds costs one row per chat and day.
+test("a chat's folded amounts come back as one row per day", async () => {
+  const grant = await workspace();
+  const { accountId, workspaceId } = grant;
+  const sessionId = await chat(grant);
+  const day = Math.floor((Date.now() - 3 * DAY) / DAY) * DAY;
+  for (const offset of [1, 5, 9, 13, 26, 30]) {
+    const made = await call(grant, { sessionId, at: new Date(day + offset * HOUR + 10 * MINUTE) });
+    await debit(grant, { of: made, at: made.at, micros: 10, sessionId });
+  }
+  await maintain();
+  await expectRollupsExact(accountId, [workspaceId]);
+  const rows = await shared.admin<{ day: Date; charged: string; debits: string }[]>`
+    select f.day, f.charged_micros::text as charged, f.debits::text as debits
+    from opengeni_insights_internal.insights_usage_day_chat_folded(${accountId}::uuid, ${workspaceId}::uuid,
+      ${sessionId}::uuid, '-infinity', 'infinity') f
+    order by f.day`;
+  expect(rows.map((row) => [new Date(row.day).getTime(), row.charged, row.debits])).toEqual([
+    [day, "40", "4"],
+    [day + DAY, "20", "2"],
+  ]);
 }, 300_000);
 
 // A backfill step's range ends on UTC hours whatever the session time zone:
@@ -1629,6 +1669,11 @@ test("truncating the calls or the ledger keeps the totals exact", async () => {
   const [cleared] = await shared.admin<{ ready: number }[]>`
     select count(*)::int as ready from opengeni_private.insights_usage_charge_rollup_scopes where ready`;
   expect(cleared!.ready).toBe(0);
+  const [attributes] = await shared.admin<{ rows: number }[]>`
+    select (select count(*)::int from opengeni_private.insights_usage_chat_dims)
+      + (select count(*)::int from opengeni_private.insights_usage_dims)
+      + (select count(*)::int from opengeni_private.insights_usage_day_rollups) as rows`;
+  expect(attributes!.rows).toBe(0);
   // Not ready, so the rollups are not read until the backfill is done.
   await maintain();
   await expectRollupsExact(accountId, [workspaceId, null]);

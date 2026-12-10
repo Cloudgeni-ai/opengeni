@@ -353,16 +353,20 @@ export async function readInsightsUsage(
   // scans in one statement exhausted its timeout before the current-period
   // dashboard could finish at staging's data volume.
   // Day buckets of ready workspaces read daily sums per kind of chat (1967),
-  // which name no root chat; grouping or filtering by root chat reads per chat.
-  const dayRollups = query.groupBy !== "rootSession" && query.rootSessionId === undefined;
-  const scopedWindow = <T>(read: (scoped: Database) => Promise<T>) =>
+  // which name no root chat; filtering by root chat reads per chat, and so
+  // does grouping by it, except the prior window, which only sums totals.
+  const priorDayRollups = query.rootSessionId === undefined;
+  const currentDayRollups = priorDayRollups && query.groupBy !== "rootSession";
+  const daySetting = (on: boolean) =>
+    sql`set_config('opengeni.insights_usage_day_rollups',${on ? "on" : "off"},true)`;
+  const scopedWindow = <T>(dayRollups: boolean, read: (scoped: Database) => Promise<T>) =>
     withRlsContext(
       db,
       { accountId: input.accountId, workspaceId: input.workspaceId },
       async (scoped) => {
         await scoped.execute(
           sql`select set_config('statement_timeout','10s',true),set_config('jit','off',true),
-            set_config('opengeni.insights_usage_day_rollups',${dayRollups ? "on" : "off"},true)`,
+            ${daySetting(dayRollups)}`,
         );
         return await read(scoped);
       },
@@ -457,10 +461,15 @@ export async function readInsightsUsage(
   // Neither holds a connection while waiting for the other's. Inside a
   // caller's transaction they share its connection, one after the other.
   const [prior, current] = isTransactionHandle(db)
-    ? await scopedWindow(
-        async (scoped) => [await readPrior(scoped), await readCurrent(scoped)] as const,
-      )
-    : await Promise.all([scopedWindow(readPrior), scopedWindow(readCurrent)]);
+    ? await scopedWindow(priorDayRollups, async (scoped) => {
+        const priorTotals = await readPrior(scoped);
+        await scoped.execute(sql`select ${daySetting(currentDayRollups)}`);
+        return [priorTotals, await readCurrent(scoped)] as const;
+      })
+    : await Promise.all([
+        scopedWindow(priorDayRollups, readPrior),
+        scopedWindow(currentDayRollups, readCurrent),
+      ]);
   const payload: Record<string, unknown> = { ...current.usage, prior, ...current.automation };
   numericTree(payload);
   const series = payload.series as Array<{ start: string }>;

@@ -461,9 +461,10 @@ CREATE FUNCTION opengeni_insights_internal.insights_usage_day_apply(deltas openg
   $create$, data_schema, owner_check, replace(m_sum_as,'$P','d'),
     replace(replace(m_is_zero,'$P.','sum(d.'),'=0',')=0'), m_set, replace(m_is_zero,'$P','e'), replace(m_is_zero,'$P','r'));
 
-  -- A chat's folded amounts in [lo, hi): its hourly call rows minus its
-  -- queued call deltas plus its charge rollups, by index on the chat.
-  -- Stable: it reads in the caller's snapshot.
+  -- A chat's folded amounts in [lo, hi) per UTC day: its hourly call rows
+  -- minus its queued call deltas plus its charge rollups, by index on the
+  -- chat. Summed per day, so a chat's move or swap costs its days, not its
+  -- hours. Stable: it reads in the caller's snapshot.
   EXECUTE pg_catalog.format($create$
 CREATE FUNCTION opengeni_insights_internal.insights_usage_day_chat_folded(a uuid, w uuid, s uuid, lo timestamp with time zone,
     hi timestamp with time zone)
@@ -473,7 +474,11 @@ CREATE FUNCTION opengeni_insights_internal.insights_usage_day_chat_folded(a uuid
     SET search_path TO 'pg_catalog', %1$I, 'opengeni_private', 'pg_temp'
     SET jit TO 'off'
     AS $$
-      SELECT %4$s,c.provider,c.model,c.payer,c.scheduled_task_id,c.recorded_at,%5$s,0::bigint,0::bigint
+      SELECT u.day,u.provider,u.model,u.payer,u.scheduled_task_id,max(u.recorded_at),%9$s,
+        sum(u.charged_micros)::bigint,sum(u.debits)::bigint
+      FROM(
+      SELECT %4$s AS day,c.provider,c.model,c.payer,c.scheduled_task_id,c.recorded_at,%5$s,
+        0::bigint AS charged_micros,0::bigint AS debits
       FROM opengeni_private.insights_usage_hourly_rollups c
       WHERE c.account_id=a AND c.workspace_id=w AND c.session_id=s AND c.hour>=lo AND c.hour<hi
       UNION ALL
@@ -484,10 +489,11 @@ CREATE FUNCTION opengeni_insights_internal.insights_usage_day_chat_folded(a uuid
       UNION ALL
       SELECT %8$s,d.provider,d.model,'opengeni_credits'::text,d.scheduled_task_id,NULL::timestamptz,%2$s,d.charged_micros,d.debits
       FROM opengeni_private.insights_usage_charge_rollups d
-      WHERE d.account_id=a AND d.workspace_id=w AND d.session_id=s AND d.hour>=lo AND d.hour<hi
+      WHERE d.account_id=a AND d.workspace_id=w AND d.session_id=s AND d.hour>=lo AND d.hour<hi) u
+      GROUP BY u.day,u.provider,u.model,u.payer,u.scheduled_task_id
     $$;
   $create$, data_schema, m_zero, m_types, replace(day_of,'$P','c.hour'), replace(m_cols,'$P','c'),
-    replace(day_of,'$P','q.hour'), replace(m_neg,'$P','q'), replace(day_of,'$P','d.hour'));
+    replace(day_of,'$P','q.hour'), replace(m_neg,'$P','q'), replace(day_of,'$P','d.hour'), replace(m_sum,'$P','u'));
 
   -- Charge rollup deltas of one scope added to the day rollups under each
   -- chat's set (none for the account's debits without a workspace).
@@ -560,17 +566,20 @@ CREATE FUNCTION opengeni_insights_internal.insights_usage_day_moves(a uuid, w uu
       SELECT DISTINCT ON(k.key) a,w,k.key,%5$s FROM unnest(moved) t
         CROSS JOIN LATERAL(SELECT opengeni_insights_internal.insights_usage_dim_key(t) AS key) k ORDER BY k.key
       ON CONFLICT(account_id,workspace_id,attrs_key) DO NOTHING;
-      -- The amounts move under the recorded sets, then the sets are recorded.
+      -- The amounts move under the recorded sets, then the sets are recorded;
+      -- summed per day and pair of sets first, so a root whose chats share a
+      -- set moves a few rows per day.
       PERFORM opengeni_insights_internal.insights_usage_day_apply(ARRAY(
-        SELECT ROW(a,w,f.day,v.dim,f.provider,f.model,f.payer,f.scheduled_task_id,CASE WHEN v.sign>0 THEN f.recorded_at END,
-            %6$s,v.sign*f.charged_micros,v.sign*f.debits)::opengeni_private.insights_usage_day_rollups
+        SELECT ROW(a,w,f.day,v.dim,f.provider,f.model,f.payer,f.scheduled_task_id,max(CASE WHEN v.sign>0 THEN f.recorded_at END),
+            %6$s,sum(v.sign*f.charged_micros)::bigint,sum(v.sign*f.debits)::bigint)::opengeni_private.insights_usage_day_rollups
         FROM unnest(moved) t
         JOIN opengeni_private.insights_usage_chat_dims c ON c.account_id=a AND c.workspace_id=w AND c.session_id=t.session_id
         JOIN opengeni_private.insights_usage_dims d ON d.account_id=a AND d.workspace_id=w
           AND d.attrs_key=opengeni_insights_internal.insights_usage_dim_key(t)
         CROSS JOIN LATERAL opengeni_insights_internal.insights_usage_day_chat_folded(a,w,t.session_id,'-infinity','infinity') f
         CROSS JOIN LATERAL(VALUES(-1,c.dim_id),(1,d.id)) v(sign,dim)
-        WHERE c.dim_id<>d.id));
+        WHERE c.dim_id<>d.id
+        GROUP BY f.day,v.dim,f.provider,f.model,f.payer,f.scheduled_task_id));
       UPDATE opengeni_private.insights_usage_chat_dims c SET dim_id=d.id,root_session_id=t.root_session_id
       FROM unnest(moved) t JOIN opengeni_private.insights_usage_dims d ON d.account_id=a AND d.workspace_id=w
         AND d.attrs_key=opengeni_insights_internal.insights_usage_dim_key(t)
@@ -580,7 +589,7 @@ CREATE FUNCTION opengeni_insights_internal.insights_usage_day_moves(a uuid, w uu
     END
     $$;
   $create$, data_schema, owner_check, maxid, attr_cols, t_attrs,
-    (SELECT string_agg('v.sign*f.'||quote_ident(m),',' ORDER BY o) FROM unnest(measures) WITH ORDINALITY u(m,o)));
+    (SELECT string_agg('sum(v.sign*f.'||quote_ident(m)||')::bigint',',' ORDER BY o) FROM unnest(measures) WITH ORDINALITY u(m,o)));
 
   -- Folds at most max_rows queued call deltas of one workspace into the day
   -- rollups under each chat's set. The rows are deleted and read in one
@@ -833,8 +842,11 @@ CREATE FUNCTION opengeni_insights_internal.insights_usage_day_site_calls_%1$s() 
     $body$, event_names[i], data_schema, site_sources[i]);
   END LOOP;
 
-  -- Whether Spend may read a scope's day rollups: its day and charge scopes
-  -- are both ready.
+  -- Whether Spend may read a scope's day rollups: its day scope is ready and
+  -- its charge scope is ready or absent. 1962 gave every scope that existed
+  -- then a row; a scope without one began under the charge triggers, so its
+  -- charge rollups plus queue are complete (insights_usage_charge_apply
+  -- creates such a row ready), even before its first debit is folded.
   EXECUTE $create$
 CREATE FUNCTION opengeni_insights_internal.insights_usage_day_ready(a uuid, w uuid) RETURNS boolean
     LANGUAGE sql STABLE
@@ -842,8 +854,8 @@ CREATE FUNCTION opengeni_insights_internal.insights_usage_day_ready(a uuid, w uu
     AS $$
   SELECT EXISTS(SELECT 1 FROM opengeni_private.insights_usage_day_rollup_scopes s
       WHERE s.account_id=a AND(s.workspace_id=w OR(w IS NULL AND s.workspace_id IS NULL)) AND s.ready)
-    AND EXISTS(SELECT 1 FROM opengeni_private.insights_usage_charge_rollup_scopes s
-      WHERE s.account_id=a AND(s.workspace_id=w OR(w IS NULL AND s.workspace_id IS NULL)) AND s.ready)
+    AND NOT EXISTS(SELECT 1 FROM opengeni_private.insights_usage_charge_rollup_scopes s
+      WHERE s.account_id=a AND(s.workspace_id=w OR(w IS NULL AND s.workspace_id IS NULL)) AND NOT s.ready)
     $$;
   $create$;
 
@@ -1203,7 +1215,10 @@ CREATE OR REPLACE FUNCTION opengeni_insights_internal.insights_usage_charge_trun
           WHERE ready OR backfilled_from IS NOT NULL;
       ELSIF TG_ARGV[0]='hourly' THEN
         DELETE FROM opengeni_private.insights_usage_call_deltas;
-      ELSIF TG_ARGV[0]='sessions' THEN
+      END IF;
+      -- Recorded sets hold site calls (from the calls) and chat attributes
+      -- (from the sessions): either truncation drops them with the rollups.
+      IF TG_ARGV[0] IN('calls','sessions') THEN
         DELETE FROM opengeni_private.insights_usage_attr_changes;
         DELETE FROM opengeni_private.insights_usage_day_rollups;
         DELETE FROM opengeni_private.insights_usage_chat_dims;
@@ -1220,8 +1235,11 @@ CREATE OR REPLACE FUNCTION opengeni_insights_internal.insights_usage_charge_trun
   -- With backfill false it folds the scopes with queued rows in turn (the
   -- charge queues, the call deltas and the attribute changes), from where
   -- the last pass stopped (at most max_rows queue rows and 64 scopes per
-  -- call), and returns the queue rows folded or dropped. With backfill true
-  -- it takes one step of a charge or day scope that is not ready, picked at
+  -- call, and no further scope once the pass has run 10 seconds, so one
+  -- costly scope commits before the call's timeout instead of rolling the
+  -- other scopes' folds back), and returns the queue rows folded or
+  -- dropped. With backfill true it takes one step of a charge or day scope
+  -- that is not ready, picked at
   -- random, and returns 1, or 0 when there is none. Content-free: it returns
   -- a count. It only try-locks scopes.
   EXECUTE pg_catalog.format($create$
@@ -1233,6 +1251,7 @@ CREATE OR REPLACE FUNCTION opengeni_private.maintain_insights_usage_charge_rollu
     DECLARE
       nil constant uuid:='00000000-0000-0000-0000-000000000000';
       batch integer:=greatest(1,least(coalesce(max_rows,5000),50000));
+      started timestamp with time zone:=clock_timestamp();
       scope record;
       done integer:=0;
       visited integer:=0;
@@ -1349,7 +1368,7 @@ CREATE OR REPLACE FUNCTION opengeni_private.maintain_insights_usage_charge_rollu
         done:=done+opengeni_insights_internal.insights_usage_charge_fold_scope(ca,cw,batch-done);
         DELETE FROM opengeni_private.insights_fact_read_runtime_capabilities
           WHERE backend_pid=pg_backend_pid() AND transaction_id=pg_current_xact_id() AND capability_kind='model_call_facts';
-        EXIT WHEN done>=batch OR visited>=64;
+        EXIT WHEN done>=batch OR visited>=64 OR clock_timestamp()-started>=interval '10 seconds';
       END LOOP;
       IF own_cursor THEN
         UPDATE opengeni_private.insights_usage_charge_fold_cursor SET account_id=ca,workspace_key=cw;
