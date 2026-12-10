@@ -93,7 +93,7 @@ export type AgentRecord = {
   toolPermissions: unknown[];
   /** Skills listed on its page, as stored (1517). */
   skills: unknown[];
-  /** Its repositories as stored (1983); read them through the contract's schema. */
+  /** Its repositories as stored (1985); read them through the contract's schema. */
   repositories: unknown[];
   /** The ready-made agent it was added from. */
   templateKey: string | null;

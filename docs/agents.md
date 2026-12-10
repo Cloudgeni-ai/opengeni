@@ -475,7 +475,7 @@ agent needs Only me chats enabled in the organization to be used.
 ### Repositories
 
 An agent can have GitHub repositories of its own (`agents.repositories`,
-migration 1983, a jsonb list defaulting to empty, so the column add is
+migration 1985, a jsonb list defaulting to empty, so the column add is
 rolling-safe and old agents have none). They are chosen once on the agent,
 and every new chat of the agent opens all of them: chats people start with
 it, scheduled and event runs of its triggers, Slack chats and delegated
