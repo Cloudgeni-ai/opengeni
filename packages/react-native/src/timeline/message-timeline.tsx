@@ -348,8 +348,8 @@ export function MessageTimeline(props: NativeMessageTimelineProps) {
   const [questionNav, setQuestionNav] = useState<string | null>(null);
   // The floating lane's height: 44pt, or more when its chips grow (larger
   // text, a host's taller controls). The content's end and a focused card
-  // field both clear it. It keeps its last height when the chips leave, so
-  // they never move the conversation.
+  // field both clear it. It only grows: chips leaving or rendering nothing
+  // keep the room, so they never move the conversation.
   const [laneHeight, setLaneHeight] = useState(FLOATING_LANE_PX);
   const laneHeightRef = useRef(FLOATING_LANE_PX);
   laneHeightRef.current = laneHeight;
@@ -951,7 +951,9 @@ export function MessageTimeline(props: NativeMessageTimelineProps) {
                           FLOATING_LANE_PX,
                           Math.ceil(event.nativeEvent.layout.height),
                         );
-                        setLaneHeight((current) => (current === height ? current : height));
+                        // Grow only: chips leaving (or rendering nothing) never
+                        // shrinks the room, so the conversation never jumps.
+                        setLaneHeight((current) => (height > current ? height : current));
                       }}
                       style={{
                         position: "absolute",

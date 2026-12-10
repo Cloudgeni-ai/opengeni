@@ -537,6 +537,14 @@ describe("phone chat: floating controls", () => {
     expect(screen.lane!.height).toBeGreaterThan(FLOATING_LANE_PX);
     expect(screen.contentPadding).toBe(20 + screen.lane!.height);
     expect(screen.scroll.bottom - screen.contentPadding).toBeLessThanOrEqual(screen.lane!.top);
+    // The tall chips leave (the lane renders nothing): the room stays.
+    await act(async () => {
+      laneLayout!({ nativeEvent: { layout: { y: 0, height: FLOATING_LANE_PX } } });
+    });
+    const content = screen.container.querySelector('[data-testid="timeline-content"]')!;
+    expect(JSON.parse(content.getAttribute("data-style")!).paddingBottom).toBe(
+      screen.contentPadding,
+    );
   });
 
   test("a focused card field is revealed again when the lane grows", async () => {
