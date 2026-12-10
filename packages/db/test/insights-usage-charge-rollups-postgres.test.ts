@@ -220,7 +220,7 @@ async function forgetChargeRollups(accountId: string) {
 }
 
 /**
- * The rows by which the levels above one workspace's day rollups (1983)
+ * The rows by which the levels above one workspace's day rollups (1985)
  * differ from them: the root rollups summed over root chats, the root ranks
  * summed from the root rollups per root, class and payer, and the axis
  * rollups summed from the day rollups per class and grouping value, per day
@@ -295,7 +295,7 @@ async function levelDifference(accountId: string, workspaceId: string) {
   ];
 }
 
-/** Empties one account's day rollups and the levels above them (1983). */
+/** Empties one account's day rollups and the levels above them (1985). */
 async function forgetDayRollups(accountId: string) {
   for (const table of ["day_rollups", "root_rollups", "axis_rollups", "root_ranks"]) {
     await shared.admin.unsafe(
@@ -1454,7 +1454,7 @@ test("Spend's day rollups hold one row per day and kind of chat, whatever the nu
       (select count(*)::int from opengeni_private.insights_usage_dims
         where account_id = ${accountId}::uuid and workspace_id = ${workspaceId}::uuid) as kinds`;
   // The sets: no chat (absent), the chats' own, and its visibility class
-  // (1983), which leaves out the owners of shared chats.
+  // (1985), which leaves out the owners of shared chats.
   expect(stored).toEqual({ days: 1, chats: 120, kinds: 3 });
   const usage = (await withSessionRlsActorContext({ subjectId }, () =>
     readInsightsUsage(client.db, {
@@ -1669,7 +1669,7 @@ test("a scope whose fold is blocked backs off and the other scopes still fold", 
 }, 300_000);
 
 // Grouping and filtering by root chat read the root ranks and root rollups
-// (1983), not one row per chat: changing their sums changes the read.
+// (1985), not one row per chat: changing their sums changes the read.
 test("Spend reads root chat groups and filters from the root rollups", async () => {
   const grant = await workspace();
   const { accountId, workspaceId, subjectId } = grant;

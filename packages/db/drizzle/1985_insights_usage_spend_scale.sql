@@ -119,7 +119,7 @@ CREATE TABLE opengeni_private.insights_usage_root_rollups (
 CREATE INDEX insights_usage_root_rollups_day_idx ON opengeni_private.insights_usage_root_rollups (account_id, workspace_id, day);
 CREATE INDEX insights_usage_root_rollups_workspace_idx ON opengeni_private.insights_usage_root_rollups (workspace_id);
 COMMENT ON TABLE opengeni_private.insights_usage_root_rollups IS
-  'Day rollups per recorded root chat as well: per root and attribute set exactly the folded amounts of its recorded chats (1983).';
+  'Day rollups per recorded root chat as well: per root and attribute set exactly the folded amounts of its recorded chats (1985).';
 
 CREATE TABLE opengeni_private.insights_usage_axis_rollups (
     account_id uuid NOT NULL,
@@ -165,7 +165,7 @@ CREATE INDEX insights_usage_axis_rollups_workspace_idx ON opengeni_private.insig
 CREATE INDEX insights_usage_axis_rollups_class_idx
   ON opengeni_private.insights_usage_axis_rollups (account_id, workspace_id, axis, monthly, class_id, start);
 COMMENT ON TABLE opengeni_private.insights_usage_axis_rollups IS
-  'Day and month sums per visibility class and one grouping value (1983). Read only for a ready scope.';
+  'Day and month sums per visibility class and one grouping value (1985). Read only for a ready scope.';
 
 CREATE TABLE opengeni_private.insights_usage_root_ranks (
     account_id uuid NOT NULL,
@@ -202,7 +202,7 @@ CREATE INDEX insights_usage_root_ranks_day_idx ON opengeni_private.insights_usag
   INCLUDE (root_session_id, class_id, priced, payer, calls, "listMicros", charged_micros, debits);
 CREATE INDEX insights_usage_root_ranks_workspace_idx ON opengeni_private.insights_usage_root_ranks (workspace_id);
 COMMENT ON TABLE opengeni_private.insights_usage_root_ranks IS
-  'Day sums per root chat, visibility class and payer, for ranking root chats (1983). Read only for a ready scope.';
+  'Day sums per root chat, visibility class and payer, for ranking root chats (1985). Read only for a ready scope.';
 
 -- Per scope: a fold that failed or ran out of time waits before its retry.
 CREATE TABLE opengeni_private.insights_usage_fold_backoff (
@@ -214,7 +214,7 @@ CREATE TABLE opengeni_private.insights_usage_fold_backoff (
     PRIMARY KEY (account_id, workspace_key)
 );
 COMMENT ON TABLE opengeni_private.insights_usage_fold_backoff IS
-  'Scopes whose last fold failed or ran out of time, and when the next pass may fold them again (1983).';
+  'Scopes whose last fold failed or ran out of time, and when the next pass may fold them again (1985).';
 
 CREATE TYPE opengeni_private.insights_usage_day_move AS (
     session_id uuid,
