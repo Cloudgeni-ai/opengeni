@@ -18,11 +18,14 @@ import {
   SITE_GATEWAY_TIMESTAMP_HEADER,
   appServerInternalPath,
   siteGatewayCanonicalString,
-  type AppServerGatewayRunRequest,
   type AppServerGatewayRunResult,
 } from "@opengeni/contracts";
 import { Miniflare } from "miniflare";
-import { APP_SERVER_RUNNER_TOKEN_HEADER, runOnRunner } from "../src/app-server";
+import {
+  APP_SERVER_RUNNER_TOKEN_HEADER,
+  runOnRunner,
+  type AppServerCodeRunRequest,
+} from "../src/app-server";
 import type { FetcherLike } from "../src/env";
 import { TEST_SECRET, verifyGatewayHeaders } from "./helpers";
 
@@ -38,7 +41,7 @@ let selfHosted: Miniflare | null = null;
 let hosted: Miniflare | null = null;
 let buildDir = "";
 
-function runRequest(modules: Record<string, string>): AppServerGatewayRunRequest {
+function runRequest(modules: Record<string, string>): AppServerCodeRunRequest {
   return {
     requestId: crypto.randomUUID(),
     versionId: VERSION,
@@ -207,6 +210,24 @@ describe("self-hosted app runtime", () => {
     ]);
   });
 
+  test("hands the runner a run without its code with the code it kept, and asks for code it doesn't hold", async () => {
+    const withCode = runRequest({
+      "index.js": "export default { async fetch() { return new Response('runner kept'); } };",
+    });
+    const { modules: _code, ...withoutCode } = withCode;
+    const send = async (payload: unknown) =>
+      await signed(selfHosted!, CLUSTER_ORIGIN, appServerInternalPath(SITE), payload);
+    expect((await send({ ...withoutCode, requestId: crypto.randomUUID() })).status).toBe(409);
+    const first = await send(withCode);
+    expect(first.status).toBe(200);
+    expect(text((await first.json()) as AppServerGatewayRunResult)).toBe("runner kept");
+    const again = await send({ ...withoutCode, requestId: crypto.randomUUID() });
+    expect(again.status).toBe(200);
+    const result = (await again.json()) as AppServerGatewayRunResult;
+    expect(result.error).toBeNull();
+    expect(text(result)).toBe("runner kept");
+  });
+
   test("serves Site SQL over plain HTTP only on the cluster-local Service name", async () => {
     const path = `/_og/internal/site-db/${SITE}/inspect`;
     const payload = () => ({ requestId: crypto.randomUUID() });
@@ -270,7 +291,7 @@ describe("self-hosted app runtime", () => {
 });
 
 describe("the runner", () => {
-  const runDirect = async (token: string | null, siteRun: AppServerGatewayRunRequest) => {
+  const runDirect = async (token: string | null, siteRun: AppServerCodeRunRequest) => {
     const runner = (await selfHosted!.getWorker("runner")) as unknown as FetcherLike;
     const headers: Record<string, string> = { "content-type": "application/json" };
     if (token !== null) headers[APP_SERVER_RUNNER_TOKEN_HEADER] = token;

@@ -411,8 +411,9 @@ changes revoke access even if background conversation cancellation failed or was
 ## Platform usage
 
 Apart from agent spend, published Sites use the platform: requests served by
-the gateway, Site SQL rows read and written, and storage (Site SQL and Site
-Data). Opengeni meters them per workspace and UTC month, with a monthly
+the gateway, Site SQL rows read and written, storage (Site SQL and Site
+Data), and app server code's run time, calls back to Opengeni and fetch
+traffic. Opengeni meters them per workspace and UTC month, with a monthly
 allowance included. The allowance and the Opengeni-wide brake below cover
 only this platform usage, never model spend, which follows the limits in
 [Limits and billing](#limits-and-billing):
@@ -423,11 +424,16 @@ only this platform usage, never model spend, which follows the limits in
 | Rows read    | 10,000,000           | $0.002 per million        | Site SQL                                    |
 | Rows written | 100,000              | $2.00 per million         | Site SQL                                    |
 | Storage      | 1 GB                 | $0.40 per GB-month (peak) | Site SQL and Site Data                      |
+| Server code time | 10 hours (36,000,000 ms) | $0.04 per million ms | API, when a run ends (wall clock) |
+| Server code calls | 1,000,000 | $0.60 per million | API, when a run ends |
+| Server code traffic | 1 GB | $0.18 per GB | API, per fetch (sent and received) |
 
 Prices are twice Cloudflare's list prices (Workers requests $0.30 per
 million; SQLite-backed storage $0.001 per million rows read, $1.00 per
-million rows written, $0.20 per GB-month), so the allowance is worth about
-$1.22 a month. The gateway counts requests per host in memory and reports
+million rows written, $0.20 per GB-month; Workers CPU time $0.02 per
+million ms, measured here as wall-clock time, an upper bound), and server
+code traffic is twice typical cloud egress ($0.09 per GB), so the allowance
+is worth about $3.44 a month. The gateway counts requests per host in memory and reports
 them every `PLATFORM_REPORT_INTERVAL_SECONDS` (10 by default) or after 1,000
 requests to `POST /v1/site-runtime/platform/requests`, signed on the Sites
 domain apex; each report id counts once, so retries never double count. It
@@ -442,7 +448,8 @@ isolate is evicted (at most one interval's worth).
   credits (at most one debit per cent of new usage). When a meter's
   allowance is used up and the workspace has no spendable credits, or
   `OPENGENI_SITES_PLATFORM_OVERAGE_ENABLED` is `false`, Site SQL calls, Site
-  Data writes that add storage and new publications fail with 402
+  Data writes that add storage, new publications and (for the server code
+  meters) new server code runs fail with 402
   `payment_required` and `details.code` `site_platform_quota_exhausted`
   (with the `meter`, `allowance`, `used` and `reason`); serving pages never
   stops.
@@ -456,8 +463,8 @@ metered usage). At `OPENGENI_SITES_PLATFORM_ALERT_PERCENT` (80%) of
 `OPENGENI_SITES_PLATFORM_MONTHLY_LIMIT_USD` ($1,000; `0` turns the automatic
 brake off) it logs `site_platform_limit_alert` once a month; at the limit it
 engages the brake and logs `site_platform_brake_engaged`. While engaged,
-Site SQL writes, new publications and new versions of published Sites, and
-public visitors' agent conversations (guests and signed-in people outside
+Site SQL writes, new publications and new versions of published Sites, new
+app server code runs, and public visitors' agent conversations (guests and signed-in people outside
 the workspace) answer 503 with `details.code` `site_platform_brake_engaged`;
 pages keep serving, reads keep working, and members and invited people keep
 the agent. Operators review and lift it with
@@ -621,8 +628,8 @@ routed to the gateway.
 | `OPENGENI_SITES_FREE_*`                                    | unset               | Deprecated; used only when the settings above are unset |
 | `OPENGENI_SITES_PLATFORM_BILLING_MODE`                     | `usage_only`        | `usage_only`, `shadow` or `credits`                  |
 | `OPENGENI_SITES_PLATFORM_OVERAGE_ENABLED`                  | `true`              | Credits mode charges usage above the allowance       |
-| `OPENGENI_SITES_PLATFORM_ALLOWANCE_*`                      | see Platform usage  | `REQUESTS`, `SQL_ROWS_READ`, `SQL_ROWS_WRITTEN`, `STORAGE_BYTES` |
-| `OPENGENI_SITES_PLATFORM_PRICE_MICROS_PER_*`               | see Platform usage  | `MILLION_REQUESTS`, `MILLION_SQL_ROWS_READ`, `MILLION_SQL_ROWS_WRITTEN`, `GB_MONTH` |
+| `OPENGENI_SITES_PLATFORM_ALLOWANCE_*`                      | see Platform usage  | `REQUESTS`, `SQL_ROWS_READ`, `SQL_ROWS_WRITTEN`, `STORAGE_BYTES`, `SERVER_RUN_MS`, `SERVER_HOST_CALLS`, `SERVER_OUTBOUND_BYTES` |
+| `OPENGENI_SITES_PLATFORM_PRICE_MICROS_PER_*`               | see Platform usage  | `MILLION_REQUESTS`, `MILLION_SQL_ROWS_READ`, `MILLION_SQL_ROWS_WRITTEN`, `GB_MONTH`, `MILLION_SERVER_RUN_MS`, `MILLION_SERVER_HOST_CALLS`, `GB_SERVER_OUTBOUND` |
 | `OPENGENI_SITES_PLATFORM_MONTHLY_LIMIT_USD`                | `1000`              | Opengeni-wide monthly limit for the brake (`0` off)  |
 | `OPENGENI_SITES_PLATFORM_ALERT_PERCENT`                    | `80`                | Alert threshold                                      |
 | `OPENGENI_SITES_HOSTNAME_HOLD_DAYS`                        | `30`                | How long a released name stays held                  |

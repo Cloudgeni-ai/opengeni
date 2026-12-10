@@ -93,38 +93,83 @@ installer publishes the code again.
    console calls `POST /v1/workspaces/:ws/published-artifacts/:id/server`.
    The caller must be able to open the app (the same check as app data);
    a Site frame may call only its own app.
-2. The API starts the run under the rate limits: an `app_server_runs` row
+2. The API admits the run ([Who pays](#who-pays)): the platform brake is
+   released, the app's organization has paid or card-verified standing, and
+   in credits mode the workspace's server code allowance isn't used up
+   without credits. A refused run doesn't start and isn't recorded.
+3. The API starts the run under the rate limits: an `app_server_runs` row
    inserted as `running` (per app 300 a minute, per viewer 60, all guests together 150; a guest's
    runs also count against the guest write limit per visitor and client
    address). It checks the deployer's authority (below), loads the current
-   version's manifest and files (checking each SHA-256), mints a run token
-   bound to the account, workspace, app, version, run id and deadline (HMAC
-   keyed from the gateway secret), and posts the run, code included, to the
-   gateway's signed internal route `/_og/internal/app-server/<siteId>/run`.
-3. The gateway loads the code with the Worker Loader, keyed by app, version
+   version's manifest, mints a run token bound to the account, workspace,
+   app, version, run id and deadline (HMAC keyed from the gateway secret),
+   and posts the run to the gateway's signed internal route
+   `/_og/internal/app-server/<siteId>/run`, without the code.
+4. The gateway keeps the code of runs that carried it (16 MB, least recently
+   used first out), keyed by app, version and digest. For a run whose code it
+   doesn't hold it runs nothing and answers 409 `code_required`; the API then
+   reads the version's files (checking each SHA-256) and posts the run again
+   with them. A gateway that predates this answers a run without code with
+   400; the API posts it again with the code and, for 5 minutes, sends the
+   code with every run.
+5. The gateway loads the code with the Worker Loader, keyed by app, version
    and digest. The isolate has `globalOutbound: null` (no network), a CPU
    limit and a wall-clock deadline. Its only binding is `HOST`, a loopback
-   entrypoint pinned to that app and version.
-4. Inside, a setup module (evaluated before the app's modules) routes
+   entrypoint pinned to that app and version. (A Worker Loader entry whose
+   load failed stays failed, which is why the gateway asks the API for code
+   instead of asking the loader for code it doesn't have.)
+6. Inside, a setup module (evaluated before the app's modules) routes
    `console` and the global `fetch` to the request being served; a wrapper
    builds `env` for the request (`viewer`, `app`, `trigger`, `runId`,
    `tools`, `data`, `fetch`) and answers with the logs so far at the
    deadline. These in-isolate limits are advisory, since the app's code runs
    in the same isolate: the gateway and the API read the result bounded.
-5. Each call goes through `HOST` to the API's
+7. Each call goes through `HOST` to the API's
    `POST /app-server/<siteId>/<versionId>/host` on the sites apex, with the
    run token. The API checks the token matches the app and version, counts
    the call on the live run (refusing it once the run has ended or made 50
    calls), checks the version is still current and the deployer's authority
    (kept for the run on the API process that started it), then runs the call.
-6. The API finishes the run's row (status, HTTP status, duration, error,
-   logs) and returns the response to the page. `Set-Cookie` and hop-by-hop
-   headers are dropped.
+8. The API finishes the run's row (status, HTTP status, duration, error,
+   logs), meters it ([Who pays](#who-pays)) and returns the response to the
+   page. `Set-Cookie` and hop-by-hop headers are dropped.
 
 The viewer the code sees (`env.viewer`) is who called: `user:<subject>` for a
 signed-in person or `guest:<visitor>` for a public visitor, with their kind
 (`member`, `invited`, `user`, `guest`). Only their identity reaches the code;
 their credentials never do.
+
+## Who pays
+
+Server code runs on the operator's compute and its fetches leave from the
+API, so every run is admitted and metered per workspace, guests' runs
+included:
+
+- **Admission** (`apps/api/src/app-server/admission.ts`): the app's
+  organization needs the paid or card-verified standing sandbox compute
+  uses. An organization outside the unpaid bounds (a paid plan, bought
+  credit or a past payment, or any organization on a deployment without
+  subscription plans) runs it; an unpaid one (Free, or not yet enrolled)
+  runs it once it has a verified card, whether or not the sandbox card gate
+  is on; a restricted one never does. Otherwise the run is refused with 402
+  `payment_required` (`details.reason` `standing_required` or
+  `organization_restricted`) before it starts. Each API process trusts an
+  answer for 30 seconds (10 seconds for a refusal, so a card just added
+  counts soon); a failed read refuses with a retryable 503. On a deployment
+  with subscription plans but without Stripe card verification, unpaid
+  organizations can't run server code.
+- **Metering**: three [Site platform meters](published-sites.md#platform-usage)
+  count each run: `server_run_ms` (the run's wall-clock time, an upper
+  bound on its CPU time, which Dynamic Workers don't report per request),
+  `server_host_calls` (its calls back to Opengeni, refused ones included)
+  and `server_outbound_bytes` (what its fetches sent and received). The run
+  is metered once, when it ends; a fetch still running then is metered when
+  it finishes.
+- **Allowance and brake**: in credits mode a workspace past one of these
+  allowances without spendable credits (or with overage off) gets 402
+  `payment_required` (`details.reason` `app_usage_exhausted`, with the
+  `meter`) for new runs, and while the Opengeni-wide platform brake is
+  engaged new runs get 503 (`details.reason` `platform_brake`).
 
 ## Authority
 

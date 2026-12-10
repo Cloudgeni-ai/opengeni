@@ -34530,7 +34530,7 @@
         "output"
       ],
       "shape": {
-        "$": "enum=[\"\\\"requests\\\"\",\"\\\"sql_rows_read\\\"\",\"\\\"sql_rows_written\\\"\",\"\\\"storage_bytes\\\"\"]"
+        "$": "enum=[\"\\\"requests\\\"\",\"\\\"server_host_calls\\\"\",\"\\\"server_outbound_bytes\\\"\",\"\\\"server_run_ms\\\"\",\"\\\"sql_rows_read\\\"\",\"\\\"sql_rows_written\\\"\",\"\\\"storage_bytes\\\"\"]"
       }
     },
     "SitePlatformMeterUsage": {

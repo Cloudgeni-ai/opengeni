@@ -13,6 +13,10 @@ import {
   type Database,
 } from "./database";
 import * as schema from "./schema";
+import {
+  recordSitePlatformUsageInTransaction,
+  type SitePlatformUsageRecord,
+} from "./site-platform";
 
 /**
  * App server code (migration 1554, docs/app-server-code.md): the runs log
@@ -126,15 +130,25 @@ export async function startAppServerRun(
   });
 }
 
-/** End a run. Rows past the retention window in this workspace are pruned on the way. */
+/**
+ * End a run and meter it under the workspace's Site platform usage (its run
+ * time, its calls back to Opengeni and its fetch bytes so far), once: only
+ * the call that moves the run off `running` meters it. Rows past the
+ * retention window in this workspace are pruned on the way. Returns the
+ * workspace's platform usage after, or null when the run had already ended.
+ */
 export async function finishAppServerRun(
   db: Database,
   scope: Scope,
   run: AppServerRunFinish,
   keptDays: number,
-): Promise<void> {
-  await withRlsContext(db, scope, async (tx) => {
-    await rawRows(
+): Promise<SitePlatformUsageRecord | null> {
+  return await withRlsContext(db, scope, async (tx) => {
+    const [ended] = await rawRows<{
+      duration_ms: number | string;
+      host_calls: number | string;
+      outbound_bytes: number | string;
+    }>(
       tx,
       sql`update app_server_runs set status = ${run.status},
           http_status = ${run.httpStatus !== null && run.httpStatus >= 100 && run.httpStatus <= 599 ? run.httpStatus : null},
@@ -142,8 +156,16 @@ export async function finishAppServerRun(
           error = ${run.error === null ? null : clip(run.error, 2000)},
           logs = ${clip(run.logs, 8000)}
         where id = ${run.id} and workspace_id = ${scope.workspaceId} and site_id = ${run.siteId}
-          and status = 'running'`,
+          and status = 'running'
+        returning duration_ms, host_calls, outbound_bytes`,
     );
+    const usage = ended
+      ? await recordSitePlatformUsageInTransaction(tx, scope, {
+          serverRunMs: Number(ended.duration_ms),
+          serverHostCalls: Number(ended.host_calls),
+          serverOutboundBytes: Number(ended.outbound_bytes),
+        })
+      : null;
     // Bounded: a few old rows per run at most, using the (workspace, created_at) index.
     await rawRows(
       tx,
@@ -153,6 +175,34 @@ export async function finishAppServerRun(
             and created_at < now() - make_interval(days => ${keptDays})
           order by created_at limit 50)`,
     );
+    return usage;
+  });
+}
+
+/**
+ * Add one fetch's bytes (sent and received) to a run. A run still going
+ * meters them when it ends; for a run that has already ended (the fetch
+ * outlived it) they are metered here, at once. Returns the workspace's
+ * platform usage when metered here, else null.
+ */
+export async function addAppServerRunOutboundBytes(
+  db: Database,
+  scope: Scope,
+  input: { runId: string; siteId: string; bytes: number },
+): Promise<SitePlatformUsageRecord | null> {
+  const bytes = Math.max(0, Math.trunc(input.bytes));
+  if (bytes === 0 || !UUID.test(input.runId)) return null;
+  return await withRlsContext(db, scope, async (tx) => {
+    const [row] = await rawRows<{ status: string }>(
+      tx,
+      sql`update app_server_runs set outbound_bytes = outbound_bytes + ${bytes}
+        where id = ${input.runId} and workspace_id = ${scope.workspaceId}
+          and site_id = ${input.siteId}
+        returning status`,
+    );
+    if (row?.status === "running") return null;
+    // Ended (or pruned): the run was already metered, so these bytes are metered now.
+    return await recordSitePlatformUsageInTransaction(tx, scope, { serverOutboundBytes: bytes });
   });
 }
 

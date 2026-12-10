@@ -2814,6 +2814,33 @@ const SettingsSchema = z.object({
     .nonnegative()
     .default(2_000_000),
   sitesPlatformPriceMicrosPerGbMonth: z.coerce.number().int().nonnegative().default(400_000),
+  // App server code (docs/app-server-code.md): wall-clock run time in ms,
+  // calls back to Opengeni, and fetch bytes sent and received. Prices are
+  // twice Cloudflare's Workers CPU time ($0.02 per million ms; wall time
+  // bounds CPU time from above), twice its requests, and twice typical cloud
+  // egress ($0.09 per GB, the API makes the fetches).
+  sitesPlatformAllowanceServerRunMs: z.coerce.number().int().nonnegative().default(36_000_000),
+  sitesPlatformAllowanceServerHostCalls: z.coerce.number().int().nonnegative().default(1_000_000),
+  sitesPlatformAllowanceServerOutboundBytes: z.coerce
+    .number()
+    .int()
+    .nonnegative()
+    .default(1_000_000_000),
+  sitesPlatformPriceMicrosPerMillionServerRunMs: z.coerce
+    .number()
+    .int()
+    .nonnegative()
+    .default(40_000),
+  sitesPlatformPriceMicrosPerMillionServerHostCalls: z.coerce
+    .number()
+    .int()
+    .nonnegative()
+    .default(600_000),
+  sitesPlatformPriceMicrosPerGbServerOutbound: z.coerce
+    .number()
+    .int()
+    .nonnegative()
+    .default(180_000),
   // The Opengeni-wide monthly brake: estimated USD cost of all workspaces'
   // platform usage at the prices above. 0 turns the brake off.
   sitesPlatformMonthlyLimitUsd: z.coerce.number().nonnegative().max(100_000_000).default(1_000),
@@ -7829,6 +7856,22 @@ export function getSettings(source: NodeJS.ProcessEnv = process.env): Settings {
     ),
     sitesPlatformPriceMicrosPerGbMonth: optional(
       "OPENGENI_SITES_PLATFORM_PRICE_MICROS_PER_GB_MONTH",
+    ),
+    sitesPlatformAllowanceServerRunMs: optional("OPENGENI_SITES_PLATFORM_ALLOWANCE_SERVER_RUN_MS"),
+    sitesPlatformAllowanceServerHostCalls: optional(
+      "OPENGENI_SITES_PLATFORM_ALLOWANCE_SERVER_HOST_CALLS",
+    ),
+    sitesPlatformAllowanceServerOutboundBytes: optional(
+      "OPENGENI_SITES_PLATFORM_ALLOWANCE_SERVER_OUTBOUND_BYTES",
+    ),
+    sitesPlatformPriceMicrosPerMillionServerRunMs: optional(
+      "OPENGENI_SITES_PLATFORM_PRICE_MICROS_PER_MILLION_SERVER_RUN_MS",
+    ),
+    sitesPlatformPriceMicrosPerMillionServerHostCalls: optional(
+      "OPENGENI_SITES_PLATFORM_PRICE_MICROS_PER_MILLION_SERVER_HOST_CALLS",
+    ),
+    sitesPlatformPriceMicrosPerGbServerOutbound: optional(
+      "OPENGENI_SITES_PLATFORM_PRICE_MICROS_PER_GB_SERVER_OUTBOUND",
     ),
     sitesPlatformMonthlyLimitUsd: optional("OPENGENI_SITES_PLATFORM_MONTHLY_LIMIT_USD"),
     sitesPlatformAlertPercent: optional("OPENGENI_SITES_PLATFORM_ALERT_PERCENT"),

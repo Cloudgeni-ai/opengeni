@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { createHash, randomBytes } from "node:crypto";
 import {
+  APP_SERVER_CODE_REQUIRED_CODE,
   APP_SERVER_RUN_TOKEN_HEADER,
   appServerHostSuffix,
   type AccessGrant,
@@ -14,6 +15,9 @@ import {
   createSession,
   createWorkspace,
   ensureExternalIdentity,
+  addAppServerRunOutboundBytes,
+  readSitePlatformUsage,
+  recordCardVerification,
   startAppServerRun,
   type DbClient,
 } from "@opengeni/db";
@@ -25,10 +29,12 @@ import {
   AppServerError,
   appServerActingSubject,
   appServerRuns,
+  resetAppServerInlineCode,
   runAppServer,
   testAppServer,
   type AppServerDeps,
 } from "../src/app-server/service";
+import { resetAppServerStandingCache } from "../src/app-server/admission";
 import { signSiteGatewayRequest } from "../src/site-publishing/gateway-signature";
 import { liveMemberGrant } from "../src/site-tool-data";
 import type { SiteToolAccountInventory } from "../src/site-tool-routing";
@@ -122,7 +128,7 @@ type Isolate = (
   host: (op: string, input: Record<string, unknown>) => Promise<HostReply>,
 ) => Promise<Partial<AppServerGatewayRunResult>>;
 
-async function fixture() {
+async function fixture(overrides: Parameters<typeof testSettings>[0] = {}) {
   const [account] =
     await shared.admin`insert into managed_accounts (name) values ('App server fixture') returning id`;
   const accountId = String(account!.id);
@@ -151,11 +157,13 @@ async function fixture() {
     sitesGatewayInternalOrigin: ORIGIN,
     sitesGatewaySecret: SECRET,
     sitesDomain: DOMAIN,
+    ...overrides,
   });
   const memory = memoryObjectStorage();
   const toolCalls: ToolCall[] = [];
   let toolResult: unknown = { issues: [{ identifier: "ENG-1", title: "Shared issue" }] };
   let isolate: Isolate = async () => ({ status: 200 });
+  let outbound = async (_url: string, _init: RequestInit) => new Response("ok");
   let inventory: SiteToolAccountInventory | ((grant: AccessGrant) => SiteToolAccountInventory) = {
     canonical: new Map([["linear", { name: "Linear" } as never]]),
     plain: new Set(),
@@ -196,10 +204,24 @@ async function fixture() {
     return { status: response.status, json: (await response.json().catch(() => null)) as any };
   };
   const runs: AppServerGatewayRunRequest[] = [];
+  /** Every request the gateway got, as sent (with or without the code). */
+  const sent: AppServerGatewayRunRequest[] = [];
+  /** Like the real gateway: the code of runs that carried it, by app, version and digest. */
+  const heldCode = new Map<string, Record<string, string>>();
   const seams: Partial<AppServerDeps> = {
     appServerGatewayFetch: async (url, init) => {
       expect(url).toStartWith(`${ORIGIN}/_og/internal/app-server/`);
-      const run = JSON.parse(String(init.body)) as AppServerGatewayRunRequest;
+      const request = JSON.parse(String(init.body)) as AppServerGatewayRunRequest;
+      sent.push(request);
+      const key = `${request.context.appId}:${request.versionId}:${request.digest}`;
+      if (request.modules) heldCode.set(key, request.modules);
+      const modules = request.modules ?? heldCode.get(key);
+      if (!modules)
+        return Response.json(
+          { error: { code: APP_SERVER_CODE_REQUIRED_CODE, message: "Send the code" } },
+          { status: 409 },
+        );
+      const run = { ...request, modules };
       runs.push(run);
       const result = await isolate(run, (op, input) => host(run, op, input));
       return Response.json({
@@ -211,6 +233,7 @@ async function fixture() {
         ...result,
       } satisfies AppServerGatewayRunResult);
     },
+    appServerOutboundFetch: async (url, init) => await outbound(url, init),
     appServerToolInventory: async (_deps, grant) =>
       typeof inventory === "function" ? inventory(grant) : inventory,
     appServerToolCaller: async (input) => {
@@ -357,6 +380,9 @@ async function fixture() {
     request,
     publish,
     runs,
+    sent,
+    /** The gateway forgets every version's code (a new or evicted isolate). */
+    forgetCode: () => heldCode.clear(),
     toolCalls,
     host,
     versionId: () => currentVersionId,
@@ -365,6 +391,9 @@ async function fixture() {
     },
     setToolResult: (next: unknown) => {
       toolResult = next;
+    },
+    setOutbound: (next: typeof outbound) => {
+      outbound = next;
     },
     deps: deps as unknown as AppServerDeps,
     person,
@@ -1066,4 +1095,152 @@ test("stored shared-account data is shown only to members who may use its connec
   expect(ran.status, JSON.stringify(ran.json)).toBe(200);
   expect(read?.status).toBe(403);
   expect(read?.json.error.details?.reason).toBe("not_permitted");
+});
+
+test("a run sends the app's code only when the gateway doesn't hold it", async () => {
+  resetAppServerInlineCode();
+  const f = await fixture();
+  expect((await f.publish(PLAIN_CODE)).status).toBe(200);
+  const carried = () => f.sent.map((run) => run.modules !== undefined);
+  const run = async () => {
+    const ran = await f.request(f.member, "POST", `/${f.siteId}/server`, { path: "/" });
+    expect(ran.status, JSON.stringify(ran.json)).toBe(200);
+  };
+  // The gateway doesn't hold it yet: it runs nothing, asks for it, and gets it.
+  await run();
+  expect(carried()).toEqual([false, true]);
+  expect(f.runs).toHaveLength(1);
+  // Held now: the code stays home.
+  await run();
+  await run();
+  expect(carried()).toEqual([false, true, false, false]);
+  expect(f.runs).toHaveLength(3);
+  // A gateway that lost it (a new isolate) asks again.
+  f.forgetCode();
+  await run();
+  expect(carried()).toEqual([false, true, false, false, false, true]);
+  expect(f.runs).toHaveLength(4);
+  expect(Buffer.from(f.runs[3]!.modules!["index.js"]!, "base64").toString("utf8")).toBe(
+    PLAIN_CODE.files[0]!.content,
+  );
+});
+
+test("a gateway that predates leaving the code out gets it again, and with every run for a while", async () => {
+  resetAppServerInlineCode();
+  const f = await fixture();
+  expect((await f.publish(PLAIN_CODE)).status).toBe(200);
+  const sent: AppServerGatewayRunRequest[] = [];
+  const deps: AppServerDeps = {
+    ...f.deps,
+    // The previous gateway: code is required, so a run without it is invalid.
+    appServerGatewayFetch: async (_url, init) => {
+      const run = JSON.parse(String(init.body)) as AppServerGatewayRunRequest;
+      sent.push(run);
+      if (!run.modules)
+        return Response.json({ error: { code: "invalid_request" } }, { status: 400 });
+      return Response.json({
+        status: 200,
+        headers: [],
+        bodyBase64: "",
+        logs: "",
+        error: null,
+      } satisfies AppServerGatewayRunResult);
+    },
+  };
+  const input = {
+    scope: f.scope,
+    siteId: f.siteId,
+    viewer: null,
+    trigger: "request" as const,
+    request: { path: "/" },
+  };
+  expect((await runAppServer(deps, input)).status).toBe(200);
+  expect((await runAppServer(deps, input)).status).toBe(200);
+  expect(sent.map((run) => run.modules !== undefined)).toEqual([false, true, true]);
+  resetAppServerInlineCode();
+});
+
+test("server code runs are metered under the workspace's Site platform usage", async () => {
+  resetAppServerInlineCode();
+  const f = await fixture();
+  expect((await f.publish({ ...PLAIN_CODE, egress: ["api.example.com"] })).status).toBe(200);
+  f.setOutbound(async () => new Response("x".repeat(1_000)));
+  f.setIsolate(async (_run, host) => {
+    const fetched = await host("fetch", {
+      url: "https://api.example.com/data",
+      method: "POST",
+      headers: [],
+      bodyBase64: Buffer.from("y".repeat(200)).toString("base64"),
+    });
+    expect(fetched.status, JSON.stringify(fetched.json)).toBe(200);
+    return {};
+  });
+  const ran = await f.request(f.member, "POST", `/${f.siteId}/server`, { path: "/" });
+  expect(ran.status, JSON.stringify(ran.json)).toBe(200);
+  const runs = await f.request(f.owner, "GET", `/${f.siteId}/server/runs`);
+  const [run] = runs.json.runs;
+  const usage = await readSitePlatformUsage(db.db, f.scope);
+  expect(usage.serverHostCalls).toBe(1);
+  expect(usage.serverOutboundBytes).toBe(1_200);
+  expect(usage.serverRunMs).toBe(run.durationMs);
+  // A fetch that outlives its run is metered at once.
+  const late = await addAppServerRunOutboundBytes(db.db, f.scope, {
+    runId: run.id,
+    siteId: f.siteId,
+    bytes: 300,
+  });
+  expect(late?.serverOutboundBytes).toBe(1_500);
+  // Shown with the other meters.
+  const view = await f.app.request(`/v1/workspaces/${f.scope.workspaceId}/site-platform-usage`, {
+    headers: f.owner.headers,
+  });
+  expect(view.status).toBe(200);
+  const meters = ((await view.json()) as { meters: Array<{ meter: string; used: number }> }).meters;
+  expect(meters.find((meter) => meter.meter === "server_outbound_bytes")?.used).toBe(1_500);
+  expect(meters.find((meter) => meter.meter === "server_host_calls")?.used).toBe(1);
+});
+
+test("an unpaid organization runs server code only once it has a verified card", async () => {
+  resetAppServerInlineCode();
+  resetAppServerStandingCache();
+  const f = await fixture({ subscriptionPlansEnabled: true });
+  expect((await f.publish(PLAIN_CODE)).status).toBe(200);
+  const refused = await f.request(f.member, "POST", `/${f.siteId}/server`, { path: "/" });
+  expect(refused.status, JSON.stringify(refused.json)).toBe(402);
+  expect(refused.json.error.details.reason).toBe("standing_required");
+  // Refused before anything ran or counted.
+  expect(f.sent).toEqual([]);
+  expect((await f.request(f.owner, "GET", `/${f.siteId}/server/runs`)).json.runs).toEqual([]);
+  await recordCardVerification(db.db, {
+    accountId: f.scope.accountId,
+    subjectId: f.owner.subjectId,
+    provider: "stripe:test",
+    customerId: "cus_test",
+    paymentMethodId: "pm_test",
+    setupIntentId: `seti_${crypto.randomUUID()}`,
+    setupIntentCreatedAt: new Date(),
+    fingerprint: `fp_${crypto.randomUUID()}`,
+    brand: "visa",
+    last4: "4242",
+  });
+  resetAppServerStandingCache();
+  const ran = await f.request(f.member, "POST", `/${f.siteId}/server`, { path: "/" });
+  expect(ran.status, JSON.stringify(ran.json)).toBe(200);
+  resetAppServerStandingCache();
+});
+
+test("in credits mode a workspace past its server code allowance without credits is refused", async () => {
+  resetAppServerInlineCode();
+  const f = await fixture({
+    sitesPlatformBillingMode: "credits",
+    sitesPlatformAllowanceServerRunMs: 0,
+  });
+  expect((await f.publish(PLAIN_CODE)).status).toBe(200);
+  const refused = await f.request(f.member, "POST", `/${f.siteId}/server`, { path: "/" });
+  expect(refused.status, JSON.stringify(refused.json)).toBe(402);
+  expect(refused.json.error.details).toMatchObject({
+    reason: "app_usage_exhausted",
+    meter: "server_run_ms",
+  });
+  expect(f.sent).toEqual([]);
 });

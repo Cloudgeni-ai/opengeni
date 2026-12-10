@@ -1,4 +1,5 @@
 import {
+  APP_SERVER_CODE_REQUIRED_CODE,
   APP_SERVER_CONTEXT_HEADER,
   APP_SERVER_GATEWAY_BODY_MAX_BYTES,
   APP_SERVER_GATEWAY_RESULT_MAX_BYTES,
@@ -35,6 +36,12 @@ import { precheckSiteDbSignature, verifySiteDbSignature } from "./site-db";
  * - `LOADER.get("<siteId>:<versionId>:<digest>")` loads the code once per
  *   isolate and caches it; each app version is its own isolate, so one
  *   app's code never shares memory with another's.
+ * - The API leaves the code out of a run when this gateway may still hold
+ *   it. The gateway keeps the code of runs that carried it (bounded, least
+ *   recently used first out) and answers a run without code that it doesn't
+ *   hold with 409 `code_required`, running nothing; the API then sends the
+ *   run again with its code. A Worker Loader entry whose load failed stays
+ *   failed, so the gateway never asks the loader for code it doesn't have.
  * - The limits inside the isolate (calls, logs, response size) are
  *   advisory: the app's own code runs there. The API counts each call back
  *   on the live run, and the gateway and the API read the result bounded.
@@ -97,8 +104,13 @@ export type AppServerHostProps = { siteId: string; versionId: string };
 /** The self-hosted runner's run route (`src/runner.ts`). */
 export const APP_SERVER_RUNNER_RUN_PATH = "/run";
 
-/** Gateway -> runner: one run request the gateway already verified. */
-export type AppServerRunnerRequest = { siteId: string; run: AppServerGatewayRunRequest };
+/** A run request carrying its code. */
+export type AppServerCodeRunRequest = AppServerGatewayRunRequest & {
+  modules: Record<string, string>;
+};
+
+/** Gateway -> runner: one run request the gateway already verified, with its code. */
+export type AppServerRunnerRequest = { siteId: string; run: AppServerCodeRunRequest };
 
 export function isAppServerInternalPath(pathname: string): boolean {
   return (
@@ -277,7 +289,7 @@ export default {
 
 /** What the gateway loads for one version: the wrapper, the app's modules under `app/`, only `HOST`. */
 export function appServerWorkerCode(
-  run: Pick<AppServerGatewayRunRequest, "main" | "modules" | "limits">,
+  run: Pick<AppServerCodeRunRequest, "main" | "modules" | "limits">,
   host: unknown,
 ): WorkerLoaderCode {
   const modules: Record<string, string> = {
@@ -315,8 +327,7 @@ export function isAppServerRunRequest(
     DIGEST.test(run.digest) &&
     typeof run.main === "string" &&
     isAppServerModulePath(run.main) &&
-    !!run.modules &&
-    typeof run.modules === "object" &&
+    (run.modules === undefined || isModuleMap(run.modules)) &&
     !!run.context &&
     typeof run.context === "object" &&
     !!run.request &&
@@ -332,6 +343,87 @@ export function isAppServerRunRequest(
     run.context.appId === siteId &&
     run.context.versionId === run.versionId
   );
+}
+
+function isModuleMap(value: unknown): value is Record<string, string> {
+  return (
+    !!value &&
+    typeof value === "object" &&
+    !Array.isArray(value) &&
+    Object.values(value).every((source) => typeof source === "string")
+  );
+}
+
+/** A run request that carries its code. */
+export function hasAppServerCode(run: AppServerGatewayRunRequest): run is AppServerCodeRunRequest {
+  return run.modules !== undefined && isModuleMap(run.modules);
+}
+
+// --- the code of recent runs -------------------------------------------------------
+
+/** How much code (base64 characters) the gateway keeps for runs that leave it out. */
+export const APP_SERVER_CODE_CACHE_MAX_CHARS = 16 * 1024 * 1024;
+
+const codeCache = new Map<string, { modules: Record<string, string>; chars: number }>();
+let codeCacheChars = 0;
+
+/** What names a version's code: the app, the version and the API's digest of the code. */
+export function appServerCodeKey(siteId: string, run: AppServerGatewayRunRequest): string {
+  return `${siteId}:${run.versionId}:${run.digest}`;
+}
+
+/** Keep the code of a run that carried it (bounded; least recently used first out). */
+export function rememberAppServerCode(key: string, modules: Record<string, string>): void {
+  const chars = Object.entries(modules).reduce(
+    (total, [path, source]) => total + path.length + source.length,
+    0,
+  );
+  const previous = codeCache.get(key);
+  if (previous) {
+    codeCache.delete(key);
+    codeCacheChars -= previous.chars;
+  }
+  if (chars > APP_SERVER_CODE_CACHE_MAX_CHARS) return;
+  for (const [oldest, entry] of codeCache) {
+    if (codeCacheChars + chars <= APP_SERVER_CODE_CACHE_MAX_CHARS) break;
+    codeCache.delete(oldest);
+    codeCacheChars -= entry.chars;
+  }
+  codeCache.set(key, { modules, chars });
+  codeCacheChars += chars;
+}
+
+/** The kept code of a version, or null (and marks it recently used). */
+export function recalledAppServerCode(key: string): Record<string, string> | null {
+  const entry = codeCache.get(key);
+  if (!entry) return null;
+  codeCache.delete(key);
+  codeCache.set(key, entry);
+  return entry.modules;
+}
+
+/** Forget all kept code (tests). */
+export function resetAppServerCodeCache(): void {
+  codeCache.clear();
+  codeCacheChars = 0;
+}
+
+/**
+ * The run with its code: what it carried (kept for later runs), or what the
+ * gateway kept from an earlier run of the same version; null when it left
+ * the code out and the gateway doesn't hold it.
+ */
+export function withAppServerCode(
+  siteId: string,
+  run: AppServerGatewayRunRequest,
+): AppServerCodeRunRequest | null {
+  const key = appServerCodeKey(siteId, run);
+  if (hasAppServerCode(run)) {
+    rememberAppServerCode(key, run.modules);
+    return run;
+  }
+  const modules = recalledAppServerCode(key);
+  return modules ? { ...run, modules } : null;
 }
 
 function decodeBase64(value: string): Uint8Array<ArrayBuffer> {
@@ -353,7 +445,7 @@ export async function runAppServerCode(
   loader: WorkerLoaderLike,
   makeHost: (props: AppServerHostProps) => unknown,
   siteId: string,
-  runRequest: AppServerGatewayRunRequest,
+  runRequest: AppServerCodeRunRequest,
   /** What names the loaded code in the cache; the self-hosted runner passes its own. */
   codeDigest: string = runRequest.digest,
 ): Promise<AppServerGatewayRunResult> {
@@ -408,7 +500,7 @@ function failedResult(error: string): AppServerGatewayRunResult {
  * runs of the same version.
  */
 export async function appServerCodeDigest(
-  run: Pick<AppServerGatewayRunRequest, "main" | "modules" | "limits">,
+  run: Pick<AppServerCodeRunRequest, "main" | "modules" | "limits">,
 ): Promise<string> {
   const bytes = new TextEncoder().encode(
     JSON.stringify([run.main, run.limits.cpuMs, Object.entries(run.modules)]),
@@ -501,7 +593,7 @@ export type RunOnRunnerOptions = {
 export async function runOnRunner(
   runner: FetcherLike,
   siteId: string,
-  runRequest: AppServerGatewayRunRequest,
+  runRequest: AppServerCodeRunRequest,
   options: RunOnRunnerOptions = {},
 ): Promise<AppServerGatewayRunResult> {
   const answerMs = options.answerMs ?? RUNNER_ANSWER_MS;
@@ -666,12 +758,23 @@ export async function handleAppServerInternal(
   }
   if (!isAppServerRunRequest(run, siteId))
     return jsonError(400, { code: "invalid_request", message: "Invalid run request" }, security);
+  const complete = withAppServerCode(siteId, run);
+  if (!complete)
+    return jsonError(
+      409,
+      {
+        code: APP_SERVER_CODE_REQUIRED_CODE,
+        message: "This gateway doesn't hold the run's code; send it with the code",
+      },
+      security,
+    );
   const result =
     loader && makeHost
-      ? await runAppServerCode(loader, (props) => makeHost({ props }), siteId, run)
-      : await runOnRunner(runner!, siteId, run, {
+      ? await runAppServerCode(loader, (props) => makeHost({ props }), siteId, complete)
+      : await runOnRunner(runner!, siteId, complete, {
           token: env.APP_SERVER_RUNNER_TOKEN,
-          rawRun: new TextDecoder().decode(body),
+          // Forwarded as signed when it carried its code; otherwise with the kept code.
+          ...(complete === run ? { rawRun: new TextDecoder().decode(body) } : {}),
         });
   return new Response(JSON.stringify(result), {
     status: 200,

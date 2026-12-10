@@ -316,6 +316,26 @@ describe("app server code in the gateway", () => {
     expect(large.error).toContain("over 1024 bytes");
   });
 
+  test("runs a run without its code from the code it kept, and asks for code it doesn't hold", async () => {
+    const source = {
+      "index.js": "export default { async fetch() { return new Response('kept ' + 7); } };",
+    };
+    const withCode = runRequest(SITE_B, VERSION_B, source);
+    const { modules: _code, ...withoutCode } = withCode;
+    // Never seen: nothing runs, and the API is asked for the code.
+    const asked = await call(SITE_B, { ...withoutCode, requestId: crypto.randomUUID() });
+    expect(asked.status).toBe(409);
+    expect(((await asked.json()) as { error: { code: string } }).error.code).toBe("code_required");
+    // Sent once with the code, later runs of the same version leave it out.
+    expect(text(await run(withCode))).toBe("kept 7");
+    const again = await run({ ...withoutCode, requestId: crypto.randomUUID() } as never);
+    expect(again.error).toBeNull();
+    expect(text(again)).toBe("kept 7");
+    // Kept by app, version and digest: another digest of the same version is asked for.
+    const other = await call(SITE_B, { ...withoutCode, digest: "f".repeat(64) });
+    expect(other.status).toBe(409);
+  });
+
   test("refuses unsigned requests, mismatched apps and a gateway without the binding", async () => {
     const payload = runRequest(SITE_A, VERSION_A, { "index.js": "export default {}" });
     expect((await call(SITE_A, payload, { tamper: true })).status).toBe(401);

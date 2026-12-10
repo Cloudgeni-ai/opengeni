@@ -27,18 +27,20 @@ import { errorMessage } from "@opengeni/contracts/values";
 /**
  * Site platform usage: what published Sites cost the platform apart from
  * model spend (gateway requests, Site SQL rows read and written, Site SQL
- * plus Site Data storage). Every mode meters it per workspace and month.
+ * plus Site Data storage, and app server code's run time, calls back to
+ * Opengeni and fetch bytes). Every mode meters it per workspace and month.
  *
  * - usage_only (default): recorded only.
  * - shadow: what credits mode would charge is recorded (shadow_micros).
  * - credits: usage above the workspace's monthly allowance is charged from
  *   organization credits; a workspace past an allowance with no credits (or
- *   with overage off) is refused further Site SQL and Site Data use (402).
+ *   with overage off) is refused further Site SQL and Site Data use, and
+ *   past a server code allowance further server code runs (402).
  *
  * Separately, one Opengeni-wide monthly limit brakes every workspace: when
  * the estimated cost of all metered usage this month reaches
  * OPENGENI_SITES_PLATFORM_MONTHLY_LIMIT_USD the brake engages and refuses
- * new Site SQL writes, new publishes and guest agent turns (503,
+ * new Site SQL writes, new publishes, guest agent turns and server code runs (503,
  * details.code site_platform_brake_engaged). Published pages keep serving.
  */
 
@@ -50,10 +52,16 @@ export type SitePlatformSettings = Pick<
   | "sitesPlatformAllowanceSqlRowsRead"
   | "sitesPlatformAllowanceSqlRowsWritten"
   | "sitesPlatformAllowanceStorageBytes"
+  | "sitesPlatformAllowanceServerRunMs"
+  | "sitesPlatformAllowanceServerHostCalls"
+  | "sitesPlatformAllowanceServerOutboundBytes"
   | "sitesPlatformPriceMicrosPerMillionRequests"
   | "sitesPlatformPriceMicrosPerMillionSqlRowsRead"
   | "sitesPlatformPriceMicrosPerMillionSqlRowsWritten"
   | "sitesPlatformPriceMicrosPerGbMonth"
+  | "sitesPlatformPriceMicrosPerMillionServerRunMs"
+  | "sitesPlatformPriceMicrosPerMillionServerHostCalls"
+  | "sitesPlatformPriceMicrosPerGbServerOutbound"
   | "sitesPlatformMonthlyLimitUsd"
   | "sitesPlatformAlertPercent"
 >;
@@ -96,6 +104,24 @@ export function sitePlatformMeterRules(settings: SitePlatformSettings): MeterRul
       priceMicros: settings.sitesPlatformPriceMicrosPerGbMonth,
       priceUnit: SITE_PLATFORM_GB,
     },
+    {
+      meter: "server_run_ms",
+      allowance: settings.sitesPlatformAllowanceServerRunMs,
+      priceMicros: settings.sitesPlatformPriceMicrosPerMillionServerRunMs,
+      priceUnit: 1_000_000,
+    },
+    {
+      meter: "server_host_calls",
+      allowance: settings.sitesPlatformAllowanceServerHostCalls,
+      priceMicros: settings.sitesPlatformPriceMicrosPerMillionServerHostCalls,
+      priceUnit: 1_000_000,
+    },
+    {
+      meter: "server_outbound_bytes",
+      allowance: settings.sitesPlatformAllowanceServerOutboundBytes,
+      priceMicros: settings.sitesPlatformPriceMicrosPerGbServerOutbound,
+      priceUnit: SITE_PLATFORM_GB,
+    },
   ];
 }
 
@@ -107,6 +133,9 @@ type UsageAmounts = {
   sqlRowsWritten: number;
   storageBytes: number;
   storagePeakBytes?: number;
+  serverRunMs: number;
+  serverHostCalls: number;
+  serverOutboundBytes: number;
 };
 
 function amounts(usage: UsageAmounts): MeterAmounts {
@@ -118,6 +147,9 @@ function amounts(usage: UsageAmounts): MeterAmounts {
       used: usage.storageBytes,
       peak: Math.max(usage.storageBytes, usage.storagePeakBytes ?? 0),
     },
+    server_run_ms: { used: usage.serverRunMs, peak: usage.serverRunMs },
+    server_host_calls: { used: usage.serverHostCalls, peak: usage.serverHostCalls },
+    server_outbound_bytes: { used: usage.serverOutboundBytes, peak: usage.serverOutboundBytes },
   };
 }
 
@@ -338,7 +370,7 @@ async function cachedBrake(deps: SitePlatformDeps): Promise<SitePlatformBrakeRec
   return brake;
 }
 
-export type SitePlatformBrakedAction = "sql_write" | "publish" | "guest_agent";
+export type SitePlatformBrakedAction = "sql_write" | "publish" | "guest_agent" | "app_server";
 
 const BRAKE_MESSAGES: Record<SitePlatformBrakedAction, string> = {
   sql_write:
@@ -346,6 +378,7 @@ const BRAKE_MESSAGES: Record<SitePlatformBrakedAction, string> = {
   publish: "Publishing is paused for the rest of the month. Published pages keep working.",
   guest_agent:
     "App assistants for visitors are paused for the rest of the month. Published pages keep working.",
+  app_server: "App server code is paused for the rest of the month. Published pages keep working.",
 };
 
 /** The 503 a braked action gets. */
@@ -441,6 +474,9 @@ export async function evaluateSitePlatformLimit(
     sqlRowsRead: totals.sqlRowsRead,
     sqlRowsWritten: totals.sqlRowsWritten,
     storageBytes: totals.storageBytes,
+    serverRunMs: totals.serverRunMs,
+    serverHostCalls: totals.serverHostCalls,
+    serverOutboundBytes: totals.serverOutboundBytes,
   };
   if (result.alerted)
     console.warn(JSON.stringify({ event: "site_platform_limit_alert", ...detail }));
