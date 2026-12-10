@@ -75,6 +75,7 @@ import {
 } from "../components/rail/channel-create-dialog";
 import { ConsoleComposer, useDraftAttachments } from "../components/Composer";
 import {
+  newChatAgentAudience,
   newChatPasteUploadsGate,
   newChatSavedDraftStatus,
   type NewChatSavedDraftStatus,
@@ -478,16 +479,6 @@ function SessionsIndexRouteContent({
   // or once the person picks it. A reconnect that keeps edits made while
   // offline takes the saved draft only as a base for saving, not its audience.
   const [audienceSettled, setAudienceSettled] = useState(false);
-  const pasteUploadsReady = newChatPasteUploadsGate(tenancyCapabilities, savedDraftStatus);
-  const attachments = useDraftAttachments(
-    workspaceId,
-    draft.visibility === "private" ? "personal" : "workspace",
-    pasteUploadsReady,
-  );
-  // A long paste becomes a file only once who can see the new chat is
-  // settled, so an Only me chat's paste is never stored for the whole
-  // workspace. Until then it stays text in the box.
-  const composerAttachments = usePasteChips(attachments, pasteUploadsReady === true);
   // Whether the person picked who can see this new chat. Until they do, it
   // starts with the organization's default.
   const visibilityChosenRef = useRef(false);
@@ -849,6 +840,28 @@ function SessionsIndexRouteContent({
     setVisibility: setDraftVisibility,
     keepOnlyMe: selectedProjectOnlyMe,
   });
+  // An Only me agent makes the chat Only me once it has loaded, so pastes
+  // wait for the chosen agent too.
+  const pasteUploadsReady = newChatPasteUploadsGate(
+    tenancyCapabilities,
+    savedDraftStatus,
+    newChatAgentAudience({
+      agentChosen: Boolean(launchAgentId),
+      loading: composerAgent.loading,
+      failed: composerAgent.blocker !== null,
+      onlyMe: composerAgent.onlyMe,
+      visibility: draft.visibility,
+    }),
+  );
+  const attachments = useDraftAttachments(
+    workspaceId,
+    draft.visibility === "private" ? "personal" : "workspace",
+    pasteUploadsReady,
+  );
+  // A long paste becomes a file only once who can see the new chat is
+  // settled, so an Only me chat's paste is never stored for the whole
+  // workspace. Until then it stays text in the box.
+  const composerAttachments = usePasteChips(attachments, pasteUploadsReady === true);
   const newSessionAgent = composerAgent.agent
     ? { id: composerAgent.agent.id, avatar: agentAvatar(composerAgent.agent) }
     : undefined;

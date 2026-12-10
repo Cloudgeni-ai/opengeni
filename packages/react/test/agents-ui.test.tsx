@@ -48,7 +48,7 @@ mock.module("../src/ui/dropdown-menu", () => {
   };
 });
 
-const { act, useState } = await import("react");
+const { act, useEffect, useState } = await import("react");
 const { createRoot } = await import("react-dom/client");
 const kit = await import("./agents-test-kit");
 const { AgentsPage, BOT_TEMPLATES_MOVED, SLACK_AGENTS_MOVED, duplicateNamesText } =
@@ -1073,6 +1073,133 @@ test("going back to Opengeni keeps the chat Only me while an Only me project nee
   await step(() => api.setKeepOnlyMe(true));
   await step(() => api.setAgentId(undefined));
   expect(api.visibility).toBe("private");
+});
+
+test("New Chat: a long paste waits for a chosen Only me agent to load, then uploads Only me", async () => {
+  const { useFileAttachments, usePasteChips, newChatAgentAudience, newChatPasteUploadsGate } =
+    await import("../src/hooks/use-file-attachments");
+  const mine = makeAgent({ name: "Notes", visibility: "private" });
+  const client = fakeAgentsClient([mine], { holdGetAgent: true }) as ReturnType<
+    typeof fakeAgentsClient
+  > & { uploadFile?: unknown };
+  const scopes: unknown[] = [];
+  client.uploadFile = async (_workspace: string, input: { scope?: string; filename: string }) => {
+    scopes.push(input.scope);
+    // The earlier visit's upload never finishes.
+    if (scopes.length === 1) return new Promise(() => {});
+    return {
+      id: crypto.randomUUID(),
+      workspaceId: WORKSPACE_ID,
+      status: "ready",
+      filename: input.filename,
+      safeFilename: input.filename,
+      contentType: "text/plain",
+      sizeBytes: 3,
+      sha256: null,
+      bucket: "b",
+      objectKey: "k",
+      createdAt: "2026-12-10T00:00:00.000Z",
+      updatedAt: "2026-12-10T00:00:00.000Z",
+    };
+  };
+  const api: {
+    ready?: boolean | "unavailable";
+    pasteAsFile?: boolean | undefined;
+    pasteKept?: () => Promise<void>;
+    statuses?: string[];
+  } = {};
+  // As New Chat wires it: a shared workspace default, its saved draft already
+  // shown, and an agent chosen from the launch link.
+  function NewChatHarness() {
+    const [visibility, setVisibility] = useState<Visibility>("workspace");
+    const agent = useComposerAgent({
+      workspaceId: WORKSPACE_ID,
+      agentId: mine.id,
+      canCreatePrivateChat: true,
+      visibility,
+      setVisibility,
+    });
+    const ready = newChatPasteUploadsGate(
+      { reason: "available" },
+      "read",
+      newChatAgentAudience({
+        agentChosen: true,
+        loading: agent.loading,
+        failed: agent.blocker !== null,
+        onlyMe: agent.onlyMe,
+        visibility,
+      }),
+    );
+    const files = useFileAttachments({
+      client: client as never,
+      workspaceId: WORKSPACE_ID,
+      draftKey: "new-chat",
+      scope: visibility === "private" ? "personal" : "workspace",
+      pasteUploadsReady: ready,
+    });
+    const composerFiles = usePasteChips(files, ready === true);
+    Object.assign(api, {
+      ready,
+      pasteAsFile: composerFiles.pasteAsFile,
+      statuses: files.attachments.map((attachment) => attachment.status),
+    });
+    return null;
+  }
+  function ParkPaste() {
+    const files = useFileAttachments({
+      client: client as never,
+      workspaceId: WORKSPACE_ID,
+      draftKey: "new-chat",
+    });
+    const { addFiles } = files;
+    useEffect(() => {
+      addFiles([new File(["abc"], "Pasted text.txt", { type: "text/plain" })], {
+        pastedText: { lines: 40 },
+      });
+    }, [addFiles]);
+    return null;
+  }
+  // A paste left uploading on an earlier visit to New Chat comes back with it.
+  await render(
+    <AgentsTestHost context={appContext(client)}>
+      <ParkPaste />
+    </AgentsTestHost>,
+  );
+  expect(scopes).toHaveLength(1);
+  await unmountCurrent();
+  await render(
+    <AgentsTestHost context={appContext(client)}>
+      <NewChatHarness />
+    </AgentsTestHost>,
+  );
+  await flush();
+  // The agent is loading: new long pastes stay text, the kept one waits, and
+  // nothing uploads.
+  expect(api.ready).toBe(false);
+  expect(api.pasteAsFile).toBe(false);
+  expect(api.statuses).toEqual(["uploading"]);
+  expect(scopes).toHaveLength(1);
+  // It loads as Only me: the chat turns Only me and the paste uploads that way.
+  await step(() => client.releaseGetAgent());
+  expect(api.ready).toBe(true);
+  expect(api.pasteAsFile).toBeUndefined();
+  expect(scopes.slice(1)).toEqual(["personal"]);
+  expect(api.statuses).toEqual(["ready"]);
+});
+
+test("New Chat's paste gate follows the chosen agent", async () => {
+  const { newChatAgentAudience } = await import("../src/hooks/use-file-attachments");
+  const agent = { agentChosen: true, loading: false, failed: false, onlyMe: false };
+  expect(newChatAgentAudience({ ...agent, agentChosen: false, visibility: "workspace" })).toBe(
+    "settled",
+  );
+  expect(newChatAgentAudience({ ...agent, loading: true, visibility: "workspace" })).toBe(
+    "waiting",
+  );
+  expect(newChatAgentAudience({ ...agent, failed: true, visibility: "workspace" })).toBe("failed");
+  expect(newChatAgentAudience({ ...agent, onlyMe: true, visibility: "workspace" })).toBe("waiting");
+  expect(newChatAgentAudience({ ...agent, onlyMe: true, visibility: "private" })).toBe("settled");
+  expect(newChatAgentAudience({ ...agent, visibility: "workspace" })).toBe("settled");
 });
 
 test("where Only me chats aren't available, an Only me agent says so and never starts a chat", async () => {

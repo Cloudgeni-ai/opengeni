@@ -240,18 +240,39 @@ export function newChatSavedDraftStatus(
 }
 
 /**
+ * Whether the agent chosen for a new chat leaves its audience settled. An
+ * Only me agent makes the chat Only me once it has loaded, so until then, and
+ * until the form shows Only me, a paste waits. If the agent can't be used,
+ * a waiting paste goes back to text.
+ */
+export function newChatAgentAudience(agent: {
+  agentChosen: boolean;
+  loading: boolean;
+  failed: boolean;
+  onlyMe: boolean;
+  visibility: "private" | "workspace";
+}): "settled" | "waiting" | "failed" {
+  if (!agent.agentChosen) return "settled";
+  if (agent.loading) return "waiting";
+  if (agent.failed) return "failed";
+  return agent.onlyMe && agent.visibility !== "private" ? "waiting" : "settled";
+}
+
+/**
  * New Chat's `pasteUploadsReady`. Who can see a new chat is settled once the
  * workspace's default (Only me or shared) has loaded and the saved draft,
- * which can change it, has been read. If either read failed, a paste waiting
- * to upload goes back to text instead of uploading to a guessed audience.
+ * which can change it, has been read, and once a chosen agent has loaded and
+ * applied its audience. If any of these failed, a paste waiting to upload
+ * goes back to text instead of uploading to a guessed audience.
  */
 export function newChatPasteUploadsGate(
   capabilities: { reason: string } | null,
   savedDraft: NewChatSavedDraftStatus,
+  agent: "settled" | "waiting" | "failed" = "settled",
 ): boolean | "unavailable" {
   return pasteUploadsGate(
-    newChatUploadScopeKnown(capabilities) && savedDraft === "read",
-    capabilities?.reason === "unavailable" || savedDraft === "failed",
+    newChatUploadScopeKnown(capabilities) && savedDraft === "read" && agent === "settled",
+    capabilities?.reason === "unavailable" || savedDraft === "failed" || agent === "failed",
   );
 }
 

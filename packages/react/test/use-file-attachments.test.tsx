@@ -26,6 +26,7 @@ import { useDraftAttachments } from "../src/app/components/Composer";
 import { newChatVisibilityFromDraft } from "../src/app/lib/session-create";
 import { OpenGeniProvider } from "../src";
 import {
+  newChatAgentAudience,
   newChatPasteUploadsGate,
   newChatSavedDraftStatus,
   newChatUploadScopeKnown,
