@@ -85,7 +85,8 @@ const AUTOMATIC_SESSION_TITLE_FANOUT_RUNTIME_ROUTINES = [
  * and the idle pumps' read of when their work next comes due (1714), and
  * the control worker's content-free count of automations by trigger kind
  * and status (1746), and one keyset page of an organization's shared
- * workspaces (1917).
+ * workspaces (1917), and the control worker's fold and backfill of Spend's
+ * charge rollups, which returns a count (1972).
  * Each is
  * owned by its tables' owner, never PUBLIC, with a pinned search_path. Runtime
  * EXECUTE is required, except while a routine is in
@@ -141,6 +142,7 @@ export const RUNTIME_DEFINER_ROUTINES = [
   "queue_earliest_due_v1(text)",
   "summarize_automation_inventory_v1()",
   "list_organization_workspace_page_v1(uuid, timestamp with time zone, uuid, uuid[], integer)",
+  "maintain_insights_usage_charge_rollups_v1(integer, boolean)",
   "organization_large_compute_boxes_v1(uuid, uuid)",
 ] as const;
 
@@ -201,7 +203,11 @@ export const RUNTIME_DEFINER_ROUTINES = [
  * 1715 granted both.
  * 1746 withholds the automation inventory summary; until it is granted, the
  * control worker does not export the opengeni_automations gauge.
- * 1972 withholds the organization-wide large compute box count; until it is
+ * 1972 withholds the charge rollups' fold and backfill; until it is granted,
+ * the charge queues only grow, no scope becomes ready and Spend reads the
+ * debits as before. Since 1977 the same routine also folds the day rollups,
+ * so their two queues (call deltas and chat attribute changes) grow too.
+ * 1979 withholds the organization-wide large compute box count; until it is
  * granted, large-size admission counts workspace by workspace.
  */
 export const DEFERRED_RUNTIME_PRIVATE_ROUTINES = [
@@ -217,6 +223,7 @@ export const DEFERRED_RUNTIME_PRIVATE_ROUTINES = [
   "list_shared_slack_event_sources_v2(uuid, uuid, uuid, text)",
   "summarize_automation_inventory_v1()",
   "list_organization_workspace_page_v1(uuid, timestamp with time zone, uuid, uuid[], integer)",
+  "maintain_insights_usage_charge_rollups_v1(integer, boolean)",
   "organization_large_compute_boxes_v1(uuid, uuid)",
 ] as const satisfies readonly (typeof RUNTIME_DEFINER_ROUTINES)[number][];
 
@@ -370,6 +377,22 @@ const RUNTIME_DEFINER_ROUTINE_TABLES: Readonly<
   ],
   "nango_live_connection_owners_v1(text, text, text, integer)": ["connections"],
   "summarize_automation_inventory_v1()": ["scheduled_tasks", "scheduled_task_event_settings"],
+  // It also reads credit_ledger_entries, model_call_facts, sessions and
+  // insights_usage_hourly_rollups; its own private tables, created with it in
+  // 1972 and 1977, pin its owner.
+  "maintain_insights_usage_charge_rollups_v1(integer, boolean)": [
+    "opengeni_private.insights_usage_charge_pending",
+    "opengeni_private.insights_usage_charge_call_changes",
+    "opengeni_private.insights_usage_charge_rollups",
+    "opengeni_private.insights_usage_charge_rollup_scopes",
+    "opengeni_private.insights_usage_charge_fold_cursor",
+    "opengeni_private.insights_usage_call_deltas",
+    "opengeni_private.insights_usage_attr_changes",
+    "opengeni_private.insights_usage_day_rollups",
+    "opengeni_private.insights_usage_day_rollup_scopes",
+    "opengeni_private.insights_usage_dims",
+    "opengeni_private.insights_usage_chat_dims",
+  ],
   "list_organization_workspace_page_v1(uuid, timestamp with time zone, uuid, uuid[], integer)": [
     "workspaces",
     "organization_memberships",

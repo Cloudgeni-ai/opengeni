@@ -1656,6 +1656,7 @@ export * from "./insights";
 export * from "./insights-model-bundle";
 export * from "./insights-usage-bundle";
 export * from "./insights-unified";
+export * from "./insights-usage-charge-rollups";
 export * from "./automation-run-metrics";
 export * from "./sandbox-viewer-only-drain";
 export * from "./sandbox-fleet-limits";
@@ -54281,7 +54282,7 @@ const ORGANIZATION_LARGE_COMPUTE_BOXES_ROUTINE =
  * (by the size the spawner recorded once it established the box, before then
  * by the size the admission granted), except a sleeping box no turn holds
  * (migration 1574), so sleeping boxes don't hold the organization's large
- * slots. Through the organization-wide definer (migration 1972) once it is
+ * slots. Through the organization-wide definer (migration 1979) once it is
  * granted; until then each workspace is read in its own RLS context, nested
  * in the caller's transaction (each restores the caller's scope). */
 async function countOrganizationLargeComputeBoxes(
@@ -54294,7 +54295,7 @@ async function countOrganizationLargeComputeBoxes(
     sql`select has_function_privilege(to_regprocedure(${ORGANIZATION_LARGE_COMPUTE_BOXES_ROUTINE})::oid, 'EXECUTE')
       as granted`,
   );
-  // Migration 1972 creates the definer withheld; a later migration grants it.
+  // Migration 1979 creates the definer withheld; a later migration grants it.
   if (grant?.granted === true) {
     const [row] = await rawRows<{ boxes: string | number | null }>(
       tx,
