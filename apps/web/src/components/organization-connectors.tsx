@@ -1727,7 +1727,16 @@ function ApiSourceFields({
         <span className="text-sm leading-5 font-medium text-fg">API</span>
         <RowList label="Checked API" flush>
           <ListRow
-            leading={<LogoTile name={checked.name} src={null} />}
+            leading={
+              <LogoTile
+                name={checked.name}
+                // Not in the catalog yet: the site icon of the API's own address.
+                src={capabilityLogoSource(
+                  { id: checked.capabilityId, logoAssetPath: null, endpointUrl: checked.baseUrl },
+                  () => null,
+                )}
+              />
+            }
             title={checked.name}
             description={apiPreviewSummary(checked)}
             control={<RowButton onClick={onChange}>Change</RowButton>}

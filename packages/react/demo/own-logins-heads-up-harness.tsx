@@ -5,20 +5,23 @@
 //   ?theme=light|dark   ?logins=one|many|lots   ?fail=1 (every switch fails)
 //   ?desktop=macos  the desktop app's document mode (the page under its window bar)
 //   many: Gmail connected twice for the same account (the duplicate case),
-//         plus Slack and Atlassian.
+//         plus Google Calendar, Google Drive, Slack and a workspace's own
+//         MCP server (Opengeni Production), as a real catalog lists them.
 //   lots: twelve accounts, some with long names.
-import type { ConnectionMetadata } from "@opengeni/sdk";
+import type { CapabilityCatalogItem, ConnectionMetadata } from "@opengeni/sdk";
 import { ChatComposer, type ComposerState } from "@opengeni/react";
 import { useMemo, useState } from "react";
 import { createRoot } from "react-dom/client";
 import {
   OwnLoginsSharedHeadsUp,
+  ownLoginLogoResolver,
   ownLoginsInUse,
   type OwnLoginInUse,
 } from "@opengeni/react/app/components/capabilities/own-logins-shared-heads-up";
-// Reviewed marks the web app ships; other connectors show their monogram.
-import gmailLogo from "@/../public/capability-logos/gmail.ico?url";
-import githubLogo from "@/../public/capability-logos/github.svg?url";
+import { connectionLogos } from "@opengeni/react/app/lib/connection-logos";
+import { configureContentHosting } from "@opengeni/react/app/lib/content-hosting";
+// A logo the catalog stores as an asset (Slack's), as the API would serve it.
+import slackLogo from "@/assets/integration-logos/slack.png";
 import type { ConnectedAccountGroup } from "@opengeni/react/app/components/capabilities/session-connection-accounts";
 import "@/styles.css";
 
@@ -31,9 +34,84 @@ document.documentElement.classList.toggle("dark", dark);
 document.documentElement.style.colorScheme = dark ? "dark" : "light";
 // The desktop app marks the document the same way (lib/desktop.tsx).
 if (params.get("desktop") === "macos") document.documentElement.dataset.desktop = "macos";
+// The web app loads remote images through its image proxy; this page has
+// none, so it loads the site icons it shows directly.
+configureContentHosting({
+  imageProxy: { url: "/image-proxy", directOrigins: ["https://opengeni.ai"] },
+});
 
 const SUBJECT = "user:preview";
-const LOGOS: Record<string, string> = { "gmail.com": gmailLogo, "github.com": githubLogo };
+
+/** Catalog rows shaped like the real ones: Google's reviewed MCP servers carry
+ * no stored logo asset, Slack does, and a server the workspace added itself
+ * has only its address. */
+function catalogItem(
+  serverId: string,
+  name: string,
+  fields: Partial<CapabilityCatalogItem>,
+): CapabilityCatalogItem {
+  return {
+    id: `mcp:${serverId}`,
+    kind: "mcp",
+    source: "registry",
+    name,
+    description: null,
+    category: "integrations",
+    tags: [],
+    homepageUrl: null,
+    endpointUrl: null,
+    installUrl: null,
+    authModel: null,
+    providerDomain: null,
+    surfaceType: null,
+    transport: null,
+    mcpUrl: null,
+    authKind: "oauth2",
+    credentialFacts: [],
+    tier: null,
+    provenance: null,
+    logoAssetPath: null,
+    importBatchId: null,
+    stale: false,
+    staleAt: null,
+    tools: [],
+    runtime: { available: true, mcpServerId: serverId },
+    lifecycle: { status: "ready", readiness: "ready", detail: null, managedBy: "workspace" },
+    actions: [],
+    enabled: true,
+    enabledReason: null,
+    connectionRef: null,
+    metadata: {},
+    ...fields,
+  } as CapabilityCatalogItem;
+}
+
+const google = (service: string, name: string, hash: string) =>
+  catalogItem(service, name, {
+    id: `mcp:integrations-sh:${service}mcp-googleapis-com-${hash}`,
+    mcpUrl: `https://${service}mcp.googleapis.com/mcp/v1`,
+    providerDomain: `${service}mcp.googleapis.com`,
+  });
+const CATALOG: CapabilityCatalogItem[] = [
+  google("gmail", "Gmail", "0396599e6a98"),
+  google("calendar", "Google Calendar", "5c1f0e2a7b44"),
+  google("drive", "Google Drive", "a9e3d71c0f52"),
+  catalogItem("slack", "Slack", {
+    mcpUrl: "https://mcp.slack.com/mcp",
+    providerDomain: "slack.com",
+    logoAssetPath: "catalog-assets/slack.png",
+  }),
+  catalogItem("opengeni-production-1duih3f", "Opengeni Production", {
+    source: "manual",
+    category: "custom",
+    endpointUrl: "https://app.opengeni.ai/v1/mcp",
+  }),
+];
+const ASSETS: Record<string, string> = { "catalog-assets/slack.png": slackLogo };
+const assetUrl = (path: string | null) => (path ? (ASSETS[path] ?? null) : null);
+
+// As the chat page resolves them.
+const logoFor = ownLoginLogoResolver(connectionLogos(CATALOG, assetUrl));
 
 function connection(
   provider: string,
@@ -65,7 +143,7 @@ function connection(
   };
 }
 
-const gmail = { email: "bendik@cloudgeni.ai" };
+const account = { email: "bendik@cloudgeni.ai" };
 const lots: ConnectedAccountGroup[] = [
   ["Gmail", ["bendik@cloudgeni.ai", "bendik.sample.with.a.long.address@example.com"]],
   ["Google Drive", ["bendik@cloudgeni.ai"]],
@@ -98,13 +176,37 @@ const initialGroups: ConnectedAccountGroup[] =
   loginsParam === "lots"
     ? lots
     : loginsParam === "one"
-      ? [{ serverId: "gmail", name: "Gmail", accounts: [connection("gmail.com", gmail, "g1")] }]
+      ? [
+          {
+            serverId: "gmail",
+            name: "Gmail",
+            accounts: [connection("gmailmcp.googleapis.com", account, "g1")],
+          },
+        ]
       : [
           {
             serverId: "gmail",
             name: "Gmail",
             // Connected twice: two connections for one Google account.
-            accounts: [connection("gmail.com", gmail, "g1"), connection("gmail.com", gmail, "g2")],
+            accounts: [
+              connection("gmailmcp.googleapis.com", account, "g1"),
+              connection("gmailmcp.googleapis.com", account, "g2"),
+            ],
+          },
+          {
+            serverId: "opengeni-production-1duih3f",
+            name: "Opengeni Production",
+            accounts: [connection("app.opengeni.ai", account, "o1")],
+          },
+          {
+            serverId: "calendar",
+            name: "Google Calendar",
+            accounts: [connection("calendarmcp.googleapis.com", account, "c1")],
+          },
+          {
+            serverId: "drive",
+            name: "Google Drive",
+            accounts: [connection("drivemcp.googleapis.com", account, "d1")],
           },
           {
             serverId: "slack",
@@ -115,13 +217,6 @@ const initialGroups: ConnectedAccountGroup[] =
                 { slackUserName: "bendik", slackTeamName: "Cloudgeni" },
                 "s1",
               ),
-            ],
-          },
-          {
-            serverId: "atlassian",
-            name: "Atlassian (v1)",
-            accounts: [
-              connection("atlassian.com", { atlassianEmail: "bendik@cloudgeni.ai" }, "a1"),
             ],
           },
         ];
@@ -195,7 +290,7 @@ function Preview() {
               <OwnLoginsSharedHeadsUp
                 logins={logins}
                 className="px-3.5 pt-2.5 md:px-4"
-                logoFor={(login) => LOGOS[login.accounts[0]!.providerDomain] ?? null}
+                logoFor={logoFor}
                 onChange={change}
               />
             }

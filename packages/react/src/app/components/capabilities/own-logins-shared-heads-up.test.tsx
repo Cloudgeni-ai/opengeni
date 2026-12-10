@@ -10,8 +10,13 @@ afterAll(() => GlobalRegistrator.unregister());
 const { act } = await import("react");
 const { createRoot } = await import("react-dom/client");
 const { OwnLoginsSharedHeadsUp, ownLoginsInUse } = await import("./own-logins-shared-heads-up");
+const { ownLoginLogoResolver } = await import("./own-logins-shared-heads-up");
+const { connectionLogos } = await import("../../lib/connection-logos");
+const { bundledServiceLogoForDomain } = await import("../../../connection-service-presentation");
+const { configureContentHosting } = await import("../../../lib/content-hosting");
 const { stopOwnLoginsHere, turnOnOwnLoginsHere } = await import("./own-login-turned-on");
 type OwnLoginInUse = import("./own-logins-shared-heads-up").OwnLoginInUse;
+type CapabilityCatalogItem = import("../../types").CapabilityCatalogItem;
 
 function login(overrides: Partial<ConnectionMetadata> = {}): ConnectionMetadata {
   return {
@@ -586,4 +591,83 @@ test("turning an account off or on here covers each of its connections once", as
       workspaceSharedAcknowledged: true,
     },
   ]);
+});
+
+test("each login shows its connector's real logo, as the Connectors picker does", async () => {
+  // The catalog as staging lists these: Google's reviewed servers have no
+  // stored logo file (their mark ships with the app), Slack has one, and the
+  // workspace's own server has only its address.
+  const entry = (serverId: string, fields: Partial<CapabilityCatalogItem>) =>
+    ({
+      id: `mcp:${serverId}`,
+      kind: "mcp",
+      source: "registry",
+      name: serverId,
+      runtime: { available: true, mcpServerId: serverId },
+      connectionRef: null,
+      providerDomain: null,
+      mcpUrl: null,
+      endpointUrl: null,
+      logoAssetPath: null,
+      metadata: {},
+      ...fields,
+    }) as CapabilityCatalogItem;
+  const google = (service: string) =>
+    entry(service, {
+      id: `mcp:integrations-sh:${service}mcp-googleapis-com-0396599e6a98`,
+      mcpUrl: `https://${service}mcp.googleapis.com/mcp/v1`,
+      providerDomain: `${service}mcp.googleapis.com`,
+    });
+  const catalog = [
+    google("gmail"),
+    google("calendar"),
+    google("drive"),
+    entry("slack", { providerDomain: "slack.com", logoAssetPath: "catalog-assets/slack.png" }),
+    entry("opengeni-production", {
+      source: "manual",
+      endpointUrl: "https://app.opengeni.ai/v1/mcp",
+    }),
+  ];
+  const on = (serverId: string, label: string, providerDomain: string): OwnLoginInUse => ({
+    ...used([login({ providerDomain })], label),
+    serverId,
+  });
+  configureContentHosting({ imageProxy: { url: "/v1/image-proxy", directOrigins: [] } });
+  const view = await mount();
+  const resolve = ownLoginLogoResolver(
+    connectionLogos(catalog, (path) => (path ? `/v1/${path}` : null)),
+  );
+  // What each row is given to show (this test DOM loads no images).
+  const shown = new Map<string, string | null>();
+  try {
+    await view.render(
+      <OwnLoginsSharedHeadsUp
+        logins={[
+          on("gmail", "Gmail", "gmailmcp.googleapis.com"),
+          on("opengeni-production", "Opengeni Production", "app.opengeni.ai"),
+          on("calendar", "Google Calendar", "calendarmcp.googleapis.com"),
+          on("drive", "Google Drive", "drivemcp.googleapis.com"),
+          on("slack", "Slack", "slack.com"),
+        ]}
+        logoFor={(row) => {
+          const src = resolve(row);
+          shown.set(row.label, src);
+          return src;
+        }}
+        onChange={async () => {}}
+      />,
+    );
+    const menu = await openMenu(view.container);
+    expect(switches(menu).map((row) => [row.title, shown.get(row.title)])).toEqual([
+      ["Gmail", bundledServiceLogoForDomain("gmailmcp.googleapis.com")],
+      ["Opengeni Production", "https://opengeni.ai/favicon.ico"],
+      ["Google Calendar", bundledServiceLogoForDomain("calendarmcp.googleapis.com")],
+      ["Google Drive", bundledServiceLogoForDomain("drivemcp.googleapis.com")],
+      ["Slack", "/v1/catalog-assets/slack.png"],
+    ]);
+    for (const src of shown.values()) expect(src).toBeTruthy();
+  } finally {
+    configureContentHosting({});
+    await view.unmount();
+  }
 });

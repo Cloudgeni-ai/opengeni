@@ -35,31 +35,43 @@ function urlHost(url: string | null | undefined): string | null {
 }
 
 /**
- * Every domain each catalog entry is known by, mapped to its logo URL. The
- * provider's own domain is claimed first across the whole catalog, so another
- * entry's server host never takes over a provider's logo.
+ * Every domain each catalog entry is known by, mapped to a value derived from
+ * the entry (entries without one are skipped). The provider's own domain is
+ * claimed first across the whole catalog, so another entry's server host
+ * never takes over a provider's value.
+ */
+export function connectorDomainIndex<T extends ConnectorLogoSource, V>(
+  catalog: readonly T[],
+  valueOf: (item: T) => V | null | undefined,
+): ReadonlyMap<string, V> {
+  const values = new Map<string, V>();
+  const entries = catalog.flatMap((item) => {
+    const value = valueOf(item);
+    return value == null ? [] : [{ item, value }];
+  });
+  const claim = (domain: string | null | undefined, value: V) => {
+    if (!domain) return;
+    const key = normalizeConnectorDomain(domain);
+    if (key && !values.has(key)) values.set(key, value);
+  };
+  for (const { item, value } of entries) claim(item.providerDomain, value);
+  for (const { item, value } of entries) {
+    claim(item.connectionRef?.providerDomain, value);
+    claim(urlHost(item.mcpUrl), value);
+  }
+  for (const { item, value } of entries) claim(urlHost(item.endpointUrl), value);
+  return values;
+}
+
+/**
+ * Every domain each catalog entry is known by, mapped to its stored logo
+ * asset's URL (see `connectorDomainIndex`).
  */
 export function connectorLogoIndex(
   catalog: readonly ConnectorLogoSource[],
   logoUrl: (logoAssetPath: string | null | undefined) => string | null | undefined,
 ): ReadonlyMap<string, string> {
-  const logos = new Map<string, string>();
-  const entries = catalog.flatMap((item) => {
-    const url = logoUrl(item.logoAssetPath);
-    return url ? [{ item, url }] : [];
-  });
-  const claim = (domain: string | null | undefined, url: string) => {
-    if (!domain) return;
-    const key = normalizeConnectorDomain(domain);
-    if (key && !logos.has(key)) logos.set(key, url);
-  };
-  for (const { item, url } of entries) claim(item.providerDomain, url);
-  for (const { item, url } of entries) {
-    claim(item.connectionRef?.providerDomain, url);
-    claim(urlHost(item.mcpUrl), url);
-  }
-  for (const { item, url } of entries) claim(urlHost(item.endpointUrl), url);
-  return logos;
+  return connectorDomainIndex(catalog, (item) => logoUrl(item.logoAssetPath) || null);
 }
 
 /** The logo for a connector domain from an index built by `connectorLogoIndex`. */

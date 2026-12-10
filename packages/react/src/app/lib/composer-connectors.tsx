@@ -2,31 +2,18 @@ import type { ChatSession as Session, UpdateSessionToolPolicyRequest } from "@op
 import type { CapabilityCatalogItem, ConnectionMetadata } from "../types";
 import type { McpServerOption } from "./session-tools";
 import { connectionHealth, connectionRepair } from "./capabilities";
-import { capabilityOwnLogoSource } from "../components/capabilities/capability-logo-source";
-import { capabilitySiteIcon } from "../../capability-logo-fallback";
-import { connectorLogo, connectorLogoIndex } from "../../timeline/connector-logo-index";
+import { connectionLogos } from "./connection-logos";
 
 /**
- * A connection's logo, the one the Connectors picker shows: its catalog
- * entry's own logo, else any entry filed under its provider's domain, else
- * its site icon. Null when there is none, so callers fall back to a monogram.
+ * A connection's logo, the one the Connectors picker shows (see
+ * `connectionLogos`). Null when there is none, so callers fall back to a
+ * monogram.
  */
 export function connectionLogoResolver(
   items: readonly CapabilityCatalogItem[],
   assetUrl: (path: string | null) => string | null,
 ): (item: CapabilityCatalogItem | undefined, domain?: string | null) => string | null {
-  let domains: ReadonlyMap<string, string> | null = null;
-  return (item, domain) => {
-    const own = item ? capabilityOwnLogoSource(item, assetUrl) : null;
-    if (own) return own;
-    if (domain) {
-      domains ??= connectorLogoIndex(items, (path) => assetUrl(path ?? null));
-      const filed = connectorLogo(domains, domain);
-      if (filed) return filed;
-    }
-    // Last, the service's own site icon.
-    return item ? capabilitySiteIcon(item) : null;
-  };
+  return connectionLogos(items, assetUrl).forItem;
 }
 
 /**
@@ -46,13 +33,17 @@ export function connectorLogoSources(
     const id = item.runtime?.mcpServerId;
     if (id && !byServerId.has(id)) byServerId.set(id, item);
   }
-  const resolve = connectionLogoResolver(items, assetUrl);
+  const resolve = connectionLogos(items, assetUrl);
   const logos = new Map<string, string>();
   for (const server of servers) {
     const item =
       (server.capabilityId ? byId.get(server.capabilityId) : undefined) ??
       byServerId.get(server.id);
-    const logo = server.logoSrc || resolve(item, server.providerDomain);
+    const logo =
+      server.logoSrc ||
+      (item
+        ? resolve.forItem(item, server.providerDomain)
+        : resolve.forDomain(server.providerDomain));
     if (logo) logos.set(server.id, logo);
   }
   return logos;
