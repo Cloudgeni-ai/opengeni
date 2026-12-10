@@ -104,6 +104,7 @@ export function ConnectionMark({
   const direct = candidate !== null && (xml !== null || candidate.startsWith("data:"));
   const remote = useRemoteLogo(candidate !== null && !direct ? candidate : null);
   const remoteSvg = remote && "svg" in remote ? remote.svg : null;
+  const remoteRaster = remote && "raster" in remote ? remote.raster : null;
   const shown = direct || remote ? candidate : null;
   const fail = () => setFailed(logo ?? null);
   const mark = Math.round(size * 0.6);
@@ -142,7 +143,7 @@ export function ConnectionMark({
         />
       ) : (
         <Image
-          source={{ uri: shown }}
+          source={{ uri: remoteRaster ?? shown }}
           style={{ width: mark, height: mark }}
           resizeMode="contain"
           onError={fail}

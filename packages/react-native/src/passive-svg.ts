@@ -8,8 +8,36 @@
  */
 
 const MAX_SVG_CHARS = 256 * 1024;
+const MAX_RASTER_BYTES = 256 * 1024;
 const LOGO_TIMEOUT_MS = 10_000;
 const MAX_CACHED_LOGOS = 64;
+
+/** Raster types every native image decoder draws. */
+const RASTER_TYPES = new Set([
+  "image/png",
+  "image/jpeg",
+  "image/gif",
+  "image/webp",
+  "image/bmp",
+  "image/x-icon",
+  "image/vnd.microsoft.icon",
+]);
+
+const BASE64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+function base64(bytes: Uint8Array): string {
+  let out = "";
+  for (let i = 0; i < bytes.length; i += 3) {
+    const a = bytes[i]!;
+    const b = bytes[i + 1];
+    const c = bytes[i + 2];
+    out += BASE64[a >> 2]!;
+    out += BASE64[((a & 3) << 4) | ((b ?? 0) >> 4)]!;
+    out += b === undefined ? "=" : BASE64[((b & 15) << 2) | ((c ?? 0) >> 6)]!;
+    out += c === undefined ? "=" : BASE64[c & 63]!;
+  }
+  return out;
+}
 
 /** A reference inside the document, or an inline raster image. */
 const LOCAL_REFERENCE =
@@ -40,8 +68,12 @@ export function passiveSvg(text: string): string | null {
   return xml;
 }
 
-/** A remote logo as fetched: a passive SVG's markup, a raster image, or neither. */
-export type RemoteLogo = { svg: string } | { raster: true } | null;
+/**
+ * A remote logo as fetched: a passive SVG's markup, or a raster image's bytes
+ * as a data URI (so it is drawn from this one download, never fetched again),
+ * or neither.
+ */
+export type RemoteLogo = { svg: string } | { raster: string } | null;
 
 const loaded = new Map<string, Promise<RemoteLogo>>();
 
@@ -56,7 +88,10 @@ async function fetchLogo(uri: string): Promise<RemoteLogo> {
       const xml = passiveSvg(await response.text());
       return xml === null ? null : { svg: xml };
     }
-    return type.startsWith("image/") ? { raster: true } : null;
+    if (!RASTER_TYPES.has(type)) return null;
+    const bytes = new Uint8Array(await response.arrayBuffer());
+    if (!bytes.length || bytes.length > MAX_RASTER_BYTES) return null;
+    return { raster: `data:${type};base64,${base64(bytes)}` };
   } catch {
     return null;
   } finally {

@@ -270,12 +270,18 @@ describe("native connection logos", () => {
   const api = {
     catalogAssetUrl: (path: string | null) => (path ? `https://api.test/v1/${path}` : null),
   };
-  // Remote logos are fetched to learn their type: these all answer as PNG,
-  // whatever their address says.
+  // Remote logos are fetched once, to learn their type and draw their bytes:
+  // these all answer with the same PNG, whatever their address says.
+  const PNG_BYTES = new Uint8Array([137, 80, 78, 71]);
+  const PNG_DATA = "data:image/png;base64,iVBORw==";
+  let fetched: string[] = [];
   const realFetch = globalThis.fetch;
   beforeEach(() => {
-    globalThis.fetch = (async () =>
-      new Response("", { headers: { "content-type": "image/png" } })) as unknown as typeof fetch;
+    fetched = [];
+    globalThis.fetch = (async (url: string) => {
+      fetched.push(url);
+      return new Response(PNG_BYTES, { headers: { "content-type": "image/png" } });
+    }) as unknown as typeof fetch;
   });
   afterEach(() => {
     globalThis.fetch = realFetch;
@@ -373,9 +379,11 @@ describe("native connection logos", () => {
       mounted = await renderComponent(<ConnectHarness client={client} item={request} />);
       await flush();
       await flush();
-      expect(marks()).toEqual([
+      // Fetched once through the proxy, and drawn from those bytes.
+      expect(fetched).toEqual([
         "https://api.test/v1/image-proxy?url=https%3A%2F%2Fopengeni.ai%2Ffavicon.ico&ticket=t.sig",
       ]);
+      expect(marks()).toEqual([PNG_DATA]);
     } finally {
       configureContentHosting({});
     }
@@ -406,7 +414,9 @@ describe("native connection logos", () => {
       "https://api.test/logo/icon.png": new Response(passive, {
         headers: { "content-type": "image/svg+xml" },
       }),
-      "https://api.test/logo/png": new Response("", { headers: { "content-type": "image/png" } }),
+      "https://api.test/logo/png": new Response(PNG_BYTES, {
+        headers: { "content-type": "image/png" },
+      }),
       "https://api.test/logo/active.svg": new Response(
         '<svg xmlns="http://www.w3.org/2000/svg"><image href="https://tracker.example/p.png"/></svg>',
         { headers: { "content-type": "image/svg+xml" } },
@@ -423,7 +433,7 @@ describe("native connection logos", () => {
     );
     await flush();
     await flush();
-    expect(marks()).toEqual([passive, passive, "https://api.test/logo/png"]);
+    expect(marks()).toEqual([passive, passive, PNG_DATA]);
     expect(mounted.container.textContent).toBe("TR");
   });
 
@@ -464,9 +474,11 @@ describe("native connection logos", () => {
       mounted = await renderComponent(<ConnectHarness client={client} item={request} />);
       await flush();
       await flush();
-      expect(marks()).toEqual([
+      // Fetched once through the proxy, and drawn from those bytes.
+      expect(fetched).toEqual([
         "https://api.test/v1/image-proxy?url=https%3A%2F%2Frecords.io%2Ffavicon.ico&ticket=t.sig",
       ]);
+      expect(marks()).toEqual([PNG_DATA]);
     } finally {
       configureContentHosting({});
     }
@@ -512,7 +524,8 @@ describe("native connection logos", () => {
     mounted = await renderComponent(<ConnectHarness client={client} item={request} />);
     await flush();
     await flush();
-    expect(marks()).toEqual(["https://api.test/v1/catalog-assets/slack.png"]);
+    expect(fetched).toEqual(["https://api.test/v1/catalog-assets/slack.png"]);
+    expect(marks()).toEqual([PNG_DATA]);
   });
 });
 

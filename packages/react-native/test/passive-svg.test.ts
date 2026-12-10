@@ -55,13 +55,15 @@ describe("remote logos", () => {
     globalThis.fetch = realFetch;
     forgetRemoteLogos();
   });
-  function serve(answers: Record<string, { type: string; body?: string; ok?: boolean }>) {
+  function serve(
+    answers: Record<string, { type: string; body?: string | Uint8Array; ok?: boolean }>,
+  ) {
     const asked: string[] = [];
     globalThis.fetch = (async (url: string) => {
       asked.push(url);
       const answer = answers[url];
       if (!answer) throw new Error("offline");
-      return new Response(answer.body ?? "", {
+      return new Response((answer.body ?? new Uint8Array([137, 80, 78, 71])) as BodyInit, {
         status: answer.ok === false ? 404 : 200,
         headers: { "content-type": answer.type },
       });
@@ -83,7 +85,9 @@ describe("remote logos", () => {
     expect(await loadRemoteLogo("https://api.test/logo/a")).toEqual({
       svg: svg('<path d="M0 0"/>'),
     });
-    expect(await loadRemoteLogo("https://api.test/logo/b")).toEqual({ raster: true });
+    expect(await loadRemoteLogo("https://api.test/logo/b")).toEqual({
+      raster: "data:image/png;base64,iVBORw==",
+    });
     expect(await loadRemoteLogo("https://api.test/logo/c")).toBeNull();
     expect(await loadRemoteLogo("https://api.test/logo/d")).toBeNull();
     expect(await loadRemoteLogo("https://api.test/logo/e")).toBeNull();
@@ -99,14 +103,30 @@ describe("remote logos", () => {
     expect(asked.filter((url) => url.endsWith("/e"))).toHaveLength(2);
   });
 
-  test("two marks asking at once share one fetch", async () => {
+  test("a raster logo is drawn from the bytes of its one download", async () => {
+    const bytes = new Uint8Array(1000).map((_, i) => (i * 37) % 256);
+    serve({
+      "https://api.test/logo/ico": { type: "image/x-icon", body: bytes },
+      "https://api.test/logo/big": { type: "image/png", body: new Uint8Array(300 * 1024) },
+      "https://api.test/logo/empty": { type: "image/png", body: new Uint8Array(0) },
+      "https://api.test/logo/tiff": { type: "image/tiff" },
+    });
+    expect(await loadRemoteLogo("https://api.test/logo/ico")).toEqual({
+      raster: `data:image/x-icon;base64,${Buffer.from(bytes).toString("base64")}`,
+    });
+    expect(await loadRemoteLogo("https://api.test/logo/big")).toBeNull();
+    expect(await loadRemoteLogo("https://api.test/logo/empty")).toBeNull();
+    expect(await loadRemoteLogo("https://api.test/logo/tiff")).toBeNull();
+  });
+
+  test("marks asking at once share one fetch", async () => {
     const asked = serve({ "https://api.test/logo/b": { type: "image/png" } });
     const [first, second] = await Promise.all([
       loadRemoteLogo("https://api.test/logo/b"),
       loadRemoteLogo("https://api.test/logo/b"),
     ]);
-    expect(first).toEqual({ raster: true });
-    expect(second).toEqual({ raster: true });
+    expect(first).toEqual({ raster: "data:image/png;base64,iVBORw==" });
+    expect(second).toEqual({ raster: "data:image/png;base64,iVBORw==" });
     expect(asked).toHaveLength(1);
   });
 });
