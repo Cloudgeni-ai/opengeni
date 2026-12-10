@@ -11,9 +11,12 @@ import type { ObjectStorageDependency, SessionWorkflowClient } from "@opengeni/c
 import {
   createDb,
   createOrganizationApiKey,
+  createScheduledTaskRun,
   createSession,
   createWorkspace,
+  enqueueAppSyncRun,
   ensureExternalIdentity,
+  listScheduledTaskRuns,
   startAppServerRun,
   type DbClient,
 } from "@opengeni/db";
@@ -29,6 +32,7 @@ import {
   testAppServer,
   type AppServerDeps,
 } from "../src/app-server/service";
+import { drainAppSyncRuns } from "../src/app-sync/service";
 import { signSiteGatewayRequest } from "../src/site-publishing/gateway-signature";
 import { liveMemberGrant } from "../src/site-tool-data";
 import type { SiteToolAccountInventory } from "../src/site-tool-routing";
@@ -1066,4 +1070,142 @@ test("stored shared-account data is shown only to members who may use its connec
   expect(ran.status, JSON.stringify(ran.json)).toBe(200);
   expect(read?.status).toBe(403);
   expect(read?.json.error.details?.reason).toBe("not_permitted");
+});
+
+test("a shared data sync runs the app's own server code on its schedule, as its owner", async () => {
+  const f = await fixture();
+  expect((await f.publish(SERVER_CODE)).status).toBe(200);
+  f.setIsolate(async (run, host) => {
+    const called = await host("tools.call", { tool: "linear/list_issues", arguments: {} });
+    expect(called.status, JSON.stringify(called.json)).toBe(200);
+    return {
+      bodyBase64: Buffer.from(
+        JSON.stringify({ trigger: run.context.trigger, issues: called.json.result.issues }),
+      ).toString("base64"),
+    };
+  });
+  const syncOwner = await f.person([
+    ...managerPermissions,
+    "scheduled_tasks:manage",
+    "scheduled_tasks:run",
+  ]);
+  const defined = await f.request(syncOwner, "PUT", `/${f.siteId}/data/collections/refreshes`, {
+    accessMode: "shared_read",
+  });
+  expect(defined.status, JSON.stringify(defined.json)).toBe(201);
+  const settings = {
+    name: "Refresh",
+    collection: "refreshes",
+    tool: { serverId: "opengeni", toolName: "app_server_run" },
+    arguments: { path: "/refresh", method: "POST" },
+    recordsPath: "response",
+    key: "runId",
+    fields: ["runId", "status", "body"],
+    schedule: { type: "interval", everySeconds: 900 },
+  };
+  // Only a shared sync of its own app's code.
+  const personal = await f.request(syncOwner, "POST", `/${f.siteId}/syncs`, {
+    ...settings,
+    mode: "personal",
+  });
+  expect(personal.status, JSON.stringify(personal.json)).toBe(422);
+  const otherApp = await f.request(syncOwner, "POST", `/${f.siteId}/syncs`, {
+    ...settings,
+    arguments: { ...settings.arguments, siteId: crypto.randomUUID() },
+  });
+  expect(otherApp.status, JSON.stringify(otherApp.json)).toBe(422);
+  const created = await f.request(syncOwner, "POST", `/${f.siteId}/syncs`, {
+    ...settings,
+    arguments: { ...settings.arguments, siteId: f.siteId },
+  });
+  expect(created.status, JSON.stringify(created.json)).toBe(201);
+  const syncId = String(created.json.id);
+
+  // What the worker does for a scheduled fire; no session or agent is involved.
+  const fire = async () => {
+    const run = await createScheduledTaskRun(db.db, {
+      workspaceId: f.scope.workspaceId,
+      taskId: syncId,
+      triggerType: "schedule",
+      producerKey: `test-fire:${crypto.randomUUID()}`,
+    });
+    await enqueueAppSyncRun(db.db, { ...f.scope, taskId: syncId, runId: run.id });
+    for (let pass = 0; pass < 5; pass += 1)
+      if ((await drainAppSyncRuns(f.deps, { limit: 50 })).claimed > 0) break;
+    return (await listScheduledTaskRuns(db.db, f.scope.workspaceId, syncId)).find(
+      (item) => item.id === run.id,
+    );
+  };
+  const settled = await fire();
+  expect(settled, JSON.stringify(settled)).toMatchObject({ status: "succeeded" });
+  expect(settled!.syncSummary?.written).toBe(1);
+
+  // The code ran as the app (the publisher's shared account) for the sync's
+  // owner, recorded as a `sync` run, and its answer is the stored record.
+  const run = f.runs.at(-1)!;
+  expect(run.context.trigger).toBe("sync");
+  expect(run.context.viewer).toMatchObject({ id: `user:${syncOwner.subjectId}`, kind: "member" });
+  expect(run.request).toMatchObject({ method: "POST", path: "/refresh" });
+  expect(f.toolCalls.at(-1)).toMatchObject({
+    serverId: "linear__team",
+    subjectId: f.owner.subjectId,
+  });
+  const runs = await f.request(f.owner, "GET", `/${f.siteId}/server/runs`);
+  expect(runs.json.runs[0]).toMatchObject({ trigger: "sync", target: "POST /refresh" });
+  const read = await f.request(f.member, "POST", `/${f.siteId}/data/query`, {
+    collection: "refreshes",
+  });
+  expect(read.status, JSON.stringify(read.json)).toBe(200);
+  expect(read.json.records).toHaveLength(1);
+  expect(read.json.records[0].data).toMatchObject({ runId: run.context.runId, status: 200 });
+  expect(JSON.parse(read.json.records[0].data.body)).toEqual({
+    trigger: "sync",
+    issues: [{ identifier: "ENG-1", title: "Shared issue" }],
+  });
+
+  // Stored like the code's own writes: a member who can't use its connector
+  // can't read it.
+  const other = await f.person(viewerPermissions);
+  const reachable = {
+    canonical: new Map([["linear", { name: "Linear" } as never]]),
+    plain: new Set<string>(),
+    accounts: [{ serverId: "linear__team", canonicalServerId: "linear", shared: true } as never],
+    capabilityServers: new Set<string>(),
+  };
+  f.setInventory((grant) =>
+    grant.subjectId === other.subjectId ? { ...reachable, accounts: [] } : reachable,
+  );
+  const refused = await f.request(other, "POST", `/${f.siteId}/data/query`, {
+    collection: "refreshes",
+  });
+  expect(refused.status, JSON.stringify(refused.json)).toBe(403);
+
+  // Code that fails fails the run, and nothing is written.
+  f.setIsolate(async () => ({ status: 500, error: "boom" }));
+  const failed = await fire();
+  expect(failed).toMatchObject({ status: "failed" });
+  expect(failed!.error).toContain("boom");
+  expect(failed!.syncSummary?.written ?? 0).toBe(0);
+
+  // A paused sync never runs the code.
+  f.setIsolate(async () => ({ bodyBase64: Buffer.from("{}").toString("base64") }));
+  const before = f.runs.length;
+  const paused = await f.request(syncOwner, "PATCH", `/${f.siteId}/syncs/${syncId}`, {
+    status: "paused",
+  });
+  expect(paused.status, JSON.stringify(paused.json)).toBe(200);
+  const skipped = await fire().catch((error: unknown) => ({ status: "refused", error }));
+  expect(["refused", "skipped"]).toContain(String(skipped?.status));
+  expect(f.runs.length).toBe(before);
+  expect(
+    (await f.request(syncOwner, "PATCH", `/${f.siteId}/syncs/${syncId}`, { status: "active" }))
+      .status,
+  ).toBe(200);
+
+  // The owner must still be a member: once they leave, the sync stops.
+  await f.removeMember(syncOwner);
+  // Its runs are refused at admission, or fail if one was already queued.
+  const gone = await fire().catch((error: unknown) => ({ status: "refused", error }));
+  expect(["refused", "failed"]).toContain(String(gone?.status));
+  expect(f.runs.length).toBe(before);
 });

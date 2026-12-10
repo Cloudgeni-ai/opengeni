@@ -15,6 +15,9 @@ app**, never as the person viewing it:
 Use it when the app needs one of those. Do not add it for things the page can
 already do: workspace tools as the viewer, AI, app data, and scheduled refills
 (`app_sync_save`) or inbound events (`app_webhook_save`) need no server code.
+To run the code itself on a schedule, save a shared sync whose `tool` is
+`{serverId: "opengeni", toolName: "app_server_run"}` with `{path, method}` as
+arguments; it stores the answer (`recordsPath: "response"`, `key: "runId"`).
 
 ## Who can run it
 
@@ -55,7 +58,7 @@ export default {
 | --- | --- |
 | `env.viewer` | Who is asking: `{id, email, name, kind}`, or null for a run nobody started from a page. Trustworthy. |
 | `env.app` | `{id, versionId}`. |
-| `env.trigger` | `"request"` from `site.server.fetch`, `"manual"` from `app_server_run`. |
+| `env.trigger` | `"request"` from `site.server.fetch`, `"manual"` from `app_server_run`, `"sync"` from a data sync. |
 | `env.runId` | This run's id, as `app_server_runs` lists it. |
 | `env.tools.call(tool, args)` | A tool the bundle lists in `tools`, as `"serverId/toolName"` from its `identity` in `ogtool show <path>` (not the `linear_3f9a5c` name you call it by), on a shared account. Returns the tool's JSON value (its structured content, or its text parsed as JSON, else the text); a tool error throws with code `tool_error`. Pass `{ raw: true }` as a third argument for the full MCP result. |
 | `env.data` | App data in shared, shared_read or append_only collections: `query(collection, {where, sort, limit, cursor})` (as in `references/site-data.md`), `get(collection, id)` or `get(collection, {key})`, `put(collection, key, value)`, `insert(collection, value)`, `delete(collection, id)`, `write(operations)`. Writes are the app's, not the viewer's. |
