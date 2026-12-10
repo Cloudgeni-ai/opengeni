@@ -170,6 +170,8 @@ function useNewChat(
   defaultVisibility: "private" | "workspace",
 ) {
   const [visibility, setVisibility] = useState(defaultVisibility);
+  const [value, setValue] = useState(NEW_CHAT_VALUE);
+  const [settled, setSettled] = useState(false);
   const [status, setStatus] = useState<NewChatSavedDraftStatus>("loading");
   const ready = newChatPasteUploadsGate({ reason: "available" }, status);
   const files = useFileAttachments({
@@ -180,28 +182,37 @@ function useNewChat(
     pasteUploadsReady: ready,
   });
   const applyRemote = useCallback(
-    (remote: { options: { visibility?: "private" | "workspace" | undefined } }) =>
-      setVisibility((current) => newChatVisibilityFromDraft(remote.options.visibility, current)),
+    (remote: { options: { visibility?: "private" | "workspace" | undefined } }) => {
+      setVisibility((current) => newChatVisibilityFromDraft(remote.options.visibility, current));
+      setSettled(true);
+    },
     [],
   );
   const draft = useNewSessionDraft({
     client: client as never,
     workspaceId: WORKSPACE_ID,
-    value: NEW_CHAT_VALUE,
+    value,
     onApplyRemote: applyRemote,
     restoreReadyFiles: files.restoreReadyFiles,
     transientRetry: NEW_CHAT_RETRY,
   });
-  const read = draft.draft !== null;
   const failed = draft.error !== null;
   useEffect(
     () =>
       setStatus((previous) =>
-        newChatSavedDraftStatus(previous, { loading: draft.loading, read, failed }),
+        newChatSavedDraftStatus(previous, { loading: draft.loading, read: settled, failed }),
       ),
-    [draft.loading, read, failed],
+    [draft.loading, settled, failed],
   );
-  return { files, ready, visibility };
+  const type = useCallback(
+    (text: string) => setValue((current) => ({ ...(current as object), text }) as never),
+    [],
+  );
+  const chooseAudience = useCallback((next: "private" | "workspace") => {
+    setVisibility(next);
+    setSettled(true);
+  }, []);
+  return { files, ready, visibility, savedDraft: draft.draft, type, chooseAudience };
 }
 
 /** Leave a paste uploading on an earlier visit to New Chat, shared by default. */
@@ -792,6 +803,51 @@ describe("useFileAttachments", () => {
     );
     await flush();
     expect(scopes.slice(1)).toEqual(["personal"]);
+    await hook.unmount();
+  });
+
+  test("New Chat: a reconnect that keeps text typed offline doesn't settle the audience; the person's pick does", async () => {
+    let reads = 0;
+    const scopes: unknown[] = [];
+    const client = fakeClient({
+      uploadFile: (_workspaceId: string, input: { scope?: string }) => {
+        scopes.push(input.scope);
+        return Promise.resolve(fakeAsset({ filename: "Pasted text.txt" }));
+      },
+      getNewSessionDraft: () =>
+        ++reads === 1
+          ? Promise.reject(new TypeError("Failed to fetch"))
+          : Promise.resolve({
+              ...savedNewChatDraft(4, { visibility: "private" }),
+              text: "Saved words",
+            }),
+      putNewSessionDraft: () => Promise.reject(new TypeError("Failed to fetch")),
+    } as never);
+    const hook = await renderHook(() => useNewChat(client, "workspace"), undefined);
+    await flush();
+    await flush();
+    expect(hook.result.current.ready).toBe("unavailable");
+    // Typed while the draft couldn't be read; the reconnect then keeps this
+    // text and takes the Only me draft only as a base for saving.
+    await flushing(() => hook.result.current.type("Typed offline"));
+    await flushing(() => new Promise<void>((resolve) => setTimeout(resolve, 60)));
+    await flush();
+    expect(reads).toBeGreaterThan(1);
+    expect(hook.result.current.savedDraft).not.toBeNull();
+    expect(hook.result.current.visibility).toBe("workspace");
+    expect(hook.result.current.ready).toBe("unavailable");
+    expect(scopes).toEqual([]);
+    // The person picks who can see the chat: pastes become files for that.
+    await flushing(() => hook.result.current.chooseAudience("private"));
+    await flush();
+    expect(hook.result.current.ready).toBe(true);
+    await flushing(() =>
+      hook.result.current.files.addFiles([textFile("Pasted text.txt")], {
+        pastedText: { lines: 40 },
+      }),
+    );
+    await flush();
+    expect(scopes).toEqual(["personal"]);
     await hook.unmount();
   });
 

@@ -474,6 +474,10 @@ function SessionsIndexRouteContent({
   // that, so the restored files never drop it and it never uploads to a
   // guessed audience.
   const [savedDraftStatus, setSavedDraftStatus] = useState<NewChatSavedDraftStatus>("loading");
+  // Who can see the chat is settled once the saved draft is shown in the form,
+  // or once the person picks it. A reconnect that keeps edits made while
+  // offline takes the saved draft only as a base for saving, not its audience.
+  const [audienceSettled, setAudienceSettled] = useState(false);
   const pasteUploadsReady = newChatPasteUploadsGate(tenancyCapabilities, savedDraftStatus);
   const attachments = useDraftAttachments(
     workspaceId,
@@ -1013,6 +1017,7 @@ function SessionsIndexRouteContent({
         visibility: newChatVisibilityFromDraft(remote.options.visibility, current.visibility),
         compute,
       }));
+      setAudienceSettled(true);
       setModel(remote.model);
       setReasoningEffort(remote.reasoningEffort);
       setLatencyMode(remote.latencyMode);
@@ -1074,18 +1079,17 @@ function SessionsIndexRouteContent({
     // GitHub remains optional and must not keep the composer unsendable.
     resourceHydrationReady: context.workspaceMcpCatalogReady && tenancyCapabilities !== null,
   });
-  const savedDraftRead = newSessionDraft.draft !== null;
   const savedDraftFailed = newSessionDraft.error !== null;
   useEffect(
     () =>
       setSavedDraftStatus((previous) =>
         newChatSavedDraftStatus(previous, {
           loading: newSessionDraft.loading,
-          read: savedDraftRead,
+          read: audienceSettled,
           failed: savedDraftFailed,
         }),
       ),
-    [newSessionDraft.loading, savedDraftRead, savedDraftFailed],
+    [newSessionDraft.loading, audienceSettled, savedDraftFailed],
   );
   useEffect(() => {
     if (newSessionDraft.loading || !context.workspaceMcpCatalogReady || toolSelectionExplicit)
@@ -2053,6 +2057,7 @@ function SessionsIndexRouteContent({
             workspaceUnavailable={composerAgent.onlyMe ? AGENT_ONLY_ME_CHAT : null}
             onChange={(visibility) => {
               visibilityChosenRef.current = true;
+              setAudienceSettled(true);
               composerAgent.visibilityChosen();
               // A shared chat can't go in an Only me project.
               if (visibility === "workspace" && selectedProjectOnlyMe) selectProject(null);

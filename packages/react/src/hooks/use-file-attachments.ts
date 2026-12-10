@@ -224,10 +224,11 @@ export function pasteUploadsGate(confirmed: boolean, readFailed: boolean): boole
 export type NewChatSavedDraftStatus = "loading" | "read" | "failed";
 
 /**
- * Whether New Chat's saved draft has been read on this visit. Once read it
- * stays read: a later save error, or a sent chat using the draft up, doesn't
- * change who can see the new chat. A first read that failed stays "failed"
- * until a background reconnect reads the draft.
+ * Whether New Chat's saved draft has been read on this visit, so who can see
+ * the chat is settled: the draft was shown in the form, or the person picked
+ * the audience themselves. Once read it stays read: a later save error, or a
+ * sent chat using the draft up, doesn't change that. A first read that failed
+ * stays "failed" until a reconnect shows the draft or the person picks.
  */
 export function newChatSavedDraftStatus(
   previous: NewChatSavedDraftStatus,
