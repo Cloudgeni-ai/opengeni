@@ -576,6 +576,48 @@ describe("phone chat: floating controls", () => {
     expect(scrolledTo).toEqual([520 - (580 - 72 - 12)]);
   });
 
+  test("the keyboard and a growing lane together reveal the field once", async () => {
+    const field = {
+      measureInWindow: (callback: (x: number, y: number, w: number, h: number) => void) =>
+        callback(16, 480, 300, 40),
+    };
+    function FocusedField() {
+      const focus = useContext(InlineInputFocusContext);
+      useEffect(() => focus?.focused(field), [focus]);
+      return null;
+    }
+    await render({ chips: true, reading: false, trailing: createElement(FocusedField) });
+    const wait = () => new Promise((resolve) => setTimeout(resolve, 120));
+    await act(wait);
+    expect(scrolledTo).toEqual([]);
+    // Both arrive together: one measurement, one scroll.
+    await act(async () => {
+      keyboardListeners.get("keyboardDidShow")?.({ endCoordinates: { screenY: 700, height: 300 } });
+      laneLayout!({ nativeEvent: { layout: { y: 0, height: 72 } } });
+    });
+    await act(wait);
+    expect(scrolledTo).toEqual([520 - (580 - 72 - 12)]);
+  });
+
+  test("a field focused under an already tall lane, with no software keyboard, is revealed", async () => {
+    const field = {
+      measureInWindow: (callback: (x: number, y: number, w: number, h: number) => void) =>
+        callback(16, 480, 300, 40),
+    };
+    let focus: { focused(node: typeof field): void } | null = null;
+    function Field() {
+      focus = useContext(InlineInputFocusContext);
+      return null;
+    }
+    // The lane is measured at 72pt before the field is focused.
+    await render({ chips: true, reading: false, chipHeight: 72, trailing: createElement(Field) });
+    await act(async () => {
+      focus!.focused(field);
+    });
+    await act(() => new Promise((resolve) => setTimeout(resolve, 450)));
+    expect(scrolledTo).toEqual([520 - (580 - 72 - 12)]);
+  });
+
   test("at the bottom no jump button shows; the chips stay", async () => {
     const screen = await render({ chips: true, reading: false });
     expect(screen.button("Jump to latest")).toBeNull();

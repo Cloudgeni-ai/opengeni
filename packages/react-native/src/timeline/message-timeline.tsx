@@ -143,6 +143,11 @@ import { useKeyboardLifted } from "./keyboard-frame";
 
 /** Room kept above a focused card field, so its label and card stay in view. */
 const INLINE_INPUT_CONTEXT_PX = 96;
+/**
+ * How long a focused card field waits for a software keyboard before it is
+ * revealed above the floating lane alone (a hardware keyboard shows none).
+ */
+const INLINE_KEYBOARD_SETTLE_MS = 400;
 
 /* ----------------------------------------------------------------------------
    Native MessageTimeline: the web MessageTimeline (components/message-timeline)
@@ -427,22 +432,27 @@ export function MessageTimeline(props: NativeMessageTimelineProps) {
     [sourceNodes],
   );
   if (props.annotationRevealRef) props.annotationRevealRef.current = revealSource;
-  // The keyboard frame the focused card field was last revealed above.
+  // The keyboard frame the focused card field is revealed above (none while
+  // the keyboard is down or hardware: then only the lane bounds it).
   const inlineKeyboard = useRef<{ screenY: number; height: number } | null>(null);
-  const revealInlineInput = useCallback((keyboard: { screenY: number; height: number }) => {
-    inlineKeyboard.current = keyboard;
-    setInlineInput({ keyboard: keyboard.height });
+  // One pending reveal: focus, the keyboard and the lane growing can all ask
+  // at once, and the field is measured once, against the latest of them.
+  const inlineRevealTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const scheduleInlineReveal = useCallback((delay: number = 80) => {
+    if (inlineRevealTimer.current) clearTimeout(inlineRevealTimer.current);
     // Once the room for the keyboard is laid out, scroll just enough to show
     // the field above the keyboard and the composer, its label and card above it.
-    setTimeout(() => {
+    inlineRevealTimer.current = setTimeout(() => {
+      inlineRevealTimer.current = null;
       const node = inlineNode.current;
       const scroller = scrollRef.current?.getNativeScrollRef?.();
       if (!node || !scroller) return;
+      const keyboardTop = inlineKeyboard.current?.screenY ?? Number.POSITIVE_INFINITY;
       scroller.measureInWindow((_scrollX, scrollTop, _scrollWidth, scrollHeight) => {
         node.measureInWindow((_x, top, _width, height) => {
           // Above the floating lane too: its chips stay up while a card is filled in.
           const bottom =
-            Math.min(scrollTop + scrollHeight - laneHeightRef.current, keyboard.screenY) - 12;
+            Math.min(scrollTop + scrollHeight - laneHeightRef.current, keyboardTop) - 12;
           const above = scrollTop + INLINE_INPUT_CONTEXT_PX;
           let delta = 0;
           if (top + height > bottom) delta = Math.min(top + height - bottom, top - scrollTop - 8);
@@ -452,8 +462,22 @@ export function MessageTimeline(props: NativeMessageTimelineProps) {
           scrollRef.current?.scrollTo({ y: scrollY.current, animated: true });
         });
       });
-    }, 80);
+    }, delay);
   }, []);
+  useEffect(
+    () => () => {
+      if (inlineRevealTimer.current) clearTimeout(inlineRevealTimer.current);
+    },
+    [],
+  );
+  const revealInlineInput = useCallback(
+    (keyboard: { screenY: number; height: number }) => {
+      inlineKeyboard.current = keyboard;
+      setInlineInput({ keyboard: keyboard.height });
+      scheduleInlineReveal();
+    },
+    [scheduleInlineReveal],
+  );
   const inlineInputFocus = useMemo<InlineInputFocus>(
     () => ({
       focused(node) {
@@ -463,6 +487,10 @@ export function MessageTimeline(props: NativeMessageTimelineProps) {
         setInlineInput((current) => current ?? { keyboard: 0 });
         const metrics = Keyboard.isVisible() ? Keyboard.metrics() : undefined;
         if (metrics) revealInlineInput(metrics);
+        // No software keyboard yet: clear the lane once it would have shown,
+        // so a hardware keyboard's field isn't left under the chips. A
+        // software keyboard showing first takes over this pending reveal.
+        else scheduleInlineReveal(INLINE_KEYBOARD_SETTLE_MS);
       },
       blurred(node) {
         if (inlineNode.current !== node) return;
@@ -471,7 +499,7 @@ export function MessageTimeline(props: NativeMessageTimelineProps) {
         setInlineInput(null);
       },
     }),
-    [revealInlineInput],
+    [revealInlineInput, scheduleInlineReveal],
   );
   const editingInline = inlineInput !== null;
   // The lane grew (larger chips) while a card field is up: reveal it again,
@@ -480,11 +508,8 @@ export function MessageTimeline(props: NativeMessageTimelineProps) {
   useEffect(() => {
     const grew = laneHeight > revealedLane.current;
     revealedLane.current = laneHeight;
-    if (grew && inlineNode.current) {
-      // With the keyboard down, only the lane bounds it.
-      revealInlineInput(inlineKeyboard.current ?? { screenY: Number.POSITIVE_INFINITY, height: 0 });
-    }
-  }, [laneHeight, revealInlineInput]);
+    if (grew && inlineNode.current) scheduleInlineReveal();
+  }, [laneHeight, scheduleInlineReveal]);
   useEffect(() => {
     if (!editingInline) return;
     const shown = Keyboard.addListener("keyboardDidShow", (event) =>
