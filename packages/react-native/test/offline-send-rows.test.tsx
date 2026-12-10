@@ -155,6 +155,7 @@ mock.module("react-native", () => {
     useWindowDimensions: () => ({ width: 390, height: 844, fontScale }),
   };
 });
+mock.module("react-native-svg/css", () => ({ SvgCss: () => null, SvgCssUri: () => null }));
 mock.module("react-native-svg", () => {
   const nothing = () => null;
   return {
