@@ -181,6 +181,34 @@ describe("policyPredecessorIdsForModel", () => {
     expect(policyPredecessorIdsForModel(costed, "azure-eu/gpt-6.2-sol")).toEqual([]);
   });
 
+  test("a catalog resolved again per request reuses the graph built for the same content", () => {
+    const settings = registrySettings([
+      { id: "azure-eu/gpt-6.1-sol", upstreamModelId: "gpt-6.1-sol" },
+      {
+        id: "azure-eu/gpt-6.2-sol",
+        upstreamModelId: "gpt-6.2-sol",
+        supersedes: "azure-eu/gpt-6.1-sol",
+      },
+    ]);
+    expect(policyPredecessorIdsForModel(settings, "azure-eu/gpt-6.2-sol")).toEqual([
+      "azure-eu/gpt-6.1-sol",
+    ]);
+    const started = performance.now();
+    for (let index = 0; index < 50; index += 1) {
+      expect(policyPredecessorIdsForModel({ ...settings }, "azure-eu/gpt-6.2-sol")).toEqual([
+        "azure-eu/gpt-6.1-sol",
+      ]);
+    }
+    // Fifty fresh objects for one catalog cost far less than fifty graph builds.
+    expect(performance.now() - started).toBeLessThan(250);
+    // Different content builds its own graph.
+    const changed = registrySettings([
+      { id: "azure-eu/gpt-6.1-sol", upstreamModelId: "gpt-6.1-sol" },
+      { id: "azure-eu/gpt-6.2-sol", upstreamModelId: "gpt-6.2-sol" },
+    ]);
+    expect(policyPredecessorIdsForModel(changed, "azure-eu/gpt-6.2-sol")).toEqual([]);
+  });
+
   test("ignores unknown references and cycles without failing the catalog", () => {
     const settings = registrySettings([
       { id: "azure-eu/a", upstreamModelId: "a", supersedes: "azure-eu/b" },

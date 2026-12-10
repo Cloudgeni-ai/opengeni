@@ -1,5 +1,6 @@
 import { sql } from "drizzle-orm";
 import {
+  evaluateWorkspaceModelPolicy,
   SubscriptionPersonalAuthorityV2,
   type ModelAllowlist,
   type WorkspaceModelPolicyContract,
@@ -13,8 +14,9 @@ import {
 } from "@opengeni/subscriptions";
 import { rawRows, withRlsContext, withSessionRlsActorContext, type Database } from "./database";
 import {
-  evaluateWorkspaceModelPolicyWithSuccessors,
+  resolvePolicyPredecessors,
   workspaceModelAllowlists,
+  type PolicyPredecessorsByModel,
 } from "./workspace-model-allowlists";
 import {
   assertSubscriptionTurnLeaseCurrent,
@@ -119,6 +121,8 @@ export async function withSubscriptionCoreProviderPlacementWorld<T>(
   // instead of reading as always cold or always warm (SUB-STICK-04).
   declaredCacheLifetimeMs(provider.adapter.cacheFacts);
   const acceptedAuthority = SubscriptionPersonalAuthorityV2.parse(request.acceptedAuthorityV2);
+  // Before the transaction: the catalog read may take another pool connection.
+  const predecessors = await resolvePolicyPredecessors(request.models.map((model) => model.id));
   return await withSubscriptionCoreAcceptedTurn(db, request, async (tx) => {
     const [session] = await rawRows<SessionPlacementRow>(
       tx,
@@ -228,7 +232,7 @@ export async function withSubscriptionCoreProviderPlacementWorld<T>(
     const workspaceAllowedModelIds =
       workspacePolicy.allowedProviders === null && workspacePolicy.allowedModels === null
         ? null
-        : await modelIdsAllowedByWorkspacePolicy(
+        : modelIdsAllowedByWorkspacePolicy(
             workspacePolicy,
             request.models,
             // Workspace model policy uses the resolved provider identity;
@@ -239,6 +243,7 @@ export async function withSubscriptionCoreProviderPlacementWorld<T>(
               model.provider === providerId
                 ? subscriptionCoreModelPolicyProviderIds(provider.adapter, model.id)
                 : [model.provider],
+            predecessors,
           );
     const input: PlacementInput = {
       now: request.now.getTime(),
@@ -511,29 +516,27 @@ export function sessionModelAllowlists(row: Partial<SessionModelAllowlistRow>): 
 /**
  * The candidate models the workspace policy allows under every policy
  * provider identity each carries. Subscription models never spend Opengeni
- * credits. A model a list that includes newer models doesn't name is allowed
- * through its catalog-declared predecessors.
+ * credits. A model that a list including newer models doesn't name is allowed
+ * through its catalog predecessors, resolved before the transaction opened
+ * (`resolvePolicyPredecessors`); without them the lists match exact ids.
  */
-export async function modelIdsAllowedByWorkspacePolicy(
+export function modelIdsAllowedByWorkspacePolicy(
   workspacePolicy: WorkspaceModelPolicyContract,
   models: readonly { id: string; provider: string }[],
   policyProviderIds: (model: { id: string; provider: string }) => readonly string[],
-): Promise<string[]> {
-  const allowed: string[] = [];
-  for (const model of models) {
-    let ok = true;
-    for (const providerId of policyProviderIds(model)) {
-      const verdict = await evaluateWorkspaceModelPolicyWithSuccessors(workspacePolicy, {
-        providerId,
-        modelId: model.id,
-        chargesCredits: false,
-      });
-      if (!verdict.allowed) {
-        ok = false;
-        break;
-      }
-    }
-    if (ok) allowed.push(model.id);
-  }
-  return allowed;
+  predecessors: PolicyPredecessorsByModel = new Map(),
+): string[] {
+  return models
+    .filter((model) =>
+      policyProviderIds(model).every(
+        (providerId) =>
+          evaluateWorkspaceModelPolicy(workspacePolicy, {
+            providerId,
+            modelId: model.id,
+            chargesCredits: false,
+            predecessorModelIds: predecessors.get(model.id) ?? [],
+          }).allowed,
+      ),
+    )
+    .map((model) => model.id);
 }

@@ -1,9 +1,4 @@
-import {
-  evaluateWorkspaceModelPolicy,
-  type ModelAllowlist,
-  type WorkspaceModelPolicyContract,
-  type WorkspaceModelPolicyVerdict,
-} from "@opengeni/contracts";
+import type { ModelAllowlist } from "@opengeni/contracts";
 
 /** One saved model allowlist layer: a workspace's own policy or its organization's. */
 export type WorkspaceModelAllowlistLayer = {
@@ -68,30 +63,29 @@ export function workspaceModelAllowlists(
   );
 }
 
+/** Catalog predecessors by model id, resolved before a transaction opens. */
+export type PolicyPredecessorsByModel = ReadonlyMap<string, readonly string[]>;
+
 /**
- * `evaluateWorkspaceModelPolicy` with predecessors read only when they could
- * change the answer: the model failed only the model lists, and one of them
- * includes newer models.
+ * Read the catalog predecessors of these models with the process resolver,
+ * before the caller opens a transaction: the resolver may read the catalog
+ * through its own pool connection, which must never be held waiting while a
+ * transaction (and its row locks) holds another one. A failed read leaves
+ * the model without predecessors, so its check matches exact ids only.
  */
-export async function evaluateWorkspaceModelPolicyWithSuccessors(
-  policy: WorkspaceModelPolicyContract,
-  candidate: { providerId: string; modelId: string; chargesCredits: boolean },
+export async function resolvePolicyPredecessors(
+  modelIds: readonly string[],
   resolvePredecessors: PolicyPredecessorResolver | undefined = configuredPredecessorResolver,
-): Promise<WorkspaceModelPolicyVerdict> {
-  const verdict = evaluateWorkspaceModelPolicy(policy, candidate);
-  if (
-    verdict.allowed ||
-    verdict.reason !== "model" ||
-    !resolvePredecessors ||
-    !policy.modelAllowlists?.some((list) => list.includeNewerModels === true)
-  ) {
-    return verdict;
+): Promise<PolicyPredecessorsByModel> {
+  const predecessors = new Map<string, readonly string[]>();
+  if (!resolvePredecessors) return predecessors;
+  for (const modelId of new Set(modelIds)) {
+    try {
+      const resolved = await resolvePredecessors(modelId);
+      if (resolved.length) predecessors.set(modelId, resolved);
+    } catch {
+      // Exact ids only for this model.
+    }
   }
-  let predecessorModelIds: readonly string[] = [];
-  try {
-    predecessorModelIds = await resolvePredecessors(candidate.modelId);
-  } catch {
-    return verdict;
-  }
-  return evaluateWorkspaceModelPolicy(policy, { ...candidate, predecessorModelIds });
+  return predecessors;
 }

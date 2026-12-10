@@ -798,6 +798,12 @@ export type WorkspaceModelSelection = {
    * nearest first (`policyPredecessorIdsForModel`). Omitted when none.
    */
   newerVersionOf?: readonly string[];
+  /**
+   * True when the policy allows this model only because a list that includes
+   * newer versions names an older one. Derived defaults prefer models a list
+   * names itself, so turning that switch on never changes a default.
+   */
+  allowedOnlyAsNewerVersion?: true;
   /** Declared speeds no account serving this workspace offers; see the observation. */
   unavailableLatencyModes?: readonly LatencyMode[];
 };
@@ -1131,6 +1137,14 @@ export function resolveWorkspaceModelSelection(
         model.id,
       );
       const policyAllowed = verdict.allowed && allowedByConnections;
+      const allowedOnlyAsNewerVersion =
+        policyAllowed &&
+        input.policy != null &&
+        !evaluateWorkspaceModelPolicy(input.policy, {
+          providerId: model.providerId,
+          modelId: model.id,
+          chargesCredits: modelSpendsCredits(catalogSettings, model),
+        }).allowed;
       // Name the credit switch only when it is the sole reason; an allowlist
       // or connection restriction keeps the generic policy reason.
       const creditsDisabled =
@@ -1174,6 +1188,7 @@ export function resolveWorkspaceModelSelection(
         credentialReadiness,
         policyAllowed,
         ...(newerVersionOf.length ? { newerVersionOf } : {}),
+        ...(allowedOnlyAsNewerVersion ? { allowedOnlyAsNewerVersion: true as const } : {}),
         ...(unavailableLatencyModes?.length ? { unavailableLatencyModes } : {}),
         availability: availabilityFor({
           model,

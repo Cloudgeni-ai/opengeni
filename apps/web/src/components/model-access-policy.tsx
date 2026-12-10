@@ -206,9 +206,22 @@ export function allowedAsNewerVersion(
   draft: Pick<ModelAccessPolicyDraft, "mode" | "includeNewerModels" | "selectedModelIds">,
   model: Pick<WorkspaceModelCatalogModel, "id" | "newerVersionOf"> | undefined,
 ): boolean {
-  if (!model || draft.mode !== "selected" || draft.includeNewerModels !== true) return false;
-  if (draft.selectedModelIds.has(model.id)) return false;
-  return (model.newerVersionOf ?? []).some((modelId) => draft.selectedModelIds.has(modelId));
+  return newerVersionOfChecked(draft, model) !== null;
+}
+
+/**
+ * The nearest checked model this model is a newer version of, when the list
+ * lets it through only as that (see `allowedAsNewerVersion`); otherwise null.
+ */
+export function newerVersionOfChecked(
+  draft: Pick<ModelAccessPolicyDraft, "mode" | "includeNewerModels" | "selectedModelIds">,
+  model: Pick<WorkspaceModelCatalogModel, "id" | "newerVersionOf"> | undefined,
+): string | null {
+  if (!model || draft.mode !== "selected" || draft.includeNewerModels !== true) return null;
+  if (draft.selectedModelIds.has(model.id)) return null;
+  return (
+    (model.newerVersionOf ?? []).find((modelId) => draft.selectedModelIds.has(modelId)) ?? null
+  );
 }
 
 function policyDraftKey(draft: ModelAccessPolicyDraft): string {
@@ -673,6 +686,10 @@ export function AllowedModelsFormPage({
     [models],
   );
   const catalogIds = useMemo(() => new Set(models.map((model) => model.id)), [models]);
+  const labelById = useMemo(
+    () => new Map(models.map((model) => [model.id, model.label])),
+    [models],
+  );
   const customIds = useMemo(
     () =>
       draft
@@ -950,7 +967,7 @@ export function AllowedModelsFormPage({
           <SettingRowGroup className="-mt-3">
             <SettingRow
               label="Include newer versions"
-              description="A newer version of a checked model is allowed too, from the same provider and region."
+              description="Also allow newer versions of checked models."
               control={
                 <Switch
                   checked={draft.includeNewerModels}
@@ -978,7 +995,10 @@ export function AllowedModelsFormPage({
             canManage={canManage && !following}
             creditsOff={creditsOff}
             isOutsideOrganization={(model) => outsideOrganization(draft, model, model.id)}
-            isNewerVersion={(model) => allowedAsNewerVersion(draft, model)}
+            newerVersionOf={(model) => {
+              const older = newerVersionOfChecked(draft, model);
+              return older === null ? null : (labelById.get(older) ?? older);
+            }}
             onToggle={setModelSelected}
             onToggleMany={setModelsSelected}
             onAdd={(modelId) => setModelSelected(modelId, true)}
@@ -1065,7 +1085,7 @@ function ModelChecklist({
   canManage,
   creditsOff,
   isOutsideOrganization,
-  isNewerVersion,
+  newerVersionOf,
   onToggle,
   onToggleMany,
   onAdd,
@@ -1076,8 +1096,11 @@ function ModelChecklist({
   canManage: boolean;
   creditsOff: boolean;
   isOutsideOrganization: (model: WorkspaceModelCatalogModel) => boolean;
-  /** Allowed only as a newer version of a checked model: shown checked and locked. */
-  isNewerVersion: (model: WorkspaceModelCatalogModel) => boolean;
+  /**
+   * The label of the checked model this one is allowed as a newer version of,
+   * or null. Such a model shows checked and locked.
+   */
+  newerVersionOf: (model: WorkspaceModelCatalogModel) => string | null;
   onToggle: (modelId: string, selected: boolean) => void;
   onToggleMany: (modelIds: readonly string[], selected: boolean) => void;
   onAdd: (modelId: string) => void;
@@ -1122,7 +1145,9 @@ function ModelChecklist({
           const lockedByCredits = (model: WorkspaceModelCatalogModel) =>
             creditsOff && modelUsesCredits(model);
           const locked = (model: WorkspaceModelCatalogModel) =>
-            isOutsideOrganization(model) || lockedByCredits(model) || isNewerVersion(model);
+            isOutsideOrganization(model) ||
+            lockedByCredits(model) ||
+            newerVersionOf(model) !== null;
           const changeable = providerModels.filter((model) => !locked(model));
           const changeableSelected = changeable.filter((model) => selected.has(model.id)).length;
           const payers = [
@@ -1152,7 +1177,8 @@ function ModelChecklist({
             >
               {providerModels.map((model) => {
                 const ruledOut = isOutsideOrganization(model);
-                const newerVersion = !ruledOut && isNewerVersion(model);
+                const olderLabel = ruledOut ? null : newerVersionOf(model);
+                const newerVersion = olderLabel !== null;
                 const muted = locked(model);
                 const interactive = canManage && !muted;
                 return (
@@ -1180,7 +1206,7 @@ function ModelChecklist({
                             ? "Not allowed by organization"
                             : lockedByCredits(model)
                               ? "Credits off"
-                              : "Newer version"}
+                              : `Newer version of ${olderLabel}`}
                         </span>
                       ) : null}
                       <Checkbox

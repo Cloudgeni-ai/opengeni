@@ -3,7 +3,10 @@ import {
   modelIdsAllowedByWorkspacePolicy,
   sessionModelAllowlists,
 } from "../src/subscription-core-placement-world";
-import { configurePolicyPredecessorResolver } from "../src/workspace-model-allowlists";
+import {
+  configurePolicyPredecessorResolver,
+  resolvePolicyPredecessors,
+} from "../src/workspace-model-allowlists";
 
 // Subscription placement and failover read the policy layers from SQL and
 // check each list with its own newer-version switch, through the process's
@@ -26,50 +29,49 @@ const narrowed = { allowedProviders: null, allowedModels: ["codex/gpt-6.1-sol"] 
 afterEach(() => configurePolicyPredecessorResolver(undefined));
 
 describe("subscription placement model lists", () => {
-  test("exact lists and older query rows keep exact matching", async () => {
-    configurePolicyPredecessorResolver(() => ["codex/gpt-6.1-sol"]);
+  test("exact lists and older query rows keep exact matching", () => {
     expect(sessionModelAllowlists(row(null, null))).toEqual({});
     expect(sessionModelAllowlists(row(false, false))).toEqual({});
     expect(sessionModelAllowlists({})).toEqual({});
+    const predecessors = new Map([["codex/gpt-6.2-sol", ["codex/gpt-6.1-sol"]]]);
     expect(
-      await modelIdsAllowedByWorkspacePolicy(
+      modelIdsAllowedByWorkspacePolicy(
         { ...narrowed, ...sessionModelAllowlists(row(false, null)) },
         models,
         providerIds,
+        predecessors,
       ),
     ).toEqual(["codex/gpt-6.1-sol"]);
   });
 
-  test("a list that includes newer versions allows them through the catalog resolver", async () => {
+  test("a list that includes newer versions allows them through predecessors read beforehand", async () => {
     const policy = { ...narrowed, ...sessionModelAllowlists(row(true, null)) };
-    // Without a resolver: exact, never wider.
-    expect(await modelIdsAllowedByWorkspacePolicy(policy, models, providerIds)).toEqual([
+    // Without a resolver nothing is read: exact, never wider.
+    const none = await resolvePolicyPredecessors(models.map((model) => model.id));
+    expect(none.size).toBe(0);
+    expect(modelIdsAllowedByWorkspacePolicy(policy, models, providerIds, none)).toEqual([
       "codex/gpt-6.1-sol",
     ]);
-    const asked: string[] = [];
-    configurePolicyPredecessorResolver((modelId) => {
-      asked.push(modelId);
-      return modelId === "codex/gpt-6.2-sol" ? ["codex/gpt-6.1-sol"] : [];
-    });
-    expect(await modelIdsAllowedByWorkspacePolicy(policy, models, providerIds)).toEqual([
+    configurePolicyPredecessorResolver(async (modelId) =>
+      modelId === "codex/gpt-6.2-sol" ? ["codex/gpt-6.1-sol"] : [],
+    );
+    const read = await resolvePolicyPredecessors(models.map((model) => model.id));
+    expect([...read]).toEqual([["codex/gpt-6.2-sol", ["codex/gpt-6.1-sol"]]]);
+    expect(modelIdsAllowedByWorkspacePolicy(policy, models, providerIds, read)).toEqual([
       "codex/gpt-6.1-sol",
       "codex/gpt-6.2-sol",
     ]);
-    // Listed models never consult the catalog.
-    expect([...asked].sort()).toEqual(["codex/gpt-6-astra", "codex/gpt-6.2-sol"]);
     // A failing catalog read leaves the list exact.
     configurePolicyPredecessorResolver(() => {
       throw new Error("catalog unavailable");
     });
-    expect(await modelIdsAllowedByWorkspacePolicy(policy, models, providerIds)).toEqual([
+    const failed = await resolvePolicyPredecessors(models.map((model) => model.id));
+    expect(modelIdsAllowedByWorkspacePolicy(policy, models, providerIds, failed)).toEqual([
       "codex/gpt-6.1-sol",
     ]);
   });
 
-  test("a workspace's exact list stays exact under an organization that includes newer", async () => {
-    configurePolicyPredecessorResolver((modelId) =>
-      modelId === "codex/gpt-6.2-sol" ? ["codex/gpt-6.1-sol"] : [],
-    );
+  test("a workspace's exact list stays exact under an organization that includes newer", () => {
     const policy = {
       ...narrowed,
       ...sessionModelAllowlists({
@@ -77,7 +79,8 @@ describe("subscription placement model lists", () => {
         workspace_allowed_models: ["codex/gpt-6.1-sol"],
       }),
     };
-    expect(await modelIdsAllowedByWorkspacePolicy(policy, models, providerIds)).toEqual([
+    const predecessors = new Map([["codex/gpt-6.2-sol", ["codex/gpt-6.1-sol"]]]);
+    expect(modelIdsAllowedByWorkspacePolicy(policy, models, providerIds, predecessors)).toEqual([
       "codex/gpt-6.1-sol",
     ]);
   });

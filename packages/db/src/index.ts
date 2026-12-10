@@ -107156,9 +107156,10 @@ export {
 export { type SubscriptionCoreFailoverModel } from "./subscription-core/failover-world";
 export {
   configurePolicyPredecessorResolver,
-  evaluateWorkspaceModelPolicyWithSuccessors,
+  resolvePolicyPredecessors,
   workspaceModelAllowlists,
   type PolicyPredecessorResolver,
+  type PolicyPredecessorsByModel,
   type WorkspaceModelAllowlistLayer,
 } from "./workspace-model-allowlists";
 export { readSubscriptionCoreFailoverProvider } from "./subscription-core/failover-readiness";

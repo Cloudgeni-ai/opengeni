@@ -636,6 +636,11 @@ test("PG: a model list allows a declared newer version only where its owner incl
     // A client that predates the switch keeps it as saved.
     expect(await put({ allowedModels: [older] })).toMatchObject({ includeNewerModels: true });
     expect(await catalogModel(newer)).toMatchObject({ policyAllowed: true });
+    // Allowing every model clears it, so a list saved later by such a client
+    // starts exact rather than bringing the old choice back.
+    expect(await put({ allowedModels: null })).toMatchObject({ includeNewerModels: false });
+    expect(await put({ allowedModels: [older] })).toMatchObject({ includeNewerModels: false });
+    expect((await f.parity([newer])).allowedModels).toEqual([older]);
 
     // An organization that includes newer versions doesn't widen a workspace
     // list that doesn't: each list is read with its own switch.

@@ -11996,7 +11996,42 @@ function policySuccessionBoundary(model: ConfiguredModel): string {
 }
 
 const POLICY_SUCCESSION_MAX_DEPTH = 64;
-const policyPredecessorGraphs = new WeakMap<Settings, ReadonlyMap<string, readonly string[]>>();
+type PolicyPredecessorGraph = ReadonlyMap<string, readonly string[]>;
+const policyPredecessorGraphs = new WeakMap<Settings, PolicyPredecessorGraph>();
+// Requests resolve a new Settings object for the same catalog, so graphs are
+// also kept by the content they were built from (a few recent catalogs).
+const POLICY_PREDECESSOR_GRAPHS_BY_CONTENT_MAX = 8;
+const policyPredecessorGraphsByContent = new Map<string, PolicyPredecessorGraph>();
+
+function policyPredecessorGraph(settings: Settings): PolicyPredecessorGraph {
+  const cached = policyPredecessorGraphs.get(settings);
+  if (cached) return cached;
+  let key: string | undefined;
+  try {
+    key = createHash("sha256").update(JSON.stringify(settings)).digest("hex");
+  } catch {
+    key = undefined;
+  }
+  let graph = key === undefined ? undefined : policyPredecessorGraphsByContent.get(key);
+  if (!graph) {
+    try {
+      graph = buildPolicyPredecessorGraph(settings);
+    } catch {
+      graph = new Map();
+    }
+  }
+  if (key !== undefined) {
+    policyPredecessorGraphsByContent.delete(key);
+    policyPredecessorGraphsByContent.set(key, graph);
+    if (policyPredecessorGraphsByContent.size > POLICY_PREDECESSOR_GRAPHS_BY_CONTENT_MAX) {
+      policyPredecessorGraphsByContent.delete(
+        policyPredecessorGraphsByContent.keys().next().value!,
+      );
+    }
+  }
+  policyPredecessorGraphs.set(settings, graph);
+  return graph;
+}
 
 /**
  * The catalog with every Codex model, retired ones included, so a chain from a
@@ -12080,15 +12115,7 @@ export function policyPredecessorIdsForModel(
   settings: Settings,
   modelId: string,
 ): readonly string[] {
-  let graph = policyPredecessorGraphs.get(settings);
-  if (!graph) {
-    try {
-      graph = buildPolicyPredecessorGraph(settings);
-    } catch {
-      graph = new Map();
-    }
-    policyPredecessorGraphs.set(settings, graph);
-  }
+  const graph = policyPredecessorGraph(settings);
   if (graph.size === 0) return [];
   const direct = graph.get(modelId);
   if (direct) return direct;

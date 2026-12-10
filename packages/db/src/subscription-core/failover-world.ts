@@ -21,6 +21,7 @@ import {
   sessionModelAllowlists,
   withSubscriptionCoreAcceptedTurn,
 } from "../subscription-core-placement-world";
+import { resolvePolicyPredecessors } from "../workspace-model-allowlists";
 import {
   listSubscriptionConnectionsForPlacement,
   readSubscriptionEffectiveSettings,
@@ -192,6 +193,8 @@ export async function withSubscriptionCoreFailoverPlacementWorld<T>(
   const homeId = subscriptionCoreProviderId(home);
   const { identity } = request;
   const authority = SubscriptionPersonalAuthorityV2.parse(identity.acceptedAuthorityV2);
+  // Before the transaction: the catalog read may take another pool connection.
+  const predecessors = await resolvePolicyPredecessors(request.models.map((model) => model.id));
   const result = await withSubscriptionCoreAcceptedTurn(db, identity, async (tx) => {
     const [session] = await rawRows<{
       metadata: Record<string, unknown>;
@@ -290,11 +293,15 @@ export async function withSubscriptionCoreFailoverPlacementWorld<T>(
         allowedModelIds:
           session.allowed_providers === null && session.allowed_models === null
             ? null
-            : await modelIdsAllowedByWorkspacePolicy(workspacePolicy, models, (model) =>
-                subscriptionCoreModelPolicyProviderIds(
-                  providers.get(model.provider)!.adapter,
-                  model.id,
-                ),
+            : modelIdsAllowedByWorkspacePolicy(
+                workspacePolicy,
+                models,
+                (model) =>
+                  subscriptionCoreModelPolicyProviderIds(
+                    providers.get(model.provider)!.adapter,
+                    model.id,
+                  ),
+                predecessors,
               ),
       },
       session: {

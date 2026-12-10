@@ -922,7 +922,8 @@ describe("Use Opengeni credits", () => {
       expect(box("codex/gpt-6.2-sol").checked).toBe(true);
       expect(box("codex/gpt-6.2-sol").disabled).toBe(true);
       expect(box("codex/gpt-6-astra").checked).toBe(false);
-      expect(view.container.textContent).toContain("Newer version");
+      expect(view.container.textContent).toContain("Newer version of codex/gpt-6.1-sol");
+      expect(view.container.textContent).toContain("Also allow newer versions of checked models.");
       const save = [...view.container.querySelectorAll("button")].find(
         (button) => button.textContent?.trim() === "Save",
       );
