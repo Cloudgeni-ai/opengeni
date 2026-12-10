@@ -407,6 +407,49 @@ test("disable and reopen never commit old hits, progress, or errors before reaut
   }
 });
 
+test("the workspace picker asks for the most recent chats and falls back on an older server", async () => {
+  for (const oldServer of [false, true]) {
+    const requests: Array<{ order?: string | undefined; cursor?: string | undefined }> = [];
+    const view = await harness(async (_workspace, request) => {
+      requests.push({ order: request.order, cursor: request.cursor });
+      expect(request.groupBy).toBe("session");
+      // Servers from before grouped newest-first search reject the pair.
+      if (oldServer && request.order === "newest")
+        throw new OpenGeniApiError(400, "groupBy=session only supports order=oldest");
+      return request.cursor
+        ? page({ matches: [hit("page two")] })
+        : page({
+            matches: Array.from({ length: 50 }, (_, index) => hit(String(index))),
+            hasMore: true,
+            nextCursor: "next",
+          });
+    });
+    try {
+      await flush();
+      expect(view.state().error).toBeNull();
+      expect(view.state().page?.matches).toHaveLength(50);
+      // The next page repeats the order its cursor is bound to.
+      await act(async () => view.state().next());
+      await flush();
+      expect(view.state().page?.matches.map((match) => match.eventId)).toEqual(["page two"]);
+      expect(requests).toEqual(
+        oldServer
+          ? [
+              { order: "newest", cursor: undefined },
+              { order: undefined, cursor: undefined },
+              { order: undefined, cursor: "next" },
+            ]
+          : [
+              { order: "newest", cursor: undefined },
+              { order: "newest", cursor: "next" },
+            ],
+      );
+    } finally {
+      await view.unmount();
+    }
+  }
+});
+
 test("client replacement resets navigation even when the old client returns later", async () => {
   const cursors: Array<string | undefined> = [];
   const read: ChatClient<OpenGeniBrowserClient>["searchSessionMessages"] = async (

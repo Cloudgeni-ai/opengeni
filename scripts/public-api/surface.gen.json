@@ -32935,6 +32935,7 @@
         "$.limit": "integer?",
         "$.order": "enum?=[\"\\\"newest\\\"\",\"\\\"oldest\\\"\"]",
         "$.query": "string!",
+        "$.recentSessions": "integer?",
         "$.sessionId": "string?"
       }
     },

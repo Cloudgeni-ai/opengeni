@@ -334,7 +334,7 @@ describe("session_events avoidable agent errors (real MCP client, PostgreSQL)", 
     expect(around.events.at(-1)).toMatchObject({ sequence: 10 });
     const wrongCursor = await call({ sessionId, query: "track", cursor: first.nextCursor });
     expect(wrongCursor.isError).toBe(true);
-    expect(wrongCursor.text).toContain("repeat it without cursor");
+    expect(wrongCursor.text).toContain("repeat the call without cursor");
     // A message with several occurrences is one hit, and limit counts messages.
     await appendSessionEvents(db.db, grant.workspaceId, sessionId, [
       { type: "user.message", payload: { text: "goal, goal and goal again" } },
@@ -347,5 +347,18 @@ describe("session_events avoidable agent errors (real MCP client, PostgreSQL)", 
     const last = await search({ query: "goal", limit: 2, cursor: repeated.nextCursor });
     expect(last.matches.map((match) => match.sequence)).toEqual([1]);
     expect(last.nextCursor).toBeNull();
+    // Like every session_events cursor, nextCursor alone continues the search
+    // with its query, direction and page size.
+    const oldestPage = await search({ query: "goal", direction: "after", limit: 1 });
+    expect(oldestPage.matches.map((match) => match.sequence)).toEqual([1]);
+    expect(oldestPage.nextCursor!.length).toBeLessThan(1024);
+    const continued = await search({ cursor: oldestPage.nextCursor });
+    expect(continued.matches.map((match) => match.sequence)).toEqual([10]);
+    const finished = await search({ cursor: continued.nextCursor, limit: 5 });
+    expect(finished.matches.map((match) => match.sequence)).toEqual([12]);
+    expect(finished.nextCursor).toBeNull();
+    const otherQuery = await call({ sessionId, query: "track", cursor: oldestPage.nextCursor });
+    expect(otherQuery.isError).toBe(true);
+    expect(otherQuery.text).toContain("repeat the call without cursor");
   });
 });

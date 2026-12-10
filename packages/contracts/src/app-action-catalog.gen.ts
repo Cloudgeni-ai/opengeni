@@ -10320,6 +10320,7 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
       "limit",
       "order",
       "query",
+      "recentSessions",
       "sessionId"
     ],
     "response": [

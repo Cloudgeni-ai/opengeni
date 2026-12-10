@@ -624,6 +624,10 @@ import {
   unknownSessionEventTypeMessage,
 } from "./session-event-errors";
 import {
+  decodeSessionEventSearchCursor,
+  encodeSessionEventSearchCursor,
+} from "./session-event-search";
+import {
   acknowledgeConsumedChildEvents,
   hasPendingSteerForTurn,
   listOutstandingSessionSystemUpdatesForAttempt,
@@ -6861,7 +6865,7 @@ function registerWorkspaceOrchestrationTools(
             .max(200)
             .optional()
             .describe(
-              "Find user/assistant messages containing this literal text, case-insensitive, newest first: each hit's sequence and a snippet. Read around a hit with before/after; for more hits pass cursor=nextCursor with the same query.",
+              "Literal, case-insensitive search of user/assistant messages, newest first: each matching message's sequence and a snippet. Read around one with before/after.",
             ),
           cursor: z4.string().max(4096).optional(),
           callId: z4.string().max(512).optional(),
@@ -6970,7 +6974,18 @@ function registerWorkspaceOrchestrationTools(
             throw new ToolArgumentError("resultMode=compact requires latest");
           }
           await requireSession(deps.db, grant.workspaceId, sessionId);
-          if (query !== undefined) {
+          const searchCursor = cursor !== undefined ? decodeSessionEventSearchCursor(cursor) : null;
+          if (query !== undefined || searchCursor) {
+            if (searchCursor && query !== undefined && query !== searchCursor.query)
+              throw new ToolArgumentError(
+                "cursor continues a search for a different query; repeat the call without cursor.",
+              );
+            const search = searchCursor ?? {
+              query: query!,
+              order: requestedDirection === "after" ? ("oldest" as const) : ("newest" as const),
+              limit: Math.min(50, limit ?? 10),
+            };
+            const innerCursor = searchCursor ? searchCursor.inner : cursor;
             const { searchSessionMessagesInReadableSession, SessionMessageSearchCursorError } =
               await import("@opengeni/db");
             const found = await searchSessionMessagesInReadableSession(
@@ -6978,16 +6993,16 @@ function registerWorkspaceOrchestrationTools(
               grant.workspaceId,
               sessionId,
               {
-                query,
-                order: requestedDirection === "after" ? "oldest" : "newest",
-                limit: Math.min(50, limit ?? 10),
-                ...(cursor !== undefined ? { cursor } : {}),
+                query: search.query,
+                order: search.order,
+                limit: search.limit,
+                ...(innerCursor !== undefined ? { cursor: innerCursor } : {}),
               },
               { signal: extra.signal },
             ).catch((error: unknown) => {
               if (error instanceof SessionMessageSearchCursorError)
                 throw new ToolArgumentError(
-                  "cursor is not a nextCursor of this query search; repeat it without cursor.",
+                  "cursor is not a nextCursor of this search; repeat the call without cursor.",
                 );
               throw error;
             });
@@ -6997,7 +7012,9 @@ function registerWorkspaceOrchestrationTools(
                 role: match.role,
                 snippet: match.snippet.text,
               })),
-              nextCursor: found.nextCursor,
+              nextCursor: found.nextCursor
+                ? encodeSessionEventSearchCursor({ ...search, inner: found.nextCursor })
+                : null,
             });
           }
           const auditRequested = [

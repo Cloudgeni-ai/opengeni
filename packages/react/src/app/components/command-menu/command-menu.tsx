@@ -15,6 +15,10 @@
  * recently join Recent chats, pinned ones count as the person's own, and a
  * search lists a few matching ones in a group of their own, after the chats.
  * Each says which chat it belongs to.
+ *
+ * From three characters, Messages lists a few messages that contain the text,
+ * one per chat, from the person's most recently active chats in this
+ * workspace; "Search messages for …" searches all history.
  */
 import {
   useCallback,
@@ -120,6 +124,8 @@ type Item = {
   title: string;
   /** Text to mark as matched in the title. */
   highlight?: string | undefined;
+  /** A found message: its text around the match, shown instead of the title. */
+  snippet?: { text: string; matchStart: number; matchEnd: number } | undefined;
   /** Quiet text on the right (when, "Archived"). */
   meta?: string | undefined;
   /** The workspace a chat lives in, when it is not the one on screen. */
@@ -159,6 +165,23 @@ const SERVER_MEETING_LIMIT = 8;
 const MIN_SERVER_MEETING_QUERY = 2;
 const NO_MEETINGS: readonly FoundMeeting[] = [];
 const SERVER_DEBOUNCE_MS = 120;
+/** Messages listed as you type, one per chat. */
+const MESSAGE_RESULT_LIMIT = 5;
+/** Shorter queries list no messages: they match nearly every chat. */
+const MIN_SERVER_MESSAGE_QUERY = 3;
+/** Messages are found in this many of the most recently active chats. */
+const RECENT_MESSAGE_CHATS = 500;
+/** Text shown before a message's match, so the match stays in view. */
+const SNIPPET_LEAD = 24;
+type FoundMessage = {
+  sessionId: string;
+  sessionTitle: string | null;
+  eventId: string;
+  sequence: number;
+  messageMatchOffset: number;
+  snippet: { text: string; matchStart: number; matchEnd: number };
+};
+const NO_MESSAGES: readonly FoundMessage[] = [];
 
 function relativeMeta(record: ChatRecord, now: number): string | undefined {
   if (record.archived) return "Archived";
@@ -238,6 +261,22 @@ function Highlighted(props: { text: string; query: string | undefined }) {
     );
   }
   return <>{parts}</>;
+}
+
+/** A found message's text from just before its match, the match marked. */
+function SnippetText(props: { snippet: NonNullable<Item["snippet"]> }) {
+  const { text, matchStart, matchEnd } = props.snippet;
+  let start = Math.max(0, matchStart - SNIPPET_LEAD);
+  // Never start inside a surrogate pair.
+  if (start > 0 && /[\uDC00-\uDFFF]/.test(text[start] ?? "")) start--;
+  return (
+    <>
+      {start > 0 ? "…" : null}
+      {text.slice(start, matchStart)}
+      <mark className="bg-transparent font-medium text-fg">{text.slice(matchStart, matchEnd)}</mark>
+      {text.slice(matchEnd)}
+    </>
+  );
 }
 
 /**
@@ -361,6 +400,79 @@ function useServerSiteSearch(workspaceId: string, query: string, open: boolean) 
     // their title alone), so a Site does not blink out on every keystroke.
     previous: !current && state.workspaceId === workspaceId ? state.sites : NO_SITES,
     loading: state.loading,
+  };
+}
+
+/**
+ * Messages containing the query in the person's most recently active chats
+ * here, one per chat, newest first. A failure (or a server that does not know
+ * the search yet) just lists no messages; a workspace that refuses access is
+ * not asked again until the menu opens next.
+ */
+function useServerMessageSearch(workspaceId: string, query: string, open: boolean) {
+  const { client } = useAppContext();
+  const [state, setState] = useState<{
+    key: string;
+    messages: readonly FoundMessage[];
+    loading: boolean;
+  }>({ key: "", messages: NO_MESSAGES, loading: false });
+  const denied = useRef<string | null>(null);
+  useEffect(() => {
+    if (!open) denied.current = null;
+  }, [open]);
+  const trimmed = query.trim();
+  const key = JSON.stringify([workspaceId, trimmed]);
+  const enabled =
+    open &&
+    trimmed.length >= MIN_SERVER_MESSAGE_QUERY &&
+    Boolean(workspaceId) &&
+    typeof client.searchSessionMessages === "function";
+  useEffect(() => {
+    if (!enabled || denied.current === workspaceId) {
+      setState((current) =>
+        current.loading || current.messages.length > 0
+          ? { key: "", messages: NO_MESSAGES, loading: false }
+          : current,
+      );
+      return;
+    }
+    setState((current) => ({ ...current, loading: true }));
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => {
+      Promise.resolve()
+        .then(() =>
+          client.searchSessionMessages(
+            workspaceId,
+            {
+              query: trimmed,
+              groupBy: "session",
+              order: "newest",
+              recentSessions: RECENT_MESSAGE_CHATS,
+              limit: MESSAGE_RESULT_LIMIT,
+            },
+            { signal: controller.signal },
+          ),
+        )
+        .then((page) => {
+          if (controller.signal.aborted) return;
+          setState({ key, messages: page.matches, loading: false });
+        })
+        .catch((error: unknown) => {
+          if (controller.signal.aborted) return;
+          if (isAccessFailure(error)) denied.current = workspaceId;
+          setState({ key, messages: NO_MESSAGES, loading: false });
+        });
+    }, SERVER_DEBOUNCE_MS);
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
+  }, [client, workspaceId, trimmed, key, enabled]);
+  return {
+    // While the next answer loads, the last one's messages stay, so the list
+    // does not jump on every keystroke.
+    messages: enabled ? state.messages : NO_MESSAGES,
+    loading: enabled && state.loading,
   };
 }
 
@@ -558,6 +670,11 @@ function CommandMenuDialog(props: {
     focusChat || pickingWorkspace ? "" : query,
     props.open,
   );
+  const serverMessages = useServerMessageSearch(
+    workspaceId,
+    focusChat || pickingWorkspace ? "" : query,
+    props.open,
+  );
 
   // Every open starts fresh.
   useEffect(() => {
@@ -597,6 +714,16 @@ function CommandMenuDialog(props: {
       env.openChat(record.id, record.workspaceId);
     },
     [close, env, surface],
+  );
+
+  const openMessage = useCallback(
+    (match: FoundMessage, text: string) => {
+      ranAction.current = true;
+      close();
+      if (env.openMessage) env.openMessage(match, text);
+      else env.openChat(match.sessionId, workspaceId);
+    },
+    [close, env, workspaceId],
   );
 
   const openSite = useCallback(
@@ -1097,6 +1224,17 @@ function CommandMenuDialog(props: {
       label: "Messages",
       best: -Infinity,
       items: [
+        ...serverMessages.messages.map(
+          (match): Item => ({
+            key: `message:${match.eventId}`,
+            group: "Messages",
+            icon: MessageSquareIcon,
+            title: match.snippet.text,
+            snippet: match.snippet,
+            parentTitle: match.sessionTitle?.trim() || "Untitled chat",
+            run: () => openMessage(match, trimmed),
+          }),
+        ),
         {
           key: "search-messages",
           group: "Messages",
@@ -1121,6 +1259,7 @@ function CommandMenuDialog(props: {
     meetingPages,
     openChat,
     openMeeting,
+    openMessage,
     openSite,
     openWorkspace,
     pickingWorkspace,
@@ -1130,6 +1269,7 @@ function CommandMenuDialog(props: {
     server.matches,
     serverMeetings.found,
     serverMeetings.previous,
+    serverMessages.messages,
     serverSites.sites,
     serverSites.previous,
     siteDirectoryVersion,
@@ -1152,7 +1292,7 @@ function CommandMenuDialog(props: {
     Boolean(query.trim()) &&
     !focusChat &&
     !pickingWorkspace &&
-    (server.loading || serverSites.loading || serverMeetings.loading);
+    (server.loading || serverSites.loading || serverMeetings.loading || serverMessages.loading);
 
   // Typing starts at the best match; the workspace list starts at the current workspace's neighbour.
   useEffect(() => {
@@ -1464,7 +1604,13 @@ function CommandMenuDialog(props: {
                             )}
                             {item.parentTitle ? (
                               <ChatTitleInParent
-                                title={<Highlighted text={item.title} query={item.highlight} />}
+                                title={
+                                  item.snippet ? (
+                                    <SnippetText snippet={item.snippet} />
+                                  ) : (
+                                    <Highlighted text={item.title} query={item.highlight} />
+                                  )
+                                }
                                 parentTitle={item.parentTitle}
                               />
                             ) : (

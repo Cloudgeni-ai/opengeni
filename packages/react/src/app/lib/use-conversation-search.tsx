@@ -131,6 +131,9 @@ export function useConversationSearch(input: {
     restartOnRetry: boolean;
   } | null>(null);
   const retryFrom = useRef<typeof state>(null);
+  // The order the current picker search started with: its continuations must
+  // repeat it, because the cursor is bound to it.
+  const pickerOrderRef = useRef<{ identity: string; client: typeof client; newest: boolean }>(null);
   const [revision, setRevision] = useState(0);
   useEffect(() => {
     let active = true;
@@ -159,20 +162,49 @@ export function useConversationSearch(input: {
     };
     let progress = initial;
     setState(initial);
+    // The workspace picker asks for the most recently active chats first. A
+    // server from before grouped newest-first search rejects that pair (400)
+    // on a fresh search; the search then runs in that server's default order.
+    const started = pickerOrderRef.current;
+    const continuing = (checkpoint?.nextCursor ?? cursor) !== undefined;
+    let pickerNewest =
+      !sessionId &&
+      (!continuing ||
+        !(started?.identity === identity && started.client === client) ||
+        started.newest);
+    const search = (nextCursor: string | undefined, remaining: number) =>
+      client
+        .searchSessionMessages(
+          workspaceId,
+          {
+            query,
+            ...(sessionId ? { sessionId } : { groupBy: "session" as const }),
+            ...(pickerNewest ? { order: "newest" as const } : {}),
+            archiveStatus,
+            limit: remaining,
+            ...(nextCursor ? { cursor: nextCursor } : {}),
+          },
+          { signal: controller.signal },
+        )
+        .then((page) => {
+          if (!sessionId && !nextCursor)
+            pickerOrderRef.current = { identity, client, newest: pickerNewest };
+          return page;
+        });
     const timer = window.setTimeout(() => {
       void readConversationSearchBatch(
         (nextCursor, remaining) =>
-          client.searchSessionMessages(
-            workspaceId,
-            {
-              query,
-              ...(sessionId ? { sessionId } : { groupBy: "session" as const }),
-              archiveStatus,
-              limit: remaining,
-              ...(nextCursor ? { cursor: nextCursor } : {}),
-            },
-            { signal: controller.signal },
-          ),
+          search(nextCursor, remaining).catch((error: unknown) => {
+            if (
+              !pickerNewest ||
+              nextCursor ||
+              !(error instanceof OpenGeniApiError) ||
+              error.status !== 400
+            )
+              throw error;
+            pickerNewest = false;
+            return search(nextCursor, remaining);
+          }),
         checkpoint?.nextCursor ?? cursor,
         controller.signal,
         (scanned, partial) => {

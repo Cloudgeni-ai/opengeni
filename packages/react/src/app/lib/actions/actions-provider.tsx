@@ -441,6 +441,19 @@ export function ActionsProvider(props: { children: ReactNode }) {
       },
       findInChat: () => requestConversationFind(uiEvents),
       searchMessages: (query) => requestSessionSearch(windowEvents, workspaceId, undefined, query),
+      openMessage: (match, query) => {
+        rail.setDrawerOpen(false);
+        void navigate({
+          to: "/workspaces/$workspaceId/sessions/$sessionId",
+          params: { workspaceId, sessionId: match.sessionId },
+          search: {
+            find: query,
+            matchSequence: match.sequence,
+            matchOffset: match.messageMatchOffset,
+            searchOrigin: "session-search",
+          },
+        });
+      },
       renameCurrentChat: () => uiEvents.dispatchEvent(new Event(RENAME_CURRENT_CHAT_EVENT)),
       forkCurrentChat: () => uiEvents.dispatchEvent(new Event(FORK_CURRENT_CHAT_EVENT)),
       openCommandMenu: () => openCommandMenu(),

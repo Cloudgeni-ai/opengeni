@@ -2407,6 +2407,9 @@ export class OpenGeniClient {
         ...(request.sessionId !== undefined ? { sessionId: request.sessionId } : {}),
         ...(request.groupBy !== undefined ? { groupBy: request.groupBy } : {}),
         ...(request.order !== undefined ? { order: request.order } : {}),
+        ...(request.recentSessions !== undefined
+          ? { recentSessions: String(request.recentSessions) }
+          : {}),
         ...(request.archiveStatus !== undefined ? { archiveStatus: request.archiveStatus } : {}),
         ...(request.limit !== undefined ? { limit: String(request.limit) } : {}),
         ...(request.cursor !== undefined ? { cursor: request.cursor } : {}),

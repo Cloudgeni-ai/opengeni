@@ -45,32 +45,71 @@ const Cursor = z
 type Position = z.infer<typeof Position>;
 // Version 2: workspace-wide traversal by chat recency. `key` is the chat's
 // sort time when the traversal reached it; `message` is the position inside
-// that chat, or null once the chat is finished (or grouped and skipped).
-const RecentPosition = z
+// that chat, or null once the chat is finished (or grouped and skipped). A
+// position may also be a window boundary between chats (no chat has its id).
+const RecentKeySchema = z
   .object({
     key: z
       .string()
       .regex(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}Z$/)
+      .refine(validKey)
       .nullable(),
-    sessionId: z.string().uuid(),
-    message: MessageAt.nullable(),
+    sessionId: z.string().regex(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/),
   })
   .strict();
+const RecentPosition = RecentKeySchema.extend({ message: MessageAt.nullable() }).strict();
 type RecentPosition = z.infer<typeof RecentPosition>;
 const RecentCursor = z
   .object({
     version: z.literal(2),
     binding: z.string().regex(/^[a-f0-9]{64}$/),
-    position: RecentPosition,
+    /** Null only at the start of the changed pass. */
+    position: RecentPosition.nullable(),
     scanned: z.number().int().nonnegative().safe(),
     matched: z.number().int().nonnegative().safe(),
     occurrences: z.number().int().nonnegative().safe(),
     /** `walk` once the literal proved common (or has no trigram), `rank` while
      * its index candidates fit one ranking, `undecided` before the probe. */
     strategy: z.enum(["undecided", "walk", "rank"]),
+    /** Newest first: the database snapshot the search started from, and
+     * whether it is in the main pass or the pass over chats changed since. */
+    since: z.string().max(1_100).refine(validSnapshot).nullable(),
+    phase: z.enum(["main", "changed"]),
+    /** The learned window range (microseconds, or session id values), so a
+     * page goes on where the last one's sizing left off; null: unbounded. */
+    window: z
+      .string()
+      .regex(/^[1-9]\d{0,38}$/)
+      .nullable(),
+    /** With `recentSessions`: the last of those sessions when the search
+     * started (null when the workspace had no more). */
+    edge: RecentKeySchema.nullable(),
   })
   .strict();
 type RecentCursor = z.infer<typeof RecentCursor>;
+
+/** A cursor key is a real UTC time (JavaScript keeps milliseconds). */
+function validKey(key: string): boolean {
+  const millis = Date.parse(`${key.slice(0, 23)}Z`);
+  return Number.isFinite(millis) && new Date(millis).toISOString() === `${key.slice(0, 23)}Z`;
+}
+
+/** `xmin:xmax:xip,…` as PostgreSQL's pg_snapshot text accepts it. */
+function validSnapshot(text: string): boolean {
+  const match = /^(\d{1,19}):(\d{1,19}):((?:\d{1,19})(?:,\d{1,19})*)?$/.exec(text);
+  if (!match) return false;
+  const xmin = BigInt(match[1]!);
+  const xmax = BigInt(match[2]!);
+  const limit = (1n << 63n) - 1n;
+  if (xmin < 1n || xmin > xmax || xmax > limit) return false;
+  let previous = 0n;
+  for (const xip of match[3]?.split(",") ?? []) {
+    const xid = BigInt(xip);
+    if (xid < xmin || xid >= xmax || xid <= previous) return false;
+    previous = xid;
+  }
+  return true;
+}
 type Identity = {
   sessionId: string;
   eventId: string;
@@ -592,7 +631,50 @@ const PROBE_TIMEOUT_MS = 250;
 const WALK_BEFORE_PROBE_MS = 60;
 /** Target time of one chunk statement; chunks are sized from measured time. */
 const CHUNK_TARGET_MS = 100;
+/** Target time of one chat-window statement. Row security checks every chat
+ * a window reads, visible or not, so windows are key ranges sized from
+ * measured time, never "the next N visible chats". */
+const WINDOW_TARGET_MS = 40;
+/** A window statement slower than this is cancelled and retried over a
+ * sixteenth of its range (a sudden run of dense, hidden chats). */
+const WINDOW_TIMEOUT_MS = 250;
+/** The first window reads the rest of the workspace, cancelled after this:
+ * one statement for a small or mostly visible workspace, and little time lost
+ * where the searcher sees few chats. */
+const FIRST_WINDOW_TIMEOUT_MS = 50;
+/** After a cancelled first window: one hour of activity, or 1/4096 of the
+ * session ids, growing at most fourfold per statement. */
+const FIRST_TIME_SPAN = 3_600_000_000n;
+const UUID_MAX = (1n << 128n) - 1n;
+const FIRST_ID_SPAN = (UUID_MAX + 1n) / 4_096n;
+/** No chat is active before this; a window reaching it reads the rest. */
+const FLOOR_MICROS = BigInt(Date.parse("2000-01-01T00:00:00.000Z")) * 1_000n;
+/** Window boundaries: the newest-first walk starts timed windows below this
+ * key, and a boundary at a time covers every chat at that time. */
+const TOP_KEY = "9999-12-31T23:59:59.999999Z";
+const MAX_UUID = "ffffffff-ffff-ffff-ffff-ffffffffffff";
+/** Longer start snapshots keep only their xmin (a superset of the changes). */
+const SNAPSHOT_TEXT_LIMIT = 1_024;
 const MESSAGE_TYPES = sql`('user.message', 'agent.message.completed')`;
+
+function keyMicros(key: string): bigint {
+  return BigInt(Date.parse(`${key.slice(0, 23)}Z`)) * 1_000n + BigInt(key.slice(23, 26));
+}
+
+function microsKey(micros: bigint): string {
+  const time = new Date(Number(micros / 1_000n)).toISOString().slice(0, 23);
+  return `${time}${String(micros % 1_000n).padStart(3, "0")}Z`;
+}
+
+const uuidValue = (id: string) => BigInt(`0x${id.replaceAll("-", "")}`);
+
+function valueUuid(value: bigint): string {
+  const hex = value.toString(16).padStart(32, "0");
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+}
+
+const maxBig = (a: bigint, b: bigint) => (a > b ? a : b);
+const minBig = (a: bigint, b: bigint) => (a < b ? a : b);
 
 type RecentKey = { key: string | null; sessionId: string };
 type RecentHit = Identity & { definite: boolean };
@@ -623,11 +705,21 @@ export function sessionMessageTrigramIndexable(query: string): boolean {
 
 /** Exact workspace search in chat recency order.
  *
- * `newest` (the grouped default) visits the most recently active chats first
- * and each chat's messages newest first; `oldest` visits chats by creation and
- * messages oldest first. The traversal is live: a chat that becomes active
- * after the search passed its place moves ahead of the cursor and is not
- * revisited (restart to include it); nothing behind the cursor is skipped.
+ * `newest` visits the most recently active chats first
+ * and each chat's messages newest first; `oldest` keeps the documented session
+ * id order, messages oldest first.
+ *
+ * A chat that becomes active while a newest-first search pages moves ahead of
+ * the cursor. So the first page records its database snapshot, and after the
+ * main pass a second pass visits, in session id order, every chat whose
+ * activity changed since that snapshot (`activity_xid` is stamped with every
+ * activity change). Every message that existed when the search started is
+ * reached; a chat that changed mid-search may be visited twice.
+ *
+ * Chats are read in windows: key ranges (activity time, or session id when
+ * oldest first) sized from measured statement time, so a statement reads a
+ * bounded part of the workspace however few of its chats the searcher may
+ * see, and the cursor advances past windows that held none.
  *
  * Two exact strategies share one position, so a page can switch between them:
  * - walk: bounded chunks of chats in traversal order, read by primary-key
@@ -648,7 +740,8 @@ async function scanRecentWorkspace(
   signal?: AbortSignal,
 ): Promise<SessionMessageSearchResponse> {
   const grouped = request.groupBy === "session";
-  const newest = (request.order ?? (grouped ? "newest" : "oldest")) === "newest";
+  const newest = request.order === "newest";
+  const recentLimit = newest ? (request.recentSessions ?? null) : null;
   const binding = createHash("sha256")
     .update(
       JSON.stringify([
@@ -659,15 +752,23 @@ async function scanRecentWorkspace(
         request.archiveStatus ?? "active",
         grouped,
         newest ? "newest" : "oldest",
+        recentLimit,
       ]),
     )
     .digest("hex");
   const indexable = sessionMessageTrigramIndexable(request.query);
   let start: RecentPosition | null = null;
   let scanned = 0;
-  let strategy: RecentCursor["strategy"] = indexable ? "undecided" : "walk";
+  // With recentSessions the walk is bounded by those sessions, while the
+  // index probe would read candidates from the whole workspace.
+  const probes = indexable && recentLimit === null;
+  let strategy: RecentCursor["strategy"] = probes ? "undecided" : "walk";
   let matchedBefore = 0;
   let occurrencesBefore = 0;
+  let since: string | null = null;
+  let phase: RecentCursor["phase"] = "main";
+  let delta: bigint | null = null;
+  let edge: RecentKey | null = null;
   if (request.cursor) {
     try {
       const cursor = RecentCursor.parse(
@@ -677,22 +778,41 @@ async function scanRecentWorkspace(
         cursor.binding !== binding ||
         cursor.matched > cursor.scanned ||
         cursor.matched > cursor.occurrences ||
-        (cursor.position.key === null && !newest)
+        (cursor.since === null) === newest ||
+        (cursor.phase === "changed" && !newest) ||
+        (cursor.phase === "changed" && recentLimit !== null) ||
+        (cursor.edge !== null && recentLimit === null) ||
+        (cursor.position === null && cursor.phase === "main") ||
+        (cursor.position?.key != null && cursor.phase === "changed")
       )
         throw new Error();
       start = cursor.position;
       scanned = cursor.scanned;
       matchedBefore = cursor.matched;
       occurrencesBefore = cursor.occurrences;
-      if (indexable) strategy = cursor.strategy;
+      since = cursor.since;
+      phase = cursor.phase;
+      delta = cursor.window === null ? null : BigInt(cursor.window);
+      edge = cursor.edge;
+      if (probes) strategy = cursor.strategy;
     } catch {
       throw new SessionMessageSearchCursorError();
     }
+    if (!newest && start?.key != null) throw new SessionMessageSearchCursorError();
+  } else if (newest) {
+    const [snapshot] = await db.execute<{ text: string; xmin: string }>(sql`
+      select pg_catalog.pg_current_snapshot()::text as text,
+        pg_catalog.pg_snapshot_xmin(pg_catalog.pg_current_snapshot())::text as xmin`);
+    since =
+      snapshot!.text.length <= SNAPSHOT_TEXT_LIMIT
+        ? snapshot!.text
+        : `${snapshot!.xmin}:${snapshot!.xmin}:`;
   }
   const state = scanState(db, workspaceId, request, matchedBefore, occurrencesBefore);
   const started = performance.now();
   const elapsed = () => performance.now() - started;
-  const order = recencyOrder(newest);
+  const startPhase = phase;
+  let order = recencyOrder(newest, phase === "changed" ? since : null);
   let position: RecentPosition | null = start;
   let exhausted = false;
   await setSearchPattern(db, request.query);
@@ -729,17 +849,150 @@ async function scanRecentWorkspace(
   // The walk's queue of chats, started lazily from the position it reaches.
   let queue: QueuedSession[] | null = null;
   let windowFrom: RecentKey | null = null;
-  let windowDone = false;
+  let walkDone = false;
   let resumedSession: string | undefined;
   const perHit = grouped ? 1 : 33;
   let span = grouped ? 4_096 : 1_024;
+  /** Ends the current pass: a newest-first search goes on with the chats
+   * changed since it started; otherwise the traversal is exhausted. */
+  const finishPass = () => {
+    if (newest && phase === "main" && recentLimit === null) {
+      phase = "changed";
+      order = recencyOrder(newest, since);
+      position = null;
+      queue = null;
+      windowFrom = null;
+      walkDone = false;
+      resumedSession = undefined;
+      delta = null;
+      return false;
+    }
+    exhausted = true;
+    return true;
+  };
+  /** The visible chats of the next window after `from`, and where the
+   * following window starts (null: none follows). */
+  const chatWindow = async (from: RecentKey | null, limit: number) => {
+    const k = schema.sessionEventCursors;
+    // With recentSessions, nothing past the edge.
+    const within = edge ? sql`not ${afterSql(order, edge)}` : sql`true`;
+    const read = (tx: Database, bound?: SQL) =>
+      recentSessions(tx, workspaceId, filters, order, {
+        after: from,
+        exclude: resumedSession,
+        bound: bound ? sql`${bound} and ${within}` : within,
+        limit,
+      });
+    const next = (rows: Awaited<ReturnType<typeof read>>) => {
+      const tail = rows.at(-1)!;
+      return { key: tail.key, sessionId: tail.sessionId };
+    };
+    // The changed set is small, and chats without an activity time (none
+    // since migration 1878) have no range to bound.
+    if (order.mode === "changed" || (order.mode === "newest" && from?.key == null)) {
+      const rows = await read(
+        db,
+        order.mode === "newest" ? sql`${k.activityAt} is null` : undefined,
+      );
+      if (rows.length >= limit) return { rows, next: next(rows) };
+      return {
+        rows,
+        next:
+          order.mode === "newest" && edge?.key !== null
+            ? { key: TOP_KEY, sessionId: MAX_UUID }
+            : null,
+      };
+    }
+    const byTime = order.mode === "newest";
+    const top = byTime
+      ? minBig(keyMicros(from!.key!), BigInt(Date.now()) * 1_000n)
+      : from
+        ? uuidValue(from.sessionId)
+        : -1n;
+    for (;;) {
+      signal?.throwIfAborted();
+      // No range yet (null) reads the rest of the workspace, as does a range
+      // past the first or last possible key.
+      const span = delta;
+      const far = span === null ? null : byTime ? top - span : top + span;
+      const bounded = far !== null && (byTime ? far > FLOOR_MICROS : far < UUID_MAX);
+      const bound = !bounded
+        ? undefined
+        : byTime
+          ? sql`${k.activityAt} > ${microsKey(far!)}::timestamptz`
+          : sql`chat.id <= ${valueUuid(far!)}::uuid`;
+      const statementStarted = performance.now();
+      const rows =
+        span !== null && span <= 1n
+          ? await read(db, bound)
+          : await withStatementTimeout(
+              db,
+              span === null
+                ? FIRST_WINDOW_TIMEOUT_MS
+                : Math.max(50, Math.min(WINDOW_TIMEOUT_MS, SEARCH_BUDGET_MS - elapsed())),
+              (tx) => read(tx, bound),
+            );
+      if (!rows) {
+        delta = span === null ? (byTime ? FIRST_TIME_SPAN : FIRST_ID_SPAN) : maxBig(1n, span / 16n);
+        continue;
+      }
+      const full = rows.length >= limit;
+      if (!bounded && !full) return { rows, next: null };
+      const took = Math.max(1, performance.now() - statementStarted);
+      const covered = !full
+        ? span!
+        : byTime
+          ? top - keyMicros(rows.at(-1)!.key!)
+          : uuidValue(rows.at(-1)!.sessionId) - top;
+      const factor = Math.min(4, Math.max(0.125, WINDOW_TARGET_MS / took));
+      delta = maxBig(1n, (maxBig(1n, covered) * BigInt(Math.round(factor * 1_024))) / 1_024n);
+      if (full) return { rows, next: next(rows) };
+      // The range reached the edge: nothing after it is searched.
+      if (edge?.key != null && far! < keyMicros(edge.key)) return { rows, next: null };
+      return {
+        rows,
+        next: byTime
+          ? { key: microsKey(far!), sessionId: MAX_UUID }
+          : { key: null, sessionId: valueUuid(far!) },
+      };
+    }
+  };
 
   search: for (;;) {
+    if (recentLimit !== null && !request.cursor && !queue) {
+      // The first page fixes which sessions are recent: the walk queues them
+      // all, and ranking stops at the last one (the edge). Where the searcher
+      // sees few of the workspace's chats, finding them all could take long:
+      // past half the budget the set ends at the chats found so far.
+      const rows: Awaited<ReturnType<typeof recentSessions>> = [];
+      let from: RecentKey | null = null;
+      let reached: RecentKey | null = null;
+      for (;;) {
+        const window = await chatWindow(from, Math.min(4_096, recentLimit - rows.length));
+        rows.push(...window.rows);
+        if (rows.length >= recentLimit || !window.next) break;
+        if (elapsed() >= SEARCH_BUDGET_MS / 2) {
+          reached = window.next;
+          break;
+        }
+        from = window.next;
+      }
+      const last = rows.length >= recentLimit ? rows[recentLimit - 1]! : null;
+      edge = last ? { key: last.key, sessionId: last.sessionId } : reached;
+      queue = rows.map((row) => ({
+        key: row.key,
+        sessionId: row.sessionId,
+        lo: 1,
+        hi: OPEN_END,
+        last: row.last,
+      }));
+      walkDone = true;
+    }
     signal?.throwIfAborted();
     // Every page advances: the budget ends a request only after progress.
     if (
       state.matches.length >= state.limit ||
-      (position !== start && elapsed() >= SEARCH_BUDGET_MS)
+      ((position !== start || phase !== startPhase) && elapsed() >= SEARCH_BUDGET_MS)
     )
       break;
     if (strategy === "rank" || (strategy === "undecided" && elapsed() >= WALK_BEFORE_PROBE_MS)) {
@@ -758,6 +1011,7 @@ async function scanRecentWorkspace(
         newest,
         grouped,
         order,
+        edge,
       });
       let skip: string | null = null;
       for (const hit of hits) {
@@ -767,8 +1021,8 @@ async function scanRecentWorkspace(
         if (outcome === "session") skip = hit.sessionId;
       }
       if (hits.length < 33) {
-        exhausted = true;
-        break;
+        if (finishPass()) break;
+        continue;
       }
       continue;
     }
@@ -796,25 +1050,21 @@ async function scanRecentWorkspace(
       }
     }
     if (queue.length === 0) {
-      if (windowDone) {
-        exhausted = true;
-        break;
+      if (walkDone) {
+        if (finishPass()) break;
+        continue;
       }
-      const window = Math.min(4_096, Math.max(64, Math.ceil(span / 8)));
-      const next = await recentSessions(db, workspaceId, filters, order, {
-        after: windowFrom,
-        exclude: resumedSession,
-        limit: window,
-      });
-      windowDone = next.length < window;
-      for (const row of next)
+      const window = await chatWindow(
+        windowFrom,
+        Math.min(4_096, Math.max(64, Math.ceil(span / 8))),
+      );
+      for (const row of window.rows)
         queue.push({ key: row.key, sessionId: row.sessionId, lo: 1, hi: OPEN_END, last: row.last });
-      const tail = next.at(-1);
-      if (tail) windowFrom = { key: tail.key, sessionId: tail.sessionId };
-      if (queue.length === 0) {
-        exhausted = true;
-        break;
-      }
+      windowFrom = window.next;
+      walkDone = window.next === null;
+      // A window without visible chats still moves the position past it.
+      if (window.rows.length === 0 && window.next) position = { ...window.next, message: null };
+      continue;
     }
     // The next chunk: whole chats in order until the span, the last one
     // possibly cut (the rest follows in the next chunk).
@@ -834,7 +1084,7 @@ async function scanRecentWorkspace(
     }
     const used = span - Math.max(0, room);
     const statementStarted = performance.now();
-    const rows = await walkChunk(db, workspaceId, filters, { ranges, newest, perHit });
+    const rows = await walkChunk(db, workspaceId, { ranges, newest, perHit });
     const took = Math.max(1, performance.now() - statementStarted);
     // Size the next chunk for the target time (or what is left of the
     // budget), growing at most fourfold per step.
@@ -900,44 +1150,76 @@ async function scanRecentWorkspace(
     scannedMessages: scanned,
     matchedMessageCount: state.matched,
     matchedOccurrenceCount: state.occurrences,
-    nextCursor:
-      exhausted || !position
-        ? null
-        : Buffer.from(
-            JSON.stringify({
-              version: 2,
-              binding,
-              position,
-              scanned,
-              matched: state.matched,
-              occurrences: state.occurrences,
-              strategy,
-            }),
-          ).toString("base64url"),
+    nextCursor: exhausted
+      ? null
+      : Buffer.from(
+          JSON.stringify({
+            version: 2,
+            binding,
+            position,
+            scanned,
+            matched: state.matched,
+            occurrences: state.occurrences,
+            strategy,
+            since,
+            phase,
+            window: delta === null ? null : delta.toString(),
+            edge,
+          } satisfies RecentCursor),
+        ).toString("base64url"),
   };
 }
 
 type RecencyOrder = {
+  /** `newest`: activity time; `changed`: chats changed since the search
+   * started, session id descending; `oldest`: session id ascending. */
+  mode: "newest" | "changed" | "oldest";
   newest: boolean;
-  /** The chat's sort time as cursor text (UTC, microseconds). */
+  /** The chat's sort time as cursor text (UTC, microseconds); null when
+   * chats are ordered by session id alone. */
   keyText: SQL;
   key: SQL;
   sessionOrder: SQL;
+  /** Which chats the pass visits (the changed set, or all). */
+  scope: SQL;
 };
 
-function recencyOrder(newest: boolean): RecencyOrder {
+function recencyOrder(newest: boolean, changedSince: string | null): RecencyOrder {
   const k = schema.sessionEventCursors;
   const s = schema.sessions;
-  const key = newest ? sql`${k.activityAt}` : sql`${s.createdAt}`;
+  if (!newest)
+    // The documented stable order: session id ascending
+    // (sessions_workspace_id_idx).
+    return {
+      mode: "oldest",
+      newest,
+      key: sql`null::timestamptz`,
+      keyText: sql`null::text`,
+      sessionOrder: sql`${s.id} asc`,
+      scope: sql`true`,
+    };
+  if (changedSince !== null)
+    // Membership only grows (xids increase) and a chat's place never moves,
+    // so the pass reaches every chat that changed before it got there
+    // (session_event_cursors_workspace_activity_idx).
+    return {
+      mode: "changed",
+      newest,
+      key: sql`null::timestamptz`,
+      keyText: sql`null::text`,
+      sessionOrder: sql`${k.sessionId} desc`,
+      scope: sql`${k.activityXid} >= pg_catalog.pg_snapshot_xmin(${changedSince}::pg_snapshot)
+        and not pg_catalog.pg_visible_in_snapshot(${k.activityXid}, ${changedSince}::pg_snapshot)`,
+    };
+  const key = sql`${k.activityAt}`;
   return {
+    mode: "newest",
     newest,
     key,
     keyText: sql`to_char(${key} at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`,
-    // Matches session_event_cursors_workspace_activity_at_idx and
-    // sessions_workspace_created_id_idx (read backwards).
-    sessionOrder: newest
-      ? sql`${k.activityAt} desc nulls first, ${k.sessionId} desc`
-      : sql`${s.createdAt} asc, ${s.id} asc`,
+    // Matches session_event_cursors_workspace_activity_at_idx.
+    sessionOrder: sql`${k.activityAt} desc nulls first, ${k.sessionId} desc`,
+    scope: sql`true`,
   };
 }
 
@@ -945,66 +1227,81 @@ function recencyOrder(newest: boolean): RecencyOrder {
 function afterSql(order: RecencyOrder, from: RecentKey): SQL {
   const k = schema.sessionEventCursors;
   const s = schema.sessions;
-  if (!order.newest)
-    return from.key === null
-      ? sql`true`
-      : sql`(${s.createdAt}, ${s.id}) > (${from.key}::timestamptz, ${from.sessionId}::uuid)`;
+  if (order.mode === "oldest") return sql`${s.id} > ${from.sessionId}::uuid`;
+  if (order.mode === "changed") return sql`${k.sessionId} < ${from.sessionId}::uuid`;
   // Newest first puts chats without an activity time first.
+  // The redundant `<=` is the index bound: the OR alone is only a filter, so
+  // each window would read the workspace from its newest chat down.
   return from.key === null
     ? sql`(${k.activityAt} is not null or ${k.sessionId} < ${from.sessionId}::uuid)`
-    : sql`(${k.activityAt} is not null and (${k.activityAt} < ${from.key}::timestamptz
+    : sql`(${k.activityAt} is not null and ${k.activityAt} <= ${from.key}::timestamptz
+        and (${k.activityAt} < ${from.key}::timestamptz
         or (${k.activityAt} = ${from.key}::timestamptz and ${k.sessionId} < ${from.sessionId}::uuid)))`;
 }
 
-/** Visible chats in traversal order with their event count. */
+/** The chat `id` as one `sessions` row when it passes the list filters. Inside
+ * a one-row lookup each filter (archived root, Slack privacy, scope) is an
+ * index probe for this chat: in the outer query the planner may turn one into
+ * a scan of every session in the workspace. */
+function filteredSession(workspaceId: string, id: SQL, filters: SQL[]): SQL {
+  return sql`lateral (select * from ${schema.sessions}
+    where ${and(eq(schema.sessions.workspaceId, workspaceId), sql`${schema.sessions.id} = ${id}`, ...filters)}
+    limit 1) as ${schema.sessions}`;
+}
+
+/** Visible chats in traversal order with their event count. `bound` limits
+ * the key range the statement may read. */
 async function recentSessions(
   db: Database,
   workspaceId: string,
   filters: SQL[],
   order: RecencyOrder,
-  options: { after?: RecentKey | null; exclude?: string | undefined; only?: string; limit: number },
+  options: {
+    after?: RecentKey | null;
+    exclude?: string | undefined;
+    only?: string;
+    bound?: SQL | undefined;
+    limit: number;
+  },
 ) {
   const k = schema.sessionEventCursors;
   // Drive from the ordered index and qualify each chat against the live
   // session (list filters included) through a one-row lateral lookup, as the
   // session list does: an ordinary join lets the planner read and sort the
   // whole workspace, even when it needs only the next few hundred chats.
-  const session = sql`lateral (select * from ${schema.sessions}
-    where ${schema.sessions.workspaceId} = ${workspaceId} and ${schema.sessions.id} = chat.id
-    limit 1) as ${schema.sessions}`;
-  const rows = order.newest
-    ? await db.execute<{ sessionId: string; key: string | null; last: number }>(sql`
+  const session = filteredSession(workspaceId, sql`chat.id`, filters);
+  const rows =
+    order.mode !== "oldest"
+      ? await db.execute<{ sessionId: string; key: string | null; last: number }>(sql`
       select ${k.sessionId} as "sessionId", ${order.keyText} as key, ${k.lastSequence} as last
       from ${k}
       cross join lateral (select ${k.sessionId} as id) chat
       cross join ${session}
       where ${and(
         eq(k.workspaceId, workspaceId),
-        ...filters,
+        order.scope,
         options.after ? afterSql(order, options.after) : sql`true`,
+        options.bound ?? sql`true`,
         options.exclude ? sql`${k.sessionId} <> ${options.exclude}::uuid` : sql`true`,
         options.only ? sql`${k.sessionId} = ${options.only}::uuid` : sql`true`,
       )}
       order by ${order.sessionOrder}
       limit ${options.limit}
     `)
-    : await db.execute<{ sessionId: string; key: string | null; last: number }>(sql`
-      select chat.id as "sessionId",
-        to_char(chat.created_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') as key,
+      : await db.execute<{ sessionId: string; key: string | null; last: number }>(sql`
+      select chat.id as "sessionId", null::text as key,
         coalesce((select ${k.lastSequence} from ${k}
           where ${k.workspaceId} = ${workspaceId} and ${k.sessionId} = chat.id), 0) as last
       from ${schema.sessions} chat
       cross join ${session}
       where ${and(
         sql`chat.workspace_id = ${workspaceId}`,
-        ...filters,
-        options.after?.key
-          ? sql`(chat.created_at, chat.id) > (${options.after.key}::timestamptz, ${options.after.sessionId}::uuid)`
-          : sql`true`,
+        options.after ? sql`chat.id > ${options.after.sessionId}::uuid` : sql`true`,
+        options.bound ?? sql`true`,
         options.exclude ? sql`chat.id <> ${options.exclude}::uuid` : sql`true`,
         options.only ? sql`chat.id = ${options.only}::uuid` : sql`true`,
       )}
-      order by chat.created_at asc, chat.id asc
+      order by chat.id asc
       limit ${options.limit}
     `);
   return [...rows];
@@ -1054,30 +1351,41 @@ const HIT_COLUMNS = sql`hit_event.turn_id as "turnId", hit_event.type as type,
  * there are more than one ranking reads or the index cannot answer quickly. */
 async function probeCandidates(db: Database, workspaceId: string): Promise<Candidates | null> {
   const c = schema.sessionMessageSearchTexts;
+  const list = await withStatementTimeout(db, PROBE_TIMEOUT_MS, async (tx) => [
+    ...(await tx.execute<{ sessionId: string; sequence: number; encoded: boolean }>(sql`
+      select ${c.sessionId} as "sessionId", ${c.sequence} as sequence, ${c.encoded} as encoded
+      from ${c}
+      where ${c.workspaceId} = ${workspaceId}
+      limit ${SPARSE_CANDIDATE_LIMIT + 1}
+    `)),
+  ]);
+  if (!list || list.length > SPARSE_CANDIDATE_LIMIT) return null;
+  return {
+    sessionIds: list.map((row) => row.sessionId),
+    sequences: list.map((row) => row.sequence),
+    encoded: list.map((row) => row.encoded),
+  };
+}
+
+/** Runs `run` under a shorter statement timeout; null when it timed out. */
+async function withStatementTimeout<T>(
+  db: Database,
+  timeoutMs: number,
+  run: (tx: Database) => Promise<T>,
+): Promise<T | null> {
   try {
     return await db.transaction(async (tx) => {
-      // A savepoint: a timed-out probe rolls back to it (and so restores the
-      // request's timeout); a finished one restores it explicitly, because a
-      // released savepoint keeps transaction-local settings.
+      // A savepoint: a timed-out statement rolls back to it (and so restores
+      // the request's timeout); a finished one restores it explicitly,
+      // because a released savepoint keeps transaction-local settings.
       const [previous] = await tx.execute<{ timeout: string }>(sql`
         select pg_catalog.current_setting('statement_timeout') as timeout,
-          pg_catalog.set_config('statement_timeout', ${String(PROBE_TIMEOUT_MS)}, true)`);
-      const rows = await tx.execute<{ sessionId: string; sequence: number; encoded: boolean }>(sql`
-        select ${c.sessionId} as "sessionId", ${c.sequence} as sequence, ${c.encoded} as encoded
-        from ${c}
-        where ${c.workspaceId} = ${workspaceId}
-        limit ${SPARSE_CANDIDATE_LIMIT + 1}
-      `);
+          pg_catalog.set_config('statement_timeout', ${String(Math.round(timeoutMs))}, true)`);
+      const result = await run(tx as unknown as Database);
       await tx.execute(
         sql`select pg_catalog.set_config('statement_timeout', ${previous!.timeout}, true)`,
       );
-      const list = [...rows] as Array<{ sessionId: string; sequence: number; encoded: boolean }>;
-      if (list.length > SPARSE_CANDIDATE_LIMIT) return null;
-      return {
-        sessionIds: list.map((row) => row.sessionId),
-        sequences: list.map((row) => row.sequence),
-        encoded: list.map((row) => row.encoded),
-      };
+      return result;
     });
   } catch (error) {
     if (isStatementTimeout(error)) return null;
@@ -1106,9 +1414,11 @@ async function rankCandidates(
     newest: boolean;
     grouped: boolean;
     order: RecencyOrder;
+    /** With recentSessions: nothing after this session. */
+    edge: RecentKey | null;
   },
 ): Promise<Array<RecentHit & { key: string | null }>> {
-  const { position, newest, grouped, order } = input;
+  const { position, newest, grouped, order, edge } = input;
   if (input.candidates.sessionIds.length === 0) return [];
   const k = schema.sessionEventCursors;
   const s = schema.sessions;
@@ -1147,10 +1457,15 @@ async function rankCandidates(
           ${`{${input.candidates.encoded.map((value) => (value ? "t" : "f")).join(",")}}`}::boolean[])
           as candidate(session_id, sequence, encoded)
         inner join ${k} on ${k.workspaceId} = ${workspaceId} and ${k.sessionId} = candidate.session_id
-        inner join ${s} on ${s.workspaceId} = ${workspaceId} and ${s.id} = candidate.session_id
+        cross join ${filteredSession(workspaceId, sql`candidate.session_id`, filters)}
         inner join ${e} on ${e.workspaceId} = ${workspaceId}
           and ${e.sessionId} = candidate.session_id and ${e.sequence} = candidate.sequence
-        where ${and(...filters, boundary, validMessageSql(workspaceId))}
+        where ${and(
+          order.scope,
+          boundary,
+          edge ? sql`not ${afterSql(order, edge)}` : sql`true`,
+          validMessageSql(workspaceId),
+        )}
       ) ordered
       where ${grouped ? sql`ordered.earlier = 0` : sql`true`}
       order by ordered.sort_key ${direction} ${nulls}, ordered."sessionId" ${direction}, ordered.sequence ${direction}
@@ -1164,17 +1479,17 @@ async function rankCandidates(
 }
 
 /** For each range in order, its first `perHit` candidates in traversal
- * order (primary-key range scans of the search texts), at most 33 in all. */
+ * order (primary-key range scans of the search texts), at most 33 in all.
+ * Every range's chat passed the list filters in this request (its window or
+ * the resume lookup); row security still applies to every row read. */
 async function walkChunk(
   db: Database,
   workspaceId: string,
-  filters: SQL[],
   input: { ranges: QueuedSession[]; newest: boolean; perHit: number },
 ): Promise<Array<RecentHit & { ord: number }>> {
   const { ranges, newest, perHit } = input;
   const c = schema.sessionMessageSearchTexts;
   const e = schema.sessionEvents;
-  const s = schema.sessions;
   const direction = sql.raw(newest ? "desc" : "asc");
   const rows = await db.execute<RecentHit & { ord: number }>(sql`
     select chosen.*, ${HIT_COLUMNS}
@@ -1184,7 +1499,6 @@ async function walkChunk(
         ${`{${ranges.map((range) => range.lo).join(",")}}`}::int[],
         ${`{${ranges.map((range) => range.hi).join(",")}}`}::int[])
         with ordinality as chunk(session_id, lo, hi, ord)
-      inner join ${s} on ${s.workspaceId} = ${workspaceId} and ${s.id} = chunk.session_id
       cross join lateral (
         select ${c.sessionId} as "sessionId", ${c.sequence} as sequence,
           ${e.id} as "eventId", not ${c.encoded} as definite
@@ -1198,12 +1512,11 @@ async function walkChunk(
         order by ${c.sequence} ${direction}
         limit ${perHit}
       ) hit
-      where ${and(eq(s.workspaceId, workspaceId), ...filters)}
       order by chunk.ord, hit.sequence ${direction}
       limit 33
     ) chosen
     inner join ${e} hit_event on hit_event.workspace_id = ${workspaceId} and hit_event.id = chosen."eventId"
-    inner join ${s} hit_session on hit_session.workspace_id = ${workspaceId} and hit_session.id = chosen."sessionId"
+    inner join ${schema.sessions} hit_session on hit_session.workspace_id = ${workspaceId} and hit_session.id = chosen."sessionId"
     order by chosen.ord, chosen.sequence ${direction}
   `);
   return [...rows];
