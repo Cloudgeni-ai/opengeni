@@ -880,7 +880,9 @@ $_$;
 -- The person's open items, as 1113 listed them, plus a `{thread}` element of
 -- a schedule's current note's choices: the thread, how many notes the
 -- thread's open notes replaced in all (the same total on each of them, so a
--- client counts it once per thread) and the newest 20 of them.
+-- client counts it once per thread) and the newest 20 of them. The total
+-- sums the counts the open notes carry (kept under the thread lock), so a
+-- read costs nothing per note the thread replaced.
 CREATE OR REPLACE FUNCTION opengeni_private.list_inbox_items_v3(p_account_id uuid, p_subject_id text)
 RETURNS TABLE (
   id uuid, workspace_id uuid, session_id uuid, kind text,
@@ -899,7 +901,9 @@ LANGUAGE sql SECURITY DEFINER SET search_path FROM CURRENT AS $list$
       || CASE WHEN item.thread_key IS NULL THEN '[]'::jsonb
         ELSE jsonb_build_array(jsonb_build_object('thread', jsonb_build_object(
           'key', item.thread_key,
-          'earlierCount', greatest(coalesce(item.thread_earlier_count, 0), thread_total.replaced),
+          'earlierCount', greatest(
+            sum(coalesce(item.thread_earlier_count, 0)) OVER (PARTITION BY item.thread_key),
+            thread.listed)::integer,
           'earlier', thread.earlier))) END,
     item.urgency, item.status,
     item.seen_version < item.content_version, item.snoozed_until, item.created_at,
@@ -910,7 +914,8 @@ LANGUAGE sql SECURITY DEFINER SET search_path FROM CURRENT AS $list$
           'id', earlier.id, 'title', earlier.title, 'subtitle', earlier.subtitle,
           'sessionId', earlier.session_id, 'eventSequence', earlier.event_sequence,
           'createdAt', earlier.created_at)
-        ORDER BY earlier.created_at DESC), '[]'::jsonb) AS earlier
+        ORDER BY earlier.created_at DESC), '[]'::jsonb) AS earlier,
+      count(*)::integer AS listed
     FROM (
       -- The newest 20 through the thread index, whatever the thread's length.
       SELECT replaced.id, replaced.title, replaced.subtitle, replaced.session_id,
@@ -926,18 +931,6 @@ LANGUAGE sql SECURITY DEFINER SET search_path FROM CURRENT AS $list$
       LIMIT 20
     ) earlier
   ) thread ON true
-  LEFT JOIN LATERAL (
-    -- Every note the thread replaced, whichever open note it is filed under
-    -- (a late note from an older run is filed under the newer run's note).
-    SELECT count(*)::integer AS replaced
-    FROM opengeni_private.inbox_items replaced
-    WHERE item.thread_key IS NOT NULL
-      AND replaced.account_id = item.account_id
-      AND replaced.recipient_subject_id = item.recipient_subject_id
-      AND replaced.thread_key = item.thread_key
-      AND replaced.status = 'resolved'
-      AND replaced.superseded_by_item_id IS NOT NULL
-  ) thread_total ON true
   WHERE item.account_id = p_account_id
     AND item.recipient_subject_id = p_subject_id
     AND item.status = 'open'
