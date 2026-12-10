@@ -13,21 +13,20 @@ import {
   type VerifyWorkspaceCloudIdentityResponse,
   type WorkspaceCloud,
 } from "@opengeni/sdk/workspace-integrations";
-import { PlayIcon, Trash2Icon } from "lucide-react";
+import { Trash2Icon } from "lucide-react";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { toast } from "sonner";
 
 import { DestructiveConfirm } from "@opengeni/react/app/components/ui/destructive-confirm";
+import { Button } from "@opengeni/react/ui/button";
 import { CopyField } from "@opengeni/react/ui/copy-field";
 import { DetailPage } from "@opengeni/react/ui/detail-page";
-import { DropdownMenuItem } from "@opengeni/react/ui/dropdown-menu";
 import { Field, FieldStack, TextInput } from "@opengeni/react/ui/field";
 import { FormPage } from "@opengeni/react/ui/form-dialog";
 import { FLUSH_DETAIL_PAGE_CLASS, FLUSH_FORM_PAGE_CLASS } from "@opengeni/react/ui/flush-form-page";
 import { ListRow, RowList } from "@opengeni/react/ui/list-row";
 import { LogoTile } from "@opengeni/react/ui/logo-tile";
 import { Notice } from "@opengeni/react/ui/notice";
-import { MoreMenu } from "@opengeni/react/ui/page-actions";
 import { SettingRowSkeleton } from "@opengeni/react/ui/setting-row";
 import { StatusBadge } from "@opengeni/react/ui/status-badge";
 import { userErrorText } from "@opengeni/react/ui/api-error";
@@ -62,7 +61,7 @@ const CLOUDS: Record<
     mark: () => <AwsMark />,
     audience: "sts.amazonaws.com",
     steps:
-      "Add an OpenID Connect identity provider with this issuer and audience. Then create a role that trusts it for this subject, with the permissions agents need.",
+      "In AWS IAM, add an OpenID Connect provider with these values and a role that trusts it. Give the role what agents need, then paste its ARN below.",
     fields: [
       {
         key: "roleArn",
@@ -82,7 +81,7 @@ const CLOUDS: Record<
     mark: () => <AzureMark />,
     audience: "api://AzureADTokenExchange",
     steps:
-      "On an app registration or a managed identity, add a federated credential for another issuer with these values. Then give it Azure roles on what agents may use.",
+      "In Microsoft Entra ID, add a federated credential with these values to an app registration or managed identity. Give it Azure roles, then paste its IDs below.",
     fields: [
       {
         key: "tenantId",
@@ -108,7 +107,7 @@ const CLOUDS: Record<
     mark: () => <GoogleCloudMark />,
     audience: null,
     steps:
-      "Create a workload identity pool with an OIDC provider for this issuer, mapping google.subject to assertion.sub, with this attribute condition. Then grant roles to the principal, or let it act as a service account.",
+      "In Google Cloud, create a workload identity pool with an OIDC provider that uses these values, then paste the provider's name below.",
     fields: [
       {
         key: "workloadIdentityProvider",
@@ -294,9 +293,17 @@ function CloudIdentityList({
   );
 }
 
-function CopyValue({ label, value }: { label: string; value: string }) {
+function CopyValue({
+  label,
+  value,
+  hint,
+}: {
+  label: string;
+  value: string;
+  hint?: string | undefined;
+}) {
   return (
-    <Field label={label}>
+    <Field label={label} hint={hint}>
       <CopyField variant="field" wrap value={value} label={label.toLowerCase()} />
     </Field>
   );
@@ -423,18 +430,17 @@ function CloudIdentityForm({
       title={spec.name}
       headerAside={
         saved ? (
-          <MoreMenu label={`More actions for the ${spec.name} identity`}>
-            {paused ? (
-              <DropdownMenuItem onSelect={() => void resume()}>
-                <PlayIcon aria-hidden="true" />
-                Resume
-              </DropdownMenuItem>
-            ) : null}
-            <DropdownMenuItem variant="destructive" onSelect={() => setRemoving(true)}>
-              <Trash2Icon aria-hidden="true" />
-              Remove
-            </DropdownMenuItem>
-          </MoreMenu>
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon-sm"
+            aria-label={`Remove the ${spec.name} identity`}
+            title="Remove"
+            className="-mr-1.5 rounded-[10px] text-fg-subtle hover:text-danger pointer-coarse:size-11"
+            onClick={() => setRemoving(true)}
+          >
+            <Trash2Icon aria-hidden="true" />
+          </Button>
         ) : undefined
       }
       submitLabel={changed ? "Save and verify" : "Verify"}
@@ -450,8 +456,16 @@ function CloudIdentityForm({
     >
       <FieldStack>
         {paused ? (
-          <Notice tone="info" title="Paused">
-            Agent commands don't get {spec.name} credentials.
+          <Notice
+            tone="info"
+            title="Paused"
+            action={
+              <Button type="button" variant="outline" size="sm" onClick={() => void resume()}>
+                Resume
+              </Button>
+            }
+          >
+            Agents don't get {spec.name} credentials.
           </Notice>
         ) : null}
         {cloud === "aws" && saved && identities.aws?.federation === "external_id" ? (
@@ -460,7 +474,7 @@ function CloudIdentityForm({
           </Notice>
         ) : null}
         <p className="m-0 text-sm leading-5 text-fg-muted">{spec.steps}</p>
-        {trust.map((entry) => (
+        {trust.before.map((entry) => (
           <CopyValue key={entry.label} label={entry.label} value={entry.value} />
         ))}
         {spec.fields.map((field) => (
@@ -483,6 +497,9 @@ function CloudIdentityForm({
               }}
             />
           </Field>
+        ))}
+        {trust.after.map((entry) => (
+          <CopyValue key={entry.label} label={entry.label} value={entry.value} hint={entry.hint} />
         ))}
         {result ? (
           <div ref={resultRef} className="scroll-mb-24">
@@ -518,39 +535,52 @@ function CloudIdentityForm({
   );
 }
 
-/** What to paste into the cloud. */
+type TrustValue = { label: string; value: string; hint?: string | undefined };
+
+/**
+ * What to paste into the cloud: `before` the cloud's settings, and `after`
+ * them what only exists once those settings are filled in (GCP's principal),
+ * so typing never pushes the field being typed in down the page.
+ */
 function trustValues(
   cloud: WorkspaceCloud,
   identities: Identities,
   values: Record<string, string>,
-): { label: string; value: string }[] {
+): { before: TrustValue[]; after: TrustValue[] } {
   const issuer = identities.issuer ? [{ label: "Issuer", value: identities.issuer }] : [];
   if (cloud !== "gcp") {
-    return [
-      ...issuer,
-      {
-        label: "Audience",
-        value: identities[cloud]?.audience ?? CLOUDS[cloud].audience ?? "",
-      },
-      { label: "Subject", value: identities.subject },
-    ];
+    return {
+      before: [
+        ...issuer,
+        {
+          label: "Audience",
+          value: identities[cloud]?.audience ?? CLOUDS[cloud].audience ?? "",
+        },
+        { label: "Subject", value: identities.subject },
+      ],
+      after: [],
+    };
   }
   const provider = GCP_PROVIDER.exec(values.workloadIdentityProvider?.trim() ?? "");
-  return [
-    ...issuer,
-    {
-      label: "Attribute condition",
-      value: `assertion.sub == '${identities.subject}'`,
-    },
-    ...(provider
+  return {
+    before: [
+      ...issuer,
+      { label: "Attribute mapping", value: "google.subject=assertion.sub" },
+      {
+        label: "Attribute condition",
+        value: `assertion.sub == '${identities.subject}'`,
+      },
+    ],
+    after: provider
       ? [
           {
             label: "Principal",
             value: `principal://iam.googleapis.com/projects/${provider[1]}/locations/global/workloadIdentityPools/${provider[2]}/subject/${identities.subject}`,
+            hint: "Grant it the roles agents need, or the Workload Identity User role on the service account.",
           },
         ]
-      : []),
-  ];
+      : [],
+  };
 }
 
 function VerifyResult({
@@ -564,8 +594,9 @@ function VerifyResult({
 }): ReactNode {
   return result.ok ? (
     <Notice tone="success" title="Verified">
-      {CLOUDS[cloud].name} accepted the workspace's token.
-      {paused ? null : " Agent commands get its credentials."}
+      {paused
+        ? `${CLOUDS[cloud].name} accepted the workspace's token.`
+        : `Agents can now use ${CLOUDS[cloud].name}.`}
     </Notice>
   ) : (
     <Notice tone="failed" title="Not verified">

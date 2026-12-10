@@ -6,7 +6,8 @@ import type { CloudIdentityCloud } from "@/lib/cloud-identities-route";
 
 /**
  * Local-only fixture for Settings > Cloud identities. `?cloud=aws|azure|gcp`
- * opens a cloud's page; `&verify=fail` makes verify fail. No cloud calls.
+ * opens a cloud's page; `&verify=fail` makes verify fail; `&paused=1` pauses
+ * the saved Azure identity. No cloud calls.
  */
 export function CloudIdentitiesPreview() {
   const [params] = useState(() => new URLSearchParams(window.location.search));
@@ -27,7 +28,7 @@ export function CloudIdentitiesPreview() {
         tenantId: "4b2a1c3d-5e6f-4a7b-8c9d-0e1f2a3b4c5d",
         clientId: "9e8d7c6b-5a4f-4e3d-2c1b-0a9f8e7d6c5b",
         subscriptionId: "1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d",
-        enabled: true,
+        enabled: params.get("paused") !== "1",
         audience: "api://AzureADTokenExchange",
         createdAt: timestamp,
         updatedAt: timestamp,

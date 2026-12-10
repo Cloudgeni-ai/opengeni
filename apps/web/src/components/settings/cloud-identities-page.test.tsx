@@ -208,6 +208,7 @@ describe("Settings > Cloud identities", () => {
     });
     expect(view.textContent).toContain("Verified");
     // Saved and unchanged: the one action verifies again.
+    expect(view.textContent).toContain("Agents can now use AWS.");
     expect(submitButton(view).textContent).toBe("Verify");
   });
 
@@ -259,15 +260,12 @@ describe("Settings > Cloud identities", () => {
         onOpen={() => undefined}
       />,
     );
-    const more = view.querySelector('button[aria-label^="More actions"]') as HTMLButtonElement;
-    await act(async () => {
-      more.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, button: 0 }));
-      more.click();
-    });
-    await flush();
-    const resume = Array.from(document.querySelectorAll('[role="menuitem"]')).find(
-      (item) => item.textContent === "Resume",
-    ) as HTMLElement | undefined;
+    // One quiet Remove icon on the title line; Resume sits on the Paused notice.
+    expect(view.querySelector('button[aria-label^="More actions"]')).toBeNull();
+    expect(view.querySelector('button[aria-label="Remove the AWS identity"]')).not.toBeNull();
+    const resume = Array.from(view.querySelectorAll("button")).find(
+      (button) => button.textContent === "Resume",
+    );
     expect(resume).toBeDefined();
     await act(async () => resume!.click());
     await flush();
@@ -321,6 +319,14 @@ describe("Settings > Cloud identities", () => {
     expect(view.textContent).toContain(
       `principal://iam.googleapis.com/projects/123456789012/locations/global/workloadIdentityPools/opengeni/subject/workspace:${workspaceId}`,
     );
+    expect(view.textContent).toContain("google.subject=assertion.sub");
+    // The principal appears below the field being typed in, never above it.
+    const principal = Array.from(view.querySelectorAll("textarea")).find((area) =>
+      area.value.startsWith("principal://"),
+    )!;
+    expect(
+      provider!.compareDocumentPosition(principal) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
   });
 
   test("someone who isn't a workspace admin is told who can", async () => {

@@ -80,28 +80,29 @@ export function BitwardenMark({ className }: { className?: string }) {
 export function AwsMark({ className }: { className?: string }) {
   return (
     <svg viewBox="0 0 24 24" aria-hidden="true" className={cn("size-full", className)} fill="none">
-      <rect x="1.75" y="1.75" width="20.5" height="20.5" rx="5" fill="#232F3E" />
       <text
         x="12"
-        y="12.6"
-        fill="#fff"
+        y="13.2"
+        // The wordmark takes the theme's ink: dark on light, light on dark.
+        className="fill-fg"
         fontFamily="Arial, Helvetica, sans-serif"
-        fontSize="7.4"
+        fontSize="11"
         fontWeight="700"
+        letterSpacing="-0.3"
         textAnchor="middle"
       >
         aws
       </text>
       <path
-        d="M6.2 15.3c3.7 2.1 7.9 2.1 11.6 0"
+        d="M4 16.4c5 2.9 11 2.9 16 0"
         stroke="#FF9900"
-        strokeWidth="1.5"
+        strokeWidth="1.8"
         strokeLinecap="round"
       />
       <path
-        d="M16 14.4l2 .8-.6 2"
+        d="M17.8 15.2l2.5.9-.7 2.5"
         stroke="#FF9900"
-        strokeWidth="1.3"
+        strokeWidth="1.6"
         strokeLinecap="round"
         strokeLinejoin="round"
       />
