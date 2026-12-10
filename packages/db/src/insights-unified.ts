@@ -357,16 +357,48 @@ export async function readInsightsUsage(
   // does grouping by it, except the prior window, which only sums totals.
   const priorDayRollups = query.rootSessionId === undefined;
   const currentDayRollups = priorDayRollups && query.groupBy !== "rootSession";
-  const daySetting = (on: boolean) =>
-    sql`set_config('opengeni.insights_usage_day_rollups',${on ? "on" : "off"},true)`;
-  const scopedWindow = <T>(dayRollups: boolean, read: (scoped: Database) => Promise<T>) =>
+  // The day rollups sum their visible rows per day, payer and only the
+  // attributes this read groups or filters by, and list the filter options
+  // in separate facet rows (1967), so the rows read scale with the days and
+  // groups, not with the kinds of chat.
+  const filterGrain = [
+    "payer",
+    ...(query.provider === undefined ? [] : ["provider"]),
+    ...(query.model === undefined ? [] : ["model"]),
+    ...(query.projectId === undefined ? [] : ["project"]),
+    ...(query.person === undefined ? [] : ["person"]),
+    ...(query.scheduleId === undefined ? [] : ["schedule"]),
+    ...(query.agentId === undefined ? [] : ["agent"]),
+  ];
+  const groupGrain: Partial<Record<InsightsUsageQuery["groupBy"], string>> = {
+    model: "model",
+    provider: "provider",
+    project: "project",
+    person: "person",
+    schedule: "schedule",
+    agent: "agent",
+  };
+  const priorGrain = [...new Set(filterGrain)].sort().join(",");
+  const currentGrain = [
+    ...new Set([...filterGrain, groupGrain[query.groupBy] ?? "", "facets"].filter(Boolean)),
+  ]
+    .sort()
+    .join(",");
+  const daySetting = (on: boolean, grain: string) =>
+    sql`set_config('opengeni.insights_usage_day_rollups',${on ? "on" : "off"},true),
+      set_config('opengeni.insights_usage_day_grain',${grain},true)`;
+  const scopedWindow = <T>(
+    dayRollups: boolean,
+    grain: string,
+    read: (scoped: Database) => Promise<T>,
+  ) =>
     withRlsContext(
       db,
       { accountId: input.accountId, workspaceId: input.workspaceId },
       async (scoped) => {
         await scoped.execute(
           sql`select set_config('statement_timeout','10s',true),set_config('jit','off',true),
-            ${daySetting(dayRollups)}`,
+            ${daySetting(dayRollups, grain)}`,
         );
         return await read(scoped);
       },
@@ -382,7 +414,7 @@ export async function readInsightsUsage(
   const readCurrent = async (scoped: Database) => {
     const result = await scoped.execute(sql`
       with current_rows as materialized(select payload from ${source(window.since, window.until, window.bucket)}),
-      filtered as not materialized(select payload from current_rows where ${filter}),
+      filtered as not materialized(select payload from current_rows where payload->>'kind'<>'facet' and ${filter}),
       categorized as materialized(select ${usageMeasureColumns()},payload->>'payer' as payer,
         ${group.key} as key,${group.kind} as kind,${group.label} as label,
         case when payload->>'kind'='item' then payload->>'provider' end as provider,
@@ -411,8 +443,8 @@ export async function readInsightsUsage(
         ${window.until.toISOString()}::timestamptz-interval '1 microsecond',
         ${bucketStep(window.bucket)}) as start),
       zero as(select ${measures()} as measures from categorized where false),
-      visible as materialized(select distinct payload-array['m','occurredAt','recordedAt','rootSessionId','rootTitle'] as payload
-        from current_rows where payload->>'kind'='item')
+      visible as materialized(select distinct payload-array['kind','m','occurredAt','recordedAt','rootSessionId','rootTitle'] as payload
+        from current_rows where payload->>'kind'='facet' or (payload->>'kind'='item' and payload->'collapsed' is null))
       select jsonb_build_object(
         'totals',(select ${measures()} from categorized),
         'dataThrough',(select max((payload->>'recordedAt')::timestamptz) from current_rows where payload->>'kind'='item'),
@@ -461,14 +493,14 @@ export async function readInsightsUsage(
   // Neither holds a connection while waiting for the other's. Inside a
   // caller's transaction they share its connection, one after the other.
   const [prior, current] = isTransactionHandle(db)
-    ? await scopedWindow(priorDayRollups, async (scoped) => {
+    ? await scopedWindow(priorDayRollups, priorGrain, async (scoped) => {
         const priorTotals = await readPrior(scoped);
-        await scoped.execute(sql`select ${daySetting(currentDayRollups)}`);
+        await scoped.execute(sql`select ${daySetting(currentDayRollups, currentGrain)}`);
         return [priorTotals, await readCurrent(scoped)] as const;
       })
     : await Promise.all([
-        scopedWindow(priorDayRollups, readPrior),
-        scopedWindow(currentDayRollups, readCurrent),
+        scopedWindow(priorDayRollups, priorGrain, readPrior),
+        scopedWindow(currentDayRollups, currentGrain, readCurrent),
       ]);
   const payload: Record<string, unknown> = { ...current.usage, prior, ...current.automation };
   numericTree(payload);

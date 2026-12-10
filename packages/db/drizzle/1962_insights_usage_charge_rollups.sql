@@ -416,7 +416,7 @@ CREATE FUNCTION opengeni_insights_internal.insights_usage_charge_apply(deltas op
     LANGUAGE plpgsql
     SET search_path TO 'pg_catalog', %1$I, 'opengeni_private', 'pg_temp'
     AS $$
-    DECLARE emptied opengeni_private.insights_usage_charge_rollups[];
+    DECLARE emptied tid[];
     BEGIN
       %2$s
       WITH delta AS (
@@ -430,20 +430,17 @@ CREATE FUNCTION opengeni_insights_internal.insights_usage_charge_apply(deltas op
         SELECT * FROM delta ORDER BY account_id,workspace_id,hour,session_id,provider,model,scheduled_task_id
         ON CONFLICT(account_id,workspace_id,hour,session_id,provider,model,scheduled_task_id) DO UPDATE
           SET charged_micros=r.charged_micros+excluded.charged_micros,debits=r.debits+excluded.debits
-        RETURNING r.*
+        RETURNING r.ctid AS row_id,r.charged_micros,r.debits
       ), scoped AS (
         INSERT INTO opengeni_private.insights_usage_charge_rollup_scopes(account_id,workspace_id,ready)
         SELECT DISTINCT delta.account_id,delta.workspace_id,true FROM delta ORDER BY 1,2
         ON CONFLICT(account_id,workspace_id) DO NOTHING
-      ) SELECT array_agg(ROW(e.account_id,e.workspace_id,e.hour,e.session_id,e.provider,e.model,e.scheduled_task_id,
-          e.charged_micros,e.debits)::opengeni_private.insights_usage_charge_rollups)
-        INTO emptied FROM applied e WHERE e.charged_micros=0 AND e.debits=0;
+      ) SELECT array_agg(e.row_id) INTO emptied FROM applied e WHERE e.charged_micros=0 AND e.debits=0;
+      -- By the row addresses the upsert returned (a TID scan), so the cost
+      -- is linear in the rows emptied.
       IF emptied IS NOT NULL THEN
-        DELETE FROM opengeni_private.insights_usage_charge_rollups r USING unnest(emptied) e
-        WHERE r.account_id=e.account_id AND r.workspace_id IS NOT DISTINCT FROM e.workspace_id AND r.hour=e.hour
-          AND r.session_id IS NOT DISTINCT FROM e.session_id AND r.provider IS NOT DISTINCT FROM e.provider
-          AND r.model IS NOT DISTINCT FROM e.model AND r.scheduled_task_id IS NOT DISTINCT FROM e.scheduled_task_id
-          AND r.charged_micros=0 AND r.debits=0;
+        DELETE FROM opengeni_private.insights_usage_charge_rollups r
+        WHERE r.ctid=ANY(emptied) AND r.charged_micros=0 AND r.debits=0;
       END IF;
     END
     $$;

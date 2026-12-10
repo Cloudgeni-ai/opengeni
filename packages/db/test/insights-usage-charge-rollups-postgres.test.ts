@@ -1197,6 +1197,26 @@ test("Spend's day buckets read per kind of chat exactly as per chat through ever
             delete response.dataThrough;
             responses[`${subject}/${range}/${scope}/${groupBy}`] = response;
           }
+          // Filters keep their attributes in the day rows' grain.
+          const filtered = [
+            { groupBy: "project", provider: ["openai"] },
+            { groupBy: "agent", model: ["anthropic/m-1"] },
+            { groupBy: "person", scheduleId: [task] },
+            { groupBy: "model", projectId: ["unfiled"], payer: ["opengeni_credits"] },
+          ] as const;
+          for (const [index, filter] of filtered.entries()) {
+            const response = (await withSessionRlsActorContext({ subjectId: subject }, () =>
+              readInsightsUsage(client.db, {
+                accountId,
+                workspaceId: scope,
+                detailsWorkspaceIds: [workspaceId],
+                now,
+                query: InsightsUsageQuery.parse({ range, seriesGroups: true, ...filter }),
+              }),
+            )) as Record<string, unknown>;
+            delete response.dataThrough;
+            responses[`${subject}/${range}/${scope}/filtered-${index}`] = response;
+          }
         }
       }
     }

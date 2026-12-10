@@ -425,7 +425,7 @@ CREATE FUNCTION opengeni_insights_internal.insights_usage_day_apply(deltas openg
     SET search_path TO 'pg_catalog', %1$I, 'opengeni_private', 'pg_temp'
     SET jit TO 'off'
     AS $$
-    DECLARE emptied opengeni_private.insights_usage_day_rollups[];
+    DECLARE emptied tid[];
     BEGIN
       %2$s
       IF cardinality(deltas) IS DISTINCT FROM 0 AND deltas IS NOT NULL THEN
@@ -441,19 +441,17 @@ CREATE FUNCTION opengeni_insights_internal.insights_usage_day_apply(deltas openg
         ON CONFLICT(account_id,workspace_id,day,dim_id,provider,model,payer,scheduled_task_id) DO UPDATE
           SET recorded_at=greatest(r.recorded_at,excluded.recorded_at),%5$s,
             charged_micros=r.charged_micros+excluded.charged_micros,debits=r.debits+excluded.debits
-        RETURNING r.*
+        RETURNING r.ctid AS row_id,r.*
       ), scoped AS (
         INSERT INTO opengeni_private.insights_usage_day_rollup_scopes(account_id,workspace_id,ready)
         SELECT DISTINCT delta.account_id,delta.workspace_id,true FROM delta ORDER BY 1,2
         ON CONFLICT(account_id,workspace_id) DO NOTHING
-      ) SELECT array_agg(e) INTO emptied FROM applied e WHERE %6$s AND e.charged_micros=0 AND e.debits=0;
+      ) SELECT array_agg(e.row_id) INTO emptied FROM applied e WHERE %6$s AND e.charged_micros=0 AND e.debits=0;
+      -- By the row addresses the upsert returned (a TID scan), so the cost
+      -- is linear in the rows emptied.
       IF emptied IS NOT NULL THEN
-        DELETE FROM opengeni_private.insights_usage_day_rollups r USING unnest(emptied) e
-        WHERE r.account_id=e.account_id AND r.workspace_id IS NOT DISTINCT FROM e.workspace_id AND r.day=e.day
-          AND r.dim_id IS NOT DISTINCT FROM e.dim_id AND r.provider IS NOT DISTINCT FROM e.provider
-          AND r.model IS NOT DISTINCT FROM e.model AND r.payer=e.payer
-          AND r.scheduled_task_id IS NOT DISTINCT FROM e.scheduled_task_id
-          AND %7$s AND r.charged_micros=0 AND r.debits=0;
+        DELETE FROM opengeni_private.insights_usage_day_rollups r
+        WHERE r.ctid=ANY(emptied) AND %7$s AND r.charged_micros=0 AND r.debits=0;
       END IF;
       END IF;
     END
@@ -886,7 +884,8 @@ CREATE FUNCTION opengeni_insights_internal.insights_usage_day_inputs(a uuid, w u
       IF last_day<=first_day THEN first_day:=hi;last_day:=hi; END IF;
       RETURN QUERY WITH queued AS MATERIALIZED(
           SELECT DISTINCT q.session_id FROM opengeni_private.insights_usage_attr_changes q
-          WHERE q.account_id=a AND q.workspace_id=w AND(q.account_id,q.workspace_id,q.id)>=(a,w,0) AND first_day<last_day
+          WHERE q.account_id=a AND q.workspace_id=w AND(q.account_id,q.workspace_id,q.id)>=(a,w,0)
+            AND(q.account_id,q.workspace_id,q.id)<=(a,w,%10$s) AND first_day<last_day
         ), pending AS MATERIALIZED(
           SELECT DISTINCT c.session_id,c.dim_id FROM queued q CROSS JOIN LATERAL(
             SELECT c.session_id,c.dim_id FROM opengeni_private.insights_usage_chat_dims c
@@ -902,6 +901,7 @@ CREATE FUNCTION opengeni_insights_internal.insights_usage_day_inputs(a uuid, w u
           UNION ALL SELECT q.session_id,%6$s,q.provider,q.model,q.payer,q.scheduled_task_id,q.recorded_at,%7$s,0::bigint,0::bigint
           FROM opengeni_private.insights_usage_call_deltas q
           WHERE q.account_id=a AND q.workspace_id=w AND(q.account_id,q.workspace_id,q.id)>=(a,w,0)
+            AND(q.account_id,q.workspace_id,q.id)<=(a,w,%10$s)
             AND q.hour>=first_day AND q.hour<last_day
           UNION ALL SELECT u.session_id,%8$s,u.provider,u.model,'opengeni_credits'::text,u.scheduled_task_id,NULL::timestamptz,%9$s,
             u.charged_micros,u.debits
@@ -938,6 +938,14 @@ CREATE FUNCTION opengeni_insights_internal.insights_usage_day_inputs(a uuid, w u
   -- sums them. Items name no root chat (callers that group or filter by
   -- root chat read per chat). Called by the Spend reader, as its owner, in
   -- the workspace's tenant context.
+  -- When the caller sets opengeni.insights_usage_day_grain (a comma list of
+  -- payer, provider, model, schedule, project, agent, person and facets),
+  -- the visible rows are summed per day, payer and only those attributes
+  -- (the rest null), marked collapsed, so the rows and lookups scale with the
+  -- days times the requested groups, not with the attribute sets; with
+  -- facets it also returns one kind 'facet' row, without amounts, per
+  -- visible projection in the window, for the filter lists. Unset, the rows
+  -- are as above.
   EXECUTE pg_catalog.format($create$
 CREATE FUNCTION opengeni_insights_internal.insights_usage_day_payloads(a uuid, w uuid, wname text, lo timestamp with time zone,
     hi timestamp with time zone, org boolean, personal boolean, owner_key text, personal_owner text, detail_allowed boolean,
@@ -950,6 +958,15 @@ CREATE FUNCTION opengeni_insights_internal.insights_usage_day_payloads(a uuid, w
     DECLARE
       subject_value text:=nullif(current_setting('opengeni.subject_id',true),'');
       human_value text:=nullif(current_setting('opengeni.initiating_human_subject_id',true),'');
+      grain text[]:=string_to_array(nullif(current_setting('opengeni.insights_usage_day_grain',true),''),',');
+      g_all boolean:=grain IS NULL;
+      g_provider boolean:=g_all OR grain&&ARRAY['provider','model'];
+      g_model boolean:=g_all OR 'model'=ANY(grain);
+      g_schedule boolean:=g_all OR 'schedule'=ANY(grain);
+      g_project boolean:=g_all OR 'project'=ANY(grain);
+      g_agent boolean:=g_all OR 'agent'=ANY(grain);
+      g_person boolean:=g_all OR 'person'=ANY(grain);
+      want_facets boolean:=NOT g_all AND 'facets'=ANY(grain);
       keys text[];
     BEGIN
       %2$s
@@ -976,11 +993,20 @@ CREATE FUNCTION opengeni_insights_internal.insights_usage_day_payloads(a uuid, w
               WHEN NOT s.leaf_actor OR NOT s.root_actor THEN 'restricted' ELSE 'item' END AS kind
           FROM seen s
         ), items AS MATERIALIZED(
-          SELECT c.day,c.provider,c.model,c.payer,c.scheduled_task_id,c.root_channel_id,c.root_agent_id,c.leaf_owner_subject,
-            c.leaf_owner_membership,max(c.recorded_at) AS recorded_at,%3$s,sum(c.charged_micros)::bigint AS charged_micros
+          SELECT false AS facet,c.day,CASE WHEN g_provider THEN c.provider END AS provider,CASE WHEN g_model THEN c.model END AS model,
+            c.payer,CASE WHEN g_schedule THEN c.scheduled_task_id END AS scheduled_task_id,
+            CASE WHEN g_project THEN c.root_channel_id END AS root_channel_id,CASE WHEN g_agent THEN c.root_agent_id END AS root_agent_id,
+            CASE WHEN g_person THEN c.leaf_owner_subject END AS leaf_owner_subject,
+            CASE WHEN g_person THEN c.leaf_owner_membership END AS leaf_owner_membership,
+            max(c.recorded_at) AS recorded_at,%3$s,sum(c.charged_micros)::bigint AS charged_micros
           FROM classified c WHERE c.kind='item'
-          GROUP BY c.day,c.provider,c.model,c.payer,c.scheduled_task_id,c.root_channel_id,c.root_agent_id,c.leaf_owner_subject,
-            c.leaf_owner_membership
+          GROUP BY 2,3,4,5,6,7,8,9,10
+          HAVING sum(c.calls)<>0 OR sum(c.debits)<>0
+          UNION ALL
+          SELECT true,NULL::timestamptz,c.provider,c.model,c.payer,c.scheduled_task_id,c.root_channel_id,c.root_agent_id,
+            c.leaf_owner_subject,c.leaf_owner_membership,NULL::timestamptz,%7$s,NULL::bigint
+          FROM classified c WHERE c.kind='item' AND want_facets
+          GROUP BY 3,4,5,6,7,8,9,10
           HAVING sum(c.calls)<>0 OR sum(c.debits)<>0
         ), hidden AS MATERIALIZED(
           SELECT c.kind,c.day,c.payer,
@@ -1000,7 +1026,8 @@ CREATE FUNCTION opengeni_insights_internal.insights_usage_day_payloads(a uuid, w
           LEFT JOIN %1$I.workspace_memberships access ON access.account_id=a AND access.workspace_id=w AND access.subject_id=h.name_subject
           LEFT JOIN %1$I.auth_users u ON access.subject_id='user:'||u.id
         )
-      SELECT jsonb_build_object('kind','item','occurredAt',i.day,'recordedAt',i.recorded_at,'workspaceId',w,'workspaceName',wname,
+      SELECT jsonb_build_object('kind',CASE WHEN i.facet THEN 'facet' ELSE 'item' END,'occurredAt',i.day,'recordedAt',i.recorded_at,
+          'workspaceId',w,'workspaceName',wname,
           'personal',personal,'provider',i.provider,'model',i.model,'payer',i.payer,
           'rootSessionId','00000000-0000-0000-0000-000000000000','rootTitle',NULL::text,
           'projectId',project.id,'projectName',project.name,'scheduleId',task.id,'scheduleName',task.name,
@@ -1009,7 +1036,8 @@ CREATE FUNCTION opengeni_insights_internal.insights_usage_day_payloads(a uuid, w
           'person',CASE WHEN coalesce(i.leaf_owner_subject,i.leaf_owner_membership::text) IS NOT NULL THEN
             encode(sha256(convert_to(a::text||':'||coalesce(i.leaf_owner_subject,i.leaf_owner_membership::text),'UTF8')),'hex') END,
           'personName',coalesce(u.name,access.subject_label),'you',i.leaf_owner_subject=subject_value,
-          'm',jsonb_build_object(%5$s,'chargedMicros',i.charged_micros))
+          'm',CASE WHEN NOT i.facet THEN jsonb_build_object(%5$s,'chargedMicros',i.charged_micros) END)
+        ||CASE WHEN NOT g_all AND NOT i.facet THEN '{"collapsed":true}'::jsonb ELSE '{}'::jsonb END
       FROM items i
       LEFT JOIN %1$I.channels project ON project.id=i.root_channel_id AND project.account_id=a AND project.workspace_id=w
       LEFT JOIN %1$I.scheduled_tasks task ON task.id=i.scheduled_task_id AND task.account_id=a AND task.workspace_id=w
@@ -1026,7 +1054,8 @@ CREATE FUNCTION opengeni_insights_internal.insights_usage_day_payloads(a uuid, w
     END
     $$;
   $create$, data_schema, owner_check, replace(m_sum_as,'$P','c'), replace(m_cols,'$P','h'), replace(m_json,'$P','i'),
-    (SELECT string_agg(quote_literal(m)||',sum(h.'||quote_ident(m)||')::bigint',',' ORDER BY o) FROM unnest(measures) WITH ORDINALITY u(m,o)));
+    (SELECT string_agg(quote_literal(m)||',sum(h.'||quote_ident(m)||')::bigint',',' ORDER BY o) FROM unnest(measures) WITH ORDINALITY u(m,o)),
+    (SELECT string_agg('NULL::bigint',',' ORDER BY o) FROM unnest(measures) WITH ORDINALITY u(m,o)));
 
   -- Spend's day-bucket rows of the account's debits without a workspace
   -- (organization reads), for a ready scope: as the per-chat read sums them,
@@ -1073,7 +1102,7 @@ CREATE OR REPLACE FUNCTION opengeni_insights_internal.insights_usage_charge_appl
     LANGUAGE plpgsql
     SET search_path TO 'pg_catalog', %1$I, 'opengeni_private', 'pg_temp'
     AS $$
-    DECLARE emptied opengeni_private.insights_usage_charge_rollups[];
+    DECLARE emptied tid[];
     BEGIN
       %2$s
       WITH delta AS (
@@ -1087,20 +1116,17 @@ CREATE OR REPLACE FUNCTION opengeni_insights_internal.insights_usage_charge_appl
         SELECT * FROM delta ORDER BY account_id,workspace_id,hour,session_id,provider,model,scheduled_task_id
         ON CONFLICT(account_id,workspace_id,hour,session_id,provider,model,scheduled_task_id) DO UPDATE
           SET charged_micros=r.charged_micros+excluded.charged_micros,debits=r.debits+excluded.debits
-        RETURNING r.*
+        RETURNING r.ctid AS row_id,r.charged_micros,r.debits
       ), scoped AS (
         INSERT INTO opengeni_private.insights_usage_charge_rollup_scopes(account_id,workspace_id,ready)
         SELECT DISTINCT delta.account_id,delta.workspace_id,true FROM delta ORDER BY 1,2
         ON CONFLICT(account_id,workspace_id) DO NOTHING
-      ) SELECT array_agg(ROW(e.account_id,e.workspace_id,e.hour,e.session_id,e.provider,e.model,e.scheduled_task_id,
-          e.charged_micros,e.debits)::opengeni_private.insights_usage_charge_rollups)
-        INTO emptied FROM applied e WHERE e.charged_micros=0 AND e.debits=0;
+      ) SELECT array_agg(e.row_id) INTO emptied FROM applied e WHERE e.charged_micros=0 AND e.debits=0;
+      -- By the row addresses the upsert returned (a TID scan), so the cost
+      -- is linear in the rows emptied.
       IF emptied IS NOT NULL THEN
-        DELETE FROM opengeni_private.insights_usage_charge_rollups r USING unnest(emptied) e
-        WHERE r.account_id=e.account_id AND r.workspace_id IS NOT DISTINCT FROM e.workspace_id AND r.hour=e.hour
-          AND r.session_id IS NOT DISTINCT FROM e.session_id AND r.provider IS NOT DISTINCT FROM e.provider
-          AND r.model IS NOT DISTINCT FROM e.model AND r.scheduled_task_id IS NOT DISTINCT FROM e.scheduled_task_id
-          AND r.charged_micros=0 AND r.debits=0;
+        DELETE FROM opengeni_private.insights_usage_charge_rollups r
+        WHERE r.ctid=ANY(emptied) AND r.charged_micros=0 AND r.debits=0;
       END IF;
       PERFORM opengeni_insights_internal.insights_usage_day_charges(deltas);
     END
@@ -1146,9 +1172,13 @@ CREATE OR REPLACE FUNCTION opengeni_insights_internal.insights_usage_charge_fold
       pending_bound:=coalesce(pending_bound,0);
       IF w IS NOT NULL THEN
         day_queued:=EXISTS(SELECT 1 FROM opengeni_private.insights_usage_attr_changes x
-            WHERE x.account_id=a AND x.workspace_id=w AND(x.account_id,x.workspace_id,x.id)>=(a,w,0))
+            WHERE x.account_id=a AND x.workspace_id=w AND(x.account_id,x.workspace_id,x.id)>=(a,w,0)
+              AND(x.account_id,x.workspace_id,x.id)<=(a,w,9223372036854775807)
+            ORDER BY x.account_id,x.workspace_id,x.id LIMIT 1)
           OR EXISTS(SELECT 1 FROM opengeni_private.insights_usage_call_deltas x
-            WHERE x.account_id=a AND x.workspace_id=w AND(x.account_id,x.workspace_id,x.id)>=(a,w,0));
+            WHERE x.account_id=a AND x.workspace_id=w AND(x.account_id,x.workspace_id,x.id)>=(a,w,0)
+              AND(x.account_id,x.workspace_id,x.id)<=(a,w,9223372036854775807)
+            ORDER BY x.account_id,x.workspace_id,x.id LIMIT 1);
       END IF;
       IF change_bound=0 AND pending_bound=0 AND NOT day_queued THEN RETURN 0; END IF;
       IF change_bound>0 OR pending_bound>0 THEN
