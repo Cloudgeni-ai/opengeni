@@ -48,6 +48,7 @@ export function NativeIdentityLinkAccounts({ workspaceId }: { workspaceId: strin
       key={`${context.managedSelfContext.identity.credentialGeneration}:${context.accessContext.subjectId}`}
       client={client}
       workspaceId={workspaceId}
+      hideWhenEmpty
     />
   );
 }

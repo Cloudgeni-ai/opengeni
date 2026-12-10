@@ -715,7 +715,8 @@ function Overview({
   const description = scheduledTaskDescription(task);
   return (
     <>
-      <DetailSection className="pt-6">
+      {/* Nothing to say here (a paused one of yours): no empty band above Message. */}
+      <DetailSection className="pt-6 [&:has(>div:empty)]:hidden">
         {accessNotices}
         {task.blocker ? (
           <ScheduleBlockerNotice
@@ -758,29 +759,32 @@ function Overview({
             rest wait and arrive together in its next run.
           </Notice>
         ) : null}
-        <SettingRow
-          label="Active"
-          description={
-            <>
-              <span className="block">{sentence}</span>
-              {status ? <span className="block">{status}</span> : null}
-            </>
-          }
-          control={
-            <Switch
-              aria-label={`${task.name} is active`}
-              checked={scheduleSwitchedOn(task)}
-              onCheckedChange={onActiveChange}
-              pending={busy}
-              disabled={!perms.canToggle}
-              disabledReason={
-                perms.own
-                  ? "You need permission to manage automations in this workspace."
-                  : `Only ${owner} can pause or resume it.`
-              }
-            />
-          }
-        />
+        {/* While paused, the header's chip and Resume already say it and fix it. */}
+        {task.status === "paused" && perms.canToggle ? null : (
+          <SettingRow
+            label="Active"
+            description={
+              <>
+                <span className="block">{sentence}</span>
+                {status ? <span className="block">{status}</span> : null}
+              </>
+            }
+            control={
+              <Switch
+                aria-label={`${task.name} is active`}
+                checked={scheduleSwitchedOn(task)}
+                onCheckedChange={onActiveChange}
+                pending={busy}
+                disabled={!perms.canToggle}
+                disabledReason={
+                  perms.own
+                    ? "You need permission to manage automations in this workspace."
+                    : `Only ${owner} can pause or resume it.`
+                }
+              />
+            }
+          />
+        )}
         {!perms.own ? (
           <InlineHelp icon className="mt-3">
             {perms.canToggle
@@ -1049,12 +1053,17 @@ function ScheduleAside({
       <DetailAsideItem label="Runs as">
         <OwnerValue task={task} viewerSubjectId={access.viewerSubjectId} size="md" />
       </DetailAsideItem>
-      <DetailAsideItem
-        label="Next run"
-        icon={hasEventTriggers(task) && !nextRunOf(task, now) ? <ZapIcon /> : <CalendarClockIcon />}
-      >
-        <NextRunValue task={task} now={now} />
-      </DetailAsideItem>
+      {/* A paused one's chip says Paused, so no Next run. */}
+      {task.status === "paused" ? null : (
+        <DetailAsideItem
+          label="Next run"
+          icon={
+            hasEventTriggers(task) && !nextRunOf(task, now) ? <ZapIcon /> : <CalendarClockIcon />
+          }
+        >
+          <NextRunValue task={task} now={now} />
+        </DetailAsideItem>
+      )}
       {model ? (
         <DetailAsideItem label="Model" icon={<SparklesIcon />}>
           {catalog.loading ? "Loading…" : model}
