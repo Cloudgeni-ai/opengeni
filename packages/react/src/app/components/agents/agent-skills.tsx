@@ -128,10 +128,11 @@ export function AgentSkills({
       live = false;
     };
   }, [client, workspaceId]);
-  const save = async (skills: AgentSkillRef[]) => {
+  // An edit of the newest saved list, made when the save runs.
+  const save = async (edit: (skills: AgentSkillRef[]) => AgentSkillRef[]) => {
     setSaving(true);
     try {
-      onSaved(await saveAgent({ skills }));
+      onSaved(await saveAgent((current) => ({ skills: edit(current.skills) })));
     } catch (error) {
       onError(error);
     } finally {
@@ -204,7 +205,7 @@ export function AgentSkills({
                   aria-label={`Remove ${choice.name}`}
                   disabled={saving}
                   onClick={() =>
-                    void save(agent.skills.filter((entry) => entry.name !== choice.ref))
+                    void save((skills) => skills.filter((entry) => entry.name !== choice.ref))
                   }
                 >
                   <XIcon />
@@ -232,7 +233,11 @@ export function AgentSkills({
             emptyMessage="No other Skills in this workspace."
             options={options}
             onValueChange={(name) => {
-              if (name) void save([...agent.skills, { name }]);
+              if (name) {
+                void save((skills) =>
+                  skills.some((entry) => entry.name === name) ? skills : [...skills, { name }],
+                );
+              }
             }}
           />
         </div>

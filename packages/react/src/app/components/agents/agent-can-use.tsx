@@ -155,7 +155,10 @@ function CanUseRuleRow({
   loadTools: () => Promise<ListedTool[]>;
   rules: readonly AgentToolPermissionRule[];
   disabled: boolean;
-  onChange: (rules: AgentToolPermissionRule[]) => void;
+  /** An edit of the newest saved rules, made when the save runs. */
+  onChange: (
+    edit: (rules: readonly AgentToolPermissionRule[]) => AgentToolPermissionRule[],
+  ) => void;
 }) {
   const { key, name, defaultLabel } = connection;
   const own = rules.filter((rule) => rule.connector === key);
@@ -205,7 +208,9 @@ function CanUseRuleRow({
           value={all ?? "default"}
           disabled={disabled}
           resetLabel={all ? "Remove" : defaultLabel}
-          onChange={(permission) => onChange(withAgentRule(rules, key, "*", permission))}
+          onChange={(permission) =>
+            onChange((current) => withAgentRule(current, key, "*", permission))
+          }
         />
       }
     >
@@ -226,7 +231,9 @@ function CanUseRuleRow({
                     disabled={disabled}
                     resetLabel={value ? "Remove" : all ? "Same as all tools" : defaultLabel}
                     onChange={(permission) =>
-                      onChange(withAgentToolRules(rules, key, tool.names, permission))
+                      onChange((current) =>
+                        withAgentToolRules(current, key, tool.names, permission),
+                      )
                     }
                   />
                 }
@@ -410,10 +417,12 @@ export function AgentCanUse({
   };
   // One change at a time: each saves at the version the last one returned.
   const [saving, setSaving] = useState(false);
-  const save = async (rules: AgentToolPermissionRule[]) => {
+  const save = async (
+    edit: (rules: readonly AgentToolPermissionRule[]) => AgentToolPermissionRule[],
+  ) => {
     setSaving(true);
     try {
-      onSaved(await saveAgent({ toolPermissions: rules }));
+      onSaved(await saveAgent((current) => ({ toolPermissions: edit(current.toolPermissions) })));
       return true;
     } catch (error) {
       onError(error);
@@ -452,7 +461,7 @@ export function AgentCanUse({
           loadTools={() => loadTools(connection)}
           rules={agent.toolPermissions}
           disabled={!canEdit || saving}
-          onChange={(rules) => void save(rules)}
+          onChange={(edit) => void save(edit)}
         />
       ))}
       {adding && connections ? (
@@ -462,7 +471,7 @@ export function AgentCanUse({
           disabled={saving}
           onCancel={() => setAdding(false)}
           onAdd={(connector, tools, permission) =>
-            void save(withAgentToolRules(agent.toolPermissions, connector, tools, permission)).then(
+            void save((current) => withAgentToolRules(current, connector, tools, permission)).then(
               (saved) => saved && setAdding(false),
             )
           }

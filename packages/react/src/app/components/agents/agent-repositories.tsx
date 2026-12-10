@@ -173,10 +173,15 @@ export function AgentRepositories({
             ? "Connect GitHub to choose one."
             : "GitHub doesn't share any with Opengeni yet."
   }`;
-  const save = async (next: AgentRepository[]) => {
+  // An edit of the newest saved list, made when the save runs.
+  const save = async (edit: (list: AgentRepository[]) => AgentRepository[]) => {
     setSaving(true);
     try {
-      onSaved(await saveAgent({ repositories: agentRepositoriesRequest(next) }));
+      onSaved(
+        await saveAgent((current) => ({
+          repositories: agentRepositoriesRequest(edit(current.repositories ?? [])),
+        })),
+      );
     } catch (error) {
       onError(error);
     } finally {
@@ -242,8 +247,8 @@ export function AgentRepositories({
                       label={`Reconnect ${repo.fullName}`}
                       disabled={saving}
                       onClick={() =>
-                        void save(
-                          repositories.map((entry) =>
+                        void save((list) =>
+                          list.map((entry) =>
                             entry.githubRepositoryId === repo.githubRepositoryId
                               ? agentRepositoryOf(replacement)
                               : entry,
@@ -259,8 +264,8 @@ export function AgentRepositories({
                     label={`Remove ${repo.fullName}`}
                     disabled={saving}
                     onClick={() =>
-                      void save(
-                        repositories.filter(
+                      void save((list) =>
+                        list.filter(
                           (entry) => entry.githubRepositoryId !== repo.githubRepositoryId,
                         ),
                       )
@@ -294,7 +299,13 @@ export function AgentRepositories({
             <AddRepository
               chosen={repositories}
               disabled={saving}
-              onAdd={(repo) => void save([...repositories, repo])}
+              onAdd={(repo) =>
+                void save((list) =>
+                  list.some((entry) => entry.githubRepositoryId === repo.githubRepositoryId)
+                    ? list
+                    : [...list, repo],
+                )
+              }
             />
           }
         />

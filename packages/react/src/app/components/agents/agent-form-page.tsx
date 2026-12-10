@@ -130,9 +130,11 @@ export function agentChanges(agent: Agent, values: AgentFormValues): UpdateAgent
   )
     change.memoryEnabled = values.memoryEnabled;
   if (values.visibility !== agent.visibility) change.visibility = values.visibility;
-  const repositoryIds = (list: readonly AgentRepository[]) =>
-    list.map((repo) => repo.githubRepositoryId).join(",");
-  if (repositoryIds(values.repositories) !== repositoryIds(agent.repositories ?? []))
+  // Each repository with its installation: the same one re-added through a
+  // reinstalled GitHub App is a change.
+  const repositoryPairs = (list: readonly AgentRepository[]) =>
+    list.map((repo) => `${repo.githubRepositoryId}:${repo.githubInstallationId}`).join(",");
+  if (repositoryPairs(values.repositories) !== repositoryPairs(agent.repositories ?? []))
     change.repositories = agentRepositoriesRequest(values.repositories);
   return change;
 }

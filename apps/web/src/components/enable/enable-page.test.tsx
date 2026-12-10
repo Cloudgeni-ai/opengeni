@@ -444,12 +444,16 @@ test("a required Repositories row: Turn on waits for at least one, and says why"
 
 test("a paused trigger is resumed rather than added again", async () => {
   agents = [{ ...agent, templateKey: "dependency-updater" }];
+  // Saved with its own repository, before agents had repositories.
   tasks = [
     {
       id: "task-1",
       name: "Dependency updater: Every Monday morning",
       status: "paused",
-      agentConfig: { agentId: "agent-1" },
+      agentConfig: {
+        agentId: "agent-1",
+        resources: [{ kind: "repository", uri: "https://github.com/acme/docs.git" }],
+      },
     },
   ];
   const { container, root } = await render();
@@ -461,6 +465,30 @@ test("a paused trigger is resumed rather than added again", async () => {
   expect(addTrigger).not.toHaveBeenCalled();
   // Turning a paused one back on doesn't say hello again.
   expect(client.createSession).not.toHaveBeenCalled();
+  root.unmount();
+});
+
+test("a paused trigger that runs on the agent's repositories waits for one before it resumes", async () => {
+  agents = [{ ...agent, templateKey: "dependency-updater" }];
+  tasks = [
+    {
+      id: "task-1",
+      name: "Dependency updater: Every Monday morning",
+      status: "paused",
+      agentConfig: { agentId: "agent-1" },
+    },
+  ];
+  readiness = readinessOf([connection({ connected: true })]);
+  client.resumeScheduledTask.mockClear();
+  const { container, root } = await render();
+  expect(turnOnButton(container).disabled).toBe(true);
+  expect(container.textContent).toContain("Choose at least one repository.");
+  await chooseRepositories(container, ["acme/docs"]);
+  await act(async () => {
+    turnOnButton(container).click();
+  });
+  await settle();
+  expect(client.resumeScheduledTask).toHaveBeenCalledWith("workspace-a", "task-1");
   root.unmount();
 });
 

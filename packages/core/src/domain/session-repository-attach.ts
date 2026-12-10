@@ -1,5 +1,6 @@
 import {
   ResourceRefConflictError,
+  githubRepositoryIdOf,
   mergeResourceRefs,
   resourcesIncludeRepository,
   type RepositoryResourceRef,
@@ -138,18 +139,28 @@ export async function rebindSessionGitHubRepositoryInstallation(
   options: { deferPublication?: boolean } = {},
 ): Promise<{ session: Session | null; events: SessionRepositoryAttachResult["events"] }> {
   const { workspaceId, sessionId, githubRepositoryId, githubInstallationId } = input;
+  // Held through the GitHub App, in either shape: `githubRepositoryId` and
+  // `githubInstallationId`, or a legacy binding's `repositoryId` and
+  // `installationId` under provider `github` (as the selection check reads them).
+  const installationOf = (resource: RepositoryResourceRef): number | null => {
+    const raw =
+      resource.githubInstallationId ??
+      (resource.provider === "github" ? resource.installationId : undefined);
+    const value = typeof raw === "string" && /^\d+$/u.test(raw) ? Number(raw) : raw;
+    return typeof value === "number" && Number.isSafeInteger(value) && value > 0 ? value : null;
+  };
   const heldApp = (resources: readonly ResourceRef[]) =>
     resources.find(
       (resource): resource is RepositoryResourceRef =>
         resource.kind === "repository" &&
         resource.connectionType !== "github_personal" &&
-        resource.githubRepositoryId === githubRepositoryId &&
-        typeof resource.githubInstallationId === "number",
+        githubRepositoryIdOf(resource) === githubRepositoryId &&
+        installationOf(resource) !== null,
     );
   const current = await requireSession(deps.db, workspaceId, sessionId);
   assertSessionIsNotImported(current);
   const before = heldApp(current.resources);
-  if (!before || before.githubInstallationId === githubInstallationId) {
+  if (!before || installationOf(before) === githubInstallationId) {
     return { session: null, events: [] };
   }
   // Only when the held installation no longer reaches it: one still allowed stays.
@@ -165,10 +176,12 @@ export async function rebindSessionGitHubRepositoryInstallation(
     const {
       credentialBindingId: _binding,
       installationId: _alias,
+      repositoryId: _legacyId,
       connectionId: _connection,
       ...rest
     } = resource;
-    return { ...rest, githubInstallationId };
+    // The GitHub App's own shape, bound through the allowlisted installation.
+    return { ...rest, githubRepositoryId, githubInstallationId };
   };
   await validateGitHubRepositorySelection(deps.db, workspaceId, [moved(before)]);
   const events = await appendSessionEventsWithLockedSessionUpdate(
@@ -177,7 +190,7 @@ export async function rebindSessionGitHubRepositoryInstallation(
     sessionId,
     (session) => {
       const held = heldApp(session.resources);
-      if (!held || held.githubInstallationId === githubInstallationId) return { events: [] };
+      if (!held || installationOf(held) === githubInstallationId) return { events: [] };
       const next = moved(held);
       return {
         events: [

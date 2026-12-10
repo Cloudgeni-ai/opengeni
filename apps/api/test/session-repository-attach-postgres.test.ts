@@ -590,4 +590,39 @@ describe("github_repository_attach (real PostgreSQL)", () => {
       ).events,
     ).toEqual([]);
   });
+
+  test("a legacy GitHub App binding (repositoryId, installationId) is moved too", async () => {
+    if (!shared) return;
+    const legacy = {
+      kind: "repository" as const,
+      uri: "https://github.com/example-owner/service.git",
+      ref: "release",
+      provider: "github" as const,
+      mountPath: "repos/github.com/example-owner/service",
+      repositoryId: "43",
+      installationId: "99",
+      credentialBindingId: "github-installation:99",
+      optional: true,
+    };
+    const turn = await claimedTurn([legacy]);
+    const rebound = await rebindSessionGitHubRepositoryInstallation(
+      { db: client.db, bus: new MemoryEventBus() },
+      {
+        workspaceId: turn.workspaceId,
+        sessionId: turn.sessionId,
+        githubRepositoryId: 43,
+        githubInstallationId: 71,
+      },
+    );
+    expect(rebound.events).toHaveLength(1);
+    const {
+      repositoryId: _legacyId,
+      installationId: _legacyInstallation,
+      credentialBindingId: _binding,
+      ...kept
+    } = legacy;
+    expect(await sessionResources(turn)).toEqual([
+      { ...kept, githubRepositoryId: 43, githubInstallationId: 71 },
+    ]);
+  });
 });

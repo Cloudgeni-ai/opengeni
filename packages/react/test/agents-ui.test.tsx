@@ -254,6 +254,30 @@ test("the form sends only what changed, at the version it opened", () => {
   ).toEqual({ expectedVersion: 4, instructions: "New", memoryEnabled: true });
 });
 
+test("the form saves a repository re-added through a reinstalled GitHub App", () => {
+  const held = {
+    githubRepositoryId: 1,
+    githubInstallationId: 9,
+    fullName: "acme/api",
+    defaultBranch: "main",
+  };
+  const agent = makeAgent({ version: 3, repositories: [held] });
+  const values = (repositories: (typeof held)[]) => ({
+    name: agent.name,
+    description: agent.description,
+    avatar: agent.avatar,
+    instructions: agent.instructions,
+    memoryEnabled: agent.memory.enabled,
+    visibility: agent.visibility,
+    repositories,
+  });
+  expect(agentChanges(agent, values([held]))).toEqual({ expectedVersion: 3 });
+  expect(agentChanges(agent, values([{ ...held, githubInstallationId: 12 }]))).toEqual({
+    expectedVersion: 3,
+    repositories: [{ githubRepositoryId: 1, githubInstallationId: 12, fullName: "acme/api" }],
+  });
+});
+
 test("saving an agent whose Memory has no collection yet sends Memory again, so it is set up", () => {
   const values = (agent: ReturnType<typeof makeAgent>) => ({
     name: agent.name,
@@ -2358,6 +2382,72 @@ test("the agent page's Repositories: chosen once on the agent, each change saved
   expect(last.repositories.map((entry) => entry.fullName)).toEqual(["acme/api"]);
 });
 
+test("a page opened before a removal returns shows it and removes from the saved list", async () => {
+  const repository = (id: number, fullName: string) => ({
+    fullName,
+    githubRepositoryId: id,
+    githubInstallationId: 9,
+    defaultBranch: "main",
+  });
+  const agent = makeAgent({
+    name: "Scanner",
+    repositories: [repository(1, "acme/api"), repository(2, "acme/web")],
+  });
+  const client = fakeAgentsClient([agent], { eventSources: [GITHUB_SOURCE] });
+  const pending: (() => void)[] = [];
+  const update = client.updateAgent.bind(client);
+  client.updateAgent = (...args: Parameters<typeof update>) =>
+    new Promise((resolve, reject) => {
+      pending.push(() => void update(...args).then(resolve, reject));
+    });
+  const host = (
+    <AgentsTestHost
+      context={appContext(client, {
+        githubStatus: { status: "bound" },
+        githubCatalogReady: true,
+        githubRepos: [1, 2].map((id) => ({
+          id,
+          installationId: 9,
+          fullName: id === 1 ? "acme/api" : "acme/web",
+          cloneUrl: "",
+          defaultBranch: "main",
+        })),
+      })}
+    >
+      <AgentPage workspaceId={WORKSPACE_ID} agentId={agent.id} />
+    </AgentsTestHost>
+  );
+  let container = await render(host);
+  const shown = () =>
+    [...container.querySelectorAll("[data-agent-repository]")].map((row) =>
+      row.getAttribute("data-agent-repository"),
+    );
+  const section = () => container.querySelector<HTMLElement>("[data-agent-repositories]")!;
+  await act(async () => button(section(), "Remove acme/api").click());
+  await flush();
+  // Away and back before it returns: the page reads the agent as it was.
+  await act(async () => mounted!.unmount());
+  mounted = null;
+  container = await render(host);
+  expect(shown()).toEqual(["acme/api", "acme/web"]);
+  await act(async () => button(section(), "Remove acme/web").click());
+  await flush();
+  await act(async () => pending.shift()!());
+  await flush();
+  // The first removal shows here too, and the second is made from it.
+  expect(shown()).toEqual(["acme/web"]);
+  await act(async () => pending.shift()!());
+  await flush();
+  const updates = client.calls
+    .filter((call) => call[0] === "updateAgent")
+    .map((call) => call[3] as { expectedVersion: number; repositories: unknown[] });
+  expect(updates.map((entry) => [entry.expectedVersion, entry.repositories.length])).toEqual([
+    [1, 1],
+    [2, 0],
+  ]);
+  expect(shown()).toEqual([]);
+});
+
 test("the agent page shows Repositories only when it has some or GitHub shares some to choose", async () => {
   const standup = makeAgent({ name: "Standup" });
   const page = async (
@@ -2785,6 +2875,7 @@ async function openAgentTrigger(
     suggestion?: string;
     githubStatus?: string;
     githubRepos?: { id: number; fullName: string; [key: string]: unknown }[];
+    githubCatalogReady?: boolean;
     /** Chats in the workspace, given the agent's id. */
     sessions?: (agentId: string) => { id: string; title: string; agentId?: string | null }[];
   } = {},
@@ -2808,6 +2899,9 @@ async function openAgentTrigger(
         clientConfig: { eventTriggers: { enabled: options.eventTriggers ?? true } },
         ...(options.githubStatus ? { githubStatus: { status: options.githubStatus } } : {}),
         ...(options.githubRepos ? { githubRepos: options.githubRepos } : {}),
+        ...(options.githubCatalogReady === undefined
+          ? {}
+          : { githubCatalogReady: options.githubCatalogReady }),
       })}
       onLocation={(location) => {
         path = location.href;
@@ -3963,6 +4057,32 @@ test("a repository renamed on GitHub is narrowed to under its current name", asy
   expect(createdTask(client)!.events.triggers[0].conditions).toEqual([
     { field: "data.repository.full_name", op: "equals", value: "acme/new" },
   ]);
+});
+
+test("before GitHub's catalog has loaded, an automation isn't narrowed to a saved name", async () => {
+  const { client, dialog } = await openAgentTrigger({
+    agent: {
+      repositories: [
+        {
+          fullName: "acme/old",
+          githubRepositoryId: 1,
+          githubInstallationId: 9,
+          defaultBranch: "main",
+        },
+      ],
+    },
+    eventSources: [GITHUB_SOURCE],
+    suggestion: "When a GitHub issue opens",
+    githubCatalogReady: false,
+  });
+  expect(dialog.textContent).not.toContain("The agent's repositories");
+  await act(async () => button(dialog, "Add automation").click());
+  await flush();
+  expect(
+    createdTask(client)!.events.triggers[0].conditions.some(
+      (condition: { field: string }) => condition.field === "data.repository.full_name",
+    ),
+  ).toBe(false);
 });
 
 test("an issue-label outcome asks only for the label and confirms who can start it and whose access", async () => {

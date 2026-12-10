@@ -1,5 +1,9 @@
 import { describe, expect, test } from "bun:test";
-import type { ResourceRef, SessionRemovedRepository } from "@opengeni/contracts";
+import {
+  boundSessionRemovedRepositories,
+  type ResourceRef,
+  type SessionRemovedRepository,
+} from "@opengeni/contracts";
 import {
   agentRepositoriesToAttach,
   agentRepositoryAllowKey,
@@ -143,6 +147,34 @@ describe("an agent's repositories in its chats", () => {
       { resource: { uri: "https://github.com/acme/api.git" } },
     ] as unknown as SessionRemovedRepository[];
     expect(withAgentRepositoryResources([], [reused], allowedReused, byName)).toEqual([]);
+  });
+
+  test("removing a repository that reuses a removed one's name keeps both records", () => {
+    const record = (resource: ResourceRef, removedAt: string) =>
+      ({
+        id: removedAt,
+        resource,
+        removedAt,
+        sandboxCleanupPending: false,
+      }) as SessionRemovedRepository;
+    const first = record(agentRepositoryResource(api), "2026-12-01T00:00:00.000Z");
+    const reused = record(
+      agentRepositoryResource({ ...api, githubRepositoryId: 99 }),
+      "2026-12-02T00:00:00.000Z",
+    );
+    expect(boundSessionRemovedRepositories([first, reused])).toEqual([first, reused]);
+    // The same repository removed again keeps only its newest record.
+    const again = record(agentRepositoryResource(api), "2026-12-03T00:00:00.000Z");
+    expect(boundSessionRemovedRepositories([first, reused, again])).toEqual([reused, again]);
+    // Records without an id are kept per name, as before.
+    const byName = (removedAt: string) =>
+      record(
+        { kind: "repository", uri: "https://github.com/acme/old.git" } as ResourceRef,
+        removedAt,
+      );
+    expect(
+      boundSessionRemovedRepositories([byName("2026-12-01T00:00:00.000Z"), byName("x")]),
+    ).toHaveLength(1);
   });
 
   test("a repository attached through Your GitHub is matched by its GitHub id too", () => {

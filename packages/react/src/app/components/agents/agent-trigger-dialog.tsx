@@ -396,6 +396,9 @@ function AgentTriggerDialogBody({
             repo.fullName,
         }))
       : repositories;
+  // Narrowed only once the catalog has loaded: before, a renamed repository
+  // would be narrowed to under its old name, which its events no longer carry.
+  const narrowShown = context.githubCatalogReady !== false && narrowable.length > 0;
   // Chosen `owner/name`s; none covers the agent's repositories, or every one.
   const [chosenRepositories, setChosenRepositories] = useState<string[]>(() => [
     ...(startRepositories ?? []),
@@ -831,7 +834,7 @@ function AgentTriggerDialogBody({
             />
           </Field>
         ) : null}
-        {picked && ready && listensOnGitHub && narrowable.length > 0 ? (
+        {picked && ready && listensOnGitHub && narrowShown ? (
           <AgentTriggerRepositories
             repositories={narrowable}
             ofAgent={agentRepositories.length > 0}

@@ -60,7 +60,7 @@ import {
 } from "../session/session-avatar-picker";
 import { DestructiveConfirm } from "../ui/destructive-confirm";
 import { AgentModel } from "./agent-model";
-import { useAgentSave } from "./agent-save-queue";
+import { useAgentSave, useNewestAgent } from "./agent-save-queue";
 import { agentRepositoriesShown } from "./agent-repositories";
 import {
   AgentCanUse,
@@ -952,7 +952,8 @@ function useAgentOrFallback(
 ) {
   const state = useAgent(workspaceId, agentId);
   const back = { label: backLabel, onClick: onBack };
-  const agent = state.agent;
+  // A save made elsewhere, or before this page opened, may be newer than the read.
+  const agent = useNewestAgent(state.agent, workspaceId);
   let fallback: ReactNode = null;
   if (agent === undefined) {
     fallback = (

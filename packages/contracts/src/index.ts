@@ -7971,7 +7971,8 @@ export function findSessionRemovedRepositoryResource(
 }
 
 /**
- * Keep the newest record per repository and stay within
+ * Keep the newest record per repository (by GitHub id when known, so another
+ * repository that reuses a removed one's name keeps both; else by URI) and stay within
  * `SESSION_REMOVED_REPOSITORIES_MAX`, dropping settled records before
  * records whose sandbox cleanup is still pending.
  */
@@ -7980,8 +7981,10 @@ export function boundSessionRemovedRepositories(
 ): SessionRemovedRepository[] {
   const newest = new Map<string, SessionRemovedRepository>();
   for (const entry of removed) {
-    const key = repositoryMembershipKey(entry.resource.uri);
-    if (key === null) continue;
+    const uriKey = repositoryMembershipKey(entry.resource.uri);
+    if (uriKey === null) continue;
+    const id = githubRepositoryIdOf(entry.resource);
+    const key = id === null ? `uri:${uriKey}` : `github:${id}`;
     newest.delete(key);
     newest.set(key, entry);
   }

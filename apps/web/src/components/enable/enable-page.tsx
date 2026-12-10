@@ -72,7 +72,13 @@ import { retiredReadyMadeApp } from "./retired-ready-made-apps";
 
 type TriggerState =
   | { kind: "on" }
-  | { kind: "paused"; taskId: string; runsAs: string }
+  | {
+      kind: "paused";
+      taskId: string;
+      runsAs: string;
+      /** Saved with a repository of its own, before agents had repositories. */
+      ownRepository: boolean;
+    }
   | { kind: "off" }
   | { kind: "unknown" };
 
@@ -297,6 +303,9 @@ function AgentEnable({
                     kind: "paused",
                     taskId: task.id,
                     runsAs: agentTriggerRunsAs(task, subjectId),
+                    ownRepository: (task.agentConfig.resources ?? []).some(
+                      (resource) => resource.kind === "repository",
+                    ),
                   },
         });
       } catch (error) {
@@ -342,11 +351,12 @@ function AgentEnable({
             added: agent !== null,
             triggerFound: suggestion !== null,
             subjectName: name,
-            // A trigger set up before agents had repositories is resumed as it was.
+            // A trigger saved with its own repository, before agents had
+            // repositories, is resumed as it was; any other runs on the agent's.
             repositoriesMissing:
               repositoryNeed === "required" &&
               repositories.length === 0 &&
-              data?.trigger.kind !== "paused",
+              !(data?.trigger.kind === "paused" && data.trigger.ownRepository),
           });
 
   const openAgent = (id: string) =>
