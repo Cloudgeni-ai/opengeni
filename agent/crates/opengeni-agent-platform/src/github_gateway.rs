@@ -440,12 +440,26 @@ pub(crate) fn prepare(
     }
 }
 
-/// A gh binary (path, size, modification time) and whether it uses the socket.
-type GhKey = (PathBuf, u64, Option<std::time::SystemTime>);
-/// Whether it uses the socket, and until when that holds: a check that could
-/// not run is retried after `GH_RECHECK_AFTER`.
-type GhCheck = (bool, Option<std::time::Instant>);
-static CHECKED: OnceLock<Mutex<HashMap<GhKey, GhCheck>>> = OnceLock::new();
+/// A gh binary (path, size, modification time), and for a script (a version
+/// manager's shim, whose gh depends on the directory) the working directory.
+type GhKey = (PathBuf, u64, Option<std::time::SystemTime>, Option<PathBuf>);
+/// Whether it uses the socket, and until when that holds: a check that failed
+/// or timed out is repeated after `GH_RECHECK_AFTER`.
+type GhAnswer = (bool, Option<std::time::Instant>);
+static CHECKED: OnceLock<Mutex<HashMap<GhKey, GhAnswer>>> = OnceLock::new();
+
+/// How `gh --version` went.
+#[derive(Debug, PartialEq, Eq)]
+enum GhRun {
+    /// It printed `gh version <this>`.
+    Version(String),
+    /// It succeeded but printed no version.
+    Unreadable,
+    /// It could not start or failed: that gh doesn't work here.
+    Failed,
+    /// It did not finish in time.
+    TimedOut,
+}
 
 /// The oldest gh that sends its requests over `http_unix_socket`.
 const MIN_GH_VERSION: (u64, u64) = (1, 12);
@@ -455,7 +469,9 @@ const GH_RECHECK_AFTER: Duration = Duration::from_secs(60);
 
 /// Whether the `gh` on the command's `PATH`, if any, sends its requests over
 /// the proxy's socket. Checked by running `gh --version` (as the command's
-/// account) once per binary; a version that can't be read counts as too old.
+/// account) once per binary. A version that can't be read, or a check that
+/// timed out, counts as too old; a gh that fails to run can't use the
+/// command's login either.
 fn gh_uses_the_socket(
     lookup: &dyn Fn(&str) -> Option<OsString>,
     cwd: &Path,
@@ -467,7 +483,16 @@ fn gh_uses_the_socket(
     let Ok(metadata) = std::fs::metadata(&gh) else {
         return true;
     };
-    let key = (gh.clone(), metadata.len(), metadata.modified().ok());
+    let mut start = [0u8; 2];
+    let script = std::fs::File::open(&gh)
+        .and_then(|mut file| file.read_exact(&mut start))
+        .is_ok_and(|()| &start == b"#!");
+    let key = (
+        gh.clone(),
+        metadata.len(),
+        metadata.modified().ok(),
+        script.then(|| cwd.to_path_buf()),
+    );
     let checked = CHECKED.get_or_init(Mutex::default);
     if let Some(&(uses, until)) = checked
         .lock()
@@ -495,8 +520,7 @@ fn gh_uses_the_socket(
             );
             let (gh, cwd) = (gh.clone(), cwd.to_path_buf());
             crate::run_as::on_identity_thread(identity, move || Ok(gh_version(&gh, &cwd, env)))
-                .ok()
-                .flatten()
+                .unwrap_or(GhRun::Failed)
         } else {
             gh_version(&gh, cwd, env)
         }
@@ -514,11 +538,12 @@ fn gh_uses_the_socket(
         }
         _ => check(),
     };
-    // A check that could not run fails this command closed and is retried
-    // after a while.
+    let later = Some(std::time::Instant::now() + GH_RECHECK_AFTER);
     let (uses, until) = match version {
-        Some(version) => (version_at_least(&version, MIN_GH_VERSION), None),
-        None => (false, Some(std::time::Instant::now() + GH_RECHECK_AFTER)),
+        GhRun::Version(version) => (version_at_least(&version, MIN_GH_VERSION), None),
+        GhRun::Unreadable => (false, None),
+        GhRun::Failed => (true, later),
+        GhRun::TimedOut => (false, later),
     };
     checked
         .lock()
@@ -569,15 +594,14 @@ fn is_executable(path: &Path) -> bool {
     }
 }
 
-/// What `gh --version` prints after `gh version`; `None` when it could not
-/// run, did not finish in time or failed.
-fn gh_version(gh: &Path, cwd: &Path, env: Vec<(&'static str, OsString)>) -> Option<String> {
+/// Runs `gh --version`.
+fn gh_version(gh: &Path, cwd: &Path, env: Vec<(&'static str, OsString)>) -> GhRun {
     let missing = std::env::temp_dir().join(format!("ogh-unavailable-{}", short_id()));
     let mut command = std::process::Command::new(gh);
     // Its own process group, so a shim's children end with it on a timeout.
     #[cfg(unix)]
     std::os::unix::process::CommandExt::process_group(&mut command, 0);
-    let mut child = command
+    let child = command
         .arg("--version")
         .current_dir(cwd)
         .envs(env)
@@ -587,38 +611,43 @@ fn gh_version(gh: &Path, cwd: &Path, env: Vec<(&'static str, OsString)>) -> Opti
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::null())
-        .spawn()
-        .ok()?;
+        .spawn();
+    let Ok(mut child) = child else {
+        return GhRun::Failed;
+    };
     let deadline = std::time::Instant::now() + GH_VERSION_TIMEOUT;
-    loop {
+    let run = loop {
         match child.try_wait() {
-            Ok(Some(status)) if status.success() => break,
+            Ok(Some(status)) if status.success() => break None,
+            Ok(Some(_)) | Err(_) => break Some(GhRun::Failed),
             Ok(None) if std::time::Instant::now() < deadline => {
                 std::thread::sleep(Duration::from_millis(10));
             }
-            _ => {
-                #[cfg(unix)]
-                if let Ok(pid) = i32::try_from(child.id()) {
-                    let _ = nix::sys::signal::killpg(
-                        nix::unistd::Pid::from_raw(pid),
-                        nix::sys::signal::Signal::SIGKILL,
-                    );
-                }
-                let _ = child.kill();
-                let _ = child.wait();
-                return None;
-            }
+            Ok(None) => break Some(GhRun::TimedOut),
         }
+    };
+    if let Some(run) = run {
+        #[cfg(unix)]
+        if let Ok(pid) = i32::try_from(child.id()) {
+            let _ = nix::sys::signal::killpg(
+                nix::unistd::Pid::from_raw(pid),
+                nix::sys::signal::Signal::SIGKILL,
+            );
+        }
+        let _ = child.kill();
+        let _ = child.wait();
+        return run;
     }
     let mut output = String::new();
-    child
-        .stdout
-        .take()?
-        .take(64 * 1024)
-        .read_to_string(&mut output)
-        .ok()?;
-    let rest = &output[output.find("gh version ")? + "gh version ".len()..];
-    Some(rest.split_whitespace().next()?.to_string())
+    if let Some(stdout) = child.stdout.take() {
+        let _ = stdout.take(64 * 1024).read_to_string(&mut output);
+    }
+    output
+        .find("gh version ")
+        .and_then(|at| output[at + "gh version ".len()..].split_whitespace().next())
+        .map_or(GhRun::Unreadable, |version| {
+            GhRun::Version(version.to_string())
+        })
 }
 
 /// Whether `version` (`2.40.1`, `v1.12.0`) is at least `minimum`. A build
@@ -2077,10 +2106,16 @@ mod tests {
     /// A directory with a `gh` that prints `output` for `--version`.
     #[cfg(unix)]
     fn fake_gh(output: &str) -> tempfile::TempDir {
+        fake_gh_script(&format!("printf '%s\\n' '{output}'"))
+    }
+
+    /// A directory with a `gh` that runs `script`.
+    #[cfg(unix)]
+    fn fake_gh_script(script: &str) -> tempfile::TempDir {
         use std::os::unix::fs::PermissionsExt as _;
         let dir = tempfile::tempdir().expect("gh dir");
         let gh = dir.path().join("gh");
-        std::fs::write(&gh, format!("#!/bin/sh\nprintf '%s\\n' '{output}'\n")).expect("gh");
+        std::fs::write(&gh, format!("#!/bin/sh\n{script}\n")).expect("gh");
         std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o755)).expect("mode");
         // A script just written can be briefly busy while another test's
         // child still holds it open; it runs once here before the check.
@@ -2129,6 +2164,9 @@ mod tests {
 
         let current = fake_gh("gh version 2.40.1 (2023-12-13)");
         assert!(prepare_with(&current, "machine-token").guard.is_some());
+        // A gh that fails to run can't use the command's login either.
+        let broken = fake_gh_script("echo 'No version is set for command gh' >&2; exit 126");
+        assert!(prepare_with(&broken, "machine-token").guard.is_some());
         // Without a login of its own, an old gh can only send the placeholder.
         let old = fake_gh("gh version 1.0.0 (2020-09-16)");
         assert!(prepare_with(&old, "").guard.is_some());
