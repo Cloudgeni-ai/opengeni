@@ -1,5 +1,6 @@
 import { expect, mock, test } from "bun:test";
 import { HTTPException } from "hono/http-exception";
+import { defaultRepositoryMountPath } from "@opengeni/contracts";
 
 // The workspace's GitHub App shares repository 2 through installation 9, but
 // no longer repository 1.
@@ -33,7 +34,20 @@ mock.module("@opengeni/db", () => ({
         }
       : id === "holds-1"
         ? { resources: [{ kind: "repository", uri: "https://github.com/acme/x.git" }] }
-        : { resources: [] },
+        : id === "file-at-2"
+          ? {
+              resources: [
+                {
+                  kind: "file",
+                  fileId: "f-1",
+                  mountPath: defaultRepositoryMountPath(
+                    "https://github.com/acme/repo-2.git",
+                    "github",
+                  ),
+                },
+              ],
+            }
+          : { resources: [] },
 }));
 const { agentRepositoriesStillShared, requireAgentTriggerReady } =
   await import("../src/domain/ready-made-setup-readiness");
@@ -46,6 +60,10 @@ const repository = (id: number, installation = 9) => ({
 });
 const grant = { accountId: "acc", workspaceId: "ws", subjectId: "s" } as never;
 const deps = { db: {} as never, settings: {} as never };
+const repository2Folder = defaultRepositoryMountPath(
+  "https://github.com/acme/repo-2.git",
+  "github",
+);
 
 test("an agent's repository counts only while the workspace's GitHub App still shares it", async () => {
   expect(
@@ -82,27 +100,34 @@ test("a required repository the App no longer shares doesn't let a trigger turn 
 
 test("a repository someone removed from the chat its runs reuse doesn't count", async () => {
   repositories = [repository(2)];
-  const removedFromChat = async () => [
-    {
-      resource: {
-        kind: "repository" as const,
-        uri: "https://github.com/acme/repo-2.git",
-        ref: "main",
-        githubRepositoryId: 2,
-      },
-      removedAt: "2026-12-10T12:00:00.000Z",
-    },
-  ];
+  const removedFromChat = async () =>
+    ({
+      resources: [],
+      removedRepositories: [
+        {
+          resource: {
+            kind: "repository" as const,
+            uri: "https://github.com/acme/repo-2.git",
+            ref: "main",
+            githubRepositoryId: 2,
+          },
+          removedAt: "2026-12-10T12:00:00.000Z",
+        },
+      ],
+    }) as never;
   const refused = await requireAgentTriggerReady(deps, grant, "agent-1", {
     repositoryOnly: true,
-    chatRemovedRepositories: removedFromChat as never,
+    chat: removedFromChat,
   }).catch((error: unknown) => error);
   expect((refused as HTTPException).status).toBe(409);
+  // It points to the chat, not to GitHub: reconnecting wouldn't bring it back.
+  expect((refused as HTTPException).message).toContain("chat it posts into");
+  expect((refused as HTTPException).message).not.toContain("no longer shares");
   // A repository already in that chat still counts.
   await expect(
     requireAgentTriggerReady(deps, grant, "agent-1", {
       repositoryOnly: true,
-      chatRemovedRepositories: removedFromChat as never,
+      chat: removedFromChat,
       ownRepository: async () => true,
     }),
   ).resolves.toBeUndefined();
@@ -110,7 +135,28 @@ test("a repository someone removed from the chat its runs reuse doesn't count", 
   await expect(
     requireAgentTriggerReady(deps, grant, "agent-1", {
       repositoryOnly: true,
-      chatRemovedRepositories: async () => [],
+      chat: async () => ({ resources: [], removedRepositories: [] }),
+    }),
+  ).resolves.toBeUndefined();
+});
+
+test("a repository whose folder another resource in the chat uses doesn't count", async () => {
+  repositories = [repository(2)];
+  const refused = await requireAgentTriggerReady(deps, grant, "agent-1", {
+    repositoryOnly: true,
+    chat: async () => ({
+      resources: [{ kind: "file", fileId: "f-1", mountPath: repository2Folder }] as never,
+    }),
+  }).catch((error: unknown) => error);
+  expect((refused as HTTPException).status).toBe(409);
+  expect((refused as HTTPException).message).toContain("chat it posts into");
+  // The same file elsewhere leaves the folder free.
+  await expect(
+    requireAgentTriggerReady(deps, grant, "agent-1", {
+      repositoryOnly: true,
+      chat: async () => ({
+        resources: [{ kind: "file", fileId: "f-1", mountPath: "notes" }] as never,
+      }),
     }),
   ).resolves.toBeUndefined();
 });
@@ -137,6 +183,14 @@ test("whether an automation's runs, as saved, have a repository: the chat they c
       {} as never,
       grant,
       task({ runMode: "existing_session", targetSessionId: "removed-2" }),
+    ),
+  ).toBe(false);
+  // Nor does a chat where another resource uses its folder.
+  expect(
+    await automationRunsHaveRepository(
+      {} as never,
+      grant,
+      task({ runMode: "existing_session", targetSessionId: "file-at-2" }),
     ),
   ).toBe(false);
   // A reused chat that holds a repository has one, whatever was saved on the automation.

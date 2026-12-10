@@ -1,8 +1,10 @@
 export * from "./billing-credit-notifications";
 export {
   agentRepositoriesToAttach,
+  agentRepositoryAllowKey,
   agentRepositoryResource,
   resourcesIncludeGitHubRepositoryId,
+  withAgentRepositoryResources,
 } from "./agent-session-repositories";
 export * from "./account-denial";
 export * from "./session-secret-output-redactions";

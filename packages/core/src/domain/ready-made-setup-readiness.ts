@@ -19,12 +19,12 @@
 import { HTTPException } from "hono/http-exception";
 import {
   evaluateSetupReadiness,
-  findSessionRemovedRepositoryResource,
   type AccessGrant,
   type AgentRepository,
   type AgentTemplate,
   type CapabilityCatalogItem,
   type ReadyMadeSetup,
+  type ResourceRef,
   type ScheduledTask,
   type SetupConnection,
   type SetupConnectionFacts,
@@ -38,14 +38,15 @@ import {
 } from "@opengeni/contracts/personal-integration-setup";
 import type { Settings } from "@opengeni/config";
 import {
+  agentRepositoryAllowKey,
   agentRepositoriesToAttach,
-  agentRepositoryResource,
   getAgent,
   getEventSource,
   listAllowedGitHubRepositoryIdsForWorkspace,
   listScheduledTasks,
   hasAuditableGitHubInstallationAuthority,
   listGitHubInstallationAccessForWorkspace,
+  withAgentRepositoryResources,
   type Database,
 } from "@opengeni/db";
 import { withOrganizationIntegrationPolicyFence } from "@opengeni/db/organization-integration-policy";
@@ -537,6 +538,37 @@ export async function agentRepositoriesStillShared(
   return out;
 }
 
+/** A chat runs continue: what it holds, and what someone removed from it. */
+export type AgentRepositoryChat = {
+  resources: readonly ResourceRef[];
+  removedRepositories?: readonly SessionRemovedRepository[] | null | undefined;
+};
+
+/**
+ * The agent's repositories a continued chat gets, as its runs add them
+ * (`withAgentRepositoryResources`): not one someone removed from it, one it
+ * holds already, or one whose folder another resource there uses.
+ */
+export function agentRepositoriesChatOpens(
+  repositories: readonly AgentRepository[],
+  chat: AgentRepositoryChat,
+): AgentRepository[] {
+  const added = withAgentRepositoryResources(
+    chat.resources,
+    repositories,
+    new Set(repositories.map(agentRepositoryAllowKey)),
+    chat.removedRepositories ?? [],
+  ).slice(chat.resources.length);
+  const keys = new Set(
+    added.map((resource) =>
+      resource.kind === "repository"
+        ? `${resource.githubInstallationId}:${resource.githubRepositoryId}`
+        : "",
+    ),
+  );
+  return repositories.filter((repository) => keys.has(agentRepositoryAllowKey(repository)));
+}
+
 /**
  * Whether a trigger of a template that works only in repositories
  * (`setup.repository` "required") would run with none: the agent has none it
@@ -587,18 +619,19 @@ export async function requireAgentTriggerReady(
     repositoryOnly?: boolean;
     /**
      * The chat its runs post into, when they reuse one (an existing chat, or
-     * its own reusable chat): a repository someone removed from that chat
-     * isn't attached again, so the agent's copy of it doesn't count.
+     * its own reusable chat): the agent's repositories count only as that
+     * chat gets them (`agentRepositoriesChatOpens`).
      */
-    chatRemovedRepositories?: () => Promise<readonly SessionRemovedRepository[]>;
+    chat?: () => Promise<AgentRepositoryChat | null>;
   } = {},
 ): Promise<void> {
   if (!agentId) return;
   let readiness: SetupReadiness | null = null;
   let githubEvents = false;
   let repositoryMissing = false;
-  // It has repositories, but GitHub no longer shares any of them.
-  let repositoriesUnshared = false;
+  // It has repositories, but GitHub no longer shares any of them, or the chat
+  // its runs continue can't open those it shares.
+  let repositoriesBlocked: "unshared" | "chat" | null = null;
   try {
     const agent = await getAgent(
       deps.db,
@@ -607,21 +640,25 @@ export async function requireAgentTriggerReady(
     );
     const setup = agent?.templateKey ? agentTemplateByKey(agent.templateKey)?.setup : null;
     const saved = agentRepositoriesToAttach(agent?.repositories ?? []);
-    let shared =
+    const shared =
       setup?.repository === "required"
         ? await agentRepositoriesStillShared(deps.db, grant.workspaceId, saved)
         : saved;
-    if (setup?.repository === "required" && shared.length > 0 && options.chatRemovedRepositories) {
-      const removed = await options.chatRemovedRepositories();
-      shared = shared.filter(
-        (repository) =>
-          !findSessionRemovedRepositoryResource(removed, agentRepositoryResource(repository)),
-      );
+    let usable = shared;
+    if (setup?.repository === "required" && shared.length > 0 && options.chat) {
+      const chat = await options.chat();
+      if (chat) usable = agentRepositoriesChatOpens(shared, chat);
     }
     repositoryMissing =
-      agentTriggerLacksRepository(setup, shared, { ownRepository: false }) &&
+      agentTriggerLacksRepository(setup, usable, { ownRepository: false }) &&
       !(options.ownRepository ? await options.ownRepository() : false);
-    repositoriesUnshared = repositoryMissing && saved.length > 0;
+    repositoriesBlocked = !repositoryMissing
+      ? null
+      : shared.length > 0
+        ? "chat"
+        : saved.length > 0
+          ? "unshared"
+          : null;
     if (
       !options.repositoryOnly &&
       setup &&
@@ -640,13 +677,18 @@ export async function requireAgentTriggerReady(
   if (!readiness || readiness.ready) {
     if (!repositoryMissing) return;
     throw new HTTPException(409, {
-      message: repositoriesUnshared
-        ? options.forOwner
-          ? "GitHub no longer shares its repositories with this workspace. Its owner or an editor can reconnect them or choose others on the agent."
-          : "GitHub no longer shares its repositories with this workspace. Reconnect them or choose others on the agent first."
-        : options.forOwner
-          ? "It needs a repository to work on. Its owner or an editor can choose one on the agent."
-          : "It needs a repository to work on. Choose one on the agent first.",
+      message:
+        repositoriesBlocked === "chat"
+          ? options.forOwner
+            ? "The chat it posts into can't open its repositories. Its owner or an editor can add one back in that chat or choose another chat."
+            : "The chat it posts into can't open its repositories. Add one back in that chat or choose another chat first."
+          : repositoriesBlocked === "unshared"
+            ? options.forOwner
+              ? "GitHub no longer shares its repositories with this workspace. Its owner or an editor can reconnect them or choose others on the agent."
+              : "GitHub no longer shares its repositories with this workspace. Reconnect them or choose others on the agent first."
+            : options.forOwner
+              ? "It needs a repository to work on. Its owner or an editor can choose one on the agent."
+              : "It needs a repository to work on. Choose one on the agent first.",
       cause: { code: "agent_setup_incomplete", missing: [] } satisfies AgentSetupIncompleteCause,
     });
   }

@@ -20,16 +20,14 @@ mock.module("../src/domain/ready-made-setup-readiness", () => ({
     agentId: string | null,
     options: {
       ownRepository?: () => Promise<boolean>;
-      chatRemovedRepositories?: () => Promise<readonly unknown[]>;
+      chat?: () => Promise<{ removedRepositories?: readonly unknown[] | null } | null>;
     } = {},
   ) => {
     asked.push(agentId);
     askedAs.push(checkedAs.subjectId);
     askedOwnRepository.push(options.ownRepository ? await options.ownRepository() : undefined);
     askedChatRemoved.push(
-      options.chatRemovedRepositories
-        ? (await options.chatRemovedRepositories()).length
-        : undefined,
+      options.chat ? ((await options.chat())?.removedRepositories?.length ?? 0) : undefined,
     );
     throw new HTTPException(409, {
       message: "Connect GitHub to turn this on.",
