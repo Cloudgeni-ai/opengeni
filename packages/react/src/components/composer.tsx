@@ -998,7 +998,9 @@ export function useChatComposerController({
       restoringPastes.current.add(attachmentId);
       let text: string;
       try {
-        text = await file.text();
+        // A textarea reads Windows line endings as "\n"; match it, so the
+        // caret settles once the restored text is in the box.
+        text = (await file.text()).replace(/\r\n?/gu, "\n");
       } catch {
         restoringPastes.current.delete(attachmentId);
         return;

@@ -1116,6 +1116,41 @@ describe("ChatComposer attachments", () => {
       expect(values.filter((value) => value.includes("line 31"))).toEqual([`Why? ${log}`]);
     });
 
+    test("Windows line endings come back as the box's own, with focus and the caret after them", async () => {
+      const crlf = log.replaceAll("\n", "\r\n");
+      const values: string[] = [];
+      function Harness() {
+        const [value, setValue] = useState("Why? ");
+        return (
+          <ChatComposer
+            composer={makeComposer({
+              value,
+              setValue: (next) => {
+                values.push(next);
+                setValue(next);
+              },
+            })}
+            attachments={makeAttachments({
+              attachments: [pastedChip("ready")],
+              pastedTextFile: () => new File([crlf], "Pasted text.txt", { type: "text/plain" }),
+            })}
+          />
+        );
+      }
+      const container = await mount(<Harness />);
+      const textarea = container.querySelector("textarea")!;
+      await act(async () => {
+        textarea.focus();
+        textarea.setSelectionRange(5, 5);
+        editButton(container)!.click();
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      });
+      expect(values.at(-1)).toBe(`Why? ${log}`);
+      expect(textarea.value).toBe(`Why? ${log}`);
+      expect(document.activeElement).toBe(textarea);
+      expect(textarea.selectionStart).toBe(`Why? ${log}`.length);
+    });
+
     test("a chip whose text this page no longer holds (a restored draft) is plain", async () => {
       const { container } = await setup("ready", false);
       expect(editButton(container)).toBeNull();
