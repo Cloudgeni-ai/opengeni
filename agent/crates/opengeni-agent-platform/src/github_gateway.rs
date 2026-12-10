@@ -442,12 +442,16 @@ pub(crate) fn prepare(
 
 /// A gh binary (path, size, modification time) and whether it uses the socket.
 type GhKey = (PathBuf, u64, Option<std::time::SystemTime>);
-static CHECKED: OnceLock<Mutex<HashMap<GhKey, bool>>> = OnceLock::new();
+/// Whether it uses the socket, and until when that holds: a check that could
+/// not run is retried after `GH_RECHECK_AFTER`.
+type GhCheck = (bool, Option<std::time::Instant>);
+static CHECKED: OnceLock<Mutex<HashMap<GhKey, GhCheck>>> = OnceLock::new();
 
 /// The oldest gh that sends its requests over `http_unix_socket`.
 const MIN_GH_VERSION: (u64, u64) = (1, 12);
 /// How long the version check may take.
-const GH_VERSION_TIMEOUT: Duration = Duration::from_secs(10);
+const GH_VERSION_TIMEOUT: Duration = Duration::from_secs(5);
+const GH_RECHECK_AFTER: Duration = Duration::from_secs(60);
 
 /// Whether the `gh` on the command's `PATH`, if any, sends its requests over
 /// the proxy's socket. Checked by running `gh --version` (as the command's
@@ -465,12 +469,14 @@ fn gh_uses_the_socket(
     };
     let key = (gh.clone(), metadata.len(), metadata.modified().ok());
     let checked = CHECKED.get_or_init(Mutex::default);
-    if let Some(&uses) = checked
+    if let Some(&(uses, until)) = checked
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .get(&key)
     {
-        return uses;
+        if until.is_none_or(|until| std::time::Instant::now() < until) {
+            return uses;
+        }
     }
     // The command's PATH, for a gh that is a version manager's shim.
     #[cfg_attr(not(target_os = "linux"), allow(unused_mut))]
@@ -479,34 +485,45 @@ fn gh_uses_the_socket(
         .into_iter()
         .collect();
     #[cfg(target_os = "linux")]
-    let version = if let Some(identity) = run_as {
-        env.extend(
-            identity
-                .login_env()
-                .into_iter()
-                .map(|(name, value)| (name, OsString::from(value))),
-        );
-        let (gh, cwd) = (gh.clone(), cwd.to_path_buf());
-        crate::run_as::on_identity_thread(identity, move || Ok(gh_version(&gh, &cwd, env)))
-            .ok()
-            .flatten()
-    } else {
-        gh_version(&gh, cwd, env)
+    let check = move || {
+        if let Some(identity) = run_as {
+            env.extend(
+                identity
+                    .login_env()
+                    .into_iter()
+                    .map(|(name, value)| (name, OsString::from(value))),
+            );
+            let (gh, cwd) = (gh.clone(), cwd.to_path_buf());
+            crate::run_as::on_identity_thread(identity, move || Ok(gh_version(&gh, &cwd, env)))
+                .ok()
+                .flatten()
+        } else {
+            gh_version(&gh, cwd, env)
+        }
     };
     #[cfg(not(target_os = "linux"))]
-    let version = {
+    let check = move || {
         let _ = run_as;
         gh_version(&gh, cwd, env)
     };
-    // A check that could not run is not remembered; this command fails closed.
-    let Some(version) = version else {
-        return false;
+    // Commands start on the agent's runtime: let its other work move off
+    // this thread while gh runs.
+    let version = match tokio::runtime::Handle::try_current() {
+        Ok(handle) if handle.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread => {
+            tokio::task::block_in_place(check)
+        }
+        _ => check(),
     };
-    let uses = version_at_least(&version, MIN_GH_VERSION);
+    // A check that could not run fails this command closed and is retried
+    // after a while.
+    let (uses, until) = match version {
+        Some(version) => (version_at_least(&version, MIN_GH_VERSION), None),
+        None => (false, Some(std::time::Instant::now() + GH_RECHECK_AFTER)),
+    };
     checked
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .insert(key, uses);
+        .insert(key, (uses, until));
     uses
 }
 
@@ -556,7 +573,11 @@ fn is_executable(path: &Path) -> bool {
 /// run, did not finish in time or failed.
 fn gh_version(gh: &Path, cwd: &Path, env: Vec<(&'static str, OsString)>) -> Option<String> {
     let missing = std::env::temp_dir().join(format!("ogh-unavailable-{}", short_id()));
-    let mut child = std::process::Command::new(gh)
+    let mut command = std::process::Command::new(gh);
+    // Its own process group, so a shim's children end with it on a timeout.
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::process_group(&mut command, 0);
+    let mut child = command
         .arg("--version")
         .current_dir(cwd)
         .envs(env)
@@ -576,6 +597,13 @@ fn gh_version(gh: &Path, cwd: &Path, env: Vec<(&'static str, OsString)>) -> Opti
                 std::thread::sleep(Duration::from_millis(10));
             }
             _ => {
+                #[cfg(unix)]
+                if let Ok(pid) = i32::try_from(child.id()) {
+                    let _ = nix::sys::signal::killpg(
+                        nix::unistd::Pid::from_raw(pid),
+                        nix::sys::signal::Signal::SIGKILL,
+                    );
+                }
                 let _ = child.kill();
                 let _ = child.wait();
                 return None;
@@ -2054,6 +2082,14 @@ mod tests {
         let gh = dir.path().join("gh");
         std::fs::write(&gh, format!("#!/bin/sh\nprintf '%s\\n' '{output}'\n")).expect("gh");
         std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o755)).expect("mode");
+        // A script just written can be briefly busy while another test's
+        // child still holds it open; it runs once here before the check.
+        for _ in 0..50 {
+            if std::process::Command::new(&gh).output().is_ok() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
         dir
     }
 
@@ -2071,16 +2107,7 @@ mod tests {
                     gh.path().join("none").display().to_string(),
                 ),
             ]);
-            // A script just written can briefly be busy for another test's
-            // spawn; a check that could not run is retried, never remembered.
-            let mut gateway = prepare(&gateway_request(), &env, None, Path::new("/"));
-            for _ in 0..5 {
-                if gateway.guard.is_some() || token.is_empty() {
-                    break;
-                }
-                gateway = prepare(&gateway_request(), &env, None, Path::new("/"));
-            }
-            gateway
+            prepare(&gateway_request(), &env, None, Path::new("/"))
         };
         let set = |gateway: &GatewayEnvironment, name: &str| {
             gateway

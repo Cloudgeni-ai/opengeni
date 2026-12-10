@@ -755,8 +755,8 @@ its own (`GH_TOKEN`, `GITHUB_TOKEN` or the machine's `hosts.yml`), the agent
 runs the `gh` on the command's `PATH` with `--version` once per binary (as
 the run-as user, when there is one); if that `gh` is older, or its version
 can't be read, the command gets the fail-closed environment below instead
-of the proxy. Without a login, an old `gh` can only send the placeholder,
-which GitHub refuses.
+of the proxy (a check that can't run is retried after a minute). Without a
+login, an old `gh` can only send the placeholder, which GitHub refuses.
 
 `gh` never falls back to the machine's own login in such a chat. When the
 person's identity can't be used (reconnect needed, repository detached, no
