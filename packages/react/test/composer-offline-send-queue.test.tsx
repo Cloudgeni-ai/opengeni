@@ -442,7 +442,7 @@ describe("offline send queue", () => {
     }
   });
 
-  test("a waiting message can be removed between tries, never while one is under way", async () => {
+  test("a message waiting behind another can be removed; one already tried cannot", async () => {
     const server = phoneServer();
     const hook = await composer(server.client);
     try {
@@ -458,35 +458,23 @@ describe("offline send queue", () => {
         "earlier",
         "earlier",
       ]);
-      // Waiting behind another, or for the connection between tries: both go.
-      await actRun(() => hook.result.current.removeOptimisticMessage?.(second!.clientEventId));
+      // "first" was tried and its answer never came: it may be on the server
+      // already, so it stays, even between tries.
       await actRun(() => hook.result.current.removeOptimisticMessage?.(first!.clientEventId));
-      await flush(10_000);
+      // "second" was never tried: it goes.
+      await actRun(() => hook.result.current.removeOptimisticMessage?.(second!.clientEventId));
       expect(hook.result.current.optimisticMessages!.map((message) => message.text)).toEqual([
+        "first",
         "third",
       ]);
-      expect(hook.result.current.optimisticMessages![0]).toMatchObject({ waiting: "connection" });
 
-      // While its next try is under way it stays: that try may reach the server.
-      let release = () => {};
-      const send = server.client.sendMessage.bind(server.client);
-      server.client.sendMessage = async (...args) => {
-        await new Promise<void>((resolve) => {
-          release = resolve;
-        });
-        return await send(...args);
-      };
       server.state.online = true;
       await actRun(() => window.dispatchEvent(new Event("online")));
-      await flush(100);
-      const [third] = hook.result.current.optimisticMessages!;
-      await actRun(() => hook.result.current.removeOptimisticMessage?.(third!.clientEventId));
-      expect(hook.result.current.optimisticMessages!.map((message) => message.text)).toEqual([
-        "third",
-      ]);
-      await actRun(() => release());
       await flush(30_000);
-      expect(server.state.accepted.map((event) => event.payload)).toEqual([{ text: "third" }]);
+      expect(server.state.accepted.map((event) => event.payload)).toEqual([
+        { text: "first" },
+        { text: "third" },
+      ]);
     } finally {
       await hook.unmount();
     }

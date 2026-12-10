@@ -107,11 +107,20 @@ mock.module("@opengeni/sdk", () => ({
     withSessionResponse = () => this;
   },
 }));
-mock.module("@opengeni/react-native", () => ({ createHydratedPersistenceAdapter: () => ({}) }));
+// Each account's storage, by namespace, and the ones signing out stopped.
+const invalidated: string[] = [];
+mock.module("@opengeni/react-native", () => ({
+  createHydratedPersistenceAdapter: (_storage: unknown, namespace: string) => ({
+    invalidate: async () => {
+      invalidated.push(namespace);
+    },
+  }),
+}));
 mock.module("@opengeni/react-native/expo", () => ({
-  createExpoOpenGeniAdapters: () => ({}),
+  createExpoOpenGeniAdapters: (adapters: object) => ({ ...adapters }),
   expoStreamingFetch: fetch,
 }));
+mock.module("@/network", () => ({ expoNetworkAdapter: { subscribe: () => () => undefined } }));
 mock.module("@/app-link-registry", () => ({ openLinkFromApp: () => undefined }));
 mock.module("@/feedback/recent-errors", () => ({ recordingRequests: (each: unknown) => each }));
 mock.module("@/voice-commands", () => ({ forgetVoiceCommands: async () => undefined }));
@@ -711,6 +720,9 @@ test("signing out asks about recordings still uploading: waiting keeps the accou
     expect(recordingSteps).toEqual(["prepare:work:discard", "forget:work"]);
     expect(tokenWrites).toEqual(["forget:work"]);
     expect(probe.state.accounts.map((each) => each.id)).toEqual(["personal"]);
+    // The signed-out account's storage stopped writing before its unsent
+    // messages were deleted.
+    expect(invalidated).toEqual(["opengeni:native:work"]);
   } finally {
     await view.unmount();
   }

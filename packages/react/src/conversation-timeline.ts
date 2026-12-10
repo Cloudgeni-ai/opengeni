@@ -77,8 +77,10 @@ export function conversationTimeline(
                 : {}),
               onRemove: () => composer.removeOptimisticMessage?.(message.clientEventId),
             }
-          : // A message still waiting (for a connection, or behind another) can be taken back.
-            message.state === "sending" && message.waiting && composer.removeOptimisticMessage
+          : // One waiting behind another has never been tried: it can still be taken back.
+            message.state === "sending" &&
+              message.waiting === "earlier" &&
+              composer.removeOptimisticMessage
             ? { onRemove: () => composer.removeOptimisticMessage?.(message.clientEventId) }
             : {}),
       },

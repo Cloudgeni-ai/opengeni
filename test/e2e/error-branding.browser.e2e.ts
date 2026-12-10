@@ -109,7 +109,7 @@ describe("native embedded error presentation", () => {
             "0px",
           );
           if (mode === "unknown")
-            expect(await alert.innerText()).toContain("Check its status before retrying");
+            expect(await alert.innerText()).toContain("Couldn't confirm it was sent.");
           if (evidenceDirectory)
             await page.screenshot({
               path: `${evidenceDirectory}/${width}-${theme}-${mode}.png`,

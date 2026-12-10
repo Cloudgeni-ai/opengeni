@@ -60,9 +60,9 @@ The new-chat and follow-up composers follow the web composer:
   is closed. Messages go out once each (every message keeps its own client
   event ID, which the API uses as its idempotency key) and in the order they
   were written: one behind another waiting shows "Waiting to send" and can
-  be removed, as can the first one between tries. They go the moment the
-  system reports the connection is back. A message the API refuses shows its
-  error with Edit or Retry and
+  be removed (the first one was already tried and may have arrived, so it
+  stays). They go the moment the system reports the connection is back. A
+  message the API refuses shows its error with Edit or Retry and
   Remove, and holds the ones behind it until one of those is chosen; an edit
   goes out in its place. If that happens with the chat closed, a local
   notification says so. The queue lives in the

@@ -4065,24 +4065,24 @@ export function useComposer(
         (operation) => operation.clientEventId === clientEventId,
       );
       // Under the offline queue a message still sending can be removed only
-      // while it waits: behind another one, or for a connection between
-      // tries. Never while a try is under way.
-      const waiting =
-        removed?.state === "sending" && offlineSendQueueRef.current
-          ? optimisticSendWaiting(optimisticSendsRef.current, serviceWaitRef.current).get(
-              clientEventId,
-            )
-          : undefined;
-      if (removed?.state === "sending") {
-        if (!waiting) return;
-        if (waiting === "connection" && optimisticProcessorBusyRef.current) return;
+      // while it waits behind another one: it has never been tried, so it
+      // cannot have reached the server. The one waiting for the connection
+      // has been tried, and a try without an answer may have arrived.
+      if (
+        removed?.state === "sending" &&
+        !(
+          offlineSendQueueRef.current &&
+          optimisticSendWaiting(optimisticSendsRef.current, serviceWaitRef.current).get(
+            clientEventId,
+          ) === "earlier"
+        )
+      ) {
+        return;
       }
-      serviceWaitRef.current.delete(clientEventId);
       replaceOptimisticSends((current) =>
         current.filter((operation) => operation.clientEventId !== clientEventId),
       );
-      // A tried message may have saved its draft first; that goes with it.
-      if ((removed?.state === "failed" || waiting === "connection") && removed?.draftPayload) {
+      if (removed?.state === "failed" && removed.draftPayload) {
         void forgetRemovedSendDraft(removed.draftPayload);
       }
     },
