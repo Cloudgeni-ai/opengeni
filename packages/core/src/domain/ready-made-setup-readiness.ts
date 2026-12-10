@@ -626,8 +626,8 @@ export async function requireAgentTriggerReady(
     throw new HTTPException(409, {
       message: repositoriesUnshared
         ? options.forOwner
-          ? "GitHub no longer shares its repositories with this workspace. Its owner or an editor can reconnect them on the agent."
-          : "GitHub no longer shares its repositories with this workspace. Reconnect them on the agent first."
+          ? "GitHub no longer shares its repositories with this workspace. Its owner or an editor can reconnect them or choose others on the agent."
+          : "GitHub no longer shares its repositories with this workspace. Reconnect them or choose others on the agent first."
         : options.forOwner
           ? "It needs a repository to work on. Its owner or an editor can choose one on the agent."
           : "It needs a repository to work on. Choose one on the agent first.",
