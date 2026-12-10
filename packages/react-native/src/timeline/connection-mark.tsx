@@ -10,6 +10,7 @@ import type { CapabilityCatalogItem } from "@opengeni/sdk";
 import { useState } from "react";
 import { Image, Text, View } from "react-native";
 import { SvgCss, SvgCssUri } from "react-native-svg/css";
+import { nativeImageSource, type NativeImageProxy } from "../image-proxy";
 import { fontStyle, useNativeTimelineTheme } from "./theme";
 
 const SVG_DATA = "data:image/svg+xml,";
@@ -20,35 +21,29 @@ export interface ConnectionLogoHost {
 }
 
 function originOf(url: string | null): string | null {
-  if (!url) return null;
-  try {
-    return new URL(url).origin;
-  } catch {
-    return null;
-  }
+  return url ? (/^(https?:\/\/[^/?#]+)/iu.exec(url)?.[1] ?? null) : null;
 }
 
 /**
- * The shared logo lookup for a native view. The app has no image proxy, so a
- * logo loads only from the package itself or from the API serving catalog
- * assets, never straight from a third party.
+ * The shared logo lookup for a native view. A logo loads from the package
+ * itself, from the API serving catalog assets, or (a third party's logo or
+ * site icon) through the API's image proxy once the app has a ticket (see
+ * `useNativeImageProxy`); never straight from a third party.
  */
 export function nativeConnectionLogos(
   catalog: readonly CapabilityCatalogItem[],
   host: Partial<ConnectionLogoHost> | null | undefined,
+  proxy: NativeImageProxy | null = null,
 ): ConnectionLogos {
   const assetUrl = (path: string | null) =>
     typeof host?.catalogAssetUrl === "function" ? host.catalogAssetUrl(path) : null;
   const apiOrigin = originOf(assetUrl("catalog-assets/"));
-  const loadable = (src: string | null): string | null =>
-    src && (src.startsWith("data:image/") || (apiOrigin !== null && originOf(src) === apiOrigin))
-      ? src
-      : null;
   const logos = connectionLogos(catalog, assetUrl);
   return {
-    forItem: (item, domain) => loadable(logos.forItem(item, domain)),
-    forServer: (serverId, domain) => loadable(logos.forServer(serverId, domain)),
-    forDomain: (domain) => loadable(logos.forDomain(domain)),
+    forItem: (item, domain) => nativeImageSource(logos.forItem(item, domain), apiOrigin, proxy),
+    forServer: (serverId, domain) =>
+      nativeImageSource(logos.forServer(serverId, domain), apiOrigin, proxy),
+    forDomain: (domain) => nativeImageSource(logos.forDomain(domain), apiOrigin, proxy),
   };
 }
 
@@ -60,6 +55,17 @@ export function connectionMonogram(label: string): string {
   if (!words.length) return "?";
   if (words.length === 1) return words[0]!.slice(0, 2).toUpperCase();
   return (words[0]![0]! + words[1]![0]!).toUpperCase();
+}
+
+/** An SVG by its address, including one the image proxy fetches (`?url=…a.svg&ticket=…`). */
+function isSvgAddress(src: string): boolean {
+  let address = src;
+  try {
+    address = decodeURIComponent(src);
+  } catch {
+    // Not percent-encoded as expected: judge it as written.
+  }
+  return /\.svg(?:[?#&]|$)/iu.test(address);
 }
 
 function svgXml(src: string): string | null {
@@ -115,7 +121,7 @@ export function ConnectionMark({
         letters
       ) : xml !== null ? (
         <SvgCss xml={xml} width={mark} height={mark} onError={fail} fallback={letters} />
-      ) : /\.svg(?:[?#]|$)/iu.test(shown) ? (
+      ) : isSvgAddress(shown) ? (
         <SvgCssUri uri={shown} width={mark} height={mark} onError={fail} />
       ) : (
         <Image

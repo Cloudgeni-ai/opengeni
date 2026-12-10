@@ -164,6 +164,7 @@ const {
 const { ConnectionMark, nativeConnectionLogos } =
   (await import("../src/timeline/connection-mark")) as typeof import("../src/timeline/connection-mark");
 const { SERVICE_MARKS } = await import("../../react/src/service-marks");
+const { configureContentHosting } = await import("../../react/src/lib/content-hosting");
 const { ApprovalStrip } = (await import("../src/timeline/decisions")) as {
   ApprovalStrip: ComponentType<{
     approvals: PendingApproval[];
@@ -298,7 +299,7 @@ describe("native connection logos", () => {
           providerDomain: "slack.com",
           logoAssetPath: "catalog-assets/slack.png",
         }),
-        // Only an upstream address: the app has no image proxy to load it through.
+        // Only an upstream address: without an image proxy ticket it isn't loaded.
         entry({
           id: "mcp:vendor",
           providerDomain: "vendor.io",
@@ -317,6 +318,55 @@ describe("native connection logos", () => {
     expect(logos.forServer("mcp:slack")).toBe("https://api.test/v1/catalog-assets/slack.png");
     expect(logos.forServer("mcp:vendor")).toBeNull();
     expect(logos.forServer("mcp:opengeni-production")).toBeNull();
+  });
+
+  test("with the image proxy, a workspace's own MCP shows its site icon on its connect card", async () => {
+    configureContentHosting({
+      imageProxy: {
+        url: "https://api.test/v1/image-proxy",
+        directOrigins: ["https://api.test"],
+        ticket: "t.sig",
+      },
+    });
+    try {
+      const client = {
+        ...api,
+        getClientConfig: async () => ({ chatConnections: true }),
+        getAccessContext: async () => ({ workspaceGrants: [] }),
+        listCapabilities: async () => ({
+          items: [
+            entry({
+              id: "mcp:opengeni-production",
+              name: "Opengeni Production",
+              source: "manual",
+              endpointUrl: "https://app.opengeni.ai/v1/workspaces/ws-1/mcp",
+            }),
+          ],
+        }),
+      };
+      const request = authItem({
+        source: "capability",
+        reason: "missing_connection",
+        providerDomain: "app.opengeni.ai",
+        capability: {
+          id: "mcp:opengeni-production",
+          name: "Opengeni Production",
+          kind: "mcp",
+          source: "manual",
+          action: "connect",
+          rationale: "To read production.",
+          requiredVariables: [],
+        },
+      } as Partial<AuthNeededItem>);
+      mounted = await renderComponent(<ConnectHarness client={client} item={request} />);
+      await flush();
+      await flush();
+      expect(marks()).toEqual([
+        "https://api.test/v1/image-proxy?url=https%3A%2F%2Fopengeni.ai%2Ffavicon.ico&ticket=t.sig",
+      ]);
+    } finally {
+      configureContentHosting({});
+    }
   });
 
   test("a mark draws the logo it is given, and its letters only without one", async () => {

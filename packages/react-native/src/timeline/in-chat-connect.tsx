@@ -57,6 +57,7 @@ import {
   type NativeMachineRequestClient,
 } from "./machine-request-card";
 import { Selector } from "./selector";
+import { useNativeImageProxyState } from "../image-proxy";
 import { fontStyle, useNativeTimelineTheme, useTextFieldSelectionColors } from "./theme";
 import { LabelText } from "./label-text";
 
@@ -198,14 +199,17 @@ export function useNativeInChatConnect({
     workspaceId,
     needed && enabled && chatConnections,
   );
-  // The catalog read for connect requests also finds each one's logo.
+  // The catalog read for connect requests also finds each one's logo; third
+  // parties' logos show once the image proxy has a ticket.
+  const imageProxy = useNativeImageProxyState();
   const logos = useMemo(
     () =>
       nativeConnectionLogos(
         support.status === "ready" ? [...support.catalog.values()] : [],
         client as Partial<ConnectionLogoHost> | undefined,
+        imageProxy,
       ),
-    [support, client],
+    [support, client, imageProxy],
   );
   const latest = useRef(options);
   latest.current = options;
