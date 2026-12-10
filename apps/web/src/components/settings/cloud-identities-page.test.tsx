@@ -269,6 +269,7 @@ describe("Settings > Cloud identities", () => {
     expect(resume).toBeDefined();
     await act(async () => resume!.click());
     await flush();
+    await flush();
     const put = calls.find((call) => call.method === "PUT");
     expect(put?.body).toEqual({
       roleArn: "arn:aws:iam::004896737221:role/opengeni-agent",
@@ -276,6 +277,45 @@ describe("Settings > Cloud identities", () => {
       federation: "external_id",
       enabled: true,
     });
+  });
+
+  test("Resume never turns on an identity another admin changed meanwhile", async () => {
+    const pausedRole = (roleArn: string) =>
+      identities({
+        aws: {
+          workspaceId,
+          roleArn,
+          externalId: "external",
+          region: null,
+          durationSeconds: null,
+          enabled: false,
+          createdAt: timestamp,
+          updatedAt: timestamp,
+          federation: "web_identity",
+          audience: "sts.amazonaws.com",
+        },
+      });
+    current = pausedRole("arn:aws:iam::004896737221:role/old");
+    const view = await render(
+      <CloudIdentitiesSettings
+        client={client as never}
+        workspaceId={workspaceId}
+        cloud="aws"
+        onOpen={() => undefined}
+      />,
+    );
+    // Another admin replaces the role while this page is open.
+    current = pausedRole("arn:aws:iam::004896737221:role/new");
+    const resume = Array.from(view.querySelectorAll("button")).find(
+      (button) => button.textContent === "Resume",
+    );
+    await act(async () => resume!.click());
+    await flush();
+    await flush();
+    expect(calls.some((call) => call.method === "PUT")).toBe(false);
+    // The page now shows what is saved, still paused.
+    expect(view.querySelector("input")!.value).toBe("arn:aws:iam::004896737221:role/new");
+    expect(view.textContent).toContain("Paused");
   });
 
   test("a refused verify shows what the cloud said", async () => {

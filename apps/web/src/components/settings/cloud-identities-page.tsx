@@ -414,8 +414,22 @@ function CloudIdentityForm({
 
   const resume = async () => {
     try {
+      // Resume turns on what is saved now, never what this page showed when
+      // another admin has changed it since.
+      const current = await api.read();
+      const now = savedValues(current, cloud);
+      if (
+        !current[cloud] ||
+        spec.fields.some((field) => now[field.key] !== initial[field.key]) ||
+        current.aws?.federation !== identities.aws?.federation
+      ) {
+        onSaved(current);
+        setValues(now);
+        toast.error(`The ${spec.name} identity changed meanwhile. Check it, then resume.`);
+        return;
+      }
       // Resuming changes nothing else, including how an AWS role signs in.
-      onSaved(await api.save(cloud, initial, { federation: identities.aws?.federation }));
+      onSaved(await api.save(cloud, now, { federation: current.aws?.federation }));
       toast(`${spec.name} identity resumed`);
     } catch (error) {
       toast.error(userErrorText(error, "Couldn't resume it. Try again."));

@@ -621,13 +621,13 @@ linuxDescribe("run credential sandbox lifecycle — real local box", () => {
         "  login)",
         '    for arg in "$@"; do case "$arg" in --help) exit 0 ;; @*) token=$(cat "${arg#@}") ;; esac; done',
         '    [ "${token:-}" != bad ] || { echo "AADSTS700213: No matching federated identity record found" >&2; exit 1; }',
-        '    printf %s "${token:-}" > "$AZURE_CONFIG_DIR/signed-in-with"',
+        '    printf %s "${token:-}" > "$AZURE_CONFIG_DIR/msal_token_cache.json"',
         '    printf %s "$*" > "$AZURE_CONFIG_DIR/azureProfile.json"',
         "    ;;",
         "  account)",
         '    case "$2" in',
-        '      show) printf "signed-in:%s" "$(cat "$AZURE_CONFIG_DIR/signed-in-with" 2>/dev/null)" ;;',
-        '      clear) rm -f "$AZURE_CONFIG_DIR/signed-in-with" "$AZURE_CONFIG_DIR/azureProfile.json" ;;',
+        '      show) printf "signed-in:%s" "$(cat "$AZURE_CONFIG_DIR/msal_token_cache.json" 2>/dev/null)" ;;',
+        '      clear) rm -f "$AZURE_CONFIG_DIR/msal_token_cache.json" "$AZURE_CONFIG_DIR/azureProfile.json" ;;',
         '      set) [ "$4" != missing ] || { echo "Subscription missing not found" >&2; exit 1; } ;;',
         "    esac",
         "    ;;",
@@ -661,9 +661,10 @@ linuxDescribe("run credential sandbox lifecycle — real local box", () => {
         expected,
       );
     const wrapped = withRunCredentialsSession(session, sessionId);
+    // The wrapper's directory stays first, ahead of any az the box ships.
     const az = async (args: string) =>
       await wrapped.exec({
-        cmd: `PATH="$PATH:${chainDirectory}:${fakeDirectory}"; timeout 20 az ${args}`,
+        cmd: `PATH="\${PATH%%:*}:${chainDirectory}:${fakeDirectory}:$PATH"; timeout 20 az ${args}`,
       });
     const calls = async () =>
       (await session.exec({ cmd: `cat ${log} 2>/dev/null || :` })).stdout.split("\n");
@@ -771,21 +772,28 @@ linuxDescribe("run credential sandbox lifecycle — real local box", () => {
     expect(afterOwnLogin.stderr).toBe("");
     expect(await signIns()).toHaveLength(8);
 
-    // A new identity signs the previous one out first.
+    // A new identity removes the previous one's sign-in first, even when its
+    // own sign-in is refused.
+    await renew(azure("bad", { AZURE_CLIENT_ID: "client-b" }));
+    expect((await az("account show")).stdout).toBe("signed-in:");
+    expect(await signIns()).toHaveLength(9);
     await renew(azure("token-five", { AZURE_CLIENT_ID: "client-b" }));
     expect((await az("account show")).stdout).toBe("signed-in:token-five");
-    const sequence = await calls();
-    const cleared = sequence.lastIndexOf("account clear --only-show-errors");
-    expect(cleared).toBeGreaterThan(-1);
-    expect(sequence[cleared + 1]).toBe(
+    expect((await signIns()).at(-1)).toBe(
       `login --service-principal --username client-b --tenant tenant-a --federated-token @${root}/live/files/azure/federated-token.jwt --allow-no-subscriptions --output none --only-show-errors`,
     );
+    // The sign-in was made apart and moved in: nothing is left beside it.
+    expect(
+      (
+        await session.exec({ cmd: `test -e ${root}/azure-cli/.opengeni-staging; echo $?` })
+      ).stdout.trim(),
+    ).toBe("1");
 
     // A person's own sign-in as someone else turns it off.
     await az("login --identity");
     await renew(azure("token-six", { AZURE_CLIENT_ID: "client-b" }));
     await az("group list");
-    expect(await signIns()).toHaveLength(9);
+    expect(await signIns()).toHaveLength(10);
 
     // The sign-in goes with the attempt's credentials, and all of it on clear.
     await clearRunCredentialsForAttempt(session as never, options);

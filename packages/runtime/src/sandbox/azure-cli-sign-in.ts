@@ -15,9 +15,11 @@
  * another identity, or `az logout`, turns automatic sign-in off until the
  * credentials are cleared. A sign-in that fails never blocks the command:
  * `az` still runs (commands such as `az repos` do not need it), with the
- * reason on stderr, and the same token is tried again after a minute. A
- * subscription the identity cannot use leaves the CLI signed out rather than
- * on another subscription.
+ * reason on stderr, and the same token is tried again after a minute. The
+ * sign-in happens in a separate directory and becomes the CLI's only once it
+ * holds the workspace's subscription, so a refused or partial sign-in never
+ * does; a sign-in for another identity or subscription is removed first. The
+ * whole optional sign-in, lock wait included, gives up after 45 seconds.
  */
 
 function shellQuote(value: string): string {
@@ -102,13 +104,17 @@ export function azureCliSignInWrapper(root: string): string {
     '  printf \'%s\\n\' "$1" "$2" >&2',
     "}",
     "",
-    // Each step of the optional sign-in is bounded, so a stalled sign-in
-    // cannot use up the command's own time.
+    // One deadline for the whole optional sign-in, lock wait included, so a
+    // stalled sign-in cannot use up the command's own time.
+    "opengeni_az_left() {",
+    "  opengeni_az_left=$((opengeni_az_deadline - $(date +%s)))",
+    '  [ "$opengeni_az_left" -gt 0 ]',
+    "}",
+    "",
     "opengeni_az_bounded() {",
-    "  opengeni_az_limit=$1",
-    "  shift",
+    "  opengeni_az_left || return 124",
     "  if command -v timeout >/dev/null 2>&1; then",
-    '    timeout "$opengeni_az_limit" "$@"',
+    '    timeout "$opengeni_az_left" "$@"',
     "  else",
     '    "$@"',
     "  fi",
@@ -119,10 +125,9 @@ export function azureCliSignInWrapper(root: string): string {
     "opengeni_az_lock() {",
     "  if command -v flock >/dev/null 2>&1; then",
     '    exec 9>"$opengeni_az_config/.opengeni-sign-in.lock"',
-    "    flock -w 60 9 && return 0",
+    '    opengeni_az_left && flock -w "$opengeni_az_left" 9 && return 0',
     "  else",
     '    opengeni_az_lock_dir="$opengeni_az_config/.opengeni-sign-in.lockdir"',
-    "    opengeni_az_deadline=$(($(date +%s) + 60))",
     "    while :; do",
     '      if mkdir "$opengeni_az_lock_dir" 2>/dev/null; then',
     "        trap 'rmdir \"$opengeni_az_lock_dir\" 2>/dev/null || :' EXIT",
@@ -133,44 +138,72 @@ export function azureCliSignInWrapper(root: string): string {
     '        rm -rf -- "$opengeni_az_lock_dir.stale.$$"',
     "        continue",
     "      fi",
-    '      [ "$(date +%s)" -lt "$opengeni_az_deadline" ] || break',
+    "      opengeni_az_left || break",
     "      sleep 1",
     "    done",
     "  fi",
-    "  printf '%s\\n' 'Opengeni did not sign the Azure CLI in: another az command has been signing in for a minute.' >&2",
     "  return 1",
     "}",
     "",
+    // Removes the automatic sign-in: the CLI's credentials and what they
+    // were for.
+    "opengeni_az_forget() {",
+    '  rm -f -- "$opengeni_az_config/azureProfile.json" "$opengeni_az_config"/msal_token_cache.* "$opengeni_az_config"/service_principal_entries.* "$opengeni_az_config/msal_http_cache.bin" "$opengeni_az_config/.opengeni-sign-in" "$opengeni_az_config/.opengeni-identity"',
+    "}",
+    "",
+    // Returns 1 only when the CLI may still hold another identity's or
+    // subscription's sign-in: the command must not run then.
     "opengeni_az_sign_in() {",
     '  [ ! -e "$opengeni_az_config/.opengeni-manual-sign-in" ] || return 0',
-    '  opengeni_az_identity="$AZURE_TENANT_ID $AZURE_CLIENT_ID"',
-    '  opengeni_az_stamp="$(cksum < "$AZURE_FEDERATED_TOKEN_FILE") $opengeni_az_identity ${AZURE_SUBSCRIPTION_ID:-}"',
+    "  opengeni_az_deadline=$(($(date +%s) + 45))",
+    '  opengeni_az_identity="$AZURE_TENANT_ID $AZURE_CLIENT_ID ${AZURE_SUBSCRIPTION_ID:-}"',
+    '  opengeni_az_stamp="$(cksum < "$AZURE_FEDERATED_TOKEN_FILE") $opengeni_az_identity"',
+    // A sign-in for another identity or subscription (the workspace's
+    // settings changed) goes first, lock or not, so no command runs as it.
+    '  if [ -e "$opengeni_az_config/.opengeni-identity" ] && [ "$(cat "$opengeni_az_config/.opengeni-identity" 2>/dev/null || :)" != "$opengeni_az_identity" ]; then',
+    "    opengeni_az_forget || return 1",
+    "  fi",
     "  ! opengeni_az_current || return 0",
     "  ! opengeni_az_failed || return 0",
-    "  opengeni_az_lock || return 0",
+    "  if ! opengeni_az_lock; then",
+    "    printf '%s\\n' 'Opengeni did not sign the Azure CLI in: another az command is still signing in.' >&2",
+    "    return 0",
+    "  fi",
     // Another command may have signed in, or someone signed in by hand,
     // while this one waited.
     '  [ ! -e "$opengeni_az_config/.opengeni-manual-sign-in" ] || return 0',
     "  ! opengeni_az_current || return 0",
     "  ! opengeni_az_failed || return 0",
-    // Another identity's sign-in (the workspace's identity changed) goes first.
-    '  opengeni_az_previous="$(cat "$opengeni_az_config/.opengeni-identity" 2>/dev/null || :)"',
-    '  if [ -n "$opengeni_az_previous" ] && [ "$opengeni_az_previous" != "$opengeni_az_identity" ]; then',
-    '    "$opengeni_az_real" account clear --only-show-errors >/dev/null 2>&1 || :',
+    // Signs in apart, with the CLI's own settings (its cloud), and replaces
+    // the CLI's sign-in only once it holds the workspace's subscription.
+    '  opengeni_az_staging="$opengeni_az_config/.opengeni-staging"',
+    '  if ! { rm -rf -- "$opengeni_az_staging" && mkdir "$opengeni_az_staging"; }; then',
+    "    opengeni_az_fail 'Opengeni could not sign the Azure CLI in:' \"could not create $opengeni_az_staging\"",
+    "    return 0",
     "  fi",
+    '  cp -p "$opengeni_az_config/config" "$opengeni_az_config/clouds.config" "$opengeni_az_staging/" 2>/dev/null || :',
     // The token is read from the file (@path), so it is never in argv.
-    '  if ! opengeni_az_output="$(opengeni_az_bounded 60 "$opengeni_az_real" login --service-principal --username "$AZURE_CLIENT_ID" --tenant "$AZURE_TENANT_ID" --federated-token "@$AZURE_FEDERATED_TOKEN_FILE" --allow-no-subscriptions --output none --only-show-errors 2>&1)"; then',
+    '  if ! opengeni_az_output="$(opengeni_az_bounded env AZURE_CONFIG_DIR="$opengeni_az_staging" "$opengeni_az_real" login --service-principal --username "$AZURE_CLIENT_ID" --tenant "$AZURE_TENANT_ID" --federated-token "@$AZURE_FEDERATED_TOKEN_FILE" --allow-no-subscriptions --output none --only-show-errors 2>&1)"; then',
+    '    rm -rf -- "$opengeni_az_staging"',
     "    opengeni_az_fail 'Opengeni could not sign the Azure CLI in with the workspace identity:' \"$opengeni_az_output\"",
     "    return 0",
     "  fi",
-    '  printf \'%s\\n\' "$opengeni_az_identity" > "$opengeni_az_config/.opengeni-identity"',
-    '  if [ -n "${AZURE_SUBSCRIPTION_ID:-}" ] && ! opengeni_az_output="$(opengeni_az_bounded 30 "$opengeni_az_real" account set --subscription "$AZURE_SUBSCRIPTION_ID" --only-show-errors 2>&1)"; then',
-    // Never leave another subscription active in its place: sign out, so a
-    // command that needs one fails instead of acting on the wrong one.
-    '    "$opengeni_az_real" account clear --only-show-errors >/dev/null 2>&1 || :',
+    '  if [ -n "${AZURE_SUBSCRIPTION_ID:-}" ] && ! opengeni_az_output="$(opengeni_az_bounded env AZURE_CONFIG_DIR="$opengeni_az_staging" "$opengeni_az_real" account set --subscription "$AZURE_SUBSCRIPTION_ID" --only-show-errors 2>&1)"; then',
+    '    rm -rf -- "$opengeni_az_staging"',
     '    opengeni_az_fail "The workspace identity signed in, but it cannot use subscription $AZURE_SUBSCRIPTION_ID, so the Azure CLI stays signed out:" "$opengeni_az_output"',
     "    return 0",
     "  fi",
+    "  opengeni_az_forget || return 1",
+    '  for opengeni_az_file in "$opengeni_az_staging"/msal_token_cache.* "$opengeni_az_staging"/service_principal_entries.* "$opengeni_az_staging/msal_http_cache.bin" "$opengeni_az_staging/azureProfile.json"; do',
+    '    [ ! -e "$opengeni_az_file" ] || mv -f -- "$opengeni_az_file" "$opengeni_az_config/" || {',
+    "      opengeni_az_forget",
+    '      rm -rf -- "$opengeni_az_staging"',
+    "      opengeni_az_fail 'Opengeni could not sign the Azure CLI in:' \"could not move $opengeni_az_file\"",
+    "      return 0",
+    "    }",
+    "  done",
+    '  rm -rf -- "$opengeni_az_staging"',
+    '  printf \'%s\\n\' "$opengeni_az_identity" > "$opengeni_az_config/.opengeni-identity"',
     '  printf \'%s\\n\' "$opengeni_az_stamp" > "$opengeni_az_config/.opengeni-sign-in.$$"',
     '  mv -f "$opengeni_az_config/.opengeni-sign-in.$$" "$opengeni_az_config/.opengeni-sign-in"',
     '  rm -f -- "$opengeni_az_config/.opengeni-sign-in-failed"',
@@ -191,7 +224,12 @@ export function azureCliSignInWrapper(root: string): string {
     "    repos|devops|pipelines|boards|artifacts|extension|bicep|config|cloud|upgrade|find|init|interactive) ;;",
     "    login|logout)",
     '      [ -z "$opengeni_az_help" ] || exec "$opengeni_az_real" "$@"',
-    "      opengeni_az_lock || :",
+    // Longer than an automatic sign-in can hold the lock.
+    "      opengeni_az_deadline=$(($(date +%s) + 60))",
+    "      if ! opengeni_az_lock; then",
+    "        printf 'az %s: Opengeni is still signing the Azure CLI in. Run it again.\\n' \"$1\" >&2",
+    "        exit 1",
+    "      fi",
     '      "$opengeni_az_real" "$@"',
     "      opengeni_az_status=$?",
     '      if [ "$opengeni_az_status" -eq 0 ]; then',
@@ -213,7 +251,10 @@ export function azureCliSignInWrapper(root: string): string {
     "      ;;",
     "    *)",
     // In a subshell, so the lock is released before the real command runs.
-    '      [ -n "$opengeni_az_help" ] || (umask 077 && opengeni_az_sign_in) || :',
+    '      if [ -z "$opengeni_az_help" ] && ! (umask 077 && opengeni_az_sign_in); then',
+    "        printf '%s\\n' 'az: Opengeni could not remove the Azure CLI sign-in for the previous workspace identity, so this command did not run.' >&2",
+    "        exit 1",
+    "      fi",
     "      ;;",
     "  esac",
     "fi",
