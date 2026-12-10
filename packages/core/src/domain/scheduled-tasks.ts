@@ -1434,9 +1434,15 @@ async function targetChatHasRepository(
   return (target?.resources ?? []).some((resource) => resource.kind === "repository");
 }
 
+type RepositorySourceTrigger = {
+  sourceId: string;
+  conditions?: readonly { field: string; op: string; value?: unknown }[] | undefined;
+};
+
 /**
  * Whether an edit changes where an automation's runs get a repository when
- * its agent has none: its run mode, schedule, event triggers, its own
+ * its agent has none: its run mode, schedule, event triggers' sources or
+ * repository filters, its own
  * resources (repositories, and files that can take a repository's folder), or
  * the chat it posts into.
  */
@@ -1448,16 +1454,33 @@ export function automationRepositorySourceChanges(
   next: {
     runMode: ScheduledTask["runMode"];
     schedule?: ScheduledTask["schedule"] | undefined;
-    /** The edit's event triggers, when it sends them; only their sources matter. */
-    events?: { triggers?: readonly { sourceId: string }[] } | null | undefined;
+    /**
+     * The edit's event triggers, when it sends them; only their sources and
+     * repository filters matter.
+     */
+    events?: { triggers?: readonly RepositorySourceTrigger[] } | null | undefined;
     agentConfig?: ScheduledTask["agentConfig"] | undefined;
     targetSessionId: string | null | undefined;
   },
 ): boolean {
   // Any resource: a file can take the folder an agent repository needs.
   const resources = (config: ScheduledTask["agentConfig"]) => config.resources ?? [];
-  const sources = (events: { triggers?: readonly { sourceId: string }[] } | null | undefined) =>
-    [...new Set((events?.triggers ?? []).map((trigger) => trigger.sourceId))].sort();
+  // Each trigger's source with its repository filter: which repository an
+  // event's run opens, and so whether its folder is free.
+  const sources = (events: { triggers?: readonly RepositorySourceTrigger[] } | null | undefined) =>
+    [
+      ...new Set(
+        (events?.triggers ?? []).map((trigger) =>
+          JSON.stringify([
+            trigger.sourceId,
+            (trigger.conditions ?? [])
+              .filter((condition) => condition.field === "data.repository.full_name")
+              .map((condition) => [condition.op, condition.value ?? null])
+              .sort((a, b) => (JSON.stringify(a) < JSON.stringify(b) ? -1 : 1)),
+          ]),
+        ),
+      ),
+    ].sort();
   return (
     next.runMode !== existing.runMode ||
     (next.schedule !== undefined && !isDeepStrictEqual(next.schedule, existing.schedule)) ||

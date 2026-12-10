@@ -291,6 +291,30 @@ test("an edit of an active automation is checked again when it changes where its
     }),
   ).toBe(false);
   // Adding a webhook trigger, a schedule, another run mode, or dropping its repository does.
+  // So does changing only which repositories a trigger on the same source is about.
+  const about = (names: string[]) => ({
+    triggers: [
+      {
+        sourceId: "source-github",
+        conditions: [
+          { field: "data.repository.full_name", op: "equals", value: names[0] },
+          { field: "type", op: "equals", value: "pull_request.opened" },
+        ],
+      },
+    ],
+  });
+  expect(
+    automationRepositorySourceChanges(
+      { ...(existing as object), events: about(["acme/web"]) } as never,
+      { ...same, events: about(["acme/api"]) },
+    ),
+  ).toBe(true);
+  expect(
+    automationRepositorySourceChanges(
+      { ...(existing as object), events: about(["acme/web"]) } as never,
+      { ...same, events: about(["acme/web"]) },
+    ),
+  ).toBe(false);
   expect(
     automationRepositorySourceChanges({ ...(existing as object), events: github } as never, {
       ...same,

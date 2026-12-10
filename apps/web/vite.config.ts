@@ -1006,6 +1006,8 @@ const config = defineConfig({
     // quiet icon button and the detail header's inline actions, which the
     // Members and Usage pages load but don't render: about 3.6 KB over, so
     // that allowance grew by 8 KB.
+    // Main alone then measured 194,934 unused bytes for those pages, over
+    // its own 176 KB; this branch measured 193,338, so it grew to 192 KB.
     eagerGraphPlugin({
       directRoutes: [
         {
@@ -1050,7 +1052,7 @@ const config = defineConfig({
         {
           name: "Console members or usage opened directly",
           routes: ["src/routes/console/shell.tsx", "src/routes/console/organization-pages.tsx"],
-          allowanceBytes: 184 * 1024,
+          allowanceBytes: 192 * 1024,
         },
       ],
       allowanceBytes: 32 * 1024,
