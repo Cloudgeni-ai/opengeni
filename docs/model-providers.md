@@ -617,9 +617,9 @@ AI model, so deployments that require EU-only inference refuse these routes.
 
 Vertex AI counts thinking tokens outside `completion_tokens` (OpenAI counts
 them inside) and adds them to `total_tokens`. `chatOutputTokensWithReasoning`
-in `packages/runtime/src/model-provider-routing.ts` adds them to the output
-count for any Chat Completions server whose own total shows that form, so
-output usage includes thinking.
+in `packages/runtime/src/usage-telemetry.ts` adds them to the output count for
+any Chat Completions server whose own total shows that form, in agent turns
+and in direct model calls alike, so output usage includes thinking.
 
 Not supported yet: signing in without a key file (workload identity, or the
 service account of the machine Opengeni runs on), for Google organizations
