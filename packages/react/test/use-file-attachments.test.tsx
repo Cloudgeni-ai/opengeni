@@ -10,18 +10,30 @@ import {
   OpenGeniSecureContextRequiredError,
   type FileAsset,
 } from "@opengeni/sdk";
-import { act, startTransition, Suspense, useEffect, useState, type ReactNode } from "react";
+import {
+  act,
+  startTransition,
+  Suspense,
+  useCallback,
+  useEffect,
+  useState,
+  type ReactNode,
+} from "react";
 import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
 import { storedFileAttachment } from "../src/components/attachment-chips";
 import { useDraftAttachments } from "../src/app/components/Composer";
+import { newChatVisibilityFromDraft } from "../src/app/lib/session-create";
 import { OpenGeniProvider } from "../src";
 import {
+  newChatPasteUploadsGate,
+  newChatSavedDraftStatus,
   newChatUploadScopeKnown,
   pasteUploadsGate,
   sessionUploadScopeCurrent,
   useFileAttachments,
   usePasteChips,
+  type NewChatSavedDraftStatus,
 } from "../src/hooks/use-file-attachments";
 import { useNewSessionDraft } from "../src/hooks/use-new-session-draft";
 import { forgetSignedOutBrowserData } from "../src/sign-out-browser-data";
@@ -118,6 +130,90 @@ function imageFile(name = "shot.png"): File {
 
 function textFile(name = "notes.txt"): File {
   return new File([new Uint8Array([1, 2, 3])], name, { type: "text/plain" });
+}
+
+const NEW_CHAT_VALUE = {
+  text: "",
+  resources: [],
+  tools: [],
+  toolsProvided: false,
+  model: "gpt-5.6-sol",
+  reasoningEffort: "medium",
+  latencyMode: "standard",
+  options: {},
+} as never;
+const NEW_CHAT_RETRY = { delaysMs: [], reconnectIntervalMs: 20 };
+
+function savedNewChatDraft(revision: number, options: Record<string, unknown>) {
+  return {
+    revision,
+    text: "",
+    resources: [],
+    tools: [],
+    toolsProvided: false,
+    model: "gpt-5.6-sol",
+    reasoningEffort: "medium",
+    latencyMode: "standard",
+    options,
+    selectionHistory: { projects: [] },
+    updatedAt: null,
+  };
+}
+
+/**
+ * New Chat's paste wiring (`sessions-index.tsx`): the workspace's default for
+ * who can see a new chat has loaded as `defaultVisibility`; the saved draft
+ * can change it, and pastes upload on their own only once it has been read.
+ */
+function useNewChat(
+  client: ReturnType<typeof fakeClient>,
+  defaultVisibility: "private" | "workspace",
+) {
+  const [visibility, setVisibility] = useState(defaultVisibility);
+  const [status, setStatus] = useState<NewChatSavedDraftStatus>("loading");
+  const ready = newChatPasteUploadsGate({ reason: "available" }, status);
+  const files = useFileAttachments({
+    client,
+    workspaceId: WORKSPACE_ID,
+    scope: visibility === "private" ? "personal" : "workspace",
+    draftKey: "new-chat",
+    pasteUploadsReady: ready,
+  });
+  const applyRemote = useCallback(
+    (remote: { options: { visibility?: "private" | "workspace" | undefined } }) =>
+      setVisibility((current) => newChatVisibilityFromDraft(remote.options.visibility, current)),
+    [],
+  );
+  const draft = useNewSessionDraft({
+    client: client as never,
+    workspaceId: WORKSPACE_ID,
+    value: NEW_CHAT_VALUE,
+    onApplyRemote: applyRemote,
+    restoreReadyFiles: files.restoreReadyFiles,
+    transientRetry: NEW_CHAT_RETRY,
+  });
+  const read = draft.draft !== null;
+  const failed = draft.error !== null;
+  useEffect(
+    () =>
+      setStatus((previous) =>
+        newChatSavedDraftStatus(previous, { loading: draft.loading, read, failed }),
+      ),
+    [draft.loading, read, failed],
+  );
+  return { files, ready, visibility };
+}
+
+/** Leave a paste uploading on an earlier visit to New Chat, shared by default. */
+async function parkNewChatPaste(client: ReturnType<typeof fakeClient>): Promise<void> {
+  const parked = await renderHook(
+    () => useFileAttachments({ client, workspaceId: WORKSPACE_ID, draftKey: "new-chat" }),
+    undefined,
+  );
+  await flushing(() =>
+    parked.result.current.addFiles([textFile("Pasted text.txt")], { pastedText: { lines: 31 } }),
+  );
+  await parked.unmount();
 }
 
 // Spy on the object-URL lifecycle. happy-dom may or may not provide these; we
@@ -601,71 +697,13 @@ describe("useFileAttachments", () => {
           resolveDraft = resolve;
         }),
     } as never);
-    // As New Chat wires them: kept pastes upload (and new chips form) only
-    // once its audience is known and its saved draft has loaded.
-    const value = {
-      text: "",
-      resources: [],
-      tools: [],
-      toolsProvided: false,
-      model: "gpt-5.6-sol",
-      reasoningEffort: "medium",
-      latencyMode: "standard",
-      options: {},
-    } as never;
-    const applyRemote = () => {};
-    function useNewChat() {
-      const [loaded, setLoaded] = useState(false);
-      const files = useFileAttachments({
-        client,
-        workspaceId: WORKSPACE_ID,
-        draftKey: "new-chat",
-        pasteUploadsReady: pasteUploadsGate(loaded, false),
-      });
-      const draft = useNewSessionDraft({
-        client: client as never,
-        workspaceId: WORKSPACE_ID,
-        value,
-        onApplyRemote: applyRemote,
-        restoreReadyFiles: files.restoreReadyFiles,
-      });
-      useEffect(() => setLoaded(!draft.loading), [draft.loading]);
-      return files;
-    }
-    // A paste left uploading on an earlier visit to New Chat.
-    const parked = await renderHook(
-      () =>
-        useFileAttachments({
-          client,
-          workspaceId: WORKSPACE_ID,
-          draftKey: "new-chat",
-        }),
-      undefined,
-    );
-    await flushing(() =>
-      parked.result.current.addFiles([textFile("Pasted text.txt")], { pastedText: { lines: 31 } }),
-    );
-    await parked.unmount();
-    const hook = await renderHook(() => useNewChat(), undefined);
+    await parkNewChatPaste(client);
+    const hook = await renderHook(() => useNewChat(client, "workspace").files, undefined);
     await flush();
     // Back as its chip, waiting: the saved draft hasn't loaded.
     expect(hook.result.current.attachments).toHaveLength(1);
     expect(hook.result.current.attachments[0]!.status).toBe("uploading");
-    await flushing(() =>
-      resolveDraft({
-        revision: 3,
-        text: "Saved words",
-        resources: [],
-        tools: [],
-        toolsProvided: false,
-        model: "gpt-5.6-sol",
-        reasoningEffort: "medium",
-        latencyMode: "standard",
-        options: {},
-        selectionHistory: { projects: [] },
-        updatedAt: null,
-      }),
-    );
+    await flushing(() => resolveDraft({ ...savedNewChatDraft(3, {}), text: "Saved words" }));
     await flush();
     await flush();
     // The draft's files are restored first; then the paste uploads and stays.
@@ -674,6 +712,113 @@ describe("useFileAttachments", () => {
     ]);
     expect(hook.result.current.attachments[0]!.file?.id).toBe("pasted-asset");
     await hook.unmount();
+  });
+
+  test("New Chat: in an Only me workspace a first-time draft keeps Only me, so pastes upload privately", async () => {
+    let resolveDraft!: (draft: unknown) => void;
+    const scopes: unknown[] = [];
+    const client = fakeClient({
+      uploadFile: (_workspaceId: string, input: { scope?: string }) => {
+        scopes.push(input.scope);
+        return scopes.length === 1
+          ? new Promise<FileAsset>(() => {})
+          : Promise.resolve(fakeAsset({ filename: "Pasted text.txt" }));
+      },
+      getNewSessionDraft: () =>
+        new Promise((resolve) => {
+          resolveDraft = resolve;
+        }),
+    } as never);
+    await parkNewChatPaste(client);
+    const hook = await renderHook(() => useNewChat(client, "private"), undefined);
+    await flush();
+    expect(hook.result.current.ready).toBe(false);
+    // Never saved: the draft says nothing about who can see the chat.
+    await flushing(() => resolveDraft(savedNewChatDraft(0, {})));
+    await flush();
+    await flush();
+    expect(hook.result.current.visibility).toBe("private");
+    expect(hook.result.current.ready).toBe(true);
+    await flushing(() =>
+      hook.result.current.files.addFiles([textFile("Pasted text 2.txt")], {
+        pastedText: { lines: 40 },
+      }),
+    );
+    await flush();
+    // The kept paste and the new one both upload as Only me.
+    expect(scopes.slice(1)).toEqual(["personal", "personal"]);
+    await hook.unmount();
+  });
+
+  test("New Chat: a failed first draft read keeps pastes off the shared default until the Only me draft is read", async () => {
+    let reads = 0;
+    const scopes: unknown[] = [];
+    const client = fakeClient({
+      uploadFile: (_workspaceId: string, input: { scope?: string }) => {
+        scopes.push(input.scope);
+        return scopes.length === 1
+          ? new Promise<FileAsset>(() => {})
+          : Promise.resolve(fakeAsset({ filename: "Pasted text.txt" }));
+      },
+      getNewSessionDraft: () =>
+        ++reads === 1
+          ? Promise.reject(new TypeError("Failed to fetch"))
+          : Promise.resolve(savedNewChatDraft(4, { visibility: "private" })),
+    } as never);
+    await parkNewChatPaste(client);
+    // The workspace shares new chats by default; the saved draft is Only me.
+    const hook = await renderHook(() => useNewChat(client, "workspace"), undefined);
+    await flush();
+    await flush();
+    // The read failed: the kept paste fails without uploading, its text kept,
+    // and new long pastes stay text.
+    expect(hook.result.current.ready).toBe("unavailable");
+    expect(hook.result.current.files.attachments).toHaveLength(1);
+    expect(hook.result.current.files.attachments[0]).toMatchObject({
+      status: "failed",
+      errorCode: "audience_unconfirmed",
+    });
+    expect(scopes).toHaveLength(1);
+    // The background reconnect reads the Only me draft.
+    await flushing(() => new Promise<void>((resolve) => setTimeout(resolve, 60)));
+    await flush();
+    expect(reads).toBeGreaterThan(1);
+    expect(hook.result.current.visibility).toBe("private");
+    expect(hook.result.current.ready).toBe(true);
+    await flushing(() =>
+      hook.result.current.files.addFiles([textFile("Pasted text 2.txt")], {
+        pastedText: { lines: 40 },
+      }),
+    );
+    await flush();
+    expect(scopes.slice(1)).toEqual(["personal"]);
+    await hook.unmount();
+  });
+
+  test("New Chat's saved draft: read stays read, a failed first read waits for a reconnect", () => {
+    const loading = { loading: true, read: false, failed: false };
+    expect(newChatSavedDraftStatus("loading", loading)).toBe("loading");
+    expect(newChatSavedDraftStatus("loading", { loading: false, read: true, failed: false })).toBe(
+      "read",
+    );
+    expect(newChatSavedDraftStatus("loading", { loading: false, read: false, failed: true })).toBe(
+      "failed",
+    );
+    expect(newChatSavedDraftStatus("failed", { loading: false, read: true, failed: false })).toBe(
+      "read",
+    );
+    // A sent chat uses the draft up, or a later save fails: still read.
+    expect(newChatSavedDraftStatus("read", { loading: false, read: false, failed: true })).toBe(
+      "read",
+    );
+    expect(newChatSavedDraftStatus("read", loading)).toBe("loading");
+    expect(newChatPasteUploadsGate(null, "read")).toBe(false);
+    expect(newChatPasteUploadsGate({ reason: "available" }, "loading")).toBe(false);
+    expect(newChatPasteUploadsGate({ reason: "available" }, "failed")).toBe("unavailable");
+    expect(newChatPasteUploadsGate({ reason: "unavailable" }, "read")).toBe("unavailable");
+    expect(newChatPasteUploadsGate({ reason: "available" }, "read")).toBe(true);
+    expect(newChatVisibilityFromDraft(undefined, "private")).toBe("private");
+    expect(newChatVisibilityFromDraft("workspace", "private")).toBe("workspace");
   });
 
   test("remove(id) revokes the attachment's object-URL", async () => {

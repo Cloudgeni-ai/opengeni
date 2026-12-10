@@ -220,6 +220,40 @@ export function pasteUploadsGate(confirmed: boolean, readFailed: boolean): boole
   return readFailed ? "unavailable" : false;
 }
 
+/** What New Chat knows about its saved draft on this visit. */
+export type NewChatSavedDraftStatus = "loading" | "read" | "failed";
+
+/**
+ * Whether New Chat's saved draft has been read on this visit. Once read it
+ * stays read: a later save error, or a sent chat using the draft up, doesn't
+ * change who can see the new chat. A first read that failed stays "failed"
+ * until a background reconnect reads the draft.
+ */
+export function newChatSavedDraftStatus(
+  previous: NewChatSavedDraftStatus,
+  current: { loading: boolean; read: boolean; failed: boolean },
+): NewChatSavedDraftStatus {
+  if (current.loading) return "loading";
+  if (current.read || previous === "read") return "read";
+  return current.failed ? "failed" : previous;
+}
+
+/**
+ * New Chat's `pasteUploadsReady`. Who can see a new chat is settled once the
+ * workspace's default (Only me or shared) has loaded and the saved draft,
+ * which can change it, has been read. If either read failed, a paste waiting
+ * to upload goes back to text instead of uploading to a guessed audience.
+ */
+export function newChatPasteUploadsGate(
+  capabilities: { reason: string } | null,
+  savedDraft: NewChatSavedDraftStatus,
+): boolean | "unavailable" {
+  return pasteUploadsGate(
+    newChatUploadScopeKnown(capabilities) && savedDraft === "read",
+    capabilities?.reason === "unavailable" || savedDraft === "failed",
+  );
+}
+
 /**
  * Whether a chat's upload scope can be trusted for an upload nobody asked for
  * (a long paste becoming a file): its detail is a read this visit started

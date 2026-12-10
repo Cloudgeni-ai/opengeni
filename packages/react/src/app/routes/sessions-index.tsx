@@ -75,8 +75,9 @@ import {
 } from "../components/rail/channel-create-dialog";
 import { ConsoleComposer, useDraftAttachments } from "../components/Composer";
 import {
-  newChatUploadScopeKnown,
-  pasteUploadsGate,
+  newChatPasteUploadsGate,
+  newChatSavedDraftStatus,
+  type NewChatSavedDraftStatus,
   usePasteChips,
 } from "../../hooks/use-file-attachments";
 import {
@@ -224,6 +225,7 @@ import {
   isSessionDraftComputeReady,
   newSessionCreateVisibility,
   newSessionDraftOptionsFromSessionDraft,
+  newChatVisibilityFromDraft,
   rememberedMachineFolder,
   sessionDraftFromNewSessionDraftOptions,
   submissionFromSessionDraft,
@@ -467,24 +469,21 @@ function SessionsIndexRouteContent({
     defaultVisibility?: "private" | "workspace" | undefined;
   } | null>(null);
   const tenancyCapabilityGeneration = useRef(0);
-  const uploadScopeKnown = newChatUploadScopeKnown(tenancyCapabilities);
-  // Whether the saved draft has loaded (below; it restores the draft's files
-  // and who can see the chat). A paste kept from an earlier visit uploads
-  // again only after that, so the restored files never drop it.
-  const [savedDraftLoaded, setSavedDraftLoaded] = useState(false);
+  // Whether the saved draft has been read (below; it restores the draft's
+  // files and who can see the chat). A paste uploads on its own only after
+  // that, so the restored files never drop it and it never uploads to a
+  // guessed audience.
+  const [savedDraftStatus, setSavedDraftStatus] = useState<NewChatSavedDraftStatus>("loading");
+  const pasteUploadsReady = newChatPasteUploadsGate(tenancyCapabilities, savedDraftStatus);
   const attachments = useDraftAttachments(
     workspaceId,
     draft.visibility === "private" ? "personal" : "workspace",
-    pasteUploadsGate(
-      uploadScopeKnown && savedDraftLoaded,
-      tenancyCapabilities?.reason === "unavailable",
-    ),
+    pasteUploadsReady,
   );
-  // A long paste becomes a file only once this workspace's default for who can
-  // see a new chat has loaded, so an Only me chat's paste is never stored for
-  // the whole workspace, and once the saved draft has, whose files replace
-  // ready ones.
-  const composerAttachments = usePasteChips(attachments, uploadScopeKnown && savedDraftLoaded);
+  // A long paste becomes a file only once who can see the new chat is
+  // settled, so an Only me chat's paste is never stored for the whole
+  // workspace. Until then it stays text in the box.
+  const composerAttachments = usePasteChips(attachments, pasteUploadsReady === true);
   // Whether the person picked who can see this new chat. Until they do, it
   // starts with the organization's default.
   const visibilityChosenRef = useRef(false);
@@ -1009,7 +1008,11 @@ function SessionsIndexRouteContent({
         fallback: projectSelection.compute,
         backend: defaultSandboxBackend,
       });
-      setDraft({ ...restored, compute });
+      setDraft((current) => ({
+        ...restored,
+        visibility: newChatVisibilityFromDraft(remote.options.visibility, current.visibility),
+        compute,
+      }));
       setModel(remote.model);
       setReasoningEffort(remote.reasoningEffort);
       setLatencyMode(remote.latencyMode);
@@ -1071,7 +1074,19 @@ function SessionsIndexRouteContent({
     // GitHub remains optional and must not keep the composer unsendable.
     resourceHydrationReady: context.workspaceMcpCatalogReady && tenancyCapabilities !== null,
   });
-  useEffect(() => setSavedDraftLoaded(!newSessionDraft.loading), [newSessionDraft.loading]);
+  const savedDraftRead = newSessionDraft.draft !== null;
+  const savedDraftFailed = newSessionDraft.error !== null;
+  useEffect(
+    () =>
+      setSavedDraftStatus((previous) =>
+        newChatSavedDraftStatus(previous, {
+          loading: newSessionDraft.loading,
+          read: savedDraftRead,
+          failed: savedDraftFailed,
+        }),
+      ),
+    [newSessionDraft.loading, savedDraftRead, savedDraftFailed],
+  );
   useEffect(() => {
     if (newSessionDraft.loading || !context.workspaceMcpCatalogReady || toolSelectionExplicit)
       return;
