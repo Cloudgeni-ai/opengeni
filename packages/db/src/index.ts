@@ -323,10 +323,18 @@ import {
   recordedChildNoticeTargetTx,
   type ChildRequiresActionRoute,
 } from "./child-outbox-authority";
+import { compactionFailureHoldSequenceTx } from "./compaction-failure-hold";
 import {
-  compactionFailureHoldSequenceTx,
-  systemUpdatePendingAfterSequenceSql,
-} from "./compaction-failure-hold";
+  sessionInputHoldTx,
+  stopHoldSequenceTx,
+  isStopHoldNewIntentKind,
+  systemUpdatePastHoldSql,
+  SESSION_STOPPED_REASON,
+  type SessionInputHold,
+} from "./session-input-hold";
+import { sessionStopReceiptForInterruptionsTx } from "./session-stop";
+export { stopSessionWorkstreamInTransaction, SESSION_STOP_ACTION } from "./session-stop";
+export { SESSION_STOPPED_REASON, STOP_HOLD_NEW_INTENT_KINDS } from "./session-input-hold";
 export {
   lockLiveNativeOriginalOriginTx,
   type ModalNativeLiveOriginScope,
@@ -82966,21 +82974,17 @@ export async function materializeGoalContinuation(
         // compaction failure only input committed after that failure (or an
         // Agent Steer) is new truth; the held backlog alone leaves the goal
         // inert below instead of retrying unchanged state.
-        const compactionHoldSequence = await compactionFailureHoldSequenceTx(
-          tx,
-          input.workspaceId,
-          input.sessionId,
-        );
+        const inputHold = await sessionInputHoldTx(tx, input.workspaceId, input.sessionId);
         const pendingMachineInput = await pendingSystemUpdateWakeClassesTx(
           tx,
           input.workspaceId,
           input.sessionId,
-          { pendingAfterSequence: compactionHoldSequence },
+          { hold: inputHold },
         );
         if (
           pendingMachineInput.immediate ||
           pendingMachineInput.deferred ||
-          (compactionHoldSequence !== null &&
+          (inputHold !== null &&
             (await pendingAgentSteerExistsTx(tx, input.workspaceId, input.sessionId)))
         ) {
           return { action: "queue", events: [] } as const;
@@ -88167,16 +88171,12 @@ export async function claimSessionWorkForAttempt(
           // held and attach to the next human/API, Steer, explicitly requested
           // Compact, or newer machine input. Input committed after the failure
           // is new truth; it makes one attempt and the held backlog rides along.
-          const compactionHoldSequence = pendingAgentSteer
+          const inputHold = pendingAgentSteer
             ? null
-            : await compactionFailureHoldSequenceTx(
-                tx as unknown as Database,
-                workspaceId,
-                sessionId,
-              );
+            : await sessionInputHoldTx(tx as unknown as Database, workspaceId, sessionId);
           const commandWait = await sessionInputWaitStateTx(tx, workspaceId, sessionId, session);
           const wakeClasses = await pendingSystemUpdateWakeClassesTx(tx, workspaceId, sessionId, {
-            pendingAfterSequence: compactionHoldSequence,
+            hold: inputHold,
           });
           if (
             !wakeClasses.immediate &&
@@ -90128,6 +90128,16 @@ export async function settleSessionAttemptInterruptions(
           interruption.kind === "authority_change",
       );
       const terminalTurnCancel = terminalCancel || membershipAuthorityRevoked;
+      // A person's Stop (`stopSessionWorkstreamInTransaction`) also ends the
+      // turn through `authority_change`, so binaries without Stop cancel it
+      // too. Its receipt names the person; the turn reads as stopped.
+      const stopReceipt = membershipAuthorityRevoked
+        ? await sessionStopReceiptForInterruptionsTx(
+            tx as unknown as Database,
+            workspaceId,
+            interruptions,
+          )
+        : null;
       const steer =
         !terminalTurnCancel && interruptions.some((interruption) => interruption.kind === "steer");
       const outcome: SessionTurnAttemptOutcome = terminalTurnCancel
@@ -90145,7 +90155,9 @@ export async function settleSessionAttemptInterruptions(
       const reason = terminalCancel
         ? "session_cancelled"
         : membershipAuthorityRevoked
-          ? "authority_changed"
+          ? stopReceipt
+            ? SESSION_STOPPED_REASON
+            : "authority_changed"
           : steer
             ? "steer"
             : interruptions.some((interruption) => interruption.kind === "workspace_pause")
@@ -90186,6 +90198,26 @@ export async function settleSessionAttemptInterruptions(
         outcome,
         closedAt: now,
       });
+      // A stopped chat says it is idle (or that a message sent since the Stop
+      // is next) in the same commit that ends the turn.
+      const stoppedStatus =
+        stopReceipt && !terminalCancel
+          ? (
+              await tx
+                .select({ id: schema.sessionTurns.id })
+                .from(schema.sessionTurns)
+                .where(
+                  and(
+                    eq(schema.sessionTurns.workspaceId, workspaceId),
+                    eq(schema.sessionTurns.sessionId, sessionId),
+                    eq(schema.sessionTurns.status, "queued"),
+                  ),
+                )
+                .limit(1)
+            ).length > 0
+            ? ("queued" as const)
+            : ("idle" as const)
+          : null;
       const eventValues: SessionEventInsertWithPayload[] = terminalTurnCancel
         ? [
             {
@@ -90201,6 +90233,19 @@ export async function settleSessionAttemptInterruptions(
               payload: { reason },
               occurredAt: now,
             },
+            ...(stoppedStatus
+              ? [
+                  {
+                    accountId: session.accountId,
+                    workspaceId,
+                    sessionId,
+                    sequence: ++sequence,
+                    type: "session.status.changed" as const,
+                    payload: { status: stoppedStatus, reason },
+                    occurredAt: now,
+                  },
+                ]
+              : []),
           ]
         : steer
           ? [
@@ -90296,7 +90341,9 @@ export async function settleSessionAttemptInterruptions(
                 metadata: metadataWithoutTurnDispatchAttempt(turn.metadata),
                 cancelledBy: terminalCancel
                   ? "system:session_cancelled"
-                  : "system:authority_changed",
+                  : stopReceipt
+                    ? stopReceipt.actorSubjectId
+                    : "system:authority_changed",
                 cancelReason: reason,
                 version: turn.version + 1,
                 finishedAt: turn.finishedAt ?? now,
@@ -90780,7 +90827,7 @@ async function sessionHeldByCompactionFailureTx(
   if (holdSequence === null) return false;
   if (await pendingAgentSteerExistsTx(db, workspaceId, sessionId)) return false;
   const newer = await pendingSystemUpdateWakeClassesTx(db, workspaceId, sessionId, {
-    pendingAfterSequence: holdSequence,
+    hold: { kind: "compaction_failure", sequence: holdSequence },
   });
   return !newer.immediate && !newer.deferred && !newer.command;
 }
@@ -90792,16 +90839,16 @@ async function sessionHeldByCompactionFailureTx(
  * `wait_for_input` declaration; deferred child notices only do so without one.
  * Command results are separate: only a current explicit wait lets them wake,
  * and an idle-containment notice never does (see `passiveCommandNoticeSql`).
- * `pendingAfterSequence` limits the answer to inputs whose pending event is
- * newer than a compaction-failure hold (`compactionFailureHoldSequenceTx`).
+ * `hold` limits the answer to inputs that may run despite a stop or
+ * compaction-failure hold (`sessionInputHoldTx`).
  */
 async function pendingSystemUpdateWakeClassesTx(
   db: Database,
   workspaceId: string,
   sessionId: string,
-  options: { pendingAfterSequence?: number | null } = {},
+  options: { hold?: SessionInputHold | null } = {},
 ): Promise<{ immediate: boolean; deferred: boolean; command: boolean }> {
-  const pendingAfterSequence = options.pendingAfterSequence ?? null;
+  const hold = options.hold ?? null;
   const rows = await db
     .selectDistinct({
       kind: schema.sessionSystemUpdates.kind,
@@ -90813,9 +90860,7 @@ async function pendingSystemUpdateWakeClassesTx(
         eq(schema.sessionSystemUpdates.workspaceId, workspaceId),
         eq(schema.sessionSystemUpdates.sessionId, sessionId),
         eq(schema.sessionSystemUpdates.state, "pending"),
-        pendingAfterSequence === null
-          ? undefined
-          : systemUpdatePendingAfterSequenceSql(db, workspaceId, sessionId, pendingAfterSequence),
+        hold === null ? undefined : systemUpdatePastHoldSql(db, workspaceId, sessionId, hold),
       ),
     );
   let immediate = false;
@@ -91093,8 +91138,8 @@ async function pendingMachineInputWakesSessionTx(
   if (await sessionRealtimeIsActiveInTransaction(db, workspaceId, sessionId)) return false;
   // After a terminal compaction failure only input committed after it, or an
   // Agent Steer, may start an attempt (as the peek decides).
-  const holdSequence = await compactionFailureHoldSequenceTx(db, workspaceId, sessionId);
-  if (holdSequence !== null && (await pendingAgentSteerExistsTx(db, workspaceId, sessionId))) {
+  const inputHold = await sessionInputHoldTx(db, workspaceId, sessionId);
+  if (inputHold !== null && (await pendingAgentSteerExistsTx(db, workspaceId, sessionId))) {
     return true;
   }
   const pending = await db
@@ -91108,9 +91153,9 @@ async function pendingMachineInputWakesSessionTx(
         eq(schema.sessionSystemUpdates.workspaceId, workspaceId),
         eq(schema.sessionSystemUpdates.sessionId, sessionId),
         eq(schema.sessionSystemUpdates.state, "pending"),
-        holdSequence === null
+        inputHold === null
           ? undefined
-          : systemUpdatePendingAfterSequenceSql(db, workspaceId, sessionId, holdSequence),
+          : systemUpdatePastHoldSql(db, workspaceId, sessionId, inputHold),
       ),
     );
   if (pending.length === 0) return false;
@@ -91725,18 +91770,15 @@ export async function peekSessionWork(
     // After a terminal compaction failure, inputs that were already pending
     // saw the unchanged history and stay held; only an Agent Steer or input
     // committed after the failure is new truth that may start one attempt.
-    const holdSequence = await compactionFailureHoldSequenceTx(scopedDb, workspaceId, sessionId);
-    if (
-      holdSequence !== null &&
-      (await pendingAgentSteerExistsTx(scopedDb, workspaceId, sessionId))
-    ) {
+    const inputHold = await sessionInputHoldTx(scopedDb, workspaceId, sessionId);
+    if (inputHold !== null && (await pendingAgentSteerExistsTx(scopedDb, workspaceId, sessionId))) {
       return runnable;
     }
     // Immediate machine input wakes a wait and becomes the next turn. Deferred
     // child status notices stay parked until the wait times out, is superseded
     // by newer input, or an immediate input arrives.
     const wakeClasses = await pendingSystemUpdateWakeClassesTx(scopedDb, workspaceId, sessionId, {
-      pendingAfterSequence: holdSequence,
+      hold: inputHold,
     });
     if (wakeClasses.immediate || (wakeClasses.command && waitState.disposition === "held")) {
       return runnable;
@@ -92779,13 +92821,9 @@ async function settleSessionWorkBeforeAttemptClaim(
           } else if (!session.compactRequested) {
             // Mirrors the claim: input held by a terminal compaction failure
             // is not runnable work unless an Agent Steer or newer input exists.
-            const compactionHoldSequence = pendingAgentSteer
+            const inputHold = pendingAgentSteer
               ? null
-              : await compactionFailureHoldSequenceTx(
-                  tx as unknown as Database,
-                  workspaceId,
-                  input.sessionId,
-                );
+              : await sessionInputHoldTx(tx as unknown as Database, workspaceId, input.sessionId);
             const [pendingUpdate] = await tx
               .select({ id: schema.sessionSystemUpdates.id })
               .from(schema.sessionSystemUpdates)
@@ -92794,13 +92832,13 @@ async function settleSessionWorkBeforeAttemptClaim(
                   eq(schema.sessionSystemUpdates.workspaceId, workspaceId),
                   eq(schema.sessionSystemUpdates.sessionId, input.sessionId),
                   eq(schema.sessionSystemUpdates.state, "pending"),
-                  compactionHoldSequence === null
+                  inputHold === null
                     ? undefined
-                    : systemUpdatePendingAfterSequenceSql(
+                    : systemUpdatePastHoldSql(
                         tx as unknown as Database,
                         workspaceId,
                         input.sessionId,
-                        compactionHoldSequence,
+                        inputHold,
                       ),
                 ),
               )
@@ -93947,22 +93985,18 @@ export async function settleSessionIdleWithParentOutbox(
       // After a terminal compaction failure only input committed after that
       // failure is runnable (`compactionFailureHoldSequenceTx`); the held
       // backlog does not reopen the episode on its own.
-      const compactionHoldSequence = await compactionFailureHoldSequenceTx(
-        tx as unknown as Database,
-        workspaceId,
-        sessionId,
-      );
+      const inputHold = await sessionInputHoldTx(tx as unknown as Database, workspaceId, sessionId);
       const pendingInputs = await tx
         .selectDistinct({
           kind: schema.sessionSystemUpdates.kind,
           runnable:
-            compactionHoldSequence === null
+            inputHold === null
               ? sql<boolean>`true`
-              : sql<boolean>`${systemUpdatePendingAfterSequenceSql(
+              : sql<boolean>`${systemUpdatePastHoldSql(
                   tx as unknown as Database,
                   workspaceId,
                   sessionId,
-                  compactionHoldSequence,
+                  inputHold,
                 )}`,
         })
         .from(schema.sessionSystemUpdates)
@@ -99852,7 +99886,7 @@ export async function markSessionWorkflowWakeDelivered(
               // until newer truth arrives (see `peekSessionWork`); keeping the
               // wake open for it would only re-signal a workflow that has
               // nothing to claim, forever.
-              const compactionHoldSequence = await compactionFailureHoldSequenceTx(
+              const inputHold = await sessionInputHoldTx(
                 tx as unknown as Database,
                 input.workspaceId,
                 input.sessionId,
@@ -99872,13 +99906,13 @@ export async function markSessionWorkflowWakeDelivered(
                     eq(schema.sessionSystemUpdates.workspaceId, input.workspaceId),
                     eq(schema.sessionSystemUpdates.sessionId, input.sessionId),
                     eq(schema.sessionSystemUpdates.state, "pending"),
-                    compactionHoldSequence === null
+                    inputHold === null
                       ? undefined
-                      : systemUpdatePendingAfterSequenceSql(
+                      : systemUpdatePastHoldSql(
                           tx as unknown as Database,
                           input.workspaceId,
                           input.sessionId,
-                          compactionHoldSequence,
+                          inputHold,
                         ),
                   ),
                 );
@@ -101242,17 +101276,26 @@ export async function addSessionSystemUpdateWithSourceMutation<
         }
         const appendedSequences = (autoResumed ? 2 : 1) + supersessionSequences;
         // Whether this input may wake the session by itself: one rule, shared
-        // with the session-work reconciler so a held input stays held.
-        const inputMayWake = systemUpdateMayWakeSession({
-          kind: input.kind,
-          passive: isPassiveCommandNotice({
+        // with the session-work reconciler so a held input stays held. After
+        // a person's Stop only new intent may start a turn (`sessionInputHoldTx`);
+        // this input is newer than the Stop, so its kind decides.
+        const inputMayWake =
+          systemUpdateMayWakeSession({
             kind: input.kind,
-            payload: input.payload as unknown as Record<string, unknown>,
-          }),
-          waitHeld,
-          goalStatus,
-          sessionFailed: session.status === "failed",
-        });
+            passive: isPassiveCommandNotice({
+              kind: input.kind,
+              payload: input.payload as unknown as Record<string, unknown>,
+            }),
+            waitHeld,
+            goalStatus,
+            sessionFailed: session.status === "failed",
+          }) &&
+          (isStopHoldNewIntentKind(input.kind) ||
+            (await stopHoldSequenceTx(
+              tx as unknown as Database,
+              input.workspaceId,
+              input.sessionId,
+            )) === null);
         const shouldWake =
           !consumedByParentRead &&
           inputMayWake &&

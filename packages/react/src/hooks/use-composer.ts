@@ -382,6 +382,15 @@ function rejectsSteerOrSend(error: unknown): boolean {
   );
 }
 
+/** A server from before Stop refuses `action: "stop"` before doing anything. */
+function rejectsStopAction(error: unknown): boolean {
+  return (
+    error instanceof OpenGeniApiError &&
+    (error.status === 400 || error.status === 422) &&
+    /\baction\b/u.test(`${error.message}\n${error.body}`)
+  );
+}
+
 function restoredErrorReference(
   t: OpenGeniText,
   reference: unknown,
@@ -690,6 +699,15 @@ export type ComposerState = {
   /** Pause the session without deleting its prompt queue. */
   pause: (reason?: string) => Promise<void>;
   pausing: boolean;
+  /**
+   * Stop what the session and the sessions it started are doing now. The
+   * session is left idle, not paused: nothing starts again until the next
+   * message, and the person's own queued messages come back to the composer.
+   * Resolves false when the stop was not accepted. Optional so custom
+   * composer states without it keep Pause.
+   */
+  stop?: ((reason?: string) => Promise<boolean | void>) | undefined;
+  stopping?: boolean | undefined;
   resume: (reason?: string) => Promise<void>;
   resumeScope: (option: EffectiveControlResumeOption) => Promise<void>;
   resuming: boolean;
@@ -970,6 +988,7 @@ export function useComposer(
       : null,
   );
   const [pausing, setPausing] = useState(false);
+  const [stopping, setStopping] = useState(false);
   const [acceptedControl, setAcceptedControl] = useState<EffectiveSessionControl | null>(null);
   const [resuming, setResuming] = useState(false);
   const [error, setError] = useState<Error | null>(null);
@@ -3845,6 +3864,57 @@ export function useComposer(
     [client, workspaceId, sessionId, pausing, targetKey],
   );
 
+  const stop = useCallback(
+    async (reason?: string): Promise<boolean> => {
+      const ownedTargetKey = targetKey;
+      const ownedGeneration = targetGeneration.current;
+      if (!sessionId || stopping || targetKeyRef.current !== ownedTargetKey) return false;
+      setStopping(true);
+      setError(null);
+      try {
+        // Save the draft first: Stop puts queued messages back after it.
+        await flushDraft().catch(() => undefined);
+        const clientEventId = generateClientEventId();
+        const request = { clientEventId, ...(reason !== undefined ? { reason } : {}) };
+        const pauseInstead = () =>
+          replayOutcomeUnknown(() => client.pauseSession(workspaceId, sessionId, request));
+        const stopSession = client.stopSession?.bind(client);
+        // A client or server from before Stop pauses instead, which still ends the run.
+        const result = stopSession
+          ? await replayOutcomeUnknown(() => stopSession(workspaceId, sessionId, request)).catch(
+              async (cause: unknown) => {
+                if (!rejectsStopAction(cause)) throw cause;
+                return await pauseInstead();
+              },
+            )
+          : await pauseInstead();
+        if (
+          targetKeyRef.current === ownedTargetKey &&
+          targetGeneration.current === ownedGeneration
+        ) {
+          setAcceptedControl(result.effectiveControl);
+        }
+        return true;
+      } catch (cause) {
+        if (
+          targetKeyRef.current === ownedTargetKey &&
+          targetGeneration.current === ownedGeneration
+        ) {
+          setError(markActionFailure(normalizeError(cause)));
+        }
+        return false;
+      } finally {
+        if (
+          targetKeyRef.current === ownedTargetKey &&
+          targetGeneration.current === ownedGeneration
+        ) {
+          setStopping(false);
+        }
+      }
+    },
+    [client, workspaceId, sessionId, stopping, targetKey, flushDraft],
+  );
+
   const resume = useCallback(
     async (reason?: string): Promise<void> => {
       const ownedTargetKey = targetKey;
@@ -4349,6 +4419,8 @@ export function useComposer(
       : Boolean(sessionId) && durableDrafts,
     pause,
     pausing: identityMatches ? pausing : false,
+    stop,
+    stopping: identityMatches ? stopping : false,
     resume,
     resumeScope,
     resuming: identityMatches ? resuming : false,

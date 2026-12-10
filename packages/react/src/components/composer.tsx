@@ -37,6 +37,7 @@ import { useErrorMessage } from "../lib/error-message";
 import type { Notice, SlashCommand } from "../commands/types";
 import type { ComposerState } from "../hooks/use-composer";
 import { shouldSteerOnKey, shouldSubmitOnKey } from "../hooks/use-composer";
+import { useSettlingStop } from "../hooks/use-settling-stop";
 import type { UseFileAttachmentsResult } from "../hooks/use-file-attachments";
 import {
   shouldRecallQueuedOnKey,
@@ -74,6 +75,7 @@ import { TooltipProvider } from "./tooltip";
 import { useOpenGeniText } from "../messages/runtime";
 import { useComposerImageTags } from "../hooks/use-composer-image-tags";
 import { restoredImageKey } from "../lib/image-markers";
+import { escapeStopsRun } from "./composer-escape";
 import {
   AttachmentChips,
   ComposerTip,
@@ -119,7 +121,7 @@ export type ComposerDraftState = Pick<
 
 export type ComposerControlState = Pick<
   ComposerState,
-  "pause" | "pausing" | "resume" | "resumeScope" | "resuming"
+  "pause" | "pausing" | "resume" | "resumeScope" | "resuming" | "stop" | "stopping"
 >;
 
 export type ComposerControlLinks = {
@@ -149,11 +151,11 @@ export type ComposerSubmitBlocker =
 
 /**
  * How the composer offers run control.
- * - `pause`: the workstream Pause control and paused-state strip (default; the
- *   Opengeni console).
- * - `stop`: a Stop control only while a response runs. Stopping pauses this
- *   conversation; the next message continues it, so people never see a paused
- *   state they have to resume. Pauses applied elsewhere still show.
+ * - `stop` (default): a Stop control while the conversation works. Stop (or
+ *   Escape in the chat) ends what runs now; the chat is left idle, not paused,
+ *   and nothing starts again until the next message. Pauses applied elsewhere
+ *   still show the paused strip.
+ * - `pause`: the workstream Pause control instead of Stop.
  * - `none`: no run control.
  */
 export type ComposerRunControl = "pause" | "stop" | "none";
@@ -173,13 +175,12 @@ export type UseChatComposerControllerOptions = {
   onClearView?: (() => void) | undefined;
   onPaste?: ((event: ClipboardEvent<HTMLTextAreaElement>) => void) | undefined;
   messages?: Partial<ChatComposerMessages> | undefined;
-  /** Run control presentation. Defaults to `pause`. */
+  /** Run control presentation. Defaults to `stop`. */
   runControl?: ComposerRunControl | undefined;
   /**
-   * A response is in progress; shows the Stop control under `runControl="stop"`.
-   * Under `pause` it keeps Pause available while this conversation is idle,
-   * for example while work it started is still running or a wake (an agent's
-   * timed wait or a scheduled run) is pending.
+   * A response is in progress, or work this conversation started is still
+   * running or a wake (an agent's timed wait or a scheduled run) is pending:
+   * keeps Stop (or Pause) available while the conversation itself is idle.
    */
   running?: boolean | undefined;
   /** Up in an empty composer pulls the latest waiting prompt back for editing. */
@@ -359,7 +360,7 @@ export function useChatComposerController({
   onClearView,
   onPaste,
   messages: messageOverrides,
-  runControl = "pause",
+  runControl = "stop",
   running = false,
   queuedRecall,
   imageTags = false,
@@ -373,7 +374,7 @@ export function useChatComposerController({
   // report `working` keeps the working controls, as before.
   const deliveryWorking = delivery.working ?? true;
   // Send's wording follows what Send does right now, like the Steer/Queue
-  // choice beside it. Only Pause lingers: pausing just after work stops is
+  // choice beside it. Only Stop lingers: stopping just after work ends is
   // harmless, while a lingering "Queue message" would describe a Send that no
   // longer queues.
   const working = deliveryWorking;
@@ -398,24 +399,9 @@ export function useChatComposerController({
   const pauseButtonRef = useRef<HTMLButtonElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const listboxId = useId();
-  const controlPaused = effectiveControl?.state === "paused";
-  // Set when this composer's Stop paused the conversation; cleared once it runs
-  // again. Pauses from anyone or anywhere else are never reinterpreted.
-  const [stoppedHere, setStoppedHere] = useState(false);
-  useEffect(() => {
-    if (!controlPaused) setStoppedHere(false);
-  }, [controlPaused]);
-  // Under Stop, the stopped response is not a state to manage: hide it and let
-  // the next message continue (a Steer resumes a paused branch). It applies
-  // only to this conversation's own pause with nothing queued behind it.
-  const resumesOnSend =
-    runControl === "stop" &&
-    stoppedHere &&
-    controlPaused &&
-    effectiveControl?.directState === "paused" &&
-    effectiveControl.additionalBlockerCount === 0 &&
-    queuedAheadCount === 0;
-  const paused = controlPaused && !resumesOnSend;
+  // Paused only by a pause applied elsewhere (a person or agent pausing the
+  // workstream or workspace); Stop never pauses.
+  const paused = effectiveControl?.state === "paused";
   const [controlDetailsOpen, setControlDetailsOpen] = useState(false);
   const [paletteMounted, setPaletteMounted] = useState(false);
   const [submitting, setSubmitting] = useState(false);
@@ -628,9 +614,9 @@ export function useChatComposerController({
     setNotice((current) => (current === shown ? null : current));
   }, []);
   // A held Send uses the composer as it is when it is released.
-  const latestSendRef = useRef({ delivery, resumesOnSend, singleSend });
+  const latestSendRef = useRef({ delivery, singleSend });
   useLayoutEffect(() => {
-    latestSendRef.current = { delivery, resumesOnSend, singleSend };
+    latestSendRef.current = { delivery, singleSend };
   });
   const deliveryCanSend = delivery.canSend;
   useEffect(() => {
@@ -714,7 +700,6 @@ export function useChatComposerController({
           }
         }
         const current = latestSendRef.current;
-        if (current.resumesOnSend) return await current.delivery.steer();
         // With one Send, Cmd/Ctrl+Enter is just Send.
         if (mode !== "steer" || current.singleSend) return await current.delivery.send();
         // Cmd/Ctrl+Enter and the button beside Send send the other way:
@@ -915,33 +900,64 @@ export function useChatComposerController({
     }
   }, []);
 
+  const controlBusy = Boolean(control?.pausing || control?.resuming || control?.stopping);
   const pause = useCallback(
     async (reason?: string): Promise<boolean> => {
-      if (!control || control.pausing || control.resuming) return false;
+      if (!control || controlBusy) return false;
       return await runControlOperation(() => control.pause(reason));
     },
-    [control, runControlOperation],
+    [control, controlBusy, runControlOperation],
   );
   const resume = useCallback(
     async (reason?: string): Promise<boolean> => {
-      if (!control || control.pausing || control.resuming) return false;
+      if (!control || controlBusy) return false;
       return await runControlOperation(() => control.resume(reason));
     },
-    [control, runControlOperation],
+    [control, controlBusy, runControlOperation],
   );
   const resumeScope = useCallback(
     async (option: EffectiveSessionControl["resumeOptions"][number]): Promise<boolean> => {
-      if (!control || control.pausing || control.resuming) return false;
+      if (!control || controlBusy) return false;
       return await runControlOperation(() => control.resumeScope(option));
     },
-    [control, runControlOperation],
+    [control, controlBusy, runControlOperation],
   );
 
+  // A host without Stop (an older custom composer state) keeps Pause.
+  // An accepted Stop stays "stopping" until Stop would go away anyway (the
+  // same lingering signal), so the button never comes back in between.
+  const settling = useSettlingStop(control?.stop, Boolean(control?.stopping), workstreamWorking);
   const stop = useCallback(async (): Promise<boolean> => {
-    const stopped = await pause();
-    if (stopped && mountedRef.current) setStoppedHere(true);
-    return stopped;
-  }, [pause]);
+    if (!control || controlBusy) return false;
+    const stopRun = settling.stop;
+    if (!stopRun) return await pause();
+    let accepted = false;
+    const ran = await runControlOperation(async () => {
+      accepted = await stopRun();
+    });
+    return ran && accepted;
+  }, [control, controlBusy, pause, runControlOperation, settling.stop]);
+  const stopping = settling.stopping;
+  // Escape in the chat stops the run, like Stop, whenever Stop is offered.
+  const stopOffered =
+    runControl === "stop" &&
+    !paused &&
+    control !== undefined &&
+    (effectiveControl ? workstreamWorking : running);
+  const escapeBlocked = helpOpen || confirmState !== null;
+  useEffect(() => {
+    if (!stopOffered || escapeBlocked) return;
+    // On window, so every handler nearer the target (menus, the palette, an
+    // IME, dictation) has had Escape first and could mark it handled.
+    const onKeyDown = (event: globalThis.KeyboardEvent) => {
+      const root = rootRef.current;
+      if (!root || !escapeStopsRun(event, root)) return;
+      event.preventDefault();
+      void stop();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [escapeBlocked, stop, stopOffered]);
 
   return {
     id,
@@ -973,6 +989,7 @@ export function useChatComposerController({
     running,
     pausing: control?.pausing ?? false,
     resuming: control?.resuming ?? false,
+    stopping,
     pause,
     stop,
     resume,
@@ -1659,20 +1676,29 @@ export type ComposerPauseButtonProps = Omit<
 >;
 
 /**
- * Whether Pause is offered: `shown` while this conversation (or work it
- * started, or a pending wake) keeps it working; `reserved` when Pause would be
- * offered but nothing is working, so its room stays in the row (see
- * {@link PauseButtonSlot}); `none` otherwise.
+ * Whether the run control (Stop, or Pause under `runControl="pause"`) is
+ * offered: `shown` while this conversation (or work it started, or a pending
+ * wake) keeps it working; `reserved` when it would be offered but nothing is
+ * working, so its room stays in the row (see {@link PauseButtonSlot}); `none`
+ * otherwise. A host that tracks no workstream control shows Stop only while
+ * `running`.
  */
-function pausePresence(controller: ChatComposerController): "shown" | "reserved" | "none" {
-  if (
-    controller.runControl !== "pause" ||
-    !controller.effectiveControl ||
-    controller.paused ||
-    !controller.hasControl
-  )
+function runControlPresence(controller: ChatComposerController): "shown" | "reserved" | "none" {
+  if (controller.runControl === "none" || controller.paused || !controller.hasControl)
     return "none";
+  if (!controller.effectiveControl) {
+    if (controller.runControl !== "stop") return "none";
+    return controller.running ? "shown" : "none";
+  }
   return controller.workstreamWorking ? "shown" : "reserved";
+}
+
+function pausePresence(controller: ChatComposerController): "shown" | "reserved" | "none" {
+  return controller.runControl === "pause" ? runControlPresence(controller) : "none";
+}
+
+function stopPresence(controller: ChatComposerController): "shown" | "reserved" | "none" {
+  return controller.runControl === "stop" ? runControlPresence(controller) : "none";
 }
 
 /** Pause's box, shared by the button and the room it keeps when hidden. */
@@ -1690,6 +1716,7 @@ const PAUSE_YIELDS_CLASS = "og-composer-pause-yields max-sm:hidden";
  */
 export function PauseButtonSlot() {
   const controller = useComposerController();
+  // Stop lives in Send, so only a separate Pause needs its room kept.
   if (pausePresence(controller) !== "reserved") return null;
   return (
     <span
@@ -1755,63 +1782,14 @@ export type ComposerStopButtonProps = Omit<
 >;
 
 /**
- * Whether Stop is offered right now: under `runControl="stop"` while a
- * response runs and this conversation is not paused.
- */
-function stopOffered(controller: ChatComposerController): boolean {
-  return (
-    controller.runControl === "stop" &&
-    controller.running &&
-    controller.hasControl &&
-    controller.effectiveControl?.state !== "paused"
-  );
-}
-
-/**
- * Stop the running response, in Send's place: Send renders it while a
- * response runs and there is nothing to send, so the composer keeps one round
- * primary button. Typing turns it back into Send (Escape still stops).
- * Rendered only under `runControl="stop"` while a response runs.
+ * Kept for custom composers built before Stop moved into Send. It renders
+ * nothing: {@link SendButton} turns into Stop while the conversation works
+ * and there is no draft, so a layout with both never shows two Stops.
+ * @deprecated Send is the Stop control; remove this part.
  */
 export const StopButton = forwardRef<HTMLButtonElement, ComposerStopButtonProps>(
-  function ComposerStopButton(
-    { className, "aria-label": ariaLabel, title, children, ...props },
-    ref,
-  ) {
-    const t = useOpenGeniText();
-    const controller = useComposerController();
-    if (!stopOffered(controller)) return null;
-    const busy = controller.pausing;
-    const label = ariaLabel ?? controller.messages.stopAriaLabel ?? t("composer.stop");
-    const tip = title ?? controller.messages.stopTitle ?? label;
-    return (
-      <ComposerTip tip={tip}>
-        <button
-          data-analytics-action="stop"
-          data-og-composer-stop=""
-          {...props}
-          ref={ref}
-          type="button"
-          onClick={() => void controller.stop()}
-          disabled={busy}
-          aria-label={label}
-          className={cn(
-            // A round stop control, filled like Send: the one primary action while it runs.
-            "inline-flex size-8 items-center justify-center rounded-full border border-og-primary-border pointer-coarse:size-11",
-            "bg-og-primary text-og-primary-fg transition-colors duration-150",
-            "hover:bg-og-primary-hover disabled:opacity-50",
-            className,
-          )}
-        >
-          {children ??
-            (busy ? (
-              <LoaderCircleIcon className="size-3.5 animate-og-spin" />
-            ) : (
-              <SquareIcon className="size-3 fill-current" />
-            ))}
-        </button>
-      </ComposerTip>
-    );
+  function ComposerStopButton(_props, _ref) {
+    return null;
   },
 );
 
@@ -1911,12 +1889,47 @@ export const SendButton = forwardRef<HTMLButtonElement, ComposerSendButtonProps>
     { className, "aria-label": ariaLabel, title, children, idleAction, ...props },
     ref,
   ) {
+    const t = useOpenGeniText();
     const controller = useComposerController();
-    // While it runs with nothing to send, the one round button is Stop, in
-    // Send's place and size. Typing brings Send back (it queues or steers as
-    // usual); Escape still stops, and clearing the text brings Stop back.
-    if (controller.submitBlocker === "empty" && stopOffered(controller)) {
-      return <StopButton className={className} />;
+    // While the conversation works and there is nothing to send, Send is
+    // Stop, in the same place and size (Escape in the chat does the same).
+    // Typing turns it back into Send, which queues as usual.
+    const stopMode =
+      stopPresence(controller) === "shown" &&
+      (controller.submitBlocker === "empty" || controller.stopping);
+    if (stopMode) {
+      const busy = controller.stopping || controller.pausing || controller.resuming;
+      const label = controller.messages.stopAriaLabel ?? t("composer.stop");
+      const tip = controller.messages.stopTitle ?? label;
+      return (
+        <ComposerTip tip={tip}>
+          <button
+            data-analytics-action="stop"
+            data-og-composer-stop=""
+            {...props}
+            ref={mergeRefs(controller.pauseButtonRef, ref)}
+            type="button"
+            onClick={() => void controller.stop()}
+            disabled={busy}
+            data-og-tip={tip}
+            aria-label={label}
+            className={cn(
+              "inline-flex size-8 items-center justify-center rounded-full pointer-coarse:size-11",
+              "border border-og-primary-border bg-og-primary text-og-primary-fg",
+              "transition-[background-color,transform,opacity] duration-150 ease-og-spring",
+              "hover:bg-og-primary-hover active:scale-95",
+              "disabled:cursor-not-allowed disabled:opacity-50",
+              className,
+            )}
+          >
+            {busy ? (
+              <LoaderCircleIcon className="size-4 animate-og-spin" />
+            ) : (
+              <SquareIcon className="size-3 fill-current" />
+            )}
+          </button>
+        </ComposerTip>
+      );
     }
     // With nothing to send and nothing running, the host's idle action (voice)
     // takes Send's place: one round primary button, as in a pill composer.
@@ -1928,7 +1941,7 @@ export const SendButton = forwardRef<HTMLButtonElement, ComposerSendButtonProps>
     ) {
       return <>{idleAction}</>;
     }
-    // The same single-button mode while it runs: Stop (or Pause) is the one
+    // The same single-button mode while it runs: Stop is the one
     // primary button until there is something to send.
     if (idleAction !== undefined && controller.submitBlocker === "empty") return null;
     const tip =

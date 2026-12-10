@@ -85,6 +85,8 @@ export type TurnSummaryProps = {
    * animates; the parent turn may still be composing a response elsewhere.
    */
   outcome?: TurnOutcome | undefined;
+  /** A cancelled turn the person stopped reads "stopped" rather than "interrupted". */
+  stopped?: boolean | undefined;
   /** A short failure reason shown inline on a failed chip (never hidden). */
   failureText?: string | undefined;
   /** The recorded diagnostic text `failureText` replaced; the chip's hover title. */
@@ -159,6 +161,7 @@ const DISCLOSE_MS = 120 * MOTION_INSPECT_SCALE;
 export function TurnSummary({
   items,
   outcome,
+  stopped = false,
   failureText,
   failureDetail,
   durationMs,
@@ -549,8 +552,10 @@ export function TurnSummary({
         {outcome === "cancelled" ? (
           <span className="text-og-fg-subtle">
             {outcomeFollowsText
-              ? ` ${t("timeline.turnSummary.interrupted")}`
-              : t("timeline.turnSummary.interruptedAlone")}
+              ? ` ${stopped ? t("timeline.turnSummary.stopped") : t("timeline.turnSummary.interrupted")}`
+              : stopped
+                ? t("timeline.turnSummary.stoppedAlone")
+                : t("timeline.turnSummary.interruptedAlone")}
           </span>
         ) : null}
       </span>
