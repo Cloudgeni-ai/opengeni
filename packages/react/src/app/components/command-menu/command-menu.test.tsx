@@ -744,6 +744,51 @@ describe("messages as you type", () => {
     ]);
   });
 
+  test("a chat a later page repeats is listed once, and a failing later page keeps what was found", async () => {
+    const other = {
+      ...match,
+      sessionId: "66666666-6666-4666-8666-666666666666",
+      sessionTitle: "Other chat",
+      eventId: "77777777-7777-4777-8777-777777777777",
+      snippet: { text: "please deploy later", matchStart: 7, matchEnd: 13 },
+    };
+    let fail = false;
+    let asked = 0;
+    client.searchSessionMessages = async (_id, request) => {
+      asked++;
+      if (request.cursor && fail)
+        throw Object.assign(new Error("Invalid cursor"), { status: 400 });
+      const page = request.cursor === "page-3" ? 3 : request.cursor === "page-2" ? 2 : 1;
+      return {
+        matches: page === 1 ? [match] : page === 2 ? [match, other] : [],
+        nextCursor: page < 3 ? `page-${page + 1}` : null,
+        hasMore: page < 3,
+        scannedMessages: 1,
+        matchedMessageCount: page,
+        matchedOccurrenceCount: page,
+        countIsExact: false,
+      };
+    };
+    await openMenu();
+    await type("deploy");
+    expect(groups().find((group) => group.label === "Messages")?.options).toEqual([
+      "… then we deploy the api to staging",
+      "please deploy later",
+      "Search messages for “deploy”",
+    ]);
+    fail = true;
+    await type("deploys");
+    await type("deploy");
+    expect(groups().find((group) => group.label === "Messages")?.options).toEqual([
+      "… then we deploy the api to staging",
+      "Search messages for “deploy”",
+    ]);
+    // A later page's 400 is not a server without the search: it is asked again.
+    const before = asked;
+    await type("deploy n");
+    expect(asked).toBeGreaterThan(before);
+  });
+
   test("a server without the search lists no messages, is not asked again, and the rest still works", async () => {
     let asked = 0;
     client.searchSessionMessages = async () => {

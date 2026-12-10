@@ -447,25 +447,43 @@ function useServerMessageSearch(workspaceId: string, query: string, open: boolea
     }
     setState((current) => ({ ...current, loading: true }));
     const controller = new AbortController();
+    const show = (messages: readonly FoundMessage[], loading: boolean) =>
+      setState({ key, workspaceId, query: trimmed, messages, loading });
+    // One row per chat: a chat that changed while the search paged can come
+    // back on a later page.
     const search = async () => {
       const found: FoundMessage[] = [];
+      const chats = new Set<string>();
       let cursor: string | undefined;
       for (let page = 0; page < MESSAGE_SEARCH_PAGES; page++) {
-        const result = await client.searchSessionMessages(
-          workspaceId,
-          {
-            query: trimmed,
-            groupBy: "session",
-            order: "newest",
-            recentSessions: RECENT_MESSAGE_CHATS,
-            limit: MESSAGE_RESULT_LIMIT - found.length,
-            ...(cursor ? { cursor } : {}),
-          },
-          { signal: controller.signal },
-        );
-        found.push(...result.matches);
+        let result: Awaited<ReturnType<typeof client.searchSessionMessages>>;
+        try {
+          result = await client.searchSessionMessages(
+            workspaceId,
+            {
+              query: trimmed,
+              groupBy: "session",
+              order: "newest",
+              recentSessions: RECENT_MESSAGE_CHATS,
+              limit: MESSAGE_RESULT_LIMIT - found.length,
+              ...(cursor ? { cursor } : {}),
+            },
+            { signal: controller.signal },
+          );
+        } catch (error) {
+          // A later page failing keeps what the earlier ones found.
+          if (page === 0) throw error;
+          break;
+        }
+        for (const match of result.matches)
+          if (!chats.has(match.sessionId)) {
+            chats.add(match.sessionId);
+            found.push(match);
+          }
         if (found.length >= MESSAGE_RESULT_LIMIT || !result.hasMore || !result.nextCursor) break;
         cursor = result.nextCursor;
+        // Show what is found so far while the search goes on.
+        if (found.length > 0 && !controller.signal.aborted) show([...found], true);
       }
       return found;
     };
@@ -473,13 +491,13 @@ function useServerMessageSearch(workspaceId: string, query: string, open: boolea
       search()
         .then((messages) => {
           if (controller.signal.aborted) return;
-          setState({ key, workspaceId, query: trimmed, messages, loading: false });
+          show(messages, false);
         })
         .catch((error: unknown) => {
           if (controller.signal.aborted) return;
           // A 400 here is a server that does not know this search yet.
           if (isAccessFailure(error) || errorStatus(error) === 400) denied.current = workspaceId;
-          setState({ key, workspaceId, query: trimmed, messages: NO_MESSAGES, loading: false });
+          show(NO_MESSAGES, false);
         });
     }, SERVER_DEBOUNCE_MS);
     return () => {
