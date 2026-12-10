@@ -1398,7 +1398,7 @@ const SettingsSchema = z.object({
   // Gateway keys use the encrypted connection broker and never this secret.
   vercelAiGatewayApiKey: z.string().optional(),
   /** Image adapter route; native hosted providers ignore this model. */
-  imageGenerationModel: z.string().trim().min(1).max(256).default("openai/gpt-image-2"),
+  imageGenerationModel: z.string().trim().min(1).max(256).default("openai/gpt-image-2.6-sunburst"),
   // Offer image generation on Opengeni credits through the deployment's
   // Gateway key when no turn-native, subscription or workspace route applies.
   // On by default once the Gateway key and a price exist; false turns it off.
@@ -13890,12 +13890,15 @@ export function calculateVideoGenerationCreditCostMicros(
 
 /**
  * Reviewed Opengeni customer prices (USD micros per generated image) for
- * Gateway image models. GPT Image 2 is token-billed by its provider; this
- * covers a high-quality 1024x1024 output plus its prompt and a few references.
+ * Gateway image models. GPT Image 2 and GPT-Image-2.6 Sunburst are token-billed
+ * by their provider at the same rates; this covers a high-quality 1024x1024
+ * output plus its prompt and a few references. Earlier models keep their price
+ * so a deployment that pins one stays priced.
  */
 export const IMAGE_GENERATION_CREDIT_MICROS_PER_IMAGE: Readonly<Record<string, number>> =
   Object.freeze({
     "openai/gpt-image-2": 250_000,
+    "openai/gpt-image-2.6-sunburst": 250_000,
   });
 
 /**
