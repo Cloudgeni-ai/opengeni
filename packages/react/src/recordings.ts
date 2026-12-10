@@ -59,6 +59,8 @@ export {
   meetingImageCaption,
   languageName,
   meetingHereStatus,
+  meetingInterrupted,
+  meetingNeverArrived,
   meetingPhase,
   meetingStatusLabel,
   meetingTitle,

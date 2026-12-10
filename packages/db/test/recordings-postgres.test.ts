@@ -24,6 +24,7 @@ import {
   createRecordingTranscriptVersion,
   deleteRecordingImage,
   deleteWorkspace,
+  endAbandonedRecordingCapture,
   ensureManagedAccessForUser,
   failBrowserRecordingVideo,
   failRecordingTranscriptVersion,
@@ -1141,6 +1142,175 @@ describe("recordings", () => {
     expect(await mine()).toEqual([due("recording")]);
     await markRecordingDeleting(db, { ...recording.actor, recordingId: id });
     expect(await mine()).toEqual([]);
+  });
+
+  test("a capture whose device never came back ends after a quiet week", async () => {
+    if (!client || !shared) return;
+    const db = client.db;
+    const scope = await workspace();
+    const actor = { workspaceId: scope.workspaceId, subjectId: scope.owner };
+    const capture = async (purpose: "meeting" | "dictation", uploads: number[][]) => {
+      const recordingId = crypto.randomUUID();
+      await createRecording(db, {
+        ...actor,
+        accountId: scope.accountId,
+        recordingId,
+        purpose,
+        tracks: uploads.map((_, trackNumber) => ({
+          trackNumber,
+          source: trackNumber === 0 ? ("microphone" as const) : ("system" as const),
+          mimeType: "audio/webm",
+        })),
+      });
+      for (const [trackNumber, uploaded] of uploads.entries()) {
+        // Four pieces reserved per track; only `uploaded` of them arrived.
+        await reserveRecordingChunks(db, {
+          ...actor,
+          recordingId,
+          trackNumber,
+          chunks: [0, 1, 2, 3].map((chunkNumber) => ({
+            chunkNumber,
+            byteLength: 100,
+            sha256: sha(`${trackNumber}${chunkNumber}`),
+            startMilliseconds: chunkNumber * 5_000,
+            durationMilliseconds: 5_000,
+          })),
+        });
+        if (uploaded.length > 0) {
+          await markRecordingChunksUploaded(db, {
+            ...actor,
+            recordingId,
+            trackNumber,
+            chunkNumbers: uploaded,
+          });
+        }
+      }
+      return recordingId;
+    };
+    const age = async (recordingId: string, days: number) => {
+      await shared!.admin`
+        update recordings set started_at = now() - make_interval(days => ${days}),
+          updated_at = now() - make_interval(days => ${days})
+        where id = ${recordingId}`;
+      await shared!.admin`
+        update recording_chunks set created_at = now() - make_interval(days => ${days}),
+          uploaded_at = case when uploaded_at is null then null else now() - make_interval(days => ${days}) end
+        where recording_id = ${recordingId}`;
+    };
+    const dueFor = async (recordingId: string) =>
+      (await listDueRecordingRetention(db, 200))
+        .filter((due) => due.recordingId === recordingId)
+        .map((due) => due.kind);
+
+    // The microphone has pieces 0, 1 and 3 (2 never came); computer audio has 0.
+    const interrupted = await capture("meeting", [[0, 1, 3], [0]]);
+    const silent = await capture("meeting", [[]]);
+    const dictation = await capture("dictation", [[0]]);
+    const recent = await capture("meeting", [[0]]);
+    await age(interrupted, 8);
+    await age(silent, 8);
+    await age(dictation, 8);
+    // Started long ago, but a piece arrived yesterday: the device is still around.
+    await age(recent, 8);
+    await shared.admin`
+      update recording_chunks set uploaded_at = now() - interval '1 day'
+      where recording_id = ${recent} and chunk_number = 0`;
+
+    expect(await dueFor(interrupted)).toEqual(["abandoned_capture"]);
+    expect(await dueFor(silent)).toEqual(["abandoned_capture"]);
+    // A dictation is deleted the way retention deletes a recording.
+    expect(await dueFor(dictation)).toEqual(["recording"]);
+    expect(await dueFor(recent)).toEqual([]);
+    expect(await endAbandonedRecordingCapture(db, { ...actor, recordingId: recent })).toBeNull();
+    expect(await endAbandonedRecordingCapture(db, { ...actor, recordingId: dictation })).toBeNull();
+
+    const keysBefore = await shared.admin<
+      { track_number: number; chunk_number: number; object_key: string }[]
+    >`
+      select track_number, chunk_number, object_key from recording_chunks
+      where recording_id = ${interrupted} order by track_number, chunk_number`;
+    const ended = await endAbandonedRecordingCapture(db, { ...actor, recordingId: interrupted });
+    expect(ended?.errorCode).toBe("capture_interrupted");
+    // Everything after the first missing piece goes, uploaded or not.
+    const droppedKeys = keysBefore
+      .filter((row) => (row.track_number === 0 ? row.chunk_number >= 2 : row.chunk_number >= 1))
+      .map((row) => row.object_key);
+    expect(ended?.objectKeys.sort()).toEqual(droppedKeys.sort());
+    const kept = await shared.admin<{ track_number: number; chunk_number: number }[]>`
+      select track_number, chunk_number from recording_chunks
+      where recording_id = ${interrupted} order by track_number, chunk_number`;
+    expect(kept.map((row) => [row.track_number, row.chunk_number])).toEqual([
+      [0, 0],
+      [0, 1],
+      [1, 0],
+    ]);
+    const view = await getRecording(db, { ...actor, recordingId: interrupted });
+    expect(view.state).toBe("failed");
+    expect(view.errorCode).toBe("capture_interrupted");
+    expect(view.durationMilliseconds).toBe(10_000);
+    expect(view.tracks.map((track) => [track.chunkCount, track.durationMilliseconds])).toEqual([
+      [2, 10_000],
+      [1, 5_000],
+    ]);
+    expect(view.tracks[1]?.unrecorded).toEqual([
+      { startMilliseconds: 5_000, endMilliseconds: null },
+    ]);
+    expect(view.transcript).toBeNull();
+    const events = await shared.admin<{ type: string; data: Record<string, unknown> }[]>`
+      select type, data from recording_events where recording_id = ${interrupted} order by occurred_at`;
+    expect(events.map((event) => event.type)).toEqual(["recording.started", "recording.finished"]);
+    expect(events[1]?.data).toMatchObject({
+      versionId: null,
+      interrupted: true,
+      errorCode: "capture_interrupted",
+    });
+    expect(await dueFor(interrupted)).toEqual([]);
+    // Ending again does nothing; a late device is told it no longer captures.
+    expect(
+      await endAbandonedRecordingCapture(db, { ...actor, recordingId: interrupted }),
+    ).toBeNull();
+    await expect(
+      finalizeRecording(db, {
+        ...actor,
+        recordingId: interrupted,
+        tracks: [
+          { trackNumber: 0, chunkCount: 4 },
+          { trackNumber: 1, chunkCount: 4 },
+        ],
+        transcription,
+        versionId: crypto.randomUUID(),
+      }),
+    ).rejects.toMatchObject({ code: "already_finalized" });
+    // Its owner can transcribe what arrived.
+    const version = await createRecordingTranscriptVersion(db, {
+      ...actor,
+      recordingId: interrupted,
+      versionId: crypto.randomUUID(),
+      transcription,
+    });
+    expect(version.state).toBe("queued");
+
+    const nothing = await endAbandonedRecordingCapture(db, { ...actor, recordingId: silent });
+    expect(nothing).toEqual({
+      objectKeys: expect.any(Array),
+      errorCode: "no_audio_received",
+    });
+    expect(nothing?.objectKeys).toHaveLength(4);
+    const silentView = await getRecording(db, { ...actor, recordingId: silent });
+    expect([silentView.state, silentView.errorCode, silentView.durationMilliseconds]).toEqual([
+      "failed",
+      "no_audio_received",
+      0,
+    ]);
+    // With no audio there is nothing to transcribe.
+    await expect(
+      createRecordingTranscriptVersion(db, {
+        ...actor,
+        recordingId: silent,
+        versionId: crypto.randomUUID(),
+        transcription,
+      }),
+    ).rejects.toMatchObject({ code: "no_audio_received" });
   });
 
   test("remembered voices: consent, learning from confirmed speakers, suggestions and forgetting", async () => {

@@ -49,8 +49,30 @@ export type MeetingPhase =
   | { kind: "uploading" }
   | { kind: "transcribing"; version: RecordingTranscriptVersion | null }
   | { kind: "ready"; version: RecordingTranscriptVersion }
-  | { kind: "failed"; version: RecordingTranscriptVersion | null }
+  | {
+      kind: "failed";
+      version: RecordingTranscriptVersion | null;
+      /**
+       * Why: the version's error, or with no version the recording's own
+       * (`capture_interrupted`, `no_audio_received` when the device recording
+       * it never came back).
+       */
+      errorCode: string | null;
+    }
   | { kind: "no_transcript" };
+
+/** The device recording this meeting never came back, and none of its audio arrived. */
+export function meetingNeverArrived(phase: MeetingPhase): boolean {
+  return phase.kind === "failed" && phase.errorCode === "no_audio_received";
+}
+
+/** The device recording this meeting never came back: part (or none) of its audio arrived. */
+export function meetingInterrupted(phase: MeetingPhase): boolean {
+  return (
+    phase.kind === "failed" &&
+    (phase.errorCode === "capture_interrupted" || phase.errorCode === "no_audio_received")
+  );
+}
 
 /**
  * Where a recording is in its life, from the reader's side. A recording still
@@ -68,7 +90,11 @@ export function meetingPhase(recording: Recording): MeetingPhase {
     return { kind: "transcribing", version };
   }
   if (version?.state === "failed" || recording.state === "failed") {
-    return { kind: "failed", version: version ?? null };
+    return {
+      kind: "failed",
+      version: version ?? null,
+      errorCode: version ? version.errorCode : recording.errorCode,
+    };
   }
   if (recording.state === "processing") return { kind: "transcribing", version: null };
   return { kind: "no_transcript" };
@@ -267,7 +293,9 @@ export function meetingStatusLabel(
     case "transcribing":
       return { label: msg("meetings.recordings.transcribing"), tone: "progress" };
     case "failed":
-      return { label: msg("meetings.recordings.transcriptFailed"), tone: "danger" };
+      return meetingInterrupted(phase)
+        ? { label: msg("meetings.recordings.interrupted"), tone: "danger" }
+        : { label: msg("meetings.recordings.transcriptFailed"), tone: "danger" };
     case "no_transcript":
       return { label: msg("meetings.recordings.noTranscript"), tone: "neutral" };
     case "ready":
@@ -352,6 +380,10 @@ export function transcriptErrorText(
       return msg("meetings.recordings.errorSpeakerModelsUnavailable");
     case "superseded":
       return msg("meetings.recordings.errorSuperseded");
+    case "capture_interrupted":
+      return msg("meetings.recordings.errorCaptureInterrupted");
+    case "no_audio_received":
+      return msg("meetings.recordings.errorNoAudioReceived");
     default:
       return msg("meetings.recordings.errorUnknown");
   }
