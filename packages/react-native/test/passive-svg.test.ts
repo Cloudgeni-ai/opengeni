@@ -107,13 +107,20 @@ describe("remote logos", () => {
     const bytes = new Uint8Array(1000).map((_, i) => (i * 37) % 256);
     serve({
       "https://api.test/logo/ico": { type: "image/x-icon", body: bytes },
-      "https://api.test/logo/big": { type: "image/png", body: new Uint8Array(300 * 1024) },
+      // A stored catalog logo may be up to 512 KiB.
+      "https://api.test/logo/stored": {
+        type: "image/png",
+        body: new Uint8Array(440 * 1024).fill(7),
+      },
+      "https://api.test/logo/big": { type: "image/png", body: new Uint8Array(600 * 1024) },
       "https://api.test/logo/empty": { type: "image/png", body: new Uint8Array(0) },
       "https://api.test/logo/tiff": { type: "image/tiff" },
     });
     expect(await loadRemoteLogo("https://api.test/logo/ico")).toEqual({
       raster: `data:image/x-icon;base64,${Buffer.from(bytes).toString("base64")}`,
     });
+    const stored = await loadRemoteLogo("https://api.test/logo/stored");
+    expect(stored && "raster" in stored ? stored.raster.length : 0).toBeGreaterThan(440 * 1024);
     expect(await loadRemoteLogo("https://api.test/logo/big")).toBeNull();
     expect(await loadRemoteLogo("https://api.test/logo/empty")).toBeNull();
     expect(await loadRemoteLogo("https://api.test/logo/tiff")).toBeNull();

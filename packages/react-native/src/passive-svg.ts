@@ -8,7 +8,8 @@
  */
 
 const MAX_SVG_CHARS = 256 * 1024;
-const MAX_RASTER_BYTES = 256 * 1024;
+/** The largest logo the API stores (MAX_LOGO_BYTES in @opengeni/capabilities). */
+const MAX_RASTER_BYTES = 512 * 1024;
 const LOGO_TIMEOUT_MS = 10_000;
 const MAX_CACHED_LOGOS = 64;
 
