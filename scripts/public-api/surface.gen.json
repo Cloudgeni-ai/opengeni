@@ -4202,7 +4202,9 @@
       "sdk": [
         "deleteWorkspaceCloudIdentity"
       ],
-      "request": [],
+      "request": [
+        "DeleteWorkspaceCloudIdentityRequest"
+      ],
       "response": []
     },
     {
@@ -20204,6 +20206,15 @@
         "$.clientEventId": "string!",
         "$.expectedTurnVersion": "integer!",
         "$.reason": "string?"
+      }
+    },
+    "DeleteWorkspaceCloudIdentityRequest": {
+      "io": [
+        "input"
+      ],
+      "shape": {
+        "$": "object",
+        "$.expectedUpdatedAt": "string?"
       }
     },
     "DeleteWorkspaceGatewayCustomModelRequest": {
@@ -44199,6 +44210,7 @@
       "deleteOrganizationWebhook": "value",
       "deleteWorkspaceAwsRole": "value",
       "deleteWorkspaceCloudIdentity": "value",
+      "DeleteWorkspaceCloudIdentityRequest": "type",
       "getOrganizationCredentialProvider": "value",
       "GetOrganizationCredentialProviderResponse": "type",
       "getOrganizationWebhook": "value",

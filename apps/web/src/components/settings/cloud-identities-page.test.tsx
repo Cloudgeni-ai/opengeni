@@ -50,11 +50,15 @@ const client = {
       | "gcp"
       | undefined;
     if (
-      method === "PUT" &&
+      (method === "PUT" || method === "DELETE") &&
       expected !== undefined &&
       (current[cloud!] as { updatedAt?: string } | null)?.updatedAt !== expected
     ) {
       throw apiError(409, "The workspace's AWS role changed or was removed meanwhile.");
+    }
+    if (method === "DELETE" && cloud) {
+      current = identities({ [cloud]: null });
+      return undefined;
     }
     if (method === "PUT" && path.endsWith("/cloud-identities/aws")) {
       const request = body as { roleArn: string; region: string | null; enabled?: boolean };
@@ -358,6 +362,58 @@ describe("Settings > Cloud identities", () => {
     expect(put?.body).toMatchObject({ expectedUpdatedAt: timestamp });
     expect(current.azure).toBeNull();
     expect(calls.some((call) => call.method === "POST")).toBe(false);
+    // The form starts over: a second click can't set it up again unseen.
+    expect(view.textContent).toContain("Someone removed the Azure identity meanwhile.");
+    expect(Array.from(view.querySelectorAll("input")).every((input) => input.value === "")).toBe(
+      true,
+    );
+    expect(submitButton(view).disabled).toBe(true);
+    await act(async () => submitButton(view).click());
+    await flush();
+    expect(calls.filter((call) => call.method === "PUT")).toHaveLength(1);
+    expect(current.azure).toBeNull();
+  });
+
+  test("Remove never removes an identity another admin replaced meanwhile", async () => {
+    const view = await render(
+      <CloudIdentitiesSettings
+        client={client as never}
+        workspaceId={workspaceId}
+        cloud="azure"
+        onOpen={() => undefined}
+      />,
+    );
+    // Another admin saves a new Azure identity while this page is open.
+    const replacement = {
+      ...(current.azure as Record<string, unknown>),
+      clientId: "55555555-5555-4555-8555-555555555555",
+      updatedAt: "2026-12-10T12:00:00.000Z",
+    };
+    current = identities({ azure: replacement });
+    const remove = view.querySelector(
+      'button[aria-label="Remove the Azure identity"]',
+    ) as HTMLButtonElement;
+    await act(async () => remove.click());
+    await flush();
+    const confirm = Array.from(
+      document.querySelectorAll('[role="alertdialog"] button, [role="dialog"] button'),
+    ).find((button) => button.textContent === "Remove") as HTMLButtonElement | undefined;
+    expect(confirm).toBeDefined();
+    await act(async () => confirm!.click());
+    await flush();
+    await flush();
+    // The removal named the version shown; the server refused it.
+    const deletes = calls.filter((call) => call.method === "DELETE");
+    expect(deletes).toHaveLength(1);
+    expect(deletes[0]!.body).toEqual({ expectedUpdatedAt: timestamp });
+    expect(current.azure as unknown).toEqual(replacement);
+    // The page shows the replacement; removing it takes a new confirmation.
+    expect(
+      Array.from(view.querySelectorAll("input")).some(
+        (input) => input.value === "55555555-5555-4555-8555-555555555555",
+      ),
+    ).toBe(true);
+    expect(document.querySelector('[role="alertdialog"]')).toBeNull();
   });
 
   test("a refused verify shows what the cloud said", async () => {

@@ -222,9 +222,12 @@ metadata service), on every managed-sandbox turn in the workspace:
   sign-in, the command still runs, with Azure's reason on stderr, and that
   token is tried again after a minute; a subscription the identity cannot use
   leaves the CLI signed out, never on another subscription. The sign-in is
-  made in a separate directory and replaces the CLI's only once it holds the
-  subscription, a previous identity's or subscription's sign-in is removed
-  first, and the whole sign-in gives up after 45 seconds (a command that finds another still signing in by then does not run). Azure DevOps
+  made in a separate directory and replaces the CLI's files only once it
+  holds the subscription. Each identity (tenant, client and subscription) has
+  its own CLI directory, so a command never uses a sign-in for another
+  identity; a previous identity's directory is removed once idle for ten
+  minutes. The whole sign-in gives up after 45 seconds, and the command runs
+  then. Azure DevOps
   (`az repos`, `az pipelines` and the like) and local commands (`az
   extension`, `az bicep`, `az config`) skip the sign-in. Its sign-in state is
   in `AZURE_CONFIG_DIR`, under the chat's run-credential directory in `/tmp`,

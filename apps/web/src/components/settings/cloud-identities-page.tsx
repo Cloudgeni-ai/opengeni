@@ -201,7 +201,11 @@ function cloudApi(client: CloudIdentitiesClient, workspaceId: string) {
         ...enabled,
       });
     },
-    remove: (cloud: WorkspaceCloud) => deleteWorkspaceCloudIdentity(client, workspaceId, cloud),
+    /** Removes `shown` only: the server refuses (409) if it changed since. */
+    remove: (cloud: WorkspaceCloud, shown: { updatedAt: string }) =>
+      deleteWorkspaceCloudIdentity(client, workspaceId, cloud, {
+        expectedUpdatedAt: shown.updatedAt,
+      }),
     verify: (cloud: WorkspaceCloud) => verifyWorkspaceCloudIdentity(client, workspaceId, cloud),
   };
 }
@@ -404,7 +408,15 @@ function CloudIdentityForm({
       } catch (error) {
         if (apiErrorFacts(error).status === 409) {
           // Show what is saved now; the edits stay in the form to save again.
-          await reloadSaved();
+          const current = await reloadSaved();
+          if (saved && current && !current[cloud]) {
+            // Removed meanwhile: saving again would set it up anew, so the
+            // form starts over rather than bringing it back on a click.
+            setValues(savedValues(current, cloud));
+            throw new Error(`Someone removed the ${spec.name} identity meanwhile.`, {
+              cause: error,
+            });
+          }
           throw new Error(
             `The ${spec.name} identity changed or was removed meanwhile. Check it, then save again.`,
             { cause: error },
@@ -428,11 +440,14 @@ function CloudIdentityForm({
   };
 
   /** Shows what is saved now, after a write found another version. */
-  const reloadSaved = async () => {
+  const reloadSaved = async (): Promise<Identities | null> => {
     try {
-      onSaved(await api.read());
+      const current = await api.read();
+      onSaved(current);
+      return current;
     } catch {
       // The message the caller shows still says what to do.
+      return null;
     }
   };
 
@@ -555,9 +570,26 @@ function CloudIdentityForm({
         confirmLabel="Remove"
         pendingLabel="Removing…"
         onConfirm={async () => {
+          if (!saved) return;
           try {
-            await api.remove(cloud);
+            await api.remove(cloud, saved);
           } catch (error) {
+            if (apiErrorFacts(error).status === 409) {
+              // Another admin changed or removed it: show what is saved now,
+              // and removing it takes a new confirmation.
+              const current = await reloadSaved();
+              setRemoving(false);
+              if (current && !current[cloud]) {
+                toast(`${spec.name} identity removed`);
+                back.onClick();
+                return;
+              }
+              if (current) setValues(savedValues(current, cloud));
+              toast.error(
+                `The ${spec.name} identity changed meanwhile. Check it before removing it.`,
+              );
+              return;
+            }
             throw new Error(`Couldn't remove it. ${userErrorText(error, "Try again.")}`, {
               cause: error,
             });

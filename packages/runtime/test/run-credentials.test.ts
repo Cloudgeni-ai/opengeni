@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
+import { createHash } from "node:crypto";
 import { testSettings } from "@opengeni/testing/settings";
 import type { RunCredentialsResolution } from "@opengeni/contracts";
 import {
@@ -599,6 +600,10 @@ linuxDescribe("run credential sandbox lifecycle — real local box", () => {
 
   // A stand-in for the real az, later on PATH as an installed CLI is, behind
   // a wrapper like the box's Git CLI wrapper that runs the first other az.
+  // The CLI directory the wrapper gives one identity.
+  const azureProfile = (root: string, client = "client-a", subscription = "subscription-a") =>
+    `${root}/azure-cli/profiles/${createHash("sha256").update(`tenant-a ${client} ${subscription}`).digest("hex")}`;
+
   async function installFakeAz(session: LiveLocalSession, sessionId: string) {
     const fakeDirectory = `/tmp/opengeni-fake-az-${sessionId}`;
     const chainDirectory = `${fakeDirectory}/chain`;
@@ -738,7 +743,7 @@ linuxDescribe("run credential sandbox lifecycle — real local box", () => {
     expect(await signIns()).toHaveLength(4);
     // A minute later it is tried again: a role assignment may have taken effect.
     await session.exec({
-      cmd: `touch -d '2 minutes ago' ${root}/azure-cli/.opengeni-sign-in-failed`,
+      cmd: `touch -d '2 minutes ago' ${azureProfile(root)}/.opengeni-sign-in-failed`,
     });
     expect((await az("group show")).stderr).toContain("AADSTS700213");
     expect(await signIns()).toHaveLength(5);
@@ -757,14 +762,16 @@ linuxDescribe("run credential sandbox lifecycle — real local box", () => {
     await renew(azure("token-four"));
     expect((await az("account show")).stdout).toBe("signed-in:token-four");
     await session.exec({
-      cmd: `printf 'stale\\nOpengeni could not sign the Azure CLI in\\n' > ${root}/azure-cli/.opengeni-sign-in-failed`,
+      cmd: `printf 'stale\\nOpengeni could not sign the Azure CLI in\\n' > ${azureProfile(root)}/.opengeni-sign-in-failed`,
     });
     expect(
       (await az("login --service-principal --username client-a --tenant tenant-a")).exitCode,
     ).toBe(0);
     expect(
       (
-        await session.exec({ cmd: `test -e ${root}/azure-cli/.opengeni-sign-in-failed; echo $?` })
+        await session.exec({
+          cmd: `test -e ${azureProfile(root)}/.opengeni-sign-in-failed; echo $?`,
+        })
       ).stdout.trim(),
     ).toBe("1");
     const afterOwnLogin = await az("account show");
@@ -772,8 +779,8 @@ linuxDescribe("run credential sandbox lifecycle — real local box", () => {
     expect(afterOwnLogin.stderr).toBe("");
     expect(await signIns()).toHaveLength(8);
 
-    // A new identity removes the previous one's sign-in first, even when its
-    // own sign-in is refused.
+    // A new identity never reads the previous one's sign-in, even when its
+    // own sign-in is refused: each has its own CLI directory.
     await renew(azure("bad", { AZURE_CLIENT_ID: "client-b" }));
     expect((await az("account show")).stdout).toBe("signed-in:");
     expect(await signIns()).toHaveLength(9);
@@ -785,8 +792,19 @@ linuxDescribe("run credential sandbox lifecycle — real local box", () => {
     // The sign-in was made apart and moved in: nothing is left beside it.
     expect(
       (
-        await session.exec({ cmd: `test -e ${root}/azure-cli/.opengeni-staging; echo $?` })
+        await session.exec({
+          cmd: `test -e ${azureProfile(root, "client-b")}/.opengeni-staging; echo $?`,
+        })
       ).stdout.trim(),
+    ).toBe("1");
+    // The previous identity's sign-in is removed once idle.
+    expect(
+      (await session.exec({ cmd: `test -e ${azureProfile(root)}; echo $?` })).stdout.trim(),
+    ).toBe("0");
+    await session.exec({ cmd: `touch -d '20 minutes ago' ${azureProfile(root)}` });
+    await az("account show");
+    expect(
+      (await session.exec({ cmd: `test -e ${azureProfile(root)}; echo $?` })).stdout.trim(),
     ).toBe("1");
 
     // A person's own sign-in as someone else turns it off.
@@ -805,23 +823,24 @@ linuxDescribe("run credential sandbox lifecycle — real local box", () => {
     await session.exec({ cmd: `rm -rf ${fakeDirectory}` });
   });
 
-  test("an az command does not run while another still holds the sign-in lock", async () => {
+  test("an az command runs without waiting past the deadline for another's sign-in", async () => {
     const session = await makeBox();
     const sessionId = crypto.randomUUID();
     const root = runCredentialRoot(sessionId);
     const { fakeDirectory, azure, wrapped, calls } = await installFakeAz(session, sessionId);
     const options = { sessionId, attemptId: crypto.randomUUID(), executionGeneration: 1 };
     await materializeRunCredentials(session as never, azure("token-one"), options);
-    // A sign-in in flight (as another identity) holds the lock past the deadline.
+    // A sign-in in flight holds the lock past the deadline.
     await session.exec({
-      cmd: `mkdir -p ${root}/azure-cli && (flock ${root}/azure-cli/.opengeni-sign-in.lock sleep 6 >/dev/null 2>&1 &) && sleep 0.3`,
+      cmd: `mkdir -p ${azureProfile(root)} && (flock ${azureProfile(root)}/.opengeni-sign-in.lock sleep 6 >/dev/null 2>&1 &) && sleep 0.3`,
     });
-    const blocked = await wrapped.exec({
+    const waited = await wrapped.exec({
       cmd: `OPENGENI_AZURE_CLI_SIGN_IN_SECONDS=2; export OPENGENI_AZURE_CLI_SIGN_IN_SECONDS; PATH="\${PATH%%:*}:${fakeDirectory}:$PATH"; timeout 20 az group list`,
     });
-    expect(blocked.exitCode).toBe(1);
-    expect(blocked.stderr).toContain("still signing the Azure CLI in");
-    expect(await calls()).not.toContain("group list");
+    expect(waited.exitCode).toBe(0);
+    expect(waited.stderr).toContain("still signing the Azure CLI in");
+    expect(await calls()).toContain("group list");
+    expect((await calls()).some((line) => line.startsWith("login "))).toBe(false);
     await session.exec({ cmd: `sleep 5; rm -rf ${fakeDirectory}` });
   });
 
@@ -835,7 +854,7 @@ linuxDescribe("run credential sandbox lifecycle — real local box", () => {
     expect((await az("account show")).stdout).toBe("signed-in:token-one");
     expect(
       (
-        await session.exec({ cmd: `test -e ${root}/azure-cli/azureProfile.json; echo $?` })
+        await session.exec({ cmd: `test -e ${azureProfile(root)}/azureProfile.json; echo $?` })
       ).stdout.trim(),
     ).toBe("0");
 

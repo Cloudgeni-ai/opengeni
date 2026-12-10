@@ -142,6 +142,8 @@ export async function upsertWorkspaceAwsRole(
 export async function deleteWorkspaceAwsRole(
   db: Database,
   scope: WorkspaceIntegrationScope,
+  /** Delete only this saved version; otherwise throw `WorkspaceCloudIdentityChangedError`. */
+  expectedUpdatedAt?: Date,
 ): Promise<boolean> {
   return withRlsContext(db, scope, async (scopedDb) => {
     const deleted = await scopedDb
@@ -150,9 +152,13 @@ export async function deleteWorkspaceAwsRole(
         and(
           eq(workspaceAwsRoles.accountId, scope.accountId),
           eq(workspaceAwsRoles.workspaceId, scope.workspaceId),
+          expectedUpdatedAt
+            ? updatedAtIs(workspaceAwsRoles.updatedAt, expectedUpdatedAt)
+            : undefined,
         ),
       )
       .returning({ id: workspaceAwsRoles.id });
+    if (expectedUpdatedAt && deleted.length === 0) throw new WorkspaceCloudIdentityChangedError();
     return deleted.length > 0;
   });
 }

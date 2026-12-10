@@ -137,6 +137,8 @@ export async function deleteWorkspaceCloudIdentity(
   db: Database,
   scope: WorkspaceIntegrationScope,
   cloud: WorkspaceCloudIdentityCloud,
+  /** Delete only this saved version; otherwise throw `WorkspaceCloudIdentityChangedError`. */
+  expectedUpdatedAt?: Date,
 ): Promise<boolean> {
   return withRlsContext(db, scope, async (scopedDb) => {
     const deleted = await scopedDb
@@ -146,9 +148,13 @@ export async function deleteWorkspaceCloudIdentity(
           eq(workspaceCloudIdentities.accountId, scope.accountId),
           eq(workspaceCloudIdentities.workspaceId, scope.workspaceId),
           eq(workspaceCloudIdentities.cloud, cloud),
+          expectedUpdatedAt
+            ? updatedAtIs(workspaceCloudIdentities.updatedAt, expectedUpdatedAt)
+            : undefined,
         ),
       )
       .returning({ id: workspaceCloudIdentities.id });
+    if (expectedUpdatedAt && deleted.length === 0) throw new WorkspaceCloudIdentityChangedError();
     return deleted.length > 0;
   });
 }

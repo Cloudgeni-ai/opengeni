@@ -501,6 +501,40 @@ describe("workspace integration routes", () => {
         .status,
     ).toBe(403);
 
+    // A removal with expectedUpdatedAt removes only that version: a stale
+    // page never removes the identity that replaced it.
+    const beforeRemove = (await (await call("GET", "/cloud-identities")).json()) as Record<
+      string,
+      any
+    >;
+    for (const cloud of ["aws", "azure"] as const) {
+      expect(
+        (await call("DELETE", `/cloud-identities/${cloud}`, { expectedUpdatedAt: stale })).status,
+      ).toBe(409);
+    }
+    expect((await call("DELETE", "/cloud-identities/azure", { unknown: true })).status).toBe(400);
+    const stillThere = (await (await call("GET", "/cloud-identities")).json()) as Record<
+      string,
+      any
+    >;
+    expect(stillThere.azure).not.toBeNull();
+    expect(stillThere.aws).not.toBeNull();
+    expect(
+      (
+        await call("DELETE", "/cloud-identities/azure", {
+          expectedUpdatedAt: beforeRemove.azure.updatedAt,
+        })
+      ).status,
+    ).toBe(204);
+    // Once removed, the same version can't be removed again.
+    expect(
+      (
+        await call("DELETE", "/cloud-identities/azure", {
+          expectedUpdatedAt: beforeRemove.azure.updatedAt,
+        })
+      ).status,
+    ).toBe(409);
+
     for (const cloud of ["aws", "azure", "gcp"]) {
       expect((await call("DELETE", `/cloud-identities/${cloud}`)).status).toBe(204);
     }

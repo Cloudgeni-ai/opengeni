@@ -2256,7 +2256,9 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     "id": "deleteWorkspaceCloudIdentity",
     "method": "DELETE",
     "path": "/v1/workspaces/:workspaceId/cloud-identities/:cloud",
-    "request": [],
+    "request": [
+      "DeleteWorkspaceCloudIdentityRequest"
+    ],
     "response": []
   },
   {

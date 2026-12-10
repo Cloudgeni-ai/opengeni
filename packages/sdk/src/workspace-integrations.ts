@@ -10,6 +10,7 @@ import type { OpenGeniClient } from "./client";
 import type {
   CreateOrganizationWebhookRequest,
   CreateOrganizationWebhookResponse,
+  DeleteWorkspaceCloudIdentityRequest,
   GetOrganizationCredentialProviderResponse,
   GetWorkspaceAwsRoleResponse,
   GetWorkspaceCloudIdentitiesResponse,
@@ -48,6 +49,7 @@ export type {
   CredentialProviderResponse,
   CredentialProviderMcpHeaders,
   CredentialProviderMcpMaterial,
+  DeleteWorkspaceCloudIdentityRequest,
   GetOrganizationCredentialProviderResponse,
   GetWorkspaceAwsRoleResponse,
   GetWorkspaceCloudIdentitiesResponse,
@@ -419,11 +421,13 @@ export async function deleteWorkspaceCloudIdentity(
   client: Pick<OpenGeniClient, "requestJson">,
   workspaceId: string,
   cloud: WorkspaceCloud,
+  /** `expectedUpdatedAt` removes it only if it is still that version (otherwise 409). */
+  request?: DeleteWorkspaceCloudIdentityRequest,
 ): Promise<void> {
   await client.requestJson<void>(
     "DELETE",
     `/v1/workspaces/${encodeURIComponent(workspaceId)}/cloud-identities/${cloud}`,
-    undefined,
+    request,
     {},
     { responseType: "void" },
   );

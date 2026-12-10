@@ -1,4 +1,5 @@
 import {
+  DeleteWorkspaceCloudIdentityRequest,
   GetWorkspaceCloudIdentitiesResponse,
   PutWorkspaceCloudIdentityAwsRequest,
   PutWorkspaceCloudIdentityAzureRequest,
@@ -334,8 +335,27 @@ export function registerWorkspaceCloudIdentityRoutes(
     const grant = await requireIntegrationAdmin(c, workspaceId);
     const scope = { accountId: grant.accountId, workspaceId };
     await requireCloudStoreHomeAdmin(c, deps, grant, workspaceId, cloud);
-    if (cloud === "aws") await deleteWorkspaceAwsRole(deps.db, scope);
-    else await deleteWorkspaceCloudIdentity(deps.db, scope, cloud);
+    // No body (older clients) removes whatever is saved.
+    const raw = (await c.req.text().catch(() => "")).trim();
+    let input: unknown = null;
+    try {
+      input = raw ? JSON.parse(raw) : {};
+    } catch {
+      input = null;
+    }
+    const request = cloudBody(DeleteWorkspaceCloudIdentityRequest, input);
+    const expected = request.expectedUpdatedAt ? new Date(request.expectedUpdatedAt) : undefined;
+    try {
+      if (cloud === "aws") await deleteWorkspaceAwsRole(deps.db, scope, expected);
+      else await deleteWorkspaceCloudIdentity(deps.db, scope, cloud, expected);
+    } catch (error) {
+      if (error instanceof WorkspaceCloudIdentityChangedError) {
+        throw changedMeanwhile(
+          cloud === "aws" ? "AWS role" : `${cloud === "azure" ? "Azure" : "GCP"} identity`,
+        );
+      }
+      throw error;
+    }
     return c.body(null, 204);
   });
 

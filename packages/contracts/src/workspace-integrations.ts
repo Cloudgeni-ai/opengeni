@@ -716,6 +716,19 @@ export const PutWorkspaceCloudIdentityRequest = /* @__PURE__ */ defineSchema(() 
 );
 export type PutWorkspaceCloudIdentityRequest = z.input<typeof PutWorkspaceCloudIdentityRequest>;
 
+/** The optional body of `DELETE …/cloud-identities/{cloud}`. */
+export const DeleteWorkspaceCloudIdentityRequest = /* @__PURE__ */ defineSchema(() =>
+  z
+    .object({
+      /** Remove only if the saved identity's `updatedAt` is still this; otherwise 409. */
+      expectedUpdatedAt: primitives.dateTime.optional(),
+    })
+    .strict(),
+);
+export type DeleteWorkspaceCloudIdentityRequest = z.input<
+  typeof DeleteWorkspaceCloudIdentityRequest
+>;
+
 /** One exchange with the cloud, as agent commands would make it. */
 export const VerifyWorkspaceCloudIdentityResponse = /* @__PURE__ */ defineSchema(() =>
   z
