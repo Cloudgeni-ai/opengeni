@@ -105,6 +105,7 @@ export {
   OPENGENI_TEST_REQUEST_NIL_ID,
   OPENGENI_WEBHOOK_TEST_EVENT_TYPE,
   WORKSPACE_WEBHOOK_EVENT_TYPES,
+  WORKSPACE_CLOUD_IDENTITY_CHANGED_CODE,
   signOpenGeniPayload,
   verifyOpenGeniSignature,
 } from "@opengeni/contracts/workspace-integration-wire";

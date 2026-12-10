@@ -442,6 +442,8 @@ describe("workspace integration routes", () => {
       expectedUpdatedAt: stale,
     });
     expect(conflict.status).toBe(409);
+    // A machine-readable reason, apart from other 409s (the issuer key).
+    expect(await conflict.text()).toContain('"cloud_identity_changed"');
     const unchanged = (await (await call("GET", "/cloud-identities")).json()) as Record<
       string,
       any

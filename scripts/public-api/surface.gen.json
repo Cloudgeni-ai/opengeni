@@ -44279,6 +44279,7 @@
       "verifyWebhookEvent": "value",
       "verifyWorkspaceCloudIdentity": "value",
       "VerifyWorkspaceCloudIdentityResponse": "type",
+      "WORKSPACE_CLOUD_IDENTITY_CHANGED_CODE": "value",
       "WORKSPACE_WEBHOOK_EVENT_TYPES": "value",
       "WorkspaceAwsRole": "type",
       "WorkspaceCloud": "type",

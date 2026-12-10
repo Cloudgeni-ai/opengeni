@@ -36,11 +36,15 @@ let verify: { ok: boolean; message: string | null; brief?: string | null } = {
   message: null,
 };
 let denied = false;
+// A refusal the next write gets, such as the issuer key only an
+// organization admin may create.
+let refusal: Error | null = null;
 
 const client = {
   requestJson: mock(async (method: string, path: string, body?: unknown): Promise<unknown> => {
     calls.push({ method, path, body });
     if (denied) throw apiError(403, "Workspace admin required");
+    if (refusal && method !== "GET") throw refusal;
     if (method === "GET") return current;
     // Like the server: a write for a version that is no longer saved is refused.
     const expected = (body as { expectedUpdatedAt?: string | null } | undefined)?.expectedUpdatedAt;
@@ -51,7 +55,9 @@ const client = {
       | undefined;
     const saved = (current[cloud!] as { updatedAt?: string } | null)?.updatedAt ?? null;
     if ((method === "PUT" || method === "DELETE") && expected !== undefined && saved !== expected) {
-      throw apiError(409, "The workspace's AWS role changed or was removed meanwhile.");
+      throw apiError(409, "The workspace's AWS role changed meanwhile. Read it again.", {
+        code: "cloud_identity_changed",
+      });
     }
     if (method === "DELETE" && cloud) {
       current = identities({ [cloud]: null });
@@ -107,11 +113,11 @@ GlobalRegistrator.register();
 const { CloudIdentitiesSettings } = await import("./cloud-identities-page");
 const { OpenGeniApiError } = await import("@opengeni/sdk");
 
-function apiError(status: number, message: string) {
+function apiError(status: number, message: string, details?: Record<string, unknown>) {
   return new OpenGeniApiError(
     status,
     JSON.stringify({
-      error: { message, requestId: "7f1c2d4e-0000-4000-8000-000000000001" },
+      error: { message, requestId: "7f1c2d4e-0000-4000-8000-000000000001", details },
     }),
     { mutation: false },
   );
@@ -158,6 +164,7 @@ afterEach(async () => {
   current = identities();
   verify = { ok: true, message: null };
   denied = false;
+  refusal = null;
 });
 
 async function render(node: ReactNode) {
@@ -433,6 +440,28 @@ describe("Settings > Cloud identities", () => {
     expect(puts[0]!.body).toMatchObject({ expectedUpdatedAt: null });
     expect(current.aws as unknown).toEqual(theirs);
     expect(view.querySelector("input")!.value).toBe("arn:aws:iam::004896737221:role/theirs");
+  });
+
+  test("a first Save the server refuses for another reason keeps the draft and says why", async () => {
+    const view = await render(
+      <CloudIdentitiesSettings
+        client={client as never}
+        workspaceId={workspaceId}
+        cloud="aws"
+        onOpen={() => undefined}
+      />,
+    );
+    refusal = apiError(
+      409,
+      "This organization has no identity issuer key yet. An organization admin creates it by saving the first cloud identity.",
+    );
+    await type(view.querySelector("input")!, "arn:aws:iam::004896737221:role/mine");
+    await act(async () => submitButton(view).click());
+    await flush();
+    await flush();
+    expect(view.querySelector("input")!.value).toBe("arn:aws:iam::004896737221:role/mine");
+    expect(view.textContent).toContain("An organization admin creates it");
+    expect(view.textContent).not.toContain("meanwhile");
   });
 
   test("Remove never removes an identity another admin replaced meanwhile", async () => {

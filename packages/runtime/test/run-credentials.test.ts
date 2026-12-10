@@ -798,7 +798,8 @@ linuxDescribe("run credential sandbox lifecycle — real local box", () => {
       ).stdout.trim(),
     ).toBe("1");
     // The previous identity's sign-in stays until the credentials go (a
-    // command may still be using it).
+    // command may still be using it), however long it has been idle.
+    await session.exec({ cmd: `touch -d '20 minutes ago' ${azureProfile(root)}` });
     await az("account show");
     expect(
       (await session.exec({ cmd: `test -e ${azureProfile(root)}; echo $?` })).stdout.trim(),

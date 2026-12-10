@@ -8,6 +8,7 @@ import {
   VerifyWorkspaceCloudIdentityResponse,
   type AccessGrant,
 } from "@opengeni/contracts";
+import { WORKSPACE_CLOUD_IDENTITY_CHANGED_CODE } from "@opengeni/contracts/workspace-integration-wire";
 import {
   AwsRoleNotUsableError,
   awsRoleFailureMessage,
@@ -47,6 +48,7 @@ import {
 import type { Context, Hono } from "hono";
 import { HTTPException } from "hono/http-exception";
 import type { z } from "zod";
+import { ApiHttpError } from "../http/api-error";
 import {
   authorizeOrganizationAdministrator,
   authorizeOrganizationIntegrationAdministration,
@@ -72,9 +74,13 @@ function cloudBody<T extends z.ZodTypeAny>(schema: T, body: unknown): z.output<T
 }
 
 /** A write with `expectedUpdatedAt` found another version, or none (or one, for null). */
-function changedMeanwhile(what: string): HTTPException {
-  return new HTTPException(409, {
+function changedMeanwhile(what: string): ApiHttpError {
+  return new ApiHttpError(409, {
+    code: "conflict",
     message: `The workspace's ${what} changed meanwhile. Read it again.`,
+    retryable: false,
+    outcomeUnknown: false,
+    details: { code: WORKSPACE_CLOUD_IDENTITY_CHANGED_CODE },
   });
 }
 
@@ -339,8 +345,15 @@ export function registerWorkspaceCloudIdentityRoutes(
     const grant = await requireIntegrationAdmin(c, workspaceId);
     const scope = { accountId: grant.accountId, workspaceId };
     await requireCloudStoreHomeAdmin(c, deps, grant, workspaceId, cloud);
-    // No body (older clients) removes whatever is saved.
-    const raw = (await c.req.text().catch(() => "")).trim();
+    // No body (older clients) removes whatever is saved; a body that can't
+    // be read is refused, never taken for none.
+    const raw = (
+      await c.req.text().catch(() => {
+        throw new HTTPException(400, {
+          message: "Could not read the cloud identity removal request.",
+        });
+      })
+    ).trim();
     let input: unknown = null;
     try {
       input = raw ? JSON.parse(raw) : {};

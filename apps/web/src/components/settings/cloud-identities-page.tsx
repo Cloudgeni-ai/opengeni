@@ -9,6 +9,7 @@ import {
   getWorkspaceCloudIdentities,
   putWorkspaceCloudIdentity,
   verifyWorkspaceCloudIdentity,
+  WORKSPACE_CLOUD_IDENTITY_CHANGED_CODE,
   type GetWorkspaceCloudIdentitiesResponse,
   type VerifyWorkspaceCloudIdentityResponse,
   type WorkspaceCloud,
@@ -29,7 +30,7 @@ import { LogoTile } from "@opengeni/react/ui/logo-tile";
 import { Notice } from "@opengeni/react/ui/notice";
 import { SettingRowSkeleton } from "@opengeni/react/ui/setting-row";
 import { StatusBadge } from "@opengeni/react/ui/status-badge";
-import { apiErrorFacts, userErrorText } from "@opengeni/react/ui/api-error";
+import { userErrorText } from "@opengeni/react/ui/api-error";
 
 import { LoadFailure, Unavailable, useLoad, type Load } from "@/components/developer/shared";
 import { AwsMark, AzureMark, GoogleCloudMark } from "@/components/secrets/provider-marks";
@@ -154,6 +155,16 @@ function savedValues(identities: Identities, cloud: WorkspaceCloud): Record<stri
       }),
     );
   return values(identities[cloud] as Record<string, unknown> | null);
+}
+
+/**
+ * The write named a version that is no longer saved (another admin changed,
+ * set up or removed it). Other refusals, such as a 409 that says who must
+ * create the organization's issuer key first, keep their own message.
+ */
+function changedMeanwhile(error: unknown): boolean {
+  const details = (error as { details?: { code?: unknown } } | null)?.details;
+  return details?.code === WORKSPACE_CLOUD_IDENTITY_CHANGED_CODE;
 }
 
 function cloudApi(client: CloudIdentitiesClient, workspaceId: string) {
@@ -407,7 +418,7 @@ function CloudIdentityForm({
         onSaved(next);
         setValues(savedValues(next, cloud));
       } catch (error) {
-        if (apiErrorFacts(error).status === 409) {
+        if (changedMeanwhile(error)) {
           // Show what is saved now, in the form too: saving again never
           // writes this draft over a version the admin hasn't seen.
           const current = await reloadSaved();
@@ -460,7 +471,7 @@ function CloudIdentityForm({
       onSaved(await api.save(cloud, initial, saved, { federation: identities.aws?.federation }));
       toast(`${spec.name} identity resumed`);
     } catch (error) {
-      if (apiErrorFacts(error).status === 409) {
+      if (changedMeanwhile(error)) {
         const current = await api.read().catch(() => null);
         if (current) {
           onSaved(current);
@@ -574,7 +585,7 @@ function CloudIdentityForm({
           try {
             await api.remove(cloud, saved);
           } catch (error) {
-            if (apiErrorFacts(error).status === 409) {
+            if (changedMeanwhile(error)) {
               // Another admin changed or removed it: show what is saved now,
               // and removing it takes a new confirmation.
               const current = await reloadSaved();
