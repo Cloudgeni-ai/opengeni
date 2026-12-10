@@ -336,30 +336,50 @@ const POLICY_PREDECESSOR_CATALOG_TTL_MS = 30_000;
  * so a catalog update reaches these checks as it reaches the rest of the
  * process. Install it with `configurePolicyPredecessorResolver`; a catalog
  * that can't be read gives no predecessors, so those checks match exact ids.
+ *
+ * A caller holding a transaction passes it: on a miss the catalog is read
+ * through that transaction (in a savepoint, so a failed read can't abort
+ * it), never through another pool connection and never by waiting on a read
+ * another caller started. A full pool can't deadlock on the catalog.
  */
 export function deploymentPolicyPredecessorResolver(
   db: Database,
   envSettings: Settings,
-): (modelId: string) => Promise<readonly string[]> {
-  let cached: { expiresAt: number; settings: Promise<Settings> } | null = null;
-  const catalog = () => {
-    const now = Date.now();
-    if (!cached || cached.expiresAt <= now) {
-      const settings = resolveCatalogSettings(db, envSettings).then((resolved) => {
-        let overlay = resolved.settings;
-        if (overlay.codexSubscriptionEnabled) overlay = withCodexCatalogProvider(overlay);
-        if (overlay.supergrokSubscriptionEnabled)
-          overlay = withXaiSubscriptionCatalogProvider(overlay);
-        return overlay;
-      });
-      settings.catch(() => {
-        cached = null;
-      });
-      cached = { expiresAt: now + POLICY_PREDECESSOR_CATALOG_TTL_MS, settings };
-    }
-    return cached.settings;
+): (modelId: string, readDb?: Database) => Promise<readonly string[]> {
+  let cached: { expiresAt: number; settings: Promise<Settings>; resolved?: Settings } | null = null;
+  const read = async (from: Database) => {
+    const resolved = await resolveCatalogSettings(from, envSettings);
+    let overlay = resolved.settings;
+    if (overlay.codexSubscriptionEnabled) overlay = withCodexCatalogProvider(overlay);
+    if (overlay.supergrokSubscriptionEnabled) overlay = withXaiSubscriptionCatalogProvider(overlay);
+    return overlay;
   };
-  return async (modelId) => policyPredecessorIdsForModel(await catalog(), modelId);
+  const remember = (expiresAt: number, settings: Promise<Settings>) => {
+    const entry: NonNullable<typeof cached> = { expiresAt, settings };
+    settings.then(
+      (value) => {
+        entry.resolved = value;
+      },
+      () => {
+        if (cached === entry) cached = null;
+      },
+    );
+    cached = entry;
+    return settings;
+  };
+  const catalog = async (readDb: Database | undefined) => {
+    const now = Date.now();
+    const fresh = cached && cached.expiresAt > now ? cached : null;
+    if (!readDb) {
+      return await (fresh?.settings ?? remember(now + POLICY_PREDECESSOR_CATALOG_TTL_MS, read(db)));
+    }
+    if (fresh?.resolved) return fresh.resolved;
+    return await remember(
+      now + POLICY_PREDECESSOR_CATALOG_TTL_MS,
+      readDb.transaction(async (savepoint) => await read(savepoint as Database)),
+    );
+  };
+  return async (modelId, readDb) => policyPredecessorIdsForModel(await catalog(readDb), modelId);
 }
 
 /**

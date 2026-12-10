@@ -327,6 +327,59 @@ describe("organization model defaults", () => {
     expect((await getOrganizationModelDefaults(db, org.accountId)).includeNewerModels).toBe(false);
   });
 
+  test("the first organization list can include newer versions, and clearing the list clears it", async () => {
+    if (!client) return;
+    const db = client.db;
+    const org = await organization("org-defaults-first-newer");
+    const read = () =>
+      getOrganizationModelDefaultsForAdministrator(db, {
+        organizationId: org.accountId,
+        actorSubjectId: org.owner,
+      });
+    const update = (patch: Parameters<typeof updateOrganizationModelDefaults>[1]["patch"]) =>
+      updateOrganizationModelDefaults(db, {
+        organizationId: org.accountId,
+        actorSubjectId: org.owner,
+        patch,
+      });
+    // No row yet: the switch is still reported, so the first list can turn it on.
+    expect((await read()).includeNewerModels).toBe(false);
+    expect((await getOrganizationModelDefaults(db, org.accountId)).includeNewerModels).toBe(false);
+    const created = await update({
+      modelPolicy: {
+        allowedProviders: null,
+        allowedModels: ["codex/gpt-6.1-sol"],
+        includeNewerModels: true,
+      },
+    });
+    expect(created).toMatchObject({
+      allowedModels: ["codex/gpt-6.1-sol"],
+      includeNewerModels: true,
+    });
+
+    // Allowing every model clears it, whether the policy is null or has no list.
+    expect(await update({ modelPolicy: null })).toMatchObject({
+      allowedModels: null,
+      includeNewerModels: false,
+    });
+    await update({
+      modelPolicy: {
+        allowedProviders: null,
+        allowedModels: ["codex/gpt-6.1-sol"],
+        includeNewerModels: true,
+      },
+    });
+    expect(
+      await update({ modelPolicy: { allowedProviders: ["codex"], allowedModels: null } }),
+    ).toMatchObject({ allowedModels: null, includeNewerModels: false });
+    // A list saved later without the field starts exact.
+    expect(
+      await update({
+        modelPolicy: { allowedProviders: null, allowedModels: ["codex/gpt-6.1-sol"] },
+      }),
+    ).toMatchObject({ includeNewerModels: false });
+  });
+
   test("updates field by field and merges compaction limits by model", async () => {
     if (!client) return;
     const db = client.db;

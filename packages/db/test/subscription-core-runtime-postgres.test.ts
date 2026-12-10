@@ -829,6 +829,57 @@ describe("provider-neutral subscription runtime persistence", () => {
           where account_id = ${state.accountId}::uuid`;
         operationStarted = false;
         expect(await place()).toEqual({ status: "completed", value: ["codex/a"] });
+
+        // Placement nested in a caller's transaction on a pool of one
+        // connection: a catalog read through the pool would wait forever for
+        // the connection the caller holds, so it must go through the caller.
+        await shared!.admin`
+          update organization_model_defaults set include_newer_models = true
+          where account_id = ${state.accountId}::uuid`;
+        const single = createDb(shared!.appUrl, { max: 1 });
+        const readThrough: string[] = [];
+        configurePolicyPredecessorResolver(async (modelId, readDb) => {
+          // A real read on whatever handle the caller passed (the pool otherwise).
+          await rawRows(readDb ?? single.db, sql`select 1 as one`);
+          readThrough.push(readDb ? "transaction" : "pool");
+          return modelId === "codex/b" ? ["codex/a"] : [];
+        });
+        try {
+          const nested = await Promise.race([
+            single.db.transaction(async (tx) => {
+              await rawRows(tx, sql`select 1 as one`);
+              return await withSubscriptionCorePlacementWorld(
+                tx as never,
+                {
+                  accountId: state.accountId,
+                  workspaceId: state.workspaceId,
+                  sessionId: state.sessionId,
+                  turnId: state.turnId,
+                  sessionOwnerSubjectId: state.subjectId,
+                  sessionOwnerMembershipId: membership!.id,
+                  initiatingHumanSubjectId: state.subjectId,
+                  acceptedAuthorityV2: { version: 2, personal: [] },
+                  preferredModelId: "codex/b",
+                  reasoningLevel: "medium",
+                  models: [
+                    { id: "codex/a", provider: "codex", reasoningLevels: ["medium"] },
+                    { id: "codex/b", provider: "codex", reasoningLevels: ["medium"] },
+                  ],
+                  reselectionPoints: [],
+                  now: new Date(),
+                },
+                async (_tx, input) => input.workspace.allowedModelIds,
+              );
+            }),
+            new Promise<never>((_, reject) =>
+              setTimeout(() => reject(new Error("placement waited on a held connection")), 20_000),
+            ),
+          ]);
+          expect(nested).toEqual({ status: "completed", value: ["codex/a", "codex/b"] });
+          expect(readThrough).toEqual(["transaction", "transaction"]);
+        } finally {
+          await single.close().catch(() => undefined);
+        }
       } finally {
         configurePolicyPredecessorResolver(undefined);
       }

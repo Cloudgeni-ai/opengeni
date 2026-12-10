@@ -15,7 +15,7 @@ import {
   type ModelDescriptor,
   type PlacementInput,
 } from "@opengeni/subscriptions";
-import { rawRows, type Database } from "../database";
+import { isTransactionHandle, rawRows, type Database } from "../database";
 import {
   modelIdsAllowedByWorkspacePolicy,
   sessionModelAllowlists,
@@ -193,8 +193,12 @@ export async function withSubscriptionCoreFailoverPlacementWorld<T>(
   const homeId = subscriptionCoreProviderId(home);
   const { identity } = request;
   const authority = SubscriptionPersonalAuthorityV2.parse(identity.acceptedAuthorityV2);
-  // Before the transaction: the catalog read may take another pool connection.
-  const predecessors = await resolvePolicyPredecessors(request.models.map((model) => model.id));
+  // Before this transaction; inside a caller's (placement with failover holds
+  // one), through it, never a second connection.
+  const predecessors = await resolvePolicyPredecessors(
+    request.models.map((model) => model.id),
+    isTransactionHandle(db) ? db : undefined,
+  );
   const result = await withSubscriptionCoreAcceptedTurn(db, identity, async (tx) => {
     const [session] = await rawRows<{
       metadata: Record<string, unknown>;

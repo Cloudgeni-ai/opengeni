@@ -12,7 +12,13 @@ import {
   type PlacementInput,
   type ReselectionPoint,
 } from "@opengeni/subscriptions";
-import { rawRows, withRlsContext, withSessionRlsActorContext, type Database } from "./database";
+import {
+  isTransactionHandle,
+  rawRows,
+  withRlsContext,
+  withSessionRlsActorContext,
+  type Database,
+} from "./database";
 import {
   resolvePolicyPredecessors,
   workspaceModelAllowlists,
@@ -121,8 +127,11 @@ export async function withSubscriptionCoreProviderPlacementWorld<T>(
   // instead of reading as always cold or always warm (SUB-STICK-04).
   declaredCacheLifetimeMs(provider.adapter.cacheFacts);
   const acceptedAuthority = SubscriptionPersonalAuthorityV2.parse(request.acceptedAuthorityV2);
-  // Before the transaction: the catalog read may take another pool connection.
-  const predecessors = await resolvePolicyPredecessors(request.models.map((model) => model.id));
+  // Before this transaction; inside a caller's, through it (never a second connection).
+  const predecessors = await resolvePolicyPredecessors(
+    request.models.map((model) => model.id),
+    isTransactionHandle(db) ? db : undefined,
+  );
   return await withSubscriptionCoreAcceptedTurn(db, request, async (tx) => {
     const [session] = await rawRows<SessionPlacementRow>(
       tx,

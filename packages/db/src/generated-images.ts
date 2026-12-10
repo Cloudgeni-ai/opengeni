@@ -202,8 +202,12 @@ export async function prepareImageGenerationOperation(
         if (existing) {
           // A worker on a different image model (a deployment changing it
           // mid-rollout) retries the same tool call. Before dispatch it adopts
-          // that model and its price; after dispatch the reserved operation
-          // wins and the caller recovers it, so nothing is dispatched twice.
+          // that model, but only at the same frozen price: a worker from before
+          // this check that was paused between prepare and begin can still
+          // dispatch the old model, which then at worst carries the new model's
+          // name in ledger metadata, never another price. After dispatch the
+          // reserved operation wins and the caller recovers it, so nothing is
+          // dispatched twice.
           const imageModelChanged = existing.modelId !== input.modelId;
           assertImageGenerationOperationStableFieldsMatch(existing, input, imageModelChanged);
           if (imageModelChanged) {
@@ -211,6 +215,12 @@ export async function prepareImageGenerationOperation(
               throw new Error("Image generation retry does not match the reserved operation");
             }
             if (existing.status !== "prepared") return { operation: existing, created: false };
+            if (
+              existing.pricedCostMicros !== credit.pricedCostMicros ||
+              existing.creditUsageModelId !== credit.creditUsageModelId
+            ) {
+              throw new Error("Image generation retry does not match the reserved operation");
+            }
             const [row] = await tx
               .update(schema.imageGenerationOperations)
               .set({

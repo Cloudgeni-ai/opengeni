@@ -470,6 +470,23 @@ describe("durable image generation operation rebinding", () => {
       ),
     ).rejects.toThrow("reserved operation");
 
+    // A model at another price is refused, so a worker from before this
+    // check can never dispatch under a different price than the one frozen.
+    await expect(
+      prepareImageGenerationOperation(
+        client.db,
+        { ...common, ...nextModel, pricedCostMicros: 250_000 },
+        sameRequest,
+      ),
+    ).rejects.toThrow("reserved operation");
+    await expect(
+      prepareImageGenerationOperation(
+        client.db,
+        { ...common, ...nextModel, pricedCostMicros: 250_000, creditUsageModelId: "gpt-6-sol" },
+        sameRequest,
+      ),
+    ).rejects.toThrow("reserved operation");
+
     const adopted = await prepareImageGenerationOperation(
       client.db,
       { ...common, ...nextModel },

@@ -12088,15 +12088,14 @@ function buildPolicyPredecessorGraph(settings: Settings): ReadonlyMap<string, re
   for (const modelId of direct.keys()) {
     const chain: string[] = [];
     const seen = new Set([modelId]);
-    for (
-      let next = direct.get(modelId);
-      next && !seen.has(next.id) && chain.length < POLICY_SUCCESSION_MAX_DEPTH;
-      next = direct.get(next.id)
-    ) {
+    let next = direct.get(modelId);
+    for (; next && !seen.has(next.id) && chain.length < POLICY_SUCCESSION_MAX_DEPTH;) {
       seen.add(next.id);
       chain.push(next.id);
+      next = direct.get(next.id);
     }
-    graph.set(modelId, chain);
+    // A chain that reaches a cycle declares no real order, so it allows nothing.
+    graph.set(modelId, next && seen.has(next.id) ? [] : chain);
   }
   return graph;
 }

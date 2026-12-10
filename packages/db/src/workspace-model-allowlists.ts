@@ -1,4 +1,5 @@
 import type { ModelAllowlist } from "@opengeni/contracts";
+import type { Database } from "./database";
 
 /** One saved model allowlist layer: a workspace's own policy or its organization's. */
 export type WorkspaceModelAllowlistLayer = {
@@ -11,9 +12,14 @@ export type WorkspaceModelAllowlistLayer = {
  * (`policyPredecessorIdsForModel`). Called only when a policy that includes
  * newer models doesn't list the model itself, so policies that don't opt in
  * never pay for it. A failure reads as none: exact ids only.
+ *
+ * `readDb` is the transaction the caller already holds, when it holds one:
+ * a catalog read then goes through it, never through another pool
+ * connection, and never waits on a read another caller started.
  */
 export type PolicyPredecessorResolver = (
   modelId: string,
+  readDb?: Database,
 ) => readonly string[] | Promise<readonly string[]>;
 
 let configuredPredecessorResolver: PolicyPredecessorResolver | undefined;
@@ -67,21 +73,22 @@ export function workspaceModelAllowlists(
 export type PolicyPredecessorsByModel = ReadonlyMap<string, readonly string[]>;
 
 /**
- * Read the catalog predecessors of these models with the process resolver,
- * before the caller opens a transaction: the resolver may read the catalog
- * through its own pool connection, which must never be held waiting while a
- * transaction (and its row locks) holds another one. A failed read leaves
- * the model without predecessors, so its check matches exact ids only.
+ * Read the catalog predecessors of these models with the process resolver
+ * before the caller opens its transaction. A caller that already holds a
+ * transaction passes it as `readDb`, so a catalog read goes through that
+ * connection instead of waiting for another one while it holds locks. A
+ * failed read leaves the model without predecessors: exact ids only.
  */
 export async function resolvePolicyPredecessors(
   modelIds: readonly string[],
+  readDb?: Database,
   resolvePredecessors: PolicyPredecessorResolver | undefined = configuredPredecessorResolver,
 ): Promise<PolicyPredecessorsByModel> {
   const predecessors = new Map<string, readonly string[]>();
   if (!resolvePredecessors) return predecessors;
   for (const modelId of new Set(modelIds)) {
     try {
-      const resolved = await resolvePredecessors(modelId);
+      const resolved = await resolvePredecessors(modelId, readDb);
       if (resolved.length) predecessors.set(modelId, resolved);
     } catch {
       // Exact ids only for this model.
