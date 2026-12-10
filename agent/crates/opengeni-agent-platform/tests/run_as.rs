@@ -83,7 +83,7 @@ async fn a_github_gateway_proxy_belongs_to_the_command_s_user() {
     let reply = platform
         .exec(&v1::ExecRequest {
             command: vec![
-                "d=\"$GH_CONFIG_DIR\"; [ ! -O \"$d\" ] && [ ! -w \"$d\" ] && [ -O \"$d/config.yml\" ] && [ -r \"$d/config.yml\" ] && [ -O \"$d/hosts.yml\" ] && [ -O \"$d/gh.sock\" ] && [ -w \"$d/gh.sock\" ] && ! ls \"$d\" >/dev/null 2>&1 && echo \"$d\""
+                "d=\"$GH_CONFIG_DIR\"; [ ! -O \"$d\" ] && [ ! -w \"$d\" ] && [ -O \"$d/config.yml\" ] && [ -r \"$d/config.yml\" ] && [ -O \"$d/hosts.yml\" ] && [ -O \"$d/gh.sock\" ] && [ -w \"$d/gh.sock\" ] && [ \"$(stat -c %a \"$d/gh.sock\")\" = 600 ] && ! ls \"$d\" >/dev/null 2>&1 && echo \"$d\""
                     .to_string(),
             ],
             shell: true,

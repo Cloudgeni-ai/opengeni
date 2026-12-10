@@ -90,12 +90,13 @@ const MAX_ACCEPT_BACKOFF: Duration = Duration::from_secs(1);
 #[cfg(unix)]
 const ACCEPT_POLL: Duration = Duration::from_millis(250);
 #[cfg(windows)]
-const ACCEPT_POLL: Duration = Duration::from_millis(20);
+const ACCEPT_POLL: Duration = Duration::from_millis(100);
 /// The gateway's answer when it can't open the pass (in practice: it
 /// expired), from `apps/api/src/routes/personal-github-gateway.ts`.
 const GATEWAY_PASS_REFUSAL: &[u8] = b"GitHub access for this command is unavailable.";
-/// The most of a gateway 401 body read to recognise that answer.
-const MAX_REFUSAL_BYTES: u64 = 4 * 1024;
+/// The largest gateway 401 body passed on; a larger one is never cut short
+/// silently but answered as unreachable. Real ones are a few hundred bytes.
+const MAX_UNAUTHORIZED_BYTES: u64 = 1024 * 1024;
 
 /// The socket's file name inside the proxy directory; short, because a Unix
 /// socket path is limited to about a hundred bytes.
@@ -500,6 +501,12 @@ fn start(
     };
     let listener = UnixListener::bind(&socket)?;
     listener.set_nonblocking(true)?;
+    // Only the command's account may connect, whatever the agent's umask.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0o600))?;
+    }
     let config = directory.join("config.yml");
     write_private_file(&config, config_yaml(&socket).as_bytes())?;
     let hosts = directory.join("hosts.yml");
@@ -900,7 +907,12 @@ fn answer_unauthorized(
 ) -> io::Result<()> {
     let headers = response.headers().clone();
     let mut body = Vec::new();
-    response.take(MAX_REFUSAL_BYTES).read_to_end(&mut body)?;
+    response
+        .take(MAX_UNAUTHORIZED_BYTES + 1)
+        .read_to_end(&mut body)?;
+    if body.len() as u64 > MAX_UNAUTHORIZED_BYTES {
+        return respond_error(writer, 502, UNREACHABLE_MESSAGE);
+    }
     if body
         .windows(GATEWAY_PASS_REFUSAL.len())
         .any(|window| window == GATEWAY_PASS_REFUSAL)
@@ -1420,6 +1432,11 @@ mod tests {
             .permissions()
             .mode();
         assert_eq!(mode & 0o777, 0o700);
+        let socket_mode = std::fs::metadata(&socket)
+            .expect("socket")
+            .permissions()
+            .mode();
+        assert_eq!(socket_mode & 0o777, 0o600);
         let config = std::fs::read_to_string(directory.join("config.yml")).expect("config");
         assert_eq!(
             config,

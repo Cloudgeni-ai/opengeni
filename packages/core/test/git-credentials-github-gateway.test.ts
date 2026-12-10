@@ -269,10 +269,10 @@ describe("run_on's Your GitHub for one exact attempt", () => {
     });
   });
 
-  test("an attempt that is no longer live is refused, never run as the machine", async () => {
+  test("an attempt that is no longer live is refused in a chat with Your GitHub, never run as the machine", async () => {
     const session = "33333333-3333-4333-8333-3333333333f7";
     turns.set(session, null);
-    await expect(
+    const prepare = () =>
       personalGitExecEnvironmentForAttempt({
         db: {} as never,
         settings: testSettings({ publicBaseUrl: ORIGIN }),
@@ -283,8 +283,12 @@ describe("run_on's Your GitHub for one exact attempt", () => {
         personalGitHubCredentials: async () => {
           throw new Error("must not mint");
         },
-      }),
-    ).rejects.toThrow("no longer live");
+      });
+    resources.set(session, [repository("https://github.com/octocat/private", BINDING)]);
+    await expect(prepare()).rejects.toThrow("no longer live");
+    // A chat without Your GitHub is not this environment's to refuse.
+    resources.set(session, []);
+    expect(await prepare()).toBeUndefined();
   });
 
   test("an attempt without Your GitHub repositories runs as before", async () => {
