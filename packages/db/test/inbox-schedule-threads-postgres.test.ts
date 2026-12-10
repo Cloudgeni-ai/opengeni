@@ -280,7 +280,7 @@ describe("1954-1957 a schedule's notes collapse to one current note", () => {
       .split("AS $_$")[1]!
       .split("$_$;")[0]!;
     expect(body.startsWith(OWNER_TRIGGER_GUARD_PREFIX)).toBe(true);
-    expect(body.slice(OWNER_TRIGGER_GUARD_PREFIX.length)).toStartWith("DECLARE\n");
+    expect(body.slice(OWNER_TRIGGER_GUARD_PREFIX.length)).toStartWith("\nDECLARE\n");
     expect(body).toEndWith("END;\nEND\n");
   });
 
