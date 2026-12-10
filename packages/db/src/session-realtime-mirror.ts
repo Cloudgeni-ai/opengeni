@@ -192,15 +192,42 @@ export function renderRealtimeHumanInputContext(input: {
 }
 
 /**
+ * Who placed an agent call, as the voice may say it. A phone opener names the
+ * caller; without a name of its own the voice fills that slot with its model's
+ * trained identity, so it gets the names the person knows the agent by.
+ */
+export type RealtimeAgentCaller = {
+  /** The name of the agent the chat runs, when it runs one. */
+  agentName?: string | null | undefined;
+  /** The chat's title: the caller the person's phone showed. */
+  chatTitle?: string | null | undefined;
+  /** Calling a teammate: the person the agent works for. */
+  onBehalfOf?: string | null | undefined;
+};
+
+/**
  * The opening of a call the agent placed (call_user) and the person answered:
  * the voice side speaks first and says why it called.
  */
-export function renderRealtimeAgentCallContext(input: { reason: string }): string {
+export function renderRealtimeAgentCallContext(input: {
+  reason: string;
+  caller?: RealtimeAgentCaller | undefined;
+}): string {
+  const fields: Array<[string, string | null | undefined]> = [
+    ["agent_name", input.caller?.agentName],
+    ["chat_title", input.caller?.chatTitle],
+    ["on_behalf_of", input.caller?.onBehalfOf],
+  ];
+  const caller = fields.flatMap(([tag, value]) => {
+    const text = value?.trim();
+    return text ? [`    <${tag}>${escapeXmlText(text)}</${tag}>`] : [];
+  });
   return [
     "<agent_call>",
     "  <status>answered</status>",
+    ...(caller.length ? ["  <caller>", ...caller, "  </caller>"] : []),
     `  <reason>${escapeXmlText(input.reason)}</reason>`,
-    "  <instruction>You phoned the person about this and they just picked up. Speak first, right away: greet them briefly, say in one sentence why you called, then talk it through. If they already said hello, answer them that way instead. What they ask for goes to the agent in this chat as usual.</instruction>",
+    "  <instruction>You called the person about this reason and they just answered. Speak first, right away: greet them briefly, say in one sentence why you called, then talk it through. If they already said hello, answer them that way instead. When you say who is calling, you are their agent: give the name in agent_name, or else say you are their agent from the chat in chat_title, or simply their agent; with on_behalf_of, you are that person's agent. Never introduce yourself by the name of a model, its maker or a product, such as ChatGPT. What they ask for goes to the agent in this chat as usual.</instruction>",
     "</agent_call>",
   ].join("\n");
 }
