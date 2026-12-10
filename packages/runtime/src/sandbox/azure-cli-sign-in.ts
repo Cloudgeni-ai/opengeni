@@ -19,7 +19,9 @@
  * sign-in happens in a separate directory and becomes the CLI's only once it
  * holds the workspace's subscription, so a refused or partial sign-in never
  * does; a sign-in for another identity or subscription is removed first. The
- * whole optional sign-in, lock wait included, gives up after 45 seconds.
+ * whole optional sign-in, lock wait included, gives up after 45 seconds; if
+ * another command still holds the sign-in lock by then, the command does not
+ * run (it could otherwise run as an identity that is being replaced).
  */
 
 function shellQuote(value: string): string {
@@ -159,22 +161,25 @@ export function azureCliSignInWrapper(root: string): string {
     "  opengeni_az_forget",
     "}",
     "",
-    // Returns 1 only when the CLI may still hold another identity's or
-    // subscription's sign-in: the command must not run then.
+    // Returns 1 when the CLI may still hold another identity's or
+    // subscription's sign-in, 2 when the sign-in lock stayed busy: the
+    // command must not run then.
     "opengeni_az_sign_in() {",
     '  [ ! -e "$opengeni_az_config/.opengeni-manual-sign-in" ] || return 0',
-    "  opengeni_az_deadline=$(($(date +%s) + 45))",
+    // OPENGENI_AZURE_CLI_SIGN_IN_SECONDS shortens it (tests); 45 by default.
+    '  opengeni_az_seconds="${OPENGENI_AZURE_CLI_SIGN_IN_SECONDS:-45}"',
+    '  case "$opengeni_az_seconds" in ""|*[!0-9]*) opengeni_az_seconds=45 ;; esac',
+    "  opengeni_az_deadline=$(($(date +%s) + opengeni_az_seconds))",
     '  opengeni_az_identity="$AZURE_TENANT_ID $AZURE_CLIENT_ID ${AZURE_SUBSCRIPTION_ID:-}"',
     '  opengeni_az_stamp="$(cksum < "$AZURE_FEDERATED_TOKEN_FILE") $opengeni_az_identity"',
     "  opengeni_az_other || return 1",
     "  ! opengeni_az_current || return 0",
     "  ! opengeni_az_failed || return 0",
+    // Without the lock, a sign-in still running could publish another
+    // identity after any check made here: the command does not run.
     "  if ! opengeni_az_lock; then",
-    // A sign-in still running when this gave up may have published another
-    // identity meanwhile: remove it, or refuse to run as it.
-    "    opengeni_az_other || return 1",
-    "    printf '%s\\n' 'Opengeni did not sign the Azure CLI in: another az command is still signing in.' >&2",
-    "    return 0",
+    "    printf '%s\\n' 'az: Opengeni is still signing the Azure CLI in. Run it again.' >&2",
+    "    return 2",
     "  fi",
     // Another command may have signed in (perhaps as the previous identity),
     // or someone signed in by hand, while this one waited.
@@ -259,9 +264,16 @@ export function azureCliSignInWrapper(root: string): string {
     "      ;;",
     "    *)",
     // In a subshell, so the lock is released before the real command runs.
-    '      if [ -z "$opengeni_az_help" ] && ! (umask 077 && opengeni_az_sign_in); then',
-    "        printf '%s\\n' 'az: Opengeni could not remove the Azure CLI sign-in for the previous workspace identity, so this command did not run.' >&2",
-    "        exit 1",
+    '      if [ -z "$opengeni_az_help" ]; then',
+    "        (umask 077 && opengeni_az_sign_in)",
+    "        case $? in",
+    "          0) ;;",
+    "          2) exit 1 ;;",
+    "          *)",
+    "            printf '%s\\n' 'az: Opengeni could not remove the Azure CLI sign-in for the previous workspace identity, so this command did not run.' >&2",
+    "            exit 1",
+    "            ;;",
+    "        esac",
     "      fi",
     "      ;;",
     "  esac",

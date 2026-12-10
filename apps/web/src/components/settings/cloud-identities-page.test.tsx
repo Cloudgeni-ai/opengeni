@@ -337,6 +337,29 @@ describe("Settings > Cloud identities", () => {
     expect(view.textContent).toContain("Paused");
   });
 
+  test("a form opened before someone removed the identity never brings it back", async () => {
+    const view = await render(
+      <CloudIdentitiesSettings
+        client={client as never}
+        workspaceId={workspaceId}
+        cloud="azure"
+        onOpen={() => undefined}
+      />,
+    );
+    // Another admin removes the Azure identity while this form is open.
+    current = identities({ azure: null });
+    const inputs = Array.from(view.querySelectorAll("input"));
+    await type(inputs[2]!, "44444444-4444-4444-8444-444444444444");
+    await act(async () => submitButton(view).click());
+    await flush();
+    await flush();
+    // The save named the version shown; the server refused, nothing was created.
+    const put = calls.find((call) => call.method === "PUT");
+    expect(put?.body).toMatchObject({ expectedUpdatedAt: timestamp });
+    expect(current.azure).toBeNull();
+    expect(calls.some((call) => call.method === "POST")).toBe(false);
+  });
+
   test("a refused verify shows what the cloud said", async () => {
     verify = {
       ok: false,

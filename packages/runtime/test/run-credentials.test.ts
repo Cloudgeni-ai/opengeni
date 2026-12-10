@@ -805,6 +805,26 @@ linuxDescribe("run credential sandbox lifecycle — real local box", () => {
     await session.exec({ cmd: `rm -rf ${fakeDirectory}` });
   });
 
+  test("an az command does not run while another still holds the sign-in lock", async () => {
+    const session = await makeBox();
+    const sessionId = crypto.randomUUID();
+    const root = runCredentialRoot(sessionId);
+    const { fakeDirectory, azure, wrapped, calls } = await installFakeAz(session, sessionId);
+    const options = { sessionId, attemptId: crypto.randomUUID(), executionGeneration: 1 };
+    await materializeRunCredentials(session as never, azure("token-one"), options);
+    // A sign-in in flight (as another identity) holds the lock past the deadline.
+    await session.exec({
+      cmd: `mkdir -p ${root}/azure-cli && (flock ${root}/azure-cli/.opengeni-sign-in.lock sleep 6 >/dev/null 2>&1 &) && sleep 0.3`,
+    });
+    const blocked = await wrapped.exec({
+      cmd: `OPENGENI_AZURE_CLI_SIGN_IN_SECONDS=2; export OPENGENI_AZURE_CLI_SIGN_IN_SECONDS; PATH="\${PATH%%:*}:${fakeDirectory}:$PATH"; timeout 20 az group list`,
+    });
+    expect(blocked.exitCode).toBe(1);
+    expect(blocked.stderr).toContain("still signing the Azure CLI in");
+    expect(await calls()).not.toContain("group list");
+    await session.exec({ cmd: `sleep 5; rm -rf ${fakeDirectory}` });
+  });
+
   test("credentials without the Azure identity remove the Azure CLI's sign-in", async () => {
     const session = await makeBox();
     const sessionId = crypto.randomUUID();

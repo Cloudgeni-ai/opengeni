@@ -162,19 +162,22 @@ function cloudApi(client: CloudIdentitiesClient, workspaceId: string) {
     /**
      * Saves the form's fields. Whether the identity is paused, and an AWS
      * role's credential lifetime, are left out, so the server keeps what it
-     * has. `resume` turns a paused identity on, keeping how an AWS role signs in.
+     * has. `shown` is the saved version the form edits: the server refuses
+     * (409) if it changed or was removed since, so a stale form never undoes
+     * another admin's change or brings back a removed identity. `resume`
+     * turns a paused identity on, keeping how an AWS role signs in.
      */
     save: (
       cloud: WorkspaceCloud,
       values: Record<string, string>,
-      resume?: {
-        federation: "external_id" | "web_identity" | undefined;
-        /** The version shown: the server refuses if it has changed since. */
-        updatedAt: string;
-      },
+      shown: { updatedAt: string } | null,
+      resume?: { federation: "external_id" | "web_identity" | undefined },
     ) => {
       const optional = (key: string) => values[key]?.trim() || null;
-      const enabled = resume ? { enabled: true, expectedUpdatedAt: resume.updatedAt } : {};
+      const enabled = {
+        ...(resume ? { enabled: true } : {}),
+        ...(shown ? { expectedUpdatedAt: shown.updatedAt } : {}),
+      };
       if (cloud === "aws") {
         return putWorkspaceCloudIdentity(client, workspaceId, "aws", {
           roleArn: values.roleArn ?? "",
@@ -395,10 +398,18 @@ function CloudIdentityForm({
     setResult(null);
     if (changed) {
       try {
-        const next = await api.save(cloud, values);
+        const next = await api.save(cloud, values, saved);
         onSaved(next);
         setValues(savedValues(next, cloud));
       } catch (error) {
+        if (apiErrorFacts(error).status === 409) {
+          // Show what is saved now; the edits stay in the form to save again.
+          await reloadSaved();
+          throw new Error(
+            `The ${spec.name} identity changed or was removed meanwhile. Check it, then save again.`,
+            { cause: error },
+          );
+        }
         throw new Error(userErrorText(error, "Couldn't save it. Try again."), {
           cause: error,
         });
@@ -416,27 +427,29 @@ function CloudIdentityForm({
     return false;
   };
 
+  /** Shows what is saved now, after a write found another version. */
+  const reloadSaved = async () => {
+    try {
+      onSaved(await api.read());
+    } catch {
+      // The message the caller shows still says what to do.
+    }
+  };
+
   const resume = async () => {
     if (!saved) return;
     try {
       // Resume turns on the identity shown, as saved: the server refuses if
       // another admin changed or removed it since, and nothing else changes,
       // including how an AWS role signs in.
-      onSaved(
-        await api.save(cloud, initial, {
-          federation: identities.aws?.federation,
-          updatedAt: saved.updatedAt,
-        }),
-      );
+      onSaved(await api.save(cloud, initial, saved, { federation: identities.aws?.federation }));
       toast(`${spec.name} identity resumed`);
     } catch (error) {
       if (apiErrorFacts(error).status === 409) {
-        try {
-          const current = await api.read();
+        const current = await api.read().catch(() => null);
+        if (current) {
           onSaved(current);
           setValues(savedValues(current, cloud));
-        } catch {
-          // The message below still says what to do.
         }
         toast.error(`The ${spec.name} identity changed meanwhile. Check it, then resume.`);
         return;

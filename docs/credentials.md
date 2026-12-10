@@ -224,7 +224,7 @@ metadata service), on every managed-sandbox turn in the workspace:
   leaves the CLI signed out, never on another subscription. The sign-in is
   made in a separate directory and replaces the CLI's only once it holds the
   subscription, a previous identity's or subscription's sign-in is removed
-  first, and the whole sign-in gives up after 45 seconds. Azure DevOps
+  first, and the whole sign-in gives up after 45 seconds (a command that finds another still signing in by then does not run). Azure DevOps
   (`az repos`, `az pipelines` and the like) and local commands (`az
   extension`, `az bicep`, `az config`) skip the sign-in. Its sign-in state is
   in `AZURE_CONFIG_DIR`, under the chat's run-credential directory in `/tmp`,
