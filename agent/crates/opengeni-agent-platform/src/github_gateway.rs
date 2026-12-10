@@ -1231,29 +1231,84 @@ mod tests {
         resolve_upstream(&request, &env, true)
     }
 
-    /// Windows' AF_UNIX now and then loses a connection's data while other
-    /// threads start processes, as `cargo test` does (reproduced with bare
-    /// `uds_windows` sockets, without the proxy): a request whose answer never
-    /// came is sent once more there.
-    const ATTEMPTS: usize = if cfg!(windows) { 2 } else { 1 };
-
     /// Sends one raw request over the proxy socket; returns the whole response.
     fn send(guard: &GitHubGatewayGuard, request: &[u8]) -> String {
-        for attempt in 1..=ATTEMPTS {
-            let mut stream = UnixStream::connect(&guard.socket).expect("connect proxy");
-            // A stuck proxy fails the test instead of hanging it.
-            stream
-                .set_read_timeout(Some(Duration::from_secs(20)))
-                .expect("timeout");
-            stream.write_all(request).expect("write request");
-            let mut response = Vec::new();
-            match stream.read_to_end(&mut response) {
-                Err(_) if attempt < ATTEMPTS && response.is_empty() => continue,
-                read => read.expect("read response"),
-            };
-            return String::from_utf8_lossy(&response).into_owned();
+        let mut stream = UnixStream::connect(&guard.socket).expect("connect proxy");
+        // A stuck proxy fails the test instead of hanging it.
+        stream
+            .set_read_timeout(Some(Duration::from_secs(30)))
+            .expect("timeout");
+        stream.write_all(request).expect("write request");
+        String::from_utf8_lossy(&read_answer(&stream).expect("read response")).into_owned()
+    }
+
+    /// Reads one answer (after any `100 Continue`) as gh does, by its framing
+    /// (length, chunks, or the connection's end when it has neither); returns
+    /// it as sent, or as far as it came. On Windows a socket's end can reach
+    /// the peer late while a process started meanwhile (other tests start
+    /// many) holds an inherited handle to it, so only an answer without
+    /// framing waits for it.
+    fn read_answer(stream: &UnixStream) -> io::Result<Vec<u8>> {
+        let mut reader = BufReader::new(stream);
+        let mut raw = Vec::new();
+        let head = loop {
+            let head_start = raw.len();
+            loop {
+                let start = raw.len();
+                if reader.read_until(b'\n', &mut raw)? == 0 {
+                    return Ok(raw);
+                }
+                if &raw[start..] == b"\r\n" {
+                    break;
+                }
+            }
+            let head = String::from_utf8_lossy(&raw[head_start..]).to_ascii_lowercase();
+            if !head.starts_with("http/1.1 100 ") {
+                break head;
+            }
+        };
+        let header = |name: &str| {
+            head.lines()
+                .find_map(|line| line.strip_prefix(&format!("{name}:")))
+                .map(|value| value.trim().to_string())
+        };
+        let status = head.split(' ').nth(1).unwrap_or("");
+        if status == "204" || status == "304" {
+            return Ok(raw);
         }
-        unreachable!("the last attempt returns or fails")
+        if let Some(length) = header("content-length") {
+            let length: u64 = length.parse().map_err(|_| io::ErrorKind::InvalidData)?;
+            reader.take(length).read_to_end(&mut raw)?;
+        } else if header("transfer-encoding").is_some_and(|value| value.contains("chunked")) {
+            // Kept as sent; an answer that ends before its last chunk is
+            // returned as far as it came.
+            loop {
+                let start = raw.len();
+                if reader.read_until(b'\n', &mut raw)? == 0 {
+                    break;
+                }
+                let size = String::from_utf8_lossy(&raw[start..]);
+                let size = usize::from_str_radix(size.trim().split(';').next().unwrap_or(""), 16)
+                    .map_err(|_| io::ErrorKind::InvalidData)?;
+                if size == 0 {
+                    let start = raw.len();
+                    while reader.read_until(b'\n', &mut raw)? > 0 && raw.len() - start > 2 {}
+                    break;
+                }
+                let mut chunk = Vec::new();
+                let read = reader
+                    .by_ref()
+                    .take(size as u64 + 2)
+                    .read_to_end(&mut chunk)?;
+                raw.extend_from_slice(&chunk);
+                if read < size + 2 {
+                    break;
+                }
+            }
+        } else {
+            reader.read_to_end(&mut raw)?;
+        }
+        Ok(raw)
     }
 
     fn started(upstream: Upstream) -> GitHubGatewayGuard {
@@ -1547,12 +1602,7 @@ mod tests {
             );
             count += 1;
         }
-        // A request sent again (see `ATTEMPTS`) reaches the upstream twice.
-        if ATTEMPTS == 1 {
-            assert_eq!(count, 20);
-        } else {
-            assert!(count >= 20, "{count}");
-        }
+        assert_eq!(count, 20);
         drop(guards);
         assert!(directories.iter().all(|directory| !directory.exists()));
     }
@@ -1665,21 +1715,16 @@ mod tests {
         let held: Vec<UnixStream> = (0..MAX_CONNECTIONS)
             .map(|_| UnixStream::connect(&guard.socket).expect("connect"))
             .collect();
-        let deadline = std::time::Instant::now() + Duration::from_secs(30);
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
         let response = loop {
             let mut stream = UnixStream::connect(&guard.socket).expect("connect");
             stream
-                .set_read_timeout(Some(Duration::from_secs(20)))
+                .set_read_timeout(Some(Duration::from_secs(30)))
                 .expect("timeout");
             // The answer may come before the request is written.
             let _ = stream.write_all(GET_USER);
-            let mut response = Vec::new();
             // The whole answer arrives although the request is never read.
-            let read = stream.read_to_end(&mut response);
-            if read.is_err() && ATTEMPTS > 1 && std::time::Instant::now() < deadline {
-                continue;
-            }
-            read.expect("the whole answer");
+            let response = read_answer(&stream).expect("the whole answer");
             let response = String::from_utf8_lossy(&response).into_owned();
             if response.starts_with("HTTP/1.1 503 ") || std::time::Instant::now() > deadline {
                 break response;
@@ -1690,13 +1735,16 @@ mod tests {
         assert!(response.contains(BUSY_MESSAGE));
 
         drop(guard);
-        for mut stream in held {
-            stream
-                .set_read_timeout(Some(Duration::from_secs(5)))
-                .expect("timeout");
-            let mut rest = Vec::new();
-            // Ended by the teardown, not by the 300-second read timeout.
-            stream.read_to_end(&mut rest).expect("closed by teardown");
+        // Ended by the teardown, not by the 300-second read timeout. (On
+        // Windows that end can reach the peer late; see `read_answer`.)
+        if cfg!(unix) {
+            for mut stream in held {
+                stream
+                    .set_read_timeout(Some(Duration::from_secs(5)))
+                    .expect("timeout");
+                let mut rest = Vec::new();
+                stream.read_to_end(&mut rest).expect("closed by teardown");
+            }
         }
     }
 
