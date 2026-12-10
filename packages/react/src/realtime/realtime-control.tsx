@@ -832,7 +832,7 @@ export function RealtimeVoiceControl(props: {
                 : voiceButtonTone(status.phase),
               props.primary === "when-empty" &&
                 status.phase === "idle" &&
-                "in-data-[og-composer-empty]:border in-data-[og-composer-empty]:border-og-primary-border in-data-[og-composer-empty]:bg-og-primary in-data-[og-composer-empty]:text-og-primary-fg in-data-[og-composer-empty]:hover:bg-og-primary-hover",
+                "group-data-[og-composer-empty]/og-composer:border group-data-[og-composer-empty]/og-composer:border-og-primary-border group-data-[og-composer-empty]/og-composer:bg-og-primary group-data-[og-composer-empty]/og-composer:text-og-primary-fg group-data-[og-composer-empty]/og-composer:hover:bg-og-primary-hover",
             )}
           >
             <RealtimeActionGlyph

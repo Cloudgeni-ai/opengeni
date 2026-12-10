@@ -206,7 +206,9 @@ To let users change the voice language (when supported) and manage calls
 without showing model or provider names, pass
 `realtimeVoiceProps={{ modelMenu: "settings-only" }}`. This also keeps names
 out of the voice button's accessibility text, error messages, and menu
-diagnostics. `modelMenu: "none"` removes the menu entirely. To name the action
+diagnostics. `modelMenu: "none"` removes the menu entirely.
+`modelMenu: "context"` drops the caret beside the voice button and opens the
+same settings on right-click or long-press, upward from the button. To name the action
 after your assistant, set its text through `messages`: on the web,
 `"realtime.realtimeControl.startVoice": "Talk to Ava"`, with
 `"realtime.realtimeControl.tryVoiceAgain"` and

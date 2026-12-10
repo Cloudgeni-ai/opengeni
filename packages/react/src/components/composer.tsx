@@ -1186,8 +1186,8 @@ export const Surface = forwardRef<HTMLDivElement, ComposerSurfaceProps>(function
       onDragLeave={controller.attachments ? controller.handleDragLeave : undefined}
       onDrop={controller.attachments ? controller.handleDrop : undefined}
       className={cn(
-        // Round like a pill, yet roomy enough for five lines of text.
-        "relative rounded-og-composer border border-og-border/90 bg-og-surface-1 shadow-og-sm",
+        // Round like a pill, yet roomy enough for nine lines of text.
+        "group/og-composer relative rounded-og-composer border border-og-border/90 bg-og-surface-1 shadow-og-sm",
         "transition-[border-color,box-shadow] duration-200 ease-og-out",
         "focus-within:border-og-accent/50 focus-within:shadow-og-glow",
         controller.dragging && "border-dashed border-og-accent",
