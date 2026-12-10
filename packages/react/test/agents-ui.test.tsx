@@ -1466,6 +1466,55 @@ test("Make this an agent starts from the chat's name and links the new agent to 
   expect(path).toMatch(new RegExp(`/workspaces/${WORKSPACE_ID}/agents/[0-9a-f-]{36}$`));
 });
 
+test("Make this an agent keeps a repository the chat opened through Your GitHub, with the App's installation", async () => {
+  const sessionId = "dddddddd-dddd-4ddd-8ddd-000000000011";
+  const client = fakeAgentsClient([], {
+    session: {
+      title: "Release check",
+      resources: [
+        {
+          kind: "repository",
+          uri: "https://github.com/acme/api.git",
+          ref: "main",
+          provider: "github",
+          connectionType: "github_personal",
+          repositoryId: "1",
+        },
+      ],
+    },
+  });
+  const container = await render(
+    <AgentsTestHost
+      context={appContext(client, {
+        githubCatalogReady: true,
+        githubRepos: [
+          {
+            id: 1,
+            installationId: 9,
+            fullName: "acme/api",
+            cloneUrl: "https://github.com/acme/api.git",
+            defaultBranch: "main",
+          },
+        ],
+      })}
+    >
+      <NewAgentPage workspaceId={WORKSPACE_ID} sourceSessionId={sessionId} />
+    </AgentsTestHost>,
+  );
+  await flush();
+  expect(container.querySelector("[data-agent-repository-chip='acme/api']")).not.toBeNull();
+  expect(container.textContent).not.toContain("left out");
+  await act(async () => button(container, "Create agent").click());
+  await flush();
+  const created = client.calls.find((call) => call[0] === "createAgent")?.[2] as Record<
+    string,
+    unknown
+  >;
+  expect(created).toMatchObject({
+    repositories: [{ githubRepositoryId: 1, githubInstallationId: 9, fullName: "acme/api" }],
+  });
+});
+
 test("a new agent with no repositories doesn't send them, so an older server still creates it", async () => {
   const client = fakeAgentsClient([]);
   const container = await render(

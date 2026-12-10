@@ -34,8 +34,22 @@ mock.module("../src/domain/event-triggers/automation-events", () => ({
   ...actualEvents,
   scheduledTaskFinishedOnce: async () => true,
 }));
-const { createValidatedScheduledTask, resumeScheduledTaskAsAdmin } =
-  await import("../src/domain/scheduled-tasks");
+// The chat an automation posts into, by id: one with a repository, one without.
+const actualDb = await import("@opengeni/db");
+mock.module("@opengeni/db", () => ({
+  ...actualDb,
+  getSession: async (_db: unknown, _workspaceId: string, sessionId: string) =>
+    sessionId === "chat-with-repository"
+      ? { resources: [{ kind: "repository", uri: "https://github.com/acme/api.git" }] }
+      : sessionId === "chat-without"
+        ? { resources: [] }
+        : null,
+}));
+const {
+  automationRepositorySourceChanges,
+  createValidatedScheduledTask,
+  resumeScheduledTaskAsAdmin,
+} = await import("../src/domain/scheduled-tasks");
 const { agentTriggerTurnsOn } = actual;
 
 const grant: AccessGrant = {
@@ -187,6 +201,78 @@ test("the check knows whether the trigger's runs have a repository without the a
     ).rejects.toMatchObject({ status: 409 });
   }
   expect(askedOwnRepository).toEqual([false, true, true, false, false, false]);
+});
+
+test("an automation posting into an existing chat: that chat's repository counts", async () => {
+  askedOwnRepository.length = 0;
+  const inChat = (targetSessionId: string) =>
+    ({
+      id: "33333333-3333-4333-8333-333333333336",
+      workspaceId: grant.workspaceId,
+      status: "paused",
+      ownerSubjectId: "user:owner",
+      runMode: "existing_session",
+      targetSessionId,
+      schedule: { type: "interval", everySeconds: 3600 },
+      agentConfig: { agentId, resources: [] },
+      events: null,
+    }) as never;
+  for (const chat of ["chat-with-repository", "chat-without", "chat-gone"]) {
+    await expect(
+      resumeScheduledTaskAsAdmin({} as never, grant, inChat(chat), testSettings()),
+    ).rejects.toMatchObject({ status: 409 });
+  }
+  expect(askedOwnRepository).toEqual([true, false, false]);
+});
+
+test("an edit of an active automation is checked again when it changes where its repository comes from", () => {
+  const existing = {
+    runMode: "new_session_per_run",
+    schedule: { type: "manual" },
+    agentConfig: { resources: [] },
+    targetSessionId: null,
+  } as never;
+  const same = {
+    runMode: "new_session_per_run" as const,
+    eventsProvided: false,
+    targetSessionId: null,
+  };
+  // A rename or a new prompt doesn't.
+  expect(automationRepositorySourceChanges(existing, same)).toBe(false);
+  expect(
+    automationRepositorySourceChanges(existing, {
+      ...same,
+      schedule: { type: "manual" } as never,
+      agentConfig: { resources: [], prompt: "New" } as never,
+    }),
+  ).toBe(false);
+  // Adding a webhook trigger, a schedule, another run mode, or dropping its repository does.
+  expect(automationRepositorySourceChanges(existing, { ...same, eventsProvided: true })).toBe(true);
+  expect(
+    automationRepositorySourceChanges(existing, {
+      ...same,
+      schedule: { type: "interval", everySeconds: 3600 } as never,
+    }),
+  ).toBe(true);
+  expect(
+    automationRepositorySourceChanges(existing, { ...same, runMode: "reusable_session" }),
+  ).toBe(true);
+  expect(
+    automationRepositorySourceChanges(
+      {
+        ...(existing as object),
+        agentConfig: { resources: [{ kind: "repository", uri: "https://github.com/a/b.git" }] },
+      } as never,
+      { ...same, agentConfig: { resources: [] } as never },
+    ),
+  ).toBe(true);
+  // Another chat to post into does.
+  expect(
+    automationRepositorySourceChanges(
+      { ...(existing as object), runMode: "existing_session", targetSessionId: "a" } as never,
+      { ...same, runMode: "existing_session", targetSessionId: "b" },
+    ),
+  ).toBe(true);
 });
 
 test("a template that needs a repository: one of the agent's, or the trigger's own", () => {

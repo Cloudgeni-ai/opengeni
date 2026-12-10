@@ -1046,9 +1046,13 @@ ready-made agent's required connections aren't on, is a 409 with
 without a template is never blocked. A template whose `setup.repository` is
 `required` also needs a repository: one of the agent's own, or the trigger's
 (an automation saved with its own repository before agents had
-repositories, or one that starts only on GitHub events with a new chat per
-run, which opens the repository each event is about). Without one it is the same 409, with an empty
-`details.missing` and "It needs a repository to work on." On the agent page
+repositories, one that posts into an existing chat that has a repository, or
+one that starts only on GitHub events with a new chat per run, which opens the
+repository each event is about). Without one it is the same 409, with an empty
+`details.missing` and "It needs a repository to work on." Editing an active
+automation in a way that changes where its repository comes from (its run
+mode, schedule, event triggers, own repositories or chat) is checked for a
+repository again, though not for its connections. On the agent page
 the switch of such a paused automation stays off and its row says "needs a
 repository". A check that can't run doesn't block
 either; it is logged and counted (`opengeni_agent_setup_readiness_unchecked_total`).

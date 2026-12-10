@@ -544,9 +544,15 @@ export async function requireAgentTriggerReady(
     forOwner?: boolean;
     /**
      * Whether the trigger's runs have a repository without the agent's (its
-     * own, or the one each GitHub event is about). Asked only when it matters.
+     * own, its existing chat's, or the one each GitHub event is about). Asked
+     * only when it matters.
      */
     ownRepository?: () => Promise<boolean>;
+    /**
+     * Check only that its runs have a repository, not its connections: an
+     * edit of an active trigger that changes where its repository comes from.
+     */
+    repositoryOnly?: boolean;
   } = {},
 ): Promise<void> {
   if (!agentId) return;
@@ -563,7 +569,11 @@ export async function requireAgentTriggerReady(
     repositoryMissing =
       agentTriggerLacksRepository(setup, agent?.repositories ?? [], { ownRepository: false }) &&
       !(options.ownRepository ? await options.ownRepository() : false);
-    if (setup && setup.connections.some((connection) => connection.required)) {
+    if (
+      !options.repositoryOnly &&
+      setup &&
+      setup.connections.some((connection) => connection.required)
+    ) {
       githubEvents =
         setup.connections.some(isGitHub) && options.githubEvents
           ? await options.githubEvents()

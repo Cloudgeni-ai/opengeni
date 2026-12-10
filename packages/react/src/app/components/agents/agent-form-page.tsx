@@ -10,6 +10,7 @@ import {
   AGENT_INSTRUCTIONS_SOFT_LIMIT,
   AGENT_NAME_MAX_LENGTH,
   AGENT_REPOSITORIES_MAX,
+  githubRepositoryIdOf,
   NEW_AGENT_DEFAULT_INSTRUCTIONS,
   NEW_AGENT_DEFAULT_TOOL_PERMISSIONS,
   slackAgentOpenDisclosure,
@@ -141,39 +142,47 @@ export function agentChanges(agent: Agent, values: AgentFormValues): UpdateAgent
 
 /**
  * A chat's GitHub repositories, as a new agent made from it keeps them: all
- * of them here; the form keeps those the workspace's GitHub still shares, up
- * to the limit (`sharedAgentRepositories`).
+ * of them here, whichever connection opened them (the workspace's GitHub App
+ * or Your GitHub), by GitHub id; the form keeps those the workspace's GitHub
+ * App still shares, up to the limit, with the App's installation
+ * (`sharedAgentRepositories`).
  */
 export function agentRepositoriesOfResources(resources: readonly ResourceRef[]): AgentRepository[] {
   const out: AgentRepository[] = [];
   for (const resource of resources) {
-    if (
-      resource.kind !== "repository" ||
-      resource.githubRepositoryId === undefined ||
-      resource.githubInstallationId === undefined ||
-      out.some((repo) => repo.githubRepositoryId === resource.githubRepositoryId)
-    ) {
-      continue;
-    }
+    if (resource.kind !== "repository") continue;
+    const id = githubRepositoryIdOf(resource);
+    if (id === null || out.some((repo) => repo.githubRepositoryId === id)) continue;
     out.push({
       fullName: repositoryNameOf(resource),
-      githubRepositoryId: resource.githubRepositoryId,
-      githubInstallationId: resource.githubInstallationId,
+      githubRepositoryId: id,
+      // Your GitHub's has none of the App's; the catalog supplies it.
+      githubInstallationId: resource.githubInstallationId ?? 0,
       defaultBranch: resource.ref,
     });
   }
   return out;
 }
 
-/** The repositories the workspace's GitHub still shares, up to the limit. */
+/**
+ * The repositories the workspace's GitHub App still shares, by GitHub id, with
+ * the installation that shares them now, up to the limit.
+ */
 export function sharedAgentRepositories(
   repositories: readonly AgentRepository[],
   catalog: readonly { id: number; installationId: number }[],
 ): AgentRepository[] {
-  const shared = new Set(catalog.map((repo) => `${repo.installationId}:${repo.id}`));
-  return repositories
-    .filter((repo) => shared.has(`${repo.githubInstallationId}:${repo.githubRepositoryId}`))
-    .slice(0, AGENT_REPOSITORIES_MAX);
+  const out: AgentRepository[] = [];
+  for (const repo of repositories) {
+    const shared =
+      catalog.find(
+        (entry) =>
+          entry.id === repo.githubRepositoryId &&
+          entry.installationId === repo.githubInstallationId,
+      ) ?? catalog.find((entry) => entry.id === repo.githubRepositoryId);
+    if (shared) out.push({ ...repo, githubInstallationId: shared.installationId });
+  }
+  return out.slice(0, AGENT_REPOSITORIES_MAX);
 }
 
 function optionalError<K extends keyof FormErrors>(
@@ -270,8 +279,11 @@ function AgentForm({
     memoryEnabled,
     visibility,
     // Never more than the limit, even when the catalog never loaded to trim a
-    // chat's list; the server names any it doesn't share.
-    repositories: repositories.slice(0, AGENT_REPOSITORIES_MAX),
+    // chat's list; the server names any it doesn't share. One only Your GitHub
+    // opened has no App installation until the catalog supplies it.
+    repositories: repositories
+      .filter((repo) => repo.githubInstallationId > 0)
+      .slice(0, AGENT_REPOSITORIES_MAX),
   });
 
   function validate(): boolean {

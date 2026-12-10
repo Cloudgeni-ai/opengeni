@@ -7959,28 +7959,47 @@ type AutomationRepositoryShape = {
 
 /**
  * Whether an automation's runs have a repository without its agent's: one
- * saved with its own (before agents had repositories), or one that starts
- * only on GitHub events with a new chat per run, whose runs open the
- * repository each event is about. `sourceKind` names a trigger's source kind
- * when it doesn't carry one; null (unknown) doesn't count as GitHub.
+ * saved with its own (before agents had repositories), one that posts into an
+ * existing chat that has a repository, or one that starts only on GitHub
+ * events with a new chat per run, whose runs open the repository each event
+ * is about. `sourceKind` names a trigger's source kind when it doesn't carry
+ * one; null (unknown) doesn't count as GitHub. `chatHasRepository` says
+ * whether its existing chat has one; left out, it counts (the server decides).
  */
 export function automationBringsRepository(
   task: AutomationRepositoryShape,
   sourceKind: (trigger: { sourceId: string }) => string | null,
+  chatHasRepository: () => boolean = () => true,
 ): boolean {
   if ((task.agentConfig.resources ?? []).some((resource) => resource.kind === "repository"))
     return true;
+  if (task.runMode === "existing_session") return chatHasRepository();
   const triggers = task.events?.triggers ?? [];
   if (task.runMode !== "new_session_per_run" || triggers.length === 0) return false;
   if (task.schedule && task.schedule.type !== "manual") return false;
   return triggers.every((trigger) => (trigger.sourceKind ?? sourceKind(trigger)) === "github");
 }
 
-/** `automationBringsRepository` with source kinds read on demand (on the server). */
+/**
+ * `automationBringsRepository` with source kinds and the existing chat read
+ * on demand (on the server), each only when it decides the answer.
+ */
 export async function automationBringsRepositoryAsync(
   task: AutomationRepositoryShape,
   sourceKind: (trigger: { sourceId: string }) => Promise<string | null>,
+  chatHasRepository: () => Promise<boolean> = async () => false,
 ): Promise<boolean> {
+  if (task.runMode === "existing_session") {
+    if (
+      automationBringsRepository(
+        task,
+        () => null,
+        () => false,
+      )
+    )
+      return true;
+    return chatHasRepository();
+  }
   if (automationBringsRepository(task, () => null)) return true;
   // Not even if every unread source were GitHub: no need to read them.
   if (!automationBringsRepository(task, () => "github")) return false;

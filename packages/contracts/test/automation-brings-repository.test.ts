@@ -78,3 +78,27 @@ test("the server's form reads no source when the answer is already known", async
   ).toBe(false);
   expect(read).toEqual([]);
 });
+
+test("posting into an existing chat: that chat's repository counts", async () => {
+  const inChat = { runMode: "existing_session", agentConfig: {} };
+  // The page can't see the chat: the server decides.
+  expect(automationBringsRepository(inChat, () => null)).toBe(true);
+  expect(
+    automationBringsRepository(
+      inChat,
+      () => null,
+      () => false,
+    ),
+  ).toBe(false);
+  let reads = 0;
+  const chat = (has: boolean) => async () => {
+    reads += 1;
+    return has;
+  };
+  expect(await automationBringsRepositoryAsync(inChat, async () => null, chat(true))).toBe(true);
+  expect(await automationBringsRepositoryAsync(inChat, async () => null, chat(false))).toBe(false);
+  // Its own repository decides without reading the chat.
+  const own = { ...inChat, agentConfig: { resources: [{ kind: "repository" }] } };
+  expect(await automationBringsRepositoryAsync(own, async () => null, chat(false))).toBe(true);
+  expect(reads).toBe(2);
+});
