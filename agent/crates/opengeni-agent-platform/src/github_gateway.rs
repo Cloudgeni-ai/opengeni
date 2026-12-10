@@ -461,7 +461,7 @@ enum GhRun {
     Version(String),
     /// It succeeded but printed no version.
     Unreadable,
-    /// It could not start or failed: that gh doesn't work here.
+    /// It could not start or failed.
     Failed,
     /// It did not finish in time.
     TimedOut,
@@ -477,8 +477,8 @@ const MAX_GH_CHECKS: usize = 4096;
 
 /// Whether the `gh` on the command's `PATH`, if any, sends its requests over
 /// the proxy's socket. Checked by running `gh --version` (as the command's
-/// account). A version that can't be read, or a check that timed out, counts
-/// as too old; a gh that fails to run can't use the command's login either.
+/// account). A version that can't be read, or a check that failed or timed
+/// out, counts as too old (and is checked again after `GH_RECHECK_AFTER`).
 /// The answer is kept for gh itself. A shim (a script, or a link to a version
 /// manager) may pick another gh whenever its configuration changes, so it is
 /// checked for every command, and only an answer that fails closed is kept
@@ -568,8 +568,7 @@ fn gh_uses_the_socket(
     let (uses, until) = match version {
         GhRun::Version(version) => (version_at_least(&version, MIN_GH_VERSION), None),
         GhRun::Unreadable => (false, None),
-        GhRun::Failed => (true, later),
-        GhRun::TimedOut => (false, later),
+        GhRun::Failed | GhRun::TimedOut => (false, later),
     };
     let key = if gh_itself {
         (binary, None)
@@ -589,8 +588,9 @@ fn gh_uses_the_socket(
 }
 
 /// Whether `real` (a resolved path) is gh itself rather than a shim that
-/// picks one: it is named `gh` (`gh.exe`) and isn't a script. Runs as the
-/// command's account, and never blocks on a FIFO.
+/// picks one: it is named `gh` (`gh.exe`), isn't a script, isn't in a
+/// `shims` directory (proto, Scoop) and has no `gh.shim` beside it (Scoop).
+/// Runs as the command's account, and never blocks on a FIFO.
 fn is_gh_itself(real: &Path) -> bool {
     let named_gh = real.file_name().is_some_and(|name| {
         if cfg!(windows) {
@@ -599,7 +599,11 @@ fn is_gh_itself(real: &Path) -> bool {
             name == "gh"
         }
     });
-    if !named_gh {
+    let in_shims = real
+        .parent()
+        .and_then(Path::file_name)
+        .is_some_and(|dir| dir.eq_ignore_ascii_case("shims"));
+    if !named_gh || in_shims || real.with_file_name("gh.shim").exists() {
         return false;
     }
     let mut options = std::fs::OpenOptions::new();
@@ -736,33 +740,38 @@ fn gh_version(gh: &Path, cwd: &Path, env: Vec<(OsString, OsString)>) -> GhRun {
                 let _ = sender.send(text);
             })
     });
+    // Its output first, then its exit: gh isn't collected before a timeout,
+    // so its process group ID stays reserved for the kill below.
     let run = match reader {
-        Some(Ok(_)) => loop {
-            match child.try_wait() {
-                Ok(Some(status)) if status.success() => {
-                    let left = deadline.saturating_duration_since(std::time::Instant::now());
-                    break output.recv_timeout(left).map_or(GhRun::TimedOut, |text| {
-                        text.find("gh version ")
+        Some(Ok(_)) => match output
+            .recv_timeout(deadline.saturating_duration_since(std::time::Instant::now()))
+        {
+            Err(_) => GhRun::TimedOut,
+            Ok(text) => loop {
+                match child.try_wait() {
+                    Ok(Some(status)) if status.success() => {
+                        break text
+                            .find("gh version ")
                             .and_then(|at| {
                                 text[at + "gh version ".len()..].split_whitespace().next()
                             })
                             .map_or(GhRun::Unreadable, |version| {
                                 GhRun::Version(version.to_string())
-                            })
-                    });
+                            });
+                    }
+                    Ok(Some(_)) | Err(_) => break GhRun::Failed,
+                    Ok(None) if std::time::Instant::now() < deadline => {
+                        std::thread::sleep(Duration::from_millis(10));
+                    }
+                    Ok(None) => break GhRun::TimedOut,
                 }
-                Ok(Some(_)) | Err(_) => break GhRun::Failed,
-                Ok(None) if std::time::Instant::now() < deadline => {
-                    std::thread::sleep(Duration::from_millis(10));
-                }
-                Ok(None) => break GhRun::TimedOut,
-            }
+            },
         },
         // No reader: the version is unknown.
         _ => GhRun::TimedOut,
     };
-    // On a timeout, whatever it started ends with it. (Only then: once gh
-    // has exited and been collected, its process ID may be reused.)
+    // On a timeout, whatever it started ends with it. gh hasn't been
+    // collected then, so its process ID can't have been reused.
     #[cfg(unix)]
     if run == GhRun::TimedOut {
         if let Ok(pid) = i32::try_from(child.id()) {
@@ -2306,9 +2315,12 @@ mod tests {
         let started = std::time::Instant::now();
         assert!(prepare_with(&held, "machine-token").guard.is_none());
         assert!(started.elapsed() < Duration::from_secs(15));
-        // A gh that fails to run can't use the command's login either.
+        // A check that fails proves nothing: the command fails closed. A
+        // PATH without gh starts the proxy.
         let broken = fake_gh_script("echo 'No version is set for command gh' >&2; exit 126");
-        assert!(prepare_with(&broken, "machine-token").guard.is_some());
+        assert!(prepare_with(&broken, "machine-token").guard.is_none());
+        let no_gh = tempfile::tempdir().expect("no gh");
+        assert!(prepare_with(&no_gh, "machine-token").guard.is_some());
         // The check sees the command's environment, as a shim would, and a
         // shim's choice by variable is checked for each choice.
         let chosen = fake_gh_script("printf 'gh version %s\\n' \"$GH_PICK_VERSION\"");
@@ -2360,12 +2372,22 @@ mod tests {
         let fifo = dir.path().join("fifo");
         std::fs::create_dir(&fifo).expect("fifo dir");
         nix::unistd::mkfifo(&fifo.join("gh"), nix::sys::stat::Mode::S_IRWXU).expect("fifo");
+        // proto's and Scoop's shims are binaries named gh.
+        let proto = dir.path().join("proto").join("shims");
+        std::fs::create_dir_all(&proto).expect("proto");
+        std::fs::write(proto.join("gh"), b"\x7fELF binary").expect("proto gh");
+        let scoop = dir.path().join("scoop");
+        std::fs::create_dir(&scoop).expect("scoop");
+        std::fs::write(scoop.join("gh"), b"\x7fELF binary").expect("scoop gh");
+        std::fs::write(scoop.join("gh.shim"), "path = gh.exe\n").expect("gh.shim");
         let itself = |path: PathBuf| is_gh_itself(&std::fs::canonicalize(path).expect("canonical"));
 
         assert!(itself(gh));
         assert!(itself(linked.join("gh")));
         assert!(!itself(script.join("gh")));
         assert!(!itself(shims.join("gh")));
+        assert!(!itself(proto.join("gh")));
+        assert!(!itself(scoop.join("gh")));
         // A FIFO is not read (nor waited on).
         assert!(!itself(fifo.join("gh")));
     }

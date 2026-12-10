@@ -755,14 +755,14 @@ its own (`GH_TOKEN`, `GITHUB_TOKEN` or the machine's `hosts.yml`), the agent
 runs the `gh` on the command's `PATH` with `--version`, with the command's
 environment and as the run-as user when there is one. The answer is kept
 per binary and account for `gh` itself. A version manager's shim (a script,
-or a link to the manager) can pick another `gh` whenever its configuration
-changes, so it is checked for every command. The check runs in its own
-process group (on Windows, its own Job Object), so nothing it starts
-outlives a check that timed out. If that `gh` is older, its version can't be read or the check
-times out, the command gets the fail-closed
-environment below instead of the proxy; a `gh` that fails to run keeps the
-proxy, since it can't use the login either (a failure is checked again after
-a minute; for a shim, only a failed-closed answer is kept, for a minute).
+a link to the manager, or a file in a `shims` directory or beside a
+`gh.shim`) can pick another `gh` whenever its configuration changes, so it
+is checked for every command. The check runs in its own process group (on
+Windows, its own Job Object), so nothing it starts outlives a check that
+timed out. If that `gh` is older, its version can't be read, or the check
+fails or times out, the command gets the fail-closed environment below
+instead of the proxy (a failed or timed-out check is repeated after a
+minute; for a shim, only a fail-closed answer is kept, for a minute).
 Without a login, an old `gh` can only send the placeholder, which GitHub
 refuses.
 
