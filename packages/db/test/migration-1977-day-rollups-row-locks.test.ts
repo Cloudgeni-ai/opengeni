@@ -7,15 +7,21 @@ import {
   acquireOwnerMigratedTestDatabase,
   type OwnerMigratedTestDatabase,
 } from "@opengeni/testing/shared-pg";
-import { bootstrapWorkspace, createDb, type DbClient } from "../src/index";
+import {
+  bootstrapWorkspace,
+  createDb,
+  createSession,
+  withSessionRlsActorContext,
+  type DbClient,
+} from "../src/index";
 import { migrate } from "../src/migrate";
 import { provisionRoles } from "../src/provision-roles";
 
-// 1962 gives every account and workspace a charge rollup scope row, whose
-// foreign keys lock each account and workspace row. Sessions lock a
-// workspace row for update (a workspace deletion, a setting change) and may
-// then write to the tables 1962 locks; 1962 waits such a session out with its
-// retried, bounded lock attempts instead of failing the release.
+// 1977 locks sessions (SHARE ROW EXCLUSIVE) and every account and workspace
+// row (FOR KEY SHARE) to seed its day rollup scopes. Chat visibility work
+// locks a workspace row for update and then writes sessions; 1977 waits such
+// a session out with its retried, bounded lock attempts instead of failing
+// the release or the session's write.
 
 const requireRealDatabase = process.env.OPENGENI_REQUIRE_REAL_DB === "1";
 const SHIPPED = join(dirname(fileURLToPath(import.meta.url)), "../drizzle");
@@ -37,15 +43,15 @@ async function linkThrough(last: number) {
 }
 
 beforeAll(async () => {
-  owned = await acquireOwnerMigratedTestDatabase("migration-1962-row-locks");
+  owned = await acquireOwnerMigratedTestDatabase("migration-1977-row-locks");
   if (!owned) {
     if (requireRealDatabase) throw new Error("PostgreSQL fixture is unavailable");
     return;
   }
-  directory = await mkdtemp(join(tmpdir(), "og-migration-1962-"));
+  directory = await mkdtemp(join(tmpdir(), "og-migration-1977-"));
   shippedFiles = (await readdir(SHIPPED)).filter((file) => file.endsWith(".sql")).sort();
-  ours = shippedFiles.findIndex((file) => file.endsWith("_insights_usage_charge_rollups.sql"));
-  if (ours < 0) throw new Error("the charge rollups migration is missing");
+  ours = shippedFiles.findIndex((file) => file.endsWith("_insights_usage_day_rollups.sql"));
+  if (ours < 0) throw new Error("the day rollups migration is missing");
   await linkThrough(ours - 1);
   await migrate(owned.ownerUrl, undefined, { migrationsDirectory: directory });
   await provisionRoles(owned.adminUrl, { appPassword: owned.appPassword, rlsStrategy: "force" });
@@ -61,25 +67,46 @@ afterAll(async () => {
   if (directory) await rm(directory, { recursive: true, force: true });
 }, 120_000);
 
-test("1962 waits out sessions holding a workspace row for update", async () => {
+test("1977 waits out sessions holding a workspace row for update", async () => {
   if (!owned || !client) return;
   const workspaces = [];
-  for (const label of ["held", "deleting"]) {
+  for (const label of ["held", "changing"]) {
+    const subjectId = `user:${crypto.randomUUID()}`;
     const access = await bootstrapWorkspace(client.db, {
-      accountExternalSource: "charge-rollups-row-locks",
+      accountExternalSource: "day-rollups-row-locks",
       accountExternalId: `account:${crypto.randomUUID()}`,
       accountName: `Row locks ${label}`,
-      workspaceExternalSource: "charge-rollups-row-locks",
+      workspaceExternalSource: "day-rollups-row-locks",
       workspaceExternalId: `workspace:${crypto.randomUUID()}`,
       workspaceName: `Row locks ${label}`,
-      subjectId: `user:${crypto.randomUUID()}`,
+      subjectId,
     });
     const grant = access.workspaceGrants[0]!;
-    workspaces.push({ accountId: grant.accountId, workspaceId: grant.workspaceId! });
+    const session = await withSessionRlsActorContext({ subjectId }, () =>
+      createSession(client!.db, {
+        accountId: grant.accountId,
+        workspaceId: grant.workspaceId!,
+        initialMessage: "Run",
+        resources: [],
+        metadata: {},
+        model: "m",
+        reasoningEffort: "low",
+        latencyMode: "standard",
+        sandboxBackend: "none",
+        parentSessionId: null,
+        createdBy: { kind: "subject", subjectId },
+        createdByContext: {},
+      }),
+    );
+    workspaces.push({
+      accountId: grant.accountId,
+      workspaceId: grant.workspaceId!,
+      sessionId: session.id,
+    });
   }
-  const [held, deleting] = workspaces as [
-    { accountId: string; workspaceId: string },
-    { accountId: string; workspaceId: string },
+  const [held, changing] = workspaces as [
+    { accountId: string; workspaceId: string; sessionId: string },
+    { accountId: string; workspaceId: string; sessionId: string },
   ];
   const admin = owned.admin;
   let release!: () => void;
@@ -90,27 +117,25 @@ test("1962 waits out sessions holding a workspace row for update", async () => {
   const lockedRows = new Promise<void>((resolve) => {
     locked = resolve;
   });
-  // One session only holds a workspace row; another holds one and then
-  // writes a charge, as a workspace deletion locks the row and then writes.
+  // One session only holds workspace rows; another locks one and then
+  // writes a chat, as chat visibility work locks the workspace row first.
   const holder = admin.begin(async (tx) => {
     await tx`select id from workspaces where id = ${held.workspaceId}::uuid for update`;
-    await tx`select id from workspaces where id = ${deleting.workspaceId}::uuid for update`;
+    await tx`select id from workspaces where id = ${changing.workspaceId}::uuid for update`;
     locked();
     await released;
   });
   await lockedRows;
   const writer = admin.begin(async (tx) => {
     await tx`select pg_catalog.set_config('lock_timeout', '20s', true)`;
-    await tx`select id from workspaces where id = ${deleting.workspaceId}::uuid for update`;
-    await tx`insert into credit_ledger_entries (account_id, workspace_id, type, amount_micros,
-        source_type, source_id, idempotency_key, occurred_at)
-      values (${deleting.accountId}::uuid, ${deleting.workspaceId}::uuid, 'model_usage_debit', -5,
-        'model_response', ${`${crypto.randomUUID()}:k`}, ${`row-locks-${crypto.randomUUID()}`}, now())`;
+    await tx`select id from workspaces where id = ${changing.workspaceId}::uuid for update`;
+    await tx`update sessions set updated_at = now()
+      where workspace_id = ${changing.workspaceId}::uuid and id = ${changing.sessionId}::uuid`;
   });
   await linkThrough(ours);
   const started = performance.now();
   const migrated = migrate(owned.ownerUrl, undefined, { migrationsDirectory: directory! });
-  // Past several of 1962's 300 ms lock attempts: it has to wait them out.
+  // Past several of 1977's 300 ms lock attempts: it has to wait them out.
   await Bun.sleep(1_500);
   release();
   await holder;
@@ -118,12 +143,12 @@ test("1962 waits out sessions holding a workspace row for update", async () => {
   await migrated;
   expect(performance.now() - started).toBeGreaterThan(1_500);
   const scopes = await admin<{ workspace_id: string | null; ready: boolean }[]>`
-    select workspace_id, ready from opengeni_private.insights_usage_charge_rollup_scopes
-    where account_id in (${held.accountId}::uuid, ${deleting.accountId}::uuid)
+    select workspace_id, ready from opengeni_private.insights_usage_day_rollup_scopes
+    where account_id in (${held.accountId}::uuid, ${changing.accountId}::uuid)
     order by workspace_id nulls first`;
   expect(scopes.filter((scope) => scope.workspace_id === null)).toHaveLength(2);
   expect(
     scopes.flatMap((scope) => (scope.workspace_id === null ? [] : [scope.workspace_id])).sort(),
-  ).toEqual([held.workspaceId, deleting.workspaceId].sort());
+  ).toEqual([held.workspaceId, changing.workspaceId].sort());
   expect(scopes.every((scope) => !scope.ready)).toBe(true);
 }, 600_000);

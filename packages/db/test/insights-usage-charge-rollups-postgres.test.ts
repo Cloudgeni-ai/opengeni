@@ -26,7 +26,7 @@ import {
 } from "../src";
 
 // Spend's charged amounts for complete hours come from hourly charge rollups
-// (1962). Writers only append to two queues (debits, and call keys whose call
+// (1972). Writers only append to two queues (debits, and call keys whose call
 // changed); the worker folds them into the rollups and backfills scopes that
 // are not ready. These pin that the rollups plus the unfolded queue rows
 // always equal the debits' hourly groups, in one snapshot, through every
@@ -35,7 +35,7 @@ import {
 // another writer or for the fold; that Spend reads the same amounts whether a
 // scope is ready, not ready, partly backfilled or not folded yet; and that
 // recent calls filtered on call columns list exactly the calls the filter
-// accepts (1963).
+// accepts (1973).
 //
 // The strictest posture (docs/deployment.md's non-superuser owner without
 // BYPASSRLS, dedicated schema): the maintenance definer, the triggers and the
@@ -141,7 +141,7 @@ async function queued(accountId: string): Promise<number> {
 }
 
 /**
- * The rows by which one folded scope's day rollups (1967) differ from its
+ * The rows by which one folded scope's day rollups (1977) differ from its
  * hourly call rollups plus charge rollups summed per UTC day under each
  * chat's recorded attribute set, plus every chat whose recorded set is not
  * its current one; empty when exact.
@@ -201,7 +201,7 @@ async function dayDifference(accountId: string, scope: string | null) {
 
 /**
  * Empties one account's charge rollups as before the charge triggers, taking
- * their amounts out of the day rollups (1967) the way a fold would, so the
+ * their amounts out of the day rollups (1977) the way a fold would, so the
  * day rollups stay exact while the charge backfill refills them.
  */
 async function forgetChargeRollups(accountId: string) {
@@ -223,7 +223,7 @@ async function forgetChargeRollups(accountId: string) {
  * Each scope's rollups plus its unfolded queue equal its debits; after a
  * full fold (unless fold is false), the rollups alone do, nothing is
  * queued, and each ready scope's day rollups equal its call and charge
- * rollups per day and chat attribute set (1967).
+ * rollups per day and chat attribute set (1977).
  */
 async function expectRollupsExact(
   accountId: string,
@@ -1034,7 +1034,7 @@ test("Spend reads the same amounts before, during and after the backfill, folded
     where account_id = ${accountId}::uuid`;
   await shared.admin`update opengeni_private.insights_usage_charge_rollup_scopes
     set ready = (account_id <> ${accountId}::uuid), backfilled_from = null`;
-  // The day rollups (1967) likewise start empty and not ready.
+  // The day rollups (1977) likewise start empty and not ready.
   await shared.admin`delete from opengeni_private.insights_usage_day_rollups
     where account_id = ${accountId}::uuid`;
   await shared.admin`delete from opengeni_private.insights_usage_chat_dims
@@ -1124,7 +1124,7 @@ test("Spend reads the same amounts before, during and after the backfill, folded
 }, 600_000);
 
 // Spend's day buckets read daily sums per kind of
-// chat (1967), whatever the number of chats. They must read exactly what the
+// chat (1977), whatever the number of chats. They must read exactly what the
 // per-chat read does, for every viewer, grouping and scope, through every
 // change of a chat that decides how a viewer sees its usage (visibility,
 // project, agent, site audience, deletion, calls moving between chats),
@@ -1338,7 +1338,7 @@ test("Spend's day buckets read per kind of chat exactly as per chat through ever
 }, 900_000);
 
 // What a day bucket reads grows with days and kinds of chat, not with chats:
-// many chats of one kind add no day rollup row (before 1967, Spend read and
+// many chats of one kind add no day rollup row (before 1977, Spend read and
 // classified one row per chat and hour).
 test("Spend's day rollups hold one row per day and kind of chat, whatever the number of chats", async () => {
   const grant = await workspace();
@@ -1494,7 +1494,7 @@ test("a scope's backlog does not hold up the folds of other scopes", async () =>
   const quiet = await workspace();
   const busyChat = await chat(busy);
   const quietChat = await chat(quiet);
-  // New chats queue their attributes for the day rollups (1967): fold them
+  // New chats queue their attributes for the day rollups (1977): fold them
   // first, so the passes below count charges only.
   await maintain();
   const at = new Date(Math.floor((Date.now() - DAY) / HOUR) * HOUR + 10 * MINUTE);
@@ -1713,4 +1713,56 @@ test("truncating the calls or the ledger keeps the totals exact", async () => {
   expect(empty!.rows).toBe(0);
   await debit(grant, { at, micros: 6, sessionId });
   await expectRollupsExact(accountId, [workspaceId, null]);
+}, 300_000);
+
+// A root chat's change moves its whole tree of chats in the day rollups. A
+// fold moves at most its batch of chats, so a large tree moves over several
+// bounded folds and Spend reads exactly meanwhile. (Before, one fold moved
+// the whole tree: a big enough tree failed every pass at the statement
+// timeout and held up every other scope's folds.)
+test("a root's tree moves over several bounded folds and reads exactly meanwhile", async () => {
+  const grant = await workspace();
+  const { accountId, workspaceId, subjectId } = grant;
+  const root = await chat(grant);
+  const tree = [root];
+  for (let i = 0; i < 7; i++) tree.push(await chat(grant, { parentSessionId: root }));
+  const at = new Date(Math.floor((Date.now() - DAY) / HOUR) * HOUR + 10 * MINUTE);
+  for (const sessionId of tree) {
+    const made = await call(grant, { sessionId, at });
+    await debit(grant, { of: made, at, micros: 13, sessionId });
+  }
+  await maintain();
+  const project = await withSessionRlsActorContext({ subjectId }, () =>
+    createChannel(client.db, { accountId, workspaceId, name: "Bounded moves" }),
+  );
+  await shared.admin`update sessions set channel_id = ${project.id}::uuid where id = ${root}::uuid`;
+  const groups = async () => {
+    const response = (await withSessionRlsActorContext({ subjectId }, () =>
+      readInsightsUsage(client.db, {
+        accountId,
+        workspaceId,
+        detailsWorkspaceIds: [workspaceId],
+        now: new Date(),
+        query: InsightsUsageQuery.parse({ range: "30d", groupBy: "project" }),
+      }),
+    )) as unknown as { groups: Array<{ key: string; measures: { chargedMicros: number } }> };
+    return response.groups.map((group) => [group.key, group.measures.chargedMicros]);
+  };
+  const expected = [[`item:${project.id}`, 8 * 13]];
+  expect(await groups()).toEqual(expected);
+  const queuedChanges = async () =>
+    (
+      await shared.admin<{ rows: number }[]>`
+        select count(*)::int as rows from opengeni_private.insights_usage_attr_changes
+        where account_id = ${accountId}::uuid`
+    )[0]!.rows;
+  let folds = 0;
+  while ((await queuedChanges()) > 0) {
+    if (++folds > 20) throw new Error("the tree did not finish moving");
+    await owner`select opengeni_private.maintain_insights_usage_charge_rollups_v1(3, false)`;
+    expect(await groups()).toEqual(expected);
+  }
+  // Eight chats, three per fold.
+  expect(folds).toBe(3);
+  await expectRollupsExact(accountId, [workspaceId]);
 }, 300_000);

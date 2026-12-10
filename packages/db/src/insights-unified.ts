@@ -352,14 +352,14 @@ export async function readInsightsUsage(
   // Each window is its own statement with its own timeout: combining both raw
   // scans in one statement exhausted its timeout before the current-period
   // dashboard could finish at staging's data volume.
-  // Day buckets of ready workspaces read daily sums per kind of chat (1967),
+  // Day buckets of ready workspaces read daily sums per kind of chat (1977),
   // which name no root chat; filtering by root chat reads per chat, and so
   // does grouping by it, except the prior window, which only sums totals.
   const priorDayRollups = query.rootSessionId === undefined;
   const currentDayRollups = priorDayRollups && query.groupBy !== "rootSession";
   // The day rollups sum their visible rows per day, payer and only the
   // attributes this read groups or filters by, and list the filter options
-  // in separate facet rows (1967), so the rows read scale with the days and
+  // in separate facet rows (1977), so the rows read scale with the days and
   // groups, not with the kinds of chat.
   const filterGrain = [
     "payer",

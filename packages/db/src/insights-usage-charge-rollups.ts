@@ -2,7 +2,7 @@ import { sql } from "drizzle-orm";
 import { withDatabaseStatementTimeout, type Database } from "./database";
 
 /**
- * Spend's charge rollups (1962): ledger and call triggers only append to two
+ * Spend's charge rollups (1972): ledger and call triggers only append to two
  * owner-only queues; this definer folds them into the hourly rollups and
  * backfills scopes that are not ready yet, one short transaction per call.
  */

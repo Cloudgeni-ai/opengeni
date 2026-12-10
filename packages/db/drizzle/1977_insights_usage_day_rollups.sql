@@ -4,7 +4,7 @@
 -- Spend over 30, 90 and 365 days reads daily sums per kind of chat instead
 -- of one row per chat.
 --
--- With the charge rollups (1962), Spend still read one row per chat, hour
+-- With the charge rollups (1972), Spend still read one row per chat, hour
 -- and call identity for every chat of the window, and classified each row
 -- against every chat of the workspace (visibility, owner, project, agent,
 -- site audience), so its cost grew with the chats in the window: 30 days of
@@ -134,7 +134,7 @@ CREATE TABLE opengeni_private.insights_usage_dims (
 );
 CREATE INDEX insights_usage_dims_workspace_idx ON opengeni_private.insights_usage_dims (workspace_id);
 COMMENT ON TABLE opengeni_private.insights_usage_dims IS
-  'Distinct chat attribute sets that decide how a viewer sees usage, per workspace (1967).';
+  'Distinct chat attribute sets that decide how a viewer sees usage, per workspace (1977).';
 
 CREATE TABLE opengeni_private.insights_usage_chat_dims (
     account_id uuid NOT NULL,
@@ -150,7 +150,7 @@ CREATE INDEX insights_usage_chat_dims_root_idx
   ON opengeni_private.insights_usage_chat_dims (account_id, workspace_id, root_session_id);
 CREATE INDEX insights_usage_chat_dims_workspace_idx ON opengeni_private.insights_usage_chat_dims (workspace_id);
 COMMENT ON TABLE opengeni_private.insights_usage_chat_dims IS
-  'Each chat with usage and the attribute set its folded day rollup amounts are recorded under (1967).';
+  'Each chat with usage and the attribute set its folded day rollup amounts are recorded under (1977).';
 
 CREATE TABLE opengeni_private.insights_usage_day_rollups (
     account_id uuid NOT NULL REFERENCES managed_accounts(id) ON DELETE CASCADE,
@@ -188,7 +188,7 @@ CREATE TABLE opengeni_private.insights_usage_day_rollups (
 CREATE INDEX insights_usage_day_rollups_workspace_idx
   ON opengeni_private.insights_usage_day_rollups (workspace_id) WHERE workspace_id IS NOT NULL;
 COMMENT ON TABLE opengeni_private.insights_usage_day_rollups IS
-  'Daily sums of calls and charges per chat attribute set, provider, model, payer and schedule (1967). Read only for a ready scope.';
+  'Daily sums of calls and charges per chat attribute set, provider, model, payer and schedule (1977). Read only for a ready scope.';
 
 CREATE TABLE opengeni_private.insights_usage_day_rollup_scopes (
     account_id uuid NOT NULL REFERENCES managed_accounts(id) ON DELETE CASCADE,
@@ -203,7 +203,7 @@ CREATE INDEX insights_usage_day_rollup_scopes_workspace_idx
 CREATE INDEX insights_usage_day_rollup_scopes_backfill_idx
   ON opengeni_private.insights_usage_day_rollup_scopes (account_id) WHERE NOT ready;
 COMMENT ON TABLE opengeni_private.insights_usage_day_rollup_scopes IS
-  'Per account and workspace: whether insights_usage_day_rollups holds all usage (1967).';
+  'Per account and workspace: whether insights_usage_day_rollups holds all usage (1977).';
 
 -- The queues have no foreign keys, so an append checks no parent row.
 CREATE TABLE opengeni_private.insights_usage_call_deltas (
@@ -242,7 +242,7 @@ CREATE INDEX insights_usage_call_deltas_scope_idx
 CREATE INDEX insights_usage_call_deltas_chat_idx
   ON opengeni_private.insights_usage_call_deltas (account_id, workspace_id, session_id);
 COMMENT ON TABLE opengeni_private.insights_usage_call_deltas IS
-  'Changes of hourly call rollup rows not folded into insights_usage_day_rollups yet (1967).';
+  'Changes of hourly call rollup rows not folded into insights_usage_day_rollups yet (1977).';
 
 CREATE TABLE opengeni_private.insights_usage_attr_changes (
     id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
@@ -253,7 +253,7 @@ CREATE TABLE opengeni_private.insights_usage_attr_changes (
 CREATE INDEX insights_usage_attr_changes_scope_idx
   ON opengeni_private.insights_usage_attr_changes (account_id, workspace_id, id);
 COMMENT ON TABLE opengeni_private.insights_usage_attr_changes IS
-  'Chats whose attributes may have changed and whose day rollup amounts have not moved yet (1967).';
+  'Chats whose attributes may have changed and whose day rollup amounts have not moved yet (1977).';
 
 REVOKE ALL ON TABLE opengeni_private.insights_usage_dims FROM PUBLIC;
 REVOKE ALL ON TABLE opengeni_private.insights_usage_chat_dims FROM PUBLIC;
@@ -529,18 +529,23 @@ CREATE FUNCTION opengeni_insights_internal.insights_usage_day_charges(deltas ope
   -- Moves the chats queued in insights_usage_attr_changes (at most max_rows
   -- queue rows of one workspace), and the chats recorded under them as
   -- root, whose set changed: their folded amounts leave the recorded set for
-  -- the new one. The queue rows are deleted and the attributes read in one
-  -- statement (one snapshot), so a change committed meanwhile stays queued.
+  -- the new one. At most max_rows chats move per call, so a root with a
+  -- large tree moves over several folds, each bounded; the queue rows read
+  -- are deleted (by id) only once none of their chats differs. The queue
+  -- rows and the attributes are read in one statement (one snapshot), so a
+  -- change committed meanwhile stays queued. Readers swap every chat of a
+  -- queued row, moved or not, so partial moves read exactly.
   -- Folded amounts do not depend on the snapshot (a call row change commits
   -- with its queued delta, and only folds, which hold the scope's lock,
-  -- change the charge rollups or the deltas). Returns the queue rows taken.
+  -- change the charge rollups or the deltas). Returns the queue rows taken,
+  -- or the chats moved while some still differ.
   EXECUTE pg_catalog.format($create$
 CREATE FUNCTION opengeni_insights_internal.insights_usage_day_moves(a uuid, w uuid, max_rows integer) RETURNS integer
     LANGUAGE plpgsql
     SET search_path TO 'pg_catalog', %1$I, 'opengeni_private', 'pg_temp'
     SET jit TO 'off'
     AS $$
-    DECLARE bound bigint;n integer;moved opengeni_private.insights_usage_chat_attrs[];
+    DECLARE bound bigint;n integer;taken bigint[];differing bigint;moved opengeni_private.insights_usage_chat_attrs[];
     BEGIN
       %2$s
       SELECT max(q.id) INTO bound FROM(SELECT x.id FROM opengeni_private.insights_usage_attr_changes x
@@ -548,17 +553,31 @@ CREATE FUNCTION opengeni_insights_internal.insights_usage_day_moves(a uuid, w uu
           AND(x.account_id,x.workspace_id,x.id)<=(a,w,%3$s)
         ORDER BY x.account_id,x.workspace_id,x.id LIMIT greatest(max_rows,1)) q;
       IF bound IS NULL THEN RETURN 0; END IF;
-      WITH done AS(DELETE FROM opengeni_private.insights_usage_attr_changes x
+      WITH queued AS MATERIALIZED(SELECT x.id,x.session_id FROM opengeni_private.insights_usage_attr_changes x
           WHERE x.account_id=a AND x.workspace_id=w AND(x.account_id,x.workspace_id,x.id)>=(a,w,0)
-            AND(x.account_id,x.workspace_id,x.id)<=(a,w,bound) RETURNING x.session_id),
-        affected AS(SELECT DISTINCT c.session_id FROM(SELECT DISTINCT d.session_id FROM done d) d CROSS JOIN LATERAL(
+            AND(x.account_id,x.workspace_id,x.id)<=(a,w,bound)),
+        affected AS(SELECT DISTINCT c.session_id FROM(SELECT DISTINCT d.session_id FROM queued d) d CROSS JOIN LATERAL(
             SELECT c.session_id FROM opengeni_private.insights_usage_chat_dims c
             WHERE c.account_id=a AND c.workspace_id=w AND c.session_id=d.session_id
             UNION ALL SELECT c.session_id FROM opengeni_private.insights_usage_chat_dims c
-            WHERE c.account_id=a AND c.workspace_id=w AND c.root_session_id=d.session_id) c)
-      SELECT(SELECT count(*) FROM done),ARRAY(SELECT t FROM opengeni_insights_internal.insights_usage_chat_attrs_of(a,w,
-          ARRAY(SELECT f.session_id FROM affected f)) t)
-      INTO n,moved;
+            WHERE c.account_id=a AND c.workspace_id=w AND c.root_session_id=d.session_id) c),
+        current_sets AS MATERIALIZED(SELECT t,opengeni_insights_internal.insights_usage_dim_key(t) AS key
+          FROM opengeni_insights_internal.insights_usage_chat_attrs_of(a,w,ARRAY(SELECT f.session_id FROM affected f)) t),
+        changed AS MATERIALIZED(SELECT x.t FROM current_sets x
+          JOIN opengeni_private.insights_usage_chat_dims c ON c.account_id=a AND c.workspace_id=w AND c.session_id=(x.t).session_id
+          LEFT JOIN opengeni_private.insights_usage_dims d ON d.account_id=a AND d.workspace_id=w AND d.attrs_key=x.key
+          WHERE d.id IS DISTINCT FROM c.dim_id OR c.root_session_id IS DISTINCT FROM (x.t).root_session_id)
+      SELECT ARRAY(SELECT q.id FROM queued q),(SELECT count(*) FROM changed),
+        ARRAY(SELECT x.t FROM changed x ORDER BY (x.t).session_id LIMIT greatest(max_rows,1))
+      INTO taken,differing,moved;
+      IF differing<=greatest(max_rows,1) THEN
+        DELETE FROM opengeni_private.insights_usage_attr_changes x
+        WHERE x.account_id=a AND x.workspace_id=w AND(x.account_id,x.workspace_id,x.id)>=(a,w,0)
+          AND(x.account_id,x.workspace_id,x.id)<=(a,w,bound) AND x.id=ANY(taken);
+        n:=cardinality(taken);
+      ELSE
+        n:=cardinality(moved);
+      END IF;
       IF cardinality(moved)=0 THEN RETURN n; END IF;
       INSERT INTO opengeni_private.insights_usage_dims(account_id,workspace_id,attrs_key,%4$s)
       SELECT DISTINCT ON(k.key) a,w,k.key,%5$s FROM unnest(moved) t
@@ -841,7 +860,7 @@ CREATE FUNCTION opengeni_insights_internal.insights_usage_day_site_calls_%1$s() 
   END LOOP;
 
   -- Whether Spend may read a scope's day rollups: its day scope is ready and
-  -- its charge scope is ready or absent. 1962 gave every scope that existed
+  -- its charge scope is ready or absent. 1972 gave every scope that existed
   -- then a row; a scope without one began under the charge triggers, so its
   -- charge rollups plus queue are complete (insights_usage_charge_apply
   -- creates such a row ready), even before its first debit is folded.
@@ -1093,7 +1112,7 @@ CREATE FUNCTION opengeni_insights_internal.insights_usage_day_unassigned(a uuid,
     (SELECT string_agg('0::bigint AS '||quote_ident(m),',' ORDER BY o) FROM unnest(measures) WITH ORDINALITY u(m,o)),
     nil, maxid, replace(day_of,'$P','e.occurred_at'), replace(m_json_input,'$P','e.m'));
 
-  -- New bodies for 1962's charge apply, fold, truncate handler and
+  -- New bodies for 1972's charge apply, fold, truncate handler and
   -- maintenance definer (same signatures, owner and grants).
   -- The charge apply also adds its deltas to the day rollups, so every
   -- change of the charge rollups (folds and backfill steps) reaches them.
@@ -1508,3 +1527,56 @@ BEGIN
   EXECUTE definition;
 END
 $reader$;
+
+-- Every SECURITY DEFINER trigger function of the rollups (1972 and this
+-- migration) begins with the owner trigger guard, as 1968 wraps the earlier
+-- ones: it refuses to run for a table whose owner lacks the function owner's
+-- rights. The body is otherwise unchanged and runs as a nested block; owner,
+-- grants, SET clauses and triggers stay as they are. A body that cannot be
+-- wrapped fails the migration.
+DO $guard$
+DECLARE
+  guard constant text :=
+    E'BEGIN\n'
+    '  -- Opengeni: an owner trigger lends its owner''s rights to no other table owner.\n'
+    '  IF NOT EXISTS (\n'
+    '    SELECT 1 FROM pg_catalog.pg_class relation\n'
+    '    WHERE relation.oid OPERATOR(pg_catalog.=) TG_RELID\n'
+    '      AND pg_catalog.pg_has_role(relation.relowner, CURRENT_USER, ''USAGE'')\n'
+    '  ) THEN\n'
+    '    RAISE EXCEPTION ''trigger % runs only on tables whose owner holds its function''''s rights'', TG_NAME\n'
+    '      USING ERRCODE = ''42501'';\n'
+    '  END IF;\n';
+  routine record;
+  body text;
+  definition text;
+  original_path constant text := pg_catalog.current_setting('search_path');
+BEGIN
+  -- Render every name fully qualified.
+  PERFORM pg_catalog.set_config('search_path', 'pg_catalog', true);
+  FOR routine IN
+    SELECT p.oid, p.oid::pg_catalog.regprocedure::text AS signature, p.prosrc AS source
+    FROM pg_catalog.pg_proc p
+    WHERE p.pronamespace = 'opengeni_insights_internal'::pg_catalog.regnamespace
+      AND p.prosecdef AND p.prorettype = 'pg_catalog.trigger'::pg_catalog.regtype
+    ORDER BY 2
+  LOOP
+    CONTINUE WHEN pg_catalog.starts_with(routine.source, guard);
+    body := pg_catalog.rtrim(routine.source, E' \t\r\n');
+    definition := pg_catalog.pg_get_functiondef(routine.oid);
+    IF body ~ '(^|\n)\s*#' OR body !~* '(^|\s)END(\s+[a-z_][a-z0-9_]*)?\s*;?$'
+      OR pg_catalog.strpos(definition, routine.source) = 0
+      OR pg_catalog.strpos(
+        pg_catalog.substr(definition, pg_catalog.strpos(definition, routine.source) + 1),
+        routine.source) <> 0
+    THEN
+      RAISE EXCEPTION 'insights rollups: trigger function % cannot be guarded', routine.signature;
+    END IF;
+    IF pg_catalog.right(body, 1) <> ';' THEN
+      body := body || ';';
+    END IF;
+    EXECUTE pg_catalog.replace(definition, routine.source, guard || body || E'\nEND\n');
+  END LOOP;
+  PERFORM pg_catalog.set_config('search_path', original_path, true);
+END
+$guard$;

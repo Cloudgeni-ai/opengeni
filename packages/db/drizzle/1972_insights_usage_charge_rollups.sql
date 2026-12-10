@@ -139,11 +139,11 @@ CREATE TABLE opengeni_private.insights_usage_charge_rollups (
 -- A workspace deletion's cascade finds the workspace's rows by this index.
 CREATE INDEX insights_usage_charge_rollups_workspace_idx
   ON opengeni_private.insights_usage_charge_rollups (workspace_id) WHERE workspace_id IS NOT NULL;
--- The day rollups (1967) recompute one chat's folded charges by this index.
+-- The day rollups (1977) recompute one chat's folded charges by this index.
 CREATE INDEX insights_usage_charge_rollups_chat_idx
   ON opengeni_private.insights_usage_charge_rollups (account_id, workspace_id, session_id, hour);
 COMMENT ON TABLE opengeni_private.insights_usage_charge_rollups IS
-  'Hourly sums of model_usage_debit charges per call identity, folded from the charge queues (1962); with the unfolded queue rows they equal the debits. Read only for a ready scope.';
+  'Hourly sums of model_usage_debit charges per call identity, folded from the charge queues (1972); with the unfolded queue rows they equal the debits. Read only for a ready scope.';
 
 CREATE TABLE opengeni_private.insights_usage_charge_rollup_scopes (
     account_id uuid NOT NULL REFERENCES managed_accounts(id) ON DELETE CASCADE,
@@ -161,7 +161,7 @@ CREATE INDEX insights_usage_charge_rollup_scopes_workspace_idx
 CREATE INDEX insights_usage_charge_rollup_scopes_backfill_idx
   ON opengeni_private.insights_usage_charge_rollup_scopes (account_id) WHERE NOT ready;
 COMMENT ON TABLE opengeni_private.insights_usage_charge_rollup_scopes IS
-  'Per account and debit workspace: whether insights_usage_charge_rollups holds every debit (1962).';
+  'Per account and debit workspace: whether insights_usage_charge_rollups holds every debit (1972).';
 
 -- The queues have no foreign keys, so an append checks no parent row. The
 -- workspace key is the debit's workspace, or the nil uuid for debits without
@@ -189,7 +189,7 @@ CREATE INDEX insights_usage_charge_pending_key_idx
   ON opengeni_private.insights_usage_charge_pending (turn_id, source_key)
   WHERE turn_id IS NOT NULL;
 COMMENT ON TABLE opengeni_private.insights_usage_charge_pending IS
-  'Eligible debits inserted, deleted or moved and not folded into insights_usage_charge_rollups yet (1962).';
+  'Eligible debits inserted, deleted or moved and not folded into insights_usage_charge_rollups yet (1972).';
 
 -- Ids must follow call order (cache 1, the identity default); see above.
 CREATE TABLE opengeni_private.insights_usage_charge_call_changes (
@@ -211,7 +211,7 @@ CREATE INDEX insights_usage_charge_call_changes_scope_idx
 CREATE INDEX insights_usage_charge_call_changes_key_idx
   ON opengeni_private.insights_usage_charge_call_changes (turn_id, source_key, id);
 COMMENT ON TABLE opengeni_private.insights_usage_charge_call_changes IS
-  'Call keys whose call changed, with the identity before the change, not folded into insights_usage_charge_rollups yet (1962).';
+  'Call keys whose call changed, with the identity before the change, not folded into insights_usage_charge_rollups yet (1972).';
 
 -- The scope after which the next fold pass starts, so every scope with
 -- queued rows gets its turn however large another scope's backlog is.
@@ -223,7 +223,7 @@ CREATE TABLE opengeni_private.insights_usage_charge_fold_cursor (
 INSERT INTO opengeni_private.insights_usage_charge_fold_cursor (account_id, workspace_key)
 VALUES ('00000000-0000-0000-0000-000000000000', '00000000-0000-0000-0000-000000000000');
 COMMENT ON TABLE opengeni_private.insights_usage_charge_fold_cursor IS
-  'Where the last pass of maintain_insights_usage_charge_rollups_v1 stopped folding (1962).';
+  'Where the last pass of maintain_insights_usage_charge_rollups_v1 stopped folding (1972).';
 
 REVOKE ALL ON TABLE opengeni_private.insights_usage_charge_rollups FROM PUBLIC;
 REVOKE ALL ON TABLE opengeni_private.insights_usage_charge_rollup_scopes FROM PUBLIC;
@@ -644,7 +644,7 @@ CREATE FUNCTION opengeni_insights_internal.insights_usage_charge_backfill_step(a
       -- are UTC hours (168 hours, not 7 days, whatever the session's time
       -- zone), so the debits of the range are exactly the debits of its
       -- rollup hours. Each kind of scope has its own queries, so the
-      -- workspace debit index (1966) finds the scope's debits in every plan,
+      -- workspace debit index (1976) finds the scope's debits in every plan,
       -- and a scope with few or no debits in a busy account costs probes.
       IF w IS NULL THEN
         top:=greatest((SELECT max(c.occurred_at) FROM %1$I.credit_ledger_entries c WHERE c.account_id=a AND c.workspace_id IS NULL
