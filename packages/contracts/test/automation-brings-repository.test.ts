@@ -79,6 +79,29 @@ test("the server's form reads no source when the answer is already known", async
   expect(read).toEqual([]);
 });
 
+test("its own reusable chat, once made: that chat's repository counts", async () => {
+  const reusable = { runMode: "reusable_session", agentConfig: {} };
+  // Not made yet: nothing to count.
+  expect(automationBringsRepository(reusable, () => null)).toBe(false);
+  const made = { ...reusable, reusableSessionId: "chat-1" };
+  // The page can't see the chat: the server decides.
+  expect(automationBringsRepository(made, () => null)).toBe(true);
+  expect(
+    await automationBringsRepositoryAsync(
+      made,
+      async () => null,
+      async () => true,
+    ),
+  ).toBe(true);
+  expect(
+    await automationBringsRepositoryAsync(
+      made,
+      async () => null,
+      async () => false,
+    ),
+  ).toBe(false);
+});
+
 test("posting into an existing chat: that chat's repository counts", async () => {
   const inChat = { runMode: "existing_session", agentConfig: {} };
   // The page can't see the chat: the server decides.

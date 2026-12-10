@@ -222,7 +222,23 @@ test("an automation posting into an existing chat: that chat's repository counts
       resumeScheduledTaskAsAdmin({} as never, grant, inChat(chat), testSettings()),
     ).rejects.toMatchObject({ status: 409 });
   }
-  expect(askedOwnRepository).toEqual([true, false, false]);
+  // Its own reusable chat counts the same way.
+  for (const chat of ["chat-with-repository", "chat-without"]) {
+    await expect(
+      resumeScheduledTaskAsAdmin(
+        {} as never,
+        grant,
+        {
+          ...(inChat(chat) as object),
+          runMode: "reusable_session",
+          targetSessionId: null,
+          reusableSessionId: chat,
+        } as never,
+        testSettings(),
+      ),
+    ).rejects.toMatchObject({ status: 409 });
+  }
+  expect(askedOwnRepository).toEqual([true, false, false, true, false]);
 });
 
 test("an edit of an active automation is checked again when it changes where its repository comes from", () => {

@@ -20,6 +20,7 @@ import { HTTPException } from "hono/http-exception";
 import {
   evaluateSetupReadiness,
   type AccessGrant,
+  type AgentRepository,
   type AgentTemplate,
   type CapabilityCatalogItem,
   type ReadyMadeSetup,
@@ -38,6 +39,7 @@ import {
   agentRepositoriesToAttach,
   getAgent,
   getEventSource,
+  listAllowedGitHubRepositoryIdsForWorkspace,
   listScheduledTasks,
   hasAuditableGitHubInstallationAuthority,
   listGitHubInstallationAccessForWorkspace,
@@ -507,6 +509,34 @@ export function ownerMissingMessage(
 
 /**
  * Whether a trigger of a template that works only in repositories
+ * The agent's repositories its chats still open: those the workspace's GitHub
+ * allowlist offers now through the installation saved with them, as session
+ * admission decides.
+ */
+export async function agentRepositoriesStillShared(
+  db: Database,
+  workspaceId: string,
+  stored: readonly unknown[],
+): Promise<AgentRepository[]> {
+  const repositories = agentRepositoriesToAttach(stored);
+  const out: AgentRepository[] = [];
+  for (const installationId of new Set(repositories.map((repo) => repo.githubInstallationId))) {
+    const mine = repositories.filter((repo) => repo.githubInstallationId === installationId);
+    const allowed = new Set(
+      await listAllowedGitHubRepositoryIdsForWorkspace(
+        db,
+        workspaceId,
+        installationId,
+        mine.map((repo) => repo.githubRepositoryId),
+      ),
+    );
+    out.push(...mine.filter((repo) => allowed.has(repo.githubRepositoryId)));
+  }
+  return out;
+}
+
+/**
+ * Whether a trigger of a template that works only in repositories
  * (`setup.repository` "required") would run with none: the agent has none it
  * can open, and the trigger keeps none of its own.
  */
@@ -567,8 +597,17 @@ export async function requireAgentTriggerReady(
     );
     const setup = agent?.templateKey ? agentTemplateByKey(agent.templateKey)?.setup : null;
     repositoryMissing =
-      agentTriggerLacksRepository(setup, agent?.repositories ?? [], { ownRepository: false }) &&
-      !(options.ownRepository ? await options.ownRepository() : false);
+      agentTriggerLacksRepository(
+        setup,
+        setup?.repository === "required"
+          ? await agentRepositoriesStillShared(
+              deps.db,
+              grant.workspaceId,
+              agent?.repositories ?? [],
+            )
+          : (agent?.repositories ?? []),
+        { ownRepository: false },
+      ) && !(options.ownRepository ? await options.ownRepository() : false);
     if (
       !options.repositoryOnly &&
       setup &&

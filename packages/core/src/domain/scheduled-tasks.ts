@@ -1350,6 +1350,15 @@ function triggerBringsRepository(
   );
 }
 
+/** The chat an automation's runs post into: an existing chat, or its own reusable one once made. */
+function automationChatId(
+  task: Pick<ScheduledTask, "runMode" | "targetSessionId" | "reusableSessionId">,
+): string | null {
+  if (task.runMode === "existing_session") return task.targetSessionId ?? null;
+  if (task.runMode === "reusable_session") return task.reusableSessionId ?? null;
+  return null;
+}
+
 /** Whether the chat an automation posts into has a repository open. */
 async function targetChatHasRepository(
   db: Database,
@@ -1424,7 +1433,7 @@ export async function resumeScheduledTaskAsAdmin(
     {
       ownRepository: () =>
         triggerBringsRepository(db, grant.workspaceId, existing, () =>
-          targetChatHasRepository(db, existing.workspaceId, existing.targetSessionId),
+          targetChatHasRepository(db, existing.workspaceId, automationChatId(existing)),
         ),
       githubEvents: () => eventTriggersUseGitHub(db, grant.workspaceId, existing.events?.triggers),
       forOwner: Boolean(existing.ownerSubjectId && existing.ownerSubjectId !== grant.subjectId),
@@ -1987,7 +1996,7 @@ export async function validatedScheduledTaskUpdate(
           targetChatHasRepository(
             input.db,
             input.existing.workspaceId,
-            input.existing.targetSessionId,
+            automationChatId(input.existing),
           ),
         )),
       repositoryOnly: true,

@@ -7949,6 +7949,8 @@ export function githubRepositoryIdOf(resource: GitHubRepositoryIdentity): number
 
 type AutomationRepositoryShape = {
   runMode?: string | null | undefined;
+  /** Its own reusable chat, once made. */
+  reusableSessionId?: string | null | undefined;
   schedule?: { type: string } | null | undefined;
   agentConfig: { resources?: readonly { kind: string }[] | null | undefined };
   events?:
@@ -7959,12 +7961,13 @@ type AutomationRepositoryShape = {
 
 /**
  * Whether an automation's runs have a repository without its agent's: one
- * saved with its own (before agents had repositories), one that posts into an
- * existing chat that has a repository, or one that starts only on GitHub
- * events with a new chat per run, whose runs open the repository each event
- * is about. `sourceKind` names a trigger's source kind when it doesn't carry
- * one; null (unknown) doesn't count as GitHub. `chatHasRepository` says
- * whether its existing chat has one; left out, it counts (the server decides).
+ * saved with its own (before agents had repositories), one whose runs post
+ * into a chat that has a repository (an existing chat, or its own reusable
+ * chat once made), or one that starts only on GitHub events with a new chat
+ * per run, whose runs open the repository each event is about. `sourceKind`
+ * names a trigger's source kind when it doesn't carry one; null (unknown)
+ * doesn't count as GitHub. `chatHasRepository` says whether that chat has
+ * one; left out, it counts (the server decides).
  */
 export function automationBringsRepository(
   task: AutomationRepositoryShape,
@@ -7974,6 +7977,8 @@ export function automationBringsRepository(
   if ((task.agentConfig.resources ?? []).some((resource) => resource.kind === "repository"))
     return true;
   if (task.runMode === "existing_session") return chatHasRepository();
+  if (task.runMode === "reusable_session" && task.reusableSessionId && chatHasRepository())
+    return true;
   const triggers = task.events?.triggers ?? [];
   if (task.runMode !== "new_session_per_run" || triggers.length === 0) return false;
   if (task.schedule && task.schedule.type !== "manual") return false;
@@ -7989,7 +7994,7 @@ export async function automationBringsRepositoryAsync(
   sourceKind: (trigger: { sourceId: string }) => Promise<string | null>,
   chatHasRepository: () => Promise<boolean> = async () => false,
 ): Promise<boolean> {
-  if (task.runMode === "existing_session") {
+  if (task.runMode === "existing_session" || task.runMode === "reusable_session") {
     if (
       automationBringsRepository(
         task,
