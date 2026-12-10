@@ -527,8 +527,6 @@ export function InboxRoute({ workspaceId }: { workspaceId: string }) {
       parts.push(item.body || KIND_WORD.approval);
     }
     if (item.sessionAvailable !== false) parts.push(item.sessionTitle ?? "Untitled session");
-    // A schedule's note replaced its earlier runs' notes; they stay in their chats.
-    if (item.thread?.earlierCount) parts.push(`${item.thread.earlierCount} earlier`);
     if (scope === "all" && workspacesWithItems.size > 1) {
       const name = workspaceNames.get(item.workspaceId);
       if (name) parts.push(name);
@@ -620,7 +618,10 @@ export function InboxRoute({ workspaceId }: { workspaceId: string }) {
     const grouped = notes.length > 1;
     const unread = notes.some((each) => each.unread || unreadThisVisit.current.has(each.id));
     const rowMeta = meta(item);
-    if (grouped) rowMeta.unshift(`${notes.length} notes`);
+    // A schedule's note also stands for the earlier runs' notes it replaced
+    // (they stay in their chats), so the row's one count includes them.
+    const count = notes.reduce((sum, each) => sum + 1 + (each.thread?.earlierCount ?? 0), 0);
+    if (count > 1) rowMeta.unshift(`${count} notes`);
     const pending = notes.some((each) => Boolean(busy[each.id]));
     return (
       <InboxRow

@@ -330,6 +330,21 @@ test("a note the server refuses comes back at once, in the same row", async () =
   }
 });
 
+test("a schedule's current note counts the earlier runs' notes it replaced, in one count", async () => {
+  const note = item(1, { thread: { key: "schedule:daily-abuse", earlierCount: 13, earlier: [] } });
+  const { context } = fixture([note]);
+  const view = await render(context, () => <InboxRoute workspaceId={workspaceId} />);
+  try {
+    const [row] = rows(view.container, "From your agents");
+    expect(row!.textContent).toContain("14 notes");
+    expect(row!.textContent).not.toContain("earlier");
+    // Only the current note is open, so there is nothing more to dismiss.
+    expect(row!.querySelector('button[aria-label^="Dismiss all"]')).toBeNull();
+  } finally {
+    await view.unmount();
+  }
+});
+
 test("a note shows two lines, and its whole text and facts are one tap away", async () => {
   const note = item(1, {
     sessionTitle: "Deploys",
