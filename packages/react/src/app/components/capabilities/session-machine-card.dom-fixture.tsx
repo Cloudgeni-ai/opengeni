@@ -1209,6 +1209,14 @@ describe("Connected Machine conversation card", () => {
       expect(setup?.querySelector(".og-session-capability-status")?.textContent).toBe(
         "Your agents can use This laptop.",
       );
+      // Said once: the line above keeps only the Settings toggle.
+      expect(h.text().split("Your agents can use This laptop.").length - 1).toBe(1);
+      expect(h.button("Machine settings")?.getAttribute("aria-expanded")).toBe("true");
+      // Closing settings brings the line back.
+      await click(h.button("Machine settings"));
+      expect(setup?.hidden).toBe(true);
+      const line = h.container.querySelector("[data-machine-confirmation]");
+      expect(line?.textContent).toContain("Your agents can use This laptop.");
     } finally {
       await h.close();
     }

@@ -327,8 +327,15 @@ export function SessionMachineCapabilityCard({
           data-machine-confirmation=""
           className="flex max-w-[540px] items-start gap-2 text-sm text-fg-muted"
         >
-          <CheckIcon aria-hidden className="mt-3.5 size-4 shrink-0" />
-          <p className="min-w-0 flex-1 py-3 [overflow-wrap:anywhere]">{confirmationLabel}</p>
+          {compact || statusShownOutside ? (
+            <>
+              <CheckIcon aria-hidden className="mt-3.5 size-4 shrink-0" />
+              <p className="min-w-0 flex-1 py-3 [overflow-wrap:anywhere]">{confirmationLabel}</p>
+            </>
+          ) : (
+            // The open card says the status itself; keep only the toggle here.
+            <span aria-hidden className="flex-1" />
+          )}
           <Button
             ref={settingsOpener}
             variant="ghost"
