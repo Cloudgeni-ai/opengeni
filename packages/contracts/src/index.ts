@@ -26,6 +26,7 @@ export * from "./provider-citation-handles";
 export * from "./machine-access";
 export * from "./no-reply";
 export * from "./connection-card-notice";
+export * from "./inbox-attention";
 import { NO_REPLY_SENTINEL } from "./no-reply";
 export * from "./integration-capability-id";
 import {
@@ -19465,6 +19466,36 @@ export const InboxItemStatus = /* @__PURE__ */ defineSchema(() =>
 );
 export type InboxItemStatus = z.infer<typeof InboxItemStatus>;
 
+/**
+ * The earlier notes a schedule's current note replaced: how many, and the
+ * newest of them (at most 20), each still in the chat it was posted in.
+ */
+export const InboxItemThread = /* @__PURE__ */ defineSchema(() =>
+  z.object({
+    /** The schedule the notes come from, as `schedule:<task id>`. */
+    key: primitives.string,
+    /**
+     * How many notes the thread replaced in all, up to 1000 (1000 means 1000
+     * or more). Every open note of the thread carries the same total: count
+     * it once per thread.
+     */
+    earlierCount: primitives.nonnegativeInteger,
+    earlier: z
+      .array(
+        z.object({
+          id: primitives.uuid,
+          title: primitives.string,
+          subtitle: primitives.string.default(""),
+          sessionId: primitives.uuid.nullable(),
+          eventSequence: z.number().int().positive().nullable(),
+          createdAt: primitives.string,
+        }),
+      )
+      .max(20),
+  }),
+);
+export type InboxItemThread = z.infer<typeof InboxItemThread>;
+
 export const InboxItem = /* @__PURE__ */ defineSchema(() =>
   z.object({
     id: primitives.uuid,
@@ -19532,6 +19563,19 @@ export const InboxItem = /* @__PURE__ */ defineSchema(() =>
      * another member's private session: the item then shows no session link.
      */
     sessionAvailable: primitives.boolean.default(true),
+    /**
+     * Whether the item waits on the person: a question, an approval, a paused
+     * goal, or a connection card the agent waits on. Absent from older servers;
+     * `inboxEntryNeedsYou` gives the same answer from the item.
+     */
+    needsYou: primitives.boolean.optional(),
+    /**
+     * For a note from a schedule: the notes it replaced. Each run's note
+     * replaces the previous runs' (only the current one stays open, counts
+     * and alerts the phone); the earlier ones stay in their chats and are
+     * listed here. Null or absent otherwise.
+     */
+    thread: InboxItemThread.nullable().optional(),
   }),
 );
 export type InboxItem = z.infer<typeof InboxItem>;
@@ -19566,6 +19610,18 @@ export const ListInboxResponse = /* @__PURE__ */ defineSchema(() =>
     needsYouCount: primitives.nonnegativeInteger,
     /** Open, unread, unsnoozed items of any kind. */
     unreadCount: primitives.nonnegativeInteger,
+    /**
+     * What the listed inbox asks of the person, counted by
+     * `inboxResponseAttention`: `needsYou` waits on them (read or not),
+     * `updates` are unread notes, replies and notices; awake (unsnoozed)
+     * only. Billing notices are not counted. Absent from older servers.
+     */
+    attention: z
+      .object({
+        needsYou: primitives.nonnegativeInteger,
+        updates: primitives.nonnegativeInteger,
+      })
+      .optional(),
   }),
 );
 export type ListInboxResponse = z.infer<typeof ListInboxResponse>;

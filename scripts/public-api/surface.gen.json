@@ -22784,6 +22784,7 @@
         "$.link": "object? null",
         "$.link.label": "string!",
         "$.link.url": "string!",
+        "$.needsYou": "boolean?",
         "$.resolvedAt": "string! null",
         "$.sender": "object? null",
         "$.sender.label": "string!",
@@ -22799,6 +22800,7 @@
         "$.sourceKey": "string!",
         "$.status": "ref(InboxItemStatus)!",
         "$.subtitle": "string?",
+        "$.thread": "ref(InboxItemThread)? null",
         "$.title": "string!",
         "$.unread": "boolean!",
         "$.updatedAt": "string!",
@@ -22823,6 +22825,25 @@
         "$": "enum=[\"\\\"dismissed\\\"\",\"\\\"open\\\"\",\"\\\"resolved\\\"\",\"\\\"withdrawn\\\"\"]"
       }
     },
+    "InboxItemThread": {
+      "io": [
+        "input",
+        "output"
+      ],
+      "shape": {
+        "$": "object",
+        "$.earlier": "array!",
+        "$.earlier[]": "object",
+        "$.earlier[].createdAt": "string!",
+        "$.earlier[].eventSequence": "integer! null",
+        "$.earlier[].id": "string!",
+        "$.earlier[].sessionId": "string! null",
+        "$.earlier[].subtitle": "string?",
+        "$.earlier[].title": "string!",
+        "$.earlierCount": "integer!",
+        "$.key": "string!"
+      }
+    },
     "InboxNotice": {
       "io": [
         "output"
@@ -22845,6 +22866,7 @@
         "$.link": "object!",
         "$.link.label": "string!",
         "$.link.url": "string!",
+        "$.needsYou": "boolean?",
         "$.resolvedAt": "string! null",
         "$.sender": "object! null",
         "$.sender.label": "string!",
@@ -22860,6 +22882,7 @@
         "$.sourceKey": "string!",
         "$.status": "ref(InboxItemStatus)!",
         "$.subtitle": "string!",
+        "$.thread": "ref(InboxItemThread)? null",
         "$.title": "string!",
         "$.unread": "boolean!",
         "$.updatedAt": "string!",
@@ -24927,6 +24950,9 @@
       ],
       "shape": {
         "$": "object",
+        "$.attention": "object?",
+        "$.attention.needsYou": "integer!",
+        "$.attention.updates": "integer!",
         "$.billingNotifications": "array?",
         "$.billingNotifications[]": "ref(BillingCreditNotification)",
         "$.items": "array!",
@@ -41229,7 +41255,11 @@
       "ImportLegacyWorkspaceInstructionPolicyDraftRequest": "type",
       "InboundEvent": "type",
       "InboundEventSummary": "type",
+      "inboxAttention": "value",
+      "InboxAttention": "type",
+      "inboxBadgeCount": "value",
       "InboxEntry": "type",
+      "inboxEntryNeedsYou": "value",
       "InboxItem": "type",
       "InboxItemChoice": "type",
       "InboxItemFact": "type",
@@ -41237,7 +41267,9 @@
       "InboxItemLink": "type",
       "InboxItemSender": "type",
       "InboxItemServerQuestion": "type",
+      "InboxItemThread": "type",
       "InboxNotice": "type",
+      "inboxResponseAttention": "value",
       "InboxSettings": "type",
       "InboxTidyPolicy": "type",
       "InferenceFeatureAvailability": "type",
@@ -42625,6 +42657,7 @@
       "WorkspaceDraftsChangedEvent": "type",
       "WorkspaceGatewayCustomModel": "type",
       "WorkspaceGatewayCustomModelsResponse": "type",
+      "WorkspaceInboxChangedEvent": "type",
       "WorkspaceInferenceControlResponse": "type",
       "WorkspaceInheritedIntegrationsResponse": "type",
       "WorkspaceInsightsResponse": "type",
@@ -43228,6 +43261,13 @@
       "HonoContextLike": "type",
       "toHonoHandler": "value",
       "WebHandler": "type"
+    },
+    "@opengeni/sdk/inbox-attention": {
+      "inboxAttention": "value",
+      "InboxAttention": "type",
+      "inboxBadgeCount": "value",
+      "inboxEntryNeedsYou": "value",
+      "inboxResponseAttention": "value"
     },
     "@opengeni/sdk/insights-usage": {
       "InsightsCall": "type",

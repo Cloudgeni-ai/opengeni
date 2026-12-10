@@ -1,4 +1,4 @@
-import { expect, mock, test } from "bun:test";
+import { expect, mock, spyOn, test } from "bun:test";
 import { act } from "react";
 import { registerDom, renderHook } from "../../react/test/render-hook";
 
@@ -126,4 +126,136 @@ test("a notice about something other than a chat shows in the list with the chat
   });
   expect(hook.result.current.data?.items.map((item) => item.id)).toEqual(["notice", "item"]);
   await hook.unmount();
+});
+
+/** A client whose workspace live stream the test drives. */
+function liveInboxClient() {
+  let reads = 0;
+  let aborted = false;
+  const queue: unknown[] = [];
+  let wake: (() => void) | null = null;
+  let setState: (state: string) => void = () => undefined;
+  const client = {
+    listInbox: async () => {
+      reads += 1;
+      return { items: [] };
+    },
+    streamWorkspaceLiveEvents: (
+      workspaceId: string,
+      options: { signal: AbortSignal; onStateChange?: (state: string) => void },
+    ) =>
+      (async function* () {
+        expect(workspaceId).toBe("w1");
+        setState = (state) => options.onStateChange?.(state);
+        options.signal.addEventListener("abort", () => {
+          aborted = true;
+          wake?.();
+        });
+        setState("live");
+        while (!options.signal.aborted) {
+          if (queue.length > 0) {
+            yield queue.shift();
+            continue;
+          }
+          await new Promise<void>((resolve) => (wake = resolve));
+        }
+      })(),
+  } as unknown as Parameters<typeof useNativeInbox>[0];
+  return {
+    client,
+    reads: () => reads,
+    aborted: () => aborted,
+    hint: () => {
+      queue.push({ type: "workspace.inbox.changed", workspaceId: "w1" });
+      wake?.();
+    },
+    setState: (state: string) => setState(state),
+  };
+}
+
+test("a live inbox hint re-reads at once, and the stream stops with the hook", async () => {
+  const live = liveInboxClient();
+  const hook = await renderHook(
+    () => useNativeInbox(live.client, { liveWorkspaceId: "w1" }),
+    undefined,
+  );
+  await act(async () => {
+    await Bun.sleep(10);
+  });
+  expect(live.reads()).toBe(1);
+  await act(async () => {
+    live.hint();
+    await Bun.sleep(10);
+  });
+  expect(live.reads()).toBe(2);
+  await hook.unmount();
+  expect(live.aborted()).toBe(true);
+});
+
+test("the live stream coming back after a drop re-reads once; its first connect does not", async () => {
+  const random = spyOn(Math, "random").mockReturnValue(0);
+  try {
+    const live = liveInboxClient();
+    const hook = await renderHook(
+      () => useNativeInbox(live.client, { liveWorkspaceId: "w1" }),
+      undefined,
+    );
+    await act(async () => {
+      await Bun.sleep(10);
+    });
+    expect(live.reads()).toBe(1);
+    await act(async () => {
+      live.setState("reconnecting");
+      live.setState("live");
+      await Bun.sleep(10);
+    });
+    expect(live.reads()).toBe(2);
+    await hook.unmount();
+  } finally {
+    random.mockRestore();
+  }
+});
+
+test("without a workspace no live stream opens", async () => {
+  const live = liveInboxClient();
+  const hook = await renderHook(
+    () => useNativeInbox(live.client, { liveWorkspaceId: null }),
+    undefined,
+  );
+  await act(async () => {
+    await Bun.sleep(10);
+    live.hint();
+  });
+  expect(live.reads()).toBe(1);
+  await hook.unmount();
+});
+
+test("a hint during a pending reconnect re-read reads at once", async () => {
+  // The longest spread: the reconnect re-read waits almost 5 s.
+  const random = spyOn(Math, "random").mockReturnValue(0.99);
+  try {
+    const live = liveInboxClient();
+    const hook = await renderHook(
+      () => useNativeInbox(live.client, { liveWorkspaceId: "w1" }),
+      undefined,
+    );
+    await act(async () => {
+      await Bun.sleep(10);
+    });
+    expect(live.reads()).toBe(1);
+    await act(async () => {
+      live.setState("reconnecting");
+      live.setState("live");
+      await Bun.sleep(10);
+    });
+    expect(live.reads()).toBe(1);
+    await act(async () => {
+      live.hint();
+      await Bun.sleep(10);
+    });
+    expect(live.reads()).toBe(2);
+    await hook.unmount();
+  } finally {
+    random.mockRestore();
+  }
 });

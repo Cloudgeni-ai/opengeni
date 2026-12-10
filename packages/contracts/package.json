@@ -50,6 +50,10 @@
       "types": "./src/billing-credit-notifications.ts",
       "default": "./src/billing-credit-notifications.ts"
     },
+    "./inbox-attention": {
+      "types": "./src/inbox-attention.ts",
+      "default": "./src/inbox-attention.ts"
+    },
     "./billing-credit-spend": {
       "types": "./src/billing-credit-spend.ts",
       "default": "./src/billing-credit-spend.ts"

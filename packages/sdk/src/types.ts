@@ -8179,6 +8179,39 @@ export type InboxItem = {
    * another member's private session: show no session link then.
    */
   sessionAvailable?: boolean;
+  /**
+   * Whether the item waits on the person: a question, an approval, a paused
+   * goal, or a connection card the agent waits on. Absent from older servers;
+   * `inboxEntryNeedsYou(item)` gives the same answer.
+   */
+  needsYou?: boolean;
+  /**
+   * For a note from a schedule: the notes it replaced. Each run's note
+   * replaces the previous runs' (only the current one stays open, counts and
+   * alerts the phone); the earlier ones stay in their chats and are listed
+   * here. Null or absent otherwise.
+   */
+  thread?: InboxItemThread | null;
+};
+
+/** The earlier notes a schedule's current note replaced, newest first (at most 20). */
+export type InboxItemThread = {
+  /** The schedule the notes come from, as `schedule:<task id>`. */
+  key: string;
+  /**
+   * How many notes the thread replaced in all, up to 1000 (1000 means 1000
+   * or more). Every open note of the thread carries the same total: count
+   * it once per thread.
+   */
+  earlierCount: number;
+  earlier: Array<{
+    id: string;
+    title: string;
+    subtitle: string;
+    sessionId: string | null;
+    eventSequence: number | null;
+    createdAt: string;
+  }>;
 };
 
 /** The member an agent notified the person for. */
@@ -8232,6 +8265,13 @@ export type ListInboxResponse = {
   needsYouCount: number;
   /** Open, unsnoozed, unread items of any kind. */
   unreadCount: number;
+  /**
+   * What the open, unsnoozed items and notices ask of the person, counted by
+   * `inboxAttention`: `needsYou` waits on them (read or not), `updates` are
+   * unread notes, replies and notices. Billing notices are not counted.
+   * Absent from older servers.
+   */
+  attention?: { needsYou: number; updates: number };
 };
 
 /** The person's own attention on an item; answering happens in the session. */
