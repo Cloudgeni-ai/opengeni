@@ -290,6 +290,10 @@ export function SessionMachineCapabilityCard({
     fleet.canRead;
   const visibleDetails =
     useError !== null || ordered.length > 0 || chromeMachine !== null || connectAnother;
+  // The line above the card says the status; the open card shows rows under
+  // its header. With no rows to show, the card keeps its own status so it is
+  // never an empty header.
+  const statusShownOutside = !unavailableOnDeployment && fleet.canRead && visibleDetails;
   // While the agent's request can be allowed here, everything else is one
   // click away instead of competing with it.
   const folded = allowHere !== null && !othersOpen;
@@ -364,8 +368,7 @@ export function SessionMachineCapabilityCard({
           // this one: the card stays open with Allow until the chat is on it.
           complete={complete}
           completeLabel={completeLabel}
-          // The line above the card already says it.
-          statusShownOutside
+          statusShownOutside={statusShownOutside}
           actionLabel={
             allowHere
               ? using === allowHere.sandboxId
@@ -411,7 +414,11 @@ export function SessionMachineCapabilityCard({
               <>
                 {desktop?.computer.actionError !== null &&
                 desktop?.computer.actionError !== undefined ? (
-                  <Notice tone="failed" live="assertive" className="mx-4 mb-3 text-xs">
+                  <Notice
+                    tone="failed"
+                    live="assertive"
+                    className={cn("mx-4 mb-3 text-xs", complete && "mt-3")}
+                  >
                     Computer use couldn't turn on. {desktop.computer.actionError || "Try again."}
                   </Notice>
                 ) : null}

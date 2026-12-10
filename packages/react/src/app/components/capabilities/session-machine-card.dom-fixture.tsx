@@ -1167,4 +1167,50 @@ describe("Connected Machine conversation card", () => {
       await h.close();
     }
   });
+
+  test("an open card with no rows keeps its own status instead of an empty header", async () => {
+    const { defaultThisComputerLabels } = await import("../../../this-computer");
+    desktop = {
+      workspaceId: "workspace",
+      productName: "Opengeni",
+      platform: "macos",
+      labels: defaultThisComputerLabels(),
+      allowPermissions: () => {},
+      signIn: null,
+      computer: {
+        status: { state: "connected", busy: false, error: null, machineName: "This laptop" },
+        acting: false,
+        actionError: null,
+        canDisconnect: true,
+        pending: null,
+        asking: null,
+        allowPermissions: () => {},
+        connect: async () => null,
+        turnOn: async () => null,
+        turnOff: async () => {},
+        refresh: () => {},
+        pause: async () => {},
+        resume: async () => {},
+        disconnect: async () => {},
+        requestPermission: async () => {},
+      },
+    } as never;
+    context.accessContext.workspaceGrants = [{ workspaceId: "workspace", permissions: [] }];
+    fleet.canRead = false;
+    fleet.canManage = false;
+    fleet.canConnect = false;
+    fleet.machines = [];
+    const h = await render();
+    try {
+      await click(h.button("Machine settings"));
+      const setup = h.container.querySelector<HTMLElement>("[data-machine-setup]");
+      expect(setup?.hidden).toBe(false);
+      expect(setup?.querySelector("[data-slot='connected-machines']")).toBeNull();
+      expect(setup?.querySelector(".og-session-capability-status")?.textContent).toBe(
+        "Your agents can use This laptop.",
+      );
+    } finally {
+      await h.close();
+    }
+  });
 });
