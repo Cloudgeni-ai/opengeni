@@ -460,6 +460,18 @@ describe("first-party MCP tool visibility policy", () => {
       expect(descriptions.get("session_steer")).toContain(
         "To add information without changing what a session is doing now, use session_queue_message instead.",
       );
+      // Messaging another agent wakes it and costs it a turn, and relayed
+      // direction keeps the person's own words.
+      expect(descriptions.get("session_queue_message")).toContain(
+        "Message another agent only when it needs to act or answer: each message wakes it and costs it a turn, so do not send acknowledgements, thanks or unchanged status.",
+      );
+      const relayDirection =
+        "When relaying a person's direction, quote their own words rather than restating them as a stricter or looser specification.";
+      expect(descriptions.get("session_queue_message")).toContain(relayDirection);
+      expect(descriptions.get("session_steer")).toContain(relayDirection);
+      expect(descriptions.get("session_events")).toContain(
+        "To reread a whole conversation, page through this default view with nextCursor and keep notes outside your context (for example a scratch file); do not pull view=tools, view=debug or raw events for that.",
+      );
       expect(descriptions.get("session_queue_message")).toContain("Queued is not delivered");
       expect(descriptions.get("session_queue_message")).toContain(
         "follow the returned updateId with session_message_status",
