@@ -1539,19 +1539,57 @@ test("workspace cursors from before the recency order still finish in session id
     cursor = page.nextCursor ?? undefined;
   }
   expect(ids).toEqual(sessions.map((s) => s.id).sort());
-  // Adding recentSessions, which older servers never had, to a v1
-  // continuation is a different search.
+  // A v1 newest-first cursor above every session id continues on its own;
+  // adding recentSessions, which older servers never had, makes it a
+  // different search.
+  const newestBinding = new Bun.CryptoHasher("sha256")
+    .update(
+      JSON.stringify([
+        workspaceId,
+        [subjectId, authority.authorizationScope],
+        "legacy-cursor-token",
+        null,
+        "active",
+        { order: "newest" },
+      ]),
+    )
+    .digest("hex");
+  const legacyNewest = Buffer.from(
+    JSON.stringify({
+      version: 1,
+      binding: newestBinding,
+      position: {
+        sessionId: "ffffffff-ffff-4fff-bfff-ffffffffffff",
+        sequence: 1,
+        offset: 0,
+        utf16Offset: 0,
+        minimumMatchOffset: 0,
+        matched: false,
+        done: true,
+      },
+      scanned: 0,
+      matched: 0,
+      occurrences: 0,
+    }),
+  ).toString("base64url");
+  const newestRequest = { query: "legacy-cursor-token", order: "newest" as const, limit: 1 };
+  const continued = await searchSessionMessagesForSubject(
+    client.db,
+    workspaceId,
+    { ...newestRequest, cursor: legacyNewest },
+    authority,
+  );
+  expect(continued.matches.map((m) => m.sessionId)).toEqual([
+    sessions
+      .map((s) => s.id)
+      .sort()
+      .at(-1)!,
+  ]);
   await expect(
     searchSessionMessagesForSubject(
       client.db,
       workspaceId,
-      {
-        query: "legacy-cursor-token",
-        order: "newest",
-        recentSessions: 500,
-        limit: 1,
-        cursor: legacy,
-      },
+      { ...newestRequest, recentSessions: 500, cursor: legacyNewest },
       authority,
     ),
   ).rejects.toThrow("cursor");
