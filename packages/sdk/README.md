@@ -1606,8 +1606,8 @@ await client.resumeSession(workspaceId, sessionId, {
   expectedControlEtag: paused.effectiveControl.controlEtag,
 });
 // Stop ends what the subtree is doing now without pausing it: the running
-// response ends as stopped, an active goal pauses and your own queued
-// messages return to your composer. Nothing starts again until a new message.
+// response ends as stopped, an active goal pauses and queued messages return
+// to the composer of whoever sent them. Nothing starts again until a new message.
 await client.stopSession(workspaceId, sessionId, { clientEventId: crypto.randomUUID() });
 // Cancel is irreversible: it drains and fences this session subtree.
 await client.cancelSession(workspaceId, sessionId, {

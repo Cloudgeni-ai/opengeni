@@ -3821,7 +3821,8 @@ export class OpenGeniClient {
   /**
    * Stop what the session and the sessions it started are doing now. The
    * running response ends as stopped, questions and approvals close, an
-   * active goal pauses and your own queued messages return to your composer.
+   * active goal pauses and queued messages return to the composer of whoever
+   * sent them.
    * The session is not paused: nothing starts again until a new message.
    */
   async stopSession(
