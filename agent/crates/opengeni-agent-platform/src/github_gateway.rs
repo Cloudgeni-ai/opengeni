@@ -616,38 +616,53 @@ fn gh_version(gh: &Path, cwd: &Path, env: Vec<(&'static str, OsString)>) -> GhRu
         return GhRun::Failed;
     };
     let deadline = std::time::Instant::now() + GH_VERSION_TIMEOUT;
-    let run = loop {
-        match child.try_wait() {
-            Ok(Some(status)) if status.success() => break None,
-            Ok(Some(_)) | Err(_) => break Some(GhRun::Failed),
-            Ok(None) if std::time::Instant::now() < deadline => {
-                std::thread::sleep(Duration::from_millis(10));
+    // Its output is read on another thread, so one deadline covers both the
+    // exit and the output (a helper it started may keep the pipe open).
+    let (sender, output) = std::sync::mpsc::channel();
+    let reader = child.stdout.take().map(|stdout| {
+        std::thread::Builder::new()
+            .name("gh-version".to_string())
+            .spawn(move || {
+                let mut text = String::new();
+                let _ = stdout.take(64 * 1024).read_to_string(&mut text);
+                let _ = sender.send(text);
+            })
+    });
+    let run = match reader {
+        Some(Ok(_)) => loop {
+            match child.try_wait() {
+                Ok(Some(status)) if status.success() => {
+                    let left = deadline.saturating_duration_since(std::time::Instant::now());
+                    break output.recv_timeout(left).map_or(GhRun::TimedOut, |text| {
+                        text.find("gh version ")
+                            .and_then(|at| {
+                                text[at + "gh version ".len()..].split_whitespace().next()
+                            })
+                            .map_or(GhRun::Unreadable, |version| {
+                                GhRun::Version(version.to_string())
+                            })
+                    });
+                }
+                Ok(Some(_)) | Err(_) => break GhRun::Failed,
+                Ok(None) if std::time::Instant::now() < deadline => {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                Ok(None) => break GhRun::TimedOut,
             }
-            Ok(None) => break Some(GhRun::TimedOut),
-        }
+        },
+        _ => GhRun::Failed,
     };
-    if let Some(run) = run {
-        #[cfg(unix)]
-        if let Ok(pid) = i32::try_from(child.id()) {
-            let _ = nix::sys::signal::killpg(
-                nix::unistd::Pid::from_raw(pid),
-                nix::sys::signal::Signal::SIGKILL,
-            );
-        }
-        let _ = child.kill();
-        let _ = child.wait();
-        return run;
+    // Whatever it started ends with it.
+    #[cfg(unix)]
+    if let Ok(pid) = i32::try_from(child.id()) {
+        let _ = nix::sys::signal::killpg(
+            nix::unistd::Pid::from_raw(pid),
+            nix::sys::signal::Signal::SIGKILL,
+        );
     }
-    let mut output = String::new();
-    if let Some(stdout) = child.stdout.take() {
-        let _ = stdout.take(64 * 1024).read_to_string(&mut output);
-    }
-    output
-        .find("gh version ")
-        .and_then(|at| output[at + "gh version ".len()..].split_whitespace().next())
-        .map_or(GhRun::Unreadable, |version| {
-            GhRun::Version(version.to_string())
-        })
+    let _ = child.kill();
+    let _ = child.wait();
+    run
 }
 
 /// Whether `version` (`2.40.1`, `v1.12.0`) is at least `minimum`. A build
@@ -2120,7 +2135,12 @@ mod tests {
         // A script just written can be briefly busy while another test's
         // child still holds it open; it runs once here before the check.
         for _ in 0..50 {
-            if std::process::Command::new(&gh).output().is_ok() {
+            if std::process::Command::new(&gh)
+                .arg("--warm-up")
+                .stdout(std::process::Stdio::null())
+                .status()
+                .is_ok()
+            {
                 break;
             }
             std::thread::sleep(Duration::from_millis(20));
@@ -2164,6 +2184,13 @@ mod tests {
 
         let current = fake_gh("gh version 2.40.1 (2023-12-13)");
         assert!(prepare_with(&current, "machine-token").guard.is_some());
+        // A helper holding the output open doesn't hold the command up.
+        let held = fake_gh_script(
+            "[ \"$1\" = --warm-up ] && exit; /bin/sleep 30 & echo 'gh version 2.40.1'",
+        );
+        let started = std::time::Instant::now();
+        assert!(prepare_with(&held, "machine-token").guard.is_none());
+        assert!(started.elapsed() < Duration::from_secs(15));
         // A gh that fails to run can't use the command's login either.
         let broken = fake_gh_script("echo 'No version is set for command gh' >&2; exit 126");
         assert!(prepare_with(&broken, "machine-token").guard.is_some());
