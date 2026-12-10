@@ -455,6 +455,7 @@ function restoreOptimisticSendOperations(
   key: string | null,
   canBuyCredits = true,
   showPurchasePrompts = true,
+  plainNotConfirmed = false,
 ): OptimisticSendOperation[] {
   if (!key) return [];
   const stored = storedOptimisticSendOperations(key);
@@ -487,7 +488,13 @@ function restoreOptimisticSendOperations(
         ? undefined
         : restoredErrorReference(
             t,
-            operation.correlationId,
+            // The phone says only that it couldn't confirm; the reference
+            // stays stored with the message.
+            plainNotConfirmed &&
+              !hasMcpCredentialUpdates &&
+              (operation.state === "sending" || operation.outcomeUnknown)
+              ? undefined
+              : operation.correlationId,
             hasMcpCredentialUpdates && (operation.state === "sending" || operation.outcomeUnknown)
               ? composerSubmissionErrorMessage(t, new ComposerReconciliationRequiredError())
               : operation.state === "sending"
@@ -1130,6 +1137,7 @@ export function useComposer(
     pendingOperationKey,
     options.canBuyCredits ?? true,
     showPurchasePrompts,
+    options.offlineSendQueue === true,
   );
   const initialShadow =
     initialPendingOperation?.newerShadow ??
@@ -1353,6 +1361,7 @@ export function useComposer(
       pendingOperationKey,
       canBuyCreditsRef.current,
       showPurchasePromptsRef.current,
+      offlineSendQueueRef.current,
     );
     optimisticSendsRef.current = restoredOptimisticSends;
     optimisticProcessorBusyRef.current = false;
@@ -2648,9 +2657,12 @@ export function useComposer(
                   error: formatError(
                     cause,
                     // A message whose send could not be confirmed says so in
-                    // the same plain words on every surface.
+                    // the same plain words on every surface. The phone leaves
+                    // out the reference, which stays stored with the message.
                     outcomeUnknown && !(problem instanceof ComposerReconciliationRequiredError)
-                      ? problem instanceof OpenGeniApiError && problem.correlationId
+                      ? !offlineSendQueueRef.current &&
+                        problem instanceof OpenGeniApiError &&
+                        problem.correlationId
                         ? t("hooks.useComposer.notConfirmedCheckStatusWithReference", {
                             reference: problem.correlationId,
                           })
@@ -3423,6 +3435,7 @@ export function useComposer(
               operationKey,
               canBuyCreditsRef.current,
               showPurchasePromptsRef.current,
+              offlineSendQueueRef.current,
             ),
             failed,
           ]);

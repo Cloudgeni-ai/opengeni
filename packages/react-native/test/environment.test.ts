@@ -169,6 +169,12 @@ describe("installOpenGeniReactNativeEnvironment", () => {
       nativeWindow.removeEventListener("host-only", record);
       host.dispatchEvent(new Event("host-only"));
       expect(seen).toHaveLength(4);
+
+      // A capture listener leaves the host window too.
+      nativeWindow.addEventListener("host-capture", record, { capture: true });
+      nativeWindow.removeEventListener("host-capture", record, { capture: true });
+      host.dispatchEvent(new Event("host-capture"));
+      expect(seen).toHaveLength(4);
     } finally {
       installed.cleanup();
       if (previousWindow === undefined) Reflect.deleteProperty(globalThis, "window");

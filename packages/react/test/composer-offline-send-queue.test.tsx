@@ -822,6 +822,57 @@ describe("offline send queue", () => {
     }
   });
 
+  test("an unconfirmed message on the phone reads plainly; its reference stays stored", async () => {
+    const storedUnconfirmed = (id: string) => {
+      const key = `${WORKSPACE_ID}\u0000${id}`;
+      window.sessionStorage.setItem(
+        `opengeni.optimistic-sends.v1:${encodeURIComponent(key)}`,
+        JSON.stringify([
+          {
+            clientEventId: crypto.randomUUID(),
+            delivery: "send",
+            destination: "chat",
+            text: "check the logs",
+            annotations: [],
+            resources: [],
+            occurredAt: new Date().toISOString(),
+            state: "failed",
+            outcomeUnknown: true,
+            correlationId: "ref-1234",
+            input: { text: "check the logs" },
+            hasMcpCredentialUpdates: false,
+          },
+        ]),
+      );
+    };
+    const server = phoneServer();
+    server.state.online = false;
+    storedUnconfirmed(sessionId);
+    const phone = await composer(server.client);
+    try {
+      await flush(10);
+      expect(phone.result.current.optimisticMessages![0]).toMatchObject({
+        error: "Couldn't confirm it was sent.",
+        correlationId: "ref-1234",
+      });
+    } finally {
+      await phone.unmount();
+    }
+
+    // Elsewhere the line keeps its reference, as before.
+    sessionId = crypto.randomUUID();
+    storedUnconfirmed(sessionId);
+    const web = await composer(server.client, false);
+    try {
+      await flush(10);
+      expect(web.result.current.optimisticMessages![0]!.error).toBe(
+        "Couldn't confirm it was sent. Reference: ref-1234.",
+      );
+    } finally {
+      await web.unmount();
+    }
+  });
+
   test("a send that settles after another account's storage is in place writes nothing there", async () => {
     // The phone app installs the next account's storage while the previous
     // account's chat may still have a request in flight.

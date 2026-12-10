@@ -224,10 +224,11 @@ export function installOpenGeniReactNativeEnvironment(
   Reflect.set(
     nativeWindow,
     "removeEventListener",
-    (type: string, listener: NativeEventListener | null) => {
+    (type: string, listener: NativeEventListener | null, options?: NativeListenerOptions) => {
       windowTarget.removeEventListener(type, listener);
       if (typeof hostRemoveEventListener === "function") {
-        Reflect.apply(hostRemoveEventListener, hostWindow, [type, listener]);
+        // A capture listener only leaves a real event target with its options.
+        Reflect.apply(hostRemoveEventListener, hostWindow, [type, listener, options]);
       }
     },
   );
