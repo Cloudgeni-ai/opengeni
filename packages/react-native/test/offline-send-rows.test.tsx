@@ -307,6 +307,54 @@ test("a timeline that fits the screen says its newest messages are in view witho
   }
 });
 
+test("opened at an older message, the viewport laid out before the content says nothing early", async () => {
+  const reports: boolean[] = [];
+  const view = await renderComponent(
+    <MessageTimeline
+      items={[userMessage("a", "first", { state: "sending" })]}
+      // The moment is in older history still loading, so it has not landed.
+      focusSequence={1}
+      hasOlder
+      onLoadOlder={() => undefined}
+      onNewestInViewChange={(inView) => void reports.push(inView)}
+    />,
+  );
+  try {
+    await act(async () => scrollView!.onLayout({ nativeEvent: { layout: { y: 0, height: 800 } } }));
+    await act(async () => scrollView!.onContentSizeChange(390, 5_000));
+    expect(reports).toEqual([false]);
+  } finally {
+    await view.unmount();
+  }
+});
+
+test("an answer taller than the screen, read from its start where the timeline keeps it, is in view", async () => {
+  const reports: boolean[] = [];
+  const view = await renderComponent(
+    <MessageTimeline
+      items={[userMessage("a", "first", { state: "sending" })]}
+      onNewestInViewChange={(inView) => void reports.push(inView)}
+    />,
+  );
+  try {
+    await act(async () => scrollView!.onContentSizeChange(390, 3_000));
+    await act(async () => scrollView!.onLayout({ nativeEvent: { layout: { y: 0, height: 800 } } }));
+    // The prompt at the top of the screen, its long answer running below it.
+    await act(async () =>
+      scrollView!.onScroll({
+        nativeEvent: {
+          contentOffset: { y: 1_500 },
+          contentSize: { height: 3_000 },
+          layoutMeasurement: { height: 800 },
+        },
+      }),
+    );
+    expect(reports).toEqual([true]);
+  } finally {
+    await view.unmount();
+  }
+});
+
 test("a message that is sending without waiting keeps its usual time row", async () => {
   const view = await renderComponent(
     <MessageTimeline items={[userMessage("a", "first", { state: "sending" })]} />,

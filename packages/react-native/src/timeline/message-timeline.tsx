@@ -612,19 +612,26 @@ export function MessageTimeline(props: NativeMessageTimelineProps) {
     },
     [onNewestInViewChange],
   );
+  // The newest is seen at the end of the content, and wherever the timeline
+  // itself keeps it (following the latest prompt and its answer, which may
+  // be taller than the screen).
+  const newestSeen = useCallback((distance: number) => following.current || distance < 48, []);
   // Content that fits the screen, or a landing that leaves the offset where
-  // it was, fires no scroll: the layout itself says whether the newest is seen.
+  // it was, fires no scroll: the layout itself says whether the newest is
+  // seen, once both the viewport and the content are measured.
   const layoutNewestInView = useCallback(() => {
-    if (viewportHeight.current <= 0) return;
-    reportNewestInView(contentHeight.current - viewportHeight.current - scrollY.current < 48);
-  }, [reportNewestInView]);
+    if (viewportHeight.current <= 0 || contentHeight.current <= 0) return;
+    reportNewestInView(
+      newestSeen(contentHeight.current - viewportHeight.current - scrollY.current),
+    );
+  }, [newestSeen, reportNewestInView]);
   const onScroll = useCallback(
     (event: NativeSyntheticEvent<NativeScrollEvent>) => {
       const distance = measure(event);
       // Mid-drag only releases follow; the drag's end decides whether to resume it.
       if (readerScrolling.current && distance >= 48) following.current = false;
       setShowJump(!empty.current && distance > 240 && (!following.current || !followTail.current));
-      reportNewestInView(distance < 48);
+      reportNewestInView(newestSeen(distance));
       const { contentOffset, layoutMeasurement } = event.nativeEvent;
       scrollY.current = contentOffset.y;
       // The reader is approaching the oldest loaded row: fetch the window before it.
@@ -640,7 +647,7 @@ export function MessageTimeline(props: NativeMessageTimelineProps) {
       });
       setQuestionNav((current) => (current === next ? current : next));
     },
-    [measure, promptFrames, reportNewestInView, requestOlder, updatePinned],
+    [measure, newestSeen, promptFrames, reportNewestInView, requestOlder, updatePinned],
   );
   const onScrollEnd = useCallback(
     (event: NativeSyntheticEvent<NativeScrollEvent>) => {
