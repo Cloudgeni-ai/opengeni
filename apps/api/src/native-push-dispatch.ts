@@ -6,7 +6,9 @@ import { withoutProviderCitationHandles } from "@opengeni/contracts/provider-cit
 import {
   claimNativePushDeliveries,
   listSessionHumanInputRequests,
+  nativePushReplyRead,
   pruneNativePushDeliveries,
+  QUEUE_DUE_WAKE_TRIGGERS,
   sessionListChangesFor,
   settleNativePushDelivery,
   type ClaimedNativePushDelivery,
@@ -14,7 +16,7 @@ import {
   type NativePushOutcome,
 } from "@opengeni/db";
 import type { Observability } from "@opengeni/observability";
-import { startWakeablePump } from "./queue-wake-pump";
+import { queueWakeTriggersReady, startWakeablePump } from "./queue-wake-pump";
 
 // Sends queued native app pushes (0638) through APNs (token auth over HTTP/2)
 // and FCM HTTP v1. At-least-once: a delivery is settled only after the
@@ -25,6 +27,8 @@ const CLAIM_SECONDS = 60;
 const MAX_ATTEMPTS = 6;
 /** Settled deliveries are pruned about every ten minutes. */
 const PRUNE_EVERY_MS = 600_000;
+/** How a reply push that is not sent because its person already read the answer is settled. */
+export const REPLY_ALREADY_READ = "Not sent: the reply was already read";
 
 export type NativePushSendResult = { outcome: NativePushOutcome; error?: string };
 
@@ -111,6 +115,45 @@ async function markSecretQuestionDeliveries(
       return { ...delivery, payload };
     }),
   );
+}
+
+/**
+ * Reply pushes (1972) whose person already read the answer, on any device:
+ * the web and phone apps advance the chat's read marker while it is on
+ * screen, and the push waited long enough for that to land. A failed read
+ * sends the push, as before.
+ */
+async function readReplyDeliveryIds(
+  db: Database,
+  deliveries: ClaimedNativePushDelivery[],
+): Promise<Set<string>> {
+  const reads = new Map<string, Promise<boolean>>();
+  const read = new Set<string>();
+  await Promise.all(
+    deliveries.map(async (delivery) => {
+      const { payload } = delivery;
+      if (
+        payload.rule !== "reply_ready" ||
+        !payload.sessionId ||
+        typeof payload.sequence !== "number"
+      ) {
+        return;
+      }
+      const key = `${payload.workspaceId}:${payload.subjectId}:${payload.sessionId}:${payload.sequence}`;
+      let lookup = reads.get(key);
+      if (!lookup) {
+        lookup = nativePushReplyRead(db, {
+          workspaceId: payload.workspaceId,
+          subjectId: payload.subjectId,
+          sessionId: payload.sessionId,
+          sequence: payload.sequence,
+        }).catch(() => false);
+        reads.set(key, lookup);
+      }
+      if (await lookup) read.add(delivery.deliveryId);
+    }),
+  );
+  return read;
 }
 
 export type NativePushDispatchDeps = {
@@ -602,10 +645,20 @@ export async function drainNativePushDeliveries(deps: NativePushDispatchDeps): P
     ),
     deps.settings.webBaseUrl ?? deps.settings.publicBaseUrl,
   );
+  const alreadyRead = await readReplyDeliveryIds(deps.db, claimed);
   let delivered = 0;
   const retryAts = new Set<number>();
   await Promise.all(
     claimed.map(async (delivery) => {
+      if (alreadyRead.has(delivery.deliveryId)) {
+        await settleNativePushDelivery(deps.db, {
+          claimId,
+          deliveryId: delivery.deliveryId,
+          outcome: "delivered",
+          error: REPLY_ALREADY_READ,
+        });
+        return;
+      }
       const sender = senders[delivery.platform];
       const rangOut =
         delivery.payload.rule === "call" &&
@@ -656,6 +709,8 @@ export function startNativePushDispatchPump(deps: NativePushDispatchDeps): () =>
     queues: ["native_push"],
     source: sessionListChangesFor(deps.db),
     intervalMs: POLL_INTERVAL_MS,
+    // A held reply push (1972) hints when it comes due.
+    hintsReady: queueWakeTriggersReady(deps.db, QUEUE_DUE_WAKE_TRIGGERS.native_push),
     pass: async (context) => {
       try {
         const { claimed, retryAts } = await drainNativePushDeliveries({ ...deps, senders });

@@ -140,10 +140,18 @@ session access and approval boundaries still apply. Calls never delete sessions.
 ## Notifications
 
 When a session the person started asks a question or needs an approval, a turn
-fails, a reply is ready (off by default) or the agent calls `notify_user`, the
-server pushes to every device that person signed in with, per their rules in
-Settings. Tapping a notification opens the session in the right account and
-workspace.
+fails, a reply is ready or the agent calls `notify_user`, the server pushes to
+every device that person signed in with, per their rules in Settings. "Turn on
+notifications" turns all four on; a phone that saved its rules before keeps
+them. Tapping a notification opens the session in the right account and
+workspace, at the moment it is about; a reply's opens at the answer, also
+when the tap starts the app.
+
+The server alone decides when to push, so the web, desktop and phone apps
+never alert twice. A finished turn sends one reply push, after a 10-second
+wait: if the person read that answer on any device in the meantime (the web
+and phone apps mark a chat read while it is on screen), nothing is sent. The
+phone also shows no banner for the chat it has open.
 
 A question that asks for a secret (a password, code or API key) is answered
 only in the session's secure field, which offers the system password manager

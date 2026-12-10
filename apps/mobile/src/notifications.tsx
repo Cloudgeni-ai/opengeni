@@ -40,7 +40,16 @@ export const NOTIFICATION_RULES: Array<{ rule: NativePushRule; title: string; su
     { rule: "agent", title: "From the agent", subtitle: "The agent chose to notify you" },
   ];
 
-const DEFAULT_RULES: NativePushRule[] = ["needs_input", "failed", "agent"];
+/**
+ * What "Turn on notifications" turns on. A phone that already saved its rules
+ * keeps them; Settings changes each one.
+ */
+export const DEFAULT_RULES: readonly NativePushRule[] = [
+  "needs_input",
+  "reply_ready",
+  "failed",
+  "agent",
+];
 
 /** Agents ringing this phone: off until the person turns it on here. */
 const CALL_RULES: readonly NativePushRule[] = ["call", "call_members"];
