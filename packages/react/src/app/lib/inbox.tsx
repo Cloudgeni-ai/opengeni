@@ -518,21 +518,31 @@ export function inboxLinkAppPath(url: string, origin: string): string | null {
 }
 
 /**
- * The rail's number: `inboxBadgeCount` over the listed items and notices
- * (the API's `attention`), plus the billing notices this view shows (the
- * active organization's). A row of repeated billing notices counts once:
- * while unread, or always when it needs the person (see
- * billingGroupNeedsYou). API chat counts keep their historical meaning.
+ * The rail's Inbox badge, over the listed items and notices (the API's
+ * `attention`) plus the billing notices this view shows (the active
+ * organization's). A row of repeated billing notices is one.
+ *
+ * - `count`, the number: what waits on the person (`inboxBadgeCount`) and the
+ *   billing rows that need them (see billingGroupNeedsYou), read or not, so
+ *   opening the Inbox never lowers it.
+ * - `updates`: unread notes, replies and notices, and unread billing rows that
+ *   don't need the person. They show as a dot, never as a number.
+ *
+ * API chat counts keep their historical meaning.
  */
-export function inboxAttentionCount(
+export function inboxRailBadge(
   data: InboxView | ListInboxResponse | null,
   billingNeedsYou: (group: BillingNoticeGroup) => boolean = (group) => group.blocking,
-): number {
-  if (!data) return 0;
-  const billing = groupBillingNotices(data.billingNotifications ?? []).filter(
-    (group) => group.unread || billingNeedsYou(group),
-  ).length;
-  return inboxBadgeCount(inboxResponseAttention(data)) + billing;
+): { count: number; updates: number } {
+  if (!data) return { count: 0, updates: 0 };
+  const attention = inboxResponseAttention(data);
+  let count = inboxBadgeCount(attention);
+  let updates = attention.updates;
+  for (const group of groupBillingNotices(data.billingNotifications ?? [])) {
+    if (billingNeedsYou(group)) count += 1;
+    else if (group.unread) updates += 1;
+  }
+  return { count, updates };
 }
 
 /**

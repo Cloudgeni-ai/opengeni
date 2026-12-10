@@ -123,6 +123,30 @@ describe("generic model stream stall bounds", () => {
     expect(elapsed).toBeLessThan(1_500);
   });
 
+  test("structural and unknown events without model output cannot hide a wedged generation either", async () => {
+    const busy: Script = [];
+    const types = ["response.output_item.added", "response.content_part.added", "vendor.status"];
+    for (let at = 20; at < 2_000; at += 20) {
+      busy.push({ atMs: at, text: sse({ type: types[(at / 20) % types.length], n: at }) });
+    }
+    const fetcher = streamIdleTimeoutModelFetch(
+      "azure-fixture",
+      { idleTimeoutMs: 100, progressTimeoutMs: 300 },
+      scriptedFetch([{ atMs: 0, text: created }, ...busy]),
+    );
+    const startedAt = performance.now();
+    const { error } = await drain(await fetcher(MODEL_URL));
+    const elapsed = performance.now() - startedAt;
+    expect(error).toMatchObject({ kind: "progress", idleTimeoutMs: 300 });
+    expect(elapsed).toBeLessThan(1_500);
+    // The timeout records what kept the stream busy.
+    const evidence = (error as ModelStreamIdleTimeoutError).streamEvidence!;
+    expect(evidence.progressEvents).toBe(0);
+    expect(evidence.events).toBeGreaterThan(5);
+    expect(types).toContain(evidence.lastEventType!);
+    expect(evidence.msSinceProgress).toBeGreaterThanOrEqual(280);
+  });
+
   test("steady progress and a slow consumer never trip the bounds", async () => {
     const deltas: Script = [];
     for (let at = 50; at <= 600; at += 50) {
@@ -190,7 +214,7 @@ describe("generic model stream stall bounds", () => {
           azureOpenaiApiKey: "fixture",
           openaiMaxRetries: 2,
           modelStreamIdleTimeoutMs: 150,
-          modelStreamProgressTimeoutMs: 150,
+          modelStreamProgressTimeoutMs: 1_000,
         }),
       );
       const model = new OpenGeniResponsesModel(client, "fixture", {

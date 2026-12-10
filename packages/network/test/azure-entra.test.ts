@@ -52,6 +52,19 @@ describe("Microsoft Entra ID access tokens", () => {
     expect(AZURE_COGNITIVE_SERVICES_SCOPE).toBe("https://cognitiveservices.azure.com/.default");
   });
 
+  test("reports when the cached token expires, and nothing for a token it no longer holds", async () => {
+    const clock = 1_000_000;
+    const source = createAzureEntraAccessTokenSource(
+      { tenantId: TENANT, clientId: CLIENT, clientSecret: SECRET },
+      { fetch: tokenEndpoint([issued("token-1", 3_600)]), now: () => clock },
+    );
+    expect(await source()).toBe("token-1");
+    expect(source.expiresAt("token-1")).toBe(clock + 3_600_000);
+    expect(source.expiresAt("another-token")).toBeNull();
+    source.discard("token-1");
+    expect(source.expiresAt("token-1")).toBeNull();
+  });
+
   test("a workload identity sends its federated token, read again for every request", async () => {
     const calls: Call[] = [];
     let rotation = 0;

@@ -2,6 +2,7 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { capabilityDomainIcon, serviceIconSite } from "../src/capability-domain-icon";
 import { capabilityLogoFallback } from "../src/capability-logo-fallback";
 import { configureContentHosting } from "../src/lib/content-hosting";
+import { SERVICE_MARKS } from "../src/service-marks";
 
 describe("a service's site icon", () => {
   test("comes from the registrable domain of the server or provider", () => {
@@ -189,7 +190,7 @@ describe("capability logo fallback", () => {
     // Gmail ships its own reviewed mark.
     expect(
       capabilityLogoFallback({ id: "x", mcpUrl: "https://gmailmcp.googleapis.com/mcp/v1" }),
-    ).toContain("gmail");
+    ).toBe(SERVICE_MARKS.gmail);
   });
 
   test("a row with a stored logo asset never guesses another image", () => {

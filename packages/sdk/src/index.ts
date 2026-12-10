@@ -856,6 +856,7 @@ export {
   inboxAttention,
   inboxBadgeCount,
   inboxEntryNeedsYou,
+  inboxHasUpdates,
   inboxResponseAttention,
   type InboxAttention,
 } from "./inbox-attention";

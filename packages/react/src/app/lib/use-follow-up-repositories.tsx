@@ -20,6 +20,7 @@ import type {
   RepositoryContextPickerProps,
 } from "../components/repository-picker";
 import { useAppContext } from "../app-context";
+import { usePage } from "./navigation";
 import { hasWorkspacePermission } from "./permissions";
 import {
   buildAdditionalRepositoryResources,
@@ -253,6 +254,7 @@ export function useFollowUpRepositories(
   removalDialog: ReactNode;
 } {
   const context = useAppContext();
+  const page = usePage();
   const catalogRefresh = useRepositoryCatalogRefresh(session.workspaceId, context);
   const [pendingRepoIds, setPendingRepoIds] = useState<Set<number>>(() => new Set());
   const [pendingRepoRefs, setPendingRepoRefs] = useState<Record<number, string>>({});
@@ -687,7 +689,7 @@ export function useFollowUpRepositories(
       validationError: pendingBuild.error,
       ...(canRemoveRepositories ? { onRemoveMountedRepository: requestRepositoryRemoval } : {}),
       ...catalogRefresh,
-      onConnectPersonalGitHub: () => void context.connectPersonalGitHub(session.workspaceId),
+      onConnectPersonalGitHub: () => void context.connectPersonalGitHub(session.workspaceId, page),
       onTogglePersonalGitHubRepo: (repo) => void togglePendingPersonalRepository(repo),
       // Only All my repositories can use a repository found past the listed ones.
       ...(context.personalGitHubSelection?.allRepositoriesAccess &&
@@ -872,6 +874,7 @@ export function useFollowUpRepositories(
       mountedRepositoryResources,
       mountedPersonalRepoIds,
       mountedRepositorySelection.selectedRepoIds,
+      page,
       pendingBuild.error,
       pendingManualRepos,
       requestRepositoryRemoval,

@@ -552,6 +552,7 @@ export function testSettings(overrides: Partial<Settings> = {}): Settings {
     objectStorageAzureAccountName: undefined,
     objectStorageAzureAccountKey: undefined,
     objectStorageAzureEndpoint: undefined,
+    objectStorageAzureAuth: "shared_key",
     documentParser: "liteparse",
     documentChunkSize: 1200,
     documentChunkOverlap: 160,

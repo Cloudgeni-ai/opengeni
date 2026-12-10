@@ -2,12 +2,15 @@
 // inside the real MessageTimeline, for a turn where the person needs a computer
 // that isn't connected yet. Machines come from a synthetic client, so each state
 // is deterministic and nothing reaches an API.
-//   ?state=other|requested|active|offline|none   ?theme=light|dark
+//   ?state=other|requested|active|offline|none|desktop   ?theme=light|dark
 //   other:   a desktop that isn't the one the person means is online, their
 //            laptop is offline, and this chat runs on neither.
 //   active:  this chat already runs on the desktop.
 //   offline: only the offline laptop is connected.
 //   none:    nothing is connected yet.
+//   desktop: inside the desktop app with this computer on, and a shared
+//            workspace machine online; this chat runs on neither.
+import { DESKTOP_MACHINE_NAME } from "./machine-card-desktop-bridge";
 import { useEffect, useMemo } from "react";
 import { createRoot } from "react-dom/client";
 import type { MachinesResponse, MachineView, SessionEvent } from "@opengeni/sdk";
@@ -15,6 +18,7 @@ import { MessageTimeline, OpenGeniProvider, type AuthNeededItem } from "@opengen
 import { AppContext } from "@opengeni/react/app/app-context";
 import { AppHostProvider } from "@opengeni/react/app/lib/app-host";
 import { SessionCapabilityCard } from "@opengeni/react/app/components/capabilities/session-capability-card";
+import { DesktopThisComputerProvider } from "@opengeni/react/app/components/desktop/this-computer";
 import { EventLog } from "./timeline-fixtures";
 import { MockOpenGeniClient } from "./mock";
 import { offlineMachine, onlineMachine } from "./machines-fixtures";
@@ -47,11 +51,41 @@ const laptop: MachineView = {
   scope: "user",
   active: false,
 };
+// The desktop state: this computer (on, Only me) and a shared workspace server.
+const mac: MachineView = {
+  ...onlineMachine,
+  sandboxId: "sh-mac",
+  enrollmentId: "enr-mac",
+  name: DESKTOP_MACHINE_NAME,
+  os: "macos",
+  hasDisplay: true,
+  allowScreenControl: true,
+  scope: "user",
+  active: false,
+};
+const server: MachineView = {
+  ...onlineMachine,
+  sandboxId: "sh-server",
+  enrollmentId: "enr-server",
+  name: "build-server",
+  os: "linux",
+  hasDisplay: false,
+  allowScreenControl: false,
+  scope: "workspace",
+  active: false,
+};
 
 class PreviewClient extends MockOpenGeniClient {
   private active = state === "active";
   override async listMachines(): Promise<MachinesResponse> {
-    const machines = state === "none" ? [] : state === "offline" ? [laptop] : [desktop, laptop];
+    const machines =
+      state === "none"
+        ? []
+        : state === "offline"
+          ? [laptop]
+          : state === "desktop"
+            ? [mac, server]
+            : [desktop, laptop];
     return {
       activeSandboxId: this.active ? desktop.sandboxId : null,
       activeEpoch: 1,
@@ -142,6 +176,7 @@ function Preview() {
         },
         workspaces: [{ id: WORKSPACE_ID, kind: "personal" }],
         workspaceCapabilityCatalog: [],
+        clientConfig: {},
       }) as never,
     [client],
   );
@@ -154,33 +189,35 @@ function Preview() {
         }}
       >
         <AppContext.Provider value={context}>
-          <div className="og-root h-screen overflow-hidden bg-bg text-fg">
-            <main className="mx-auto h-full max-w-[760px] py-4" data-shot="">
-              <MessageTimeline
-                className="h-full"
-                turnSummary={{ rolling: true }}
-                events={events()}
-                renderAuthNeeded={(item: AuthNeededItem) => (
-                  <SessionCapabilityCard
-                    item={item}
-                    workspaceId={WORKSPACE_ID}
-                    sessionId="session-downloads"
-                    sendContext={() => ({
-                      blocked: null,
-                      awaitingHuman: false,
-                      extras: {},
-                      personalMachineIntent: {
-                        mode: "session",
-                        expectedAuthorityEpoch: 1,
-                        workspaceSharedAcknowledged: false,
-                        sharedOutputWarningVersion: 1,
-                      },
-                    })}
-                  />
-                )}
-              />
-            </main>
-          </div>
+          <DesktopThisComputerProvider workspaceId={WORKSPACE_ID}>
+            <div className="og-root h-screen overflow-hidden bg-bg text-fg">
+              <main className="mx-auto h-full max-w-[760px] py-4" data-shot="">
+                <MessageTimeline
+                  className="h-full"
+                  turnSummary={{ rolling: true }}
+                  events={events()}
+                  renderAuthNeeded={(item: AuthNeededItem) => (
+                    <SessionCapabilityCard
+                      item={item}
+                      workspaceId={WORKSPACE_ID}
+                      sessionId="session-downloads"
+                      sendContext={() => ({
+                        blocked: null,
+                        awaitingHuman: false,
+                        extras: {},
+                        personalMachineIntent: {
+                          mode: "session",
+                          expectedAuthorityEpoch: 1,
+                          workspaceSharedAcknowledged: false,
+                          sharedOutputWarningVersion: 1,
+                        },
+                      })}
+                    />
+                  )}
+                />
+              </main>
+            </div>
+          </DesktopThisComputerProvider>
         </AppContext.Provider>
       </AppHostProvider>
     </OpenGeniProvider>

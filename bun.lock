@@ -967,6 +967,7 @@
         "@google-cloud/storage": "^7.19.0",
         "@opengeni/config": "workspace:*",
         "@opengeni/contracts": "workspace:*",
+        "@opengeni/network": "workspace:*",
       },
       "devDependencies": {
         "tsup": "^8.5.0",
