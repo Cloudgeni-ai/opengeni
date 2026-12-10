@@ -213,11 +213,14 @@ metadata service), on every managed-sandbox turn in the workspace:
   `az` first runs `az login --service-principal --federated-token
   @"$AZURE_FEDERATED_TOKEN_FILE"` (and `az account set` to the subscription,
   when set) whenever the token file holds a token it has not signed in with,
-  so it keeps working as the worker renews the token. Its sign-in state is in
-  `AZURE_CONFIG_DIR`, under the chat's run-credential directory in `/tmp`,
-  outside the workspace (never in archives or snapshots), and goes with the
-  credentials. A command that sets its own `AZURE_CONFIG_DIR`, or a person's
-  own `az login` or `az logout`, keeps its own sign-in. Implementation:
+  so it keeps working as the worker renews the token. If Azure refuses the
+  sign-in, the command still runs, with Azure's reason on stderr, and that
+  token is not tried again. Its sign-in state is in `AZURE_CONFIG_DIR`, under
+  the chat's run-credential directory in `/tmp`, outside the workspace (never
+  in archives or snapshots), and goes with the credentials, or when the
+  workspace's Azure identity is removed. A command that sets its own
+  `AZURE_CONFIG_DIR`, or a person's own `az login` as another identity or
+  `az logout`, keeps its own sign-in. Implementation:
   `packages/runtime/src/sandbox/azure-cli-sign-in.ts`.
 - **GCP**: `GOOGLE_APPLICATION_CREDENTIALS` and
   `CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE` name a workload identity federation
