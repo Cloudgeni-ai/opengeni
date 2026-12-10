@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { act, useState } from "react";
-import { OpenGeniApiError, type SessionEvent } from "@opengeni/sdk";
+import { OpenGeniApiError, type ChatClient, type SessionEvent } from "@opengeni/sdk";
 import { useComposer, type ComposerControllerState } from "@opengeni/react/session";
 import { flush, registerDom, renderComponent } from "../../react/test/render-hook";
 import { fakeClient, WORKSPACE_ID } from "../../react/test/fake-client";
@@ -129,7 +129,7 @@ test("after a restart, a closed chat's unsent message goes once when the connect
   // A new app process, still offline: nothing is lost, nothing is sent.
   const restarted = await renderComponent(
     <OpenGeniReactNativeProvider adapters={adapters(storage)}>
-      <OpenGeniNativePendingSends client={api.client} />
+      <OpenGeniNativePendingSends client={api.client as unknown as ChatClient} />
     </OpenGeniReactNativeProvider>,
   );
   try {
@@ -171,7 +171,7 @@ test("the app leaves an open chat's messages to that chat", async () => {
     return (
       <>
         {open ? <OpenChat sessionId={sessionId} /> : null}
-        <OpenGeniNativePendingSends client={api.client} />
+        <OpenGeniNativePendingSends client={api.client as unknown as ChatClient} />
       </>
     );
   }

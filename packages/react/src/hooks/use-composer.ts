@@ -2557,9 +2557,9 @@ export function useComposer(
                   state: "failed",
                   error: formatError(
                     cause,
-                    outcomeUnknown &&
-                      !isOutcomeUnknownError(problem) &&
-                      !(problem instanceof ComposerReconciliationRequiredError)
+                    // A message whose send could not be confirmed says so in
+                    // the same plain words on every surface.
+                    outcomeUnknown && !(problem instanceof ComposerReconciliationRequiredError)
                       ? problem instanceof OpenGeniApiError && problem.correlationId
                         ? t("hooks.useComposer.notConfirmedCheckStatusWithReference", {
                             reference: problem.correlationId,

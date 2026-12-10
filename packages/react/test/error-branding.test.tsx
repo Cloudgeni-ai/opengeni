@@ -324,7 +324,7 @@ describe("native branded-host error paths", () => {
         expect(diagnostic).toBe(failure);
         const operation = composer.optimisticMessages![0]!;
         expect(operation).toMatchObject({ state: "failed", outcomeUnknown: true, retryable: true });
-        expect(operation.error).toContain("Check its status before retrying");
+        expect(operation.error).toContain("Couldn't confirm it was sent.");
         expect(operation.error).toContain("Reference: acme-unknown.");
         expect(new Set(keys)).toEqual(new Set([operation.clientEventId]));
         await actRun(() => composer.retryOptimisticMessage!(operation.clientEventId));
@@ -751,7 +751,7 @@ describe("native branded-host error paths", () => {
           node.remove();
         }
         expect(composer.reconnecting).toBe(false);
-        expect(visible.textContent).toContain("ACME: The request could not be confirmed");
+        expect(visible.textContent).toContain("ACME: Couldn't confirm it was sent.");
         expect(visible.textContent).toContain("Reference: acme-unknown.");
         expect(visible.textContent).not.toMatch(/opengeni/i);
         expect(composer.optimisticMessages?.[0]).toMatchObject({

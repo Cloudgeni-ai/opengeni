@@ -1,6 +1,6 @@
 import { expect, mock, test } from "bun:test";
 import { act, createElement, forwardRef, useImperativeHandle, type ReactNode } from "react";
-import type { TimelineItem } from "@opengeni/react/timeline-model";
+import type { TimelineItem } from "@opengeni/react/session";
 import { registerDom, renderComponent } from "../../react/test/render-hook";
 
 /*
@@ -247,18 +247,24 @@ test("a message waiting for a connection says so, and the one behind it waits it
     expect(text).toContain("Waiting for connection");
     expect(text).toContain("Waiting to send");
     expect(text).not.toContain("Message not sent");
+    // The status takes the time row's place: no time or copy until it is sent.
+    expect(view.container.querySelector("[data-testid='message-footer-end']")).toBeNull();
+    expect(
+      view.container.querySelectorAll("[data-testid='message-delivery-waiting']"),
+    ).toHaveLength(2);
   } finally {
     await view.unmount();
   }
 });
 
-test("a message that is sending without waiting shows no extra line", async () => {
+test("a message that is sending without waiting keeps its usual time row", async () => {
   const view = await renderComponent(
     <MessageTimeline items={[userMessage("a", "first", { state: "sending" })]} />,
   );
   try {
     const text = view.container.textContent ?? "";
     expect(text).not.toContain("Waiting");
+    expect(view.container.querySelector("[data-testid='message-footer-end']")).not.toBeNull();
   } finally {
     await view.unmount();
   }
@@ -281,6 +287,7 @@ test("a failed message offers Edit, Retry and Remove", async () => {
   );
   try {
     expect(view.container.textContent ?? "").toContain("Refused");
+    expect(view.container.querySelector("[data-testid='message-footer-end']")).toBeNull();
     for (const label of ["Edit message", "Retry", "Remove"]) {
       const button = buttons(view.container).find((each) => each.textContent === label);
       expect(button).toBeDefined();

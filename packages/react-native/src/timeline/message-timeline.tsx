@@ -1670,24 +1670,92 @@ function UserMessageRow({ item, context }: { item: UserMessageItem; context: Gro
             ) : null}
           </View>
         ) : null}
-        <MessageFooter
-          text={text}
-          occurredAt={item.occurredAt}
-          align="end"
-          actions={context.renderMessageActions?.(item)}
-          onCopy={context.onCopy}
-        />
-        {waiting ? (
+        {/* Until a message is sent, why it isn't takes the time row's place
+            (no copy button or time yet); once sent, the time row returns. */}
+        {failed ? (
           <View
-            accessibilityRole="text"
-            style={{ flexDirection: "row", alignItems: "center", gap: 4, paddingHorizontal: 4 }}
+            testID="message-delivery-failed"
+            accessibilityRole="alert"
+            style={{
+              alignSelf: "stretch",
+              alignItems: "flex-end",
+              gap: 2,
+              paddingHorizontal: 4,
+              paddingVertical: 6,
+              minHeight: 44,
+              justifyContent: "center",
+            }}
           >
-            <Icon scaleWithText name="clock" size={14} color={theme.colors["fg-muted"]} />
+            <View
+              style={{ flexDirection: "row", alignItems: "flex-start", gap: 4, maxWidth: "100%" }}
+            >
+              <Icon
+                scaleWithText
+                name="triangle-alert"
+                size={14}
+                color={theme.colors["status-failed"]}
+              />
+              <Text
+                style={{
+                  ...fontStyle(theme),
+                  flexShrink: 1,
+                  fontSize: theme.size.xs,
+                  color: theme.colors["status-failed"],
+                }}
+              >
+                {item.delivery?.error || m.messageNotSent}
+              </Text>
+            </View>
+            <View
+              style={{
+                flexDirection: "row",
+                flexWrap: "wrap",
+                justifyContent: "flex-end",
+                columnGap: 12,
+                maxWidth: "100%",
+              }}
+            >
+              {item.delivery?.onEdit ? (
+                <FailedSendAction
+                  label={t("messageTimeline.editMessage")}
+                  onPress={item.delivery.onEdit}
+                />
+              ) : null}
+              {item.delivery?.onRetry ? (
+                <FailedSendAction
+                  label={t("native.timeline.messageTimeline.retry")}
+                  onPress={item.delivery.onRetry}
+                />
+              ) : null}
+              {item.delivery?.onRemove ? (
+                <FailedSendAction
+                  label={t("messageTimeline.remove")}
+                  onPress={item.delivery.onRemove}
+                  quiet
+                />
+              ) : null}
+            </View>
+          </View>
+        ) : waiting ? (
+          <View
+            testID="message-delivery-waiting"
+            accessibilityRole="text"
+            style={{
+              flexDirection: "row",
+              alignItems: "center",
+              alignSelf: "flex-end",
+              maxWidth: "100%",
+              gap: 6,
+              minHeight: 44,
+            }}
+          >
+            <Icon scaleWithText name="clock" size={14} color={theme.colors["fg-subtle"]} />
             <Text
               style={{
                 ...fontStyle(theme),
+                flexShrink: 1,
                 fontSize: theme.size.xs,
-                color: theme.colors["fg-muted"],
+                color: theme.colors["fg-subtle"],
               }}
             >
               {waiting === "connection"
@@ -1695,54 +1763,15 @@ function UserMessageRow({ item, context }: { item: UserMessageItem; context: Gro
                 : t("native.timeline.messageTimeline.waitingToSend")}
             </Text>
           </View>
-        ) : null}
-        {failed ? (
-          <View
-            style={{
-              flexDirection: "row",
-              alignItems: "center",
-              gap: 4,
-              paddingHorizontal: 4,
-              maxWidth: "100%",
-            }}
-          >
-            <Icon
-              scaleWithText
-              name="triangle-alert"
-              size={14}
-              color={theme.colors["status-failed"]}
-            />
-            <Text
-              style={{
-                ...fontStyle(theme),
-                flexShrink: 1,
-                fontSize: theme.size.xs,
-                color: theme.colors["status-failed"],
-              }}
-            >
-              {item.delivery?.error || m.messageNotSent}
-            </Text>
-            {item.delivery?.onEdit ? (
-              <FailedSendAction
-                label={t("messageTimeline.editMessage")}
-                onPress={item.delivery.onEdit}
-              />
-            ) : null}
-            {item.delivery?.onRetry ? (
-              <FailedSendAction
-                label={t("native.timeline.messageTimeline.retry")}
-                onPress={item.delivery.onRetry}
-              />
-            ) : null}
-            {item.delivery?.onRemove ? (
-              <FailedSendAction
-                label={t("messageTimeline.remove")}
-                onPress={item.delivery.onRemove}
-                quiet
-              />
-            ) : null}
-          </View>
-        ) : null}
+        ) : (
+          <MessageFooter
+            text={text}
+            occurredAt={item.occurredAt}
+            align="end"
+            actions={context.renderMessageActions?.(item)}
+            onCopy={context.onCopy}
+          />
+        )}
       </View>
     </Animated.View>
   );
