@@ -1,0 +1,532 @@
+// Settings > Cloud identities: the workspace's own identity in AWS, Azure and
+// Google Cloud (docs/credentials.md#cloud-identities). The list opens one
+// page per cloud with what to paste into the cloud, the cloud's settings, and
+// a verify that makes the same exchange agent commands make.
+import type { ChatClient } from "@opengeni/sdk";
+import type { OpenGeniBrowserClient } from "@opengeni/sdk/browser";
+import {
+  deleteWorkspaceCloudIdentity,
+  getWorkspaceCloudIdentities,
+  putWorkspaceCloudIdentity,
+  verifyWorkspaceCloudIdentity,
+  type GetWorkspaceCloudIdentitiesResponse,
+  type VerifyWorkspaceCloudIdentityResponse,
+  type WorkspaceCloud,
+} from "@opengeni/sdk/workspace-integrations";
+import { CloudIcon, Trash2Icon } from "lucide-react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { toast } from "sonner";
+
+import { DestructiveConfirm } from "@opengeni/react/app/components/ui/destructive-confirm";
+import { CopyField } from "@opengeni/react/ui/copy-field";
+import { DetailPage } from "@opengeni/react/ui/detail-page";
+import { DropdownMenuItem } from "@opengeni/react/ui/dropdown-menu";
+import { Field, FieldStack, TextInput } from "@opengeni/react/ui/field";
+import { FormPage } from "@opengeni/react/ui/form-dialog";
+import { FLUSH_DETAIL_PAGE_CLASS, FLUSH_FORM_PAGE_CLASS } from "@opengeni/react/ui/flush-form-page";
+import { ListRow, RowList } from "@opengeni/react/ui/list-row";
+import { LogoTile } from "@opengeni/react/ui/logo-tile";
+import { Notice } from "@opengeni/react/ui/notice";
+import { MoreMenu } from "@opengeni/react/ui/page-actions";
+import { SettingRowSkeleton } from "@opengeni/react/ui/setting-row";
+import { StatusBadge } from "@opengeni/react/ui/status-badge";
+import { userErrorText } from "@opengeni/react/ui/api-error";
+
+import { LoadFailure, Unavailable, useLoad, type Load } from "@/components/developer/shared";
+import { CLOUD_IDENTITY_CLOUDS as CLOUD_IDS } from "@/lib/cloud-identities-route";
+
+export type CloudIdentitiesClient = Pick<ChatClient<OpenGeniBrowserClient>, "requestJson">;
+type Identities = GetWorkspaceCloudIdentitiesResponse;
+
+type FieldSpec = {
+  key: string;
+  label: string;
+  placeholder: string;
+  optional?: boolean;
+  hint?: string;
+};
+
+const CLOUDS: Record<
+  WorkspaceCloud,
+  {
+    name: string;
+    hue: number;
+    audience: string | null;
+    steps: string;
+    fields: FieldSpec[];
+  }
+> = {
+  aws: {
+    name: "AWS",
+    hue: 60,
+    audience: "sts.amazonaws.com",
+    steps:
+      "Add an OpenID Connect identity provider with this issuer and audience. Then create a role that trusts it for this subject, with the permissions agents need.",
+    fields: [
+      {
+        key: "roleArn",
+        label: "Role ARN",
+        placeholder: "arn:aws:iam::123456789012:role/opengeni-agent",
+      },
+      {
+        key: "region",
+        label: "Region",
+        placeholder: "eu-north-1",
+        optional: true,
+      },
+    ],
+  },
+  azure: {
+    name: "Azure",
+    hue: 250,
+    audience: "api://AzureADTokenExchange",
+    steps:
+      "On an app registration or a managed identity, add a federated credential for another issuer with these values. Then give it Azure roles on what agents may use.",
+    fields: [
+      {
+        key: "tenantId",
+        label: "Tenant ID",
+        placeholder: "00000000-0000-0000-0000-000000000000",
+      },
+      {
+        key: "clientId",
+        label: "Client ID",
+        placeholder: "00000000-0000-0000-0000-000000000000",
+        hint: "The app registration's application (client) ID, or the managed identity's client ID.",
+      },
+      {
+        key: "subscriptionId",
+        label: "Subscription ID",
+        placeholder: "00000000-0000-0000-0000-000000000000",
+        optional: true,
+      },
+    ],
+  },
+  gcp: {
+    name: "Google Cloud",
+    hue: 145,
+    audience: null,
+    steps:
+      "Create a workload identity pool with an OIDC provider for this issuer, mapping google.subject to assertion.sub, with this attribute condition. Then grant roles to the principal, or let it act as a service account.",
+    fields: [
+      {
+        key: "workloadIdentityProvider",
+        label: "Workload identity provider",
+        placeholder:
+          "projects/123456789012/locations/global/workloadIdentityPools/opengeni/providers/opengeni",
+      },
+      {
+        key: "serviceAccountEmail",
+        label: "Service account",
+        placeholder: "agent@my-project.iam.gserviceaccount.com",
+        optional: true,
+      },
+      {
+        key: "projectId",
+        label: "Project ID",
+        placeholder: "my-project",
+        optional: true,
+      },
+    ],
+  },
+};
+
+const GCP_PROVIDER =
+  /^projects\/(\d{1,20})\/locations\/global\/workloadIdentityPools\/([a-z0-9-]{4,32})\/providers\/[a-z0-9-]{4,32}$/u;
+
+function CloudTile({ cloud }: { cloud: WorkspaceCloud }) {
+  return <LogoTile icon={<CloudIcon />} hue={CLOUDS[cloud].hue} />;
+}
+
+/** What a saved identity is, in one line; null when the cloud has none. */
+function identitySummary(identities: Identities, cloud: WorkspaceCloud): string | null {
+  if (cloud === "aws") return identities.aws?.roleArn ?? null;
+  if (cloud === "azure") return identities.azure ? `Client ID ${identities.azure.clientId}` : null;
+  return identities.gcp?.serviceAccountEmail ?? identities.gcp?.workloadIdentityProvider ?? null;
+}
+
+function savedValues(identities: Identities, cloud: WorkspaceCloud): Record<string, string> {
+  const values = (record: Record<string, unknown> | null) =>
+    Object.fromEntries(
+      CLOUDS[cloud].fields.map((field) => {
+        const value = record?.[field.key];
+        return [field.key, typeof value === "string" ? value : ""];
+      }),
+    );
+  return values(identities[cloud] as Record<string, unknown> | null);
+}
+
+function cloudApi(client: CloudIdentitiesClient, workspaceId: string) {
+  return {
+    read: () => getWorkspaceCloudIdentities(client, workspaceId),
+    save: (cloud: WorkspaceCloud, values: Record<string, string>) => {
+      const optional = (key: string) => values[key]?.trim() || null;
+      if (cloud === "aws") {
+        return putWorkspaceCloudIdentity(client, workspaceId, "aws", {
+          roleArn: values.roleArn ?? "",
+          region: optional("region"),
+          federation: "web_identity",
+        });
+      }
+      if (cloud === "azure") {
+        return putWorkspaceCloudIdentity(client, workspaceId, "azure", {
+          tenantId: values.tenantId ?? "",
+          clientId: values.clientId ?? "",
+          subscriptionId: optional("subscriptionId"),
+        });
+      }
+      return putWorkspaceCloudIdentity(client, workspaceId, "gcp", {
+        workloadIdentityProvider: values.workloadIdentityProvider ?? "",
+        serviceAccountEmail: optional("serviceAccountEmail"),
+        projectId: optional("projectId"),
+      });
+    },
+    remove: (cloud: WorkspaceCloud) => deleteWorkspaceCloudIdentity(client, workspaceId, cloud),
+    verify: (cloud: WorkspaceCloud) => verifyWorkspaceCloudIdentity(client, workspaceId, cloud),
+  };
+}
+
+export function CloudIdentitiesSettings({
+  client,
+  workspaceId,
+  cloud,
+  onOpen,
+}: {
+  client: CloudIdentitiesClient;
+  workspaceId: string;
+  /** The cloud whose page is open. */
+  cloud?: WorkspaceCloud | undefined;
+  onOpen: (cloud: WorkspaceCloud | undefined) => void;
+}) {
+  const read = useCallback(
+    () => getWorkspaceCloudIdentities(client, workspaceId),
+    [client, workspaceId],
+  );
+  const [state, reload, setState] = useLoad(read);
+  if (cloud) {
+    return (
+      <CloudIdentityPage
+        api={cloudApi(client, workspaceId)}
+        cloud={cloud}
+        state={state}
+        onReload={reload}
+        onSaved={setState}
+        onBack={() => onOpen(undefined)}
+      />
+    );
+  }
+  return <CloudIdentityList state={state} onReload={reload} onOpen={onOpen} />;
+}
+
+function CloudIdentityList({
+  state,
+  onReload,
+  onOpen,
+}: {
+  state: Load<Identities>;
+  onReload: () => Promise<void>;
+  onOpen: (cloud: WorkspaceCloud) => void;
+}) {
+  if (state.kind === "loading") {
+    return (
+      <div role="status" aria-label="Loading cloud identities">
+        {CLOUD_IDS.map((cloud) => (
+          <SettingRowSkeleton key={cloud} />
+        ))}
+      </div>
+    );
+  }
+  if (state.kind === "denied") {
+    return (
+      <Unavailable title="Only workspace admins can manage cloud identities.">
+        Ask a workspace admin for access.
+      </Unavailable>
+    );
+  }
+  if (state.kind === "failed") {
+    return (
+      <LoadFailure
+        title="Couldn't load cloud identities."
+        error={state.error}
+        onRetry={() => void onReload()}
+      />
+    );
+  }
+  const identities = state.value;
+  return (
+    <RowList label="Cloud identities" flush>
+      {CLOUD_IDS.map((cloud) => {
+        const summary = identitySummary(identities, cloud);
+        const paused = identities[cloud]?.enabled === false;
+        return (
+          <ListRow
+            key={cloud}
+            leading={<CloudTile cloud={cloud} />}
+            title={CLOUDS[cloud].name}
+            description={summary ?? "Not set up"}
+            status={
+              paused ? (
+                <StatusBadge status="paused" variant="dot">
+                  Paused
+                </StatusBadge>
+              ) : undefined
+            }
+            indicator="open"
+            onOpen={() => onOpen(cloud)}
+          />
+        );
+      })}
+    </RowList>
+  );
+}
+
+function CopyValue({ label, value }: { label: string; value: string }) {
+  return (
+    <Field label={label}>
+      <CopyField variant="field" wrap value={value} label={label.toLowerCase()} />
+    </Field>
+  );
+}
+
+type CloudApi = ReturnType<typeof cloudApi>;
+
+function CloudIdentityPage({
+  api,
+  cloud,
+  state,
+  onReload,
+  onSaved,
+  onBack,
+}: {
+  api: CloudApi;
+  cloud: WorkspaceCloud;
+  state: Load<Identities>;
+  onReload: () => Promise<void>;
+  onSaved: (identities: Identities) => void;
+  onBack: () => void;
+}) {
+  const back = { label: "Cloud identities", onClick: onBack };
+  if (state.kind === "loading") {
+    return (
+      <DetailPage back={back} className={FLUSH_DETAIL_PAGE_CLASS}>
+        <div role="status" aria-label={`Loading ${CLOUDS[cloud].name}`}>
+          <SettingRowSkeleton />
+          <SettingRowSkeleton />
+        </div>
+      </DetailPage>
+    );
+  }
+  if (state.kind !== "ready") {
+    return (
+      <DetailPage back={back} className={FLUSH_DETAIL_PAGE_CLASS}>
+        <CloudIdentityList state={state} onReload={onReload} onOpen={() => undefined} />
+      </DetailPage>
+    );
+  }
+  return (
+    <CloudIdentityForm
+      // Kept across its own save, so the verify result stays on screen.
+      key={cloud}
+      api={api}
+      cloud={cloud}
+      identities={state.value}
+      back={back}
+      onSaved={onSaved}
+    />
+  );
+}
+
+function CloudIdentityForm({
+  api,
+  cloud,
+  identities,
+  back,
+  onSaved,
+}: {
+  api: CloudApi;
+  cloud: WorkspaceCloud;
+  identities: Identities;
+  back: { label: string; onClick: () => void };
+  onSaved: (identities: Identities) => void;
+}) {
+  const spec = CLOUDS[cloud];
+  const saved = identities[cloud];
+  const initial = savedValues(identities, cloud);
+  const [values, setValues] = useState(initial);
+  const [result, setResult] = useState<VerifyWorkspaceCloudIdentityResponse | null>(null);
+  const [removing, setRemoving] = useState(false);
+  const resultRef = useRef<HTMLDivElement>(null);
+  // The result shows under the fields: bring it into view when it arrives.
+  useEffect(() => {
+    if (result) resultRef.current?.scrollIntoView?.({ block: "nearest", behavior: "smooth" });
+  }, [result]);
+  const changed = !saved || spec.fields.some((field) => values[field.key] !== initial[field.key]);
+  const missing = spec.fields.find((field) => !field.optional && !values[field.key]?.trim());
+
+  const submit = async () => {
+    setResult(null);
+    if (changed) {
+      try {
+        onSaved(await api.save(cloud, values));
+      } catch (error) {
+        throw new Error(userErrorText(error, "Couldn't save it. Try again."), {
+          cause: error,
+        });
+      }
+    }
+    try {
+      setResult(await api.verify(cloud));
+    } catch (error) {
+      setResult({
+        ok: false,
+        message: userErrorText(error, "Couldn't verify it. Try again."),
+      });
+    }
+    // Stay on the page with the result.
+    return false;
+  };
+
+  const trust = trustValues(cloud, identities, values);
+  return (
+    <FormPage
+      className={FLUSH_FORM_PAGE_CLASS}
+      back={back}
+      title={spec.name}
+      headerAside={
+        saved ? (
+          <MoreMenu label={`More actions for the ${spec.name} identity`}>
+            <DropdownMenuItem variant="destructive" onSelect={() => setRemoving(true)}>
+              <Trash2Icon aria-hidden="true" />
+              Remove
+            </DropdownMenuItem>
+          </MoreMenu>
+        ) : undefined
+      }
+      submitLabel={changed ? "Save and verify" : "Verify"}
+      pendingLabel={changed ? "Saving…" : "Verifying…"}
+      cancelLabel={null}
+      submitDisabled={Boolean(missing) || !identities.issuer}
+      disabledReason={
+        identities.issuer
+          ? undefined
+          : "This deployment has no public URL. Its operator sets OPENGENI_PUBLIC_BASE_URL."
+      }
+      onSubmit={submit}
+    >
+      <FieldStack>
+        {cloud === "aws" && saved && identities.aws?.federation === "external_id" ? (
+          <Notice tone="info">
+            This role uses an external ID. Saving it here switches it to the workspace's token.
+          </Notice>
+        ) : null}
+        <p className="m-0 text-sm leading-5 text-fg-muted">{spec.steps}</p>
+        {trust.map((entry) => (
+          <CopyValue key={entry.label} label={entry.label} value={entry.value} />
+        ))}
+        {spec.fields.map((field) => (
+          <Field
+            key={field.key}
+            label={field.label}
+            id={`cloud-identity-${cloud}-${field.key}`}
+            optional={field.optional}
+            hint={field.hint}
+          >
+            <TextInput
+              value={values[field.key] ?? ""}
+              placeholder={field.placeholder}
+              mono
+              suppressAutofill
+              onChange={(event) => {
+                const next = event.target.value;
+                setValues((current) => ({ ...current, [field.key]: next }));
+                setResult(null);
+              }}
+            />
+          </Field>
+        ))}
+        {result ? (
+          <div ref={resultRef} className="scroll-mb-24">
+            <VerifyResult cloud={cloud} result={result} />
+          </div>
+        ) : null}
+      </FieldStack>
+      <DestructiveConfirm
+        open={removing}
+        onOpenChange={setRemoving}
+        variant="consequences"
+        title={`Remove the ${spec.name} identity?`}
+        consequences={[
+          `New agent commands in this workspace get no ${spec.name} credentials.`,
+          "Credentials already given out stay valid until they expire, at most an hour.",
+        ]}
+        confirmLabel="Remove"
+        pendingLabel="Removing…"
+        onConfirm={async () => {
+          try {
+            await api.remove(cloud);
+          } catch (error) {
+            throw new Error(`Couldn't remove it. ${userErrorText(error, "Try again.")}`, {
+              cause: error,
+            });
+          }
+          onSaved({ ...identities, [cloud]: null });
+          toast(`${spec.name} identity removed`);
+          back.onClick();
+        }}
+      />
+    </FormPage>
+  );
+}
+
+/** What to paste into the cloud. */
+function trustValues(
+  cloud: WorkspaceCloud,
+  identities: Identities,
+  values: Record<string, string>,
+): { label: string; value: string }[] {
+  const issuer = identities.issuer ? [{ label: "Issuer", value: identities.issuer }] : [];
+  if (cloud !== "gcp") {
+    return [
+      ...issuer,
+      {
+        label: "Audience",
+        value: identities[cloud]?.audience ?? CLOUDS[cloud].audience ?? "",
+      },
+      { label: "Subject", value: identities.subject },
+    ];
+  }
+  const provider = GCP_PROVIDER.exec(values.workloadIdentityProvider?.trim() ?? "");
+  return [
+    ...issuer,
+    {
+      label: "Attribute condition",
+      value: `assertion.sub == '${identities.subject}'`,
+    },
+    ...(provider
+      ? [
+          {
+            label: "Principal",
+            value: `principal://iam.googleapis.com/projects/${provider[1]}/locations/global/workloadIdentityPools/${provider[2]}/subject/${identities.subject}`,
+          },
+        ]
+      : []),
+  ];
+}
+
+function VerifyResult({
+  cloud,
+  result,
+}: {
+  cloud: WorkspaceCloud;
+  result: VerifyWorkspaceCloudIdentityResponse;
+}): ReactNode {
+  return result.ok ? (
+    <Notice tone="success" title="Verified">
+      {CLOUDS[cloud].name} accepted the workspace's token. Agent commands get its credentials.
+    </Notice>
+  ) : (
+    <Notice tone="failed" title="Not verified">
+      {result.message ?? `${CLOUDS[cloud].name} refused the workspace's token.`}
+    </Notice>
+  );
+}

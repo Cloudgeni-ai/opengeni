@@ -300,6 +300,7 @@ describe("settings rail", () => {
       expect(linkLabels(advanced)).toEqual([
         "What agents can use",
         "Agent learning",
+        "Cloud identities",
         "Developer",
         "Outside agents",
         "Security & data",
@@ -467,6 +468,7 @@ describe("settings rail", () => {
       const labels = linkLabels(view.section("advanced"));
       expect(labels).toContain("Agent learning");
       expect(labels).not.toContain("API keys");
+      expect(labels).not.toContain("Cloud identities");
       expect(view.rail().querySelector('a[aria-current="page"]')?.textContent).toBe(
         "Agent learning",
       );

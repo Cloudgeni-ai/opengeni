@@ -163,13 +163,16 @@ workspace only:
 | Audience (`aud`) | AWS `sts.amazonaws.com`; Azure `api://AzureADTokenExchange`; GCP `//iam.googleapis.com/<workload identity provider>` |
 | Lifetime | One hour, RS256; also `account_id`, `workspace_id` and `session_id` claims |
 
+Workspace admins set up each cloud in the web app under Settings > Cloud
+identities: it shows the issuer, subject and audience to paste into the cloud,
+saves the cloud's settings and verifies them. Through the API,
 `GET /v1/workspaces/<id>/cloud-identities` returns the issuer, subject and
 audiences to paste into the cloud, and each cloud's settings. Workspace
 admins set a cloud with `PUT …/cloud-identities/aws|azure|gcp`, remove it
 with `DELETE`, and test it with `POST …/cloud-identities/<cloud>/verify`,
 which makes the same exchange agent commands make and answers with what to
-fix. Agent turns cannot change them; admins change them through the API, the
-SDK or app actions. The SDK has `getWorkspaceCloudIdentities`,
+fix. Agent turns cannot change them; admins change them in the web app, the API,
+the SDK or app actions. The SDK has `getWorkspaceCloudIdentities`,
 `putWorkspaceCloudIdentity`, `deleteWorkspaceCloudIdentity` and
 `verifyWorkspaceCloudIdentity` in `@opengeni/sdk/workspace-integrations`;
 the same calls are app actions. The first save in an organization creates
@@ -206,11 +209,16 @@ metadata service), on every managed-sandbox turn in the workspace:
   `ARM_TENANT_ID`, `ARM_CLIENT_ID`, `ARM_USE_OIDC=true`,
   `ARM_OIDC_TOKEN_FILE_PATH` and, when set, `AZURE_SUBSCRIPTION_ID` and
   `ARM_SUBSCRIPTION_ID`. Azure SDKs (`DefaultAzureCredential`) and Terraform's
-  azurerm provider use them as they are. The Azure CLI signs in with
-  `az login --service-principal -u "$AZURE_CLIENT_ID" -t "$AZURE_TENANT_ID"
-  --federated-token "$(cat "$AZURE_FEDERATED_TOKEN_FILE")"`. The CLI keeps
-  that sign-in only until the token expires (about an hour), so a long
-  session signs in again the same way when `az` reports an expired token.
+  azurerm provider use them as they are. The Azure CLI signs in by itself:
+  `az` first runs `az login --service-principal --federated-token
+  @"$AZURE_FEDERATED_TOKEN_FILE"` (and `az account set` to the subscription,
+  when set) whenever the token file holds a token it has not signed in with,
+  so it keeps working as the worker renews the token. Its sign-in state is in
+  `AZURE_CONFIG_DIR`, under the chat's run-credential directory in `/tmp`,
+  outside the workspace (never in archives or snapshots), and goes with the
+  credentials. A command that sets its own `AZURE_CONFIG_DIR`, or a person's
+  own `az login` or `az logout`, keeps its own sign-in. Implementation:
+  `packages/runtime/src/sandbox/azure-cli-sign-in.ts`.
 - **GCP**: `GOOGLE_APPLICATION_CREDENTIALS` and
   `CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE` name a workload identity federation
   configuration (`external_account`) that reads the token file, and

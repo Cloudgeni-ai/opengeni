@@ -54,6 +54,16 @@ const PAGE_KEYWORDS: Record<string, readonly string[]> = {
   "workspace:usage": ["budget", "spend", "limit", "monthly", "cost", "your usage"],
   "workspace:api-keys": ["token", "bearer", "sdk", "key"],
   "workspace:developer": ["webhooks", "credential provider", "events", "sdk", "integration"],
+  "workspace:cloud": [
+    "aws",
+    "azure",
+    "gcp",
+    "google cloud",
+    "iam role",
+    "federated",
+    "workload identity",
+    "oidc",
+  ],
   "account:mine": [
     "my things",
     "your logins",

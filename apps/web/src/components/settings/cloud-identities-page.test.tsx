@@ -1,0 +1,247 @@
+import { afterAll, afterEach, describe, expect, mock, test } from "bun:test";
+import { GlobalRegistrator } from "@happy-dom/global-registrator";
+import { act, type ReactNode } from "react";
+import { createRoot, type Root } from "react-dom/client";
+
+const workspaceId = "22222222-2222-4222-8222-222222222222";
+const issuer = "https://app.opengeni.example/v1/organizations/acme/identity";
+const timestamp = "2026-12-10T10:00:00.000Z";
+
+function identities(overrides: Record<string, unknown> = {}) {
+  return {
+    issuer,
+    jwksUri: `${issuer}/jwks.json`,
+    subject: `workspace:${workspaceId}`,
+    issuerReady: true,
+    awsExternalIdEnabled: false,
+    aws: null,
+    azure: {
+      tenantId: "11111111-1111-4111-8111-111111111111",
+      clientId: "33333333-3333-4333-8333-333333333333",
+      subscriptionId: null,
+      enabled: true,
+      audience: "api://AzureADTokenExchange",
+      createdAt: timestamp,
+      updatedAt: timestamp,
+    },
+    gcp: null,
+    ...overrides,
+  };
+}
+
+const calls: { method: string; path: string; body?: unknown }[] = [];
+let current = identities();
+let verify: { ok: boolean; message: string | null } = {
+  ok: true,
+  message: null,
+};
+let denied = false;
+
+const client = {
+  requestJson: mock(async (method: string, path: string, body?: unknown): Promise<unknown> => {
+    calls.push({ method, path, body });
+    if (denied) throw apiError(403, "Workspace admin required");
+    if (method === "GET") return current;
+    if (method === "PUT" && path.endsWith("/cloud-identities/aws")) {
+      const request = body as { roleArn: string; region: string | null };
+      current = identities({
+        aws: {
+          workspaceId,
+          roleArn: request.roleArn,
+          externalId: "external",
+          region: request.region,
+          durationSeconds: null,
+          enabled: true,
+          createdAt: timestamp,
+          updatedAt: "2026-12-10T11:00:00.000Z",
+          federation: "web_identity",
+          audience: "sts.amazonaws.com",
+        },
+      });
+      return current;
+    }
+    if (method === "POST" && path.endsWith("/verify")) return verify;
+    throw new Error(`unexpected ${method} ${path}`);
+  }),
+};
+
+GlobalRegistrator.register();
+(globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT =
+  true;
+
+const { CloudIdentitiesSettings } = await import("./cloud-identities-page");
+const { OpenGeniApiError } = await import("@opengeni/sdk");
+
+function apiError(status: number, message: string) {
+  return new OpenGeniApiError(
+    status,
+    JSON.stringify({
+      error: { message, requestId: "7f1c2d4e-0000-4000-8000-000000000001" },
+    }),
+    { mutation: false },
+  );
+}
+
+async function flush() {
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  });
+}
+
+async function type(input: HTMLInputElement, value: string) {
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, value);
+    const reactPropsKey = Object.keys(input).find((key) => key.startsWith("__reactProps$"));
+    const props = (
+      input as unknown as Record<
+        string,
+        { onChange?: (event: { target: HTMLInputElement }) => void }
+      >
+    )[reactPropsKey ?? ""];
+    props?.onChange?.({ target: input });
+  });
+}
+
+function submitButton(root: ParentNode): HTMLButtonElement {
+  const match = root.querySelector('button[type="submit"]');
+  if (!(match instanceof HTMLButtonElement)) throw new Error("Missing submit button");
+  return match;
+}
+
+afterAll(() => {
+  GlobalRegistrator.unregister();
+});
+
+const mounted: Array<{ root: Root; container: HTMLElement }> = [];
+
+afterEach(async () => {
+  for (const { root, container } of mounted.splice(0)) {
+    await act(async () => root.unmount());
+    container.remove();
+  }
+  calls.length = 0;
+  current = identities();
+  verify = { ok: true, message: null };
+  denied = false;
+});
+
+async function render(node: ReactNode) {
+  const container = document.createElement("div");
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  mounted.push({ root, container });
+  await act(async () => root.render(node));
+  await flush();
+  return container;
+}
+
+describe("Settings > Cloud identities", () => {
+  test("lists each cloud with what is set up, and opens a cloud's page", async () => {
+    const opened: unknown[] = [];
+    const view = await render(
+      <CloudIdentitiesSettings
+        client={client as never}
+        workspaceId={workspaceId}
+        onOpen={(cloud) => opened.push(cloud)}
+      />,
+    );
+    const text = view.textContent ?? "";
+    expect(text).toContain("AWS");
+    expect(text).toContain("Not set up");
+    expect(text).toContain("Client ID 33333333-3333-4333-8333-333333333333");
+    expect(text).toContain("Google Cloud");
+    const row = Array.from(view.querySelectorAll("button")).find((candidate) =>
+      candidate.textContent?.includes("Google Cloud"),
+    );
+    await act(async () => row?.click());
+    expect(opened).toEqual(["gcp"]);
+  });
+
+  test("a cloud's page shows what to trust, saves, then verifies and shows the result", async () => {
+    const view = await render(
+      <CloudIdentitiesSettings
+        client={client as never}
+        workspaceId={workspaceId}
+        cloud="aws"
+        onOpen={() => undefined}
+      />,
+    );
+    const text = view.textContent ?? "";
+    expect(text).toContain(issuer);
+    expect(text).toContain("sts.amazonaws.com");
+    expect(text).toContain(`workspace:${workspaceId}`);
+    expect(submitButton(view).disabled).toBe(true);
+    const [roleArn] = Array.from(view.querySelectorAll("input"));
+    await type(roleArn!, "arn:aws:iam::004896737221:role/opengeni-agent");
+    expect(submitButton(view).textContent).toBe("Save and verify");
+    await act(async () => submitButton(view).click());
+    await flush();
+    await flush();
+    expect(
+      calls.map((call) => `${call.method} ${call.path.split("/cloud-identities")[1]}`),
+    ).toEqual(["GET ", "PUT /aws", "POST /aws/verify"]);
+    expect(calls[1]?.body).toEqual({
+      roleArn: "arn:aws:iam::004896737221:role/opengeni-agent",
+      region: null,
+      federation: "web_identity",
+    });
+    expect(view.textContent).toContain("Verified");
+    // Saved and unchanged: the one action verifies again.
+    expect(submitButton(view).textContent).toBe("Verify");
+  });
+
+  test("a refused verify shows what the cloud said", async () => {
+    verify = {
+      ok: false,
+      message:
+        "Azure refused the token: AADSTS700213. Add a federated credential for this subject.",
+    };
+    const view = await render(
+      <CloudIdentitiesSettings
+        client={client as never}
+        workspaceId={workspaceId}
+        cloud="azure"
+        onOpen={() => undefined}
+      />,
+    );
+    expect(submitButton(view).textContent).toBe("Verify");
+    await act(async () => submitButton(view).click());
+    await flush();
+    expect(calls.some((call) => call.method === "PUT")).toBe(false);
+    expect(view.textContent).toContain("Not verified");
+    expect(view.textContent).toContain("AADSTS700213");
+  });
+
+  test("Google Cloud shows the attribute condition and, once the provider is known, the principal", async () => {
+    const view = await render(
+      <CloudIdentitiesSettings
+        client={client as never}
+        workspaceId={workspaceId}
+        cloud="gcp"
+        onOpen={() => undefined}
+      />,
+    );
+    expect(view.textContent).toContain(`assertion.sub == 'workspace:${workspaceId}'`);
+    expect(view.textContent).not.toContain("principal://");
+    const [provider] = Array.from(view.querySelectorAll("input"));
+    await type(
+      provider!,
+      "projects/123456789012/locations/global/workloadIdentityPools/opengeni/providers/opengeni",
+    );
+    expect(view.textContent).toContain(
+      `principal://iam.googleapis.com/projects/123456789012/locations/global/workloadIdentityPools/opengeni/subject/workspace:${workspaceId}`,
+    );
+  });
+
+  test("someone who isn't a workspace admin is told who can", async () => {
+    denied = true;
+    const view = await render(
+      <CloudIdentitiesSettings
+        client={client as never}
+        workspaceId={workspaceId}
+        onOpen={() => undefined}
+      />,
+    );
+    expect(view.textContent).toContain("Only workspace admins can manage cloud identities.");
+  });
+});
