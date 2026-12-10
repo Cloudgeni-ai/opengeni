@@ -37,7 +37,23 @@ mock.module("@/push-registration", () => ({
   pushRegistrationProblem: () => null,
 }));
 
-const { notifyUnsentMessage, pushPresentation } = await import("./notifications");
+const { notifyUnsentMessage, noteChatShown, pushPresentation, shownThroughFor } =
+  await import("./notifications");
+
+test("stacked chat screens each keep how far they show; closing one leaves the other's", () => {
+  const parent = {};
+  const subAgent = {};
+  noteChatShown(parent, "a", 10);
+  noteChatShown(subAgent, "b", 4);
+  noteChatShown(parent, "a", 12);
+  noteChatShown(subAgent, "b", 5);
+  expect([shownThroughFor("a"), shownThroughFor("b")]).toEqual([12, 5]);
+  // Back from the sub-agent: the parent still shows its answer.
+  noteChatShown(subAgent, "b", null);
+  expect([shownThroughFor("a"), shownThroughFor("b")]).toEqual([12, null]);
+  noteChatShown(parent, "a", null);
+  expect(shownThroughFor("a")).toBeNull();
+});
 
 test("a push for the chat on screen is quiet; only one that chat shows leaves the list", () => {
   const shown = (

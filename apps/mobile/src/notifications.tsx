@@ -583,26 +583,37 @@ function agentCallSection(input: {
 
 /** The session the person is looking at, so its own pushes stay quiet. */
 let visibleSessionId: string | null = null;
-/** How far the open chat's screen shows its history (its newest event). */
-let shownChat: { sessionId: string; sequence: number } | null = null;
+/**
+ * How far each mounted chat screen shows its history (its newest event).
+ * Chat screens stack (a sub-agent opened from its parent), so each keeps
+ * its own entry.
+ */
+const shownChats = new Map<object, { sessionId: string; sequence: number }>();
 
-function shownThroughFor(sessionId: string | null): number | null {
-  return sessionId !== null && shownChat?.sessionId === sessionId ? shownChat.sequence : null;
+/** The newest event any mounted screen of the chat shows; null if none. */
+export function shownThroughFor(sessionId: string | null): number | null {
+  let newest: number | null = null;
+  for (const shown of shownChats.values()) {
+    if (shown.sessionId === sessionId) newest = Math.max(newest ?? 0, shown.sequence);
+  }
+  return newest;
 }
 
 /**
- * The chat screen reports the newest event it shows (null when it closes),
- * so its reply and failure notices are read only once their answer is on
- * screen, not while it is still loading or failed to load.
+ * A chat screen (`screen`, one key per mounted screen) reports the newest
+ * event it shows, and null when it closes, so its reply and failure notices
+ * are read only once their answer is on screen, not while it is still
+ * loading or failed to load.
  */
-export function noteChatShown(sessionId: string, sequence: number | null): void {
+export function noteChatShown(screen: object, sessionId: string, sequence: number | null): void {
   if (sequence === null) {
-    if (shownChat?.sessionId === sessionId) shownChat = null;
+    shownChats.delete(screen);
     return;
   }
-  if (shownChat?.sessionId === sessionId && shownChat.sequence >= sequence) return;
-  shownChat = { sessionId, sequence };
-  if (visibleSessionId === sessionId) void dismissChatNotifications(sessionId, sequence);
+  shownChats.set(screen, { sessionId, sequence });
+  if (visibleSessionId === sessionId) {
+    void dismissChatNotifications(sessionId, shownThroughFor(sessionId));
+  }
 }
 
 /**

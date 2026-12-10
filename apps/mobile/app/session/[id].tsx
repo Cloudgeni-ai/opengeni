@@ -294,10 +294,14 @@ function LiveSession(props: {
       ),
     [native.events, props.sessionId],
   );
+  const shownKey = useRef({}).current;
   useEffect(() => {
-    if (shownThrough > 0) noteChatShown(props.sessionId, shownThrough);
-  }, [props.sessionId, shownThrough]);
-  useEffect(() => () => noteChatShown(props.sessionId, null), [props.sessionId]);
+    noteChatShown(shownKey, props.sessionId, shownThrough > 0 ? shownThrough : null);
+  }, [props.sessionId, shownKey, shownThrough]);
+  useEffect(
+    () => () => noteChatShown(shownKey, props.sessionId, null),
+    [props.sessionId, shownKey],
+  );
   const session = controller.session.session;
   // The lists underneath follow this chat's row while it is open, so going back
   // shows them already in order rather than reordering under the next tap.
