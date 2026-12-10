@@ -23,9 +23,15 @@ import {
 // the whole queue. They now take a read-only admission fence (FOR SHARE, no
 // cursor): admissions run concurrently, and an append waits only for the
 // admissions holding the row at that moment.
+//
+// The per-turn active-operation budget still serializes the admission of new
+// operations. Its mutex comes before the fence: a submit that waits for it
+// holds no row lock, so a burst of parallel calls queued on the budget cannot
+// hold off the session's event appends.
 
 const HOLD_MS = 300;
 const PARALLEL = 8;
+const BUDGET_WAIT_LIMIT_MS = 3_000;
 
 let available = true;
 let shared: SharedTestDatabase | null = null;
@@ -126,6 +132,61 @@ function codemodeCall(catalogDigest: string) {
     arguments: { query: "hello" },
     caller: { kind: "codemode" as const, subjectId: "agent:test" },
   };
+}
+
+/**
+ * Hold the turn's budget mutex in another transaction, as an in-flight
+ * admission does between its count and its commit, until `release` is called.
+ */
+async function holdTurnBudget(scope: { workspaceId: string; turnId: string }) {
+  let release!: () => void;
+  const released = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  let held!: () => void;
+  const acquired = new Promise<void>((resolve) => {
+    held = resolve;
+  });
+  const holder = admin.db.transaction(async (tx) => {
+    await tx.execute(sql`
+      select pg_advisory_xact_lock(
+        hashtextextended(${`codemode-turn-budget:${scope.workspaceId}:${scope.turnId}`}, 0)
+      )
+    `);
+    held();
+    await released;
+  });
+  await acquired;
+  return {
+    release: async () => {
+      release();
+      await holder;
+    },
+  };
+}
+
+/** Wait until some backend is blocked on an advisory lock. */
+async function untilAdvisoryWaiter(): Promise<void> {
+  const deadline = performance.now() + BUDGET_WAIT_LIMIT_MS;
+  while (performance.now() < deadline) {
+    const rows = (await admin.db.execute(sql`
+      select count(*)::int as waiting from pg_locks
+      where locktype = 'advisory' and not granted
+    `)) as unknown as Array<{ waiting: number }>;
+    if ((rows[0]?.waiting ?? 0) > 0) return;
+    await Bun.sleep(10);
+  }
+  throw new Error("the submit never queued on the turn budget");
+}
+
+function settlesWithin<T>(promise: Promise<T>, ms: number): Promise<"settled" | "pending"> {
+  return Promise.race([
+    promise.then(
+      () => "settled" as const,
+      () => "settled" as const,
+    ),
+    Bun.sleep(ms).then(() => "pending" as const),
+  ]);
 }
 
 /**
@@ -245,4 +306,64 @@ describe("Codemode admission fence", () => {
     `)) as unknown as Array<{ active: number }>;
     expect(row?.active).toBe(128);
   }, 120_000);
+
+  test("a submit queued on the turn's budget holds no row lock an event append needs", async () => {
+    if (!available) return;
+    const { scope, catalog } = await runningTurn();
+    const budget = await holdTurnBudget(scope);
+    let submit: Promise<unknown> = Promise.resolve();
+    let append: Promise<unknown> = Promise.resolve();
+    try {
+      submit = submitCodemodeOperation(client.db, { ...scope, call: codemodeCall(catalog.digest) });
+      await untilAdvisoryWaiter();
+      append = appendSessionEventsForTurnAttempt(
+        client.db,
+        scope.workspaceId,
+        scope.sessionId,
+        scope.turnId,
+        scope.executionGeneration,
+        scope.attemptId,
+        [
+          {
+            type: "agent.toolCall.output",
+            turnId: scope.turnId,
+            turnGeneration: scope.executionGeneration,
+            turnAttemptId: scope.attemptId,
+            payload: { id: crypto.randomUUID(), output: "while a submit waits for the budget" },
+          },
+        ],
+      );
+      // The submit is still queued; the append must not wait for it.
+      expect(await settlesWithin(append, BUDGET_WAIT_LIMIT_MS)).toBe("settled");
+      expect(await settlesWithin(submit, 0)).toBe("pending");
+    } finally {
+      await budget.release();
+    }
+    const appended = (await append) as { accepted: boolean; events: unknown[] };
+    expect(appended.accepted).toBe(true);
+    expect(appended.events).toHaveLength(1);
+    const submitted = (await submit) as { created: boolean };
+    expect(submitted.created).toBe(true);
+  }, 60_000);
+
+  test("a replay of an existing operation does not wait for the turn's budget", async () => {
+    if (!available) return;
+    const { scope, catalog } = await runningTurn();
+    const call = codemodeCall(catalog.digest);
+    const first = await submitCodemodeOperation(client.db, { ...scope, call });
+    expect(first.created).toBe(true);
+    const budget = await holdTurnBudget(scope);
+    let replay: Promise<{ created: boolean; operation: { operationId: string } }> = Promise.resolve(
+      { created: true, operation: { operationId: "" } },
+    );
+    try {
+      replay = submitCodemodeOperation(client.db, { ...scope, call });
+      expect(await settlesWithin(replay, BUDGET_WAIT_LIMIT_MS)).toBe("settled");
+    } finally {
+      await budget.release();
+    }
+    const replayed = await replay;
+    expect(replayed.created).toBe(false);
+    expect(replayed.operation.operationId).toBe(call.operationId);
+  }, 60_000);
 });
