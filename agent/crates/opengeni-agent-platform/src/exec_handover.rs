@@ -83,6 +83,9 @@ pub struct ExecHandover {
     pub stderr_fd: Option<RawFd>,
     /// The operation cgroup leaf, when per-op isolation is active.
     pub op_cgroup: Option<OpCgroupHandover>,
+    /// The command's kept gh proxy directory, removed when it ends.
+    #[serde(default)]
+    pub github_gateway_dir: Option<PathBuf>,
 }
 
 impl ExecHandover {

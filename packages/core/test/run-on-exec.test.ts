@@ -405,7 +405,7 @@ describe("run_on Connected Machine exec receipts", () => {
         passEnv: "OPENGENI_PERSONAL_GIT_PASS_0",
       }),
     };
-    const execOn = async (githubGatewayProxySupported: boolean) => {
+    const execOn = async (githubGatewayProxySupported: boolean, resolvedWithProxy = false) => {
       const runner = new InMemoryMachineRunner({ "gh api user": { durationMs: 1, exitCode: 0 } });
       const result = await executeRunOnSelfhostedMachine(
         {
@@ -419,6 +419,7 @@ describe("run_on Connected Machine exec receipts", () => {
           controlTimeoutMs: 30_000,
           execTimeoutMs: 120_000,
           transientExecEnvironment: environment,
+          githubGatewayProxySupported: resolvedWithProxy,
           resolveOperationAdmission: async () => ({
             workspaceId: WORKSPACE,
             connectionInstanceId: CONNECTION_INSTANCE,
@@ -444,6 +445,17 @@ describe("run_on Connected Machine exec receipts", () => {
     const older = await execOn(false);
     expect(older?.env).toEqual({ OPENGENI_PERSONAL_GIT_PASS_0: "broker-pass" });
     expect(older?.githubGateway).toBeUndefined();
+    // Resolved on a machine with the proxy, but an older runner took over
+    // before dispatch: gh fails instead of using the machine's login.
+    const replaced = await execOn(false, true);
+    expect(replaced?.githubGateway).toBeUndefined();
+    expect(replaced?.env).toEqual({
+      OPENGENI_PERSONAL_GIT_PASS_0: "broker-pass",
+      GH_CONFIG_DIR: "/nonexistent/opengeni-gh-unavailable",
+      GH_TOKEN: "opengeni-gateway",
+      GITHUB_TOKEN: "",
+      GH_HOST: "",
+    });
   });
 
   test("<deadline exit 0 and nonzero preserve exact terminal status", async () => {

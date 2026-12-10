@@ -730,8 +730,11 @@ agent:
   `GITHUB_TOKEN`, it links the machine's own `hosts.yml` into the directory
   if that lists github.com (read without following a final symlink, at most
   64 KiB, and only if the run-as user owns it), and otherwise writes one with
-  a placeholder token GitHub refuses. Whatever token `gh` sends, the proxy
-  drops it, so `gh`'s GitHub API requests never carry the machine's login;
+  a placeholder token GitHub refuses, new for each command (`gh` keys its
+  response cache, used by `gh api --cache` and a few commands, on its token,
+  so commands never share cached answers through the placeholder). Whatever
+  token `gh` sends, the proxy drops it, so `gh`'s GitHub API requests never
+  carry the machine's login;
 - forwards `api.github.com` and `uploads.github.com` requests to the gateway
   with the bearer, without hop-by-hop or credential headers, streaming both
   ways, without following redirects. Requests for any other host (log and
@@ -739,9 +742,11 @@ agent:
   without `Authorization` or cookies. A response body without a length is
   passed on chunked and completed only when it arrived whole;
 - stops the proxy and removes the directory when the command ends, is killed,
-  times out or is cancelled, ending any request still open. A command handed
-  to a restarted agent keeps the directory but loses its proxy, so `gh` in it
-  fails on the closed socket.
+  times out or is cancelled, ending any request still open (an upstream
+  request that stalls is let go after 30 minutes without progress). A command
+  handed to a restarted agent keeps the directory but loses its proxy, so
+  `gh` in it fails on the closed socket; the restarted agent removes the
+  directory when the command ends.
 
 `gh` never falls back to the machine's own login in such a chat. When the
 person's identity can't be used (reconnect needed, repository detached, no
@@ -778,7 +783,10 @@ Raw GitHub API calls (`curl`, or a token from `gh auth token`) are not
 proxied, and `gh` reaches only github.com: requests for other hosts, such as
 a GitHub Enterprise server, carry no credentials, as in a managed sandbox. Commands running as the same
 operating-system account can read each other's environment and sockets, as
-with Git; commands with different run-as users each get a directory only
+with Git, and its files: with the machine's login linked, `gh`'s response
+cache (in that account's cache directory) is keyed on the machine's token, so
+answers `gh api --cache` stored there can be served again to that account's
+`gh`. Commands with different run-as users each get a directory only
 their user can open. On an older agent, `github_gateway` is not sent, `gh`
 uses the machine's own login, and the workspace layout says so. The system
 prompt text is the same either way; the layout item (a history item, added

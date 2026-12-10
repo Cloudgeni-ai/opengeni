@@ -55,12 +55,19 @@ const DROPPED_HEADERS: [&str; 10] = [
 
 /// The token `gh` gets when the machine has no github.com login of its own,
 /// so it starts. The proxy drops it like any other token, and GitHub refuses
-/// it.
-pub(crate) const PLACEHOLDER_TOKEN: &str = "opengeni-gateway";
+/// it. It is new for every command: gh keys its response cache on its
+/// token, so commands never share cached answers through it.
+fn placeholder_token() -> String {
+    format!("opengeni-gateway-{}", short_id())
+}
 
 /// The `hosts.yml` written when the machine has no github.com login: the
 /// placeholder reaches `gh` only, not the other programs the command runs.
-const PLACEHOLDER_HOSTS: &str = "github.com:\n    users:\n        opengeni:\n            oauth_token: opengeni-gateway\n    oauth_token: opengeni-gateway\n    user: opengeni\n    git_protocol: https\n";
+fn placeholder_hosts(token: &str) -> String {
+    format!(
+        "github.com:\n    users:\n        opengeni:\n            oauth_token: {token}\n    oauth_token: {token}\n    user: opengeni\n    git_protocol: https\n"
+    )
+}
 
 /// The most of the machine's `hosts.yml` read to find its github.com login.
 const MAX_HOSTS_BYTES: u64 = 64 * 1024;
@@ -85,6 +92,15 @@ const READ_TIMEOUT: Duration = Duration::from_secs(300);
 const DRAIN_TIMEOUT: Duration = Duration::from_secs(2);
 const MAX_DRAIN_BYTES: usize = 1024 * 1024;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
+/// Bounds a stalled upstream: the wait for an answer's head, and each wait
+/// for more of its body. Teardown ends the connection to `gh`, which ends a
+/// body still arriving; an upstream that sends nothing more is let go after
+/// this.
+const UPSTREAM_IDLE_TIMEOUT: Duration = if cfg!(test) {
+    Duration::from_secs(2)
+} else {
+    Duration::from_secs(30 * 60)
+};
 /// Detects a gateway or download connection that died silently (for example
 /// after the machine slept), so its thread does not wait forever.
 const TCP_KEEPALIVE: Duration = Duration::from_secs(30);
@@ -184,7 +200,7 @@ impl ProxyState {
             .get_or_init(|| {
                 reqwest::blocking::Client::builder()
                     .redirect(reqwest::redirect::Policy::none())
-                    .timeout(None)
+                    .timeout(UPSTREAM_IDLE_TIMEOUT)
                     .connect_timeout(CONNECT_TIMEOUT)
                     .tcp_keepalive(TCP_KEEPALIVE)
                     .no_gzip()
@@ -226,8 +242,39 @@ impl GitHubGatewayGuard {
     /// (handed to a restarted agent), but keeps its directory: `gh` there
     /// still reads the configuration and fails on the closed socket instead of
     /// reaching GitHub with whatever login the command has.
-    pub fn stop_keeping_directory(mut self) {
+    #[must_use]
+    pub fn stop_keeping_directory(mut self) -> PathBuf {
         self.keep_directory = true;
+        self.directory.clone()
+    }
+
+    /// Takes over the kept directory of a command a predecessor of this
+    /// agent handed over, so it is removed when that command ends. Only a
+    /// proxy directory this account created is taken: an `ogh-` directory
+    /// (not a link) directly in a temporary directory the proxy uses.
+    #[must_use]
+    pub fn adopt_kept_directory(directory: &Path) -> Option<Self> {
+        let name = directory.file_name()?.to_str()?;
+        let parent = directory.parent()?;
+        let in_temp = parent == std::env::temp_dir() || (cfg!(unix) && parent == Path::new("/tmp"));
+        if !name.starts_with("ogh-") || !in_temp {
+            return None;
+        }
+        let metadata = directory.symlink_metadata().ok()?;
+        if !metadata.is_dir() {
+            return None;
+        }
+        #[cfg(unix)]
+        if std::os::unix::fs::MetadataExt::uid(&metadata) != nix::unistd::geteuid().as_raw() {
+            return None;
+        }
+        Some(Self {
+            stop: Arc::new(AtomicBool::new(true)),
+            connections: Arc::new(Connections::default()),
+            socket: directory.join(SOCKET_NAME),
+            directory: directory.to_path_buf(),
+            keep_directory: false,
+        })
     }
 }
 
@@ -286,11 +333,13 @@ enum Login {
 
 /// Starts the proxy for one command and returns its environment changes.
 /// `env` is the request's environment; `run_as` the account the command runs
-/// as, which then owns the proxy directory.
+/// as, which then owns the proxy directory; `cwd` the command's working
+/// directory, which a relative gh configuration directory is under.
 pub(crate) fn prepare(
     request: &v1::GitHubGatewayProxy,
     env: &HashMap<String, String>,
     run_as: Option<&RunAsIdentity>,
+    cwd: &Path,
 ) -> GatewayEnvironment {
     let lookup = |name: &str| effective_var(name, env, run_as);
     let upstream = resolve_upstream(request, env, false);
@@ -301,7 +350,7 @@ pub(crate) fn prepare(
         Login::Environment
     } else {
         gh_config_dir(&lookup)
-            .map(|dir| dir.join("hosts.yml"))
+            .map(|dir| cwd.join(dir).join("hosts.yml"))
             .filter(|hosts| has_github_login(hosts, run_as))
             .map_or(Login::Placeholder, Login::Machine)
     };
@@ -328,7 +377,7 @@ pub(crate) fn prepare(
             GatewayEnvironment {
                 set: [
                     ("GH_CONFIG_DIR", missing.into_os_string()),
-                    ("GH_TOKEN", OsString::from(PLACEHOLDER_TOKEN)),
+                    ("GH_TOKEN", OsString::from(placeholder_token())),
                 ]
                 .into_iter()
                 .chain(quiet)
@@ -521,7 +570,7 @@ fn start(
         Login::Environment | Login::Placeholder => false,
     };
     if *login == Login::Placeholder || (matches!(login, Login::Machine(_)) && !linked) {
-        write_private_file(&hosts, PLACEHOLDER_HOSTS.as_bytes())?;
+        write_private_file(&hosts, placeholder_hosts(&placeholder_token()).as_bytes())?;
     }
     // The command's account gets the socket and the files gh reads or
     // updates, never the directory: it stays the agent's, so that account
@@ -1632,6 +1681,44 @@ mod tests {
     const GET_USER: &[u8] = b"GET /user HTTP/1.1\r\nHost: api.github.com\r\n\r\n";
 
     #[test]
+    fn a_stalled_upstream_is_let_go_after_the_command_ends() {
+        // Reads the request, then never answers; reports when the proxy
+        // closes the connection.
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind upstream");
+        let address = listener.local_addr().expect("address").to_string();
+        let (closed, upstream_closed) = mpsc::channel();
+        std::thread::spawn(move || {
+            let Ok((stream, _)) = listener.accept() else {
+                return;
+            };
+            let mut reader = BufReader::new(stream);
+            let mut line = String::new();
+            while reader.read_line(&mut line).unwrap_or(0) > 0 && line != "\r\n" {
+                line.clear();
+            }
+            let mut rest = Vec::new();
+            let _ = reader.read_to_end(&mut rest);
+            let _ = closed.send(());
+        });
+        let guard = started(gateway(&address, "pass-s"));
+        let mut stream = UnixStream::connect(&guard.socket).expect("connect");
+        stream
+            .set_read_timeout(Some(Duration::from_secs(30)))
+            .expect("timeout");
+        stream.write_all(GET_USER).expect("write");
+        std::thread::sleep(Duration::from_millis(200));
+        drop(guard);
+        // gh's side ends with the command; the upstream request is let go.
+        if cfg!(unix) {
+            let mut rest = Vec::new();
+            let _ = stream.read_to_end(&mut rest);
+        }
+        upstream_closed
+            .recv_timeout(UPSTREAM_IDLE_TIMEOUT + Duration::from_secs(20))
+            .expect("the upstream connection is closed");
+    }
+
+    #[test]
     fn a_body_without_a_length_is_chunked_and_ends_only_when_complete() {
         let address =
             closing_upstream(b"HTTP/1.1 200 OK\r\ncontent-type: text/plain\r\n\r\nall of it");
@@ -1784,7 +1871,7 @@ mod tests {
             ("GH_TOKEN".to_string(), String::new()),
             ("GITHUB_TOKEN".to_string(), String::new()),
         ]);
-        let gateway = prepare(&gateway_request(), &env, None);
+        let gateway = prepare(&gateway_request(), &env, None, Path::new("/"));
         let set: HashMap<&str, OsString> = gateway.set.iter().cloned().collect();
         let guard = gateway.guard.expect("proxy started");
         assert_eq!(set["GH_CONFIG_DIR"], guard.directory().as_os_str());
@@ -1797,7 +1884,17 @@ mod tests {
             ["config.yml", "gh.sock", "hosts.yml"]
         );
         let hosts = std::fs::read_to_string(guard.directory().join("hosts.yml")).expect("hosts");
-        assert_eq!(hosts, PLACEHOLDER_HOSTS);
+        let token = hosts
+            .lines()
+            .find_map(|line| line.trim().strip_prefix("oauth_token: "))
+            .expect("token");
+        assert!(token.starts_with("opengeni-gateway-"), "{hosts}");
+        assert_eq!(hosts, placeholder_hosts(token));
+        // gh keys its response cache on its token: another command's differs.
+        let other = prepare(&gateway_request(), &env, None, Path::new("/"));
+        let other = other.guard.expect("proxy started");
+        let other = std::fs::read_to_string(other.directory().join("hosts.yml")).expect("hosts");
+        assert!(!other.contains(token), "{other}");
     }
 
     #[test]
@@ -1806,7 +1903,7 @@ mod tests {
             ("PASS".to_string(), "secret".to_string()),
             ("GH_TOKEN".to_string(), "machine-token".to_string()),
         ]);
-        let gateway = prepare(&gateway_request(), &env, None);
+        let gateway = prepare(&gateway_request(), &env, None, Path::new("/"));
         let guard = gateway.guard.expect("proxy started");
         assert_eq!(entries(guard.directory()), ["config.yml", "gh.sock"]);
     }
@@ -1883,7 +1980,7 @@ mod tests {
             ("GH_TOKEN".to_string(), String::new()),
             ("GITHUB_TOKEN".to_string(), String::new()),
         ]);
-        let gateway = prepare(&gateway_request(), &env, None);
+        let gateway = prepare(&gateway_request(), &env, None, Path::new("/"));
         let guard = gateway.guard.expect("proxy started");
         let link = guard.directory().join("hosts.yml");
         assert_eq!(std::fs::read_link(&link).expect("symlink"), hosts);
@@ -1901,14 +1998,63 @@ mod tests {
         });
         let directory = guard.directory().to_path_buf();
         let socket = guard.socket.clone();
-        guard.stop_keeping_directory();
+        assert_eq!(guard.stop_keeping_directory(), directory);
         assert!(directory.join("config.yml").exists());
         let deadline = std::time::Instant::now() + Duration::from_secs(5);
         while UnixStream::connect(&socket).is_ok() {
             assert!(std::time::Instant::now() < deadline, "socket still open");
             std::thread::sleep(Duration::from_millis(20));
         }
-        std::fs::remove_dir_all(&directory).expect("clean up");
+        // The restarted agent removes it when the command ends.
+        let adopted = GitHubGatewayGuard::adopt_kept_directory(&directory).expect("adopted");
+        assert!(directory.exists());
+        drop(adopted);
+        assert!(!directory.exists());
+    }
+
+    #[test]
+    fn only_a_kept_proxy_directory_is_adopted() {
+        let temp = std::env::temp_dir();
+        let other = tempfile::Builder::new()
+            .prefix("not-ogh-")
+            .tempdir_in(&temp)
+            .expect("dir");
+        assert!(GitHubGatewayGuard::adopt_kept_directory(other.path()).is_none());
+        let nested = tempfile::tempdir().expect("dir");
+        let nested = nested.path().join("ogh-nested");
+        std::fs::create_dir(&nested).expect("dir");
+        assert!(GitHubGatewayGuard::adopt_kept_directory(&nested).is_none());
+        assert!(GitHubGatewayGuard::adopt_kept_directory(&temp.join("ogh-missing")).is_none());
+        #[cfg(unix)]
+        {
+            let link = temp.join(format!("ogh-{}", short_id()));
+            std::os::unix::fs::symlink(other.path(), &link).expect("link");
+            assert!(GitHubGatewayGuard::adopt_kept_directory(&link).is_none());
+            std::fs::remove_file(&link).expect("clean up");
+        }
+        assert!(other.path().exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_relative_gh_config_dir_is_under_the_command_s_directory() {
+        let work = tempfile::tempdir().expect("work");
+        let machine = work.path().join(".gh");
+        std::fs::create_dir_all(&machine).expect("gh dir");
+        std::fs::write(machine.join("hosts.yml"), "github.com:\n    user: octo\n").expect("hosts");
+        let env = HashMap::from([
+            ("PASS".to_string(), "secret".to_string()),
+            ("GH_CONFIG_DIR".to_string(), ".gh".to_string()),
+            ("GH_TOKEN".to_string(), String::new()),
+            ("GITHUB_TOKEN".to_string(), String::new()),
+        ]);
+        let gateway = prepare(&gateway_request(), &env, None, work.path());
+        let guard = gateway.guard.expect("proxy started");
+        let link = guard.directory().join("hosts.yml");
+        assert_eq!(
+            std::fs::read_link(&link).expect("symlink"),
+            machine.join("hosts.yml")
+        );
     }
 
     /// The `gh` binary to drive through the proxy: `OPENGENI_TEST_GH`, else

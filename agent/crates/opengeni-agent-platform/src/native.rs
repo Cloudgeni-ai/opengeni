@@ -932,6 +932,7 @@ impl ExecProcessGroup {
             stdout_fd: stdout.map(release_fd),
             stderr_fd: stderr.map(release_fd),
             op_cgroup,
+            github_gateway_dir: None,
         }
     }
 
@@ -1292,15 +1293,19 @@ impl ContainedExec {
             Err(error) => Err((self, error)),
             Ok((anchor, child, pipes)) => {
                 // The command outlives this process's gh proxy; its directory
-                // stays, so gh in it fails instead of using another login.
-                if let Some(gateway) = self.github_gateway.take() {
-                    gateway.stop_keeping_directory();
-                }
+                // stays, so gh in it fails instead of using another login,
+                // and the successor removes it when the command ends.
+                let github_gateway_dir = self
+                    .github_gateway
+                    .take()
+                    .map(crate::github_gateway::GitHubGatewayGuard::stop_keeping_directory);
                 // The duplicates keep every pipe open; these registrations go.
                 self.stdin = None;
                 self.stdout = None;
                 self.stderr = None;
-                Ok(self.group.finish_handover(anchor, child, pipes))
+                let mut handover = self.group.finish_handover(anchor, child, pipes);
+                handover.github_gateway_dir = github_gateway_dir;
+                Ok(handover)
             }
         }
     }
@@ -1323,7 +1328,10 @@ impl ContainedExec {
             stdout,
             stderr,
             group,
-            github_gateway: None,
+            github_gateway: handover
+                .github_gateway_dir
+                .as_deref()
+                .and_then(crate::github_gateway::GitHubGatewayGuard::adopt_kept_directory),
         })
     }
 }
@@ -1525,7 +1533,7 @@ impl Platform for NativePlatform {
             // Entered as the user by the credential hook, never here as root.
             cmd.envs(run_as.identity.login_env());
         } else {
-            cmd.current_dir(cwd);
+            cmd.current_dir(&cwd);
         }
         // Scripts that start `/bin/sh` by path (Opengeni's own command
         // wrappers among them) read the fallback from here while it is gone.
@@ -1543,6 +1551,7 @@ impl Platform for NativePlatform {
                 request,
                 &req.env,
                 run_as.as_ref().map(|run_as| &run_as.identity),
+                &cwd,
             );
             for name in gateway.remove {
                 cmd.env_remove(name);

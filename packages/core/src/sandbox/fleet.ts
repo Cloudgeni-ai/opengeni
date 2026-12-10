@@ -1150,6 +1150,12 @@ export type RunOnSelfhostedMachine = {
    */
   transientExecEnvironment?: Readonly<Record<string, string>>;
   /**
+   * Whether the machine ran the gh proxy when the target resolved. A runner
+   * without it that takes over before dispatch then gets gh that fails
+   * instead of using the machine's login.
+   */
+  githubGatewayProxySupported?: boolean;
+  /**
    * The calling attempt's secret resolver (W1, DL-9). exec splices
    * `{{secret:…}}` / `{{secretfile:…}}` in the machine's dialect and delivers
    * values in ExecRequest.env; write resolves its content; read resolves
@@ -1302,6 +1308,7 @@ export async function executeRunOnSelfhostedMachine(
     ...(machine.transientExecEnvironment !== undefined
       ? { transientExecEnvironment: () => machine.transientExecEnvironment! }
       : {}),
+    ...(machine.githubGatewayProxySupported === true ? { githubGatewayProxySupported: true } : {}),
     ...(machine.opStream !== undefined ? { opStream: machine.opStream } : {}),
   });
 
@@ -1722,6 +1729,7 @@ export async function runOnSandbox(
       operationCpuQuotaSupported: enrollment.agentCapabilities.operationCpuQuota === true,
       resolveOperationAdmission,
       ...(transientExecEnvironment !== undefined ? { transientExecEnvironment } : {}),
+      githubGatewayProxySupported: enrollment.agentCapabilities.githubGatewayProxy === true,
       ...(options.secretResolver ? { secretResolver: options.secretResolver } : {}),
       ...(options.secretResolver
         ? {
