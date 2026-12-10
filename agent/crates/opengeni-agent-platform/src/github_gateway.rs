@@ -95,12 +95,15 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 /// Bounds a stalled upstream: the wait for an answer's head, and each wait
 /// for more of its body. Teardown ends the connection to `gh`, which ends a
 /// body still arriving; an upstream that sends nothing more is let go after
-/// this.
+/// this. (Short in this crate's unit tests.)
 const UPSTREAM_IDLE_TIMEOUT: Duration = if cfg!(test) {
     Duration::from_secs(2)
 } else {
     Duration::from_secs(30 * 60)
 };
+/// A request with a body (a release asset upload, say) waits for the whole
+/// upload and the answer's head at once, so it gets this much longer bound.
+const UPSTREAM_UPLOAD_TIMEOUT: Duration = Duration::from_secs(12 * 60 * 60);
 /// Detects a gateway or download connection that died silently (for example
 /// after the machine slept), so its thread does not wait forever.
 const TCP_KEEPALIVE: Duration = Duration::from_secs(30);
@@ -959,10 +962,14 @@ fn forward(
     let head_request = method == reqwest::Method::HEAD;
     let mut builder = client.request(method, url).headers(headers);
     if chunked {
-        builder = builder.body(reqwest::blocking::Body::new(ChunkedReader::new(reader)));
+        builder = builder
+            .timeout(UPSTREAM_UPLOAD_TIMEOUT)
+            .body(reqwest::blocking::Body::new(ChunkedReader::new(reader)));
     } else if let Some(length) = content_length {
         if length > 0 {
-            builder = builder.body(reqwest::blocking::Body::sized(reader.take(length), length));
+            builder = builder
+                .timeout(UPSTREAM_UPLOAD_TIMEOUT)
+                .body(reqwest::blocking::Body::sized(reader.take(length), length));
         } else {
             builder = builder.body(Vec::<u8>::new());
         }

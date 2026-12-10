@@ -434,4 +434,29 @@ mod tests {
         }
         panic!("the anchor did not kill an unclaimed operation");
     }
+
+    /// A handover from an agent before `github_gateway_dir` reads as having
+    /// none, and one with it reads back unchanged; an older agent's struct,
+    /// which lacks the field, ignores it (no `deny_unknown_fields`).
+    #[test]
+    fn the_gh_proxy_directory_is_optional_in_a_handover() {
+        #[derive(serde::Deserialize)]
+        #[allow(dead_code)]
+        struct Older {
+            pgid: i32,
+            running: bool,
+        }
+
+        let older = r#"{"anchor":{"pid":1,"status":null},"child":{"pid":2,"status":null},"pgid":1,"running":true,"wait_killed_group":false,"lease_fd":3,"stdin_fd":null,"stdout_fd":4,"stderr_fd":5,"op_cgroup":null}"#;
+        let handover: super::ExecHandover = serde_json::from_str(older).unwrap();
+        assert_eq!(handover.github_gateway_dir, None);
+        let mut newer = serde_json::to_value(&handover).unwrap();
+        newer["github_gateway_dir"] = serde_json::json!("/tmp/ogh-0123456789abcdef");
+        let handover: super::ExecHandover = serde_json::from_value(newer.clone()).unwrap();
+        assert_eq!(
+            handover.github_gateway_dir.as_deref(),
+            Some(std::path::Path::new("/tmp/ogh-0123456789abcdef"))
+        );
+        let _: Older = serde_json::from_value(newer).unwrap();
+    }
 }
