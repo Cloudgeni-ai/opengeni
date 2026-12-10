@@ -538,10 +538,14 @@ export async function agentRepositoriesStillShared(
   return out;
 }
 
-/** A chat runs continue: what it holds, and what someone removed from it. */
+/**
+ * A chat runs continue: what it holds, and what someone removed from it. Or,
+ * for runs that make one (`newChat`), the resources it starts with.
+ */
 export type AgentRepositoryChat = {
   resources: readonly ResourceRef[];
   removedRepositories?: readonly SessionRemovedRepository[] | null | undefined;
+  newChat?: boolean;
 };
 
 /**
@@ -631,7 +635,7 @@ export async function requireAgentTriggerReady(
   let repositoryMissing = false;
   // It has repositories, but GitHub no longer shares any of them, or the chat
   // its runs continue can't open those it shares.
-  let repositoriesBlocked: "unshared" | "chat" | null = null;
+  let repositoriesBlocked: "unshared" | "chat" | "files" | null = null;
   try {
     const agent = await getAgent(
       deps.db,
@@ -645,9 +649,11 @@ export async function requireAgentTriggerReady(
         ? await agentRepositoriesStillShared(deps.db, grant.workspaceId, saved)
         : saved;
     let usable = shared;
+    let newChat = false;
     if (setup?.repository === "required" && shared.length > 0 && options.chat) {
       const chat = await options.chat();
       if (chat) usable = agentRepositoriesChatOpens(shared, chat);
+      newChat = chat?.newChat === true;
     }
     repositoryMissing =
       agentTriggerLacksRepository(setup, usable, { ownRepository: false }) &&
@@ -655,7 +661,9 @@ export async function requireAgentTriggerReady(
     repositoriesBlocked = !repositoryMissing
       ? null
       : shared.length > 0
-        ? "chat"
+        ? newChat
+          ? "files"
+          : "chat"
         : saved.length > 0
           ? "unshared"
           : null;
@@ -678,17 +686,21 @@ export async function requireAgentTriggerReady(
     if (!repositoryMissing) return;
     throw new HTTPException(409, {
       message:
-        repositoriesBlocked === "chat"
+        repositoriesBlocked === "files"
           ? options.forOwner
-            ? "The chat it posts into can't open its repositories. Its owner or an editor can add one in that chat or choose another chat."
-            : "The chat it posts into can't open its repositories. Add one in that chat or choose another chat first."
-          : repositoriesBlocked === "unshared"
+            ? "Its own files take the folders its repositories need. Its owner or an editor can move them or choose other repositories."
+            : "Its own files take the folders its repositories need. Move them or choose other repositories first."
+          : repositoriesBlocked === "chat"
             ? options.forOwner
-              ? "GitHub no longer shares its repositories with this workspace. Its owner or an editor can reconnect them or choose others on the agent."
-              : "GitHub no longer shares its repositories with this workspace. Reconnect them or choose others on the agent first."
-            : options.forOwner
-              ? "It needs a repository to work on. Its owner or an editor can choose one on the agent."
-              : "It needs a repository to work on. Choose one on the agent first.",
+              ? "The chat it posts into can't open its repositories. Its owner or an editor can add one in that chat or choose another chat."
+              : "The chat it posts into can't open its repositories. Add one in that chat or choose another chat first."
+            : repositoriesBlocked === "unshared"
+              ? options.forOwner
+                ? "GitHub no longer shares its repositories with this workspace. Its owner or an editor can reconnect them or choose others on the agent."
+                : "GitHub no longer shares its repositories with this workspace. Reconnect them or choose others on the agent first."
+              : options.forOwner
+                ? "It needs a repository to work on. Its owner or an editor can choose one on the agent."
+                : "It needs a repository to work on. Choose one on the agent first.",
       cause: { code: "agent_setup_incomplete", missing: [] } satisfies AgentSetupIncompleteCause,
     });
   }

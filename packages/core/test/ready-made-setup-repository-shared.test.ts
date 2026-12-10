@@ -150,6 +150,16 @@ test("a repository whose folder another resource in the chat uses doesn't count"
   }).catch((error: unknown) => error);
   expect((refused as HTTPException).status).toBe(409);
   expect((refused as HTTPException).message).toContain("chat it posts into");
+  // In a chat its runs make, the folder is taken by its own file.
+  const ownFile = await requireAgentTriggerReady(deps, grant, "agent-1", {
+    repositoryOnly: true,
+    chat: async () => ({
+      resources: [{ kind: "file", fileId: "f-1", mountPath: repository2Folder }] as never,
+      newChat: true,
+    }),
+  }).catch((error: unknown) => error);
+  expect((ownFile as HTTPException).status).toBe(409);
+  expect((ownFile as HTTPException).message).toContain("Its own files take the folders");
   // The same file elsewhere leaves the folder free.
   await expect(
     requireAgentTriggerReady(deps, grant, "agent-1", {
@@ -177,6 +187,19 @@ test("whether an automation's runs, as saved, have a repository: the chat they c
     }) as never;
   // A new chat per run opens the agent's shared repository.
   expect(await automationRunsHaveRepository({} as never, grant, task({}))).toBe(true);
+  // Unless its own file takes that repository's folder in the chat it makes.
+  expect(
+    await automationRunsHaveRepository(
+      {} as never,
+      grant,
+      task({
+        agentConfig: {
+          agentId: "agent-1",
+          resources: [{ kind: "file", fileId: "f-1", mountPath: repository2Folder }],
+        },
+      }),
+    ),
+  ).toBe(false);
   // A chat that removed it doesn't get it back.
   expect(
     await automationRunsHaveRepository(

@@ -31,6 +31,7 @@ import type {
   ScheduledTask,
   ScheduledTaskAgentConfig,
   ScheduledTaskAgentConfigInput,
+  ResourceRef,
   Session,
   ToolRef,
   SessionAuthorizationPort,
@@ -818,7 +819,7 @@ export async function createValidatedScheduledTask(input: {
               },
               null,
             ),
-      chat: async () => target,
+      chat: async () => target ?? { resources: agentConfig.resources ?? [], newChat: true },
       githubEvents: () =>
         eventTriggersUseGitHub(
           input.db,
@@ -1384,7 +1385,7 @@ export async function automationRunsHaveRepository(
     agent?.repositories ?? [],
   );
   if (shared.length === 0) return false;
-  const chat = await targetChat(db, task.workspaceId, chatId);
+  const chat = await runChat(db, task.workspaceId, chatId, task.agentConfig.resources);
   return chat ? agentRepositoriesChatOpens(shared, chat).length > 0 : true;
 }
 
@@ -1395,6 +1396,21 @@ function automationChatId(
   if (task.runMode === "existing_session") return task.targetSessionId ?? null;
   if (task.runMode === "reusable_session") return task.reusableSessionId ?? null;
   return null;
+}
+
+/**
+ * The chat an automation's runs continue, as they find it, or, when they make
+ * one, the resources it starts with (the automation's own, before the
+ * agent's repositories are added).
+ */
+async function runChat(
+  db: Database,
+  workspaceId: string,
+  chatId: string | null | undefined,
+  resources: readonly ResourceRef[] | null | undefined,
+): Promise<AgentRepositoryChat | null> {
+  if (chatId) return await targetChat(db, workspaceId, chatId);
+  return { resources: resources ?? [], newChat: true };
 }
 
 /** The chat an automation posts into, as its runs find it. */
@@ -1421,7 +1437,8 @@ async function targetChatHasRepository(
 /**
  * Whether an edit changes where an automation's runs get a repository when
  * its agent has none: its run mode, schedule, event triggers, its own
- * repositories, or the chat it posts into.
+ * resources (repositories, and files that can take a repository's folder), or
+ * the chat it posts into.
  */
 export function automationRepositorySourceChanges(
   existing: Pick<
@@ -1437,8 +1454,8 @@ export function automationRepositorySourceChanges(
     targetSessionId: string | null | undefined;
   },
 ): boolean {
-  const repositories = (config: ScheduledTask["agentConfig"]) =>
-    (config.resources ?? []).filter((resource) => resource.kind === "repository");
+  // Any resource: a file can take the folder an agent repository needs.
+  const resources = (config: ScheduledTask["agentConfig"]) => config.resources ?? [];
   const sources = (events: { triggers?: readonly { sourceId: string }[] } | null | undefined) =>
     [...new Set((events?.triggers ?? []).map((trigger) => trigger.sourceId))].sort();
   return (
@@ -1447,7 +1464,7 @@ export function automationRepositorySourceChanges(
     (next.events !== undefined &&
       !isDeepStrictEqual(sources(next.events), sources(existing.events))) ||
     (next.agentConfig !== undefined &&
-      !isDeepStrictEqual(repositories(next.agentConfig), repositories(existing.agentConfig))) ||
+      !isDeepStrictEqual(resources(next.agentConfig), resources(existing.agentConfig))) ||
     (next.runMode === "existing_session" &&
       (next.targetSessionId ?? null) !== (existing.targetSessionId ?? null))
   );
@@ -1482,7 +1499,13 @@ export async function resumeScheduledTaskAsAdmin(
       ownRepository: () =>
         triggerBringsRepository(db, existing.workspaceId, existing, automationChatId(existing)),
       githubEvents: () => eventTriggersUseGitHub(db, grant.workspaceId, existing.events?.triggers),
-      chat: () => targetChat(db, existing.workspaceId, automationChatId(existing)),
+      chat: () =>
+        runChat(
+          db,
+          existing.workspaceId,
+          automationChatId(existing),
+          existing.agentConfig.resources,
+        ),
       forOwner: Boolean(existing.ownerSubjectId && existing.ownerSubjectId !== grant.subjectId),
     },
   );
@@ -2016,7 +2039,13 @@ export async function validatedScheduledTaskUpdate(
   )
     await requireAgentTriggerReady(input, input.grant, nextAgentId, {
       ownRepository,
-      chat: () => targetChat(input.db, input.existing.workspaceId, targetSessionId),
+      chat: () =>
+        runChat(
+          input.db,
+          input.existing.workspaceId,
+          targetSessionId,
+          (update.agentConfig ?? input.existing.agentConfig).resources,
+        ),
       githubEvents: () =>
         eventTriggersUseGitHub(
           input.db,
@@ -2041,7 +2070,13 @@ export async function validatedScheduledTaskUpdate(
       ownRepository: async () =>
         (await ownRepository()) ||
         !(await automationRunsHaveRepository(input.db, input.grant, input.existing)),
-      chat: () => targetChat(input.db, input.existing.workspaceId, targetSessionId),
+      chat: () =>
+        runChat(
+          input.db,
+          input.existing.workspaceId,
+          targetSessionId,
+          (update.agentConfig ?? input.existing.agentConfig).resources,
+        ),
       repositoryOnly: true,
     });
   const audited = withScheduledTaskAgentChatChangeAudit(

@@ -275,6 +275,13 @@ test("an edit of an active automation is checked again when it changes where its
       agentConfig: { resources: [], prompt: "New" } as never,
     }),
   ).toBe(false);
+  // A new file can take an agent repository's folder, so it does.
+  expect(
+    automationRepositorySourceChanges(existing, {
+      ...same,
+      agentConfig: { resources: [{ kind: "file", fileId: "f-1", mountPath: "notes" }] } as never,
+    }),
+  ).toBe(true);
   // Its event triggers sent again with the same sources don't.
   const github = { triggers: [{ sourceId: "source-github" }] };
   expect(
