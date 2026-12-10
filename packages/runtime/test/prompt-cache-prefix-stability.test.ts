@@ -1,5 +1,7 @@
 import { afterEach, describe, expect, test } from "bun:test";
+import { tool } from "@openai/agents";
 import sharp from "sharp";
+import { z } from "zod";
 import type { ResolvedModelProvider } from "@opengeni/config";
 import { firstDivergentHistoryCheckpoint } from "@opengeni/contracts";
 import { testSettings } from "@opengeni/testing/settings";
@@ -15,10 +17,15 @@ import {
   preparedCompactionRequest,
   queuePreparedCompaction,
   runAgentStream,
+  sanitizeHistoryItemsForModel,
   summarizeForCompaction,
   takeWithheldCompactionInput,
 } from "../src/index";
+import { modelRequestPolicyForProvider } from "../src/model-provider-request-policy";
+import { OpenGeniChatCompletionsModel } from "../src/model-provider-routing";
 import { promptCacheRequestFingerprint } from "../src/prompt-cache-fingerprint";
+import { projectHistoryForProvider } from "../src/provider-history-adapter";
+import { ReplayableJsonOpenAI, requestBodyText } from "../src/replayable-json-body";
 
 // Prompt-cache guardrail. A provider serves its prompt cache only for the
 // longest byte-identical prefix of tools → system → history it has seen. Each
@@ -396,5 +403,109 @@ describe("prompt-cache prefix stability across consecutive requests", () => {
       ],
     });
     expect(String(withFile.instructions)).toBe(String(without.instructions));
+  });
+
+  test("a session's first tool step keeps its reasoning in the next turn's prefix (Chat)", async () => {
+    // An OpenAI-compatible Chat route whose replies carry opaque reasoning
+    // details. The first request of a session has nothing to project; the
+    // step after it held reasoning without a provider id before a reply and
+    // call with ids. The run's next request left that reasoning out and split
+    // the reply from its call, while the next turn, loaded from durable
+    // history, sends both: the next turn rewrote the prefix and missed.
+    const chatProvider = {
+      id: "organization-compatible-test",
+      label: "Compatible",
+      kind: "direct-compatible-organization",
+      api: "chat",
+      builtin: false,
+    } as unknown as ResolvedModelProvider;
+    const bodies: Body[] = [];
+    const client = new ReplayableJsonOpenAI(
+      {
+        apiKey: "test-key",
+        baseURL: "https://compatible.example.test/v1",
+        maxRetries: 0,
+        fetch: async (_url, init) => {
+          bodies.push(JSON.parse(await requestBodyText(init?.body)));
+          const n = bodies.length;
+          const final = n >= 3;
+          const details = [
+            ...(final ? [{ type: "reasoning.summary", summary: "Done.", index: 0 }] : []),
+            { id: `rs_${n}`, type: "reasoning.encrypted", data: `opaque-${n}`, index: 0 },
+          ];
+          const deltas = [
+            { role: "assistant", content: "" },
+            ...details.map((detail) => ({ reasoning_details: [detail] })),
+            { content: final ? "Answer." : "Checking." },
+            ...(final
+              ? []
+              : [
+                  {
+                    tool_calls: [
+                      {
+                        index: 0,
+                        id: `call-${n}`,
+                        type: "function",
+                        function: { name: "lookup", arguments: JSON.stringify({ q: `q${n}` }) },
+                      },
+                    ],
+                  },
+                ]),
+          ];
+          const chunk = (delta: unknown, finish: string | null) => ({
+            id: `gen_${n}`,
+            object: "chat.completion.chunk",
+            model: "compatible-model",
+            created: 1,
+            choices: [{ index: 0, delta, finish_reason: finish }],
+          });
+          const frames = [
+            ...deltas.map((delta) => chunk(delta, null)),
+            chunk({}, final ? "stop" : "tool_calls"),
+          ];
+          return new Response(
+            `${frames.map((frame) => `data: ${JSON.stringify(frame)}\n\n`).join("")}data: [DONE]\n\n`,
+            { headers: { "content-type": "text/event-stream" } },
+          );
+        },
+      },
+      { modelRequestPolicy: modelRequestPolicyForProvider(chatProvider) },
+    );
+    const settings = testSettings({ sandboxBackend: "none", webSearchEnabled: false });
+    const run = async (history: Array<Record<string, unknown>>) => {
+      const agent = buildOpenGeniAgent(settings, [], {
+        model: new OpenGeniChatCompletionsModel(
+          client,
+          "compatible-model",
+          undefined,
+          chatProvider.id,
+        ),
+        hostedWebSearch: false,
+      });
+      agent.tools.push(
+        tool({
+          name: "lookup",
+          description: "Look something up",
+          parameters: z.object({ q: z.string() }),
+          execute: async ({ q }) => `found ${q}`,
+        }),
+      );
+      const stream = await runAgentStream(
+        agent,
+        { input: history as never, persistedHistoryCount: history.length },
+        settings,
+      );
+      for await (const event of stream) void event;
+      await stream.completed;
+      return stream.history as unknown as Array<Record<string, unknown>>;
+    };
+    const firstTurn = await run([user("Check the totals")]);
+    expect(bodies).toHaveLength(3);
+    // The next turn loads the stored rows through the Chat projection.
+    const stored = sanitizeHistoryItemsForModel(firstTurn);
+    await run([...projectHistoryForProvider(stored, "chat"), user("Now the averages")]);
+    expect(bodies).toHaveLength(4);
+    for (let index = 1; index < bodies.length; index += 1)
+      expectExtends(bodies[index - 1]!, bodies[index]!);
   });
 });

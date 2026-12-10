@@ -13677,6 +13677,20 @@ export const ScheduledTaskRunMode = /* @__PURE__ */ /* @__PURE__ */ defineSchema
 export type ScheduledTaskRunMode = z.infer<typeof ScheduledTaskRunMode>;
 
 /**
+ * Whose authority a new schedule runs with, chosen once at creation.
+ * `creator` (the default): the person who saves it owns it and its runs use
+ * their accounts. `workspace`: it has no owner, like a schedule an API key
+ * creates; its runs use only workspace connections and secrets, nobody is
+ * notified, and anyone who can manage automations may change it. Only a
+ * signed-in person (or a key or service, whose schedules are ownerless
+ * anyway) may choose it; agents cannot.
+ */
+export const ScheduledTaskRunAs = /* @__PURE__ */ defineSchema(() =>
+  z.enum(["creator", "workspace"]),
+);
+export type ScheduledTaskRunAs = z.infer<typeof ScheduledTaskRunAs>;
+
+/**
  * What a run does when the automation's previous run is still working. Only an
  * automation that continues a chat (`existing_session`, `reusable_session`)
  * can overlap; a run in a new chat runs on its own, except that `skip` drops
@@ -15312,6 +15326,12 @@ const CreateAgentScheduledTaskRequest = /* @__PURE__ */ rejectingRemovedFields(
        * A workspace admin can still pause it. Set once at creation.
        */
       creatorLocked: z.boolean().optional(),
+      /**
+       * `workspace` makes a schedule nobody owns: its runs use only workspace
+       * connections and secrets and can't notify anyone. Omitted or
+       * `creator`: the person who saves it owns it. Set once at creation.
+       */
+      runAs: ScheduledTaskRunAs.optional(),
     })
     .superRefine((value, context) => {
       if (value.runMode === "existing_session" && !value.targetSessionId) {
@@ -15413,6 +15433,8 @@ export const CreateSessionScheduledTaskRequest = /* @__PURE__ */ /* @__PURE__ */
       events: ScheduledTaskEventsInput.optional(),
       /** Lock the task to its creator; see the agent-task request. */
       creatorLocked: z.boolean().optional(),
+      /** `workspace` makes a schedule nobody owns; see the agent-task request. */
+      runAs: ScheduledTaskRunAs.optional(),
     })
     .strict()
     .superRefine((value, context) => {
@@ -25237,6 +25259,12 @@ export const ClientConfig = /* @__PURE__ */ defineModelContractSchema(() =>
      * sources, the webhook intake and event runs. Omitted by older servers.
      */
     eventTriggers: z.object({ enabled: z.boolean() }).strict().optional(),
+    /**
+     * Present on servers that accept `runAs: "workspace"` when a schedule is
+     * created. Omitted by older servers, which ignore the field and make the
+     * person who saves it the owner, so clients offer the choice only here.
+     */
+    scheduledTaskRunAsWorkspace: z.literal(true).optional(),
     // Whether this deployment offers the Jev-backed code_search agent tool and
     // whether workspaces without their own setting get it.
     codeSearch: z

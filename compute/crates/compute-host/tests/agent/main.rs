@@ -34,6 +34,7 @@ mod disk_lengths;
 mod disk_reading;
 mod disk_relief;
 mod fleet;
+mod grow_disk;
 mod images;
 mod kernel;
 mod link;
@@ -101,6 +102,8 @@ struct World {
     live: Mutex<HashSet<String>>,
     violations: Mutex<Vec<String>>,
     boots: AtomicUsize,
+    /// Boots whose writable drive is scratch, offering its guest no flush.
+    scratch_boots: AtomicUsize,
     restores: AtomicUsize,
     /// Restores still to refuse as a VMM does when it cannot load an image
     /// (with a memory-lost error), whatever the image holds.
@@ -209,6 +212,10 @@ struct World {
     /// Each time a VM was told its drives grew: which VM, how long its
     /// writable drives' files were then, and whether it was paused.
     drives_resized: Mutex<Vec<(String, Vec<u64>, bool)>>,
+    /// While set, a VMM told its drives grew answers only once it is
+    /// cleared; how many wait so is `resizes_waiting`.
+    resizes_held: AtomicBool,
+    resizes_waiting: AtomicUsize,
     /// Times a guest was asked to write its disks out.
     syncs: AtomicUsize,
     /// While set, a guest asked to write its disks out answers only once
@@ -832,6 +839,9 @@ impl Engine for Fake {
         sleep(self.delays.boot).await;
         self.world.booting.fetch_sub(1, Ordering::SeqCst);
         self.world.boots.fetch_add(1, Ordering::Relaxed);
+        if spec.drives.iter().any(|drive| drive.scratch) {
+            self.world.scratch_boots.fetch_add(1, Ordering::Relaxed);
+        }
         if self.world.stuck_boots.load(Ordering::SeqCst) {
             return Err(EngineError::new(
                 ErrorKind::Fatal,
@@ -1195,20 +1205,42 @@ impl Engine for Fake {
         &self,
         vm: &FakeVm,
         spec: &VmSpec,
-    ) -> impl Future<Output = Result<(), EngineError>> + Send {
-        let lengths = spec
+    ) -> impl Future<Output = Result<(), EngineError>> + Send + 'static {
+        // Read as the request is sent, as a VMM reads the files it opens.
+        let drives: Vec<PathBuf> = spec
             .drives
             .iter()
             .filter(|drive| !drive.read_only)
-            .map(|drive| std::fs::metadata(&drive.path).map_or(0, |found| found.len()))
+            .map(|drive| drive.path.clone())
             .collect();
-        let paused = *vm.paused.lock().unwrap();
-        self.world
-            .drives_resized
-            .lock()
-            .unwrap()
-            .push((vm.name.clone(), lengths, paused));
-        ready(Ok(()))
+        let (name, paused, world) = (
+            vm.name.clone(),
+            Arc::clone(&vm.paused),
+            Arc::clone(&self.world),
+        );
+        async move {
+            if world.resizes_held.load(Ordering::SeqCst) {
+                world.resizes_waiting.fetch_add(1, Ordering::SeqCst);
+                while world.resizes_held.load(Ordering::SeqCst) {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+                world.resizes_waiting.fetch_sub(1, Ordering::SeqCst);
+            }
+            if !world.live.lock().unwrap().contains(&name) {
+                world.violation(format!("{name} was told its drives grew after it ended"));
+            }
+            let lengths = drives
+                .iter()
+                .map(|path| std::fs::metadata(path).map_or(0, |found| found.len()))
+                .collect();
+            let paused = *paused.lock().unwrap();
+            world
+                .drives_resized
+                .lock()
+                .unwrap()
+                .push((name, lengths, paused));
+            Ok(())
+        }
     }
 
     fn cpu_time(&self, vm: &FakeVm) -> Result<Duration, EngineError> {

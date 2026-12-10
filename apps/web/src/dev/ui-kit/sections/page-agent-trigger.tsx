@@ -9,6 +9,7 @@ import {
 import { Button } from "@opengeni/react/ui/button";
 import { EventSourceNewPage } from "../../../components/schedules/event-source-new-page";
 import { ScheduleFormPage } from "../../../components/schedules/schedule-form-page";
+import { ScheduleDetailPage } from "../../../components/schedules/schedule-detail-page";
 import { KitCanvas, KitSection } from "../kit";
 
 /*
@@ -16,12 +17,23 @@ import { KitCanvas, KitSection } from "../kit";
  * trigger dialog, over an in-memory client: which sources exist, whether
  * GitHub is connected and whether a shared automation may be added are
  * fixture choices. "Before" is the full New automation form Add trigger used
- * to open.
+ * to open. The Runs as states offer Runs as: You | The workspace: the agent
+ * page with a trigger that runs as the workspace (Add trigger shows the
+ * choice), the New automation form, and that trigger's automation page.
  */
 
 const WORKSPACE_ID = "11111111-1111-4111-8111-111111111111";
 
-type State = "connected" | "no-source" | "paused" | "chats-error" | "not-allowed" | "before";
+type State =
+  | "connected"
+  | "no-source"
+  | "paused"
+  | "chats-error"
+  | "not-allowed"
+  | "before"
+  | "runs-as"
+  | "runs-as-form"
+  | "runs-as-detail";
 
 const STATES: { value: State; label: string }[] = [
   { value: "connected", label: "GitHub connected" },
@@ -30,7 +42,56 @@ const STATES: { value: State; label: string }[] = [
   { value: "chats-error", label: "Chats can't load" },
   { value: "not-allowed", label: "Shared not allowed" },
   { value: "before", label: "Before: full form" },
+  { value: "runs-as", label: "Runs as: agent page" },
+  { value: "runs-as-form", label: "Runs as: form" },
+  { value: "runs-as-detail", label: "Runs as: automation page" },
 ];
+
+const runsAs = (state: State) => state.startsWith("runs-as");
+
+/** A trigger Ada set up to run as the workspace: nobody owns it. */
+const WORKSPACE_TASK_ID = "77777777-7777-4777-8777-777777777777";
+const WORKSPACE_TASK = {
+  id: WORKSPACE_TASK_ID,
+  workspaceId: WORKSPACE_ID,
+  accountId: "88888888-8888-4888-8888-888888888888",
+  name: "PR reviewer: Every weekday at 08:00",
+  status: "active",
+  visibility: "workspace",
+  ownerSubjectId: null,
+  createdBy: {
+    kind: "service",
+    subjectId: `scheduled-task:${WORKSPACE_TASK_ID}`,
+    label: "Ada Berg",
+  },
+  creatorLocked: false,
+  schedule: {
+    type: "calendar",
+    hour: 8,
+    minute: 0,
+    timeZone: "Europe/Oslo",
+    daysOfWeek: ["MONDAY", "TUESDAY", "WEDNESDAY", "THURSDAY", "FRIDAY"],
+  },
+  nextRunAt: "2026-12-10T07:00:00.000Z",
+  events: null,
+  runMode: "new_session_per_run",
+  reusableSessionId: null,
+  targetSessionId: null,
+  overlapPolicy: "allow_concurrent",
+  executionDigest: "0".repeat(64),
+  authorityRevision: 1,
+  rigId: null,
+  metadata: {},
+  agentConfig: {
+    agentId: "22222222-2222-4222-8222-222222222222",
+    prompt: "Review the open pull requests and summarize what needs attention.",
+    resources: [],
+    tools: [],
+    metadata: {},
+  },
+  createdAt: "2026-12-01T09:00:00.000Z",
+  updatedAt: "2026-12-01T09:00:00.000Z",
+};
 
 const TEMPLATE = {
   key: "pr-reviewer",
@@ -67,6 +128,8 @@ const AGENT = {
   ownerSubjectId: null,
   templateKey: "pr-reviewer",
   viewer: { canEdit: true, canManageSlack: true, canOpenInSlack: true },
+  slack: [],
+  toolPermissions: [],
   version: 1,
 } as unknown as Agent;
 
@@ -135,7 +198,7 @@ function WhenItWorks() {
 }
 
 function fixtureClient(state: State) {
-  const tasks: unknown[] = [];
+  const tasks: unknown[] = runsAs(state) ? [WORKSPACE_TASK] : [];
   const client = {
     listScheduledTasks: async () => tasks,
     listEventSources: async () =>
@@ -150,6 +213,7 @@ function fixtureClient(state: State) {
     listReadyEventSources: async () => [],
     listEventSourceTypes: async () => EVENT_TYPES,
     getAgent: async () => AGENT,
+    listAgents: async () => [AGENT],
     getAgentTemplate: async () => TEMPLATE,
     getAgentLearningSettings: async () => ({
       settings: {},
@@ -200,6 +264,8 @@ function fixtureClient(state: State) {
       const task = {
         id: crypto.randomUUID(),
         status: "active",
+        // Like the server: Runs as: The workspace makes it ownerless.
+        ownerSubjectId: request.runAs === "workspace" ? null : "kit-person",
         ...request,
         events: request.events ?? null,
         agentConfig: request.agentConfig,
@@ -207,8 +273,18 @@ function fixtureClient(state: State) {
       tasks.push(task);
       return task;
     },
+    getScheduledTask: async () => WORKSPACE_TASK,
+    listScheduledTaskRuns: async () => [],
+    listScheduledTaskAccessAttention: async () => [],
     pauseScheduledTask: async () => tasks[0],
-    resumeScheduledTask: async () => tasks[0],
+    // Turns on the one just made, as the server does.
+    resumeScheduledTask: async (_workspaceId: string, id: string) => {
+      const task = (tasks as { id: string; status: string }[]).find(
+        (candidate) => candidate.id === id,
+      );
+      if (task) task.status = "active";
+      return task ?? tasks[0];
+    },
     deleteScheduledTask: async () => ({ deleted: true }),
   };
   // The full form reads more than the dialog; anything else answers empty.
@@ -231,6 +307,7 @@ function Provider({ state, children }: { state: State; children: ReactNode }) {
         eventTriggers: { enabled: true },
         mcpServers: [],
         defaultSandboxBackend: "none",
+        ...(runsAs(state) ? { scheduledTaskRunAsWorkspace: true } : {}),
       },
       model: "default",
       reasoningEffort: "medium",
@@ -284,11 +361,13 @@ export default function AgentTriggerSection() {
       <KitCanvas className="min-h-[640px]">
         <div className="mx-auto max-w-[760px]">
           <Provider key={state} state={state}>
-            {state === "before" ? (
+            {state === "before" || state === "runs-as-form" ? (
               <ScheduleFormPage
                 workspaceId={WORKSPACE_ID}
                 mode={{ kind: "create", agentId: AGENT.id }}
               />
+            ) : state === "runs-as-detail" ? (
+              <ScheduleDetailPage workspaceId={WORKSPACE_ID} scheduleId={WORKSPACE_TASK_ID} />
             ) : (
               <WhenItWorks />
             )}

@@ -14,12 +14,14 @@ Until they exist, components keep the shared NATS login of earlier releases.
 {{- if $natsMissing.control }}
 
 Secret {{ include "opengeni.secretName" . }} has no {{ join ", " $natsMissing.control }}.
-{{- if and .Values.nats.enabled .Values.nats.authCallout.enabled }}
-Until they exist, the chart's NATS keeps the shared login, auth-callout requests are not sealed, and machine agents accept unsigned control requests.
-{{- else }}
-Until it exists, machine agents accept unsigned control requests.
+Until they exist, the chart's NATS keeps the shared login and auth-callout requests are not sealed.
 {{- end }}
+{{- $signingMissing := and $natsMissing.signing (ne (toString .Values.selfhosted.controlSignatures) "false") }}
+{{- if $signingMissing }}
+
+Secret {{ include "opengeni.secretName" . }} has no {{ join ", " $natsMissing.signing }}.
+Until it exists, the API and workers send unsigned control requests, and machine agents accept them.
 {{- end }}
-{{- if or $natsMissing.components $natsMissing.control }}
+{{- if or $natsMissing.components $natsMissing.control $signingMissing }}
 Add them (docs/deployment.md, NATS least privilege) and upgrade again.
 {{- end }}

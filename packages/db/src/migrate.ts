@@ -8,6 +8,14 @@ import { drizzle } from "drizzle-orm/postgres-js";
 import * as databaseSchema from "./schema";
 import { BASELINE_MIGRATIONS, SQUASHED_MIGRATIONS } from "./migration-baseline";
 import {
+  LOCK_FIRST_MIGRATIONS,
+  ORDINARY_MIGRATION_LOCK_ATTEMPTS,
+  ORDINARY_MIGRATION_FINAL_LOCK_TIMEOUT,
+  ORDINARY_MIGRATION_LOCK_RETRY_MS,
+  ORDINARY_MIGRATION_LOCK_TIMEOUT,
+} from "./migration-lock-plans";
+import { stripComments } from "./migration-sql";
+import {
   RELEASE_DIRECTIVE,
   migrationDeploymentMode,
   migrationPhaseFromArgs,
@@ -250,6 +258,14 @@ export function parseBatchedBackfillMigration(
   };
 }
 
+/** PostgreSQL rolled the whole implicit transaction back for these. */
+const RETRYABLE_LOCK_FAILURES = new Set(["55P03", "40P01"]);
+
+function isRetryableLockFailure(error: unknown): boolean {
+  const code = (error as { code?: unknown } | null)?.code;
+  return typeof code === "string" && RETRYABLE_LOCK_FAILURES.has(code);
+}
+
 export async function executeMigrationFile(
   sql: postgres.Sql,
   file: string,
@@ -257,6 +273,10 @@ export async function executeMigrationFile(
   options?: Pick<MigrationRuntimeOptions, "preinstalledVector"> & {
     /** Record `file` in schema_migrations atomically with an ordinary body. */
     recordApplied?: boolean;
+    /** Attempts for an ordinary body; defaults to ORDINARY_MIGRATION_LOCK_ATTEMPTS. */
+    lockAttempts?: number;
+    /** Tables locked ACCESS EXCLUSIVE first; defaults to LOCK_FIRST_MIGRATIONS[file]. */
+    lockFirst?: readonly string[];
   },
 ): Promise<void> {
   if (baselineParts.has(file)) {
@@ -312,16 +332,63 @@ export async function executeMigrationFile(
     // ledger row is written. The ledger row ends the same simple query, so a
     // migrator that dies after sending the body (the server still finishes and
     // commits it) never leaves an applied body without its row.
+    // A lock timeout or deadlock leaves nothing behind (no file contains
+    // transaction control), so the body is retried after a short random pause,
+    // like the in-file loops of 1624 and 1807. See migration-lock-plans.ts.
     const receipt = options?.recordApplied
       ? `\n;\nINSERT INTO "schema_migrations" ("name") VALUES ('${file.replaceAll("'", "''")}') ON CONFLICT DO NOTHING;`
       : "";
-    await sql.unsafe(
-      `SELECT
-  pg_catalog.set_config('lock_timeout', '5s', true),
+    const lockFirst = (options?.lockFirst ?? LOCK_FIRST_MIGRATIONS[file] ?? [])
+      .map(
+        (table) =>
+          `LOCK TABLE "${assertIdentifier("lockFirst", table)}" IN ACCESS EXCLUSIVE MODE;\n`,
+      )
+      .join("");
+    const text = (lockTimeout: string) => `SELECT
+  pg_catalog.set_config('lock_timeout', '${lockTimeout}', true),
   pg_catalog.set_config('opengeni.sandbox_recovery_protocol_v2', '1', true),
-  pg_catalog.set_config('opengeni.session_variable_set_attachments_v1', '1', true);\n${sqlText}${receipt}`,
-    );
-    return;
+  pg_catalog.set_config('opengeni.session_variable_set_attachments_v1', '1', true);\n${lockFirst}${sqlText}${receipt}`;
+    const attempts = Math.max(1, options?.lockAttempts ?? ORDINARY_MIGRATION_LOCK_ATTEMPTS);
+    // A body that sets its own lock_timeout chose how long its waits may
+    // stall traffic; rerunning it after a lock timeout would multiply that
+    // stall, so it runs as before retries: one attempt that starts with the
+    // runner's 5 s wait until the body sets its own. A deadlock is still
+    // rerun, and so is a lock-first file, whose first wait is the runner's.
+    const ownLockTimeout = !lockFirst && /\block_timeout\b/i.test(stripComments(sqlText));
+    const started = Date.now();
+    for (let attempt = 1; ; attempt += 1) {
+      const last = attempt >= attempts || Date.now() - started >= ORDINARY_MIGRATION_LOCK_RETRY_MS;
+      try {
+        await sql.unsafe(
+          text(
+            last || ownLockTimeout
+              ? ORDINARY_MIGRATION_FINAL_LOCK_TIMEOUT
+              : ORDINARY_MIGRATION_LOCK_TIMEOUT,
+          ),
+        );
+        return;
+      } catch (error) {
+        if (!isRetryableLockFailure(error)) throw error;
+        const code = (error as { code: string }).code;
+        if (last || (ownLockTimeout && code === "55P03")) {
+          const reason = code === "40P01" ? "deadlock" : "lock timeout";
+          throw Object.assign(
+            new Error(
+              `Migration ${file} failed on a ${reason} after ${attempt} attempt${attempt === 1 ? "" : "s"} in ${Date.now() - started} ms: ${(error as Error).message}`,
+              { cause: error },
+            ),
+            { code },
+          );
+        }
+        // stderr only: release tooling reads stdout receipts.
+        console.warn(
+          `[migrate] ${file}: ${code} on attempt ${attempt} after ${Date.now() - started} ms; retrying`,
+        );
+        await new Promise((resolve) =>
+          setTimeout(resolve, Math.random() * Math.min(50 * attempt, 400)),
+        );
+      }
+    }
   }
 
   const [priorSettings] = await sql<{ lock_timeout: string }[]>`

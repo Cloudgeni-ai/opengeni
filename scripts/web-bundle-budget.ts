@@ -60,13 +60,19 @@ export type PageGraph = Readonly<{
  * recordings contract and the desktop app-shot route that sends a shortcut's
  * screenshot to the meeting being recorded add about 6.5 KB raw (1.2 KB gzip)
  * on main's 2.32 MB and 2.34 MB raw then.
+ * The two chat pages were measured again on 9 Dec 2026, when the Inbox became
+ * one calm list (#8722): its grouped rows and the Inbox settings moving to
+ * Preferences shift the entry-aware split, which adds one small shared chunk
+ * and about 4.5 KB raw (1.5 KB gzip) on main's 5.20 MB and 5.48 MB raw then.
+ * The question form's choice rows and secret field, which that split had put
+ * in a chunk every new chat loads, now stay with the form.
  */
 export const PAGE_GRAPHS: readonly PageGraph[] = [
   { name: "first load", routes: [], measured: { raw: 2_326_921, gzip: 619_335, files: 53 } },
   {
     name: "chat opened directly",
     routes: ["src/routes/workspace.tsx", "src/routes/session-route.tsx"],
-    measured: { raw: 5_158_274, gzip: 1_516_418, files: 144 },
+    measured: { raw: 5_201_189, gzip: 1_529_581, files: 147 },
   },
   {
     name: "new chat in a workspace",
@@ -75,7 +81,7 @@ export const PAGE_GRAPHS: readonly PageGraph[] = [
       "packages/react/src/app/routes/sessions-index.tsx",
       "src/routes/session-route.tsx",
     ],
-    measured: { raw: 5_432_883, gzip: 1_606_635, files: 162 },
+    measured: { raw: 5_479_247, gzip: 1_621_223, files: 166 },
   },
   {
     name: "sign-in page",

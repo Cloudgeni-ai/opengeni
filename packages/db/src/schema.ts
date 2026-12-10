@@ -1,5 +1,6 @@
 import { subscriptionConnections } from "./subscription-core-schema";
 import type { StoredSessionAdmissionBlock } from "./session-admission-block";
+import { timeOrderedUuid } from "./time-ordered-uuid";
 import type { StoredApiIntegrationRevision } from "./capability-integrations";
 import type { ConnectionOAuthClient } from "./connection-oauth-client";
 import {
@@ -9319,6 +9320,7 @@ export const sessionAttemptCodemodeCalls = pgTable(
     result: jsonb("result").$type<AttemptToolResult>(),
     errorCode: text("error_code"),
     errorMessage: text("error_message"),
+    outcomeCodecVersion: losslessCodecVersion("outcome_codec_version"),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     claimedAt: timestamp("claimed_at", { withTimezone: true }),
     executionStartedAt: timestamp("execution_started_at", {
@@ -9387,6 +9389,10 @@ export const sessionAttemptCodemodeCalls = pgTable(
     activeAttempt: index("session_attempt_codemode_calls_active_attempt_idx")
       .on(table.workspaceId, table.attemptId, table.state)
       .where(sql`${table.state} in ('queued', 'running')`),
+    // The per-turn active-operation budget counted at Codemode admission.
+    activeTurn: index("session_attempt_codemode_calls_active_turn_idx")
+      .on(table.workspaceId, table.turnId)
+      .where(sql`${table.state} in ('queued', 'running', 'waiting_for_approval')`),
     generationsValid: check(
       "session_attempt_codemode_calls_generation_check",
       sql`${table.executionGeneration} > 0`,
@@ -9407,10 +9413,11 @@ export const sessionAttemptCodemodeCalls = pgTable(
         and octet_length(${table.arguments}::text) between 2 and 4194304`,
     ),
     resultSize: check(
-      "session_attempt_codemode_calls_result_size_check",
+      "session_attempt_codemode_calls_result_storage_check",
       sql`${table.result} is null or (
         jsonb_typeof(${table.result}) = 'object'
-        and octet_length(${table.result}::text) between 2 and 16777216
+        and octet_length(${table.result}::text) between 2 and
+          case when ${table.outcomeCodecVersion} = 1 then 134217728 else 16777216 end
       )`,
     ),
     lifecycleValid: check(
@@ -10538,7 +10545,7 @@ export const sessionImportBatches = opengeniPrivateSchema.table(
 export const sessionEvents = pgTable(
   "session_events",
   {
-    id: uuid("id").primaryKey().defaultRandom(),
+    id: uuid("id").primaryKey().defaultRandom().$defaultFn(timeOrderedUuid),
     accountId: uuid("account_id")
       .notNull()
       .references(() => managedAccounts.id, { onDelete: "cascade" }),
@@ -11006,7 +11013,7 @@ export const sessionHumanInputRequests = pgTable(
 export const sessionHistoryItems = pgTable(
   "session_history_items",
   {
-    id: uuid("id").primaryKey().defaultRandom(),
+    id: uuid("id").primaryKey().defaultRandom().$defaultFn(timeOrderedUuid),
     accountId: uuid("account_id")
       .notNull()
       .references(() => managedAccounts.id, { onDelete: "cascade" }),
@@ -13824,7 +13831,7 @@ export const githubInstallationRepositoryRemovals = pgTable(
 export const usageEvents = pgTable(
   "usage_events",
   {
-    id: uuid("id").primaryKey().defaultRandom(),
+    id: uuid("id").primaryKey().defaultRandom().$defaultFn(timeOrderedUuid),
     accountId: uuid("account_id")
       .notNull()
       .references(() => managedAccounts.id, { onDelete: "cascade" }),
@@ -13986,7 +13993,7 @@ export const modelCallFactReconciliationCandidates = pgTable(
 export const modelCallFacts = pgTable(
   "model_call_facts",
   {
-    id: uuid("id").primaryKey().defaultRandom(),
+    id: uuid("id").primaryKey().defaultRandom().$defaultFn(timeOrderedUuid),
     accountId: uuid("account_id")
       .notNull()
       .references(() => managedAccounts.id, { onDelete: "cascade" }),

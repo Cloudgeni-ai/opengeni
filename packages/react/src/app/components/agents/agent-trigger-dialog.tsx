@@ -65,6 +65,13 @@ import { useAppContext } from "../../app-context";
 import { t } from "../../lib/console-text";
 import { githubConnectedOf, githubConnectHref } from "../../lib/github-connect";
 import { useNavigate } from "../../lib/navigation";
+import { toast } from "../../lib/toast";
+import {
+  canChooseRunsAsWorkspace,
+  createScheduledTaskRunningAs,
+  RunsAsField,
+  type ScheduledTaskRunAs,
+} from "../../lib/scheduled-task-run-as";
 import {
   agentTriggerAwaitsSecret,
   agentTriggerCreateRequest,
@@ -116,7 +123,8 @@ export interface AgentTriggerDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   /** The automation it saved. */
-  onCreated: (task: ScheduledTask) => void;
+  /** `unconfirmed`: it was saved, but whether it's on couldn't be read. */
+  onCreated: (task: ScheduledTask, options?: { unconfirmed?: boolean }) => void;
   /**
    * The full New automation form, for settings this dialog doesn't show,
    * starting at the source picked here when there is one, with the note,
@@ -134,6 +142,8 @@ export interface AgentTriggerFullFormStart {
   chat?: AgentTriggerChat | undefined;
   /** Chosen `owner/name`s the form's GitHub triggers are narrowed to; none covers all. */
   repositories?: readonly string[] | undefined;
+  /** The workspace, when it was chosen here. */
+  runAs?: ScheduledTaskRunAs | undefined;
 }
 
 /**
@@ -142,8 +152,13 @@ export interface AgentTriggerFullFormStart {
  */
 export function agentTriggerFullFormState(start: AgentTriggerFullFormStart) {
   const repositories = start.repositories?.length ? [...start.repositories] : undefined;
-  return start.note || start.chat || repositories
-    ? { state: { agentTriggerStart: { note: start.note, chat: start.chat, repositories } } }
+  const runAs = start.runAs === "workspace" ? start.runAs : undefined;
+  return start.note || start.chat || repositories || runAs
+    ? {
+        state: {
+          agentTriggerStart: { note: start.note, chat: start.chat, repositories, runAs },
+        },
+      }
     : {};
 }
 
@@ -173,6 +188,16 @@ function AgentTriggerDialogBody({
   const eventTriggers = context.clientConfig?.eventTriggers?.enabled === true;
   const githubConnected = githubConnectedOf(context.githubStatus?.status);
   const visibility = agent.visibility === "private" ? "private" : "workspace";
+  // An Only me agent's triggers are Only me, so they run as the person.
+  const canRunAsWorkspace =
+    visibility === "workspace" &&
+    canChooseRunsAsWorkspace({
+      clientConfig: context.clientConfig,
+      accessContext: context.accessContext,
+      workspaceId,
+      workspace: context.workspaces.find((item) => item.id === workspaceId),
+    });
+  const [runAs, setRunAs] = useState<ScheduledTaskRunAs>("creator");
   const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
 
   // The person's sources, with the ones added here.
@@ -467,7 +492,9 @@ function AgentTriggerDialogBody({
           ),
         ),
       };
-      const created = await client.createScheduledTask(
+      let unconfirmed = false;
+      const created = await createScheduledTaskRunningAs(
+        client,
         workspaceId,
         agentTriggerCreateRequest(t, {
           agent,
@@ -489,12 +516,18 @@ function AgentTriggerDialogBody({
           sources: formSources ?? [],
           now,
           chat,
+          runAs: chosenRunAs,
         }),
+        chosenRunAs,
+        (message, knownPaused) => {
+          toast.error(message);
+          unconfirmed = !knownPaused;
+        },
       );
-      onCreated(created);
+      onCreated(created, unconfirmed ? { unconfirmed } : undefined);
       return true;
     } catch (caught) {
-      setError(agentTriggerSaveError(caught, visibility));
+      setError(agentTriggerSaveError(caught, visibility, chosenRunAs));
       return false;
     }
   };
@@ -540,6 +573,20 @@ function AgentTriggerDialogBody({
       : undefined;
 
   // The sentence that confirms it: what starts the agent, who can, and whose access it uses.
+  // A source only you see needs you to own what it starts.
+  const runsAsYouReason = draft.events.triggers.some(
+    (trigger) =>
+      formSources?.find((source) => source.id === trigger.sourceId)?.visibility === "private",
+  )
+    ? "It listens to a source only you can see."
+    : chat.mode === "existing_session" && chat.onlyMe
+      ? "It continues a chat only you can see."
+      : null;
+  useEffect(() => {
+    if (runsAsYouReason) setRunAs("creator");
+  }, [runsAsYouReason]);
+  // What is sent: only a choice this person may make here.
+  const chosenRunAs = canRunAsWorkspace && !runsAsYouReason ? runAs : undefined;
   const confirmation = (() => {
     if (!picked || !ready || (suggestion && !outcome)) return null;
     const now = new Date();
@@ -552,6 +599,7 @@ function AgentTriggerDialogBody({
         agentName: agent.name,
         sentence: `${words}${scheduleRepository ? `, on ${scheduleRepository}` : ""}`,
         outcome: "schedule",
+        runAs: chosenRunAs,
       });
     }
     if (!outcomeSuggestion || !outcome || outcome === "other" || outcome === "schedule") {
@@ -579,6 +627,7 @@ function AgentTriggerDialogBody({
         githubMention: context.githubStatus?.mentionHandle,
       }),
       outcome,
+      runAs: chosenRunAs,
     });
   })();
   const outcomeCards = agentTriggerOutcomeCards(agent.name, context.githubStatus?.mentionHandle);
@@ -612,6 +661,7 @@ function AgentTriggerDialogBody({
                 chat,
                 // The repository this was opened for, or the ones chosen here.
                 repositories: chosenRepositories,
+                runAs: chosenRunAs,
               }),
             )
           }
@@ -820,6 +870,16 @@ function AgentTriggerDialogBody({
               setError(null);
             }}
             error={chatIssue}
+          />
+        ) : null}
+        {picked && ready && canRunAsWorkspace ? (
+          <RunsAsField
+            value={runAs}
+            onValueChange={(next) => {
+              setRunAs(next);
+              setError(null);
+            }}
+            disabledReason={runsAsYouReason}
           />
         ) : null}
         {confirmation ? (
