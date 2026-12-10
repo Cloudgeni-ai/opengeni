@@ -191,7 +191,35 @@ export async function prepareImageGenerationOperation(
           input.operationKey,
         );
         if (existing) {
-          assertImageGenerationOperationStableFieldsMatch(existing, input);
+          // A worker on a different image model (a deployment changing it
+          // mid-rollout) retries the same tool call. Before dispatch it adopts
+          // that model and its price; after dispatch the reserved operation
+          // wins and the caller recovers it, so nothing is dispatched twice.
+          const imageModelChanged = existing.modelId !== input.modelId;
+          assertImageGenerationOperationStableFieldsMatch(existing, input, imageModelChanged);
+          if (imageModelChanged) {
+            if (existing.status !== "prepared") return { operation: existing, created: false };
+            const [row] = await tx
+              .update(schema.imageGenerationOperations)
+              .set({
+                modelId: input.modelId,
+                requestDigest: input.requestDigest,
+                providerBindingHash: input.providerBindingHash,
+                expectedArtifactId: input.expectedArtifactId,
+                ...credit,
+                updatedAt: new Date(),
+              })
+              .where(
+                and(
+                  eq(schema.imageGenerationOperations.id, existing.id),
+                  eq(schema.imageGenerationOperations.status, "prepared"),
+                ),
+              )
+              .returning();
+            if (!row)
+              throw new Error("Image generation retry does not match the reserved operation");
+            return { operation: mapImageGenerationOperation(row), created: false };
+          }
           const bindingChanged = existing.providerBindingHash !== input.providerBindingHash;
           const artifactChanged = existing.expectedArtifactId !== input.expectedArtifactId;
           if (!bindingChanged && !artifactChanged) {
@@ -1169,6 +1197,7 @@ async function debitImageGenerationCredits(
 function assertImageGenerationOperationStableFieldsMatch(
   operation: ImageGenerationOperation,
   input: PrepareImageGenerationOperationInput,
+  imageModelChanged: boolean,
 ): void {
   if (
     operation.id !== input.id ||
@@ -1179,8 +1208,9 @@ function assertImageGenerationOperationStableFieldsMatch(
     operation.operationKey !== input.operationKey ||
     operation.toolCallId !== input.toolCallId ||
     operation.providerId !== input.providerId ||
-    operation.modelId !== input.modelId ||
-    operation.requestDigest !== input.requestDigest
+    // The request digest covers the image model, so it can differ only
+    // together with a changed model.
+    (!imageModelChanged && operation.requestDigest !== input.requestDigest)
   ) {
     throw new Error("Image generation retry does not match the reserved operation");
   }

@@ -842,12 +842,12 @@ describe("organization onboarding UI", () => {
         expect.objectContaining({
           verifyModelAccess: true,
           metadata: expect.objectContaining({
-            directModelProvider: { provider: "openai", model: "gpt-6-sol" },
+            directModelProvider: { provider: "openai", model: "gpt-6.2-sol" },
           }),
         }),
       );
       expect(onConnected).toHaveBeenCalledWith(
-        "workspace-openai-00000000-0000-4000-8000-000000000001/1/gpt-6-sol",
+        "workspace-openai-00000000-0000-4000-8000-000000000001/1/gpt-6.2-sol",
       );
       expect(key.value).toBe("");
       expect(container.querySelector('[role="alert"]')).toBeNull();
