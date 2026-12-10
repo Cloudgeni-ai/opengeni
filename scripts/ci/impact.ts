@@ -110,13 +110,30 @@ const PUBLIC_API_WORKSPACES = new Set([
   "@opengeni/sdk",
 ]);
 const MIGRATION_FENCES = [/^packages\/db\/drizzle\//, /^packages\/db\/src\/migrate\.ts$/];
-/** Paths whose change runs the blocking fault-injection lane (test/fault-injection). */
+/**
+ * Paths whose change runs the blocking fault-injection lane (test/fault-injection).
+ * Orchestrator code elsewhere is selected by its content
+ * (`orchestratorFaultInjectionContent`): a source file importing
+ * `@opengeni/orchestrator` or naming an orchestrator table, or a migration
+ * touching one.
+ */
 const ORCHESTRATOR_FAULT_INJECTION_PATHS = [
   /^packages\/orchestrator\//,
   /^apps\/[^/]+\/src\/orchestrator\//,
   /^packages\/db\/drizzle\/\d+_[^/]*orchestrat[^/]*\.sql$/,
   /^test\/fault-injection\//,
+  // The background workflows' step list and the activity options both engines share.
+  /^packages\/core\/src\/(?:orchestrator-workflows|workflow-activity-options)\.ts$/,
 ];
+/** Orchestrator tables: `orchestrator_*`, the pg-boss schema and the schedule tick's tables. */
+const ORCHESTRATOR_TABLE_PATTERN =
+  /\b(?:orchestrator_[a-z]|opengeni_jobs|scheduled_task_(?:fire|orchestration))/;
+// scripts/ci names the tables in its own rules (this file), so it is not selected by content.
+const ORCHESTRATOR_CONTENT_SOURCE = /^(?:apps\/|packages\/|scripts\/(?!ci\/)).+\.tsx?$/;
+/** An import (type-only included) of `@opengeni/orchestrator` or of an `orchestrator/` directory. */
+const ORCHESTRATOR_IMPORT_PATTERN =
+  /\b(?:from|import)\s*\(?\s*["'](?:@opengeni\/orchestrator|\.{1,2}\/(?:[^"'\n]*\/)?orchestrator)(?:\/[^"'\n]*)?["']/;
+const TEST_SOURCE = /(?:^|\/)test\/|\.(?:test|integration)\.tsx?$/;
 const DOC_PATTERN = /^(?:docs\/.+\.mdx?|[^/]+\.md|\.changeset\/[^/]+\.md)$/;
 
 export const TEMPORAL_WORKFLOW_INTEGRATION_TESTS = [
@@ -854,8 +871,26 @@ function matchesAny(path: string, patterns: readonly RegExp[]): boolean {
 function faultInjectionRequired(changedFiles: readonly string[]): boolean {
   return (
     changedFiles.length === 0 ||
-    changedFiles.some((path) => matchesAny(path, ORCHESTRATOR_FAULT_INJECTION_PATHS))
+    changedFiles.some(
+      (path) =>
+        matchesAny(path, ORCHESTRATOR_FAULT_INJECTION_PATHS) ||
+        orchestratorFaultInjectionContent(path),
+    )
   );
+}
+
+/**
+ * A changed migration that touches an orchestrator table, or non-test source
+ * that imports orchestrator code or names an orchestrator table. A
+ * deleted file is judged by its path alone.
+ */
+export function orchestratorFaultInjectionContent(path: string): boolean {
+  const migration = /^packages\/db\/drizzle\/[^/]+\.sql$/.test(path);
+  const source = ORCHESTRATOR_CONTENT_SOURCE.test(path) && !TEST_SOURCE.test(path);
+  if ((!migration && !source) || !existsSync(path)) return false;
+  const content = readFileSync(path, "utf8");
+  if (ORCHESTRATOR_TABLE_PATTERN.test(content)) return true;
+  return !migration && ORCHESTRATOR_IMPORT_PATTERN.test(content);
 }
 
 function exampleBuildProjects(

@@ -1408,6 +1408,52 @@ describe("orchestrator fault-injection selection", () => {
     expect(createImpactPlan([], { forceFull: true }).faultInjectionRequired).toBe(true);
   });
 
+  test("orchestrator code outside its directories and migrations touching its tables require it", () => {
+    for (const path of [
+      // Imports the orchestrator (a type import counts) or its directory.
+      "apps/worker/src/index.ts",
+      "apps/api/src/index.ts",
+      "apps/worker/src/turn-task-queue-reader.ts",
+      "scripts/operator/orchestrator-workspace-engine.ts",
+      // Shared with the background workflows.
+      "packages/core/src/orchestrator-workflows.ts",
+      "packages/core/src/workflow-activity-options.ts",
+      // Names an orchestrator table.
+      "packages/db/src/orchestrator-jobs.ts",
+      "packages/db/src/provision-roles.ts",
+      "packages/db/src/scheduled-task-fire-state.ts",
+      // A migration selected by what it touches, not its name.
+      "packages/db/drizzle/1894_scheduled_task_fire_state.sql",
+    ])
+      expect([path, createImpactPlan([path]).faultInjectionRequired]).toEqual([path, true]);
+    for (const path of [
+      "packages/db/src/index.ts",
+      "packages/db/drizzle/0977_baseline_01.sql",
+      // Tests that use the orchestrator do not change it; CI planning names its tables.
+      "test/integration/worker-restart.integration.ts",
+      "scripts/operator/orchestrator-workspace-engine.test.ts",
+      "scripts/ci/impact.ts",
+    ])
+      expect([path, createImpactPlan([path]).faultInjectionRequired]).toEqual([path, false]);
+  });
+
+  test("every source file that imports @opengeni/orchestrator requires it", () => {
+    const importers = spawnSync(
+      "git",
+      ["grep", "-lE", "[\"']@opengeni/orchestrator[\"'/]", "--", "apps", "packages", "scripts"],
+      { encoding: "utf8" },
+    )
+      .stdout.split("\n")
+      .filter(
+        (path) =>
+          /\.tsx?$/.test(path) &&
+          !/(?:^|\/)test\/|\.(?:test|integration)\.tsx?$|^scripts\/ci\//.test(path),
+      );
+    expect(importers).toContain("apps/worker/src/index.ts");
+    for (const path of importers)
+      expect([path, createImpactPlan([path]).faultInjectionRequired]).toEqual([path, true]);
+  });
+
   test("required-results requires the lane only when selected", () => {
     const lanes = {
       plan: { result: "success" },

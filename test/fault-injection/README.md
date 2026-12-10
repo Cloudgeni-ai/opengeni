@@ -158,8 +158,13 @@ bun test/fault-injection/run.ts --profile short --services compose
 CI runs exactly this with the fixed seed `--seed 1`, blocking, only for a
 change to the orchestrator, its migrations or this harness
 (`faultInjectionRequired` in `scripts/ci/impact.ts`: `packages/orchestrator`,
-`apps/*/src/orchestrator`, `packages/db/drizzle/*orchestrat*.sql`,
-`test/fault-injection`, or an unknown change set):
+`apps/*/src/orchestrator`, `test/fault-injection`, the shared workflow step
+lists and activity options in `packages/core`, any other non-test source that
+imports `@opengeni/orchestrator` or an `orchestrator/` directory or names an
+orchestrator table, any migration that touches one (`orchestrator_*`,
+`opengeni_jobs`, `scheduled_task_fire*`, `scheduled_task_orchestration*`), or
+an unknown change set; `scripts/ci/impact.test.ts` checks every importer is
+selected):
 `orchestrator-fault-injection` in Batch CI (`ci.yml`, required by the final
 `test` aggregate; the image gate does not wait for it) and `fault-injection`
 in PR CI (`pr-ci.yml`, required by the `PR CI` aggregate). Random seeds run
