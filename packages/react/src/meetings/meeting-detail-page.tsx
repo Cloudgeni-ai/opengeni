@@ -49,6 +49,8 @@ import {
   formatDuration,
   languageName,
   meetingHereStatus,
+  meetingInterrupted,
+  meetingNeverArrived,
   meetingPhase,
   meetingUploadFailure,
   ownerLiveLaneName,
@@ -692,11 +694,14 @@ function FailedTranscriptActions({
   about,
   fixes,
   onRetry,
+  retryLabel,
 }: {
   version: RecordingTranscriptVersion | null;
   about: ModelAbout | null;
   fixes: TranscriptFixes;
   onRetry: () => void;
+  /** The retry button's label; "Transcribe again" by default. */
+  retryLabel?: string | undefined;
 }) {
   const msg = useOpenGeniText();
   const showPurchasePrompts = useShowPurchasePrompts();
@@ -747,7 +752,7 @@ function FailedTranscriptActions({
         </Button>
       ) : null}
       <Button type="button" size="sm" variant="outline" disabled={running} onClick={onRetry}>
-        {msg("meetings.detailPage.transcribeAgain")}
+        {retryLabel ?? msg("meetings.detailPage.transcribeAgain")}
       </Button>
     </span>
   );
@@ -880,24 +885,34 @@ function PhaseNotice({
   }
   if (phase.kind === "failed") {
     const about = phase.version ? modelOf(phase.version) : null;
+    const interrupted = meetingInterrupted(phase);
     return (
       <Notice
         tone="failed"
-        title={msg("meetings.detailPage.theTranscriptFailed")}
+        title={msg(
+          interrupted
+            ? "meetings.detailPage.recordingInterrupted"
+            : "meetings.detailPage.theTranscriptFailed",
+        )}
         actionLayout="responsive"
         action={
-          // Only its owner can fix it.
-          onRetry ? (
+          // Only its owner can fix it, and only when some audio arrived.
+          onRetry && !meetingNeverArrived(phase) ? (
             <FailedTranscriptActions
               version={phase.version}
               about={about}
               fixes={fixes}
               onRetry={onRetry}
+              retryLabel={
+                interrupted && !phase.version
+                  ? msg("meetings.detailPage.transcribeWhatArrived")
+                  : undefined
+              }
             />
           ) : undefined
         }
       >
-        {transcriptErrorText(phase.version?.errorCode ?? null, msg, about, showPurchasePrompts)}
+        {transcriptErrorText(phase.errorCode, msg, about, showPurchasePrompts)}
       </Notice>
     );
   }
@@ -1642,7 +1657,12 @@ function MeetingDetailPageForRecording({
             entry.requestedBySubjectId === viewerSubjectId,
         );
   const canRerun =
-    !readOnly && !imported && recording.state !== "capturing" && !audioGone && mayReplacePending;
+    !readOnly &&
+    !imported &&
+    recording.state !== "capturing" &&
+    !audioGone &&
+    !meetingNeverArrived(meetingPhase(recording)) &&
+    mayReplacePending;
   // Pending before any transcript is done, it is the first one, not "again".
   const firstPending = rerunPending && shownVersionNumber === 0;
   const unnamedCount = speakerLabels.filter(

@@ -2919,4 +2919,93 @@ describe.skipIf(!hasFfmpeg)("recording retention", () => {
       "Recording not found",
     );
   });
+
+  test("retention ends a meeting whose device never came back, and what arrived can be transcribed", async () => {
+    if (!client || !shared) return;
+    const db = client.db;
+    const storage = memoryStorage();
+    const recording = await capturedRecording(
+      storage,
+      undefined,
+      ["microphone", "system"],
+      [],
+      true,
+    );
+    const { recordingId, workspaceId } = recording.input;
+    const prefix = `workspaces/${workspaceId}/recordings/${recordingId}/`;
+    // The computer audio's first piece never finished uploading; its second did.
+    await shared.admin`
+      UPDATE recording_chunks SET state = 'pending', uploaded_at = NULL
+      WHERE recording_id = ${recordingId} AND track_number = 1 AND chunk_number = 0
+    `;
+    const trackOneKeys = (
+      await shared.admin<{ object_key: string }[]>`
+        SELECT object_key FROM recording_chunks
+        WHERE recording_id = ${recordingId} AND track_number = 1`
+    ).map((row) => row.object_key);
+    const sweep = () => {
+      const services = async () =>
+        ({
+          db,
+          objectStorage: storage.storage,
+          observability: { warn: () => undefined, info: () => undefined, debug: () => undefined },
+          startRecordingWorkflow: async () => "started",
+        }) as unknown as ControlActivityServices;
+      return createRecordingActivities(services, {
+        registry: createRecordingTranscriptionProviderRegistry([]),
+        loadApiKey: async () => null,
+        heartbeat: () => undefined,
+        cancellationSignal: () => undefined,
+      }).applyRecordingRetention();
+    };
+    // A meeting recorded today is left alone.
+    expect(await sweep()).toMatchObject({ capturesEnded: 0 });
+    expect((await getRecording(db, { ...recording.actor, recordingId })).state).toBe("capturing");
+
+    await shared.admin`
+      UPDATE recordings SET started_at = now() - interval '9 days', updated_at = now() - interval '9 days'
+      WHERE id = ${recordingId}
+    `;
+    await shared.admin`
+      UPDATE recording_chunks SET created_at = now() - interval '9 days',
+        uploaded_at = CASE WHEN uploaded_at IS NULL THEN NULL ELSE now() - interval '9 days' END
+      WHERE recording_id = ${recordingId}
+    `;
+    expect(await sweep()).toMatchObject({ capturesEnded: 1, failed: 0 });
+    const ended = await getRecording(db, { ...recording.actor, recordingId });
+    expect([ended.state, ended.errorCode]).toEqual(["failed", "capture_interrupted"]);
+    expect(ended.tracks.map((track) => track.chunkCount)).toEqual([2, 0]);
+    // The computer audio's stored piece after the gap is gone from storage too.
+    for (const key of trackOneKeys) expect(storage.objects.has(key)).toBe(false);
+    expect([...storage.objects.keys()].every((key) => key.startsWith(prefix))).toBe(true);
+    expect(storage.objects.size).toBe(2);
+    expect(await sweep()).toMatchObject({ capturesEnded: 0 });
+
+    // Its owner transcribes the part that arrived.
+    const versionId = crypto.randomUUID();
+    await createRecordingTranscriptVersion(db, {
+      ...recording.actor,
+      recordingId,
+      versionId,
+      transcription: { providerId: "elevenlabs", model: "scribe_v2", options: {} },
+    });
+    const { activities: transcribe } = activities(
+      storage,
+      fakeProvider(async () => ({
+        languages: ["en"],
+        audioMilliseconds: 2_000,
+        diarized: false,
+        words: [],
+      })),
+    );
+    expect(
+      await transcribe.transcribeRecordingVersion({
+        ...recording.input,
+        versionId,
+        processingOwner: versionId,
+      }),
+    ).toEqual({ outcome: "complete" });
+    const transcribed = await getRecording(db, { ...recording.actor, recordingId });
+    expect(transcribed.transcript?.state).toBe("complete");
+  });
 });

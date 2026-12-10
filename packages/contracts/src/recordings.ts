@@ -947,7 +947,12 @@ export const Recording = /* @__PURE__ */ defineSchema(() =>
     titleSource: RecordingTitleSource.optional(),
     purpose: RecordingPurpose,
     state: RecordingState,
-    /** Why a browser recording's video could not be made, when it failed. */
+    /**
+     * Why the recording failed without a transcript: a browser recording's
+     * video that could not be made, or a capture whose device stopped sending
+     * audio and never came back (`capture_interrupted` when some audio
+     * arrived, `no_audio_received` when none did).
+     */
     errorCode: z.string().nullable(),
     startedAt: z.string(),
     captureEndedAt: z.string().nullable(),
