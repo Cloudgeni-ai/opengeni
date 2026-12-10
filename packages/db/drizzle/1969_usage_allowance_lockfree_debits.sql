@@ -48,6 +48,11 @@
 --   queued rows (try-lock, skipping a busy workspace), then maintains as
 --   before, so notifications follow the folded counters. The worker calls it
 --   every second (usage-allowance-fold); the API pump keeps calling it too.
+--   Every workspace lock a pass takes is a try-lock, so overlapping passes
+--   (worker and API replicas) never wait for or deadlock with each other; a
+--   busy workspace stays due for the next pass. A pass folds at most 50,000
+--   rows, picks one oldest row per queued workspace (so a busy or failing
+--   workspace cannot hide the others) and counts folded workspaces as work.
 --
 -- Rejected: sharded counters with escrow. The included/grant split is
 -- sequential (each debit's share depends on the counter before it), grants
@@ -1073,26 +1078,47 @@ DECLARE
   v_data_schema text:=(SELECT n.nspname FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
     WHERE c.oid='workspaces'::regclass);
   member_limit integer:=greatest(1,least(coalesce(p_member_limit,100),200));
+  fold_limit integer:=greatest(1,least(coalesce(p_limit,20),100)); folded integer:=0;
+  -- Rows one pass folds at most, so a pass after a backlog stays short and
+  -- holds each workspace lock it took only briefly.
+  fold_budget integer:=50000; fold_rows integer; fold_cap integer;
 BEGIN
-  -- Fold the workspaces with the oldest queued debits first. A workspace
-  -- whose lock is busy (an edit, refund, read or another fold) is folded by
-  -- that holder or the next pass. Folds are not counted as maintained.
+  -- Fold the workspaces with the oldest queued debits first. Every workspace
+  -- lock this routine takes is a try-lock, so two passes never wait for each
+  -- other: a workspace whose lock is busy (an edit, refund, read or another
+  -- pass) is folded by that holder or the next pass, and a busy or failing
+  -- workspace never keeps the others from folding. Folded workspaces count
+  -- as work done, so a caller that backs off when idle (the API pump of
+  -- this or the previous release) keeps folding while a backlog lasts.
   IF EXISTS (SELECT 1 FROM opengeni_private.usage_allowance_pending WHERE data_schema=v_data_schema) THEN
-    FOR target IN SELECT q.account_id,q.workspace_id FROM (SELECT pending.account_id,pending.workspace_id,pending.id
-        FROM opengeni_private.usage_allowance_pending pending WHERE pending.data_schema=v_data_schema
-        ORDER BY pending.id LIMIT 10000) q
-      GROUP BY q.account_id,q.workspace_id ORDER BY min(q.id) LIMIT greatest(1,least(coalesce(p_limit,20),100))
+    -- One index probe per queued workspace (a skip scan), oldest row first.
+    FOR target IN WITH RECURSIVE queued(workspace_id) AS (
+        (SELECT pending.workspace_id FROM opengeni_private.usage_allowance_pending pending
+          ORDER BY pending.workspace_id LIMIT 1)
+        UNION ALL
+        SELECT (SELECT pending.workspace_id FROM opengeni_private.usage_allowance_pending pending
+            WHERE pending.workspace_id>queued.workspace_id ORDER BY pending.workspace_id LIMIT 1)
+          FROM queued WHERE queued.workspace_id IS NOT NULL)
+      SELECT oldest.account_id,oldest.workspace_id FROM queued
+      CROSS JOIN LATERAL (SELECT pending.account_id,pending.workspace_id,pending.id
+        FROM opengeni_private.usage_allowance_pending pending
+        WHERE pending.workspace_id=queued.workspace_id AND pending.data_schema=v_data_schema
+        ORDER BY pending.id LIMIT 1) oldest
+      ORDER BY oldest.id LIMIT 1000
     LOOP
-      PERFORM set_config('opengeni.account_id',target.account_id::text,true);
-      PERFORM set_config('opengeni.workspace_id',target.workspace_id::text,true);
-      BEGIN
-        PERFORM 1 FROM workspaces WHERE id=target.workspace_id FOR KEY SHARE;
-        IF NOT FOUND OR pg_try_advisory_xact_lock(hashtextextended('usage-allowance:'||target.workspace_id::text,0)) THEN
-          PERFORM fold_usage_allowance_pending(target.account_id,target.workspace_id,20000);
-        END IF;
-      EXCEPTION WHEN OTHERS THEN
-        RAISE WARNING 'usage allowance fold of workspace %% failed: %%',target.workspace_id,SQLSTATE;
-      END;
+      EXIT WHEN folded>=fold_limit OR fold_budget<=0;
+      -- Also for a deleted workspace, whose queue the fold drops.
+      IF pg_try_advisory_xact_lock(hashtextextended('usage-allowance:'||target.workspace_id::text,0)) THEN
+        PERFORM set_config('opengeni.account_id',target.account_id::text,true);
+        PERFORM set_config('opengeni.workspace_id',target.workspace_id::text,true);
+        BEGIN
+          fold_rows:=fold_usage_allowance_pending(target.account_id,target.workspace_id,least(20000,fold_budget));
+          fold_budget:=fold_budget-fold_rows;
+          folded:=folded+1;
+        EXCEPTION WHEN OTHERS THEN
+          RAISE WARNING 'usage allowance fold of workspace %% failed: %%',target.workspace_id,SQLSTATE;
+        END;
+      END IF;
     END LOOP;
     PERFORM set_config('opengeni.account_id',coalesce(previous_account,''),true);
     PERFORM set_config('opengeni.workspace_id',coalesce(previous_workspace,''),true);
@@ -1104,7 +1130,7 @@ BEGIN
         ON changes.data_schema=projection.data_schema AND changes.account_id=projection.account_id
       WHERE projection.data_schema=v_data_schema AND projection.kind='allowance'
         AND projection.membership_ready AND changes.revision>projection.seen_membership_revision) THEN
-    RETURN 0;
+    RETURN folded;
   END IF;
   INSERT INTO opengeni_private.usage_allowance_capabilities VALUES(pg_backend_pid(),pg_current_xact_id(),
     v_data_schema,'00000000-0000-0000-0000-000000000000','00000000-0000-0000-0000-000000000000')
@@ -1125,14 +1151,24 @@ BEGIN
     PERFORM set_config('opengeni.workspace_id',target.workspace_id::text,true);
     PERFORM 1 FROM workspaces WHERE id=target.workspace_id AND account_id=target.account_id FOR KEY SHARE;
     IF NOT FOUND THEN CONTINUE; END IF;
-    PERFORM pg_advisory_xact_lock(hashtextextended('usage-allowance:'||target.workspace_id::text,0));
+    -- A busy workspace stays due for the next pass (see the fold above).
+    IF NOT pg_try_advisory_xact_lock(hashtextextended('usage-allowance:'||target.workspace_id::text,0)) THEN
+      CONTINUE;
+    END IF;
     INSERT INTO opengeni_private.usage_allowance_capabilities VALUES(pg_backend_pid(),pg_current_xact_id(),
       v_data_schema,target.account_id,target.workspace_id) ON CONFLICT DO NOTHING;
     GET DIAGNOSTICS tenant_opened=ROW_COUNT;
     BEGIN
-      PERFORM fold_usage_allowance_pending(target.account_id,target.workspace_id,NULL);
+      -- Maintenance folds the queue first. A queue longer than the pass's
+      -- budget is folded in steps and the workspace stays due; rows that
+      -- commit after this fold take effect after it (the watermark).
+      fold_cap:=greatest(fold_budget,1000);
+      fold_rows:=fold_usage_allowance_pending(target.account_id,target.workspace_id,fold_cap);
+      fold_budget:=fold_budget-fold_rows;
       SELECT * INTO saved FROM opengeni_private.workspace_usage_allowances WHERE workspace_id=target.workspace_id;
-      IF saved.config IS NOT NULL AND (saved.maintenance_next_at<=clock_timestamp()
+      IF fold_rows>=fold_cap THEN
+        NULL;
+      ELSIF saved.config IS NOT NULL AND (saved.maintenance_next_at<=clock_timestamp()
         OR (saved.maintenance_error IS NULL AND saved.maintenance_membership_revision<target.membership_target_revision)) THEN
         IF saved.maintenance_membership_revision<target.membership_target_revision THEN
           saved.maintenance_cursor:=NULL;
@@ -1189,7 +1225,7 @@ BEGIN
       AND workspace_id='00000000-0000-0000-0000-000000000000'::uuid; END IF;
   PERFORM set_config('opengeni.account_id',coalesce(previous_account,''),true);
   PERFORM set_config('opengeni.workspace_id',coalesce(previous_workspace,''),true);
-  RETURN processed;
+  RETURN processed+folded;
 END $body$
 $create$, data_schema);
 

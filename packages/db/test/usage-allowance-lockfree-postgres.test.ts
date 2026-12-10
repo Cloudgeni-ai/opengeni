@@ -318,6 +318,109 @@ describe("allowance writes take no workspace-wide lock (1969)", () => {
     expect(left!.n).toBe(0);
   });
 
+  test("overlapping maintenance passes skip busy workspaces instead of waiting or deadlocking", async () => {
+    const scopes = [await fixture(1_000), await fixture(1_000), await fixture(1_000)];
+    await maintainWorkspaceAllowances(app.db, { limit: 100 });
+    for (const scope of scopes) await applyCreditLedgerEntry(app.db, debitInput(scope, 10));
+    // Every workspace is due for maintenance as well as folding.
+    await shared.admin`update opengeni_private.workspace_usage_allowances set maintenance_next_at=now()
+      where workspace_id in ${shared.admin(scopes.map((scope) => scope.workspaceId))}`;
+    // An edit or refund holds the third workspace for the whole test.
+    const releaseThird = await hold(async (tx) => {
+      await tx`select pg_advisory_xact_lock(hashtextextended(${`usage-allowance:${scopes[2]!.workspaceId}`},0))`;
+    });
+    try {
+      // Two passes, each holding a workspace the other wants, both finish
+      // without waiting: they skip what is busy.
+      const passes = await Promise.all(
+        [0, 1].map((index) =>
+          shared.admin.begin(async (tx) => {
+            await tx`set local lock_timeout = '2s'`;
+            await tx`select pg_advisory_xact_lock(hashtextextended(${`usage-allowance:${scopes[index]!.workspaceId}`},0))`;
+            const [row] = await tx`select maintain_usage_allowances(100, 100) as n`;
+            return row!.n as number;
+          }),
+        ),
+      );
+      // Neither waited out its lock timeout or deadlocked; between them they
+      // did the work of the two free workspaces.
+      expect(passes.reduce((sum, n) => sum + n, 0)).toBeGreaterThanOrEqual(2);
+      // A busy workspace with a long queue keeps no other workspace from folding.
+      const [busy, other] = scopes;
+      await shared.admin`insert into opengeni_private.usage_allowance_pending
+        (data_schema,account_id,workspace_id,kind,amount,settled_at,transaction_at)
+        select 'public',${busy!.accountId},${busy!.workspaceId},'debit',1,now(),now()
+        from generate_series(1, 12000)`;
+      await applyCreditLedgerEntry(app.db, debitInput(other!, 3));
+      const releaseBusy = await hold(async (tx) => {
+        await tx`select pg_advisory_xact_lock(hashtextextended(${`usage-allowance:${busy!.workspaceId}`},0))`;
+      });
+      try {
+        await maintainWorkspaceAllowances(app.db, { limit: 100 });
+      } finally {
+        await releaseBusy();
+      }
+      const [queued] = await shared.admin`select count(*)::int as n
+        from opengeni_private.usage_allowance_pending where workspace_id=${other!.workspaceId}`;
+      expect(queued!.n).toBe(0);
+    } finally {
+      await releaseThird();
+    }
+    await maintainWorkspaceAllowances(app.db, { limit: 100 });
+    for (const [index, scope] of scopes.entries()) {
+      const [counter] =
+        await shared.admin`select used::int from opengeni_private.workspace_allowance_counters
+        where workspace_id=${scope.workspaceId} and subject_id=''`;
+      expect(counter!.used).toBe(index === 0 ? 12_010 : index === 1 ? 13 : 10);
+    }
+  });
+
+  test("four maintenance callers, due workspaces and writers at once: no pass fails, every debit counts once", async () => {
+    const scopes = await Promise.all(Array.from({ length: 8 }, () => fixture(1_000_000)));
+    const ids = scopes.map((scope) => scope.workspaceId);
+    const run = { writing: true };
+    const failures: string[] = [];
+    let passes = 0;
+    const caller = async () => {
+      while (run.writing) {
+        // Every workspace due, as at a monthly rollover (one row per
+        // statement, so this harness takes no row locks out of order).
+        for (const id of ids) {
+          await shared.admin`update opengeni_private.workspace_usage_allowances
+            set maintenance_next_at=now() where workspace_id=${id}`;
+        }
+        await maintainWorkspaceAllowances(app.db, { limit: 100 }).then(
+          () => (passes += 1),
+          (error: Error) => failures.push(error.message),
+        );
+      }
+    };
+    const callers = Array.from({ length: 4 }, caller);
+    const expected = new Map(ids.map((id) => [id, 0]));
+    await Promise.all(
+      scopes.map(async (scope, w) => {
+        for (let i = 0; i < 30; i += 1) {
+          const amount = 1 + ((w * 31 + i * 17) % 50);
+          await applyCreditLedgerEntry(app.db, debitInput(scope, amount));
+          expected.set(scope.workspaceId, expected.get(scope.workspaceId)! + amount);
+        }
+      }),
+    );
+    run.writing = false;
+    await Promise.all(callers);
+    expect(failures).toEqual([]);
+    expect(passes).toBeGreaterThan(4);
+    await maintainWorkspaceAllowances(app.db, { limit: 100 });
+    for (const scope of scopes) {
+      expect((await rawUsage(scope)).used).toBe(expected.get(scope.workspaceId)!);
+      const [counter] =
+        await shared.admin`select used::int from opengeni_private.workspace_allowance_counters
+        where workspace_id=${scope.workspaceId} and subject_id='' and period_key=(select active_period_key
+          from opengeni_private.workspace_usage_allowances where workspace_id=${scope.workspaceId})`;
+      expect(counter!.used).toBe(expected.get(scope.workspaceId)!);
+    }
+  });
+
   test("a queue spanning a period end is read exactly without writing, then folded into both periods", async () => {
     const scope = await fixture(100, [["bought", 1_000]]);
     await applyCreditLedgerEntry(app.db, debitInput(scope, 10, true));
