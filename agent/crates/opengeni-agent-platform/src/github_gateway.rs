@@ -405,7 +405,7 @@ pub(crate) fn prepare(
     // command's own login. Without one it can only send the placeholder.
     let started = if login != Login::Placeholder && !gh_uses_the_socket(&lookup, env, cwd, run_as) {
         Err(io::Error::other(
-            "the command's gh is older than 1.12, which the proxy needs",
+            "the command's gh could not be confirmed to be 1.12 or later, which the proxy needs",
         ))
     } else {
         start(upstream, "https", &login, run_as)
@@ -644,7 +644,9 @@ fn gh_selection(
     selection
 }
 
-/// The first `gh` on the command's `PATH`, as its shell finds it.
+/// The first `gh` on the command's `PATH`, as its shell finds it: on Unix an
+/// empty entry is the working directory; on Windows `cmd.exe` looks in the
+/// working directory before `PATH`.
 fn find_gh(lookup: &dyn Fn(&str) -> Option<OsString>, cwd: &Path) -> Option<PathBuf> {
     let path = lookup("PATH")?;
     let names: Vec<OsString> = if cfg!(windows) {
@@ -659,8 +661,13 @@ fn find_gh(lookup: &dyn Fn(&str) -> Option<OsString>, cwd: &Path) -> Option<Path
     } else {
         vec![OsString::from("gh")]
     };
-    std::env::split_paths(&path)
-        .filter(|dir| !dir.as_os_str().is_empty())
+    let first = cfg!(windows).then(PathBuf::new);
+    first
+        .into_iter()
+        .chain(
+            std::env::split_paths(&path)
+                .filter(|dir| !cfg!(windows) || !dir.as_os_str().is_empty()),
+        )
         .flat_map(|dir| {
             let dir = cwd.join(dir);
             names
@@ -2335,6 +2342,20 @@ mod tests {
         };
         assert!(with_pick("2.40.1").guard.is_some());
         assert!(with_pick("1.11.0").guard.is_none());
+        // An empty PATH entry is the working directory, as in the shell: an
+        // old gh there comes before a current one later on PATH.
+        let here = fake_gh("gh version 1.11.0 (2021-05-01)");
+        let env = HashMap::from([
+            ("PASS".to_string(), "secret".to_string()),
+            ("PATH".to_string(), format!(":{}", current.path().display())),
+            ("GH_TOKEN".to_string(), "machine-token".to_string()),
+        ]);
+        assert!(prepare(&gateway_request(), &env, None, here.path())
+            .guard
+            .is_none());
+        assert!(prepare(&gateway_request(), &env, None, Path::new("/"))
+            .guard
+            .is_some());
         // A shim's configuration can change in the same directory: its next
         // command is checked again.
         let configured = tempfile::tempdir().expect("config");
