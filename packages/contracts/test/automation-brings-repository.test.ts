@@ -42,18 +42,39 @@ test("not when a schedule starts it, a chat is reused, or another source or an u
   expect(automationBringsRepository(onGitHub, () => null)).toBe(false);
 });
 
-test("not when its own file sits among GitHub repositories' folders, where an event's would open", () => {
+test("not when its own file takes the folder an event's repository would open in", () => {
   const kind = (trigger: { sourceId: string }) => kinds(trigger.sourceId);
-  const withFile = (mountPath: string) => ({
+  const withFile = (mountPath: string, names?: string[]) => ({
     ...onGitHub,
     agentConfig: { resources: [{ kind: "file", mountPath }] },
+    ...(names
+      ? {
+          events: {
+            triggers: [
+              {
+                sourceId: "source-github",
+                conditions: [{ field: "data.repository.full_name", op: "in", value: names }],
+              },
+            ],
+          },
+        }
+      : {}),
   });
+  // About any repository: a folder shaped like one's could be taken.
   expect(automationBringsRepository(withFile("repos/github.com/acme/api"), kind)).toBe(false);
-  expect(automationBringsRepository(withFile("Repos/GitHub.com"), kind)).toBe(false);
-  expect(automationBringsRepository(withFile("repos"), kind)).toBe(false);
-  // Elsewhere it takes no repository's folder.
+  expect(automationBringsRepository(withFile("Repos/GitHub.com/Acme/API"), kind)).toBe(false);
+  // Other folders take none.
+  expect(automationBringsRepository(withFile("repos/github.com"), kind)).toBe(true);
+  expect(automationBringsRepository(withFile("repos/github.com/acme/api/docs"), kind)).toBe(true);
   expect(automationBringsRepository(withFile("notes"), kind)).toBe(true);
   expect(automationBringsRepository(withFile("repos/gitlab.com/acme/api"), kind)).toBe(true);
+  // Narrowed to named repositories: only their folders count.
+  expect(
+    automationBringsRepository(withFile("repos/github.com/acme/api", ["acme/api"]), kind),
+  ).toBe(false);
+  expect(
+    automationBringsRepository(withFile("repos/github.com/acme/other", ["acme/api"]), kind),
+  ).toBe(true);
 });
 
 test("the server's form reads each source once, and only when a trigger lacks its kind", async () => {

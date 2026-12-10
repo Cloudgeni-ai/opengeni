@@ -7970,7 +7970,13 @@ type AutomationRepositoryShape = {
       | undefined;
   };
   events?:
-    | { triggers?: readonly { sourceId: string; sourceKind?: string | undefined }[] }
+    | {
+        triggers?: readonly {
+          sourceId: string;
+          sourceKind?: string | undefined;
+          conditions?: readonly { field: string; op: string; value?: unknown }[] | undefined;
+        }[];
+      }
     | null
     | undefined;
 };
@@ -8009,26 +8015,77 @@ function newChatBringsRepository(
   const triggers = task.events?.triggers ?? [];
   if (task.runMode !== "new_session_per_run" || triggers.length === 0) return false;
   if (task.schedule && task.schedule.type !== "manual") return false;
-  // Each event's repository opens in its default folder: a resource of its
-  // own placed among those folders could take it.
-  if ((task.agentConfig.resources ?? []).some(mountsAmongGitHubRepositoryFolders)) return false;
+  // Each event's repository opens in its default folder, so a resource of its
+  // own can't take that folder (the same exact-folder rule as attaching): for
+  // a trigger narrowed to named repositories, none of theirs; for one about
+  // any repository, none shaped like a repository's.
+  const folders = (task.agentConfig.resources ?? []).flatMap(ownResourceFolder);
+  if (folders.length > 0 && !triggers.every((trigger) => eventFoldersFree(trigger, folders)))
+    return false;
   return triggers.every((trigger) => (trigger.sourceKind ?? sourceKind(trigger)) === "github");
 }
 
-/** Whether a resource's own folder is, holds or sits in GitHub repositories' default folders. */
-function mountsAmongGitHubRepositoryFolders(resource: {
+const GITHUB_REPOSITORY_FOLDERS = "repos/github.com";
+
+/** A resource's own folder, as the collision check compares it. */
+function ownResourceFolder(resource: {
   kind: string;
   mountPath?: string | null | undefined;
-}): boolean {
-  if (resource.kind === "repository" || typeof resource.mountPath !== "string") return false;
-  let key: string;
+}): string[] {
+  if (typeof resource.mountPath !== "string") return [];
   try {
-    key = resourceMountPathCollisionKey(resource.mountPath);
+    return [resourceMountPathCollisionKey(resource.mountPath)];
   } catch {
-    return false;
+    return [];
   }
-  const root = "repos/github.com";
-  return key === root || key.startsWith(`${root}/`) || root.startsWith(`${key}/`);
+}
+
+/**
+ * The `owner/name`s a GitHub trigger is narrowed to (its
+ * `data.repository.full_name` condition), or null when it can be about any.
+ */
+function triggerRepositoryNames(trigger: {
+  conditions?: readonly { field: string; op: string; value?: unknown }[] | undefined;
+}): string[] | null {
+  let names: string[] | null = null;
+  for (const condition of trigger.conditions ?? []) {
+    if (condition.field !== "data.repository.full_name") continue;
+    const values =
+      condition.op === "equals"
+        ? [condition.value]
+        : condition.op === "in"
+          ? condition.value
+          : null;
+    if (!Array.isArray(values)) continue;
+    const these = values.filter((value): value is string => typeof value === "string");
+    names = names ? names.filter((name) => these.includes(name)) : these;
+  }
+  return names;
+}
+
+/** Whether every repository a trigger's events can be about keeps its default folder free. */
+function eventFoldersFree(
+  trigger: Parameters<typeof triggerRepositoryNames>[0],
+  folders: readonly string[],
+): boolean {
+  const names = triggerRepositoryNames(trigger);
+  // About any repository: a folder shaped like one's (`repos/github.com/<owner>/<repo>`) could be taken.
+  if (names === null)
+    return !folders.some(
+      (key) =>
+        key.startsWith(`${GITHUB_REPOSITORY_FOLDERS}/`) &&
+        key.slice(GITHUB_REPOSITORY_FOLDERS.length + 1).split("/").length === 2,
+    );
+  return names.every((name) => {
+    try {
+      const folder = resourceMountPathCollisionKey(
+        defaultRepositoryMountPath(`https://github.com/${name}.git`, "github"),
+      );
+      return !folders.includes(folder);
+    } catch {
+      return true;
+    }
+  });
 }
 
 /**
