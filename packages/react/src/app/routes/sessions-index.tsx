@@ -77,6 +77,7 @@ import { ConsoleComposer, useDraftAttachments } from "../components/Composer";
 import {
   newChatAgentAudience,
   newChatPasteUploadsGate,
+  newChatProjectAudience,
   newChatSavedDraftStatus,
   type NewChatSavedDraftStatus,
   usePasteChips,
@@ -811,9 +812,10 @@ function SessionsIndexRouteContent({
 
   // An Only me project holds only Only me chats, so choosing one makes the new
   // chat Only me. Where Only me is off, its Only me projects take no new chats.
-  const selectedProjectOnlyMe =
-    channelsQuery.channels.find((channel) => channel.id === selectedChannelId)?.visibility ===
-    "private";
+  const selectedProject = channelsQuery.channels.find(
+    (channel) => channel.id === selectedChannelId,
+  );
+  const selectedProjectOnlyMe = selectedProject?.visibility === "private";
   useEffect(() => {
     if (!selectedProjectOnlyMe || !tenancyCapabilities) return;
     if (!canCreatePrivateChat) {
@@ -840,8 +842,8 @@ function SessionsIndexRouteContent({
     setVisibility: setDraftVisibility,
     keepOnlyMe: selectedProjectOnlyMe,
   });
-  // An Only me agent makes the chat Only me once it has loaded, so pastes
-  // wait for the chosen agent too.
+  // An Only me agent or project makes the chat Only me once it has loaded,
+  // so pastes wait for the chosen agent and project too.
   const pasteUploadsReady = newChatPasteUploadsGate(
     tenancyCapabilities,
     savedDraftStatus,
@@ -850,6 +852,14 @@ function SessionsIndexRouteContent({
       loading: composerAgent.loading,
       failed: composerAgent.blocker !== null,
       onlyMe: composerAgent.onlyMe,
+      visibility: draft.visibility,
+    }),
+    newChatProjectAudience({
+      projectChosen: selectedChannelId !== null,
+      found: selectedProject !== undefined,
+      loading: channelsQuery.loading,
+      failed: channelsQuery.error !== null,
+      onlyMe: selectedProjectOnlyMe,
       visibility: draft.visibility,
     }),
   );

@@ -28,6 +28,7 @@ import { OpenGeniProvider } from "../src";
 import {
   newChatAgentAudience,
   newChatPasteUploadsGate,
+  newChatProjectAudience,
   newChatSavedDraftStatus,
   newChatUploadScopeKnown,
   pasteUploadsGate,
@@ -36,6 +37,7 @@ import {
   usePasteChips,
   type NewChatSavedDraftStatus,
 } from "../src/hooks/use-file-attachments";
+import { useChannels } from "../src/hooks/use-channels";
 import { useNewSessionDraft } from "../src/hooks/use-new-session-draft";
 import { forgetSignedOutBrowserData } from "../src/sign-out-browser-data";
 import { fakeClient, WORKSPACE_ID } from "./fake-client";
@@ -876,6 +878,99 @@ describe("useFileAttachments", () => {
     expect(newChatPasteUploadsGate({ reason: "available" }, "read")).toBe(true);
     expect(newChatVisibilityFromDraft(undefined, "private")).toBe("private");
     expect(newChatVisibilityFromDraft("workspace", "private")).toBe("workspace");
+  });
+
+  test("New Chat: a paste waits for a chosen Only me project's list to load, then uploads Only me", async () => {
+    let releaseChannels!: () => void;
+    const scopes: unknown[] = [];
+    const projectId = "cccccccc-cccc-4ccc-8ccc-000000000001";
+    const client = fakeClient({
+      uploadFile: (_workspaceId: string, input: { scope?: string }) => {
+        scopes.push(input.scope);
+        return scopes.length === 1
+          ? new Promise<FileAsset>(() => {})
+          : Promise.resolve(fakeAsset({ filename: "Pasted text.txt" }));
+      },
+      listChannels: () =>
+        new Promise((resolve) => {
+          releaseChannels = () =>
+            resolve([{ id: projectId, name: "Private notes", visibility: "private" }]);
+        }),
+    } as never);
+    await parkNewChatPaste(client);
+    // As New Chat wires it: a shared default, its saved draft read, and an
+    // Only me project chosen from the launch link before the list loads.
+    function useNewChatProject() {
+      const [visibility, setVisibility] = useState<"private" | "workspace">("workspace");
+      const channels = useChannels({ client: client as never, workspaceId: WORKSPACE_ID });
+      const project = channels.channels.find((channel) => channel.id === projectId);
+      const onlyMe = project?.visibility === "private";
+      useEffect(() => {
+        if (onlyMe) setVisibility("private");
+      }, [onlyMe]);
+      const ready = newChatPasteUploadsGate(
+        { reason: "available" },
+        "read",
+        newChatProjectAudience({
+          projectChosen: true,
+          found: project !== undefined,
+          loading: channels.loading,
+          failed: channels.error !== null,
+          onlyMe,
+          visibility,
+        }),
+      );
+      const files = useFileAttachments({
+        client,
+        workspaceId: WORKSPACE_ID,
+        scope: visibility === "private" ? "personal" : "workspace",
+        draftKey: "new-chat",
+        pasteUploadsReady: ready,
+      });
+      return { files, ready };
+    }
+    const hook = await renderHook(() => useNewChatProject(), undefined);
+    await flush();
+    // The project list is loading: the kept paste waits, nothing uploads.
+    expect(hook.result.current.ready).toBe(false);
+    expect(hook.result.current.files.attachments.map((file) => file.status)).toEqual(["uploading"]);
+    expect(scopes).toHaveLength(1);
+    // It loads, the project is Only me: the chat turns Only me and the paste
+    // uploads that way.
+    await flushing(() => releaseChannels());
+    await flush();
+    await flush();
+    expect(hook.result.current.ready).toBe(true);
+    expect(scopes.slice(1)).toEqual(["personal"]);
+    expect(hook.result.current.files.attachments.map((file) => file.status)).toEqual(["ready"]);
+    await hook.unmount();
+  });
+
+  test("New Chat's paste gate follows the chosen project", () => {
+    const base = {
+      projectChosen: true,
+      found: true,
+      loading: false,
+      failed: false,
+      onlyMe: false,
+      visibility: "workspace" as const,
+    };
+    expect(newChatProjectAudience({ ...base, projectChosen: false, found: false })).toBe("settled");
+    expect(newChatProjectAudience({ ...base, found: false, loading: true })).toBe("waiting");
+    expect(newChatProjectAudience({ ...base, found: false, failed: true })).toBe("failed");
+    // Read, and the project is gone: none applies.
+    expect(newChatProjectAudience({ ...base, found: false })).toBe("settled");
+    expect(newChatProjectAudience({ ...base, onlyMe: true })).toBe("waiting");
+    expect(newChatProjectAudience({ ...base, onlyMe: true, visibility: "private" })).toBe(
+      "settled",
+    );
+    expect(newChatProjectAudience(base)).toBe("settled");
+    expect(newChatPasteUploadsGate({ reason: "available" }, "read", "settled", "waiting")).toBe(
+      false,
+    );
+    expect(newChatPasteUploadsGate({ reason: "available" }, "read", "waiting", "failed")).toBe(
+      "unavailable",
+    );
   });
 
   test("remove(id) revokes the attachment's object-URL", async () => {

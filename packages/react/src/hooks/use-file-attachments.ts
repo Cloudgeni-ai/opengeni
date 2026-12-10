@@ -259,6 +259,31 @@ export function newChatAgentAudience(agent: {
 }
 
 /**
+ * Whether the project chosen for a new chat leaves its audience settled. An
+ * Only me project makes the chat Only me, but only once the project list
+ * has loaded and says so. Until then, and until the form shows Only me, a
+ * paste waits. If the list can't be read and doesn't hold the project, a
+ * waiting paste goes back to text.
+ */
+export function newChatProjectAudience(project: {
+  projectChosen: boolean;
+  /** Whether the project list holds the chosen project. */
+  found: boolean;
+  loading: boolean;
+  failed: boolean;
+  onlyMe: boolean;
+  visibility: "private" | "workspace";
+}): "settled" | "waiting" | "failed" {
+  if (!project.projectChosen) return "settled";
+  if (!project.found) {
+    if (project.loading) return "waiting";
+    // Read, and the project isn't there (it was deleted): none applies.
+    return project.failed ? "failed" : "settled";
+  }
+  return project.onlyMe && project.visibility !== "private" ? "waiting" : "settled";
+}
+
+/**
  * New Chat's `pasteUploadsReady`. Who can see a new chat is settled once the
  * workspace's default (Only me or shared) has loaded and the saved draft,
  * which can change it, has been read, and once a chosen agent has loaded and
@@ -268,11 +293,13 @@ export function newChatAgentAudience(agent: {
 export function newChatPasteUploadsGate(
   capabilities: { reason: string } | null,
   savedDraft: NewChatSavedDraftStatus,
-  agent: "settled" | "waiting" | "failed" = "settled",
+  ...chosen: ("settled" | "waiting" | "failed")[]
 ): boolean | "unavailable" {
   return pasteUploadsGate(
-    newChatUploadScopeKnown(capabilities) && savedDraft === "read" && agent === "settled",
-    capabilities?.reason === "unavailable" || savedDraft === "failed" || agent === "failed",
+    newChatUploadScopeKnown(capabilities) &&
+      savedDraft === "read" &&
+      chosen.every((audience) => audience === "settled"),
+    capabilities?.reason === "unavailable" || savedDraft === "failed" || chosen.includes("failed"),
   );
 }
 
