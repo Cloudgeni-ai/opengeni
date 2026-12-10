@@ -3,7 +3,7 @@ import {
   type ChatComposerMessages,
 } from "@opengeni/react/composer-messages";
 import { useOpenGeniText } from "@opengeni/react/messages";
-import { GlassView, isLiquidGlassAvailable } from "expo-glass-effect";
+import { GlassView } from "expo-glass-effect";
 import {
   useCallback,
   useEffect,
@@ -16,7 +16,6 @@ import {
   type Ref,
 } from "react";
 import {
-  AccessibilityInfo,
   ActivityIndicator,
   Keyboard,
   Platform,
@@ -59,6 +58,7 @@ import {
   type NativeKeyboardFrame,
 } from "./keyboard-frame";
 import { platformTouchGap, platformTouchTarget, touchTargetSlop } from "./touch-target";
+import { SCROLL_EDGE_PX, ScrollEdgeBand, useLiquidGlass } from "./scroll-edge";
 
 /* ----------------------------------------------------------------------------
    The session composer, designed for each platform rather than copied from
@@ -121,6 +121,13 @@ export interface SessionComposerProps {
    */
   floating?: boolean | undefined;
   onHeightChange?: ((height: number) => void) | undefined;
+  /**
+   * Draw the scroll-edge fade above a floating glass composer (default true).
+   * A host that draws it itself, under controls floating over its content
+   * (the session screen's chips and jump buttons), turns this off so the fade
+   * never dims them.
+   */
+  scrollEdge?: boolean | undefined;
   /** Rendered inside the surface under the header (draft conflict, notices). */
   below?: ReactNode;
   /** The message field, for hosts that focus it (queue Edit, replies). */
@@ -152,25 +159,7 @@ export interface ComposerCall {
   disabled?: boolean | undefined;
 }
 
-/** Whether to draw Liquid Glass: iOS 26+, the native module present, transparency allowed. */
-export function useLiquidGlass(): boolean {
-  const [reduceTransparency, setReduceTransparency] = useState(false);
-  useEffect(() => {
-    if (Platform.OS !== "ios") return;
-    void AccessibilityInfo.isReduceTransparencyEnabled().then(setReduceTransparency);
-    const subscription = AccessibilityInfo.addEventListener(
-      "reduceTransparencyChanged",
-      setReduceTransparency,
-    );
-    return () => subscription.remove();
-  }, []);
-  if (Platform.OS !== "ios" || reduceTransparency) return false;
-  try {
-    return isLiquidGlassAvailable();
-  } catch {
-    return false;
-  }
-}
+export { useLiquidGlass };
 
 /**
  * A floating surface for composer-adjacent chrome: glass on iOS 26, a solid
@@ -400,7 +389,7 @@ export function SessionComposer(props: SessionComposerProps) {
         floating ? { position: "absolute", left: 0, right: 0, bottom: 0, maxHeight: "100%" } : null,
       ]}
     >
-      {seeThrough ? <ScrollEdgeFade color={c.bg} /> : null}
+      {seeThrough ? <ScrollEdgeFade color={c.bg} band={props.scrollEdge ?? true} /> : null}
       {props.above ? (
         <View pointerEvents="box-none" style={{ flexShrink: 1, minHeight: 0 }}>
           {props.above}
@@ -644,31 +633,24 @@ function androidKeyboardCoordinateOffset(): number {
   return StatusBar.currentHeight ?? 0;
 }
 
-/** How far the scroll-edge fade reaches above the floating composer. */
-const SCROLL_EDGE_PX = 24;
-/** Page-color opacity of each band in the fade, top to bottom. */
-const SCROLL_EDGE_STEPS = [0.1, 0.28, 0.48, 0.68, 0.84, 0.95] as const;
-
 /**
  * The scroll-edge effect under a floating glass composer: the conversation
  * fades into the page color just above the composer and is fully covered
  * behind and below it, down to the screen edge (or the keyboard).
- *
- * Plain views, not an SVG gradient: a percentage-sized SVG inside this
- * absolutely positioned layer painted nothing on device, which left the
- * conversation legible under and below the glass.
  */
-function ScrollEdgeFade({ color }: { color: string }) {
+function ScrollEdgeFade({ color, band }: { color: string; band: boolean }) {
   return (
     <View
       pointerEvents="none"
-      style={{ position: "absolute", top: -SCROLL_EDGE_PX, left: 0, right: 0, bottom: 0 }}
+      style={{
+        position: "absolute",
+        top: band ? -SCROLL_EDGE_PX : 0,
+        left: 0,
+        right: 0,
+        bottom: 0,
+      }}
     >
-      <View style={{ height: SCROLL_EDGE_PX }}>
-        {SCROLL_EDGE_STEPS.map((alpha) => (
-          <View key={alpha} style={{ flex: 1, backgroundColor: withAlpha(color, alpha) }} />
-        ))}
-      </View>
+      {band ? <ScrollEdgeBand color={color} /> : null}
       <View style={{ flex: 1, backgroundColor: color }} />
     </View>
   );

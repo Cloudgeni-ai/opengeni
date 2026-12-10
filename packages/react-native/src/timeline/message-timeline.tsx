@@ -77,7 +77,7 @@ import {
   type TextStyle,
   type ViewStyle,
 } from "react-native";
-import Animated, { FadeIn, FadeOut } from "react-native-reanimated";
+import Animated, { FadeIn, FadeOut, LinearTransition } from "react-native-reanimated";
 import { NativeActivityOptionsProvider, type NativeActivityOptions } from "./activity";
 import { Icon } from "./icon";
 import {
@@ -136,7 +136,9 @@ import {
 import { LabelText } from "./label-text";
 import { MessageFooter, nativeClockTime } from "./message-footer";
 import { CollapsibleUserText } from "./collapsible-user-text";
-import { TEXT_CONTROL_SLOP } from "./touch-target";
+import { MIN_TOUCH_TARGET, TEXT_CONTROL_SLOP } from "./touch-target";
+import { ScrollEdgeBand } from "./scroll-edge";
+import { SIGNAL_SHADOW_ROOM_PX } from "./session-signals";
 import { useKeyboardLifted } from "./keyboard-frame";
 
 /** Room kept above a focused card field, so its label and card stay in view. */
@@ -162,6 +164,20 @@ export type NativeMarkdownRenderer = (
 const OLDER_HISTORY_PREFETCH_PX = 600;
 /** The vertical gap between top-level rows (the scroll content's `gap`). */
 const ROW_GAP_PX = 20;
+/**
+ * The floating lane over the conversation's bottom edge: the host's status
+ * chips on the left and the jump buttons on the right float in it, over the
+ * messages, and never take a row of their own. The content always keeps this
+ * much room at its end, so at the bottom the last row clears them, and chips
+ * or buttons coming and going never move the conversation.
+ */
+export const FLOATING_LANE_PX = 44;
+/** A jump button's visible circle; `hitSlop` makes it a 44pt target. */
+const NAV_BUTTON_PX = 32;
+/** The jump buttons' distance from the right edge. */
+const NAV_EDGE_PX = 12;
+/** Between stacked jump buttons: their 44pt targets meet edge to edge. */
+const NAV_STACK_GAP_PX = MIN_TOUCH_TARGET - NAV_BUTTON_PX;
 
 export interface NativeMessageTimelineProps extends NativeActivityOptions {
   /** Projected items (preferred) or raw durable events. */
@@ -230,6 +246,19 @@ export interface NativeMessageTimelineProps extends NativeActivityOptions {
   contentInsetBottom?: number | undefined;
   /** Height of host chrome floating over the timeline's bottom edge (a floating composer). */
   overlayInsetBottom?: number | undefined;
+  /**
+   * Small controls floating at the bottom-left of the conversation, beside its
+   * jump buttons, over the messages (the session's Goal and agents chips).
+   * They take no row: the content's bottom inset already clears them.
+   */
+  floatingLeading?: ReactNode;
+  /**
+   * Fade the conversation into the page color just above `overlayInsetBottom`
+   * (the iOS scroll-edge effect of a glass composer), drawn under the floating
+   * chips and jump buttons so it never dims them. The composer then leaves its
+   * own fade off (`SessionComposer`'s `scrollEdge={false}`).
+   */
+  overlayScrollEdge?: boolean | undefined;
   /**
    * Changes whenever the viewer sends, so the timeline can bring the new
    * message into view. `NativeSessionScreen` supplies this for its composer.
@@ -401,7 +430,9 @@ export function MessageTimeline(props: NativeMessageTimelineProps) {
       if (!node || !scroller) return;
       scroller.measureInWindow((_scrollX, scrollTop, _scrollWidth, scrollHeight) => {
         node.measureInWindow((_x, top, _width, height) => {
-          const bottom = Math.min(scrollTop + scrollHeight, keyboard.screenY) - 12;
+          // Above the floating lane too: its chips stay up while a card is filled in.
+          const bottom =
+            Math.min(scrollTop + scrollHeight - FLOATING_LANE_PX, keyboard.screenY) - 12;
           const above = scrollTop + INLINE_INPUT_CONTEXT_PX;
           let delta = 0;
           if (top + height > bottom) delta = Math.min(top + height - bottom, top - scrollTop - 8);
@@ -799,7 +830,9 @@ export function MessageTimeline(props: NativeMessageTimelineProps) {
                         Math.max(
                           0,
                           (props.contentInsetBottom ?? 24) - (props.overlayInsetBottom ?? 0),
-                        ) + (keyboardLifted ? 0 : (inlineInput?.keyboard ?? 0)),
+                        ) +
+                        FLOATING_LANE_PX +
+                        (keyboardLifted ? 0 : (inlineInput?.keyboard ?? 0)),
                       gap: ROW_GAP_PX,
                       flexGrow: 1,
                     }}
@@ -871,16 +904,58 @@ export function MessageTimeline(props: NativeMessageTimelineProps) {
                       {stickyHeaders.get(pinned.key)!.render()}
                     </View>
                   ) : null}
-                  {/* Navigation owns a lane outside the reading viewport, above the composer. */}
+                  {/* Floating over the conversation's bottom edge, never a row of its
+                      own: the host's chips at the left, the jump buttons stacked at
+                      the right. The content's bottom inset clears them at the end. */}
+                  {props.overlayScrollEdge ? (
+                    <ScrollEdgeBand
+                      color={theme.colors.bg}
+                      style={{
+                        position: "absolute",
+                        left: 0,
+                        right: 0,
+                        bottom: props.overlayInsetBottom ?? 0,
+                      }}
+                    />
+                  ) : null}
+                  {props.floatingLeading ? (
+                    <View
+                      testID="timeline-floating-lane"
+                      pointerEvents="box-none"
+                      {...dragScroll}
+                      style={{
+                        position: "absolute",
+                        left: 0,
+                        right: 0,
+                        bottom: props.overlayInsetBottom ?? 0,
+                        // Grows upward at the largest text sizes, never into the composer.
+                        minHeight: FLOATING_LANE_PX,
+                        flexDirection: "row",
+                        alignItems: "center",
+                        // The chips' own row keeps room for their shadows, so
+                        // they start at the composer's 12pt inset.
+                        paddingLeft: NAV_EDGE_PX - SIGNAL_SHADOW_ROOM_PX,
+                        // Never under the bottom jump button.
+                        paddingRight: NAV_EDGE_PX + NAV_BUTTON_PX + NAV_STACK_GAP_PX,
+                      }}
+                    >
+                      <View pointerEvents="box-none" style={{ flexShrink: 1, minWidth: 0 }}>
+                        {props.floatingLeading}
+                      </View>
+                    </View>
+                  ) : null}
                   <View
-                    testID="timeline-nav-lane"
+                    testID="timeline-nav"
+                    pointerEvents="box-none"
                     {...dragScroll}
                     style={{
-                      height: 44,
-                      flexDirection: "row",
+                      position: "absolute",
+                      right: NAV_EDGE_PX,
+                      // The bottom button centres on the lane, level with the chips.
+                      bottom:
+                        (props.overlayInsetBottom ?? 0) + (FLOATING_LANE_PX - NAV_BUTTON_PX) / 2,
                       alignItems: "center",
-                      justifyContent: "center",
-                      gap: 12,
+                      gap: NAV_STACK_GAP_PX,
                     }}
                   >
                     {questionNav && !editingInline ? (
@@ -928,16 +1003,21 @@ function NavButton(props: { icon: "arrow-up" | "arrow-down"; label: string; onPr
   const theme = useNativeTimelineTheme();
   const c = theme.colors;
   return (
-    <Animated.View entering={FadeIn.duration(150)} exiting={FadeOut.duration(150)}>
+    <Animated.View
+      entering={FadeIn.duration(150)}
+      exiting={FadeOut.duration(150)}
+      // The other button leaving slides this one into its place.
+      layout={LinearTransition.duration(150)}
+    >
       <Pressable
         accessibilityRole="button"
         accessibilityLabel={props.label}
         onPress={props.onPress}
-        hitSlop={6}
+        hitSlop={(MIN_TOUCH_TARGET - NAV_BUTTON_PX) / 2}
         style={({ pressed }) => ({
-          width: 32,
-          height: 32,
-          borderRadius: 16,
+          width: NAV_BUTTON_PX,
+          height: NAV_BUTTON_PX,
+          borderRadius: NAV_BUTTON_PX / 2,
           alignItems: "center",
           justifyContent: "center",
           borderWidth: 1,

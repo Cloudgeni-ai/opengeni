@@ -54,6 +54,7 @@ import {
   type NativeComposerAttachment,
 } from "../stored-file-image";
 import { composerRestingBottom, SessionComposer, type SessionComposerProps } from "./composer";
+import { useLiquidGlass } from "./scroll-edge";
 import { KeyboardLiftColumn, useNativeKeyboardFrame } from "./keyboard-frame";
 import { TurnFeedbackButtons, useTurnRatings, type TurnFeedbackTarget } from "./feedback";
 import { Button } from "./controls";
@@ -369,6 +370,10 @@ function SessionScreenBody({
   const followLatest = useCallback(() => setFollowLatestSignal((value) => value + 1), []);
   // The composer floats over the conversation; its occupied height insets the timeline.
   const [composerHeight, setComposerHeight] = useState(120);
+  // A glass composer lets the conversation scroll beneath it, under a
+  // scroll-edge fade. The timeline draws that fade, under its floating chips
+  // and jump buttons, so it never dims them.
+  const glass = useLiquidGlass();
   // iOS lifts the whole room with the host's live keyboard frame; Android
   // keeps the composer's own lift, measured against the resized window.
   const keyboardFrame = useNativeKeyboardFrame();
@@ -442,6 +447,30 @@ function SessionScreenBody({
     controller.refresh,
   );
   const empty = items.length === 0;
+  // Goal, agents and commands float over the conversation's bottom edge,
+  // beside its jump buttons, instead of taking a row above the composer.
+  const sessionSignals =
+    signals.goal || signals.agents || signals.commands ? (
+      <SessionSignals
+        goal={signals.goal ? controller.goal : null}
+        agents={signals.agents ? (controller.lineage.lineage?.children ?? []) : []}
+        commandsCount={
+          signals.commands ? (controller.session.session?.backgroundCommandActivity?.count ?? 0) : 0
+        }
+        onOpenSession={timelineProps.onOpenSession}
+        models={models}
+        readOnly={status === "failed" || status === "cancelled" || controller.archived}
+        renderCommands={() =>
+          client ? (
+            <NativeSessionCommands
+              client={client}
+              workspaceId={controller.workspaceId}
+              sessionId={controller.sessionId}
+            />
+          ) : null
+        }
+      />
+    ) : null;
   // Web order beside Copy: reply feedback, then host actions (fork, share…).
   const renderMessageActions = useCallback(
     (item: AgentMessageItem | UserMessageItem) => {
@@ -493,6 +522,8 @@ function SessionScreenBody({
           onLoadOlder={controller.loadOlder}
           contentInsetBottom={composerHeight + 20}
           overlayInsetBottom={composerHeight}
+          floatingLeading={sessionSignals}
+          overlayScrollEdge={glass}
           renderMessageActions={feedback || hostMessageActions ? renderMessageActions : undefined}
           renderAuthNeeded={renderAuthNeeded}
           renderUserAttachments={
@@ -563,6 +594,8 @@ function SessionScreenBody({
         />
         {(renderComposer ?? renderSharedComposer)({
           floating: true,
+          // The timeline draws the scroll-edge fade under its floating controls.
+          scrollEdge: false,
           // The lifted room already clears the keyboard.
           ...(liftFrame ? { liftWithKeyboard: false } : {}),
           onHeightChange: (height) => setComposerHeight(Math.round(height)),
@@ -675,33 +708,6 @@ function SessionScreenBody({
                 fileSource={composer.fileSource ?? attachments.fileSource}
                 onComposerFocus={() => composerInput.current?.focus()}
                 onReviewAnnotations={setQueuedReview}
-                leading={
-                  signals.goal || signals.agents || signals.commands ? (
-                    <SessionSignals
-                      goal={signals.goal ? controller.goal : null}
-                      agents={signals.agents ? (controller.lineage.lineage?.children ?? []) : []}
-                      commandsCount={
-                        signals.commands
-                          ? (controller.session.session?.backgroundCommandActivity?.count ?? 0)
-                          : 0
-                      }
-                      onOpenSession={timelineProps.onOpenSession}
-                      models={models}
-                      readOnly={
-                        status === "failed" || status === "cancelled" || controller.archived
-                      }
-                      renderCommands={() =>
-                        client ? (
-                          <NativeSessionCommands
-                            client={client}
-                            workspaceId={controller.workspaceId}
-                            sessionId={controller.sessionId}
-                          />
-                        ) : null
-                      }
-                    />
-                  ) : null
-                }
               />
               {/* The pause's other approvals stay up while a decision resumes the turn. */}
               {approvals.length > 0 && approvalsDecidable(status) ? (

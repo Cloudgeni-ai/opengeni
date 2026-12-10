@@ -37,7 +37,11 @@ mock.module("react-native", () => ({
   Linking: { openURL: async () => {} },
   Share: { share: async () => ({}) },
   TextInput: host("input"),
-  AccessibilityInfo: { isReduceMotionEnabled: async () => false },
+  AccessibilityInfo: {
+    isReduceMotionEnabled: async () => false,
+    isReduceTransparencyEnabled: async () => false,
+    addEventListener: () => ({ remove: () => {} }),
+  },
   useWindowDimensions: () => ({ width: 390, height: 844 }),
   Platform: { OS: "ios", select: (options: Record<string, unknown>) => options.ios },
   StyleSheet: { create: (styles: unknown) => styles, hairlineWidth: 1 },
