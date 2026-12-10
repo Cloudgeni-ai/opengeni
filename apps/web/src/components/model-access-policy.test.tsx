@@ -901,6 +901,32 @@ describe("Use Opengeni credits", () => {
     });
   });
 
+  test("choosing exact models in place of a provider limit saves an exact list", async () => {
+    getWorkspaceModelAccessPolicy.mockImplementation(async () => ({
+      allowedProviders: ["private-provider-id"],
+      allowedModels: ["codex/gpt-6.1-sol"],
+      includeNewerModels: true,
+    }));
+    getWorkspaceModelCatalog.mockImplementation(async () => ({ models: newerCatalog }));
+    const view = await render(<ModelAccessPolicySection workspaceId="workspace-a" canManage />);
+    try {
+      const button = (text: string) =>
+        [...view.container.querySelectorAll("button")].find(
+          (candidate) => candidate.textContent?.trim() === text,
+        );
+      await act(async () => button("Choose exact models")!.click());
+      await act(async () => button("Confirm replacement")!.click());
+      await act(async () => {
+        button("Save")!.click();
+        await flush();
+      });
+      const saved = updateWorkspaceModelAccessPolicy.mock.calls[0]![1];
+      expect(saved).toMatchObject({ allowedProviders: null, includeNewerModels: false });
+    } finally {
+      await view.cleanup();
+    }
+  });
+
   test("a list that includes newer versions shows them checked and locked, and saves the choice", async () => {
     getWorkspaceModelAccessPolicy.mockImplementation(async () => ({
       allowedProviders: null,

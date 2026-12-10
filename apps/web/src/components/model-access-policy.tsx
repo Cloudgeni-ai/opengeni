@@ -707,6 +707,13 @@ export function AllowedModelsFormPage({
       return {
         ...current,
         mode,
+        // Replacing a provider limit keeps exactly the models allowed today,
+        // never ones a later catalog adds as newer versions.
+        ...(mode === "selected" &&
+        current.mode === "provider" &&
+        typeof current.includeNewerModels === "boolean"
+          ? { includeNewerModels: false }
+          : {}),
         selectedModelIds:
           mode === "unrestricted"
             ? new Set(models.map((model) => model.id))
