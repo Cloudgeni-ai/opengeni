@@ -852,9 +852,17 @@ export type { WorkspaceControlStreamTransport } from "./workspace-control-stream
 export { streamWorkspaceInteractionRevisions } from "./interaction-revision-stream";
 export type { WorkspaceInteractionRevisionStreamTransport } from "./interaction-revision-stream";
 export { parseWorkspaceLiveEvent, streamWorkspaceLiveEvents } from "./workspace-live-stream";
+export {
+  inboxAttention,
+  inboxBadgeCount,
+  inboxEntryNeedsYou,
+  inboxResponseAttention,
+  type InboxAttention,
+} from "./inbox-attention";
 export type {
   WorkspaceAppBadgesChangedEvent,
   WorkspaceDraftsChangedEvent,
+  WorkspaceInboxChangedEvent,
   WorkspaceLiveEvent,
   WorkspaceSessionListEvent,
   WorkspaceLiveStreamOptions,
@@ -1459,6 +1467,7 @@ export type {
   InboxItemKind,
   InboxItemSender,
   InboxItemServerQuestion,
+  InboxItemThread,
   InboxSettings,
   MemberNotificationsSetting,
   SessionInboxMute,

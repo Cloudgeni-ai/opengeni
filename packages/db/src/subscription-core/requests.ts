@@ -81,7 +81,17 @@ export const subscriptionCoreRequests = memoByProvider((provider: SubscriptionCo
     return withSessionRlsActorContext(actor, () => withRlsContext(db, scope, operation));
   }
 
-  async function lockRequestSource(tx: Database, accountId: string, connectionId: string) {
+  /**
+   * `quarantined` names a health quarantine (`error` or `needs_relogin`, from
+   * any turn's refusal) for this caller: a chat turn re-places on it, an
+   * operation without a re-placement path keeps `accessLost`.
+   */
+  async function lockRequestSource(
+    tx: Database,
+    accountId: string,
+    connectionId: string,
+    quarantined: () => Error = provider.errors.accessLost,
+  ) {
     // Shared, as the admission guard takes it: a request orders itself against
     // disconnect and credential refresh (they hold the key exclusively), not
     // against the connection's other requests and leases.
@@ -94,6 +104,7 @@ export const subscriptionCoreRequests = memoByProvider((provider: SubscriptionCo
       where account_id = ${accountId}::uuid and id = ${connectionId}::uuid and provider = ${providerId}`,
     );
     if (!source || source.disconnected_at !== null) throw provider.errors.sourceDisconnected();
+    if (source.status === "error" || source.status === "needs_relogin") throw quarantined();
     if (source.status !== "active") throw provider.errors.accessLost();
   }
 
@@ -222,7 +233,12 @@ export const subscriptionCoreRequests = memoByProvider((provider: SubscriptionCo
           provider: providerId,
           forUpdate: true,
         });
-      await lockRequestSource(tx, identity.accountId, ref.connectionId);
+      await lockRequestSource(
+        tx,
+        identity.accountId,
+        ref.connectionId,
+        provider.errors.sourceUnavailable,
+      );
       // KEY SHARE holds the lease until the reservation commits. Placement
       // releases a lease without the connection lock, so an unlocked check
       // could pass and the insert's lease guard then fail with a raw error

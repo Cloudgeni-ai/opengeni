@@ -185,6 +185,17 @@ export type ClaimedNativePushDelivery = {
      * the web app.
      */
     link?: string;
+    /**
+     * The thread a note belongs to, such as `schedule:<task id>` for a
+     * schedule's notes (1957): its notifications replace one another on the
+     * phone instead of piling up.
+     */
+    collapseKey?: string;
+    /**
+     * Where a thread's push stands among the thread's pushes (1957), in the
+     * order they were queued under the thread lock: a later one is newer.
+     */
+    threadOrder?: number;
   };
   attempts: number;
 };
@@ -228,7 +239,7 @@ export type NativePushOutcome = "delivered" | "retry" | "failed" | "unregistered
  * Whether a person has already read a chat through `sequence`: their read
  * marker for it (`session_pins.acknowledged_sequence`, which the web and phone
  * apps advance while the chat is on screen) covers that event. A reply push
- * (1972) is not sent for an answer its person is already reading.
+ * (1979) is not sent for an answer its person is already reading.
  */
 export async function nativePushReplyRead(
   db: Database,

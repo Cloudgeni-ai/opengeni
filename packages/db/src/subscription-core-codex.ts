@@ -36,6 +36,7 @@ import {
 import {
   SubscriptionCoreCodexAccessLostError,
   SubscriptionCoreCodexLeaseLostError,
+  SubscriptionCoreCodexSourceUnavailableError,
 } from "./subscription-core-codex-errors";
 
 export {
@@ -255,6 +256,7 @@ export function buildSubscriptionCoreCodexTokenResolver(
         ),
       leaseLost: () => new SubscriptionCoreCodexLeaseLostError(),
       accessLost: () => new SubscriptionCoreCodexAccessLostError(),
+      sourceUnavailable: () => new SubscriptionCoreCodexSourceUnavailableError(),
     },
   });
 }

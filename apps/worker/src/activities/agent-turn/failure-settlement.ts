@@ -18,6 +18,7 @@ import {
   SANDBOX_SETUP_RECOVERY_LIMIT,
   SubscriptionCoreCodexAccessLostError,
   SubscriptionCoreCodexSourceDisconnectedError,
+  SubscriptionCoreCodexSourceUnavailableError,
   SubscriptionCoreCodexRequestOutcomeUnknownError,
   isSubscriptionCoreCodexSourceDisconnected,
   SubscriptionCoreCodexLeaseLostError,
@@ -957,11 +958,19 @@ async function settleTurnFailureInAttempt(deps: TurnFailureDeps): Promise<RunAge
           coreCodex.identity,
           coreCodex.connectionId,
         )));
-    if (disconnected) {
-      const settled = await failOverCoreCodexTurn(deps, coreCodex, "source_disconnected");
+    // A health quarantine of the leased source (any turn's refusal) met at
+    // the pre-dispatch fence leaves this turn's authority intact: re-place.
+    const quarantined =
+      !disconnected && hasErrorInCauseChain(error, SubscriptionCoreCodexSourceUnavailableError);
+    if (disconnected || quarantined) {
+      const settled = await failOverCoreCodexTurn(
+        deps,
+        coreCodex,
+        disconnected ? "source_disconnected" : "source_unavailable",
+      );
       if (settled) return settled;
     }
-    if (refusal && !disconnected) {
+    if (refusal && !disconnected && !quarantined) {
       const recorded = await recordCoreCodexRefusal({
         db,
         core: coreCodex,
@@ -976,7 +985,9 @@ async function settleTurnFailureInAttempt(deps: TurnFailureDeps): Promise<RunAge
       }
     }
     coreAccountRefusal =
-      disconnected || hasErrorInCauseChain(error, SubscriptionCoreCodexAccessLostError)
+      disconnected ||
+      quarantined ||
+      hasErrorInCauseChain(error, SubscriptionCoreCodexAccessLostError)
         ? subscriptionCoreAccountRefusedFailure("access_lost")
         : refusal?.kind === "auth" || hasErrorInCauseChain(error, CodexReloginRequired)
           ? subscriptionCoreAccountRefusedFailure("sign_in")
@@ -1920,6 +1931,7 @@ const CORE_DISPATCH_AUTHORITY_LOST_CODES = new Set([
   "subscription_core_lease_lost",
   "subscription_core_access_lost",
   "subscription_core_source_disconnected",
+  "subscription_core_source_unavailable",
 ]);
 
 /**

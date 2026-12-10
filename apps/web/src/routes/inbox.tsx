@@ -53,9 +53,9 @@ import {
   hasInbox,
   inboxItemSessionId,
   inboxLinkAppPath,
-  isNeedsYouKind,
   useInbox,
 } from "@opengeni/react/app/lib/inbox";
+import { inboxEntryNeedsYou } from "@opengeni/sdk";
 import { groupInboxNotes } from "@opengeni/react/app/lib/inbox-groups";
 import {
   billingGroupNeedsYou,
@@ -253,10 +253,15 @@ export function InboxRoute({ workspaceId }: { workspaceId: string }) {
   const awake = scoped.filter((item) => !isSnoozed(item, now));
   // Most important first: what waits on the person, then what agents wanted
   // them to know, then replies.
-  const needsYou = awake.filter((item) => isNeedsYouKind(item.kind));
+  // A connection card the agent waits on needs the person, as an approval does.
+  const needsYou = awake.filter((item) => item.needsYou ?? inboxEntryNeedsYou(item));
   // Repeats from the same chat (a schedule that reports every day) are one
   // row: the newest note, with how many there are.
-  const fromAgents = groupInboxNotes(awake.filter((item) => item.kind === "notification"));
+  const fromAgents = groupInboxNotes(
+    awake.filter(
+      (item) => item.kind === "notification" && !(item.needsYou ?? inboxEntryNeedsYou(item)),
+    ),
+  );
   const replies = awake.filter((item) => item.kind === "reply");
   const snoozed = scoped.filter((item) => isSnoozed(item, now));
   // Snoozed together, they wait together: the same rows as above, kept apart
@@ -613,7 +618,22 @@ export function InboxRoute({ workspaceId }: { workspaceId: string }) {
     const grouped = notes.length > 1;
     const unread = notes.some((each) => each.unread || unreadThisVisit.current.has(each.id));
     const rowMeta = meta(item);
-    if (grouped) rowMeta.unshift(`${notes.length} notes`);
+    // A schedule's note also stands for the earlier runs' notes it replaced
+    // (they stay in their chats), so the row's one count includes them. Every
+    // open note of a thread carries the whole thread's earlier count: count it
+    // once per thread.
+    const earlier = new Map<string, number>();
+    for (const each of notes) {
+      if (!each.thread) continue;
+      earlier.set(
+        each.thread.key,
+        Math.max(earlier.get(each.thread.key) ?? 0, each.thread.earlierCount),
+      );
+    }
+    const count = notes.length + [...earlier.values()].reduce((sum, value) => sum + value, 0);
+    // The server counts a thread's earlier notes up to 1000, meaning 1000 or more.
+    if ([...earlier.values()].some((value) => value >= 1000)) rowMeta.unshift("1000+ notes");
+    else if (count > 1) rowMeta.unshift(`${count} notes`);
     const pending = notes.some((each) => Boolean(busy[each.id]));
     return (
       <InboxRow

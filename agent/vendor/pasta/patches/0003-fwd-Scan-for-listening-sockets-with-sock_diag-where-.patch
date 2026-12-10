@@ -1,0 +1,325 @@
+From c94db1ed3118d1cf3846f05c7dacdbaa3b0e23ac Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?J=C3=B8rgen=20Sandhaug?=
+ <55702375+jorgensandhaug@users.noreply.github.com>
+Date: Thu, 10 Dec 2026 11:11:41 +0000
+Subject: [PATCH 3/3] fwd: Scan for listening sockets with sock_diag where
+ available
+
+Automatic port forwarding reads /proc/net/tcp and /proc/net/tcp6 (and
+their UDP counterparts) once a second. To produce them, the kernel walks
+every bucket of its established connections hash table, which is sized
+from the host's memory, whatever few sockets actually listen: about a
+millisecond per read on a typical host. An otherwise idle pasta
+instance spends about 0.3% of a CPU on this, which adds up with many
+instances on one host.
+
+Ask NETLINK_SOCK_DIAG for listening sockets only, per family, instead:
+the kernel then walks its listening sockets alone. If the socket can't
+be opened or a dump fails, for example without inet_diag support in the
+kernel, fall back to /proc for good.
+
+With this, an idle pasta instance forwarding -T auto uses about 0.02%
+of a CPU.
+---
+ fwd.c | 202 +++++++++++++++++++++++++++++++++++++++++++++++++++++-----
+ fwd.h |   2 +
+ 2 files changed, 189 insertions(+), 15 deletions(-)
+
+diff --git a/fwd.c b/fwd.c
+index 0db16ec..6239713 100644
+--- a/fwd.c
++++ b/fwd.c
+@@ -20,6 +20,10 @@
+ #include <sched.h>
+ #include <unistd.h>
+ #include <stdio.h>
++#include <sys/socket.h>
++#include <linux/netlink.h>
++#include <linux/sock_diag.h>
++#include <linux/inet_diag.h>
+ 
+ #include "util.h"
+ #include "epoll_ctl.h"
+@@ -708,8 +712,8 @@ static unsigned loopback_families4(const struct in_addr *a4)
+  *
+  * Return: FWD_LOOPBACK6 if connections to the IPv6 loopback address reach
+  *         it, FWD_LOOPBACK4 for the IPv4 one, both for a listener on ::.
+- *         /proc doesn't show IPV6_V6ONLY, so a listener on :: is taken to
+- *         be dual-stack, which is the default.
++ *         Neither /proc nor sock_diag shows IPV6_V6ONLY, so a listener on
++ *         :: is taken to be dual-stack, which is the default.
+  */
+ static unsigned loopback_families6(const struct in6_addr *a6)
+ {
+@@ -817,6 +821,121 @@ static void procfs_scan_listen(int fd, unsigned int lstate, uint8_t *map,
+ 	}
+ }
+ 
++/**
++ * diag_scan_listen() - Set bits for listening TCP or UDP sockets via sock_diag
++ * @s:		NETLINK_SOCK_DIAG socket in the namespace to scan
++ * @af:		Address family to scan (AF_INET or AF_INET6)
++ * @proto:	Protocol to scan (IPPROTO_TCP or IPPROTO_UDP)
++ * @lstate:	Code for listening state to scan for
++ * @map:	Bitmap where numbers of ports in listening state will be set
++ * @lo4:	Bitmap where ports reachable at the IPv4 loopback will be set
++ * @lo6:	Bitmap where ports reachable at the IPv6 loopback will be set
++ *
++ * The kernel then walks only its listening sockets. Reading /proc/net/tcp
++ * walks every bucket of the established connections hash table instead,
++ * which costs about a millisecond per read on a typical host, every second.
++ *
++ * Return: 0 on success, -1 if the kernel couldn't give the information
++ */
++static int diag_scan_listen(int s, sa_family_t af, uint8_t proto,
++			    unsigned int lstate, uint8_t *map,
++			    uint8_t *lo4, uint8_t *lo6)
++{
++	static uint32_t seq;
++	static char buf[65536];
++	struct {
++		struct nlmsghdr nlh;
++		struct inet_diag_req_v2 r;
++	} req = {
++		.nlh.nlmsg_len		= sizeof(req),
++		.nlh.nlmsg_type		= SOCK_DIAG_BY_FAMILY,
++		.nlh.nlmsg_flags	= NLM_F_REQUEST | NLM_F_DUMP,
++		.nlh.nlmsg_seq		= ++seq,
++		.r.sdiag_family		= af,
++		.r.sdiag_protocol	= proto,
++		.r.idiag_states		= 1U << lstate,
++	};
++
++	if (send(s, &req, sizeof(req), 0) != (ssize_t)sizeof(req))
++		return -1;
++
++	for (;;) {
++		const struct nlmsghdr *nh;
++		ssize_t n;
++
++		n = recv(s, buf, sizeof(buf), 0);
++		if (n <= 0)
++			return -1;
++
++		for (nh = (struct nlmsghdr *)buf; NLMSG_OK(nh, n);
++		     nh = NLMSG_NEXT(nh, n)) {
++			const struct inet_diag_msg *m;
++			struct in6_addr a6;
++			struct in_addr a4;
++			unsigned fam;
++			in_port_t port;
++
++			if (nh->nlmsg_seq != seq)
++				continue;
++			if (nh->nlmsg_type == NLMSG_DONE)
++				return 0;
++			if (nh->nlmsg_type == NLMSG_ERROR)
++				return -1;
++			if (nh->nlmsg_type != SOCK_DIAG_BY_FAMILY ||
++			    nh->nlmsg_len < NLMSG_LENGTH(sizeof(*m)))
++				continue;
++
++			m = NLMSG_DATA(nh);
++			port = ntohs(m->id.idiag_sport);
++			bitmap_set(map, port);
++
++			if (af == AF_INET) {
++				memcpy(&a4, m->id.idiag_src, sizeof(a4));
++				fam = loopback_families4(&a4);
++			} else {
++				memcpy(&a6, m->id.idiag_src, sizeof(a6));
++				fam = loopback_families6(&a6);
++			}
++			if (fam & FWD_LOOPBACK4)
++				bitmap_set(lo4, port);
++			if (fam & FWD_LOOPBACK6)
++				bitmap_set(lo6, port);
++		}
++	}
++}
++
++/**
++ * scan_listen() - Set bits for listening sockets of a protocol+direction
++ * @scan:	Scanning state whose namespace to scan
++ * @proto:	Protocol to scan (IPPROTO_TCP or IPPROTO_UDP)
++ * @lstate:	Code for listening state to scan for
++ * @map:	Bitmap where numbers of ports in listening state will be set
++ * @lo4:	Bitmap where ports reachable at the IPv4 loopback will be set
++ * @lo6:	Bitmap where ports reachable at the IPv6 loopback will be set
++ *
++ * Uses sock_diag where the kernel offers it, /proc otherwise.
++ */
++static void scan_listen(struct fwd_scan *scan, uint8_t proto,
++			unsigned int lstate, uint8_t *map,
++			uint8_t *lo4, uint8_t *lo6)
++{
++	if (scan->diag >= 0) {
++		if (!diag_scan_listen(scan->diag, AF_INET, proto, lstate,
++				      map, lo4, lo6) &&
++		    !diag_scan_listen(scan->diag, AF_INET6, proto, lstate,
++				      map, lo4, lo6))
++			return;
++
++		/* Bits already set are real listeners, so keep them */
++		debug("sock_diag scan failed, using /proc from now on");
++		close(scan->diag);
++		scan->diag = -1;
++	}
++
++	procfs_scan_listen(scan->scan4, lstate, map, lo4, lo6);
++	procfs_scan_listen(scan->scan6, lstate, map, lo4, lo6);
++}
++
+ /**
+  * has_scan_rules() - Does the given table have any FWD_SCAN rules?
+  * @fwd:	Forwarding table
+@@ -849,10 +968,8 @@ static void fwd_scan_ports_tcp(const struct fwd_table *fwd,
+ 	memset(scan->map, 0, PORT_BITMAP_SIZE);
+ 	memset(scan->lo4, 0, PORT_BITMAP_SIZE);
+ 	memset(scan->lo6, 0, PORT_BITMAP_SIZE);
+-	procfs_scan_listen(scan->scan4, TCP_LISTEN, scan->map,
+-			   scan->lo4, scan->lo6);
+-	procfs_scan_listen(scan->scan6, TCP_LISTEN, scan->map,
+-			   scan->lo4, scan->lo6);
++	scan_listen(scan, IPPROTO_TCP, TCP_LISTEN, scan->map,
++		    scan->lo4, scan->lo6);
+ 	bitmap_and_not(scan->map, PORT_BITMAP_SIZE, scan->map, exclude);
+ }
+ 
+@@ -865,7 +982,7 @@ static void fwd_scan_ports_tcp(const struct fwd_table *fwd,
+  */
+ static void fwd_scan_ports_udp(const struct fwd_table *fwd,
+ 			       struct fwd_scan *scan,
+-			       const struct fwd_scan *tcp_scan,
++			       struct fwd_scan *tcp_scan,
+ 			       const uint8_t *exclude)
+ {
+ 	if (!has_scan_rules(fwd, IPPROTO_UDP))
+@@ -874,20 +991,16 @@ static void fwd_scan_ports_udp(const struct fwd_table *fwd,
+ 	memset(scan->map, 0, PORT_BITMAP_SIZE);
+ 	memset(scan->lo4, 0, PORT_BITMAP_SIZE);
+ 	memset(scan->lo6, 0, PORT_BITMAP_SIZE);
+-	procfs_scan_listen(scan->scan4, UDP_LISTEN, scan->map,
+-			   scan->lo4, scan->lo6);
+-	procfs_scan_listen(scan->scan6, UDP_LISTEN, scan->map,
+-			   scan->lo4, scan->lo6);
++	scan_listen(scan, IPPROTO_UDP, UDP_LISTEN, scan->map,
++		    scan->lo4, scan->lo6);
+ 
+ 	/* Also forward UDP ports with the same numbers as bound TCP ports.
+ 	 * This is useful for a handful of protocols (e.g. iperf3) where a TCP
+ 	 * control port is used to set up transfers on a corresponding UDP
+ 	 * port.
+ 	 */
+-	procfs_scan_listen(tcp_scan->scan4, TCP_LISTEN, scan->map,
+-			   scan->lo4, scan->lo6);
+-	procfs_scan_listen(tcp_scan->scan6, TCP_LISTEN, scan->map,
+-			   scan->lo4, scan->lo6);
++	scan_listen(tcp_scan, IPPROTO_TCP, TCP_LISTEN, scan->map,
++		    scan->lo4, scan->lo6);
+ 
+ 	bitmap_and_not(scan->map, PORT_BITMAP_SIZE, scan->map, exclude);
+ }
+@@ -941,6 +1054,58 @@ static void fwd_scan_ports(struct ctx *c)
+ 			   &c->tcp.scan_in, excl_udp_in);
+ }
+ 
++/**
++ * struct fwd_diag_sock_args - Arguments for fwd_diag_sock_()
++ * @c:		Execution context, to enter its namespace, NULL for init
++ * @fd:		Socket opened, -1 on failure
++ */
++struct fwd_diag_sock_args {
++	const struct ctx *c;
++	int fd;
++};
++
++/**
++ * fwd_diag_sock_() - Open a NETLINK_SOCK_DIAG socket, maybe in namespace
++ * @arg:	struct fwd_diag_sock_args
++ *
++ * Return: 0
++ */
++static int fwd_diag_sock_(void *arg)
++{
++	struct sockaddr_nl addr = { .nl_family = AF_NETLINK, };
++	struct fwd_diag_sock_args *a = arg;
++
++	if (a->c)
++		ns_enter(a->c);
++
++	a->fd = socket(AF_NETLINK, SOCK_RAW | SOCK_CLOEXEC, NETLINK_SOCK_DIAG);
++	if (a->fd >= 0 && bind(a->fd, (struct sockaddr *)&addr, sizeof(addr))) {
++		close(a->fd);
++		a->fd = -1;
++	}
++	return 0;
++}
++
++/**
++ * fwd_diag_sock() - Open a NETLINK_SOCK_DIAG socket for port scanning
++ * @c:		Execution context
++ * @ns:		Open it in the target namespace, not in init
++ *
++ * Return: socket, -1 if sock_diag isn't available
++ */
++static int fwd_diag_sock(const struct ctx *c, bool ns)
++{
++	struct fwd_diag_sock_args a = { .c = c, .fd = -1 };
++
++	if (ns) {
++		NS_CALL(fwd_diag_sock_, &a);
++	} else {
++		a.c = NULL;
++		fwd_diag_sock_(&a);
++	}
++	return a.fd;
++}
++
+ /**
+  * fwd_scan_ports_init() - Initial setup for automatic port forwarding
+  * @c:		Execution context
+@@ -953,6 +1118,8 @@ void fwd_scan_ports_init(struct ctx *c)
+ 	c->tcp.scan_out.scan4 = c->tcp.scan_out.scan6 = -1;
+ 	c->udp.scan_in.scan4 = c->udp.scan_in.scan6 = -1;
+ 	c->udp.scan_out.scan4 = c->udp.scan_out.scan6 = -1;
++	c->tcp.scan_in.diag = c->tcp.scan_out.diag = -1;
++	c->udp.scan_in.diag = c->udp.scan_out.diag = -1;
+ 
+ 	if (c->mode == MODE_PASTA) {
+ 		c->tcp.scan_out.scan4 = open("/proc/net/tcp", flags);
+@@ -965,6 +1132,11 @@ void fwd_scan_ports_init(struct ctx *c)
+ 		c->udp.scan_in.scan4 = open_in_ns(c, "/proc/net/udp", flags);
+ 		c->udp.scan_in.scan6 = open_in_ns(c, "/proc/net/udp6", flags);
+ 
++		c->tcp.scan_out.diag = fwd_diag_sock(c, false);
++		c->udp.scan_out.diag = fwd_diag_sock(c, false);
++		c->tcp.scan_in.diag = fwd_diag_sock(c, true);
++		c->udp.scan_in.diag = fwd_diag_sock(c, true);
++
+ 		fwd_scan_ports(c);
+ 	}
+ }
+diff --git a/fwd.h b/fwd.h
+index 745becf..9e3c330 100644
+--- a/fwd.h
++++ b/fwd.h
+@@ -39,6 +39,7 @@ struct fwd_listen_ref {
+  * struct fwd_scan - Port scanning state for a protocol+direction
+  * @scan4:	/proc/net fd to scan for IPv4 ports when in AUTO mode
+  * @scan6:	/proc/net fd to scan for IPv6 ports when in AUTO mode
++ * @diag:	NETLINK_SOCK_DIAG socket to scan with instead, -1 if unusable
+  * @map:	Bitmap describing which ports are forwarded
+  * @lo4:	Ports in @map with a listener reachable at the IPv4 loopback
+  *		address
+@@ -48,6 +49,7 @@ struct fwd_listen_ref {
+ struct fwd_scan {
+ 	int scan4;
+ 	int scan6;
++	int diag;
+ 	uint8_t map[PORT_BITMAP_SIZE];
+ 	uint8_t lo4[PORT_BITMAP_SIZE];
+ 	uint8_t lo6[PORT_BITMAP_SIZE];
+-- 
+2.47.3
+

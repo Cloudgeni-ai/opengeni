@@ -11,7 +11,9 @@ import {
   automationRunCounterCompactionDue,
   compactAutomationRunCounters,
   evaluateBillingCreditAlerts,
+  insightsUsageChargeRollupMaintenanceAvailable,
   listBillingCreditAlertAccounts,
+  maintainInsightsUsageChargeRollups,
   browserDeadlineCheckpointDue,
   knowledgeIndexDue,
   maintainSubscriptionPlans,
@@ -64,6 +66,10 @@ export const SITE_AUTH_MAINTENANCE_PERIOD_MS = 60 * 1_000;
 export const SANDBOX_REAPER_SCHEDULE_ID = "opengeni-sandbox-lease-reaper";
 /** Small bounded DB-only pass; no Temporal execution for plan maintenance. */
 export const SUBSCRIPTION_PLAN_MAINTENANCE_PERIOD_MS = 60_000;
+/** Spend's charge queues are folded within a few seconds of a charge. */
+export const INSIGHTS_USAGE_CHARGE_FOLD_PERIOD_MS = 5_000;
+/** Each tick folds and backfills for at most this long, so ticks stay short. */
+export const INSIGHTS_USAGE_CHARGE_FOLD_BUDGET_MS = 3_000;
 
 export const INTERNAL_MAINTENANCE_JOBS = [
   "session-workflow-wake-dispatcher",
@@ -77,6 +83,7 @@ export const INTERNAL_MAINTENANCE_JOBS = [
   "subscription-usage-retention",
   "billing-credit-alerts",
   "automation-run-counter-compaction",
+  "insights-usage-charge-fold",
 ] as const;
 export type InternalMaintenanceJob = (typeof INTERNAL_MAINTENANCE_JOBS)[number];
 
@@ -173,6 +180,25 @@ export async function internalMaintenanceCadences(input: {
   const jobs = new Set(input.jobs ?? INTERNAL_MAINTENANCE_JOBS);
   const taskQueue = settings.temporalTaskQueue;
   const cadences: MaintenanceCadence[] = [];
+  if (jobs.has("insights-usage-charge-fold")) {
+    // Until a release grants the definer (DEFERRED_RUNTIME_PRIVATE_ROUTINES),
+    // there is nothing this process can do: Spend reads the debits.
+    let available = false;
+    cadences.push({
+      job: "insights-usage-charge-fold",
+      periodMs: INSIGHTS_USAGE_CHARGE_FOLD_PERIOD_MS,
+      hasWork: async () => {
+        available ||= await insightsUsageChargeRollupMaintenanceAvailable(db);
+        return available;
+      },
+      start: async () => {
+        await maintainInsightsUsageChargeRollups(db, {
+          budgetMs: INSIGHTS_USAGE_CHARGE_FOLD_BUDGET_MS,
+        });
+        return "started";
+      },
+    });
+  }
   if (jobs.has("automation-run-counter-compaction")) {
     cadences.push({
       job: "automation-run-counter-compaction",

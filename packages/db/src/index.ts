@@ -1656,6 +1656,7 @@ export * from "./insights";
 export * from "./insights-model-bundle";
 export * from "./insights-usage-bundle";
 export * from "./insights-unified";
+export * from "./insights-usage-charge-rollups";
 export * from "./automation-run-metrics";
 export * from "./sandbox-viewer-only-drain";
 export * from "./sandbox-fleet-limits";
@@ -91752,6 +91753,73 @@ class SessionInputWaitSettlementStaleError extends Error {
   readonly name = "SessionInputWaitSettlementStaleError";
 }
 
+/** The newest person's message answered after a wait was declared. */
+type SessionInputWaitAnsweredPerson = {
+  turnId: string;
+  messageAt: string;
+  finishedAt: string;
+};
+
+/**
+ * The newest human or API turn that finished after the declaring turn. Such a
+ * turn leaves the wait held (`sessionInputWaitDecidingTurnSql`), so its
+ * deadline still wakes the agent; the wake then says that the person was
+ * already answered, instead of claiming nothing newer arrived.
+ */
+async function sessionInputWaitAnsweredPersonTx(
+  db: Database,
+  workspaceId: string,
+  sessionId: string,
+  waitTurnId: string,
+): Promise<SessionInputWaitAnsweredPerson | null> {
+  const [row] = await db
+    .select({
+      turnId: schema.sessionTurns.id,
+      messageAt: schema.sessionTurns.createdAt,
+      finishedAt: schema.sessionTurns.finishedAt,
+    })
+    .from(schema.sessionTurns)
+    .where(
+      and(
+        eq(schema.sessionTurns.workspaceId, workspaceId),
+        eq(schema.sessionTurns.sessionId, sessionId),
+        inArray(schema.sessionTurns.source, ["user", "api"]),
+        sql`${schema.sessionTurns.finishedAt} > (select declaring.finished_at
+          from ${schema.sessionTurns} declaring
+          where declaring.workspace_id = ${workspaceId} and declaring.id = ${waitTurnId})`,
+      ),
+    )
+    .orderBy(desc(schema.sessionTurns.finishedAt), desc(schema.sessionTurns.position))
+    .limit(1);
+  if (!row?.finishedAt) return null;
+  return {
+    turnId: row.turnId,
+    messageAt: row.messageAt.toISOString(),
+    finishedAt: row.finishedAt.toISOString(),
+  };
+}
+
+function sessionInputWaitClockText(iso: string): string {
+  return `${iso.slice(0, 10)} ${iso.slice(11, 19)} UTC`;
+}
+
+/**
+ * The model-facing summary of a wait timeout. Without an answered person's
+ * turn it is exactly the original text. With one, it states what happened, so
+ * the agent rechecks its dependency instead of announcing its answer again.
+ */
+function sessionInputWaitTimeoutSummary(
+  reason: string,
+  answered: SessionInputWaitAnsweredPerson | null,
+): string {
+  if (!answered) return "The wait_for_input timeout elapsed without newer input.";
+  return `The wait_for_input deadline passed. A person wrote at ${sessionInputWaitClockText(
+    answered.messageAt,
+  )}, and you already answered in a turn that finished at ${sessionInputWaitClockText(
+    answered.finishedAt,
+  )}; do not repeat that answer. Recheck only what you were waiting for: ${reason}`;
+}
+
 export type SettleSessionInputWaitResult =
   | { action: "held"; events: []; workflowWakeRevision: number }
   | { action: "timeout"; events: SessionEvent[]; workflowWakeRevision: number | null }
@@ -91799,6 +91867,12 @@ async function settleSessionInputWaitInActivity(
     }
     const deadlineAt = expected.inputWaitUntil.toISOString();
     const reason = expected.inputWaitReason;
+    const answered = await sessionInputWaitAnsweredPersonTx(
+      db as unknown as Database,
+      input.workspaceId,
+      input.sessionId,
+      input.waitTurnId,
+    );
     const causalAuthority = await sameSessionCausalAuthorityTx(db as unknown as Database, {
       ...input,
       turnId: input.waitTurnId,
@@ -91827,12 +91901,13 @@ async function settleSessionInputWaitInActivity(
           classification: "info",
           sourceId: input.waitTurnId,
           dedupeKey: `session-input-wait-timeout:${input.waitTurnId}`,
-          summary: "The wait_for_input timeout elapsed without newer input.",
+          summary: sessionInputWaitTimeoutSummary(reason, answered),
           payload: {
             type: "session_wait_timeout",
             waitTurnId: input.waitTurnId,
             deadlineAt,
             reason,
+            ...(answered ? { answeredPerson: answered } : {}),
           },
         },
         async () => undefined,
@@ -91859,6 +91934,17 @@ async function settleSessionInputWaitInActivity(
               session,
             );
             if (state.disposition !== "timeout") {
+              throw new SessionInputWaitSettlementStaleError();
+            }
+            // The text above must describe the turns as they are now; a
+            // person's turn finishing since then makes the workflow re-peek.
+            const answeredNow = await sessionInputWaitAnsweredPersonTx(
+              tx,
+              input.workspaceId,
+              input.sessionId,
+              input.waitTurnId,
+            );
+            if (answeredNow?.turnId !== answered?.turnId) {
               throw new SessionInputWaitSettlementStaleError();
             }
             const now = await transactionNow(tx);

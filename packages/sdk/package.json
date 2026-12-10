@@ -46,6 +46,10 @@
       "types": "./src/desktop-bridge.ts",
       "default": "./src/desktop-bridge.ts"
     },
+    "./inbox-attention": {
+      "types": "./src/inbox-attention.ts",
+      "default": "./src/inbox-attention.ts"
+    },
     "./office": {
       "types": "./src/office/index.ts",
       "default": "./src/office/index.ts"

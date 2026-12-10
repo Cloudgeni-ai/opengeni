@@ -184,7 +184,7 @@ import {
   settlesAlongsideResponseItems,
   type ResponseItemBundle,
 } from "./model-call-admission";
-import { isCoreSourceDisconnectedError } from "./subscription-core-capacity";
+import { isCoreSourceLifecycleError } from "./subscription-core-capacity";
 import { revalidatePlacedSubscriptionCore } from "./subscription-core-placed";
 
 import {
@@ -3531,7 +3531,7 @@ export async function runTurnStreamAttempt(
           // empty summary and must not create a new goal continuation.
           if (
             shouldRecoverCompactionProviderFailure(compactError) ||
-            isCoreSourceDisconnectedError(compactError)
+            isCoreSourceLifecycleError(compactError)
           )
             throw compactError;
           if (compactError instanceof TurnAttemptFencedError) throw compactError;
@@ -3666,9 +3666,10 @@ export async function runTurnStreamAttempt(
       }
     }
   } catch (error) {
-    // A lifecycle disconnect fences the next request, not the already admitted
-    // title stream. Join and persist its bounded response before recovery.
-    if (isCoreSourceDisconnectedError(error)) await finishParallelSessionTitle();
+    // A lifecycle disconnect or quarantine fences the next request, not the
+    // already admitted title stream. Join and persist its bounded response
+    // before recovery.
+    if (isCoreSourceLifecycleError(error)) await finishParallelSessionTitle();
     throw error;
   } finally {
     steerWatch?.close();
