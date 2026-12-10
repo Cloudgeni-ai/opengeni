@@ -1,5 +1,73 @@
 # @opengeni/observability
 
+## 6.48.0
+
+### Minor Changes
+
+- 0c0b9a0: The delegation, Better Auth and GitHub App manifest-state secrets can now be rotated with an overlap. During a rotation, set the value being retired as `OPENGENI_DELEGATION_SECRET_PREVIOUS`, `OPENGENI_BETTER_AUTH_SECRET_PREVIOUS` or `OPENGENI_GITHUB_APP_MANIFEST_STATE_SECRET_PREVIOUS`, and it is still accepted wherever that secret is verified or decrypted. New values are always signed with the current secret. Unset, nothing changes. See "Rotating signing secrets" in docs/deployment.md for the steps and the effects that remain.
+
+  - `OPENGENI_BETTER_AUTH_SECRET_VERSIONED=true` keeps Better Auth on versioned secrets; set it from the first Better Auth rotation on. `bun run auth:reencrypt-tokens` (in the API image) re-encrypts stored sign-in tokens under the current secret, so the previous one can be dropped.
+  - Verification functions in `@opengeni/contracts` and `@opengeni/github` (`verifyDelegatedAccessToken`, `openCallingWorkspaceProof`, `verifyCallingWorkspaceProof`, `readSignedState` and related) also accept a list of secrets, current first; a single string works as before.
+  - The API refuses to start with a `_PREVIOUS` value that has no current value or equals it, with `OPENGENI_BETTER_AUTH_SECRET_PREVIOUS` but without `OPENGENI_BETTER_AUTH_SECRET_VERSIONED=true`, and while rotating the delegation secret without `OPENGENI_ENROLLMENT_SIGNING_SECRET` and `OPENGENI_STREAM_TOKEN_SECRET`.
+  - The API request log records, for every request with a delegated token, its principal kind, which Opengeni minter it came from, its envelope and whether the current or a retired delegation secret verified it (`delegatedKey`), so a rotation shows who still uses the old value. `signedDelegatedAccessTokenClaimsWithKey` in `@opengeni/contracts` returns which secret verified a token.
+
+### Patch Changes
+
+- 708137a: On Bun, services no longer publish default Node metrics that Bun cannot measure. `nodejs_active_handles`, `nodejs_active_requests` and `nodejs_active_resources` (and their `_total` gauges) always read 0, because Bun implements the Node APIs behind them as empty lists. `nodejs_heap_size_total_bytes` read about a megabyte whatever the heap held. These series are now absent on Bun rather than a constant that looks like a measurement; `nodejs_heap_size_used_bytes` still reports the real heap.
+- b2ab0ae: A customer's Claude account out of credits no longer counts as a platform model-call failure. Claude refuses an account with no credits left, or at the API usage limit its owner set, with HTTP 400 `invalid_request_error`; model-call attribution read any 400 as our own malformed request, so every capacity-wait recheck of an organization whose keys were all out of credits was counted as `failure_origin="platform"` and kept `OpenGeniModelCallFailureRatioHigh` firing until someone topped up. A 400 is now classified from a bounded clone of its body, like a 404: that exact wording is the closed provider-account refusal `credits_exhausted` (`customer_provider` on customer-managed providers, still `platform` on the deployment's own account), and such a refusal is no longer counted as an invalid request either.
+- 8a877ea: Self-hosting is easier to install and run.
+
+  - `docs/self-hosting.md` installs Opengeni on one VM (k3s) or an existing cluster in a few commands, with the essential settings, models (OpenAI, Anthropic, Claude on Amazon Bedrock), email, GitHub, sandboxes, upgrade, rollback, backups and troubleshooting.
+  - The Helm chart adds an opt-in `values.self-host.yaml` profile: set `publicUrl` and the allowed sign-up addresses, and the chart derives the ingress, TLS and URLs and creates every Secret it needs, never overwriting existing keys. Missing required settings stop the install with the setting to fix.
+  - `OPENGENI_FIRST_ACCOUNT_SETUP_CODE`: while a deployment has no account, email sign-up needs this code, so nobody who learns an allowed address can create the first account before you. The sign-up form asks for it (client config `setupCodeRequired`), and once an account exists it is no longer asked for. The self-host profile generates it and the install prints how to read it.
+  - `helm test` runs a smoke check that the API, TLS, sign-in, a model reply and a sandbox command work, with PASS, FAIL or SKIP per check.
+  - `deploy/stacks` adds production values for Temporal, NATS, ingress-nginx, cert-manager and external-secrets.
+  - Managed email can send through Amazon SES: `OPENGENI_MANAGED_EMAIL_DELIVERY=ses` with `OPENGENI_SES_REGION` and `OPENGENI_EMAIL_FROM` uses the AWS SDK default credential chain, so no email key is stored. Resend stays the default.
+  - Microsoft sign-in works with a single-tenant Entra app: `OPENGENI_MANAGED_AUTH_MICROSOFT_TENANT_ID` limits sign-in and SSO admin consent to that tenant. `OPENGENI_ENTRA_SSO_FOR_ALL_ORGANIZATIONS` offers Entra ID single sign-on to every organization; it is on in the self-host profile and off by default.
+  - Existing deployments render and behave as before.
+
+- 21d4bbf: A session whose wake was lost is now woken again whatever its work is. One definition, `sessionHasWork`, says whether a session has work (the admission peek plus the producers' own machine-input wake policy, `systemUpdateMayWakeSession`), and one reconciler, `reconcileSessionWork`, wakes every session that has work and no pending or recent wake. Before, only two kinds were repaired: a recovering turn still owed its quiescence receipt or stranded by a worker death, and a child result for an idle parent with no goal. A queued prompt, an answered approval, a requested compaction, a timed-out `wait_for_input`, a child result for a parent with an active goal or any other machine input whose wake was lost stayed stranded until something else woke the session.
+
+  - `reconcileSessionWork`, `sessionHasWork`, `systemUpdateMayWakeSession`, `classifySessionWorkReconcileFailure`, `SESSION_WORK_RECONCILE_CLOSE_GRACE_SECONDS` and `SESSION_WORK_RECONCILE_WAKE_QUIET_SECONDS` replace `repairMissingQuiescenceReceiptWakes`, `repairPendingChildTerminalResultWakes`, `classifyQuiescenceReceiptWakeRepairFailure`, `QUIESCENCE_REPAIR_CLOSE_GRACE_SECONDS` and `QUIESCENCE_REPAIR_WAKE_QUIET_SECONDS` (same values).
+  - The worker logs "Session work reconciliation failed" and "Session work reconciliation row failed" instead of the two old repair messages.
+  - Work that was already stranded when this release shipped is not run late. The migration records a one-time cutover (`opengeni_private.session_work_cutover_v1()`); a session stranded before it is not woken to run. A recovering turn, a capacity-waiting turn without a live capacity waiter (a live waiter resumes its own turn), or an approval or human input answered (since its current pause) before the cutover, is stopped with the existing worker-loss outcome so the person can resume it; a turn that cannot be stopped yet (its attempt still owes its quiescence receipt, or an ancestor's or the workspace's Pause holds it) gets the existing worker-loss expiry marker instead, so no claim runs a recovering one, and a recovering one owing its receipt is woken only to settle it when nothing else is pending; an approval still unanswered keeps waiting; a pending schedule fire from before the cutover is superseded and its run skipped (`scheduled_update_superseded`), even under Pause or after a later wake, and every claim of this release drops one before admission (`supersedeScheduledFiresBeforeCutover`); queued prompts and agent messages stay pending and recallable but are not dispatched on their own. Any new work for such a session makes it ordinary again. The previous release never sees these sessions: only this release selects the inventory's settlement mode. `stopStrandedBeforeCutover` is exported for this settlement.
+  - An armed goal continuation whose wake was lost is woken too (without materializing anything), unless the goal materializer would decline it (held wait, compaction failure, exhausted Codex failover, capacity waiter, Pause, a turn in flight); a paced continuation's lost `goal_idle_backoff` wake is restored at its original deadline.
+  - A delivered wake is no longer acknowledged while an unclaimed compaction request, an answered approval or human input, an armed goal continuation or a superseded input wait remains (`markSessionWorkflowWakeDelivered` blockers `pending_compaction`, `pending_approval_response`, `pending_goal_continuation`, `pending_input_wait`).
+  - Migrations add small partial indexes on sessions with a requested compaction or an open input wait and on armed active goals, and replace the body of the existing inventory routine (same name, signature, owner and grants). The new inventory is selected by the reconciler's transaction setting; the previous release's call receives exactly its original candidates during a rolling deploy.
+
+- 23de966: Self-hosted deployments can send every Opengeni email (invitations, verification, password reset and notices) through their own SMTP relay instead of Resend: set `OPENGENI_MANAGED_EMAIL_DELIVERY=smtp` with `OPENGENI_SMTP_HOST` and `OPENGENI_EMAIL_FROM`. TLS is required and the relay's certificate verified by default (implicit TLS or STARTTLS, with an optional private CA); an unencrypted relay needs an explicit opt-in and cannot use a password. SMTP has no idempotency key, so a send whose outcome is unknown is never repeated automatically: the invitation shows that it needs checking against the relay's log. Resend stays the default and is unchanged.
+- Updated dependencies [0c0b9a0]
+- Updated dependencies [5c2a4cc]
+- Updated dependencies [424ac05]
+- Updated dependencies [c5a00a6]
+- Updated dependencies [de9c5ad]
+- Updated dependencies [35cec06]
+- Updated dependencies [e04f06b]
+- Updated dependencies [2d4bdd5]
+- Updated dependencies [b0080ef]
+- Updated dependencies [92930e6]
+- Updated dependencies [66a28db]
+- Updated dependencies [5d37061]
+- Updated dependencies [17e669e]
+- Updated dependencies [845d1f0]
+- Updated dependencies [57b4c48]
+- Updated dependencies [3bff237]
+- Updated dependencies [7a982a4]
+- Updated dependencies [b5244bb]
+- Updated dependencies [9c839d3]
+- Updated dependencies [580f8b7]
+- Updated dependencies [8a877ea]
+- Updated dependencies [634f78c]
+- Updated dependencies [9737669]
+- Updated dependencies [8397eb4]
+- Updated dependencies [3b66823]
+- Updated dependencies [b68265e]
+- Updated dependencies [6d14672]
+- Updated dependencies [cca5130]
+- Updated dependencies [b623a30]
+- Updated dependencies [3d4986c]
+  - @opengeni/contracts@6.48.0
+
 ## 6.47.0
 
 ### Patch Changes

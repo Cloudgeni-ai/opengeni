@@ -1,5 +1,13 @@
 # @opengeni/xai-subscription
 
+## 6.48.0
+
+### Patch Changes
+
+- Updated dependencies [01ca9c3]
+- Updated dependencies [062843d]
+  - @opengeni/network@6.48.0
+
 ## 6.47.0
 
 ### Patch Changes
