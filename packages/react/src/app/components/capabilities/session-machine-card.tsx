@@ -18,6 +18,7 @@ import {
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 
 import { useAppApi } from "../../lib/app-api";
+import { cn } from "../../../lib/cn";
 import {
   ConnectMachineDialog,
   connectScopeFor,
@@ -52,6 +53,12 @@ const CHROME_POLL_LIMIT_MS = 10 * 60_000;
  * Chrome profile usually links up a few seconds after the machine does.
  */
 const CHROME_REFRESH_POLL_LIMIT_MS = 60_000;
+/**
+ * The card's row lists read as one: the same inset hairline as between rows
+ * inside a flush list (it spans the content box) between consecutive lists.
+ * Each list sits in a plain wrapper, as a flush list bleeds past that box.
+ */
+const MACHINE_ROW_GROUPS = "[&>*+*]:border-t [&>*+*]:border-border";
 
 export { machineUseMessage } from "../../lib/move-chat-to-machine";
 
@@ -283,6 +290,10 @@ export function SessionMachineCapabilityCard({
     fleet.canRead;
   const visibleDetails =
     useError !== null || ordered.length > 0 || chromeMachine !== null || connectAnother;
+  // The line above the card says the status; the open card shows rows under
+  // its header. With no rows to show, the card keeps its own status so it is
+  // never an empty header.
+  const statusShownOutside = !unavailableOnDeployment && fleet.canRead && visibleDetails;
   // While the agent's request can be allowed here, everything else is one
   // click away instead of competing with it.
   const folded = allowHere !== null && !othersOpen;
@@ -316,8 +327,15 @@ export function SessionMachineCapabilityCard({
           data-machine-confirmation=""
           className="flex max-w-[540px] items-start gap-2 text-sm text-fg-muted"
         >
-          <CheckIcon aria-hidden className="mt-3.5 size-4 shrink-0" />
-          <p className="min-w-0 flex-1 py-3 [overflow-wrap:anywhere]">{confirmationLabel}</p>
+          {compact || statusShownOutside ? (
+            <>
+              <CheckIcon aria-hidden className="mt-3.5 size-4 shrink-0" />
+              <p className="min-w-0 flex-1 py-3 [overflow-wrap:anywhere]">{confirmationLabel}</p>
+            </>
+          ) : (
+            // The open card says the status itself; keep only the toggle here.
+            <span aria-hidden className="flex-1" />
+          )}
           <Button
             ref={settingsOpener}
             variant="ghost"
@@ -357,6 +375,7 @@ export function SessionMachineCapabilityCard({
           // this one: the card stays open with Allow until the chat is on it.
           complete={complete}
           completeLabel={completeLabel}
+          statusShownOutside={statusShownOutside}
           actionLabel={
             allowHere
               ? using === allowHere.sandboxId
@@ -402,14 +421,23 @@ export function SessionMachineCapabilityCard({
               <>
                 {desktop?.computer.actionError !== null &&
                 desktop?.computer.actionError !== undefined ? (
-                  <Notice tone="failed" live="assertive" className="mx-4 mb-3 text-xs">
+                  <Notice
+                    tone="failed"
+                    live="assertive"
+                    className={cn("mx-4 mb-3 text-xs", complete && "mt-3")}
+                  >
                     Computer use couldn't turn on. {desktop.computer.actionError || "Try again."}
                   </Notice>
                 ) : null}
                 {visibleDetails ? (
                   <div
                     data-slot="connected-machines"
-                    className="space-y-3 border-t border-border px-[19px] pt-3 pb-4 max-[480px]:px-3.5"
+                    className={cn(
+                      "space-y-3 px-[19px] pb-4 max-[480px]:px-3.5",
+                      // Under the header when complete; else the action area
+                      // above already ends with its own padding.
+                      complete ? "pt-3" : "pt-0",
+                    )}
                   >
                     {useError ? (
                       <Notice tone="failed" live="assertive" className="text-xs">
@@ -439,57 +467,69 @@ export function SessionMachineCapabilityCard({
                         Use a different machine
                       </Button>
                     ) : null}
-                    {!folded && ordered.length > 0 ? (
-                      <RowList label="Connected machines" flush>
-                        {ordered.map((machine) => (
-                          <MachineRow
-                            key={machine.sandboxId}
-                            machine={machine}
-                            primary={machine.sandboxId === justConnected}
-                            canUse={fleet.canAttach}
-                            busy={using === machine.sandboxId}
-                            locked={using !== null || fleet.attaching}
-                            onUse={() => void use(machine)}
+                    {!folded && (ordered.length > 0 || chromeMachine !== null || connectAnother) ? (
+                      // One even list to the eye: the machines, the chat
+                      // machine's screen control and Chrome, and connecting
+                      // another computer are separate lists for assistive
+                      // tech, split by the same quiet hairline as the rows
+                      // inside each list.
+                      <div data-slot="machine-rows" className={MACHINE_ROW_GROUPS}>
+                        {ordered.length > 0 ? (
+                          <div>
+                            <RowList label="Connected machines" flush>
+                              {ordered.map((machine) => (
+                                <MachineRow
+                                  key={machine.sandboxId}
+                                  machine={machine}
+                                  canUse={fleet.canAttach}
+                                  busy={using === machine.sandboxId}
+                                  locked={using !== null || fleet.attaching}
+                                  onUse={() => void use(machine)}
+                                />
+                              ))}
+                            </RowList>
+                          </div>
+                        ) : null}
+                        {chromeMachine ? (
+                          <ScreenControlStep
+                            key={chromeMachine.sandboxId}
+                            machine={chromeMachine}
+                            workspaceId={workspaceId}
+                            canManage={fleet.canManageMachine(chromeMachine)}
+                            refresh={fleet.refresh}
+                            onReconnect={() => openSetup(chromeMachine)}
                           />
-                        ))}
-                      </RowList>
-                    ) : null}
-                    {!folded && chromeMachine ? (
-                      <ScreenControlStep
-                        key={chromeMachine.sandboxId}
-                        machine={chromeMachine}
-                        workspaceId={workspaceId}
-                        canManage={fleet.canManageMachine(chromeMachine)}
-                        refresh={fleet.refresh}
-                        onReconnect={() => openSetup(chromeMachine)}
-                      />
-                    ) : null}
-                    {!folded && chromeMachine ? (
-                      <ChromeStep
-                        chrome={chrome}
-                        machineName={machineDisplayName(t, chromeMachine)}
-                      />
-                    ) : null}
-                    {!folded && connectAnother ? (
-                      // Its own list after the machines and their steps: it is
-                      // not a connected machine, and it shouldn't split the chat
-                      // machine from its screen control and Chrome rows.
-                      <RowList label="Connect another computer" flush>
-                        <ListRow
-                          leading={<LogoTile icon={<PlusIcon />} />}
-                          title="Another computer"
-                          description="Not connected yet"
-                          control={
-                            <RowButton
-                              aria-label="Connect another computer"
-                              aria-haspopup="dialog"
-                              onClick={() => openSetup()}
-                            >
-                              Connect
-                            </RowButton>
-                          }
-                        />
-                      </RowList>
+                        ) : null}
+                        {chromeMachine ? (
+                          <ChromeStep
+                            chrome={chrome}
+                            machineName={machineDisplayName(t, chromeMachine)}
+                          />
+                        ) : null}
+                        {connectAnother ? (
+                          // Its own list after the machines and their steps: it
+                          // is not a connected machine, and it shouldn't split
+                          // the chat machine from its screen control and Chrome.
+                          <div>
+                            <RowList label="Connect another computer" flush>
+                              <ListRow
+                                leading={<LogoTile icon={<PlusIcon />} />}
+                                title="Another computer"
+                                description="Not connected yet"
+                                control={
+                                  <RowButton
+                                    aria-label="Connect another computer"
+                                    aria-haspopup="dialog"
+                                    onClick={() => openSetup()}
+                                  >
+                                    Connect
+                                  </RowButton>
+                                }
+                              />
+                            </RowList>
+                          </div>
+                        ) : null}
+                      </div>
                     ) : null}
                   </div>
                 ) : null}
@@ -543,14 +583,12 @@ export function RepeatedMachineRequestNote({ chrome = false }: { chrome?: boolea
 
 function MachineRow({
   machine,
-  primary,
   canUse,
   busy,
   locked,
   onUse,
 }: {
   machine: MachineView;
-  primary: boolean;
   canUse: boolean;
   busy: boolean;
   locked: boolean;
@@ -581,36 +619,22 @@ function MachineRow({
   if (!selectable) return <ListRow {...common} disabled />;
   if (!canUse) return <ListRow {...common} />;
   const label = busy ? `Moving this chat to ${name}` : `Use ${name} in this chat`;
+  // Every row's action has the same look; a machine that just connected is
+  // listed first and the card's line names it.
   return (
     <ListRow
       {...common}
       control={
-        primary ? (
-          <Button
-            type="button"
-            size="sm"
-            aria-label={label}
-            aria-disabled={locked || undefined}
-            className="rounded-[10px] pointer-coarse:h-11"
-            onClick={() => {
-              if (!locked) onUse();
-            }}
-          >
-            {busy ? <Loader2Icon aria-hidden className="animate-spin" /> : null}
-            {busy ? "Moving…" : "Use in this chat"}
-          </Button>
-        ) : (
-          <RowButton
-            aria-label={label}
-            aria-disabled={locked || undefined}
-            onClick={() => {
-              if (!locked) onUse();
-            }}
-          >
-            {busy ? <Loader2Icon aria-hidden className="animate-spin" /> : null}
-            {busy ? "Moving…" : "Use"}
-          </RowButton>
-        )
+        <RowButton
+          aria-label={label}
+          aria-disabled={locked || undefined}
+          onClick={() => {
+            if (!locked) onUse();
+          }}
+        >
+          {busy ? <Loader2Icon aria-hidden className="animate-spin" /> : null}
+          {busy ? "Moving…" : "Use"}
+        </RowButton>
       }
     />
   );
@@ -1005,12 +1029,7 @@ function ScreenControlStep({
   const notice = note ?? hint;
 
   return (
-    <div
-      data-slot="screen-control"
-      ref={stepRef}
-      tabIndex={-1}
-      className="space-y-2 outline-hidden"
-    >
+    <div data-slot="screen-control" ref={stepRef} tabIndex={-1} className="outline-hidden">
       <RowList label="Screen control" flush>
         <ListRow
           leading={<LogoTile icon={<MonitorIcon />} />}
@@ -1023,7 +1042,7 @@ function ScreenControlStep({
         {notice ? `${description}. ${notice}` : description}
       </span>
       {notice ? (
-        <Notice tone="waiting" className="text-xs">
+        <Notice tone="waiting" className="mb-3 text-xs">
           {notice}
         </Notice>
       ) : null}
@@ -1056,7 +1075,12 @@ function ChromeStep({ chrome, machineName }: { chrome: ChromeState; machineName:
                 Connected
               </span>
             ) : (
-              <Button asChild size="sm" variant="outline" className="rounded-[10px]">
+              <Button
+                asChild
+                size="sm"
+                variant="outline"
+                className="rounded-[10px] pointer-coarse:h-11"
+              >
                 <a
                   href={extension.installUrl}
                   target="_blank"

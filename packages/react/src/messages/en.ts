@@ -600,6 +600,8 @@ export const englishMessages = {
     "Skipped the owner's private events because this automation's chat is shared. Make its chat Only me, or run it in a new chat each time, to include later ones.",
   "automations.run.error.chatPaused":
     "Skipped because the chat was paused. Resume the chat to let later runs start; skipped runs aren't replayed.",
+  "automations.run.error.previousRunPaused":
+    "Skipped because the previous run's chat is paused with that run unfinished. Resume that chat or stop its run to let later runs start; skipped runs aren't replayed.",
   "automations.run.error.machineUnavailable":
     "The machine it runs on isn't available. Reconnect it or choose another machine.",
   "automations.run.error.modelUnavailable":
@@ -7073,6 +7075,7 @@ export const englishMessages = {
   "workspaceDock.openWorkspace": "Open workspace",
   "workspaceDock.restoreDock": "Restore dock",
   "workspaceDock.restoreEsc": "Restore (Esc)",
+  "workspaceDock.switchTool": "Switch tool",
   "workspaceDock.workspace": "Workspace",
   "workspaceDock.workspacePanels": "Workspace panels",
 } as const;

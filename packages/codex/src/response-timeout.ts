@@ -1,4 +1,5 @@
 import type { ModelSocketLiveness } from "@opengeni/network/responses-websocket";
+import type { StreamTimeoutEvidence } from "@opengeni/network/stream-progress";
 import {
   CODEX_RESPONSE_HEADERS_TIMEOUT_MS,
   CODEX_RESPONSE_NO_BYTE_RETRIES,
@@ -72,6 +73,11 @@ export class CodexResponseTimeoutError extends Error {
   socketLiveness?: ModelSocketLiveness;
   /** Whether that socket had carried an earlier request. */
   socketReused?: boolean;
+  /**
+   * Record-only evidence of what the stream sent before it stalled: event and
+   * model-progress counts, the latest event type and the time since progress.
+   */
+  streamEvidence?: StreamTimeoutEvidence;
 
   constructor(
     readonly timeoutClass: CodexResponseTimeoutClass,

@@ -31,6 +31,8 @@ import {
   sandboxArchiveCaptureTimeoutMs,
   sandboxLifecycleTransitionWaitMs,
   settingsForSandboxPlanTier,
+  settingsForSandboxSize,
+  largeSandboxRequest,
   sandboxWarmRateMicrosPerSecond,
   type Settings,
 } from "@opengeni/config";
@@ -72,6 +74,7 @@ import {
   ComputeSandboxSession,
   type ComputeTurnDeps,
   disposeWorkspaceArchive,
+  establishedSandboxSizeBilling,
   type VerifiedWorkspaceArchivePayload,
   describeLegacyNativeSnapshotArchive,
   inlineWorkspaceArchiveForRestore,
@@ -227,6 +230,9 @@ export type ResumeBoxIds = {
   backend: Settings["sandboxBackend"];
   /** The OS axis (sessions.sandbox_os); default 'linux'. */
   os?: string;
+  /** The size the session asked for (sessions.sandbox_size). A new box is
+   *  created at it where the backend has it; a live box keeps its own. */
+  sandboxSize?: "large";
   /**
    * The FULL environment the agent will declare for this run (the SAME object
    * passed to runtime.buildAgent's `sandboxEnvironment`). The box's manifest is
@@ -1457,6 +1463,9 @@ async function resumeBoxForTurnOnce(
         error: errorMessage(error),
       }),
     ...(cancellationSignal ? { waitSignal: cancellationSignal } : {}),
+    // A new box is large only where offered and below the organization's
+    // large-box cap, decided under the organization lock.
+    ...largeSandboxRequest(settings, { sandboxBackend: ids.backend, sandboxSize: ids.sandboxSize }),
   });
 
   if (cancellationSignal) {
@@ -1806,10 +1815,15 @@ async function resumeBoxForTurnOnce(
         hydrateEnvelopeRaw && typeof hydrateEnvelopeRaw === "object"
           ? (hydrateEnvelopeRaw as Record<string, unknown>)
           : null;
-      // A Free or unpaid organization's box gets the unpaid resource ceilings.
-      const boxSettings = settingsForSandboxPlanTier(settings, acquired.sandboxPlanTier, {
-        paidHistory: acquired.sandboxPaidHistory,
-      });
+      // A Free or unpaid organization's box gets the unpaid resource ceilings;
+      // a session that asked for the large size gets it when its admission
+      // granted it (offered, and below the organization's large-box cap).
+      const boxSettings = settingsForSandboxSize(
+        settingsForSandboxPlanTier(settings, acquired.sandboxPlanTier, {
+          paidHistory: acquired.sandboxPaidHistory,
+        }),
+        acquired.sandboxSize,
+      );
       const established = await establishSandboxSessionFromEnvelope(boxSettings, hydrateEnvelope, {
         sessionId: ids.sessionId,
         recovery: "create-or-restore",
@@ -2081,6 +2095,8 @@ async function resumeBoxForTurnOnce(
         dataPlaneUrl: null,
         resumeBackendId: established.backendId,
         resumeState: resumeEnvelope,
+        // Prices the box's warm time for the size it actually has.
+        sandboxSize: establishedSandboxSizeBilling(boxSettings, established),
         ...(freshWorkspaceRecoveryId
           ? { freshWorkspace: { operationId: freshWorkspaceRecoveryId } }
           : established.providerContinuity

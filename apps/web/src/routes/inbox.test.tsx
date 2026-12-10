@@ -9,7 +9,7 @@ registerDom();
 const { createMemoryHistory, createRootRoute, createRouter, RouterProvider } =
   await import("@tanstack/react-router");
 const { AppContext } = await import("@opengeni/react/app/app-context");
-const { inboxAttentionCount, inboxStoreFor } = await import("@opengeni/react/app/lib/inbox");
+const { inboxRailBadge, inboxStoreFor } = await import("@opengeni/react/app/lib/inbox");
 const { PreferencesPage } = await import("../components/settings/preferences-page");
 const { InboxRoute } = await import("./inbox");
 
@@ -166,9 +166,10 @@ test("a schedule's fourteen daily notes are one row with a count, and one dismis
     const grouped = notes[1]!;
     expect(grouped.textContent).toContain("14 notes");
     expect(grouped.textContent).toContain("Daily abuse check");
-    // Two rows, but the rail still counts items: the question and fifteen unread notes.
-    const attention = () => inboxAttentionCount(inboxStoreFor(context).snapshot.data);
-    expect(attention()).toBe(16);
+    // Two rows, but the rail still counts items: the question waits on the person, and
+    // fifteen unread notes are updates.
+    const attention = () => inboxRailBadge(inboxStoreFor(context).snapshot.data);
+    expect(attention()).toEqual({ count: 1, updates: 15 });
 
     const dismiss = grouped.querySelector<HTMLButtonElement>(
       'button[aria-label^="Dismiss all 14"]',
@@ -180,8 +181,8 @@ test("a schedule's fourteen daily notes are one row with a count, and one dismis
     expect(dismissed.map(([id]) => id).sort()).toEqual(daily.map((each) => each.id).sort());
     expect(rows(view.container, "From your agents")).toHaveLength(1);
     expect(rows(view.container, "Needs you")).toHaveLength(1);
-    // All fourteen left the count with the row.
-    expect(attention()).toBe(2);
+    // All fourteen left the updates with the row.
+    expect(attention()).toEqual({ count: 1, updates: 1 });
   } finally {
     await view.unmount();
   }

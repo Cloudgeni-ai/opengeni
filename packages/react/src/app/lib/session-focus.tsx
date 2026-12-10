@@ -1,3 +1,5 @@
+import { pageTargetOf } from "./pane-targets";
+
 export type SessionFocusTarget = "row" | "actions";
 export type SessionRowRevealIntent = { current: string | null };
 
@@ -19,7 +21,8 @@ export type SessionComposerFocusIntent = {
 
 // One pending intent per app, keyed by its UI event target (the page's
 // `window` in the web app, its own target in each embedded app), so a click in
-// one app never focuses another app's composer.
+// one app never focuses another app's composer. A pane's target (two chats
+// side by side) shares its app's: the intent names the chat it is for.
 let pendingComposerFocusIntents = new WeakMap<EventTarget, SessionComposerFocusIntent>();
 let composerFocusNonce = 0;
 
@@ -35,7 +38,7 @@ export function requestSessionComposerFocus(
   source: Exclude<SessionComposerFocusSource, "load"> = "rail",
 ): void {
   const intent = { workspaceId, sessionId, nonce: ++composerFocusNonce, source };
-  pendingComposerFocusIntents.set(events, intent);
+  pendingComposerFocusIntents.set(pageTargetOf(events), intent);
   events.dispatchEvent(
     new CustomEvent<SessionComposerFocusIntent>(FOCUS_SESSION_COMPOSER_EVENT, { detail: intent }),
   );
@@ -47,11 +50,12 @@ export function consumeSessionComposerFocusIntent(
   workspaceId: string,
   sessionId: string,
 ): SessionComposerFocusIntent | null {
-  const intent = pendingComposerFocusIntents.get(events);
+  const page = pageTargetOf(events);
+  const intent = pendingComposerFocusIntents.get(page);
   if (!intent || intent.workspaceId !== workspaceId || intent.sessionId !== sessionId) {
     return null;
   }
-  pendingComposerFocusIntents.delete(events);
+  pendingComposerFocusIntents.delete(page);
   return intent;
 }
 

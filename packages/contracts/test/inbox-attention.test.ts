@@ -3,6 +3,7 @@ import {
   inboxAttention,
   inboxBadgeCount,
   inboxEntryNeedsYou,
+  inboxHasUpdates,
   inboxResponseAttention,
 } from "../src/inbox-attention";
 
@@ -51,18 +52,32 @@ describe("one count of what the inbox asks of the person", () => {
     });
   });
 
-  test("a listed inbox counts its notices too, never billing notices; the badge is the sum", () => {
+  test("a listed inbox counts its notices too, never billing notices", () => {
     const attention = inboxResponseAttention({
       items: [entry("question", false), entry("reply", true)],
       notices: [entry("notification", true)],
       billingNotifications: [{ read: false }, { read: true }],
     } as Parameters<typeof inboxResponseAttention>[0]);
     expect(attention).toEqual({ needsYou: 1, updates: 2 });
-    expect(inboxBadgeCount(attention)).toBe(3);
     // An older server's response, without notices or billing.
     expect(inboxResponseAttention({ items: [entry("reply", true)] })).toEqual({
       needsYou: 0,
       updates: 1,
     });
+  });
+
+  test("the badge number is only what waits on the person; unread updates are a dot", () => {
+    const items = [entry("question", false), entry("reply", true), entry("notification", true)];
+    const attention = inboxAttention(items);
+    expect(inboxBadgeCount(attention)).toBe(1);
+    expect(inboxHasUpdates(attention)).toBe(true);
+    // Opening the Inbox reads the updates: the number stays, the dot goes.
+    const read = inboxAttention(items.map((item) => ({ ...item, unread: false })));
+    expect(inboxBadgeCount(read)).toBe(1);
+    expect(inboxHasUpdates(read)).toBe(false);
+    // Only updates: a dot, no number.
+    const updatesOnly = inboxAttention([entry("notification", true)]);
+    expect(inboxBadgeCount(updatesOnly)).toBe(0);
+    expect(inboxHasUpdates(updatesOnly)).toBe(true);
   });
 });

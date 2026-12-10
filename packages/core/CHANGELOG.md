@@ -1,5 +1,65 @@
 # @opengeni/core
 
+## 6.49.0
+
+### Minor Changes
+
+- b628998: Workspace cloud identities are now ready to set up without the API. Workspace admins open Settings > Cloud identities (under Advanced; listed for workspace admins of shared workspaces) to copy the issuer, subject and audience to trust in AWS, Azure or Google Cloud, save the cloud's settings, and verify them in one step. `WorkspaceSettingsSection` in `@opengeni/react` gains `cloud`.
+
+  The Azure CLI now signs in by itself with the workspace's Azure identity: agent commands no longer need `az login`. Before each `az` command, a small wrapper signs in with the workspace's federated token when that token has changed, so long sessions keep working after the first token expires. The Azure CLI's sign-in state is kept with the run's credentials outside the workspace folder, so it stays out of workspace archives and directory snapshots. If Azure refuses the sign-in, the command still runs, with Azure's reason; a subscription the identity cannot use leaves the CLI signed out rather than on another subscription. Azure DevOps and local `az` commands skip the sign-in, and on boxes that mount `/tmp` noexec the wrapper runs from `$HOME/.opengeni/run-credential-bin/`. Signing in as another identity with `az login`, or `az logout`, turns the automatic sign-in off for that run. AWS Secrets Manager, Azure Key Vault and Google Secret Manager now show their cloud's mark in Secrets.
+
+  `PUT /v1/workspaces/{id}/cloud-identities/{cloud}` without `enabled` (or, for AWS, without `durationSeconds`) now keeps the saved value instead of resetting it, so editing a paused identity no longer resumes it. Send `"enabled": true` to resume.
+
+  `PUT …/cloud-identities/{cloud}` accepts `expectedUpdatedAt`: the write applies only while the saved identity's `updatedAt` is still that, otherwise 409, and it never creates one; `null` creates one only if none is saved (409 otherwise). These version conflicts answer 409 with `details.code` `cloud_identity_changed` (`WORKSPACE_CLOUD_IDENTITY_CHANGED_CODE` in `@opengeni/sdk/workspace-integrations`), apart from other 409s. The settings page sends it with every save and Resume of a saved identity, and `null` with every new setup, so a form left open never undoes another admin's change, replaces an identity set up meanwhile, or brings back a removed one. `DELETE …/cloud-identities/{cloud}` accepts an optional body with `expectedUpdatedAt` too: it removes only that version, otherwise 409, so the settings page never removes an identity another admin saved meanwhile. Without a body it removes whatever is saved, as before.
+
+  `POST …/cloud-identities/{cloud}/verify` adds `brief`: the cloud's reason and the fix without the role, client, issuer, subject and audience the settings page already shows; `message` keeps the full, self-contained text. For Azure with a subscription, verify now also checks the identity can read that subscription, so it no longer passes for a subscription agents can't use. The app-action review for `putWorkspaceCloudIdentity` no longer says an omitted `enabled` resumes or an omitted AWS `durationSeconds` is cleared. Copy values in `CopyField`'s `field` variant now show one copy icon inside the value instead of a labelled button.
+
+- 2e865cf: A session can ask for a larger Opengeni compute sandbox with `sandboxSize: "large"` on create, for heavy work such as a full typecheck or database test suites. A deployment offers it by setting `OPENGENI_COMPUTE_LARGE_MEMORY_MIB` (and optionally `OPENGENI_COMPUTE_LARGE_VCPUS`, `..._LARGE_MEMORY_REQUEST_MIB`, `..._LARGE_CPU_REQUEST_MILLIS`, `..._LARGE_DISK_MIB`; unset requests scale with the box), and bounds how many new large boxes one organization starts while it runs that many with `OPENGENI_COMPUTE_LARGE_MAX_PER_ORGANIZATION` (default 3). The standard size stays the default for everyone. A create is never refused over it: where the large size is not offered, the organization is on a Free or unpaid plan, it is at its cap, or a large sandbox cannot be placed, the session gets the standard size and is told so once. A large sandbox's warm time is metered and priced as that many standard sandboxes, so box-time limits and Insights weigh it, only for the sessions that ask. Migration 1952 (rolling) adds the nullable `sessions.sandbox_size` and lets agent-created children carry it. The per-organization cap counts running large boxes when a new box is admitted, under the organization lock, for turns and for opening a desktop, terminal or file editor; a sleeping large box holds no slot and always wakes at its own size. Migration 1982 (rolling) adds an organization-wide large-box count, created without runtime EXECUTE; until a later migration grants it, admission counts workspace by workspace. An invalid large size is not offered and is logged, never a boot failure.
+- 566b2c2: Google Vertex AI can be connected under Models, for a workspace or the whole organization, so Gemini usage is billed to a Google Cloud project and draws on its credits. Connect provider has a Google Vertex AI step that takes a service account key file, the project and the region. It is saved as an OpenAI-compatible endpoint at the project's Vertex AI address; the key file is stored encrypted and never sent anywhere, Opengeni exchanges it with Google for short-lived access tokens and signs each request with one. A key file is accepted only for a Vertex AI address, and a Vertex AI address only with a key file. Gemini models on Vertex AI accept images, are recorded with implicit prompt caching, and start with the low, medium and high reasoning levels (medium by default). Output token counts now include thinking tokens for Chat Completions servers that report them outside the completion count, as Vertex AI does.
+
+### Patch Changes
+
+- 3e8a2c7: Agents see a meeting's images. `meeting_read` puts a line for each image at its moment in the transcript and counts them in the details; with `images: true` it also returns the pictures (at most 8 a call, shrunk to 1,568 pixels) with their window's text. The built-in meeting summary and the "Meeting notes" automation template read with `images: true`, so notes can use what was on screen.
+- 7b47ff1: Meeting speakers are told apart more reliably. Our own diarizer now uses NVIDIA's Nemotron 3 Diarization, a Streaming Sortformer that remembers every voice across the whole recording, instead of pyannote segmentation with VBx clustering, so there is no separate step guessing how many people spoke.
+
+  - On 17 tracks of 12 real meetings scored against ElevenLabs Scribe v2, words given to the wrong speaker fell from 12.1 to 9.3 percent on average; an eight-minute meeting of four people in one room went from 50.5 to 31.7 percent.
+  - The model goes through a meeting while it is recorded and keeps its small state beside the audio, so after stop only the last minutes are left. A track scanned in parts gets exactly the same speakers as one scanned at once.
+  - Voice vectors still come from 3D-Speaker CAM++, so existing voiceprints keep matching. The same vectors join speakers the model split, and honour a given number or maximum of speakers.
+  - Speaker detection takes about 4.2 CPU minutes per hour of audio instead of 7. Its memory is about 650 MB plus 2 MB per minute of audio (audio is now held as 16-bit floats).
+  - The speaker models artifact has a new pinned digest: it gains the Sortformer model (OpenMDW-1.1) and loses the segmentation, ResNet34-LM and PLDA files, 794 MB in all. The chart's speaker models cache grows from 1 GiB to 2 GiB to hold two copies; raise it too if you override `worker.control.speakerModelsCache.sizeLimit`.
+  - `RecordingDiarizer` no longer takes `callAudio`.
+
+- Updated dependencies [3d9c709]
+- Updated dependencies [af6bda6]
+- Updated dependencies [b628998]
+- Updated dependencies [5591d7f]
+- Updated dependencies [2e865cf]
+- Updated dependencies [996731f]
+- Updated dependencies [566b2c2]
+- Updated dependencies [f809da2]
+- Updated dependencies [9b64628]
+- Updated dependencies [290c776]
+- Updated dependencies [953fc78]
+- Updated dependencies [90ac6e1]
+- Updated dependencies [0f58430]
+- Updated dependencies [7b47ff1]
+- Updated dependencies [30c013a]
+- Updated dependencies [9333683]
+  - @opengeni/db@6.49.0
+  - @opengeni/storage@6.49.0
+  - @opengeni/config@6.49.0
+  - @opengeni/network@6.49.0
+  - @opengeni/contracts@6.49.0
+  - @opengeni/runtime@6.49.0
+  - @opengeni/codex@6.49.0
+  - @opengeni/observability@6.49.0
+  - @opengeni/documents@6.49.0
+  - @opengeni/events@6.49.0
+  - @opengeni/capabilities@6.49.0
+  - @opengeni/xai-subscription@6.49.0
+  - @opengeni/tool-gateway@6.49.0
+  - @opengeni/vaults@6.49.0
+
 ## 6.48.0
 
 ### Minor Changes

@@ -388,7 +388,8 @@ describe("Connected Machine conversation card", () => {
       expect(h.dialog()?.querySelector("[data-connect-command]")).toBeNull();
       expect(h.dialogButton("Done")).not.toBeNull();
       expect(h.text()).toContain("Studio Mac connected. Choose it below to use it here.");
-      expect(h.button("Use Studio Mac in this chat")?.textContent).toContain("Use in this chat");
+      // The new machine leads the list, with the same Use as every row.
+      expect(h.button("Use Studio Mac in this chat")?.textContent).toBe("Use");
 
       // Use in this chat goes through the card's existing attach path.
       await click(h.dialogButton("Use in this chat"));
@@ -566,7 +567,7 @@ describe("Connected Machine conversation card", () => {
         machine("pc", "Home laptop", { os: "windows", state: "offline" }),
       ];
       await h.rerender();
-      expect(h.text()).toContain("This chat runs on Studio Mac");
+      expect(h.text()).toContain("Using Studio Mac");
       expect(h.button("Connect another computer")).not.toBeNull();
       expect(h.text()).toContain("Screen control");
       // It ends the card, after the chat machine's screen control and Chrome
@@ -576,6 +577,53 @@ describe("Connected Machine conversation card", () => {
       );
       const order = ["Connected machines", "Screen control", "Chrome", "Connect another computer"];
       expect(lists.filter((label) => order.includes(label ?? ""))).toEqual(order);
+    } finally {
+      await h.close();
+    }
+  });
+
+  test("open settings say the status once, with one divider style and one button style", async () => {
+    fleet.machines = [
+      sessionBox,
+      machine("mac", "Studio Mac", { allowScreenControl: true, active: true }),
+      machine("pc", "Home laptop", { os: "windows" }),
+      machine("box", "Build box", { os: "linux", hasDisplay: false, state: "offline" }),
+    ];
+    const h = await render();
+    try {
+      await click(h.button("Machine settings"));
+      const setup = h.container.querySelector<HTMLElement>("[data-machine-setup]");
+      expect(setup?.hidden).toBe(false);
+      // The line above the card says it; the card doesn't say it again.
+      expect(h.text().split("Using Studio Mac").length - 1).toBe(1);
+      expect(h.text()).not.toContain("This chat runs on");
+      expect(setup?.querySelector(".og-session-capability-status")).toBeNull();
+      // No rule under the header: the rows start right under it.
+      const details = setup?.querySelector<HTMLElement>("[data-slot='connected-machines']");
+      expect(details?.className).not.toContain("border");
+      // Every list after the first starts with the same inset hairline as
+      // between rows inside a list, including before Another computer.
+      const groups = setup?.querySelector<HTMLElement>("[data-slot='machine-rows']");
+      expect(groups?.className).toContain("[&>*+*]:border-t");
+      const lists = [...(groups?.children ?? [])].map(
+        (child) =>
+          child.querySelector("[aria-label]:not(button)")?.getAttribute("aria-label") ?? null,
+      );
+      expect(lists).toEqual([
+        "Connected machines",
+        "Screen control",
+        "Chrome",
+        "Connect another computer",
+      ]);
+      expect(
+        [...(groups?.querySelectorAll("[data-slot='row-list']") ?? [])].every(
+          (list) => list.getAttribute("data-flush") === "true",
+        ),
+      ).toBe(true);
+      // Row actions share one look.
+      const use = h.button("Use Home laptop in this chat");
+      const connect = h.button("Connect another computer");
+      expect(use?.className).toBe(connect?.className);
     } finally {
       await h.close();
     }
@@ -993,7 +1041,7 @@ describe("Connected Machine conversation card", () => {
     ];
     const h = await render(undefined, { ...notice, requestedSandboxId: "mac" } as AuthNeededItem);
     try {
-      expect(h.text()).toContain("This chat runs on Studio Mac");
+      expect(h.text()).toContain("Using Studio Mac");
       expect(h.button("Allow")).toBeNull();
       expect(h.container.querySelector<HTMLElement>("[data-machine-setup]")?.hidden).toBe(true);
       expect(h.button("Machine settings")?.getAttribute("aria-expanded")).toBe("false");
@@ -1115,6 +1163,60 @@ describe("Connected Machine conversation card", () => {
       expect(h.text()).toContain("You don't have access to this workspace's machines.");
       expect(h.button("Connect a computer")).toBeNull();
       expect(listAttachedBrowsers).not.toHaveBeenCalled();
+    } finally {
+      await h.close();
+    }
+  });
+
+  test("an open card with no rows keeps its own status instead of an empty header", async () => {
+    const { defaultThisComputerLabels } = await import("../../../this-computer");
+    desktop = {
+      workspaceId: "workspace",
+      productName: "Opengeni",
+      platform: "macos",
+      labels: defaultThisComputerLabels(),
+      allowPermissions: () => {},
+      signIn: null,
+      computer: {
+        status: { state: "connected", busy: false, error: null, machineName: "This laptop" },
+        acting: false,
+        actionError: null,
+        canDisconnect: true,
+        pending: null,
+        asking: null,
+        allowPermissions: () => {},
+        connect: async () => null,
+        turnOn: async () => null,
+        turnOff: async () => {},
+        refresh: () => {},
+        pause: async () => {},
+        resume: async () => {},
+        disconnect: async () => {},
+        requestPermission: async () => {},
+      },
+    } as never;
+    context.accessContext.workspaceGrants = [{ workspaceId: "workspace", permissions: [] }];
+    fleet.canRead = false;
+    fleet.canManage = false;
+    fleet.canConnect = false;
+    fleet.machines = [];
+    const h = await render();
+    try {
+      await click(h.button("Machine settings"));
+      const setup = h.container.querySelector<HTMLElement>("[data-machine-setup]");
+      expect(setup?.hidden).toBe(false);
+      expect(setup?.querySelector("[data-slot='connected-machines']")).toBeNull();
+      expect(setup?.querySelector(".og-session-capability-status")?.textContent).toBe(
+        "Your agents can use This laptop.",
+      );
+      // Said once: the line above keeps only the Settings toggle.
+      expect(h.text().split("Your agents can use This laptop.").length - 1).toBe(1);
+      expect(h.button("Machine settings")?.getAttribute("aria-expanded")).toBe("true");
+      // Closing settings brings the line back.
+      await click(h.button("Machine settings"));
+      expect(setup?.hidden).toBe(true);
+      const line = h.container.querySelector("[data-machine-confirmation]");
+      expect(line?.textContent).toContain("Your agents can use This laptop.");
     } finally {
       await h.close();
     }

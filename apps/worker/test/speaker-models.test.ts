@@ -45,7 +45,9 @@ function modelFile(name: string, content: string): SpeakerModelFile & { content:
 }
 
 const FILES = [
-  modelFile("segmentation.onnx", "segmentation model bytes"),
+  modelFile("sortformer.onnx", "sortformer model bytes"),
+  modelFile("sortformer-mel-filterbank.f32", "mel filterbank bytes"),
+  modelFile("sortformer-silence.f32", "silence embedding bytes"),
   modelFile("embedding.onnx", "embedding model bytes"),
   modelFile("alignment.onnx", "alignment model bytes"),
 ];
@@ -289,7 +291,7 @@ describe("fetching the speaker models", () => {
   test("rejects a manifest whose layers differ from the pinned files", async () => {
     const registry = fakeRegistry();
     const pinned = FILES.map((file) =>
-      file.name === "segmentation.onnx" ? { ...file, sha256: "f".repeat(64) } : file,
+      file.name === "sortformer.onnx" ? { ...file, sha256: "f".repeat(64) } : file,
     );
     const error = await fetchSpeakerModels({
       reference: REFERENCE,
@@ -342,7 +344,7 @@ describe("provisioning the speaker models", () => {
     );
     // Even with a fetched copy present, the baked directory wins.
     setFetchedSpeakerModelsDir(join(directory, "cache"));
-    expect(speakerModelsDirFor(baked, ["segmentation.onnx", "embedding.onnx"])).toBe(baked);
+    expect(speakerModelsDirFor(baked, ["sortformer.onnx", "embedding.onnx"])).toBe(baked);
   });
 
   test("turn workers never fetch, even without a baked copy", async () => {
@@ -400,7 +402,7 @@ describe("provisioning the speaker models", () => {
     // Two registry outages, then one corrupt download, then success.
     let corrupt = true;
     const flaky = fakeRegistry({ failures: 2 });
-    const corrupted = fakeRegistry({ blobs: { "segmentation.onnx": "tampered bytes!!!!!!!!!!" } });
+    const corrupted = fakeRegistry({ blobs: { "sortformer.onnx": "tampered bytes!!!!!!!!" } });
     const fetchImpl: FetchLike = async (input, init) => {
       const response = await flaky.fetch(input, init);
       if (corrupt && response.status !== 503 && input.startsWith("https://blobs.test/")) {
@@ -543,7 +545,7 @@ describe("provisioning the speaker models", () => {
       recordingSpeakerModelsArtifact: REFERENCE,
       recordingSpeakerModelsCacheDir: join(directory, "cache"),
     };
-    const tampered = fakeRegistry({ blobs: { "segmentation.onnx": "segmentation model BYTES" } });
+    const tampered = fakeRegistry({ blobs: { "sortformer.onnx": "sortformer model BYTES" } });
     const delays: number[] = [];
     const provisioner = startSpeakerModelsProvisioner({
       role: "control",
@@ -703,7 +705,7 @@ describe("the speaker models cache", () => {
   test("replaces an incomplete copy in the way instead of failing forever", async () => {
     const cacheRoot = join(directory, "cache");
     await mkdir(join(cacheRoot, finalName), { recursive: true });
-    await writeFile(join(cacheRoot, finalName, "segmentation.onnx"), "partial");
+    await writeFile(join(cacheRoot, finalName, "sortformer.onnx"), "partial");
     const registry = fakeRegistry();
     const dir = await fetchSpeakerModels({
       reference: REFERENCE,

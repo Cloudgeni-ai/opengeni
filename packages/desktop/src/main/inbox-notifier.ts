@@ -1,6 +1,6 @@
 import { Notification, powerMonitor } from "electron";
 import type { InboxEntry, OpenGeniClient } from "@opengeni/sdk";
-import { inboxResponseAttention } from "@opengeni/sdk/inbox-attention";
+import { inboxBadgeCount, inboxResponseAttention } from "@opengeni/sdk/inbox-attention";
 
 import { actOnInboxItem } from "./inbox-actions";
 import { bannerText, diffInbox, notificationPlan, type InboxAction } from "./inbox-model";
@@ -98,8 +98,9 @@ export class InboxNotifier {
     this.inboxes.set(accountId, state);
     const diff = diffInbox(state.seen, inbox, Date.now());
     state.seen = diff.seen;
-    // What needs the person, counted with the shared rule (connection cards included).
-    state.badge = inboxResponseAttention(inbox).needsYou;
+    // What needs the person, counted with the shared rule (connection cards
+    // included); unread updates never add to the Dock's number.
+    state.badge = inboxBadgeCount(inboxResponseAttention(inbox));
     for (const id of diff.retract) {
       state.banners.get(id)?.close();
       state.banners.delete(id);

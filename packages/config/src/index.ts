@@ -72,6 +72,7 @@ import {
 } from "@opengeni/contracts/personal-github";
 import {
   directModelConnectionSpec,
+  vertexAiEndpointOf,
   isDirectModelProviderId,
   BillingMode,
   CAPABILITY_DESCRIPTORS,
@@ -196,7 +197,7 @@ export const DEFAULT_MANAGED_EMAIL_FROM = "Opengeni <auth@mail.opengeni.ai>";
  * SPEAKER_MODELS_ARTIFACT_REFERENCE, the Helm values and `.env.example`.
  */
 export const DEFAULT_RECORDING_SPEAKER_MODELS_ARTIFACT =
-  "ghcr.io/cloudgeni-ai/opengeni-speaker-models@sha256:d189f43ead668a08e7ad4121ed4ef55194a0436430247030f6349140bce798c7";
+  "ghcr.io/cloudgeni-ai/opengeni-speaker-models@sha256:0287043cbcf213230746edea7400052d68a2568f8c73eb065e1ba43c5b284134";
 
 /** Every environment variable that configures the SMTP relay. */
 export const SMTP_DELIVERY_ENV_NAMES = [
@@ -1502,7 +1503,7 @@ const SettingsSchema = z.object({
   /**
    * Our own CPU speaker models for meeting recordings (apps/worker/speakers):
    * the `opengeni-speakers` executable and the directory holding its
-   * `segmentation.onnx` and `embedding.onnx`. Without both, transcripts use
+   * `sortformer.onnx` and `embedding.onnx`. Without both, transcripts use
    * the transcription model's own diarization only.
    */
   recordingSpeakersBinaryPath: z.string().trim().min(1).max(1024).optional(),
@@ -2056,6 +2057,11 @@ const SettingsSchema = z.object({
   // caller that creates a box rebinds it from the organization's plan tier
   // (sandboxResourceClassForPlanTier). "standard" is the paid ceiling.
   sandboxResourceClass: z.enum(["standard", "unpaid"]).default("standard"),
+  // The size a box is created at. Not an environment setting: the caller that
+  // creates a box rebinds it from the session's request
+  // (settingsForSandboxSize). Only compute has a large shape
+  // (OPENGENI_COMPUTE_LARGE_*); elsewhere every box is standard.
+  sandboxSize: z.enum(["standard", "large"]).default("standard"),
   // Optional Modal placement for every new physical box (fresh create and
   // snapshot restore alike). Every setup step and tool call is a round trip from
   // the worker to the box, so placing boxes near the workers cuts per-command
@@ -2250,6 +2256,21 @@ const SettingsSchema = z.object({
   // length. Its host books the whole length while it runs, and a disk at rest
   // holds only what its files use. The control service accepts up to 1 TiB.
   computeDiskMib: z.coerce.number().int().min(1).max(1_048_576).optional(),
+  // The large size a session may ask for (`sandboxSize: "large"`), for heavy
+  // work such as a full typecheck or database test suites. Offered only when
+  // OPENGENI_COMPUTE_LARGE_MEMORY_MIB is set; an unset vCPU count or disk
+  // keeps its standard value, and an unset request scales the standard one by
+  // how much larger the box is (computeSandboxShape). Only sessions that ask
+  // get it, and their warm time counts as that many standard boxes
+  // (sandboxShapeWarmRateFactor).
+  computeLargeVcpus: z.coerce.number().int().min(1).max(64).optional(),
+  computeLargeMemoryMib: z.coerce.number().int().min(512).max(262_144).optional(),
+  computeLargeMemoryRequestMib: z.coerce.number().int().min(128).max(262_144).optional(),
+  computeLargeCpuRequestMillis: z.coerce.number().int().min(10).max(64_000).optional(),
+  computeLargeDiskMib: z.coerce.number().int().min(1).max(1_048_576).optional(),
+  // How many large boxes one organization may run at once; a large request
+  // past it gets the standard size. 0 gives no organization a large box.
+  computeLargeMaxPerOrganization: z.coerce.number().int().min(0).max(1_000).default(3),
   // The longest a compute sandbox's disk grows to on demand, in MiB. A
   // running sandbox whose agent reports less than 2 GiB free has its disk made
   // 8 GiB longer where it runs, up to this. 0 turns growth off. New sandboxes
@@ -2619,6 +2640,16 @@ const SettingsSchema = z.object({
   objectStorageAzureAccountName: z.string().optional(),
   objectStorageAzureAccountKey: z.string().optional(),
   objectStorageAzureEndpoint: z.string().url().optional(),
+  // How the Azure Blob backend signs in (OPENGENI_OBJECT_STORAGE_AZURE_AUTH).
+  // `shared_key` uses the connection string or account key and signs URLs
+  // with it. `deployment_identity` (AZURE_TENANT_ID and AZURE_CLIENT_ID with
+  // AZURE_FEDERATED_TOKEN_FILE or AZURE_CLIENT_SECRET) and `managed_identity`
+  // (the host's managed identity; AZURE_CLIENT_ID picks a user-assigned one)
+  // sign in with a Microsoft Entra token and sign URLs as user delegation SAS,
+  // so the storage account can turn Shared Key access off.
+  objectStorageAzureAuth: z
+    .enum(["shared_key", "deployment_identity", "managed_identity"])
+    .default("shared_key"),
   objectStorageGcsProjectId: z.string().optional(),
   objectStorageGcsCredentialsJson: z.string().optional(),
   objectStorageGcsKeyFilename: z.string().optional(),
@@ -3303,6 +3334,12 @@ const ObjectStorageSettingsSchema = SettingsSchema.pick({
   objectStorageAzureAccountName: true,
   objectStorageAzureAccountKey: true,
   objectStorageAzureEndpoint: true,
+  objectStorageAzureAuth: true,
+  azureTenantId: true,
+  azureClientId: true,
+  azureFederatedTokenFile: true,
+  azureClientSecret: true,
+  azureAuthorityHost: true,
   objectStorageGcsProjectId: true,
   objectStorageGcsCredentialsJson: true,
   objectStorageGcsKeyFilename: true,
@@ -3391,6 +3428,12 @@ export function getArtifactMaterializerSettings(
     objectStorageAzureAccountName: optional("OPENGENI_OBJECT_STORAGE_AZURE_ACCOUNT_NAME"),
     objectStorageAzureAccountKey: optional("OPENGENI_OBJECT_STORAGE_AZURE_ACCOUNT_KEY"),
     objectStorageAzureEndpoint: optional("OPENGENI_OBJECT_STORAGE_AZURE_ENDPOINT"),
+    objectStorageAzureAuth: optional("OPENGENI_OBJECT_STORAGE_AZURE_AUTH"),
+    azureTenantId: optional("AZURE_TENANT_ID"),
+    azureClientId: optional("AZURE_CLIENT_ID"),
+    azureFederatedTokenFile: optional("AZURE_FEDERATED_TOKEN_FILE"),
+    azureClientSecret: optional("AZURE_CLIENT_SECRET"),
+    azureAuthorityHost: optional("AZURE_AUTHORITY_HOST"),
     objectStorageGcsProjectId: optional("OPENGENI_OBJECT_STORAGE_GCS_PROJECT_ID"),
     objectStorageGcsCredentialsJson: optional("OPENGENI_OBJECT_STORAGE_GCS_CREDENTIALS_JSON"),
     objectStorageGcsKeyFilename: optional("OPENGENI_OBJECT_STORAGE_GCS_KEY_FILENAME"),
@@ -7095,7 +7138,9 @@ function objectStorageConfiguredForWorkspaceArchives(settings: Settings): boolea
     case "azure-blob":
       return Boolean(
         settings.objectStorageAzureConnectionString ||
-        (settings.objectStorageAzureAccountName && settings.objectStorageAzureAccountKey),
+        (settings.objectStorageAzureAccountName &&
+          (settings.objectStorageAzureAccountKey ||
+            settings.objectStorageAzureAuth !== "shared_key")),
       );
     case "gcs":
       return Boolean(
@@ -7613,6 +7658,12 @@ export function getSettings(source: NodeJS.ProcessEnv = process.env): Settings {
     computeMemoryRequestMib: optional("OPENGENI_COMPUTE_MEMORY_REQUEST_MIB"),
     computeCpuRequestMillis: optional("OPENGENI_COMPUTE_CPU_REQUEST_MILLIS"),
     computeDiskMib: optional("OPENGENI_COMPUTE_DISK_MIB"),
+    computeLargeVcpus: optional("OPENGENI_COMPUTE_LARGE_VCPUS"),
+    computeLargeMemoryMib: optional("OPENGENI_COMPUTE_LARGE_MEMORY_MIB"),
+    computeLargeMemoryRequestMib: optional("OPENGENI_COMPUTE_LARGE_MEMORY_REQUEST_MIB"),
+    computeLargeCpuRequestMillis: optional("OPENGENI_COMPUTE_LARGE_CPU_REQUEST_MILLIS"),
+    computeLargeDiskMib: optional("OPENGENI_COMPUTE_LARGE_DISK_MIB"),
+    computeLargeMaxPerOrganization: optional("OPENGENI_COMPUTE_LARGE_MAX_PER_ORGANIZATION"),
     computeDiskGrowthMaxMib: optional("OPENGENI_COMPUTE_DISK_GROWTH_MAX_MIB"),
     computeLinkUrl: optional("OPENGENI_COMPUTE_LINK_URL"),
     computeAgentReadyTimeoutMs: optional("OPENGENI_COMPUTE_AGENT_READY_TIMEOUT_MS"),
@@ -7695,6 +7746,7 @@ export function getSettings(source: NodeJS.ProcessEnv = process.env): Settings {
     objectStorageAzureAccountName: optional("OPENGENI_OBJECT_STORAGE_AZURE_ACCOUNT_NAME"),
     objectStorageAzureAccountKey: optional("OPENGENI_OBJECT_STORAGE_AZURE_ACCOUNT_KEY"),
     objectStorageAzureEndpoint: optional("OPENGENI_OBJECT_STORAGE_AZURE_ENDPOINT"),
+    objectStorageAzureAuth: optional("OPENGENI_OBJECT_STORAGE_AZURE_AUTH"),
     objectStorageGcsProjectId: optional("OPENGENI_OBJECT_STORAGE_GCS_PROJECT_ID"),
     objectStorageGcsCredentialsJson: optional("OPENGENI_OBJECT_STORAGE_GCS_CREDENTIALS_JSON"),
     objectStorageGcsKeyFilename: optional("OPENGENI_OBJECT_STORAGE_GCS_KEY_FILENAME"),
@@ -8901,8 +8953,20 @@ function gatewayModelCapabilities(
 export function compatibleModelCapabilities(
   settings: Settings,
   reasoning: CompatibleModelReasoning | null | undefined,
+  route?: { baseUrl: string; upstreamModelId: string },
 ): ModelCapabilitiesV1 {
-  const base = openRouterCustomModelCapabilities(settings);
+  const conservative = openRouterCustomModelCapabilities(settings);
+  // Gemini on Google's own Vertex AI endpoint is a known model on a known
+  // host, unlike an arbitrary server: every Gemini model reads images, and
+  // Vertex AI caches a repeated prompt prefix by itself.
+  const base =
+    route && isVertexAiGeminiRoute(route)
+      ? normalizeCapabilities({
+          ...conservative,
+          inputModalities: ["text", "image"],
+          promptCaching: { upstream: "supported", runnable: true, mode: "implicit" },
+        })
+      : conservative;
   if (!reasoning) return base;
   return normalizeCapabilities({
     ...base,
@@ -8914,6 +8978,27 @@ export function compatibleModelCapabilities(
       required: false,
     },
   });
+}
+
+/**
+ * The reasoning levels a Gemini model on Vertex AI starts with when the person
+ * connecting it gives none. Vertex AI lists no levels, but every Gemini model
+ * takes these three as `reasoning_effort`; `minimal` and `xhigh` are refused
+ * by some. `medium` is the default Opengeni gives other routes whose levels it
+ * cannot read.
+ */
+export function vertexAiGeminiReasoning(): CompatibleModelReasoning {
+  return { efforts: ["low", "medium", "high"], defaultEffort: "medium" };
+}
+
+/** Whether a compatible endpoint's model is one of Google's Gemini models on Vertex AI. */
+export function isVertexAiGeminiRoute(route: {
+  baseUrl: string;
+  upstreamModelId: string;
+}): boolean {
+  return (
+    vertexAiEndpointOf(route.baseUrl) !== null && /^google\/gemini-/iu.test(route.upstreamModelId)
+  );
 }
 
 function openRouterCustomModelCapabilities(settings: Settings): ModelCapabilitiesV1 {
@@ -9671,7 +9756,10 @@ export function withDirectModelProviders(
             id: spec.modelId,
             upstreamModelId: spec.model,
             label: spec.model,
-            capabilities: compatibleModelCapabilities(settings, spec.reasoning),
+            capabilities: compatibleModelCapabilities(settings, spec.reasoning, {
+              baseUrl: spec.baseUrl,
+              upstreamModelId: spec.model,
+            }),
             toolOutputTruncationTokens: settings.modelToolOutputTruncationTokens,
             ...connectedModelListPriceFields(
               workspaceModelKeyListPriceFields(connection.listPrice),
@@ -10206,7 +10294,10 @@ export function withOrganizationCompatibleProviders(
         upstreamModelId: model.upstreamModelId,
         aliases: [],
         label: model.label?.trim() || model.upstreamModelId,
-        capabilities: compatibleModelCapabilities(settings, model.reasoning),
+        capabilities: compatibleModelCapabilities(settings, model.reasoning, {
+          baseUrl: endpoint.baseUrl,
+          upstreamModelId: model.upstreamModelId,
+        }),
         toolOutputTruncationTokens: settings.modelToolOutputTruncationTokens,
         ...connectedModelListPriceFields(model),
       });
@@ -14741,6 +14832,10 @@ export interface SandboxComputePolicy {
   readonly subscriptionPlansEnabled: boolean;
   /** Fleet-wide bounds on unpaid compute (OPENGENI_SANDBOX_FLEET_LIMITS_JSON). */
   readonly fleetLimits: SandboxFleetLimits;
+  /** How many standard boxes a large compute box counts as in the
+   * organization's running-box limit (sandboxSizeWarmRateFactor). Present
+   * only where the large size is offered; omitted, every box counts as one. */
+  readonly largeBoxFactor?: number;
 }
 
 export type SandboxComputePolicySettings = Pick<
@@ -14749,11 +14844,15 @@ export type SandboxComputePolicySettings = Pick<
 >;
 
 /** The deployment's compute policy for one sandbox admission. */
-export function sandboxComputePolicy(settings: SandboxComputePolicySettings): SandboxComputePolicy {
+export function sandboxComputePolicy(
+  settings: SandboxComputePolicySettings & ComputeShapeSettings,
+): SandboxComputePolicy {
+  const largeBoxFactor = sandboxSizeWarmRateFactor(settings);
   return {
     planLimits: sandboxPlanLimits(settings),
     subscriptionPlansEnabled: settings.subscriptionPlansEnabled,
     fleetLimits: sandboxFleetLimits(settings),
+    ...(largeBoxFactor > 1 ? { largeBoxFactor } : {}),
   };
 }
 
@@ -15017,6 +15116,208 @@ export function modalSandboxResourceBounds(
 export function sandboxWarmRateMicrosPerSecond(settings: Settings, backend: string): number {
   const table = parseSandboxWarmRateJson(settings.sandboxWarmRateMicrosPerSecondJson);
   return table[backend] ?? 0;
+}
+
+type ComputeShapeSettings = Pick<
+  Settings,
+  | "sandboxSize"
+  | "sandboxResourceClass"
+  | "computeVcpus"
+  | "computeMemoryMib"
+  | "computeMemoryRequestMib"
+  | "computeCpuRequestMillis"
+  | "computeDiskMib"
+  | "computeLargeVcpus"
+  | "computeLargeMemoryMib"
+  | "computeLargeMemoryRequestMib"
+  | "computeLargeCpuRequestMillis"
+  | "computeLargeDiskMib"
+>;
+
+/** What a compute create asks the control service for. */
+export type ComputeSandboxShape = {
+  size: Settings["sandboxSize"];
+  vcpus: number;
+  memoryMib: number;
+  memoryRequestMib?: number;
+  cpuRequestMillis?: number;
+  diskMib?: number;
+};
+
+/** Whether a session on `backend` asking for `size` can have it here. Only
+ * compute has a large shape, and only once OPENGENI_COMPUTE_LARGE_MEMORY_MIB
+ * is set to a valid large size (computeLargeSizeConfigured). */
+export function sandboxSizeOffered(
+  settings: LargeShapeSettings,
+  backend: string,
+  size: Settings["sandboxSize"],
+): boolean {
+  return size === "standard" || (backend === "compute" && computeLargeSizeConfigured(settings));
+}
+
+/** The acquireLease request for a session's box: `sandboxSize` is present
+ * only when the session asked for the large size and it is offered for its
+ * backend. The admission counts the organization's large boxes under its
+ * organization lock and admits a new box large only below
+ * OPENGENI_COMPUTE_LARGE_MAX_PER_ORGANIZATION. */
+export function largeSandboxRequest(
+  settings: LargeShapeSettings & Pick<Settings, "computeLargeMaxPerOrganization">,
+  session: { sandboxBackend: string; sandboxSize?: Settings["sandboxSize"] | null | undefined },
+): { sandboxSize?: { size: "large"; maxPerOrganization: number } } {
+  return session.sandboxSize === "large" &&
+    sandboxSizeOffered(settings, session.sandboxBackend, "large")
+    ? {
+        sandboxSize: { size: "large", maxPerOrganization: settings.computeLargeMaxPerOrganization },
+      }
+    : {};
+}
+
+type LargeShapeSettings = Pick<
+  Settings,
+  | "computeVcpus"
+  | "computeMemoryMib"
+  | "computeLargeVcpus"
+  | "computeLargeMemoryMib"
+  | "computeLargeMemoryRequestMib"
+  | "computeLargeCpuRequestMillis"
+>;
+
+/** Problems with the configured large size, as human-readable text; empty
+ * when it is valid or not configured. A large size with problems is not
+ * offered (computeLargeSizeConfigured): it never stops the deployment. */
+export function computeLargeSizeIssues(settings: LargeShapeSettings): string[] {
+  const issues: string[] = [];
+  if (settings.computeLargeMemoryMib === undefined) return issues;
+  const largeVcpus = settings.computeLargeVcpus ?? settings.computeVcpus;
+  if (
+    settings.computeLargeMemoryRequestMib !== undefined &&
+    settings.computeLargeMemoryRequestMib > settings.computeLargeMemoryMib
+  ) {
+    issues.push(
+      "OPENGENI_COMPUTE_LARGE_MEMORY_REQUEST_MIB must not exceed OPENGENI_COMPUTE_LARGE_MEMORY_MIB",
+    );
+  }
+  if (
+    settings.computeLargeCpuRequestMillis !== undefined &&
+    settings.computeLargeCpuRequestMillis > largeVcpus * 1000
+  ) {
+    issues.push(
+      "OPENGENI_COMPUTE_LARGE_CPU_REQUEST_MILLIS must not exceed OPENGENI_COMPUTE_LARGE_VCPUS * 1000",
+    );
+  }
+  if (
+    settings.computeLargeMemoryMib < settings.computeMemoryMib ||
+    largeVcpus < settings.computeVcpus ||
+    (settings.computeLargeMemoryMib === settings.computeMemoryMib &&
+      largeVcpus === settings.computeVcpus)
+  ) {
+    issues.push(
+      "the large size (OPENGENI_COMPUTE_LARGE_MEMORY_MIB, OPENGENI_COMPUTE_LARGE_VCPUS) must be bigger than the standard one",
+    );
+  }
+  return issues;
+}
+
+let reportedComputeLargeSizeIssues: string | null = null;
+
+/** Whether the large compute size is configured and valid. An invalid one is
+ * not offered, and its problems are logged once per value; the deployment and
+ * every standard box are unaffected. */
+export function computeLargeSizeConfigured(settings: LargeShapeSettings): boolean {
+  if (settings.computeLargeMemoryMib === undefined) return false;
+  const issues = computeLargeSizeIssues(settings);
+  if (issues.length === 0) return true;
+  const key = issues.join("; ");
+  if (reportedComputeLargeSizeIssues !== key) {
+    reportedComputeLargeSizeIssues = key;
+    console.warn("[opengeni] the large compute sandbox size is not offered", { issues });
+  }
+  return false;
+}
+
+/** The compute shape for `size` (default: the settings' own). The large shape
+ * takes an unset vCPU count or disk from the standard one, and scales an unset
+ * request by how much larger it is (memory by the memory ratio, CPU by the
+ * vCPU ratio), so a large box books what it uses; never a request above its
+ * ceiling. A Free or unpaid organization's box, and any box where the large
+ * size is not offered, gets the standard shape. */
+export function computeSandboxShape(
+  settings: ComputeShapeSettings,
+  size: Settings["sandboxSize"] = settings.sandboxSize,
+): ComputeSandboxShape {
+  const large =
+    size === "large" &&
+    computeLargeSizeConfigured(settings) &&
+    settings.sandboxResourceClass !== "unpaid";
+  const vcpus = large
+    ? (settings.computeLargeVcpus ?? settings.computeVcpus)
+    : settings.computeVcpus;
+  const memoryMib = large ? settings.computeLargeMemoryMib! : settings.computeMemoryMib;
+  const scaled = (request: number | undefined, ratio: number) =>
+    request === undefined ? undefined : Math.round(request * ratio);
+  const memoryRequestMib = large
+    ? (settings.computeLargeMemoryRequestMib ??
+      scaled(settings.computeMemoryRequestMib, memoryMib / settings.computeMemoryMib))
+    : settings.computeMemoryRequestMib;
+  const cpuRequestMillis = large
+    ? (settings.computeLargeCpuRequestMillis ??
+      scaled(settings.computeCpuRequestMillis, vcpus / settings.computeVcpus))
+    : settings.computeCpuRequestMillis;
+  const diskMib = large
+    ? (settings.computeLargeDiskMib ?? settings.computeDiskMib)
+    : settings.computeDiskMib;
+  return {
+    size: large ? "large" : "standard",
+    vcpus,
+    memoryMib,
+    ...(memoryRequestMib !== undefined
+      ? { memoryRequestMib: Math.min(memoryRequestMib, memoryMib) }
+      : {}),
+    ...(cpuRequestMillis !== undefined
+      ? { cpuRequestMillis: Math.min(cpuRequestMillis, vcpus * 1000) }
+      : {}),
+    ...(diskMib !== undefined ? { diskMib } : {}),
+  };
+}
+
+/** `settings` rebound to the size a session asked for (null: standard). */
+export function settingsForSandboxSize<T extends Pick<Settings, "sandboxSize">>(
+  settings: T,
+  size: Settings["sandboxSize"] | null | undefined,
+): T {
+  const sandboxSize = size === "large" ? "large" : "standard";
+  return settings.sandboxSize === sandboxSize ? settings : { ...settings, sandboxSize };
+}
+
+/** The standard shape a large create falls back to when the control service
+ * refuses or cannot place the large one. It keeps the large disk when that is
+ * longer, so a workspace saved from a large box still fits. */
+export function computeSandboxFallbackShape(settings: ComputeShapeSettings): ComputeSandboxShape {
+  const standard = computeSandboxShape(settings, "standard");
+  const large = computeSandboxShape(settings, "large");
+  return large.diskMib !== undefined &&
+    (standard.diskMib === undefined || large.diskMib > standard.diskMib)
+    ? { ...standard, diskMib: large.diskMib }
+    : standard;
+}
+
+/** How many standard boxes a compute box of `shape` counts as: the larger of
+ * its processor and memory ratios to the standard shape, never below 1. A
+ * box's warm time is metered and priced as that many standard boxes. */
+export function sandboxShapeWarmRateFactor(
+  settings: ComputeShapeSettings,
+  shape: { vcpus: number; memoryMib: number },
+): number {
+  const standard = computeSandboxShape(settings, "standard");
+  const factor = Math.max(1, shape.vcpus / standard.vcpus, shape.memoryMib / standard.memoryMib);
+  return Number.isFinite(factor) ? factor : 1;
+}
+
+/** sandboxShapeWarmRateFactor of the configured large shape (1 when the large
+ * size is not offered). */
+export function sandboxSizeWarmRateFactor(settings: ComputeShapeSettings): number {
+  const large = computeSandboxShape({ ...settings, sandboxResourceClass: "standard" }, "large");
+  return large.size === "large" ? sandboxShapeWarmRateFactor(settings, large) : 1;
 }
 
 /**
@@ -16241,6 +16542,8 @@ function validateSettings(settings: Settings, source: NodeJS.ProcessEnv = proces
       throw new Error(`OPENGENI_SANDBOX_BACKEND=compute: ${issues.join("; ")}`);
     }
   }
+  // An invalid large size is logged here and not offered; never a boot failure.
+  computeLargeSizeConfigured(settings);
   if (settings.sandboxBackend === "opensandbox") {
     if (!/@sha256:[0-9a-f]{64}$/i.test(settings.openSandboxImage ?? "")) {
       throw new Error(
@@ -16835,7 +17138,8 @@ function validateObjectStorageSettings(settings: ObjectStorageSettings): void {
       settings.objectStorageAzureConnectionString ||
       settings.objectStorageAzureAccountName ||
       settings.objectStorageAzureAccountKey ||
-      settings.objectStorageAzureEndpoint
+      settings.objectStorageAzureEndpoint ||
+      settings.objectStorageAzureAuth !== "shared_key"
     ) {
       throw new Error(
         "S3 object storage uses OPENGENI_OBJECT_STORAGE_* S3 settings, not OPENGENI_OBJECT_STORAGE_AZURE_* settings",
@@ -16873,15 +17177,7 @@ function validateObjectStorageSettings(settings: ObjectStorageSettings): void {
         "Azure Blob storage uses OPENGENI_OBJECT_STORAGE_AZURE_* settings, not OPENGENI_OBJECT_STORAGE_GCS_* settings",
       );
     }
-    const hasConnectionString = Boolean(settings.objectStorageAzureConnectionString);
-    const hasSharedKey =
-      Boolean(settings.objectStorageAzureAccountName) &&
-      Boolean(settings.objectStorageAzureAccountKey);
-    if (!hasConnectionString && !hasSharedKey) {
-      throw new Error(
-        "Azure Blob storage requires OPENGENI_OBJECT_STORAGE_AZURE_CONNECTION_STRING or OPENGENI_OBJECT_STORAGE_AZURE_ACCOUNT_NAME plus OPENGENI_OBJECT_STORAGE_AZURE_ACCOUNT_KEY",
-      );
-    }
+    validateAzureBlobSignIn(settings);
   } else {
     if (
       settings.objectStorageEndpoint ||
@@ -16898,7 +17194,8 @@ function validateObjectStorageSettings(settings: ObjectStorageSettings): void {
       settings.objectStorageAzureConnectionString ||
       settings.objectStorageAzureAccountName ||
       settings.objectStorageAzureAccountKey ||
-      settings.objectStorageAzureEndpoint
+      settings.objectStorageAzureEndpoint ||
+      settings.objectStorageAzureAuth !== "shared_key"
     ) {
       throw new Error(
         "GCS object storage uses OPENGENI_OBJECT_STORAGE_GCS_* settings, not OPENGENI_OBJECT_STORAGE_AZURE_* settings",
@@ -16907,6 +17204,43 @@ function validateObjectStorageSettings(settings: ObjectStorageSettings): void {
     if (settings.objectStorageGcsCredentialsJson) {
       parseGcsCredentialsJson(settings.objectStorageGcsCredentialsJson);
     }
+  }
+}
+
+/**
+ * The Azure Blob sign-in is chosen explicitly. A key never silently replaces
+ * an identity or the other way round: a deployment that turned Shared Key off
+ * must not start signing with a leftover key, and one that still relies on
+ * its key must not start depending on an identity it was never given.
+ */
+function validateAzureBlobSignIn(settings: ObjectStorageSettings): void {
+  const auth = settings.objectStorageAzureAuth;
+  if (auth === "shared_key") {
+    const hasConnectionString = Boolean(settings.objectStorageAzureConnectionString);
+    const hasSharedKey =
+      Boolean(settings.objectStorageAzureAccountName) &&
+      Boolean(settings.objectStorageAzureAccountKey);
+    if (!hasConnectionString && !hasSharedKey) {
+      throw new Error(
+        "Azure Blob storage requires OPENGENI_OBJECT_STORAGE_AZURE_CONNECTION_STRING or OPENGENI_OBJECT_STORAGE_AZURE_ACCOUNT_NAME plus OPENGENI_OBJECT_STORAGE_AZURE_ACCOUNT_KEY, or OPENGENI_OBJECT_STORAGE_AZURE_AUTH=deployment_identity or managed_identity with OPENGENI_OBJECT_STORAGE_AZURE_ACCOUNT_NAME to sign in without a key",
+      );
+    }
+    return;
+  }
+  if (settings.objectStorageAzureConnectionString || settings.objectStorageAzureAccountKey) {
+    throw new Error(
+      `OPENGENI_OBJECT_STORAGE_AZURE_AUTH=${auth} signs in without a key; remove OPENGENI_OBJECT_STORAGE_AZURE_CONNECTION_STRING and OPENGENI_OBJECT_STORAGE_AZURE_ACCOUNT_KEY`,
+    );
+  }
+  if (!settings.objectStorageAzureAccountName) {
+    throw new Error(
+      `OPENGENI_OBJECT_STORAGE_AZURE_AUTH=${auth} needs OPENGENI_OBJECT_STORAGE_AZURE_ACCOUNT_NAME, the storage account that signs user delegation SAS`,
+    );
+  }
+  if (auth === "deployment_identity" && !deploymentAzureEntraCredential(settings)) {
+    throw new Error(
+      "OPENGENI_OBJECT_STORAGE_AZURE_AUTH=deployment_identity needs AZURE_TENANT_ID and AZURE_CLIENT_ID with AZURE_FEDERATED_TOKEN_FILE or AZURE_CLIENT_SECRET",
+    );
   }
 }
 

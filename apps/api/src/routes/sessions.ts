@@ -1217,7 +1217,11 @@ export function registerSessionRoutes(app: Hono, deps: SessionRouteDeps): void {
     const raw = c.req.query();
     const parsed = parseRequestQuery(
       SessionMessageSearchRequest,
-      { ...raw, ...(raw.limit !== undefined ? { limit: Number(raw.limit) } : {}) },
+      {
+        ...raw,
+        ...(raw.limit !== undefined ? { limit: Number(raw.limit) } : {}),
+        ...(raw.recentSessions !== undefined ? { recentSessions: Number(raw.recentSessions) } : {}),
+      },
       { status: 400, message: "Invalid session message search request" },
     );
     try {

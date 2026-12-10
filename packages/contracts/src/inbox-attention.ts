@@ -68,9 +68,16 @@ export function inboxResponseAttention(
 }
 
 /**
- * The number an inbox badge shows: everything that waits on the person plus
- * unread updates. One definition for the web rail, the desktop Dock and the phone.
+ * The number an inbox badge shows: what waits on the person, read or not, so
+ * opening the Inbox never lowers it. Unread updates never add to it; they show
+ * as a dot (see `inboxHasUpdates`). One definition for the web rail, the
+ * desktop Dock, the phone's tab bar and its app icon.
  */
 export function inboxBadgeCount(attention: InboxAttention): number {
-  return attention.needsYou + attention.updates;
+  return attention.needsYou;
+}
+
+/** Whether the inbox shows its dot: there are unread updates (notes, replies, notices). */
+export function inboxHasUpdates(attention: InboxAttention): boolean {
+  return attention.updates > 0;
 }

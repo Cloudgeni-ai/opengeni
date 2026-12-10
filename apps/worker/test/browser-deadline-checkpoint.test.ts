@@ -6,6 +6,7 @@ import {
   getBrowserPrivateCheckpointAuthority,
   listRetainedBrowserDownloads,
   migrate,
+  reapStaleLeaseHoldersGlobal,
 } from "@opengeni/db";
 import { BROWSER_PROFILE_ARTIFACT_FORMAT } from "@opengeni/contracts";
 import {
@@ -273,4 +274,78 @@ test("a completed download is kept as a workspace file before the browser is sav
   const kept = await listRetainedBrowserDownloads(client.db, target);
   expect(kept).toHaveLength(1);
   expect(kept[0]).toMatchObject({ download: { id: download.id }, safeFilename: "report.pdf" });
+});
+
+async function browserAndHolders(
+  target: Awaited<ReturnType<typeof seedBrowserDeadlineCheckpoint>>,
+) {
+  const [browser] = await owned.admin<
+    { lifecycle: string; failure_code: string | null; controller_id: string | null }[]
+  >`select lifecycle, failure_code, controller_id from browser_sessions where id = ${target.browserSessionId}`;
+  const [holders] = await owned.admin<{ count: number }[]>`
+    select count(*)::int as count from sandbox_lease_holders where lease_id = ${target.leaseId}`;
+  return { browser, holders: holders!.count };
+}
+
+async function reapBeforeDeadline() {
+  // The deadline is still an hour away: only a terminal browser loses its holder.
+  await reapStaleLeaseHoldersGlobal(client.db, {
+    viewerHolderTtlMs: 60_000,
+    interactionHolderTtlMs: 60_000,
+    idleGraceMs: 60_000,
+  });
+}
+
+test("a controller that no longer has the browser ends it as lost and frees the box before the deadline", async () => {
+  const target = await seedBrowserDeadlineCheckpoint(owned);
+  let captures = 0;
+  let cleanups = 0;
+  const worker = activities({
+    captureState: async () => {
+      captures++;
+      // What a controller that restarted or dropped the browser answers.
+      throw new BrowserControlRequestError(404, {
+        code: "resource_not_found",
+        message: "browser session is not active",
+        retryable: false,
+      });
+    },
+    endSession: async () => {
+      cleanups++;
+    },
+  });
+  expect(await worker.checkpointBrowserBeforeDeadline(target)).toEqual({ status: "lost" });
+  expect(captures).toBe(1);
+  expect(cleanups).toBe(0);
+  expect((await browserAndHolders(target)).browser).toEqual({
+    lifecycle: "lost",
+    failure_code: "controller_resource_missing",
+    controller_id: null,
+  });
+  // Before, the browser went back to active and its holder pinned the box
+  // (blocking the mandatory deadline save) until the provider deadline passed.
+  await reapBeforeDeadline();
+  expect((await browserAndHolders(target)).holders).toBe(0);
+  // An activity retry neither captures again nor revives the browser.
+  expect(await worker.checkpointBrowserBeforeDeadline(target)).toEqual({ status: "skipped" });
+  expect(captures).toBe(1);
+});
+
+test("a definite controller failure that is not a missing browser keeps the browser and its holder", async () => {
+  const target = await seedBrowserDeadlineCheckpoint(owned);
+  const worker = activities({
+    captureState: async () => {
+      throw new BrowserControlRequestError(404, {
+        code: "resource_not_found",
+        message: "browser tab not found",
+        retryable: false,
+      });
+    },
+    endSession: async () => undefined,
+  });
+  await expect(worker.checkpointBrowserBeforeDeadline(target)).rejects.toThrow("tab not found");
+  await reapBeforeDeadline();
+  const state = await browserAndHolders(target);
+  expect(state.browser?.lifecycle).toBe("active");
+  expect(state.holders).toBe(1);
 });

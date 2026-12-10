@@ -29,3 +29,12 @@ export function activeTurnAfterEvents(
   }
   return activeTurnId;
 }
+
+/** The sequence of the newest event that ended a turn, or null when none has. */
+export function latestTurnEndSequence(events: readonly TurnEventLike[]): number | null {
+  for (let index = events.length - 1; index >= 0; index -= 1) {
+    const event = events[index]!;
+    if (TURN_ENDED_TYPES.has(event.type)) return event.sequence;
+  }
+  return null;
+}

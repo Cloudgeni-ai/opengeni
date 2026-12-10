@@ -61,6 +61,7 @@ const ASSERTION_STUB_SETTINGS = {
   modalAppName: "opengeni-sandbox",
   modalTimeoutSeconds: 900,
   sandboxResourceClass: "standard",
+  sandboxSize: "standard",
   modalSandboxCpuLimit: 16,
   modalSandboxMemoryLimitMiB: 32_768,
   modalUnpaidSandboxCpuLimit: 2,

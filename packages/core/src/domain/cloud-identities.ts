@@ -28,7 +28,7 @@ import {
 } from "@opengeni/runtime";
 
 /** The Azure Resource Manager scope a workspace identity is checked against. */
-export { AZURE_MANAGEMENT_SCOPE } from "@opengeni/runtime";
+export { AZURE_MANAGEMENT_SCOPE, azureSubscriptionReadable } from "@opengeni/runtime";
 
 /* ----------------------------------------------------------------------------
    Workspace cloud identities: one primitive, three thin adapters.
@@ -281,8 +281,16 @@ export function awsRoleFailureMessage(
   error: unknown,
   /** The Opengeni issuer and subject a `web_identity` role trusts. */
   identity: { issuer?: string; subject?: string } = {},
+  /**
+   * For a page that already shows the role, issuer, audience and subject:
+   * the cloud's reason and the fix, without repeating them.
+   */
+  options: { valuesShown?: boolean } = {},
 ): string {
-  const prefix = `Opengeni could not assume the workspace's AWS role ${row.roleArn}`;
+  const shown = options.valuesShown === true;
+  const prefix = shown
+    ? "Couldn't assume the role"
+    : `Opengeni could not assume the workspace's AWS role ${row.roleArn}`;
   const webIdentity = row.federation === "web_identity";
   if (error instanceof Error && error.name === "TimeoutError") {
     return webIdentity
@@ -312,12 +320,16 @@ export function awsRoleFailureMessage(
   const detail = said
     ? ` AWS says: ${redactOtherAccountIds(said, row.roleArn)}${/[.!?]$/u.test(said) ? "" : "."}`
     : "";
-  const trust = `${identity.issuer ? `the OIDC provider ${identity.issuer}` : "Opengeni's OIDC provider"} with the conditions aud = "${AWS_WEB_IDENTITY_AUDIENCE}" and sub = "${identity.subject ?? "workspace:<workspace id>"}"`;
+  const trust = shown
+    ? "the issuer, audience and subject above"
+    : `${identity.issuer ? `the OIDC provider ${identity.issuer}` : "Opengeni's OIDC provider"} with the conditions aud = "${AWS_WEB_IDENTITY_AUDIENCE}" and sub = "${identity.subject ?? "workspace:<workspace id>"}"`;
   const hint = webIdentity
     ? code === "AccessDenied"
       ? ` Check that the role's trust policy allows sts:AssumeRoleWithWebIdentity for ${trust}.`
       : code === "InvalidIdentityToken" || code === "IDPRejectedClaim"
-        ? ` Check that the account has an IAM OIDC identity provider for ${identity.issuer ?? "Opengeni's issuer URL"} with the audience "${AWS_WEB_IDENTITY_AUDIENCE}".`
+        ? shown
+          ? " Check that the account has an IAM OIDC identity provider with the issuer and audience above."
+          : ` Check that the account has an IAM OIDC identity provider for ${identity.issuer ?? "Opengeni's issuer URL"} with the audience "${AWS_WEB_IDENTITY_AUDIENCE}".`
         : code === "IDPCommunicationError"
           ? " AWS could not fetch Opengeni's public signing keys; check that Opengeni's public URL is reachable from the internet."
           : code === "ValidationError"
@@ -377,12 +389,27 @@ export function cloudIdentityFailureMessage(
     azure?: AzureCloudIdentitySettings;
     gcp?: GcpCloudIdentitySettings;
   },
+  /**
+   * For a page that already shows the identity, issuer, subject and audience:
+   * the cloud's reason and the fix, without repeating them.
+   */
+  options: { valuesShown?: boolean } = {},
 ): string {
-  const prefix =
-    cloud === "azure"
-      ? `Opengeni could not sign in to the workspace's Azure identity (client ${context.azure?.clientId ?? "unknown"} in tenant ${context.azure?.tenantId ?? "unknown"})`
+  const shown = options.valuesShown === true;
+  const subscription =
+    error instanceof CloudIdentityExchangeError && error.details.step === "subscription";
+  const prefix = shown
+    ? cloud === "azure"
+      ? subscription
+        ? "Azure accepted the token, but the identity can't use the subscription"
+        : "Couldn't sign in to Azure"
+      : "Couldn't use the Google Cloud identity"
+    : cloud === "azure"
+      ? subscription
+        ? `Opengeni signed in to the workspace's Azure identity (client ${context.azure?.clientId ?? "unknown"} in tenant ${context.azure?.tenantId ?? "unknown"}), but it cannot use subscription ${context.azure?.subscriptionId ?? "unknown"}`
+        : `Opengeni could not sign in to the workspace's Azure identity (client ${context.azure?.clientId ?? "unknown"} in tenant ${context.azure?.tenantId ?? "unknown"})`
       : `Opengeni could not use the workspace's GCP identity (${context.gcp?.serviceAccountEmail ?? context.gcp?.workloadIdentityProvider ?? "unknown"})`;
-  const issuer = context.issuer ?? "Opengeni's issuer URL";
+  const issuer = shown ? "the issuer above" : (context.issuer ?? "Opengeni's issuer URL");
   if (error instanceof WorkspaceIdentityUnavailableError) {
     return `${prefix}: Opengeni could not sign the workspace's identity token (${error.message}).`;
   }
@@ -401,12 +428,15 @@ export function cloudIdentityFailureMessage(
     : "";
   let hint = "";
   if (cloud === "azure") {
-    const trust = `a federated credential with issuer ${issuer}, subject "${context.subject}" and audience "${AZURE_FEDERATION_AUDIENCE}"`;
-    hint =
-      code === "AADSTS700213" ||
-      code === "AADSTS70021" ||
-      code === "AADSTS700211" ||
-      code === "AADSTS700212"
+    const trust = shown
+      ? "a federated credential with the issuer, subject and audience above"
+      : `a federated credential with issuer ${issuer}, subject "${context.subject}" and audience "${AZURE_FEDERATION_AUDIENCE}"`;
+    hint = subscription
+      ? " Check the subscription ID, and give the identity a role on that subscription (Reader or more)."
+      : code === "AADSTS700213" ||
+          code === "AADSTS70021" ||
+          code === "AADSTS700211" ||
+          code === "AADSTS700212"
         ? ` Add ${trust} to the app registration or managed identity.`
         : code === "AADSTS700016" || code === "AADSTS7000215" || code === "unauthorized_client"
           ? " Check the client ID: it must be the app registration's application (client) ID, or the managed identity's client ID, in this tenant."
@@ -416,14 +446,18 @@ export function cloudIdentityFailureMessage(
               ? ` Entra ID could not fetch Opengeni's signing keys from ${issuer}; Opengeni's public URL must be reachable from the internet.`
               : "";
   } else {
-    const principal = `principal://iam.googleapis.com/${(context.gcp?.workloadIdentityProvider ?? "").replace(/\/providers\/[^/]+$/u, "")}/subject/${context.subject}`;
+    const principal = shown
+      ? "the principal above"
+      : `principal://iam.googleapis.com/${(context.gcp?.workloadIdentityProvider ?? "").replace(/\/providers\/[^/]+$/u, "")}/subject/${context.subject}`;
     hint =
       error.details.step === "impersonation"
         ? ` Grant ${principal} the Workload Identity User role (roles/iam.workloadIdentityUser) on the service account.`
         : code === "invalid_target" || code === "unauthorized_client"
           ? " Check the workload identity provider name, and that the pool and provider are enabled."
           : code === "invalid_grant"
-            ? ` Check that the provider's issuer is ${issuer} (or that its uploaded keys are current), its allowed audience is the provider's default, and its attribute mapping is google.subject=assertion.sub.`
+            ? shown
+              ? " Check that the provider uses the issuer and attribute mapping above (or that its uploaded keys are current), and that its allowed audience is the provider's default."
+              : ` Check that the provider's issuer is ${issuer} (or that its uploaded keys are current), its allowed audience is the provider's default, and its attribute mapping is google.subject=assertion.sub.`
             : code === "PERMISSION_DENIED"
               ? ` Grant ${principal} access to the resources it needs.`
               : "";

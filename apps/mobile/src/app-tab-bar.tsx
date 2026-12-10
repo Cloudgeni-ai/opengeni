@@ -3,6 +3,7 @@ import {
   fontStyle,
   Icon,
   nativeInboxAttentionCount,
+  nativeInboxHasUpdates,
   useNativeKeyboardFrame,
   useNativeTimelineTheme,
 } from "@opengeni/react-native/timeline";
@@ -92,7 +93,8 @@ export function useTabBarSteppedAside(): boolean {
  * The bar: a solid rounded pill just above the home indicator, as in Claude,
  * on plain page background (the content ends above it, nothing shows behind
  * it), with the place in use filled. Meetings shows a red dot while a
- * recording runs; Inbox counts what waits on the person.
+ * recording runs; Inbox counts what waits on the person, or shows a dot for
+ * unread updates.
  *
  * While the keyboard is up the bar steps aside, so a composer can sit right on
  * the keyboard. On iOS it keeps its room (the keyboard covers it, so nothing
@@ -133,10 +135,13 @@ export function AppTabBar({ current }: { current: AppTab }) {
     }, [refreshInbox]),
   );
   const badge = tabBadge(nativeInboxAttentionCount(inbox.data));
+  const updates = badge === null && nativeInboxHasUpdates(inbox.data);
   const tabs = visibleAppTabs(useSidebarHiddenEntries(), {
     current,
     recording,
-    inboxWaiting: badge !== null,
+    // A hidden Inbox comes back for its number or its dot: it is the phone's
+    // only way to show either.
+    inboxWaiting: badge !== null || updates,
   });
   const android = Platform.OS === "android";
   if (!tabBarInLayout({ android, keyboardShown })) return null;
@@ -173,11 +178,14 @@ export function AppTabBar({ current }: { current: AppTab }) {
           const selected = entry.tab === current;
           const live = entry.tab === "meetings" && recording;
           const count = entry.tab === "inbox" ? badge : null;
+          const dot = entry.tab === "inbox" && updates;
           const label = live
             ? `${entry.label}, recording now`
             : count
               ? `${entry.label}, ${count} waiting`
-              : entry.label;
+              : dot
+                ? `${entry.label}, new changes`
+                : entry.label;
           return (
             <Pressable
               key={entry.tab}
@@ -205,7 +213,7 @@ export function AppTabBar({ current }: { current: AppTab }) {
             >
               <View>
                 <Icon name={entry.icon} size={22} color={selected ? c.fg : c["fg-muted"]} />
-                {live ? (
+                {live || dot ? (
                   <View
                     style={{
                       position: "absolute",
@@ -214,7 +222,7 @@ export function AppTabBar({ current }: { current: AppTab }) {
                       width: 8,
                       height: 8,
                       borderRadius: 4,
-                      backgroundColor: c.danger,
+                      backgroundColor: live ? c.danger : c["status-waiting"],
                     }}
                   />
                 ) : null}

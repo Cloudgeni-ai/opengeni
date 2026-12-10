@@ -21,9 +21,13 @@ code disagree, this file wins; bring the code in line when you touch it.
 
 1. **Flat lists, one detail page.** A resource is a row. Clicking the row opens its own page where
    everything about it lives. At most one level of disclosure, never a card inside a card.
-2. **Pages, not panels.** Nothing slides in from the side. Opening, creating and editing all happen
-   on full pages in the content area with a "← Back to list" link, like Claude's and Codex's
-   settings. Small centered modals are only for short confirmations and one-field prompts
+2. **Pages by default, panes when the person arranges them.** Nothing slides in on its own.
+   Opening, creating and editing happen on full pages in the content area with a "← Back to list"
+   link, like Claude's and Codex's settings. Panes appear only when the person asks for them: a
+   chat opened to the side (⌥-click or dragged onto the right half), a chat beside an app, or one
+   tool in the session panel picked from its quiet list. Panes stay calm: a plain title, ⋯ and ×,
+   no status and no highlighted tab strip, and the arrangement is remembered. Phones and embeds
+   keep one pane. Small centered modals are only for short confirmations and one-field prompts
    (section 8).
 3. **One row anatomy everywhere.** Leading tile, title (with an optional small chip), one line of
    quiet meta ("by Maja Berg · Read-only IAM credentials…", truncated), a right-aligned date and a
@@ -722,11 +726,11 @@ way.
   `src/lib/simplified-interface-landing.ts` removes the parameter. Someone arriving with the flag
   and no appearance of their own starts in the light look. The account menu always shows a
   "Simplified interface" switch, so anyone can turn it on or off in this browser.
-  Onboarding's first question sets it too: **Not an engineer** turns it on,
-  **Software engineer** turns it off only if it was on, then ends on Get started's
+  Onboarding's first question sets it too: **For everything else** turns it on,
+  **For engineering** turns it off only if it was on, then ends on Get started's
   guided setups (`docs/agents.md`). Like the landing URL it sets this browser only; another
-  device starts in the full console until the switch is used there. Adding agents to your own
-  product is a small link under the two cards, not a third card, left out for people who
+  device starts in the full console until the switch is used there. **Opengeni inside your
+  product** is a small link under the two cards, not a third card, left out for people who
   arrived in the simplified interface.
 - **Reading it.** `useSimplifiedInterface()` from `@opengeni/react/app/lib/simplified-interface`
   gives `simplified` and `productName`. `<html data-og-simplified-interface>` is the hook for

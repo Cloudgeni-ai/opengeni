@@ -85,6 +85,55 @@ describe("first-party MCP receipt builder", () => {
   });
 
   test("maps session control persistence outcomes without caller-shape drift", () => {
+    // A large sandbox shows in the receipt; a large request that was not
+    // applied says why, and the session is still created.
+    const large = { ...sessionCreateResult.session, sandboxSize: "large" as const };
+    const largeReceipt = sessionCreateMutationReceipt(
+      { ...sessionCreateResult, session: large },
+      true,
+      null,
+      { offered: true },
+    );
+    expect(largeReceipt.facts?.["sandboxSize"]).toBe("large");
+    expect(largeReceipt.warnings).toEqual([]);
+    expect(
+      sessionCreateMutationReceipt(sessionCreateResult, true, null, { offered: false }),
+    ).toMatchObject({
+      outcome: "created",
+      warnings: ["A large sandbox is not available here; the child has the standard size."],
+    });
+    const joined = sessionCreateMutationReceipt(
+      {
+        ...sessionCreateResult,
+        session: {
+          ...sessionCreateResult.session,
+          sandboxGroupId: "00000000-0000-4000-8000-000000000009",
+        },
+      },
+      true,
+      null,
+      { offered: true },
+    );
+    expect(joined.warnings?.[0]).toContain("shares a standard-size box");
+    // A Free or unpaid organization is told it is its plan, whether or not
+    // the child shares a box.
+    const sharedGroup = "00000000-0000-4000-8000-000000000009";
+    for (const sandboxGroupId of [sessionCreateResult.session.sandboxGroupId, sharedGroup]) {
+      const plan = sessionCreateMutationReceipt(
+        { ...sessionCreateResult, session: { ...sessionCreateResult.session, sandboxGroupId } },
+        true,
+        null,
+        { offered: true, planAllows: false },
+      );
+      expect(plan.warnings).toEqual([
+        "A large sandbox is not available on this organization's plan; the child has the standard size.",
+      ]);
+    }
+    expect(sessionCreateMutationReceipt(sessionCreateResult, true).facts).not.toHaveProperty(
+      "sandboxSize",
+    );
+    expect(sessionCreateMutationReceipt(sessionCreateResult, true).warnings).toEqual([]);
+
     // The new chat's canonical link is a receipt fact, only when known.
     const link = `https://app.example.test/workspaces/w/sessions/${sessionCreateResult.session.id}`;
     expect(sessionCreateMutationReceipt(sessionCreateResult, true, link).facts?.["chatUrl"]).toBe(

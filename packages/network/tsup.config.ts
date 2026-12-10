@@ -7,6 +7,7 @@ export default defineConfig({
     "src/responses-replay.ts",
     "src/stream-progress.ts",
     "src/azure-entra.ts",
+    "src/google-service-account.ts",
   ],
   format: ["esm"],
   target: "es2022",
