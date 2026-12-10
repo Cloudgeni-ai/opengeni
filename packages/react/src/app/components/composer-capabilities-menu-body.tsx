@@ -12,6 +12,7 @@ import { ConnectorAction } from "../../ui/composer-menu-action";
 import { ComposerMenuHeader, ComposerMenuSwitchIndicator } from "../../ui/composer-menu";
 import { MENU_SEPARATOR_CLASS } from "../../ui/menu-styles";
 import {
+  capabilityAction,
   capabilityDescription,
   effectiveCapabilityOn,
   withCapability,
@@ -30,26 +31,6 @@ export type ComposerAgentCapabilities = {
   onCustomizedChange: (customized: boolean) => void;
   onChange: (draft: AgentCapabilityDraft) => void;
   disabled?: boolean | undefined;
-};
-
-/** What each capability lets the agent do, as a short verb phrase for the composer. */
-export const COMPOSER_CAPABILITY_LABELS: Record<AgentCapabilityId, string> = {
-  webSearch: "Search the web",
-  browser: "Use a browser and computer",
-  artifacts: "Make files, documents and apps",
-  media: "Make images and video",
-  workspaceConnectors: "Use connected apps",
-  knowledge: "Use workspace knowledge",
-  humanInput: "Ask you questions",
-  notifications: "Notify you",
-  goals: "Keep working toward a goal",
-  subagents: "Start helper agents",
-  skills: "Use Skills",
-  schedules: "Set up automations",
-  secrets: "Use saved passwords and keys",
-  workspaceFiles: "Read workspace files",
-  workspaceAdmin: "Manage the workspace",
-  privacyFacts: "Answer privacy questions",
 };
 
 /** Shown first: what people most often switch for one chat. */
@@ -96,7 +77,7 @@ export function ComposerCapabilitiesMenuBody(props: {
   const row = (id: AgentCapabilityId) => {
     const available = availability.isAvailable(id);
     const on = effectiveCapabilityOn(draft.values, id, availability);
-    const label = COMPOSER_CAPABILITY_LABELS[id];
+    const label = capabilityAction(id);
     const main = available ? (
       <ConnectorAction
         presentation={props.presentation}

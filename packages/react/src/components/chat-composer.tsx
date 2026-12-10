@@ -116,10 +116,10 @@ export type ChatComposerProps = {
   /** Partial overrides for all composer-owned visible and accessible copy. */
   messages?: Partial<ChatComposerMessages> | undefined;
   /**
-   * Run control: `pause` (default) shows the workstream Pause control while
-   * the agent works (or `running`) and the paused strip; `stop` shows Stop
-   * only while `running`, and the next message continues a stopped
-   * conversation; `none` shows neither.
+   * Run control: `stop` (default) turns Send into Stop while the agent works
+   * and the box is empty, and Escape stops; the next message continues a
+   * stopped conversation. `pause` shows the workstream Pause control and the
+   * paused strip instead; `none` shows neither.
    */
   runControl?: ComposerRunControl | undefined;
   /**

@@ -382,6 +382,7 @@ function SessionsIndexRouteContent({
   const launchAgentId = composerLaunchAgentId(launch);
   const workspaceAgents = useAgents(workspaceId);
   const [creditTopupOpen, setCreditTopupOpen] = useState(false);
+  const [recentChatsShown, setRecentChatsShown] = useState(false);
   const [draft, setDraft] = useState<SessionDraft>(() =>
     emptySessionDraft(defaultFirstPartyMcpTools, defaultSandboxBackend),
   );
@@ -2085,62 +2086,72 @@ function SessionsIndexRouteContent({
   const newChatForm = (
     <NewChatLayout
       heading={
-        <>
-          <h1 className="text-balance text-2xl font-semibold tracking-tight sm:text-3xl">
-            {wording.heading}
-          </h1>
-          {canTopUpCredits && workspace?.accountId ? (
-            <>
-              {noUsableCredit ? null : (
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  className="mt-2"
-                  onClick={openCreditTopup}
-                >
-                  <CreditCardIcon className="size-4" />
-                  Add credits
-                </Button>
-              )}
-              <Suspense fallback={null}>
-                <CreditTopupPrompt
-                  purpose="topup"
-                  refusalCode={
-                    refusedCreate?.code === "byok_paid_credit_required"
-                      ? "byok_paid_credit_required"
-                      : null
-                  }
-                  open={creditTopupOpen}
-                  workspaceId={workspaceId}
-                  accountId={workspace.accountId}
-                  canBuyCredits
-                  onOpenChange={setCreditTopupOpen}
-                  beforeLeave={newSessionDraft.flush}
-                />
-              </Suspense>
-            </>
-          ) : null}
-          {/* Opengeni's own suggestions are off Home: about 0.1% of chats started
-              from one. A product that embeds Opengeni and supplies its own keeps them. */}
-          {starters && hostStarters && hostStarters.length > 0 ? (
-            <NewSessionStarters
-              workspaceId={workspaceId}
-              set={starterSet}
-              hostStarters={hostStarters}
-              fileUploads={context.clientConfig.fileUploads.enabled === true}
-              disabled={busy || newSessionDraft.loading}
-              onSelect={(prompt) => {
-                setMessage(prompt);
-                composerRegionRef.current
-                  ?.querySelector("textarea")
-                  ?.focus({ preventScroll: true });
-              }}
-            />
-          ) : null}
-        </>
+        <h1 className="text-balance text-2xl font-semibold tracking-tight sm:text-3xl">
+          {wording.heading}
+        </h1>
       }
-      chats={chatList ? <RecentSessions workspaceId={workspaceId} /> : null}
+      extras={
+        (canTopUpCredits && workspace?.accountId) ||
+        (starters && hostStarters && hostStarters.length > 0) ? (
+          <>
+            {canTopUpCredits && workspace?.accountId ? (
+              <>
+                {noUsableCredit ? null : (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    className="mt-2"
+                    onClick={openCreditTopup}
+                  >
+                    <CreditCardIcon className="size-4" />
+                    Add credits
+                  </Button>
+                )}
+                <Suspense fallback={null}>
+                  <CreditTopupPrompt
+                    purpose="topup"
+                    refusalCode={
+                      refusedCreate?.code === "byok_paid_credit_required"
+                        ? "byok_paid_credit_required"
+                        : null
+                    }
+                    open={creditTopupOpen}
+                    workspaceId={workspaceId}
+                    accountId={workspace.accountId}
+                    canBuyCredits
+                    onOpenChange={setCreditTopupOpen}
+                    beforeLeave={newSessionDraft.flush}
+                  />
+                </Suspense>
+              </>
+            ) : null}
+            {/* Opengeni's own suggestions are off Home: about 0.1% of chats started
+              from one. A product that embeds Opengeni and supplies its own keeps them. */}
+            {starters && hostStarters && hostStarters.length > 0 ? (
+              <NewSessionStarters
+                workspaceId={workspaceId}
+                set={starterSet}
+                hostStarters={hostStarters}
+                fileUploads={context.clientConfig.fileUploads.enabled === true}
+                disabled={busy || newSessionDraft.loading}
+                onSelect={(prompt) => {
+                  setMessage(prompt);
+                  composerRegionRef.current
+                    ?.querySelector("textarea")
+                    ?.focus({ preventScroll: true });
+                }}
+              />
+            ) : null}
+          </>
+        ) : null
+      }
+      chats={
+        chatList ? (
+          <RecentSessions workspaceId={workspaceId} onShownChange={setRecentChatsShown} />
+        ) : null
+      }
+      chatsShown={recentChatsShown}
       notices={
         <>
           {launchSkillCapabilityId ? (
@@ -2632,7 +2643,14 @@ function reportDraftSaveFailure(draft: {
 // (status, title, provider mark + catalog model label, relative time). Reuses
 // the rail's session list + the workspace model catalog so labels/marks match
 // the model picker — never raw wire ids as the primary display.
-function RecentSessions({ workspaceId }: { workspaceId: string }) {
+function RecentSessions({
+  workspaceId,
+  onShownChange,
+}: {
+  workspaceId: string;
+  /** Whether the list shows any chat (on a phone it then replaces the heading). */
+  onShownChange?: ((shown: boolean) => void) | undefined;
+}) {
   const { workspaceSessionListEvent } = useOpenGeni();
   const subjectId = useAppContext().accessContext.subjectId;
   const hintsAvailable =
@@ -2664,15 +2682,20 @@ function RecentSessions({ workspaceId }: { workspaceId: string }) {
     () => recentSessionsWithOpened(t, sessions, pinned, opened, 6),
     [opened, pinned, sessions],
   );
+  const shown = recent.length > 0;
+  useLayoutEffect(() => {
+    onShownChange?.(shown);
+  }, [onShownChange, shown]);
+  useLayoutEffect(() => () => onShownChange?.(false), [onShownChange]);
 
   if (recent.length === 0) {
     return null;
   }
 
   return (
-    <section>
+    <section data-recent-chats="">
       <h2 className="mb-1.5 px-0.5 text-2xs font-semibold uppercase tracking-wider text-fg">
-        Recent sessions
+        Recent chats
       </h2>
       {/* flex-col, not grid: a grid auto track grows to a nowrap row's full
           min-content width, defeating truncate and overflowing the page. */}

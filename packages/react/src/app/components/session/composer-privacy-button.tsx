@@ -12,7 +12,7 @@ import { VisibilityMenuBody, visibilitySummary } from "./new-session-settings-me
  * Who can see the chat, as the chosen setting's icon in the quiet row above
  * the composer, beside the project: a lock for Only me, people for Workspace.
  * The name is its tooltip and accessible label; the chooser lists the two
- * choices. Home and an open chat use the same button.
+ * choices. Home uses it before a chat starts; an open chat keeps its header chip.
  */
 export function ComposerPrivacyButton(props: {
   value: "private" | "workspace";
@@ -20,8 +20,6 @@ export function ComposerPrivacyButton(props: {
   /** Why the chat can't be shared; null when it can. */
   workspaceUnavailable?: string | null | undefined;
   menuSide?: "top" | "bottom" | undefined;
-  /** Read-only (an open chat the person can't change): the icon still says who can see it. */
-  readOnly?: boolean | undefined;
   /** Open on mount (previews). */
   defaultOpen?: boolean | undefined;
   onChange: (value: "private" | "workspace") => void;

@@ -12920,6 +12920,11 @@
       padding-top: calc(var(--spacing) * 6);
     }
   }
+:where(.og-root).\[\&\:is\(\.og-realtime-control\~\*\)\]\:hidden,:where(.og-root) .\[\&\:is\(\.og-realtime-control\~\*\)\]\:hidden {
+    &:is(.og-realtime-control~*) {
+      display: none;
+    }
+  }
 :where(.og-root).\[\&\:is\(a\)\]\:hover\:bg-accent,:where(.og-root) .\[\&\:is\(a\)\]\:hover\:bg-accent {
     &:is(a) {
       &:hover {

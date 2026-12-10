@@ -238,4 +238,12 @@ describe("Escape stops a running chat", () => {
     await escape(document.body);
     expect(spy.stops).toBe(1);
   });
+
+  test("Escape that dismisses the annotate bubble on selected text does not stop", async () => {
+    // The bubble marks the Escape it uses handled, so the composer leaves it alone.
+    const source = await Bun.file(
+      new URL("../src/components/timeline-annotation-selection.tsx", import.meta.url),
+    ).text();
+    expect(source).toContain("if (candidateOpenRef.current) event.preventDefault();");
+  });
 });

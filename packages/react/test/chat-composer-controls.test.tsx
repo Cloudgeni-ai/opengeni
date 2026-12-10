@@ -731,6 +731,7 @@ describe("ChatComposer delivery and lifecycle controls", () => {
     expect(pause()).toBeNull();
     expect(stop()?.getAttribute("data-analytics-action")).toBe("stop");
     expect(stop()?.getAttribute("title")).toBe("Stop (Esc)");
+    expect(stop()?.getAttribute("aria-keyshortcuts")).toBe("Escape");
     // One button: Stop takes Send's place, never a second button beside it.
     expect(mounted.container.querySelectorAll(".og-composer-actions button")).toHaveLength(1);
     expect(mounted.container.querySelector('button[data-analytics-action="send"]')).toBeNull();
@@ -1220,5 +1221,38 @@ describe("ChatComposer while the agent is idle", () => {
     expect(pauseButton()).not.toBeNull();
     expect(mounted.container.querySelector("[data-og-composer-pause-slot]")).toBeNull();
     expect(sendButton()?.getAttribute("title")).toBe("Send message (Enter)");
+  });
+});
+
+describe("the main button on an empty composer", () => {
+  test("Send keeps its place until a voice control is on screen, then steps aside for it", async () => {
+    const spy = { sends: [] as string[], pauses: 0, resumes: 0 };
+    const idle = { ...emptyComposer(spy), working: false };
+    const send = () =>
+      mounted!.container.querySelector<HTMLButtonElement>('button[data-analytics-action="send"]');
+    // Voice not shown yet (its models load, or none exists here): a disabled Send holds the place.
+    mounted = await renderComponent(<ChatComposer composer={idle} idleAction={null} />);
+    expect(send()).not.toBeNull();
+    expect(send()!.disabled).toBe(true);
+    expect(send()!.className).toContain("[&:is(.og-realtime-control~*)]:hidden");
+    // Voice on screen in the same composer: it is the main button, and Send's CSS hides it.
+    await mounted.rerender(
+      <ChatComposer
+        composer={idle}
+        idleAction={<div className="og-realtime-control" data-testid="voice" />}
+      />,
+    );
+    expect(mounted.container.querySelector('[data-testid="voice"]')).not.toBeNull();
+    // The CSS rule matches: voice is a preceding sibling of Send.
+    expect(
+      mounted.container.querySelector(
+        '.og-realtime-control ~ button[data-analytics-action="send"]',
+      ),
+    ).not.toBeNull();
+    // Typing: Send is the main button with no hide rule.
+    await mounted.rerender(
+      <ChatComposer composer={{ ...composer(spy), working: false }} idleAction={null} />,
+    );
+    expect(send()!.className).not.toContain("og-realtime-control");
   });
 });

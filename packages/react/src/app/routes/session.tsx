@@ -5350,6 +5350,12 @@ function SessionChatPane(props: {
                 controlsLeading={
                   <>
                     <ComposerMobilePlus
+                      onManageConnectors={() =>
+                        void chatPaneNavigate({
+                          to: "/workspaces/$workspaceId/plugins",
+                          params: { workspaceId: props.session.workspaceId },
+                        })
+                      }
                       connectorActions={{
                         accountControls: {
                           groups: connectionAccounts.availableAccountGroups,

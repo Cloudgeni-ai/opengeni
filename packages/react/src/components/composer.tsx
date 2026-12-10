@@ -1799,8 +1799,9 @@ export type ComposerSendButtonProps = Omit<
 > & {
   /**
    * Shown in Send's place while there is nothing to send and nothing runs (for
-   * example voice). `null`: Send just hides then, for a host whose voice
-   * control already sits beside it.
+   * example voice). `null`: for a host whose voice control already sits beside
+   * Send. Either way Send steps aside only while a voice control is on screen
+   * in this composer, so the row never loses its main button.
    */
   idleAction?: ReactNode | undefined;
 };
@@ -1909,10 +1910,17 @@ export const SendButton = forwardRef<HTMLButtonElement, ComposerSendButtonProps>
             {...props}
             ref={mergeRefs(controller.pauseButtonRef, ref)}
             type="button"
-            onClick={() => void controller.stop()}
+            onClick={(event) => {
+              // A keyboard press (detail 0) would leave focus on a button that
+              // disables and then turns back into Send; keep it in the box.
+              const fromKeyboard = event.detail === 0;
+              void controller.stop();
+              if (fromKeyboard) controller.focusInput();
+            }}
             disabled={busy}
             data-og-tip={tip}
             aria-label={label}
+            aria-keyshortcuts="Escape"
             className={cn(
               "inline-flex size-8 items-center justify-center rounded-full pointer-coarse:size-11",
               "border border-og-primary-border bg-og-primary text-og-primary-fg",
@@ -1933,17 +1941,16 @@ export const SendButton = forwardRef<HTMLButtonElement, ComposerSendButtonProps>
     }
     // With nothing to send and nothing running, the host's idle action (voice)
     // takes Send's place: one round primary button, as in a pill composer.
-    if (
+    // Until voice actually shows (its models load, or none exists here) a
+    // disabled Send keeps the place, so the row never loses its main button.
+    const idleSlot =
       idleAction !== undefined &&
       controller.submitBlocker === "empty" &&
       !controller.working &&
-      !controller.running
-    ) {
-      return <>{idleAction}</>;
-    }
+      !controller.running;
     // The same single-button mode while it runs: Stop is the one
     // primary button until there is something to send.
-    if (idleAction !== undefined && controller.submitBlocker === "empty") return null;
+    if (!idleSlot && idleAction !== undefined && controller.submitBlocker === "empty") return null;
     const tip =
       title ??
       (controller.submitBlocker === "annotations"
@@ -1956,45 +1963,50 @@ export const SendButton = forwardRef<HTMLButtonElement, ComposerSendButtonProps>
               ? (controller.messages.steerSendTitle ?? controller.messages.sendTitle)
               : controller.messages.sendTitle);
     return (
-      <ComposerTip tip={tip}>
-        <button
-          data-analytics-action="send"
-          {...props}
-          ref={ref}
-          type="button"
-          onClick={(event) => {
-            // Send is disabled once the draft is sent; keep keyboard and
-            // screen-reader focus in the message box.
-            const hadFocus = event.currentTarget === document.activeElement;
-            void controller.submit("queue").then((sent) => {
-              if (sent && hadFocus) controller.focusInput();
-            });
-          }}
-          disabled={!controller.canSubmit}
-          data-og-tip={tip}
-          aria-label={
-            ariaLabel ??
-            (controller.paused
-              ? controller.messages.sendAndResumeAriaLabel
-              : controller.messages.sendMessageAriaLabel)
-          }
-          className={cn(
-            "inline-flex size-8 items-center justify-center rounded-full pointer-coarse:size-11",
-            "border border-og-primary-border bg-og-primary text-og-primary-fg",
-            "transition-[background-color,transform,opacity] duration-150 ease-og-spring",
-            "hover:bg-og-primary-hover active:scale-95",
-            "disabled:cursor-not-allowed disabled:opacity-50",
-            className,
-          )}
-        >
-          {children ??
-            (controller.sending && controller.submittingMode !== "steer" ? (
-              <LoaderCircleIcon className="size-4 animate-og-spin" />
-            ) : (
-              <ArrowUpIcon className="size-4" />
-            ))}
-        </button>
-      </ComposerTip>
+      <>
+        {idleSlot ? idleAction : null}
+        <ComposerTip tip={tip}>
+          <button
+            data-analytics-action="send"
+            {...props}
+            ref={ref}
+            type="button"
+            onClick={(event) => {
+              // Send is disabled once the draft is sent; keep keyboard and
+              // screen-reader focus in the message box.
+              const hadFocus = event.currentTarget === document.activeElement;
+              void controller.submit("queue").then((sent) => {
+                if (sent && hadFocus) controller.focusInput();
+              });
+            }}
+            disabled={!controller.canSubmit}
+            data-og-tip={tip}
+            aria-label={
+              ariaLabel ??
+              (controller.paused
+                ? controller.messages.sendAndResumeAriaLabel
+                : controller.messages.sendMessageAriaLabel)
+            }
+            className={cn(
+              "inline-flex size-8 items-center justify-center rounded-full pointer-coarse:size-11",
+              "border border-og-primary-border bg-og-primary text-og-primary-fg",
+              "transition-[background-color,transform,opacity] duration-150 ease-og-spring",
+              "hover:bg-og-primary-hover active:scale-95",
+              "disabled:cursor-not-allowed disabled:opacity-50",
+              // Voice on screen right before it is the one main button then.
+              idleSlot && "[&:is(.og-realtime-control~*)]:hidden",
+              className,
+            )}
+          >
+            {children ??
+              (controller.sending && controller.submittingMode !== "steer" ? (
+                <LoaderCircleIcon className="size-4 animate-og-spin" />
+              ) : (
+                <ArrowUpIcon className="size-4" />
+              ))}
+          </button>
+        </ComposerTip>
+      </>
     );
   },
 );

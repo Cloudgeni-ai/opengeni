@@ -796,6 +796,22 @@ export function RealtimeVoiceControl(props: {
             }}
             {...(contextModelMenu
               ? {
+                  // The settings are a menu of this button: say so, and open
+                  // them from the keyboard too (Shift+F10 or the Menu key).
+                  "aria-haspopup": "menu" as const,
+                  "aria-expanded": pickerOpen,
+                  "aria-keyshortcuts": "Shift+F10",
+                  onKeyDown: (event: {
+                    key: string;
+                    shiftKey: boolean;
+                    preventDefault: () => void;
+                  }) => {
+                    const opensMenu =
+                      event.key === "ContextMenu" || (event.key === "F10" && event.shiftKey);
+                    if (!opensMenu || props.selectionDisabled) return;
+                    event.preventDefault();
+                    setPickerOpen(true);
+                  },
                   onContextMenu: (event: { preventDefault: () => void }) => {
                     event.preventDefault();
                     if (!props.selectionDisabled) setPickerOpen(true);
