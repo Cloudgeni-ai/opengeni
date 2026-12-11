@@ -546,7 +546,11 @@ that spans several repositories needs one trigger, not one per repository.
   GitHub trigger held to the agent's repositories doesn't start for events
   about it; with every one off such a trigger starts for none (only events
   about no repository), never again for every repository. A trigger that
-  names its own repositories keeps them. `PATCH /agents/:id` takes `enabled`
+  names its own repositories keeps them. Like removing one from the agent,
+  turning one off doesn't take it out of a chat that already has it (a
+  reusable automation's chat, say): the chat can't tell it from one a person
+  attached, and its folder may hold work. The page says so ("Chats that
+  already have one keep it."). `PATCH /agents/:id` takes `enabled`
   per item; an item that omits it keeps the agent's stored state (a new one
   is on), so an older client's save doesn't turn one back on. Off is stored
   as `enabled: false`, on without the field. Turning one on or off is not

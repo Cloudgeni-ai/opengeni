@@ -254,9 +254,9 @@ export function AgentRepositories({
           ? onCount === 0
             ? required
               ? "All off. Turn one on: it needs a repository to work on."
-              : "All off: new chats and runs open none of them."
+              : "All off: new chats open none of them. Chats that already have one keep it."
             : onCount < repositories.length
-              ? "New chats and runs open the ones that are on."
+              ? "New chats open the ones that are on. Chats that already have one keep it."
               : "Every new chat and run opens these."
           : required && noneShared
             ? noneSharedWords
@@ -445,7 +445,7 @@ export function AgentRepositoriesField({
           ? FULL
           : value.every(agentRepositoryOn)
             ? "Every new chat and run opens them."
-            : "New chats and runs open the ones that are on.")
+            : "New chats open the ones that are on. Chats that already have one keep it.")
       }
     >
       <AgentRepositoryPicker value={value} onChange={onChange} />

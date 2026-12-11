@@ -2611,7 +2611,9 @@ test("every list on the agent page has one switch per row, in the same place, an
     ["acme/web", "true"],
     ["acme/docs", "false"],
   ]);
-  expect(section().textContent).toContain("New chats and runs open the ones that are on.");
+  expect(section().textContent).toContain(
+    "New chats open the ones that are on. Chats that already have one keep it.",
+  );
   const flip = async (fullName: string) => {
     await act(async () =>
       section()
@@ -2652,7 +2654,9 @@ test("every list on the agent page has one switch per row, in the same place, an
   await flip("acme/api");
   await flip("acme/docs");
   expect(on().map(([, value]) => value)).toEqual(["false", "false", "false"]);
-  expect(section().textContent).toContain("All off: new chats and runs open none of them.");
+  expect(section().textContent).toContain(
+    "All off: new chats open none of them. Chats that already have one keep it.",
+  );
 });
 
 test("a page opened before a removal returns shows it and removes from the saved list", async () => {

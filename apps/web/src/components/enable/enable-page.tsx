@@ -399,8 +399,14 @@ function AgentEnable({
   /** The agent, added with the repositories chosen here, or saved with them. */
   const ensureAgent = async (): Promise<Agent> => {
     const ids = (list: readonly AgentRepository[]) =>
-      // Both ids: the same repository under a reinstalled App is a change.
-      list.map((repo) => `${repo.githubRepositoryId}:${repo.githubInstallationId}`).join(",");
+      // Both ids: the same repository under a reinstalled App is a change, and
+      // so is one off on the agent that was removed and chosen again (on).
+      list
+        .map(
+          (repo) =>
+            `${repo.githubRepositoryId}:${repo.githubInstallationId}:${agentRepositoryOn(repo)}`,
+        )
+        .join(",");
     if (agent && ids(repositories) === ids(agent.repositories ?? [])) return agent;
     const saved = agent
       ? await client.updateAgent(workspaceId, agent.id, {
@@ -574,7 +580,7 @@ function AgentEnable({
             : (context.githubRepos?.length ?? 0) + repositories.length === 0
               ? "GitHub shares no repositories with Opengeni yet."
               : repositoriesOn < repositories.length
-                ? "New chats and runs open the ones that are on."
+                ? "New chats open the ones that are on. Chats that already have one keep it."
                 : "Every new chat and run opens them.",
         }}
         facts={facts}

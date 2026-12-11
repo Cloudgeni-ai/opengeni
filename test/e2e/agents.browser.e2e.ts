@@ -88,7 +88,9 @@ describe("agents in the browser", () => {
     await section
       .locator("[data-agent-repository='acme/web'][data-agent-repository-on='false']")
       .waitFor();
-    await section.getByText("New chats and runs open the ones that are on.").waitFor();
+    await section
+      .getByText("New chats open the ones that are on. Chats that already have one keep it.")
+      .waitFor();
     await section.getByRole("switch", { name: "acme/web on" }).click();
     await section
       .locator("[data-agent-repository='acme/web'][data-agent-repository-on='true']")
