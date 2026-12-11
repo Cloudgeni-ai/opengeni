@@ -852,11 +852,11 @@ test("a queue squeezed by the keyboard settles: the dock never flips its room ba
     const heights: number[] = [];
     for (let pass = 0; pass < 8; pass += 1) {
       const room = composerDockRoom(empty);
-      const dock = Yoga.Node.create(config);
-      dock.setMaxHeight(cap);
-      dock.setPadding(Edge.Bottom, 90);
-      dock.setPadding(Edge.Top, room.paddingTop);
-      dock.setGap(Gutter.All, room.gap);
+      const dockNode = Yoga.Node.create(config);
+      dockNode.setMaxHeight(cap);
+      dockNode.setPadding(Edge.Bottom, 90);
+      dockNode.setPadding(Edge.Top, room.paddingTop);
+      dockNode.setGap(Gutter.All, room.gap);
       const slot = Yoga.Node.create(config);
       slot.setFlexShrink(1);
       slot.setMinHeight(0);
@@ -865,11 +865,11 @@ test("a queue squeezed by the keyboard settles: the dock never flips its room ba
       slot.insertChild(queue, 0);
       const surface = Yoga.Node.create(config);
       surface.setHeight(70);
-      dock.insertChild(slot, 0);
-      dock.insertChild(surface, 1);
-      dock.calculateLayout(390, undefined);
+      dockNode.insertChild(slot, 0);
+      dockNode.insertChild(surface, 1);
+      dockNode.calculateLayout(390, undefined);
       const height = slot.getComputedHeight();
-      dock.freeRecursive();
+      dockNode.freeRecursive();
       heights.push(height);
       empty = composerAboveEmpty(empty, height);
     }
