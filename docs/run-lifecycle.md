@@ -2231,18 +2231,35 @@ Generic OpenAI-compatible model streams (the built-in OpenAI/Azure client and
 registry chat/responses providers) carry two stall bounds in
 `packages/runtime/src/model-stream-idle-timeout.ts`, measured only while the
 consumer is waiting for the next chunk: no response byte for
-`OPENGENI_MODEL_STREAM_IDLE_TIMEOUT_MS` (default 5 min), or no model-progress
-SSE event across keepalive-only traffic (comments, `ping`/`keepalive`, repeated
-`response.in_progress`) for `OPENGENI_MODEL_STREAM_PROGRESS_TIMEOUT_MS`
-(default 10 min, never below the byte bound). Registry providers may override
+`OPENGENI_MODEL_STREAM_IDLE_TIMEOUT_MS` (default 5 min), or no SSE event that
+carries model output for `OPENGENI_MODEL_STREAM_PROGRESS_TIMEOUT_MS` (default
+10 min, never below the byte bound). Model output is a content delta (any
+`*.delta` or `*_delta` event: text, reasoning, tool-call arguments), a finished
+output item, a partial image, the end of the response, or untyped data such as
+a chat-completion chunk (`isModelOutputStreamEventType` in
+`@opengeni/network/stream-progress`). Comments, keepalives, status events
+(`response.in_progress`), structural events (`response.output_item.added`,
+`*.part.added`/`*.part.done`) and unknown event types keep only the byte
+window alive. Registry providers may override
 either with `streamIdleTimeoutMs` / `streamProgressTimeoutMs`. Every byte or
 progress event resets its window, so neither is a model-call or run-length cap;
 they bound a wedged stream that would otherwise hold the turn `running` with no
-output. A stall raises a typed `ModelStreamIdleTimeoutError`; it and a
+output. A stall raises a typed `ModelStreamIdleTimeoutError`, which records
+what the stream sent (`streamEvidence`: event and progress counts, the latest
+event type, and the waiting time since progress); it and a
 fetch-layer `TimeoutError` ("The operation timed out.", raised by the runtime's
 own socket idle timeout) classify as retryable `provider_unavailable` and use
 the recovery below. Codex, SuperGrok, and Anthropic Messages keep their own
-transport timers and classification.
+transport timers, with the same progress classifier where they bound progress.
+The Codex WebSocket transport bounds progress the same way; Codex HTTP SSE keeps
+only the silence bound, because its in-band keepalive during long silent
+reasoning is indistinguishable from a wedged stream. Every Codex request
+timeout records the same stream evidence on its `agent.model.request`
+`timed_out` event, and the worker logs each failed or timed-out model request
+(`model request did not complete`) under the attempt's hashed `correlationId`,
+the key every other worker line for that attempt carries, with the timeout
+class, transport and stream counts. Raw session, turn and attempt IDs stay out
+of public logs; the session's events resolve the rest.
 
 Required first-party MCP connect/tools-list connectivity failures (a refused,
 reset or timed-out connection, including undici's `UND_ERR_CONNECT_TIMEOUT`, or
@@ -4706,7 +4723,13 @@ browser or desktop in use keeps all of them.
   (`list_orphaned_idle_browser_checkpoints`) so the saved profile resumes. Only
   a tenant-scoped caller may prepare an idle save. A save that fails
   returns the browser to `active`; the next idle decision releases it without
-  a second attempt.
+  a second attempt. When the controller answers that it no longer has the
+  browser (404 `resource_not_found`, "browser session not found" or "browser
+  session is not active"), an idle or provider-deadline save ends it as `lost`
+  with failure code `controller_resource_missing`, as a person's suspend does,
+  and the orphan sweep releases its holder on its next pass. Back to `active`,
+  its holder would keep the box until the provider deadline and block the
+  mandatory deadline save.
 - Desktops, ephemeral browsers, browsers that cannot be saved, and every
   browser when the worker cannot save profiles (no object storage, delegation
   secret or environments key) become `lost` with failure code `idle_released`

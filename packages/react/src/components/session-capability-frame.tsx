@@ -52,6 +52,11 @@ export type SessionCapabilityFrameProps = {
   complete: boolean;
   /** Completion copy must reflect the provider's actual scope of access. */
   completeLabel?: string | undefined;
+  /**
+   * The host already says the completed status beside the card (a summary
+   * line above it), so the card doesn't say it a second time.
+   */
+  statusShownOutside?: boolean | undefined;
   actionLabel: string;
   /**
    * The action's full name when its label is only the verb ("Connect"),
@@ -163,6 +168,7 @@ export function SessionCapabilityFrame({
   expanded,
   complete,
   completeLabel,
+  statusShownOutside = false,
   actionLabel,
   actionAriaLabel,
   opensDialog = true,
@@ -212,19 +218,21 @@ export function SessionCapabilityFrame({
       >
         <div className="og-session-capability-header">{identity}</div>
         {complete ? (
-          // One status, its check beside it. Focusable so a card that just
-          // finished can keep keyboard focus.
-          <p
-            role="status"
-            tabIndex={-1}
-            className="og-session-capability-copy og-session-capability-status"
-          >
-            <CheckIcon size={14} aria-hidden />
-            {completeLabel ??
-              (skill
-                ? t("sessionCapabilityFrame.installed")
-                : t("sessionCapabilityFrame.connected"))}
-          </p>
+          statusShownOutside ? null : (
+            // One status, its check beside it. Focusable so a card that just
+            // finished can keep keyboard focus.
+            <p
+              role="status"
+              tabIndex={-1}
+              className="og-session-capability-copy og-session-capability-status"
+            >
+              <CheckIcon size={14} aria-hidden />
+              {completeLabel ??
+                (skill
+                  ? t("sessionCapabilityFrame.installed")
+                  : t("sessionCapabilityFrame.connected"))}
+            </p>
+          )
         ) : (
           <>
             <p

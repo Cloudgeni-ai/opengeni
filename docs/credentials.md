@@ -163,13 +163,21 @@ workspace only:
 | Audience (`aud`) | AWS `sts.amazonaws.com`; Azure `api://AzureADTokenExchange`; GCP `//iam.googleapis.com/<workload identity provider>` |
 | Lifetime | One hour, RS256; also `account_id`, `workspace_id` and `session_id` claims |
 
+Workspace admins set up each cloud in the web app under Settings > Cloud
+identities: it shows the issuer, subject and audience to paste into the cloud,
+saves the cloud's settings and verifies them. A `PUT` that leaves out
+`enabled` (or an AWS role's `durationSeconds`) keeps the saved value, and one
+with `expectedUpdatedAt` writes only if the saved identity's `updatedAt` is
+still that (otherwise 409; it never creates one). Through the API,
 `GET /v1/workspaces/<id>/cloud-identities` returns the issuer, subject and
 audiences to paste into the cloud, and each cloud's settings. Workspace
 admins set a cloud with `PUT …/cloud-identities/aws|azure|gcp`, remove it
 with `DELETE`, and test it with `POST …/cloud-identities/<cloud>/verify`,
 which makes the same exchange agent commands make and answers with what to
-fix. Agent turns cannot change them; admins change them through the API, the
-SDK or app actions. The SDK has `getWorkspaceCloudIdentities`,
+fix (`message`; `brief` says the same without the values the settings page
+shows). For Azure with a subscription it also checks the identity can read
+that subscription, as `az account set` needs. Agent turns cannot change them; admins change them in the web app, the API,
+the SDK or app actions. The SDK has `getWorkspaceCloudIdentities`,
 `putWorkspaceCloudIdentity`, `deleteWorkspaceCloudIdentity` and
 `verifyWorkspaceCloudIdentity` in `@opengeni/sdk/workspace-integrations`;
 the same calls are app actions. The first save in an organization creates
@@ -206,11 +214,30 @@ metadata service), on every managed-sandbox turn in the workspace:
   `ARM_TENANT_ID`, `ARM_CLIENT_ID`, `ARM_USE_OIDC=true`,
   `ARM_OIDC_TOKEN_FILE_PATH` and, when set, `AZURE_SUBSCRIPTION_ID` and
   `ARM_SUBSCRIPTION_ID`. Azure SDKs (`DefaultAzureCredential`) and Terraform's
-  azurerm provider use them as they are. The Azure CLI signs in with
-  `az login --service-principal -u "$AZURE_CLIENT_ID" -t "$AZURE_TENANT_ID"
-  --federated-token "$(cat "$AZURE_FEDERATED_TOKEN_FILE")"`. The CLI keeps
-  that sign-in only until the token expires (about an hour), so a long
-  session signs in again the same way when `az` reports an expired token.
+  azurerm provider use them as they are. The Azure CLI signs in by itself:
+  `az` first runs `az login --service-principal --federated-token
+  @"$AZURE_FEDERATED_TOKEN_FILE"` (and `az account set` to the subscription,
+  when set) whenever the token file holds a token it has not signed in with,
+  so it keeps working as the worker renews the token. If Azure refuses the
+  sign-in, the command still runs, with Azure's reason on stderr, and that
+  token is tried again after a minute; a subscription the identity cannot use
+  leaves the CLI signed out, never on another subscription. The sign-in is
+  made in a separate directory and replaces the CLI's files only once it
+  holds the subscription. Each identity (tenant, client and subscription) has
+  its own CLI directory, so a command never uses a sign-in for another
+  identity, and all of them go with the credentials. The whole sign-in gives up after 45 seconds, and the command runs
+  then. Azure DevOps
+  (`az repos`, `az pipelines` and the like) and local commands (`az
+  extension`, `az bicep`, `az config`) skip the sign-in. Its sign-in state is
+  in `AZURE_CONFIG_DIR`, under the chat's run-credential directory in `/tmp`,
+  outside the workspace (not in workspace archives or directory snapshots;
+  see [platform credential files](#platform-credential-files-in-sandboxes) for full-filesystem snapshots), and
+  goes with the credentials, or when the workspace's Azure identity is
+  removed. The secret-free wrapper sits beside it, or under
+  `$HOME/.opengeni/run-credential-bin/` on a box that mounts `/tmp` noexec. A
+  command that sets its own `AZURE_CONFIG_DIR`, or a person's own `az login`
+  as another identity or `az logout`, keeps its own sign-in. Implementation:
+  `packages/runtime/src/sandbox/azure-cli-sign-in.ts`.
 - **GCP**: `GOOGLE_APPLICATION_CREDENTIALS` and
   `CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE` name a workload identity federation
   configuration (`external_account`) that reads the token file, and
@@ -633,7 +660,8 @@ cleaned. Limits that remain:
 - Modal's opt-in `snapshot_filesystem` persistence
   (`OPENGENI_MODAL_WORKSPACE_PERSISTENCE`) saves the whole machine, `/tmp`
   included, and a session already saved in that mode can keep it across
-  restores. The default `snapshot_directory` and `tar` modes save
+  restores. That includes run credentials and the Azure CLI's sign-in taken
+  while a turn runs (short-lived tokens, which expire within the hour). The default `snapshot_directory` and `tar` modes save
   only the workspace.
 - A personal GitHub broker pass is still staged for a moment in
   `/workspace/.opengeni/git-broker-seeds/` (the sandbox file editor writes only

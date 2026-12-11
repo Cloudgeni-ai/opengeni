@@ -2381,6 +2381,9 @@
 :where(.og-root).max-w-\[18rem\],:where(.og-root) .max-w-\[18rem\] {
     max-width: 18rem;
   }
+:where(.og-root).max-w-\[30\%\],:where(.og-root) .max-w-\[30\%\] {
+    max-width: 30%;
+  }
 :where(.og-root).max-w-\[30ch\],:where(.og-root) .max-w-\[30ch\] {
     max-width: 30ch;
   }
@@ -2563,9 +2566,6 @@
   }
 :where(.og-root).min-w-16,:where(.og-root) .min-w-16 {
     min-width: calc(var(--spacing) * 16);
-  }
-:where(.og-root).min-w-22,:where(.og-root) .min-w-22 {
-    min-width: calc(var(--spacing) * 22);
   }
 :where(.og-root).min-w-24,:where(.og-root) .min-w-24 {
     min-width: calc(var(--spacing) * 24);
@@ -5103,6 +5103,9 @@
   }
 :where(.og-root).pr-9,:where(.og-root) .pr-9 {
     padding-right: calc(var(--spacing) * 9);
+  }
+:where(.og-root).pr-10,:where(.og-root) .pr-10 {
+    padding-right: calc(var(--spacing) * 10);
   }
 :where(.og-root).pr-11,:where(.og-root) .pr-11 {
     padding-right: calc(var(--spacing) * 11);
@@ -10656,6 +10659,11 @@
       max-width: 36rem;
     }
   }
+:where(.og-root).sm\:max-w-\[40\%\],:where(.og-root) .sm\:max-w-\[40\%\] {
+    @media (width >= 40rem) {
+      max-width: 40%;
+    }
+  }
 :where(.og-root).sm\:max-w-\[42rem\],:where(.og-root) .sm\:max-w-\[42rem\] {
     @media (width >= 40rem) {
       max-width: 42rem;
@@ -13098,6 +13106,17 @@
       padding-block: calc(var(--spacing) * 6);
     }
   }
+:where(.og-root).\[\&\>\*\+\*\]\:border-t,:where(.og-root) .\[\&\>\*\+\*\]\:border-t {
+    &>*+* {
+      border-top-style: var(--tw-border-style);
+      border-top-width: 1px;
+    }
+  }
+:where(.og-root).\[\&\>\*\+\*\]\:border-border,:where(.og-root) .\[\&\>\*\+\*\]\:border-border {
+    &>*+* {
+      border-color: var(--color-border);
+    }
+  }
 :where(.og-root).\[\&\>\*\:first-child\]\:pt-0,:where(.og-root) .\[\&\>\*\:first-child\]\:pt-0 {
     &>*:first-child {
       padding-top: calc(var(--spacing) * 0);
@@ -13660,6 +13679,9 @@
   gap: 12px;
   padding: 16px 16px 0;
 }
+:where(.og-root).og-session-capability-header:last-child,:where(.og-root) .og-session-capability-header:last-child {
+  padding-bottom: 16px;
+}
 :where(.og-root).og-session-capability-logo,:where(.og-root) .og-session-capability-logo {
   display: flex;
   align-items: center;
@@ -13805,6 +13827,9 @@ img:where(.og-root)[data-og-logo-ink="pending"],:where(.og-root) img[data-og-log
 @container og-capability (min-width:28rem) {
   :where(.og-root).og-session-capability-header,:where(.og-root) .og-session-capability-header {
     padding: 18px 20px 0;
+  }
+  :where(.og-root).og-session-capability-header:last-child,:where(.og-root) .og-session-capability-header:last-child {
+    padding-bottom: 18px;
   }
   :where(.og-root).og-session-capability-copy,:where(.og-root) .og-session-capability-copy {
     padding-left: 20px;
@@ -15235,6 +15260,9 @@ img:where(.og-root)[data-og-logo-ink="pending"],:where(.og-root) img[data-og-log
   gap: 12px;
   padding: 16px 16px 0;
 }
+:where(.og-root).og-session-capability-header:last-child,:where(.og-root) .og-session-capability-header:last-child {
+  padding-bottom: 16px;
+}
 :where(.og-root).og-session-capability-logo,:where(.og-root) .og-session-capability-logo {
   display: flex;
   align-items: center;
@@ -15380,6 +15408,9 @@ img:where(.og-root)[data-og-logo-ink="pending"],:where(.og-root) img[data-og-log
 @container og-capability (min-width:28rem) {
   :where(.og-root).og-session-capability-header,:where(.og-root) .og-session-capability-header {
     padding: 18px 20px 0;
+  }
+  :where(.og-root).og-session-capability-header:last-child,:where(.og-root) .og-session-capability-header:last-child {
+    padding-bottom: 18px;
   }
   :where(.og-root).og-session-capability-copy,:where(.og-root) .og-session-capability-copy {
     padding-left: 20px;

@@ -42,6 +42,13 @@ export const WORKSPACE_WEBHOOK_EVENT_TYPES = [
 export const OPENGENI_WEBHOOK_TEST_EVENT_TYPE = "webhook.test";
 
 /**
+ * `details.code` of the 409 for a cloud identity write whose
+ * `expectedUpdatedAt` no longer matches what is saved (changed, set up or
+ * removed meanwhile). Other 409s from the same routes carry other reasons.
+ */
+export const WORKSPACE_CLOUD_IDENTITY_CHANGED_CODE = "cloud_identity_changed";
+
+/**
  * The session, turn and attempt ids of a credential-provider test request
  * (`purpose: "test"`). A test is not a run, so no real ids exist.
  */

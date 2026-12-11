@@ -14,7 +14,8 @@ So a member without their own Linear connection sees the same Linear issues
 as everyone else, an app can use an API key without exposing it, and writes
 and rules run where the page can't skip them. Scheduled refreshes and inbound
 events stay with [data syncs](app-sync.md) and [app webhooks](app-webhooks.md);
-server code serves requests from the app's page.
+server code serves requests from the app's page, and a shared data sync can
+run it on a schedule ([Server code](app-sync.md#server-code)).
 
 Code: `packages/contracts/src/app-server.ts` (schemas, limits),
 `packages/db/src/app-server.ts`, `apps/api/src/app-server/` (service, run

@@ -35,6 +35,7 @@ import {
   BrowserControlRequestError,
   createSandboxClientForBackend,
   deserializeSandboxSessionStateEnvelope,
+  isMissingBrowserControllerSession,
   resumeExactSandboxSession,
   type BrowserControlPlacementSession,
 } from "@opengeni/runtime";
@@ -296,10 +297,23 @@ export function createBrowserDeadlineCheckpointActivities(
                   error instanceof BrowserControlRequestError &&
                   (error.error.code === "outcome_unknown" || !error.error.retryable)
                 ) {
-                  await failBrowserSessionSuspension(db, { ...scope, error: error.error });
+                  // A controller that no longer has the browser ends it as
+                  // lost, as a person's suspend does. Back to active, its
+                  // interaction holder would pin the box until the provider
+                  // deadline and block the mandatory deadline save; lost, the
+                  // reaper releases that holder on its next sweep.
+                  const missingControllerSession =
+                    error.status === 404 && isMissingBrowserControllerSession(error);
+                  await failBrowserSessionSuspension(db, {
+                    ...scope,
+                    missingControllerSession,
+                    error: error.error,
+                  });
+                  if (missingControllerSession) return null;
                 }
                 throw error;
               });
+            if (!receipt) return { status: "lost" as const };
             if (authorityLost) throw new Error("browser deadline checkpoint authority changed");
             const portable = receipt.manifest.profileCrypto !== "platform_bound";
             await commitBrowserSessionSuspension(db, {

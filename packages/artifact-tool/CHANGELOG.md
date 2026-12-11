@@ -1,5 +1,17 @@
 # @opengeni/artifact-tool
 
+## 6.49.0
+
+### Patch Changes
+
+- Updated dependencies [b628998]
+- Updated dependencies [2e865cf]
+- Updated dependencies [566b2c2]
+- Updated dependencies [f809da2]
+- Updated dependencies [9b64628]
+- Updated dependencies [290c776]
+  - @opengeni/contracts@6.49.0
+
 ## 6.48.0
 
 ### Patch Changes

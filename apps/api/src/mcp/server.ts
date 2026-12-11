@@ -210,6 +210,8 @@ import {
   codemodeWorkspaceUrl,
   personalGitHubOffersWorkflowScope,
   servedSandboxBackends,
+  sandboxSizeOffered,
+  type Settings,
 } from "@opengeni/config";
 import {
   createSignedState,
@@ -322,6 +324,7 @@ import {
 } from "@opengeni/core";
 import {
   recordWorkspaceUsage,
+  organizationPlanAllowsLargeSandbox,
   requireLimit,
   resolveScheduledTaskPreflightModel,
   workflowIdForSession,
@@ -623,6 +626,10 @@ import {
   addUnknownSessionEventTypeIssues,
   unknownSessionEventTypeMessage,
 } from "./session-event-errors";
+import {
+  decodeSessionEventSearchCursor,
+  encodeSessionEventSearchCursor,
+} from "./session-event-search";
 import {
   acknowledgeConsumedChildEvents,
   hasPendingSteerForTurn,
@@ -1137,17 +1144,28 @@ const scheduledTaskUpdateToolInput = (events: boolean) =>
 
 const sessionCreateToolInputs = new Map<string, ReturnType<typeof buildSessionCreateToolInput>>();
 
+/** Whether a child on `backend` (omitted: the deployment's) can be large. */
+function largeSandboxOfferedFor(settings: Settings, backend: SandboxBackend | undefined): boolean {
+  const chosen = backend ?? settings.sandboxBackend;
+  return sandboxSizeOffered(
+    settings,
+    chosen === "selfhosted" ? settings.sandboxBackend : chosen,
+    "large",
+  );
+}
+
 /** Distinct selections are few; cache each built contract for reuse. */
 function sessionCreateToolInput(
   allowedTools: readonly FirstPartyMcpToolName[],
   servedBackends: readonly SandboxBackend[],
   personalGitHub = false,
+  largeSandbox = false,
 ) {
-  const key = `${allowedTools.join(",")}|${servedBackends.join(",")}|${personalGitHub}`;
+  const key = `${allowedTools.join(",")}|${servedBackends.join(",")}|${personalGitHub}|${largeSandbox}`;
   let input = sessionCreateToolInputs.get(key);
   if (!input) {
     if (sessionCreateToolInputs.size >= 256) sessionCreateToolInputs.clear();
-    input = buildSessionCreateToolInput(allowedTools, servedBackends, personalGitHub);
+    input = buildSessionCreateToolInput(allowedTools, servedBackends, personalGitHub, largeSandbox);
     sessionCreateToolInputs.set(key, input);
   }
   return input;
@@ -1157,6 +1175,8 @@ function buildSessionCreateToolInput(
   allowedTools: readonly FirstPartyMcpToolName[],
   servedBackends: readonly SandboxBackend[],
   personalGitHub = false,
+  // Offered only where the deployment has a large sandbox size.
+  largeSandbox = false,
 ) {
   const capabilityToggle = z4.boolean().optional();
   const sessionCreateAgentInput = z4
@@ -1287,6 +1307,16 @@ function buildSessionCreateToolInput(
       // from the model surface because it turns compatibility drift into a
       // deterministic failure instead of the omission path's safe own-box fallback.
       sandbox: z4.union([z4.literal("new"), z4.object({ groupId: z4.string().uuid() })]).optional(),
+      ...(largeSandbox
+        ? {
+            sandboxSize: z4
+              .literal("large")
+              .optional()
+              .describe(
+                "A larger sandbox (more memory and processors) for heavy work such as a full typecheck or database test suites, at a higher cost. Omit to keep the standard size or share the creator's box.",
+              ),
+          }
+        : {}),
       agent: sessionCreateAgentInput,
       agentName: agentRefToolInput().optional(),
     })
@@ -6855,6 +6885,14 @@ function registerWorkspaceOrchestrationTools(
         inputSchema: {
           sessionId: z4.string().uuid(),
           view: z4.enum(["conversation", "results", "tools", "debug"]).optional(),
+          query: z4
+            .string()
+            .min(1)
+            .max(200)
+            .optional()
+            .describe(
+              "Literal, case-insensitive search of user/assistant messages, newest first: each matching message's sequence and a snippet. Read around one with before/after.",
+            ),
           cursor: z4.string().max(4096).optional(),
           callId: z4.string().max(512).optional(),
           toolName: z4
@@ -6925,6 +6963,7 @@ function registerWorkspaceOrchestrationTools(
           {
             sessionId,
             view,
+            query,
             cursor,
             callId,
             toolName,
@@ -6961,6 +7000,49 @@ function registerWorkspaceOrchestrationTools(
             throw new ToolArgumentError("resultMode=compact requires latest");
           }
           await requireSession(deps.db, grant.workspaceId, sessionId);
+          const searchCursor = cursor !== undefined ? decodeSessionEventSearchCursor(cursor) : null;
+          if (query !== undefined || searchCursor) {
+            if (searchCursor && query !== undefined && query !== searchCursor.query)
+              throw new ToolArgumentError(
+                "cursor continues a search for a different query; repeat the call without cursor.",
+              );
+            const search = searchCursor ?? {
+              query: query!,
+              order: requestedDirection === "after" ? ("oldest" as const) : ("newest" as const),
+              limit: Math.min(50, limit ?? 10),
+            };
+            const innerCursor = searchCursor ? searchCursor.inner : cursor;
+            const { searchSessionMessagesInReadableSession, SessionMessageSearchCursorError } =
+              await import("@opengeni/db");
+            const found = await searchSessionMessagesInReadableSession(
+              deps.db,
+              grant.workspaceId,
+              sessionId,
+              {
+                query: search.query,
+                order: search.order,
+                limit: search.limit,
+                ...(innerCursor !== undefined ? { cursor: innerCursor } : {}),
+              },
+              { signal: extra.signal },
+            ).catch((error: unknown) => {
+              if (error instanceof SessionMessageSearchCursorError)
+                throw new ToolArgumentError(
+                  "cursor is not a nextCursor of this search; repeat the call without cursor.",
+                );
+              throw error;
+            });
+            return json({
+              matches: found.matches.map((match) => ({
+                sequence: match.sequence,
+                role: match.role,
+                snippet: match.snippet.text,
+              })),
+              nextCursor: found.nextCursor
+                ? encodeSessionEventSearchCursor({ ...search, inner: found.nextCursor })
+                : null,
+            });
+          }
           const auditRequested = [
             requestedMode,
             requestedPayloadMode,
@@ -7438,6 +7520,8 @@ function registerWorkspaceOrchestrationTools(
           childSelectableTools,
           servedSandboxBackends(deps.settings).filter((backend) => backend !== "selfhosted"),
           deps.settings.githubPersonalOauthEnabled,
+          servedSandboxBackends(deps.settings).includes("compute") &&
+            sandboxSizeOffered(deps.settings, "compute", "large"),
         ),
       },
       async (args) => {
@@ -7540,11 +7624,29 @@ function registerWorkspaceOrchestrationTools(
               ...(organizationAuthority ? { organizationAuthority } : {}),
             },
           );
+          // Why a child that asked for a large sandbox did not get one.
+          const largeOffered =
+            "sandboxSize" in request &&
+            request.sandboxSize === "large" &&
+            result.session.sandboxSize !== "large"
+              ? largeSandboxOfferedFor(deps.settings, request.sandboxBackend)
+              : null;
           return json(
             sessionCreateMutationReceipt(
               result,
               Boolean(request.idempotencyKey),
               chatUrlFor(result.session.id),
+              "sandboxSize" in request && request.sandboxSize === "large"
+                ? {
+                    offered: largeOffered ?? true,
+                    planAllows: largeOffered
+                      ? await organizationPlanAllowsLargeSandbox(deps.db, deps.settings, {
+                          accountId: grant.accountId,
+                          workspaceId: grant.workspaceId,
+                        })
+                      : true,
+                  }
+                : undefined,
             ),
           );
         } catch (error) {

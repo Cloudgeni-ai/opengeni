@@ -79,6 +79,10 @@ beforeAll(async () => {
     }
   }
   await migrate(owned.ownerUrl, undefined, { migrationsDirectory: prefix });
+  // createSession writes today's sessions columns; add the ones later
+  // migrations introduce (each adds them idempotently) so seeding works on
+  // the pre-1941 schema.
+  await owned.admin`alter table sessions add column if not exists sandbox_size text`;
   client = createDb(owned.adminUrl);
 
   for (const status of ["queued", "running", "recovering", "completed", "cancelled"]) {

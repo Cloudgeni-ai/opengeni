@@ -85,6 +85,13 @@ const client = {
     catalogCalls.push({ workspaceId: id, options });
     return catalog(options);
   },
+  searchSessionMessages: undefined as
+    | ((
+        id: string,
+        request: Record<string, unknown>,
+        options: { signal?: AbortSignal },
+      ) => Promise<unknown>)
+    | undefined,
 };
 
 const opened: string[] = [];
@@ -190,6 +197,7 @@ afterEach(async () => {
   newTabs.length = 0;
   closes.length = 0;
   catalog = async () => ({ items: [], nextCursor: null });
+  client.searchSessionMessages = undefined;
   currentEnv = env();
 });
 
@@ -608,6 +616,232 @@ test("a slow answer to an earlier query never shows under a later one", async ()
     await new Promise((resolve) => setTimeout(resolve, 200));
   });
   expect(groups().find((group) => group.label === "Apps")?.options).toEqual(["Usage dashboard"]);
+});
+
+describe("messages as you type", () => {
+  const chatId = "44444444-4444-4444-8444-444444444444";
+  const match = {
+    sessionId: chatId,
+    sessionTitle: "Release review",
+    eventId: "55555555-5555-4555-8555-555555555555",
+    sequence: 12,
+    turnId: null,
+    role: "assistant",
+    messageId: null,
+    messageMatchOffset: 140,
+    snippet: {
+      text: `${"x".repeat(100)} then we deploy the api to staging`,
+      matchStart: 109,
+      matchEnd: 115,
+    },
+  };
+  const calls: Array<{ workspaceId: string; request: Record<string, unknown> }> = [];
+
+  test("from three characters, a few recent chats' messages list, and one opens at its match", async () => {
+    calls.length = 0;
+    client.searchSessionMessages = async (id, request) => {
+      calls.push({ workspaceId: id, request });
+      return {
+        matches: [match],
+        nextCursor: null,
+        hasMore: false,
+        scannedMessages: 1,
+        matchedMessageCount: 1,
+        matchedOccurrenceCount: 1,
+        countIsExact: true,
+      };
+    };
+    const openedMessages: unknown[] = [];
+    currentEnv = env({
+      openMessage: (found, query, options) => openedMessages.push([found, query, options]),
+    });
+    await openMenu();
+    await type("de");
+    expect(calls).toEqual([]);
+    expect(groups().find((group) => group.label === "Messages")?.options).toEqual([
+      "Search messages for “de”",
+    ]);
+    await type("deploy");
+    expect(calls).toEqual([
+      {
+        workspaceId,
+        request: {
+          query: "deploy",
+          groupBy: "session",
+          order: "newest",
+          recentSessions: 500,
+          limit: 5,
+        },
+      },
+    ]);
+    // A word or two before the match, the match, then the rest; the chat's
+    // title follows quietly.
+    const snippet = "… then we deploy the api to staging";
+    expect(groups().find((group) => group.label === "Messages")?.options).toEqual([
+      snippet,
+      "Search messages for “deploy”",
+    ]);
+    expect(option(snippet).querySelector("[data-chat-parent]")?.textContent).toBe(
+      "in Release review",
+    );
+    expect(option(snippet).querySelector("mark")?.textContent).toBe("deploy");
+    await act(async () => {
+      option(snippet).dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    });
+    expect(openedMessages).toEqual([[match, "deploy", { newTab: false }]]);
+    expect(closes).toEqual([false]);
+  });
+
+  test("a message row found for earlier text opens with that text, and ⌘-click opens a new tab", async () => {
+    client.searchSessionMessages = async (_id, request) => {
+      if (request.query !== "deploy") await new Promise((resolve) => setTimeout(resolve, 2_000));
+      return {
+        matches: [match],
+        nextCursor: null,
+        hasMore: false,
+        scannedMessages: 1,
+        matchedMessageCount: 1,
+        matchedOccurrenceCount: 1,
+        countIsExact: true,
+      };
+    };
+    const openedMessages: unknown[] = [];
+    currentEnv = env({
+      openMessage: (found, query, options) => openedMessages.push([found, query, options]),
+    });
+    const snippet = "… then we deploy the api to staging";
+    await openMenu();
+    await type("deploy");
+    // The answer for "deploy now" is still loading: the rows found for
+    // "deploy" stay, and open with Find on "deploy".
+    await type("deploy now");
+    await act(async () => {
+      option(snippet).dispatchEvent(new MouseEvent("click", { bubbles: true, metaKey: true }));
+    });
+    expect(openedMessages).toEqual([[match, "deploy", { newTab: true }]]);
+  });
+
+  test("a page the server ended early is continued until messages are found", async () => {
+    const requests: Array<Record<string, unknown>> = [];
+    client.searchSessionMessages = async (_id, request) => {
+      requests.push(request);
+      const first = !request.cursor;
+      return {
+        matches: first ? [] : [match],
+        nextCursor: first ? "next-page" : null,
+        hasMore: first,
+        scannedMessages: 1,
+        matchedMessageCount: first ? 0 : 1,
+        matchedOccurrenceCount: first ? 0 : 1,
+        countIsExact: !first,
+      };
+    };
+    await openMenu();
+    await type("deploy");
+    expect(requests.map((request) => request.cursor ?? null)).toEqual([null, "next-page"]);
+    expect(requests[1]?.limit).toBe(5);
+    expect(groups().find((group) => group.label === "Messages")?.options).toEqual([
+      "… then we deploy the api to staging",
+      "Search messages for “deploy”",
+    ]);
+  });
+
+  test("a chat a later page repeats is listed once, and a failing later page keeps what was found", async () => {
+    const other = {
+      ...match,
+      sessionId: "66666666-6666-4666-8666-666666666666",
+      sessionTitle: "Other chat",
+      eventId: "77777777-7777-4777-8777-777777777777",
+      snippet: { text: "please deploy later", matchStart: 7, matchEnd: 13 },
+    };
+    let fail: number | null = null;
+    let asked = 0;
+    client.searchSessionMessages = async (_id, request) => {
+      asked++;
+      if (request.cursor && fail) throw Object.assign(new Error("Unavailable"), { status: fail });
+      const page = request.cursor === "page-3" ? 3 : request.cursor === "page-2" ? 2 : 1;
+      return {
+        matches: page === 1 ? [match] : page === 2 ? [match, other] : [],
+        nextCursor: page < 3 ? `page-${page + 1}` : null,
+        hasMore: page < 3,
+        scannedMessages: 1,
+        matchedMessageCount: page,
+        matchedOccurrenceCount: page,
+        countIsExact: false,
+      };
+    };
+    await openMenu();
+    await type("deploy");
+    expect(groups().find((group) => group.label === "Messages")?.options).toEqual([
+      "… then we deploy the api to staging",
+      "please deploy later",
+      "Search messages for “deploy”",
+    ]);
+    // A transient failure keeps what the first page found.
+    fail = 503;
+    await type("deploys");
+    await type("deploy");
+    expect(groups().find((group) => group.label === "Messages")?.options).toEqual([
+      "… then we deploy the api to staging",
+      "Search messages for “deploy”",
+    ]);
+    // A rejected cursor (the list scope changed) or a denial lists none of
+    // the rows found before, and is not a server without the search: the
+    // next query is asked.
+    for (const [status, query] of [
+      [400, "deploy n"],
+      [404, "deploy x"],
+    ] as const) {
+      fail = status;
+      const before = asked;
+      await type(query);
+      expect(asked).toBeGreaterThan(before);
+      expect(groups().find((group) => group.label === "Messages")?.options).toEqual([
+        `Search messages for “${query}”`,
+      ]);
+    }
+  });
+
+  test("a later page refusing access clears the rows and stops asking", async () => {
+    let asked = 0;
+    client.searchSessionMessages = async (_id, request) => {
+      asked++;
+      if (request.cursor) throw Object.assign(new Error("Forbidden"), { status: 403 });
+      return {
+        matches: [match],
+        nextCursor: "page-2",
+        hasMore: true,
+        scannedMessages: 1,
+        matchedMessageCount: 1,
+        matchedOccurrenceCount: 1,
+        countIsExact: false,
+      };
+    };
+    await openMenu();
+    await type("deploy");
+    expect(groups().find((group) => group.label === "Messages")?.options).toEqual([
+      "Search messages for “deploy”",
+    ]);
+    const before = asked;
+    await type("deploy n");
+    expect(asked).toBe(before);
+  });
+
+  test("a server without the search lists no messages, is not asked again, and the rest still works", async () => {
+    let asked = 0;
+    client.searchSessionMessages = async () => {
+      asked++;
+      throw Object.assign(new Error("Invalid session message search request"), { status: 400 });
+    };
+    await openMenu();
+    await type("usage");
+    expect(groups().find((group) => group.label === "Messages")?.options).toEqual([
+      "Search messages for “usage”",
+    ]);
+    expect(option("Usage report follow-up")).toBeTruthy();
+    await type("usage r");
+    expect(asked).toBe(1);
+  });
 });
 
 test("one letter matches the sidebar's apps without asking the server", async () => {
