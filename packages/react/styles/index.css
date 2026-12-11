@@ -990,11 +990,12 @@
 
 /*
  * Details consume leftover width; they never push the activity name away. The
- * name keeps a quarter of the line free only for details that follow it. (Not
- * `:only-child`: ShimmerText's beam is always a sibling.)
+ * name keeps a quarter of the line free only for details that follow it; the
+ * row marks that case with og-reel-title-with-preview, since a selector that
+ * looks at the following sibling would invalidate styles beyond the title.
  */
-.og-reel-title { flex:0 0 auto; min-width:0; max-width:75%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-.og-reel-title:not(:has(~ .og-reel-preview)) { max-width:100%; }
+.og-reel-title { flex:0 0 auto; min-width:0; max-width:100%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.og-reel-title.og-reel-title-with-preview { max-width:75%; }
 .og-reel-preview { flex:1 1 0%; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 
 /*

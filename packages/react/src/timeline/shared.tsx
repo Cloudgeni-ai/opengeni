@@ -247,20 +247,22 @@ export function ActivityDisclosure({
     open,
     `${typeof title === "string" ? title : ""}\u0000${typeof preview === "string" ? preview : ""}`,
   );
-  if (compact)
+  if (compact) {
+    const reelPreview = compactPreview === undefined ? preview : compactPreview;
     return (
       <span className="og-rolling-label">
         <span className={cn("shrink-0", ICON_TONE[iconTone])}>{icon}</span>
         <ShimmerText active="ancestor" tone="reel" className="og-command-reel">
-          <span className="og-reel-title">{title}</span>
-          {(compactPreview === undefined ? preview : compactPreview) ? (
-            <span className="og-reel-preview text-og-fg-subtle">
-              {compactPreview === undefined ? preview : compactPreview}
-            </span>
+          <span className={cn("og-reel-title", reelPreview ? "og-reel-title-with-preview" : null)}>
+            {title}
+          </span>
+          {reelPreview ? (
+            <span className="og-reel-preview text-og-fg-subtle">{reelPreview}</span>
           ) : null}
         </ShimmerText>
       </span>
     );
+  }
   const hasBody = childBody || clipped;
   const expanded = open && hasBody;
 

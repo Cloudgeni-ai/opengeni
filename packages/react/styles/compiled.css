@@ -14850,13 +14850,13 @@ img:where(.og-root)[data-og-logo-ink="pending"],:where(.og-root) img[data-og-log
 :where(.og-root).og-reel-title,:where(.og-root) .og-reel-title {
   flex: 0 0 auto;
   min-width: 0;
-  max-width: 75%;
+  max-width: 100%;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-:where(.og-root).og-reel-title:not(:has(~ .og-reel-preview)),:where(.og-root) .og-reel-title:not(:has(~ .og-reel-preview)) {
-  max-width: 100%;
+:where(.og-root).og-reel-title.og-reel-title-with-preview,:where(.og-root) .og-reel-title.og-reel-title-with-preview {
+  max-width: 75%;
 }
 :where(.og-root).og-reel-preview,:where(.og-root) .og-reel-preview {
   flex: 1 1 0%;
