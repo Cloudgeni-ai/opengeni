@@ -8,7 +8,11 @@ import {
 } from "../../timeline";
 import { isModelUnavailableSubmissionError, type CreditRefusalKind } from "../../lib/format";
 import { inertProps } from "../../lib/inert";
-import { FLOATING_CHIPS_ROOM, usePhoneTouchLayout, useShortOfRoom } from "../../lib/phone-touch";
+import {
+  FLOATING_CONTROLS_MIN_VIEWPORT_PX,
+  usePhoneTouchLayout,
+  useShortOfRoom,
+} from "../../lib/phone-touch";
 import { retainedImageId } from "../../components/markdown";
 import { LazyPart } from "../../components/lazy-part";
 import { useConnectionAccounts } from "../components/capabilities/use-connection-accounts";
@@ -2830,7 +2834,7 @@ function SessionChatPane(props: {
   // A conversation too short for them (a phone held sideways with the keyboard
   // and a panel open) keeps the chips in the row, clear of a pinned work row.
   const [timelineBoxRef, statusRowRef, shortOfRoom] = useShortOfRoom(
-    FLOATING_CHIPS_ROOM,
+    FLOATING_CONTROLS_MIN_VIEWPORT_PX,
     phoneTouch,
   );
   // Live voice starts only from the current build: a tab opened before a

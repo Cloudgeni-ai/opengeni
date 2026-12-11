@@ -16,7 +16,6 @@ import { flush, registerDom, renderComponent, renderHook } from "./render-hook";
 registerDom();
 const { MessageTimeline } = await import("../src");
 const {
-  FLOATING_CHIPS_ROOM,
   FLOATING_CONTROLS_MIN_VIEWPORT_PX,
   PHONE_TOUCH_QUERY,
   usePhoneTouchLayout,
@@ -250,7 +249,7 @@ test("without media queries the desktop layout stays", async () => {
   }
 });
 
-test("room for the floating chips counts the conversation and the status row together", async () => {
+test("the floating chips need a conversation tall enough for them, without flipping", async () => {
   const resizes: Array<() => void> = [];
   const RealResizeObserver = globalThis.ResizeObserver;
   globalThis.ResizeObserver = class {
@@ -275,7 +274,10 @@ test("room for the floating chips counts the conversation and the status row tog
     await act(async () => resizes.forEach((callback) => callback()));
   };
   function Probe(props: { enabled: boolean }) {
-    const [conversationRef, rowRef, short] = useShortOfRoom(FLOATING_CHIPS_ROOM, props.enabled);
+    const [conversationRef, rowRef, short] = useShortOfRoom(
+      FLOATING_CONTROLS_MIN_VIEWPORT_PX,
+      props.enabled,
+    );
     const attachConversation = useCallback(
       (node: HTMLDivElement | null) => {
         if (node) Object.defineProperty(node, "clientHeight", { get: () => conversation });
@@ -302,23 +304,21 @@ test("room for the floating chips counts the conversation and the status row tog
   const view = await renderComponent(<Probe enabled />);
   try {
     expect(FLOATING_CONTROLS_MIN_VIEWPORT_PX).toBe(160);
-    expect(FLOATING_CHIPS_ROOM).toEqual({ total: 160, conversation: 60 });
     expect(short(view.container)).toBe("false");
     await resize({ conversation: 400, row: 0 });
     expect(short(view.container)).toBe("false");
-    // A chip's panel opens: it takes its height from the conversation, so
-    // the sum, and the answer, stay put while it opens and closes.
-    await resize({ conversation: 90, row: 310 });
-    expect(short(view.container)).toBe("false");
+    // A panel that leaves the conversation room keeps the chips floating.
     await resize({ conversation: 250, row: 150 });
     expect(short(view.container)).toBe("false");
-    // ...unless the panel leaves no room for the pills over the conversation:
-    // they'd be clipped, so they go into the row.
-    await resize({ conversation: 30, row: 200 });
+    // One that squeezes it too short for them (they'd cover a pinned work
+    // row, or be clipped) sends them into the row, even while it's open.
+    await resize({ conversation: 90, row: 310 });
     expect(short(view.container)).toBe("true");
-    await resize({ conversation: 0, row: 236 });
+    await resize({ conversation: 30, row: 236 });
     expect(short(view.container)).toBe("true");
-    // The panel closes.
+    await resize({ conversation: 0, row: 266 });
+    expect(short(view.container)).toBe("true");
+    // The panel closes: room again.
     await resize({ conversation: 364, row: 36 });
     expect(short(view.container)).toBe("false");
     // Too short: the keyboard is up on a phone held sideways.

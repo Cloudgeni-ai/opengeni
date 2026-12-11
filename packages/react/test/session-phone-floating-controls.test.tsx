@@ -272,19 +272,20 @@ describe("the session page on a phone", () => {
       // guard hides ↑ at this height).
       expect(seen.floatingSignals.at(-1)).toBe(false);
       expect(seen.floatingControls.at(-1)).toBe(true);
-      // The chips' row squeezes the conversation shut: the sum is unchanged,
-      // so they stay in the row rather than flipping back and forth.
+      // The chips' row squeezes the conversation shut: still short, so they
+      // stay in the row rather than flipping back and forth.
       await resize({ conversation: 0, row: 70 });
       expect(seen.floatingSignals.at(-1)).toBe(false);
       await resize({ conversation: 364, row: 36 });
       expect(seen.floatingSignals.at(-1)).toBe(true);
-      // A chip's panel opening (or closing) moves height between the two:
-      // the chips stay put.
-      await resize({ conversation: 90, row: 310 });
+      // A chip's panel that leaves the conversation room: the chips stay put.
+      await resize({ conversation: 250, row: 150 });
       expect(seen.floatingSignals.at(-1)).toBe(true);
-      // A panel leaving no room for the pills over the conversation: they'd
-      // be clipped there, so they go into the row.
-      await resize({ conversation: 30, row: 200 });
+      // A panel squeezing the conversation too short for them: into the row,
+      // even while it's open, so they never cover a pinned work row.
+      await resize({ conversation: 90, row: 310 });
+      expect(seen.floatingSignals.at(-1)).toBe(false);
+      await resize({ conversation: 30, row: 236 });
       expect(seen.floatingSignals.at(-1)).toBe(false);
       await resize({ conversation: 400, row: 0 });
       expect(seen.floatingSignals.at(-1)).toBe(true);
