@@ -6465,10 +6465,10 @@ async function requireSourceSession(
 }
 
 /** The chat whose route reaches a browser. A browser on a Connected Machine
- * is reached through the chat that opened it while that chat works there.
- * Once that chat has moved away, an agent chat now working on that machine (a
- * child given its parent's browser, say) reaches it by its own route, as for a
- * Desktop. Otherwise the opener, whose route keeps refusing it. */
+ * is reached by an agent chat working on that machine (a child given its
+ * parent's browser, say) through its own route, as for a Desktop, even while
+ * the chat that opened it works there too. Otherwise the opener, whose route
+ * keeps refusing it once it has moved away. */
 async function browserRouteSession(
   deps: ApiRouteDeps,
   grant: AccessGrant,
@@ -6477,9 +6477,7 @@ async function browserRouteSession(
   operation: SessionAuthorizationOperation,
 ): Promise<Session> {
   const placement = record.session.placement;
-  if (placement?.kind !== "connected_machine" || source.activeSandboxId === placement.sandboxId) {
-    return source;
-  }
+  if (placement?.kind !== "connected_machine") return source;
   const callerId = agentCallerSessionId(grant);
   if (callerId === null || callerId === record.sourceSessionId) return source;
   const caller = await getSession(deps.db, record.session.workspaceId, callerId);
