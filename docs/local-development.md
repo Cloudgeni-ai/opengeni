@@ -20,6 +20,11 @@ NVM or another custom executable directory, add `PATH` to
 can find it.
 
 Run `bun run dev:check` to collect missing prerequisites without starting services.
+`bun run dev`, `dev:check` and `dev:tools` work straight after `git clone`,
+before `node_modules` exists: the launcher checks prerequisites using only Bun
+built-ins, then `bun run dev` runs `bun install --frozen-lockfile` on every start.
+Keep that pre-install code free of package imports; the
+`scripts/check-development-bootstrap.ts` CI guard enforces it.
 The native infrastructure path additionally needs PostgreSQL server/client tools
 (`pg_config`, `psql`, `pg_isready`, `initdb`, `pg_ctl`) with `pgcrypto` and
 `vector` extensions, NATS server, Temporal CLI and the selected object-storage

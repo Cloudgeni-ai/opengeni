@@ -296,7 +296,20 @@ describe("fail-closed change impact", () => {
     expect(plan.guards).toContain("migration-test-budgets");
     expect(plan.guards).toContain("subscription-contract");
     expect(plan.guards).toContain("public-api");
+    expect(plan.guards).toContain("development-bootstrap");
     expect(plan.reasons.some((reason) => reason.path === path)).toBe(true);
+  });
+
+  test("the fresh-clone development bootstrap guard follows scripts/ and the root manifest", () => {
+    for (const path of ["scripts/install-development-tools.ts", "scripts/dev-stack.sh"]) {
+      expect(createImpactPlan([path]).guards, path).toContain("development-bootstrap");
+    }
+    expect(createImpactPlan(["apps/web/src/main.tsx"]).guards).not.toContain(
+      "development-bootstrap",
+    );
+    expect(createImpactPlan(["docs/local-development.md"]).guards).not.toContain(
+      "development-bootstrap",
+    );
   });
 
   test("docs and changeset notes alongside code select only the code's tests", () => {
