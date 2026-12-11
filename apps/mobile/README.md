@@ -274,7 +274,8 @@ xcodebuild -workspace ios/Opengeni.xcworkspace -scheme Opengeni \
   -archivePath "$PWD/Opengeni.xcarchive" archive
 ```
 
-The marketing version is `expo.version` in `app.json`. Choose a fresh build
+The marketing version is `expo.version` in `app.json`; bump it for each store
+release and add its release notes to `CHANGELOG.md`. Choose a fresh build
 number for every App Store upload; prebuild applies it to both the app and
 the embedded control. The App Store profile uses `ai.opengeni.ios` with Push
 Notifications and Time Sensitive Notifications, and `ai.opengeni.ios.CallControl`
@@ -295,6 +296,13 @@ server needs `ai.opengeni.ios` in `OPENGENI_NATIVE_APP_IDS` alongside any
 existing app IDs, and APNs credentials for the distribution team (see
 Notifications). The server has one APNs credential set: don't replace it if
 that would break another iOS app served by the same deployment.
+
+The Mobile release check workflow (`.github/workflows/mobile-release-check.yml`)
+builds this App Store configuration unsigned for the iOS simulator, and a
+Release APK for Android, then starts both without Metro
+(`scripts/release-smoke-ios.sh`, `scripts/release-smoke-android.sh`). It runs on
+pull requests that change the native configuration and on demand, and keeps
+the built apps and screenshots as run artifacts.
 
 ## Privacy and account controls on iOS
 

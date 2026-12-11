@@ -1,0 +1,141 @@
+name: Mobile release check
+
+# Builds the phone app the way a store release does (Release configuration,
+# no Metro, production server) and starts it on an iOS simulator and an Android
+# emulator. Nothing is signed for distribution or uploaded; the built app and
+# the smoke screenshots are kept as run artifacts for manual checks.
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - ".github/workflows/mobile-release-check.yml"
+      - "apps/mobile/app.json"
+      - "apps/mobile/app.config.ts"
+      - "apps/mobile/package.json"
+      - "apps/mobile/bun.lock"
+      - "apps/mobile/patches/**"
+      - "apps/mobile/scripts/release-smoke-*.sh"
+      - "packages/react-native/app.plugin.js"
+      - "packages/react-native/plugin/**"
+      - "packages/react-native/ios/**"
+      - "packages/react-native/android/**"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mobile-release-check-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  EXPO_PUBLIC_OPENGENI_URL: https://app.opengeni.ai
+  CI: "1"
+
+jobs:
+  ios:
+    name: iOS Release build on a simulator
+    runs-on: macos-26
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version-file: .bun-version
+      - name: Install
+        run: |
+          bun install --frozen-lockfile --filter '@opengeni/react-native'
+          cd apps/mobile
+          bun install --frozen-lockfile
+      - name: Typecheck
+        working-directory: apps/mobile
+        run: bun run typecheck
+      # The App Store configuration with a placeholder team: the simulator
+      # build is unsigned, so no Apple credentials are needed.
+      - name: Generate the App Store project
+        working-directory: apps/mobile
+        env:
+          OPENGENI_IOS_APPLE_TEAM_ID: AAAAAAAAAA
+          OPENGENI_IOS_BUILD_NUMBER: ${{ github.run_number }}
+        run: |
+          bun run prebuild:ios:store
+          (cd ios && pod install)
+      - name: Build Release for the simulator
+        working-directory: apps/mobile
+        run: |
+          xcodebuild -workspace ios/Opengeni.xcworkspace -scheme Opengeni \
+            -configuration Release -sdk iphonesimulator \
+            -destination 'generic/platform=iOS Simulator' \
+            -derivedDataPath "$RUNNER_TEMP/dd" CODE_SIGNING_ALLOWED=NO build
+      - name: Start it on a simulator
+        run: |
+          apps/mobile/scripts/release-smoke-ios.sh \
+            "$RUNNER_TEMP/dd/Build/Products/Release-iphonesimulator/Opengeni.app" \
+            "$RUNNER_TEMP/smoke-ios"
+      - name: Keep the app and smoke output
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mobile-release-ios
+          path: |
+            ${{ runner.temp }}/smoke-ios
+            ${{ runner.temp }}/dd/Build/Products/Release-iphonesimulator/Opengeni.app
+          if-no-files-found: ignore
+          retention-days: 14
+
+  android:
+    name: Android Release build on an emulator
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version-file: .bun-version
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "17"
+      - name: Install
+        run: |
+          bun install --frozen-lockfile --filter '@opengeni/react-native'
+          cd apps/mobile
+          bun install --frozen-lockfile
+      - name: Generate the Android project
+        working-directory: apps/mobile
+        run: bun run prebuild:android
+      # Release configuration for the emulator's architecture. The generated
+      # project signs Release with its debug key; a Play upload signs separately.
+      - name: Build Release APK
+        working-directory: apps/mobile/android
+        run: ./gradlew assembleRelease -PreactNativeArchitectures=x86_64 --no-daemon
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Start it on an emulator
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
+        with:
+          api-level: 35
+          arch: x86_64
+          target: google_apis
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          script: apps/mobile/scripts/release-smoke-android.sh apps/mobile/android/app/build/outputs/apk/release/app-release.apk "$RUNNER_TEMP/smoke-android"
+      - name: Keep the app and smoke output
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mobile-release-android
+          path: |
+            ${{ runner.temp }}/smoke-android
+            apps/mobile/android/app/build/outputs/apk/release/app-release.apk
+          if-no-files-found: ignore
+          retention-days: 14
