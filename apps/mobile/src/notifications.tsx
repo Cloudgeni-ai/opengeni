@@ -610,15 +610,21 @@ let visibleSubjectId: string | null = null;
 /**
  * How far each mounted chat screen shows its history (its newest event).
  * Chat screens stack (a sub-agent opened from its parent), so each keeps
- * its own entry.
+ * its own entry, under the account it is open as: what one account's screen
+ * shows says nothing about another account's notices for the same chat.
  */
-const shownChats = new Map<object, { sessionId: string; sequence: number }>();
+const shownChats = new Map<
+  object,
+  { sessionId: string; subjectId: string | null; sequence: number }
+>();
 
-/** The newest event any mounted screen of the chat shows; null if none. */
-export function shownThroughFor(sessionId: string | null): number | null {
+/** The newest event any mounted screen of the chat, as `subjectId`, shows; null if none. */
+export function shownThroughFor(sessionId: string | null, subjectId: string | null): number | null {
   let newest: number | null = null;
   for (const shown of shownChats.values()) {
-    if (shown.sessionId === sessionId) newest = Math.max(newest ?? 0, shown.sequence);
+    if (shown.sessionId === sessionId && shown.subjectId === subjectId) {
+      newest = Math.max(newest ?? 0, shown.sequence);
+    }
   }
   return newest;
 }
@@ -637,24 +643,34 @@ export function keptForChatOnScreen(
     data?.rule === "reply_ready" &&
     onScreenSessionId !== null &&
     aboutChatOnScreen(data, onScreenSessionId, onScreenSubjectId) &&
-    !readOnScreen(data, onScreenSessionId, shownThroughFor(onScreenSessionId), onScreenSubjectId)
+    !readOnScreen(
+      data,
+      onScreenSessionId,
+      shownThroughFor(onScreenSessionId, onScreenSubjectId),
+      onScreenSubjectId,
+    )
   );
 }
 
 /**
- * A chat screen (`screen`, one key per mounted screen) reports the newest
- * event it shows, and null when it closes, so its reply and failure notices
- * are read only once their answer is on screen, not while it is still
- * loading or failed to load.
+ * A chat screen (`screen`, one key per mounted screen), open as `subjectId`,
+ * reports the newest event it shows, and null when it closes, so its reply
+ * and failure notices are read only once their answer is on screen, not
+ * while it is still loading or failed to load.
  */
-export function noteChatShown(screen: object, sessionId: string, sequence: number | null): void {
+export function noteChatShown(
+  screen: object,
+  sessionId: string,
+  subjectId: string | null,
+  sequence: number | null,
+): void {
   if (sequence === null) {
     shownChats.delete(screen);
     return;
   }
-  shownChats.set(screen, { sessionId, sequence });
-  if (visibleSessionId === sessionId) {
-    void dismissChatNotifications(sessionId, shownThroughFor(sessionId), visibleSubjectId);
+  shownChats.set(screen, { sessionId, subjectId, sequence });
+  if (visibleSessionId === sessionId && visibleSubjectId === subjectId) {
+    void dismissChatNotifications(sessionId, shownThroughFor(sessionId, subjectId), subjectId);
   }
 }
 
@@ -726,7 +742,7 @@ Notifications.setNotificationHandler({
       data,
       visibleSessionId,
       AppState.currentState === "active",
-      shownThroughFor(visibleSessionId),
+      shownThroughFor(visibleSessionId, visibleSubjectId),
       visibleSubjectId,
     );
   },
@@ -750,7 +766,11 @@ export function NotificationRouting() {
   // opens it.
   useEffect(() => {
     if (openSessionId) {
-      void dismissChatNotifications(openSessionId, shownThroughFor(openSessionId), openSubjectId);
+      void dismissChatNotifications(
+        openSessionId,
+        shownThroughFor(openSessionId, openSubjectId),
+        openSubjectId,
+      );
     }
   }, [openSessionId, openSubjectId]);
 
@@ -1013,15 +1033,17 @@ export function inboxSettingsSections({
  * when answered.
  */
 /**
- * Mark the chat's replies and notifications read in the inbox, but only
- * those its screens have shown (`shownThrough`, by default how far they show
- * now): one that arrived while the reader looked at older messages, or before
- * the history loaded, stays unread, and so does its notice.
+ * Mark the chat's replies and notifications read in the inbox of `client`'s
+ * account (`subjectId`), but only those its screens have shown
+ * (`shownThrough`, by default how far they show now): one that arrived while
+ * the reader looked at older messages, or before the history loaded, stays
+ * unread, and so does its notice.
  */
 export async function markSessionInboxRead(
   client: ChatClient<OpenGeniClient>,
   sessionId: string,
-  shownThrough: number | null = shownThroughFor(sessionId),
+  subjectId: string | null,
+  shownThrough: number | null = shownThroughFor(sessionId, subjectId),
 ): Promise<void> {
   if (shownThrough === null) return;
   const readStartedAt = Date.now();

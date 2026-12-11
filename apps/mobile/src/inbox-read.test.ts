@@ -59,15 +59,15 @@ function inboxClient() {
 test("leaving a chat reads only the replies it showed; one that came while scrolled up stays unread", async () => {
   const screen = {};
   // The reader scrolled up before the reply at 20 arrived: the chat shows through 12.
-  noteChatShown(screen, "c", 12);
+  noteChatShown(screen, "c", "user:a", 12);
   const { client, marked } = inboxClient();
-  await markSessionInboxRead(client, "c");
+  await markSessionInboxRead(client, "c", "user:a");
   expect(marked.sort()).toEqual(["old-reply", "seen-reply"]);
-  noteChatShown(screen, "c", null);
+  noteChatShown(screen, "c", "user:a", null);
 });
 
 test("a chat whose history never showed reads nothing", async () => {
   const { client, marked } = inboxClient();
-  await markSessionInboxRead(client, "c");
+  await markSessionInboxRead(client, "c", "user:a");
   expect(marked).toEqual([]);
 });

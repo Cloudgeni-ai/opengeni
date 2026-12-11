@@ -120,9 +120,9 @@ export const PAGE_GRAPHS: readonly PageGraph[] = [
   {
     name: "Console members or usage opened directly",
     routes: ["src/routes/console/shell.tsx", "src/routes/console/organization-pages.tsx"],
-    // 7 Dec 2026: the Billing page it embeds gained the shared PlanCard and
-    // inline credit rows (#8603).
-    measured: { raw: 2_879_728, gzip: 812_250, files: 102 },
+    // 11 Dec 2026: the shared composer it loads gained the opt-in offline
+    // send queue and its waiting and failed rows (#8775).
+    measured: { raw: 2_910_239, gzip: 819_040, files: 104 },
   },
 ];
 

@@ -57,12 +57,12 @@ test("the chat on screen keeps a reply notice the inbox calls read until it show
   // Opened, still loading: the inbox read on opening does not close it.
   expect(keptForChatOnScreen(reply, "c")).toBe(true);
   // Showing older messages only (the reply arrived while scrolled up).
-  noteChatShown(screen, "c", 19);
+  noteChatShown(screen, "c", null, 19);
   expect(keptForChatOnScreen(reply, "c")).toBe(true);
   // The reply is on screen.
-  noteChatShown(screen, "c", 20);
+  noteChatShown(screen, "c", null, 20);
   expect(keptForChatOnScreen(reply, "c")).toBe(false);
-  noteChatShown(screen, "c", null);
+  noteChatShown(screen, "c", null, null);
   // Read elsewhere while another chat is on screen: the inbox closes it.
   expect(keptForChatOnScreen(reply, "other")).toBe(false);
   expect(keptForChatOnScreen(reply, null)).toBe(false);
@@ -70,7 +70,7 @@ test("the chat on screen keeps a reply notice the inbox calls read until it show
 
 test("a chat open as one account leaves another account's notices for it alone", () => {
   const screen = {};
-  noteChatShown(screen, "shared", 30);
+  noteChatShown(screen, "shared", "user:a", 30);
   const forA = {
     sessionId: "shared",
     subjectId: "user:a",
@@ -91,7 +91,7 @@ test("a chat open as one account leaves another account's notices for it alone",
     shouldShowList: false,
   });
   expect(pushPresentation(unsentForA, "shared", true, 30, "user:a").shouldShowList).toBe(false);
-  noteChatShown(screen, "shared", null);
+  noteChatShown(screen, "shared", "user:a", null);
 });
 
 test("a dismissal under way when another account opens the chat leaves its notices", async () => {
@@ -115,7 +115,7 @@ test("a dismissal under way when another account opens the chat leaves its notic
   // Open as A, showing the reply: A's notice goes.
   noteChatOnScreen("shared", "user:a");
   let list = listing();
-  noteChatShown(screen, "shared", 30);
+  noteChatShown(screen, "shared", "user:a", 30);
   list();
   await new Promise((resolve) => setTimeout(resolve, 0));
   expect(dismissed).toEqual(["for-a"]);
@@ -123,12 +123,29 @@ test("a dismissal under way when another account opens the chat leaves its notic
   // what A has read dismisses none of B's notices.
   dismissed.length = 0;
   list = listing();
-  noteChatShown(screen, "shared", 31);
+  noteChatShown(screen, "shared", "user:a", 31);
   noteChatOnScreen("shared", "user:b");
   list();
   await new Promise((resolve) => setTimeout(resolve, 0));
   expect(dismissed).toEqual([]);
-  noteChatShown(screen, "shared", null);
+  // Until A's screen closes, its position stays A's: B's reply arriving
+  // now is not shown on B's screen, so it stays listed and kept.
+  const forB = tray[1]!.request.content.data as PushData;
+  expect(shownThroughFor("shared", "user:b")).toBeNull();
+  expect(
+    pushPresentation(forB, "shared", true, shownThroughFor("shared", "user:b"), "user:b")
+      .shouldShowList,
+  ).toBe(true);
+  expect(keptForChatOnScreen(forB, "shared", "user:b")).toBe(true);
+  // B's own screen, once it shows the reply, reads it.
+  const screenB = {};
+  list = listing();
+  noteChatShown(screenB, "shared", "user:b", 31);
+  list();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  expect(dismissed).toEqual(["for-b"]);
+  noteChatShown(screenB, "shared", "user:b", null);
+  noteChatShown(screen, "shared", "user:a", null);
   noteChatOnScreen(null, null);
   presentedNow = async () => [];
 });
@@ -136,16 +153,16 @@ test("a dismissal under way when another account opens the chat leaves its notic
 test("stacked chat screens each keep how far they show; closing one leaves the other's", () => {
   const parent = {};
   const subAgent = {};
-  noteChatShown(parent, "a", 10);
-  noteChatShown(subAgent, "b", 4);
-  noteChatShown(parent, "a", 12);
-  noteChatShown(subAgent, "b", 5);
-  expect([shownThroughFor("a"), shownThroughFor("b")]).toEqual([12, 5]);
+  noteChatShown(parent, "a", null, 10);
+  noteChatShown(subAgent, "b", null, 4);
+  noteChatShown(parent, "a", null, 12);
+  noteChatShown(subAgent, "b", null, 5);
+  expect([shownThroughFor("a", null), shownThroughFor("b", null)]).toEqual([12, 5]);
   // Back from the sub-agent: the parent still shows its answer.
-  noteChatShown(subAgent, "b", null);
-  expect([shownThroughFor("a"), shownThroughFor("b")]).toEqual([12, null]);
-  noteChatShown(parent, "a", null);
-  expect(shownThroughFor("a")).toBeNull();
+  noteChatShown(subAgent, "b", null, null);
+  expect([shownThroughFor("a", null), shownThroughFor("b", null)]).toEqual([12, null]);
+  noteChatShown(parent, "a", null, null);
+  expect(shownThroughFor("a", null)).toBeNull();
 });
 
 test("a push for the chat on screen is quiet; only one that chat shows leaves the list", () => {
