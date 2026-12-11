@@ -11,7 +11,8 @@
  *
  * The import-graph check walks the working tree. The clean-clone check clones
  * the committed HEAD into a temporary directory beside an empty `node_modules`
- * (which turns off Bun's auto-install fallback, as on many contributors' hosts),
+ * (which turns off Bun's auto-install fallback, as on hosts with a node_modules
+ * directory above the checkout),
  * resolves every bootstrap module there with Bun's bundler (without running
  * scripts that have side effects) and runs `bun run dev:check` and
  * `bun run dev:tools`, so a package that resolves only through an installed
