@@ -2878,6 +2878,12 @@ publishing uses its own group. The best-effort unscoped `opengeni` CLI is
 published once, before `changeset publish`; an npm E409 for it counts as
 published only when npm serves that version with the same tarball integrity.
 
+Retained controller tags (`opengeni-release-head-<sha>`) keep the workflow of
+their commit, so a `release.yml` or `release-embedded.yml` controller from
+before the shared lock neither holds it nor runs the guard. Dispatch stable
+releases only from a controller that contains `scripts/npm-latest-guard.ts`,
+and do not approve a release run dispatched from an older controller.
+
 `main` is the daily integration branch and remains GitHub's default branch.
 
 Site authoring installs exact registry versions. Stable builds use their source
