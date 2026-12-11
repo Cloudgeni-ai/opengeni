@@ -222,12 +222,14 @@ const sha = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("he
 async function capturedRecording(
   scope: Awaited<ReturnType<typeof fixture>>,
   transcription?: Record<string, unknown>,
+  create: Record<string, unknown> = {},
 ): Promise<string> {
   const recordingId = crypto.randomUUID();
   const created = await scope.owner.call("POST", "/recordings", {
     recordingId,
     tracks: [{ trackNumber: 0, source: "microphone", mimeType: "audio/webm" }],
     ...(transcription ? { transcription } : {}),
+    ...create,
   });
   expect(created.status).toBe(201);
   const bytes = new Uint8Array([0x1a, 0x45, 0xdf, 0xa3, 1]);
@@ -870,6 +872,210 @@ describe("recording routes", () => {
     ).toBe(400);
   });
 
+  test("a call that ended before the next meeting keeps its own name; one that ran into it takes the meeting's", async () => {
+    const windows: string[] = [];
+    const scope = await fixture({
+      settings: { googleCalendarEnabled: true },
+      meetingCalendarFetch: (async (input: RequestInfo | URL) => {
+        const url = new URL(String(input));
+        windows.push(`${url.searchParams.get("timeMin")}..${url.searchParams.get("timeMax")}`);
+        return Response.json({
+          items: [
+            {
+              id: "standup",
+              summary: "Product standup",
+              hangoutLink: "https://meet.google.com/abc-defg-hij",
+              start: { dateTime: "2026-12-11T07:25:00Z" },
+              end: { dateTime: "2026-12-11T07:55:00Z" },
+            },
+            {
+              // Never names a meeting: private.
+              id: "private-1on1",
+              summary: "Doctor",
+              visibility: "private",
+              start: { dateTime: "2026-12-11T07:30:00Z" },
+              end: { dateTime: "2026-12-11T07:45:00Z" },
+            },
+          ],
+        });
+      }) as typeof fetch,
+    });
+    await createConnection(db.db, {
+      accountId: scope.accountId,
+      workspaceId: scope.workspaceId,
+      subjectId: scope.owner.subjectId,
+      providerDomain: "calendarmcp.googleapis.com",
+      kind: "oauth2",
+      credentialEncrypted: encryptEnvironmentValue(
+        encryptionKey,
+        JSON.stringify({ access_token: "calendar-token", token_type: "Bearer" }),
+      ),
+      metadata: { mcpUrl: "https://calendarmcp.googleapis.com/mcp/v1" },
+      createdBySubjectId: scope.owner.subjectId,
+    });
+    /** Recorded from `from` to `to` (UTC clock times that morning); its name as it started and once it ended. */
+    const record = async (from: string, to: string, create: Record<string, unknown> = {}) => {
+      const recordingId = await capturedRecording(scope, undefined, {
+        startedAt: `2026-12-11T${from}:00Z`,
+        ...create,
+      });
+      const started = (await scope.owner.call("GET", `/recordings/${recordingId}`)).body;
+      const finalized = await scope.owner.call("POST", `/recordings/${recordingId}/finalize`, {
+        endedAt: `2026-12-11T${to}:00Z`,
+        tracks: [{ trackNumber: 0, chunkCount: 1 }],
+      });
+      expect(finalized.status).toBe(200);
+      const ended = (await scope.owner.call("GET", `/recordings/${recordingId}`)).body;
+      expect(finalized.body.recording).toMatchObject({
+        title: ended.title,
+        titleSource: ended.titleSource,
+      });
+      const name = (recording: { title: string; titleSource: string }) => ({
+        title: recording.title,
+        titleSource: recording.titleSource,
+      });
+      return {
+        id: recordingId,
+        started: name(started),
+        ended: name(ended),
+        metadata: ended.metadata,
+      };
+    };
+    const huddleName = { title: "Slack huddle", titleSource: "app" };
+    const huddle = { title: "Slack huddle", titleSource: "app", callApp: "Slack" };
+    const standup = { title: "Product standup", titleSource: "calendar" };
+
+    // A 2-minute Slack huddle that ended 3 minutes before the meeting.
+    const quick = await record("07:20", "07:22", huddle);
+    expect(quick).toMatchObject({ started: huddleName, ended: huddleName });
+    // The app is kept with it, not in the product's metadata.
+    expect(quick.metadata).toEqual({});
+    // At the end the calendar is read for the recording's own time.
+    expect(windows.at(-1)).toBe("2026-12-11T07:20:00.000Z..2026-12-11T07:22:01.000Z");
+    // Finalizing it again with a later end changes nothing: only the
+    // request that finalizes it names it.
+    const readsBeforeRetry = windows.length;
+    const retried = await scope.owner.call("POST", `/recordings/${quick.id}/finalize`, {
+      endedAt: "2026-12-11T07:40:00Z",
+      tracks: [{ trackNumber: 0, chunkCount: 1 }],
+    });
+    expect(retried.body.recording).toMatchObject(huddleName);
+    expect(windows).toHaveLength(readsBeforeRetry);
+    // The same from a browser tab, which can't tell the app: still its own name.
+    const unnamed = await record("07:20", "07:22");
+    expect(unnamed.ended).toEqual({
+      title: "Recording 2026-12-11 07:20 UTC",
+      titleSource: "default",
+    });
+
+    // Joined in the browser 2 minutes early, and stayed: the meeting's name at the end.
+    const early = await record("07:23", "07:52", { title: "Meeting", titleSource: "app" });
+    expect(early).toMatchObject({
+      started: { title: "Meeting", titleSource: "app" },
+      ended: standup,
+    });
+
+    // On time: named as it starts, and it stays.
+    const onTime = await record("07:25", "07:54", { title: "Meeting", titleSource: "app" });
+    expect(onTime).toMatchObject({ started: standup, ended: standup });
+
+    // A Slack huddle during the Google Meet meeting is another call.
+    const during = await record("07:30", "07:40", huddle);
+    expect(during).toMatchObject({ started: huddleName, ended: huddleName });
+
+    // Still so after the product replaced its own metadata while it recorded,
+    // whatever keys that metadata has.
+    const relabeled = await capturedRecording(scope, undefined, {
+      startedAt: "2026-12-11T07:30:00Z",
+      ...huddle,
+      metadata: { project: "acme", callApp: { platform: "Slack", id: "huddle-123" } },
+    });
+    expect((await scope.owner.call("GET", `/recordings/${relabeled}`)).body.metadata).toEqual({
+      project: "acme",
+      callApp: { platform: "Slack", id: "huddle-123" },
+    });
+    const patched = await scope.owner.call("PATCH", `/recordings/${relabeled}`, {
+      metadata: { project: "globex" },
+    });
+    expect(patched.body.metadata).toEqual({ project: "globex" });
+    const relabeledEnd = await scope.owner.call("POST", `/recordings/${relabeled}/finalize`, {
+      endedAt: "2026-12-11T07:40:00Z",
+      tracks: [{ trackNumber: 0, chunkCount: 1 }],
+    });
+    expect(relabeledEnd.body.recording).toMatchObject(huddleName);
+
+    // Joined from a private event's reminder: it keeps its app's name even
+    // after the product replaced its metadata, never another event's.
+    const reminded = await capturedRecording(scope, undefined, {
+      startedAt: "2026-12-11T07:30:00Z",
+      title: "Google Meet",
+      titleSource: "app",
+      calendarEvent: { provider: "google", id: "private-1on1" },
+    });
+    await scope.owner.call("PATCH", `/recordings/${reminded}`, { metadata: { project: "acme" } });
+    const remindedEnd = await scope.owner.call("POST", `/recordings/${reminded}/finalize`, {
+      endedAt: "2026-12-11T07:45:00Z",
+      tracks: [{ trackNumber: 0, chunkCount: 1 }],
+    });
+    expect(remindedEnd.body.recording).toMatchObject({
+      title: "Google Meet",
+      titleSource: "app",
+      metadata: { project: "acme" },
+    });
+
+    // Finalized without an end from the recorder: the time the upload
+    // finished isn't when the call did, so the calendar isn't read.
+    const unended = await capturedRecording(scope, undefined, {
+      startedAt: "2026-12-11T07:20:00Z",
+      ...huddle,
+    });
+    const readsBeforeUnended = windows.length;
+    const unendedEnd = await scope.owner.call("POST", `/recordings/${unended}/finalize`, {
+      tracks: [{ trackNumber: 0, chunkCount: 1 }],
+    });
+    expect(unendedEnd.body.recording).toMatchObject(huddleName);
+    expect(windows).toHaveLength(readsBeforeUnended);
+
+    // The product's metadata never decides it, whatever keys it has.
+    const joinedEarly = await capturedRecording(scope, undefined, {
+      startedAt: "2026-12-11T07:23:00Z",
+      title: "Meeting",
+      titleSource: "app",
+    });
+    await scope.owner.call("PATCH", `/recordings/${joinedEarly}`, {
+      metadata: { calendarEvent: null },
+    });
+    const joinedEarlyEnd = await scope.owner.call("POST", `/recordings/${joinedEarly}/finalize`, {
+      endedAt: "2026-12-11T07:52:00Z",
+      tracks: [{ trackNumber: 0, chunkCount: 1 }],
+    });
+    expect(joinedEarlyEnd.body.recording).toMatchObject(standup);
+
+    // One created by an earlier release, which kept no hints, keeps its name.
+    const legacy = await capturedRecording(scope, undefined, {
+      startedAt: "2026-12-11T07:23:00Z",
+      title: "Meeting",
+      titleSource: "app",
+    });
+    await shared.admin`update recordings set name_hints = null where id = ${legacy}::uuid`;
+    const legacyEnd = await scope.owner.call("POST", `/recordings/${legacy}/finalize`, {
+      endedAt: "2026-12-11T07:52:00Z",
+      tracks: [{ trackNumber: 0, chunkCount: 1 }],
+    });
+    expect(legacyEnd.body.recording).toMatchObject({ title: "Meeting", titleSource: "app" });
+
+    // A name a person gave is never replaced; finalizing again changes nothing.
+    const typed = await record("07:23", "07:52", { title: "Pricing chat" });
+    expect(typed.ended).toEqual({ title: "Pricing chat", titleSource: "person" });
+    const asked = windows.length;
+    const again = await scope.owner.call("POST", `/recordings/${early.id}/finalize`, {
+      endedAt: "2026-12-11T07:52:00Z",
+      tracks: [{ trackNumber: 0, chunkCount: 1 }],
+    });
+    expect(again.body.recording).toMatchObject(standup);
+    expect(windows).toHaveLength(asked);
+  });
+
   test("a meeting whose calendar can't be read still starts, named for when it began", async () => {
     const scope = await fixture({
       settings: { googleCalendarEnabled: true },
@@ -896,6 +1102,19 @@ describe("recording routes", () => {
     });
     expect(created.status).toBe(201);
     expect(created.body.recording ?? created.body).toMatchObject({
+      title: "Recording 2026-10-30 13:51 UTC",
+      titleSource: "default",
+    });
+    // Nor does it hold up finishing the recording.
+    const captured = await capturedRecording(scope, undefined, {
+      startedAt: "2026-10-30T13:51:00Z",
+    });
+    const finalized = await scope.owner.call("POST", `/recordings/${captured}/finalize`, {
+      endedAt: "2026-10-30T14:20:00Z",
+      tracks: [{ trackNumber: 0, chunkCount: 1 }],
+    });
+    expect(finalized.status).toBe(200);
+    expect(finalized.body.recording).toMatchObject({
       title: "Recording 2026-10-30 13:51 UTC",
       titleSource: "default",
     });
