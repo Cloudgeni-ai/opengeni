@@ -6730,6 +6730,13 @@ export type PrepareToolsOptions = {
   /** Current-caller request lifetime; does not change attempt-owned lifetimes. */
   requestSignal?: AbortSignal;
   /**
+   * The owner's cancellation of this preparation, such as a worker turn's
+   * cancellation. It aborts nothing by itself: a server setup that ends after
+   * it (or `requestSignal`) fired is recorded and logged as cancelled, not as
+   * a server failure, because the turn that needed it is already gone.
+   */
+  cancellationSignal?: AbortSignal;
+  /**
    * With deferred preparation, eager servers are connected before this
    * returns. "before-return" (default) also lists their tools first.
    * "host-joins" returns while the lists are in flight, on
@@ -7283,6 +7290,11 @@ export async function prepareAgentTools(
   // Why a connection-backed server's setup was refused a credential, by
   // server id, so its connect/list failure says why instead of a bare 401.
   const setupAuthNeededReasons = new Map<string, ToolAuthNeededPayload["reason"]>();
+  // True once the owner gave this preparation up. A setup that ends after
+  // that ended because of it (or at least can no longer matter), so it is
+  // counted and logged as cancelled instead of as a failing server.
+  const setupCancelled = (): boolean =>
+    options.requestSignal?.aborted === true || options.cancellationSignal?.aborted === true;
   const resolvedMcpConnectionIds = options.deferredResolvedMcpConnectionIds ?? new Map();
   const resolvedMcpToolConnectionIds = new Map<string, string>();
   tools = fitMcpServerSelection(settings, tools, unavailableMcpServers);
@@ -7591,7 +7603,7 @@ export async function prepareAgentTools(
             // credentials. Keep its diagnostic surface structural only.
             // This logger spans tool invocation as well as setup. Only the
             // connect/list lifecycle wrappers may add setup-safe recovery facts.
-            logger: mcpTransportLogger(config.id),
+            logger: mcpTransportLogger(config.id, setupCancelled),
             // codex_apps returns connector tools with empty `outputSchema: {}` that the
             // MCP SDK's strict Tool schema rejects (fails the turn during tools/list);
             // sanitize the response on the wire before validation. The namespace Set
@@ -7733,6 +7745,7 @@ export async function prepareAgentTools(
       entry.server.unavailableSink = unavailableMcpServers;
       entry.server.unreachableSink = unreachableMcpServers;
       entry.server.setupAuthNeededReasons = setupAuthNeededReasons;
+      entry.server.setupCancelled = setupCancelled;
     }
   }
   const eagerEntries = deferNonEager ? servers.filter(joinsBarrier) : servers;
@@ -7801,6 +7814,14 @@ export async function prepareAgentTools(
       }
       const error = connected.errors.get(failed);
       const destinationPolicyReason = failed.destinationPolicyFailure?.reason;
+      if (setupCancelled()) {
+        // The turn that wanted this server is gone; nothing failed for it.
+        console.info("[mcp] optional server setup ended by cancellation", {
+          serverId: failed.registryId,
+          serverOrigin: failed.serverOrigin,
+        });
+        continue;
+      }
       console.warn(
         failed.registryId === CODEX_APPS_MCP_SERVER_ID
           ? "[mcp] Codex Apps setup failed; reconnect or retry before relying on its tools"
@@ -10745,8 +10766,8 @@ function exactMcpLifecycleError(error: unknown, options: McpTransportErrorOption
   return exactError;
 }
 
-function mcpTransportLogger(serverId: string) {
-  return createMcpTransportLogger(serverId, mcpErrorFields);
+function mcpTransportLogger(serverId: string, cancelled: () => boolean) {
+  return createMcpTransportLogger(serverId, mcpErrorFields, cancelled);
 }
 
 async function mcpServerRequestInit(
@@ -11553,6 +11574,12 @@ export class PrefixedMcpServer implements MCPServer {
   unavailableSink: Map<string, string> | undefined;
   /** Where this server records that it could not be reached this attempt (see `unreachableMcpServers`). */
   unreachableSink: Set<string> | undefined;
+  /**
+   * True once the owner of this attempt's setup gave it up (prepareAgentTools'
+   * cancellation or request signal). A connect that ends after that is
+   * recorded as `cancelled` and not logged as a failure.
+   */
+  setupCancelled: (() => boolean) | undefined;
   /** Why setup was refused a credential, by server id (see connectionBrokerFetch). */
   setupAuthNeededReasons: ReadonlyMap<string, ToolAuthNeededPayload["reason"]> | undefined;
   /** Set by this server's transport when a tools/list response is refused for size. */
@@ -11712,16 +11739,24 @@ export class PrefixedMcpServer implements MCPServer {
     await this.connectWithLifecycleMetric(true);
   }
 
-  private async connectWithLifecycleMetric(recordMetric: boolean): Promise<void> {
+  /**
+   * `ownerCancelled` is the wrapping server's cancellation, so a wrapped
+   * server judges its connect by the setup that actually owns it.
+   */
+  private async connectWithLifecycleMetric(
+    recordMetric: boolean,
+    ownerCancelled?: () => boolean,
+  ): Promise<void> {
     const startedAt = recordMetric ? performance.now() : 0;
     let outcome: McpLifecycleOutcome = "completed";
+    const cancelled = ownerCancelled ?? (() => this.setupCancelled?.() === true);
     if (this.destinationPolicyFailure) {
       delete this.destinationPolicyFailure.reason;
       delete this.destinationPolicyFailure.report;
     }
     try {
       if (this.inner instanceof PrefixedMcpServer) {
-        await this.inner.connectWithLifecycleMetric(false);
+        await this.inner.connectWithLifecycleMetric(false, cancelled);
       } else {
         await measureMcpPhase("client_setup", () => this.inner.connect());
       }
@@ -11733,7 +11768,13 @@ export class PrefixedMcpServer implements MCPServer {
           // person it needs attention; the server itself was not the problem.
           this.setupAuthNeededReasons?.has(this.registryId)
           ? "auth_needed"
-          : "failed";
+          : // Its owner gave the setup up first (the turn was cancelled), so
+            // how it ended (an abort, a refusal of the no longer current
+            // attempt) says nothing about the server. Judged when the connect
+            // ends: a timeout before any cancellation stays a failure.
+            cancelled()
+            ? "cancelled"
+            : "failed";
       await this.reportDestinationPolicyFailure();
       // The SDK logs its rejected Error directly. Keep exact internal truth
       // out-of-band and reject only a structural public lifecycle error.
@@ -11749,7 +11790,15 @@ export class PrefixedMcpServer implements MCPServer {
         publicError,
         exactError,
       };
-      logPublicMcpLifecycleFailure(publicError, this.serverOrigin);
+      if (outcome === "cancelled") {
+        console.info("[mcp] connect ended by cancellation", {
+          serverId: this.registryId,
+          serverOrigin: this.serverOrigin,
+        });
+      } else {
+        logPublicMcpLifecycleFailure(publicError, this.serverOrigin);
+      }
+      // Callers still unwind through the same public lifecycle error.
       throw publicError;
     } finally {
       if (recordMetric) {
