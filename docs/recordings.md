@@ -893,6 +893,23 @@ after stop only the last few minutes are left. A track scanned in parts
 gets exactly the same speakers as one scanned at once. Each scan still
 decodes the track from its start, which is cheap next to the model.
 
+A scan checks every five seconds that its meeting is still being recorded.
+When the meeting ends mid-scan, the scan stops and keeps nothing: the final
+transcript goes through what is left itself, and a scan finishing beside it
+would only compete for the CPU. A scan that ends just as the meeting does
+deletes what it wrote, since the transcript may already have used and
+deleted the scan, and voice features are not kept beside the audio.
+
+The worker logs where each meeting track's time went. The scan line
+("scanned a meeting's speakers while it records") and the transcript's
+per-track line ("transcribed a meeting track") carry `recordingKey` and
+`decodeMilliseconds` or `prepareMilliseconds`, `soundMilliseconds`,
+`transcribeMilliseconds` and `diarizeMilliseconds`. They also carry, from
+the speaker models' own report, `speakerReusedMilliseconds` (the audio an
+earlier scan had gone through), `speakerModelChunks`,
+`speakerWaitedMilliseconds` (waiting for memory) and
+`speakerRanMilliseconds`.
+
 #### Speaker models in the worker image
 
 The worker image leaves the 794 MB of models out (about 490 MB of each
@@ -1094,7 +1111,11 @@ about 0.95 GB of memory whatever the length.
 Alignment runs on the control worker with one thread for each CPU its limit
 allows but one, which stays free for the worker's own workflow tasks, and
 the aligner and speaker detection run at a lower CPU priority (`nice` 10) so
-those tasks get the CPU first. Its time falls almost in step with the
+those tasks get the CPU first. Work nobody is waiting for runs lower still
+(`nice` 19): live speaker scans with their decoding, and the encoding of a
+track's compact kept copy (most of a CPU-minute for an hour). On a busy
+machine they never slow down the transcript of a meeting that just ended.
+Alignment's time falls almost in step with the
 threads. On a 2.8 GHz Xeon, 16 minutes of read speech took 632 s on one
 thread, 326 s on two and
 about 200 s on four, for 630 to 800 CPU-seconds either way, with the same

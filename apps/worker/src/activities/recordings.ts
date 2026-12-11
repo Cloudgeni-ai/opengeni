@@ -22,6 +22,7 @@ import {
   withoutMicrophoneEchoes,
   withRecorderVoice,
   type RecordingDiarizerResult,
+  type RecordingDiarizerRun,
   type RecordingDiarizer,
   type RecordingAlignedWords,
   type RecordingTranscribedWord,
@@ -133,6 +134,7 @@ import {
   type RecordingPieceFormat,
 } from "./recording-audio";
 import { mapConcurrently } from "./concurrently";
+import { inBackground } from "./recording-priority";
 import {
   DICTATION_PIECE_CONCURRENCY,
   DICTATION_PIECES,
@@ -255,6 +257,8 @@ export type RecordingActivityOptions = {
   };
   /** How long one attempt waits for a pending speaker models fetch; defaults to ten minutes. */
   speakerModelsWaitMilliseconds?: number;
+  /** How often a speaker scan checks that its meeting is still recording; defaults to five seconds. */
+  speakerScanStateCheckMilliseconds?: number;
   /**
    * Places a text-only model's words on the audio; defaults to the
    * configured CPU aligner when the deployment aligns words.
@@ -784,6 +788,19 @@ export function transcriptCharacters(segments: ReadonlyArray<{ text: string }>):
 /** A meeting that sent no audio for this long is not scanned until it does. */
 export const SPEAKER_SCAN_IDLE_MILLISECONDS = 15 * 60_000;
 
+/** How often a speaker scan checks that its meeting is still recording. */
+export const SPEAKER_SCAN_STATE_CHECK_MILLISECONDS = 5_000;
+
+/** A diarizer run's figures as log attributes (all non-negative numbers). */
+export function diarizerRunLogAttributes(run: RecordingDiarizerRun) {
+  return {
+    speakerReusedMilliseconds: run.reusedMilliseconds,
+    speakerModelChunks: run.modelChunks,
+    speakerWaitedMilliseconds: run.waitedMilliseconds,
+    speakerRanMilliseconds: run.ranMilliseconds,
+  };
+}
+
 /** How far into the track a speaker scan reaches (its header, at 16 kHz). */
 export function speakerScanMilliseconds(scan: Uint8Array): number {
   if (scan.byteLength < 24) return 0;
@@ -1234,7 +1251,11 @@ export function createRecordingActivities(
       // Only the worker stopping stops it, never the transcript's budget:
       // the audio is kept whatever becomes of the transcript.
       keeping.push(
-        preparedTrackAudio({ ...keep, signal: cancellation(), chunkBytes, keepChunks: true }).then(
+        // Nobody waits for the compact copy, so its encoding (most of a
+        // minute of CPU for an hour) runs below the transcript's own work.
+        inBackground(() =>
+          preparedTrackAudio({ ...keep, signal: cancellation(), chunkBytes, keepChunks: true }),
+        ).then(
           (stored) => {
             telemetry.preparedBytes += stored.storedBytes;
             return { trackNumber: keep.trackNumber, objectKey: keptTrackObjectKey(keep) };
@@ -1415,6 +1436,7 @@ export function createRecordingActivities(
             extension: string;
             durationMilliseconds: number;
           };
+          prepareMilliseconds: number;
         }> = [];
         // Tracks are prepared, then transcribed, side by side: the worker has
         // the cores, and a meeting with computer audio has two.
@@ -1442,15 +1464,22 @@ export function createRecordingActivities(
               ),
               store: true,
             };
+            const preparing = performance.now();
             const audio = await measureRecordingStage("prepare", () =>
               measureRecordingTiming("audio_prepare", () => speechTrackAudio(keep, signal)),
             );
-            prepared.push({ plan, track, offsetMilliseconds, audio });
+            prepared.push({
+              plan,
+              track,
+              offsetMilliseconds,
+              audio,
+              prepareMilliseconds: performance.now() - preparing,
+            });
           }),
         );
         prepared.sort((left, right) => left.plan.trackNumber - right.plan.trackNumber);
         await everyTrack(
-          prepared.map(async ({ plan, track, offsetMilliseconds, audio }) => {
+          prepared.map(async ({ plan, track, offsetMilliseconds, audio, prepareMilliseconds }) => {
             heartbeat({ phase: "transcribing", trackNumber: plan.trackNumber });
             // The model's own diarization is still requested when it has one, so
             // a failure of ours falls back to it.
@@ -1482,6 +1511,7 @@ export function createRecordingActivities(
             };
             const onPiece = (piece: number) =>
               heartbeat({ phase: "transcribing", trackNumber: plan.trackNumber, piece });
+            const detecting = performance.now();
             // Long quiet stretches (the computer's audio in a room meeting, a
             // microphone while its person listens) hold no words, so they are
             // never sent: a silent track not at all, and the rest only when the
@@ -1507,6 +1537,7 @@ export function createRecordingActivities(
               });
               return null;
             });
+            const soundMilliseconds = performance.now() - detecting;
             const sound = detected?.sound ?? null;
             const silent = sound !== null && sound.length === 0;
             const sendOnly = silent || useOurs || !diarize ? sound : null;
@@ -1520,21 +1551,42 @@ export function createRecordingActivities(
                     pauses: detected?.pauses ?? [],
                   }
                 : null;
+            // Where this track's time went, logged once it is transcribed.
+            let speakerRun: RecordingDiarizerRun | null = null;
+            let diarizeMilliseconds = 0;
+            let transcribeMilliseconds = 0;
+            const timed = async <T>(work: () => Promise<T>, took: (ms: number) => void) => {
+              const from = performance.now();
+              try {
+                return await work();
+              } finally {
+                took(performance.now() - from);
+              }
+            };
             const runOurs = () =>
               useOurs && !silent
-                ? measureRecordingStage("diarize", async () =>
-                    ourDiarizer.diarize(trackAudio, {
-                      // What was scanned while the meeting was recorded.
-                      cache: await speakerScan(objectStorage, plan.trackNumber),
-                      durationMilliseconds: audio.durationMilliseconds,
-                      // A known head count is exact only when everyone is on
-                      // this one track; split across tracks, it is each one's
-                      // upper bound.
-                      ...(requested.speakers !== undefined && prepared.length === 1
-                        ? { speakers: requested.speakers }
-                        : { maxSpeakers: requested.speakers ?? requested.maxSpeakers }),
-                      signal,
-                    }),
+                ? timed(
+                    () =>
+                      measureRecordingStage("diarize", async () =>
+                        ourDiarizer.diarize(trackAudio, {
+                          // What was scanned while the meeting was recorded.
+                          cache: await speakerScan(objectStorage, plan.trackNumber),
+                          durationMilliseconds: audio.durationMilliseconds,
+                          // A known head count is exact only when everyone is on
+                          // this one track; split across tracks, it is each one's
+                          // upper bound.
+                          ...(requested.speakers !== undefined && prepared.length === 1
+                            ? { speakers: requested.speakers }
+                            : { maxSpeakers: requested.speakers ?? requested.maxSpeakers }),
+                          signal,
+                          onRun: (run) => {
+                            speakerRun = run;
+                          },
+                        }),
+                      ),
+                    (ms) => {
+                      diarizeMilliseconds = ms;
+                    },
                   ).catch((error: unknown) => {
                     // Stopped with the worker: the retry runs it again, so the
                     // transcript never silently loses our speakers.
@@ -1553,31 +1605,51 @@ export function createRecordingActivities(
                 : Promise.resolve(null);
             const [result, ours] = await withHeartbeat(async () => {
               return await Promise.all([
-                transcribeTrack({
-                  provider: found.provider,
-                  spec: found.spec,
-                  audio: { ...trackAudio, extension: audio.extension },
-                  durationMilliseconds: audio.durationMilliseconds,
-                  ffmpegPath: settings.voiceInputFfmpegPath,
-                  credentials,
-                  onPiece,
-                  request,
-                  aligner,
-                  onAligned: (aligned) => addAlignment(telemetry, aligned),
-                  pieces: piecesFor(plan.trackNumber),
-                  sound: sendOnly,
-                  pieceLimit,
-                  onSent: (milliseconds) => {
-                    sentMilliseconds += milliseconds;
+                timed(
+                  () =>
+                    transcribeTrack({
+                      provider: found.provider,
+                      spec: found.spec,
+                      audio: { ...trackAudio, extension: audio.extension },
+                      durationMilliseconds: audio.durationMilliseconds,
+                      ffmpegPath: settings.voiceInputFfmpegPath,
+                      credentials,
+                      onPiece,
+                      request,
+                      aligner,
+                      onAligned: (aligned) => addAlignment(telemetry, aligned),
+                      pieces: piecesFor(plan.trackNumber),
+                      sound: sendOnly,
+                      pieceLimit,
+                      onSent: (milliseconds) => {
+                        sentMilliseconds += milliseconds;
+                      },
+                      onFailedRequest: (failure) =>
+                        observability.warn(
+                          "Transcription provider request failed",
+                          recordingTranscriptionFailureLogAttributes(failure),
+                        ),
+                    }),
+                  (ms) => {
+                    transcribeMilliseconds = ms;
                   },
-                  onFailedRequest: (failure) =>
-                    observability.warn(
-                      "Transcription provider request failed",
-                      recordingTranscriptionFailureLogAttributes(failure),
-                    ),
-                }),
+                ),
                 runOurs(),
               ]);
+            });
+            const ran = speakerRun as RecordingDiarizerRun | null;
+            observability.info("transcribed a meeting track", {
+              ...recordingTimingContext(input.recordingId, "meeting"),
+              workspaceId: input.workspaceId,
+              recordingId: input.recordingId,
+              versionId: input.versionId,
+              trackNumber: plan.trackNumber,
+              audioMilliseconds: audio.durationMilliseconds,
+              prepareMilliseconds: Math.round(prepareMilliseconds),
+              soundMilliseconds: Math.round(soundMilliseconds),
+              transcribeMilliseconds: Math.round(transcribeMilliseconds),
+              diarizeMilliseconds: Math.round(diarizeMilliseconds),
+              ...(ran ? diarizerRunLogAttributes(ran) : {}),
             });
             let words = result.words;
             if (ours) {
@@ -2394,6 +2466,12 @@ export function createRecordingActivities(
    * is still fetching the speaker models it scans nothing but asks again.
    */
   async function scanRecordingSpeakers(input: RecordingWorkInput): Promise<{ again: boolean }> {
+    // Nobody waits for a scan: it runs below the transcript being made of
+    // a meeting that ended, never beside it at the same priority.
+    return await inBackground(() => scanRecordingSpeakersNow(input));
+  }
+
+  async function scanRecordingSpeakersNow(input: RecordingWorkInput): Promise<{ again: boolean }> {
     const { db, objectStorage, settings, observability } = await services();
     const diarizer = diarizerFor(settings);
     const fetching = !diarizer && speakerModels.pending();
@@ -2408,79 +2486,126 @@ export function createRecordingActivities(
     if (!recording || recording.purpose !== "meeting" || recording.state !== "capturing") {
       return { again: false };
     }
-    const signal = cancellation();
-    let lastArrival = 0;
-    for (const track of recording.tracks) {
-      if (track.kind === "video") continue;
-      const chunks = await listRecordingChunks(db, {
-        ...actor,
-        recordingId: input.recordingId,
-        trackNumber: track.trackNumber,
-      });
-      // The audio from the first chunk up to the first one not uploaded yet.
-      const contiguous: typeof chunks = [];
-      for (const chunk of chunks) {
-        if (chunk.state !== "uploaded" || chunk.chunkNumber !== contiguous.length) break;
-        contiguous.push(chunk);
-      }
-      for (const chunk of chunks) {
-        lastArrival = Math.max(lastArrival, (chunk.uploadedAt ?? chunk.createdAt).getTime());
-      }
-      // Still fetching the models: only note when audio last arrived.
-      if (contiguous.length === 0 || !diarizer?.scan) continue;
-      const first = contiguous[0]!;
-      const last = contiguous[contiguous.length - 1]!;
-      const audioMilliseconds =
-        last.startMilliseconds + last.durationMilliseconds - first.startMilliseconds;
-      const key = recordingSpeakerScanObjectKey({
-        workspaceId: input.workspaceId,
-        recordingId: input.recordingId,
-        trackNumber: track.trackNumber,
-      });
-      const previous = (await objectStorage.getObjectBytes(key))?.bytes ?? null;
-      const scannedMilliseconds = previous ? speakerScanMilliseconds(previous) : 0;
-      if (!speakerScanDue({ audioMilliseconds, scannedMilliseconds })) continue;
-      const started = performance.now();
-      heartbeat({ phase: "scanning", trackNumber: track.trackNumber });
-      const audio = await prepareRecordingTrackAudio({
-        chunks: contiguous,
-        mimeType: track.mimeType,
-        // Decoded only: re-encoding an hour of audio for each scan took most
-        // of a minute, and the speaker models hear 16 kHz PCM anyway.
-        format: SPEECH_PCM_FORMAT,
-        ffmpegPath: settings.voiceInputFfmpegPath,
-        signal,
-        onProgress: () => heartbeat({ phase: "scanning", trackNumber: track.trackNumber }),
-        readChunk: async (chunk) =>
-          (await objectStorage.getObjectBytes(chunk.objectKey))?.bytes ?? null,
-      });
-      const scan = await diarizer.scan(
-        {
-          bytes: audio.bytes,
-          mimeType: audio.mimeType,
-          fileName: `track-${track.trackNumber}.${audio.extension}`,
-        },
-        { cache: previous, durationMilliseconds: audioMilliseconds, signal },
+    // The meeting ending stops a scan in progress: the final transcript goes
+    // through what is left itself, so the scan would only compete with it.
+    const ended = new AbortController();
+    const stillCapturing = async () =>
+      await getRecording(db, { ...actor, recordingId: input.recordingId }).then(
+        (current) => current.state === "capturing",
+        (error: unknown) => !(error instanceof RecordingNotFoundError),
       );
-      await objectStorage.putObject({
-        key,
-        contentType: "application/octet-stream",
-        body: scan,
-        sha256: createHash("sha256").update(scan).digest("hex"),
+    const watch = setInterval(() => {
+      void stillCapturing().then((capturing) => {
+        if (!capturing) ended.abort();
       });
-      observability.info("scanned a meeting's speakers while it records", {
-        workspaceId: input.workspaceId,
-        recordingId: input.recordingId,
-        trackNumber: track.trackNumber,
-        audioMilliseconds,
-        previouslyScannedMilliseconds: scannedMilliseconds,
-        scannedMilliseconds: speakerScanMilliseconds(scan),
-        elapsedMilliseconds: Math.round(performance.now() - started),
-      });
+    }, options.speakerScanStateCheckMilliseconds ?? SPEAKER_SCAN_STATE_CHECK_MILLISECONDS);
+    const stopped = cancellation();
+    const signal = stopped ? AbortSignal.any([stopped, ended.signal]) : ended.signal;
+    const { tracks, startedAt } = recording;
+    const scanTracks = async (): Promise<{ again: boolean }> => {
+      let lastArrival = 0;
+      for (const track of tracks) {
+        if (track.kind === "video") continue;
+        const chunks = await listRecordingChunks(db, {
+          ...actor,
+          recordingId: input.recordingId,
+          trackNumber: track.trackNumber,
+        });
+        // The audio from the first chunk up to the first one not uploaded yet.
+        const contiguous: typeof chunks = [];
+        for (const chunk of chunks) {
+          if (chunk.state !== "uploaded" || chunk.chunkNumber !== contiguous.length) break;
+          contiguous.push(chunk);
+        }
+        for (const chunk of chunks) {
+          lastArrival = Math.max(lastArrival, (chunk.uploadedAt ?? chunk.createdAt).getTime());
+        }
+        // Still fetching the models: only note when audio last arrived.
+        if (contiguous.length === 0 || !diarizer?.scan) continue;
+        const first = contiguous[0]!;
+        const last = contiguous[contiguous.length - 1]!;
+        const audioMilliseconds =
+          last.startMilliseconds + last.durationMilliseconds - first.startMilliseconds;
+        const key = recordingSpeakerScanObjectKey({
+          workspaceId: input.workspaceId,
+          recordingId: input.recordingId,
+          trackNumber: track.trackNumber,
+        });
+        const previous = (await objectStorage.getObjectBytes(key))?.bytes ?? null;
+        const scannedMilliseconds = previous ? speakerScanMilliseconds(previous) : 0;
+        if (!speakerScanDue({ audioMilliseconds, scannedMilliseconds })) continue;
+        const started = performance.now();
+        heartbeat({ phase: "scanning", trackNumber: track.trackNumber });
+        const audio = await prepareRecordingTrackAudio({
+          chunks: contiguous,
+          mimeType: track.mimeType,
+          // Decoded only: re-encoding an hour of audio for each scan took most
+          // of a minute, and the speaker models hear 16 kHz PCM anyway.
+          format: SPEECH_PCM_FORMAT,
+          ffmpegPath: settings.voiceInputFfmpegPath,
+          signal,
+          onProgress: () => heartbeat({ phase: "scanning", trackNumber: track.trackNumber }),
+          readChunk: async (chunk) =>
+            (await objectStorage.getObjectBytes(chunk.objectKey))?.bytes ?? null,
+        });
+        const decodedMilliseconds = performance.now() - started;
+        let run: RecordingDiarizerRun | null = null;
+        const scan = await diarizer.scan(
+          {
+            bytes: audio.bytes,
+            mimeType: audio.mimeType,
+            fileName: `track-${track.trackNumber}.${audio.extension}`,
+          },
+          {
+            cache: previous,
+            durationMilliseconds: audioMilliseconds,
+            signal,
+            onRun: (done) => {
+              run = done;
+            },
+          },
+        );
+        signal.throwIfAborted();
+        await objectStorage.putObject({
+          key,
+          contentType: "application/octet-stream",
+          body: scan,
+          sha256: createHash("sha256").update(scan).digest("hex"),
+        });
+        // Ended while it was written: the transcript may already have used
+        // and deleted the scan, and a scan kept now would only store voice
+        // features beside the audio. At worst the transcript goes through
+        // these minutes again itself.
+        if (!(await stillCapturing())) {
+          await objectStorage.deleteObject(key).catch(() => undefined);
+          return { again: false };
+        }
+        const ran = run as RecordingDiarizerRun | null;
+        observability.info("scanned a meeting's speakers while it records", {
+          ...recordingTimingContext(input.recordingId, "meeting"),
+          workspaceId: input.workspaceId,
+          recordingId: input.recordingId,
+          trackNumber: track.trackNumber,
+          audioMilliseconds,
+          previouslyScannedMilliseconds: scannedMilliseconds,
+          scannedMilliseconds: speakerScanMilliseconds(scan),
+          elapsedMilliseconds: Math.round(performance.now() - started),
+          decodeMilliseconds: Math.round(decodedMilliseconds),
+          ...(ran ? diarizerRunLogAttributes(ran) : {}),
+        });
+      }
+      // A recorder that stopped sending without ending the meeting.
+      const lastHeard = Math.max(lastArrival, new Date(startedAt).getTime());
+      return { again: Date.now() - lastHeard < SPEAKER_SCAN_IDLE_MILLISECONDS };
+    };
+    try {
+      return await scanTracks();
+    } catch (error) {
+      if (ended.signal.aborted && !stopped?.aborted) return { again: false };
+      throw error;
+    } finally {
+      clearInterval(watch);
     }
-    // A recorder that stopped sending without ending the meeting.
-    const lastHeard = Math.max(lastArrival, new Date(recording.startedAt).getTime());
-    return { again: Date.now() - lastHeard < SPEAKER_SCAN_IDLE_MILLISECONDS };
   }
 
   /**
@@ -2874,20 +2999,22 @@ export function createRecordingActivities(
         const track = recording.tracks.find((entry) => entry.trackNumber === item.trackNumber);
         if (!track || track.kind !== "audio" || chunks.length === 0 || !before) continue;
         const offsetMilliseconds = Math.min(...chunks.map((chunk) => chunk.startMilliseconds));
-        const kept = await preparedTrackAudio({
-          db,
-          objectStorage,
-          settings,
-          actor,
-          recordingId: item.recordingId,
-          trackNumber: item.trackNumber,
-          mimeType: track.mimeType,
-          chunks,
-          offsetMilliseconds,
-          knownDurationMilliseconds: Math.max(0, track.durationMilliseconds - offsetMilliseconds),
-          signal: cancellation(),
-          store: true,
-        });
+        const kept = await inBackground(() =>
+          preparedTrackAudio({
+            db,
+            objectStorage,
+            settings,
+            actor,
+            recordingId: item.recordingId,
+            trackNumber: item.trackNumber,
+            mimeType: track.mimeType,
+            chunks,
+            offsetMilliseconds,
+            knownDurationMilliseconds: Math.max(0, track.durationMilliseconds - offsetMilliseconds),
+            signal: cancellation(),
+            store: true,
+          }),
+        );
         const piecesBytes = before.chunkObjectsDeleted ? 0 : track.totalBytes;
         result.compacted += 1;
         result.bytesBefore += before.bytes + piecesBytes;

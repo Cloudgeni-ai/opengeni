@@ -678,6 +678,19 @@ const PUBLIC_RECORDING_NUMBER_FIELDS = new Set([
   "previouslyScannedMilliseconds",
   "scannedMilliseconds",
   "elapsedMilliseconds",
+  // Where a meeting track's time went after the meeting ended (and in a
+  // scan): decoding, finding its sound, transcribing, telling its speakers
+  // apart, and of that, how much an earlier scan had already gone through
+  // and how long the speaker models waited for memory and then ran.
+  "decodeMilliseconds",
+  "prepareMilliseconds",
+  "soundMilliseconds",
+  "transcribeMilliseconds",
+  "diarizeMilliseconds",
+  "speakerReusedMilliseconds",
+  "speakerModelChunks",
+  "speakerWaitedMilliseconds",
+  "speakerRanMilliseconds",
 ]);
 
 /** Worker per-activity memory (apps/worker activity-memory-telemetry.ts): the
