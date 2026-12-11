@@ -1391,8 +1391,10 @@ const SettingsSchema = z.object({
   openaiProvider: z.enum(["openai", "azure"]).default("openai"),
   openaiApiKey: z.string().optional(),
   openaiBaseUrl: z.string().optional(),
-  openaiModel: z.string().default("gpt-6.2-astra"),
-  openaiAllowedModels: z.string().default("gpt-6.2-astra,gpt-6.2-sol,gpt-6-sol,gpt-6-luna"),
+  openaiModel: z.string().default("gpt-6.3-astra"),
+  openaiAllowedModels: z
+    .string()
+    .default("gpt-6.3-astra,gpt-6.2-astra,gpt-6.2-sol,gpt-6-sol,gpt-6-luna"),
   // Opengeni-managed Vercel AI Gateway. When configured, the two reviewed
   // Gateway models below are added to the managed-credit catalog. Workspace
   // Gateway keys use the encrypted connection broker and never this secret.
@@ -6532,6 +6534,31 @@ export function configuredOpperOrganizationProductModelIds(settings: Settings): 
  * llm-prices.com as a ground-truth canary; it does not generate this table.
  */
 export const defaultModelPricing: Record<string, ModelPricingScheduleV1> = {
+  // OpenAI Standard, reviewed 2026-12-11 against
+  // https://developers.openai.com/api/docs/models/gpt-6.3-astra and /api/docs/pricing.
+  // The built-in schedule uses 30-minute cache writes. Above 272K input
+  // tokens, the long-context rates apply to the entire request.
+  "gpt-6.3-astra": {
+    default: {
+      inputMicrosPerMillionTokens: 8_000_000,
+      cachedInputMicrosPerMillionTokens: 400_000,
+      cacheWriteMicrosPerMillionTokens: 10_000_000,
+      outputMicrosPerMillionTokens: 40_000_000,
+      marginBps: 500,
+    },
+    inputTokenTiers: [
+      {
+        minimumInputTokens: 272_001,
+        pricing: {
+          inputMicrosPerMillionTokens: 16_000_000,
+          cachedInputMicrosPerMillionTokens: 800_000,
+          cacheWriteMicrosPerMillionTokens: 20_000_000,
+          outputMicrosPerMillionTokens: 60_000_000,
+          marginBps: 500,
+        },
+      },
+    ],
+  },
   // Reviewed 2026-11-18 against https://developers.openai.com/api/docs/pricing
   // and https://developers.openai.com/api/docs/models/gpt-6.2-astra. Cached
   // input is 5% of input; the cache write is the 30-minute rate (1.25x input).
@@ -7191,6 +7218,9 @@ let idleCommandContainmentDisabledWarned = false;
 export function getSettings(source: NodeJS.ProcessEnv = process.env): Settings {
   const optional = (name: string): string | undefined => optionalEnvironmentValue(name, source);
   const modelCatalogSource = optional("OPENGENI_MODEL_CATALOG_SOURCE");
+  const openaiProvider = optional("OPENGENI_OPENAI_PROVIDER");
+  const openaiBaseUrl = optional("OPENGENI_OPENAI_BASE_URL") ?? optional("OPENAI_BASE_URL");
+  const publicOpenAi = openaiProvider !== "azure" && isDirectOpenAiApiBaseUrl(openaiBaseUrl);
   const modelCostPolicyJson =
     optional("OPENGENI_MODEL_COST_POLICY_JSON") ??
     (modelCatalogSource === "database" ? "{}" : DEFAULT_MODEL_COST_POLICY_JSON);
@@ -7393,11 +7423,13 @@ export function getSettings(source: NodeJS.ProcessEnv = process.env): Settings {
     interactionViewerOrigins: optional("OPENGENI_INTERACTION_VIEWER_ORIGINS"),
     localAllowedOrigins: optional("OPENGENI_LOCAL_ALLOWED_ORIGINS"),
     landingOrigins: optional("OPENGENI_LANDING_ORIGINS"),
-    openaiProvider: optional("OPENGENI_OPENAI_PROVIDER"),
+    openaiProvider,
     openaiApiKey: optional("OPENGENI_OPENAI_API_KEY") ?? optional("OPENAI_API_KEY"),
-    openaiBaseUrl: optional("OPENGENI_OPENAI_BASE_URL") ?? optional("OPENAI_BASE_URL"),
-    openaiModel: optional("OPENGENI_OPENAI_MODEL"),
-    openaiAllowedModels: optional("OPENGENI_OPENAI_ALLOWED_MODELS"),
+    openaiBaseUrl,
+    openaiModel: optional("OPENGENI_OPENAI_MODEL") ?? (publicOpenAi ? undefined : "gpt-6.2-astra"),
+    openaiAllowedModels:
+      optional("OPENGENI_OPENAI_ALLOWED_MODELS") ??
+      (publicOpenAi ? undefined : "gpt-6.2-astra,gpt-6.2-sol,gpt-6-sol,gpt-6-luna"),
     vercelAiGatewayApiKey: optional("OPENGENI_VERCEL_AI_GATEWAY_API_KEY"),
     imageGenerationModel: optional("OPENGENI_IMAGE_GENERATION_MODEL"),
     imageGenerationOpengeniCreditsEnabled: optional(
@@ -10583,6 +10615,8 @@ export function productShortLabelForModelId(modelId: string): string | null {
       return "6.1 Terra";
     case "gpt-6.2-astra":
       return "6.2 Astra";
+    case "gpt-6.3-astra":
+      return "6.3 Astra";
     case "gpt-6.2-sol":
       return "6.2 Sol";
     default:
@@ -10591,12 +10625,30 @@ export function productShortLabelForModelId(modelId: string): string | null {
 }
 
 const BUILTIN_GPT56_MODEL_IDS = ["gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna"] as const;
+const GPT63_ASTRA_SLUG = "gpt-6.3-astra";
+const GPT63_ASTRA_PREDECESSOR = "gpt-6.2-astra";
+
+/** Fixed reasoning only; the Codex delegation and Persistent options are not wired here. */
+function gpt63AstraReasoning(
+  reasoning: ModelCapabilitiesV1["reasoning"],
+): ModelCapabilitiesV1["reasoning"] {
+  if (!reasoning.runnable) return reasoning;
+  const efforts = reasoning.efforts.filter((effort) => effort !== "none" && effort !== "minimal");
+  return {
+    ...reasoning,
+    efforts: efforts.length ? efforts : ["low"],
+    defaultEffort:
+      reasoning.defaultEffort && efforts.some((effort) => effort === reasoning.defaultEffort)
+        ? reasoning.defaultEffort
+        : (efforts[0] ?? "low"),
+  };
+}
 
 function isBuiltinGpt56ModelId(modelId: string): boolean {
   return (BUILTIN_GPT56_MODEL_IDS as readonly string[]).includes(modelId);
 }
 
-/** Billed GPT-5.6 uses the same raw/effective/auto-compact catalog as Codex. */
+/** Direct OpenAI and Codex can have different request limits for the same model. */
 function builtinContextLimitsForModel(
   settings: Settings,
   modelId: string,
@@ -10611,15 +10663,23 @@ function builtinContextLimitsForModel(
       autoCompactTokenLimit: CODEX_MODEL_AUTO_COMPACT_TOKEN_LIMIT,
     };
   }
+  if (modelId === GPT63_ASTRA_SLUG && isBuiltinDirectOpenAi(settings)) {
+    const contextWindowTokens = Math.min(settings.contextWindowTokens, 1_050_000);
+    // Model docs: 922K input plus 128K output. Do not raise a lower operator limit.
+    return {
+      contextWindowTokens,
+      effectiveContextWindowTokens: Math.min(
+        settings.contextEffectiveWindowTokens ?? Infinity,
+        contextWindowTokens,
+        922_000,
+      ),
+    };
+  }
   return { contextWindowTokens: settings.contextWindowTokens };
 }
 
-/**
- * Whether the built-in provider can serve Ultrafast. OpenAI serves the tier
- * only on its own API (GPT-6 Astra not on regional endpoints), so Azure OpenAI
- * and other base URLs never offer it.
- */
-function builtinProviderServesUltrafast(
+/** Whether the built-in provider is the public OpenAI API, not Azure or a proxy. */
+function isBuiltinDirectOpenAi(
   settings: Pick<Settings, "openaiProvider" | "openaiBaseUrl">,
 ): boolean {
   return settings.openaiProvider === "openai" && isDirectOpenAiApiBaseUrl(settings.openaiBaseUrl);
@@ -10678,12 +10738,19 @@ function reviewedCodexCatalogCapabilities(
   );
   return normalizeCapabilities({
     ...capabilities,
-    inputModalities: [...new Set([...capabilities.inputModalities, "image" as const])],
+    ...(slug === GPT63_ASTRA_SLUG
+      ? { reasoning: gpt63AstraReasoning(capabilities.reasoning) }
+      : {}),
+    inputModalities: [...new Set([...capabilities.inputModalities, "image" as const])].filter(
+      (modality) => slug !== GPT63_ASTRA_SLUG || modality !== "audio",
+    ),
     structuredOutput:
       capabilities.structuredOutput.upstream === "unknown"
         ? { upstream: "supported", runnable: true }
         : capabilities.structuredOutput,
-    latencyModes: [...capabilities.latencyModes, ...added],
+    latencyModes: [...capabilities.latencyModes, ...added].filter(
+      (mode) => slug !== GPT63_ASTRA_SLUG || mode.id !== "ultrafast" || !mode.runnable,
+    ),
   });
 }
 
@@ -10699,12 +10766,12 @@ function builtinPromptCachingForModel(
 }
 
 /**
- * GPT-6 and GPT-6.2 slugs that get the built-in prompt-caching and hosted image
+ * GPT-6, GPT-6.2 and 6.3 Astra slugs that get the built-in prompt-caching and hosted image
  * declarations. GPT-6.1 is deliberately absent: its built-in definitions never
  * carried them, and adding them would change their accepted definitions.
  */
 function isBuiltinGpt6CapabilitySlug(slug: string): boolean {
-  return slug.startsWith("gpt-6-") || slug.startsWith("gpt-6.2-");
+  return slug.startsWith("gpt-6-") || slug.startsWith("gpt-6.2-") || slug === GPT63_ASTRA_SLUG;
 }
 
 /** Reviewed direct-OpenAI text models that accept the hosted image tool. */
@@ -11796,6 +11863,9 @@ export function withCodexCatalogProvider(settings: Settings): Settings {
           id: `${CODEX_MODEL_ID_PREFIX}${slug}`,
           upstreamModelId: slug,
           label: productLabelForModelId(slug),
+          ...(slug === GPT63_ASTRA_SLUG
+            ? { supersedes: `${CODEX_MODEL_ID_PREFIX}${GPT63_ASTRA_PREDECESSOR}` }
+            : {}),
           reasoningEffort: true,
           // The ChatGPT/Codex Responses backend accepts the native web_search
           // hosted tool (unlike hosted apply_patch/computer transports). Declaring
@@ -12074,15 +12144,22 @@ function buildPolicyPredecessorGraph(settings: Settings): ReadonlyMap<string, re
     );
   };
   const direct = new Map<string, ConfiguredModel>();
+  const addEdge = (providerId: string, id: string, supersedes: string) => {
+    const model = resolve(providerId, id);
+    const predecessor = resolve(providerId, supersedes);
+    if (!model || !predecessor) return;
+    if (policySuccessionBoundary(predecessor) !== policySuccessionBoundary(model)) return;
+    direct.set(model.id, predecessor);
+  };
+  // The built-in public API declares this exact edge, not a family-wide rule.
+  if (isBuiltinDirectOpenAi(settings)) {
+    addEdge(builtinProviderId(settings), GPT63_ASTRA_SLUG, GPT63_ASTRA_PREDECESSOR);
+  }
   for (const provider of configuredRegistryProviders(graphSettings)) {
     for (const declared of provider.models) {
       if (!declared.supersedes) continue;
-      const model = resolve(provider.id, declared.id);
-      const predecessor = resolve(provider.id, declared.supersedes);
       // A self-edge is kept: it is a cycle, so any chain reaching it allows nothing.
-      if (!model || !predecessor) continue;
-      if (policySuccessionBoundary(predecessor) !== policySuccessionBoundary(model)) continue;
-      direct.set(model.id, predecessor);
+      addEdge(provider.id, declared.id, declared.supersedes);
     }
   }
   const graph = new Map<string, readonly string[]>();
@@ -12103,8 +12180,8 @@ function buildPolicyPredecessorGraph(settings: Settings): ReadonlyMap<string, re
 
 /**
  * The older models a model is a newer version of, nearest first, for a model
- * policy that includes newer models (`modelAllowlistAllows`). Read only from
- * the catalog's `supersedes` declarations, never guessed from ids. Each step
+ * policy that includes newer models (`modelAllowlistAllows`). From explicit
+ * built-in or catalog declarations, never guessed from ids. Each step
  * stays on the same provider route with the same credential source, billing,
  * cost class and residency (`policySuccessionBoundary`), so a policy never
  * widens to another provider, payer or region through it. Empty when the
@@ -12277,9 +12354,13 @@ export function configuredModels(
           ? { promptCaching: builtinPromptCachingForModel(id)! }
           : {}),
         latencyModes: builtinLatencyModesForModel(id, {
-          ultrafast: builtinProviderServesUltrafast(settings),
+          ultrafast: isBuiltinDirectOpenAi(settings),
         }),
       };
+      if (id === GPT63_ASTRA_SLUG && isBuiltinDirectOpenAi(settings)) {
+        capabilities.reasoning = gpt63AstraReasoning(capabilities.reasoning);
+        capabilities.structuredOutput = { upstream: "supported", runnable: true };
+      }
       return finalizeConfiguredModel(settings, builtinProvider, {
         id,
         aliases: [],
@@ -12902,6 +12983,9 @@ export function azureDeploymentPriceBps(
   baseModelId: string,
   residency: Pick<ModelResidencyV1, "deploymentType" | "geography">,
 ): number | null {
+  // The public OpenAI rate is verified, but no Microsoft SKU rate is reviewed.
+  // Do not assume even Global Standard matches; an explicit price still wins.
+  if (baseModelId === GPT63_ASTRA_SLUG) return null;
   switch (residency.deploymentType) {
     case "azure_global":
     case "unknown":

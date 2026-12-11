@@ -379,6 +379,15 @@ export const galleryModelRows: PickerModelRow[] = projectPickerRows(t, [
     shortLabel: "5.6 Luna",
   }),
   catalogModel({
+    id: "codex/gpt-6.3-astra",
+    label: "GPT-6.3 Astra",
+    provider: "codex",
+    providerLabel: "Codex",
+    source: "codex",
+    cost: "subscription",
+    billing: { upstreamPayer: "connected_subscription", metering: "external" },
+  }),
+  catalogModel({
     id: "codex/gpt-6.2-astra",
     label: "GPT-6.2 Astra",
     shortLabel: "Astra",

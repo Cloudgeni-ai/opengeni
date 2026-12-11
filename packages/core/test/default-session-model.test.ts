@@ -413,7 +413,7 @@ describe("default model precedence", () => {
 
   test("a connected ChatGPT/Codex subscription makes its default model the default", () => {
     expect(decide(hostedSettings(), { codex: true })).toEqual({
-      model: "codex/gpt-6.2-astra",
+      model: "codex/gpt-6.3-astra",
       reasoningEffort: "high",
       source: "subscription",
     });
@@ -647,7 +647,7 @@ beforeAll(async () => {
   const modelsProbe = spyOn(codex, "fetchCodexModels").mockResolvedValue({
     ok: true,
     status: 200,
-    slugs: ["gpt-6.2-astra", "gpt-6.2-sol", "gpt-6-sol", "gpt-6-luna"],
+    slugs: ["gpt-6.3-astra", "gpt-6.2-astra", "gpt-6.2-sol", "gpt-6-sol", "gpt-6-luna"],
   });
   restoreModelsProbe = () => modelsProbe.mockRestore();
   shared = await acquireSharedTestDatabase("core-default-session-model");
@@ -898,7 +898,7 @@ describe("server-side default model resolution", () => {
     });
     await connectCodex(settings, grant);
     expect(await resolveDefaultSessionModel(db, settings, context)).toEqual({
-      model: "codex/gpt-6.2-astra",
+      model: "codex/gpt-6.3-astra",
       reasoningEffort: "high",
       source: "subscription",
     });
@@ -1103,7 +1103,7 @@ describe("server-side default model resolution", () => {
     // A connected subscription still wins over the trial.
     await connectCodex(settings, grant);
     expect(await resolveDefaultSessionModel(db, settings, context)).toMatchObject({
-      model: "codex/gpt-6.2-astra",
+      model: "codex/gpt-6.3-astra",
       source: "subscription",
     });
   }, 180_000);
@@ -1302,7 +1302,7 @@ describe("server-side default model resolution", () => {
     await connectCodex(settings, grant);
     expect(await getActorNewSessionDraft(draftDeps, grant, grant.workspaceId)).toMatchObject({
       revision: saved.revision,
-      model: "codex/gpt-6.2-astra",
+      model: "codex/gpt-6.3-astra",
       reasoningEffort: "high",
       modelProvided: false,
     });
