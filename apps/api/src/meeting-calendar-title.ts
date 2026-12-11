@@ -1,5 +1,6 @@
 // A meeting started without a name is named after the event on its owner's
-// own connected calendar at the time it started (docs/recordings.md, "Names").
+// own connected calendar that it is of (docs/recordings.md, "Names"): one
+// under way when it started, or else, once it ends, the one it mostly fell in.
 // Google Calendar (personal connection, through the reviewed Calendar REST
 // routes) and Outlook Calendar (Microsoft Graph, when connected with a
 // calendar scope) are asked at once. It never holds up a recording: every
@@ -22,10 +23,16 @@ const MICROSOFT_CALENDAR_SCOPES = new Set(["calendars.read", "calendars.readwrit
 
 /** How long the lookup may take in all; a recording is created regardless. */
 export const MEETING_CALENDAR_LOOKUP_TIMEOUT_MS = 3_000;
-/** An event that starts this soon after recording began is the meeting being joined early. */
+/**
+ * An event that starts this soon after recording began may be the meeting
+ * joined early, or the next one after a quick call: which one it is is known
+ * only once the recording ends.
+ */
 const STARTS_SOON_MS = 10 * 60_000;
 /** An event that ends this soon after recording began is the previous one running over. */
 const ENDS_SOON_MS = 60_000;
+/** The longest recording whose calendar is read when it ends. */
+const LONGEST_NAMED_MS = 24 * 60 * 60_000;
 
 /** The calendars events are read from. */
 export type MeetingCalendarProvider = "google" | "microsoft";
@@ -69,16 +76,49 @@ function nameable(event: MeetingCalendarEvent): boolean {
   );
 }
 
+function serviceKey(name: string): string {
+  return name.toLowerCase().replace(/[^a-z0-9]/gu, "");
+}
+
 /**
- * The event a recording that started at `at` is most likely of: the one it
- * was started for, when given and still on the calendar; else one under way
- * or about to start; one the owner answered first, then the one whose start
- * is nearest, then the shorter. Null when none fits.
+ * Whether a call in `callApp` (such as "Slack" or "Zoom") may be `event`:
+ * yes unless the event's link joins another service. A call in an app the
+ * recorder didn't name (a browser can join any service), or an event without
+ * a known join link, may be either.
+ */
+export function eventJoinsCallApp(event: MeetingCalendarEvent, callApp?: string): boolean {
+  if (!callApp || !event.service) return true;
+  return serviceKey(event.service) === serviceKey(callApp);
+}
+
+/** One the owner answered first, then `compare`, then the shorter event. */
+function ranked(
+  events: MeetingCalendarEvent[],
+  compare: (a: MeetingCalendarEvent, b: MeetingCalendarEvent) => number,
+): MeetingCalendarEvent | null {
+  events.sort(
+    (a, b) =>
+      Number(a.unanswered === true) - Number(b.unanswered === true) ||
+      compare(a, b) ||
+      a.end.getTime() - a.start.getTime() - (b.end.getTime() - b.start.getTime()),
+  );
+  return events[0] ?? null;
+}
+
+/**
+ * The event a recording that started at `at` is of, as far as its start
+ * tells: the one it was started for, when given and still on the calendar;
+ * else one under way, when no other starts within minutes; one the owner
+ * answered first, then the one that started last, then the shorter. A call
+ * in `callApp` is never an event whose link joins another service. Null
+ * when none fits, or when the recording may be of an event about to start:
+ * {@link meetingEventDuring} decides once it ends.
  */
 export function meetingEventAt(
   events: readonly MeetingCalendarEvent[],
   at: Date,
   chosen?: MeetingCalendarEventRef,
+  callApp?: string,
 ): MeetingCalendarEvent | null {
   if (chosen) {
     // The person chose this meeting: its own name or none, never another event's.
@@ -91,16 +131,51 @@ export function meetingEventAt(
   const fitting = events.filter(
     (event) =>
       nameable(event) &&
+      eventJoinsCallApp(event, callApp) &&
       event.start.getTime() <= time + STARTS_SOON_MS &&
       event.end.getTime() > time + ENDS_SOON_MS,
   );
-  fitting.sort(
+  // A recording that starts before an event may be a quick call that ends
+  // before it, or the meeting joined early: only its end tells.
+  if (fitting.some((event) => event.start.getTime() > time)) return null;
+  return ranked(fitting, (a, b) => b.start.getTime() - a.start.getTime());
+}
+
+/** How long `event` and the time from `from` to `to` overlap, in milliseconds. */
+function overlap(event: MeetingCalendarEvent, from: number, to: number): number {
+  return Math.max(0, Math.min(event.end.getTime(), to) - Math.max(event.start.getTime(), from));
+}
+
+/**
+ * The event a recording from `from` to `to` was of: one at least half of the
+ * recording fell in, so a call that ended before an event began is never
+ * named after it, while a meeting joined a few minutes early is. One the
+ * owner answered first, then the one it overlapped most, then the one that
+ * started nearest its start, then the shorter. A call in `callApp` is never
+ * an event whose link joins another service. Null when none fits.
+ */
+export function meetingEventDuring(
+  events: readonly MeetingCalendarEvent[],
+  from: Date,
+  to: Date,
+  callApp?: string,
+): MeetingCalendarEvent | null {
+  const start = from.getTime();
+  const end = Math.max(to.getTime(), start);
+  const length = end - start;
+  const fitting = events.filter((event) => {
+    if (!nameable(event) || !eventJoinsCallApp(event, callApp)) return false;
+    // No length to compare: the event it began in.
+    if (length === 0) return event.start.getTime() <= start && event.end.getTime() > start;
+    const shared = overlap(event, start, end);
+    return shared > 0 && shared * 2 >= length;
+  });
+  return ranked(
+    fitting,
     (a, b) =>
-      Number(a.unanswered === true) - Number(b.unanswered === true) ||
-      Math.abs(a.start.getTime() - time) - Math.abs(b.start.getTime() - time) ||
-      a.end.getTime() - a.start.getTime() - (b.end.getTime() - b.start.getTime()),
+      overlap(b, start, end) - overlap(a, start, end) ||
+      Math.abs(a.start.getTime() - start) - Math.abs(b.start.getTime() - start),
   );
-  return fitting[0] ?? null;
 }
 
 /** An event's title as a meeting name: one line, at most 300 characters. Null when blank. */
@@ -388,22 +463,41 @@ async function readMeetingCalendars(
 }
 
 /**
- * The name of the owner's calendar event at `at`, from every calendar of
- * theirs this deployment can read: `event` when the recording was started
- * for it, else the one at that time. Null when there is none, or on any
- * failure or once the time is up.
+ * The name of the owner's calendar event a recording is of, from every
+ * calendar of theirs this deployment can read. At its start (`at` alone):
+ * `event` when it was started for it, else the one under way
+ * ({@link meetingEventAt}). Once it ended (`until`): the one it mostly fell
+ * in ({@link meetingEventDuring}). With `callApp`, the call it records was
+ * in that app, so an event whose link joins another service never names it.
+ * Null when there is none, or on any failure or once the time is up.
  */
 export async function meetingCalendarTitle(
   lookup: MeetingCalendarLookup,
-  input: { subjectId: string; at: Date; event?: MeetingCalendarEventRef },
+  input: {
+    subjectId: string;
+    at: Date;
+    until?: Date;
+    event?: MeetingCalendarEventRef;
+    callApp?: string;
+  },
 ): Promise<string | null> {
+  const start = input.at.getTime();
+  const ended = input.until
+    ? Math.min(Math.max(input.until.getTime(), start), start + LONGEST_NAMED_MS)
+    : null;
   const read = await readMeetingCalendars(lookup, {
     subjectId: input.subjectId,
-    from: new Date(input.at.getTime() + ENDS_SOON_MS),
-    to: new Date(input.at.getTime() + STARTS_SOON_MS),
-    join: false,
+    from: new Date(ended === null ? start + ENDS_SOON_MS : start),
+    // An event that starts exactly as the recording does still counts.
+    to: new Date(ended === null ? start + STARTS_SOON_MS : Math.max(ended, start + 1)),
+    // Which service an event's link joins only matters for a call in a named app.
+    join: input.callApp !== undefined,
   });
-  const event = read ? meetingEventAt(read.events, input.at, input.event) : null;
+  if (!read) return null;
+  const event =
+    ended === null
+      ? meetingEventAt(read.events, input.at, input.event, input.callApp)
+      : meetingEventDuring(read.events, input.at, new Date(ended), input.callApp);
   return event ? calendarTitle(event.title) : null;
 }
 

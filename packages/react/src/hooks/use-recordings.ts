@@ -203,6 +203,12 @@ export type UseRecorderOptions = RecordingsClientOverride & {
   metadata?: Record<string, unknown>;
   /** The owner's calendar event the meeting is of, such as one they joined; it names the meeting. */
   calendarEvent?: RecordingCalendarEventRef;
+  /**
+   * The app the recorded call is in, such as "Slack", when your app noticed
+   * it; not a browser. A calendar event whose link joins another service then
+   * never names the meeting.
+   */
+  callApp?: string;
   transcription?: RecordingTranscriptionRequest;
   /**
    * The person recording's name, as your app knows it: their microphone's
@@ -279,6 +285,7 @@ export type UseRecorderResult = RecorderSnapshot & {
       | "externalRef"
       | "metadata"
       | "calendarEvent"
+      | "callApp"
       | "ownerName"
     >,
   ) => Promise<void>;
@@ -525,6 +532,7 @@ export function useRecorder(options: UseRecorderOptions = {}): UseRecorderResult
         ...(merged.externalRef ? { externalRef: merged.externalRef } : {}),
         ...(merged.metadata ? { metadata: merged.metadata as never } : {}),
         ...(merged.calendarEvent ? { calendarEvent: merged.calendarEvent } : {}),
+        ...(merged.callApp ? { callApp: merged.callApp } : {}),
         ...(merged.transcription ? { transcription: merged.transcription } : {}),
         ...(merged.ownerName?.trim() ? { ownerName: merged.ownerName } : {}),
         ...(merged.microphone !== undefined ? { microphone: merged.microphone } : {}),

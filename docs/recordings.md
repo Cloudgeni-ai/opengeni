@@ -97,24 +97,35 @@ weaker source, in this order:
 
 1. `person`: someone typed or chose it, at start (`title` on create) or by
    renaming it (`PATCH …/recordings/:recordingId`). Nothing replaces it.
-2. `calendar`: the event on the owner's own connected calendar at the time
-   the recording started. The create request looks it up when it has no
-   `title` from a person, in the owner's personal Google Calendar connection
-   (when the deployment enables Google Calendar) and Outlook Calendar
-   (Microsoft Graph with a `Calendars.Read` or `Calendars.ReadWrite` grant).
-   It picks an event under way at the start, or starting within ten minutes,
-   nearest to the start; it skips all-day, out-of-office, focus-time and
-   working-location events, ones the owner declined or that were cancelled,
-   and private or confidential ones, whose names must not reach a meeting
-   others may see. The lookup is bounded to three seconds and any failure
-   leaves the title as it was. Capture runs before the server has the
-   recording, so it never delays recording; the recorder shows the name
-   once the server has it (`serverTitle` in the upload status). A create
-   request with `calendarEvent` (`{ provider: "google" | "microsoft", id }`),
-   such as a meeting joined from the desktop app's reminder, prefers that
-   event when it is on the calendar then (a private one names nothing, never
-   another meeting), and keeps it in `metadata.calendarEvent`, the one
-   metadata key Opengeni writes.
+2. `calendar`: the event on the owner's own connected calendar that the
+   recording is of, read from the owner's personal Google Calendar
+   connection (when the deployment enables Google Calendar) and Outlook
+   Calendar (Microsoft Graph with a `Calendars.Read` or `Calendars.ReadWrite`
+   grant) when no person named it. It skips all-day, out-of-office,
+   focus-time and working-location events, ones the owner declined or that
+   were cancelled, and private or confidential ones, whose names must not
+   reach a meeting others may see. It is decided twice:
+   - When the recording is created: an event under way, the one that started
+     last, but only when no other event starts within ten minutes. The
+     recorder shows the name once the server has it (`serverTitle` in the
+     upload status). Capture runs before the server has the recording, so
+     this never delays recording.
+   - When it is finalized, if nothing named it yet: the event at least half
+     of the recording fell in, the one it overlapped most. So a meeting
+     joined a few minutes early gets its event's name, and a quick call that
+     ended before the next meeting began never does.
+
+   With `callApp` on create (the app the call is in, such as "Slack" or
+   "Zoom"; the desktop app sends it for call apps but not browsers), an
+   event whose link joins another service (Google Meet, Zoom, Microsoft
+   Teams or Webex) never names the meeting: a Slack huddle during a Google
+   Meet meeting stays a Slack huddle. Each lookup is bounded to three
+   seconds and any failure leaves the title as it was. A create request with
+   `calendarEvent` (`{ provider: "google" | "microsoft", id }`), such as a
+   meeting joined from the desktop app's reminder, prefers that event when
+   it is on the calendar then (a private one names nothing, never another
+   meeting). Opengeni keeps `calendarEvent` and `callApp` in the recording's
+   `metadata`, the two keys it writes there.
 3. `conversation`: written with the meeting's notes. The built-in summary
    (below) passes a short name to `meeting_notes_save` as `title`, in the
    meeting's language; it is kept only while the title is from a weaker

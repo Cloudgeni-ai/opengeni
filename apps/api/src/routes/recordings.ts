@@ -79,6 +79,7 @@ import {
   markRecordingChunksUploaded,
   markRecordingImageUploaded,
   markRecordingDeleting,
+  nameRecording,
   recordAuditEvent,
   RecordingConflictError,
   rememberRecordingPersonVoice,
@@ -259,6 +260,53 @@ export function registerRecordingRoutes(
     createSpeechToTextDeployment({ settings: deps.settings, db });
   const registry = deployment.registry;
   const base = "/v1/workspaces/:workspaceId/recordings";
+
+  /** The recording owner's own calendars, for naming their meeting. */
+  const ownerCalendar = (actor: { workspaceId: string; subjectId: string }) =>
+    meetingCalendarLookup({
+      db,
+      settings: deps.settings,
+      workspaceId: actor.workspaceId,
+      subjectId: actor.subjectId,
+      ...(deps.meetingCalendarFetch ? { fetch: deps.meetingCalendarFetch } : {}),
+      onProblem: (problem) =>
+        observability?.warn("couldn't read the recording owner's calendar", {
+          workspaceId: actor.workspaceId,
+          providerDomain: problem.providerDomain,
+          reason: problem.reason,
+        }),
+    });
+
+  /**
+   * A meeting no person or calendar event named by its start is named once
+   * it ends, after the owner's calendar event at least half of it fell in
+   * (docs/recordings.md, "Names"): so a call that ended before the next
+   * meeting began keeps its own name, and a meeting joined a few minutes
+   * early gets its event's. Never fails: null leaves the name as it is.
+   */
+  const calendarTitleAtEnd = async (
+    actor: { workspaceId: string; subjectId: string },
+    recording: Recording,
+    endedAt: Date,
+  ): Promise<string | null> => {
+    const metadata = recording.metadata ?? {};
+    if (
+      recording.purpose !== "meeting" ||
+      recording.ownerSubjectId !== actor.subjectId ||
+      (recording.titleSource !== "app" && recording.titleSource !== "default") ||
+      // Started for an event: that one named it, or (a private one) nothing does.
+      metadata.calendarEvent !== undefined
+    ) {
+      return null;
+    }
+    const callApp = typeof metadata.callApp === "string" ? metadata.callApp : undefined;
+    return await meetingCalendarTitle(ownerCalendar(actor), {
+      subjectId: actor.subjectId,
+      at: new Date(recording.startedAt),
+      until: endedAt,
+      ...(callApp ? { callApp } : {}),
+    }).catch(() => null);
+  };
 
   /**
    * Who is asking, in which workspace. On a meeting's own routes that is the
@@ -1051,28 +1099,16 @@ export function registerRecordingRoutes(
           })
         : null,
       // Without a name from the person, the owner's calendar event at the
-      // time names it. Capture is already running, so this never delays it.
+      // time names it: the one it was started for, or one under way. One
+      // about to start names it only once it ends, if it mostly fell in it.
+      // Capture is already running, so this never delays it.
       body.title === undefined || body.titleSource === "app"
-        ? meetingCalendarTitle(
-            meetingCalendarLookup({
-              db,
-              settings: deps.settings,
-              workspaceId: actor.workspaceId,
-              subjectId: actor.subjectId,
-              ...(deps.meetingCalendarFetch ? { fetch: deps.meetingCalendarFetch } : {}),
-              onProblem: (problem) =>
-                observability?.warn("couldn't read the recording owner's calendar", {
-                  workspaceId: actor.workspaceId,
-                  providerDomain: problem.providerDomain,
-                  reason: problem.reason,
-                }),
-            }),
-            {
-              subjectId: actor.subjectId,
-              at: startedAt,
-              ...(body.calendarEvent ? { event: body.calendarEvent } : {}),
-            },
-          )
+        ? meetingCalendarTitle(ownerCalendar(actor), {
+            subjectId: actor.subjectId,
+            at: startedAt,
+            ...(body.calendarEvent ? { event: body.calendarEvent } : {}),
+            ...(body.callApp ? { callApp: body.callApp } : {}),
+          })
         : null,
     ]);
     const ownerName = recordingMicrophoneIsOwner(body.tracks)
@@ -1088,10 +1124,16 @@ export function registerRecordingRoutes(
         visibility: body.visibility ?? settings.defaultVisibility ?? "private",
         startedAt,
         externalRef: body.externalRef,
-        // The calendar event it was started for stays with it.
-        metadata: body.calendarEvent
-          ? { ...body.metadata, calendarEvent: body.calendarEvent }
-          : body.metadata,
+        // The calendar event it was started for, and the app its call is
+        // in, stay with it for naming it when it ends.
+        metadata:
+          body.calendarEvent || body.callApp
+            ? {
+                ...body.metadata,
+                ...(body.calendarEvent ? { calendarEvent: body.calendarEvent } : {}),
+                ...(body.callApp ? { callApp: body.callApp } : {}),
+              }
+            : body.metadata,
         tracks: body.tracks,
         transcription,
         ownerName,
@@ -1430,6 +1472,17 @@ export function registerRecordingRoutes(
     );
     let finalized = false;
     try {
+      // Read alongside finalizing, so it adds little or no wait. It never
+      // fails the finalize, even when finalizing does first.
+      const named = calendarTitleAtEnd(
+        actor,
+        current,
+        current.captureEndedAt
+          ? new Date(current.captureEndedAt)
+          : body.endedAt
+            ? new Date(body.endedAt)
+            : new Date(),
+      ).catch(() => null);
       // Finish saving captured audio even when we cannot process it. Do not
       // select a provider or bill for a transcription the person hasn't allowed.
       const consentRefusal = await aiProcessingConsentRefusal(c, deps);
@@ -1452,6 +1505,24 @@ export function registerRecordingRoutes(
           transcriptRefusedCode: refused ? refusalCode(refused) : undefined,
         }),
       );
+      // Named before its transcript starts, so its notes see the name.
+      const title = await named;
+      if (title) {
+        const renamed = await nameRecording(db, {
+          ...actor,
+          recordingId,
+          title,
+          source: "calendar",
+        }).catch((error: unknown) => {
+          observability?.warn("couldn't name a finished meeting after its calendar event", {
+            workspaceId: actor.workspaceId,
+            recordingId,
+            error: errorMessage(error),
+          });
+          return null;
+        });
+        if (renamed?.renamed) result.recording = renamed.recording;
+      }
       // Finalizing again restarts a lost start; a running workflow is left alone.
       if (
         !consentRefusal &&
