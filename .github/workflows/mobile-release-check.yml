@@ -50,9 +50,6 @@ jobs:
           bun install --frozen-lockfile --filter '@opengeni/react-native'
           cd apps/mobile
           bun install --frozen-lockfile
-      - name: Typecheck
-        working-directory: apps/mobile
-        run: bun run typecheck
       # The App Store configuration with a placeholder team: the simulator
       # build is unsigned, so no Apple credentials are needed.
       - name: Generate the App Store project

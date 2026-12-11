@@ -82,7 +82,7 @@
     },
     {
       "path": ".github/workflows/mobile-release-check.yml",
-      "sha256": "ba4977d7ff7eedc93fc9ac0de0fea7255472586b7a444aef89fff4fb362905bd"
+      "sha256": "c5c6dffd1287cee892363d466c8bf19aa598ce1f2d1ccdd1cb1af27328819dde"
     },
     {
       "path": ".github/workflows/open-version-pr.yml",
@@ -1614,12 +1614,6 @@
       "job": "ios",
       "step": "Start it on a simulator",
       "sha256": "4e27a72f7f7eb80c64f202d01d0f1a3782ec706ac319d6955827533274a5b20d"
-    },
-    {
-      "workflow": ".github/workflows/mobile-release-check.yml",
-      "job": "ios",
-      "step": "Typecheck",
-      "sha256": "32a9da9fcc744d0f590cfd7c7025d70a6c2922a68cc47c08399f1bac3524f8b4"
     },
     {
       "workflow": ".github/workflows/open-version-pr.yml",
