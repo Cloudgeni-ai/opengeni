@@ -137,6 +137,8 @@ import {
 import type { CodeSearchDeploymentPolicy } from "@opengeni/contracts/code-search";
 import { CODEX_MODEL_TOOL_OUTPUT_TRUNCATION_TOKENS } from "@opengeni/codex";
 import {
+  CODEX_AUTO_COMPACTION_PERCENT,
+  CODEX_EFFECTIVE_CONTEXT_WINDOW_PERCENT,
   CODEX_FALLBACK_MODEL_SLUGS,
   CODEX_MODEL_AUTO_COMPACT_TOKEN_LIMIT,
   CODEX_MODEL_CONTEXT_WINDOW_TOKENS,
@@ -10714,6 +10716,54 @@ function isBuiltinGpt56ModelId(modelId: string): boolean {
 function builtinContextLimitsForModel(
   settings: Settings,
   modelId: string,
+  pricing?: ModelPricingScheduleV1,
+): Pick<
+  ConfiguredModel,
+  "contextWindowTokens" | "effectiveContextWindowTokens" | "autoCompactTokenLimit"
+> {
+  return belowLongContextPriceTier(builtinModelContextLimits(settings, modelId), pricing);
+}
+
+/**
+ * Keep a built-in model's default window below its first long-context price
+ * tier. OpenAI bills the whole request at the higher rates once input passes
+ * 272K, so a 1.05M default meant every call of a long chat cost about 2×.
+ * The capped window uses Codex's ratios (95% effective input, 90% automatic
+ * compaction), so compaction and the hard input guard both stay below the
+ * boundary. A lower operator window is left as it is.
+ */
+function belowLongContextPriceTier(
+  limits: Pick<
+    ConfiguredModel,
+    "contextWindowTokens" | "effectiveContextWindowTokens" | "autoCompactTokenLimit"
+  >,
+  pricing: ModelPricingScheduleV1 | undefined,
+): Pick<
+  ConfiguredModel,
+  "contextWindowTokens" | "effectiveContextWindowTokens" | "autoCompactTokenLimit"
+> {
+  const firstTier = pricing?.inputTokenTiers?.[0];
+  const windowTokens = limits.contextWindowTokens;
+  if (!firstTier || windowTokens === undefined) return limits;
+  const boundaryTokens = firstTier.minimumInputTokens - 1;
+  if (windowTokens <= boundaryTokens) return limits;
+  const effectiveTokens = Math.floor(
+    (boundaryTokens * CODEX_EFFECTIVE_CONTEXT_WINDOW_PERCENT) / 100,
+  );
+  const autoCompactTokens = Math.floor((boundaryTokens * CODEX_AUTO_COMPACTION_PERCENT) / 100);
+  return {
+    contextWindowTokens: boundaryTokens,
+    effectiveContextWindowTokens: Math.min(
+      limits.effectiveContextWindowTokens ?? Infinity,
+      effectiveTokens,
+    ),
+    autoCompactTokenLimit: Math.min(limits.autoCompactTokenLimit ?? Infinity, autoCompactTokens),
+  };
+}
+
+function builtinModelContextLimits(
+  settings: Settings,
+  modelId: string,
 ): Pick<
   ConfiguredModel,
   "contextWindowTokens" | "effectiveContextWindowTokens" | "autoCompactTokenLimit"
@@ -11671,6 +11721,49 @@ function preLosslessToolOutputDefinition(
 }
 
 /**
+ * A built-in model accepted before its window was capped below the
+ * long-context price tier, in that one pre-cap form. The accepted turn then
+ * runs with the capped limits; only the context window, effective input and
+ * automatic-compaction fields differ. Null when the cap did not change them.
+ */
+function preLongContextTierCapModel(
+  settings: Settings,
+  model: ConfiguredModel,
+  provider: ResolvedModelProvider,
+): ConfiguredModel | null {
+  if (
+    !provider.builtin ||
+    provider.id !== builtinProviderId(settings) ||
+    model.id !== model.upstreamModelId
+  ) {
+    return null;
+  }
+  const historical = resolvedExecutionLimits(
+    settings,
+    builtinModelContextLimits(settings, model.id),
+  );
+  const current = model.executionLimits;
+  if (
+    historical.contextWindowTokens === current.contextWindowTokens &&
+    historical.effectiveContextWindowTokens === current.effectiveContextWindowTokens &&
+    historical.autoCompactTokenLimit === current.autoCompactTokenLimit
+  ) {
+    return null;
+  }
+  const { definitionVersion: _definitionVersion, ...modelWithoutVersion } = model;
+  const preCap = {
+    ...modelWithoutVersion,
+    executionLimits: {
+      ...current,
+      contextWindowTokens: historical.contextWindowTokens,
+      effectiveContextWindowTokens: historical.effectiveContextWindowTokens,
+      autoCompactTokenLimit: historical.autoCompactTokenLimit,
+    },
+  };
+  return { ...preCap, definitionVersion: definitionVersionFor(preCap, provider) };
+}
+
+/**
  * Built-in models on Azure OpenAI or another base URL declared Ultrafast until
  * it was limited to the direct OpenAI API. A non-Ultrafast turn accepted under
  * that one declaration (the current one plus the Ultrafast mode) keeps
@@ -12437,7 +12530,7 @@ export function configuredModels(
         residency: builtinModelResidency(settings, id),
         capabilities,
         ...(pricingSchedules[id] === undefined ? {} : { pricing: pricingSchedules[id] }),
-        ...builtinContextLimitsForModel(settings, id),
+        ...builtinContextLimitsForModel(settings, id, pricingSchedules[id]),
         toolOutputTruncationTokens: settings.modelToolOutputTruncationTokens,
         reasoningEffort: capabilities.reasoning.runnable,
         hostedWebSearch: capabilities.hostedTools.webSearch.runnable,
@@ -12902,11 +12995,15 @@ export function assertTurnExecutionPolicyMatchesConfigV1(
   // output was enabled after acceptance is also checked in its one
   // pre-enablement form.
   const matchesDefinition = (model: ConfiguredModel) => {
-    if (acceptedDefinitionVersionMatches(model, resolved.provider, parsed)) return true;
-    const historical = structuredOutputPreEnablementModel(model, resolved.provider);
-    return (
-      historical !== null && acceptedDefinitionVersionMatches(historical, resolved.provider, parsed)
-    );
+    const preCap = preLongContextTierCapModel(catalogSettings, model, resolved.provider);
+    return [model, ...(preCap ? [preCap] : [])].some((candidate) => {
+      if (acceptedDefinitionVersionMatches(candidate, resolved.provider, parsed)) return true;
+      const historical = structuredOutputPreEnablementModel(candidate, resolved.provider);
+      return (
+        historical !== null &&
+        acceptedDefinitionVersionMatches(historical, resolved.provider, parsed)
+      );
+    });
   };
   const definitionVersionMatches =
     matchesDefinition(resolved.model) || matchesBeforeOutputLimitRollout(matchesDefinition);
