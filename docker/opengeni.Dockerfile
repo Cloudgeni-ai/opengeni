@@ -132,7 +132,8 @@ COPY docker/normalize-system-layer.sh /normalize-system-layer.sh
 # is, applies the updates Debian has published when it runs; the same package
 # versions give the same layer digest. A build the script refuses (an update
 # that would remove a package or delete a file) can pass
-# OPENGENI_DEBIAN_UPDATES=skip to ship the base image's packages as they are.
+# OPENGENI_DEBIAN_UPDATES=skip to ship the base image's packages as they are;
+# CI and release builds take it from the repository variable of that name.
 FROM debian:${DEBIAN_RELEASE}-slim AS debian-target
 FROM scratch AS debian-updates-script
 COPY docker/debian-updates.sh /debian-updates.sh

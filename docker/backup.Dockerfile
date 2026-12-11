@@ -19,11 +19,14 @@ ARG RESTIC_SHA256_AMD64=0ccd9fa7885074a24603b051e01bf9bd8b5e45d6a1791e9d9887e9e9
 ARG RESTIC_SHA256_ARM64=1188daded239bccb5952a01d2ad33e77a0d3dc34f9d9fc1e7fdda618d44938ef
 # The postgres base image lags behind Debian's security updates between its
 # rebuilds, so the build upgrades its packages; an uncached build applies the
-# updates Debian has published when it runs. The base's gosu (a Go binary the
+# updates Debian has published when it runs, including any new package an
+# update needs, and fails if one is still held back. The base's gosu (a Go binary the
 # postgres entrypoint uses to drop root) is removed: this image runs its own
 # entrypoint as uid 1000 and never switches users.
 RUN apt-get update --error-on=any \
-    && DEBIAN_FRONTEND=noninteractive apt-get upgrade -y --no-install-recommends \
+    && DEBIAN_FRONTEND=noninteractive apt-get upgrade -y --with-new-pkgs --no-install-recommends \
+    && { LC_ALL=C apt-get -s upgrade | grep -q ' 0 not upgraded\.$' \
+         || { echo "backup image: Debian updates were held back:" >&2; LC_ALL=C apt-get -s upgrade >&2; exit 1; }; } \
     && apt-get install -y --no-install-recommends bzip2 ca-certificates curl rclone util-linux \
     && case "$TARGETARCH" in \
          amd64) sha="$RESTIC_SHA256_AMD64" ;; \

@@ -110,6 +110,17 @@ describe("workload image system package contract", () => {
     // A release can still ship when Debian publishes an update the script refuses.
     expect(updates).toContain("ARG OPENGENI_DEBIAN_UPDATES=apply\n");
     expect(updates).toContain('if [ "$OPENGENI_DEBIAN_UPDATES" = skip ]; then mkdir /out;');
+    // Every CI and release build of these images takes the switch from the
+    // repository variable, so skipping needs no code change during an incident.
+    for (const path of [".github/workflows/ci.yml", ".github/workflows/release-candidate.yml"]) {
+      const workflow = await readFile(resolve(root, path), "utf8");
+      const builds = workflow.split("file: docker/opengeni.Dockerfile").length - 1;
+      expect(builds).toBeGreaterThan(0);
+      expect(
+        workflow.split("OPENGENI_DEBIAN_UPDATES=${{ vars.OPENGENI_DEBIAN_UPDATES || 'apply' }}")
+          .length - 1,
+      ).toBe(builds);
+    }
     // First, so the bun account files copied after it stay authoritative.
     expect(stage(dockerfile, "server-runtime-base")).toContain(
       "AS server-runtime-base\nCOPY --link --from=debian-updates /out/ /\n",
@@ -137,7 +148,8 @@ describe("workload image system package contract", () => {
   test("the backup image takes Debian's updates and ships only what it runs", async () => {
     const backup = await readFile(resolve(root, "docker/backup.Dockerfile"), "utf8");
     expect(backup).toMatch(/^FROM postgres:\$\{POSTGRES_MAJOR\}-bookworm$/mu);
-    expect(backup).toContain("apt-get upgrade -y");
+    expect(backup).toContain("apt-get upgrade -y --with-new-pkgs");
+    expect(backup).toContain("grep -q ' 0 not upgraded\\.$'");
     expect(backup).toContain("rm /usr/local/bin/gosu");
     const restic = /^ARG RESTIC_VERSION=(\d+)\.(\d+)\.(\d+)$/mu.exec(backup);
     expect(restic).not.toBeNull();

@@ -33,7 +33,7 @@ arch="$3"
 work="$(mktemp -d)"
 
 fail() {
-  echo "debian-updates: $1; build with OPENGENI_DEBIAN_UPDATES=skip to ship the base image's packages unchanged" >&2
+  echo "debian-updates: $1; to ship the base image's packages unchanged, set the repository variable OPENGENI_DEBIAN_UPDATES=skip (CI and release builds) or pass --build-arg OPENGENI_DEBIAN_UPDATES=skip" >&2
   exit 1
 }
 
