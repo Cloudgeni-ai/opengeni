@@ -961,8 +961,17 @@
 .og-rolling-status { display:flex; align-items:center; gap:12px; min-width:0; width:100%; }
 .og-rolling-window { position:relative; display:block; flex:1; min-width:0; height:24px; overflow:hidden;  }
 .og-rolling-face { position:absolute; inset:0; display:flex; align-items:center;  }
+/*
+ * A face is one line, whatever a renderer puts in it: nothing inside wraps
+ * (important, so a renderer's own `whitespace-normal` can't reopen wrapping),
+ * and its content is cut off with an ellipsis instead of growing taller than
+ * the window, which would show two half lines.
+ */
+.og-rolling-face, .og-rolling-face * { white-space:nowrap !important; }
+.og-rolling-face > * { min-width:0; max-width:100%; max-height:100%; overflow:hidden; text-overflow:ellipsis; }
 .og-rolling-label { display:flex; align-items:center; gap:8px; min-width:0; width:100%; font-size:13px; font-weight:450; line-height:20px; color:var(--og-color-fg-muted); }
 .og-rolling-label > svg { flex-shrink:0; }
+.og-rolling-text { min-width:0; overflow:hidden; text-overflow:ellipsis; }
 .og-rolling-count { flex-shrink:0; font-size:11px; color:var(--og-color-fg-subtle); font-variant-numeric:tabular-nums; }
 
 /* The complete text line rolls as one surface, without moving its layout box. */
@@ -979,9 +988,13 @@
 .og-reasoning-preview br { display: none; }
 .og-reasoning-preview :is(p,li,h1,h2,h3,h4)::after { content: " "; }
 
-/* Details consume leftover width; they never push the activity name away. */
+/*
+ * Details consume leftover width; they never push the activity name away. The
+ * name keeps a quarter of the line free only for details that follow it. (Not
+ * `:only-child`: ShimmerText's beam is always a sibling.)
+ */
 .og-reel-title { flex:0 0 auto; min-width:0; max-width:75%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-.og-reel-title:only-child { max-width:100%; }
+.og-reel-title:not(:has(~ .og-reel-preview)) { max-width:100%; }
 .og-reel-preview { flex:1 1 0%; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 
 /*
