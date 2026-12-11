@@ -13,6 +13,7 @@ on:
       - "apps/mobile/app.config.ts"
       - "apps/mobile/package.json"
       - "apps/mobile/bun.lock"
+      - "apps/mobile/assets/**"
       - "apps/mobile/patches/**"
       - "apps/mobile/scripts/release-smoke-*.sh"
       - "apps/mobile/scripts/screen-text.swift"
