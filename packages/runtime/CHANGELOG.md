@@ -1,5 +1,28 @@
 # @opengeni/runtime
 
+## 6.52.0
+
+### Patch Changes
+
+- 96d2089: A tool search no longer fails the turn when the tool set is replaced while it waits for meaning ranking or the decision model. On a first turn, MCP servers finishing preparation replaced the tool set mid-search, which cleared the keyword index the search was about to use and ended the turn with "undefined is not an object (evaluating 'this.searchIndex.rank')". The runtime's tool catalog (tools, searchable names and its indexes) is now one immutable snapshot that a refresh replaces whole, and a search ranks against the snapshot it started on. Chosen tools are still checked against the current catalog before they are disclosed.
+- Updated dependencies [79ae8ba]
+- Updated dependencies [626b967]
+  - @opengeni/contracts@6.52.0
+  - @opengeni/sdk@6.52.0
+  - @opengeni/capabilities@6.52.0
+  - @opengeni/codemode@6.52.0
+  - @opengeni/codex@6.52.0
+  - @opengeni/config@6.52.0
+  - @opengeni/decisions@6.52.0
+  - @opengeni/interaction@6.52.0
+  - @opengeni/observability@6.52.0
+  - @opengeni/tool-gateway@6.52.0
+  - @opengeni/vaults@6.52.0
+  - @opengeni/jev@6.52.0
+  - @opengeni/agent-proto@6.52.0
+  - @opengeni/network@6.52.0
+  - @opengeni/xai-subscription@6.52.0
+
 ## 6.51.1
 
 ### Patch Changes

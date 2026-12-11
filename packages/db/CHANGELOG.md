@@ -1,5 +1,34 @@
 # @opengeni/db
 
+## 6.52.0
+
+### Minor Changes
+
+- 79ae8ba: An agent's repositories can be turned off without removing them. On the agent page, every row under When it works and Repositories now has the same ⋯ and switch in the same place, removing an entry for good is in the row's ⋯ menu instead of a trash button beside it, and Repositories adds with the same + on its title as When it works. `SelectMenu` takes `trigger="icon"` to open a combobox from a small + icon button.
+
+  - `enabled` on an agent's repositories (`AgentRepository`, `AgentRepositoryInput`). Absent means on, so existing agents need no migration. A repository that is off stays on the agent, but new chats don't open it and its GitHub triggers don't start for events about it; with every one off they start for none. Like removing one, turning it off doesn't take it out of a chat that already has it. Turning one back on restores it.
+  - `PATCH /agents/:id` with `repositories` takes `enabled` per repository; an item that omits it keeps the state the agent has (a new one is on), so older clients don't turn repositories back on. Turning one on or off is not adding one and needs no GitHub access.
+  - A GitHub trigger that names its own repositories doesn't start for an event about one of the agent's repositories that is off.
+  - Turning on a schedule of a ready-made agent that needs a repository is refused with "Its repositories are all off" when the agent has repositories but none is on; the Enable page and the Add automation dialog say so before.
+
+### Patch Changes
+
+- bbf7e3c: Reads and writes of a session's live history name `active` as a bare column, never as a bound `active = $n`, so every plan can use the partial `session_history_items_active_idx`. Once a prepared statement switched to its generic plan, the bound form could not use that index and read every history row the session ever had. A turn start's context channel lookups, which hold the session's write fence, then took seconds to tens of seconds on long-lived sessions, and every write to that session waited for them. A plan test and a source guard keep the predicate in this form.
+- 626b967: Prompt-cache diagnostics have a new warm-miss class, `shared_prefix_only`. It takes misses out of `unexplained` that read part of the prompt from cache, but no more than the session's first call of the same model read. That first call could only read cache other requests wrote, so such a miss reached a cache that held the prefix the session shares with them (tools, system prompt and any common leading items) but none of its own history. This is what happens when many sessions share one cache-routing key and the provider spreads them over its cache. The miss records `sharedPrefixTokens`, and the warm-miss metrics count it under the new class. Requests and their cache keys are unchanged.
+- 4c50164: Migration 1989 (rolling) revokes the EXECUTE grants migration 1968 kept for PUBLIC and the application roles on owner trigger functions, and on `opengeni_private.ensure_workspace_session_activity_revision`. Role provisioning no longer grants them. The strict runtime posture check rejects runtime or PUBLIC EXECUTE on an owner trigger function, and running processes report it as degraded. Readiness no longer accepts a plain `search_path=pg_catalog` for owner routines (only `pg_catalog, pg_temp`), and the maintenance-probe routines must pin `pg_catalog, <data schema>, pg_temp`. `RUNTIME_TRIGGER_EXECUTE_PENDING_REVOKE` is removed.
+- 989f5d2: The session content collector no longer holds a session's content lock while it reads the session's references. Migration 1988 splits `collect_session_content_garbage_v1` (same signature and grants) into two steps. First, without the lock and in one statement, it lists the unreferenced blobs older than ten minutes (up to the batch) and the row version of every model-context snapshot and tool catalog row it judged them by. Then, only when there are candidates, it takes the lock exclusively (only if it is free, as before) and deletes the candidates that no row changed since then names. A writer that referred to a candidate in between keeps it. On a long session, reading the references took seconds under the lock, and every blob writer and snapshot reader of the session waited for it. Now the lock is held for about as long as one batch's delete, and a session with nothing to collect never takes it and is recorded as collected.
+- Updated dependencies [79ae8ba]
+- Updated dependencies [626b967]
+  - @opengeni/contracts@6.52.0
+  - @opengeni/codemode@6.52.0
+  - @opengeni/codex@6.52.0
+  - @opengeni/config@6.52.0
+  - @opengeni/observability@6.52.0
+  - @opengeni/vaults@6.52.0
+  - @opengeni/network@6.52.0
+  - @opengeni/subscriptions@6.52.0
+  - @opengeni/xai-subscription@6.52.0
+
 ## 6.51.1
 
 ### Patch Changes

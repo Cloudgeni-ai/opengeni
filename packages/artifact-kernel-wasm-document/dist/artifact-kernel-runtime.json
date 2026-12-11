@@ -5,8 +5,8 @@
     "target": "wasm-web",
     "modality": "document",
     "packageName": "@opengeni/artifact-kernel-wasm-document",
-    "packageVersion": "6.51.1",
-    "artifactToolVersion": "6.51.1",
+    "packageVersion": "6.52.0",
+    "artifactToolVersion": "6.52.0",
     "buildIdentity": "opengeni-artifact-kernel/0.1.0;abi=1;command=2;query=1;snapshot=2;collaboration-snapshot=2;committed-transaction=2;spreadsheet-model=2;document-snapshot=1;document-command=1;document-query=1;presentation-snapshot=1;presentation-command=1;presentation-query=1;text-layout-fonts=1;text-layout-request=1;text-layout-response=1;render-tile=1;render-patch=1;source=8a60dcd15f22dd41da5f0818aee82b9d005d2273b0d3363103857e5f56327fcf;toolchain=1367261bf04dd2fc4b2c6aa0ef397c21659ee1c973a9d98dcb8d84b46d68b06f",
     "kernelVersion": "opengeni-artifact-kernel/0.1.0;abi=1;command=2;query=1;snapshot=2;collaboration-snapshot=2;committed-transaction=2;spreadsheet-model=2;document-snapshot=1;document-command=1;document-query=1;presentation-snapshot=1;presentation-command=1;presentation-query=1;text-layout-fonts=1;text-layout-request=1;text-layout-response=1;render-tile=1;render-patch=1;source=8a60dcd15f22dd41da5f0818aee82b9d005d2273b0d3363103857e5f56327fcf;toolchain=1367261bf04dd2fc4b2c6aa0ef397c21659ee1c973a9d98dcb8d84b46d68b06f",
     "abiVersion": 1,
@@ -49,12 +49,12 @@
     {
       "path": "index.d.ts",
       "bytes": 2498,
-      "sha256": "sha256:ffc04886d29eb37dedf07f43e1229b3fa4d7082f988931bb16e830c8eae99dda"
+      "sha256": "sha256:e059eba3aa84845d3b7f09713947f47c6ccd9cb84dac3388e361a5a7d01f10a3"
     },
     {
       "path": "index.js",
       "bytes": 2386,
-      "sha256": "sha256:e40e9764378a78ed1d45d484987c32dce0014dff8e13710c6b8c7a9389c2ae70"
+      "sha256": "sha256:b96c9bf073924cd71a69f5ea5cdf429085f3988e3696204989815616eecd0994"
     }
   ]
 }
