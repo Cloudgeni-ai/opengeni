@@ -4652,6 +4652,9 @@ const OWNER_TRIGGER_EXECUTE_FINDING = "runtime role or PUBLIC can execute owner 
  * and 1989 revoke it, and role provisioning keeps it revoked. The owner is
  * the owner of `sessions`, whose trigger functions those migrations cover;
  * extension members are left alone, as there.
+ * The other opengeni_ schemas 1989 covers are not inventoried: the runtime
+ * role has no USAGE on them, so it cannot name their functions in CREATE
+ * TRIGGER.
  *
  * Release gates reject these like every other finding. Running processes
  * report them as degraded ({@link classifyRuntimeDatabasePosture}): every

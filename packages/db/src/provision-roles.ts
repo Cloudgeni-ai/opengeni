@@ -2321,25 +2321,6 @@ BEGIN
           routine_signature, ${literal(role)});
       END IF;
     END LOOP;
-    -- A trigger fires its function whatever the writing role holds; EXECUTE
-    -- would only let the runtime role attach it to a table of its own
-    -- (migrations 1968 and 1989). Only the activity revision trigger calls
-    -- ensure_workspace_session_activity_revision, as the owner.
-    FOR routine_signature IN
-      SELECT p.oid::pg_catalog.regprocedure::text
-      FROM pg_catalog.pg_proc p
-      WHERE p.pronamespace = 'opengeni_private'::pg_catalog.regnamespace
-        AND p.prorettype IN ('pg_catalog.trigger'::pg_catalog.regtype,
-          'pg_catalog.event_trigger'::pg_catalog.regtype)
-      UNION ALL
-      SELECT p.oid::pg_catalog.regprocedure::text
-      FROM pg_catalog.pg_proc p
-      WHERE p.oid = pg_catalog.to_regprocedure(
-        'opengeni_private.ensure_workspace_session_activity_revision(text,uuid,uuid)')
-    LOOP
-      EXECUTE format('REVOKE EXECUTE ON FUNCTION %s FROM PUBLIC, %I',
-        routine_signature, ${literal(role)});
-    END LOOP;
     -- Deferred definers stay withheld until the previous release knows them
     -- (DEFERRED_RUNTIME_PRIVATE_ROUTINES; empty when none is withheld).
     FOREACH routine_signature IN ARRAY ARRAY[${DEFERRED_RUNTIME_PRIVATE_ROUTINES.map(literal).join(",")} ]::text[] LOOP
@@ -2985,6 +2966,37 @@ BEGIN
       END IF;
     END LOOP;
   END IF;
+  -- A trigger fires its function whatever the writing role holds; EXECUTE
+  -- would only let the runtime role attach it to a table of its own
+  -- (migrations 1968 and 1989). Last, so no grant above restores it, and over
+  -- the same functions as 1989: every trigger function the owner of sessions
+  -- owns in the data schema and the opengeni_ schemas, including one a later
+  -- migration created with PUBLIC's default grant, and
+  -- ensure_workspace_session_activity_revision, which only the activity
+  -- revision trigger calls, as the owner. Extension members are left alone.
+  FOR routine_signature IN
+    SELECT p.oid::pg_catalog.regprocedure::text
+    FROM pg_catalog.pg_proc p
+    JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+    WHERE p.proowner = (
+        SELECT c.relowner FROM pg_catalog.pg_class c
+        WHERE c.relname = 'sessions'
+          AND c.relnamespace = pg_catalog.to_regnamespace(pg_catalog.quote_ident(${literal(schema)}))
+      )
+      AND (n.nspname = ${literal(schema)} OR n.nspname LIKE 'opengeni\\_%')
+      AND (p.prorettype IN ('pg_catalog.trigger'::pg_catalog.regtype,
+          'pg_catalog.event_trigger'::pg_catalog.regtype)
+        OR p.oid = pg_catalog.to_regprocedure(
+          'opengeni_private.ensure_workspace_session_activity_revision(text,uuid,uuid)'))
+      AND NOT EXISTS (
+        SELECT 1 FROM pg_catalog.pg_depend d
+        WHERE d.classid = 'pg_catalog.pg_proc'::pg_catalog.regclass
+          AND d.objid = p.oid AND d.deptype = 'e'
+      )
+  LOOP
+    EXECUTE format('REVOKE EXECUTE ON FUNCTION %s FROM PUBLIC, %I',
+      routine_signature, ${literal(role)});
+  END LOOP;
 END $$;
 `);
 }

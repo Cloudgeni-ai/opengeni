@@ -7,6 +7,7 @@ import {
   type RestrictedRuntimeTestDatabase,
 } from "@opengeni/testing/shared-pg";
 import { createDb } from "../src/database";
+import { provisionRoles } from "../src/provision-roles";
 import {
   classifyRuntimeDatabasePosture,
   evaluateRuntimeDatabasePosture,
@@ -495,5 +496,55 @@ for (const schema of ["og_data", "public"]) {
       );
       expect(await state()).toEqual(before);
     });
+
+    realTest(
+      "role provisioning revokes a restored owner trigger grant and PUBLIC's default grant on a new trigger function",
+      async () => {
+        // As a later migration would create it: PUBLIC keeps its default grant.
+        await owner!.unsafe(
+          `create function ${schema}.provision_probe_trigger() returns trigger
+           language plpgsql set search_path = pg_catalog, pg_temp as $$ begin return new; end $$`,
+        );
+        try {
+          const triggers = (await ownerRoutines()).filter((routine) => routine.trigger);
+          const probe = triggers.find(
+            (routine) => routine.signature === "<data>.provision_probe_trigger()",
+          )!;
+          const restored = [
+            triggers.find((routine) => routine.signature.startsWith("opengeni_private."))!,
+            triggers.find(
+              (routine) => routine.signature.startsWith("<data>.") && routine.oid !== probe.oid,
+            )!,
+          ];
+          expect(probe.public).toBe(true);
+          const names = (
+            await database!.admin<{ name: string }[]>`
+            select oid::regprocedure::text as name from pg_proc
+            where oid = any(${restored.map((routine) => routine.oid)}::oid[])`
+          ).map((row) => row.name);
+          await database!.admin.unsafe(
+            names
+              .map((name) => `grant execute on function ${name} to public, "${runtimeRole}"`)
+              .join(";\n"),
+          );
+          const oids = [probe.oid, ...restored.map((routine) => routine.oid)];
+          const executable = async () =>
+            (await ownerRoutines()).filter(
+              (routine) => oids.includes(routine.oid) && (routine.runtime || routine.public),
+            ).length;
+          expect(await executable()).toBe(3);
+          await provisionRoles(database!.adminUrl, {
+            targetSchema: schema,
+            appRole: runtimeRole,
+            appPassword: decodeURIComponent(new URL(database!.appUrl).password),
+            rlsStrategy: "force",
+          });
+          expect(await executable()).toBe(0);
+        } finally {
+          await owner!.unsafe(`drop function if exists ${schema}.provision_probe_trigger()`);
+        }
+      },
+      180_000,
+    );
   });
 }
