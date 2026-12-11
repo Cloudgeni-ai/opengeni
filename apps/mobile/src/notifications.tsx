@@ -28,6 +28,7 @@ import {
   type FullScreenRings,
 } from "@opengeni/react-native";
 import { sharedCallAdapter } from "@/call";
+import { noteRequestedLink } from "@/sign-in-return";
 import {
   apnsEnvironment,
   pushRegistrationIsStale,
@@ -789,6 +790,8 @@ export function NotificationRouting() {
         return;
       }
       if (data.workspaceId) setWorkspaceId(data.workspaceId);
+      // Signed out, the chat opens after signing in.
+      noteRequestedLink(sessionPath(data));
       router.push(sessionPath(data));
     },
     [account, accounts, setWorkspaceId, switchAccount],

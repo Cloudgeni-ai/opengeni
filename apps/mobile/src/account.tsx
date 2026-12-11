@@ -46,6 +46,7 @@ import {
   writeAccountToken,
 } from "@/account-store";
 import { planAccountPick, wayBackWhenLeaving } from "@/account-switching";
+import { listenForUnauthorized, noteUnauthorized, watchUnauthorized } from "@/unauthorized-fetch";
 import { noteAiConsentRefused, watchAiConsentRefusals } from "@/ai-consent-gate";
 import { openLinkFromApp } from "@/app-link-registry";
 import { recordingRequests } from "@/feedback/recent-errors";
@@ -111,14 +112,16 @@ interface AccountState {
 const AccountContext = createContext<AccountState | null>(null);
 
 function newClient(baseUrl: string, token?: string | null): ChatClient<OpenGeniClient> {
+  const watched = watchAiConsentRefusals(recordingRequests(expoStreamingFetch), () =>
+    noteAiConsentRefused(baseUrl),
+  );
   return new OpenGeniClient({
     baseUrl,
     // The latest requests are remembered (in memory) so a feedback report can
     // show them, and a request the server refuses for want of the person's AI
-    // provider permission asks for it again (see ai-consent.tsx).
-    fetch: watchAiConsentRefusals(recordingRequests(expoStreamingFetch), () =>
-      noteAiConsentRefused(baseUrl),
-    ),
+    // provider permission asks for it again (see ai-consent.tsx). A refused
+    // sign-in checks the account again, which signs it out if it has ended.
+    fetch: token ? watchUnauthorized(watched, () => noteUnauthorized(baseUrl)) : watched,
     ...(token ? { apiKey: token } : {}),
   }).withSessionResponse("chat");
 }
@@ -356,6 +359,18 @@ export function AccountProvider({ children }: { children: ReactNode }) {
   }, [accountId, activeToken, client, updateAccount]);
   const reloadRef = useRef(reload);
   reloadRef.current = reload;
+
+  // Any screen's 401 re-checks the account (at most every 10 s): one that has
+  // really ended is signed out, and its screens give way to sign-in.
+  useEffect(() => {
+    let lastRecheck = 0;
+    return listenForUnauthorized((from) => {
+      const now = Date.now();
+      if (from !== baseUrl || now - lastRecheck < 10_000) return;
+      lastRecheck = now;
+      void reloadRef.current();
+    });
+  }, [baseUrl]);
 
   useEffect(() => {
     setAccessContext(null);
