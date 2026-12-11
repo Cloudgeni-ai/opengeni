@@ -21,7 +21,7 @@ import {
 } from "../../../components/session-status";
 import { sessionDisplayStatus, type SessionDisplayStatus } from "../../../session-status-model";
 import { ModelMark } from "../../../components/model-mark";
-import { modelDisplayName } from "@opengeni/sdk/model-display";
+import { modelDisplayName, type ModelDisplayInput } from "@opengeni/sdk/model-display";
 import type { SessionEventsConnectionState } from "../../../hooks/use-session-events";
 import type { ChatSession as SessionSummary } from "@opengeni/sdk";
 import { SiteOriginLink, SiteOriginMenuItem } from "../session/site-origin-link";
@@ -203,6 +203,7 @@ export function SessionHeader({
   billingClass,
   modelLabel,
   modelLogoUrl,
+  modelCatalog,
   policyLoading,
 }: {
   session: Session;
@@ -273,6 +274,11 @@ export function SessionHeader({
   /** Product model label (e.g. GPT-5.6 Luna). */
   modelLabel?: string | undefined;
   modelLogoUrl?: string | undefined;
+  /**
+   * The model's catalog row (label, upstream, logo), so the calm header's
+   * model mark is the composer picker's, aliased deployments included.
+   */
+  modelCatalog?: ModelDisplayInput | undefined;
   /**
    * True while last-started policy and/or model catalog are still resolving.
    * Avoids flashing session defaults (wrong provider) before admitted truth.
@@ -584,7 +590,7 @@ export function SessionHeader({
                   <ModelPolicyMark
                     billingClass={resolvedBilling}
                     presentation={openGeniGroupPresentation[resolvedBilling]}
-                    model={{ id: modelId, logoUrl: modelLogoUrl }}
+                    model={modelCatalog ?? { id: modelId, logoUrl: modelLogoUrl }}
                     className="size-3.5 shrink-0"
                   />
                 }

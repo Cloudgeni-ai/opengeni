@@ -905,6 +905,7 @@ function SessionRouteHeader({
       billingClass={selectedRow?.billingClass}
       modelLabel={selectedRow?.label}
       modelLogoUrl={selectedRow?.catalog.logoUrl}
+      modelCatalog={selectedRow?.catalog}
       policyLoading={policyLoading}
       accessSlot={<SessionAccessSlot session={session} events={events} />}
       sandboxSlot={

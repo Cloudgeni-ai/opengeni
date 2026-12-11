@@ -890,6 +890,39 @@ describe("the calm workbench header", () => {
     }
   });
 
+  test("an aliased deployment wears its maker's mark from the catalog row, as in the composer", async () => {
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container, { calm: true });
+    try {
+      await act(async () =>
+        root.render(
+          <SessionHeader
+            session={{ ...session, model: "azure/production-mini" }}
+            ancestors={[]}
+            connectionState="live"
+            status="idle"
+            keyAuthRequired={false}
+            onForgetAccessKey={() => undefined}
+            inspectorOpen={false}
+            onRename={async () => null}
+            onPin={async () => null}
+            billingClass="byok"
+            modelLabel="GPT-4o Mini"
+            modelCatalog={{ id: "azure/production-mini", label: "GPT-4o Mini", logoUrl: null }}
+          />,
+        ),
+      );
+      const model = container.querySelector("[data-session-header-model]");
+      expect(model?.textContent).toContain("GPT-4o Mini");
+      // The deployment's name says nothing; its catalog label names the maker.
+      expect(model?.querySelector('[data-model-vendor="openai"]')).not.toBeNull();
+    } finally {
+      await act(async () => root.unmount());
+      container.remove();
+    }
+  });
+
   test("a subscription chat names its model beside the title and chooses the account in …", async () => {
     const container = document.createElement("div");
     document.body.append(container);
