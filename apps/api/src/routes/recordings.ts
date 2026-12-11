@@ -93,6 +93,7 @@ import {
   updateRecording,
   updateRecordingSegments,
   updateRecordingSpeakers,
+  recordingNameHints,
   type CreditDebitAttribution,
   releaseRecordingLiveGrant,
   type RecordingLiveModel,
@@ -259,6 +260,59 @@ export function registerRecordingRoutes(
     createSpeechToTextDeployment({ settings: deps.settings, db });
   const registry = deployment.registry;
   const base = "/v1/workspaces/:workspaceId/recordings";
+
+  /** The recording owner's own calendars, for naming their meeting. */
+  const ownerCalendar = (actor: { workspaceId: string; subjectId: string }) =>
+    meetingCalendarLookup({
+      db,
+      settings: deps.settings,
+      workspaceId: actor.workspaceId,
+      subjectId: actor.subjectId,
+      ...(deps.meetingCalendarFetch ? { fetch: deps.meetingCalendarFetch } : {}),
+      onProblem: (problem) =>
+        observability?.warn("couldn't read the recording owner's calendar", {
+          workspaceId: actor.workspaceId,
+          providerDomain: problem.providerDomain,
+          reason: problem.reason,
+        }),
+    });
+
+  /**
+   * A meeting no person or calendar event named by its start is named once
+   * it ends, after the owner's calendar event at least half of it fell in
+   * (docs/recordings.md, "Names"): so a call that ended before the next
+   * meeting began keeps its own name, and a meeting joined a few minutes
+   * early gets its event's. Never fails: null leaves the name as it is.
+   */
+  const calendarTitleAtEnd = async (
+    actor: { workspaceId: string; subjectId: string },
+    recording: Recording,
+    endedAt: Date,
+  ): Promise<string | null> => {
+    if (
+      recording.purpose !== "meeting" ||
+      recording.ownerSubjectId !== actor.subjectId ||
+      (recording.titleSource !== "app" && recording.titleSource !== "default")
+    ) {
+      return null;
+    }
+    const hints = await recordingNameHints(db, {
+      workspaceId: actor.workspaceId,
+      subjectId: actor.subjectId,
+      recordingId: recording.id,
+    });
+    // Created by an earlier release, which kept no hints: what it was
+    // started for is unknown. Started for an event: that one named it, or
+    // (a private one) nothing does.
+    if (!hints || hints.calendarEvent) return null;
+    const callApp = hints.callApp;
+    return await meetingCalendarTitle(ownerCalendar(actor), {
+      subjectId: actor.subjectId,
+      at: new Date(recording.startedAt),
+      until: endedAt,
+      ...(callApp ? { callApp } : {}),
+    }).catch(() => null);
+  };
 
   /**
    * Who is asking, in which workspace. On a meeting's own routes that is the
@@ -1051,28 +1105,16 @@ export function registerRecordingRoutes(
           })
         : null,
       // Without a name from the person, the owner's calendar event at the
-      // time names it. Capture is already running, so this never delays it.
+      // time names it: the one it was started for, or one under way. One
+      // about to start names it only once it ends, if it mostly fell in it.
+      // Capture is already running, so this never delays it.
       body.title === undefined || body.titleSource === "app"
-        ? meetingCalendarTitle(
-            meetingCalendarLookup({
-              db,
-              settings: deps.settings,
-              workspaceId: actor.workspaceId,
-              subjectId: actor.subjectId,
-              ...(deps.meetingCalendarFetch ? { fetch: deps.meetingCalendarFetch } : {}),
-              onProblem: (problem) =>
-                observability?.warn("couldn't read the recording owner's calendar", {
-                  workspaceId: actor.workspaceId,
-                  providerDomain: problem.providerDomain,
-                  reason: problem.reason,
-                }),
-            }),
-            {
-              subjectId: actor.subjectId,
-              at: startedAt,
-              ...(body.calendarEvent ? { event: body.calendarEvent } : {}),
-            },
-          )
+        ? meetingCalendarTitle(ownerCalendar(actor), {
+            subjectId: actor.subjectId,
+            at: startedAt,
+            ...(body.calendarEvent ? { event: body.calendarEvent } : {}),
+            ...(body.callApp ? { callApp: body.callApp } : {}),
+          })
         : null,
     ]);
     const ownerName = recordingMicrophoneIsOwner(body.tracks)
@@ -1092,6 +1134,12 @@ export function registerRecordingRoutes(
         metadata: body.calendarEvent
           ? { ...body.metadata, calendarEvent: body.calendarEvent }
           : body.metadata,
+        // Both, for naming it when it ends, where replacing the product's
+        // metadata can't drop them.
+        nameHints: {
+          ...(body.calendarEvent ? { calendarEvent: body.calendarEvent } : {}),
+          ...(body.callApp ? { callApp: body.callApp } : {}),
+        },
         tracks: body.tracks,
         transcription,
         ownerName,
@@ -1430,6 +1478,15 @@ export function registerRecordingRoutes(
     );
     let finalized = false;
     try {
+      // With the recorder's end, its calendar is read while the transcript
+      // is chosen, and the name is saved as capture ends, so the transcript
+      // and notes never start under an earlier one. Not for a retry, which
+      // names nothing, nor without the recorder's end. It never fails the
+      // finalize.
+      const named =
+        body.endedAt && current.state === "capturing"
+          ? calendarTitleAtEnd(actor, current, new Date(body.endedAt)).catch(() => null)
+          : null;
       // Finish saving captured audio even when we cannot process it. Do not
       // select a provider or bill for a transcription the person hasn't allowed.
       const consentRefusal = await aiProcessingConsentRefusal(c, deps);
@@ -1441,6 +1498,7 @@ export function registerRecordingRoutes(
             refused: consentRefusal,
           }
         : await versionChoice(actor, current, current.transcription);
+      const calendarTitle = (await named) ?? undefined;
       const result = await guard(() =>
         finalizeRecording(db, {
           ...actor,
@@ -1450,6 +1508,7 @@ export function registerRecordingRoutes(
           transcription,
           versionId: crypto.randomUUID(),
           transcriptRefusedCode: refused ? refusalCode(refused) : undefined,
+          calendarTitle,
         }),
       );
       // Finalizing again restarts a lost start; a running workflow is left alone.
