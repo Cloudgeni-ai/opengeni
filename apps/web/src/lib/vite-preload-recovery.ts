@@ -20,24 +20,6 @@ export function availableSessionStorage(owner: SessionStorageOwner): Storage | n
 }
 
 /**
- * Take the tab's one recovery reload for this build. False when it was
- * already used, or can't be recorded: reloading again could loop on a broken
- * asset.
- */
-export function claimVitePreloadRecovery(
-  storage: PreloadRecoveryStorage,
-  buildId: string,
-): boolean {
-  try {
-    if (storage.getItem(VITE_PRELOAD_RECOVERY_STORAGE_KEY) === buildId) return false;
-    storage.setItem(VITE_PRELOAD_RECOVERY_STORAGE_KEY, buildId);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-/**
  * Keep a failed idle page warm-up (`warmAppPages`) away from the chunk-load
  * report and the reload below: the person did not ask for that page, whose
  * code loads, and recovers, on its first visit (the warm-up fetches a missed
@@ -84,7 +66,14 @@ export function installVitePreloadRecovery({
   reload,
 }: VitePreloadRecoveryOptions): () => void {
   const onPreloadError: EventListener = (event) => {
-    if (!claimVitePreloadRecovery(storage, buildId)) return;
+    try {
+      if (storage.getItem(VITE_PRELOAD_RECOVERY_STORAGE_KEY) === buildId) return;
+      storage.setItem(VITE_PRELOAD_RECOVERY_STORAGE_KEY, buildId);
+    } catch {
+      // Without durable per-tab state, reloading could loop on a broken asset.
+      return;
+    }
+
     event.preventDefault();
     reload();
   };

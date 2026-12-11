@@ -595,17 +595,25 @@ describe("production session conditional loading", () => {
           return;
         }
         if (outage === "mixed") {
+          void reload.catch(() => undefined);
           await page
             .getByRole("heading", { level: 1, name: "Capabilities" })
             .waitFor({ timeout: 15_000 });
           expect(documents).toHaveLength(1);
-          // The next navigation fetches the failing one again without waiting
-          // on the stalled one, sees it fail, and takes the recovery reload.
-          const reloaded = page.waitForEvent("load", { timeout: 10_000 });
+          // Back to the chat, which needs neither: the failing one is fetched
+          // again without waiting on the stalled one, and nothing reloads.
+          const failing = agentsStylesheets[1]!;
+          const fetchedBefore = stylesheetFetches[failing]!;
+          const started = Date.now();
           await page.evaluate(() => window.history.back());
-          await reload;
-          await reloaded;
-          expect(documents).toHaveLength(2);
+          await page
+            .locator('[data-testid="timeline-user"]')
+            .getByText("Keep this message visible.", { exact: true })
+            .waitFor({ timeout: 10_000 });
+          expect(Date.now() - started).toBeLessThan(2_000);
+          expect(stylesheetFetches[failing]).toBeGreaterThan(fetchedBefore);
+          await page.waitForTimeout(1_000);
+          expect(documents).toHaveLength(1);
           return;
         }
         void reload.catch(() => undefined);
