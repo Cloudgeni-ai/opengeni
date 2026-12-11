@@ -671,6 +671,13 @@ const PUBLIC_RECORDING_NUMBER_FIELDS = new Set([
   "transcriptCharacters",
   "audioMeasuredMilliseconds",
   "audioDeclaredMilliseconds",
+  // A live speaker scan: how much of the track it reached, from where, and
+  // how long it took, so a scan that goes through more than the new audio
+  // or slows down as a meeting grows stands out.
+  "audioMilliseconds",
+  "previouslyScannedMilliseconds",
+  "scannedMilliseconds",
+  "elapsedMilliseconds",
 ]);
 
 /** Worker per-activity memory (apps/worker activity-memory-telemetry.ts): the
