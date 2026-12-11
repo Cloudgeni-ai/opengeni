@@ -475,10 +475,12 @@ stands by. Runners start from the pool's template, normally the
 which runs Docker for the job, starts the runner only once Docker answers,
 and keeps its sandbox awake while the runner runs. What goes into that
 image is pinned (GitHub's runner image by release and digest, Ubuntu's
-packages by a snapshot of its archive, Docker's packages by version), so
-a refresh for a new runner release or security updates is a change of
-those pins in the Dockerfile. With `--warm-repo` the pool keeps a warm template: a sandbox with
-the repository cloned where `actions/checkout` puts it and a prepare
+packages and git by a snapshot of their archives, Docker's packages by
+version), so a refresh for a new runner release or security updates is
+a change of those pins in the Dockerfile ("Runner pools" in
+[operations](docs/operations.md)). With `--warm-repo` the pool keeps a
+warm template: a sandbox with the repository cloned where
+`actions/checkout` puts it and a prepare
 command run (dependencies installed, a first build), saved as a template
 whenever the branch moves, at most every `--warm-every-s`. The clone
 keeps the history the workflows check out (`--warm-fetch-depth`, 0 for

@@ -50,7 +50,7 @@
     },
     {
       "path": ".github/workflows/compute-ci.yml",
-      "sha256": "7ee71bd8b3eb0abfaab0064731495c8a4693348af49ceec4289d56c8cbb98c39"
+      "sha256": "a75dfa5e99c7a041b68873ee851a1db5584a1fbde4cc013d042d1582fd715a35"
     },
     {
       "path": ".github/workflows/compute-release.yml",
@@ -1322,6 +1322,18 @@
       "job": "lint",
       "step": "cargo fmt --check",
       "sha256": "2e27c7a50050056bc3abfdc9d6c0a957bf911f574b72155ec9bbdda7b4c0ced8"
+    },
+    {
+      "workflow": ".github/workflows/compute-ci.yml",
+      "job": "runner",
+      "step": "Check the image starts a runner",
+      "sha256": "46249913ae0291a03071a0b5f1a993121e09d3d5d8547db4436cf83642ac4680"
+    },
+    {
+      "workflow": ".github/workflows/compute-ci.yml",
+      "job": "runner",
+      "step": "Does the change touch the image?",
+      "sha256": "20c7d531cd857a66185af36de08028ec750ef835ce66fc45f8eb49298ef33edc"
     },
     {
       "workflow": ".github/workflows/compute-ci.yml",

@@ -559,6 +559,34 @@ grant the team the offer (`--team-reach TEAM=NAME`). Its sandboxes, created
 through the front door, reach every offer their team is given and go only
 to hosts that offer them; other pools' teams reach none.
 
+**Refreshing the runner image.** Everything in
+`docker/github-runner.Dockerfile` is pinned, so a new runner release or
+security updates are a change of its arguments:
+
+- `RUNNER_VERSION` and `RUNNER_DIGEST` together, the digest from
+  `docker buildx imagetools inspect ghcr.io/actions/actions-runner:<version>`.
+  Runners never update themselves in a sandbox, and GitHub gives no jobs
+  to such a runner once a newer release is 30 days old, so take each
+  release within that.
+- `UBUNTU_SNAPSHOT`, a time of snapshot.ubuntu.com, for Ubuntu's
+  security updates and git (the image's git-core PPA, from Launchpad's
+  snapshot of the same time).
+- The Docker versions, the newest for the image's Ubuntu release in
+  Docker's `Packages` index
+  (`https://download.docker.com/linux/ubuntu/dists/<codename>/stable/binary-amd64/Packages`).
+
+The build fails when a pin does not hold, and a pull request that changes
+the image builds it and starts a runner from it (Compute CI). Scan the
+result before merging: `trivy image` reads Docker's engine and plugins
+but not the binaries of the `containerd.io` package (containerd, its
+shim, `ctr` and runc), so copy those out with `docker cp` and scan them
+with `trivy rootfs`. A merge publishes the image as `main`; a pool moves
+to it once its template's stored image names the new digest
+(`imageSources`). A pool's warm
+template moves only when its branch next moves, so after the base
+template changes, delete the pool's warm templates (or push to the
+branch) and the next refresh starts from the new base.
+
 ## Hosts
 
 - **Zones.** The Terraform root makes one zonal group by default. With
