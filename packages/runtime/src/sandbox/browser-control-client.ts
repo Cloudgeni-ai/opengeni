@@ -4181,16 +4181,12 @@ async function writePrivateFile(
   // decoder. Secret material never appears in a shell command, argv, env, URL,
   // workspace, or provider process listing.
   const payload = Buffer.from(bytes).toString("base64");
-  const command = [
-    "umask 077;",
-    "if base64 --help 2>&1 | grep -q -- '--decode'; then decode_flag=--decode;",
-    "elif printf '' | base64 -d >/dev/null 2>&1; then decode_flag=-d;",
-    "elif printf '' | base64 -D >/dev/null 2>&1; then decode_flag=-D;",
-    "else exit 69; fi;",
-    `dd bs=1 count=${payload.length} 2>/dev/null | base64 "$decode_flag" > ${shellQuote(path)};`,
-    `chmod 0600 -- ${shellQuote(path)};`,
-    `printf '%s\n' ${shellQuote(COMMAND_OK)}`,
-  ].join(" ");
+  const command = privateFileDecoderCommand({
+    path,
+    encodedLength: payload.length,
+    readLimitSeconds:
+      Math.ceil(boundedTimeout(timeoutMs) / 1_000) + PRIVATE_FILE_DECODER_READ_MARGIN_SECONDS,
+  });
   checkControllerDispatch();
   const started = session.exec
     ? await session.exec({
@@ -4221,7 +4217,8 @@ async function writePrivateFile(
   }
   // The decoder may start after the request stopped. Then it never gets the
   // payload: an equally long filler (base64 of zero bytes) ends its exact-byte
-  // read so no process is left waiting on stdin, and the request still stops.
+  // read at once, and the request still stops. If even the filler is not
+  // delivered, the decoder's own read limit ends it.
   try {
     checkControllerDispatch();
   } catch (error) {
@@ -4250,6 +4247,44 @@ async function writePrivateFile(
   ) {
     throw new BrowserControlTransportError("browser private file transport failed");
   }
+}
+
+const PRIVATE_FILE_DECODER_READ_MARGIN_SECONDS = 60;
+
+/**
+ * Shell that reads exactly `encodedLength` base64 bytes from stdin into `path`.
+ * The read is bounded: if the bytes do not all arrive within
+ * `readLimitSeconds` (for example the writer stopped or its write failed), a
+ * watchdog ends the reader and the command fails, so no process is left
+ * waiting on stdin.
+ */
+export function privateFileDecoderCommand(input: {
+  path: string;
+  encodedLength: number;
+  readLimitSeconds: number;
+}): string {
+  const target = shellQuote(input.path);
+  return [
+    "umask 077;",
+    "if base64 --help 2>&1 | grep -q -- '--decode'; then decode_flag=--decode;",
+    "elif printf '' | base64 -d >/dev/null 2>&1; then decode_flag=-d;",
+    "elif printf '' | base64 -D >/dev/null 2>&1; then decode_flag=-D;",
+    "else exit 69; fi;",
+    `encoded=${shellQuote(`${input.path}.b64`)};`,
+    // An explicit redirect keeps stdin for the background reader, which a
+    // non-interactive shell would otherwise point at /dev/null.
+    "exec 3<&0;",
+    `dd bs=1 count=${positiveSafeInteger(input.encodedLength, "encoded length")} 2>/dev/null <&3 >"$encoded" & reader=$!;`,
+    "exec 3<&-;",
+    `( waited=0; while kill -0 "$reader" 2>/dev/null; do`,
+    `if [ "$waited" -ge ${positiveSafeInteger(input.readLimitSeconds, "read limit")} ]; then kill "$reader" 2>/dev/null; exit 0; fi;`,
+    "sleep 1; waited=$((waited + 1)); done ) </dev/null >/dev/null 2>&1 &",
+    `if ! wait "$reader"; then rm -f -- "$encoded"; exit 70; fi;`,
+    `base64 "$decode_flag" < "$encoded" > ${target};`,
+    `rm -f -- "$encoded";`,
+    `chmod 0600 -- ${target};`,
+    `printf '%s\n' ${shellQuote(COMMAND_OK)}`,
+  ].join(" ");
 }
 
 async function runChecked(

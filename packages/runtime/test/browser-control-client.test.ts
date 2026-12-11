@@ -23,6 +23,7 @@ import {
   BrowserControlTransportError,
   BrowserControlUnsupportedError,
   provisionBrowserControlClient,
+  privateFileDecoderCommand,
   type BrowserControlPlacementSession,
 } from "../src/sandbox/browser-control-client";
 import { DirectSandboxOperationBudget } from "../src/sandbox/direct-operation-budget";
@@ -4207,4 +4208,81 @@ describe("a long controller request inside an API-direct request", () => {
     expect(stdinWrites[0]).toMatch(/^A+$/);
     expect(stdinWrites[0]!.length % 4).toBe(0);
   });
+});
+
+describe("the private file decoder in a real shell", () => {
+  const shells = ["sh", "bash"].filter((shell) => Bun.which(shell) !== null);
+
+  async function decoderDir(): Promise<string> {
+    const dir = join(process.env.TMPDIR ?? "/tmp", `opengeni-decoder-${randomUUID()}`);
+    await mkdir(dir, { recursive: true });
+    return dir;
+  }
+
+  for (const shell of shells) {
+    test(`${shell}: a full payload is decoded into the private file`, async () => {
+      const dir = await decoderDir();
+      try {
+        const path = join(dir, "token");
+        const payload = Buffer.from("secret-token\n").toString("base64");
+        const child = Bun.spawn(
+          [
+            shell,
+            "-c",
+            privateFileDecoderCommand({
+              path,
+              encodedLength: payload.length,
+              readLimitSeconds: 30,
+            }),
+          ],
+          { stdin: "pipe", stdout: "pipe", stderr: "pipe" },
+        );
+        child.stdin.write(payload);
+        await child.stdin.flush();
+        expect(await child.exited).toBe(0);
+        expect(await new Response(child.stdout).text()).toContain(
+          "OPENGENI_BROWSER_CONTROL_CLIENT_OK",
+        );
+        expect(await readFile(path, "utf8")).toBe("secret-token\n");
+        expect((await stat(path)).mode & 0o777).toBe(0o600);
+        await expect(stat(`${path}.b64`)).rejects.toThrow();
+        child.stdin.end();
+      } finally {
+        await rm(dir, { recursive: true, force: true });
+      }
+    });
+
+    test(`${shell}: a decoder that never gets its input ends on its own`, async () => {
+      const dir = await decoderDir();
+      // An unusual length makes this decoder's reader findable by its argv.
+      const encodedLength = 4 * 7919;
+      try {
+        const path = join(dir, "token");
+        const child = Bun.spawn(
+          [shell, "-c", privateFileDecoderCommand({ path, encodedLength, readLimitSeconds: 1 })],
+          { stdin: "pipe", stdout: "pipe", stderr: "pipe" },
+        );
+        // stdin stays open and nothing is written, as when the writer stopped
+        // or its write failed.
+        const exited = await Promise.race([
+          child.exited,
+          Bun.sleep(10_000).then(() => "still waiting" as const),
+        ]);
+        // Before: the reader waited on stdin until the box stopped.
+        expect(exited).not.toBe("still waiting");
+        expect(exited).not.toBe(0);
+        expect(await new Response(child.stdout).text()).not.toContain(
+          "OPENGENI_BROWSER_CONTROL_CLIENT_OK",
+        );
+        await Bun.sleep(1_500);
+        const processes = Bun.spawnSync(["ps", "-eo", "args"]).stdout.toString();
+        expect(processes).not.toContain(`count=${encodedLength}`);
+        await expect(stat(`${path}.b64`)).rejects.toThrow();
+        child.stdin.end();
+        child.kill();
+      } finally {
+        await rm(dir, { recursive: true, force: true });
+      }
+    }, 20_000);
+  }
 });
