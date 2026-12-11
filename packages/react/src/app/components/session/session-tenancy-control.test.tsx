@@ -295,6 +295,56 @@ describe("SessionTenancyControl", () => {
     container.remove();
   });
 
+  test("a visibility change made elsewhere still lands when another event re-renders mid-refresh", async () => {
+    const first = deferred<Session>();
+    const shared = {
+      ...baseSession,
+      tenancy: { ...baseSession.tenancy!, visibility: "private", authorityEpoch: 5 },
+    } as Session;
+    let reads = 0;
+    const client = {
+      getSession: () => {
+        reads++;
+        return reads === 1 ? first.promise : Promise.resolve(shared);
+      },
+    } as unknown as ChatClient<OpenGeniBrowserClient>;
+    const changed = { type: "session.visibility.changed", sequence: 5 } as never;
+    const later = { type: "turn.started", sequence: 6 } as never;
+    const render = (events: never[]) => (
+      <SessionTenancyControl
+        client={client}
+        managedSession
+        canForkPrivately
+        scopeLabel="Engineering"
+        captureWorkspaceInvocation={() => ({ workspaceId: "workspace-a", revision: 1 })}
+        ownsWorkspaceInvocation={() => true}
+        // A fresh scope object each render, as a host might pass.
+        {...operationAuthority()}
+        onRefreshSession={async () => undefined}
+        onOpenSession={() => undefined}
+        session={baseSession}
+        events={events}
+      />
+    );
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    try {
+      await act(async () => root.render(render([changed])));
+      expect(reads).toBe(1);
+      // Another event arrives before the first read answers.
+      await act(async () => root.render(render([changed, later])));
+      first.resolve(baseSession);
+      await flush();
+      await flush();
+      const face = container.querySelector("[data-session-visibility]");
+      expect(face?.getAttribute("data-session-visibility")).toBe("private");
+    } finally {
+      await act(async () => root.unmount());
+      container.remove();
+    }
+  });
+
   test("names the read-only access mark with a role screen readers accept", async () => {
     const container = document.createElement("div");
     document.body.append(container);

@@ -190,9 +190,25 @@ export function SessionTenancyRouteControl({
     managedSession,
   });
   const transition = context.captureWorkspaceInvocation(session.workspaceId);
+  const principalId = context.accessContext.subjectId;
+  const transitionRevision = transition?.revision;
+  // Stable across renders: every streamed event re-renders this control, and a
+  // new scope object would cancel a visibility refresh still on its way.
+  const operationScope = useMemo(
+    () =>
+      transitionRevision === undefined
+        ? null
+        : {
+            principalId,
+            workspaceId: session.workspaceId,
+            sessionId: session.id,
+            workspaceTransitionRevision: transitionRevision,
+          },
+    [principalId, session.workspaceId, session.id, transitionRevision],
+  );
   // Not this workspace's turn to act (a chat beside from another workspace):
   // still say who can see it, read-only, rather than nothing.
-  if (!transition)
+  if (!transition || !operationScope)
     return session.tenancy ? (
       <SessionVisibilityMark visibility={session.tenancy.visibility} />
     ) : null;
@@ -214,12 +230,7 @@ export function SessionTenancyRouteControl({
       captureWorkspaceInvocation={context.captureWorkspaceInvocation}
       ownsWorkspaceInvocation={context.ownsWorkspaceInvocation}
       operationController={sessionTenancyOperationController}
-      operationScope={{
-        principalId: context.accessContext.subjectId,
-        workspaceId: session.workspaceId,
-        sessionId: session.id,
-        workspaceTransitionRevision: transition.revision,
-      }}
+      operationScope={operationScope}
       onOpenSession={(workspaceId, sessionId) =>
         void navigate({
           to: "/workspaces/$workspaceId/sessions/$sessionId",
@@ -382,13 +393,16 @@ export function SessionTenancyControl({
     ) {
       return;
     }
+    const previousSequence = visibilityEventSequenceRef.current;
     visibilityEventSequenceRef.current = latestVisibilitySequence;
     const acceptedTransition = captureWorkspaceInvocation(target.workspaceId);
     if (!acceptedTransition) return;
     let cancelled = false;
+    let settled = false;
     void client
       .getSession(target.workspaceId, target.sessionId, { fresh: true })
       .then((current) => {
+        settled = true;
         if (
           cancelled ||
           !mountedRef.current ||
@@ -414,9 +428,14 @@ export function SessionTenancyControl({
               : `Everyone in ${scopeLabel} can see this chat.`,
         );
       })
-      .catch(() => undefined);
+      .catch(() => {
+        settled = true;
+      });
     return () => {
       cancelled = true;
+      // Cut short before its answer came: let the next run read it again.
+      if (!settled && visibilityEventSequenceRef.current === latestVisibilitySequence)
+        visibilityEventSequenceRef.current = previousSequence;
     };
   }, [
     captureWorkspaceInvocation,
