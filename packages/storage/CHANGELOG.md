@@ -1,5 +1,40 @@
 # @opengeni/storage
 
+## 6.50.0
+
+### Patch Changes
+
+- Updated dependencies [44f6a85]
+- Updated dependencies [b5cf9bd]
+- Updated dependencies [7fa96e1]
+- Updated dependencies [c94d160]
+- Updated dependencies [dc3542d]
+- Updated dependencies [dc3542d]
+  - @opengeni/contracts@6.50.0
+  - @opengeni/config@6.50.0
+  - @opengeni/network@6.50.0
+
+## 6.49.0
+
+### Minor Changes
+
+- af6bda6: Azure Blob object storage can sign in with an Entra identity instead of Shared Key. Set `OPENGENI_OBJECT_STORAGE_AZURE_AUTH` to `deployment_identity` (workload identity federated token or client secret from `AZURE_TENANT_ID`/`AZURE_CLIENT_ID`) or `managed_identity` (system- or user-assigned managed identity) together with `OPENGENI_OBJECT_STORAGE_AZURE_ACCOUNT_NAME`. Server-side blob calls then use a bearer token for `https://storage.azure.com/.default`, and every presigned upload and download URL is a user-delegation SAS signed with a cached user delegation key that is refreshed an hour before it expires and always outlives the SAS it signs. With the account's Shared Key access disabled, attachments, uploads, downloads, artifact and site paths and sandbox materialization keep working. `shared_key` stays the default and is unchanged; a mode that cannot work fails at startup with a configuration error naming what is missing.
+
+### Patch Changes
+
+- Updated dependencies [af6bda6]
+- Updated dependencies [b628998]
+- Updated dependencies [2e865cf]
+- Updated dependencies [566b2c2]
+- Updated dependencies [f809da2]
+- Updated dependencies [9b64628]
+- Updated dependencies [290c776]
+- Updated dependencies [7b47ff1]
+- Updated dependencies [30c013a]
+  - @opengeni/config@6.49.0
+  - @opengeni/network@6.49.0
+  - @opengeni/contracts@6.49.0
+
 ## 6.48.0
 
 ### Patch Changes

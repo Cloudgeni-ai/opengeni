@@ -85,7 +85,7 @@ describe("additive workload volume hooks", () => {
     // The control worker's only built-in volume is its speaker models cache.
     const control = pods.get("worker-control")!;
     expect(control.volumes).toEqual([
-      { name: "speaker-models-cache", emptyDir: { sizeLimit: "1Gi" } },
+      { name: "speaker-models-cache", emptyDir: { sizeLimit: "2Gi" } },
     ]);
     expect(control.containers[0]!.volumeMounts).toEqual([
       { name: "speaker-models-cache", mountPath: "/var/cache/opengeni/speaker-models" },

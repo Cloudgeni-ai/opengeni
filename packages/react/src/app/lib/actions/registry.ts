@@ -150,6 +150,13 @@ export type ActionEnv = {
   openPanelTool(index: number): void;
   findInChat(): void;
   searchMessages(query?: string): void;
+  /** Opens a chat at one message the ⌘K menu found, with Find on the query
+   * (in a new browser tab when asked). */
+  openMessage?(
+    match: { sessionId: string; sequence: number; messageMatchOffset: number },
+    query: string,
+    options?: { newTab?: boolean },
+  ): void;
   renameCurrentChat(): void;
   /** Asks the chat on screen to fork from its latest message. */
   forkCurrentChat(): void;

@@ -173,6 +173,47 @@ export async function azureFederatedAccessToken(
   return { accessToken, expiresAt: expiry((transport.now ?? Date.now)(), json.expires_in) };
 }
 
+/**
+ * Whether an Azure Resource Manager token can read a subscription, as
+ * `az account set` needs. Throws a `refused` error with step `subscription`
+ * when it can't (missing, mistyped or without a role assignment).
+ */
+export async function azureSubscriptionReadable(
+  input: { accessToken: string; subscriptionId: string; resourceManagerHost?: string },
+  transport: ExchangeTransport = {},
+): Promise<void> {
+  const host = (input.resourceManagerHost ?? "https://management.azure.com/").replace(/\/?$/u, "/");
+  let response: Response;
+  try {
+    response = await (transport.fetch ?? globalThis.fetch)(
+      `${host}subscriptions/${encodeURIComponent(input.subscriptionId)}?api-version=2022-12-01`,
+      {
+        method: "GET",
+        headers: { accept: "application/json", authorization: `Bearer ${input.accessToken}` },
+        redirect: "manual",
+        signal: AbortSignal.timeout(transport.timeoutMs ?? CLOUD_IDENTITY_EXCHANGE_TIMEOUT_MS),
+      },
+    );
+  } catch (error) {
+    throw new CloudIdentityExchangeError(
+      "azure",
+      "network",
+      { step: "subscription" },
+      { cause: error },
+    );
+  }
+  const json = await boundedJson(response);
+  if (response.ok) return;
+  const error = json.error && typeof json.error === "object" ? json.error : {};
+  const said = detail(text((error as Record<string, unknown>).message));
+  throw new CloudIdentityExchangeError("azure", "refused", {
+    status: response.status,
+    step: "subscription",
+    code: text((error as Record<string, unknown>).code) ?? `HTTP ${response.status}`,
+    ...(said ? { detail: said } : {}),
+  });
+}
+
 /** `projects/<number>/locations/global/workloadIdentityPools/<pool>/providers/<provider>`. */
 export const GCP_WORKLOAD_IDENTITY_PROVIDER =
   /^projects\/\d{1,20}\/locations\/global\/workloadIdentityPools\/[a-z0-9-]{4,32}\/providers\/[a-z0-9-]{4,32}$/u;

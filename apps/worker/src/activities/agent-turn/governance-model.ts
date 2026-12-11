@@ -29,6 +29,7 @@ import {
   contextInputBudgetTokens,
   modelSpendsCredits,
   policyChargesCreditsForModel,
+  policyPredecessorIdsForModel,
   settingsWithResolvedModelContext,
   workspaceCreditSwitchAllows,
   type Settings,
@@ -592,6 +593,8 @@ export async function prepareGovernanceAndModel(
         chargesCredits: resolvedModel
           ? modelSpendsCredits(capabilitySettings, resolvedModel.configured)
           : policyChargesCreditsForModel(capabilitySettings, turnExecutionPolicy.productModelId),
+        predecessorModelIds: () =>
+          policyPredecessorIdsForModel(capabilitySettings, turnExecutionPolicy.productModelId),
       });
       if (!verdict.allowed) {
         throw new WorkspaceModelPolicyBlockedError(

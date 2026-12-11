@@ -1,4 +1,11 @@
 export * from "./billing-credit-notifications";
+export {
+  agentRepositoriesToAttach,
+  agentRepositoryAllowKey,
+  agentRepositoryResource,
+  resourcesIncludeGitHubRepositoryId,
+  withAgentRepositoryResources,
+} from "./agent-session-repositories";
 export * from "./account-denial";
 export * from "./session-secret-output-redactions";
 export * from "./session-turn-creation";
@@ -281,9 +288,16 @@ import {
   type SessionUnattendedSetting,
   parseSessionRemovedRepositories,
   type SessionRemovedRepository,
+  type ModelAllowlist,
 } from "@opengeni/contracts";
+import { workspaceModelAllowlists } from "./workspace-model-allowlists";
 import { API_CREDITS_REQUIRED_MESSAGE, WORKSPACE_OWNER_PERMISSIONS } from "@opengeni/contracts";
 import { recordToolApproval } from "@opengeni/observability";
+import {
+  agentRepositoriesToAttach,
+  agentRepositoryAllowKey,
+  withAgentRepositoryResources,
+} from "./agent-session-repositories";
 import { connectorActionFingerprint } from "./connector-action-fingerprint";
 import {
   resolveConnectorActionPolicy,
@@ -323,10 +337,18 @@ import {
   recordedChildNoticeTargetTx,
   type ChildRequiresActionRoute,
 } from "./child-outbox-authority";
+import { compactionFailureHoldSequenceTx } from "./compaction-failure-hold";
 import {
-  compactionFailureHoldSequenceTx,
-  systemUpdatePendingAfterSequenceSql,
-} from "./compaction-failure-hold";
+  sessionInputHoldTx,
+  stopHoldSequenceTx,
+  isStopHoldNewIntentKind,
+  systemUpdatePastHoldSql,
+  SESSION_STOPPED_REASON,
+  type SessionInputHold,
+} from "./session-input-hold";
+import { sessionStopReceiptForInterruptionsTx } from "./session-stop";
+export { stopSessionWorkstreamInTransaction, SESSION_STOP_ACTION } from "./session-stop";
+export { SESSION_STOPPED_REASON, STOP_HOLD_NEW_INTENT_KINDS } from "./session-input-hold";
 export {
   lockLiveNativeOriginalOriginTx,
   type ModalNativeLiveOriginScope,
@@ -6834,41 +6856,71 @@ export async function listAllowedGitHubRepositoryIdsForWorkspace(
   const requestedIds = [...new Set(repositoryIds)];
   if (requestedIds.length === 0) return [];
   return await withWorkspaceRls(db, workspaceId, async (scopedDb) => {
-    const [installation] = await scopedDb
+    const allowedIds =
+      (
+        await allowedGitHubRepositoryIdsByInstallation(
+          scopedDb,
+          workspaceId,
+          [installationId],
+          requestedIds,
+        )
+      ).get(installationId) ?? new Set<number>();
+    return requestedIds.filter((id) => allowedIds.has(id));
+  });
+}
+
+/**
+ * The requested repository ids each of these installations offers this
+ * workspace now, read in the caller's workspace-scoped transaction: only
+ * installations of the workspace with auditable authority count.
+ */
+async function allowedGitHubRepositoryIdsByInstallation(
+  scopedDb: Database,
+  workspaceId: string,
+  installationIds: readonly number[],
+  repositoryIds: readonly number[],
+): Promise<Map<number, Set<number>>> {
+  const allowed = new Map<number, Set<number>>();
+  if (installationIds.length === 0 || repositoryIds.length === 0) return allowed;
+  const [installations, rows] = await Promise.all([
+    scopedDb
       .select()
       .from(schema.githubInstallations)
       .where(
         and(
           eq(schema.githubInstallations.workspaceId, workspaceId),
-          eq(schema.githubInstallations.installationId, installationId),
+          inArray(schema.githubInstallations.installationId, [...installationIds]),
         ),
-      )
-      .limit(1);
-    if (!installation) {
-      return [];
-    }
-    const allowed = await scopedDb
+      ),
+    scopedDb
       .select({
+        installationId: schema.githubInstallationRepositories.installationId,
         repositoryId: schema.githubInstallationRepositories.repositoryId,
       })
       .from(schema.githubInstallationRepositories)
       .where(
         and(
           eq(schema.githubInstallationRepositories.workspaceId, workspaceId),
-          eq(schema.githubInstallationRepositories.installationId, installationId),
-          inArray(schema.githubInstallationRepositories.repositoryId, requestedIds),
+          inArray(schema.githubInstallationRepositories.installationId, [...installationIds]),
+          inArray(schema.githubInstallationRepositories.repositoryId, [...repositoryIds]),
         ),
-      );
+      ),
+  ]);
+  for (const installation of installations) {
+    const ids = rows
+      .filter((row) => row.installationId === installation.installationId)
+      .map((row) => row.repositoryId);
     if (
       !hasAuditableGitHubInstallationAuthority({
         ...mapGitHubInstallation(installation),
-        repositoryIds: allowed.map((row) => row.repositoryId),
+        repositoryIds: ids,
       })
-    )
-      return [];
-    const allowedIds = new Set(allowed.map((row) => row.repositoryId));
-    return requestedIds.filter((id) => allowedIds.has(id));
-  });
+    ) {
+      continue;
+    }
+    allowed.set(installation.installationId, new Set(ids));
+  }
+  return allowed;
 }
 
 export async function deleteGitHubInstallationBinding(
@@ -31104,6 +31156,11 @@ export async function readSubscriptionCoreCodexResetAuthority(
 export type WorkspaceModelPolicy = {
   allowedProviders: string[] | null;
   allowedModels: string[] | null;
+  /**
+   * True: a listed model also allows its catalog-declared newer versions on
+   * the same route (`modelAllowlistAllows`). Omitted or false: exact ids only.
+   */
+  includeNewerModels?: boolean;
 };
 
 /**
@@ -31115,6 +31172,13 @@ export type WorkspaceModelPolicy = {
 export type EffectiveWorkspaceModelPolicy = WorkspaceModelPolicy & {
   /** False blocks every model billed in Opengeni credits, current and future. */
   allowCreditModels: boolean;
+  /**
+   * The model lists a model must pass, each with its own newer-version choice:
+   * the organization's, then the workspace's own. Present only when one of
+   * them includes newer models; `allowedModels` is then the narrowed exact
+   * list, for readers that only show it.
+   */
+  modelAllowlists?: ModelAllowlist[];
 };
 
 function restrictsAnything(policy: WorkspaceModelPolicy | null | undefined): boolean {
@@ -31164,9 +31228,11 @@ export async function getWorkspaceModelPolicyLayers(
         workspaceSettings: schema.workspaces.settings,
         workspaceAllowedProviders: schema.workspaceModelPolicies.allowedProviders,
         workspaceAllowedModels: schema.workspaceModelPolicies.allowedModels,
+        workspaceIncludeNewerModels: schema.workspaceModelPolicies.includeNewerModels,
         workspacePolicyId: schema.workspaceModelPolicies.id,
         organizationAllowedProviders: schema.organizationModelDefaults.allowedProviders,
         organizationAllowedModels: schema.organizationModelDefaults.allowedModels,
+        organizationIncludeNewerModels: schema.organizationModelDefaults.includeNewerModels,
       })
       .from(schema.workspaces)
       .leftJoin(
@@ -31183,12 +31249,17 @@ export async function getWorkspaceModelPolicyLayers(
     const organization = {
       allowedProviders: row.organizationAllowedProviders ?? null,
       allowedModels: row.organizationAllowedModels ?? null,
+      // Only a saved list carries the choice (also enforced by the 1985 trigger).
+      includeNewerModels:
+        row.organizationAllowedModels != null && row.organizationIncludeNewerModels === true,
     };
     return {
       workspace: row.workspacePolicyId
         ? {
             allowedProviders: row.workspaceAllowedProviders ?? null,
             allowedModels: row.workspaceAllowedModels ?? null,
+            includeNewerModels:
+              row.workspaceAllowedModels != null && row.workspaceIncludeNewerModels === true,
           }
         : null,
       organization: restrictsAnything(organization) ? organization : null,
@@ -31215,10 +31286,12 @@ function effectiveWorkspaceModelPolicy(
 ): EffectiveWorkspaceModelPolicy | null {
   const allowlists = narrowWorkspaceModelPolicy(layers.organization, layers.workspace);
   if (!restrictsAnything(allowlists) && layers.allowCreditModels) return null;
+  const modelAllowlists = workspaceModelAllowlists(layers.organization, layers.workspace);
   return {
     allowedProviders: allowlists?.allowedProviders ?? null,
     allowedModels: allowlists?.allowedModels ?? null,
     allowCreditModels: layers.allowCreditModels,
+    ...(modelAllowlists ? { modelAllowlists } : {}),
   };
 }
 
@@ -31250,6 +31323,8 @@ export async function upsertWorkspaceModelPolicy(
     workspaceId: string;
     allowedProviders: string[] | null;
     allowedModels: string[] | null;
+    /** Undefined keeps the saved choice (false for a new row). */
+    includeNewerModels?: boolean | undefined;
   },
 ): Promise<WorkspaceModelPolicy> {
   return await withRlsContext(
@@ -31263,20 +31338,33 @@ export async function upsertWorkspaceModelPolicy(
           workspaceId: input.workspaceId,
           allowedProviders: input.allowedProviders,
           allowedModels: input.allowedModels,
+          includeNewerModels: input.includeNewerModels ?? null,
         })
         .onConflictDoUpdate({
           target: [schema.workspaceModelPolicies.workspaceId],
           set: {
             allowedProviders: input.allowedProviders,
             allowedModels: input.allowedModels,
+            // Omitted keeps the saved choice, but only one saved with a list:
+            // a list recreated over a cleared one starts exact.
+            includeNewerModels:
+              input.allowedModels === null
+                ? false
+                : input.includeNewerModels === undefined
+                  ? sql`case when ${schema.workspaceModelPolicies.allowedModels} is null then false else ${schema.workspaceModelPolicies.includeNewerModels} end`
+                  : input.includeNewerModels,
             updatedAt: new Date(),
           },
         })
         .returning({
           allowedProviders: schema.workspaceModelPolicies.allowedProviders,
           allowedModels: schema.workspaceModelPolicies.allowedModels,
+          includeNewerModels: schema.workspaceModelPolicies.includeNewerModels,
         });
-      return row!;
+      return {
+        ...row!,
+        includeNewerModels: row!.allowedModels != null && row!.includeNewerModels === true,
+      };
     },
   );
 }
@@ -34730,11 +34818,16 @@ async function sessionAgentBinding(
   agentId: string,
   /** The Only me chat's owner, when it is one. */
   privateOwnerSubjectId: string | null = null,
-): Promise<{ agentId: string; revision: number }> {
+): Promise<{ agentId: string; revision: number; repositories: unknown[] }> {
   const subjectId = input.subjectId ?? null;
-  const [row] = await rawRows<{ id: string; current_revision: number; visibility: string }>(
+  const [row] = await rawRows<{
+    id: string;
+    current_revision: number;
+    visibility: string;
+    repositories: unknown;
+  }>(
     tx,
-    sql`select a.id::text as id, a.current_revision, a.visibility
+    sql`select a.id::text as id, a.current_revision, a.visibility, a.repositories
       from agents a
       where a.workspace_id = ${input.workspaceId}::uuid and a.id = ${agentId}::uuid
         and (a.visibility = 'workspace'
@@ -34750,7 +34843,45 @@ async function sessionAgentBinding(
   if (row.visibility !== "workspace" && privateOwnerSubjectId !== subjectId) {
     throw new SessionAgentNotFoundError(agentId);
   }
-  return { agentId: row.id, revision: Number(row.current_revision) };
+  return {
+    agentId: row.id,
+    revision: Number(row.current_revision),
+    repositories: Array.isArray(row.repositories) ? row.repositories : [],
+  };
+}
+
+/**
+ * The chat's resources with its agent's repositories (agent-session-repositories.ts):
+ * only those the workspace's GitHub allowlist offers now through the
+ * installation saved with them.
+ */
+async function sessionResourcesWithAgentRepositories(
+  tx: Database,
+  workspaceId: string,
+  resources: ResourceRef[],
+  stored: readonly unknown[],
+  removed: readonly SessionRemovedRepository[],
+): Promise<ResourceRef[]> {
+  const repositories = agentRepositoriesToAttach(stored);
+  if (repositories.length === 0) return resources;
+  const byInstallation = await allowedGitHubRepositoryIdsByInstallation(
+    tx,
+    workspaceId,
+    [...new Set(repositories.map((repository) => repository.githubInstallationId))],
+    repositories.map((repository) => repository.githubRepositoryId),
+  );
+  const allowed = new Set<string>();
+  for (const [installationId, repositoryIds] of byInstallation) {
+    for (const repositoryId of repositoryIds) {
+      allowed.add(
+        agentRepositoryAllowKey({
+          githubInstallationId: installationId,
+          githubRepositoryId: repositoryId,
+        }),
+      );
+    }
+  }
+  return withAgentRepositoryResources(resources, repositories, allowed, removed);
 }
 
 async function createSessionInTransaction(
@@ -35075,6 +35206,16 @@ async function createSessionInTransaction(
   if (agentBinding && input.orgAgent) {
     throw new Error("A chat runs a workspace agent or an organization agent, not both");
   }
+  // Every chat of an agent opens the agent's repositories (docs/agents.md, "Repositories").
+  const resources = agentBinding
+    ? await sessionResourcesWithAgentRepositories(
+        tx as unknown as Database,
+        input.workspaceId,
+        input.resources,
+        agentBinding.repositories,
+        removedRepositories,
+      )
+    : input.resources;
   // An organization agent chat: named on create, or inherited by a worker chat.
   const orgAgentBinding = input.orgAgent
     ? input.orgAgent
@@ -35106,7 +35247,7 @@ async function createSessionInTransaction(
         initialModelContext: input.initialModelContext ?? null,
         title: AUTOMATIC_SESSION_TITLE_FALLBACK,
         titleSource: "agent",
-        resources: input.resources,
+        resources,
         removedRepositories,
         tools: input.tools ?? [],
         toolPolicy: input.toolPolicy ?? {
@@ -40400,6 +40541,35 @@ export async function searchSessionMessagesForSubject(
         options.signal,
       );
     }),
+  );
+}
+
+/** Find inside one session for a caller that has already authorized reading
+ * its events (the agent session_events tool): the same reader, under the same
+ * workspace row security as that event read, and no wider. Each matching
+ * message is returned once, at its first occurrence. */
+export async function searchSessionMessagesInReadableSession(
+  db: Database,
+  workspaceId: string,
+  sessionId: string,
+  request: Pick<SessionMessageSearchRequest, "query" | "order" | "limit" | "cursor">,
+  options: { signal?: AbortSignal | undefined } = {},
+): Promise<SessionMessageSearchResponse> {
+  const parsed = SessionMessageSearchRequest.parse({
+    query: request.query,
+    sessionId,
+    archiveStatus: "all",
+    ...(request.order ? { order: request.order } : {}),
+    ...(request.limit ? { limit: request.limit } : {}),
+    ...(request.cursor ? { cursor: request.cursor } : {}),
+  });
+  options.signal?.throwIfAborted();
+  return withDatabaseStatementTimeout(db, 5_000, (boundedDb) =>
+    withWorkspaceRls(boundedDb, workspaceId, (tx) =>
+      scanSessionMessages(tx, workspaceId, parsed, [], ["readable-session"], options.signal, {
+        firstHitPerMessage: true,
+      }),
+    ),
   );
 }
 
@@ -52726,6 +52896,11 @@ interface AcquireLeaseAdmissionInput {
    * counted under the organization lock; otherwise, or when the count cannot
    * be read, it is admitted at the standard size. Never refuses. */
   sandboxSize?: { size: "large"; maxPerOrganization: number };
+  /** Where the large compute size is offered: how many standard boxes a
+   * large box counts as in the organization's running-box limit
+   * (SandboxComputePolicy.largeBoxFactor). Omitted, only a waking box's own
+   * recorded factor weighs, and the organization's other boxes count one each. */
+  sandboxLargeBoxFactor?: number;
 }
 
 export type AcquireLeaseResult =
@@ -54293,18 +54468,30 @@ export async function claimSandboxSizeFallbackNote(
 const ORGANIZATION_LARGE_COMPUTE_BOXES_ROUTINE =
   "opengeni_private.organization_large_compute_boxes_v1(uuid,uuid)";
 
-/** How many large compute boxes `accountId` runs, leaving out
- * `excludeLeaseId`: starting, warm or draining compute leases that are large
- * (by the size the spawner recorded once it established the box, before then
- * by the size the admission granted), except a sleeping box no turn holds
- * (migration 1574), so sleeping boxes don't hold the organization's large
- * slots. Through the organization-wide definer (migration 1982) once it is
- * granted; until then each workspace is read in its own RLS context, nested
- * in the caller's transaction (each restores the caller's scope). */
-async function countOrganizationLargeComputeBoxes(
+type OrganizationLargeComputeBoxes = {
+  /** How many large boxes run or start. */
+  boxes: number;
+  /** How many standard boxes they count as beyond one each (the sum of each
+   * box's factor less one), for the running-box limit. */
+  extraWeight: number;
+};
+
+/** The large compute boxes `accountId` runs, leaving out `excludeLeaseId`:
+ * starting, warm or draining compute leases that are large (by the size the
+ * spawner recorded once it established the box, before then by the size the
+ * admission granted), except a sleeping box no turn holds (migration 1574),
+ * so sleeping boxes don't hold the organization's large slots. Every one of
+ * them is also a running box (organization_warm_sandbox_counts_v1). A box
+ * weighs the factor its spawner recorded (the one its warm time is metered
+ * at), and `factor` while it starts. Through the organization-wide definer
+ * (migration 1982) once it is granted, which counts boxes only, so each
+ * weighs `factor`; until then each workspace is read in its own RLS context,
+ * nested in the caller's transaction (each restores the caller's scope). */
+async function organizationLargeComputeBoxes(
   tx: Database,
-  input: { accountId: string; excludeLeaseId: string },
-): Promise<number> {
+  input: { accountId: string; excludeLeaseId: string; factor: number },
+): Promise<OrganizationLargeComputeBoxes> {
+  const factor = Number.isFinite(input.factor) && input.factor > 1 ? input.factor : 1;
   // A separate statement: EXECUTE is checked when a statement starts.
   const [grant] = await rawRows<{ granted: boolean | null }>(
     tx,
@@ -54318,7 +54505,8 @@ async function countOrganizationLargeComputeBoxes(
       sql`select opengeni_private.organization_large_compute_boxes_v1(
         ${input.accountId}::uuid, ${input.excludeLeaseId}::uuid) as boxes`,
     );
-    return Number(row?.boxes ?? 0);
+    const boxes = Number(row?.boxes ?? 0);
+    return { boxes, extraWeight: boxes * (factor - 1) };
   }
   const workspaces = await withRlsContext(
     tx,
@@ -54331,15 +54519,22 @@ async function countOrganizationLargeComputeBoxes(
     undefined,
     "none",
   );
-  let total = 0;
+  const total: OrganizationLargeComputeBoxes = { boxes: 0, extraWeight: 0 };
   for (const workspace of workspaces) {
-    total += await withRlsContext(
+    const part = await withRlsContext(
       tx,
       { accountId: input.accountId, workspaceId: workspace.id },
       async (scoped) => {
-        const [row] = await rawRows<{ boxes: string | number }>(
+        const [row] = await rawRows<{ boxes: string | number; extra: string | number | null }>(
           scoped,
-          sql`select count(*) as boxes from sandbox_leases lease
+          sql`select count(*) as boxes,
+              coalesce(sum(greatest(1, case
+                when lease.resume_state -> 'opengeniWarmBilling' ? 'sizeRecorded'
+                  and jsonb_typeof(lease.resume_state #> '{opengeniWarmBilling,warmRateFactor}') = 'number'
+                then (lease.resume_state #>> '{opengeniWarmBilling,warmRateFactor}')::float8
+                else ${factor}::float8
+              end) - 1), 0) as extra
+            from sandbox_leases lease
             where lease.account_id = ${input.accountId}::uuid
               and lease.workspace_id = ${workspace.id}::uuid
               and lease.id <> ${input.excludeLeaseId}::uuid
@@ -54352,46 +54547,71 @@ async function countOrganizationLargeComputeBoxes(
                 else lease.resume_state #>> '{opengeniWarmBilling,sizeAdmitted}' = 'large'
               end`,
         );
-        return Number(row?.boxes ?? 0);
+        return { boxes: Number(row?.boxes ?? 0), extraWeight: Number(row?.extra ?? 0) };
       },
       undefined,
       "none",
     );
+    total.boxes += part.boxes;
+    total.extraWeight += part.extraWeight;
   }
   return total;
 }
 
+/** organizationLargeComputeBoxes in a savepoint, so a read that fails leaves
+ * the admission's transaction usable; null when it failed (reported). */
+async function readOrganizationLargeComputeBoxes(
+  tx: Database,
+  input: {
+    accountId: string;
+    excludeLeaseId: string;
+    factor: number;
+    onFallback: SandboxComputeStandingFallback | undefined;
+  },
+): Promise<OrganizationLargeComputeBoxes | null> {
+  try {
+    return await tx.transaction(
+      async (savepoint) =>
+        await organizationLargeComputeBoxes(savepoint as unknown as Database, input),
+    );
+  } catch (error) {
+    reportSandboxComputeStandingFallback(input.onFallback, error, "organization");
+    return null;
+  }
+}
+
 /** Whether a new compute box asked for at the large size is admitted large:
  * only while the organization keeps fewer large boxes than its cap
- * (countOrganizationLargeComputeBoxes). The count is taken under the
+ * (organizationLargeComputeBoxes). The count is taken under the
  * organization lock every running-box limit takes, so concurrent admissions
  * see each other and the cap is exact. A count that cannot be read admits the
- * standard size, in a savepoint so the admission itself goes on. */
+ * standard size, in a savepoint so the admission itself goes on. `known` is a
+ * count this admission already read under the lock, or "failed" when that
+ * read failed (already reported). */
 async function admitLargeSandbox(
   tx: Database,
   input: {
     request: AcquireLeaseAdmissionInput["sandboxSize"];
     accountId: string;
     leaseId: string;
+    factor: number;
+    known: OrganizationLargeComputeBoxes | "failed" | null;
     onFallback: SandboxComputeStandingFallback | undefined;
   },
 ): Promise<boolean> {
   const { request } = input;
   if (request?.size !== "large" || !(request.maxPerOrganization > 0)) return false;
+  if (input.known === "failed") return false;
   await lockOrganizationSandboxLimit(tx, input.accountId);
-  try {
-    const large = await tx.transaction(
-      async (savepoint) =>
-        await countOrganizationLargeComputeBoxes(savepoint as unknown as Database, {
-          accountId: input.accountId,
-          excludeLeaseId: input.leaseId,
-        }),
-    );
-    return large < request.maxPerOrganization;
-  } catch (error) {
-    reportSandboxComputeStandingFallback(input.onFallback, error, "organization");
-    return false;
-  }
+  const large =
+    input.known ??
+    (await readOrganizationLargeComputeBoxes(tx, {
+      accountId: input.accountId,
+      excludeLeaseId: input.leaseId,
+      factor: input.factor,
+      onFallback: input.onFallback,
+    }));
+  return large !== null && large.boxes < request.maxPerOrganization;
 }
 
 export class SandboxDebitAttributionUnavailableError extends SandboxPaidComputeAdmissionError {
@@ -55989,7 +56209,20 @@ async function acquireLeaseOnce(
         // (wakesSleepingComputeBox).
         // At a limit a turn parks (organization_sandbox_capacity) and every
         // other holder is refused.
-        const admitRunningBox = async () => {
+        // The organization's limit counts standard boxes: a large box counts
+        // as its factor (the one its warm time is metered at), so the box
+        // being admitted adds `boxFactor` and the organization's other large
+        // boxes their factors. The others are weighed only where the large
+        // size is offered (sandboxLargeBoxFactor), and read only near the
+        // limit: an organization whose box fits at `mostFactor` (a new large
+        // request's factor, else `boxFactor`) even if every running box were
+        // large reads nothing more and is weighed at that bound. A read that
+        // fails counts them one each, as before, and is not repeated for the
+        // large cap.
+        const largeBoxFactor = input.sandboxLargeBoxFactor ?? 1;
+        let largeBoxesRead: OrganizationLargeComputeBoxes | "failed" | null = null;
+        let organizationStandardBoxes: number | null = null;
+        const admitRunningBox = async (boxFactor = 1, mostFactor = boxFactor) => {
           const youngLimit =
             backend !== "selfhosted" &&
             kind !== "viewer" &&
@@ -56029,10 +56262,32 @@ async function acquireLeaseOnce(
                 "card_required",
               );
             }
+            organizationStandardBoxes = counts?.runningBoxes ?? null;
+            if (
+              counts !== null &&
+              runningBoxLimit !== undefined &&
+              largeBoxFactor > 1 &&
+              counts.runningBoxes > 0
+            ) {
+              const bound = counts.runningBoxes * largeBoxFactor;
+              if (bound + Math.max(boxFactor, mostFactor) <= runningBoxLimit) {
+                organizationStandardBoxes = bound;
+              } else if (counts.runningBoxes + boxFactor <= runningBoxLimit) {
+                const read = await readOrganizationLargeComputeBoxes(tx, {
+                  accountId,
+                  excludeLeaseId: row.id,
+                  factor: largeBoxFactor,
+                  onFallback: input.onComputeStandingFallback,
+                });
+                largeBoxesRead = read ?? "failed";
+                organizationStandardBoxes = counts.runningBoxes + (read?.extraWeight ?? 0);
+              }
+            }
             const organizationFull =
               runningBoxLimit !== undefined &&
               (runningBoxLimit === 0 ||
-                (counts !== null && counts.runningBoxes >= runningBoxLimit));
+                (organizationStandardBoxes !== null &&
+                  organizationStandardBoxes + boxFactor > runningBoxLimit + 1e-9));
             const youngFull =
               !organizationFull &&
               youngLimit !== undefined &&
@@ -56100,6 +56355,9 @@ async function acquireLeaseOnce(
               `)
             )[0]?.held ?? false
           );
+        // A sleeping box wakes at the size it was created: a large one counts
+        // as the factor its warm time is metered at.
+        const sleepingBoxFactor = () => warmSecondsQuantity(1, warmBillingSnapshot(row)).factor;
         const organizationViewerLimit = planLimit.viewerOnlyBoxesPerOrganization;
         const memberViewerLimit = input.viewerSubjectId
           ? planLimit.viewerOnlyBoxesPerMember
@@ -56370,7 +56628,7 @@ async function acquireLeaseOnce(
         // whichever wins first owns the next state without an availability gap.
         if (liveness === "draining") {
           if (await wakesSleepingComputeBox()) {
-            const capacity = await admitRunningBox();
+            const capacity = await admitRunningBox(sleepingBoxFactor());
             if (capacity !== null) return capacity;
           }
           // Capture may have failed after an earlier stop attempt recorded a
@@ -56451,7 +56709,12 @@ async function acquireLeaseOnce(
             };
           }
           // A new box counts against the running-box limits (admitRunningBox).
-          const capacity = await admitRunningBox();
+          // It is admitted as one standard box; a large request may count as
+          // the large factor, so the limit's count is read with that in mind.
+          const capacity = await admitRunningBox(
+            1,
+            backend === "compute" && input.sandboxSize?.size === "large" ? largeBoxFactor : 1,
+          );
           if (capacity !== null) return capacity;
           // A large request is admitted large only below its organization's
           // cap, counted under the organization lock; the box is marked large
@@ -56461,8 +56724,19 @@ async function acquireLeaseOnce(
             request: backend === "compute" ? input.sandboxSize : undefined,
             accountId,
             leaseId: row.id,
+            factor: largeBoxFactor,
+            known: largeBoxesRead,
             onFallback: input.onComputeStandingFallback,
-          });
+          }).then(
+            // Large only while the organization's running-box limit has room
+            // for the box at its factor; otherwise standard, as the cap does.
+            (large) =>
+              large &&
+              (planLimit.runningBoxesPerOrganization === undefined ||
+                organizationStandardBoxes === null ||
+                organizationStandardBoxes + largeBoxFactor <=
+                  planLimit.runningBoxesPerOrganization + 1e-9),
+          );
           const unpaidBox = backend !== "selfhosted" && sandboxFleetBounded(standing);
           const casRows = await tx.execute<{ id: string }>(sql`
           update sandbox_leases set
@@ -56532,7 +56806,7 @@ async function acquireLeaseOnce(
         // A sleeping compute box is not a running box: waking it is admitted
         // like a new one. A warming box is never asleep.
         if (liveness === "warm" && (await wakesSleepingComputeBox())) {
-          const capacity = await admitRunningBox();
+          const capacity = await admitRunningBox(sleepingBoxFactor());
           if (capacity !== null) return capacity;
         }
 
@@ -56811,6 +57085,9 @@ export async function acquireLease(
           sandboxPlanLimits: computePolicy.planLimits,
           subscriptionPlansEnabled: computePolicy.subscriptionPlansEnabled,
           sandboxFleetLimits: computePolicy.fleetLimits,
+          ...(computePolicy.largeBoxFactor !== undefined
+            ? { sandboxLargeBoxFactor: computePolicy.largeBoxFactor }
+            : {}),
         };
   const captureWaitMs = input.captureWaitMs ?? 0;
   if (!Number.isSafeInteger(captureWaitMs) || captureWaitMs < 0 || captureWaitMs > 60 * 60_000) {
@@ -83234,21 +83511,17 @@ export async function materializeGoalContinuation(
         // compaction failure only input committed after that failure (or an
         // Agent Steer) is new truth; the held backlog alone leaves the goal
         // inert below instead of retrying unchanged state.
-        const compactionHoldSequence = await compactionFailureHoldSequenceTx(
-          tx,
-          input.workspaceId,
-          input.sessionId,
-        );
+        const inputHold = await sessionInputHoldTx(tx, input.workspaceId, input.sessionId);
         const pendingMachineInput = await pendingSystemUpdateWakeClassesTx(
           tx,
           input.workspaceId,
           input.sessionId,
-          { pendingAfterSequence: compactionHoldSequence },
+          { hold: inputHold },
         );
         if (
           pendingMachineInput.immediate ||
           pendingMachineInput.deferred ||
-          (compactionHoldSequence !== null &&
+          (inputHold !== null &&
             (await pendingAgentSteerExistsTx(tx, input.workspaceId, input.sessionId)))
         ) {
           return { action: "queue", events: [] } as const;
@@ -88435,16 +88708,12 @@ export async function claimSessionWorkForAttempt(
           // held and attach to the next human/API, Steer, explicitly requested
           // Compact, or newer machine input. Input committed after the failure
           // is new truth; it makes one attempt and the held backlog rides along.
-          const compactionHoldSequence = pendingAgentSteer
+          const inputHold = pendingAgentSteer
             ? null
-            : await compactionFailureHoldSequenceTx(
-                tx as unknown as Database,
-                workspaceId,
-                sessionId,
-              );
+            : await sessionInputHoldTx(tx as unknown as Database, workspaceId, sessionId);
           const commandWait = await sessionInputWaitStateTx(tx, workspaceId, sessionId, session);
           const wakeClasses = await pendingSystemUpdateWakeClassesTx(tx, workspaceId, sessionId, {
-            pendingAfterSequence: compactionHoldSequence,
+            hold: inputHold,
           });
           if (
             !wakeClasses.immediate &&
@@ -90396,6 +90665,16 @@ export async function settleSessionAttemptInterruptions(
           interruption.kind === "authority_change",
       );
       const terminalTurnCancel = terminalCancel || membershipAuthorityRevoked;
+      // A person's Stop (`stopSessionWorkstreamInTransaction`) also ends the
+      // turn through `authority_change`, so binaries without Stop cancel it
+      // too. Its receipt names the person; the turn reads as stopped.
+      const stopReceipt = membershipAuthorityRevoked
+        ? await sessionStopReceiptForInterruptionsTx(
+            tx as unknown as Database,
+            workspaceId,
+            interruptions,
+          )
+        : null;
       const steer =
         !terminalTurnCancel && interruptions.some((interruption) => interruption.kind === "steer");
       const outcome: SessionTurnAttemptOutcome = terminalTurnCancel
@@ -90413,7 +90692,9 @@ export async function settleSessionAttemptInterruptions(
       const reason = terminalCancel
         ? "session_cancelled"
         : membershipAuthorityRevoked
-          ? "authority_changed"
+          ? stopReceipt
+            ? SESSION_STOPPED_REASON
+            : "authority_changed"
           : steer
             ? "steer"
             : interruptions.some((interruption) => interruption.kind === "workspace_pause")
@@ -90454,6 +90735,26 @@ export async function settleSessionAttemptInterruptions(
         outcome,
         closedAt: now,
       });
+      // A stopped chat says it is idle (or that a message sent since the Stop
+      // is next) in the same commit that ends the turn.
+      const stoppedStatus =
+        stopReceipt && !terminalCancel
+          ? (
+              await tx
+                .select({ id: schema.sessionTurns.id })
+                .from(schema.sessionTurns)
+                .where(
+                  and(
+                    eq(schema.sessionTurns.workspaceId, workspaceId),
+                    eq(schema.sessionTurns.sessionId, sessionId),
+                    eq(schema.sessionTurns.status, "queued"),
+                  ),
+                )
+                .limit(1)
+            ).length > 0
+            ? ("queued" as const)
+            : ("idle" as const)
+          : null;
       const eventValues: SessionEventInsertWithPayload[] = terminalTurnCancel
         ? [
             {
@@ -90469,6 +90770,19 @@ export async function settleSessionAttemptInterruptions(
               payload: { reason },
               occurredAt: now,
             },
+            ...(stoppedStatus
+              ? [
+                  {
+                    accountId: session.accountId,
+                    workspaceId,
+                    sessionId,
+                    sequence: ++sequence,
+                    type: "session.status.changed" as const,
+                    payload: { status: stoppedStatus, reason },
+                    occurredAt: now,
+                  },
+                ]
+              : []),
           ]
         : steer
           ? [
@@ -90564,7 +90878,9 @@ export async function settleSessionAttemptInterruptions(
                 metadata: metadataWithoutTurnDispatchAttempt(turn.metadata),
                 cancelledBy: terminalCancel
                   ? "system:session_cancelled"
-                  : "system:authority_changed",
+                  : stopReceipt
+                    ? stopReceipt.actorSubjectId
+                    : "system:authority_changed",
                 cancelReason: reason,
                 version: turn.version + 1,
                 finishedAt: turn.finishedAt ?? now,
@@ -91048,7 +91364,7 @@ async function sessionHeldByCompactionFailureTx(
   if (holdSequence === null) return false;
   if (await pendingAgentSteerExistsTx(db, workspaceId, sessionId)) return false;
   const newer = await pendingSystemUpdateWakeClassesTx(db, workspaceId, sessionId, {
-    pendingAfterSequence: holdSequence,
+    hold: { kind: "compaction_failure", sequence: holdSequence },
   });
   return !newer.immediate && !newer.deferred && !newer.command;
 }
@@ -91060,16 +91376,16 @@ async function sessionHeldByCompactionFailureTx(
  * `wait_for_input` declaration; deferred child notices only do so without one.
  * Command results are separate: only a current explicit wait lets them wake,
  * and an idle-containment notice never does (see `passiveCommandNoticeSql`).
- * `pendingAfterSequence` limits the answer to inputs whose pending event is
- * newer than a compaction-failure hold (`compactionFailureHoldSequenceTx`).
+ * `hold` limits the answer to inputs that may run despite a stop or
+ * compaction-failure hold (`sessionInputHoldTx`).
  */
 async function pendingSystemUpdateWakeClassesTx(
   db: Database,
   workspaceId: string,
   sessionId: string,
-  options: { pendingAfterSequence?: number | null } = {},
+  options: { hold?: SessionInputHold | null } = {},
 ): Promise<{ immediate: boolean; deferred: boolean; command: boolean }> {
-  const pendingAfterSequence = options.pendingAfterSequence ?? null;
+  const hold = options.hold ?? null;
   const rows = await db
     .selectDistinct({
       kind: schema.sessionSystemUpdates.kind,
@@ -91081,9 +91397,7 @@ async function pendingSystemUpdateWakeClassesTx(
         eq(schema.sessionSystemUpdates.workspaceId, workspaceId),
         eq(schema.sessionSystemUpdates.sessionId, sessionId),
         eq(schema.sessionSystemUpdates.state, "pending"),
-        pendingAfterSequence === null
-          ? undefined
-          : systemUpdatePendingAfterSequenceSql(db, workspaceId, sessionId, pendingAfterSequence),
+        hold === null ? undefined : systemUpdatePastHoldSql(db, workspaceId, sessionId, hold),
       ),
     );
   let immediate = false;
@@ -91361,8 +91675,8 @@ async function pendingMachineInputWakesSessionTx(
   if (await sessionRealtimeIsActiveInTransaction(db, workspaceId, sessionId)) return false;
   // After a terminal compaction failure only input committed after it, or an
   // Agent Steer, may start an attempt (as the peek decides).
-  const holdSequence = await compactionFailureHoldSequenceTx(db, workspaceId, sessionId);
-  if (holdSequence !== null && (await pendingAgentSteerExistsTx(db, workspaceId, sessionId))) {
+  const inputHold = await sessionInputHoldTx(db, workspaceId, sessionId);
+  if (inputHold !== null && (await pendingAgentSteerExistsTx(db, workspaceId, sessionId))) {
     return true;
   }
   const pending = await db
@@ -91376,9 +91690,9 @@ async function pendingMachineInputWakesSessionTx(
         eq(schema.sessionSystemUpdates.workspaceId, workspaceId),
         eq(schema.sessionSystemUpdates.sessionId, sessionId),
         eq(schema.sessionSystemUpdates.state, "pending"),
-        holdSequence === null
+        inputHold === null
           ? undefined
-          : systemUpdatePendingAfterSequenceSql(db, workspaceId, sessionId, holdSequence),
+          : systemUpdatePastHoldSql(db, workspaceId, sessionId, inputHold),
       ),
     );
   if (pending.length === 0) return false;
@@ -91993,18 +92307,15 @@ export async function peekSessionWork(
     // After a terminal compaction failure, inputs that were already pending
     // saw the unchanged history and stay held; only an Agent Steer or input
     // committed after the failure is new truth that may start one attempt.
-    const holdSequence = await compactionFailureHoldSequenceTx(scopedDb, workspaceId, sessionId);
-    if (
-      holdSequence !== null &&
-      (await pendingAgentSteerExistsTx(scopedDb, workspaceId, sessionId))
-    ) {
+    const inputHold = await sessionInputHoldTx(scopedDb, workspaceId, sessionId);
+    if (inputHold !== null && (await pendingAgentSteerExistsTx(scopedDb, workspaceId, sessionId))) {
       return runnable;
     }
     // Immediate machine input wakes a wait and becomes the next turn. Deferred
     // child status notices stay parked until the wait times out, is superseded
     // by newer input, or an immediate input arrives.
     const wakeClasses = await pendingSystemUpdateWakeClassesTx(scopedDb, workspaceId, sessionId, {
-      pendingAfterSequence: holdSequence,
+      hold: inputHold,
     });
     if (wakeClasses.immediate || (wakeClasses.command && waitState.disposition === "held")) {
       return runnable;
@@ -93132,13 +93443,9 @@ async function settleSessionWorkBeforeAttemptClaim(
           } else if (!session.compactRequested) {
             // Mirrors the claim: input held by a terminal compaction failure
             // is not runnable work unless an Agent Steer or newer input exists.
-            const compactionHoldSequence = pendingAgentSteer
+            const inputHold = pendingAgentSteer
               ? null
-              : await compactionFailureHoldSequenceTx(
-                  tx as unknown as Database,
-                  workspaceId,
-                  input.sessionId,
-                );
+              : await sessionInputHoldTx(tx as unknown as Database, workspaceId, input.sessionId);
             const [pendingUpdate] = await tx
               .select({ id: schema.sessionSystemUpdates.id })
               .from(schema.sessionSystemUpdates)
@@ -93147,13 +93454,13 @@ async function settleSessionWorkBeforeAttemptClaim(
                   eq(schema.sessionSystemUpdates.workspaceId, workspaceId),
                   eq(schema.sessionSystemUpdates.sessionId, input.sessionId),
                   eq(schema.sessionSystemUpdates.state, "pending"),
-                  compactionHoldSequence === null
+                  inputHold === null
                     ? undefined
-                    : systemUpdatePendingAfterSequenceSql(
+                    : systemUpdatePastHoldSql(
                         tx as unknown as Database,
                         workspaceId,
                         input.sessionId,
-                        compactionHoldSequence,
+                        inputHold,
                       ),
                 ),
               )
@@ -94300,22 +94607,18 @@ export async function settleSessionIdleWithParentOutbox(
       // After a terminal compaction failure only input committed after that
       // failure is runnable (`compactionFailureHoldSequenceTx`); the held
       // backlog does not reopen the episode on its own.
-      const compactionHoldSequence = await compactionFailureHoldSequenceTx(
-        tx as unknown as Database,
-        workspaceId,
-        sessionId,
-      );
+      const inputHold = await sessionInputHoldTx(tx as unknown as Database, workspaceId, sessionId);
       const pendingInputs = await tx
         .selectDistinct({
           kind: schema.sessionSystemUpdates.kind,
           runnable:
-            compactionHoldSequence === null
+            inputHold === null
               ? sql<boolean>`true`
-              : sql<boolean>`${systemUpdatePendingAfterSequenceSql(
+              : sql<boolean>`${systemUpdatePastHoldSql(
                   tx as unknown as Database,
                   workspaceId,
                   sessionId,
-                  compactionHoldSequence,
+                  inputHold,
                 )}`,
         })
         .from(schema.sessionSystemUpdates)
@@ -100205,7 +100508,7 @@ export async function markSessionWorkflowWakeDelivered(
               // until newer truth arrives (see `peekSessionWork`); keeping the
               // wake open for it would only re-signal a workflow that has
               // nothing to claim, forever.
-              const compactionHoldSequence = await compactionFailureHoldSequenceTx(
+              const inputHold = await sessionInputHoldTx(
                 tx as unknown as Database,
                 input.workspaceId,
                 input.sessionId,
@@ -100225,13 +100528,13 @@ export async function markSessionWorkflowWakeDelivered(
                     eq(schema.sessionSystemUpdates.workspaceId, input.workspaceId),
                     eq(schema.sessionSystemUpdates.sessionId, input.sessionId),
                     eq(schema.sessionSystemUpdates.state, "pending"),
-                    compactionHoldSequence === null
+                    inputHold === null
                       ? undefined
-                      : systemUpdatePendingAfterSequenceSql(
+                      : systemUpdatePastHoldSql(
                           tx as unknown as Database,
                           input.workspaceId,
                           input.sessionId,
-                          compactionHoldSequence,
+                          inputHold,
                         ),
                   ),
                 );
@@ -101595,17 +101898,26 @@ export async function addSessionSystemUpdateWithSourceMutation<
         }
         const appendedSequences = (autoResumed ? 2 : 1) + supersessionSequences;
         // Whether this input may wake the session by itself: one rule, shared
-        // with the session-work reconciler so a held input stays held.
-        const inputMayWake = systemUpdateMayWakeSession({
-          kind: input.kind,
-          passive: isPassiveCommandNotice({
+        // with the session-work reconciler so a held input stays held. After
+        // a person's Stop only new intent may start a turn (`sessionInputHoldTx`);
+        // this input is newer than the Stop, so its kind decides.
+        const inputMayWake =
+          systemUpdateMayWakeSession({
             kind: input.kind,
-            payload: input.payload as unknown as Record<string, unknown>,
-          }),
-          waitHeld,
-          goalStatus,
-          sessionFailed: session.status === "failed",
-        });
+            passive: isPassiveCommandNotice({
+              kind: input.kind,
+              payload: input.payload as unknown as Record<string, unknown>,
+            }),
+            waitHeld,
+            goalStatus,
+            sessionFailed: session.status === "failed",
+          }) &&
+          (isStopHoldNewIntentKind(input.kind) ||
+            (await stopHoldSequenceTx(
+              tx as unknown as Database,
+              input.workspaceId,
+              input.sessionId,
+            )) === null);
         const shouldWake =
           !consumedByParentRead &&
           inputMayWake &&
@@ -106991,6 +107303,14 @@ export {
   type SubscriptionCoreFailoverPlacement,
 } from "./subscription-core/failover";
 export { type SubscriptionCoreFailoverModel } from "./subscription-core/failover-world";
+export {
+  configurePolicyPredecessorResolver,
+  resolvePolicyPredecessors,
+  workspaceModelAllowlists,
+  type PolicyPredecessorResolver,
+  type PolicyPredecessorsByModel,
+  type WorkspaceModelAllowlistLayer,
+} from "./workspace-model-allowlists";
 export { readSubscriptionCoreFailoverProvider } from "./subscription-core/failover-readiness";
 export {
   recordSubscriptionCoreServingPolicyForTurnAttempt,

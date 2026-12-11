@@ -1,6 +1,7 @@
 import {
   isModelAvailableForNewSelection,
   policyChargesCreditsForModel,
+  policyPredecessorIdsForModel,
   policyProviderIdForModel,
   resolveModelProvider,
   runnableLatencyModesForModel,
@@ -66,6 +67,7 @@ export function goalContinuationModelDecision(input: {
           providerId: policyProviderIdForModel(catalogSettings, model),
           modelId: model,
           chargesCredits: policyChargesCreditsForModel(catalogSettings, model),
+          predecessorModelIds: () => policyPredecessorIdsForModel(catalogSettings, model),
         });
   if (policyVerdict && !policyVerdict.allowed) {
     return {

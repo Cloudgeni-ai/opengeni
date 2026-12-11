@@ -263,6 +263,13 @@ autostart handoff; live voice remains opt-in. Set
 language selection and call actions without showing model or provider names,
 including in status and error messages. Language selection is available when
 the selected voice supports it and applies when the user starts a call.
+`modelMenu: "context"` removes the caret beside the voice button; the same
+settings open on right-click or long-press, upward from the button.
+
+The send button is also the Stop control: while the agent works and the box is
+empty it shows Stop, typing brings Send back (Send queues the message), and
+Escape stops. Stop ends the current run without pausing the chat. `StopButton`
+is deprecated and renders nothing.
 
 ## A new conversation in your own layout
 

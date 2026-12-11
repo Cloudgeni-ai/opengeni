@@ -3896,6 +3896,7 @@ const TimelineGroupView = memo(function TimelineGroupView({
                 { startupDetails },
               )}
               outcome={group.outcome}
+              stopped={group.stopped === true}
               failureText={group.failureText}
               failureDetail={group.failureDetail}
               foldKey={group.id}
@@ -4025,6 +4026,7 @@ const TimelineGroupView = memo(function TimelineGroupView({
             key={settleChrome ? "settle" : "rest"}
             items={group.items}
             outcome={group.outcome}
+            stopped={group.stopped === true}
             failureText={undefined}
             bare
             defaultOpen={settleChrome ? true : undefined}
@@ -4054,6 +4056,7 @@ const TimelineGroupView = memo(function TimelineGroupView({
           key={containsPresentedImage ? "primary-image" : "activity"}
           items={group.items}
           outcome={group.outcome}
+          stopped={group.stopped === true}
           failureText={group.failureText}
           failureDetail={group.failureDetail}
           defaultOpen={
@@ -4131,6 +4134,7 @@ const TimelineGroupView = memo(function TimelineGroupView({
         <TurnSummary
           items={activityItems}
           outcome={group.outcome}
+          stopped={group.stopped === true}
           failureText={insideTurn ? undefined : group.failureText}
           failureDetail={insideTurn ? undefined : group.failureDetail}
           durationMs={durationMs}

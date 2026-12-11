@@ -26,14 +26,16 @@ Selection is deterministic for the accepted turn:
 
 1. A first-party, direct OpenAI Responses turn whose selected text model
    explicitly declares hosted image generation uses the native
-   `image_generation` tool with `gpt-image-2`. A custom OpenAI-compatible base
-   URL and unknown model capability both fail closed.
+   `image_generation` tool with `gpt-image-2.5-sunburst`, the newest image
+   model that tool accepts. A custom OpenAI-compatible base URL and unknown
+   model capability both fail closed.
 2. A connected Codex subscription uses its account-scoped image endpoint with
-   `gpt-image-2` through a client-executed function tool.
+   `gpt-image-2.5-sunburst` through a client-executed function tool.
 3. Other model routes may use the workspace-owned Vercel AI Gateway credential
    through the pinned Gateway image-model protocol;
    `OPENGENI_IMAGE_GENERATION_MODEL` selects that image model and defaults to
-   `openai/gpt-image-2`.
+   `openai/gpt-image-2.6-sunburst`. `openai/gpt-image-2` stays priced for
+   deployments that pin it.
 4. Otherwise, when the deployment configures its managed Gateway key
    (`OPENGENI_VERCEL_AI_GATEWAY_API_KEY`), the same adapter and image model run
    on Opengeni credits. This route is on by default once that key and a price

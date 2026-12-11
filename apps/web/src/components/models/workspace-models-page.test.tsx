@@ -2516,7 +2516,7 @@ describe("One Models page for the organization and the workspace", () => {
       const input = page.container.querySelector<HTMLInputElement>(
         'input[aria-label="Azure OpenAI deployment name"]',
       )!;
-      expect(input.placeholder).toBe("gpt-6.1-sol");
+      expect(input.placeholder).toBe("gpt-6.2-sol");
       await typeInto(input, "gpt 6.1 sol");
       expect(button(page.container, "Add deployment")!.disabled).toBe(true);
       expect(page.container.textContent).toContain(

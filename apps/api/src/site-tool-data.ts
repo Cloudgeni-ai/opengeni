@@ -1,4 +1,8 @@
-import type { AccessGrant, ToolGatewayIdentity } from "@opengeni/contracts";
+import {
+  isAppSyncServerCodeTool,
+  type AccessGrant,
+  type ToolGatewayIdentity,
+} from "@opengeni/contracts";
 import { hasPermission, type ApiRouteDeps } from "@opengeni/core";
 import {
   getWorkspaceGrant,
@@ -103,6 +107,9 @@ export function sourceOfSyncAction(raw: unknown): SiteToolDataSource | null {
     return null;
   if (!action.target && typeof action.collection !== "string") return null;
   const tool = { serverId: action.tool.serverId, toolName: action.tool.toolName };
+  // The app's own server code: each run marks its target with what the code
+  // may reach (app-sync/service.ts), as the code's own writes are marked.
+  if (isAppSyncServerCodeTool(tool)) return null;
   return {
     target: action.target
       ? siteToolDataTarget("sql")

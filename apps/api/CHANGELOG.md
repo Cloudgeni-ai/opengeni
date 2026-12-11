@@ -1,5 +1,119 @@
 # @opengeni/api-router
 
+## 6.50.0
+
+### Minor Changes
+
+- 44f6a85: A shared app data sync can run its own app's server code on the sync's schedule, with no chat. Set the sync's tool to `opengeni/app_server_run` with the request's `path` and `method` as arguments; each run is recorded as an app server run with trigger `sync`.
+
+### Patch Changes
+
+- 3b0dccb: A provider-deadline or idle browser save whose controller no longer has the browser (404 "browser session not found" or "browser session is not active") now ends the browser as `lost` (`controller_resource_missing`), as a person's suspend already did, instead of returning it to `active`. The reaper then releases its interaction holder on its next sweep, so the box is no longer pinned until the provider deadline and the mandatory deadline save can run. The missing-controller check moved to `@opengeni/runtime` so both paths share it.
+- c94d160: Searching messages across a workspace (`searchSessionMessages` without `sessionId`) stays fast in large workspaces. Before, a short or common query read every matching message in the workspace before the first result, so it could take seconds or hit the statement timeout. A rare literal is now ranked from the trigram index in one statement; a common one walks chats in bounded chunks and stops when the page is full. Chats are found in key ranges sized from measured time, so a workspace where the searcher can see few chats still answers each page within the budget. Results stay exact and pagination still reaches all history; with `order: "newest"`, chats that become active while the search pages are visited at the end.
+
+  `groupBy: "session"` now accepts `order: "newest"` (it returned HTTP 400), which returns the most recently active matching chats first. "Search messages for …" in ⌘K uses it, and falls back to the previous order against a server that rejects it. Existing requests keep their order: the default `oldest` and ungrouped `newest` stay in session id order.
+
+  The optional `recentSessions` field (1–500, with `order: "newest"` and no `sessionId`) searches only that many of the searcher's most recently active chats. From three characters, ⌘K uses it to list a few matching messages from the 500 most recent chats as you type; choosing one opens the chat at that message. A server that doesn't accept the field lists none.
+
+  Workspace cursors from older servers still finish in their original order. A workspace cursor from a new server sent to an older one during a rolling deploy is rejected as an invalid cursor (HTTP 400), so that search starts again.
+
+  The agent tool `session_events` takes an optional `query`: it finds the chat's user and assistant messages containing that literal text, newest first, and returns each one's sequence and a snippet.
+
+- Updated dependencies [44f6a85]
+- Updated dependencies [3b0dccb]
+- Updated dependencies [b5cf9bd]
+- Updated dependencies [7fa96e1]
+- Updated dependencies [c94d160]
+- Updated dependencies [dc3542d]
+- Updated dependencies [dc3542d]
+  - @opengeni/contracts@6.50.0
+  - @opengeni/runtime@6.50.0
+  - @opengeni/config@6.50.0
+  - @opengeni/db@6.50.0
+  - @opengeni/core@6.50.0
+  - @opengeni/artifact-tool@6.50.0
+  - @opengeni/capabilities@6.50.0
+  - @opengeni/codemode@6.50.0
+  - @opengeni/codex@6.50.0
+  - @opengeni/decisions@6.50.0
+  - @opengeni/documents@6.50.0
+  - @opengeni/events@6.50.0
+  - @opengeni/github@6.50.0
+  - @opengeni/interaction@6.50.0
+  - @opengeni/observability@6.50.0
+  - @opengeni/storage@6.50.0
+  - @opengeni/tool-gateway@6.50.0
+  - @opengeni/vaults@6.50.0
+  - @opengeni/vaults-bitwarden@6.50.0
+  - @opengeni/vaults-keeper@6.50.0
+  - @opengeni/vaults-onepassword@6.50.0
+  - @opengeni/vaults-protonpass@6.50.0
+  - @opengeni/agent-proto@6.50.0
+  - @opengeni/network@6.50.0
+  - @opengeni/xai-subscription@6.50.0
+
+## 6.49.0
+
+### Minor Changes
+
+- b628998: Workspace cloud identities are now ready to set up without the API. Workspace admins open Settings > Cloud identities (under Advanced; listed for workspace admins of shared workspaces) to copy the issuer, subject and audience to trust in AWS, Azure or Google Cloud, save the cloud's settings, and verify them in one step. `WorkspaceSettingsSection` in `@opengeni/react` gains `cloud`.
+
+  The Azure CLI now signs in by itself with the workspace's Azure identity: agent commands no longer need `az login`. Before each `az` command, a small wrapper signs in with the workspace's federated token when that token has changed, so long sessions keep working after the first token expires. The Azure CLI's sign-in state is kept with the run's credentials outside the workspace folder, so it stays out of workspace archives and directory snapshots. If Azure refuses the sign-in, the command still runs, with Azure's reason; a subscription the identity cannot use leaves the CLI signed out rather than on another subscription. Azure DevOps and local `az` commands skip the sign-in, and on boxes that mount `/tmp` noexec the wrapper runs from `$HOME/.opengeni/run-credential-bin/`. Signing in as another identity with `az login`, or `az logout`, turns the automatic sign-in off for that run. AWS Secrets Manager, Azure Key Vault and Google Secret Manager now show their cloud's mark in Secrets.
+
+  `PUT /v1/workspaces/{id}/cloud-identities/{cloud}` without `enabled` (or, for AWS, without `durationSeconds`) now keeps the saved value instead of resetting it, so editing a paused identity no longer resumes it. Send `"enabled": true` to resume.
+
+  `PUT …/cloud-identities/{cloud}` accepts `expectedUpdatedAt`: the write applies only while the saved identity's `updatedAt` is still that, otherwise 409, and it never creates one; `null` creates one only if none is saved (409 otherwise). These version conflicts answer 409 with `details.code` `cloud_identity_changed` (`WORKSPACE_CLOUD_IDENTITY_CHANGED_CODE` in `@opengeni/sdk/workspace-integrations`), apart from other 409s. The settings page sends it with every save and Resume of a saved identity, and `null` with every new setup, so a form left open never undoes another admin's change, replaces an identity set up meanwhile, or brings back a removed one. `DELETE …/cloud-identities/{cloud}` accepts an optional body with `expectedUpdatedAt` too: it removes only that version, otherwise 409, so the settings page never removes an identity another admin saved meanwhile. Without a body it removes whatever is saved, as before.
+
+  `POST …/cloud-identities/{cloud}/verify` adds `brief`: the cloud's reason and the fix without the role, client, issuer, subject and audience the settings page already shows; `message` keeps the full, self-contained text. For Azure with a subscription, verify now also checks the identity can read that subscription, so it no longer passes for a subscription agents can't use. The app-action review for `putWorkspaceCloudIdentity` no longer says an omitted `enabled` resumes or an omitted AWS `durationSeconds` is cleared. Copy values in `CopyField`'s `field` variant now show one copy icon inside the value instead of a labelled button.
+
+### Patch Changes
+
+- 7494808: The `meetings_search` and `meeting_read` descriptions say what a meeting's `named` means: true when a person or a calendar event gave it its title, false while the title is only a stand-in (the default, or one guessed from the app or from what was said). Agents saw the field but not its meaning.
+- 290c776: A `wait_for_input` deadline that fires after a person's message was answered no longer tells the agent that nothing newer arrived. The `session_wait_timeout` input then says when the person wrote, when the answer turn finished, not to repeat that answer, and to recheck only what the wait was for; its payload carries `answeredPerson` (`turnId`, `messageAt`, `finishedAt`). Without such a turn the input is unchanged. The wait itself still stays held through a person's turn, so the deadline still wakes the agent once to recheck. The `wait_for_input` description now says so.
+- 90ac6e1: A new-chat-per-run schedule that skips overlapping runs now says so when the previous run's chat is paused with that run unfinished. Such a fire still skips, but records `scheduled_previous_run_paused` instead of `scheduled_session_not_idle`, and the owner is told once, at once, in the paused chat ("resume that chat or stop its run"), instead of a misleading "still busy" notice after a streak. The notice is withdrawn when a later run succeeds.
+- Updated dependencies [3d9c709]
+- Updated dependencies [af6bda6]
+- Updated dependencies [b628998]
+- Updated dependencies [5591d7f]
+- Updated dependencies [2e865cf]
+- Updated dependencies [996731f]
+- Updated dependencies [566b2c2]
+- Updated dependencies [f809da2]
+- Updated dependencies [9b64628]
+- Updated dependencies [3e8a2c7]
+- Updated dependencies [290c776]
+- Updated dependencies [953fc78]
+- Updated dependencies [90ac6e1]
+- Updated dependencies [0f58430]
+- Updated dependencies [7b47ff1]
+- Updated dependencies [30c013a]
+- Updated dependencies [9333683]
+  - @opengeni/db@6.49.0
+  - @opengeni/storage@6.49.0
+  - @opengeni/config@6.49.0
+  - @opengeni/network@6.49.0
+  - @opengeni/contracts@6.49.0
+  - @opengeni/core@6.49.0
+  - @opengeni/runtime@6.49.0
+  - @opengeni/codex@6.49.0
+  - @opengeni/observability@6.49.0
+  - @opengeni/documents@6.49.0
+  - @opengeni/events@6.49.0
+  - @opengeni/github@6.49.0
+  - @opengeni/capabilities@6.49.0
+  - @opengeni/xai-subscription@6.49.0
+  - @opengeni/artifact-tool@6.49.0
+  - @opengeni/codemode@6.49.0
+  - @opengeni/decisions@6.49.0
+  - @opengeni/interaction@6.49.0
+  - @opengeni/tool-gateway@6.49.0
+  - @opengeni/vaults@6.49.0
+  - @opengeni/vaults-bitwarden@6.49.0
+  - @opengeni/vaults-keeper@6.49.0
+  - @opengeni/vaults-onepassword@6.49.0
+  - @opengeni/vaults-protonpass@6.49.0
+  - @opengeni/agent-proto@6.49.0
+
 ## 6.48.0
 
 ### Minor Changes

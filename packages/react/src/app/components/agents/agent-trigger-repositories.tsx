@@ -1,7 +1,7 @@
 /**
- * Which repositories a GitHub trigger covers: all the GitHub connection
- * reaches, or the ones chosen here. Each run checks out the repository its
- * event is about.
+ * Which repositories a GitHub trigger covers: the agent's repositories (all
+ * the GitHub connection reaches when the agent has none), or the ones chosen
+ * here. Each run checks out the repository its event is about.
  */
 import { GitBranchIcon, XIcon } from "lucide-react";
 import type { GitHubRepository } from "@opengeni/sdk";
@@ -18,12 +18,15 @@ export { agentTriggerStartRepositoryEvents } from "./agent-trigger-model";
 
 export function AgentTriggerRepositories({
   repositories,
+  ofAgent = false,
   value,
   onChange,
   newChatPerRun,
 }: {
   repositories: readonly Pick<GitHubRepository, "id" | "fullName">[];
-  /** Chosen `owner/name`s; empty for all repositories. */
+  /** The choices are the agent's own repositories, which none chosen covers. */
+  ofAgent?: boolean;
+  /** Chosen `owner/name`s; empty for all of `repositories`. */
   value: readonly string[];
   onChange: (value: string[]) => void;
   /** A new chat per run opens its event's repository; a continued chat opens the chosen ones. */
@@ -40,17 +43,20 @@ export function AgentTriggerRepositories({
   const full = value.length >= max;
   // Choosing a continued chat after more were chosen: the save waits for fewer.
   const over = value.length > max;
+  const all = ofAgent ? "its repositories" : "every repository";
   return (
     <Field
       label="Repositories"
       error={over ? `A chat opens at most ${max}. Remove ${value.length - max}.` : undefined}
       hint={
         full
-          ? `Up to ${max}.${newChatPerRun ? " Remove them all to cover every repository." : ""}`
+          ? `Up to ${max}.${newChatPerRun ? ` Remove them all to cover ${all}.` : ""}`
           : newChatPerRun
-            ? "Each run opens the one its event is about."
+            ? ofAgent
+              ? "Each run opens the agent's repositories and the one its event is about."
+              : "Each run opens the one its event is about."
             : value.length === 0
-              ? "Fires for every repository. Choose some for the chat to open them."
+              ? `Fires for ${all}. Choose some for the chat to open them.`
               : "Fires for these, and the chat opens them."
       }
     >
@@ -79,7 +85,13 @@ export function AgentTriggerRepositories({
           variant={options.length > 8 ? "combobox" : "menu"}
           options={options}
           value={null}
-          placeholder={value.length === 0 ? "All repositories" : "Add a repository"}
+          placeholder={
+            value.length === 0
+              ? ofAgent
+                ? "The agent's repositories"
+                : "All repositories"
+              : "Add a repository"
+          }
           onValueChange={(name) => onChange([...value, name])}
           disabled={full || options.length === 0}
           searchPlaceholder="Search repositories"

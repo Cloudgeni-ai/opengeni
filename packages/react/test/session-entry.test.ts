@@ -255,7 +255,9 @@ describe("session-only entry", () => {
     expect(reactSources.some((id) => id.endsWith("/src/hooks/pastes-left-uploading.ts"))).toBe(
       true,
     );
-    expect(reactSources.length).toBe(73);
+    // Stop shows "stopping" until the run is seen to end (React only, no imports).
+    expect(reactSources.some((id) => id.endsWith("/src/hooks/use-settling-stop.ts"))).toBe(true);
+    expect(reactSources.length).toBe(74);
 
     const chunks = result.output.filter((item) => item.type === "chunk");
     expect(chunks).toHaveLength(1);

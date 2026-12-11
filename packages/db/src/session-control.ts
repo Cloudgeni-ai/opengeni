@@ -2729,7 +2729,7 @@ async function registerWorkspaceWakes(
  * receipt is indexed and bounds this to the number of affected attempts rather
  * than the size or depth of the paused tree.
  */
-async function registerInterruptionWakes(
+export async function registerInterruptionWakes(
   db: Database,
   input: { operationId: string; reason: string },
 ): Promise<number> {
@@ -2931,14 +2931,14 @@ export async function registerInternalUpdateWakeInTransaction(
   };
 }
 
-async function interruptDescendantAttempts(
+export async function interruptDescendantAttempts(
   db: Database,
   input: {
     accountId: string;
     workspaceId: string;
     sessionId: string;
     operationId: string;
-    kind: "session_pause" | "steer" | "maintenance";
+    kind: "session_pause" | "steer" | "maintenance" | "authority_change";
     controlRevision: number;
   },
 ): Promise<number> {
@@ -3071,7 +3071,7 @@ export type SessionControlWorkflowWake = {
   wakeRevision: number;
 };
 
-async function pendingSessionControlWorkflowWake(
+export async function pendingSessionControlWorkflowWake(
   db: Database,
   workspaceId: string,
   sessionId: string,
@@ -3214,7 +3214,7 @@ async function continuableWakeRepairNeeded(
   return rows[0]?.needed ?? false;
 }
 
-async function loadSessionSubtreeIds(
+export async function loadSessionSubtreeIds(
   db: Database,
   workspaceId: string,
   rootSessionId: string,
@@ -3261,7 +3261,7 @@ const TERMINAL_CANCELLATION_LIVE_TURN_STATUSES = [
   "waiting_capacity",
 ];
 
-async function loadCancellationTurnIds(
+export async function loadCancellationTurnIds(
   db: Database,
   workspaceId: string,
   sessionIds: string[],
@@ -3280,7 +3280,7 @@ async function loadCancellationTurnIds(
   return rows.map((row) => row.id);
 }
 
-async function loadParentSessionId(
+export async function loadParentSessionId(
   db: Database,
   workspaceId: string,
   sessionId: string,
@@ -3475,7 +3475,7 @@ async function enqueueChildPausedOutboxInTransaction(
  * so its pending child_requires_action can be superseded. Cancelled
  * descendants do not notify parents inside the same terminal subtree.
  */
-async function enqueueCancelledChildRequiresActionResolvedOutboxInTransaction(
+export async function enqueueCancelledChildRequiresActionResolvedOutboxInTransaction(
   db: Database,
   input: {
     workspaceId: string;

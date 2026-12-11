@@ -21,8 +21,21 @@ afterEach(async () => {
   }
 });
 
-function composer(spy: { sends: string[]; pauses: number; resumes: number }): ComposerState {
+function composer(spy: {
+  sends: string[];
+  pauses: number;
+  resumes: number;
+  stops?: number;
+}): ComposerState {
   return {
+    ...(spy.stops !== undefined
+      ? {
+          stop: async () => {
+            spy.stops = (spy.stops ?? 0) + 1;
+          },
+          stopping: false,
+        }
+      : {}),
     value: "next prompt",
     setValue: () => {},
     hasDraftContent: () => true,
@@ -58,6 +71,11 @@ function composer(spy: { sends: string[]; pauses: number; resumes: number }): Co
     error: null,
     clearError: () => {},
   };
+}
+
+/** The same composer with nothing typed: while it works, Send is Stop. */
+function emptyComposer(spy: Parameters<typeof composer>[0]): ComposerState {
+  return { ...composer(spy), value: "", hasDraftContent: () => false, canSend: false };
 }
 
 async function press(textarea: HTMLTextAreaElement, init: KeyboardEventInit): Promise<void> {
@@ -263,7 +281,7 @@ describe("ChatComposer delivery and lifecycle controls", () => {
     const pause = () =>
       mounted!.container.querySelector<HTMLButtonElement>('button[data-analytics-action="pause"]');
     mounted = await renderComponent(
-      <ChatComposer composer={composer(spy)} effectiveControl={active} />,
+      <ChatComposer composer={composer(spy)} effectiveControl={active} runControl="pause" />,
     );
     expect(pause()?.className).toContain("og-composer-pause-yields");
     expect(pause()?.className).toContain("max-sm:hidden");
@@ -271,12 +289,13 @@ describe("ChatComposer delivery and lifecycle controls", () => {
       <ChatComposer
         composer={{ ...composer(spy), value: "", canSend: false }}
         effectiveControl={active}
+        runControl="pause"
       />,
     );
     expect(pause()?.className).not.toContain("og-composer-pause-yields");
   });
 
-  test("running shows one Pause control; paused replaces it with one Resume control", async () => {
+  test("runControl pause: one Pause control; paused replaces it with one Resume control", async () => {
     const spy = { sends: [] as string[], pauses: 0, resumes: 0 };
     const active: EffectiveSessionControl = {
       state: "active",
@@ -291,7 +310,7 @@ describe("ChatComposer delivery and lifecycle controls", () => {
       settlement: null,
     };
     mounted = await renderComponent(
-      <ChatComposer composer={composer(spy)} effectiveControl={active} />,
+      <ChatComposer composer={composer(spy)} effectiveControl={active} runControl="pause" />,
     );
 
     const pause = mounted.container.querySelector<HTMLButtonElement>(
@@ -675,8 +694,8 @@ describe("ChatComposer delivery and lifecycle controls", () => {
     ).toHaveLength(1);
   });
 
-  test("Stop run control: Stop only while running, no Pause, next message continues", async () => {
-    const spy = { sends: [] as string[], pauses: 0, resumes: 0 };
+  test("while it works with nothing typed, Send is Stop: it stops, never pauses, and the next message just sends", async () => {
+    const spy = { sends: [] as string[], pauses: 0, resumes: 0, stops: 0 };
     const active: EffectiveSessionControl = {
       state: "active",
       controlVersion: 0,
@@ -694,21 +713,162 @@ describe("ChatComposer delivery and lifecycle controls", () => {
     const pause = () =>
       mounted!.container.querySelector('button[aria-label="Pause this workstream"]');
     mounted = await renderComponent(
-      <ChatComposer composer={composer(spy)} effectiveControl={active} runControl="stop" />,
+      <ChatComposer
+        composer={{ ...emptyComposer(spy), working: false }}
+        effectiveControl={active}
+      />,
     );
-    // Idle: neither control.
+    // Idle: Send, and neither Stop nor Pause.
     expect(stop()).toBeNull();
     expect(pause()).toBeNull();
+    expect(mounted.container.querySelector('button[data-analytics-action="send"]')).not.toBeNull();
 
     await mounted.rerender(
-      <ChatComposer composer={composer(spy)} effectiveControl={active} runControl="stop" running />,
+      <ChatComposer
+        composer={{ ...emptyComposer(spy), working: true }}
+        effectiveControl={active}
+      />,
     );
     expect(pause()).toBeNull();
     expect(stop()?.getAttribute("data-analytics-action")).toBe("stop");
+    expect(stop()?.getAttribute("title")).toBe("Stop (Esc)");
+    expect(stop()?.getAttribute("aria-keyshortcuts")).toBe("Escape");
+    // One button: Stop takes Send's place, never a second button beside it.
+    expect(mounted.container.querySelectorAll(".og-composer-actions button")).toHaveLength(1);
+    expect(mounted.container.querySelector('button[data-analytics-action="send"]')).toBeNull();
     await act(async () => stop()?.click());
-    expect(spy.pauses).toBe(1);
+    expect(spy.stops).toBe(1);
+    expect(spy.pauses).toBe(0);
 
-    // Stopped: the conversation's own pause is not presented; sending continues it.
+    // Stopped: the chat is idle and active, with no Resume anywhere; the next
+    // message is an ordinary send.
+    await mounted.rerender(
+      <ChatComposer composer={{ ...composer(spy), working: false }} effectiveControl={active} />,
+    );
+    expect(stop()).toBeNull();
+    expect(
+      mounted.container.querySelector('button[aria-label="Resume this workstream"]'),
+    ).toBeNull();
+    const textarea = mounted.container.querySelector("textarea")!;
+    expect(textarea.getAttribute("placeholder")).toBe("Message the agent…");
+    await press(textarea, {});
+    expect(spy.sends).toEqual(["send"]);
+  });
+
+  test("an accepted Stop stays stopping until the chat stops working, then goes away", async () => {
+    const spy = { sends: [] as string[], pauses: 0, resumes: 0, stops: 0 };
+    const active: EffectiveSessionControl = {
+      state: "active",
+      controlVersion: 0,
+      controlEtag: "active",
+      directState: "active",
+      primaryBlocker: null,
+      additionalBlockerCount: 0,
+      blockers: [],
+      resumeOptions: [],
+      override: null,
+      settlement: null,
+    };
+    const stop = () =>
+      mounted!.container.querySelector<HTMLButtonElement>('button[aria-label="Stop"]');
+    mounted = await renderComponent(
+      <ChatComposer
+        composer={{ ...emptyComposer(spy), working: true }}
+        effectiveControl={active}
+      />,
+    );
+    await act(async () => stop()?.click());
+    expect(spy.stops).toBe(1);
+    // The news that the run ended has not arrived yet: Stop does not come
+    // back as if nothing happened, and pressing it again sends nothing.
+    await mounted.rerender(
+      <ChatComposer
+        composer={{ ...emptyComposer(spy), working: true }}
+        effectiveControl={active}
+      />,
+    );
+    expect(stop()?.disabled).toBe(true);
+    await act(async () => stop()?.click());
+    expect(spy.stops).toBe(1);
+
+    await mounted.rerender(
+      <ChatComposer
+        composer={{ ...emptyComposer(spy), working: false }}
+        effectiveControl={active}
+      />,
+    );
+    expect(stop()).toBeNull();
+  });
+
+  test("a Stop that was not accepted offers Stop again", async () => {
+    const spy = { sends: [] as string[], pauses: 0, resumes: 0, stops: 0 };
+    const stop = () =>
+      mounted!.container.querySelector<HTMLButtonElement>('button[aria-label="Stop"]');
+    const refused = { ...emptyComposer(spy), working: true, stop: async () => false };
+    const active: EffectiveSessionControl = {
+      state: "active",
+      controlVersion: 0,
+      controlEtag: "active",
+      directState: "active",
+      primaryBlocker: null,
+      additionalBlockerCount: 0,
+      blockers: [],
+      resumeOptions: [],
+      override: null,
+      settlement: null,
+    };
+    mounted = await renderComponent(<ChatComposer composer={refused} effectiveControl={active} />);
+    await act(async () => stop()?.click());
+    expect(stop()?.disabled).toBe(false);
+  });
+
+  test("typing while it works turns Stop back into Send, which queues; clearing brings Stop back", async () => {
+    const spy = { sends: [] as string[], pauses: 0, resumes: 0, stops: 0 };
+    const active: EffectiveSessionControl = {
+      state: "active",
+      controlVersion: 0,
+      controlEtag: "active",
+      directState: "active",
+      primaryBlocker: null,
+      additionalBlockerCount: 0,
+      blockers: [],
+      resumeOptions: [],
+      override: null,
+      settlement: null,
+    };
+    const stop = () => mounted!.container.querySelector('button[data-analytics-action="stop"]');
+    const send = () =>
+      mounted!.container.querySelector<HTMLButtonElement>('button[data-analytics-action="send"]');
+    mounted = await renderComponent(
+      <ChatComposer composer={{ ...composer(spy), working: true }} effectiveControl={active} />,
+    );
+    expect(stop()).toBeNull();
+    expect(send()?.getAttribute("title")).toBe("Queue message (Enter); steer with Cmd/Ctrl+Enter");
+    await act(async () => send()?.click());
+    expect(spy.sends).toEqual(["send"]);
+    expect(spy.stops).toBe(0);
+    // Escape still stops while there is a draft.
+    const textarea = mounted.container.querySelector("textarea")!;
+    await act(async () => {
+      textarea.focus();
+      textarea.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }),
+      );
+      await Promise.resolve();
+    });
+    expect(spy.stops).toBe(1);
+    await mounted.rerender(
+      <ChatComposer
+        composer={{ ...emptyComposer(spy), working: true }}
+        effectiveControl={active}
+      />,
+    );
+    expect(send()).toBeNull();
+    expect(stop()).not.toBeNull();
+  });
+
+  test("a pause applied elsewhere still shows the paused strip with Resume under Stop", async () => {
+    const spy = { sends: [] as string[], pauses: 0, resumes: 0, stops: 0 };
     const blocker = {
       kind: "session" as const,
       sessionId: "22222222-2222-4222-8222-222222222222",
@@ -718,51 +878,40 @@ describe("ChatComposer delivery and lifecycle controls", () => {
       changedAt: null,
       revision: 1,
     };
-    const stopped: EffectiveSessionControl = {
-      ...active,
+    const paused: EffectiveSessionControl = {
       state: "paused",
-      directState: "paused",
       controlVersion: 1,
       controlEtag: "paused",
+      directState: "paused",
       primaryBlocker: blocker,
+      additionalBlockerCount: 0,
       blockers: [blocker],
+      resumeOptions: [],
+      override: null,
+      settlement: null,
     };
-    await mounted.rerender(
-      <ChatComposer composer={composer(spy)} effectiveControl={stopped} runControl="stop" />,
+    mounted = await renderComponent(
+      <ChatComposer composer={{ ...composer(spy), working: true }} effectiveControl={paused} />,
     );
-    expect(stop()).toBeNull();
+    expect(mounted.container.querySelector('button[aria-label="Stop"]')).toBeNull();
     expect(
       mounted.container.querySelector('button[aria-label="Resume this workstream"]'),
-    ).toBeNull();
-    const textarea = mounted.container.querySelector("textarea")!;
-    expect(textarea.getAttribute("placeholder")).toBe("Message the agent…");
-    await press(textarea, {});
-    expect(spy.sends).toEqual(["steer"]);
+    ).not.toBeNull();
+  });
 
-    // A pause applied elsewhere (here: the workspace) still shows and still queues.
-    const elsewhere: EffectiveSessionControl = {
-      ...stopped,
-      directState: "active",
-      controlEtag: "workspace",
-    };
-    await mounted.rerender(
-      <ChatComposer composer={composer(spy)} effectiveControl={elsewhere} runControl="stop" />,
-    );
-    expect(textarea.getAttribute("placeholder")).toBe(
-      "Message the agent — it will wait in the queue…",
-    );
-    await press(textarea, {});
-    expect(spy.sends).toEqual(["steer", "send"]);
-
-    // A direct pause this composer did not make (operator, API, agent) is never
-    // reinterpreted as a stopped response.
-    await mounted.unmount();
+  test("a composer state without Stop keeps Pause behind Send as Stop", async () => {
+    const spy = { sends: [] as string[], pauses: 0, resumes: 0 };
     mounted = await renderComponent(
-      <ChatComposer composer={composer(spy)} effectiveControl={stopped} runControl="stop" />,
+      <ChatComposer
+        composer={{ ...emptyComposer(spy), working: true }}
+        running
+        runControl="stop"
+      />,
     );
-    expect(mounted.container.querySelector("textarea")!.getAttribute("placeholder")).toBe(
-      "Message the agent — it will wait in the queue…",
-    );
+    const stop = mounted.container.querySelector<HTMLButtonElement>('button[aria-label="Stop"]');
+    expect(stop).not.toBeNull();
+    await act(async () => stop?.click());
+    expect(spy.pauses).toBe(1);
   });
 
   test("runControl none hides every run control", async () => {
@@ -807,8 +956,11 @@ describe("ChatComposer while the agent is idle", () => {
     settlement: null,
   };
   const spy = () => ({ sends: [] as string[], pauses: 0, resumes: 0 });
+  // These cover the Pause control (runControl="pause"); Stop lives in Send.
   const pauseButton = () =>
-    mounted!.container.querySelector<HTMLButtonElement>('button[data-analytics-action="pause"]');
+    mounted!.container.querySelector<HTMLButtonElement>(
+      'button[data-analytics-action="pause"], button[data-analytics-action="stop"]',
+    );
   const sendButton = () =>
     mounted!.container.querySelector<HTMLButtonElement>('button[data-analytics-action="send"]');
   const wait = async (ms: number) =>
@@ -816,7 +968,9 @@ describe("ChatComposer while the agent is idle", () => {
 
   test("nothing running: no Pause, no Queue or Steer, and Send just sends", async () => {
     const state = { ...composer(spy()), working: false, alternateSend: null };
-    mounted = await renderComponent(<ChatComposer composer={state} effectiveControl={active} />);
+    mounted = await renderComponent(
+      <ChatComposer runControl="pause" composer={state} effectiveControl={active} />,
+    );
     expect(pauseButton()).toBeNull();
     expect(mounted.container.querySelector("[data-og-composer-alternate-send]")).toBeNull();
     expect(sendButton()?.getAttribute("title")).toBe("Send message (Enter)");
@@ -825,7 +979,9 @@ describe("ChatComposer while the agent is idle", () => {
 
   test("while the agent works, Pause and the queue wording are offered", async () => {
     const state = { ...composer(spy()), working: true };
-    mounted = await renderComponent(<ChatComposer composer={state} effectiveControl={active} />);
+    mounted = await renderComponent(
+      <ChatComposer runControl="pause" composer={state} effectiveControl={active} />,
+    );
     expect(pauseButton()).not.toBeNull();
     expect(sendButton()?.getAttribute("title")).toBe(
       "Queue message (Enter); steer with Cmd/Ctrl+Enter",
@@ -835,7 +991,7 @@ describe("ChatComposer while the agent is idle", () => {
   test("an idle conversation whose started work still runs keeps Pause, with plain Send", async () => {
     const state = { ...composer(spy()), working: false };
     mounted = await renderComponent(
-      <ChatComposer composer={state} effectiveControl={active} running />,
+      <ChatComposer runControl="pause" composer={state} effectiveControl={active} running />,
     );
     expect(pauseButton()).not.toBeNull();
     expect(sendButton()?.getAttribute("title")).toBe("Send message (Enter)");
@@ -843,7 +999,7 @@ describe("ChatComposer while the agent is idle", () => {
 
   test("a delivery that does not report working keeps the working controls", async () => {
     mounted = await renderComponent(
-      <ChatComposer composer={composer(spy())} effectiveControl={active} />,
+      <ChatComposer runControl="pause" composer={composer(spy())} effectiveControl={active} />,
     );
     expect(pauseButton()).not.toBeNull();
   });
@@ -854,6 +1010,7 @@ describe("ChatComposer while the agent is idle", () => {
     // so it only falls once the queue has already emptied.
     const render = (status: "running" | "idle", queued: number) => (
       <ChatComposer
+        runControl="pause"
         composer={{
           ...base,
           working:
@@ -886,7 +1043,12 @@ describe("ChatComposer while the agent is idle", () => {
   test("a finished turn with nothing queued drops Pause at once, never beside Done", async () => {
     const base = composer(spy());
     const render = (working: boolean) => (
-      <ChatComposer composer={{ ...base, working }} effectiveControl={active} running={working} />
+      <ChatComposer
+        runControl="pause"
+        composer={{ ...base, working }}
+        effectiveControl={active}
+        running={working}
+      />
     );
     mounted = await renderComponent(render(true));
     expect(pauseButton()).not.toBeNull();
@@ -909,6 +1071,7 @@ describe("ChatComposer while the agent is idle", () => {
     const base = composer(spy());
     const render = (state: ComposerState, control = active) => (
       <ChatComposer
+        runControl="pause"
         composer={state}
         effectiveControl={control}
         controlsStart={<span data-model-controls="">Model</span>}
@@ -940,7 +1103,11 @@ describe("ChatComposer while the agent is idle", () => {
     await mounted.rerender(render({ ...base, working: false }, { ...active, state: "paused" }));
     expect(slot()).toBeNull();
     await mounted.rerender(
-      <ChatComposer composer={{ ...base, working: false }} controlsStart={<span>Model</span>} />,
+      <ChatComposer
+        runControl="pause"
+        composer={{ ...base, working: false }}
+        controlsStart={<span>Model</span>}
+      />,
     );
     expect(slot()).toBeNull();
   });
@@ -957,6 +1124,7 @@ describe("ChatComposer while the agent is idle", () => {
         draft: state,
         control: state,
         effectiveControl: active,
+        runControl: "pause",
       });
       return (
         <Composer.Root controller={controller}>
@@ -970,6 +1138,7 @@ describe("ChatComposer while the agent is idle", () => {
                 </Composer.Controls>
                 <Composer.Actions>
                   <Composer.PauseButton />
+                  <Composer.StopButton />
                   <Composer.SendButton />
                 </Composer.Actions>
               </Composer.Footer>
@@ -1006,6 +1175,7 @@ describe("ChatComposer while the agent is idle", () => {
     const base = composer(spy());
     const render = (working: boolean) => (
       <ChatComposer
+        runControl="pause"
         composer={{
           ...base,
           working,
@@ -1029,6 +1199,7 @@ describe("ChatComposer while the agent is idle", () => {
     // A host that reports a Steer choice while idle does not get it shown.
     await mounted.rerender(
       <ChatComposer
+        runControl="pause"
         composer={{
           ...base,
           working: false,
@@ -1046,7 +1217,7 @@ describe("ChatComposer while the agent is idle", () => {
     // can still wake the session; with nothing pending it shows only Send.
     const state = { ...composer(spy()), working: false, alternateSend: null };
     mounted = await renderComponent(
-      <ChatComposer composer={state} effectiveControl={active} running />,
+      <ChatComposer runControl="pause" composer={state} effectiveControl={active} running />,
     );
     expect(pauseButton()).not.toBeNull();
     expect(mounted.container.querySelector("[data-og-composer-pause-slot]")).toBeNull();
@@ -1251,5 +1422,38 @@ describe("Return on a phone's screen keyboard", () => {
       "steer",
     );
     expect(composerKeySubmitMode({ key: "a", shiftKey: false }, false)).toBeNull();
+  });
+});
+
+describe("the main button on an empty composer", () => {
+  test("Send keeps its place until a voice control is on screen, then steps aside for it", async () => {
+    const spy = { sends: [] as string[], pauses: 0, resumes: 0 };
+    const idle = { ...emptyComposer(spy), working: false };
+    const send = () =>
+      mounted!.container.querySelector<HTMLButtonElement>('button[data-analytics-action="send"]');
+    // Voice not shown yet (its models load, or none exists here): a disabled Send holds the place.
+    mounted = await renderComponent(<ChatComposer composer={idle} idleAction={null} />);
+    expect(send()).not.toBeNull();
+    expect(send()!.disabled).toBe(true);
+    expect(send()!.className).toContain("[&:is(.og-realtime-control~*)]:hidden");
+    // Voice on screen in the same composer: it is the main button, and Send's CSS hides it.
+    await mounted.rerender(
+      <ChatComposer
+        composer={idle}
+        idleAction={<div className="og-realtime-control" data-testid="voice" />}
+      />,
+    );
+    expect(mounted.container.querySelector('[data-testid="voice"]')).not.toBeNull();
+    // The CSS rule matches: voice is a preceding sibling of Send.
+    expect(
+      mounted.container.querySelector(
+        '.og-realtime-control ~ button[data-analytics-action="send"]',
+      ),
+    ).not.toBeNull();
+    // Typing: Send is the main button with no hide rule.
+    await mounted.rerender(
+      <ChatComposer composer={{ ...composer(spy), working: false }} idleAction={null} />,
+    );
+    expect(send()!.className).not.toContain("og-realtime-control");
   });
 });

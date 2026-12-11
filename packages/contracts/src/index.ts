@@ -3487,6 +3487,12 @@ export const OrganizationModelDefaults = /* @__PURE__ */ defineSchema(() =>
      * only narrow it. Null allows every model.
      */
     allowedModels: z.array(z.string().min(1).max(256)).max(256).nullable(),
+    /**
+     * True: a listed model also allows its newer versions on the same route,
+     * as the catalog declares them (`modelAllowlistAllows`). Omitted by older
+     * servers, which read as false.
+     */
+    includeNewerModels: primitives.optionalBoolean,
     /** Automatic compaction trigger by exact model id. */
     modelCompactionThresholds: z.record(z.string().min(1).max(512), ModelCompactionTokenThreshold),
     /**
@@ -3518,7 +3524,8 @@ export const EMPTY_ORGANIZATION_MODEL_DEFAULTS: OrganizationModelDefaults = Obje
 /**
  * PATCH body for organization model defaults. Each field is independent:
  * omitted keeps it, `sessionDefaults: null` makes it automatic again,
- * `modelPolicy` replaces both allowlists at once (null allows everything),
+ * `modelPolicy` replaces both allowlists at once (null allows everything;
+ * an omitted `includeNewerModels` keeps the saved choice),
  * compaction and voice settings merge by exact model id (null resets just
  * that model), and `realtimeDefaultModel: null` makes the voice model
  * automatic again.
@@ -3531,6 +3538,7 @@ export const UpdateOrganizationModelDefaultsRequest = /* @__PURE__ */ defineSche
         .object({
           allowedProviders: z.array(z.string().min(1).max(128)).max(64).nullable().optional(),
           allowedModels: z.array(z.string().min(1).max(256)).max(256).nullable().optional(),
+          includeNewerModels: z.boolean().optional(),
         })
         .nullable()
         .optional(),
@@ -3961,6 +3969,9 @@ export type SetWorkspaceDefaultRigRequest = z.infer<typeof SetWorkspaceDefaultRi
 // omitted) = unrestricted for that dimension; an EMPTY array is a valid,
 // explicit total block. Entries are provider ids / exact model ids as the
 // router resolves them (see evaluateWorkspaceModelPolicy).
+// `includeNewerModels: true` lets a listed model also allow its newer versions
+// on the same route; omitted keeps the saved choice, so a client that predates
+// it never turns it off.
 // The credit switch is not part of this body: it is the workspace setting
 // `allowCreditModels` (PATCH /v1/workspaces/:workspaceId/settings), so a PUT
 // never changes it and following the organization's allowlists keeps it.
@@ -3968,6 +3979,7 @@ export const UpdateWorkspaceModelPolicyRequest = /* @__PURE__ */ defineSchema(()
   z.object({
     allowedProviders: z.array(z.string().min(1).max(128)).max(64).nullable().optional(),
     allowedModels: z.array(z.string().min(1).max(256)).max(256).nullable().optional(),
+    includeNewerModels: z.boolean().optional(),
   }),
 );
 export type UpdateWorkspaceModelPolicyRequest = z.infer<typeof UpdateWorkspaceModelPolicyRequest>;
@@ -3984,11 +3996,17 @@ export const WorkspaceModelPolicyResponse = /* @__PURE__ */ defineSchema(() =>
   z.object({
     allowedProviders: z.array(primitives.string).nullable(),
     allowedModels: z.array(primitives.string).nullable(),
+    /**
+     * Whether a listed model also allows its newer versions on the same route
+     * (see `UpdateWorkspaceModelPolicyRequest`). Omitted by older servers.
+     */
+    includeNewerModels: primitives.optionalBoolean,
     source: z.enum(["workspace", "organization", "none"]),
     organization: z
       .object({
         allowedProviders: z.array(primitives.string).nullable(),
         allowedModels: z.array(primitives.string).nullable(),
+        includeNewerModels: primitives.optionalBoolean,
       })
       .nullable(),
     /**
@@ -7940,8 +7958,236 @@ export function findSessionRemovedRepository(
   return removed.find((entry) => repositoryMembershipKey(entry.resource.uri) === key);
 }
 
+/** The fields that carry a repository's GitHub id, in either connection's shape. */
+export type GitHubRepositoryIdentity = {
+  provider?: string | undefined;
+  githubRepositoryId?: unknown;
+  repositoryId?: unknown;
+};
+
 /**
- * Keep the newest record per repository and stay within
+ * A repository's stable GitHub id, whichever connection attached it: the
+ * GitHub App's `githubRepositoryId`, or Your GitHub's `repositoryId` (provider
+ * "github"). GitHub numbers repositories once for both, so the two compare.
+ * Null for other providers and for repositories named only by URL.
+ */
+export function githubRepositoryIdOf(resource: GitHubRepositoryIdentity): number | null {
+  const appId = positiveGitProviderInteger(resource.githubRepositoryId);
+  if (appId !== null) return appId;
+  return resource.provider === "github" ? positiveGitProviderInteger(resource.repositoryId) : null;
+}
+
+type AutomationRepositoryShape = {
+  runMode?: string | null | undefined;
+  /** Its own reusable chat, once made. */
+  reusableSessionId?: string | null | undefined;
+  schedule?: { type: string } | null | undefined;
+  agentConfig: {
+    resources?:
+      | readonly { kind: string; mountPath?: string | null | undefined }[]
+      | null
+      | undefined;
+  };
+  events?:
+    | {
+        triggers?: readonly {
+          sourceId: string;
+          sourceKind?: string | undefined;
+          conditions?: readonly { field: string; op: string; value?: unknown }[] | undefined;
+        }[];
+      }
+    | null
+    | undefined;
+};
+
+/**
+ * Whether an automation's runs have a repository without its agent's. Runs
+ * that continue a chat (an existing chat, or its own reusable chat once made)
+ * have only what that chat holds: `chatHasRepository` says whether it holds
+ * one; left out, it counts (the server decides). Runs that make a chat have
+ * the automation's own saved repository (from before agents had
+ * repositories), or, when it starts only on GitHub events with a new chat per
+ * run, the repository each event is about. `sourceKind` names a trigger's
+ * source kind when it doesn't carry one; null (unknown) doesn't count as
+ * GitHub.
+ */
+export function automationBringsRepository(
+  task: AutomationRepositoryShape,
+  sourceKind: (trigger: { sourceId: string }) => string | null,
+  chatHasRepository: () => boolean = () => true,
+): boolean {
+  if (
+    task.runMode === "existing_session" ||
+    (task.runMode === "reusable_session" && task.reusableSessionId)
+  )
+    return chatHasRepository();
+  return newChatBringsRepository(task, sourceKind);
+}
+
+/** The rule for runs that make their chat (`automationBringsRepository`). */
+function newChatBringsRepository(
+  task: AutomationRepositoryShape,
+  sourceKind: (trigger: { sourceId: string }) => string | null,
+): boolean {
+  if ((task.agentConfig.resources ?? []).some((resource) => resource.kind === "repository"))
+    return true;
+  const triggers = task.events?.triggers ?? [];
+  if (task.runMode !== "new_session_per_run" || triggers.length === 0) return false;
+  if (task.schedule && task.schedule.type !== "manual") return false;
+  // Each event's repository opens in its default folder, so a resource of its
+  // own can't take that folder (the same exact-folder rule as attaching): for
+  // a trigger narrowed to named repositories, none of theirs; for one about
+  // any repository, none shaped like a repository's.
+  const folders = (task.agentConfig.resources ?? []).flatMap(ownResourceFolder);
+  if (folders.length > 0 && !triggers.every((trigger) => eventFoldersFree(trigger, folders)))
+    return false;
+  return triggers.every((trigger) => (trigger.sourceKind ?? sourceKind(trigger)) === "github");
+}
+
+const GITHUB_REPOSITORY_FOLDERS = "repos/github.com";
+
+/** A resource's own folder, as the collision check compares it. */
+function ownResourceFolder(resource: {
+  kind: string;
+  mountPath?: string | null | undefined;
+}): string[] {
+  if (typeof resource.mountPath !== "string") return [];
+  try {
+    return [resourceMountPathCollisionKey(resource.mountPath)];
+  } catch {
+    return [];
+  }
+}
+
+/** The folder a GitHub repository named `owner/name` opens in, as the collision check compares it. */
+function githubRepositoryFolder(name: unknown): string | null {
+  if (typeof name !== "string") return null;
+  try {
+    return resourceMountPathCollisionKey(
+      defaultRepositoryMountPath(`https://github.com/${name}.git`, "github"),
+    );
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Whether an event about the repository whose folder this is could fire the
+ * trigger, under its `data.repository.full_name` conditions as event matching
+ * reads them. GitHub's spelling of that repository isn't known here, only its
+ * folder (the name in lowercase). An exact inclusion (`equals`, `in`) pins it
+ * to the names listed that open in this folder, and the other conditions are
+ * then read on those names exactly. Without one, any spelling may come, so an
+ * exclusion never rules the folder out; `contains` ignores case either way.
+ * A condition it can't read counts as matching.
+ */
+function repositoryFolderCouldMatch(
+  conditions: readonly { field: string; op: string; value?: unknown }[],
+  folder: string,
+): boolean {
+  const lowered = folder.slice(GITHUB_REPOSITORY_FOLDERS.length + 1);
+  const listed = (value: unknown) => (Array.isArray(value) ? value : [value]);
+  const repository = conditions.filter(
+    (condition) => condition.field === "data.repository.full_name",
+  );
+  let names: string[] | null = null;
+  for (const condition of repository) {
+    if (condition.op !== "equals" && condition.op !== "in") continue;
+    const these = listed(condition.value).filter(
+      (one): one is string => typeof one === "string" && githubRepositoryFolder(one) === folder,
+    );
+    names = names ? names.filter((name) => these.includes(name)) : these;
+  }
+  const holds = (condition: { op: string; value?: unknown }, name: string | null) => {
+    switch (condition.op) {
+      case "equals":
+      case "in":
+        // Already applied to `names`.
+        return true;
+      case "not_equals":
+      case "not_in":
+        return name === null || !listed(condition.value).includes(name);
+      case "contains":
+        return typeof condition.value === "string"
+          ? lowered.includes(condition.value.toLowerCase())
+          : true;
+      case "not_exists":
+        return false;
+      default:
+        return true;
+    }
+  };
+  const candidates: (string | null)[] = names ?? [null];
+  return candidates.some((name) => repository.every((condition) => holds(condition, name)));
+}
+
+/**
+ * Whether every repository a trigger's events can be about keeps its default
+ * folder free: no folder of the automation's own resources shaped like a
+ * repository's (`repos/github.com/<owner>/<repo>`) belongs to one the
+ * trigger's repository conditions let through.
+ */
+function eventFoldersFree(
+  trigger: {
+    conditions?: readonly { field: string; op: string; value?: unknown }[] | undefined;
+  },
+  folders: readonly string[],
+): boolean {
+  return !folders.some(
+    (folder) =>
+      folder.startsWith(`${GITHUB_REPOSITORY_FOLDERS}/`) &&
+      folder.slice(GITHUB_REPOSITORY_FOLDERS.length + 1).split("/").length === 2 &&
+      repositoryFolderCouldMatch(trigger.conditions ?? [], folder),
+  );
+}
+
+/**
+ * For runs that make their chat, `automationBringsRepository` on the server,
+ * reading a trigger's source kind only when it decides the answer. Runs that
+ * continue a chat are the caller's to check against that chat.
+ */
+export async function automationBringsRepositoryAsync(
+  task: AutomationRepositoryShape,
+  sourceKind: (trigger: { sourceId: string }) => Promise<string | null>,
+): Promise<boolean> {
+  if (newChatBringsRepository(task, () => null)) return true;
+  // Not even if every unread source were GitHub: no need to read them.
+  if (!newChatBringsRepository(task, () => "github")) return false;
+  const kinds = new Map<string, string | null>();
+  for (const trigger of task.events?.triggers ?? []) {
+    if (trigger.sourceKind === undefined && !kinds.has(trigger.sourceId))
+      kinds.set(trigger.sourceId, await sourceKind(trigger));
+  }
+  return newChatBringsRepository(task, (trigger) => kinds.get(trigger.sourceId) ?? null);
+}
+
+/**
+ * Whether a removal record is of this repository: the same GitHub repository
+ * id when both have one (a renamed repository keeps its id; another
+ * repository that reuses the name has a new one), else the same URI.
+ */
+export function sessionRemovedRepositoryMatches(
+  entry: SessionRemovedRepository,
+  resource: GitHubRepositoryIdentity & { uri: string },
+): boolean {
+  const id = githubRepositoryIdOf(resource);
+  const removedId = githubRepositoryIdOf(entry.resource);
+  if (id !== null && removedId !== null) return id === removedId;
+  const key = repositoryMembershipKey(resource.uri);
+  return key !== null && repositoryMembershipKey(entry.resource.uri) === key;
+}
+
+/** The removal record of this repository (`sessionRemovedRepositoryMatches`), if any. */
+export function findSessionRemovedRepositoryResource(
+  removed: readonly SessionRemovedRepository[],
+  resource: GitHubRepositoryIdentity & { uri: string },
+): SessionRemovedRepository | undefined {
+  return removed.find((entry) => sessionRemovedRepositoryMatches(entry, resource));
+}
+
+/**
+ * Keep the newest record per repository (by GitHub id when known, so another
+ * repository that reuses a removed one's name keeps both; else by URI) and stay within
  * `SESSION_REMOVED_REPOSITORIES_MAX`, dropping settled records before
  * records whose sandbox cleanup is still pending.
  */
@@ -7950,8 +8196,10 @@ export function boundSessionRemovedRepositories(
 ): SessionRemovedRepository[] {
   const newest = new Map<string, SessionRemovedRepository>();
   for (const entry of removed) {
-    const key = repositoryMembershipKey(entry.resource.uri);
-    if (key === null) continue;
+    const uriKey = repositoryMembershipKey(entry.resource.uri);
+    if (uriKey === null) continue;
+    const id = githubRepositoryIdOf(entry.resource);
+    const key = id === null ? `uri:${uriKey}` : `github:${id}`;
     newest.delete(key);
     newest.set(key, entry);
   }
@@ -11893,9 +12141,9 @@ const WorkspaceControlReason = /* @__PURE__ */ defineSchema(() =>
 export const SessionControlRequest = /* @__PURE__ */ defineSchema(() =>
   z.object({
     action: z
-      .enum(["pause", "resume", "cancel"])
+      .enum(["pause", "resume", "cancel", "stop"])
       .describe(
-        "pause stops the session and its sub-sessions until resume. cancel ends them for good and can't be undone; use pause to stop work you may want back.",
+        "stop ends what the session and its sub-sessions are doing now; nothing starts again until a new message. pause stops them until resume. cancel ends them for good and can't be undone; use pause to stop work you may want back.",
       ),
     reason: WorkspaceControlReason.optional(),
     clientEventId: SessionOperationKey,
@@ -25079,6 +25327,13 @@ export const WorkspaceModelCatalogModel =
        * allows every model. Ignores the workspace's credit switch.
        */
       organizationAllowed: primitives.optionalBoolean,
+      /**
+       * The older models on the same route that this model is a newer version
+       * of, nearest first, as the catalog declares them. A model list that
+       * includes newer models and lists one of them allows this model too
+       * (`modelAllowlistAllows`). Omitted when none.
+       */
+      newerVersionOf: z.array(primitives.string).optional(),
       /** Workspace preference, separate from immutable model execution limits. */
       compactionPolicy: ModelCompactionPolicy.optional(),
       availability: ModelAvailabilityV1,
@@ -25433,12 +25688,67 @@ export type WorkspaceModelPolicyContract = {
   allowedProviders: string[] | null;
   allowedModels: string[] | null;
   /**
+   * True: a listed model also allows its newer versions on the same route
+   * (see {@link modelAllowlistAllows}). Omitted or false: exact ids only.
+   */
+  includeNewerModels?: boolean;
+  /**
+   * The model lists a model must pass, every one of them, each read with
+   * {@link modelAllowlistAllows}: a workspace's own list and its
+   * organization's ceiling. When present it decides the model check instead
+   * of `allowedModels`/`includeNewerModels`, which then only describe the
+   * narrowed exact list for older readers.
+   */
+  modelAllowlists?: readonly ModelAllowlist[];
+  /**
    * False blocks every model whose workspace-facing cost is Opengeni credits
    * (`cost: "credits"`), whatever the two allowlists say, so credit models
    * added to the catalog later stay blocked too. Omitted reads as true.
    */
   allowCreditModels?: boolean;
 };
+
+/** One model allowlist and whether it also allows newer versions of its models. */
+export type ModelAllowlist = {
+  allowedModels: readonly string[] | null;
+  includeNewerModels?: boolean | undefined;
+};
+
+/**
+ * Whether one model list allows a model. Null allows every model; otherwise a
+ * listed model is allowed. A list that includes newer models also allows a
+ * model whose catalog-declared predecessors (`predecessorModelIds`, nearest
+ * first, already limited to the same provider route, residency and cost)
+ * include a listed model. Without `includeNewerModels` the predecessors are
+ * ignored, so the list keeps its exact meaning.
+ */
+export function modelAllowlistAllows(
+  list: ModelAllowlist,
+  modelId: string,
+  predecessorModelIds: PolicyPredecessorModelIds = [],
+): boolean {
+  const allowed = list.allowedModels;
+  if (allowed === null) return true;
+  if (modelIdListIncludes(allowed, modelId)) return true;
+  if (list.includeNewerModels !== true) return false;
+  const predecessors =
+    typeof predecessorModelIds === "function" ? predecessorModelIds() : predecessorModelIds;
+  return predecessors.some((predecessor) => modelIdListIncludes(allowed, predecessor));
+}
+
+/**
+ * A model's older versions on the same route, nearest first, or a function
+ * that reads them only when a list that includes newer models needs them.
+ */
+export type PolicyPredecessorModelIds = readonly string[] | (() => readonly string[]);
+
+/** The model lists a policy's model check reads, in order. */
+function policyModelAllowlists(policy: WorkspaceModelPolicyContract): readonly ModelAllowlist[] {
+  if (policy.modelAllowlists) return policy.modelAllowlists;
+  return [
+    { allowedModels: policy.allowedModels, includeNewerModels: policy.includeNewerModels === true },
+  ];
+}
 
 export type WorkspaceModelPolicyVerdict =
   | { allowed: true }
@@ -25448,11 +25758,19 @@ export type WorkspaceModelPolicyVerdict =
  * `chargesCredits` is required on purpose: every enforcement point must say
  * whether the candidate spends Opengeni credits (its configured `cost` is
  * "credits"), so the credit switch cannot be skipped by a caller that only
- * knows the provider and model ids.
+ * knows the provider and model ids. `predecessorModelIds` are the model's
+ * catalog-declared older versions on the same route, nearest first
+ * (`policyPredecessorIdsForModel`); they only count for a list that includes
+ * newer models, and without them only exact entries match.
  */
 export function evaluateWorkspaceModelPolicy(
   policy: WorkspaceModelPolicyContract | null | undefined,
-  candidate: { providerId: string; modelId: string; chargesCredits: boolean },
+  candidate: {
+    providerId: string;
+    modelId: string;
+    chargesCredits: boolean;
+    predecessorModelIds?: PolicyPredecessorModelIds | undefined;
+  },
 ): WorkspaceModelPolicyVerdict {
   if (!policy) {
     return { allowed: true };
@@ -25466,9 +25784,16 @@ export function evaluateWorkspaceModelPolicy(
   ) {
     return { allowed: false, reason: "provider" };
   }
+  let predecessors: readonly string[] | undefined;
+  const readPredecessors = () => {
+    const declared = candidate.predecessorModelIds ?? [];
+    predecessors ??= typeof declared === "function" ? declared() : declared;
+    return predecessors;
+  };
   if (
-    policy.allowedModels !== null &&
-    !modelIdListIncludes(policy.allowedModels, candidate.modelId)
+    !policyModelAllowlists(policy).every((list) =>
+      modelAllowlistAllows(list, candidate.modelId, readPredecessors),
+    )
   ) {
     return { allowed: false, reason: "model" };
   }

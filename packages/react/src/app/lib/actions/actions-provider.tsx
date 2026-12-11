@@ -24,7 +24,7 @@ import { useAppContext } from "../../app-context";
 import { useRail } from "../../components/rail/rail-context";
 import { requestConversationFind } from "../conversation-find-event";
 import { desktopBridge, desktopCapability } from "../desktop";
-import { useNavigate, usePage, useRouterState } from "../navigation";
+import { useNavigate, usePage, useRouterState, useStringifySearch } from "../navigation";
 import { requestSessionSearch } from "../session-search-route";
 import { requestSessionComposerFocus } from "../session-focus";
 import { useSessionUiFeature } from "../session-ui-features";
@@ -193,6 +193,7 @@ export function ActionsProvider(props: { children: ReactNode }) {
   const app = useAppContext();
   const rail = useRail();
   const navigate = useNavigate();
+  const stringifySearch = useStringifySearch();
   const page = usePage();
   const ops = useChatOperations();
   const uiEvents = useUiEventTarget("document");
@@ -464,6 +465,28 @@ export function ActionsProvider(props: { children: ReactNode }) {
       },
       findInChat: () => requestConversationFind(uiEvents),
       searchMessages: (query) => requestSessionSearch(windowEvents, workspaceId, undefined, query),
+      openMessage: (match, query, options) => {
+        const search = {
+          find: query,
+          matchSequence: match.sequence,
+          matchOffset: match.messageMatchOffset,
+          searchOrigin: "session-search" as const,
+        };
+        if (options?.newTab) {
+          window.open(
+            `${ops.linkTo({ id: match.sessionId, workspaceId })}${stringifySearch(search)}`,
+            "_blank",
+            "noopener",
+          );
+          return;
+        }
+        rail.setDrawerOpen(false);
+        void navigate({
+          to: "/workspaces/$workspaceId/sessions/$sessionId",
+          params: { workspaceId, sessionId: match.sessionId },
+          search,
+        });
+      },
       renameCurrentChat: () => uiEvents.dispatchEvent(new Event(RENAME_CURRENT_CHAT_EVENT)),
       forkCurrentChat: () => uiEvents.dispatchEvent(new Event(FORK_CURRENT_CHAT_EVENT)),
       openCommandMenu: () => openCommandMenu(),
@@ -500,6 +523,7 @@ export function ActionsProvider(props: { children: ReactNode }) {
       rail,
       openChatForTyping,
       navigate,
+      stringifySearch,
       page,
       uiEvents,
       windowEvents,

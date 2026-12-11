@@ -4321,7 +4321,9 @@ export function buildOpenGeniAgent(
       ]
     : [];
   if (mediaTools.hosted.includes("image_generation")) {
-    hostedTools.push(imageGenerationTool({ model: "gpt-image-2" }));
+    // GPT-Image-2.6 is Image API only; 2.5 Sunburst is the newest model the
+    // Responses image_generation tool accepts.
+    hostedTools.push(imageGenerationTool({ model: "gpt-image-2.5-sunburst" }));
   }
   const providerImageGenerationTool = mediaTools.runtime.includes("generate_image")
     ? agentTool({
@@ -15214,6 +15216,12 @@ export function workspaceFilesystemLayout(
     homeSandboxBackend?: Settings["sandboxBackend"];
     /** The Git credential bindings installed in the turn's managed sandbox. */
     gitCredentialBindings?: GitCredentialBindingSeed[];
+    /**
+     * The Connected Machine's agent runs gh through the person's GitHub
+     * gateway (`github_gateway_proxy`), so gh there acts as the person for the
+     * chat's Your GitHub repositories.
+     */
+    connectedMachineGitHubGateway?: boolean;
   } = {},
 ): string | null {
   if (settings.sandboxBackend === "none") return null;
@@ -15248,13 +15256,23 @@ export function workspaceFilesystemLayout(
     options.activeSandboxBackend !== "selfhosted" ||
     settings.sandboxBackend === "selfhosted" ||
     options.homeSandboxBackend === "selfhosted"
-  )
-    return layout;
+  ) {
+    // A chat whose system prompt describes the machine learns here, with the
+    // machine it is on, whether gh acts as the person.
+    const gh =
+      options.activeSandboxBackend === "selfhosted"
+        ? connectedMachinePersonalGitHubCliGuidance(
+            resources,
+            options.connectedMachineGitHubGateway === true,
+          )
+        : null;
+    return gh ? `${layout}\n\n${gh}` : layout;
+  }
   return [
     layout,
     connectedMachineGuidance(options.renderer),
     CONNECTED_MACHINE_NOT_MANAGED_GUIDANCE,
-    connectedMachinePersonalGitGuidance(resources),
+    connectedMachinePersonalGitGuidance(resources, options.connectedMachineGitHubGateway === true),
   ]
     .filter(Boolean)
     .join("\n\n");
@@ -15269,12 +15287,38 @@ const CONNECTED_MACHINE_NOT_MANAGED_GUIDANCE =
  * each command the chat runs on the machine carries the person's Git broker
  * credentials for their https remotes. Null without such repositories.
  */
-function connectedMachinePersonalGitGuidance(resources: readonly ResourceRef[]): string | null {
-  const remotes = repositoryIdentitiesFor(resources, undefined, { byRemote: true }).map(
+function connectedMachinePersonalGitGuidance(
+  resources: readonly ResourceRef[],
+  githubGateway: boolean,
+): string | null {
+  const remotes = personalRemotes(resources);
+  if (remotes.length === 0) return null;
+  return `Exception: git over these https remotes (or their .git spelling) acts as the person through Your GitHub: ${remotes.join(", ")}. So that commits to them appear under the person's name, pass their identity on each git command that makes commits (commit, merge, rebase, cherry-pick): \`git -c user.name="$OPENGENI_PERSONAL_GIT_NAME" -c user.email="$OPENGENI_PERSONAL_GIT_EMAIL" commit ...\` (in PowerShell, \`$env:OPENGENI_PERSONAL_GIT_NAME\` and \`$env:OPENGENI_PERSONAL_GIT_EMAIL\`). Don't write it to a clone's config, which other worktrees of that clone share. Before pushing one, check that \`git remote get-url --push --all <remote>\` for the remote you push to shows only \`/v1/git/personal/\` routes; any other URL (an SSH remote or the machine's own rewrite) pushes with the machine's identity. ${
+    githubGateway
+      ? GH_ACTS_AS_THE_PERSON_GUIDANCE
+      : "gh and raw GitHub API calls on this machine still use its own login, so for pull requests, reviews and other GitHub API work on these repositories use the github_personal__* tools."
+  }`;
+}
+
+/** gh on a machine whose agent runs it through the person's GitHub gateway. */
+const GH_ACTS_AS_THE_PERSON_GUIDANCE =
+  "gh on this machine acts as the person through Your GitHub, for every repository; raw GitHub API calls don't. In clones of the chat's Your GitHub repositories, pass `--repo <owner>/<repo>` to gh and push with git before `gh pr create --head <branch>`.";
+
+/** What gh acts as on this machine, for a chat whose system prompt describes Connected Machines. */
+function connectedMachinePersonalGitHubCliGuidance(
+  resources: readonly ResourceRef[],
+  githubGateway: boolean,
+): string | null {
+  if (personalRemotes(resources).length === 0) return null;
+  return githubGateway
+    ? GH_ACTS_AS_THE_PERSON_GUIDANCE
+    : "gh and raw GitHub API calls on this machine use its own login, not the person's.";
+}
+
+function personalRemotes(resources: readonly ResourceRef[]): string[] {
+  return repositoryIdentitiesFor(resources, undefined, { byRemote: true }).map(
     (repository) => `\`${repository.path}\``,
   );
-  if (remotes.length === 0) return null;
-  return `Exception: git over these https remotes (or their .git spelling) acts as the person through Your GitHub: ${remotes.join(", ")}. So that commits to them appear under the person's name, pass their identity on each git command that makes commits (commit, merge, rebase, cherry-pick): \`git -c user.name="$OPENGENI_PERSONAL_GIT_NAME" -c user.email="$OPENGENI_PERSONAL_GIT_EMAIL" commit ...\` (in PowerShell, \`$env:OPENGENI_PERSONAL_GIT_NAME\` and \`$env:OPENGENI_PERSONAL_GIT_EMAIL\`). Don't write it to a clone's config, which other worktrees of that clone share. Before pushing one, check that \`git remote get-url --push --all <remote>\` for the remote you push to shows only \`/v1/git/personal/\` routes; any other URL (an SSH remote or the machine's own rewrite) pushes with the machine's identity. gh and raw GitHub API calls on this machine still use its own login, so for pull requests, reviews and other GitHub API work on these repositories use the github_personal__* tools.`;
 }
 
 /** What a chat whose system prompt describes a Connected Machine needs to know in a managed sandbox. */

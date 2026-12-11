@@ -411,6 +411,7 @@ export {
   BrowserControlUnsupportedError,
   ComputerFrameEvidenceMismatchError,
   decodeComputerControlFrameMetadataHeader,
+  isMissingBrowserControllerSession,
   provisionBrowserControlClient,
   validateComputerControlFrameEvidence,
   type BrowserControlPlacementSession,
@@ -509,6 +510,12 @@ export {
   type CredentialEnvironmentResult,
 } from "./credential-profile-delivery";
 export { mergeGitConfigEnvironment } from "./git-config-environment";
+export {
+  GITHUB_GATEWAY_REQUEST_ENV,
+  githubGatewayRequestEnvironment,
+  takeGitHubGatewayRequest,
+  type GitHubGatewayRequest,
+} from "./selfhosted/github-gateway";
 
 // Attempt-specific Codemode token routing. The manifest retains one stable
 // legacy pointer for warm-box env parity; every command selects the hashed

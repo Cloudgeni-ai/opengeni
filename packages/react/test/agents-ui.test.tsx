@@ -2,6 +2,7 @@ import { afterAll, afterEach, expect, mock, test } from "bun:test";
 import { GlobalRegistrator } from "@happy-dom/global-registrator";
 import type { ReactNode } from "react";
 import {
+  AGENT_INSTRUCTIONS_MAX_LENGTH,
   agentInitialsAvatar,
   NEW_AGENT_DEFAULT_INSTRUCTIONS,
   NEW_AGENT_DEFAULT_TOOL_PERMISSIONS,
@@ -54,6 +55,8 @@ const kit = await import("./agents-test-kit");
 const { AgentsPage, BOT_TEMPLATES_MOVED, SLACK_AGENTS_MOVED, duplicateNamesText } =
   await import("../src/app/components/agents/agents-page");
 const { AgentPage, AgentSettingsPage } = await import("../src/app/components/agents/agent-page");
+const { agentModelChange } = await import("../src/app/components/agents/agent-model");
+const { useAgentSave } = await import("../src/app/components/agents/agent-save-queue");
 const { ReadyMadeAgentPreview } =
   await import("../src/app/components/agents/ready-made-agent-preview");
 const { AvailableApps, addedReadyMadeApp, availableTemplates } =
@@ -246,8 +249,33 @@ test("the form sends only what changed, at the version it opened", () => {
       instructions: "New ",
       memoryEnabled: true,
       visibility: "workspace",
+      repositories: [],
     }),
   ).toEqual({ expectedVersion: 4, instructions: "New", memoryEnabled: true });
+});
+
+test("the form saves a repository re-added through a reinstalled GitHub App", () => {
+  const held = {
+    githubRepositoryId: 1,
+    githubInstallationId: 9,
+    fullName: "acme/api",
+    defaultBranch: "main",
+  };
+  const agent = makeAgent({ version: 3, repositories: [held] });
+  const values = (repositories: (typeof held)[]) => ({
+    name: agent.name,
+    description: agent.description,
+    avatar: agent.avatar,
+    instructions: agent.instructions,
+    memoryEnabled: agent.memory.enabled,
+    visibility: agent.visibility,
+    repositories,
+  });
+  expect(agentChanges(agent, values([held]))).toEqual({ expectedVersion: 3 });
+  expect(agentChanges(agent, values([{ ...held, githubInstallationId: 12 }]))).toEqual({
+    expectedVersion: 3,
+    repositories: [{ githubRepositoryId: 1, githubInstallationId: 12, fullName: "acme/api" }],
+  });
 });
 
 test("saving an agent whose Memory has no collection yet sends Memory again, so it is set up", () => {
@@ -258,6 +286,7 @@ test("saving an agent whose Memory has no collection yet sends Memory again, so 
     instructions: agent.instructions,
     memoryEnabled: true,
     visibility: agent.visibility,
+    repositories: agent.repositories,
   });
   const missing = makeAgent({
     version: 2,
@@ -423,11 +452,18 @@ test("the agent page is a job card; its setup sections are one click away in Set
     </AgentsTestHost>,
   );
   expect(card.querySelector("h1")?.textContent).toBe("Data team");
-  for (const text of ["When it works", "Recent work", "Weekly signups", "People in Platform"]) {
+  for (const text of ["When it works", "Recent work", "Weekly signups"]) {
     expect(card.textContent).toContain(text);
   }
-  // The setup sections live in Settings, one click away.
-  for (const text of ["Remember across chats", "Can use", "Delete agent", "First message"]) {
+  // One column: no side card. Who can use it and its setup sections live in
+  // Settings, one click away.
+  for (const text of [
+    "People in Platform",
+    "Learn from chats",
+    "Can use",
+    "Delete agent",
+    "First message",
+  ]) {
     expect(card.textContent).not.toContain(text);
   }
   expect(card.querySelector("[data-agent-chat-source='slack']")).not.toBeNull();
@@ -452,7 +488,7 @@ test("the agent page is a job card; its setup sections are one click away in Set
   );
   for (const text of [
     "Answer metric questions from the dashboards.",
-    "Remember across chats",
+    "Learn from chats",
     "People in Platform",
     "Can use",
     "Skills",
@@ -464,7 +500,7 @@ test("the agent page is a job card; its setup sections are one click away in Set
   expect(slot!.agent.id).toBe(agent.id);
   // Memory saves at the version the page read.
   const memory = container.querySelector<HTMLButtonElement>(
-    "[role='switch'][aria-label='Remember across chats']",
+    "[role='switch'][aria-label='Learn from chats']",
   )!;
   await act(async () => memory.click());
   await flush();
@@ -489,7 +525,7 @@ test("readers who can't edit see no Edit or Delete, and Memory is read-only", as
   expect(
     [...container.querySelectorAll("button")].some((el) => el.textContent?.trim() === "Edit"),
   ).toBe(false);
-  const memory = container.querySelector("[role='switch'][aria-label='Remember across chats']");
+  const memory = container.querySelector("[role='switch'][aria-label='Learn from chats']");
   expect(memory?.getAttribute("aria-disabled")).toBe("true");
 });
 
@@ -508,7 +544,26 @@ const catalogModel = (id: string, label: string, efforts: string[] = []) => ({
     : {}),
 });
 
-test("Model: an agent follows the workspace default until it is given its own model or reasoning", async () => {
+/** Opens the agent's model picker, the composer's, and finds its choices. */
+async function openAgentModel(container: HTMLElement) {
+  const trigger = container.querySelector<HTMLButtonElement>(
+    "[data-agent-model] button[aria-haspopup='dialog']",
+  )!;
+  // It stays open after a choice, so the level can be chosen next.
+  if (trigger.getAttribute("aria-expanded") !== "true") {
+    await act(async () => trigger.click());
+    await flush();
+  }
+  return {
+    trigger,
+    choice: (id: string) =>
+      document.querySelector<HTMLButtonElement>(`[data-testid="model-picker-choice-${id}"]`)!,
+    level: (label: string) =>
+      document.querySelector<HTMLButtonElement>(`[role='radio'][aria-label='${label}']`)!,
+  };
+}
+
+test("Model: the composer's picker, following the workspace default until the agent has its own model or level", async () => {
   const agent = makeAgent();
   const client = fakeAgentsClient([agent], {
     modelCatalog: {
@@ -526,48 +581,248 @@ test("Model: an agent follows the workspace default until it is given its own mo
   );
   await flush();
   const row = () => container.querySelector<HTMLElement>("[data-agent-model]")!;
-  const reasoning = () => container.querySelector<HTMLElement>("[data-agent-reasoning]")!;
   expect(row().textContent).toContain("Workspace default");
-  expect(row().textContent).toContain("GPT Luna");
-  // A reasoning level of its own, still on the workspace default model.
-  expect(reasoning().textContent).toContain("Workspace default");
-  const levels = await chooseFrom(reasoning(), "Workspace default", "High");
-  // The first choice follows the workspace default, and names its level.
-  expect(levels).toEqual(["Workspace defaultLow", "Low", "Medium", "High"]);
+  // "Model" is said once: the section's title, with no row repeating it, and
+  // no separate Reasoning select: the level is chosen in the picker.
+  const section = row().closest("section")!;
+  expect(section.querySelector("h2, h3")?.textContent).toBe("Model");
+  expect(section.textContent).toContain("For its chats and automations");
+  expect(section.querySelectorAll("[data-slot='setting-row']").length).toBe(0);
+  expect(section.querySelector("[role='combobox']")).toBeNull();
+
+  let picker = await openAgentModel(container);
+  // "Workspace default" comes first, names what it resolves to, and is checked.
+  const inherit = picker.choice("inherit");
+  expect(document.querySelector('[data-testid^="model-picker-choice-"]')).toBe(inherit);
+  expect(inherit.textContent).toContain("GPT Luna");
+  expect(inherit.querySelector("[aria-label='Selected']")).not.toBeNull();
+  // A level of its own, still on the workspace default model.
+  await act(async () => picker.level("High").click());
+  await flush();
   expect(client.calls).toContainEqual([
     "updateAgent",
     WORKSPACE_ID,
     agent.id,
     { expectedVersion: 1, reasoningEffort: "high" },
   ]);
-  await chooseFrom(row(), "Workspace default", "GPT Sol");
+  // Its own model: one save, and the level it chose stays with it.
+  picker = await openAgentModel(container);
+  await act(async () => picker.choice("codex/sol").click());
+  await flush();
   expect(client.calls).toContainEqual([
     "updateAgent",
     WORKSPACE_ID,
     agent.id,
-    { expectedVersion: 2, model: "codex/sol" },
+    { expectedVersion: 2, model: "codex/sol", reasoningEffort: "high" },
   ]);
   expect(row().textContent).toContain("GPT Sol");
-  // The level stays with the agent; the model's own default is one choice away.
-  expect(reasoning().textContent).toContain("High");
-  await chooseFrom(reasoning(), "High", "Model default");
+  // Back to the workspace default: its model and its level.
+  picker = await openAgentModel(container);
+  await act(async () => picker.choice("inherit").click());
+  await flush();
   expect(client.calls).toContainEqual([
     "updateAgent",
     WORKSPACE_ID,
     agent.id,
-    { expectedVersion: 3, reasoningEffort: null },
+    { expectedVersion: 3, model: null, reasoningEffort: null },
   ]);
-  // Back to the workspace default.
-  await chooseFrom(row(), "GPT Sol", "Workspace default");
+  expect(row().textContent).toContain("Workspace default");
+});
+
+test("Model: choosing the default's own model makes it the agent's, and its level keeps following", async () => {
+  const agent = makeAgent();
+  const client = fakeAgentsClient([agent], {
+    modelCatalog: {
+      models: [
+        catalogModel("codex/sol", "GPT Sol", ["medium", "high"]),
+        catalogModel("codex/luna", "GPT Luna", ["low", "medium", "high"]),
+      ],
+      defaultSelection: { model: "codex/luna", reasoningEffort: "low", source: "subscription" },
+    },
+  });
+  const container = await render(
+    <AgentsTestHost context={appContext(client)}>
+      <AgentSettingsPage workspaceId={WORKSPACE_ID} agentId={agent.id} />
+    </AgentsTestHost>,
+  );
+  await flush();
+  const picker = await openAgentModel(container);
+  // The workspace default's own model, chosen outright, becomes the agent's.
+  await act(async () => picker.choice("codex/luna").click());
+  await flush();
   expect(client.calls).toContainEqual([
     "updateAgent",
     WORKSPACE_ID,
     agent.id,
-    { expectedVersion: 4, model: null },
+    { expectedVersion: 1, model: "codex/luna" },
   ]);
 });
 
-test("Model: a reasoning level the model doesn't offer stays listed and says what is used", async () => {
+test("Model: Default thinking clears only the level and keeps the agent's model", async () => {
+  const agent = makeAgent({ model: "codex/sol", reasoningEffort: "high" });
+  const client = fakeAgentsClient([agent], {
+    modelCatalog: {
+      models: [
+        catalogModel("codex/sol", "GPT Sol", ["medium", "high"]),
+        catalogModel("codex/luna", "GPT Luna", ["low", "medium", "high"]),
+      ],
+      defaultSelection: { model: "codex/luna", reasoningEffort: "low", source: "subscription" },
+    },
+  });
+  const container = await render(
+    <AgentsTestHost context={appContext(client)}>
+      <AgentSettingsPage workspaceId={WORKSPACE_ID} agentId={agent.id} />
+    </AgentsTestHost>,
+  );
+  await flush();
+  const picker = await openAgentModel(container);
+  expect(picker.level("Default").getAttribute("aria-checked")).toBe("false");
+  await act(async () => picker.level("Default").click());
+  await flush();
+  expect(client.calls).toContainEqual([
+    "updateAgent",
+    WORKSPACE_ID,
+    agent.id,
+    { expectedVersion: 1, reasoningEffort: null },
+  ]);
+});
+
+test("Model: clicking the agent's own model row keeps a level that follows the default", async () => {
+  const agent = makeAgent({ model: "codex/sol", reasoningEffort: null });
+  const client = fakeAgentsClient([agent], {
+    modelCatalog: {
+      models: [catalogModel("codex/sol", "GPT Sol", ["medium", "high"])],
+      defaultSelection: { model: "codex/sol", reasoningEffort: "medium", source: "subscription" },
+    },
+  });
+  const container = await render(
+    <AgentsTestHost context={appContext(client)}>
+      <AgentSettingsPage workspaceId={WORKSPACE_ID} agentId={agent.id} />
+    </AgentsTestHost>,
+  );
+  await flush();
+  const picker = await openAgentModel(container);
+  await act(async () => picker.choice("codex/sol").click());
+  await flush();
+  expect(client.calls.filter(([name]) => name === "updateAgent")).toEqual([]);
+});
+
+test("Model: switching to a model without levels saves no level", async () => {
+  const agent = makeAgent({ model: "codex/sol", reasoningEffort: "high" });
+  const client = fakeAgentsClient([agent], {
+    modelCatalog: {
+      models: [
+        catalogModel("codex/sol", "GPT Sol", ["medium", "high"]),
+        catalogModel("codex/plain", "Plain"),
+      ],
+    },
+  });
+  const container = await render(
+    <AgentsTestHost context={appContext(client)}>
+      <AgentSettingsPage workspaceId={WORKSPACE_ID} agentId={agent.id} />
+    </AgentsTestHost>,
+  );
+  await flush();
+  const picker = await openAgentModel(container);
+  await act(async () => picker.choice("codex/plain").click());
+  await flush();
+  expect(client.calls).toContainEqual([
+    "updateAgent",
+    WORKSPACE_ID,
+    agent.id,
+    { expectedVersion: 1, model: "codex/plain", reasoningEffort: null },
+  ]);
+});
+
+test("Model: one save rule for agent Settings and the console editor", () => {
+  const rows = [
+    catalogModel("codex/sol", "GPT Sol", ["medium", "high"]),
+    catalogModel("codex/plain", "Plain"),
+  ].map((catalog) => ({ id: catalog.id, label: catalog.label, catalog })) as unknown as Parameters<
+    typeof agentModelChange
+  >[0];
+  const following = { model: "codex/sol", reasoningEffort: null };
+  const pinned = { model: "codex/sol", reasoningEffort: "high" as const };
+  // The current model's own row: nothing changes.
+  expect(agentModelChange(rows, following, "codex/sol", "medium")).toBeNull();
+  expect(agentModelChange(rows, pinned, "codex/sol", "high")).toBeNull();
+  // Another model keeps a level that follows the default.
+  expect(agentModelChange(rows, following, "codex/plain", "medium")).toEqual({
+    model: "codex/plain",
+  });
+  // A pinned level moves with it, unless the new model has no levels.
+  expect(
+    agentModelChange(rows, { model: null, reasoningEffort: "high" }, "codex/sol", "high"),
+  ).toEqual({ model: "codex/sol", reasoningEffort: "high" });
+  expect(agentModelChange(rows, pinned, "codex/plain", "high")).toEqual({
+    model: "codex/plain",
+    reasoningEffort: null,
+  });
+  // A level alone: saved when it differs from the saved one, even the default's.
+  expect(agentModelChange(rows, following, null, "medium")).toEqual({ reasoningEffort: "medium" });
+  expect(agentModelChange(rows, pinned, null, "high")).toBeNull();
+});
+
+test("Model: pinning the level the default already uses saves it", async () => {
+  const agent = makeAgent();
+  const client = fakeAgentsClient([agent], {
+    modelCatalog: {
+      models: [catalogModel("codex/luna", "GPT Luna", ["low", "medium", "high"])],
+      defaultSelection: { model: "codex/luna", reasoningEffort: "low", source: "subscription" },
+    },
+  });
+  const container = await render(
+    <AgentsTestHost context={appContext(client)}>
+      <AgentSettingsPage workspaceId={WORKSPACE_ID} agentId={agent.id} />
+    </AgentsTestHost>,
+  );
+  await flush();
+  const picker = await openAgentModel(container);
+  expect(picker.level("Default").getAttribute("aria-checked")).toBe("true");
+  await act(async () => picker.level("Low").click());
+  await flush();
+  expect(client.calls).toContainEqual([
+    "updateAgent",
+    WORKSPACE_ID,
+    agent.id,
+    { expectedVersion: 1, reasoningEffort: "low" },
+  ]);
+});
+
+test("Model: Default thinking still clears a level when its model is listed but unavailable", async () => {
+  const agent = makeAgent({ model: "codex/sol", reasoningEffort: "high" });
+  const client = fakeAgentsClient([agent], {
+    modelCatalog: {
+      models: [
+        {
+          ...catalogModel("codex/sol", "GPT Sol", ["medium", "high"]),
+          availability: { selectable: false, reason: "Blocked by workspace policy" },
+        },
+        catalogModel("codex/luna", "GPT Luna", ["low", "medium", "high"]),
+      ],
+    },
+  });
+  const container = await render(
+    <AgentsTestHost context={appContext(client)}>
+      <AgentSettingsPage workspaceId={WORKSPACE_ID} agentId={agent.id} />
+    </AgentsTestHost>,
+  );
+  await flush();
+  const picker = await openAgentModel(container);
+  // Its levels can't be chosen; Default can.
+  expect(picker.level("High").disabled).toBe(true);
+  expect(picker.level("Default").disabled).toBe(false);
+  await act(async () => picker.level("Default").click());
+  await flush();
+  expect(client.calls).toContainEqual([
+    "updateAgent",
+    WORKSPACE_ID,
+    agent.id,
+    { expectedVersion: 1, reasoningEffort: null },
+  ]);
+});
+
+test("Model: a reasoning level the model doesn't offer says what is used", async () => {
   const agent = makeAgent({ model: "codex/sol", reasoningEffort: "max" });
   const container = await render(
     <AgentsTestHost
@@ -581,9 +836,10 @@ test("Model: a reasoning level the model doesn't offer stays listed and says wha
     </AgentsTestHost>,
   );
   await flush();
-  const reasoning = container.querySelector<HTMLElement>("[data-agent-reasoning]")!;
-  expect(reasoning.textContent).toContain("Max");
-  expect(reasoning.textContent).toContain("GPT Sol doesn't offer this level, so it uses High.");
+  const section = container.querySelector<HTMLElement>("[data-agent-model]")!.closest("section")!;
+  expect(section.textContent).toContain("GPT Sol doesn't offer Max, so it uses High.");
+  const picker = await openAgentModel(container);
+  expect(picker.level("High").getAttribute("aria-checked")).toBe("true");
 });
 
 test("Model: read-only for someone who can't edit; a model the workspace dropped says so", async () => {
@@ -604,9 +860,13 @@ test("Model: read-only for someone who can't edit; a model the workspace dropped
   );
   await flush();
   const row = container.querySelector<HTMLElement>("[data-agent-model]")!;
-  expect(row.textContent).toContain("codex/gone");
-  expect(row.textContent).toContain("doesn't offer this model now");
-  expect(row.querySelector("[role='combobox']")?.hasAttribute("disabled")).toBe(true);
+  expect(row.textContent).toContain("Gone");
+  expect(row.closest("section")?.textContent).toContain("doesn't offer this model now");
+  // The reason is in the text, so phones show it too.
+  expect(row.closest("section")?.textContent).toContain(
+    "Only people who can edit this agent can change this.",
+  );
+  expect(row.querySelector("button[aria-haspopup='dialog']")?.hasAttribute("disabled")).toBe(true);
 });
 
 test("Who can edit: its creator changes it; an editor who can't manage sees it read-only", async () => {
@@ -647,6 +907,93 @@ test("Who can edit: its creator changes it; an editor who can't manage sees it r
   expect(other.textContent).not.toContain("Delete agent");
 });
 
+test("Settings: name and description change in place; Cancel drops it, Save keeps it, a failed save keeps the text", async () => {
+  const agent = makeAgent();
+  const client = fakeAgentsClient([agent]);
+  const container = await render(
+    <AgentsTestHost context={appContext(client)}>
+      <AgentSettingsPage workspaceId={WORKSPACE_ID} agentId={agent.id} />
+    </AgentsTestHost>,
+  );
+  // One way to edit: no separate form behind a top pencil; Export stays.
+  expect(container.querySelector("[data-agent-edit]")).toBeNull();
+  expect(button(container, "Export")).toBeTruthy();
+  const identity = () => container.querySelector<HTMLElement>("[data-agent-identity]")!;
+  // Quiet inline actions: the icon's pencil badge shows only on hover or focus.
+  const badge = button(identity(), "Change icon").querySelector(
+    "span[aria-hidden='true']:last-child",
+  );
+  expect(badge?.className).toContain("opacity-0");
+  expect(badge?.className).toContain("group-hover/avatar:opacity-100");
+  const nameInput = () =>
+    identity().querySelector<HTMLInputElement>("input[placeholder='Release manager']")!;
+  expect(identity().textContent).toContain("Release manager");
+  expect(identity().textContent).toContain("Plans and checks our weekly releases");
+
+  // Cancel drops what was typed.
+  await act(async () => button(identity(), "Edit name and description").click());
+  await act(async () => setValue(nameInput(), "Release desk"));
+  await act(async () => button(identity(), "Cancel").click());
+  expect(identity().querySelector("input")).toBeNull();
+  expect(identity().textContent).toContain("Release manager");
+  await act(async () => button(identity(), "Edit name and description").click());
+  expect(nameInput().value).toBe("Release manager");
+
+  // A failed save keeps the text and stays open.
+  const update = client.updateAgent.bind(client);
+  client.updateAgent = async () => {
+    throw new Error("Network down");
+  };
+  await act(async () => setValue(nameInput(), "Release desk"));
+  await act(async () => button(identity(), "Save").click());
+  await flush();
+  expect(nameInput().value).toBe("Release desk");
+
+  // Save keeps it and goes back to reading.
+  client.updateAgent = update;
+  await act(async () => button(identity(), "Save").click());
+  await flush();
+  expect(client.calls).toContainEqual([
+    "updateAgent",
+    WORKSPACE_ID,
+    agent.id,
+    { expectedVersion: 1, name: "Release desk" },
+  ]);
+  expect(identity().querySelector("input")).toBeNull();
+  expect(identity().querySelector("h2")?.textContent).toBe("Release desk");
+});
+
+test("Settings: Instructions Cancel drops the text; Who can use it is chosen in place", async () => {
+  const agent = makeAgent({ instructions: "Check the open pull requests." });
+  const client = fakeAgentsClient([agent]);
+  const container = await render(
+    <AgentsTestHost context={appContext(client)}>
+      <AgentSettingsPage workspaceId={WORKSPACE_ID} agentId={agent.id} />
+    </AgentsTestHost>,
+  );
+  const area = () =>
+    container.querySelector<HTMLTextAreaElement>("[data-agent-instructions-editor] textarea")!;
+  await act(async () => button(container, "Edit instructions").click());
+  await act(async () => setValue(area(), "Something else"));
+  await act(async () => button(container, "Cancel").click());
+  expect(area()).toBeNull();
+  expect(container.textContent).toContain("Check the open pull requests.");
+  await act(async () => button(container, "Edit instructions").click());
+  expect(area().value).toBe("Check the open pull requests.");
+  await act(async () => button(container, "Cancel").click());
+  expect(client.calls.some(([method]) => method === "updateAgent")).toBe(false);
+
+  const choice = container.querySelector<HTMLElement>("[data-agent-visibility]")!;
+  await act(async () => button(choice, "Only me").click());
+  await flush();
+  expect(client.calls).toContainEqual([
+    "updateAgent",
+    WORKSPACE_ID,
+    agent.id,
+    { expectedVersion: 1, visibility: "private" },
+  ]);
+});
+
 test("an Only me agent has no Who can edit", async () => {
   const agent = makeAgent({ visibility: "private", ownerSubjectId: "user-kari" });
   const container = await render(
@@ -657,20 +1004,442 @@ test("an Only me agent has no Who can edit", async () => {
   expect(container.querySelector("[data-agent-edit-access]")).toBeNull();
 });
 
+test("Settings: focus goes back to the pencil after Cancel and after Save", async () => {
+  const agent = makeAgent({ instructions: "Check the open pull requests." });
+  const client = fakeAgentsClient([agent]);
+  const container = await render(
+    <AgentsTestHost context={appContext(client)}>
+      <AgentSettingsPage workspaceId={WORKSPACE_ID} agentId={agent.id} />
+    </AgentsTestHost>,
+  );
+  await act(async () => button(container, "Edit instructions").click());
+  await act(async () => button(container, "Cancel").click());
+  expect(document.activeElement).toBe(button(container, "Edit instructions"));
+
+  const identity = () => container.querySelector<HTMLElement>("[data-agent-identity]")!;
+  await act(async () => button(identity(), "Edit name and description").click());
+  await act(async () =>
+    setValue(identity().querySelector<HTMLInputElement>("input")!, "Release desk"),
+  );
+  await act(async () => button(identity(), "Save").click());
+  await flush();
+  expect(document.activeElement).toBe(button(identity(), "Edit name and description"));
+});
+
+test("Settings: the fields can't change while their save is on its way", async () => {
+  const agent = makeAgent({ instructions: "Check the open pull requests." });
+  const client = fakeAgentsClient([agent]);
+  let finish: (() => void) | undefined;
+  const update = client.updateAgent.bind(client);
+  client.updateAgent = (...args: Parameters<typeof update>) =>
+    new Promise((resolve, reject) => {
+      finish = () => void update(...args).then(resolve, reject);
+    });
+  const container = await render(
+    <AgentsTestHost context={appContext(client)}>
+      <AgentSettingsPage workspaceId={WORKSPACE_ID} agentId={agent.id} />
+    </AgentsTestHost>,
+  );
+  await act(async () => button(container, "Edit instructions").click());
+  const area = container.querySelector<HTMLTextAreaElement>(
+    "[data-agent-instructions-editor] textarea",
+  )!;
+  await act(async () => setValue(area, "Something else"));
+  await act(async () => button(container, "Save").click());
+  expect(area.readOnly).toBe(true);
+  await act(async () => finish?.());
+  await flush();
+  expect(container.textContent).toContain("Something else");
+
+  const identity = () => container.querySelector<HTMLElement>("[data-agent-identity]")!;
+  await act(async () => button(identity(), "Edit name and description").click());
+  await act(async () =>
+    setValue(identity().querySelector<HTMLInputElement>("input")!, "Release desk"),
+  );
+  await act(async () => button(identity(), "Save").click());
+  for (const input of identity().querySelectorAll<HTMLInputElement>("input"))
+    expect(input.readOnly).toBe(true);
+  await act(async () => finish?.());
+  await flush();
+});
+
+test("Settings: Instructions say what the form says, and too-long text is refused before saving", async () => {
+  const long = "x".repeat(AGENT_INSTRUCTIONS_MAX_LENGTH + 5);
+  const agent = makeAgent({ instructions: long });
+  const client = fakeAgentsClient([agent]);
+  const container = await render(
+    <AgentsTestHost context={appContext(client)}>
+      <AgentSettingsPage workspaceId={WORKSPACE_ID} agentId={agent.id} />
+    </AgentsTestHost>,
+  );
+  await act(async () => button(container, "Edit instructions").click());
+  const hint = () => container.querySelector<HTMLElement>("[data-agent-instructions-hint]");
+  const area = () =>
+    container.querySelector<HTMLTextAreaElement>("[data-agent-instructions-editor] textarea")!;
+  // Saved over the limit: it says so, with the count, and nothing is cut off.
+  expect(hint()?.dataset.agentInstructionsHint).toBe("over-limit");
+  expect(area().hasAttribute("maxlength")).toBe(false);
+  expect(container.textContent).toContain(
+    `${(AGENT_INSTRUCTIONS_MAX_LENGTH + 5).toLocaleString("en-US")} / `,
+  );
+  await act(async () => setValue(area(), `${long}y`));
+  await act(async () => button(container, "Save").click());
+  await flush();
+  expect(hint()?.dataset.agentInstructionsHint).toBe("error");
+  expect(hint()?.textContent).toContain("Shorten it to");
+  expect(client.calls.some(([method]) => method === "updateAgent")).toBe(false);
+});
+
+test("Settings: the icon saves when its picker closes, and only if it changed", async () => {
+  const agent = makeAgent();
+  const client = fakeAgentsClient([agent]);
+  const container = await render(
+    <AgentsTestHost context={appContext(client)}>
+      <AgentSettingsPage workspaceId={WORKSPACE_ID} agentId={agent.id} />
+    </AgentsTestHost>,
+  );
+  const escape = () =>
+    act(async () => {
+      document.activeElement?.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Escape", bubbles: true }),
+      );
+    });
+  const updates = () => client.calls.filter(([method]) => method === "updateAgent");
+  // Opened and closed unchanged: nothing is saved.
+  await act(async () => button(container, "Change icon").click());
+  await flush();
+  await escape();
+  await flush();
+  expect(document.querySelector("[role='dialog'][aria-label='Icon']")).toBeNull();
+  expect(updates()).toHaveLength(0);
+  // Another colour: one save when it closes.
+  await act(async () => button(container, "Change icon").click());
+  await flush();
+  const picker = document.querySelector<HTMLElement>("[role='dialog'][aria-label='Icon']")!;
+  const colour = [
+    ...picker.querySelectorAll<HTMLElement>(
+      "[role='radiogroup'][aria-label='Colour'] [role='radio']",
+    ),
+  ].find((radio) => radio.getAttribute("aria-checked") !== "true")!;
+  await act(async () => colour.click());
+  await escape();
+  await flush();
+  expect(updates()).toHaveLength(1);
+  expect(updates()[0]![3]).toMatchObject({ expectedVersion: 1 });
+  expect((updates()[0]![3] as { avatar?: unknown }).avatar).toBeTruthy();
+});
+
+test("Settings: a name Save waits for an icon save, then saves against its version", async () => {
+  const agent = makeAgent();
+  const client = fakeAgentsClient([agent]);
+  let finish: (() => void) | undefined;
+  const update = client.updateAgent.bind(client);
+  client.updateAgent = (...args: Parameters<typeof update>) =>
+    new Promise((resolve, reject) => {
+      finish = () => void update(...args).then(resolve, reject);
+    });
+  const container = await render(
+    <AgentsTestHost context={appContext(client)}>
+      <AgentSettingsPage workspaceId={WORKSPACE_ID} agentId={agent.id} />
+    </AgentsTestHost>,
+  );
+  const identity = () => container.querySelector<HTMLElement>("[data-agent-identity]")!;
+  await act(async () => button(identity(), "Edit name and description").click());
+  await act(async () =>
+    setValue(identity().querySelector<HTMLInputElement>("input")!, "Release desk"),
+  );
+  // The icon changes while the name editor is open; its save is on its way.
+  await act(async () => button(container, "Change icon").click());
+  await flush();
+  const picker = document.querySelector<HTMLElement>("[role='dialog'][aria-label='Icon']")!;
+  const colour = [
+    ...picker.querySelectorAll<HTMLElement>(
+      "[role='radiogroup'][aria-label='Colour'] [role='radio']",
+    ),
+  ].find((radio) => radio.getAttribute("aria-checked") !== "true")!;
+  await act(async () => colour.click());
+  await act(async () => {
+    document.activeElement?.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "Escape", bubbles: true }),
+    );
+  });
+  await flush();
+  const updates = () => client.calls.filter(([method]) => method === "updateAgent");
+  expect(button(identity(), "Save").disabled).toBe(true);
+  await act(async () => finish?.());
+  await flush();
+  expect(updates()).toHaveLength(1);
+  expect(button(identity(), "Save").disabled).toBe(false);
+  await act(async () => button(identity(), "Save").click());
+  await act(async () => finish?.());
+  await flush();
+  expect(updates()).toHaveLength(2);
+  expect(updates()[1]![3]).toMatchObject({ expectedVersion: 2, name: "Release desk" });
+});
+
+test("Settings: saves from different parts run one after another, each against the newest version", async () => {
+  const agent = makeAgent({ instructions: "Check the open pull requests." });
+  const client = fakeAgentsClient([agent]);
+  let finish: (() => void) | undefined;
+  const update = client.updateAgent.bind(client);
+  client.updateAgent = (...args: Parameters<typeof update>) =>
+    new Promise((resolve, reject) => {
+      finish = () => void update(...args).then(resolve, reject);
+    });
+  const container = await render(
+    <AgentsTestHost context={appContext(client)}>
+      <AgentSettingsPage workspaceId={WORKSPACE_ID} agentId={agent.id} />
+    </AgentsTestHost>,
+  );
+  const editor = () => container.querySelector<HTMLElement>("[data-agent-instructions-editor]")!;
+  await act(async () => button(container, "Edit instructions").click());
+  await act(async () => setValue(editor().querySelector("textarea")!, "Something else"));
+  await act(async () => button(container, "Change icon").click());
+  await flush();
+  const picker = document.querySelector<HTMLElement>("[role='dialog'][aria-label='Icon']")!;
+  const colour = [
+    ...picker.querySelectorAll<HTMLElement>(
+      "[role='radiogroup'][aria-label='Colour'] [role='radio']",
+    ),
+  ].find((radio) => radio.getAttribute("aria-checked") !== "true")!;
+  await act(async () => colour.click());
+  await act(async () => {
+    document.activeElement?.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "Escape", bubbles: true }),
+    );
+  });
+  await flush();
+  const updates = () => client.calls.filter(([method]) => method === "updateAgent");
+  // Saved while the icon is still on its way: it waits for it, not fails.
+  await act(async () => button(editor(), "Save").click());
+  await flush();
+  await act(async () => finish?.());
+  await flush();
+  expect(updates()).toHaveLength(1);
+  await act(async () => finish?.());
+  await flush();
+  expect(updates()).toHaveLength(2);
+  expect(updates()[1]![3]).toMatchObject({ expectedVersion: 2, instructions: "Something else" });
+  expect(container.textContent).toContain("Something else");
+});
+
+test("Settings: Memory switched while Instructions save waits its turn, at the newer version", async () => {
+  const agent = makeAgent({ instructions: "Check the open pull requests." });
+  const client = fakeAgentsClient([agent]);
+  const pending: (() => void)[] = [];
+  const update = client.updateAgent.bind(client);
+  client.updateAgent = (...args: Parameters<typeof update>) =>
+    new Promise((resolve, reject) => {
+      pending.push(() => void update(...args).then(resolve, reject));
+    });
+  const container = await render(
+    <AgentsTestHost context={appContext(client)}>
+      <AgentSettingsPage workspaceId={WORKSPACE_ID} agentId={agent.id} />
+    </AgentsTestHost>,
+  );
+  await act(async () => button(container, "Edit instructions").click());
+  await act(async () =>
+    setValue(
+      container.querySelector<HTMLTextAreaElement>("[data-agent-instructions-editor] textarea")!,
+      "Something else",
+    ),
+  );
+  await act(async () => button(container, "Save").click());
+  await act(async () =>
+    container
+      .querySelector<HTMLButtonElement>("[role='switch'][aria-label='Learn from chats']")!
+      .click(),
+  );
+  await flush();
+  // Only the first is sent; the second waits for its version.
+  expect(pending).toHaveLength(1);
+  await act(async () => pending.shift()!());
+  await flush();
+  expect(pending).toHaveLength(1);
+  await act(async () => pending.shift()!());
+  await flush();
+  const updates = client.calls.filter(([method]) => method === "updateAgent");
+  expect(updates.map((call) => call[3])).toEqual([
+    { expectedVersion: 1, instructions: "Something else" },
+    { expectedVersion: 2, memoryEnabled: true },
+  ]);
+});
+
+test("one save queue per agent, shared across its pages: a save on the next page waits its turn", async () => {
+  const first = makeAgent({ id: "agent-a", version: 1 });
+  const other = makeAgent({ id: "agent-b", version: 7 });
+  const client = fakeAgentsClient([first, other]);
+  const pending: (() => void)[] = [];
+  const update = client.updateAgent.bind(client);
+  client.updateAgent = (...args: Parameters<typeof update>) =>
+    new Promise((resolve, reject) => {
+      pending.push(() => void update(...args).then(resolve, reject));
+    });
+  let save: ((change: { memoryEnabled: boolean }) => Promise<unknown>) | null = null;
+  function Probe({ agent }: { agent: typeof first }) {
+    save = useAgentSave(agent, WORKSPACE_ID);
+    return null;
+  }
+  const page = (agent: typeof first) => (
+    <AgentsTestHost context={appContext(client)}>
+      <Probe key={agent.id + agent.version} agent={agent} />
+    </AgentsTestHost>
+  );
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  mounted = { unmount: () => root.unmount(), container };
+  // Settings saves, then the agent page opens on the version it read: 1.
+  await act(async () => root.render(page(first)));
+  const firstSave = save!({ memoryEnabled: true });
+  await act(async () => root.render(page({ ...first })));
+  const secondSave = save!({ memoryEnabled: false });
+  await flush();
+  expect(pending).toHaveLength(1);
+  await act(async () => pending.shift()!());
+  await act(async () => void (await firstSave));
+  await flush();
+  await act(async () => pending.shift()!());
+  await act(async () => void (await secondSave));
+  // Another agent has its own queue and version.
+  await act(async () => root.render(page(other)));
+  const otherSave = save!({ memoryEnabled: true });
+  await flush();
+  await act(async () => pending.shift()!());
+  await act(async () => void (await otherSave));
+  const updates = client.calls.filter(([method]) => method === "updateAgent");
+  expect(
+    updates.map((call) => [call[2], (call[3] as { expectedVersion: number }).expectedVersion]),
+  ).toEqual([
+    ["agent-a", 1],
+    ["agent-a", 2],
+    ["agent-b", 7],
+  ]);
+});
+
+test("Settings: Slack refusing the name says so at the name and keeps the text", async () => {
+  const agent = makeAgent({ slack: [slackAvailability()] });
+  const client = fakeAgentsClient([agent]);
+  client.updateAgent = async () => {
+    throw Object.assign(new Error("taken"), {
+      details: { code: "agent_slack_name_taken" },
+    });
+  };
+  const container = await render(
+    <AgentsTestHost context={appContext(client)}>
+      <AgentSettingsPage workspaceId={WORKSPACE_ID} agentId={agent.id} />
+    </AgentsTestHost>,
+  );
+  const identity = () => container.querySelector<HTMLElement>("[data-agent-identity]")!;
+  await act(async () => button(identity(), "Edit name and description").click());
+  const name = () => identity().querySelector<HTMLInputElement>("input")!;
+  await act(async () => setValue(name(), "Data team"));
+  await act(async () => button(identity(), "Save").click());
+  await flush();
+  expect(name().value).toBe("Data team");
+  expect(name().getAttribute("aria-invalid")).toBe("true");
+});
+
+test("Settings: Only me asks first while the agent is in Slack", async () => {
+  const agent = makeAgent({ slack: [slackAvailability()] });
+  const client = fakeAgentsClient([agent]);
+  const container = await render(
+    <AgentsTestHost context={appContext(client)}>
+      <AgentSettingsPage workspaceId={WORKSPACE_ID} agentId={agent.id} />
+    </AgentsTestHost>,
+  );
+  const choice = container.querySelector<HTMLElement>("[data-agent-visibility]")!;
+  await act(async () => button(choice, "Only me").click());
+  await flush();
+  expect(client.calls.some(([method]) => method === "updateAgent")).toBe(false);
+  expect(document.body.textContent).toContain("stops answering in Slack");
+  await act(async () => button(document.body, "Make it Only me").click());
+  await flush();
+  expect(client.calls).toContainEqual([
+    "updateAgent",
+    WORKSPACE_ID,
+    agent.id,
+    { expectedVersion: 1, visibility: "private" },
+  ]);
+});
+
+test("Settings: someone who can edit but not manage sees Who can use it locked", async () => {
+  const agent = makeAgent({
+    viewer: { canEdit: true, canManage: false, canManageSlack: false, canOpenInSlack: false },
+  });
+  const container = await render(
+    <AgentsTestHost context={appContext(fakeAgentsClient([agent]))}>
+      <AgentSettingsPage workspaceId={WORKSPACE_ID} agentId={agent.id} />
+    </AgentsTestHost>,
+  );
+  const radios = [
+    ...container.querySelectorAll<HTMLElement>("[data-agent-visibility] [role='radio']"),
+  ];
+  const others = radios.filter((radio) => radio.getAttribute("aria-checked") !== "true");
+  expect(others.length).toBeGreaterThan(0);
+  for (const radio of others)
+    expect(radio.hasAttribute("disabled") || radio.getAttribute("aria-disabled") === "true").toBe(
+      true,
+    );
+  // The pencils still show: they can edit what it does.
+  expect(button(container, "Edit instructions")).toBeTruthy();
+});
+
 // --- Form ----------------------------------------------------------------------
 
 test("Make this an agent starts from the chat's name and links the new agent to it", async () => {
   const sessionId = "dddddddd-dddd-4ddd-8ddd-000000000009";
   const client = fakeAgentsClient([], {
-    session: { title: "Release check", description: "Weekly release review" },
+    session: {
+      title: "Release check",
+      description: "Weekly release review",
+      resources: [
+        {
+          kind: "repository",
+          uri: "https://github.com/acme/api.git",
+          ref: "main",
+          provider: "github",
+          githubRepositoryId: 1,
+          githubInstallationId: 9,
+        },
+        // No longer shared with Opengeni on GitHub: left out, and said so.
+        {
+          kind: "repository",
+          uri: "https://github.com/acme/gone.git",
+          ref: "main",
+          provider: "github",
+          githubRepositoryId: 2,
+          githubInstallationId: 9,
+        },
+        // Not GitHub through Opengeni's App: not the agent's.
+        { kind: "repository", uri: "https://gitlab.com/acme/x.git", ref: "main" },
+      ],
+    },
   });
   let path = "";
   const container = await render(
-    <AgentsTestHost context={appContext(client)} onLocation={(location) => (path = location.href)}>
+    <AgentsTestHost
+      context={appContext(client, {
+        githubCatalogReady: true,
+        githubRepos: [
+          {
+            id: 1,
+            installationId: 9,
+            fullName: "acme/api",
+            cloneUrl: "https://github.com/acme/api.git",
+            defaultBranch: "main",
+          },
+        ],
+      })}
+      onLocation={(location) => (path = location.href)}
+    >
       <NewAgentPage workspaceId={WORKSPACE_ID} sourceSessionId={sessionId} />
     </AgentsTestHost>,
   );
+  await flush();
   expect(container.querySelector("h1")?.textContent).toBe("Make this an agent");
+  expect(container.textContent).toContain("1 of the chat's repositories left out");
+  expect(container.querySelector("[data-agent-repository-chip='acme/gone']")).toBeNull();
   const name = container.querySelector<HTMLInputElement>("input[placeholder='Release manager']")!;
   expect(name.value).toBe("Release check");
   const instructions = container.querySelectorAll<HTMLTextAreaElement>("textarea")[0]!;
@@ -690,8 +1459,137 @@ test("Make this an agent starts from the chat's name and links the new agent to 
     // Opengeni's own form makes it editable by the whole workspace.
     editAccess: "everyone",
     memoryEnabled: true,
+    // The chat's GitHub repositories become the agent's.
+    repositories: [{ githubRepositoryId: 1, githubInstallationId: 9, fullName: "acme/api" }],
   });
+  expect(container.querySelector("[data-agent-repository-chip='acme/api']")).not.toBeNull();
   expect(path).toMatch(new RegExp(`/workspaces/${WORKSPACE_ID}/agents/[0-9a-f-]{36}$`));
+});
+
+test("Make this an agent keeps a repository the chat opened through Your GitHub, with the App's installation", async () => {
+  const sessionId = "dddddddd-dddd-4ddd-8ddd-000000000011";
+  const client = fakeAgentsClient([], {
+    session: {
+      title: "Release check",
+      resources: [
+        {
+          kind: "repository",
+          uri: "https://github.com/acme/api.git",
+          ref: "main",
+          provider: "github",
+          connectionType: "github_personal",
+          repositoryId: "1",
+        },
+      ],
+    },
+  });
+  const container = await render(
+    <AgentsTestHost
+      context={appContext(client, {
+        githubCatalogReady: true,
+        githubRepos: [
+          {
+            id: 1,
+            installationId: 9,
+            fullName: "acme/api",
+            cloneUrl: "https://github.com/acme/api.git",
+            defaultBranch: "main",
+          },
+        ],
+      })}
+    >
+      <NewAgentPage workspaceId={WORKSPACE_ID} sourceSessionId={sessionId} />
+    </AgentsTestHost>,
+  );
+  await flush();
+  expect(container.querySelector("[data-agent-repository-chip='acme/api']")).not.toBeNull();
+  expect(container.textContent).not.toContain("left out");
+  await act(async () => button(container, "Create agent").click());
+  await flush();
+  const created = client.calls.find((call) => call[0] === "createAgent")?.[2] as Record<
+    string,
+    unknown
+  >;
+  expect(created).toMatchObject({
+    repositories: [{ githubRepositoryId: 1, githubInstallationId: 9, fullName: "acme/api" }],
+  });
+});
+
+test("Make this an agent: a Your GitHub repository is left out, and counted, while the catalog can't load", async () => {
+  const sessionId = "dddddddd-dddd-4ddd-8ddd-000000000012";
+  const client = fakeAgentsClient([], {
+    session: {
+      title: "Release check",
+      resources: [
+        {
+          kind: "repository",
+          uri: "https://github.com/acme/api.git",
+          ref: "main",
+          provider: "github",
+          connectionType: "github_personal",
+          repositoryId: "1",
+        },
+      ],
+    },
+  });
+  const container = await render(
+    <AgentsTestHost context={appContext(client, { githubCatalogReady: false, githubRepos: [] })}>
+      <NewAgentPage workspaceId={WORKSPACE_ID} sourceSessionId={sessionId} />
+    </AgentsTestHost>,
+  );
+  await flush();
+  expect(container.querySelector("[data-agent-repository-chip='acme/api']")).toBeNull();
+  expect(container.textContent).toContain("1 of the chat's repositories left out");
+});
+
+test("a new agent with no repositories doesn't send them, so an older server still creates it", async () => {
+  const client = fakeAgentsClient([]);
+  const container = await render(
+    <AgentsTestHost context={appContext(client)}>
+      <NewAgentPage workspaceId={WORKSPACE_ID} />
+    </AgentsTestHost>,
+  );
+  const name = container.querySelector<HTMLInputElement>("input[placeholder='Release manager']")!;
+  await act(async () => setValue(name, "Standup"));
+  await act(async () => button(container, "Create agent").click());
+  await flush();
+  const created = client.calls.find((call) => call[0] === "createAgent")?.[2] as Record<
+    string,
+    unknown
+  >;
+  expect(created).toBeDefined();
+  expect("repositories" in created).toBe(false);
+});
+
+test("Make this an agent never sends more than 10 repositories, even before GitHub's list loads", async () => {
+  const client = fakeAgentsClient([], {
+    session: {
+      title: "Monorepo sweep",
+      resources: Array.from({ length: 12 }, (_, index) => ({
+        kind: "repository",
+        uri: `https://github.com/acme/r${index + 1}.git`,
+        ref: "main",
+        provider: "github",
+        githubRepositoryId: index + 1,
+        githubInstallationId: 9,
+      })),
+    },
+  });
+  const container = await render(
+    <AgentsTestHost context={appContext(client, { githubCatalogReady: false, githubRepos: [] })}>
+      <NewAgentPage
+        workspaceId={WORKSPACE_ID}
+        sourceSessionId="dddddddd-dddd-4ddd-8ddd-000000000010"
+      />
+    </AgentsTestHost>,
+  );
+  await flush();
+  await act(async () => button(container, "Create agent").click());
+  await flush();
+  const created = client.calls.find((call) => call[0] === "createAgent")?.[2] as {
+    repositories: unknown[];
+  };
+  expect(created.repositories).toHaveLength(10);
 });
 
 test("a new agent remembers by default, with a switch to turn Memory off", async () => {
@@ -702,7 +1600,7 @@ test("a new agent remembers by default, with a switch to turn Memory off", async
     </AgentsTestHost>,
   );
   const memory = container.querySelector<HTMLElement>(
-    "[role='switch'][aria-label='Remember across chats']",
+    "[role='switch'][aria-label='Learn from chats']",
   );
   expect(memory?.getAttribute("aria-checked")).toBe("true");
   expect(container.querySelector("[role='checkbox']")).toBeNull();
@@ -1673,483 +2571,390 @@ test("a mention trigger says the GitHub App's handle before and after it is turn
   );
 });
 
-test("the agent page's Repositories: a cog sets one repository up differently, and Reset to default undoes it", async () => {
-  const agent = makeAgent({ name: "Reviewer" });
-  const listen = (eventTypes: string[], conditions: object[]) => ({
-    sourceId: GITHUB_SOURCE.id,
-    sourceKind: "github",
-    eventTypes,
-    conditions,
-    includeOwnEvents: false,
-    arguments: null,
-  });
-  const mention = {
-    id: "eeeeeeee-eeee-4eee-8eee-000000000011",
-    name: "Reviewer: Review when mentioned on a PR",
-    status: "active",
-    ownerSubjectId: "user-me",
-    schedule: { type: "manual" },
-    events: {
-      triggers: [
-        listen(
-          ["issue_comment.created"],
-          [
-            { field: "data.issue.pull_request", op: "equals", value: true },
-            { field: "data.comment.mentions_app", op: "equals", value: true },
-          ],
-        ),
-      ],
-      maxRunsPerHour: 20,
-      once: false,
-    },
-    agentConfig: { agentId: agent.id },
-  };
-  const opens = {
-    ...mention,
-    id: "eeeeeeee-eeee-4eee-8eee-000000000012",
-    name: "Reviewer: When a pull request opens",
-    events: { ...mention.events, triggers: [listen(["pull_request.opened"], [])] },
-  };
-  const client = fakeAgentsClient([agent], {
-    eventSources: [GITHUB_SOURCE],
-    tasks: [mention, opens],
-  });
-  let path = "";
-  let state: unknown = null;
-  const container = await render(
-    <AgentsTestHost
-      context={appContext(client, {
-        clientConfig: { eventTriggers: { enabled: true } },
-        githubStatus: { status: "bound", mentionHandle: "@opengeni-ai" },
-        githubCatalogReady: true,
-        githubRepos: [
-          { id: 1, fullName: "acme/api" },
-          { id: 2, fullName: "acme/web" },
-        ],
-      })}
-      onLocation={(location) => {
-        path = location.href;
-        state = location.state;
-      }}
-    >
-      <AgentPage workspaceId={WORKSPACE_ID} agentId={agent.id} />
-    </AgentsTestHost>,
-  );
-  await flush();
-  const section = container.querySelector<HTMLElement>("[data-agent-repositories]")!;
-  const row = (name: string) =>
-    section.querySelector<HTMLElement>(`[data-agent-repository='${name}']`)!;
-  const note = (name: string) =>
-    row(name).querySelector("[data-agent-repository-note]")?.textContent ?? "";
-  expect(
-    [...section.querySelectorAll<HTMLElement>("[data-agent-repository]")].map(
-      (each) => each.dataset.agentRepository,
-    ),
-  ).toEqual(["*", "acme/api", "acme/web"]);
-  // All repositories says what is on; a repository that follows it says nothing.
-  expect(note("*")).toBe("Mentions, pull requests");
-  expect(note("acme/web")).toBe("");
-
-  // Its cog opens the shared triggers, each on here.
-  await act(async () => button(section, "Set up acme/web").click());
-  const switches = () => [...row("acme/web").querySelectorAll<HTMLElement>("[role='switch']")];
-  expect(switches().map((each) => each.getAttribute("aria-checked"))).toEqual(["true", "true"]);
-  expect(row("acme/web").textContent).toContain(
-    "When someone mentions @opengeni-ai on a pull request",
-  );
-  expect(button(row("acme/web"), "Reset to default").disabled).toBe(true);
-
-  // Off here leaves the repository out of that trigger, and the row says so.
-  await act(async () => button(section, "When a pull request opens in acme/web").click());
-  await flush();
-  const saved = () =>
-    client.calls.filter((call) => call[0] === "updateScheduledTask").map((call) => call.slice(2));
-  expect(saved()).toEqual([
-    [
-      opens.id,
-      {
-        events: {
-          triggers: [
-            {
-              sourceId: GITHUB_SOURCE.id,
-              eventTypes: ["pull_request.opened"],
-              conditions: [
-                { field: "data.repository.full_name", op: "not_in", value: ["acme/web"] },
-              ],
-              includeOwnEvents: false,
-            },
-          ],
-        },
-      },
-    ],
-  ]);
-  expect(note("acme/web")).toBe("Mentions only");
-  expect(note("acme/api")).toBe("");
-  expect(switches().map((each) => each.getAttribute("aria-checked"))).toEqual(["true", "false"]);
-  // The trigger's own row says where it no longer works.
-  expect(container.querySelector("[data-agent-when-it-works]")!.textContent).toContain(
-    "When a pull request opens except in acme/web",
-  );
-
-  // Reset to default puts it back.
-  await act(async () => button(row("acme/web"), "Reset to default").click());
-  await flush();
-  expect(saved()[1]![1]).toMatchObject({ events: { triggers: [{ conditions: [] }] } });
-  expect(note("acme/web")).toBe("");
-
-  // Add trigger starts a GitHub trigger narrowed to this repository.
-  await act(async () => button(row("acme/web"), "Add trigger").click());
-  await flush();
-  const dialog = document.body.querySelector<HTMLElement>("[role='dialog']")!;
-  await pickTrigger(dialog, `source:${GITHUB_SOURCE.id}`);
-  await flush();
-  expect(dialog.querySelector("[data-agent-trigger-repositories]")!.textContent).toContain(
-    "acme/web",
-  );
-  // The full form keeps the repository, so its GitHub trigger starts narrowed too.
-  await act(async () => button(dialog, "Open full form").click());
-  await flush();
-  expect(decodeURIComponent(path)).toContain("/automations/new");
-  expect(decodeURIComponent(path)).not.toContain("acme/web");
-  expect((state as { agentTriggerStart?: unknown }).agentTriggerStart).toMatchObject({
-    repositories: ["acme/web"],
-  });
-
-  // Sharing another repository happens on Connected tools.
-  await act(async () => button(section, "Change repositories").click());
-  expect(decodeURIComponent(path)).toContain("/plugins?open=integration:github");
-});
-
-test("the agent page's Repositories: a trigger narrowed since the page loaded is not changed", async () => {
-  const agent = makeAgent({ name: "Reviewer" });
-  const opens = {
-    id: "eeeeeeee-eeee-4eee-8eee-000000000031",
-    name: "Reviewer: When a pull request opens",
-    status: "active",
-    ownerSubjectId: "user-me",
-    schedule: { type: "manual" },
-    events: {
-      triggers: [
-        {
-          sourceId: GITHUB_SOURCE.id,
-          sourceKind: "github",
-          eventTypes: ["pull_request.opened"],
-          conditions: [] as object[],
-          includeOwnEvents: false,
-          arguments: null,
-        },
-      ],
-      maxRunsPerHour: 20,
-      once: false,
-    },
-    agentConfig: { agentId: agent.id },
-  };
-  const tasks: object[] = [opens];
-  const client = fakeAgentsClient([agent], { eventSources: [GITHUB_SOURCE], tasks });
-  const container = await render(
-    <AgentsTestHost
-      context={appContext(client, {
-        clientConfig: { eventTriggers: { enabled: true } },
-        githubStatus: { status: "bound", mentionHandle: "@opengeni-ai" },
-        githubCatalogReady: true,
-        githubRepos: [
-          { id: 1, fullName: "acme/api" },
-          { id: 2, fullName: "acme/web" },
-        ],
-      })}
-    >
-      <AgentPage workspaceId={WORKSPACE_ID} agentId={agent.id} />
-    </AgentsTestHost>,
-  );
-  await flush();
-  const section = container.querySelector<HTMLElement>("[data-agent-repositories]")!;
-  const row = (name: string) =>
-    section.querySelector<HTMLElement>(`[data-agent-repository='${name}']`)!;
-  await act(async () => button(section, "Set up acme/api").click());
-  expect(row("acme/api").querySelector("[role='switch']")!.getAttribute("aria-checked")).toBe(
-    "true",
-  );
-
-  // Another tab narrows the trigger to acme/api alone. Off here would now
-  // exclude the only repository it covers, so nothing is saved.
-  tasks[0] = {
-    ...opens,
-    events: {
-      ...opens.events,
-      triggers: opens.events.triggers.map((each) => ({
-        ...each,
-        conditions: [{ field: "data.repository.full_name", op: "equals", value: "acme/api" }],
-      })),
-    },
-  };
-  await act(async () => row("acme/api").querySelector<HTMLElement>("[role='switch']")!.click());
-  await flush();
-  expect(client.calls.some((call) => call[0] === "updateScheduledTask")).toBe(false);
-  // The rows show the trigger as it is now: acme/api's own, with no switch to turn off.
-  const note = (name: string) =>
-    row(name).querySelector("[data-agent-repository-note]")?.textContent ?? "";
-  expect(note("*")).toBe("Nothing on");
-  expect(note("acme/api")).toBe("Pull requests only");
-  expect(note("acme/web")).toBe("");
-  expect(row("acme/api").textContent).toContain("Only in chosen repositories");
-  expect(row("acme/api").querySelector("[role='switch']")).toBeNull();
-});
-
-test("the agent page's Repositories: Reset passes over a trigger narrowed meanwhile and still reaches the rest", async () => {
-  const agent = makeAgent({ name: "Reviewer" });
-  const apiOut = { field: "data.repository.full_name", op: "not_in", value: ["acme/api"] };
-  const trigger = (id: string, name: string, eventType: string) => ({
+test("the agent page's Repositories: chosen once on the agent, each change saved at once", async () => {
+  const agent = makeAgent({ name: "Scanner" });
+  const client = fakeAgentsClient([agent], { eventSources: [GITHUB_SOURCE] });
+  const repo = (id: number, fullName: string) => ({
     id,
-    name,
-    status: "active",
-    ownerSubjectId: "user-me",
-    schedule: { type: "manual" },
-    events: {
-      triggers: [
-        {
-          sourceId: GITHUB_SOURCE.id,
-          sourceKind: "github",
-          eventTypes: [eventType],
-          conditions: [apiOut] as object[],
-          includeOwnEvents: false,
-          arguments: null,
-        },
-      ],
-      maxRunsPerHour: 20,
-      once: false,
-    },
-    agentConfig: { agentId: agent.id },
+    installationId: 9,
+    fullName,
+    cloneUrl: `https://github.com/${fullName}.git`,
+    defaultBranch: "main",
   });
-  const opens = trigger(
-    "eeeeeeee-eeee-4eee-8eee-000000000041",
-    "Reviewer: When a pull request opens",
-    "pull_request.opened",
-  );
-  const labelled = trigger(
-    "eeeeeeee-eeee-4eee-8eee-000000000042",
-    "Reviewer: When a pull request is labelled",
-    "pull_request.labeled",
-  );
-  const tasks: object[] = [opens, labelled];
-  const client = fakeAgentsClient([agent], { eventSources: [GITHUB_SOURCE], tasks });
   const container = await render(
     <AgentsTestHost
       context={appContext(client, {
-        clientConfig: { eventTriggers: { enabled: true } },
-        githubStatus: { status: "bound", mentionHandle: "@opengeni-ai" },
+        githubStatus: { status: "bound" },
         githubCatalogReady: true,
-        githubRepos: [
-          { id: 1, fullName: "acme/api" },
-          { id: 2, fullName: "acme/web" },
-        ],
+        githubRepos: [repo(1, "acme/api"), repo(2, "acme/web"), repo(3, "acme/docs")],
       })}
     >
       <AgentPage workspaceId={WORKSPACE_ID} agentId={agent.id} />
     </AgentsTestHost>,
   );
   await flush();
-  const section = container.querySelector<HTMLElement>("[data-agent-repositories]")!;
-  const row = (name: string) =>
-    section.querySelector<HTMLElement>(`[data-agent-repository='${name}']`)!;
-  await act(async () => button(section, "Set up acme/api").click());
-
-  // Another tab narrows the first trigger to acme/web. Reset still puts
-  // acme/api back into the second one.
-  tasks[0] = {
-    ...opens,
-    events: {
-      ...opens.events,
-      triggers: opens.events.triggers.map((each) => ({
-        ...each,
-        conditions: [{ field: "data.repository.full_name", op: "equals", value: "acme/web" }],
-      })),
-    },
+  const section = () => container.querySelector<HTMLElement>("[data-agent-repositories]")!;
+  expect(section().textContent).toContain("Choose what it works on.");
+  const add = async (fullName: string) => {
+    await act(async () =>
+      section().querySelector<HTMLElement>("[aria-label='Add a repository']")!.click(),
+    );
+    await flush();
+    const option = [...document.querySelectorAll<HTMLElement>("[role='option']")].find((entry) =>
+      entry.textContent?.includes(fullName),
+    )!;
+    await act(async () => option.click());
+    await flush();
   };
-  await act(async () => button(row("acme/api"), "Reset to default").click());
+  await add("acme/web");
+  await add("acme/api");
+  const updates = client.calls
+    .filter((call) => call[0] === "updateAgent")
+    .map((call) => call[3] as { expectedVersion: number; repositories: unknown[] });
+  expect(updates.map((update) => update.expectedVersion)).toEqual([1, 2]);
+  expect(updates[1]!.repositories).toEqual([
+    { githubRepositoryId: 2, githubInstallationId: 9, fullName: "acme/web" },
+    { githubRepositoryId: 1, githubInstallationId: 9, fullName: "acme/api" },
+  ]);
+  expect(
+    [...section().querySelectorAll("[data-agent-repository]")].map((row) =>
+      row.getAttribute("data-agent-repository"),
+    ),
+  ).toEqual(["acme/web", "acme/api"]);
+  expect(section().textContent).toContain("Every new chat and run opens these.");
+  await act(async () => button(section(), "Remove acme/web").click());
   await flush();
-  const saved = client.calls
-    .filter((call) => call[0] === "updateScheduledTask")
-    .map((call) => [call[2], call[3]]);
-  expect(saved).toEqual([
-    [
-      labelled.id,
+  const last = client.calls.filter((call) => call[0] === "updateAgent").at(-1)![3] as {
+    repositories: { fullName: string }[];
+  };
+  expect(last.repositories.map((entry) => entry.fullName)).toEqual(["acme/api"]);
+});
+
+test("a page opened before a removal returns shows it and removes from the saved list", async () => {
+  const repository = (id: number, fullName: string) => ({
+    fullName,
+    githubRepositoryId: id,
+    githubInstallationId: 9,
+    defaultBranch: "main",
+  });
+  const agent = makeAgent({
+    name: "Scanner",
+    repositories: [repository(1, "acme/api"), repository(2, "acme/web")],
+  });
+  const client = fakeAgentsClient([agent], { eventSources: [GITHUB_SOURCE] });
+  const pending: (() => void)[] = [];
+  const update = client.updateAgent.bind(client);
+  client.updateAgent = (...args: Parameters<typeof update>) =>
+    new Promise((resolve, reject) => {
+      pending.push(() => void update(...args).then(resolve, reject));
+    });
+  const host = (
+    <AgentsTestHost
+      context={appContext(client, {
+        githubStatus: { status: "bound" },
+        githubCatalogReady: true,
+        githubRepos: [1, 2].map((id) => ({
+          id,
+          installationId: 9,
+          fullName: id === 1 ? "acme/api" : "acme/web",
+          cloneUrl: "",
+          defaultBranch: "main",
+        })),
+      })}
+    >
+      <AgentPage workspaceId={WORKSPACE_ID} agentId={agent.id} />
+    </AgentsTestHost>
+  );
+  let container = await render(host);
+  const shown = () =>
+    [...container.querySelectorAll("[data-agent-repository]")].map((row) =>
+      row.getAttribute("data-agent-repository"),
+    );
+  const section = () => container.querySelector<HTMLElement>("[data-agent-repositories]")!;
+  await act(async () => button(section(), "Remove acme/api").click());
+  await flush();
+  // Away and back before it returns: the page reads the agent as it was.
+  await act(async () => mounted!.unmount());
+  mounted = null;
+  container = await render(host);
+  expect(shown()).toEqual(["acme/api", "acme/web"]);
+  await act(async () => button(section(), "Remove acme/web").click());
+  await flush();
+  await act(async () => pending.shift()!());
+  await flush();
+  // The first removal shows here too, and the second is made from it.
+  expect(shown()).toEqual(["acme/web"]);
+  await act(async () => pending.shift()!());
+  await flush();
+  const updates = client.calls
+    .filter((call) => call[0] === "updateAgent")
+    .map((call) => call[3] as { expectedVersion: number; repositories: unknown[] });
+  expect(updates.map((entry) => [entry.expectedVersion, entry.repositories.length])).toEqual([
+    [1, 1],
+    [2, 0],
+  ]);
+  expect(shown()).toEqual([]);
+});
+
+test("the agent page shows Repositories only when it has some or GitHub shares some to choose", async () => {
+  const standup = makeAgent({ name: "Standup" });
+  const page = async (
+    agent: ReturnType<typeof makeAgent>,
+    githubRepos: { id: number; fullName: string }[],
+  ) => {
+    const container = await render(
+      <AgentsTestHost
+        context={appContext(fakeAgentsClient([agent], { eventSources: [GITHUB_SOURCE] }), {
+          githubStatus: { status: "bound" },
+          githubRepos,
+        })}
+      >
+        <AgentPage workspaceId={WORKSPACE_ID} agentId={agent.id} />
+      </AgentsTestHost>,
+    );
+    await flush();
+    return container;
+  };
+  let container = await page(standup, []);
+  expect(container.querySelector("[data-agent-when-it-works]")).not.toBeNull();
+  expect(container.querySelector("[data-agent-repositories]")).toBeNull();
+  await act(async () => mounted!.unmount());
+  mounted = null;
+  // One that has repositories shows them, even to someone who can't change them.
+  const kept = makeAgent({
+    name: "Reader",
+    viewer: { canEdit: false, canManage: false, canManageSlack: false, canOpenInSlack: false },
+    repositories: [
       {
-        events: {
-          triggers: [
-            {
-              sourceId: GITHUB_SOURCE.id,
-              eventTypes: ["pull_request.labeled"],
-              conditions: [],
-              includeOwnEvents: false,
-            },
-          ],
-        },
+        fullName: "acme/api",
+        githubRepositoryId: 1,
+        githubInstallationId: 9,
+        defaultBranch: "main",
       },
     ],
-  ]);
-  expect(row("acme/api").querySelector("[data-agent-repository-note]")?.textContent ?? "").toBe("");
+  });
+  container = await page(kept, []);
+  const section = container.querySelector<HTMLElement>("[data-agent-repositories]")!;
+  expect(section.querySelector("[data-agent-repository='acme/api']")).not.toBeNull();
+  expect(section.querySelector("[aria-label='Remove acme/api']")).toBeNull();
+  expect(section.querySelector("[aria-label='Add a repository']")).toBeNull();
 });
 
-test("the agent page's Repositories: one repository's change keeps other exclusions and never re-arms a run-once trigger", async () => {
-  const agent = makeAgent({ name: "Reviewer" });
-  const listen = (eventTypes: string[], conditions: object[]) => ({
-    sourceId: GITHUB_SOURCE.id,
-    sourceKind: "github",
-    eventTypes,
-    conditions,
-    includeOwnEvents: false,
-    arguments: null,
+test("a ready-made agent that needs a repository says so while it has none", async () => {
+  const scanner = makeAgent({ name: "CVE scanner", templateKey: "cve-scanner" });
+  const client = fakeAgentsClient([scanner], {
+    eventSources: [GITHUB_SOURCE],
+    templates: [
+      {
+        ...TRIAGE_TEMPLATE,
+        key: "cve-scanner",
+        setup: { repository: "required" },
+      },
+    ],
   });
-  const infraOut = { field: "data.repository.full_name", op: "not_in", value: ["acme/infra"] };
-  // Opens leave acme/infra out; mentions don't. It ran once already.
-  const both = {
-    id: "eeeeeeee-eeee-4eee-8eee-000000000021",
-    name: "Reviewer: Review pull requests",
-    status: "active",
-    ownerSubjectId: "user-me",
-    schedule: { type: "manual" },
-    events: {
-      triggers: [
-        listen(["pull_request.opened"], [infraOut]),
-        listen(
-          ["issue_comment.created"],
-          [{ field: "data.comment.mentions_app", op: "equals", value: true }],
-        ),
-      ],
-      maxRunsPerHour: 20,
-      once: true,
-      completedAt: "2026-12-01T10:00:00.000Z",
-    },
-    agentConfig: { agentId: agent.id },
-  };
-  // Someone else's shared trigger that leaves acme/web out: this viewer can't change it.
-  const theirs = {
-    ...both,
-    id: "eeeeeeee-eeee-4eee-8eee-000000000022",
-    name: "Reviewer: Review when labelled",
-    ownerSubjectId: "user-kari",
-    events: {
-      ...both.events,
-      once: false,
-      completedAt: null,
-      triggers: [
-        listen(
-          ["pull_request.labeled"],
-          [{ field: "data.repository.full_name", op: "not_in", value: ["acme/web"] }],
-        ),
-      ],
-    },
-  };
-  const tasks: object[] = [both, theirs];
-  const client = fakeAgentsClient([agent], { eventSources: [GITHUB_SOURCE], tasks });
   const container = await render(
     <AgentsTestHost
       context={appContext(client, {
-        clientConfig: { eventTriggers: { enabled: true } },
-        githubStatus: { status: "bound", mentionHandle: "@opengeni-ai" },
+        githubStatus: { status: "bound" },
         githubCatalogReady: true,
-        githubRepos: [
-          { id: 1, fullName: "acme/api" },
-          { id: 2, fullName: "acme/infra" },
-          { id: 3, fullName: "acme/web" },
-        ],
+        githubRepos: [{ id: 1, installationId: 9, fullName: "acme/api", defaultBranch: "main" }],
+      })}
+    >
+      <AgentPage workspaceId={WORKSPACE_ID} agentId={scanner.id} />
+    </AgentsTestHost>,
+  );
+  await flush();
+  const section = container.querySelector<HTMLElement>("[data-agent-repositories]")!;
+  expect(section.textContent).toContain("Choose at least one: it needs a repository to work on.");
+});
+
+test("a saved repository GitHub no longer shares says so, even when GitHub shares none", async () => {
+  const agent = makeAgent({
+    repositories: [
+      {
+        fullName: "acme/api",
+        githubRepositoryId: 1,
+        githubInstallationId: 9,
+        defaultBranch: "main",
+      },
+    ],
+  });
+  const page = async (permissions: string[]) => {
+    if (mounted) {
+      await act(async () => mounted!.unmount());
+      mounted = null;
+    }
+    const container = await render(
+      <AgentsTestHost
+        context={appContext(fakeAgentsClient([agent], { eventSources: [GITHUB_SOURCE] }), {
+          githubStatus: { status: "bound" },
+          githubCatalogReady: true,
+          githubRepos: [],
+          accessContext: {
+            subjectId: "user-me",
+            subjectLabel: "Maja",
+            workspaceGrants: [{ workspaceId: WORKSPACE_ID, subjectId: "user-me", permissions }],
+            accountGrants: [],
+          },
+        })}
+      >
+        <AgentPage workspaceId={WORKSPACE_ID} agentId={agent.id} />
+      </AgentsTestHost>,
+    );
+    await flush();
+    return container.querySelector<HTMLElement>("[data-agent-repository='acme/api']")!;
+  };
+  expect((await page(["github:use"])).textContent).toContain(
+    "No longer shared with Opengeni on GitHub.",
+  );
+  // Someone who can't read the catalog learns nothing from it being empty.
+  expect((await page([])).textContent).not.toContain("No longer shared");
+});
+
+test("someone without GitHub access gets no Reconnect and no guess about what is shared", async () => {
+  const agent = makeAgent({
+    repositories: [
+      {
+        fullName: "acme/api",
+        githubRepositoryId: 1,
+        githubInstallationId: 9,
+        defaultBranch: "main",
+      },
+    ],
+  });
+  const container = await render(
+    <AgentsTestHost
+      context={appContext(fakeAgentsClient([agent], { eventSources: [GITHUB_SOURCE] }), {
+        githubStatus: { status: "bound" },
+        githubCatalogReady: true,
+        githubRepos: [{ id: 1, installationId: 12, fullName: "acme/api", defaultBranch: "main" }],
+        accessContext: {
+          subjectId: "user-me",
+          subjectLabel: "Maja",
+          workspaceGrants: [{ workspaceId: WORKSPACE_ID, subjectId: "user-me", permissions: [] }],
+          accountGrants: [],
+        },
       })}
     >
       <AgentPage workspaceId={WORKSPACE_ID} agentId={agent.id} />
     </AgentsTestHost>,
   );
   await flush();
-  const section = container.querySelector<HTMLElement>("[data-agent-repositories]")!;
-  const row = (name: string) =>
-    section.querySelector<HTMLElement>(`[data-agent-repository='${name}']`)!;
-  // acme/web is left out only of a trigger this viewer can't change: nothing to reset.
-  await act(async () => button(section, "Set up acme/web").click());
-  expect(button(row("acme/web"), "Reset to default").disabled).toBe(true);
-  await act(async () => button(section, "Set up acme/web").click());
-  const saved = () =>
-    client.calls
-      .filter((call) => call[0] === "updateScheduledTask")
-      .map((call) => (call[3] as { events: { triggers: { conditions: object[] }[] } }).events);
-
-  // Off in acme/api: added to both events; acme/infra stays out of opens only.
-  await act(async () => button(section, "Set up acme/api").click());
-  await act(async () => row("acme/api").querySelector<HTMLElement>("[role='switch']")!.click());
-  await flush();
-  expect(saved()[0]!.triggers.map((each) => each.conditions)).toEqual([
-    [{ field: "data.repository.full_name", op: "not_in", value: ["acme/infra", "acme/api"] }],
-    [
-      { field: "data.comment.mentions_app", op: "equals", value: true },
-      { field: "data.repository.full_name", op: "not_in", value: ["acme/api"] },
-    ],
-  ]);
-  // Only the triggers are sent, so the finished run-once trigger is not armed again.
-  expect(Object.keys(saved()[0]!)).toEqual(["triggers"]);
-
-  // acme/infra is left out of one event only: Reset is still there and puts it back.
-  await act(async () => button(section, "Set up acme/infra").click());
-  const reset = button(row("acme/infra"), "Reset to default");
-  expect(reset.disabled).toBe(false);
-  await act(async () => reset.click());
-  await flush();
-  expect(saved()[1]!.triggers.map((each) => each.conditions)).toEqual([
-    [{ field: "data.repository.full_name", op: "not_in", value: ["acme/api"] }],
-    [
-      { field: "data.comment.mentions_app", op: "equals", value: true },
-      { field: "data.repository.full_name", op: "not_in", value: ["acme/api"] },
-    ],
-  ]);
-  expect(Object.keys(saved()[1]!)).toEqual(["triggers"]);
-
-  // Meanwhile another tab left acme/web out of the same trigger. This page
-  // hasn't loaded that, yet its next change keeps it: it starts from the
-  // trigger as the server has it.
-  const server = tasks[0] as typeof both;
-  tasks[0] = {
-    ...server,
-    events: {
-      ...server.events,
-      triggers: server.events.triggers.map((each) => ({
-        ...each,
-        conditions: [
-          ...each.conditions.filter(
-            (condition) => (condition as { field: string }).field !== "data.repository.full_name",
-          ),
-          { field: "data.repository.full_name", op: "not_in", value: ["acme/api", "acme/web"] },
-        ],
-      })),
-    },
-  };
-  await act(async () => row("acme/infra").querySelector<HTMLElement>("[role='switch']")!.click());
-  await flush();
-  expect(
-    saved()[2]!.triggers.map(
-      (each) =>
-        (each.conditions as { field: string; value: unknown }[]).find(
-          (condition) => condition.field === "data.repository.full_name",
-        )?.value,
-    ),
-  ).toEqual([
-    ["acme/api", "acme/web", "acme/infra"],
-    ["acme/api", "acme/web", "acme/infra"],
-  ]);
+  const row = container.querySelector<HTMLElement>("[data-agent-repository='acme/api']")!;
+  expect(row.textContent).toBe("acme/api");
+  expect(row.querySelector("[aria-label='Reconnect acme/api']")).toBeNull();
 });
 
-test("an agent with no GitHub trigger shows no Repositories section", async () => {
-  const agent = makeAgent({ name: "Standup" });
+test("a repository GitHub shares again through a new installation can be reconnected", async () => {
+  const agent = makeAgent({
+    repositories: [
+      {
+        fullName: "acme/api",
+        githubRepositoryId: 1,
+        githubInstallationId: 9,
+        defaultBranch: "main",
+      },
+    ],
+  });
   const client = fakeAgentsClient([agent], { eventSources: [GITHUB_SOURCE] });
   const container = await render(
     <AgentsTestHost
       context={appContext(client, {
         githubStatus: { status: "bound" },
-        githubRepos: [{ fullName: "acme/api" }],
+        githubCatalogReady: true,
+        githubRepos: [{ id: 1, installationId: 12, fullName: "acme/api", defaultBranch: "main" }],
+        accessContext: {
+          subjectId: "user-me",
+          subjectLabel: "Maja",
+          workspaceGrants: [
+            { workspaceId: WORKSPACE_ID, subjectId: "user-me", permissions: ["github:use"] },
+          ],
+          accountGrants: [],
+        },
       })}
     >
       <AgentPage workspaceId={WORKSPACE_ID} agentId={agent.id} />
     </AgentsTestHost>,
   );
   await flush();
-  expect(container.querySelector("[data-agent-when-it-works]")).not.toBeNull();
-  expect(container.querySelector("[data-agent-repositories]")).toBeNull();
+  const row = container.querySelector<HTMLElement>("[data-agent-repository='acme/api']")!;
+  expect(row.textContent).toContain("GitHub shares it again through a new installation.");
+  await act(async () =>
+    row.querySelector<HTMLButtonElement>("[aria-label='Reconnect acme/api']")!.click(),
+  );
+  await flush();
+  expect(client.calls).toContainEqual([
+    "updateAgent",
+    WORKSPACE_ID,
+    agent.id,
+    {
+      expectedVersion: 1,
+      repositories: [{ githubRepositoryId: 1, githubInstallationId: 12, fullName: "acme/api" }],
+    },
+  ]);
+});
+
+test("a ready-made agent that needs a repository says why it has none to choose, and the one action", async () => {
+  const scanner = makeAgent({ name: "CVE scanner", templateKey: "cve-scanner" });
+  const client = fakeAgentsClient([scanner], {
+    eventSources: [GITHUB_SOURCE],
+    templates: [{ ...TRIAGE_TEMPLATE, key: "cve-scanner", setup: { repository: "required" } }],
+  });
+  const grants = (permissions: string[]) => ({
+    subjectId: "user-me",
+    subjectLabel: "Maja",
+    workspaceGrants: [{ workspaceId: WORKSPACE_ID, subjectId: "user-me", permissions }],
+    accountGrants: [],
+  });
+  const section = async (status: string, permissions: string[]) => {
+    if (mounted) {
+      await act(async () => mounted!.unmount());
+      mounted = null;
+    }
+    const container = await render(
+      <AgentsTestHost
+        context={appContext(client, {
+          githubStatus: { status },
+          githubCatalogReady: true,
+          githubRepos: [],
+          accessContext: grants(permissions),
+        })}
+      >
+        <AgentPage workspaceId={WORKSPACE_ID} agentId={scanner.id} />
+      </AgentsTestHost>,
+    );
+    await flush();
+    const found = container.querySelector<HTMLElement>("[data-agent-repositories]")!;
+    // Never an empty list to pick from.
+    expect(found.querySelector("[aria-label='Add a repository']")).toBeNull();
+    return found;
+  };
+  // GitHub isn't connected: Connect GitHub, for someone who can connect it.
+  let shown = await section("unbound", ["scheduled_tasks:manage", "github:use", "github:manage"]);
+  expect(shown.textContent).toContain(
+    "It needs a repository to work on. Connect GitHub to choose one.",
+  );
+  expect(shown.querySelector("[data-agent-repositories-connect]")?.textContent).toBe(
+    "Connect GitHub",
+  );
+  // Someone who uses GitHub here but can't connect it is told who can.
+  shown = await section("unbound", ["scheduled_tasks:manage", "github:use"]);
+  expect(shown.textContent).toContain(
+    "It needs a repository to work on. Ask an admin to connect GitHub.",
+  );
+  expect(shown.querySelector("[data-agent-repositories-connect]")).toBeNull();
+  // A server without the GitHub App says so, with nothing to press.
+  shown = await section("disabled", ["scheduled_tasks:manage", "github:use", "github:manage"]);
+  expect(shown.textContent).toContain("This server isn't set up for GitHub.");
+  expect(shown.querySelector("[data-agent-repositories-connect]")).toBeNull();
+  // Connected, but GitHub shares none: no Connect button.
+  shown = await section("bound", ["scheduled_tasks:manage", "github:use", "github:manage"]);
+  expect(shown.textContent).toContain("GitHub doesn't share any with Opengeni yet.");
+  expect(shown.querySelector("[data-agent-repositories-connect]")).toBeNull();
+  // Without GitHub access here the catalog is empty for them: say so instead.
+  shown = await section("unbound", ["scheduled_tasks:manage"]);
+  expect(shown.textContent).toContain("You need GitHub access in this workspace to choose one.");
+  expect(shown.querySelector("[data-agent-repositories-connect]")).toBeNull();
 });
 
 test("the agent page's triggers and suggestions; Settings' Can use, Memory entries and Skills", async () => {
@@ -2213,8 +3018,19 @@ test("the agent page's triggers and suggestions; Settings' Can use, Memory entri
     // A ready-made agent (Triage) is offered only its own suggestions, not PR triggers.
     expect.stringContaining("When a Linear issue is created"),
   ]);
-  // Set up opens the light dialog at the suggestion; the full form stays one link away.
-  await act(async () => button(container, "Set up").click());
+  // One flat list on the page: no box, no "Suggested" label or tag, the
+  // ready-made one after the agent's own, in the same rows with a switch.
+  const whenItWorks = container.querySelector<HTMLElement>("[data-agent-when-it-works]")!;
+  expect(whenItWorks.getAttribute("data-variant")).toBe("open");
+  expect(whenItWorks.textContent).not.toContain("Suggested");
+  const rows = [
+    ...whenItWorks.querySelectorAll("[data-agent-trigger], [data-agent-suggested-trigger]"),
+  ];
+  expect(rows.indexOf(suggested[0]!)).toBe(rows.length - 1);
+  expect(suggested[0]!.textContent).not.toContain("Set up");
+  // Switching it on opens the light dialog at the suggestion, because it
+  // needs a choice first. The full form stays one link away.
+  await act(async () => suggested[0]!.querySelector<HTMLButtonElement>("[role='switch']")!.click());
   await flush();
   const dialog = document.body.querySelector<HTMLElement>("[role='dialog']")!;
   expect(dialog.textContent).toContain("When a Linear issue is created");
@@ -2307,6 +3123,7 @@ async function openAgentTrigger(
     suggestion?: string;
     githubStatus?: string;
     githubRepos?: { id: number; fullName: string; [key: string]: unknown }[];
+    githubCatalogReady?: boolean;
     /** Chats in the workspace, given the agent's id. */
     sessions?: (agentId: string) => { id: string; title: string; agentId?: string | null }[];
   } = {},
@@ -2330,6 +3147,9 @@ async function openAgentTrigger(
         clientConfig: { eventTriggers: { enabled: options.eventTriggers ?? true } },
         ...(options.githubStatus ? { githubStatus: { status: options.githubStatus } } : {}),
         ...(options.githubRepos ? { githubRepos: options.githubRepos } : {}),
+        ...(options.githubCatalogReady === undefined
+          ? {}
+          : { githubCatalogReady: options.githubCatalogReady }),
       })}
       onLocation={(location) => {
         path = location.href;
@@ -2343,9 +3163,9 @@ async function openAgentTrigger(
     const row = [...container.querySelectorAll<HTMLElement>("[data-agent-suggested-trigger]")].find(
       (entry) => entry.textContent?.includes(options.suggestion!),
     )!;
-    await act(async () => button(row, "Set up").click());
+    await act(async () => row.querySelector<HTMLButtonElement>("[role='switch']")!.click());
   } else {
-    await act(async () => button(container, "Add trigger").click());
+    await act(async () => button(container, "Add automation").click());
   }
   await flush();
   const dialog = document.body.querySelector<HTMLElement>("[role='dialog']")!;
@@ -2368,7 +3188,7 @@ test("a suggested trigger is set up in place: its source is filled in and no mes
   expect(dialog.textContent).toContain("Acme GitHub");
   // The message is optional and starts at the suggestion's.
   expect(dialog.querySelector("textarea")!.value).toBe("Triage it.");
-  await act(async () => button(dialog, "Add trigger").click());
+  await act(async () => button(dialog, "Add automation").click());
   await flush();
   const request = createdTask(client)!;
   expect(request.name).toBe("Triage: When a GitHub issue opens");
@@ -2401,7 +3221,7 @@ test("a suggestion's GitHub source is added on save once GitHub is connected", a
   expect(dialog.querySelector("[data-agent-trigger-setup='create']")?.textContent).toContain(
     "GitHub",
   );
-  await act(async () => button(dialog, "Add trigger").click());
+  await act(async () => button(dialog, "Add automation").click());
   await flush();
   const added = client.calls.find((call) => call[0] === "createEventSource");
   expect(added?.[2]).toEqual({ kind: "github" });
@@ -2443,7 +3263,7 @@ test("a blank trigger on a schedule saves with the default message, Only me like
   });
   expect(dialog.textContent).toContain("Each run starts a new chat with Triage. Only you see it.");
   expect(dialog.querySelector("[role='radiogroup']")).toBeNull();
-  await act(async () => button(dialog, "Add trigger").click());
+  await act(async () => button(dialog, "Add automation").click());
   await flush();
   const request = createdTask(client)!;
   expect(request.visibility).toBe("private");
@@ -2452,7 +3272,7 @@ test("a blank trigger on a schedule saves with the default message, Only me like
   expect(request.name).toStartWith("Triage: ");
 });
 
-/** Add trigger starts at a few outcomes; every source and kind is behind Other events. */
+/** Add automation starts at a few outcomes; every source and kind is behind Other events. */
 async function showOtherEvents(dialog: HTMLElement) {
   const other = dialog.querySelector<HTMLButtonElement>("[data-agent-trigger-other]");
   if (other) await act(async () => other.click());
@@ -2465,7 +3285,7 @@ async function pickTrigger(dialog: HTMLElement, key: string) {
   return act(async () => tile.click());
 }
 
-test("Add trigger starts at outcomes; Other events lists the person's sources and every kind", async () => {
+test("Add automation starts at outcomes; Other events lists the person's sources and every kind", async () => {
   const { client, dialog } = await openAgentTrigger({ eventSources: [GITHUB_SOURCE] });
   // A few outcomes first, no raw event types.
   expect(dialog.querySelector("[data-agent-trigger-option]")).toBeNull();
@@ -2485,7 +3305,7 @@ test("Add trigger starts at outcomes; Other events lists the person's sources an
   }
   // Nothing is picked yet; saving says so.
   expect(dialog.querySelector("textarea")).toBeNull();
-  await act(async () => button(dialog, "Add trigger").click());
+  await act(async () => button(dialog, "Add automation").click());
   await flush();
   expect(createdTask(client)).toBeUndefined();
   expect(dialog.textContent).toContain("Choose what starts it.");
@@ -2493,7 +3313,7 @@ test("Add trigger starts at outcomes; Other events lists the person's sources an
   await pickTrigger(dialog, "source:source-gh");
   await flush();
   expect(dialog.querySelector("textarea")?.placeholder).toBe("Handle this event.");
-  await act(async () => button(dialog, "Add trigger").click());
+  await act(async () => button(dialog, "Add automation").click());
   await flush();
   expect(createdTask(client)).toBeUndefined();
 });
@@ -2513,7 +3333,7 @@ test("Create a webhook makes its URL right there, then its events start the agen
   ].map((input) => input.value);
   expect(shown).toEqual([expect.stringContaining("https://hooks.example.com/"), "whsec_test"]);
   expect(document.body.querySelector("[role='dialog']")).not.toBeNull();
-  expect(button(dialog, "Add trigger")).toBeTruthy();
+  expect(button(dialog, "Add automation")).toBeTruthy();
 });
 
 test("Linear's webhook is made in place and takes its secret in one field, never shown again", async () => {
@@ -2551,7 +3371,7 @@ test("Linear's webhook is made in place and takes its secret in one field, never
   expect(dialog.querySelector("[data-agent-trigger-secret-set]")?.textContent).toContain(
     "Signing secret set.",
   );
-  expect(button(dialog, "Add trigger")).toBeTruthy();
+  expect(button(dialog, "Add automation")).toBeTruthy();
   // Replace opens an empty field again, and Keep current goes back.
   await act(async () => button(dialog, "Replace").click());
   await flush();
@@ -2599,7 +3419,7 @@ test("a waiting webhook can be picked to paste its secret, then added as a trigg
   expect(dialog.querySelector("[data-agent-trigger-secret-set] [role='status']")?.textContent).toBe(
     "Signing secret set.",
   );
-  expect(button(dialog, "Add trigger")).toBeTruthy();
+  expect(button(dialog, "Add automation")).toBeTruthy();
 });
 
 test("someone who may only use a waiting webhook can't pick it to paste its secret", async () => {
@@ -2672,7 +3492,7 @@ test("a GitHub trigger covers every repository, or only the chosen ones; runs op
   expect(offered).toEqual(["acme/web", "acme/docs"]);
   await act(async () => button(dialog, "Remove acme/web").click());
   await chooseFrom(dialog, "Add a repository", "acme/docs");
-  await act(async () => button(dialog, "Add trigger").click());
+  await act(async () => button(dialog, "Add automation").click());
   await flush();
   const request = createdTask(client)!;
   // No repository is cloned for every run; the condition chooses them.
@@ -2695,10 +3515,10 @@ test("a GitHub trigger that continues one chat keeps its chosen repositories ope
     suggestion: "When a GitHub issue opens",
     githubRepos: [repo(1, "acme/api"), repo(2, "acme/web")],
   });
-  await chooseFrom(dialog, "New chat each run", "One chat for this trigger");
+  await chooseFrom(dialog, "New chat each run", "One chat for this automation");
   await chooseFrom(dialog, "All repositories", "acme/web");
   expect(dialog.textContent).toContain("Fires for these, and the chat opens them.");
-  await act(async () => button(dialog, "Add trigger").click());
+  await act(async () => button(dialog, "Add automation").click());
   await flush();
   const request = createdTask(client)!;
   expect(request.runMode).toBe("reusable_session");
@@ -2728,13 +3548,13 @@ test("a continued chat opens at most 5 repositories; more chosen wait for some t
   });
   await chooseFrom(dialog, "All repositories", "acme/r1");
   for (const id of [2, 3, 4, 5, 6]) await chooseFrom(dialog, "Add a repository", `acme/r${id}`);
-  await chooseFrom(dialog, "New chat each run", "One chat for this trigger");
+  await chooseFrom(dialog, "New chat each run", "One chat for this automation");
   expect(dialog.textContent).toContain("A chat opens at most 5. Remove 1.");
-  await act(async () => button(dialog, "Add trigger").click());
+  await act(async () => button(dialog, "Add automation").click());
   await flush();
   expect(createdTask(client)).toBeUndefined();
   await act(async () => button(dialog, "Remove acme/r6").click());
-  await act(async () => button(dialog, "Add trigger").click());
+  await act(async () => button(dialog, "Add automation").click());
   await flush();
   expect(createdTask(client)!.agentConfig.resources).toHaveLength(5);
 });
@@ -2752,7 +3572,7 @@ test("a trigger's runs start a new chat by default, or continue one of this agen
   expect(dialog.textContent).toContain("Each run starts a new chat with Triage");
   await chooseFrom(dialog, "New chat each run", "An existing chat");
   // Only chats with this agent are offered, and one must be picked.
-  await act(async () => button(dialog, "Add trigger").click());
+  await act(async () => button(dialog, "Add automation").click());
   await flush();
   expect(createdTask(client)).toBeUndefined();
   expect(dialog.textContent).toContain("Choose a chat.");
@@ -2760,7 +3580,7 @@ test("a trigger's runs start a new chat by default, or continue one of this agen
     expect.stringContaining("Weekly triage"),
   ]);
   expect(dialog.textContent).toContain("Each run continues a chat with Triage");
-  await act(async () => button(dialog, "Add trigger").click());
+  await act(async () => button(dialog, "Add automation").click());
   await flush();
   const request = createdTask(client)!;
   expect(request.runMode).toBe("existing_session");
@@ -2777,7 +3597,7 @@ test("a shared trigger the person may not add says so in the dialog", async () =
     suggestion: "When a GitHub issue opens",
     createTaskError: forbidden,
   });
-  await act(async () => button(dialog, "Add trigger").click());
+  await act(async () => button(dialog, "Add automation").click());
   await flush();
   expect(dialog.textContent).toContain(AGENT_TRIGGER_SHARED_DENIED);
   expect(document.body.querySelector("[role='dialog']")).not.toBeNull();
@@ -2792,7 +3612,7 @@ test("a suggestion's source that can't be added says why, not the shared-automat
     githubStatus: "bound",
     createSourceError: forbidden,
   });
-  await act(async () => button(dialog, "Add trigger").click());
+  await act(async () => button(dialog, "Add automation").click());
   await flush();
   expect(client.calls.some((call) => call[0] === "createEventSource")).toBe(true);
   expect(createdTask(client)).toBeUndefined();
@@ -3369,7 +4189,7 @@ async function chooseOutcome(dialog: HTMLElement, title: string) {
   await flush();
 }
 
-test("a schedule trigger keeps the repository its runs open, and its row reads it back", async () => {
+test("a schedule trigger asks for no repository: its runs open the agent's", async () => {
   const repo = (id: number, fullName: string) => ({
     id,
     installationId: 9,
@@ -3378,29 +4198,52 @@ test("a schedule trigger keeps the repository its runs open, and its row reads i
     defaultBranch: "main",
   });
   const { agent, client, dialog } = await openAgentTrigger({
+    agent: {
+      repositories: [1, 2, 3].map((id) => ({
+        fullName: `acme/r${id}`,
+        githubRepositoryId: id,
+        githubInstallationId: 9,
+        defaultBranch: "main",
+      })),
+    },
     githubRepos: [repo(1, "acme/api"), repo(2, "acme/web")],
   });
   await chooseOutcome(dialog, "On a schedule");
-  expect(dialog.querySelector("[data-agent-trigger-schedule-repository]")).not.toBeNull();
+  expect(dialog.querySelector("[data-agent-trigger-schedule-repository]")).toBeNull();
+  // It says where the runs work: the agent's repositories.
+  // Under the names GitHub gives them now.
+  expect(dialog.textContent).toContain(", on acme/api and 2 more.");
   // An outcome shows only what it needs: no note, no chat choice.
   expect(dialog.querySelector("textarea")).toBeNull();
   expect(dialog.textContent).not.toContain("Existing chat");
-  await chooseFrom(dialog, "None", "acme/web");
-  await act(async () => button(dialog, "Add trigger").click());
+  await act(async () => button(dialog, "Add automation").click());
   await flush();
   const request = createdTask(client)!;
   expect(request.schedule.type).toBe("calendar");
-  expect(request.agentConfig.resources).toHaveLength(1);
-  expect(request.agentConfig.resources[0]).toMatchObject({
-    kind: "repository",
-    provider: "github",
-  });
-  expect(request.agentConfig.resources[0].uri).toContain("acme/web");
+  expect(request.agentConfig.resources).toEqual([]);
   await act(async () => mounted!.unmount());
   mounted = null;
 
-  // Saved, its row says the schedule and the repository in one sentence.
-  const saved = { id: "task-schedule", status: "active", ownerSubjectId: "user-me", ...request };
+  // One saved with a repository before agents had theirs keeps it, and says so.
+  const saved = {
+    id: "task-schedule",
+    status: "active",
+    ownerSubjectId: "user-me",
+    ...request,
+    agentConfig: {
+      ...request.agentConfig,
+      resources: [
+        {
+          kind: "repository",
+          uri: "https://github.com/acme/web.git",
+          ref: "main",
+          provider: "github",
+          githubRepositoryId: 2,
+          githubInstallationId: 9,
+        },
+      ],
+    },
+  };
   const page = await render(
     <AgentsTestHost context={appContext(fakeAgentsClient([agent], { tasks: [saved] }))}>
       <AgentPage workspaceId={WORKSPACE_ID} agentId={agent.id} />
@@ -3408,6 +4251,109 @@ test("a schedule trigger keeps the repository its runs open, and its row reads i
   );
   const sentence = page.querySelector("[data-agent-trigger-sentence]")?.textContent ?? "";
   expect(sentence).toEndWith(", on acme/web");
+});
+
+test("an agent with repositories: its GitHub trigger starts in them, or in some of them", async () => {
+  const mine = (id: number, fullName: string) => ({
+    fullName,
+    githubRepositoryId: id,
+    githubInstallationId: 9,
+    defaultBranch: "main",
+  });
+  const { client, dialog } = await openAgentTrigger({
+    agent: { repositories: [mine(1, "acme/api"), mine(3, "acme/docs")] },
+    eventSources: [GITHUB_SOURCE],
+    suggestion: "When a GitHub issue opens",
+    githubRepos: [
+      { id: 1, fullName: "acme/api" },
+      { id: 2, fullName: "acme/web" },
+      { id: 3, fullName: "acme/docs" },
+    ],
+  });
+  const field = dialog.querySelector<HTMLElement>("[data-agent-trigger-repositories]")!;
+  expect(field.textContent).toContain("The agent's repositories");
+  // Narrowing offers only the agent's own.
+  const offered = await chooseFrom(dialog, "The agent's repositories", "acme/docs");
+  expect(offered).toEqual(["acme/api", "acme/docs"]);
+  await act(async () => button(dialog, "Add automation").click());
+  await flush();
+  expect(createdTask(client)!.events.triggers[0].conditions).toEqual([
+    { field: "data.repository.full_name", op: "equals", value: "acme/docs" },
+  ]);
+});
+
+test("a repository renamed on GitHub is narrowed to under its current name", async () => {
+  const { client, dialog } = await openAgentTrigger({
+    agent: {
+      repositories: [
+        {
+          fullName: "acme/old",
+          githubRepositoryId: 1,
+          githubInstallationId: 9,
+          defaultBranch: "main",
+        },
+      ],
+    },
+    eventSources: [GITHUB_SOURCE],
+    suggestion: "When a GitHub issue opens",
+    githubRepos: [{ id: 1, fullName: "acme/new" }],
+  });
+  const offered = await chooseFrom(dialog, "The agent's repositories", "acme/new");
+  expect(offered).toEqual(["acme/new"]);
+  await act(async () => button(dialog, "Add automation").click());
+  await flush();
+  expect(createdTask(client)!.events.triggers[0].conditions).toEqual([
+    { field: "data.repository.full_name", op: "equals", value: "acme/new" },
+  ]);
+});
+
+test("before GitHub's catalog has loaded, an automation isn't narrowed to a saved name", async () => {
+  const { client, dialog } = await openAgentTrigger({
+    agent: {
+      repositories: [
+        {
+          fullName: "acme/old",
+          githubRepositoryId: 1,
+          githubInstallationId: 9,
+          defaultBranch: "main",
+        },
+      ],
+    },
+    eventSources: [GITHUB_SOURCE],
+    suggestion: "When a GitHub issue opens",
+    githubCatalogReady: false,
+  });
+  expect(dialog.textContent).not.toContain("The agent's repositories");
+  await act(async () => button(dialog, "Add automation").click());
+  await flush();
+  expect(
+    createdTask(client)!.events.triggers[0].conditions.some(
+      (condition: { field: string }) => condition.field === "data.repository.full_name",
+    ),
+  ).toBe(false);
+});
+
+test("a repository the loaded catalog doesn't list isn't offered for narrowing", async () => {
+  // Someone who can't read the catalog, or GitHub no longer lists it: its
+  // stored name may be an old one.
+  const { dialog } = await openAgentTrigger({
+    agent: {
+      repositories: [
+        {
+          fullName: "acme/old",
+          githubRepositoryId: 1,
+          githubInstallationId: 9,
+          defaultBranch: "main",
+        },
+      ],
+    },
+    eventSources: [GITHUB_SOURCE],
+    suggestion: "When a GitHub issue opens",
+    githubCatalogReady: true,
+    githubRepos: [],
+  });
+  expect(dialog.textContent).not.toContain("The agent's repositories");
+  expect(dialog.textContent).not.toContain("acme/old");
 });
 
 test("an issue-label outcome asks only for the label and confirms who can start it and whose access", async () => {
@@ -3425,7 +4371,7 @@ test("an issue-label outcome asks only for the label and confirms who can start 
   expect(confirmation).toContain("Anyone who can label issues there can start it.");
   expect(confirmation).toContain("uses your GitHub access");
   expect(dialog.textContent).not.toContain("issues.labeled");
-  await act(async () => button(dialog, "Add trigger").click());
+  await act(async () => button(dialog, "Add automation").click());
   await flush();
   const trigger = createdTask(client)!.events.triggers[0];
   expect(trigger.eventTypes).toEqual(["issues.labeled"]);
@@ -3452,8 +4398,10 @@ test("each trigger row says whose access it runs as and when it last ran; only i
   };
   const mine = { ...base, id: "task-mine", name: "Mine", ownerSubjectId: "user-me" };
   const adas = { ...base, id: "task-ada", name: "Ada's", ownerSubjectId: "user-ada" };
+  // A paused one listed first still shows after the ones that are on.
+  const paused = { ...base, id: "task-paused", status: "paused", ownerSubjectId: "user-me" };
   const client = fakeAgentsClient([agent], {
-    tasks: [mine, adas],
+    tasks: [paused, mine, adas],
     eventSources: [GITHUB_SOURCE],
     members: [{ subjectId: "user-ada", subjectLabel: "Ada Berg" }],
     lastRuns: { "task-mine": "2026-11-25T09:00:00.000Z" },
@@ -3463,8 +4411,10 @@ test("each trigger row says whose access it runs as and when it last ran; only i
       <AgentPage workspaceId={WORKSPACE_ID} agentId={agent.id} />
     </AgentsTestHost>,
   );
-  const rows = [...container.querySelectorAll<HTMLElement>("[data-agent-trigger]")];
-  expect(rows).toHaveLength(2);
+  const all = [...container.querySelectorAll<HTMLElement>("[data-agent-trigger]")];
+  expect(all).toHaveLength(3);
+  expect(all[2]!.querySelector("[role='switch']")?.getAttribute("aria-checked")).toBe("false");
+  const rows = all.slice(0, 2);
   for (const row of rows) {
     expect(row.querySelector("[data-agent-trigger-sentence]")?.textContent).toBe(
       "When a pull request opens",
@@ -3490,7 +4440,84 @@ test("each trigger row says whose access it runs as and when it last ran; only i
   expect(client.calls).toContainEqual(["deleteScheduledTask", WORKSPACE_ID, "task-mine"]);
 });
 
-test("someone who may not add automations sees triggers but no switch to change, remove or Add trigger", async () => {
+test("a paused automation of an agent that needs a repository can't be switched on without one", async () => {
+  const agent = makeAgent({ name: "Updater", templateKey: "dependency-updater" });
+  const base = {
+    status: "paused",
+    schedule: { type: "manual" },
+    visibility: "workspace",
+    creatorLocked: false,
+    ownerSubjectId: "user-me",
+    agentConfig: { agentId: agent.id },
+  };
+  // One saved with its own repository, before agents had repositories, can.
+  const legacy = {
+    ...base,
+    id: "task-legacy",
+    name: "Legacy",
+    agentConfig: {
+      agentId: agent.id,
+      resources: [{ kind: "repository", uri: "https://github.com/acme/api.git" }],
+    },
+  };
+  // On GitHub events only, a new chat per run.
+  const onGitHub = {
+    ...base,
+    id: "task-events",
+    name: "Events",
+    runMode: "new_session_per_run",
+    events: {
+      triggers: [{ sourceId: GITHUB_SOURCE.id, eventTypes: ["issues.labeled"], conditions: [] }],
+    },
+  };
+  const client = fakeAgentsClient([agent], {
+    tasks: [{ ...base, id: "task-agent", name: "Agent's" }, legacy, onGitHub],
+    eventSources: [GITHUB_SOURCE],
+    templates: [
+      { ...TRIAGE_TEMPLATE, key: "dependency-updater", setup: { repository: "required" } },
+    ],
+  });
+  const container = await render(
+    <AgentsTestHost context={appContext(client)}>
+      <AgentPage workspaceId={WORKSPACE_ID} agentId={agent.id} />
+    </AgentsTestHost>,
+  );
+  await flush();
+  const rows = [...container.querySelectorAll<HTMLElement>("[data-agent-trigger]")];
+  expect(rows).toHaveLength(3);
+  const blocked = (row: HTMLElement) => {
+    const control = row.querySelector("[role='switch']")!;
+    return control.hasAttribute("disabled") || control.getAttribute("aria-disabled") === "true";
+  };
+  const [agents, own, events] = rows as [HTMLElement, HTMLElement, HTMLElement];
+  expect(blocked(agents)).toBe(true);
+  expect(agents.querySelector("[data-agent-trigger-meta]")?.textContent).toContain(
+    "needs a repository",
+  );
+  expect(blocked(own)).toBe(false);
+  expect(own.querySelector("[data-agent-trigger-meta]")?.textContent).not.toContain(
+    "needs a repository",
+  );
+  // Each run of a GitHub event opens the repository the event is about.
+  expect(blocked(events)).toBe(false);
+  await act(async () => mounted!.unmount());
+  mounted = null;
+  // Sources that can't be read hold nothing back: the server decides.
+  client.listEventSources = async () => {
+    throw new Error("offline");
+  };
+  const again = await render(
+    <AgentsTestHost context={appContext(client)}>
+      <AgentPage workspaceId={WORKSPACE_ID} agentId={agent.id} />
+    </AgentsTestHost>,
+  );
+  await flush();
+  for (const row of again.querySelectorAll<HTMLElement>("[data-agent-trigger]")) {
+    expect(blocked(row)).toBe(false);
+  }
+});
+
+test("someone who may not add automations sees triggers but no switch to change, remove or Add automation", async () => {
   const agent = makeAgent({ name: "Triage" });
   const task = {
     id: "task-mine",
@@ -3527,11 +4554,13 @@ test("someone who may not add automations sees triggers but no switch to change,
   );
   expect(row.querySelector("[aria-label^='Remove ']")).toBeNull();
   expect(
-    [...container.querySelectorAll("button")].some((b) => b.textContent?.trim() === "Add trigger"),
+    [...container.querySelectorAll("button")].some(
+      (b) => b.getAttribute("aria-label") === "Add automation",
+    ),
   ).toBe(false);
 });
 
-test("the readiness check shows as its status and what's missing, with Finish setup", async () => {
+test("the readiness check shows what's missing once, with Finish setup, and no status badge", async () => {
   const agent = makeAgent({ name: "Product analyst" });
   let finished = 0;
   const container = await render(
@@ -3548,7 +4577,8 @@ test("the readiness check shows as its status and what's missing, with Finish se
       />
     </AgentsTestHost>,
   );
-  expect(container.querySelector("[data-agent-status]")?.textContent).toBe("Needs PostHog");
+  // One column: no status badge repeating the readiness list.
+  expect(container.querySelector("[data-agent-status]")).toBeNull();
   const readiness = container.querySelector<HTMLElement>("[data-agent-readiness]")!;
   expect(readiness.textContent).toContain("0 of 1 required ready");
   expect(readiness.querySelector("[data-agent-readiness-item='posthog']")?.textContent).toContain(
@@ -3630,7 +4660,7 @@ test("the server's readiness check shows on the list row and the agent's page", 
       <AgentPage workspaceId={WORKSPACE_ID} agentId={agent.id} />
     </AgentsTestHost>,
   );
-  expect(page.querySelector("[data-agent-status]")?.textContent).toBe("Needs PostHog");
+  expect(page.querySelector("[data-agent-status]")).toBeNull();
   expect(page.querySelector("[data-agent-readiness-item='posthog.com']")?.textContent).toContain(
     "Connect PostHog to turn this on.",
   );
@@ -3646,5 +4676,5 @@ test("an agent with no ready-made setup isn't checked, and is never blocked by a
   );
   expect(client.calls.some((call) => call[0] === "getAgentReadiness")).toBe(false);
   expect(page.querySelector("[data-agent-readiness]")).toBeNull();
-  expect(page.querySelector("[data-agent-status]")?.textContent).toBe("On call");
+  expect(page.querySelector("[data-agent-status]")).toBeNull();
 });

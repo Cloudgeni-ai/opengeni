@@ -627,6 +627,10 @@ import {
   unknownSessionEventTypeMessage,
 } from "./session-event-errors";
 import {
+  decodeSessionEventSearchCursor,
+  encodeSessionEventSearchCursor,
+} from "./session-event-search";
+import {
   acknowledgeConsumedChildEvents,
   hasPendingSteerForTurn,
   listOutstandingSessionSystemUpdatesForAttempt,
@@ -701,7 +705,8 @@ import {
   withOrganizationIntegrationPolicyFence,
 } from "@opengeni/db/organization-integration-policy";
 import { registerEditableArtifactAgentTools } from "./editable-artifacts";
-import { mintSandboxCodemodeToken } from "@opengeni/runtime/sandbox";
+import { mergeGitConfigEnvironment, mintSandboxCodemodeToken } from "@opengeni/runtime/sandbox";
+import { personalGitExecEnvironmentForAttempt } from "@opengeni/core/git-credentials";
 import { deleteScheduledTaskWithDurableCleanup } from "../scheduled-task-deletion";
 import { scheduleTimeZoneFacts, withAgentScheduleTimeZone } from "../scheduled-task-time-zone";
 import { observeWorkDiscovery, summarizeWorkDiscoveryRows } from "../work-discovery-observability";
@@ -5534,6 +5539,33 @@ function registerFleetTools(
     };
   };
 
+  // An exact agent attempt's run_on exec also carries the same Your GitHub
+  // environment an agent-turn command gets on a Connected Machine: Git (and gh,
+  // on agents that support it) act as the person for that attempt's accepted
+  // repositories. Without them, the command runs as before. If the chat's
+  // repositories can't be read, the command does not run, so it never falls
+  // back to the machine's own GitHub login. It is prepared only once the
+  // target resolved to a machine.
+  const oneOffExecEnvironment = async (
+    op: RunOnOp,
+    target: string,
+  ): Promise<Readonly<Record<string, string>> | undefined> => {
+    const codemode = await oneOffCodemodeEnvironment(op, target);
+    const claims = op.kind === "exec" ? exactAgentAttemptClaims(grant) : null;
+    if (!claims || claims.sessionId !== sessionId) return codemode;
+    const personal = await personalGitExecEnvironmentForAttempt({
+      db: deps.db,
+      settings: deps.settings,
+      accountId: grant.accountId,
+      workspaceId: grant.workspaceId,
+      sessionId,
+      attemptId: claims.attemptId,
+    }).catch(() => {
+      throw new ToolRefusal("Your GitHub could not be prepared for this command. Try again.");
+    });
+    return personal ? mergeGitConfigEnvironment(codemode ?? {}, personal) : codemode;
+  };
+
   // A refusal the person can fix themselves (USER_SETUP_BLOCKERS, for example
   // the owner not having allowed this chat to use their machine yet) posts the
   // setup card right away, in the agent's own turn, so the person sees the fix
@@ -5660,7 +5692,6 @@ function registerFleetTools(
     async ({ target, op }) => {
       try {
         const typedOp = op as RunOnOp;
-        const transientExecEnvironment = await oneOffCodemodeEnvironment(typedOp, target);
         // W1 (DL-9): an exact agent attempt resolves `{{secret:…}}` references.
         const claims = exactAgentAttemptClaims(grant);
         const secretResolver =
@@ -5675,7 +5706,7 @@ function registerFleetTools(
         return json(
           await withUserSetupCard(
             await runOnSandbox(services, await fleetContext(), target, typedOp, {
-              ...(transientExecEnvironment ? { transientExecEnvironment } : {}),
+              transientExecEnvironment: () => oneOffExecEnvironment(typedOp, target),
               ...(secretResolver ? { secretResolver } : {}),
               // The session's credential profile reaches run_on commands too.
               ...(secretResolver && claims && typedOp.kind === "exec"
@@ -6881,6 +6912,14 @@ function registerWorkspaceOrchestrationTools(
         inputSchema: {
           sessionId: z4.string().uuid(),
           view: z4.enum(["conversation", "results", "tools", "debug"]).optional(),
+          query: z4
+            .string()
+            .min(1)
+            .max(200)
+            .optional()
+            .describe(
+              "Literal, case-insensitive search of user/assistant messages, newest first: each matching message's sequence and a snippet. Read around one with before/after.",
+            ),
           cursor: z4.string().max(4096).optional(),
           callId: z4.string().max(512).optional(),
           toolName: z4
@@ -6951,6 +6990,7 @@ function registerWorkspaceOrchestrationTools(
           {
             sessionId,
             view,
+            query,
             cursor,
             callId,
             toolName,
@@ -6987,6 +7027,49 @@ function registerWorkspaceOrchestrationTools(
             throw new ToolArgumentError("resultMode=compact requires latest");
           }
           await requireSession(deps.db, grant.workspaceId, sessionId);
+          const searchCursor = cursor !== undefined ? decodeSessionEventSearchCursor(cursor) : null;
+          if (query !== undefined || searchCursor) {
+            if (searchCursor && query !== undefined && query !== searchCursor.query)
+              throw new ToolArgumentError(
+                "cursor continues a search for a different query; repeat the call without cursor.",
+              );
+            const search = searchCursor ?? {
+              query: query!,
+              order: requestedDirection === "after" ? ("oldest" as const) : ("newest" as const),
+              limit: Math.min(50, limit ?? 10),
+            };
+            const innerCursor = searchCursor ? searchCursor.inner : cursor;
+            const { searchSessionMessagesInReadableSession, SessionMessageSearchCursorError } =
+              await import("@opengeni/db");
+            const found = await searchSessionMessagesInReadableSession(
+              deps.db,
+              grant.workspaceId,
+              sessionId,
+              {
+                query: search.query,
+                order: search.order,
+                limit: search.limit,
+                ...(innerCursor !== undefined ? { cursor: innerCursor } : {}),
+              },
+              { signal: extra.signal },
+            ).catch((error: unknown) => {
+              if (error instanceof SessionMessageSearchCursorError)
+                throw new ToolArgumentError(
+                  "cursor is not a nextCursor of this search; repeat the call without cursor.",
+                );
+              throw error;
+            });
+            return json({
+              matches: found.matches.map((match) => ({
+                sequence: match.sequence,
+                role: match.role,
+                snippet: match.snippet.text,
+              })),
+              nextCursor: found.nextCursor
+                ? encodeSessionEventSearchCursor({ ...search, inner: found.nextCursor })
+                : null,
+            });
+          }
           const auditRequested = [
             requestedMode,
             requestedPayloadMode,

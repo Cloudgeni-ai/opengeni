@@ -158,7 +158,8 @@ export function enableStage({
 
 /**
  * Why Turn on is disabled, in words; null when it can be pressed. The first
- * that applies: something to connect, then permission, then the trigger.
+ * that applies: something to connect, then permission, then its
+ * repositories, then the trigger.
  */
 export function turnOnBlocker({
   readiness,
@@ -167,6 +168,7 @@ export function turnOnBlocker({
   added,
   triggerFound,
   subjectName,
+  repositoriesMissing = false,
 }: {
   readiness: SetupReadiness | null;
   /** May add it (agents: sessions:create; apps: artifacts:publish). */
@@ -177,10 +179,13 @@ export function turnOnBlocker({
   /** The trigger to turn on exists in its template; true for apps. */
   triggerFound: boolean;
   subjectName: string;
+  /** It needs repositories of its own (a required `setup.repository`) and has none chosen. */
+  repositoriesMissing?: boolean;
 }): string | null {
   if (readiness && !readiness.ready) return readiness.reason;
   if (!added && !canAdd) return `Ask an admin to add ${subjectName}.`;
   if (added && !canEdit) return `Needs edit access to ${subjectName}.`;
+  if (repositoriesMissing) return "Choose at least one repository.";
   if (!triggerFound) return `${subjectName} has nothing to turn on.`;
   return null;
 }

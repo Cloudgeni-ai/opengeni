@@ -36,10 +36,11 @@ export type CloudIdentityResolverDeps = CloudIdentityResolverOptions & CloudExch
 /**
  * Azure: the Opengeni workspace token as a federated token file, the way AKS
  * workload identity delivers one. Azure SDKs (DefaultAzureCredential /
- * WorkloadIdentityCredential), Terraform's azurerm provider (ARM_* with
- * OIDC) and `az login --federated-token` use it. The worker first redeems it
- * once, so a misconfigured trust shows up as a notice, not as a failing
- * command.
+ * WorkloadIdentityCredential) and Terraform's azurerm provider (ARM_* with
+ * OIDC) use it, and the runtime signs the Azure CLI in with it
+ * (packages/runtime/src/sandbox/azure-cli-sign-in.ts). The worker first
+ * redeems it once, so a misconfigured trust shows up as a notice, not as a
+ * failing command.
  */
 function azureAdapter(
   db: Database,

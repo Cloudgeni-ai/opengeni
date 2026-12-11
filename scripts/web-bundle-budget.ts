@@ -127,7 +127,9 @@ export const PAGE_GRAPHS: readonly PageGraph[] = [
     routes: ["src/routes/console/shell.tsx", "src/routes/console/organization-pages.tsx"],
     // 7 Dec 2026: the Billing page it embeds gained the shared PlanCard and
     // inline credit rows (#8603).
-    measured: { raw: 2_879_728, gzip: 812_250, files: 102 },
+    // 10 Dec 2026: main's later pages plus the shared management primitives'
+    // quiet icon button and detail-header inline actions (#8729).
+    measured: { raw: 2_910_035, gzip: 820_955, files: 104 },
   },
 ];
 

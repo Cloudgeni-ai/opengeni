@@ -36,7 +36,7 @@ afterEach(async () => {
 afterAll(() => GlobalRegistrator.unregister());
 
 for (const status of ["connect", "reconnect", "unavailable"] as const) {
-  test(`Customize can deselect a ${status} connector with no accounts and unblock send without reconnecting`, async () => {
+  test(`a ${status} connector that is on can be switched off with no accounts and unblock send without reconnecting`, async () => {
     const recover = mock();
     const client = {
       listOwnConnectionAccounts: async () => [],
@@ -104,9 +104,6 @@ for (const status of ["connect", "reconnect", "unavailable"] as const) {
       (button) => button.textContent === "Send",
     )!;
     expect(send.disabled).toBe(false);
-    await act(async () =>
-      container.querySelector<HTMLButtonElement>('[aria-label="Customize connectors"]')!.click(),
-    );
     const toggle = container.querySelector<HTMLButtonElement>(
       '[role="switch"][aria-label="Mail"]',
     )!;
@@ -409,9 +406,6 @@ test("live grant removal hides open account labels and choices; Send remains ava
     container.querySelector<HTMLButtonElement>('[aria-label="Back to connectors"]')!.click(),
   );
   await act(async () =>
-    container.querySelector<HTMLButtonElement>('[aria-label="Customize connectors"]')!.click(),
-  );
-  await act(async () =>
     container.querySelector<HTMLButtonElement>('[role="switch"][aria-label="Mail"]')!.click(),
   );
   expect(send.disabled).toBe(false);
@@ -561,7 +555,8 @@ test("last account off disables only its connector; reenable restores accounts a
   await click("Back to connectors");
   const settings = container.querySelector('[aria-label="Mail account settings"]')!;
   const toggle = container.querySelector('[aria-label="Mail"]')!;
-  expect(settings.compareDocumentPosition(toggle) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  // The row (name and switch) first, then its quiet account settings.
+  expect(toggle.compareDocumentPosition(settings) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   await click("Mail");
   expect(current.mcpServerIds.has("mail")).toBe(true);
   expect(chosen.mail).toEqual(accounts.map((account) => account.id));
