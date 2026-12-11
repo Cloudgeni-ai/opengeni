@@ -21,10 +21,11 @@ export function availableSessionStorage(owner: SessionStorageOwner): Storage | n
 
 /**
  * Keep a failed idle page warm-up (`warmAppPages`) away from the chunk-load
- * report and the reload below: the person did not ask for that page, which
- * loads, and recovers, on its first visit. Install it before them. While a
- * warm-up runs, `hold` keeps each failure back for a moment; one that is not the
- * warm-up's own goes on to them as a new event.
+ * report and the reload below: the person did not ask for that page, whose
+ * code loads, and recovers, on its first visit (the warm-up fetches a missed
+ * stylesheet again itself). Install it before them. While a warm-up runs,
+ * `hold` keeps each failure back for a moment; one that is not the warm-up's
+ * own goes on to them as a new event.
  */
 export function installWarmupPreloadErrorFilter({
   target,

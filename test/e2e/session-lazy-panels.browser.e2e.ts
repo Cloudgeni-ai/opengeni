@@ -45,6 +45,7 @@ describe("production session conditional loading", () => {
   let workspaceFilesAsset: string;
   let inboxAsset: string;
   let agentsAsset: string;
+  let agentsStylesheet: string;
   const evidenceDir = `${repoRoot}/.agent/evidence/session-lazy-panels`;
 
   beforeAll(async () => {
@@ -58,7 +59,10 @@ describe("production session conditional loading", () => {
       throw new Error(`Production build failed:\n${build.stderr}\n${build.stdout.slice(-6000)}`);
     const manifest = JSON.parse(
       await readFile(`${repoRoot}/apps/web/dist/.vite/manifest.json`, "utf8"),
-    ) as Record<string, { file: string; name?: string; imports?: string[]; isEntry?: boolean }>;
+    ) as Record<
+      string,
+      { file: string; name?: string; imports?: string[]; css?: string[]; isEntry?: boolean }
+    >;
     const panelKey = Object.keys(manifest).find(
       (key) => manifest[key]?.name === "session-conditional-panels",
     )!;
@@ -76,6 +80,19 @@ describe("production session conditional loading", () => {
     for (const [key, entry] of Object.entries(manifest))
       if (entry.isEntry || key === "src/routes/session-route.tsx") visit(key);
     expect(eager.has(filesKey)).toBe(false);
+    // A stylesheet only the Agents page brings, which a warm-up fetches.
+    const eagerCss = new Set([...eager].flatMap((key) => manifest[key]?.css ?? []));
+    const agentsGraph = new Set<string>();
+    const visitAgents = (key: string) => {
+      if (agentsGraph.has(key) || eager.has(key)) return;
+      agentsGraph.add(key);
+      for (const dependency of manifest[key]?.imports ?? []) visitAgents(dependency);
+    };
+    visitAgents("src/routes/agents.tsx");
+    agentsStylesheet = [...agentsGraph]
+      .flatMap((key) => manifest[key]?.css ?? [])
+      .find((file) => !eagerCss.has(file))!;
+    expect(agentsStylesheet).toBeTruthy();
     // Shared conversation state must not pull the embedded view's optional
     // question/command implementations into the direct session's static graph.
     expect(eager.has(panelKey)).toBe(false);
@@ -250,6 +267,54 @@ describe("production session conditional loading", () => {
       throw new Error(`panel-during-warmup: ${JSON.stringify({ documents })}`, { cause: error });
     } finally {
       releaseInbox();
+      await context.close();
+    }
+  }, 45_000);
+
+  test("a stylesheet a warm-up missed is fetched again, without a reload", async () => {
+    const context = await browser.newContext({
+      viewport: { width: 1280, height: 900 },
+      reducedMotion: "reduce",
+    });
+    const page = await context.newPage();
+    const documents: string[] = [];
+    page.on("request", (request) => {
+      if (request.resourceType() === "document") documents.push(request.url());
+    });
+    let stylesheetFetches = 0;
+    // The Agents page's stylesheet fails once while it warms, as on a blip.
+    await page.route(`${baseUrl}/${agentsStylesheet}`, async (route) => {
+      stylesheetFetches++;
+      if (stylesheetFetches === 1) await route.fulfill({ status: 503, body: "" });
+      else await route.continue();
+    });
+    await installApi(page, baseUrl, {
+      mode: "variables",
+      answers: [],
+      stops: 0,
+      commandReads: 0,
+      fileReads: 0,
+    });
+    try {
+      await page.goto(`${baseUrl}/workspaces/${workspaceId}/sessions/${sessionId}`);
+      // Applied in the end, so the page draws styled on its first visit. (A
+      // failed stylesheet is an empty sheet, so look for its rules.)
+      await page.waitForFunction(
+        (file) =>
+          Array.from(document.querySelectorAll<HTMLLinkElement>('link[rel="stylesheet"]')).some(
+            (link) => link.href.endsWith(`/${file}`) && (link.sheet?.cssRules.length ?? 0) > 0,
+          ),
+        agentsStylesheet,
+        { timeout: 20_000 },
+      );
+      expect(stylesheetFetches).toBe(2);
+      expect(documents).toHaveLength(1);
+    } catch (error) {
+      throw new Error(
+        `stylesheet-refetch: ${JSON.stringify({ agentsStylesheet, stylesheetFetches, documents })}`,
+        { cause: error },
+      );
+    } finally {
       await context.close();
     }
   }, 45_000);

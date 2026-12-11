@@ -107,8 +107,12 @@ test("only a warm-up's own failure is held back; others go on", async () => {
   await new Promise((resolve) => setTimeout(resolve, 0));
   // A panel the person opens fails while the warm-up is fetching.
   expect(hold("panel", new Error("panel chunk"))).toBe(true);
+  // Another import failing with the very same error (a shared module that
+  // threw): the warm-up claims only one of the two.
+  expect(hold("shared", own)).toBe(true);
   fail();
   await browser.runIdle();
-  expect(released).toEqual(["panel"]);
+  expect(released).toHaveLength(2);
+  expect(released).toContain("panel");
   expect(hold("after", new Error("after"))).toBe(false);
 });

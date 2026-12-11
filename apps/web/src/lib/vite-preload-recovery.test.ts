@@ -95,6 +95,26 @@ describe("Vite preload recovery", () => {
     expect(counts).toEqual({ reports: 1, reloads: 1 });
   });
 
+  test("opening the page that is warming still recovers when both imports get one error", async () => {
+    const { target, counts } = recoveringTarget();
+    // The Inbox module throws while it loads: both imports get the same error.
+    const shared = new TypeError("Inbox failed while loading");
+    let failBoth!: () => void;
+    const loading = new Promise<void>((resolve) => {
+      failBoth = resolve;
+    });
+    const importInbox = () => loading.then(() => Promise.reject(shared));
+    const warmed = warmOnce(() => vitePreload(target, importInbox));
+    await macrotask();
+    const visit = vitePreload(target, importInbox);
+    failBoth();
+    await expect(visit).rejects.toBe(shared);
+    await warmed;
+    await macrotask();
+    // The warm-up claims only its own failure; the visit's goes on.
+    expect(counts).toEqual({ reports: 1, reloads: 1 });
+  });
+
   test("reports unavailable storage when the sessionStorage getter throws", () => {
     const owner = {
       get sessionStorage(): Storage {
