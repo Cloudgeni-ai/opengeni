@@ -225,6 +225,7 @@ import {
   type BrowserControlScreenshotOptions,
   type BrowserControlFrame,
   type PlacementBrowserStateCaptureReceipt,
+  type ControllerRequestTracker,
   type PlacementBrowserWorkingCopyAdoption,
   type PlacementBrowserWorkingCopyAuthority,
   type PlacementBrowserWorkingCopyInspection,
@@ -359,7 +360,7 @@ type BrowserPlacement = {
   extendDeadline?: (minimumRemainingMs: number) => void;
   /** Run each controller request under the API-direct request that reached
    *  this placement (`ChannelAHandle.trackControllerRequest`). */
-  trackControllerRequest?: <T>(request: () => Promise<T>) => Promise<T>;
+  trackControllerRequest?: ControllerRequestTracker;
 };
 
 /**
@@ -6297,7 +6298,7 @@ async function provisionController(
  *  refused once it stops and keeps its holder while in flight. */
 function placementClientOptions(placement: BrowserPlacement): {
   beforeLongRequest?: (timeoutMs: number) => void;
-  trackRequest?: <T>(request: () => Promise<T>) => Promise<T>;
+  trackRequest?: ControllerRequestTracker;
 } {
   return {
     ...(placement.extendDeadline

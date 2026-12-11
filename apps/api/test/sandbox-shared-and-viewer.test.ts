@@ -2432,6 +2432,144 @@ describe("API-direct operations always end and release their holder", () => {
     }
   }, 60_000);
 
+  test("a stopped request answers on time while its release waits for the lease row, then releases", async () => {
+    if (!available) return;
+    const { accountId, workspaceId } = await freshWorkspace();
+    const { sandboxGroupId, sessionId } = await seedWarmBox(accountId, workspaceId);
+    const session = await getSession(db, workspaceId, sessionId);
+    let unlock!: () => void;
+    const unlocked = new Promise<void>((resolve) => {
+      unlock = resolve;
+    });
+    // Never left locked past the test, whatever the code under test does.
+    const safety = setTimeout(() => unlock(), 25_000);
+    let lockHolder: Promise<unknown> | undefined;
+    const startedAt = performance.now();
+    const caught = await withChannelA(
+      { db, settings: deadlineSettings, bus: new MemoryEventBus() },
+      {
+        accountId,
+        workspaceId,
+        session: session!,
+        subjectId: "terminal-script",
+        operation: "terminal.exec",
+      },
+      async () => {
+        // Another transaction holds the lease row, which the release locks.
+        let locked!: () => void;
+        const lockTaken = new Promise<void>((resolve) => {
+          locked = resolve;
+        });
+        lockHolder = admin.begin(async (tx) => {
+          await tx`select id from sandbox_leases
+            where workspace_id = ${workspaceId} and sandbox_group_id = ${sandboxGroupId}
+            for update`;
+          locked();
+          await unlocked;
+        });
+        await lockTaken;
+        return await new Promise<never>(() => {});
+      },
+    ).then(
+      () => null,
+      (error: unknown) => error,
+    );
+    const answeredAfterMs = performance.now() - startedAt;
+    expect(caught).toMatchObject({
+      status: 503,
+      details: { code: "sandbox_direct_operation_abandoned", reason: "deadline" },
+    });
+    // Deadline, unwind grace and the bounded release wait. Before: the answer
+    // waited for the lease row (here until the 25 s safety unlock).
+    expect(answeredAfterMs).toBeLessThan(15_000);
+    unlock();
+    clearTimeout(safety);
+    await lockHolder;
+    // The release finishes in the background once the row is free.
+    for (let attempt = 0; attempt < 100; attempt += 1) {
+      if ((await directHolders(workspaceId, sandboxGroupId)).length === 0) break;
+      await Bun.sleep(50);
+    }
+    expect(await directHolders(workspaceId, sandboxGroupId)).toEqual([]);
+  }, 60_000);
+
+  test("a request stopped before its cold sandbox starts never starts it", async () => {
+    if (!available) return;
+    const { accountId, workspaceId } = await freshWorkspace();
+    const created = await createSession(db, {
+      accountId,
+      workspaceId,
+      initialMessage: "cold direct",
+      resources: [],
+      metadata: {},
+      model: "m",
+      reasoningEffort: "medium",
+      latencyMode: "standard",
+      sandboxBackend: "local",
+    });
+    const session = await getSession(db, workspaceId, created.id);
+    let operationRan = false;
+    let unlock!: () => void;
+    const unlocked = new Promise<void>((resolve) => {
+      unlock = resolve;
+    });
+    const safety = setTimeout(() => unlock(), 25_000);
+    // Hold the request's envelope lookup (it runs after the lease is taken and
+    // before the box starts) until the request has stopped and answered.
+    let locked!: () => void;
+    const lockTaken = new Promise<void>((resolve) => {
+      locked = resolve;
+    });
+    const lockHolder = admin.begin(async (tx) => {
+      await tx`lock table sandbox_session_envelopes in access exclusive mode`;
+      locked();
+      await unlocked;
+    });
+    await lockTaken;
+    const caught = await withChannelA(
+      {
+        db,
+        settings: testSettings({
+          ...localDeploymentSettings,
+          sandboxWarmingTimeoutMs: 1_000,
+          sandboxDirectOperationDeadlineMs: 1_000,
+        }),
+        bus: new MemoryEventBus(),
+      },
+      {
+        accountId,
+        workspaceId,
+        session: session!,
+        subjectId: "terminal-script",
+        operation: "terminal.exec",
+      },
+      async () => {
+        operationRan = true;
+        return "ran";
+      },
+    ).then(
+      () => null,
+      (error: unknown) => error,
+    );
+    expect(caught).toMatchObject({
+      status: 503,
+      details: { code: "sandbox_direct_operation_abandoned", reason: "deadline" },
+    });
+    expect(await directHolders(workspaceId, created.sandboxGroupId)).toEqual([]);
+    unlock();
+    clearTimeout(safety);
+    await lockHolder;
+    // The lookup now resolves for a request that already answered.
+    let lease = await readLease(db, workspaceId, created.sandboxGroupId);
+    for (let attempt = 0; attempt < 200 && lease?.liveness === "warming"; attempt += 1) {
+      await Bun.sleep(50);
+      lease = await readLease(db, workspaceId, created.sandboxGroupId);
+    }
+    // Before: the answered request went on to create the box.
+    expect(lease).toMatchObject({ liveness: "cold", instanceId: null });
+    expect(operationRan).toBe(false);
+  }, 60_000);
+
   test("a terminal command that loses its process stops at the deadline, and the reconciler can take the process", async () => {
     if (!available) return;
     const { accountId, workspaceId } = await freshWorkspace();

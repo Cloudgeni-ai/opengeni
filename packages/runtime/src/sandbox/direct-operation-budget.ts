@@ -75,10 +75,11 @@ export type DirectOperationProviderOutcome =
  * moment an early-admitted call actually starts, so its failure is counted
  * against the failures that happened before it started, not before its
  * admission. It throws the abandonment if the operation was abandoned in
- * between: the call must not reach the provider then. */
+ * between: the call must not reach the provider then. `signal` aborts when
+ * the operation is abandoned, so a call still waiting to be dispatched stops. */
 export type DirectOperationProviderCallSettle = ((
   outcome: DirectOperationProviderOutcome,
-) => void) & { start?: () => void };
+) => void) & { start?: () => void; signal?: AbortSignal };
 
 export class SandboxDirectOperationAbandonedError extends Error {
   readonly reason: DirectOperationAbandonReason;
@@ -278,6 +279,9 @@ export class DirectSandboxOperationBudget {
       this.throwIfAbandoned();
       startedGeneration = this.generation;
     };
+    // A call still queued (behind a capture) when the operation is abandoned
+    // stops waiting: it never reached the provider, so it holds nothing.
+    settle.signal = this.controller.signal;
     return settle;
   };
 
@@ -296,17 +300,39 @@ export class DirectSandboxOperationBudget {
   /** Track one request to a Browser or Computer controller (which does not go
    * through the routed provider session): refused once the operation is
    * abandoned, and counted as in flight until it returns, so the caller keeps
-   * its hold on the sandbox while the controller may still be acting. */
-  trackControllerRequest = async <T>(request: () => Promise<T>): Promise<T> => {
+   * its hold on the sandbox while the controller may still be acting. The
+   * request calls `checkpoint` before each physical dispatch it makes (a
+   * controller start, an endpoint retry), which throws once abandoned. */
+  trackControllerRequest = async <T>(
+    request: (checkpoint: () => void) => Promise<T>,
+  ): Promise<T> => {
     await this.refuseIfAbandoned();
     this.inFlightCalls += 1;
     try {
-      return await request();
+      return await request(this.checkpoint);
     } finally {
       this.inFlightCalls -= 1;
       this.notifyIfIdle();
     }
   };
+
+  /** Track establishing the sandbox for this operation (creating, restoring
+   * or resuming it): refused once the operation is abandoned, so a request
+   * that already answered never starts one, and counted as in flight until it
+   * settles, so the caller keeps its hold on the sandbox while it runs. */
+  trackEstablishment = async <T>(establish: () => Promise<T>): Promise<T> => {
+    this.throwIfAbandoned();
+    this.inFlightMutations += 1;
+    try {
+      return await establish();
+    } finally {
+      this.inFlightMutations -= 1;
+      this.notifyIfIdle();
+    }
+  };
+
+  /** Throws the abandonment once the operation is abandoned. */
+  private readonly checkpoint = (): void => this.throwIfAbandoned();
 
   /** A refusal arrives only after a short delay, so a caller loop that
    * ignores errors and does not wait cannot spin. */

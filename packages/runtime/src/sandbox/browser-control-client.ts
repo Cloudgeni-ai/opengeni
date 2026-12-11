@@ -7,6 +7,7 @@ import {
   type InteractionDriverDiagnostic,
   type InteractionFailureReason,
 } from "@opengeni/contracts";
+import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash, randomUUID } from "node:crypto";
 import { posix as posixPath } from "node:path";
 import { parseBrowserFrameMetadata, type BrowserFrameMetadata } from "@opengeni/sdk";
@@ -589,8 +590,20 @@ export type PlacementBrowserWorkingCopyInspection = PlacementBrowserSessionRefer
 };
 
 /** Runs one controller request on behalf of its owner (see
- * `BrowserControlClient`'s `trackRequest` option). */
-export type ControllerRequestTracker = <T>(request: () => Promise<T>) => Promise<T>;
+ * `BrowserControlClient`'s `trackRequest` option). The request calls
+ * `checkpoint` before each physical dispatch it makes (the first send, a
+ * controller start, an endpoint retry); it throws to stop the request there. */
+export type ControllerRequestTracker = <T>(
+  request: (checkpoint: () => void) => Promise<T>,
+) => Promise<T>;
+
+/** The checkpoint of the tracked controller request in progress, if any. */
+const controllerDispatchCheckpoint = new AsyncLocalStorage<() => void>();
+
+/** Throws if the tracked request in progress must not dispatch any more. */
+function checkControllerDispatch(): void {
+  controllerDispatchCheckpoint.getStore()?.();
+}
 
 type JsonControllerRequest = {
   method: "GET" | "POST" | "PUT" | "DELETE";
@@ -1573,7 +1586,13 @@ export class BrowserControlClient {
   ): Promise<unknown> {
     // One request (with its internal endpoint retry) is one tracked request.
     if (retryNativeEndpoint && this.trackRequest) {
-      return await this.trackRequest(async () => await this.requestJsonOnce(input, true));
+      return await this.trackRequest(
+        async (checkpoint) =>
+          await controllerDispatchCheckpoint.run(
+            checkpoint,
+            async () => await this.requestJsonOnce(input, true),
+          ),
+      );
     }
     return await this.requestJsonOnce(input, retryNativeEndpoint);
   }
@@ -1582,6 +1601,8 @@ export class BrowserControlClient {
     input: JsonControllerRequest,
     retryNativeEndpoint: boolean,
   ): Promise<unknown> {
+    // Every send, including an endpoint retry, is one physical dispatch.
+    checkControllerDispatch();
     if (input.timeoutMs !== undefined && input.timeoutMs > this.timeoutMs) {
       try {
         this.beforeLongRequest?.(input.timeoutMs);
@@ -1634,6 +1655,8 @@ export class BrowserControlClient {
           }
         }
       } catch (error) {
+        // A stopped request ends here, not on another transport.
+        checkControllerDispatch();
         if (
           error instanceof BrowserControlRequestError ||
           error instanceof BrowserControlProtocolError ||
@@ -1804,7 +1827,13 @@ export class BrowserControlClient {
     retryNativeEndpoint = true,
   ): Promise<ComputerControlFrame | BrowserControlFrame> {
     if (retryNativeEndpoint && this.trackRequest) {
-      return await this.trackRequest(async () => await this.requestBytesOnce(input, true));
+      return await this.trackRequest(
+        async (checkpoint) =>
+          await controllerDispatchCheckpoint.run(
+            checkpoint,
+            async () => await this.requestBytesOnce(input, true),
+          ),
+      );
     }
     return await this.requestBytesOnce(input, retryNativeEndpoint);
   }
@@ -1813,6 +1842,7 @@ export class BrowserControlClient {
     input: FrameRequest,
     retryNativeEndpoint: boolean,
   ): Promise<ComputerControlFrame | BrowserControlFrame> {
+    checkControllerDispatch();
     const requireHostFetch = this.session.requireHostFetchController === true;
     if (this.session.resolveExposedPort && !this.session.ensureBrowserControl) {
       try {
@@ -1841,6 +1871,7 @@ export class BrowserControlClient {
           }
         }
       } catch (error) {
+        checkControllerDispatch();
         if (
           error instanceof BrowserControlRequestError ||
           error instanceof BrowserControlProtocolError ||
@@ -2011,6 +2042,7 @@ export class BrowserControlClient {
       host: this.session.controllerHostOs?.() ?? "posix",
     });
     try {
+      checkControllerDispatch();
       const result = await this.session.execWithInput!({
         cmd: request.cmd,
         stdin: request.stdin,
@@ -2023,6 +2055,7 @@ export class BrowserControlClient {
       }
       return parseControllerStreamResponse(result.stdout, request.marker, maxBytes);
     } catch (error) {
+      checkControllerDispatch();
       if (error instanceof RangeError || error instanceof BrowserControlTransportError) throw error;
       throw new BrowserControlTransportError("browser controller request transport failed", {
         cause: error,
@@ -2061,6 +2094,8 @@ export class BrowserControlClient {
       throw new RangeError("browser controller request body is too large");
     }
     let outcome: BrowserControlHttpOutcome;
+    // Each send (and the resend after starting the controller) is a dispatch.
+    checkControllerDispatch();
     try {
       outcome = await this.session.browserControlHttp({
         scopeId: authority.scopeId,
@@ -2096,6 +2131,8 @@ export class BrowserControlClient {
     if (replace) nativeControllerPorts.delete(key);
     const cached = nativeControllerPorts.get(key);
     if (cached !== undefined) return cached;
+    // Starting the controller acts on the sandbox.
+    checkControllerDispatch();
     const ensured = await this.session.ensureBrowserControl({
       scopeId: this.nativeAuthority.scopeId,
       scopeGeneration: this.nativeAuthority.scopeGeneration,

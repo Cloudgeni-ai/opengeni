@@ -3368,6 +3368,35 @@ describe("agent-native controller transport", () => {
     expect(native.calls.slice(1).every((call) => call.method === "GET")).toBe(true);
     expect(native.execs()).toBe(0);
   });
+
+  test("a request stopped while a send is in flight starts no controller and sends no retry", async () => {
+    const native = nativeSession(
+      () => 1,
+      () => "absent",
+    );
+    const send = native.session.browserControlHttp!;
+    let stopped = false;
+    native.session.browserControlHttp = async (call) => {
+      const outcome = await send(call);
+      // The owner stops (its deadline passes) before the receipt arrives.
+      stopped = true;
+      return outcome;
+    };
+    const client = new BrowserControlClient(native.session, {
+      adminToken,
+      nativeAuthority: authority(),
+      trackRequest: async (request) =>
+        await request(() => {
+          if (stopped) throw new Error("direct operation stopped");
+        }),
+    });
+    await expect(client.addAllowedOrigins(["https://example.test"])).rejects.toThrow(
+      "direct operation stopped",
+    );
+    // Before: the controller was started and the PUT sent again.
+    expect(native.ensures).toHaveLength(0);
+    expect(native.calls).toHaveLength(1);
+  });
 });
 
 test("inspects and adopts a preserved working copy with its exact authority, never replaying", async () => {
@@ -3954,7 +3983,7 @@ describe("a long controller request inside an API-direct request", () => {
           trackRequest: async (request) => {
             if (refuse) throw new Error("direct operation stopped");
             tracked += 1;
-            return await request();
+            return await request(() => undefined);
           },
         },
       );

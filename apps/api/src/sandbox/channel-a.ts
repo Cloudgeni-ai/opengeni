@@ -37,6 +37,7 @@ import {
 import type { AccessGrant, Session } from "@opengeni/contracts";
 import {
   acquireLease,
+  failWarmingToCold,
   signalBackgroundCommandWakes,
   getSandboxSessionEnvelope,
   touchLeaseHolder,
@@ -105,6 +106,7 @@ import {
   withGitSessionSession,
   withRunCredentialsSession,
   type ChannelASession,
+  type ControllerRequestTracker,
   type EstablishedSandboxSession,
   type RoutingSandboxSession,
 } from "@opengeni/runtime/sandbox";
@@ -263,8 +265,8 @@ export type ChannelAHandle = {
   extendDeadline: (minimumRemainingMs: number) => void;
   /** Run one Browser or Computer controller request for this request: refused
    * once it is stopped, and counted as in flight so its holder stays while
-   * the controller may still be acting. */
-  trackControllerRequest: <T>(request: () => Promise<T>) => Promise<T>;
+   * the controller may still be acting; each dispatch it makes is rechecked. */
+  trackControllerRequest: ControllerRequestTracker;
 };
 
 /**
@@ -845,6 +847,45 @@ function directOperationBudget(
  * removes it as after a crashed pod, leaving the admission unsettled as a
  * fence.
  */
+/** How long a stopped request's answer waits for its holder release. A
+ * release blocked on the lease row (or failing) finishes, or is left to the
+ * holder TTL, in the background; it never delays or replaces the answer. */
+const ABANDONED_RELEASE_WAIT_MS = 2_000;
+
+/** Release a stopped request's holder without letting the release delay its
+ * answer past {@link ABANDONED_RELEASE_WAIT_MS} or replace it with an error. */
+async function releaseAfterAbandonment(
+  services: ChannelAServices,
+  input: {
+    release: () => Promise<void>;
+    dropHandle: () => Promise<void>;
+    attributes: Record<string, string | null>;
+  },
+): Promise<void> {
+  const released = input
+    .release()
+    .catch(() => {
+      try {
+        services.observability?.warn(
+          "sandbox direct operation holder release failed; leaving its holder to expire",
+          input.attributes,
+        );
+      } catch {
+        // Logs never change the answer.
+      }
+    })
+    .then(async () => await input.dropHandle().catch(() => undefined));
+  let waitTimer: ReturnType<typeof setTimeout> | undefined;
+  await Promise.race([
+    released,
+    new Promise<void>((resolve) => {
+      waitTimer = setTimeout(resolve, ABANDONED_RELEASE_WAIT_MS);
+      (waitTimer as { unref?: () => void }).unref?.();
+    }),
+  ]);
+  clearTimeout(waitTimer);
+}
+
 function releaseAfterAdmittedWorkSettles(
   services: ChannelAServices,
   input: {
@@ -1533,6 +1574,7 @@ async function withChannelAOperation<T>(
         // We won the cold->warming CAS: establish the box from the envelope, then
         // commit warm. The established handle IS our live handle for the op.
         const expectedEpoch = acquired.lease.leaseEpoch;
+        let spawnStarted = false;
         // Prefer the COLD lease's preserved resume_state when it carries a persisted
         // /workspace snapshot (confirmDrainCold keeps a minimal archive-only envelope
         // across draining->cold for exactly this re-warm). establishSandboxSessionFromEnvelope
@@ -1546,31 +1588,37 @@ async function withChannelAOperation<T>(
             sandboxRuntime,
             session.sandboxBackend,
           );
-          const result = await establishApiSandboxSpawner({
-            db,
-            // A Free or unpaid organization's box gets the unpaid ceilings; a
-            // session that asked for the large size gets it when its admission
-            // granted it (offered, and below the organization's large-box cap).
-            settings: settingsForSandboxSize(
-              settingsForSandboxPlanTier(providerSettings, acquired.sandboxPlanTier, {
-                paidHistory: acquired.sandboxPaidHistory,
-              }),
-              acquired.sandboxSize,
-            ),
-            accountId,
-            workspaceId,
-            sandboxGroupId,
-            sessionId: session.id,
-            backend: session.sandboxBackend,
-            environment,
-            expectedEpoch,
-            acquiredLease: acquired.lease,
-            createAdmission: acquired.createAdmission,
-            fallbackEnvelope: envelope,
-            dataPlaneUrl: acquired.lease.dataPlaneUrl,
-            ...(services.objectStorage !== undefined
-              ? { objectStorage: services.objectStorage }
-              : {}),
+          // A request stopped while it looked these up never starts the box
+          // (it may already have answered and released its holder); one that
+          // started it keeps its holder until the start settles.
+          const result = await budget.trackEstablishment(async () => {
+            spawnStarted = true;
+            return await establishApiSandboxSpawner({
+              db,
+              // A Free or unpaid organization's box gets the unpaid ceilings; a
+              // session that asked for the large size gets it when its admission
+              // granted it (offered, and below the organization's large-box cap).
+              settings: settingsForSandboxSize(
+                settingsForSandboxPlanTier(providerSettings, acquired.sandboxPlanTier, {
+                  paidHistory: acquired.sandboxPaidHistory,
+                }),
+                acquired.sandboxSize,
+              ),
+              accountId,
+              workspaceId,
+              sandboxGroupId,
+              sessionId: session.id,
+              backend: session.sandboxBackend,
+              environment,
+              expectedEpoch,
+              acquiredLease: acquired.lease,
+              createAdmission: acquired.createAdmission,
+              fallbackEnvelope: envelope,
+              dataPlaneUrl: acquired.lease.dataPlaneUrl,
+              ...(services.objectStorage !== undefined
+                ? { objectStorage: services.objectStorage }
+                : {}),
+            });
           });
           established = result.established;
           leaseSnapshot = result.lease;
@@ -1578,6 +1626,16 @@ async function withChannelAOperation<T>(
           establishedCacheKind = requestedCacheKind;
           rememberEstablishedHandle(establishedCacheKey, established, establishedCacheKind);
         } catch (error) {
+          if (error instanceof SandboxDirectOperationAbandonedError && !spawnStarted) {
+            // Nothing was started: hand the starting lease straight back.
+            await failWarmingToCold(db, {
+              accountId,
+              workspaceId,
+              sandboxGroupId,
+              expectedEpoch,
+            }).catch(() => undefined);
+            throw error;
+          }
           throw new HTTPException(409, {
             message: `sandbox not available (${error instanceof Error ? error.message : "spawn failed"})`,
           });
@@ -1612,7 +1670,10 @@ async function withChannelAOperation<T>(
           });
         }
         leaseSnapshot = live;
-        const attached = await establishAttachedLiveHandle(live, requestedCacheKind);
+        const attachedLease = live;
+        const attached = await budget.trackEstablishment(
+          async () => await establishAttachedLiveHandle(attachedLease, requestedCacheKind),
+        );
         established = attached.established;
         establishedCacheKey = attached.cacheKey;
         establishedCacheKind = requestedCacheKind;
@@ -1800,6 +1861,22 @@ async function withChannelAOperation<T>(
           budget.abandoned?.deadlineMs ?? DIRECT_OPERATION_ABANDONED_SETTLE_CAP_MS,
         ),
         stopHeartbeat: () => clearInterval(directHolderHeartbeat),
+        release,
+        dropHandle: async () => await dropEstablishedHandle(established),
+        attributes: {
+          workspaceId,
+          sessionId: session.id,
+          sandboxGroupId,
+          backend: session.sandboxBackend,
+          operation,
+          holderId,
+        },
+      });
+    } else if (budget.abandoned) {
+      // A stopped request answers on time: its release (which waits for the
+      // lease row) is bounded, and a failed one is left to the holder TTL.
+      clearInterval(directHolderHeartbeat);
+      await releaseAfterAbandonment(services, {
         release,
         dropHandle: async () => await dropEstablishedHandle(established),
         attributes: {

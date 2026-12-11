@@ -213,3 +213,50 @@ test("a write queued behind a capture is counted from when it starts, so its fai
   expect(budget.abandoned).toMatchObject({ reason: "provider_failures" });
   budget.dispose();
 });
+
+test("a read still queued behind a capture when its request stops never runs and holds nothing", async () => {
+  let providerCalls = 0;
+  const backend: RoutableBackendSession = {
+    async pathExists() {
+      providerCalls += 1;
+      return true;
+    },
+  };
+  const budget = new DirectSandboxOperationBudget({
+    deadlineMs: 50,
+    settleGraceMs: 20,
+    refusalDelayMs: 1,
+  });
+  const observations: { op: string; outcome: string }[] = [];
+  const proxy = proxyFor(backend, budget, observations);
+  let releaseCapture!: () => void;
+  const captureHeld = new Promise<void>((resolve) => {
+    releaseCapture = resolve;
+  });
+  let captureEntered!: () => void;
+  const entered = new Promise<void>((resolve) => {
+    captureEntered = resolve;
+  });
+  const capture = withSandboxProviderCapture(backend, async () => {
+    captureEntered();
+    await captureHeld;
+  });
+  await entered;
+  // A stalled capture: the read is admitted, then waits for the gate until
+  // the deadline stops the request.
+  const caught = await budget
+    .run(async () => await proxy.pathExists("/workspace/a"))
+    .catch((error: unknown) => error);
+  expect(caught).toMatchObject({ reason: "deadline" });
+  // Before: the read stayed counted as in flight, so the caller kept its
+  // holder (and heartbeat) until the capture ended, up to the 10-minute cap.
+  expect(budget.unsettledOperation).toBeNull();
+  releaseCapture();
+  await capture;
+  await Bun.sleep(10);
+  expect(providerCalls).toBe(0);
+  expect(observations).toEqual([]);
+  // The gate is free: a later operation on the session runs at once.
+  await withSandboxProviderCapture(backend, async () => undefined);
+  budget.dispose();
+});

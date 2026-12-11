@@ -109,6 +109,7 @@ import {
   renewSandboxProviderExpiration,
   type BrowserControlPlacementSession,
   type ComputerControlFrame,
+  type ControllerRequestTracker,
   type ExpectedComputerFrameEvidence,
 } from "@opengeni/runtime/sandbox";
 import type { Context, Hono } from "hono";
@@ -195,14 +196,14 @@ type ComputerPlacement = {
   attachedDeviceWorkspaceId?: string;
   /** Run each controller request under the API-direct request that reached
    *  this placement (`ChannelAHandle.trackControllerRequest`). */
-  trackControllerRequest?: <T>(request: () => Promise<T>) => Promise<T>;
+  trackControllerRequest?: ControllerRequestTracker;
 };
 
 /** Bind controller requests to the API-direct request that reached this
  *  placement: refused once it stops, and its holder stays while one is in
  *  flight. */
 function controllerRequestTracking(placement: ComputerPlacement): {
-  trackRequest?: <T>(request: () => Promise<T>) => Promise<T>;
+  trackRequest?: ControllerRequestTracker;
 } {
   return placement.trackControllerRequest ? { trackRequest: placement.trackControllerRequest } : {};
 }

@@ -431,10 +431,12 @@ export type RoutingSandboxOperationObserver = (
  * `start`, when present, marks the moment the call is actually dispatched,
  * once the provider gate is open; it throws to refuse a call whose request
  * was stopped after its admission (while its durable admission was written,
- * or while it waited behind a capture). */
+ * or while it waited behind a capture). `signal`, when present, aborts when
+ * the request stops: a call still waiting for the provider gate then stops
+ * waiting and is settled `not_dispatched`. */
 export type RoutingSandboxProviderCallSettle = ((
   outcome: RoutingSandboxOperationObservation["outcome"] | "not_dispatched",
-) => void) & { start?: () => void };
+) => void) & { start?: () => void; signal?: AbortSignal };
 
 /** See `RoutingSandboxSessionDeps.admitProviderCall`. */
 export type RoutingSandboxProviderCallAdmission = (
@@ -2660,6 +2662,9 @@ export class RoutingSandboxSession implements RoutableBackendSession {
     const startedAt = performance.now();
     let outcome: RoutingSandboxOperationObservation["outcome"] = "failed";
     let materializationFailureReason: MaterializationFailureReason | undefined;
+    // Until the gate opens the call has not been dispatched: a call stopped
+    // while it waits (or refused at `start`) never reached the provider.
+    let dispatched = false;
     let refused = false;
     // The call starts once the provider gate is open (it may have waited
     // behind a capture): it is counted against the failures from then, and
@@ -2671,13 +2676,20 @@ export class RoutingSandboxSession implements RoutableBackendSession {
         refused = true;
         throw error;
       }
+      dispatched = true;
       return await fn();
     };
     try {
-      const result = await withSandboxProviderOperation(backend.session, dispatch, onCaptureWait);
+      const result = await withSandboxProviderOperation(
+        backend.session,
+        dispatch,
+        onCaptureWait,
+        settleAdmission?.signal,
+      );
       outcome = "ok";
       return result;
     } catch (error) {
+      if (!dispatched) refused = true;
       if (refused) throw error;
       retainTypedMutationUncertainty(error);
       materializationFailureReason = materializationVerificationDiagnostic(error)?.reason;

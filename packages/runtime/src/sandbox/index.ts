@@ -435,6 +435,7 @@ export {
   type ComputerControlFrame,
   type ComputerControlFrameMetadata,
   type ComputerFrameEvidenceMismatchReason,
+  type ControllerRequestTracker,
   type ExpectedComputerFrameEvidence,
   type ProvisionBrowserControlClientInput,
   type ProvisionBrowserControlClientResult,
