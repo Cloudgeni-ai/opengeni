@@ -114,7 +114,7 @@
     },
     {
       "path": ".github/workflows/publish-cli.yml",
-      "sha256": "d335ec053fa96a4f6cb421b1d8b5ab144c5329281ae63bad8b2d026b25b0b2c1"
+      "sha256": "fab22b2dd2876defa6d51bd0853baf1e69195fcdd6608b96cb653b90cb9e2367"
     },
     {
       "path": ".github/workflows/publish-desktop-image.yml",
@@ -122,7 +122,7 @@
     },
     {
       "path": ".github/workflows/publish-packages.yml",
-      "sha256": "205e790f15dd4c87ddddc85277b7b81051b2d9d9506c9aac2ab5a953e8cca86a"
+      "sha256": "b4445094ed9a5ab8e6cc6428b3a290e70a26f928cccce1711ffa3abf0289111f"
     },
     {
       "path": ".github/workflows/publish-speaker-models.yml",
@@ -130,7 +130,7 @@
     },
     {
       "path": ".github/workflows/publish-stable.yml",
-      "sha256": "c0360c749c1bf0cd60faff684eae3de6567579a11646c4d2036d407cadf80c70"
+      "sha256": "5b7598789a98349b9da14726ae1f89a9602562b56655b6a7b3cba9a0e87258ee"
     },
     {
       "path": ".github/workflows/reconcile-canary-publication.yml",
@@ -154,7 +154,7 @@
     },
     {
       "path": ".github/workflows/release-embedded.yml",
-      "sha256": "9090609d139db821cc433851b776e5e7cdb23efb83de5401e5add5c1c20fffb0"
+      "sha256": "c307ef0fa40edeb30474b283aeb4a69f435bc04de14b21454787534688f3f98b"
     },
     {
       "path": ".github/workflows/release-publication-admission.yml",
@@ -166,7 +166,7 @@
     },
     {
       "path": ".github/workflows/release.yml",
-      "sha256": "472b47d60600238692d4ee3e1c72e9c2e75e6207ce780086dde7807bc22d746e"
+      "sha256": "d08f04060692157344fc382ac60997200b7f7de55b9f1eb4a7f5433c15ebb998"
     },
     {
       "path": ".github/workflows/retain-release-controller.yml",
@@ -1849,7 +1849,7 @@
       "workflow": ".github/workflows/publish-cli.yml",
       "job": "publish",
       "step": "Publish the CLI",
-      "sha256": "9032e98ba04ebe5d2c9bb46e23234fc17308715597f64cabffb15b70de58e70e"
+      "sha256": "82c430141f9d835292dd21b21cc1bcd165c0b1ab70d1d10d79528e314f98dcda"
     },
     {
       "workflow": ".github/workflows/publish-cli.yml",
@@ -1876,10 +1876,58 @@
       "sha256": "764748ff8de5a4c69424f5f67f115b9df0a1512e9bd2a325490aeb5a149f31f5"
     },
     {
+      "workflow": ".github/workflows/publish-cli.yml",
+      "job": "publish",
+      "step": "Wait for earlier npm writes to settle",
+      "sha256": "ecffe0d08e50db0778795483ce9f2bf80603d8555be8edcb6d36e688af89000b"
+    },
+    {
+      "workflow": ".github/workflows/publish-cli.yml",
+      "job": "publish",
+      "step": "Wait for this publication to settle on npm",
+      "sha256": "036e6bbdd5ce5c37b5cc1f4ca1b54c242df621b0fe04f61bd683dd8adf32621c"
+    },
+    {
       "workflow": ".github/workflows/publish-desktop-image.yml",
       "job": "desktop-image",
       "step": "Verify anonymous desktop publication and installed runtime",
       "sha256": "68f876fe64acfa9424639c2a7d477eef28e1a52f580d9e2054ac5aa0ce9f256c"
+    },
+    {
+      "workflow": ".github/workflows/publish-packages.yml",
+      "job": "admit",
+      "step": "Install dependencies",
+      "sha256": "42010a1c1d431bd8d66b4b139028c73fd926fd86857005094bf6c1026452ec4f"
+    },
+    {
+      "workflow": ".github/workflows/publish-packages.yml",
+      "job": "admit",
+      "step": "Plan exact package publication",
+      "sha256": "80adfca34c1f3c06f5d1109792f1dd1e0b22c78a887a614c3dc232d3acc1e517"
+    },
+    {
+      "workflow": ".github/workflows/publish-packages.yml",
+      "job": "admit",
+      "step": "Require successful protected source CI",
+      "sha256": "4b3863a46334ca76f38dd771d4c0622a42dc7557c82d435db9379d9085802395"
+    },
+    {
+      "workflow": ".github/workflows/publish-packages.yml",
+      "job": "admit",
+      "step": "Skip a publication that a newer admitted one supersedes",
+      "sha256": "2f58a0bd5094cd70644d8602a9abe9820dc8abdad715aa9a919d6cbd83387ad5"
+    },
+    {
+      "workflow": ".github/workflows/publish-packages.yml",
+      "job": "admit",
+      "step": "Verify exact versioned main",
+      "sha256": "6326329ca13d82bc4e9fde79a524661e575f1fea952890136590a57c78e0ccb3"
+    },
+    {
+      "workflow": ".github/workflows/publish-packages.yml",
+      "job": "publish",
+      "step": "Check npm latest before publishing",
+      "sha256": "25a87b6ccb0ab7bf3990d4c4c2150e9b969bd7ca6d07b8248b972b9c0ff93c9a"
     },
     {
       "workflow": ".github/workflows/publish-packages.yml",
@@ -1896,14 +1944,26 @@
     {
       "workflow": ".github/workflows/publish-packages.yml",
       "job": "publish",
+      "step": "Recheck supersession right before publishing",
+      "sha256": "f60ec3c94d436ca76599bacfb180daa5fe265916e329980cfc66da954f90e404"
+    },
+    {
+      "workflow": ".github/workflows/publish-packages.yml",
+      "job": "publish",
       "step": "Reconcile exact registry package identity",
-      "sha256": "f624f094db63fdb254a153a734f5838ad0fc7d9f51821febf3a1b049da9b6a30"
+      "sha256": "34f798bc1b68fcf94653b5684c47161b5a00354ee2e4cc9cf204bc2c6ac4cf51"
     },
     {
       "workflow": ".github/workflows/publish-packages.yml",
       "job": "publish",
       "step": "Require successful protected source CI",
       "sha256": "ff44ed1f88c20ad298c21582914aefa5e02631294fa129675510eb4c4f6d89a5"
+    },
+    {
+      "workflow": ".github/workflows/publish-packages.yml",
+      "job": "publish",
+      "step": "Stop if a newer publication supersedes this run",
+      "sha256": "62017416c5a3ef1767145a845f4da1f4d5ef4f7ba27ab48be94f519117511cd6"
     },
     {
       "workflow": ".github/workflows/publish-packages.yml",
@@ -1921,7 +1981,25 @@
       "workflow": ".github/workflows/publish-packages.yml",
       "job": "publish",
       "step": "Verify registry dependency exports from packed and published packages",
-      "sha256": "7986bbc8ce65680397fe7eaa11add0cbf0778bf62bf0e45fef71547b85d7dc18"
+      "sha256": "e7706c95d3e17308bb462511c256ed60a42d24b42d92aaf460a7fc4513065457"
+    },
+    {
+      "workflow": ".github/workflows/publish-packages.yml",
+      "job": "publish",
+      "step": "Wait for earlier npm writes to settle",
+      "sha256": "1f1c7038853e3fbc6c10b9acfbe31c828c44b1662ee36cd9bfcb5c649baa07f8"
+    },
+    {
+      "workflow": ".github/workflows/publish-packages.yml",
+      "job": "publish",
+      "step": "Wait for this publication to settle on npm",
+      "sha256": "4dd5635db14188aa6f7fb833b8da4044a5756ebdca64f48c283d07ab28db4e3f"
+    },
+    {
+      "workflow": ".github/workflows/publish-packages.yml",
+      "job": "supersede",
+      "step": "Cancel older publications still waiting for approval",
+      "sha256": "55fa457741aae2db0699e34740a5a5b208d768c18ad39740b49da0afa61c04e4"
     },
     {
       "workflow": ".github/workflows/publish-speaker-models.yml",
@@ -1992,6 +2070,12 @@
     {
       "workflow": ".github/workflows/publish-stable.yml",
       "job": "publish",
+      "step": "Check npm latest before publishing",
+      "sha256": "fc769d04b5ac5f6af69026a7a31fee70901693ca0917aabc94edf2e76c5d9f7a"
+    },
+    {
+      "workflow": ".github/workflows/publish-stable.yml",
+      "job": "publish",
       "step": "Install dependencies",
       "sha256": "9f8fdb1dae5e8619e966aaed8cd149c52ed4a915491e98245fd2a69cdb9a2287"
     },
@@ -1999,13 +2083,25 @@
       "workflow": ".github/workflows/publish-stable.yml",
       "job": "publish",
       "step": "Publish stable versions",
-      "sha256": "30fefdb25cbf18ba00a9e7c5cc497de9e137cb590de3132aebba534dab6e2d47"
+      "sha256": "d1a4dc34b24d04d606afbb05ab56ea6a938598a3914ca447bfc97da2c9a95cba"
     },
     {
       "workflow": ".github/workflows/publish-stable.yml",
       "job": "publish",
       "step": "Verify exact source",
       "sha256": "d7a6ea98d18789bfa7cefb07dc532bd7d386b9a11c4f6ccf9e38c9c2d814c78a"
+    },
+    {
+      "workflow": ".github/workflows/publish-stable.yml",
+      "job": "publish",
+      "step": "Wait for earlier npm writes to settle",
+      "sha256": "8c65caed542df9f4f1479553459775ff8f4a1b26d1c590ac7131eccee66eed28"
+    },
+    {
+      "workflow": ".github/workflows/publish-stable.yml",
+      "job": "publish",
+      "step": "Wait for this publication to settle on npm",
+      "sha256": "4e3f7ac744c29f08253db07d1bd496af18c8fe36790120037452ae64b63c42d8"
     },
     {
       "workflow": ".github/workflows/reconcile-canary-publication.yml",
@@ -2274,6 +2370,12 @@
     {
       "workflow": ".github/workflows/release-embedded.yml",
       "job": "release",
+      "step": "Check npm latest before publishing",
+      "sha256": "4c3e41538ac26e2c38294afd4a736c083c0e332fd0e37106f07855bf25a2f555"
+    },
+    {
+      "workflow": ".github/workflows/release-embedded.yml",
+      "job": "release",
       "step": "Compare an existing immutable distribution before image mutation",
       "sha256": "b55e3ba6c5f19d120fedbdde534fb5641c9ec276ebfa4e62b5715aefdd2d1a2f"
     },
@@ -2388,6 +2490,18 @@
     {
       "workflow": ".github/workflows/release-embedded.yml",
       "job": "release",
+      "step": "Wait for earlier npm writes to settle",
+      "sha256": "e21e081d4e54256f0e64cf284f5b8d7146be47fab7169895a7b1778813a9b042"
+    },
+    {
+      "workflow": ".github/workflows/release-embedded.yml",
+      "job": "release",
+      "step": "Wait for this publication to settle on npm",
+      "sha256": "487d265b7601ff24c7f832485700c4425ec3d964520fe72d3231e59eecffedc9"
+    },
+    {
+      "workflow": ".github/workflows/release-embedded.yml",
+      "job": "release",
       "step": "Write complete source-bound BOM",
       "sha256": "7a81f29fa28868f56925bdcca5c2193b5e8e09b518a79b19a24e835eaaf58439"
     },
@@ -2496,6 +2610,12 @@
     {
       "workflow": ".github/workflows/release.yml",
       "job": "publish",
+      "step": "Check npm latest before publishing",
+      "sha256": "bebf69b00bdcdef2a441159e0a3f7eef6acc8ec04c07143c596c06def345e387"
+    },
+    {
+      "workflow": ".github/workflows/release.yml",
+      "job": "publish",
       "step": "Download and validate the complete acceptance bundle",
       "sha256": "462062e649d5dcb9d56a3313325fb9aa4026414ca9c03292fd534bd96b88ca91"
     },
@@ -2552,6 +2672,18 @@
       "job": "publish",
       "step": "Verify registry dependency exports from packed and published packages",
       "sha256": "cfec609fd7e86448a7df37dc3feab8ca8b037dfdb17ca5d0b23ee04cf0f4e8cd"
+    },
+    {
+      "workflow": ".github/workflows/release.yml",
+      "job": "publish",
+      "step": "Wait for earlier npm writes to settle",
+      "sha256": "ca74711062831512064bbe4da33df43c1c1ff3ed02e655609dcc8f6b8cd331a9"
+    },
+    {
+      "workflow": ".github/workflows/release.yml",
+      "job": "publish",
+      "step": "Wait for this publication to settle on npm",
+      "sha256": "9d528d300d4c82ae984a5c53ec978351c731da06e3a5578f1a1b0f309a338bb5"
     },
     {
       "workflow": ".github/workflows/release.yml",
