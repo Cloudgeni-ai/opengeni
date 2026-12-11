@@ -225,6 +225,11 @@ export function ComposerSurface({
   );
 }
 
+/** The dock's padding above its content, when `above` shows something. */
+const DOCK_TOP_PX = 6;
+/** Between `above` and the surface, when `above` shows something. */
+const DOCK_GAP_PX = 8;
+
 export function SessionComposer(props: SessionComposerProps) {
   const theme = useNativeTimelineTheme();
   const textFieldColors = useTextFieldSelectionColors();
@@ -248,8 +253,13 @@ export function SessionComposer(props: SessionComposerProps) {
   const seeThrough = floating && glass;
   // An `above` that renders nothing (no queue or approvals) takes no room:
   // the dock then starts at the surface, so controls a host floats just
-  // above it (the session's chips) sit over nothing opaque.
-  const [aboveEmpty, setAboveEmpty] = useState(false);
+  // above it (the session's chips) sit over nothing opaque. Empty is the
+  // common case, so it starts empty and never moves on open. Once empty, it
+  // takes more than the room it would give back to count as content, so a
+  // queue squeezed by the keyboard can't flip it back and forth.
+  const [aboveEmpty, setAboveEmpty] = useState(true);
+  // Without an `above` at all (the home screen), the dock keeps its padding.
+  const roomless = props.above != null && aboveEmpty;
   const restingBottom = composerRestingBottom({ floating, ios, bottomInset: props.bottomInset });
   const Dock = Platform.OS === "android" ? AndroidComposerDock : AnimatedComposerDock;
   const t = useOpenGeniText();
@@ -389,8 +399,8 @@ export function SessionComposer(props: SessionComposerProps) {
       style={[
         {
           paddingHorizontal: props.inset ?? 12,
-          paddingTop: aboveEmpty ? 0 : 6,
-          gap: aboveEmpty ? 0 : 8,
+          paddingTop: roomless ? 0 : DOCK_TOP_PX,
+          gap: roomless ? 0 : DOCK_GAP_PX,
           backgroundColor: seeThrough ? "transparent" : c.bg,
         },
         // Never taller than the room under the chat header: the keyboard's
@@ -402,7 +412,12 @@ export function SessionComposer(props: SessionComposerProps) {
       {props.above ? (
         <View
           pointerEvents="box-none"
-          onLayout={(event) => setAboveEmpty(event.nativeEvent.layout.height === 0)}
+          onLayout={(event) => {
+            const height = event.nativeEvent.layout.height;
+            setAboveEmpty(
+              (wasEmpty) => height === 0 || (wasEmpty && height <= DOCK_TOP_PX + DOCK_GAP_PX),
+            );
+          }}
           style={{ flexShrink: 1, minHeight: 0 }}
         >
           {props.above}

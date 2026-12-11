@@ -790,17 +790,44 @@ test("an `above` that renders nothing takes no room: the dock starts at the surf
   const dockStyle = () => latest((style) => style.paddingHorizontal === 12).style;
   const above = () => latest((style) => style.flexShrink === 1 && style.minHeight === 0);
   try {
-    // Until it is measured, the dock keeps its room above the surface.
-    expect(dockStyle().paddingTop).toBe(6);
-    expect(dockStyle().gap).toBe(8);
-    await act(async () => above().onLayout!({ nativeEvent: { layout: { height: 0 } } }));
-    expect(dockStyle().paddingTop).toBe(0);
-    expect(dockStyle().gap).toBe(0);
+    const room = () => [dockStyle().paddingTop, dockStyle().gap];
+    const lay = (height: number) =>
+      act(async () => above().onLayout!({ nativeEvent: { layout: { height } } }));
+    // Empty is the usual case, so it starts empty: nothing moves on open.
+    expect(room()).toEqual([0, 0]);
+    await lay(0);
+    expect(room()).toEqual([0, 0]);
     // Something shows above it (a queued message): the room comes back.
-    await act(async () => above().onLayout!({ nativeEvent: { layout: { height: 40 } } }));
-    expect(dockStyle().paddingTop).toBe(6);
-    expect(dockStyle().gap).toBe(8);
+    await lay(40);
+    expect(room()).toEqual([6, 8]);
+    await lay(0);
+    expect(room()).toEqual([0, 0]);
+    // The keyboard squeezes the queue: given back no more than the 14pt it
+    // would cost, it stays empty instead of flipping back and forth.
+    await lay(10);
+    expect(room()).toEqual([0, 0]);
+    await lay(14);
+    expect(room()).toEqual([0, 0]);
+    // Room for real content again: the room comes back.
+    await lay(40);
+    expect(room()).toEqual([6, 8]);
   } finally {
     await view.unmount();
+  }
+  // No `above` at all (the home screen): the dock keeps its top padding.
+  layoutViews.length = 0;
+  const home = await renderComponent(
+    createElement(SessionComposer, {
+      value: "",
+      onChangeText: () => {},
+      onSend: () => {},
+      canSend: false,
+      floating: true,
+    }),
+  );
+  try {
+    expect(dockStyle().paddingTop).toBe(6);
+  } finally {
+    await home.unmount();
   }
 });
