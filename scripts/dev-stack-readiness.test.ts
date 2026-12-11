@@ -52,6 +52,7 @@ async function waitForReadiness(
   ports: Record<PortVariable, number>,
   env: Record<string, string> = {},
   processesRunning: boolean | string = true,
+  command = 'if wait_for_stack_readiness; then echo "result=ready"; else echo "result=failed status=$failed_process_status"; fi',
 ) {
   const liveness =
     typeof processesRunning === "string"
@@ -67,7 +68,7 @@ async function waitForReadiness(
 failed_process_status=0
 dev_processes_running() { ${liveness}; }
 . "$READINESS"
-if wait_for_stack_readiness; then echo "result=ready"; else echo "result=failed status=$failed_process_status"; fi`,
+${command}`,
     ],
     {
       env: {
@@ -98,7 +99,7 @@ describe("development stack supervision", () => {
     expect(source).toContain("dev_processes_running");
     expect(source).toContain("signal_process_tree");
     expect(source).toContain("signal_process_tree KILL");
-    expect(readiness).toContain('if [ "$unhealthy_checks" -ge 24 ]');
+    expect(readiness).toContain('outage_limit="${STACK_MONITOR_OUTAGE_SECONDS:-120}"');
     expect(readiness).toContain("STACK_PROBE_TIMEOUT=5 stack_http_ready");
     expect(readiness).toContain("sleep 5");
     expect(source).toContain('bun scripts/watch-development-schema.ts "$(pwd)"');
@@ -212,6 +213,45 @@ describe("development stack supervision", () => {
     // One probe (5 s), not a whole round of six.
     expect(Date.now() - startedAt).toBeLessThan(9_000);
   }, 20_000);
+
+  test("endpoints skipped at the deadline never count as ready from an earlier round", async () => {
+    const ok = () => 200;
+    const ports = Object.fromEntries(PORT_VARIABLES.map((name) => [name, serve(ok)])) as Record<
+      PortVariable,
+      number
+    >;
+    // Every endpoint answered in an earlier round; this round starts after its deadline.
+    const result = await waitForReadiness(
+      ports,
+      {},
+      true,
+      `stack_endpoint_problems=("" "" "" "" "" "")
+if stack_http_ready $((SECONDS - 1)); then echo "result=ready"; else echo "result=not-ready"; printf '%s\\n' "\${stack_unready[@]}"; fi`,
+    );
+    expect(result.stdout).toContain("result=not-ready");
+    expect(result.stdout).toContain(
+      `web: http://127.0.0.1:${ports.OPENGENI_WEB_PORT}/ (not rechecked before the deadline)`,
+    );
+  });
+
+  test("stalled endpoints after startup stop the stack within the outage budget", async () => {
+    const ports = Object.fromEntries(PORT_VARIABLES.map((name) => [name, stalled()])) as Record<
+      PortVariable,
+      number
+    >;
+    const startedAt = Date.now();
+    const result = await waitForReadiness(
+      ports,
+      { STACK_MONITOR_OUTAGE_SECONDS: "2" },
+      true,
+      'if monitor_dev_stack; then echo "result=ok"; else echo "result=stopped status=$failed_process_status"; fi',
+    );
+    expect(result.stdout).toContain("result=stopped status=1");
+    expect(result.stderr).toContain("lost aggregate readiness for 2 seconds");
+    expect(result.stderr).toContain(`  - API: http://127.0.0.1:${ports.OPENGENI_API_PORT}/healthz`);
+    // Six uncapped 5 s probes would take 30 s for a single round.
+    expect(Date.now() - startedAt).toBeLessThan(10_000);
+  }, 40_000);
 
   test("the deadline defaults to ten minutes and ignores an invalid override", async () => {
     const readTimeout = async (value?: string) => {

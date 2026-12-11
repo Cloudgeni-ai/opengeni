@@ -44,10 +44,12 @@ stack_endpoint_problem() {
 # Probes every endpoint once and fills stack_unready with "name: url (reason)"
 # lines. Before each probe it checks the started processes and returns 2 as soon
 # as one has exited. With a deadline (a $SECONDS value) as $1, each probe is
-# capped to the time left, and endpoints the round reaches after the deadline
-# keep the reason from their last probe. $SECONDS counts whole seconds, so the
-# deadline second itself still gets a probe of up to 1 second: the wait never
-# ends early and overruns by about a second at most. Returns 0 when all are ready.
+# capped to the time left. Endpoints the round reaches after the deadline are
+# not probed: they keep the reason from their last probe, or count as not
+# rechecked if that probe succeeded, so only a complete round reports ready.
+# $SECONDS counts whole seconds, so the deadline second itself still gets a
+# probe of up to 1 second: a wait never ends early and overruns by about a
+# second at most. Returns 0 when every endpoint answered in this round.
 stack_http_ready() {
   local timeout="${STACK_PROBE_TIMEOUT:-1}" deadline="${1:-}" index probe_timeout remaining problem
   stack_endpoints
@@ -62,6 +64,7 @@ stack_http_ready() {
     if [ -n "$deadline" ]; then
       remaining=$((deadline - SECONDS))
       if [ "$remaining" -lt 0 ]; then
+        stack_endpoint_problems[index]="${stack_endpoint_problems[$index]:-not rechecked before the deadline}"
         continue
       fi
       if [ "$remaining" -lt 1 ]; then
@@ -123,10 +126,7 @@ wait_for_stack_readiness() {
       break
     fi
     if [ "$SECONDS" -gt "$deadline" ]; then
-      echo "Opengeni dev stack did not become ready within ${timeout} seconds. Not ready:" >&2
-      print_stack_unready
-      echo "If this machine is just slow, raise OPENGENI_DEV_READINESS_TIMEOUT_SECONDS in .env. Stopping all processes." >&2
-      failed_process_status=1
+      stack_readiness_timed_out "$timeout"
       return 1
     fi
     if [ "$SECONDS" -ge "$next_report" ]; then
@@ -138,28 +138,53 @@ wait_for_stack_readiness() {
       next_report=$((SECONDS + report_every))
     fi
     sleep 0.5
+    # A round that started after the deadline could not probe anything, so
+    # report the last complete round instead.
+    if [ "$SECONDS" -gt "$deadline" ]; then
+      stack_readiness_timed_out "$timeout"
+      return 1
+    fi
   done
   echo "Opengeni dev stack ready: API, workers, artifact services, and web are reachable."
 }
 
+stack_readiness_timed_out() {
+  echo "Opengeni dev stack did not become ready within $1 seconds. Not ready:" >&2
+  print_stack_unready
+  echo "If this machine is just slow, raise OPENGENI_DEV_READINESS_TIMEOUT_SECONDS in .env. Stopping all processes." >&2
+  failed_process_status=1
+}
+
+stack_outage_stop() {
+  echo "Opengeni dev stack lost aggregate readiness for $1 seconds. Stopping instead of leaving a partial stack running. Not ready:" >&2
+  print_stack_unready
+  failed_process_status=1
+}
+
 monitor_dev_stack() {
-  local unhealthy_checks=0 status
+  # A slow probe under host load is not an outage, and process exits are caught
+  # before every probe. Stop only after this many seconds of continuous
+  # unreadiness; probes are capped to that budget, so stalled endpoints cannot
+  # stretch it.
+  local outage_limit="${STACK_MONITOR_OUTAGE_SECONDS:-120}" outage_started="" round_started status
   stack_endpoint_problems=()
   while dev_processes_running; do
-    STACK_PROBE_TIMEOUT=5 stack_http_ready && status=0 || status=$?
+    if [ -n "$outage_started" ] && [ "$SECONDS" -gt $((outage_started + outage_limit)) ]; then
+      stack_outage_stop "$outage_limit"
+      return 1
+    fi
+    round_started=$SECONDS
+    STACK_PROBE_TIMEOUT=5 stack_http_ready $((${outage_started:-$round_started} + outage_limit)) &&
+      status=0 || status=$?
     if [ "$status" -eq 2 ]; then
       return 1
     fi
     if [ "$status" -eq 0 ]; then
-      unhealthy_checks=0
+      outage_started=""
     else
-      unhealthy_checks=$((unhealthy_checks + 1))
-      # A slow probe under host load is not an outage, and process exits are
-      # caught above. Stop only after about 2 minutes of continuous unreadiness.
-      if [ "$unhealthy_checks" -ge 24 ]; then
-        echo "Opengeni dev stack lost aggregate readiness. Stopping instead of leaving a partial stack running. Not ready:" >&2
-        print_stack_unready
-        failed_process_status=1
+      outage_started="${outage_started:-$round_started}"
+      if [ "$SECONDS" -gt $((outage_started + outage_limit)) ]; then
+        stack_outage_stop "$outage_limit"
         return 1
       fi
     fi
