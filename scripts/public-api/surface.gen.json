@@ -19648,6 +19648,7 @@
       "shape": {
         "$": "object",
         "$.calendarEvent": "ref(RecordingCalendarEventRef)?",
+        "$.callApp": "string?",
         "$.externalRef": "string?",
         "$.metadata": "object?",
         "$.metadata{}": "union null=[\"0\",\"1\",\"2\",\"3\",\"4\"]",
