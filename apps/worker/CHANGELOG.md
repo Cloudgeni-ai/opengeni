@@ -1,5 +1,43 @@
 # @opengeni/worker-bundle
 
+## 6.50.0
+
+### Patch Changes
+
+- 3b0dccb: A provider-deadline or idle browser save whose controller no longer has the browser (404 "browser session not found" or "browser session is not active") now ends the browser as `lost` (`controller_resource_missing`), as a person's suspend already did, instead of returning it to `active`. The reaper then releases its interaction holder on its next sweep, so the box is no longer pinned until the provider deadline and the mandatory deadline save can run. The missing-controller check moved to `@opengeni/runtime` so both paths share it.
+- Updated dependencies [44f6a85]
+- Updated dependencies [3b0dccb]
+- Updated dependencies [b5cf9bd]
+- Updated dependencies [7fa96e1]
+- Updated dependencies [c94d160]
+  - @opengeni/contracts@6.50.0
+  - @opengeni/runtime@6.50.0
+  - @opengeni/sdk@6.50.0
+  - @opengeni/config@6.50.0
+  - @opengeni/db@6.50.0
+  - @opengeni/capabilities@6.50.0
+  - @opengeni/codemode@6.50.0
+  - @opengeni/codex@6.50.0
+  - @opengeni/core@6.50.0
+  - @opengeni/decisions@6.50.0
+  - @opengeni/documents@6.50.0
+  - @opengeni/events@6.50.0
+  - @opengeni/github@6.50.0
+  - @opengeni/interaction@6.50.0
+  - @opengeni/observability@6.50.0
+  - @opengeni/storage@6.50.0
+  - @opengeni/tool-gateway@6.50.0
+  - @opengeni/vaults@6.50.0
+  - @opengeni/vaults-bitwarden@6.50.0
+  - @opengeni/vaults-keeper@6.50.0
+  - @opengeni/vaults-onepassword@6.50.0
+  - @opengeni/vaults-protonpass@6.50.0
+  - @opengeni/jev@6.50.0
+  - @opengeni/agent-proto@6.50.0
+  - @opengeni/network@6.50.0
+  - @opengeni/subscriptions@6.50.0
+  - @opengeni/xai-subscription@6.50.0
+
 ## 6.49.0
 
 ### Patch Changes

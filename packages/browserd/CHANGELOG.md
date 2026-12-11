@@ -1,5 +1,15 @@
 # @opengeni/browserd
 
+## 0.4.75
+
+### Patch Changes
+
+- Updated dependencies [44f6a85]
+- Updated dependencies [b5cf9bd]
+- Updated dependencies [c94d160]
+  - @opengeni/contracts@6.50.0
+  - @opengeni/interaction@6.50.0
+
 ## 0.4.74
 
 ### Patch Changes
