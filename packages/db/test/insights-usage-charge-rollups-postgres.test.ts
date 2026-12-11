@@ -60,6 +60,13 @@ beforeAll(async () => {
   );
   if (!acquired) throw new Error("PostgreSQL restricted-runtime fixture unavailable");
   shared = acquired;
+  // Every workspace here keeps the levels above its day rollups (1987), as
+  // a large one does; one test sets a production-like threshold on its own
+  // connection.
+  const [database] = await shared.admin<{ name: string }[]>`select current_database() as name`;
+  await shared.admin.unsafe(
+    `alter database "${database!.name}" set opengeni.insights_usage_level_hours = '0'`,
+  );
   client = createDb(shared.appUrl, { max: 4, searchPath: shared.schema });
   owner = postgres(shared.ownerUrl, {
     max: 4,
@@ -223,19 +230,23 @@ async function forgetChargeRollups(accountId: string) {
  * The rows by which the levels above one workspace's day rollups (1987)
  * differ from its chats' folded amounts under each chat's recorded root
  * and set, after a full fold: the root rollups hold exactly the large
- * trees' (the roots with at least 64 recorded chats, and only those), the
- * root ranks every root's per day, class and payer, and the axis rollups
- * the day rollups' per class and grouping value, per day and per month;
- * empty when exact.
+ * trees' (every root with at least 64 recorded chats is one, and a tree
+ * that shrank below stays one), the root ranks every root's per day, class
+ * and payer, and the axis rollups the day rollups' per class and grouping
+ * value, per day and per month; a scope without the levels holds none of
+ * them. Empty when exact.
  */
 async function levelDifference(accountId: string, workspaceId: string) {
   return [
     ...(await shared.admin`
-    with day as (
+    with levels as (
+      select coalesce((select levels from opengeni_private.insights_usage_day_rollup_scopes
+        where account_id = ${accountId}::uuid and workspace_id = ${workspaceId}::uuid), false) as kept
+    ), day as (
       select r.*, k.class_id, k.root_channel_id, k.root_agent_id, k.leaf_owner_subject, k.leaf_owner_membership
       from opengeni_private.insights_usage_day_rollups r
       join opengeni_private.insights_usage_dims k on k.id = r.dim_id
-      where r.account_id = ${accountId}::uuid and r.workspace_id = ${workspaceId}::uuid
+      where r.account_id = ${accountId}::uuid and r.workspace_id = ${workspaceId}::uuid and (select kept from levels)
     ), chats as (
       select u.day, c.root_session_id, c.dim_id, k.class_id, u.provider, u.model, u.payer, u.scheduled_task_id,
         u.calls, u.output, u."listMicros", u.charged_micros, u.debits
@@ -252,16 +263,20 @@ async function levelDifference(accountId: string, workspaceId: string) {
       join opengeni_private.insights_usage_chat_dims c on c.account_id = ${accountId}::uuid
         and c.workspace_id = ${workspaceId}::uuid and c.session_id = u.session_id
       join opengeni_private.insights_usage_dims k on k.id = c.dim_id
+      where (select kept from levels)
     ), trees as (
       select root_session_id from opengeni_private.insights_usage_root_trees
       where account_id = ${accountId}::uuid and workspace_id = ${workspaceId}::uuid and built
     ), pairs as (
       select 'tree' as level, to_jsonb(x) as row, 1 as side from (
-        select root_session_id, 1 as calls from trees) x
+        select root_session_id, 1 as calls from opengeni_private.insights_usage_root_trees
+        where account_id = ${accountId}::uuid and workspace_id = ${workspaceId}::uuid
+          and not (built and (select kept from levels))) x
       union all
       select 'tree', to_jsonb(x), -1 from (
         select root_session_id, 1 as calls from opengeni_private.insights_usage_chat_dims
         where account_id = ${accountId}::uuid and workspace_id = ${workspaceId}::uuid and root_session_id is not null
+          and (select kept from levels) and root_session_id not in (select root_session_id from trees)
         group by root_session_id having count(*) >= 64) x
       union all
       select 'root', to_jsonb(x), 1 from (
@@ -2149,5 +2164,294 @@ test("a root's tree moves per attribute set in one bounded fold and reads exactl
   // A large root's tree moves per attribute set, not chat by chat: 64 chats
   // move in one fold of three queue rows (1977 moved three chats per fold).
   expect(folds).toBe(1);
+  await expectRollupsExact(accountId, [workspaceId]);
+}, 300_000);
+
+/** A scope's day level state (1987): readiness, levels and their rows. */
+async function levelState(accountId: string, workspaceId: string) {
+  const [row] = await shared.admin<
+    {
+      ready: boolean;
+      levels: boolean;
+      axis: number;
+      ranks: number;
+      roots: number;
+      trees: number;
+      classified: number;
+    }[]
+  >`
+    select s.ready, s.levels,
+      (select count(*)::int from opengeni_private.insights_usage_axis_rollups r
+        where r.account_id = s.account_id and r.workspace_id = s.workspace_id) as axis,
+      (select count(*)::int from opengeni_private.insights_usage_root_ranks r
+        where r.account_id = s.account_id and r.workspace_id = s.workspace_id) as ranks,
+      (select count(*)::int from opengeni_private.insights_usage_root_rollups r
+        where r.account_id = s.account_id and r.workspace_id = s.workspace_id) as roots,
+      (select count(*)::int from opengeni_private.insights_usage_root_trees r
+        where r.account_id = s.account_id and r.workspace_id = s.workspace_id) as trees,
+      (select count(*)::int from opengeni_private.insights_usage_dims d
+        where d.account_id = s.account_id and d.workspace_id = s.workspace_id and d.class_id is not null) as classified
+    from opengeni_private.insights_usage_day_rollup_scopes s
+    where s.account_id = ${accountId}::uuid and s.workspace_id = ${workspaceId}::uuid`;
+  return row!;
+}
+
+// Most workspaces are small: their day rollups read in well under a second,
+// and the levels above them would cost more than their ledger. So a small
+// workspace keeps none (1987): Spend reads its day rollups as 1977 does,
+// and by root chat per chat, exactly. One that grows large gets the levels
+// at its next fold that adds calls, is backfilled again with them, and
+// reads them exactly.
+test("a small workspace keeps no levels and reads exactly; once large it gets them", async () => {
+  await maintain();
+  // The production threshold, on this connection only.
+  const small = postgres(shared.ownerUrl, {
+    max: 1,
+    connection: { search_path: shared.schema, "opengeni.insights_usage_level_hours": "100000" },
+    onnotice: () => {},
+  });
+  try {
+    const grant = await workspace();
+    const { accountId, workspaceId, subjectId } = grant;
+    const stranger = `user:charge-rollups-stranger-${crypto.randomUUID()}`;
+    const root = await chat(grant);
+    const tree = [root];
+    for (let i = 0; i < 64; i++) tree.push(await chat(grant, { parentSessionId: root }));
+    const privateChat = await chat(grant, { private: true });
+    const loose = await chat(grant);
+    const task = await schedule(grant, loose);
+    const now = new Date();
+    const start = Math.floor((now.getTime() - 40 * DAY) / DAY) * DAY;
+    const rand = lcg(1_987);
+    const chats = [...tree, privateChat, loose, loose, privateChat];
+    for (let i = 0; i < 160; i++) {
+      // Every chat of the tree has usage, so its tree is recorded whole.
+      const sessionId = i < tree.length ? tree[i]! : chats[rand(chats.length)]!;
+      const at = new Date(
+        Math.min(start + rand(40 * 24) * HOUR + rand(60) * MINUTE, now.getTime() - MINUTE),
+      );
+      const made = await call(grant, {
+        sessionId,
+        at,
+        model: `m-${rand(3)}`,
+        billing: rand(6) === 0 ? "external" : "opengeni_credits",
+        scheduleId: rand(4) === 0 ? task : null,
+      });
+      if (made.billing === "opengeni_credits") {
+        await debit(grant, { of: made, at, micros: 10 + rand(1_000), sessionId });
+      }
+    }
+    for (let calls = 0; (await maintainOnce(5_000, small)) > 0; calls++) {
+      if (calls > 10_000) throw new Error("maintenance did not finish");
+    }
+    expect(await levelState(accountId, workspaceId)).toEqual({
+      ready: true,
+      levels: false,
+      axis: 0,
+      ranks: 0,
+      roots: 0,
+      trees: 0,
+      classified: 0,
+    });
+    // Nothing queued: the suite's own folds leave it as it is.
+    await expectRollupsExact(accountId, [workspaceId]);
+    expect((await levelState(accountId, workspaceId)).levels).toBe(false);
+
+    const read = async () => {
+      const responses: Record<string, unknown> = {};
+      for (const subject of [subjectId, stranger]) {
+        for (const range of ["30d", "90d"]) {
+          for (const [index, query] of [
+            { groupBy: "model" },
+            { groupBy: "project" },
+            { groupBy: "person" },
+            { groupBy: "rootSession" },
+            { groupBy: "rootSession", payer: ["opengeni_credits"] },
+            { groupBy: "model", rootSessionId: [root] },
+            { groupBy: "schedule", model: ["openai/m-1"] },
+          ].entries()) {
+            responses[`${subject}/${range}/${index}`] = await withSessionRlsActorContext(
+              { subjectId: subject },
+              () =>
+                readInsightsUsage(client.db, {
+                  accountId,
+                  workspaceId,
+                  detailsWorkspaceIds: [workspaceId],
+                  now,
+                  query: InsightsUsageQuery.parse({ range, seriesGroups: true, ...query }),
+                }),
+            );
+          }
+        }
+      }
+      return responses;
+    };
+    // What the debits say: read with no scope ready, then restore.
+    const rawRead = async () => {
+      await shared.admin`update opengeni_private.insights_usage_charge_rollup_scopes set ready = false
+        where account_id = ${accountId}::uuid`;
+      const raw = await read();
+      await shared.admin`update opengeni_private.insights_usage_charge_rollup_scopes set ready = true
+        where account_id = ${accountId}::uuid`;
+      return raw;
+    };
+    const before = await read();
+    expect(before).toEqual(await rawRead());
+
+    // Large now (the suite's threshold): its next fold that adds calls gives
+    // it the levels and its large tree.
+    const made = await call(grant, { sessionId: loose, at: new Date(now.getTime() - 2 * HOUR) });
+    await debit(grant, { of: made, at: made.at, micros: 77, sessionId: loose });
+    await maintain();
+    const grown = await levelState(accountId, workspaceId);
+    expect(grown).toMatchObject({ ready: true, levels: true, trees: 1 });
+    expect(Math.min(grown.axis, grown.ranks, grown.roots, grown.classified)).toBeGreaterThan(0);
+    await expectRollupsExact(accountId, [workspaceId]);
+    const after = await read();
+    expect(after).not.toEqual(before);
+    expect(after).toEqual(await rawRead());
+  } finally {
+    await small.end();
+  }
+}, 600_000);
+
+// 1987 empties the day rollups and every scope is backfilled again. A
+// previous release's fold that was already running when 1987 committed
+// carries on with 1977's bodies, which write the day rollups alone. The
+// backfill compares each level with its own rows, so the levels still end
+// exact.
+test("a backfill makes whole the levels a previous release's fold did not write", async () => {
+  await maintain();
+  const grant = await workspace();
+  const { accountId, workspaceId } = grant;
+  const first = await chat(grant);
+  const second = await chat(grant);
+  const at = new Date(Math.floor((Date.now() - 3 * DAY) / HOUR) * HOUR + 10 * MINUTE);
+  for (const sessionId of [first, second]) {
+    const made = await call(grant, { sessionId, at });
+    await debit(grant, { of: made, at, micros: 30, sessionId });
+  }
+  await maintain();
+  await expectRollupsExact(accountId, [workspaceId]);
+  // As 1987 leaves a scope: not ready, backfilled again from the start.
+  await shared.admin`update opengeni_private.insights_usage_day_rollup_scopes
+    set ready = false, backfilled_from = null
+    where account_id = ${accountId}::uuid and workspace_id = ${workspaceId}::uuid`;
+  // A late call, whose queued delta the previous release's fold adds to the
+  // day rollups alone.
+  await call(grant, { sessionId: second, at: new Date(at.getTime() + HOUR), model: "m-late" });
+  const [result] = await owner<{ applied: number }[]>`
+    with taken as (
+      delete from opengeni_private.insights_usage_call_deltas
+      where account_id = ${accountId}::uuid and workspace_id = ${workspaceId}::uuid
+      returning *
+    ), deltas as (
+      select row(t.account_id, t.workspace_id, date_trunc('day', t.hour at time zone 'UTC') at time zone 'UTC',
+        c.dim_id, t.provider, t.model, t.payer, t.scheduled_task_id, t.recorded_at, t.calls, t."tokenKnownCalls",
+        t."cacheKnownCalls", t."cacheWriteKnownCalls", t."listClassKnownCalls", t."uncachedInput", t."cacheRead",
+        t."cacheWrite", t.output, t.reasoning, t."listMicros", t."pricedCalls", t."listApproxCalls",
+        t."listUncachedInput", t."listCacheRead", t."listCacheWrite", t."listOutput", 0::bigint, 0::bigint
+      )::opengeni_private.insights_usage_day_rollups as delta
+      from taken t join opengeni_private.insights_usage_chat_dims c on c.account_id = t.account_id
+        and c.workspace_id = t.workspace_id and c.session_id = t.session_id
+    )
+    select (select count(*)::int from deltas) as applied,
+      opengeni_insights_internal.insights_usage_day_apply(array(select delta from deltas))`;
+  expect(result!.applied).toBe(1);
+  await expectRollupsExact(accountId, [workspaceId]);
+}, 300_000);
+
+// "Data through" is the latest recording time of the calls a viewer sees as
+// items. Once folded it never takes a call of a chat the viewer cannot see,
+// and is never later than the per-chat read's: a move takes the recording
+// time out of the rows it leaves (they fall back to their day's start), so
+// a chat made private, or a tree whose root was, stops counting.
+test("data through never shows a call of a chat the viewer cannot see once folded", async () => {
+  await maintain();
+  const grant = await workspace();
+  const { accountId, workspaceId } = grant;
+  const stranger = `user:charge-rollups-stranger-${crypto.randomUUID()}`;
+  const shown = await chat(grant);
+  const root = await chat(grant);
+  const children = [
+    await chat(grant, { parentSessionId: root }),
+    await chat(grant, { parentSessionId: root }),
+  ];
+  const hiding = await chat(grant);
+  const at = new Date(Math.floor((Date.now() - 2 * DAY) / DAY) * DAY + 3 * HOUR);
+  // Recorded in this order, so the chat made private holds the latest call.
+  for (const sessionId of [shown, root, ...children, hiding]) {
+    const made = await call(grant, { sessionId, at });
+    await debit(grant, { of: made, at, micros: 10, sessionId });
+  }
+  await maintain();
+  const read = async () =>
+    (
+      (await withSessionRlsActorContext({ subjectId: stranger }, () =>
+        readInsightsUsage(client.db, {
+          accountId,
+          workspaceId,
+          detailsWorkspaceIds: [workspaceId],
+          now: new Date(),
+          query: InsightsUsageQuery.parse({ range: "30d", groupBy: "model" }),
+        }),
+      )) as { dataThrough: string | null }
+    ).dataThrough;
+  const through = async () => {
+    const rolled = await read();
+    await shared.admin`update opengeni_private.insights_usage_charge_rollup_scopes set ready = false
+      where account_id = ${accountId}::uuid`;
+    const raw = await read();
+    await shared.admin`update opengeni_private.insights_usage_charge_rollup_scopes set ready = true
+      where account_id = ${accountId}::uuid`;
+    return { rolled: new Date(rolled!).getTime(), raw: new Date(raw!).getTime() };
+  };
+  const recorded = async (sessionId: string) =>
+    (
+      await shared.admin<{ at: Date }[]>`
+        select max(recorded_at) as at from opengeni_private.insights_usage_hourly_rollups
+        where account_id = ${accountId}::uuid and workspace_id = ${workspaceId}::uuid and session_id = ${sessionId}::uuid`
+    )[0]!.at.getTime();
+  const first = await through();
+  expect(first.rolled).toBe(first.raw);
+  expect(first.raw).toBe(await recorded(hiding));
+
+  // A chat made private: the stranger no longer sees its call.
+  await transitionSessionVisibility(client.db, {
+    workspaceId,
+    sessionId: hiding,
+    actorSubjectId: grant.subjectId,
+    targetVisibility: "user_private",
+    expectedAuthorityEpoch: 1,
+    operationKey: `charge-rollups-private-${hiding}`,
+  });
+  await maintain();
+  const hidden = await through();
+  expect(hidden.raw).toBe(await recorded(children[1]!));
+  expect(hidden.rolled).toBeLessThanOrEqual(hidden.raw);
+  expect(hidden.rolled).not.toBe(await recorded(hiding));
+
+  // A tree whose root is made private, with a call recorded while its chats
+  // move one fold at a time: none of the tree's calls count.
+  await transitionSessionVisibility(client.db, {
+    workspaceId,
+    sessionId: root,
+    actorSubjectId: grant.subjectId,
+    targetVisibility: "user_private",
+    expectedAuthorityEpoch: 1,
+    operationKey: `charge-rollups-private-${root}`,
+  });
+  const late = await call(grant, { sessionId: children[0]!, at: new Date(at.getTime() + HOUR) });
+  await debit(grant, { of: late, at: late.at, micros: 10, sessionId: children[0]! });
+  for (let folds = 0; (await queued(accountId)) > 0; folds++) {
+    if (folds > 50) throw new Error("the tree did not finish moving");
+    await maintainOnce(1);
+  }
+  const tree = await through();
+  expect(tree.raw).toBe(await recorded(shown));
+  expect(tree.rolled).toBeLessThanOrEqual(tree.raw);
+  for (const sessionId of [hiding, root, ...children]) {
+    expect(tree.rolled).not.toBe(await recorded(sessionId));
+  }
   await expectRollupsExact(accountId, [workspaceId]);
 }, 300_000);
