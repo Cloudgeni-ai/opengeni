@@ -161,7 +161,7 @@ CREATE TABLE opengeni_private.insights_usage_root_rollups (
       (workspace_id, account_id, root_session_id, day, dim_id, provider, model, payer, scheduled_task_id)
 );
 COMMENT ON TABLE opengeni_private.insights_usage_root_rollups IS
-  'Day rollups of the large root chats (insights_usage_root_trees): per root and attribute set exactly the folded amounts of its recorded chats (1988).';
+  'Day rollups of the large root chats (insights_usage_root_trees): per root and attribute set exactly the folded amounts of its recorded chats (1990).';
 
 -- The root chats whose trees have reached 64 recorded chats. Only these
 -- keep root rollups; a smaller tree is read per chat. A root is marked
@@ -177,7 +177,7 @@ CREATE TABLE opengeni_private.insights_usage_root_trees (
     PRIMARY KEY (workspace_id, account_id, root_session_id)
 );
 COMMENT ON TABLE opengeni_private.insights_usage_root_trees IS
-  'Root chats whose recorded trees are large enough to keep root rollups (1988).';
+  'Root chats whose recorded trees are large enough to keep root rollups (1990).';
 
 CREATE TABLE opengeni_private.insights_usage_axis_rollups (
     account_id uuid NOT NULL,
@@ -222,7 +222,7 @@ CREATE TABLE opengeni_private.insights_usage_axis_rollups (
 CREATE INDEX insights_usage_axis_rollups_class_idx
   ON opengeni_private.insights_usage_axis_rollups (account_id, workspace_id, axis, monthly, class_id, start);
 COMMENT ON TABLE opengeni_private.insights_usage_axis_rollups IS
-  'Day and month sums per visibility class and one grouping value (1988). Read only for a ready scope.';
+  'Day and month sums per visibility class and one grouping value (1990). Read only for a ready scope.';
 
 CREATE TABLE opengeni_private.insights_usage_root_ranks (
     account_id uuid NOT NULL,
@@ -241,7 +241,7 @@ CREATE TABLE opengeni_private.insights_usage_root_ranks (
     CONSTRAINT insights_usage_root_ranks_key PRIMARY KEY (workspace_id, account_id, day, root_session_id, class_id, priced, payer)
 );
 COMMENT ON TABLE opengeni_private.insights_usage_root_ranks IS
-  'Day sums per root chat, visibility class and payer, for ranking root chats (1988). Read only for a ready scope.';
+  'Day sums per root chat, visibility class and payer, for ranking root chats (1990). Read only for a ready scope.';
 
 -- Per scope: a fold that failed or ran out of time waits before its retry,
 -- and takes half the batch per failure (failures) until four successes in
@@ -256,7 +256,7 @@ CREATE TABLE opengeni_private.insights_usage_fold_backoff (
     PRIMARY KEY (account_id, workspace_key)
 );
 COMMENT ON TABLE opengeni_private.insights_usage_fold_backoff IS
-  'Scopes whose folds failed or ran out of time: when the next pass may fold them again, and how far their batch is halved (1988).';
+  'Scopes whose folds failed or ran out of time: when the next pass may fold them again, and how far their batch is halved (1990).';
 
 CREATE TYPE opengeni_private.insights_usage_day_move AS (
     session_id uuid,
