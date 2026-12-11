@@ -81,26 +81,19 @@ test("not when its own file takes the folder an event's repository would open in
   expect(
     automationBringsRepository(withFile("repos/github.com/acme/other", ["acme/api"]), kind),
   ).toBe(true);
-  // Excluded by the filter, the file's folder is never needed.
-  expect(
-    automationBringsRepository(withFile("repos/github.com/acme/api", ["acme/api"], "not_in"), kind),
-  ).toBe(true);
-  expect(
-    automationBringsRepository(
-      withFile("repos/github.com/acme/api", ["acme/api"], "not_equals"),
-      kind,
-    ),
-  ).toBe(true);
+  // A substring the folder's repository lacks rules it out.
   expect(
     automationBringsRepository(withFile("repos/github.com/acme/api", ["web"], "contains"), kind),
   ).toBe(true);
-  // Another spelling of its name may still match an event about it.
-  expect(
-    automationBringsRepository(
-      withFile("repos/github.com/acme/api", ["Acme/API"], "not_equals"),
-      kind,
-    ),
-  ).toBe(false);
+  // An exclusion doesn't: an event spelling the name differently (`Acme/API`)
+  // still fires it, and its checkout lands in the same folder.
+  for (const name of ["acme/api", "Acme/API"]) {
+    for (const op of ["not_in", "not_equals"]) {
+      expect(
+        automationBringsRepository(withFile("repos/github.com/acme/api", [name], op), kind),
+      ).toBe(false);
+    }
+  }
   // Let through, it is.
   expect(
     automationBringsRepository(withFile("repos/github.com/acme/api", ["acme/web"], "not_in"), kind),

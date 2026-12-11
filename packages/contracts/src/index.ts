@@ -8055,8 +8055,8 @@ function githubRepositoryFolder(name: unknown): string | null {
 /**
  * Whether an event about the repository whose folder this is could fire the
  * trigger: its `data.repository.full_name` conditions, as event matching
- * reads them (names compared by their folder; `contains` ignores case). A
- * condition it can't read counts as matching.
+ * reads them (names compared by their folder; `contains` ignores case). An
+ * exclusion, or a condition it can't read, counts as matching.
  */
 function repositoryFolderCouldMatch(
   conditions: readonly { field: string; op: string; value?: unknown }[],
@@ -8071,14 +8071,13 @@ function repositoryFolderCouldMatch(
       case "equals":
       case "in":
         return among(condition.value);
-      // Event matching compares names exactly, so only the exact name (as
-      // its folder spells it, in lowercase) excludes it; another spelling may
-      // still let it through.
+      // Event matching compares names exactly, but GitHub's own spelling of
+      // this folder's repository isn't known here: any spelling but the one
+      // excluded still fires it, and its checkout lands in the same folder.
+      // So an exclusion never frees the folder.
       case "not_equals":
       case "not_in":
-        return !(Array.isArray(condition.value) ? condition.value : [condition.value]).some(
-          (one) => one === name,
-        );
+        return true;
       case "contains":
         return typeof condition.value === "string"
           ? name.includes(condition.value.toLowerCase())
