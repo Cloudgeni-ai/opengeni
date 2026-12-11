@@ -235,7 +235,9 @@ describe("the lookup", () => {
       "https://www.googleapis.com/calendar/v3/calendars/primary/events",
     );
     expect(url.searchParams.get("timeMin")).toBe("2026-10-30T13:03:00.000Z");
-    expect(url.searchParams.get("timeMax")).toBe("2026-10-30T13:12:00.000Z");
+    // Google's end is exclusive and in whole seconds: an event starting
+    // right at the 10-minute cutoff is still read.
+    expect(url.searchParams.get("timeMax")).toBe("2026-10-30T13:12:01.000Z");
     expect(url.searchParams.get("singleEvents")).toBe("true");
     expect(requests[0]!.headers.Authorization).toBe("Bearer calendar-token");
   });

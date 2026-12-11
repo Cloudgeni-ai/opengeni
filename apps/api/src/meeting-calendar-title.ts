@@ -511,12 +511,14 @@ export async function meetingCalendarTitle(
   const ended = input.until
     ? Math.min(Math.max(input.until.getTime(), start), start + LONGEST_NAMED_MS)
     : null;
-  // At the end, the only events that can name it hold its midpoint (half of
-  // it fell in them) or began in its first minutes (joined early): reading
-  // just that keeps a long recording's event within the page of events.
+  // At the start, events up to and including its cutoff. At the end, the
+  // only events that can name it hold its midpoint (half of it fell in
+  // them) or began in its first minutes (joined early): reading just that
+  // keeps a long recording's event within the page of events. The read's
+  // end is exclusive, hence the extra millisecond.
   const readTo =
     ended === null
-      ? start + STARTS_SOON_MS
+      ? start + STARTS_SOON_MS + 1
       : Math.max((start + ended) / 2, Math.min(ended, start + STARTS_SOON_MS)) + 1;
   const read = await readMeetingCalendars(lookup, {
     subjectId: input.subjectId,

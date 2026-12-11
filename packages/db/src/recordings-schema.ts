@@ -109,7 +109,7 @@ export const recordings = pgTable(
     durationMilliseconds: integer("duration_milliseconds").notNull().default(0),
     externalRef: text("external_ref"),
     metadata: jsonb("metadata").$type<Record<string, unknown>>().notNull().default({}),
-    // Migration 1990. What the recorder said about the meeting when it
+    // Migration 1991. What the recorder said about the meeting when it
     // started, for naming it once it ends; null when it said nothing.
     nameHints: jsonb("name_hints").$type<RecordingNameHints>(),
     transcription: jsonb("transcription").$type<Record<string, unknown>>().notNull().default({}),
@@ -302,7 +302,7 @@ export const recordingTranscriptSegments = pgTable(
 export type RecordingWordTiming = { text: string; startMs: number; endMs: number };
 
 /**
- * What a recorder said about a meeting as it started (migration 1990): the
+ * What a recorder said about a meeting as it started (migration 1991): the
  * app its call was in, and the calendar event it was started for.
  */
 export type RecordingNameHints = {
