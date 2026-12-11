@@ -113,12 +113,19 @@ describe("superseding stale npm publications", () => {
     ).toBeUndefined();
   });
 
-  test("a cancellable run waits only for package-release, has the recheck and runs nothing", () => {
-    const state = { hasAdmission: true, pendingEnvironments: ["package-release"], activeJobs: 0 };
+  test("a cancellable run is parked before publishing, has the recheck and runs nothing", () => {
+    const state = {
+      hasAdmission: true,
+      pendingEnvironments: ["package-release"],
+      parkedJobs: 1,
+      activeJobs: 0,
+    };
     expect(cancellable(state)).toBe(true);
+    // Queued for the shared npm-stable-latest group, before any approval.
+    expect(cancellable({ ...state, pendingEnvironments: [] })).toBe(true);
     expect(cancellable({ ...state, hasAdmission: false })).toBe(false);
     expect(cancellable({ ...state, activeJobs: 1 })).toBe(false);
-    expect(cancellable({ ...state, pendingEnvironments: [] })).toBe(false);
+    expect(cancellable({ ...state, parkedJobs: 0 })).toBe(false);
     expect(
       cancellable({ ...state, pendingEnvironments: ["package-release", "public-release"] }),
     ).toBe(false);
@@ -126,7 +133,17 @@ describe("superseding stale npm publications", () => {
 
   test("cancels only older parked runs it supersedes, never active, foreign or legacy ones", async () => {
     const { api, calls } = fakeApi([
+      // Finished long ago: never inspected.
+      { runNumber: 70, status: "completed", source: 20, admission: "success" },
       { runNumber: 80, status: "waiting", source: 30, admission: "success", ...parked },
+      // Its publish job is queued for the shared group, not yet waiting for approval.
+      {
+        runNumber: 81,
+        status: "pending",
+        source: 30,
+        admission: "success",
+        otherJobs: ["pending"],
+      },
       // Approved a moment ago: its publish job is running, not waiting.
       {
         runNumber: 83,
@@ -135,6 +152,14 @@ describe("superseding stale npm publications", () => {
         admission: "success",
         pending: ["package-release"],
         otherJobs: ["in_progress"],
+      },
+      // Queued for a runner after approval: about to publish, kept.
+      {
+        runNumber: 82,
+        status: "queued",
+        source: 30,
+        admission: "success",
+        otherJobs: ["queued"],
       },
       { runNumber: 84, status: "waiting", source: 30, admission: "success", unreadable: true },
       // A newer source than this run's: kept.
@@ -146,14 +171,22 @@ describe("superseding stale npm publications", () => {
     ]);
     const logs: string[] = [];
     const cancelled = await cancelSupersededRuns(api, current, (message) => logs.push(message));
-    expect(cancelled).toEqual([1087, 1080]);
+    expect(cancelled).toEqual([1087, 1081, 1080]);
     expect(calls.filter((call) => call.startsWith("POST"))).toEqual([
       "POST actions/runs/1087/cancel",
+      "POST actions/runs/1081/cancel",
       "POST actions/runs/1080/cancel",
     ]);
-    expect(logs).toContain("Run #83 (1083) is not only waiting for package-release approval; kept");
+    // One unfiltered listing of recent runs, so queued and pending runs count.
+    expect(calls.filter((call) => call.includes("/runs?"))).toEqual([
+      "GET actions/workflows/publish-packages.yml/runs?branch=main&event=workflow_dispatch&per_page=100",
+    ]);
+    expect(calls.some((call) => call.includes("/1070/"))).toBe(false);
+    expect(logs).toContain("Run #83 (1083) is not parked before publishing; kept");
+    expect(logs).toContain("Run #82 (1082) is not parked before publishing; kept");
     expect(logs).toContain("Run #85 (1085) publishes a source this run does not contain; kept");
     expect(logs).toContain("Run #86 (1086) predates the supersession recheck; kept");
+    expect(logs).toContain("Cancelled Run #81 (1081): superseded before it started publishing");
     expect(logs.some((line) => line.startsWith("::warning::Could not supersede Run #84"))).toBe(
       true,
     );
@@ -233,7 +266,7 @@ describe("superseding stale npm publications", () => {
           needs?: string | string[];
           if?: string;
           environment?: string;
-          concurrency?: { group: string; "cancel-in-progress": boolean };
+          concurrency?: unknown;
           permissions?: Record<string, string>;
           steps: Step[];
         }
@@ -255,6 +288,11 @@ describe("superseding stale npm publications", () => {
     const check = index(admit, "Skip a publication that a newer admitted one supersedes");
     expect(index(admit, "Verify exact versioned main")).toBeLessThan(check);
     expect(index(admit, "Require successful protected source CI")).toBeLessThan(check);
+    // A wrong expected_packages fails admission, so it never supersedes a valid run.
+    const plan = index(admit, "Plan exact package publication");
+    expect(index(admit, "Install dependencies")).toBeLessThan(plan);
+    expect(plan).toBeLessThan(check);
+    expect(admit!.steps[plan]!.run).toBe("bun scripts/verify-release-packages.ts");
     expect(admit!.steps[check]!.run).toBe(
       "bun .release/latest-guard/scripts/supersede-package-publications.ts check",
     );
@@ -276,8 +314,11 @@ describe("superseding stale npm publications", () => {
     expect(publish?.if).toContain("needs.admit.result == 'success'");
     expect(publish?.if).toContain("needs.admit.outputs.superseded == 'false'");
     expect(publish?.environment).toBe("package-release");
+    // The shared stable-writer lock; queue: max never lets a run started later
+    // replace a queued one.
     expect(publish?.concurrency).toEqual({
-      group: "publish-packages",
+      group: "npm-stable-latest",
+      queue: "max",
       "cancel-in-progress": false,
     });
     expect(publish?.permissions?.actions).toBe("read");

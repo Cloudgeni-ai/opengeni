@@ -15,23 +15,20 @@
  * stderr. Unreadable registry tags fail the run: an unverified `latest` move is
  * never made.
  *
+ * Every stable publishing job holds the shared `npm-stable-latest`
+ * concurrency group, so no other stable publication writes between this read
+ * and the writes that follow it.
+ *
  * The stable publication workflows also run it from their own commit, so it
  * holds even for a source that predates this guard:
  *
  *   check --root <source> [--plan <receipt>]
  *     Before publishing a source without its own guard: fail when publishing
- *     it would move `latest` back.
- *   restore --root <source> [--plan <receipt>] [--cli-only] --since <time>
- *     After publishing: two stable publications can overlap (separate
- *     workflows wait on separate approvals). When one with lower versions
- *     tags them `latest` after the other, `latest` ends lower than a stable
- *     version published during this run; move it up to that version again.
- *
- * `--plan` limits the packages to the pending entries of the package plan
- * receipt; without it, every release-contract package of the source counts.
- * The unscoped `opengeni` CLI of the source always counts.
+ *     it would move `latest` back. `--plan` limits the packages to the pending
+ *     entries of the package plan receipt; without it, every release-contract
+ *     package of the source counts. The source's CLI counts while npm does
+ *     not have its version.
  */
-import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
@@ -165,106 +162,35 @@ export async function registryLatest(
   );
 }
 
-/** The registry's view of one package: its `latest` and when each version was published. */
-export type PackageDocument = {
-  latest: string | null;
-  versions: string[];
-  time: Record<string, string>;
-};
-
 /**
- * Reads the full package document uncached, or null for a package npm does
- * not have. Only the full document carries publication times.
+ * Whether npm already has this exact version, read uncached. A missing
+ * package or version is absent; other registry errors are retried, then fail.
  */
-export async function registryDocument(
+export async function registryHasVersion(
   name: string,
+  version: string,
   request: RegistryRequest = fetch,
   sleep: (milliseconds: number) => Promise<void> = (milliseconds) => Bun.sleep(milliseconds),
-): Promise<PackageDocument | null> {
+): Promise<boolean> {
   let lastError: unknown;
   for (let attempt = 1; attempt <= 3; attempt++) {
     try {
       const document = await getJson(
         request,
-        `${REGISTRY}/${encodeURIComponent(name)}?write=true`,
+        `${REGISTRY}/${encodeURIComponent(name)}/${encodeURIComponent(version)}?write=true`,
         "application/json",
       );
-      if (document.status === 404) return null;
-      if (document.status !== 200) {
-        throw new Error(`npm registry returned ${document.status} for ${name}`);
-      }
-      const body = (document.body ?? {}) as Record<string, unknown>;
-      const versions = body.versions;
-      const time = body.time;
-      if (!versions || typeof versions !== "object" || !time || typeof time !== "object") {
-        throw new Error(`npm package document for ${name} is malformed`);
-      }
-      return {
-        latest: latestOf(body["dist-tags"] ?? {}, name),
-        versions: Object.keys(versions),
-        time: Object.fromEntries(
-          Object.entries(time).filter((entry): entry is [string, string] => {
-            return typeof entry[1] === "string";
-          }),
-        ),
-      };
+      if (document.status === 200) return true;
+      if (document.status === 404) return false;
+      throw new Error(`npm registry returned ${document.status} for ${name}@${version}`);
     } catch (error) {
       lastError = error;
       if (attempt < 3) await sleep(attempt * 2_000);
     }
   }
   throw new Error(
-    `Could not read the npm package document for ${name}: ${lastError instanceof Error ? lastError.message : String(lastError)}`,
+    `Could not read ${name}@${version} from npm: ${lastError instanceof Error ? lastError.message : String(lastError)}`,
   );
-}
-
-/** Publication times come from npm's clock; allow for a runner clock that is ahead. */
-export const CLOCK_SKEW_MS = 2 * 60_000;
-
-/**
- * The highest stable version published since `since` that is higher than the
- * package's `latest`, or null when `latest` already holds. Only versions
- * published during the run count, so an older deliberate `latest` choice (for
- * example a rollback) is never undone; prereleases (canaries) never count.
- */
-export function latestToRestore(document: PackageDocument, since: Date): string | null {
-  const floor = since.getTime() - CLOCK_SKEW_MS;
-  let highest: string | null = null;
-  for (const version of document.versions) {
-    if (!VERSION_PATTERN.test(version) || version.includes("-")) continue;
-    const published = Date.parse(document.time[version] ?? "");
-    if (!Number.isFinite(published) || published < floor) continue;
-    if (document.latest !== null && Bun.semver.order(version, document.latest) <= 0) continue;
-    if (highest === null || Bun.semver.order(version, highest) > 0) highest = version;
-  }
-  return highest;
-}
-
-export type RestoreDeps = {
-  readDocument: (name: string) => Promise<PackageDocument | null>;
-  setLatest: (name: string, version: string) => Promise<void>;
-  log: (message: string) => void;
-};
-
-/** Moves `latest` up again wherever a concurrent publication left it lower. */
-export async function restoreLatest(
-  packages: readonly PackageVersion[],
-  since: Date,
-  deps: RestoreDeps,
-): Promise<PackageVersion[]> {
-  const restored: PackageVersion[] = [];
-  for (const name of new Set(packages.map((pkg) => pkg.name))) {
-    const document = await deps.readDocument(name);
-    if (document === null) continue;
-    const version = latestToRestore(document, since);
-    if (version === null) continue;
-    deps.log(
-      `${name}: npm latest ${document.latest} is lower than ${version}, published during this run; moving latest to ${version}`,
-    );
-    await deps.setLatest(name, version);
-    restored.push({ name, version });
-  }
-  return restored;
 }
 
 /** Pending entries of a package plan receipt (`verify-release-packages.ts`, phase plan). */
@@ -300,29 +226,14 @@ export function sourceCliPackage(root: string): PackageVersion | null {
 
 export type CliDeps = {
   readLatest: LatestReader;
-  readDocument: (name: string) => Promise<PackageDocument | null>;
-  setLatest: (name: string, version: string) => Promise<void>;
+  hasVersion: (name: string, version: string) => Promise<boolean>;
   stdout: (message: string) => void;
   stderr: (message: string) => void;
 };
 
-function npmSetLatest(name: string, version: string): Promise<void> {
-  const result = spawnSync("npm", ["dist-tag", "add", `${name}@${version}`, LATEST_DIST_TAG], {
-    encoding: "utf8",
-    timeout: 120_000,
-  });
-  if (result.status !== 0) {
-    throw new Error(
-      `npm dist-tag add ${name}@${version} ${LATEST_DIST_TAG} failed: ${`${result.stderr ?? ""}${result.stdout ?? ""}`.trim() || (result.error?.message ?? `exit ${result.status}`)}`,
-    );
-  }
-  return Promise.resolve();
-}
-
 const defaultCliDeps: CliDeps = {
   readLatest: (name) => registryLatest(name),
-  readDocument: (name) => registryDocument(name),
-  setLatest: npmSetLatest,
+  hasVersion: (name, version) => registryHasVersion(name, version),
   stdout: (message) => process.stdout.write(`${message}\n`),
   stderr: (message) => process.stderr.write(`${message}\n`),
 };
@@ -340,18 +251,13 @@ export async function runCli(
     deps.stdout(await releaseDistTag(packages, deps.readLatest, deps.stderr));
     return 0;
   }
-  if (mode !== "check" && mode !== "restore") {
-    deps.stderr(`Unknown mode ${mode}; expected check or restore`);
+  if (mode !== "check") {
+    deps.stderr(`Unknown mode ${mode}; expected check`);
     return 2;
   }
   const { values } = parseArgs({
     args: [...rest],
-    options: {
-      root: { type: "string" },
-      plan: { type: "string" },
-      since: { type: "string" },
-      "cli-only": { type: "boolean" },
-    },
+    options: { root: { type: "string" }, plan: { type: "string" } },
     strict: true,
     allowPositionals: false,
   });
@@ -359,46 +265,22 @@ export async function runCli(
     deps.stderr("--root <source checkout> is required");
     return 2;
   }
+  const planned = values.plan
+    ? pendingPlanPackages(readFileSync(values.plan, "utf8"))
+    : releaseContractPackages(values.root).map(({ name, version }) => ({ name, version }));
+  // An already-published CLI is never retagged: npm refuses it with E409.
   const cli = sourceCliPackage(values.root);
-  const planned = values["cli-only"]
-    ? []
-    : values.plan
-      ? pendingPlanPackages(readFileSync(values.plan, "utf8"))
-      : releaseContractPackages(values.root).map(({ name, version }) => ({ name, version }));
-
-  if (mode === "check") {
-    // An already-published CLI is never retagged: npm refuses it with E409.
-    const cliPending =
-      cli !== null && !(await deps.readDocument(cli.name))?.versions.includes(cli.version);
-    const packages = cliPending && cli ? [...planned, cli] : planned;
-    const tag = await releaseDistTag(packages, deps.readLatest, deps.stderr);
-    if (tag === LATEST_DIST_TAG) {
-      deps.stdout(`Publishing ${packages.length} packages keeps npm latest from moving back`);
-      return 0;
-    }
-    deps.stderr(
-      "::error::This source has no npm latest guard and would move npm latest back; publish a newer source instead",
-    );
-    return 1;
+  const cliPending = cli !== null && !(await deps.hasVersion(cli.name, cli.version));
+  const packages = cliPending && cli ? [...planned, cli] : planned;
+  const tag = await releaseDistTag(packages, deps.readLatest, deps.stderr);
+  if (tag === LATEST_DIST_TAG) {
+    deps.stdout(`Publishing ${packages.length} packages keeps npm latest from moving back`);
+    return 0;
   }
-
-  const since = new Date(values.since ?? "");
-  if (!values.since || Number.isNaN(since.getTime())) {
-    deps.stderr("--since <time the publication read npm latest> is required");
-    return 2;
-  }
-  const packages = cli ? [...planned, cli] : planned;
-  const restored = await restoreLatest(packages, since, {
-    readDocument: deps.readDocument,
-    setLatest: deps.setLatest,
-    log: deps.stdout,
-  });
-  deps.stdout(
-    restored.length === 0
-      ? `npm latest holds for all ${new Set(packages.map((pkg) => pkg.name)).size} packages`
-      : `Moved npm latest up again for ${restored.length} packages`,
+  deps.stderr(
+    "::error::This source has no npm latest guard and would move npm latest back; publish a newer source instead",
   );
-  return 0;
+  return 1;
 }
 
 if (import.meta.main) {

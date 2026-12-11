@@ -250,6 +250,14 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     environment: embedded-release
+    # Every stable npm publishing job holds this group, so reading npm latest
+    # and writing tags never interleave with another stable publication. It
+    # never cancels or replaces a queued job. GitHub takes it before
+    # environment approval, so a job waiting for approval holds it.
+    concurrency:
+      group: npm-stable-latest
+      queue: max
+      cancel-in-progress: false
     if: ${{ vars.RELEASE_ENABLED == 'true' && inputs.confirm_distribution }}
     env:
       OPENGENI_RELEASE_OCI_PREFIX: ${{ vars.OPENGENI_RELEASE_OCI_PREFIX || 'ghcr.io/cloudgeni-ai' }}
@@ -693,7 +701,6 @@ jobs:
         if: steps.package-plan.outputs.needs_publish == 'true'
         run: |
           set -euo pipefail
-          echo "since=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >>"$GITHUB_OUTPUT"
           if [ -f scripts/npm-latest-guard.ts ]; then
             echo "This source decides its dist-tag with scripts/npm-latest-guard.ts"
             exit 0
@@ -708,7 +715,6 @@ jobs:
           bun-version-file: .bun-version
 
       - name: Publish source-bound packages
-        id: publish
         if: steps.package-plan.outputs.needs_publish == 'true'
         uses: changesets/action@a45c4d594aa4e2c509dc14a9f2b3b67ba3780d0d # v1
         with:
@@ -732,18 +738,6 @@ jobs:
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
           bun-version-file: .release/controller/.bun-version
-
-      # Another stable workflow can publish at the same time (each waits on its
-      # own approval, so they cannot share a lock). If it published higher
-      # versions and this run then tagged lower ones latest, move latest up again.
-      - name: Keep npm latest at the highest version published meanwhile
-        if: steps.publish.outcome == 'success'
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
-          SINCE: ${{ steps.latest-check.outputs.since }}
-        run: |
-          bun .release/controller/scripts/npm-latest-guard.ts restore \
-            --root "$GITHUB_WORKSPACE" --plan "$GITHUB_WORKSPACE/evidence/release-packages-plan.json" --since "$SINCE"
 
       - name: Reconcile npm package identity
         id: registry

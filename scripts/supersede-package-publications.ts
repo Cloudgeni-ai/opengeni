@@ -3,8 +3,9 @@
  * Supersede older stable npm publications.
  *
  * Each `publish-packages.yml` run first admits its source (dispatched from
- * protected main, reachable from production, source CI green) in the
- * read-only "Admit publication" job, then waits for `package-release`
+ * protected main, reachable from production, source CI green, exact package
+ * plan) in the read-only "Admit publication" job. Its publish job then queues
+ * for the shared `npm-stable-latest` group and waits for `package-release`
  * approval. Runs nobody approved used to pile up, and approving a stale one
  * later would publish old versions. A newer admitted run whose source
  * contains an older run's source supersedes that older run:
@@ -15,11 +16,13 @@
  *   recheck  In the publish job, right before the first registry write: when
  *            a newer admitted run supersedes this one, publish nothing. When
  *            that cannot be read, fail before writing anything.
- *   cancel   After this run is admitted: cancel older runs that are still only
- *            waiting for approval and that this run supersedes. A run approved
- *            at the same moment is harmless to cancel: this run's admission
- *            has completed, so that run's recheck finds it and publishes
- *            nothing. Runs from before the admission job (no recheck) are kept.
+ *   cancel   After this run is admitted: cancel older runs this run
+ *            supersedes whose publish job is still parked (queued for the
+ *            group or waiting for approval) and none of whose jobs is active.
+ *            A run approved at the same moment is harmless to cancel: this
+ *            run's admission has completed, so that run's recheck finds it
+ *            and publishes nothing. Runs from before the admission job (no
+ *            recheck) are kept.
  *
  * Workflows run this from their own commit, never from the source checkout.
  * It is self-contained so a sparse checkout of `scripts/` can run it.
@@ -103,54 +106,57 @@ export async function supersedingRun(
   return undefined;
 }
 
-export type WaitingRunState = {
+export type ParkedRunState = {
   hasAdmission: boolean;
   pendingEnvironments: string[];
+  /** Jobs waiting for approval or queued for a concurrency group. */
+  parkedJobs: number;
+  /** Jobs queued for a runner, running or otherwise not parked. */
   activeJobs: number;
 };
 
+const PARKED_JOB_STATUSES = new Set(["waiting", "pending"]);
+
 /**
  * Cancel only a run that has the admission job (so its publish job rechecks
- * before writing), whose only pending deployment is `package-release`, and
- * none of whose jobs is active.
+ * before writing), whose publish job is parked, whose only pending deployment
+ * (if any) is `package-release`, and none of whose jobs is active.
  */
-export function cancellable(state: WaitingRunState): boolean {
+export function cancellable(state: ParkedRunState): boolean {
   return (
     state.hasAdmission &&
     state.activeJobs === 0 &&
-    state.pendingEnvironments.length > 0 &&
+    state.parkedJobs > 0 &&
     state.pendingEnvironments.every((name) => name === PACKAGE_RELEASE_ENVIRONMENT)
   );
 }
 
-async function waitingRunState(api: Api, runId: number): Promise<WaitingRunState> {
+async function parkedRunState(api: Api, runId: number): Promise<ParkedRunState> {
   const pending = (await api(`actions/runs/${runId}/pending_deployments`)) as {
     environment: { name: string };
   }[];
   const jobs = await jobsOf(api, runId, "latest");
+  const unfinished = jobs.filter((job) => job.status !== "completed");
   return {
     hasAdmission: jobs.some((job) => job.name === ADMISSION_JOB),
     pendingEnvironments: pending.map((deployment) => deployment.environment.name),
-    activeJobs: jobs.filter((job) => job.status !== "completed" && job.status !== "waiting").length,
+    parkedJobs: unfinished.filter((job) => PARKED_JOB_STATUSES.has(job.status)).length,
+    activeJobs: unfinished.filter((job) => !PARKED_JOB_STATUSES.has(job.status)).length,
   };
 }
 
-/** Cancels older runs this admitted run supersedes that still only wait for approval. */
+/** Cancels older runs this admitted run supersedes that are still parked before publishing. */
 export async function cancelSupersededRuns(
   api: Api,
   current: CurrentRun,
   log: (message: string) => void,
 ): Promise<number[]> {
-  const waiting: ListedPublicationRun[] = [];
-  for (let page = 1; page <= 5; page++) {
-    const data = (await api(runsPath(`status=waiting&per_page=100&page=${page}`))) as {
-      workflow_runs: ListedPublicationRun[];
-    };
-    waiting.push(...data.workflow_runs);
-    if (data.workflow_runs.length < 100) break;
-  }
+  const recent = (await api(runsPath("per_page=100"))) as {
+    workflow_runs: ListedPublicationRun[];
+  };
   const cancelled: number[] = [];
-  for (const run of waiting) {
+  for (const run of recent.workflow_runs) {
+    if (run.status === "completed") continue;
     if (run.id === current.id || run.run_number >= current.runNumber) continue;
     const label = `Run #${run.run_number} (${run.id})`;
     try {
@@ -159,20 +165,18 @@ export async function cancelSupersededRuns(
         log(`${label} publishes a source this run does not contain; kept`);
         continue;
       }
-      const state = await waitingRunState(api, run.id);
+      const state = await parkedRunState(api, run.id);
       if (!cancellable(state)) {
         log(
           state.hasAdmission
-            ? `${label} is not only waiting for ${PACKAGE_RELEASE_ENVIRONMENT} approval; kept`
+            ? `${label} is not parked before publishing; kept`
             : `${label} predates the supersession recheck; kept`,
         );
         continue;
       }
       await api(`actions/runs/${run.id}/cancel`, { method: "POST" });
       cancelled.push(run.id);
-      log(
-        `Cancelled ${label}: superseded while waiting for ${PACKAGE_RELEASE_ENVIRONMENT} approval`,
-      );
+      log(`Cancelled ${label}: superseded before it started publishing`);
     } catch (error) {
       log(`::warning::Could not supersede ${label}: ${errorText(error)}`);
     }

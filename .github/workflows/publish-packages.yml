@@ -25,7 +25,7 @@ permissions:
 jobs:
   # Read-only admission before anything else: only an admitted publication may
   # supersede another (scripts/supersede-package-publications.ts). The publish
-  # job repeats these checks after approval.
+  # job repeats these checks after approval and before publishing.
   admit:
     name: Admit publication
     if: ${{ inputs.confirm }}
@@ -152,6 +152,22 @@ jobs:
               }
           done
 
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version-file: .bun-version
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      # A wrong expected_packages fails here, before this run can supersede another.
+      - name: Plan exact package publication
+        env:
+          OPENGENI_RELEASE_SOURCE_SHA: ${{ inputs.source_sha }}
+          OPENGENI_EXPECTED_PACKAGES: ${{ inputs.expected_packages }}
+          OPENGENI_RELEASE_PACKAGE_PHASE: plan
+          OPENGENI_RELEASE_PACKAGE_RECEIPT: evidence/release-packages-plan.json
+        run: bun scripts/verify-release-packages.ts
+
       # The publication scripts come from this workflow's own commit, never
       # from the source being published.
       - name: Check out this workflow's publication scripts
@@ -163,10 +179,6 @@ jobs:
           fetch-depth: 1
           persist-credentials: false
 
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
-        with:
-          bun-version-file: .release/latest-guard/.bun-version
-
       - name: Skip a publication that a newer admitted one supersedes
         id: newer
         env:
@@ -174,8 +186,8 @@ jobs:
           SOURCE_SHA: ${{ inputs.source_sha }}
         run: bun .release/latest-guard/scripts/supersede-package-publications.ts check
 
-  # Once admitted, cancel older runs this one supersedes that still only wait
-  # for approval, so a stale run is not left to be approved later. A run
+  # Once admitted, cancel older runs this one supersedes that are still parked
+  # before publishing, so a stale run is not left to be approved later. A run
   # approved at that moment would publish nothing anyway: its publish job
   # rechecks for this admitted run before any registry write.
   supersede:
@@ -209,10 +221,13 @@ jobs:
     # Housekeeping in supersede never blocks an admitted publication.
     if: ${{ !cancelled() && inputs.confirm && needs.admit.result == 'success' && needs.admit.outputs.superseded == 'false' }}
     environment: package-release
-    # One publication of this workflow at a time; a newer pending run replaces
-    # an older pending one, and a running publication is never cancelled.
+    # Every stable npm publishing job holds this group, so reading npm latest
+    # and writing tags never interleave with another stable publication. It
+    # never cancels or replaces a queued job. GitHub takes it before
+    # environment approval, so a job waiting for approval holds it.
     concurrency:
-      group: publish-packages
+      group: npm-stable-latest
+      queue: max
       cancel-in-progress: false
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -407,7 +422,6 @@ jobs:
         if: steps.package-plan.outputs.needs_publish == 'true' && steps.supersession.outputs.superseded != 'true'
         run: |
           set -euo pipefail
-          echo "since=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >>"$GITHUB_OUTPUT"
           if [ -f scripts/npm-latest-guard.ts ]; then
             echo "This source decides its dist-tag with scripts/npm-latest-guard.ts"
             exit 0
@@ -416,7 +430,6 @@ jobs:
             --root "$GITHUB_WORKSPACE" --plan evidence/release-packages-plan.json
 
       - name: Publish unpublished package versions
-        id: publish
         if: steps.package-plan.outputs.needs_publish == 'true' && steps.supersession.outputs.superseded != 'true'
         uses: changesets/action@a45c4d594aa4e2c509dc14a9f2b3b67ba3780d0d
         with:
@@ -426,18 +439,6 @@ jobs:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
           NPM_CONFIG_PROVENANCE: "true"
           OPENGENI_EXPECTED_PACKAGES: ${{ inputs.expected_packages }}
-
-      # Another stable workflow can publish at the same time (each waits on its
-      # own approval, so they cannot share a lock). If it published higher
-      # versions and this run then tagged lower ones latest, move latest up again.
-      - name: Keep npm latest at the highest version published meanwhile
-        if: always() && contains(fromJSON('["success","failure","cancelled"]'), steps.publish.outcome)
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
-          SINCE: ${{ steps.latest-check.outputs.since }}
-        run: |
-          bun .release/latest-guard/scripts/npm-latest-guard.ts restore \
-            --root "$GITHUB_WORKSPACE" --plan evidence/release-packages-plan.json --since "$SINCE"
 
       - name: Reconcile exact registry package identity
         if: steps.supersession.outputs.superseded != 'true'

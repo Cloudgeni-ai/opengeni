@@ -22,6 +22,14 @@ jobs:
   publish:
     environment: package-release
     name: Publish latest
+    # Every stable npm publishing job holds this group, so reading npm latest
+    # and writing tags never interleave with another stable publication. It
+    # never cancels or replaces a queued job. GitHub takes it before
+    # environment approval, so a job waiting for approval holds it.
+    concurrency:
+      group: npm-stable-latest
+      queue: max
+      cancel-in-progress: false
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -145,7 +153,6 @@ jobs:
         id: latest-check
         run: |
           set -euo pipefail
-          echo "since=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >>"$GITHUB_OUTPUT"
           if [ -f scripts/npm-latest-guard.ts ]; then
             echo "This source decides its dist-tag with scripts/npm-latest-guard.ts"
             exit 0
@@ -153,7 +160,6 @@ jobs:
           bun .release/latest-guard/scripts/npm-latest-guard.ts check --root "$GITHUB_WORKSPACE"
 
       - name: Publish stable versions
-        id: publish
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
           NPM_CONFIG_PROVENANCE: "true"
@@ -161,18 +167,6 @@ jobs:
         # npm verifies GITHUB_SHA against the signed workflow identity.
         # Verify exact source above and the source-named receipt bind the checkout.
         run: bun scripts/publish-stable.ts
-
-      # Another stable workflow can publish at the same time (each waits on its
-      # own approval, so they cannot share a lock). If it published higher
-      # versions and this run then tagged lower ones latest, move latest up again.
-      - name: Keep npm latest at the highest version published meanwhile
-        if: always() && contains(fromJSON('["success","failure","cancelled"]'), steps.publish.outcome)
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
-          SINCE: ${{ steps.latest-check.outputs.since }}
-        run: |
-          bun .release/latest-guard/scripts/npm-latest-guard.ts restore \
-            --root "$GITHUB_WORKSPACE" --since "$SINCE"
 
   speaker-models:
     name: Publish speaker models artifact

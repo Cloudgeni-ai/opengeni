@@ -6,13 +6,10 @@ import { join } from "node:path";
 import {
   BACKFILL_DIST_TAG,
   type CliDeps,
-  type PackageDocument,
-  latestToRestore,
   pendingPlanPackages,
-  registryDocument,
+  registryHasVersion,
   registryLatest,
   releaseDistTag,
-  restoreLatest,
   runCli,
   wouldMoveLatestBack,
 } from "./npm-latest-guard";
@@ -136,36 +133,20 @@ describe("npm latest never moves back", () => {
   });
 });
 
-const minute = 60_000;
-const since = new Date("2026-12-11T08:00:00Z");
-const at = (offsetMinutes: number) =>
-  new Date(since.getTime() + offsetMinutes * minute).toISOString();
-
-function document(latest: string | null, published: Record<string, string>): PackageDocument {
-  return { latest, versions: Object.keys(published), time: { created: at(-9999), ...published } };
-}
-
 function plan(entries: { name: string; version: string; state: string }[]): string {
   return JSON.stringify({ schemaVersion: 1, phase: "plan", packages: entries });
 }
 
-function cliDeps(
-  latest: Record<string, string | null>,
-  documents: Record<string, PackageDocument | null>,
-) {
+function cliDeps(latest: Record<string, string | null>, published: readonly string[] = []) {
   const out: string[] = [];
   const err: string[] = [];
-  const writes: string[] = [];
   const deps: CliDeps = {
     readLatest: async (name) => latest[name] ?? null,
-    readDocument: async (name) => documents[name] ?? null,
-    setLatest: async (name, version) => {
-      writes.push(`${name}@${version}`);
-    },
+    hasVersion: async (name, version) => published.includes(`${name}@${version}`),
     stdout: (message) => out.push(message),
     stderr: (message) => err.push(message),
   };
-  return { deps, out, err, writes };
+  return { deps, out, err };
 }
 
 function sourceTree(cliVersion: string | null): string {
@@ -199,10 +180,7 @@ describe("the workflow-owned npm latest check", () => {
       ]),
     );
     try {
-      const { deps, err } = cliDeps(
-        { "@opengeni/sdk": "6.44.0", "@opengeni/contracts": "6.48.0" },
-        {},
-      );
+      const { deps, err } = cliDeps({ "@opengeni/sdk": "6.44.0", "@opengeni/contracts": "6.48.0" });
       expect(await runCli(["check", "--root", root, "--plan", receipt], deps)).toBe(1);
       expect(err).toContain("@opengeni/contracts@6.44.0 is lower than npm latest 6.48.0");
       expect(err.at(-1)).toStartWith("::error::This source has no npm latest guard");
@@ -222,19 +200,17 @@ describe("the workflow-owned npm latest check", () => {
       ]),
     );
     try {
-      const published = cliDeps(
-        { "@opengeni/sdk": "6.48.0", opengeni: "6.48.0" },
-        { opengeni: document("6.48.0", { "6.44.0": at(-500), "6.48.0": at(-100) }) },
-      );
+      const published = cliDeps({ "@opengeni/sdk": "6.48.0", opengeni: "6.48.0" }, [
+        "opengeni@6.44.0",
+        "opengeni@6.48.0",
+      ]);
       expect(await runCli(["check", "--root", root, "--plan", receipt], published.deps)).toBe(0);
+      expect(published.out).toEqual(["Publishing 1 packages keeps npm latest from moving back"]);
       expect(pendingPlanPackages(readFileSync(receipt, "utf8"))).toEqual([
         { name: "@opengeni/new-package", version: "6.44.0" },
       ]);
       // An unpublished lower CLI would be tagged latest by a pre-guard source.
-      const unpublished = cliDeps(
-        { opengeni: "6.48.0" },
-        { opengeni: document("6.48.0", { "6.48.0": at(-100) }) },
-      );
+      const unpublished = cliDeps({ opengeni: "6.48.0" }, ["opengeni@6.48.0"]);
       expect(await runCli(["check", "--root", root, "--plan", receipt], unpublished.deps)).toBe(1);
       expect(unpublished.err).toContain("opengeni@6.44.0 is lower than npm latest 6.48.0");
     } finally {
@@ -253,104 +229,39 @@ describe("the workflow-owned npm latest check", () => {
       pendingPlanPackages(plan([{ name: "@opengeni/sdk", version: "6.44.0", state: "maybe" }])),
     ).toThrow("unknown state");
   });
-});
 
-describe("npm latest after overlapping publications", () => {
-  test("restores the higher version a concurrent publication lost to this one", () => {
-    // This run read latest 6.47.0 and tagged 6.48.0; meanwhile another run
-    // published 6.49.0 as latest, and this run's write moved latest back.
-    const raced = document("6.48.0", {
-      "6.47.0": at(-600),
-      "6.48.0": at(4),
-      "6.49.0": at(2),
-      "6.50.0-canary.1": at(3),
-    });
-    expect(latestToRestore(raced, since)).toBe("6.49.0");
-    // Nothing published during the run is higher than latest.
-    expect(latestToRestore(document("6.49.0", { "6.48.0": at(4), "6.49.0": at(2) }), since)).toBe(
-      null,
-    );
-    // A deliberate earlier rollback (6.49.0 published before this run) stays.
-    expect(latestToRestore(document("6.48.0", { "6.48.0": at(4), "6.49.0": at(-60) }), since)).toBe(
-      null,
-    );
-    // The runner clock may be ahead of npm's by up to two minutes.
-    expect(latestToRestore(document("6.48.0", { "6.48.0": at(4), "6.49.0": at(-1) }), since)).toBe(
-      "6.49.0",
-    );
-    expect(latestToRestore(document(null, { "6.48.0": at(4) }), since)).toBe("6.48.0");
-  });
-
-  test("restore moves latest only where needed and reports it", async () => {
-    const root = sourceTree("6.48.0");
-    try {
-      const { deps, out, writes } = cliDeps(
-        {},
-        {
-          "@opengeni/sdk": document("6.48.0", { "6.48.0": at(4), "6.49.0": at(2) }),
-          opengeni: document("6.49.0", { "6.48.0": at(4), "6.49.0": at(2) }),
-        },
-      );
-      const receipt = join(root, "plan.json");
-      writeFileSync(
-        receipt,
-        plan([
-          { name: "@opengeni/sdk", version: "6.48.0", state: "pending" },
-          { name: "@opengeni/new-package", version: "6.48.0", state: "pending" },
-        ]),
-      );
-      const args = ["restore", "--root", root, "--plan", receipt, "--since", since.toISOString()];
-      expect(await runCli(args, deps)).toBe(0);
-      expect(writes).toEqual(["@opengeni/sdk@6.49.0"]);
-      expect(out.at(-1)).toBe("Moved npm latest up again for 1 packages");
-      const cliOnly = cliDeps({}, { opengeni: document("6.48.0", { "6.49.0": at(1) }) });
-      expect(
-        await runCli(
-          ["restore", "--root", root, "--cli-only", "--since", since.toISOString()],
-          cliOnly.deps,
-        ),
-      ).toBe(0);
-      expect(cliOnly.writes).toEqual(["opengeni@6.49.0"]);
-      expect(await runCli(["restore", "--root", root, "--cli-only"], cliOnly.deps)).toBe(2);
-    } finally {
-      rmSync(root, { recursive: true, force: true });
-    }
-  });
-
-  test("a failed latest move fails the restore", async () => {
-    await expect(
-      restoreLatest([{ name: "@opengeni/sdk", version: "6.48.0" }], since, {
-        readDocument: async () => document("6.48.0", { "6.49.0": at(1) }),
-        setLatest: async () => {
-          throw new Error("npm dist-tag add failed");
-        },
-        log: () => {},
-      }),
-    ).rejects.toThrow("npm dist-tag add failed");
-  });
-
-  test("reads the full package document uncached; a missing package has none", async () => {
+  test("reads one exact version uncached; a missing version is absent, errors fail", async () => {
     const urls: string[] = [];
     const request = async (url: string) => {
       urls.push(url);
-      if (url.includes("%40opengeni%2Fsdk")) {
-        return Response.json({
-          "dist-tags": { latest: "6.48.0" },
-          versions: { "6.48.0": {} },
-          time: { created: at(-1), "6.48.0": at(0) },
-        });
-      }
-      return Response.json({ error: "Not found" }, { status: 404 });
+      return url.includes("/6.48.0?")
+        ? Response.json({ name: "opengeni", version: "6.48.0" })
+        : Response.json({ error: "Not found" }, { status: 404 });
     };
-    expect(await registryDocument("@opengeni/sdk", request)).toEqual({
-      latest: "6.48.0",
-      versions: ["6.48.0"],
-      time: { created: at(-1), "6.48.0": at(0) },
-    });
-    expect(await registryDocument("@opengeni/new-package", request)).toBeNull();
-    expect(urls[0]).toBe("https://registry.npmjs.org/%40opengeni%2Fsdk?write=true");
+    expect(await registryHasVersion("opengeni", "6.48.0", request)).toBe(true);
+    expect(await registryHasVersion("@opengeni/sdk", "6.49.0", request)).toBe(false);
+    expect(urls).toEqual([
+      "https://registry.npmjs.org/opengeni/6.48.0?write=true",
+      "https://registry.npmjs.org/%40opengeni%2Fsdk/6.49.0?write=true",
+    ]);
+    let calls = 0;
+    const flaky = async () => {
+      calls += 1;
+      return calls < 3 ? new Response("", { status: 503 }) : Response.json({});
+    };
+    expect(await registryHasVersion("opengeni", "6.48.0", flaky, async () => {})).toBe(true);
+    await expect(
+      registryHasVersion(
+        "opengeni",
+        "6.48.0",
+        async () => new Response("", { status: 500 }),
+        async () => {},
+      ),
+    ).rejects.toThrow("Could not read opengeni@6.48.0 from npm");
   });
+});
 
+describe("every stable npm writer", () => {
   test("the script starts and rejects an unknown mode", () => {
     const result = spawnSync("bun", [join(repoRoot, "scripts/npm-latest-guard.ts"), "bogus"], {
       encoding: "utf8",
@@ -359,8 +270,9 @@ describe("npm latest after overlapping publications", () => {
     expect(result.stderr).toContain("Unknown mode bogus");
   });
 
-  test("every stable writer checks and restores npm latest from its own commit", () => {
+  test("holds the shared lock and checks npm latest from its own commit before publishing", () => {
     type Step = { name?: string; id?: string; if?: string; run?: string };
+    type Job = { steps: Step[]; concurrency?: unknown };
     const writers = [
       [
         "publish-packages.yml",
@@ -369,32 +281,33 @@ describe("npm latest after overlapping publications", () => {
         ".release/latest-guard",
       ],
       ["publish-stable.yml", "publish", "Publish stable versions", ".release/latest-guard"],
-      ["publish-cli.yml", "publish", "Publish the CLI", ".release/latest-guard"],
+      ["publish-cli.yml", "publish", "Publish the CLI", null],
       ["release.yml", "publish", "Publish evidence-bound packages", ".release/controller"],
       ["release-embedded.yml", "release", "Publish source-bound packages", ".release/controller"],
     ] as const;
     for (const [file, jobName, publishName, controller] of writers) {
-      const workflow = Bun.YAML.parse(
-        readFileSync(join(repoRoot, ".github/workflows", file), "utf8"),
-      ) as { jobs: Record<string, { steps: Step[] }> };
-      const steps = workflow.jobs[jobName]!.steps;
-      const find = (name: string) => steps.findIndex((step) => step.name === name);
-      const publish = find(publishName);
-      const check = steps.findIndex((step) => step.id === "latest-check");
-      const restore = find("Keep npm latest at the highest version published meanwhile");
+      const source = readFileSync(join(repoRoot, ".github/workflows", file), "utf8");
+      const workflow = Bun.YAML.parse(source) as { jobs: Record<string, Job> };
+      const job = workflow.jobs[jobName]!;
+      // One stable writer at a time: reading latest and writing tags never
+      // interleave, and a queued writer is never replaced or cancelled.
+      expect(job.concurrency, file).toEqual({
+        group: "npm-stable-latest",
+        queue: "max",
+        "cancel-in-progress": false,
+      });
+      const steps = job.steps;
+      const publish = steps.findIndex((step) => step.name === publishName);
       expect(publish, file).toBeGreaterThan(0);
+      expect(source, file).not.toContain("npm-latest-guard.ts restore");
+      // publish-cli-only refuses a CLI that is not newer than npm latest itself.
+      if (controller === null) continue;
+      const check = steps.findIndex((step) => step.id === "latest-check");
       expect(check, file).toBeGreaterThanOrEqual(0);
       expect(check, file).toBeLessThan(publish);
-      expect(restore, file).toBeGreaterThan(publish);
-      expect(steps[restore]!.run, file).toContain(
-        `bun ${controller}/scripts/npm-latest-guard.ts restore`,
+      expect(steps[check]!.run, file).toContain(
+        `bun ${controller}/scripts/npm-latest-guard.ts check`,
       );
-      expect(steps[restore]!.run, file).toContain('--since "$SINCE"');
-      if (file !== "publish-cli.yml") {
-        expect(steps[check]!.run, file).toContain(
-          `bun ${controller}/scripts/npm-latest-guard.ts check`,
-        );
-      }
     }
   });
 });
