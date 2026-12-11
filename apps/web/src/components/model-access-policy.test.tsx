@@ -966,4 +966,187 @@ describe("Use Opengeni credits", () => {
       await view.cleanup();
     }
   });
+
+  /** A workspace's own list that includes newer versions, with no organization list. */
+  const optedInList: WorkspaceModelAccessPolicy = {
+    allowedProviders: null,
+    allowedModels: ["codex/gpt-6.1-sol"],
+    includeNewerModels: true,
+    source: "workspace",
+    organization: null,
+    allowCreditModels: true,
+  };
+  /** The same choice, with a provider filter on top. */
+  const optedInProviders: WorkspaceModelAccessPolicy = {
+    ...optedInList,
+    allowedProviders: ["private-provider-id"],
+  };
+
+  type FormStep = (form: {
+    click: (text: string) => Promise<void>;
+    toggle: (label: string) => Promise<void>;
+    reload: () => Promise<void>;
+  }) => Promise<void>;
+
+  const transitions: {
+    name: string;
+    policy: WorkspaceModelAccessPolicy;
+    steps: FormStep[];
+    /** The "Include newer versions" switch before saving; null when hidden (not a list). */
+    switchChecked: boolean | null;
+    saves: boolean;
+  }[] = [
+    {
+      name: "inherit on, then off without saving, then a list",
+      policy: optedInList,
+      steps: [
+        ({ toggle }) => toggle("Use your organization’s allowed models"),
+        ({ toggle }) => toggle("Use your organization’s allowed models"),
+        ({ toggle }) => toggle("Allow every model"),
+      ],
+      switchChecked: false,
+      saves: false,
+    },
+    {
+      name: "inherit on, then off without saving, allowing every model",
+      policy: optedInList,
+      steps: [
+        ({ toggle }) => toggle("Use your organization’s allowed models"),
+        ({ toggle }) => toggle("Use your organization’s allowed models"),
+      ],
+      switchChecked: null,
+      saves: false,
+    },
+    {
+      name: "every model, then back to a list",
+      policy: optedInList,
+      steps: [
+        ({ toggle }) => toggle("Allow every model"),
+        ({ toggle }) => toggle("Allow every model"),
+      ],
+      switchChecked: true,
+      saves: true,
+    },
+    {
+      name: "a provider limit, then exact models",
+      policy: optedInProviders,
+      steps: [
+        ({ click }) => click("Choose exact models"),
+        ({ click }) => click("Confirm replacement"),
+      ],
+      switchChecked: false,
+      saves: false,
+    },
+    {
+      name: "exact models, switch on, Undo, then exact models again",
+      policy: optedInProviders,
+      steps: [
+        ({ click }) => click("Choose exact models"),
+        ({ click }) => click("Confirm replacement"),
+        ({ toggle }) => toggle("Include newer versions"),
+        ({ click }) => click("Undo"),
+        ({ click }) => click("Choose exact models"),
+        ({ click }) => click("Confirm replacement"),
+      ],
+      switchChecked: false,
+      saves: false,
+    },
+    {
+      name: "switch off, on, off, then another model",
+      policy: optedInList,
+      steps: [
+        ({ toggle }) => toggle("Include newer versions"),
+        ({ toggle }) => toggle("Include newer versions"),
+        ({ toggle }) => toggle("Include newer versions"),
+        ({ toggle }) => toggle("codex/gpt-6-astra"),
+      ],
+      switchChecked: false,
+      saves: false,
+    },
+    {
+      name: "inherit on and off, a reload, then another model",
+      policy: optedInList,
+      steps: [
+        ({ toggle }) => toggle("Use your organization’s allowed models"),
+        ({ toggle }) => toggle("Use your organization’s allowed models"),
+        ({ reload }) => reload(),
+        ({ toggle }) => toggle("codex/gpt-6-astra"),
+      ],
+      switchChecked: true,
+      saves: true,
+    },
+  ];
+
+  for (const transition of transitions) {
+    test(`every draft change keeps an explicit newer-versions choice: ${transition.name}`, async () => {
+      getWorkspaceModelAccessPolicy.mockImplementation(async () => ({ ...transition.policy }));
+      getWorkspaceModelCatalog.mockImplementation(async () => ({ models: newerCatalog }));
+      const view = await render(<ModelAccessPolicySection workspaceId="workspace-a" canManage />);
+      try {
+        const button = (text: string) =>
+          [...view.container.querySelectorAll("button")].find(
+            (candidate) => candidate.textContent?.trim() === text,
+          );
+        /** The switch or checkbox in the row that names this label. */
+        const control = (label: string) => {
+          const box = view.container.querySelector<HTMLInputElement>(
+            `input[aria-label="${label}"]`,
+          );
+          if (box) return box;
+          return (
+            [...view.container.querySelectorAll<HTMLButtonElement>('button[role="switch"]')].find(
+              (candidate) => {
+                let row: HTMLElement | null = candidate.parentElement;
+                while (row && row.querySelectorAll('button[role="switch"]').length === 1) {
+                  if (row.textContent?.includes(label)) return true;
+                  row = row.parentElement;
+                }
+                return false;
+              },
+            ) ?? null
+          );
+        };
+        const form = {
+          click: async (text: string) => {
+            const target = button(text);
+            expect(target).toBeDefined();
+            await act(async () => target!.click());
+          },
+          toggle: async (label: string) => {
+            const target = control(label);
+            expect(target).not.toBeNull();
+            await act(async () => target!.click());
+          },
+          reload: async () => {
+            await act(async () => {
+              await invalidateSharedQueries(context.client, [
+                "model-settings",
+                "workspace-access-policy",
+                "workspace-a",
+              ]);
+              await flush();
+            });
+          },
+        };
+        for (const step of transition.steps) await step(form);
+        const newerSwitch = control("Include newer versions");
+        if (transition.switchChecked === null) {
+          expect(newerSwitch).toBeNull();
+        } else {
+          expect(newerSwitch).not.toBeNull();
+          expect(newerSwitch!.getAttribute("aria-checked")).toBe(String(transition.switchChecked));
+        }
+        await act(async () => {
+          button("Save")!.click();
+          await flush();
+        });
+        expect(updateWorkspaceModelAccessPolicy).toHaveBeenCalledTimes(1);
+        expect(updateWorkspaceModelAccessPolicy.mock.calls[0]![1].includeNewerModels).toBe(
+          transition.saves,
+        );
+      } finally {
+        await view.cleanup();
+      }
+    });
+  }
 });

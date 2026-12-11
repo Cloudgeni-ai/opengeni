@@ -63,8 +63,9 @@ export type ModelAccessPolicyDraft = {
   /** The saved credit switch. Read-only here: only the switch row changes it. */
   allowCreditModels: boolean;
   /**
-   * A checked model also allows its newer versions. Undefined when the server
-   * doesn't report the choice, so it is never shown or sent there.
+   * A checked model also allows its newer versions. Always a boolean when the
+   * server supports the choice (see `supportsIncludeNewerModels`); undefined
+   * when it doesn't, so it is never shown or sent there.
    */
   includeNewerModels?: boolean | undefined;
   /**
@@ -86,6 +87,16 @@ export type ModelPolicyScope =
 
 const UNRESTRICTED = { allowedProviders: null, allowedModels: null } as const;
 const EMPTY_MODELS: WorkspaceModelCatalogModel[] = [];
+
+/**
+ * Whether the server supports "Include newer versions". Read from the loaded
+ * policy, which no draft change touches; servers that support it always report it.
+ */
+export function supportsIncludeNewerModels(
+  draft: Pick<ModelAccessPolicyDraft, "originalPolicy">,
+): boolean {
+  return typeof draft.originalPolicy.includeNewerModels === "boolean";
+}
 
 export function modelAccessPolicyDraft(
   policy: WorkspaceModelAccessPolicy,
@@ -161,12 +172,19 @@ function organizationDraft(
     originalPolicy: saved.originalPolicy,
     allowCreditModels: saved.allowCreditModels,
     verdictBlocksCredits: saved.verdictBlocksCredits,
+    // The unrestricted fallback has no choice of its own; keep an explicit one.
+    includeNewerModels: supportsIncludeNewerModels(saved)
+      ? saved.originalPolicy.organization?.includeNewerModels === true
+      : undefined,
   };
 }
 
 export function modelAccessPolicyRequest(
   draft: ModelAccessPolicyDraft,
 ): WorkspaceModelAccessPolicy {
+  // A server that doesn't support the choice never gets it sent; one that
+  // does always gets an explicit value, so a saved choice never lingers.
+  const supported = supportsIncludeNewerModels(draft);
   if (draft.mode === "provider") {
     // A following workspace that unpins keeps the organization's provider list.
     const policy =
@@ -176,13 +194,9 @@ export function modelAccessPolicyRequest(
     return {
       allowedProviders: policy.allowedProviders,
       allowedModels: policy.allowedModels,
-      ...(typeof policy.includeNewerModels === "boolean"
-        ? { includeNewerModels: policy.includeNewerModels }
-        : {}),
+      ...(supported ? { includeNewerModels: policy.includeNewerModels === true } : {}),
     };
   }
-  // A server that doesn't report the choice never gets it sent.
-  const supported = typeof draft.includeNewerModels === "boolean";
   if (draft.mode === "unrestricted") {
     return {
       allowedProviders: null,
@@ -193,7 +207,7 @@ export function modelAccessPolicyRequest(
   return {
     allowedProviders: null,
     allowedModels: [...draft.selectedModelIds].sort((left, right) => left.localeCompare(right)),
-    ...(supported ? { includeNewerModels: draft.includeNewerModels } : {}),
+    ...(supported ? { includeNewerModels: draft.includeNewerModels === true } : {}),
   };
 }
 
@@ -709,10 +723,13 @@ export function AllowedModelsFormPage({
         mode,
         // Replacing a provider limit keeps exactly the models allowed today,
         // never ones a later catalog adds as newer versions.
-        ...(mode === "selected" &&
-        current.mode === "provider" &&
-        typeof current.includeNewerModels === "boolean"
-          ? { includeNewerModels: false }
+        ...(supportsIncludeNewerModels(current)
+          ? {
+              includeNewerModels:
+                mode === "selected" && current.mode === "provider"
+                  ? false
+                  : current.includeNewerModels === true,
+            }
           : {}),
         selectedModelIds:
           mode === "unrestricted"
@@ -749,7 +766,9 @@ export function AllowedModelsFormPage({
   }
 
   function setIncludeNewerModels(includeNewerModels: boolean) {
-    setDraft((current) => (current ? { ...current, includeNewerModels } : current));
+    setDraft((current) =>
+      current && supportsIncludeNewerModels(current) ? { ...current, includeNewerModels } : current,
+    );
   }
 
   // The credit switch is the workspace's own; the organization's list has none.
@@ -970,14 +989,14 @@ export function AllowedModelsFormPage({
                 : "None of the allowed models can run now, so new chats and automations won't start. Allow one that can."}
           </Notice>
         ) : null}
-        {draft.mode === "selected" && typeof draft.includeNewerModels === "boolean" ? (
+        {draft.mode === "selected" && supportsIncludeNewerModels(draft) ? (
           <SettingRowGroup className="-mt-3">
             <SettingRow
               label="Include newer versions"
               description="Also allow newer versions of checked models."
               control={
                 <Switch
-                  checked={draft.includeNewerModels}
+                  checked={draft.includeNewerModels === true}
                   disabled={disabled}
                   disabledReason={
                     following
