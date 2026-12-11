@@ -15,7 +15,7 @@
 --    for webhook retries), so an idle pump sends it on time.
 --
 -- Bodies are the latest definitions (trigger 1553, enqueue the baseline)
--- plus the 1985 hunks; same signatures, so owners and grants stay. The
+-- plus the 1986 hunks; same signatures, so owners and grants stay. The
 -- trigger function keeps the owner-table guard 1968 put first in every
 -- SECURITY DEFINER trigger function, around its body as a nested block.
 SET LOCAL lock_timeout = '5s';
@@ -108,7 +108,7 @@ BEGIN
     -- for the person), sends none.
     IF v_rule = 'reply_ready' THEN
       IF NEW.turn_id IS NOT NULL THEN
-        -- 1985: and opens the chat at that answer.
+        -- 1986: and opens the chat at that answer.
         SELECT regexp_replace(event.payload ->> 'text', '^\s+|\s+$', '', 'g'), event.sequence
           INTO v_answer, v_answer_sequence
         FROM session_events event
@@ -196,7 +196,7 @@ BEGIN
       'title', left(coalesce(nullif(btrim(p_title), ''), nullif(btrim(v_session.title), '')), 120),
       'body', left(nullif(btrim(p_body), ''), 1000)
     )) || coalesce(p_extra, '{}'::jsonb) || v_urgency,
-    -- 1985: a reply waits long enough for a reader's device to mark it
+    -- 1986: a reply waits long enough for a reader's device to mark it
     -- read (see the dispatcher's reply check); every other push is due now.
     CASE WHEN p_rule = 'reply_ready' THEN now() + interval '10 seconds' ELSE now() END
   FROM opengeni_private.native_push_devices device
