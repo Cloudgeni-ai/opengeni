@@ -375,6 +375,71 @@ Network cut recovery on `a4c48fd19c` (median of 3): long-turn cut → lost
 → fenced 7.6 s, → quiesced 13.6 s; short cut restore → completed 13.2 s.
 The other two heads are within ±1 s.
 
+### Follow-up: the last long-profile failures on `pgorch/review-fixes-4way` (2026-12-10/11)
+
+The remaining failing kinds on `9ca798ab46` were root-caused from the
+archived violations and timelines. Two were product bugs and two were harness
+bugs. Four commits on top of `a4c48fd19c` were pushed as benyhh; the new head
+is **`c047d5b92e`**.
+
+| commit | kind | product or harness | cause and fix |
+|---|---|---|---|
+| `83fe771c68` | `timer_never_answered` | product | The timer's wake turn hit "Database transaction settlement failed" inside the between-model-calls credit check. `ensureRunAllowedBetweenModelCalls` turned every error into a budget stop, so the turn completed as `budget_exhausted` with no reply (9101: s82.9, s318.20, s884.2; 9102: s630.20). Now only the allowance, usage-limit, admission-refused and entitlement errors stop the turn; other errors go to the database recovery path. Two regression tests in `apps/worker/test/run-admission-concurrency.test.ts` fail on the base and pass after. |
+| `43f703be0d` | `job_never_ran` | harness | When a create's outcome was unknown, the workload retried and then deduplicated by keeping the oldest task. That task never got its schedule registered (`schedule_saved_at` null; `workload.job_duplicate_task_deleted` at the same instant), and the task the API had answered for was the one deleted. Fix: keep the task the API answered for (`created.body.id`). The timer classifier also checks the wake turn now, and `completed_as_budget_exhausted` is no longer accepted as a known kind. |
+| `f5962246ee` | `reply_from_other_attempt` (new on `43f703b`, 9102) | harness | A 32-bit model-call nonce collided once in 55,858 calls (`28b79fb3`: s1325.30 and s1541.10). Nonces are now 64-bit, and calls are matched by message key plus nonce. |
+| `c047d5b92e` | `job_run_failed` (new on `f596224`, 9102: s108.12, s1859.21, s2967.6) | product | An existing-session scheduled run was admitted while its chat was live, and the person's cancel committed 0.1–0.9 s later (for example: run 03:46:20.047, cancel 03:46:20.253). `bind_scheduled_task_run_session` then raised 42501, which recovery maps to `scheduled_run_authority_proof_rejected`. The run failed, the blocker review told the owner their access had changed, and the task was paused. Fix: a chat cancelled before the bind, or found cancelled after a failed bind, settles the run as skipped `session_cancelled`. That is the same outcome as a cancel seen at admission. Regression test `apps/worker/test/scheduled-cancelled-target-race.test.ts` fails on `f5962246ee` and passes after. |
+
+Same harness settings and seeds as above, on the dev VM. The long profiles
+each ran 8 processes for 8 h.
+
+| head | network cut | long, cutover seed 9101 | long, moves seed 9102 |
+|---|---|---|---|
+| `43f703be0d` | PASS, 9 of 9 | PASS, 0 failing (48,834 messages, 51,017 turns, 779 faults) | FAIL, 1 `reply_from_other_attempt` (nonce collision; fixed in `f596224`) |
+| `f5962246ee` | – | PASS, 0 failing (49,282 / 51,467 / 780) | FAIL, 3 `job_run_failed` (cancel vs bind race; fixed in `c047d5b`) |
+| **`c047d5b92e`** | **PASS, 9 of 9, 0 violations** | **PASS, 0 failing** (48,983 / 51,152 / 780; 2,800 jobs, 2,340 timer turns) | **PASS, 0 failing** (50,518 / 52,851 / 730; 88 workspace moves, 0 move failures) |
+
+On `c047d5b92e`, all four invariants held in both long runs: no lost turn, no
+double execution, no stuck work and no repair without a fault. Neither run
+had stuck work after the faults, an engine stuck-work finding or an
+unexpected process exit. Settling took 90 s after the cutover run's faults
+and 68 s after the moves run's.
+
+There were no `timer_never_answered`, `job_never_ran`,
+`completed_as_budget_exhausted`, `reply_from_other_attempt` or
+`job_run_failed` on any head from `43f703be0d` on.
+
+These known findings remain (counts are cutover / moves):
+
+- `rerun_after_committed_reply`: 142 / 145
+- `once_due_before_saved`: 14 / 17
+- `wait_timeout_after_recovered_wait`: 3 / 1
+- `wait_timeout_after_failed_wait`: 1 / 1
+
+The stuck-work checker's own query failed 17 / 26 times during database
+faults, in line with earlier runs (11–32).
+
+Network cut on `c047d5b92e` (3 cases each, min–max):
+
+- Short cut: restore → completed 13.0–13.2 s.
+- Long cut: lost 13.8–17.7 s, redispatch 13.9–17.9 s, takeover 15.1–18.7 s,
+  cut → completed 40.4–43.9 s, restore → fenced 7.5–7.8 s, quiesced
+  13.6–14.0 s.
+- Zombie: lost 13.9–17.6 s, cut → completed 75–79 s, restore → fenced
+  1.0–3.7 s, quiesced 3.0–7.9 s.
+
+Tests on the `c047d5b92e` source, run on the dev VM against PostgreSQL:
+
+- `packages/orchestrator`: 256 pass, 7 skip, 0 fail. The 7 skipped tests
+  (the 1896 job-queue migration) need `OPENGENI_REQUIRE_REAL_DB=1`; run
+  separately with it, they gave 7 pass.
+- Worker: orchestrator, all 39 `scheduled*` tests and the admission tests,
+  432 pass, 0 fail.
+- API: orchestrator, `temporal-schedule-sync` and `scoped-credits`, 42 pass,
+  0 fail.
+
+Typecheck of `apps/worker` and `test/fault-injection`, and oxlint and oxfmt on
+the changed files, are clean.
+
 ## Bugs and findings
 
 ### Fixed in B (`pgorch/dbos-variant`, pushed as benyhh)
@@ -452,14 +517,35 @@ AKS) to recompute A's job latency from its kept database and stopped again.
 Nothing was deleted; the resource group stays. All databases are kept
 (A: `opengeni_h2ha`, `temporal_h2ha`, `soak_h2h_a`; B: `opengeni`, `temporal`,
 `soak_h2h_b`; void B attempt `*_h2hb0`; earlier A voids `*_h2hacut0`, and
-Phase B's `*_soakb`). The dev VM is shared and was left running as found; all of this run's containers, networks, volumes and files on it (`h2h-*`, `/w/h2h`) were removed.
+Phase B's `*_soakb`). The dev VM is shared and was left running as found. After
+the follow-up runs on `pgorch/review-fixes-4way` (to 2026-12-11 21:36 UTC), all
+of this run's containers, networks, volumes and files on it (`h2h-*`,
+`/w/h2h`) were removed.
 
-**Actual cost:** not available. Cost Management queries on the resource group
-(`ActualCost` for 2026-12-01 → 12-10 grouped by service, and `Usage` /
-`AmortizedCost` month to date) return HTTP 200 with **no rows** for any day,
-including days before this run; the legacy usage-details API is not offered
-at resource-group scope. The actual figure has to be read from the Azure
-Sponsorships portal.
+**Actual cost (metered usage at list prices).** The subscription is a
+Sponsorship (`Sponsored_2016-01-01`). For it:
+
+- Cost Management returns no rows: HTTP 200 at subscription scope, 429 at
+  resource-group scope.
+- The Consumption usage-details API also returns no rows.
+
+The Commerce `UsageAggregates` API does return the metered quantities
+(hourly, with instance data). The rows for this resource group and its AKS
+node group `MC_rg-opengeni-pgorch-soak_*` were priced with the Azure retail
+price list. The Sponsorship credit pays list prices, so this is the
+consumption charged against it. Usage lags by about a day; data was available
+up to 2026-12-11 00:00 UTC.
+
+| window (UTC) | AKS (nodes, disks, LB, IPs) | Postgres | dev VM (shared) | ACR, storage, Key Vault, Defender | total |
+|---|---|---|---|---|---|
+| head-to-head, 12-09 15:00 → 12-10 15:00 | 49.28 | 10.18 | 26.19 | 1.06 | **$86.70** |
+| follow-up, 12-10 15:00 → 12-11 00:00 (AKS and Postgres stopped) | 0.45 | 0.21 | 6.62 | 0.54 | **$7.81** |
+
+Without the shared dev VM, the head-to-head cost $60.51, against the $51
+estimate below. The follow-up's
+12-11 hours were not yet reported. At the metered dev VM rate ($0.74/hour) to
+the end of the runs (21:36 UTC), they add about $16, nearly all of it the dev
+VM, which other work shares.
 
 **Estimate from run hours** (Phase B list prices: $1.44/hour with 3 system
 nodes + 1 sandbox node + Postgres + LB + ACR; $0.241/hour per extra
@@ -476,7 +562,7 @@ nodes + 1 sandbox node + Postgres + LB + ACR; $0.241/hour per extra
 
 Not included: the shared dev VM `pgorch-soak-dev` (`Standard_D16ds_v4`),
 running throughout (builds, drivers, all fault-injection runs) and billed to
-the same resource group. Real-model spend: $0 (fake model only).
+the same resource group (metered above). Real-model spend: $0 (fake model only).
 
 ## Reproduce
 
