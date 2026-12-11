@@ -5,6 +5,7 @@ import {
   applySessionTurnSettlement,
   bootstrapWorkspace,
   claimSessionWorkForAttempt,
+  convertSessionToPortableCompactionForModelSwitch,
   createDb,
   createSession,
   createSessionGoal,
@@ -407,25 +408,63 @@ describe("a person's Stop", () => {
     expect((await peekSessionWork(client.db, grant.workspaceId, session.id)).kind).not.toBe("idle");
   });
 
-  test("Stop keeps the compaction a model switch needs to leave Codex's checkpoint", async () => {
+  test("new intent sent before the stopped run settles still runs", async () => {
     const { grant, session } = await fixture();
     const run = await startRun(grant, session.id);
-    // A model switch made the chat portable while Codex's opaque checkpoint is
-    // still its active history; the forced compaction has not run yet.
+    await stop(grant, session.id);
+    // Another agent writes in before the interrupted attempt settles; the
+    // settlement then records a `stopped` status of its own.
+    const intent = await addSessionSystemUpdate(client.db, {
+      accountId: grant.accountId,
+      workspaceId: grant.workspaceId,
+      sessionId: session.id,
+      kind: "agent_message",
+      classification: "info",
+      sourceId: crypto.randomUUID(),
+      dedupeKey: `agent-${crypto.randomUUID()}`,
+      summary: "Please look again",
+      payload: {
+        type: "agent_message",
+        text: "Please look again",
+        operationId: crypto.randomUUID(),
+      },
+    });
+    expect(intent.added).toBe(true);
+    await finish(grant, session.id, run);
+    expect((await claim(grant, session.id)).turn).not.toBeNull();
+  });
+
+  test("a model switch's rebuild request dropped by Stop is asked for again", async () => {
+    const { grant, session } = await fixture();
+    const run = await startRun(grant, session.id);
+    // A Codex chat with an opaque checkpoint switches to another model: the
+    // conversion keeps it remote_v2 and requests the rebuild.
     await shared.admin`
-      update sessions
-      set codex_compaction_mode = 'portable', compact_requested = true,
-          compact_request_trigger = null
-      where id = ${session.id}`;
+      update sessions set codex_compaction_mode = 'remote_v2' where id = ${session.id}`;
     await shared.admin`
       insert into session_history_items (account_id, workspace_id, session_id, position, item)
       values (${grant.accountId}, ${grant.workspaceId}, ${session.id}, 1000000,
         ${shared.admin.json({ type: "compaction", encrypted_content: "opaque" })})`;
+    const requested = await convertSessionToPortableCompactionForModelSwitch(
+      client.db,
+      grant.workspaceId,
+      session.id,
+    );
+    expect(requested).toEqual({ codexCompactionMode: "remote_v2", compactRequested: true });
     await stop(grant, session.id);
     await finish(grant, session.id, run);
-    const [row] = await shared.admin<{ compact_requested: boolean }[]>`
-      select compact_requested from sessions where id = ${session.id}`;
-    expect(row?.compact_requested).toBe(true);
+    const [row] = await shared.admin<{ compact_requested: boolean; mode: string }[]>`
+      select compact_requested, codex_compaction_mode as mode from sessions
+      where id = ${session.id}`;
+    expect(row).toEqual({ compact_requested: false, mode: "remote_v2" });
+    // The next turn on another model converts again and asks for the rebuild.
+    expect(
+      await convertSessionToPortableCompactionForModelSwitch(
+        client.db,
+        grant.workspaceId,
+        session.id,
+      ),
+    ).toEqual({ codexCompactionMode: "remote_v2", compactRequested: true });
   });
 
   test("the stopper's queued messages go back to their composer", async () => {

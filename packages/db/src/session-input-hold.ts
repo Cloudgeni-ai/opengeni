@@ -56,15 +56,18 @@ export type SessionInputHold = {
 };
 
 /**
- * The stop hold: the newest stop marker after the newest `turn.started`. A
- * Stop fences the attempts it interrupts, so a stopped turn never records its
+ * The stop hold: the newest Stop after the newest `turn.started`. A Stop
+ * fences the attempts it interrupts, so a stopped turn never records its
  * start afterwards; the next turn to start (a new message, a schedule, another
  * agent) ends the hold. A later Stop moves the hold forward, so new intent
  * that arrived between two Stops and had not started a turn yet is held by
- * the second one. Both reads use the (workspace, session, type, sequence)
- * index, and the marker scan is bounded by the newest start. Sequences are
- * allocated under the session row lock every writer takes, so the comparison
- * is exact commit order.
+ * the second one. Only the Stop command's own marker (it carries the Stop's
+ * `operationId`) moves it: the interrupted attempt's settlement records a
+ * `stopped` status too, and new intent sent before that settlement still
+ * runs. Both reads use the (workspace, session, type, sequence) index, and
+ * the marker scan is bounded by the newest start. Sequences are allocated
+ * under the session row lock every writer takes, so the comparison is exact
+ * commit order.
  */
 export async function stopHoldSequenceTx(
   db: Database,
@@ -72,7 +75,10 @@ export async function stopHoldSequenceTx(
   sessionId: string,
 ): Promise<number | null> {
   const [row] = await db.execute<{ sequence: number | string | null }>(sql`
-    select max(marker.sequence) as sequence
+    select coalesce(
+      max(marker.sequence) filter (where marker.payload ->> 'operationId' is not null),
+      min(marker.sequence)
+    ) as sequence
     from ${schema.sessionEvents} marker
     where marker.workspace_id = ${workspaceId}
       and marker.session_id = ${sessionId}
