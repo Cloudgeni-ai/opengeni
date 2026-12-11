@@ -7,12 +7,12 @@ import { sql } from "drizzle-orm";
 import {
   acquireSubscriptionTurnLease,
   acquireSubscriptionOperationLease,
+  configurePolicyPredecessorResolver,
   assertSubscriptionTurnLeaseCurrent,
   assertSubscriptionOperationLeaseCurrent,
   claimSubscriptionCapacityWakeDeliveries,
   createDb,
   createSession,
-  enqueueSessionTurn,
   ensureManagedAccessForUser,
   listSubscriptionConnectionsForPlacement,
   markSubscriptionCapacityWakeDelivered,
@@ -32,6 +32,7 @@ import {
   withSessionRlsActorContext,
   type DbClient,
 } from "../src";
+import { enqueueSessionTurnForTest } from "../src/session-turn-fixtures";
 import { rawRows } from "../src/database";
 import { withPoolWakeServiceScopeInTransaction } from "../src/subscription-session-access";
 
@@ -146,7 +147,7 @@ async function fixture(connectionKind: "subscription" | "api_key" = "subscriptio
     }),
   );
   const turn = await withSessionRlsActorContext({ subjectId }, () =>
-    enqueueSessionTurn(client!.db, {
+    enqueueSessionTurnForTest(client!.db, {
       accountId,
       workspaceId,
       sessionId: session.id,
@@ -180,6 +181,10 @@ async function fixture(connectionKind: "subscription" | "api_key" = "subscriptio
  * NOBYPASSRLS role, as in production. The shared test database's objects are
  * owned by a superuser, which ignores FORCE RLS and would hide a missing
  * refresh policy.
+ *
+ * The SECURITY DEFINER trigger functions on those two tables move to the same
+ * role: each checks that its owner holds the rights of the table it fires on,
+ * as the migration owner does in production.
  */
 const REFRESH_SEAM_ROUTINES = [
   "opengeni_private.subscription_codex_refresh_write_allowed(uuid,uuid,uuid)",
@@ -191,7 +196,13 @@ const REFRESH_SEAM_ROUTINES = [
 async function withNonSuperuserRefreshOwners<T>(work: () => Promise<T>): Promise<T> {
   const probeRole = `subscription_refresh_owner_${crypto.randomUUID().replaceAll("-", "_")}`;
   const [originalOwners] = await shared!.admin<
-    { connectionOwner: string; capabilityOwner: string; routineOwners: string[] }[]
+    {
+      connectionOwner: string;
+      capabilityOwner: string;
+      routineOwners: string[];
+      triggerRoutines: string[];
+      triggerRoutineOwners: string[];
+    }[]
   >`
     select pg_get_userbyid(connection.relowner) as "connectionOwner",
       pg_get_userbyid(capability.relowner) as "capabilityOwner",
@@ -199,7 +210,20 @@ async function withNonSuperuserRefreshOwners<T>(work: () => Promise<T>): Promise
         from unnest(${REFRESH_SEAM_ROUTINES as unknown as string[]}::text[])
           with ordinality as signature(name, position)
         join pg_proc routine on routine.oid = pg_catalog.to_regprocedure(signature.name)
-        order by signature.position) as "routineOwners"
+        order by signature.position) as "routineOwners",
+      array(select distinct routine.oid::regprocedure::text
+        from pg_trigger trigger_row
+        join pg_proc routine on routine.oid = trigger_row.tgfoid
+        where trigger_row.tgrelid in (connection.oid, capability.oid)
+          and not trigger_row.tgisinternal and routine.prosecdef
+        order by 1) as "triggerRoutines",
+      array(select pg_get_userbyid(routine.proowner)
+        from (select distinct routine.oid::regprocedure::text as name, routine.proowner
+          from pg_trigger trigger_row
+          join pg_proc routine on routine.oid = trigger_row.tgfoid
+          where trigger_row.tgrelid in (connection.oid, capability.oid)
+            and not trigger_row.tgisinternal and routine.prosecdef) routine
+        order by routine.name) as "triggerRoutineOwners"
     from pg_class connection
     join pg_namespace connection_schema on connection_schema.oid = connection.relnamespace
       and connection_schema.nspname = current_schema()
@@ -219,6 +243,7 @@ async function withNonSuperuserRefreshOwners<T>(work: () => Promise<T>): Promise
       alter table subscription_connections owner to ${probeRole};
       alter table opengeni_private.subscription_runtime_capabilities owner to ${probeRole};
       ${REFRESH_SEAM_ROUTINES.map((routine) => `alter function ${routine} owner to ${probeRole};`).join("\n")}
+      ${originalOwners.triggerRoutines.map((routine) => `alter function ${routine} owner to ${probeRole};`).join("\n")}
     `);
     const [owner] = await shared!.admin<{ superuser: boolean; bypassrls: boolean }[]>`
       select rolsuper as superuser, rolbypassrls as bypassrls from pg_roles
@@ -227,6 +252,12 @@ async function withNonSuperuserRefreshOwners<T>(work: () => Promise<T>): Promise
     return await work();
   } finally {
     await shared!.admin.unsafe(`
+      ${originalOwners.triggerRoutines
+        .map(
+          (routine, index) =>
+            `alter function ${routine} owner to ${originalOwners.triggerRoutineOwners[index]};`,
+        )
+        .join("\n")}
       ${REFRESH_SEAM_ROUTINES.map(
         (routine, index) =>
           `alter function ${routine} owner to ${originalOwners.routineOwners[index]};`,
@@ -263,7 +294,7 @@ async function ownerlessFixture(
     initiatingHumanSubjectId,
   };
   const turn = await withSessionRlsActorContext(actor, () =>
-    enqueueSessionTurn(client!.db, {
+    enqueueSessionTurnForTest(client!.db, {
       accountId,
       workspaceId,
       sessionId: session.id,
@@ -727,6 +758,136 @@ describe("provider-neutral subscription runtime persistence", () => {
   );
 
   test.skipIf(process.env.OPENGENI_REQUIRE_REAL_DB !== "1")(
+    "a list that includes newer versions places them, with the catalog read before the transaction",
+    async () => {
+      const state = await fixture();
+      const [membership] = await shared!.admin<{ id: string }[]>`
+        select id::text as id from organization_memberships
+        where account_id = ${state.accountId}::uuid and subject_id = ${state.subjectId}
+          and status = 'active' and revoked_at is null
+        limit 1`;
+      await shared!.admin`
+        insert into subscription_connection_assignment_policies (
+          account_id, connection_id, workspace_id, inference_pool
+        ) values (
+          ${state.accountId}::uuid, ${state.connectionId}::uuid,
+          ${state.workspaceId}::uuid, 'organization'
+        )`;
+      await shared!.admin`
+        insert into subscription_settings (
+          account_id, rotation, providers, cross_provider_failover, fallback_order,
+          personal_connections_allowed, personal_fallback_allowed
+        ) values (
+          ${state.accountId}::uuid, ${shared!.admin.json({ codex: { mode: "spread" } })}::jsonb,
+          '{}'::jsonb, false, '{}'::jsonb, true, true
+        )`;
+      // The organization lists codex/a and includes newer versions; the
+      // catalog says codex/b is a newer version of codex/a.
+      await shared!.admin`
+        insert into organization_model_defaults (account_id, allowed_models, include_newer_models)
+        values (${state.accountId}::uuid, ARRAY['codex/a']::text[], true)`;
+      let operationStarted = false;
+      const resolvedDuringTransaction: string[] = [];
+      configurePolicyPredecessorResolver((modelId) => {
+        if (operationStarted) resolvedDuringTransaction.push(modelId);
+        return modelId === "codex/b" ? ["codex/a"] : [];
+      });
+      const place = () =>
+        withSubscriptionCorePlacementWorld(
+          client!.db,
+          {
+            accountId: state.accountId,
+            workspaceId: state.workspaceId,
+            sessionId: state.sessionId,
+            turnId: state.turnId,
+            sessionOwnerSubjectId: state.subjectId,
+            sessionOwnerMembershipId: membership!.id,
+            initiatingHumanSubjectId: state.subjectId,
+            acceptedAuthorityV2: { version: 2, personal: [] },
+            preferredModelId: "codex/b",
+            reasoningLevel: "medium",
+            models: [
+              { id: "codex/a", provider: "codex", reasoningLevels: ["medium"] },
+              { id: "codex/b", provider: "codex", reasoningLevels: ["medium"] },
+              { id: "codex/c", provider: "codex", reasoningLevels: ["medium"] },
+            ],
+            reselectionPoints: [],
+            now: new Date(),
+          },
+          async (_tx, input) => {
+            operationStarted = true;
+            return input.workspace.allowedModelIds;
+          },
+        );
+      try {
+        const included = await place();
+        expect(included).toEqual({ status: "completed", value: ["codex/a", "codex/b"] });
+        expect(resolvedDuringTransaction).toEqual([]);
+        // The same list without the switch stays exact.
+        await shared!.admin`
+          update organization_model_defaults set include_newer_models = false
+          where account_id = ${state.accountId}::uuid`;
+        operationStarted = false;
+        expect(await place()).toEqual({ status: "completed", value: ["codex/a"] });
+
+        // Placement nested in a caller's transaction on a pool of one
+        // connection: a catalog read through the pool would wait forever for
+        // the connection the caller holds, so it must go through the caller.
+        await shared!.admin`
+          update organization_model_defaults set include_newer_models = true
+          where account_id = ${state.accountId}::uuid`;
+        const single = createDb(shared!.appUrl, { max: 1 });
+        const readThrough: string[] = [];
+        configurePolicyPredecessorResolver(async (modelId, readDb) => {
+          // A real read on whatever handle the caller passed (the pool otherwise).
+          await rawRows(readDb ?? single.db, sql`select 1 as one`);
+          readThrough.push(readDb ? "transaction" : "pool");
+          return modelId === "codex/b" ? ["codex/a"] : [];
+        });
+        try {
+          const nested = await Promise.race([
+            single.db.transaction(async (tx) => {
+              await rawRows(tx, sql`select 1 as one`);
+              return await withSubscriptionCorePlacementWorld(
+                tx as never,
+                {
+                  accountId: state.accountId,
+                  workspaceId: state.workspaceId,
+                  sessionId: state.sessionId,
+                  turnId: state.turnId,
+                  sessionOwnerSubjectId: state.subjectId,
+                  sessionOwnerMembershipId: membership!.id,
+                  initiatingHumanSubjectId: state.subjectId,
+                  acceptedAuthorityV2: { version: 2, personal: [] },
+                  preferredModelId: "codex/b",
+                  reasoningLevel: "medium",
+                  models: [
+                    { id: "codex/a", provider: "codex", reasoningLevels: ["medium"] },
+                    { id: "codex/b", provider: "codex", reasoningLevels: ["medium"] },
+                  ],
+                  reselectionPoints: [],
+                  now: new Date(),
+                },
+                async (_tx, input) => input.workspace.allowedModelIds,
+              );
+            }),
+            new Promise<never>((_, reject) =>
+              setTimeout(() => reject(new Error("placement waited on a held connection")), 20_000),
+            ),
+          ]);
+          expect(nested).toEqual({ status: "completed", value: ["codex/a", "codex/b"] });
+          expect(readThrough).toEqual(["transaction", "transaction"]);
+        } finally {
+          await single.close().catch(() => undefined);
+        }
+      } finally {
+        configurePolicyPredecessorResolver(undefined);
+      }
+    },
+    180_000,
+  );
+
+  test.skipIf(process.env.OPENGENI_REQUIRE_REAL_DB !== "1")(
     "personal placement authority ignores retired account switches but remains receipt, turn and generation fenced",
     async () => {
       const state = await fixture();
@@ -753,7 +914,7 @@ describe("provider-neutral subscription runtime persistence", () => {
         }),
       );
       const personalTurn = await withSessionRlsActorContext({ subjectId: state.subjectId }, () =>
-        enqueueSessionTurn(client!.db, {
+        enqueueSessionTurnForTest(client!.db, {
           accountId: state.accountId,
           workspaceId: membership!.personal_workspace_id,
           sessionId: personalSession.id,
@@ -903,7 +1064,7 @@ describe("provider-neutral subscription runtime persistence", () => {
         }),
       );
       const sharedTurn = await withSessionRlsActorContext({ subjectId: state.subjectId }, () =>
-        enqueueSessionTurn(client!.db, {
+        enqueueSessionTurnForTest(client!.db, {
           accountId: state.accountId,
           workspaceId: sharedWorkspace!.id,
           sessionId: sharedSession.id,
@@ -1204,7 +1365,7 @@ describe("provider-neutral subscription runtime persistence", () => {
       ).toMatchObject({ authorized: false, visible: false });
 
       const missingTurn = await withSessionRlsActorContext({ subjectId: state.subjectId }, () =>
-        enqueueSessionTurn(client!.db, {
+        enqueueSessionTurnForTest(client!.db, {
           accountId: state.accountId,
           workspaceId: membership!.personal_workspace_id,
           sessionId: personalSession.id,
@@ -1763,7 +1924,7 @@ describe("provider-neutral subscription runtime persistence", () => {
         where account_id = ${state.accountId}::uuid and subject_id = ${state.subjectId}
           and status = 'active' and revoked_at is null limit 1`;
       const serviceTurn = await withSessionRlsActorContext(actor, () =>
-        enqueueSessionTurn(client!.db, {
+        enqueueSessionTurnForTest(client!.db, {
           accountId: state.accountId,
           workspaceId: state.workspaceId,
           sessionId: state.sessionId,
@@ -2695,7 +2856,7 @@ describe("provider-neutral subscription runtime persistence", () => {
         }),
       );
       const personalTurn = await withSessionRlsActorContext({ subjectId: state.subjectId }, () =>
-        enqueueSessionTurn(client!.db, {
+        enqueueSessionTurnForTest(client!.db, {
           accountId: state.accountId,
           workspaceId: personalWorkspaceId,
           sessionId: personalSession.id,

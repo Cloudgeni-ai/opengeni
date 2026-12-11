@@ -11,7 +11,10 @@ import { rawRows, withRlsContext, type Database } from "./database";
  * most of what `session_content_blobs` holds. Collection is lossless: a blob
  * goes only when no snapshot or tool catalog of its session names it, it is
  * older than ten minutes, and the session's content lock is free (writers and
- * snapshot readers hold it shared; see `lockSessionContentShared`).
+ * snapshot readers hold it shared; see `lockSessionContentShared`). Candidates
+ * are chosen without the lock; under it the collector only re-reads the rows
+ * that changed since and deletes the candidates none of them names
+ * (migration 1988), so writers wait at most for one batch's delete.
  *
  * Discovery and deletion are SECURITY DEFINER routines (migration 1359): the
  * worker cannot enumerate FORCE-RLS workspaces and the runtime may not delete
@@ -171,7 +174,7 @@ async function collectSessionBlobGarbagePass(
 
 /**
  * Delete shared workspace content values (`workspace_content_blobs`, migration
- * 1951) that no session content blob row of the workspace names any more.
+ * 1991) that no session content blob row of the workspace names any more.
  *
  * Sessions name a shared value through a session content blob row whose value
  * is NULL. Archiving or deleting a session removes its rows, which can leave a

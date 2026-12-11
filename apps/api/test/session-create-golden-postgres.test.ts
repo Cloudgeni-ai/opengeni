@@ -45,6 +45,8 @@ const ADDED_SESSION_COLUMNS = [
   "skill_set_digest",
   // Migration 1924: the automation a scheduler-started run belongs to; NULL for every other chat.
   "scheduled_task_id",
+  // Migration 1952: the requested sandbox size; NULL (standard) unless a chat asks for a large one.
+  "sandbox_size",
 ];
 /** Values that differ between any two runs (transaction ids, hashes of ids). */
 const VOLATILE_KEYS = new Set(["activity_xid", "activity_revision_pending_xid", "controlEtag"]);

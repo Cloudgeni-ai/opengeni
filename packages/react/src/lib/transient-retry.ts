@@ -42,6 +42,70 @@ export function isActionFailure(error: unknown): boolean {
 const NETWORK_FAILURE =
   /failed to fetch|fetch failed|networkerror|load failed|network request failed/iu;
 
+/** Expo's fetch (the phone app's) reports a request with no response this way. */
+const EXPO_FETCH_FAILURE = /^fetch failed: /u;
+
+/**
+ * A request that got no answer in time. On a phone, a request caught by a
+ * connection change can wait for good (Android's HTTP client has no read
+ * timeout), so it counts as a request that never got a response.
+ */
+export class NoAnswerError extends Error {
+  constructor() {
+    super("No answer from Opengeni in time");
+    this.name = "NoAnswerError";
+  }
+}
+
+/**
+ * `request`, or {@link NoAnswerError} once `ms` pass without an answer or
+ * `stop` aborts. Either way the request's own signal aborts, so a request
+ * nobody waits for any more does not stay open.
+ */
+export async function withinAnswerDeadline<T>(
+  request: (signal: AbortSignal) => Promise<T>,
+  ms: number,
+  stop?: AbortSignal,
+): Promise<T> {
+  const abort = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let onStop: (() => void) | undefined;
+  try {
+    return await Promise.race([
+      request(abort.signal),
+      new Promise<never>((_, reject) => {
+        const giveUp = () => {
+          reject(new NoAnswerError());
+          abort.abort();
+        };
+        if (stop?.aborted) return giveUp();
+        timer = setTimeout(giveUp, ms);
+        onStop = giveUp;
+        stop?.addEventListener("abort", onStop, { once: true });
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+    if (onStop) stop?.removeEventListener("abort", onStop);
+  }
+}
+
+/**
+ * A request that never got a response. Browsers and React Native throw a
+ * TypeError; Expo's fetch throws a plain Error whose message starts with
+ * "fetch failed:". A request the caller aborted is not one.
+ */
+function isFetchTransportFailure(error: unknown): boolean {
+  if (error instanceof NoAnswerError) return true;
+  if (error instanceof TypeError) return NETWORK_FAILURE.test(error.message);
+  return (
+    error instanceof Error &&
+    EXPO_FETCH_FAILURE.test(error.message) &&
+    !isAbort((error as { cause?: unknown }).cause) &&
+    !/aborted/iu.test(error.message)
+  );
+}
+
 /**
  * True for a failure that says the service is briefly unreachable, not that
  * the request was wrong: a gateway or availability status, a 500 the API marks
@@ -58,7 +122,18 @@ export function isTransientServiceFailure(error: unknown): boolean {
     // The SDK reports a mutation whose response never arrived as status 0.
     return error.status === 0 && error.code === "network_error";
   }
-  return error instanceof TypeError && NETWORK_FAILURE.test(error.message);
+  return isFetchTransportFailure(error);
+}
+
+/**
+ * True for a request that never reached Opengeni because the device has no
+ * connection, as opposed to Opengeni answering with an error.
+ */
+export function isUnreachableFailure(error: unknown): boolean {
+  if (isAbort(error)) return false;
+  if (error instanceof OpenGeniApiError)
+    return error.status === 0 && error.code === "network_error";
+  return isFetchTransportFailure(error);
 }
 
 /**

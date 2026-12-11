@@ -3383,6 +3383,8 @@ type SessionEventListCommonOptions = {
    * option ignore it and return exact outputs.
    */
   toolOutputs?: "preview";
+  /** Stop this read when the caller stops waiting for it. */
+  signal?: AbortSignal | undefined;
 };
 
 /**
@@ -4146,6 +4148,13 @@ export type SessionStructuredCapabilities = {
 export type ScheduledTaskStatus = "active" | "paused";
 
 export type ScheduledTaskRunMode = "new_session_per_run" | "reusable_session" | "existing_session";
+
+/**
+ * Whose authority a new schedule runs with: `creator` (the person who saves
+ * it owns it, the default) or `workspace` (nobody owns it; its runs use only
+ * workspace connections and secrets).
+ */
+export type ScheduledTaskRunAs = "creator" | "workspace";
 
 export type ScheduledTaskOverlapPolicy = "allow_concurrent" | "skip" | "buffer_one" | "steer";
 
@@ -5258,6 +5267,13 @@ export type WorkspaceModelCatalogModel = ClientModel & {
    * every model, and from older servers. Ignores the credit switch.
    */
   organizationAllowed?: boolean | undefined;
+  /**
+   * The older models on the same route this model is a newer version of,
+   * nearest first, as the catalog declares them. A model list that includes
+   * newer models and lists one of them allows this model too. Absent when
+   * none, and from older servers.
+   */
+  newerVersionOf?: string[] | undefined;
   availability: ModelAvailabilityV1;
 };
 
@@ -5691,6 +5707,12 @@ export type WorkspaceModelAccessPolicy = {
   allowedProviders: string[] | null;
   allowedModels: string[] | null;
   /**
+   * Whether a listed model also allows its newer versions on the same route
+   * (`newerVersionOf` on catalog models). Absent from older servers; treat as
+   * false.
+   */
+  includeNewerModels?: boolean | undefined;
+  /**
    * Where the policy comes from: the workspace's own, the organization's
    * default it follows, or no restriction. Absent from older servers.
    */
@@ -5702,6 +5724,7 @@ export type WorkspaceModelAccessPolicy = {
   organization?: {
     allowedProviders: string[] | null;
     allowedModels: string[] | null;
+    includeNewerModels?: boolean | undefined;
   } | null;
   /**
    * The workspace's credit switch (its `allowCreditModels` setting). False
@@ -5726,6 +5749,11 @@ export type OrganizationModelDefaults = {
   sessionDefaults: { model: string; reasoningEffort: ReasoningEffort } | null;
   allowedProviders: string[] | null;
   allowedModels: string[] | null;
+  /**
+   * Whether a listed model also allows its newer versions on the same route.
+   * Absent from older servers; treat as false.
+   */
+  includeNewerModels?: boolean | undefined;
   modelCompactionThresholds: Record<string, number>;
   /** Voice settings by realtime model id, for workspaces without their own. */
   realtimeVoice: Record<string, RealtimeVoiceSettings>;
@@ -5748,6 +5776,8 @@ export type UpdateOrganizationModelDefaultsRequest = {
     | {
         allowedProviders?: string[] | null | undefined;
         allowedModels?: string[] | null;
+        /** Omitted keeps the saved choice. */
+        includeNewerModels?: boolean | undefined;
       }
     | null
     | undefined;
@@ -6144,6 +6174,11 @@ export type GrantSessionAdminAccessRequest = {
 export type UpdateWorkspaceModelAccessPolicyRequest = {
   allowedProviders?: string[] | null | undefined;
   allowedModels?: string[] | null | undefined;
+  /**
+   * True: a listed model also allows its newer versions on the same route.
+   * Omitted keeps the saved choice.
+   */
+  includeNewerModels?: boolean | undefined;
 };
 
 /**
@@ -6824,6 +6859,12 @@ export type ClientConfig = {
    * the webhook intake and event runs. Omitted by older servers.
    */
   eventTriggers?: { enabled: boolean } | undefined;
+  /**
+   * Present on servers that accept `runAs: "workspace"` when a schedule is
+   * created. Older servers ignore the field and make the person who saves it
+   * the owner, so offer the choice only when this is set.
+   */
+  scheduledTaskRunAsWorkspace?: true | undefined;
   /** Agent configuration rollout and per-capability availability. */
   agentConfig?: ClientAgentConfig | undefined;
   productAccessMode: ProductAccessMode;
@@ -8166,6 +8207,39 @@ export type InboxItem = {
    * another member's private session: show no session link then.
    */
   sessionAvailable?: boolean;
+  /**
+   * Whether the item waits on the person: a question, an approval, a paused
+   * goal, or a connection card the agent waits on. Absent from older servers;
+   * `inboxEntryNeedsYou(item)` gives the same answer.
+   */
+  needsYou?: boolean;
+  /**
+   * For a note from a schedule: the notes it replaced. Each run's note
+   * replaces the previous runs' (only the current one stays open, counts and
+   * alerts the phone); the earlier ones stay in their chats and are listed
+   * here. Null or absent otherwise.
+   */
+  thread?: InboxItemThread | null;
+};
+
+/** The earlier notes a schedule's current note replaced, newest first (at most 20). */
+export type InboxItemThread = {
+  /** The schedule the notes come from, as `schedule:<task id>`. */
+  key: string;
+  /**
+   * How many notes the thread replaced in all, up to 1000 (1000 means 1000
+   * or more). Every open note of the thread carries the same total: count
+   * it once per thread.
+   */
+  earlierCount: number;
+  earlier: Array<{
+    id: string;
+    title: string;
+    subtitle: string;
+    sessionId: string | null;
+    eventSequence: number | null;
+    createdAt: string;
+  }>;
 };
 
 /** The member an agent notified the person for. */
@@ -8219,6 +8293,13 @@ export type ListInboxResponse = {
   needsYouCount: number;
   /** Open, unsnoozed, unread items of any kind. */
   unreadCount: number;
+  /**
+   * What the open, unsnoozed items and notices ask of the person, counted by
+   * `inboxAttention`: `needsYou` waits on them (read or not), `updates` are
+   * unread notes, replies and notices. Billing notices are not counted.
+   * Absent from older servers.
+   */
+  attention?: { needsYou: number; updates: number };
 };
 
 /** The person's own attention on an item; answering happens in the session. */
@@ -8907,6 +8988,8 @@ export type SessionSystemUpdatePayload =
       waitTurnId: string;
       deadlineAt: string;
       reason: string;
+      /** Present when a person's message was answered after the wait began. */
+      answeredPerson?: { turnId: string; messageAt: string; finishedAt: string } | undefined;
       [key: string]: unknown;
     }
   | {
@@ -9324,6 +9407,14 @@ export type CreateAgentScheduledTaskRequest = {
    * A workspace admin can still pause it. Set once at creation.
    */
   creatorLocked?: boolean | undefined;
+  /**
+   * `workspace` makes a schedule nobody owns: its runs use only workspace
+   * connections and secrets and can't notify anyone, and anyone who can
+   * manage automations may change it. Omitted or `creator`: the person who
+   * saves it owns it. Only a signed-in person (or a key or service) may
+   * choose it. Set once at creation.
+   */
+  runAs?: ScheduledTaskRunAs | undefined;
 };
 
 /** @deprecated Integration Knowledge sync was removed; servers refuse this with 410. It goes in the next SDK major. */
@@ -9352,6 +9443,8 @@ export type CreateSessionScheduledTaskRequest = {
   metadata?: Record<string, unknown> | undefined;
   /** Lock the task to its creator; see the agent-task request. */
   creatorLocked?: boolean | undefined;
+  /** `workspace` makes a schedule nobody owns; see the agent-task request. */
+  runAs?: ScheduledTaskRunAs | undefined;
 };
 
 export type CreateScheduledTaskRequest =
@@ -11983,6 +12076,10 @@ export type WorkspaceInsightsSnapshot = {
   liveWarm: InsightsLiveWarmLease[];
   floor: InsightsFloorSession[];
   selfhostedEnabled: boolean;
+  /** Whether a session here can ask for a large compute sandbox; warm time
+   * then counts a large one as that many standard ones. Absent from older
+   * servers, which offer none. */
+  largeSandboxOffered?: boolean | undefined;
   machinesOnline: number;
   workspaceCreditUsd: number;
   priorWorkspaceCreditUsd: number;

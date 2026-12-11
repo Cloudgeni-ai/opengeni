@@ -55,6 +55,14 @@ const EDITS = [...MIGRATION.matchAll(/^ {4}\['([^']+)', '([^']+)', '([^']+)', '(
   (match) => ({ signature: match[1]!, original: match[2]!, replacement: match[3]! }),
 );
 const EDITED = new Set(EDITS.map((edit) => edit.signature.replace("{{schema}}.", "<data>.")));
+// Bodies a later migration replaced as a whole. 1867's edits no longer
+// describe them, so they have no 1867-era body to restore here; the replacing
+// migration's own test checks its replay, and the guard test still checks that
+// they name no type or table through the path.
+const REPLACED_SINCE = new Set([
+  // The session-work reconciler's inventory (PEL-4126).
+  "opengeni_private.list_quiescence_receipt_wake_repairs_v1(integer,uuid,uuid)",
+]);
 const HELPERS = new Set([...EDITED].filter((name) => !CATALOG_ONLY.has(name)));
 const DOMAINS = ["jsonb", "oid", "regclass", "regnamespace", "text", "timestamptz", "uuid"];
 const SOME_ID = "'00000000-0000-4000-8000-00000000f0f0'";
@@ -187,6 +195,7 @@ for (const schema of ["og_data", "public"]) {
       const data = (text: string) => text.replaceAll("{{schema}}.", `${schema}.`);
       for (const signature of new Set(EDITS.map((edit) => edit.signature))) {
         if (only && !only.has(signature.replace("{{schema}}.", "<data>."))) continue;
+        if (REPLACED_SINCE.has(signature)) continue;
         const resolved = signature.replace("{{schema}}.", `${schema}.`);
         await owner!.begin(async (tx) => {
           await tx`select set_config('search_path', 'pg_catalog', true)`;
@@ -243,7 +252,7 @@ for (const schema of ["og_data", "public"]) {
         await restoreOldBodies();
         const old = await routines();
         expect(old.filter((routine, index) => routine.source !== fixed[index]!.source).length).toBe(
-          EDITED.size,
+          EDITED.size - REPLACED_SINCE.size,
         );
         const ran = await hijacked(calls);
         expect(ran.every((line) => line.endsWith(`: ${ranAsOwner}`))).toBe(true);
@@ -255,7 +264,6 @@ for (const schema of ["og_data", "public"]) {
           "opengeni_private.knowledge_index_due_v1",
           "opengeni_private.list_exhausted_scheduled_tasks",
           "opengeni_private.list_pending_child_terminal_wake_repairs_v1",
-          "opengeni_private.list_quiescence_receipt_wake_repairs_v1",
           "opengeni_private.list_scheduled_task_schedule_reconciliations",
           "opengeni_private.list_subscription_plan_maintenance_accounts",
           "opengeni_private.sandbox_idle_checkpoint_due_v1",

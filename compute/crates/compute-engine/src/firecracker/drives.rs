@@ -5,9 +5,11 @@
 use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
+use tokio::sync::watch;
 
 use super::FirecrackerVm;
 use super::api::Api;
+use super::process::Exit;
 use crate::confined::Owned;
 use crate::error::{EngineError, ErrorKind};
 use crate::spec::{Drive, VmSpec};
@@ -89,16 +91,36 @@ pub(super) async fn settled(api: Api) -> Result<(), EngineError> {
 
 /// [`crate::Engine::resize_drives`]: each writable drive of `vm`, started
 /// from `spec`, is opened again at its length now. A refused request
-/// changed nothing.
-pub(super) async fn resize(vm: &FirecrackerVm, spec: &VmSpec) -> Result<(), EngineError> {
+/// changed nothing. What the requests say is worked out at once; they are
+/// sent once the future is polled, which does not borrow the VM.
+pub(super) fn resize(
+    vm: &FirecrackerVm,
+    spec: &VmSpec,
+) -> impl Future<Output = Result<(), EngineError>> + Send + 'static {
     const OP: &str = "resize_drives";
-    for drive in writable(&spec.drives) {
-        let path = vm.inside(OP, &drive.path)?;
-        let at = format!("/drives/{}", drive.id);
-        vm.call(OP, ErrorKind::Transient, "PATCH", &at, &grown(drive, &path))
-            .await?;
+    let requests: Result<Vec<(String, Value)>, EngineError> = writable(&spec.drives)
+        .map(|drive| {
+            let path = vm.inside(OP, &drive.path)?;
+            Ok((format!("/drives/{}", drive.id), grown(drive, &path)))
+        })
+        .collect();
+    let (api, exit): (Api, watch::Receiver<Exit>) = (vm.api.clone(), vm.exit_watch());
+    async move {
+        for (at, body) in requests? {
+            match api.call("PATCH", &at, Some(&body)).await {
+                Ok(_) => {}
+                Err(_) if *exit.borrow() != Exit::Running => {
+                    return Err(EngineError::new(
+                        ErrorKind::MemoryLost,
+                        OP,
+                        "the VMM process has exited",
+                    ));
+                }
+                Err(error) => return Err(EngineError::caused_by(ErrorKind::Transient, OP, error)),
+            }
+        }
+        Ok(())
     }
-    Ok(())
 }
 
 #[cfg(test)]

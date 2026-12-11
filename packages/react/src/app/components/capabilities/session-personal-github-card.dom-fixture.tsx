@@ -32,8 +32,8 @@ const context = {
   personalGitHubSelection: null as unknown,
   personalGitHubBusy: false,
   refreshPersonalGitHub: mock(async (_workspaceId: string) => {}),
-  connectPersonalGitHub: mock(async (_workspaceId: string) => {}),
-  reconnectPersonalGitHub: mock(async (_workspaceId: string) => {}),
+  connectPersonalGitHub: mock(async (_workspaceId: string, _page?: unknown) => {}),
+  reconnectPersonalGitHub: mock(async (_workspaceId: string, _page?: unknown) => {}),
 };
 mock.module("../../app-context", () => ({ useAppContext: () => context }));
 GlobalRegistrator.register();
@@ -118,7 +118,10 @@ describe("Your GitHub card", () => {
         [...document.querySelectorAll("button")].map((button) => button.textContent?.trim()),
       ).toContain("Connect");
       await card.click("Connect your GitHub");
-      expect(context.connectPersonalGitHub).toHaveBeenCalledWith("workspace");
+      expect(context.connectPersonalGitHub).toHaveBeenCalledWith(
+        "workspace",
+        expect.objectContaining({ assign: expect.any(Function) }),
+      );
       expect(context.reconnectPersonalGitHub).not.toHaveBeenCalled();
     } finally {
       await card.unmount();
@@ -134,7 +137,10 @@ describe("Your GitHub card", () => {
     const card = await render();
     try {
       await card.click("Reconnect your GitHub");
-      expect(context.reconnectPersonalGitHub).toHaveBeenCalledWith("workspace");
+      expect(context.reconnectPersonalGitHub).toHaveBeenCalledWith(
+        "workspace",
+        expect.objectContaining({ assign: expect.any(Function) }),
+      );
     } finally {
       await card.unmount();
     }

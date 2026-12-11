@@ -325,6 +325,56 @@ describe("usage allowance DB lifecycle", () => {
       await pending?.catch(() => undefined);
     }
   });
+  test("allowance mutations hold the organization's membership fence shared", async () => {
+    const scope = await fixture();
+    const [membership] =
+      await shared.admin`select personal_workspace_id from organization_memberships
+      where account_id=${scope.accountId} and subject_id=${scope.subjectId}`;
+    const otherWorkspaceId = String(membership!.personal_workspace_id);
+    const reader = await shared.admin.reserve();
+    try {
+      // Another membership reader of the same organization, for example a
+      // session create or request authentication, holds the fence shared.
+      await reader`begin`;
+      await reader`select pg_advisory_xact_lock_shared(hashtextextended(
+        ${`organization-membership:${scope.accountId}`},0))`;
+      const settled = (work: Promise<unknown>) =>
+        Promise.race([
+          work.then(() => "done"),
+          Bun.sleep(3000).then(() => "waiting on the membership fence"),
+        ]);
+      // The old helper and function took the fence exclusively, so each
+      // mutation queued behind the reader (and every later reader queued
+      // behind it). Mutations of two workspaces now run while it is held.
+      const started = performance.now();
+      expect(
+        await Promise.all([
+          settled(
+            setWorkspaceAllowance(app.db, {
+              ...scope,
+              includedCredits: 100,
+              period: "none",
+              expectedVersion: 0,
+            }),
+          ),
+          settled(
+            grantWorkspaceCredits(app.db, {
+              ...scope,
+              workspaceId: otherWorkspaceId,
+              credits: 5,
+              operationId: crypto.randomUUID(),
+            }),
+          ),
+        ]),
+      ).toEqual(["done", "done"]);
+      expect(performance.now() - started).toBeLessThan(3000);
+    } finally {
+      await reader`rollback`.catch(() => undefined);
+      reader.release();
+    }
+    expect((await getWorkspaceAllowanceState(app.db, scope)).version).toBe(1);
+  });
+
   test("Personal owner participates in the same eligible roster, denominator and member mutation", async () => {
     const scope = await fixture();
     const [membership] =
@@ -454,6 +504,87 @@ describe("usage allowance DB lifecycle", () => {
       where workspace_id=${scope.workspaceId}`;
     expect(expired.some((e) => e.event_type === "usage.exhausted")).toBe(true);
   });
+  test("concurrent maintenance passes and a live read never deadlock over two workspaces", async () => {
+    const x = await fixture();
+    const y = await fixture();
+    for (const scope of [x, y])
+      await setWorkspaceAllowance(app.db, {
+        ...scope,
+        includedCredits: 100,
+        period: "monthly",
+        expectedVersion: 0,
+      });
+    // Catch membership up, so only the due time orders the passes.
+    await maintainWorkspaceAllowances(app.db, { limit: 100 });
+    const dueMinutesAgo = (scope: { workspaceId: string }, minutes: number) =>
+      shared.admin`update opengeni_private.workspace_usage_allowances
+        set maintenance_next_at=now()-make_interval(mins=>${minutes})
+        where workspace_id=${scope.workspaceId}`;
+    const waiting = async () => {
+      const [row] = await shared.admin`select count(*)::integer count from pg_locks
+        where locktype='advisory' and not granted
+          and database=(select oid from pg_database where datname=current_database())`;
+      return row!.count as number;
+    };
+    // Resolves once the work has finished or n advisory waits are queued.
+    const settledOrQueued = async (work: Promise<unknown>, n: number) => {
+      const state = { settled: false };
+      void work.then(
+        () => (state.settled = true),
+        () => (state.settled = true),
+      );
+      for (let tries = 0; tries < 200 && !state.settled; tries += 1) {
+        if ((await waiting()) >= n) return;
+        await Bun.sleep(25);
+      }
+    };
+    const [baseline] =
+      await shared.admin`select deadlocks from pg_stat_database where datname=current_database()`;
+    const holder = await shared.admin.reserve();
+    const work: Promise<unknown>[] = [];
+    try {
+      // A live command or debit holds Y, and the first pass orders Y before X.
+      await dueMinutesAgo(x, 2);
+      await dueMinutesAgo(y, 3);
+      await holder`begin`;
+      await holder`select pg_advisory_xact_lock(hashtextextended(${`usage-allowance:${y.workspaceId}`},0))`;
+      const first = maintainWorkspaceAllowances(app.db, { limit: 100 });
+      work.push(first);
+      await settledOrQueued(first, 1);
+      // A commit in between reorders the workspaces for the second pass.
+      await dueMinutesAgo(y, 1);
+      const second = maintainWorkspaceAllowances(app.db, { limit: 100 });
+      work.push(second);
+      await settledOrQueued(second, 2);
+      // A live read of X (request admission) queues behind whoever holds X.
+      const read = getWorkspaceUsage(app.db, x);
+      work.push(read);
+      await settledOrQueued(read, 3);
+      // Before, the first pass took Y when it was released and then waited
+      // for X, which the second pass held while it waited for Y.
+      await holder`commit`;
+      const outcomes = await Promise.allSettled(work);
+      expect(outcomes.map((outcome) => outcome.status)).toEqual([
+        "fulfilled",
+        "fulfilled",
+        "fulfilled",
+      ]);
+      const [after] =
+        await shared.admin`select deadlocks from pg_stat_database where datname=current_database()`;
+      expect(after!.deadlocks).toBe(baseline!.deadlocks);
+    } finally {
+      await holder`rollback`.catch(() => undefined);
+      holder.release();
+      await Promise.allSettled(work);
+    }
+    // The workspace a pass skipped stayed due, and a later pass maintains it.
+    await maintainWorkspaceAllowances(app.db, { limit: 100 });
+    const states = await shared.admin`select workspace_id, maintenance_next_at>now() as maintained
+      from opengeni_private.workspace_usage_allowances
+      where workspace_id in (${x.workspaceId}, ${y.workspaceId})`;
+    expect(states.map((row) => row.maintained)).toEqual([true, true]);
+  });
+
   test("maintenance enqueue failures retain a retryable page", async () => {
     const scope = await fixture();
     await setWorkspaceAllowance(app.db, {

@@ -711,6 +711,60 @@ describe("connections table and helpers", () => {
     ).toMatchObject({ status: "needs_reauth", lastError: "expired", subjectId: "subject-alice" });
   });
 
+  test("recording a use never waits for the connection row and writes at most once a minute", async () => {
+    if (!available) return;
+    const ws = await freshWorkspace();
+    const connection = await createConnection(db, {
+      ...ws,
+      providerDomain: "api.example.com",
+      kind: "api_key",
+      credentialEncrypted: enc({ headers: { authorization: "Bearer A" } }),
+    });
+    const lastUse = async () =>
+      (
+        await admin<{ last_used_at: Date | null; xmin: string }[]>`
+          select last_used_at, xmin::text from connections where id = ${connection.id}`
+      )[0]!;
+
+    // A concurrent accepted-use resolve holds the row FOR SHARE until it
+    // commits. Recording a use must not queue behind it (the old UPDATE did,
+    // and every later resolve then queued behind that UPDATE).
+    const holder = await admin.reserve();
+    try {
+      await holder`begin`;
+      await holder`select id from connections where id = ${connection.id} for share`;
+      const startedAt = performance.now();
+      await withDatabaseStatementTimeout(db, 5_000, async (scoped) =>
+        recordConnectionUsed(scoped, ws.workspaceId, connection.id),
+      );
+      expect(performance.now() - startedAt).toBeLessThan(2_000);
+      expect((await lastUse()).last_used_at).toBeNull();
+    } finally {
+      await holder`rollback`.catch(() => undefined);
+      holder.release();
+    }
+
+    await recordConnectionUsed(db, ws.workspaceId, connection.id);
+    const first = await lastUse();
+    expect(first.last_used_at).not.toBeNull();
+
+    // Fresh: parallel uses inside the resolution window write nothing.
+    await Promise.all(
+      Array.from({ length: 8 }, () => recordConnectionUsed(db, ws.workspaceId, connection.id)),
+    );
+    const unchanged = await lastUse();
+    expect(unchanged.xmin).toBe(first.xmin);
+    expect(unchanged.last_used_at?.getTime()).toBe(first.last_used_at?.getTime());
+
+    // Stale: the next use records it again.
+    await admin`
+      update connections set last_used_at = now() - interval '2 minutes'
+      where id = ${connection.id}`;
+    await recordConnectionUsed(db, ws.workspaceId, connection.id);
+    const refreshed = await lastUse();
+    expect(refreshed.last_used_at!.getTime()).toBeGreaterThan(Date.now() - 30_000);
+  });
+
   test("provisioning replay survives token rotation, a new database client, and disconnect", async () => {
     if (!available) return;
     const ws = await freshWorkspace();

@@ -21,9 +21,13 @@ code disagree, this file wins; bring the code in line when you touch it.
 
 1. **Flat lists, one detail page.** A resource is a row. Clicking the row opens its own page where
    everything about it lives. At most one level of disclosure, never a card inside a card.
-2. **Pages, not panels.** Nothing slides in from the side. Opening, creating and editing all happen
-   on full pages in the content area with a "← Back to list" link, like Claude's and Codex's
-   settings. Small centered modals are only for short confirmations and one-field prompts
+2. **Pages by default, panes when the person arranges them.** Nothing slides in on its own.
+   Opening, creating and editing happen on full pages in the content area with a "← Back to list"
+   link, like Claude's and Codex's settings. Panes appear only when the person asks for them: a
+   chat opened to the side (⌥-click or dragged onto the right half), a chat beside an app, or one
+   tool in the session panel picked from its quiet list. Panes stay calm: a plain title, ⋯ and ×,
+   no status and no highlighted tab strip, and the arrangement is remembered. Phones and embeds
+   keep one pane. Small centered modals are only for short confirmations and one-field prompts
    (section 8).
 3. **One row anatomy everywhere.** Leading tile, title (with an optional small chip), one line of
    quiet meta ("by Maja Berg · Read-only IAM credentials…", truncated), a right-aligned date and a
@@ -205,7 +209,8 @@ opacity-muted text.
   organization), every section is a grouped card**: the heading and description sit outside,
   above; the rows sit in one card (1px `border`, radius 14, `surface`, 20px side gutter, 4px top
   and bottom) split by inset hairlines, and sections are 32px apart with no rule between them. A
-  resource list (people, API keys) that is a page's content is itself the card. A Notice among
+  resource list (people, workspaces, API keys) is not a setting: it sits on the page without a
+  card, exactly as on Automations (see Lists below). A Notice among
   the rows loses its own box (never a card in a card); a section whose rows render nothing shows
   no empty card. The settings shell sets this (`SectionVariantProvider variant="group"`); pages
   don't choose it. Outside settings, sections stay open: one hairline with 24 above and below,
@@ -230,10 +235,12 @@ opacity-muted text.
   control is the card. A form dialog or sheet opened from a card starts fresh (`FormDialog` and
   `Sheet` wrap their content in `SectionFrameReset`; a plain `Dialog` that shows lists or choices
   does the same itself, so the startup bundle doesn't carry the section context).
-- **Lists sit on one bordered surface card** (1px `border`, radius 14, `surface`). Catalog lists
-  (`RowList variant="catalog"`, `.og-connection-catalog`) are their own card by default with an
-  8px inset, so rows keep their 12px padding and titles sit 20px in, as in settings cards; other
-  lists opt in with `card`. A list inside a card never draws a second one.
+- **Lists sit on the page, never in a box.** Every list (automations, agents, apps, workspaces,
+  people, secrets, connections, machines, keys) is the same: rows directly on the page, split by
+  quiet hairlines, with no card, outline or fill around the list, in the app and in settings
+  alike. `RowList` does this itself; don't wrap a list in a bordered `div`. Only an embedding
+  product that wants a boxed list opts in with `card`. A list inside a card never draws a second
+  one.
 - Rows: catalog 76px (40px tile, 2-column grid at 720px+, for discovery); resource 64px (32px
   tile, one column, hairline dividers, for things you own). **Every row in a list has the same
   height.** A resource row is its title plus ONE secondary line: the description and the meta
@@ -719,11 +726,11 @@ way.
   `src/lib/simplified-interface-landing.ts` removes the parameter. Someone arriving with the flag
   and no appearance of their own starts in the light look. The account menu always shows a
   "Simplified interface" switch, so anyone can turn it on or off in this browser.
-  Onboarding's first question sets it too: **Not an engineer** turns it on,
-  **Software engineer** turns it off only if it was on, then ends on Get started's
+  Onboarding's first question sets it too: **For everything else** turns it on,
+  **For engineering** turns it off only if it was on, then ends on Get started's
   guided setups (`docs/agents.md`). Like the landing URL it sets this browser only; another
-  device starts in the full console until the switch is used there. Adding agents to your own
-  product is a small link under the two cards, not a third card, left out for people who
+  device starts in the full console until the switch is used there. **Opengeni inside your
+  product** is a small link under the two cards, not a third card, left out for people who
   arrived in the simplified interface.
 - **Reading it.** `useSimplifiedInterface()` from `@opengeni/react/app/lib/simplified-interface`
   gives `simplified` and `productName`. `<html data-og-simplified-interface>` is the hook for

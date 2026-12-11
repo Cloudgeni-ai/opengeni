@@ -666,6 +666,8 @@ export async function establishTurnSandbox(deps: EstablishTurnSandboxDeps): Prom
             browserControlHttpSupported:
               liveMachineEnrollment?.agentCapabilities.browserControlHttp === true,
             runAsSupported: liveMachineEnrollment?.agentCapabilities.runAs === true,
+            githubGatewayProxySupported:
+              liveMachineEnrollment?.agentCapabilities.githubGatewayProxy === true,
             // Carried for shared machines too: the audience can narrow to Only me
             // mid-turn, and each operation then rechecks this authority.
             personalMachineAttempt: {
@@ -778,6 +780,7 @@ export async function establishTurnSandbox(deps: EstablishTurnSandboxDeps): Prom
                   sessionId: input.sessionId,
                   backend: groupBoxBackend,
                   os: groupBoxOs,
+                  ...(session.sandboxSize === "large" ? { sandboxSize: "large" as const } : {}),
                   environment: sandboxEnvironment,
                   ...(groupBoxImage
                     ? {
@@ -868,6 +871,7 @@ export async function establishTurnSandbox(deps: EstablishTurnSandboxDeps): Prom
                   // for lack of a bound agentId).
                   backend: groupBoxBackend,
                   os: groupBoxOs,
+                  ...(session.sandboxSize === "large" ? { sandboxSize: "large" as const } : {}),
                   environment: sandboxEnvironment,
                   // Deployment/workspace pins select NEW creates only. The lease
                   // retains a live group's image through between-turn repins, even

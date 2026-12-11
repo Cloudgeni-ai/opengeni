@@ -71,6 +71,34 @@ export function capabilityDescription(id: AgentCapabilityId): string {
   return AGENT_CAPABILITY_DESCRIPTIONS[id].description;
 }
 
+/**
+ * The same capability as a short verb phrase, for one-switch-per-row lists
+ * such as the composer's Capabilities panel ("Search the web" rather than
+ * "Web search"). Settings pages and forms use `capabilityLabel`.
+ */
+const AGENT_CAPABILITY_ACTIONS: Record<AgentCapabilityId, string> = {
+  webSearch: "Search the web",
+  browser: "Use a browser and computer",
+  artifacts: "Make files, documents and apps",
+  media: "Make images and video",
+  workspaceConnectors: "Use connected apps",
+  knowledge: "Use workspace knowledge",
+  humanInput: "Ask you questions",
+  notifications: "Notify you",
+  goals: "Keep working toward a goal",
+  subagents: "Start helper agents",
+  skills: "Use Skills",
+  schedules: "Set up automations",
+  secrets: "Use saved passwords and keys",
+  workspaceFiles: "Read workspace files",
+  workspaceAdmin: "Manage the workspace",
+  privacyFacts: "Answer privacy questions",
+};
+
+export function capabilityAction(id: AgentCapabilityId): string {
+  return AGENT_CAPABILITY_ACTIONS[id];
+}
+
 /** The two starting points, in product words, each with its consequence. */
 export const AGENT_STARTING_POINTS: readonly {
   value: AgentCapabilityStartingPoint;

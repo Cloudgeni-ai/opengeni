@@ -153,6 +153,9 @@ pub(super) enum AfterReading {
     /// A hand-off of sandbox `id` under `owner`, awake or not and keeping
     /// its memory or not, whose save may not fit.
     HandOff(Id, OwnerEpoch, (bool, bool), Reply<()>),
+    /// A growth of sandbox `id`'s disk to `disk_mib` MiB that fits only
+    /// once disk relief is in, booked as wanted meanwhile (ADR 49).
+    Grow(Id, u32, Reply<()>),
 }
 
 /// What each VM had written, read just before the disk reading of a
@@ -492,6 +495,10 @@ impl<E: Engine, S: Store> HostAgent<E, S> {
                 AfterReading::HandOff(id, owner, going, reply) => {
                     self.hand_off(id, owner, going, reply);
                 }
+                AfterReading::Grow(id, disk_mib, reply) => {
+                    self.input(unwanted(id.0));
+                    self.grow_disk(id, disk_mib, reply);
+                }
             }
         }
     }
@@ -520,6 +527,10 @@ impl<E: Engine, S: Store> HostAgent<E, S> {
                 }
                 AfterReading::Fetch(image, _) => self.fetch_ended(image, &Err(error.clone())),
                 AfterReading::Sleep(.., reply) | AfterReading::HandOff(.., reply) => {
+                    let _ = reply.send(Err(error.clone()));
+                }
+                AfterReading::Grow(id, _, reply) => {
+                    self.input(unwanted(id.0));
                     let _ = reply.send(Err(error.clone()));
                 }
             }

@@ -50,6 +50,7 @@ import {
   WARMING_POLL_MAX_INTERVAL_MS,
   withChannelA,
 } from "../src/sandbox/channel-a";
+import * as rematerialize from "../src/sandbox/rematerialize";
 import { ApiHttpError, apiErrorRetryAfterSeconds } from "../src/http/api-error";
 import { registerSessionRoutes } from "../src/routes/sessions";
 import type { ApiRouteDeps, SessionWorkflowClient } from "@opengeni/core";
@@ -767,6 +768,145 @@ describe("P1.4 shared-sandbox create resolution (real createSessionForRequest + 
         targetSandboxId: crypto.randomUUID(),
       }),
     ).rejects.toMatchObject({ status: 422 });
+  }, 60_000);
+
+  test("a large sandbox: only sessions that ask get it, children share by size, and a create never fails over it", async () => {
+    if (!available) return;
+    const { accountId, workspaceId } = await freshWorkspace();
+    const bus = new MemoryEventBus();
+    const compute = testSettings({
+      ...settings,
+      sandboxBackend: "compute",
+      computeLargeMemoryMib: 16_384,
+    });
+    const offered = { ...deps(bus), settings: compute } as ApiRouteDeps;
+    const create = (
+      parent: string | undefined,
+      request: Record<string, unknown>,
+      routeDeps: ApiRouteDeps = offered,
+    ) =>
+      createSessionForRequest(routeDeps, grant(accountId, workspaceId, parent), workspaceId, {
+        initialMessage: "work",
+        ...request,
+      });
+
+    // The default is unchanged: nothing asked, nothing large.
+    const plain = await create(undefined, {});
+    expect(plain.sandboxSize).toBeUndefined();
+    const large = await create(undefined, { sandboxSize: "large" });
+    expect(large.sandboxSize).toBe("large");
+    expect(large.sandboxGroupId).toBe(large.id);
+
+    // A child that omits the size shares its creator's box and its size.
+    const sharer = await create(large.id, {});
+    expect(sharer.sandboxGroupId).toBe(large.sandboxGroupId);
+    expect(sharer.sandboxSize).toBe("large");
+    // A child asking for a size its creator's box does not have gets its own box.
+    const bigger = await create(plain.id, { sandboxSize: "large" });
+    expect(bigger.sandboxGroupId).toBe(bigger.id);
+    expect(bigger.sandboxSize).toBe("large");
+    const smaller = await create(large.id, { sandboxSize: "standard" });
+    expect(smaller.sandboxGroupId).toBe(smaller.id);
+    expect(smaller.sandboxSize).toBeUndefined();
+    // A child asking for the size its creator's box has shares it.
+    const same = await create(large.id, { sandboxSize: "large" });
+    expect(same.sandboxGroupId).toBe(large.sandboxGroupId);
+    // An explicit join keeps the box's size whatever was asked.
+    const joined = await create(undefined, {
+      sandbox: { groupId: plain.sandboxGroupId },
+      sandboxSize: "large",
+    });
+    expect(joined.sandboxGroupId).toBe(plain.sandboxGroupId);
+    expect(joined.sandboxSize).toBeUndefined();
+    const joinedLarge = await create(undefined, { sandbox: { groupId: large.sandboxGroupId } });
+    expect(joinedLarge.sandboxSize).toBe("large");
+
+    // Where the deployment has no large size, the session is created at the
+    // standard size, and a child keeps sharing its creator's box.
+    const notOffered = {
+      ...deps(bus),
+      settings: testSettings({ ...settings, sandboxBackend: "compute" }),
+    } as ApiRouteDeps;
+    const unavailable = await create(undefined, { sandboxSize: "large" }, notOffered);
+    expect(unavailable.sandboxSize).toBeUndefined();
+    const unavailableChild = await create(plain.id, { sandboxSize: "large" }, notOffered);
+    expect(unavailableChild.sandboxGroupId).toBe(plain.sandboxGroupId);
+    expect(unavailableChild.sandboxSize).toBeUndefined();
+    // A boxless session is never large.
+    const boxless = await create(undefined, { sandboxSize: "large", sandboxBackend: "none" });
+    expect(boxless.sandboxSize).toBeUndefined();
+
+    // A Free organization's boxes are never large: its sessions are created
+    // standard, and a child asking for large keeps sharing its creator's box.
+    const free = await freshWorkspace();
+    await admin`insert into organization_plans (account_id, plan_key, status)
+      values (${free.accountId}, 'free', 'active')`;
+    const freeCreate = (parent: string | undefined, request: Record<string, unknown>) =>
+      createSessionForRequest(
+        offered,
+        grant(free.accountId, free.workspaceId, parent),
+        free.workspaceId,
+        { initialMessage: "work", ...request },
+      );
+    const freeTop = await freeCreate(undefined, { sandboxSize: "large" });
+    expect(freeTop.sandboxSize).toBeUndefined();
+    const freeChild = await freeCreate(freeTop.id, { sandboxSize: "large" });
+    expect(freeChild.sandboxGroupId).toBe(freeTop.sandboxGroupId);
+    expect(freeChild.sandboxSize).toBeUndefined();
+  }, 60_000);
+
+  test("opening a desktop, terminal or file editor goes through the organization's large-box cap", async () => {
+    if (!available) return;
+    const spawned: (string | undefined)[] = [];
+    const stop = new Error("stop before the provider");
+    const spawner = spyOn(rematerialize, "establishApiSandboxSpawner").mockImplementation(
+      async (input) => {
+        spawned.push(input.settings.sandboxSize);
+        throw stop;
+      },
+    );
+    try {
+      for (const cap of [0, 3]) {
+        const computeSettings = testSettings({
+          ...settings,
+          sandboxBackend: "compute",
+          sandboxOwnershipEnabled: true,
+          computeLargeMemoryMib: 16_384,
+          computeLargeMaxPerOrganization: cap,
+        });
+        for (const open of ["viewer", "channel-a"] as const) {
+          const { accountId, workspaceId } = await freshWorkspace();
+          const session = await createSession(db, {
+            accountId,
+            workspaceId,
+            initialMessage: "open a large box",
+            resources: [],
+            metadata: {},
+            model: "m",
+            reasoningEffort: "medium",
+            latencyMode: "standard",
+            sandboxBackend: "compute",
+            sandboxSize: "large",
+          });
+          const attempt =
+            open === "viewer"
+              ? attachViewer(
+                  { db, settings: computeSettings },
+                  { accountId, workspaceId, session: session as never },
+                )
+              : withChannelA(
+                  { db, settings: computeSettings, bus: new MemoryEventBus() },
+                  { accountId, workspaceId, session: session as never, subjectId: "terminal" },
+                  async () => "unreachable",
+                );
+          await attempt.catch(() => undefined);
+        }
+      }
+    } finally {
+      spawner.mockRestore();
+    }
+    // At a cap of 0 both paths make the standard box; below the cap, large.
+    expect(spawned).toEqual(["standard", "standard", "large", "large"]);
   }, 60_000);
 
   test("{groupId} explicit join (I13/OD-S5) ⇒ same group as the sibling", async () => {

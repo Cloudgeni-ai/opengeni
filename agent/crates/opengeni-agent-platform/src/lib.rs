@@ -37,6 +37,7 @@ mod desktop;
 mod error;
 #[cfg(unix)]
 mod exec_handover;
+mod github_gateway;
 mod native;
 #[cfg(unix)]
 mod null_device;
@@ -95,6 +96,7 @@ pub use error::{PlatformError, PlatformResult};
 pub use exec_handover::{
     discard_inherited_fd, keep_inherited_fd_private, ExecHandover, OpCgroupHandover, ProcHandover,
 };
+pub use github_gateway::{proxy_supported as github_gateway_proxy_supported, GitHubGatewayGuard};
 pub use native::{
     adopt_workspace_working_directory, resolve_workspace_root, spawn_contained, ContainedExec,
     NativePlatform,

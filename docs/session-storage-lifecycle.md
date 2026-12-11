@@ -97,7 +97,7 @@ session wrote the whole catalog again, often over a thousand entries, and
 archiving it deleted that copy: the largest source of row writes and
 write-ahead log in the database.
 
-Migration 1951 adds `workspace_content_blobs`, which holds a value once per
+Migration 1991 adds `workspace_content_blobs`, which holds a value once per
 workspace under the same digest. A `session_content_blobs` row whose `value`
 is NULL is a reference to it.
 
@@ -120,14 +120,19 @@ is NULL is a reference to it.
   the workspace names. Both are SECURITY DEFINER, so references in private
   chats the caller cannot see still count. Writers hold the workspace's
   content advisory lock shared from finding or storing a value until the row
-  naming it commits; the collector takes it exclusively, and only if it is
-  free. Migration 1952 indexes references by `(workspace_id, digest)`. The
-  session storage pass runs the collector after collecting session blobs.
+  naming it commits. As the session collector since 1988, the collector
+  chooses its candidates without that lock, in one statement; only when there
+  are some does it take the lock, exclusively and only if it is free, and
+  delete the candidates that still have no reference (one index probe each,
+  so writers wait at most for one batch's delete). A reference a writer
+  commits between the two steps is seen, and its value stays. Migration 1992
+  indexes references by `(workspace_id, digest)`. The session storage pass
+  runs the collector after collecting session blobs.
 
-Rolling out is expand/contract, because binaries that predate 1951 would read
+Rolling out is expand/contract, because binaries that predate 1991 would read
 a reference as a NULL value:
 
-1. The release with 1951 reads both forms and writes only inline values. It
+1. The release with 1991 reads both forms and writes only inline values. It
    creates the collector without runtime `EXECUTE` (the previous release
    rejects a grant on a definer it does not know), so the pass reports it
    unavailable; there is nothing to collect yet.
@@ -179,12 +184,20 @@ are older than ten minutes, and records how far the session is collected in
 `limit` rows.
 
 Collection is lossless. Every blob writer and every snapshot reader holds the
-session's content advisory lock shared for its whole transaction; the collector
-takes it exclusively, and only if it is free, otherwise it returns 0 and tries
-again on a later pass. A writer that found a blob present therefore always
-commits its reference before the blob can be judged unreferenced, and a reader
-never sees a snapshot whose blobs were deleted between two statements. Archived
-and archiving sessions are skipped; their blobs leave with the archive purge.
+session's content advisory lock shared for its whole transaction. The collector
+chooses its candidates without that lock, so writers and readers never wait
+while it reads the session's references: in one statement it lists the
+unreferenced blobs older than the cutoff (up to the batch) and the row version
+of every snapshot and tool catalog row it judged them by. Only when there are
+candidates does it take the lock, exclusively and only if it is free (otherwise
+it returns 0 and tries again on a later pass), and then it deletes the
+candidates that no row changed since then names. A writer that found a blob
+present and referred to it after the candidates were chosen has committed a new
+row version by the time the lock is free, so its references are read and those
+blobs stay. The lock is held for about as long as deleting one batch, and a
+session with nothing to collect never takes it. A reader never sees a snapshot
+whose blobs were deleted between two statements. Archived and archiving
+sessions are skipped; their blobs leave with the archive purge.
 
 Migration 1359 created both routines without runtime `EXECUTE`, because the
 previous release rejected a grant on a definer it did not know; 1697 grants

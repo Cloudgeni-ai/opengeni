@@ -313,8 +313,8 @@ with its `packageVersion`, `archived`, `customized`, its Skills (each with
 
 The rail's **Apps** page lists the apps here, with their version and
 **Customized** or **Update available**, and below them the ready-made apps not
-added yet. Header actions: **Install from file** (for people who can publish)
-and **New app**. Nothing installs on a click: choosing a ready-made app or a
+added yet. Header actions: **New app**, and a ⋯ menu with **Install from file**
+(for people who can publish). Nothing installs on a click: choosing a ready-made app or a
 file opens one page or dialog first. A ready-made app opens its Enable page
 (`/workspaces/<id>/enable?app=<key>`, docs/agents.md#enable), the one place it
 is added, also from Get started and the first-run sidebar: the app's

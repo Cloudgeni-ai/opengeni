@@ -8,6 +8,7 @@ import {
 } from "@opengeni/config";
 import {
   configureChildLifecycleNotices,
+  configurePolicyPredecessorResolver,
   configureStoredCommandOutputRedaction,
   configureCodeSearchDeploymentPolicy,
   createDb,
@@ -22,6 +23,7 @@ import {
   cloudSecretStoreFactories,
   createRemoteExternalVaultFactories,
   installComputeAgentPlane,
+  deploymentPolicyPredecessorResolver,
   resolveCatalogSettings,
 } from "@opengeni/core";
 import { createObjectStorage } from "@opengeni/storage";
@@ -65,6 +67,9 @@ export function createSharedActivityServices(
       const controlPlaneAuth = resolveNatsComponentAuth(settings, "worker");
       const db = dependencies.db ?? dbClient!.db;
       const resolvedSettings = (await resolveCatalogSettings(db, settings)).settings;
+      // Model policies that include newer models read catalog predecessors in
+      // subscription placement and funding too.
+      configurePolicyPredecessorResolver(deploymentPolicyPredecessorResolver(db, settings));
       // Child lifecycle notice producers are process-global in @opengeni/db;
       // install the boot-validated rollout flag once for this worker.
       configureChildLifecycleNotices({ enabled: settings.childLifecycleNoticesEnabled });

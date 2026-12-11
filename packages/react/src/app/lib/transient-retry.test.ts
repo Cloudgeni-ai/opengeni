@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { OpenGeniApiError } from "@opengeni/sdk";
+import { isUnreachableFailure } from "../../lib/transient-retry";
 import { isTransientServiceFailure, retryTransient } from "./transient-retry";
 
 function apiError(status: number, body: Record<string, unknown> = {}, mutation = false) {
@@ -36,6 +37,20 @@ describe("transient service failures", () => {
     expect(isTransientServiceFailure(new TypeError("x is not a function"))).toBe(false);
     expect(isTransientServiceFailure(new DOMException("aborted", "AbortError"))).toBe(false);
     expect(isTransientServiceFailure(new Error("Opengeni API 500: boom"))).toBe(false);
+  });
+
+  test("counts Expo's fetch failures (the phone app's) as no response, but not aborts", () => {
+    const offline = new Error(
+      'fetch failed: java.net.UnknownHostException: Unable to resolve host "staging.app.opengeni.ai"',
+    );
+    expect(isTransientServiceFailure(offline)).toBe(true);
+    expect(isUnreachableFailure(offline)).toBe(true);
+    const aborted = new Error("fetch failed: The operation was aborted.", {
+      cause: new DOMException("aborted", "AbortError"),
+    });
+    expect(isUnreachableFailure(aborted)).toBe(false);
+    expect(isTransientServiceFailure(aborted)).toBe(false);
+    expect(isUnreachableFailure(new Error("Couldn't load: fetch failed: x"))).toBe(false);
   });
 
   test("retries a read through a brief outage with the configured backoff", async () => {

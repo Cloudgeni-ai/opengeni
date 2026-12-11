@@ -12,6 +12,8 @@ import {
   interleaveAtMoments,
   interleaveUnrecordedMarks,
   meetingHereStatus,
+  meetingInterrupted,
+  meetingNeverArrived,
   meetingPhase,
   meetingTitle,
   recordingTranscriptImported,
@@ -397,11 +399,15 @@ export function useMeetingView({
               : msg("native.meetings.meetingView.makePrivate"),
           systemImage: recording.visibility === "private" ? "person.2" : "lock",
         },
-        ...((phase?.kind === "ready" || phase?.kind === "failed") && !imported
+        ...((phase?.kind === "ready" || phase?.kind === "failed") &&
+        !imported &&
+        !meetingNeverArrived(phase)
           ? [
               {
                 id: "rerun" as const,
-                title: msg("meetings.detailPage.transcribeAgain"),
+                title: meetingInterrupted(phase)
+                  ? msg("meetings.detailPage.transcribeWhatArrived")
+                  : msg("meetings.detailPage.transcribeAgain"),
                 systemImage: "arrow.clockwise",
               },
             ]
@@ -527,7 +533,7 @@ export function useMeetingView({
               <PhaseNote
                 tone="danger"
                 text={transcriptErrorText(
-                  phase.version?.errorCode ?? null,
+                  phase.errorCode,
                   msg,
                   failedModel
                     ? {

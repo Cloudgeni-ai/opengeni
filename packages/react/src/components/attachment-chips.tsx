@@ -342,8 +342,10 @@ export function AttachmentChips({
                 "shrink-0 overflow-hidden rounded outline-hidden focus-visible:ring-2 focus-visible:ring-og-accent",
                 // The slim chip's 24px preview keeps a 44px touch target; the
                 // hit area grows over the name, never the remove button.
+                // z-[1] keeps it above the message box below, whose fade mask
+                // makes it a later-painted layer.
                 compact &&
-                  "relative overflow-visible pointer-coarse:before:absolute pointer-coarse:before:-inset-y-2.5 pointer-coarse:before:-left-2.5 pointer-coarse:before:-right-2.5 pointer-coarse:before:content-['']",
+                  "relative z-[1] overflow-visible pointer-coarse:before:absolute pointer-coarse:before:-inset-y-2.5 pointer-coarse:before:-left-2.5 pointer-coarse:before:-right-2.5 pointer-coarse:before:content-['']",
                 appShot && "border border-og-border bg-og-surface-1",
                 !thumb && "flex items-center justify-center disabled:cursor-wait",
               )}
@@ -455,9 +457,10 @@ export function AttachmentChips({
                 disabled={disabled}
                 className={cn(
                   "shrink-0 rounded-og-xs p-1 text-og-fg-muted hover:bg-og-surface-1 hover:text-og-fg disabled:cursor-not-allowed disabled:opacity-50",
-                  // The slim chip keeps a 44px touch target with an invisible hit area.
+                  // The slim chip keeps a 44px touch target with an invisible hit
+                  // area, above the message box's masked layer (z-[1]).
                   compact
-                    ? "relative pointer-coarse:p-1.5 pointer-coarse:before:absolute pointer-coarse:before:-inset-2.5 pointer-coarse:before:content-['']"
+                    ? "relative z-[1] pointer-coarse:p-1.5 pointer-coarse:before:absolute pointer-coarse:before:-inset-2.5 pointer-coarse:before:content-['']"
                     : "pointer-coarse:size-10",
                 )}
                 aria-label={messages.removeAttachment(displayName)}

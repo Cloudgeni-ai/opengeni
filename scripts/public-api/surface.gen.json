@@ -4202,7 +4202,9 @@
       "sdk": [
         "deleteWorkspaceCloudIdentity"
       ],
-      "request": [],
+      "request": [
+        "DeleteWorkspaceCloudIdentityRequest"
+      ],
       "response": []
     },
     {
@@ -9953,7 +9955,8 @@
       "method": "POST",
       "path": "/v1/workspaces/:workspaceId/sessions/:sessionId/control",
       "sdk": [
-        "OpenGeniClient.controlSession"
+        "OpenGeniClient.controlSession",
+        "OpenGeniClient.stopSession"
       ],
       "request": [],
       "response": [
@@ -12885,6 +12888,8 @@
         "$.origin": "ref(AgentOrigin)!",
         "$.ownerSubjectId": "string! null",
         "$.reasoningEffort": "ref(ReasoningEffort)! null",
+        "$.repositories": "array!",
+        "$.repositories[]": "ref(AgentRepository)",
         "$.revision": "integer!",
         "$.revisionCreatedAt": "string!",
         "$.revisionCreatedBySubjectId": "string! null",
@@ -13233,6 +13238,32 @@
         "$": "enum=[\"\\\"markdown\\\"\",\"\\\"opengeni\\\"\"]"
       }
     },
+    "AgentRepository": {
+      "io": [
+        "output"
+      ],
+      "shape": {
+        "$": "object",
+        "$.defaultBranch": "string!",
+        "$.enabled": "boolean?",
+        "$.fullName": "string!",
+        "$.githubInstallationId": "integer!",
+        "$.githubRepositoryId": "integer!"
+      }
+    },
+    "AgentRepositoryInput": {
+      "io": [
+        "input"
+      ],
+      "shape": {
+        "$": "object",
+        "$.defaultBranch": "string?",
+        "$.enabled": "boolean?",
+        "$.fullName": "string?",
+        "$.githubInstallationId": "integer!",
+        "$.githubRepositoryId": "integer!"
+      }
+    },
     "AgentResponse": {
       "io": [
         "output"
@@ -13378,6 +13409,8 @@
         "$.origin": "ref(AgentOrigin)!",
         "$.ownerSubjectId": "string! null",
         "$.reasoningEffort": "ref(ReasoningEffort)! null",
+        "$.repositories": "array!",
+        "$.repositories[]": "ref(AgentRepository)",
         "$.revision": "integer!",
         "$.skills": "array!",
         "$.skills[]": "ref(AgentSkillRef)",
@@ -15680,6 +15713,7 @@
         "$.headGeneration": "integer!",
         "$.id": "string!",
         "$.name": "string!",
+        "$.opensOn": "ref(BrowserStatePlatform)! null",
         "$.revisionCount": "integer!",
         "$.status": "ref(TaskNoteStatus)!",
         "$.updatedAt": "string!",
@@ -16103,6 +16137,16 @@
         "$.operation.settledAt": "string! null",
         "$.operation.state": "ref(InteractionOperationState)!",
         "$.session": "ref(BrowserSession)!"
+      }
+    },
+    "BrowserStatePlatform": {
+      "io": [
+        "output"
+      ],
+      "shape": {
+        "$": "object",
+        "$.architecture": "enum!=[\"\\\"arm64\\\"\",\"\\\"x64\\\"\"]",
+        "$.platform": "ref(SandboxOs)!"
       }
     },
     "BrowserTarget": {
@@ -17064,6 +17108,7 @@
         "$.publicSkillSources": "boolean?",
         "$.remoteImageFetch": "boolean?",
         "$.sandboxFiles": "boolean?",
+        "$.scheduledTaskRunAsWorkspace": "const?=[\"true\"]",
         "$.serverVersion": "string?",
         "$.sessionArchive": "object?",
         "$.sessionArchive.enabled": "const!=[\"true\"]",
@@ -18906,6 +18951,8 @@
         "$": "object",
         "$.editAccess": "ref(AgentEditAccess)?",
         "$.name": "string?",
+        "$.repositories": "array?",
+        "$.repositories[]": "ref(AgentRepositoryInput)",
         "$.visibility": "ref(AgentVisibility)?"
       }
     },
@@ -18924,6 +18971,8 @@
         "$.model": "string? null",
         "$.name": "string!",
         "$.reasoningEffort": "ref(ReasoningEffort)? null",
+        "$.repositories": "array?",
+        "$.repositories[]": "ref(AgentRepositoryInput)",
         "$.skills": "array?",
         "$.skills[]": "ref(AgentSkillRef)",
         "$.sourceSessionId": "string? null",
@@ -19703,6 +19752,7 @@
         "$|1.pinnedAccounts[]": "ref(McpConnectionAccountSelection)",
         "$|1.pinnedAccountsRequired": "boolean?",
         "$|1.rigId": "string? null",
+        "$|1.runAs": "ref(ScheduledTaskRunAs)?",
         "$|1.runMode": "enum?=[\"\\\"existing_session\\\"\",\"\\\"new_session_per_run\\\"\",\"\\\"reusable_session\\\"\"]",
         "$|1.schedule": "ref(ScheduledTaskScheduleSpec)!",
         "$|1.status": "enum?=[\"\\\"active\\\"\",\"\\\"paused\\\"\"]",
@@ -19774,6 +19824,7 @@
         "$.sandbox|2": "object",
         "$.sandbox|2.groupId": "string!",
         "$.sandboxBackend": "ref(SandboxBackend)?",
+        "$.sandboxSize": "ref(SandboxSize)?",
         "$.scopeSubjectId": "unknown?",
         "$.skills": "array?",
         "$.skills[]": "ref(SessionSkill)",
@@ -19895,6 +19946,7 @@
         "$.sandboxBackend": "ref(SandboxBackend)!",
         "$.sandboxGroupId": "string!",
         "$.sandboxOs": "ref(SandboxOs)!",
+        "$.sandboxSize": "ref(SandboxSize)?",
         "$.scheduledRuns": "object?",
         "$.scheduledRuns.count": "integer!",
         "$.scheduledRuns.truncated": "const?=[\"true\"]",
@@ -19947,6 +19999,7 @@
         "$.name": "string!",
         "$.overlapPolicy": "enum?=[\"\\\"allow_concurrent\\\"\",\"\\\"buffer_one\\\"\",\"\\\"skip\\\"\",\"\\\"steer\\\"\"]",
         "$.prompt": "string!",
+        "$.runAs": "ref(ScheduledTaskRunAs)?",
         "$.runMode": "const?=[\"\\\"existing_session\\\"\"]",
         "$.schedule": "ref(ScheduledTaskScheduleSpec)!",
         "$.status": "enum?=[\"\\\"active\\\"\",\"\\\"paused\\\"\"]",
@@ -20201,6 +20254,15 @@
         "$.clientEventId": "string!",
         "$.expectedTurnVersion": "integer!",
         "$.reason": "string?"
+      }
+    },
+    "DeleteWorkspaceCloudIdentityRequest": {
+      "io": [
+        "input"
+      ],
+      "shape": {
+        "$": "object",
+        "$.expectedUpdatedAt": "string?"
       }
     },
     "DeleteWorkspaceGatewayCustomModelRequest": {
@@ -22781,6 +22843,7 @@
         "$.link": "object? null",
         "$.link.label": "string!",
         "$.link.url": "string!",
+        "$.needsYou": "boolean?",
         "$.resolvedAt": "string! null",
         "$.sender": "object? null",
         "$.sender.label": "string!",
@@ -22796,6 +22859,7 @@
         "$.sourceKey": "string!",
         "$.status": "ref(InboxItemStatus)!",
         "$.subtitle": "string?",
+        "$.thread": "ref(InboxItemThread)? null",
         "$.title": "string!",
         "$.unread": "boolean!",
         "$.updatedAt": "string!",
@@ -22820,6 +22884,25 @@
         "$": "enum=[\"\\\"dismissed\\\"\",\"\\\"open\\\"\",\"\\\"resolved\\\"\",\"\\\"withdrawn\\\"\"]"
       }
     },
+    "InboxItemThread": {
+      "io": [
+        "input",
+        "output"
+      ],
+      "shape": {
+        "$": "object",
+        "$.earlier": "array!",
+        "$.earlier[]": "object",
+        "$.earlier[].createdAt": "string!",
+        "$.earlier[].eventSequence": "integer! null",
+        "$.earlier[].id": "string!",
+        "$.earlier[].sessionId": "string! null",
+        "$.earlier[].subtitle": "string?",
+        "$.earlier[].title": "string!",
+        "$.earlierCount": "integer!",
+        "$.key": "string!"
+      }
+    },
     "InboxNotice": {
       "io": [
         "output"
@@ -22842,6 +22925,7 @@
         "$.link": "object!",
         "$.link.label": "string!",
         "$.link.url": "string!",
+        "$.needsYou": "boolean?",
         "$.resolvedAt": "string! null",
         "$.sender": "object! null",
         "$.sender.label": "string!",
@@ -22857,6 +22941,7 @@
         "$.sourceKey": "string!",
         "$.status": "ref(InboxItemStatus)!",
         "$.subtitle": "string!",
+        "$.thread": "ref(InboxItemThread)? null",
         "$.title": "string!",
         "$.unread": "boolean!",
         "$.updatedAt": "string!",
@@ -24924,6 +25009,9 @@
       ],
       "shape": {
         "$": "object",
+        "$.attention": "object?",
+        "$.attention.needsYou": "integer!",
+        "$.attention.updates": "integer!",
         "$.billingNotifications": "array?",
         "$.billingNotifications[]": "ref(BillingCreditNotification)",
         "$.items": "array!",
@@ -27512,6 +27600,7 @@
         "$.allowedModels[]": "string",
         "$.allowedProviders": "array! null",
         "$.allowedProviders[]": "string",
+        "$.includeNewerModels": "boolean?",
         "$.modelCompactionThresholds": "object!",
         "$.modelCompactionThresholds{}": "integer",
         "$.realtimeDefaultModel": "string! null",
@@ -29314,6 +29403,7 @@
         "$": "object",
         "$.durationSeconds": "integer? null",
         "$.enabled": "boolean?",
+        "$.expectedUpdatedAt": "string? null",
         "$.federation": "enum?=[\"\\\"external_id\\\"\",\"\\\"web_identity\\\"\"]",
         "$.region": "string? null",
         "$.roleArn": "string!"
@@ -29327,6 +29417,7 @@
         "$": "object",
         "$.clientId": "string!",
         "$.enabled": "boolean?",
+        "$.expectedUpdatedAt": "string? null",
         "$.subscriptionId": "string? null",
         "$.tenantId": "string!"
       }
@@ -29338,6 +29429,7 @@
       "shape": {
         "$": "object",
         "$.enabled": "boolean?",
+        "$.expectedUpdatedAt": "string? null",
         "$.projectId": "string? null",
         "$.serviceAccountEmail": "string? null",
         "$.workloadIdentityProvider": "string!"
@@ -31024,6 +31116,15 @@
         "$.workspaceGeneration": "integer!"
       }
     },
+    "SandboxSize": {
+      "io": [
+        "input",
+        "output"
+      ],
+      "shape": {
+        "$": "enum=[\"\\\"large\\\"\",\"\\\"standard\\\"\"]"
+      }
+    },
     "SaveAtlassianSourcesRequest": {
       "io": [
         "input"
@@ -31560,6 +31661,14 @@
         "$.serverId": "string!"
       }
     },
+    "ScheduledTaskRunAs": {
+      "io": [
+        "input"
+      ],
+      "shape": {
+        "$": "enum=[\"\\\"creator\\\"\",\"\\\"workspace\\\"\"]"
+      }
+    },
     "ScheduledTaskRunAwaitingHuman": {
       "io": [
         "output"
@@ -31875,6 +31984,7 @@
         "$.sandboxBackend": "ref(SandboxBackend)!",
         "$.sandboxGroupId": "string!",
         "$.sandboxOs": "ref(SandboxOs)!",
+        "$.sandboxSize": "ref(SandboxSize)?",
         "$.scheduledRuns": "object?",
         "$.scheduledRuns.count": "integer!",
         "$.scheduledRuns.truncated": "const?=[\"true\"]",
@@ -32935,6 +33045,7 @@
         "$.limit": "integer?",
         "$.order": "enum?=[\"\\\"newest\\\"\",\"\\\"oldest\\\"\"]",
         "$.query": "string!",
+        "$.recentSessions": "integer?",
         "$.sessionId": "string?"
       }
     },
@@ -36633,6 +36744,8 @@
         "$.model": "string? null",
         "$.name": "string?",
         "$.reasoningEffort": "ref(ReasoningEffort)? null",
+        "$.repositories": "array?",
+        "$.repositories[]": "ref(AgentRepositoryInput)",
         "$.skills": "array?",
         "$.skills[]": "ref(AgentSkillRef)",
         "$.toolPermissions": "array?",
@@ -37744,7 +37857,8 @@
         "$.allowedModels": "array? null",
         "$.allowedModels[]": "string",
         "$.allowedProviders": "array? null",
-        "$.allowedProviders[]": "string"
+        "$.allowedProviders[]": "string",
+        "$.includeNewerModels": "boolean?"
       }
     },
     "UpdateWorkspaceRequest": {
@@ -38306,6 +38420,7 @@
       ],
       "shape": {
         "$": "object",
+        "$.brief": "string? null",
         "$.message": "string! null",
         "$.ok": "boolean!"
       }
@@ -39293,6 +39408,7 @@
         "$.generatedAt": "string!",
         "$.goalsActive": "integer!",
         "$.goalsCompleted": "integer!",
+        "$.largeSandboxOffered": "boolean?",
         "$.liveWarm": "array!",
         "$.liveWarm[]": "ref(InsightsLiveWarmLease)",
         "$.machinesOnline": "integer!",
@@ -39828,6 +39944,8 @@
         "$.id": "string!",
         "$.label": "string!",
         "$.logoUrl": "string?",
+        "$.newerVersionOf": "array?",
+        "$.newerVersionOf[]": "string",
         "$.organizationAllowed": "boolean?",
         "$.policyAllowed": "boolean?",
         "$.pricing": "ref(ModelPricingScheduleV1)?",
@@ -40442,6 +40560,8 @@
       "AgentPromptModuleId": "type",
       "AgentReadinessListResponse": "type",
       "AgentRenderer": "type",
+      "AgentRepository": "type",
+      "AgentRepositoryInput": "type",
       "AgentResponse": "type",
       "AgentRevision": "type",
       "AgentSkillRef": "type",
@@ -41218,7 +41338,12 @@
       "ImportLegacyWorkspaceInstructionPolicyDraftRequest": "type",
       "InboundEvent": "type",
       "InboundEventSummary": "type",
+      "inboxAttention": "value",
+      "InboxAttention": "type",
+      "inboxBadgeCount": "value",
       "InboxEntry": "type",
+      "inboxEntryNeedsYou": "value",
+      "inboxHasUpdates": "value",
       "InboxItem": "type",
       "InboxItemChoice": "type",
       "InboxItemFact": "type",
@@ -41226,7 +41351,9 @@
       "InboxItemLink": "type",
       "InboxItemSender": "type",
       "InboxItemServerQuestion": "type",
+      "InboxItemThread": "type",
       "InboxNotice": "type",
+      "inboxResponseAttention": "value",
       "InboxSettings": "type",
       "InboxTidyPolicy": "type",
       "InferenceFeatureAvailability": "type",
@@ -41957,6 +42084,7 @@
       "ScheduledTaskPolicyDrift": "type",
       "ScheduledTaskRun": "type",
       "ScheduledTaskRunAccessFailure": "type",
+      "ScheduledTaskRunAs": "type",
       "ScheduledTaskRunEventOccurrence": "type",
       "ScheduledTaskRunMode": "type",
       "ScheduledTaskRunStatus": "type",
@@ -42613,6 +42741,7 @@
       "WorkspaceDraftsChangedEvent": "type",
       "WorkspaceGatewayCustomModel": "type",
       "WorkspaceGatewayCustomModelsResponse": "type",
+      "WorkspaceInboxChangedEvent": "type",
       "WorkspaceInferenceControlResponse": "type",
       "WorkspaceInheritedIntegrationsResponse": "type",
       "WorkspaceInsightsResponse": "type",
@@ -43216,6 +43345,14 @@
       "HonoContextLike": "type",
       "toHonoHandler": "value",
       "WebHandler": "type"
+    },
+    "@opengeni/sdk/inbox-attention": {
+      "inboxAttention": "value",
+      "InboxAttention": "type",
+      "inboxBadgeCount": "value",
+      "inboxEntryNeedsYou": "value",
+      "inboxHasUpdates": "value",
+      "inboxResponseAttention": "value"
     },
     "@opengeni/sdk/insights-usage": {
       "InsightsCall": "type",
@@ -44183,6 +44320,7 @@
       "deleteOrganizationWebhook": "value",
       "deleteWorkspaceAwsRole": "value",
       "deleteWorkspaceCloudIdentity": "value",
+      "DeleteWorkspaceCloudIdentityRequest": "type",
       "getOrganizationCredentialProvider": "value",
       "GetOrganizationCredentialProviderResponse": "type",
       "getOrganizationWebhook": "value",
@@ -44251,6 +44389,7 @@
       "verifyWebhookEvent": "value",
       "verifyWorkspaceCloudIdentity": "value",
       "VerifyWorkspaceCloudIdentityResponse": "type",
+      "WORKSPACE_CLOUD_IDENTITY_CHANGED_CODE": "value",
       "WORKSPACE_WEBHOOK_EVENT_TYPES": "value",
       "WorkspaceAwsRole": "type",
       "WorkspaceCloud": "type",
@@ -44596,6 +44735,7 @@
       "ModelPickerProps": "type",
       "ModelPolicyPicker": "value",
       "ModelPolicyPickerGroupPresentation": "type",
+      "ModelPolicyPickerInheritOption": "type",
       "ModelPolicyPickerMenu": "value",
       "ModelPolicyPickerMessages": "type",
       "ModelPolicyPickerProps": "type",
@@ -45673,6 +45813,7 @@
       "ModelPicker": "value",
       "ModelPolicyPicker": "value",
       "ModelPolicyPickerGroupPresentation": "type",
+      "ModelPolicyPickerInheritOption": "type",
       "ModelPolicyPickerMenu": "value",
       "ModelPolicyPickerMessages": "type",
       "ModelPolicyPickerProps": "type",
@@ -46317,6 +46458,8 @@
       "meetingHereStatus": "value",
       "MeetingHereStatus": "type",
       "meetingImageCaption": "value",
+      "meetingInterrupted": "value",
+      "meetingNeverArrived": "value",
       "meetingPhase": "value",
       "MeetingPhase": "type",
       "meetingStatusLabel": "value",
@@ -46462,6 +46605,7 @@
       "isTitleEvent": "value",
       "isTurnQueueEvent": "value",
       "latestRecallableQueuedTurn": "value",
+      "listPendingComposerSendTargets": "value",
       "MachineInputBatchItem": "type",
       "MachineInputMember": "type",
       "MemoryItem": "type",
@@ -46472,6 +46616,7 @@
       "OlderHistoryLoader": "type",
       "OlderHistoryLoadReceipt": "type",
       "PendingApproval": "type",
+      "PendingComposerSendTarget": "type",
       "PendingHumanInputRequest": "type",
       "PendingPrompt": "type",
       "personalMachineCopy": "value",
@@ -46516,10 +46661,12 @@
       "shouldRecallQueuedOnKey": "value",
       "shouldSteerOnKey": "value",
       "shouldSubmitOnKey": "value",
+      "STOP_SETTLE_TIMEOUT_MS": "value",
       "StoredFileClientLike": "type",
       "StoredFilePreview": "type",
       "StoredFiles": "type",
       "StoredFileSource": "type",
+      "subscribeComposerSends": "value",
       "TimelineAnnotationSourceDescriptor": "type",
       "TimelineGroup": "type",
       "TimelineItem": "type",
@@ -46574,6 +46721,7 @@
       "UseSessionStartOptions": "type",
       "UseSessionStartResult": "type",
       "useSessionStartupTimeline": "value",
+      "useSettlingStop": "value",
       "useStoredFilePreview": "value",
       "useStoredFiles": "value",
       "useTimelinePauses": "value",
@@ -47547,6 +47695,9 @@
       "HoverCard": "value",
       "HoverCardContent": "value",
       "HoverCardTrigger": "value"
+    },
+    "@opengeni/react/ui/icon-button": {
+      "IconButton": "value"
     },
     "@opengeni/react/ui/in-app-click": {
       "inAppClick": "value"
@@ -49036,6 +49187,7 @@
       "startWorkspaceClaudeSubscriptionOAuth",
       "steerMessage",
       "steerQueueItem",
+      "stopSession",
       "streamEvents",
       "streamWorkspaceControlEvents",
       "streamWorkspaceInteractionRevisions",
@@ -49947,6 +50099,7 @@
       "startWorkspaceClaudeSubscriptionOAuth",
       "steerMessage",
       "steerQueueItem",
+      "stopSession",
       "streamEvents",
       "streamWorkspaceControlEvents",
       "streamWorkspaceInteractionRevisions",
@@ -50901,6 +51054,7 @@
       "startWorkspaceClaudeSubscriptionOAuth",
       "steerMessage",
       "steerQueueItem",
+      "stopSession",
       "streamEvents",
       "streamWorkspaceControlEvents",
       "streamWorkspaceInteractionRevisions",
@@ -54028,6 +54182,9 @@
       "steerQueueItem": [
         "{\"kind\":\"method\",\"static\":false,\"optional\":false,\"readonly\":false,\"generics\":null,\"parameters\":[{\"type\":{\"type\":\"TSStringKeyword\"},\"optional\":false,\"rest\":false},{\"type\":{\"type\":\"TSStringKeyword\"},\"optional\":false,\"rest\":false},{\"type\":{\"type\":\"TSStringKeyword\"},\"optional\":false,\"rest\":false},{\"type\":{\"type\":\"TSTypeReference\",\"typeName\":{\"name\":\"SteerSessionQueueItemRequest\",\"optional\":false,\"type\":\"Identifier\"}},\"optional\":false,\"rest\":false}],\"result\":{\"type\":\"TSTypeReference\",\"typeArguments\":{\"params\":[{\"type\":\"TSTypeReference\",\"typeName\":{\"name\":\"SessionQueueMutationResponse\",\"optional\":false,\"type\":\"Identifier\"}}],\"type\":\"TSTypeParameterInstantiation\"},\"typeName\":{\"name\":\"Promise\",\"optional\":false,\"type\":\"Identifier\"}}}"
       ],
+      "stopSession": [
+        "{\"kind\":\"method\",\"static\":false,\"optional\":false,\"readonly\":false,\"generics\":null,\"parameters\":[{\"type\":{\"type\":\"TSStringKeyword\"},\"optional\":false,\"rest\":false},{\"type\":{\"type\":\"TSStringKeyword\"},\"optional\":false,\"rest\":false},{\"type\":{\"members\":[{\"computed\":false,\"key\":{\"name\":\"reason\",\"optional\":false,\"type\":\"Identifier\"},\"optional\":true,\"readonly\":false,\"static\":false,\"type\":\"TSPropertySignature\",\"typeAnnotation\":{\"type\":\"TSStringKeyword\"}},{\"computed\":false,\"key\":{\"name\":\"clientEventId\",\"optional\":false,\"type\":\"Identifier\"},\"optional\":true,\"readonly\":false,\"static\":false,\"type\":\"TSPropertySignature\",\"typeAnnotation\":{\"type\":\"TSStringKeyword\"}}],\"type\":\"TSTypeLiteral\"},\"optional\":true,\"rest\":false}],\"result\":{\"type\":\"TSTypeReference\",\"typeArguments\":{\"params\":[{\"type\":\"TSTypeReference\",\"typeName\":{\"name\":\"SessionControlResponse\",\"optional\":false,\"type\":\"Identifier\"}}],\"type\":\"TSTypeParameterInstantiation\"},\"typeName\":{\"name\":\"Promise\",\"optional\":false,\"type\":\"Identifier\"}}}"
+      ],
       "streamEvents": [
         "{\"kind\":\"method\",\"static\":false,\"optional\":false,\"readonly\":false,\"generics\":null,\"parameters\":[{\"type\":{\"type\":\"TSStringKeyword\"},\"optional\":false,\"rest\":false},{\"type\":{\"type\":\"TSStringKeyword\"},\"optional\":false,\"rest\":false},{\"type\":{\"type\":\"TSTypeReference\",\"typeName\":{\"name\":\"StreamSessionEventsOptions\",\"optional\":false,\"type\":\"Identifier\"}},\"optional\":true,\"rest\":false}],\"result\":{\"type\":\"TSTypeReference\",\"typeArguments\":{\"params\":[{\"type\":\"TSTypeReference\",\"typeName\":{\"name\":\"SessionEvent\",\"optional\":false,\"type\":\"Identifier\"}},{\"type\":\"TSVoidKeyword\"},{\"type\":\"TSVoidKeyword\"}],\"type\":\"TSTypeParameterInstantiation\"},\"typeName\":{\"name\":\"AsyncGenerator\",\"optional\":false,\"type\":\"Identifier\"}}}"
       ],
@@ -57065,6 +57222,9 @@
       "steerQueueItem": [
         "{\"kind\":\"method\",\"static\":false,\"optional\":false,\"readonly\":false,\"generics\":null,\"parameters\":[{\"type\":{\"type\":\"TSStringKeyword\"},\"optional\":false,\"rest\":false},{\"type\":{\"type\":\"TSStringKeyword\"},\"optional\":false,\"rest\":false},{\"type\":{\"type\":\"TSStringKeyword\"},\"optional\":false,\"rest\":false},{\"type\":{\"type\":\"TSTypeReference\",\"typeName\":{\"name\":\"SteerSessionQueueItemRequest\",\"optional\":false,\"type\":\"Identifier\"}},\"optional\":false,\"rest\":false}],\"result\":{\"type\":\"TSTypeReference\",\"typeArguments\":{\"params\":[{\"type\":\"TSTypeReference\",\"typeName\":{\"name\":\"SessionQueueMutationResponse\",\"optional\":false,\"type\":\"Identifier\"}}],\"type\":\"TSTypeParameterInstantiation\"},\"typeName\":{\"name\":\"Promise\",\"optional\":false,\"type\":\"Identifier\"}}}"
       ],
+      "stopSession": [
+        "{\"kind\":\"method\",\"static\":false,\"optional\":false,\"readonly\":false,\"generics\":null,\"parameters\":[{\"type\":{\"type\":\"TSStringKeyword\"},\"optional\":false,\"rest\":false},{\"type\":{\"type\":\"TSStringKeyword\"},\"optional\":false,\"rest\":false},{\"type\":{\"members\":[{\"computed\":false,\"key\":{\"name\":\"reason\",\"optional\":false,\"type\":\"Identifier\"},\"optional\":true,\"readonly\":false,\"static\":false,\"type\":\"TSPropertySignature\",\"typeAnnotation\":{\"type\":\"TSStringKeyword\"}},{\"computed\":false,\"key\":{\"name\":\"clientEventId\",\"optional\":false,\"type\":\"Identifier\"},\"optional\":true,\"readonly\":false,\"static\":false,\"type\":\"TSPropertySignature\",\"typeAnnotation\":{\"type\":\"TSStringKeyword\"}}],\"type\":\"TSTypeLiteral\"},\"optional\":true,\"rest\":false}],\"result\":{\"type\":\"TSTypeReference\",\"typeArguments\":{\"params\":[{\"type\":\"TSTypeReference\",\"typeName\":{\"name\":\"SessionControlResponse\",\"optional\":false,\"type\":\"Identifier\"}}],\"type\":\"TSTypeParameterInstantiation\"},\"typeName\":{\"name\":\"Promise\",\"optional\":false,\"type\":\"Identifier\"}}}"
+      ],
       "streamEvents": [
         "{\"kind\":\"method\",\"static\":false,\"optional\":false,\"readonly\":false,\"generics\":null,\"parameters\":[{\"type\":{\"type\":\"TSStringKeyword\"},\"optional\":false,\"rest\":false},{\"type\":{\"type\":\"TSStringKeyword\"},\"optional\":false,\"rest\":false},{\"type\":{\"type\":\"TSTypeReference\",\"typeName\":{\"name\":\"StreamSessionEventsOptions\",\"optional\":false,\"type\":\"Identifier\"}},\"optional\":true,\"rest\":false}],\"result\":{\"type\":\"TSTypeReference\",\"typeArguments\":{\"params\":[{\"type\":\"TSTypeReference\",\"typeName\":{\"name\":\"SessionEvent\",\"optional\":false,\"type\":\"Identifier\"}},{\"type\":\"TSVoidKeyword\"},{\"type\":\"TSVoidKeyword\"}],\"type\":\"TSTypeParameterInstantiation\"},\"typeName\":{\"name\":\"AsyncGenerator\",\"optional\":false,\"type\":\"Identifier\"}}}"
       ],
@@ -59824,6 +59984,9 @@
       ],
       "steerQueueItem": [
         "{\"kind\":\"method\",\"static\":false,\"optional\":false,\"readonly\":false,\"generics\":null,\"parameters\":[{\"type\":{\"type\":\"TSStringKeyword\"},\"optional\":false,\"rest\":false},{\"type\":{\"type\":\"TSStringKeyword\"},\"optional\":false,\"rest\":false},{\"type\":{\"type\":\"TSStringKeyword\"},\"optional\":false,\"rest\":false},{\"type\":{\"type\":\"TSTypeReference\",\"typeName\":{\"name\":\"SteerSessionQueueItemRequest\",\"optional\":false,\"type\":\"Identifier\"}},\"optional\":false,\"rest\":false}],\"result\":{\"type\":\"TSTypeReference\",\"typeArguments\":{\"params\":[{\"type\":\"TSTypeReference\",\"typeName\":{\"name\":\"SessionQueueMutationResponse\",\"optional\":false,\"type\":\"Identifier\"}}],\"type\":\"TSTypeParameterInstantiation\"},\"typeName\":{\"name\":\"Promise\",\"optional\":false,\"type\":\"Identifier\"}}}"
+      ],
+      "stopSession": [
+        "{\"kind\":\"method\",\"static\":false,\"optional\":false,\"readonly\":false,\"generics\":null,\"parameters\":[{\"type\":{\"type\":\"TSStringKeyword\"},\"optional\":false,\"rest\":false},{\"type\":{\"type\":\"TSStringKeyword\"},\"optional\":false,\"rest\":false},{\"type\":{\"members\":[{\"computed\":false,\"key\":{\"name\":\"reason\",\"optional\":false,\"type\":\"Identifier\"},\"optional\":true,\"readonly\":false,\"static\":false,\"type\":\"TSPropertySignature\",\"typeAnnotation\":{\"type\":\"TSStringKeyword\"}},{\"computed\":false,\"key\":{\"name\":\"clientEventId\",\"optional\":false,\"type\":\"Identifier\"},\"optional\":true,\"readonly\":false,\"static\":false,\"type\":\"TSPropertySignature\",\"typeAnnotation\":{\"type\":\"TSStringKeyword\"}}],\"type\":\"TSTypeLiteral\"},\"optional\":true,\"rest\":false}],\"result\":{\"type\":\"TSTypeReference\",\"typeArguments\":{\"params\":[{\"type\":\"TSTypeReference\",\"typeName\":{\"name\":\"SessionControlResponse\",\"optional\":false,\"type\":\"Identifier\"}}],\"type\":\"TSTypeParameterInstantiation\"},\"typeName\":{\"name\":\"Promise\",\"optional\":false,\"type\":\"Identifier\"}}}"
       ],
       "streamEvents": [
         "{\"kind\":\"method\",\"static\":false,\"optional\":false,\"readonly\":false,\"generics\":null,\"parameters\":[{\"type\":{\"type\":\"TSStringKeyword\"},\"optional\":false,\"rest\":false},{\"type\":{\"type\":\"TSStringKeyword\"},\"optional\":false,\"rest\":false},{\"type\":{\"type\":\"TSTypeReference\",\"typeName\":{\"name\":\"StreamSessionEventsOptions\",\"optional\":false,\"type\":\"Identifier\"}},\"optional\":true,\"rest\":false}],\"result\":{\"type\":\"TSTypeReference\",\"typeArguments\":{\"params\":[{\"type\":\"TSTypeReference\",\"typeName\":{\"name\":\"SessionEvent\",\"optional\":false,\"type\":\"Identifier\"}},{\"type\":\"TSVoidKeyword\"},{\"type\":\"TSVoidKeyword\"}],\"type\":\"TSTypeParameterInstantiation\"},\"typeName\":{\"name\":\"AsyncGenerator\",\"optional\":false,\"type\":\"Identifier\"}}}"
@@ -62861,6 +63024,9 @@
       "steerQueueItem": [
         "{\"kind\":\"method\",\"static\":false,\"optional\":false,\"readonly\":false,\"generics\":null,\"parameters\":[{\"type\":{\"type\":\"TSStringKeyword\"},\"optional\":false,\"rest\":false},{\"type\":{\"type\":\"TSStringKeyword\"},\"optional\":false,\"rest\":false},{\"type\":{\"type\":\"TSStringKeyword\"},\"optional\":false,\"rest\":false},{\"type\":{\"type\":\"TSTypeReference\",\"typeName\":{\"name\":\"SteerSessionQueueItemRequest\",\"optional\":false,\"type\":\"Identifier\"}},\"optional\":false,\"rest\":false}],\"result\":{\"type\":\"TSTypeReference\",\"typeArguments\":{\"params\":[{\"type\":\"TSTypeReference\",\"typeName\":{\"name\":\"SessionQueueMutationResponse\",\"optional\":false,\"type\":\"Identifier\"}}],\"type\":\"TSTypeParameterInstantiation\"},\"typeName\":{\"name\":\"Promise\",\"optional\":false,\"type\":\"Identifier\"}}}"
       ],
+      "stopSession": [
+        "{\"kind\":\"method\",\"static\":false,\"optional\":false,\"readonly\":false,\"generics\":null,\"parameters\":[{\"type\":{\"type\":\"TSStringKeyword\"},\"optional\":false,\"rest\":false},{\"type\":{\"type\":\"TSStringKeyword\"},\"optional\":false,\"rest\":false},{\"type\":{\"members\":[{\"computed\":false,\"key\":{\"name\":\"reason\",\"optional\":false,\"type\":\"Identifier\"},\"optional\":true,\"readonly\":false,\"static\":false,\"type\":\"TSPropertySignature\",\"typeAnnotation\":{\"type\":\"TSStringKeyword\"}},{\"computed\":false,\"key\":{\"name\":\"clientEventId\",\"optional\":false,\"type\":\"Identifier\"},\"optional\":true,\"readonly\":false,\"static\":false,\"type\":\"TSPropertySignature\",\"typeAnnotation\":{\"type\":\"TSStringKeyword\"}}],\"type\":\"TSTypeLiteral\"},\"optional\":true,\"rest\":false}],\"result\":{\"type\":\"TSTypeReference\",\"typeArguments\":{\"params\":[{\"type\":\"TSTypeReference\",\"typeName\":{\"name\":\"SessionControlResponse\",\"optional\":false,\"type\":\"Identifier\"}}],\"type\":\"TSTypeParameterInstantiation\"},\"typeName\":{\"name\":\"Promise\",\"optional\":false,\"type\":\"Identifier\"}}}"
+      ],
       "streamEvents": [
         "{\"kind\":\"method\",\"static\":false,\"optional\":false,\"readonly\":false,\"generics\":null,\"parameters\":[{\"type\":{\"type\":\"TSStringKeyword\"},\"optional\":false,\"rest\":false},{\"type\":{\"type\":\"TSStringKeyword\"},\"optional\":false,\"rest\":false},{\"type\":{\"type\":\"TSTypeReference\",\"typeName\":{\"name\":\"StreamSessionEventsOptions\",\"optional\":false,\"type\":\"Identifier\"}},\"optional\":true,\"rest\":false}],\"result\":{\"type\":\"TSTypeReference\",\"typeArguments\":{\"params\":[{\"type\":\"TSTypeReference\",\"typeName\":{\"name\":\"SessionEvent\",\"optional\":false,\"type\":\"Identifier\"}},{\"type\":\"TSVoidKeyword\"},{\"type\":\"TSVoidKeyword\"}],\"type\":\"TSTypeParameterInstantiation\"},\"typeName\":{\"name\":\"AsyncGenerator\",\"optional\":false,\"type\":\"Identifier\"}}}"
       ],
@@ -65678,6 +65844,9 @@
       ],
       "steerQueueItem": [
         "{\"kind\":\"method\",\"static\":false,\"optional\":false,\"readonly\":false,\"generics\":null,\"parameters\":[{\"type\":{\"type\":\"TSStringKeyword\"},\"optional\":false,\"rest\":false},{\"type\":{\"type\":\"TSStringKeyword\"},\"optional\":false,\"rest\":false},{\"type\":{\"type\":\"TSStringKeyword\"},\"optional\":false,\"rest\":false},{\"type\":{\"type\":\"TSTypeReference\",\"typeName\":{\"name\":\"SteerSessionQueueItemRequest\",\"optional\":false,\"type\":\"Identifier\"}},\"optional\":false,\"rest\":false}],\"result\":{\"type\":\"TSTypeReference\",\"typeArguments\":{\"params\":[{\"type\":\"TSTypeReference\",\"typeName\":{\"name\":\"SessionQueueMutationResponse\",\"optional\":false,\"type\":\"Identifier\"}}],\"type\":\"TSTypeParameterInstantiation\"},\"typeName\":{\"name\":\"Promise\",\"optional\":false,\"type\":\"Identifier\"}}}"
+      ],
+      "stopSession": [
+        "{\"kind\":\"method\",\"static\":false,\"optional\":false,\"readonly\":false,\"generics\":null,\"parameters\":[{\"type\":{\"type\":\"TSStringKeyword\"},\"optional\":false,\"rest\":false},{\"type\":{\"type\":\"TSStringKeyword\"},\"optional\":false,\"rest\":false},{\"type\":{\"members\":[{\"computed\":false,\"key\":{\"name\":\"reason\",\"optional\":false,\"type\":\"Identifier\"},\"optional\":true,\"readonly\":false,\"static\":false,\"type\":\"TSPropertySignature\",\"typeAnnotation\":{\"type\":\"TSStringKeyword\"}},{\"computed\":false,\"key\":{\"name\":\"clientEventId\",\"optional\":false,\"type\":\"Identifier\"},\"optional\":true,\"readonly\":false,\"static\":false,\"type\":\"TSPropertySignature\",\"typeAnnotation\":{\"type\":\"TSStringKeyword\"}}],\"type\":\"TSTypeLiteral\"},\"optional\":true,\"rest\":false}],\"result\":{\"type\":\"TSTypeReference\",\"typeArguments\":{\"params\":[{\"type\":\"TSTypeReference\",\"typeName\":{\"name\":\"SessionControlResponse\",\"optional\":false,\"type\":\"Identifier\"}}],\"type\":\"TSTypeParameterInstantiation\"},\"typeName\":{\"name\":\"Promise\",\"optional\":false,\"type\":\"Identifier\"}}}"
       ],
       "streamEvents": [
         "{\"kind\":\"method\",\"static\":false,\"optional\":false,\"readonly\":false,\"generics\":null,\"parameters\":[{\"type\":{\"type\":\"TSStringKeyword\"},\"optional\":false,\"rest\":false},{\"type\":{\"type\":\"TSStringKeyword\"},\"optional\":false,\"rest\":false},{\"type\":{\"type\":\"TSTypeReference\",\"typeName\":{\"name\":\"StreamSessionEventsOptions\",\"optional\":false,\"type\":\"Identifier\"}},\"optional\":true,\"rest\":false}],\"result\":{\"type\":\"TSTypeReference\",\"typeArguments\":{\"params\":[{\"type\":\"TSTypeReference\",\"typeName\":{\"name\":\"SessionEvent\",\"optional\":false,\"type\":\"Identifier\"}},{\"type\":\"TSVoidKeyword\"},{\"type\":\"TSVoidKeyword\"}],\"type\":\"TSTypeParameterInstantiation\"},\"typeName\":{\"name\":\"AsyncGenerator\",\"optional\":false,\"type\":\"Identifier\"}}}"

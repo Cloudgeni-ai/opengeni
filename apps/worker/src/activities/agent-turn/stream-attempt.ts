@@ -17,6 +17,7 @@ import {
   getSandboxRecoveryDiscontinuity,
   readSandboxReducedSave,
   readUnseenSandboxStop,
+  claimSandboxSizeFallbackNote,
   getHumanInputResumeForEvent,
   getSessionHumanInputRequest,
   getWorkspace,
@@ -101,6 +102,7 @@ import { type MintedRunGitCredentials, type MintedSandboxCodemodeToken } from ".
 import { withFirstPartyTools } from "../goals";
 import {
   reducedWorkspaceSaveNote,
+  STANDARD_SIZE_SANDBOX_NOTE,
   turnExecutionInterrupted,
   turnInput,
   unseenSandboxStopNote,
@@ -140,7 +142,12 @@ import {
   generatedImageFromSdkEvent,
   isCompletedGeneratedImageSdkEvent,
 } from "../generated-images";
-import { programmaticApproval, programmaticContinuationNote } from "../programmatic-approvals";
+import {
+  programmaticApproval,
+  programmaticApprovalRequests,
+  programmaticContinuationNote,
+  readCodemodeToolCallCreated,
+} from "../programmatic-approvals";
 import { githubGatewayApproval, githubGatewayContinuationNote } from "../github-gateway-approvals";
 import { CodemodeAttemptDispatcher } from "../codemode-dispatcher";
 import type { WorkspaceMutationOptions } from "./sandbox-runtime";
@@ -179,7 +186,7 @@ import {
   settlesAlongsideResponseItems,
   type ResponseItemBundle,
 } from "./model-call-admission";
-import { isCoreSourceDisconnectedError } from "./subscription-core-capacity";
+import { isCoreSourceLifecycleError } from "./subscription-core-capacity";
 import { revalidatePlacedSubscriptionCore } from "./subscription-core-placed";
 
 import {
@@ -367,6 +374,9 @@ export type TurnStreamAttemptDeps = {
   fileAuthoritySubjectId: string | null;
   activeSandboxBackend: Settings["sandboxBackend"] | undefined;
   groupBoxBackend: Settings["sandboxBackend"];
+  /** The group of a chat that asked for a large sandbox: its box's size is
+   * read to tell the model when the box is standard after all. */
+  largeSandboxGroupId?: string;
   turnExecutionPolicy: TurnExecutionPolicyV1;
   turn: Pick<SessionTurn, "initiator" | "initiatorContext" | "resources"> & {
     initiatingHumanSubjectId: string | null;
@@ -532,6 +542,7 @@ export async function runTurnStreamAttempt(
     fileAuthoritySubjectId,
     activeSandboxBackend,
     groupBoxBackend,
+    largeSandboxGroupId,
     turnExecutionPolicy,
     turn,
     trigger,
@@ -757,11 +768,27 @@ export async function runTurnStreamAttempt(
               },
             )
           : null;
+      // A chat that asked for a large sandbox but whose box is standard (the
+      // large size was unavailable when the box was created) is told so once
+      // per box; not while it works on a Connected Machine. Optional: never
+      // fails a turn.
+      const sandboxSizeRead =
+        largeSandboxGroupId !== undefined &&
+        turn.source !== "compaction" &&
+        activeSandboxBackend !== "selfhosted"
+          ? claimSandboxSizeFallbackNote(db, {
+              accountId: input.accountId,
+              workspaceId: input.workspaceId,
+              sandboxGroupId: largeSandboxGroupId,
+            }).catch(() => false)
+          : null;
       const workspaceRecoveryNote = await workspaceRecoveryNoteRead;
       const reducedSave = await reducedSaveRead;
       const workspaceSaveNote = reducedSave ? reducedWorkspaceSaveNote(reducedSave) : undefined;
       const unseenStop = unseenStopRead ? await unseenStopRead : null;
       const sandboxStopNote = unseenStop ? unseenSandboxStopNote(unseenStop) : undefined;
+      const sandboxSizeNote =
+        sandboxSizeRead && (await sandboxSizeRead) ? STANDARD_SIZE_SANDBOX_NOTE : undefined;
       const prepared = await turnInput(db, runtime, agent, trigger, {
         turnId: activeTurnId,
         fileAuthority: {
@@ -772,6 +799,7 @@ export async function runTurnStreamAttempt(
         ...(workspaceRecoveryNote ? { workspaceRecoveryNote } : {}),
         ...(workspaceSaveNote ? { workspaceSaveNote } : {}),
         ...(sandboxStopNote ? { sandboxStopNote } : {}),
+        ...(sandboxSizeNote ? { sandboxSizeNote } : {}),
         programmaticApprovalAcknowledged,
         ...(codemodeContinuationNote ? { codemodeContinuationNote } : {}),
         ...(unavailableSandboxFilesNote ? { unavailableSandboxFilesNote } : {}),
@@ -2726,34 +2754,43 @@ export async function runTurnStreamAttempt(
         });
       }
     }
+    const codemodeWaiting = (
+      await listTurnCodemodeApprovals(db, {
+        accountId: input.accountId,
+        workspaceId: input.workspaceId,
+        sessionId: input.sessionId,
+        turnId: activeTurnId,
+      })
+    ).filter((operation) => operation.state === "waiting_for_approval");
+    // `gh` and Git requests the personal GitHub gateway held for a decision.
+    const githubGatewayPending = (
+      await listTurnGitHubGatewayApprovals(db, {
+        accountId: input.accountId,
+        workspaceId: input.workspaceId,
+        sessionId: input.sessionId,
+        turnId: activeTurnId,
+      })
+    )
+      .filter((request) => request.status === "pending")
+      .map(githubGatewayApproval);
     const programmaticPending = [
-      ...(
-        await listTurnCodemodeApprovals(db, {
-          accountId: input.accountId,
-          workspaceId: input.workspaceId,
-          sessionId: input.sessionId,
-          turnId: activeTurnId,
-        })
-      )
-        .filter((operation) => operation.state === "waiting_for_approval")
-        .map(programmaticApproval),
-      // `gh` and Git requests the personal GitHub gateway held for a decision.
-      ...(
-        await listTurnGitHubGatewayApprovals(db, {
-          accountId: input.accountId,
-          workspaceId: input.workspaceId,
-          sessionId: input.sessionId,
-          turnId: activeTurnId,
-        })
-      )
-        .filter((request) => request.status === "pending")
-        .map(githubGatewayApproval),
+      ...codemodeWaiting.map(programmaticApproval),
+      ...githubGatewayPending,
     ];
     if (eventing.stream.interruptions.length > 0 || programmaticPending.length > 0) {
       await eventing.preparedTools?.inputWaitYield?.sealForSettlement(runtimeCancellationSignal);
       await historySink.reconcileConversationTruth({ requireDurable: true });
       const sdkApprovals = runtime.serializeApprovals(eventing.stream.interruptions);
       const approvals = [...sdkApprovals, ...programmaticPending];
+      // What the person is asked: Code Mode calls carry their stored call,
+      // while the run state keeps their compact entries above.
+      const requestedApprovals = [
+        ...sdkApprovals,
+        ...(await programmaticApprovalRequests(codemodeWaiting, (operation) =>
+          readCodemodeToolCallCreated(db, operation),
+        )),
+        ...githubGatewayPending,
+      ];
       const humanInputInterruptions =
         runtime.serializeHumanInputRequests?.(eventing.stream.interruptions) ?? [];
       const interactionInterventionInterruptions =
@@ -2875,12 +2912,12 @@ export async function runTurnStreamAttempt(
         !(await eventing.settle!({
           events: [
             ...requestEvents,
-            ...(approvals.length > 0
+            ...(requestedApprovals.length > 0
               ? [
                   {
                     type: "session.requiresAction" as const,
                     payload: {
-                      approvals: approvals.map((approval) =>
+                      approvals: requestedApprovals.map((approval) =>
                         withPublicApprovalFields(
                           withApprovalDisplayTitle(
                             withAppActionApprovalTitle(
@@ -3245,8 +3282,15 @@ export async function runTurnStreamAttempt(
       .map(programmaticApproval),
     ...gatewayRequests.filter((request) => request.status === "pending").map(githubGatewayApproval),
   ];
+  const requestedProgrammaticApprovals = [
+    ...(await programmaticApprovalRequests(codemodeOperations, (operation) =>
+      readCodemodeToolCallCreated(db, operation),
+    )),
+    ...gatewayRequests.filter((request) => request.status === "pending").map(githubGatewayApproval),
+  ];
   const openSuffixResume = await settleOpenSuffixResumeIfNeeded({
     additionalApprovals: pendingProgrammaticApprovals,
+    additionalApprovalRequests: requestedProgrammaticApprovals,
     db,
     agent,
     accountId: input.accountId,
@@ -3510,7 +3554,7 @@ export async function runTurnStreamAttempt(
           // empty summary and must not create a new goal continuation.
           if (
             shouldRecoverCompactionProviderFailure(compactError) ||
-            isCoreSourceDisconnectedError(compactError)
+            isCoreSourceLifecycleError(compactError)
           )
             throw compactError;
           if (compactError instanceof TurnAttemptFencedError) throw compactError;
@@ -3645,9 +3689,10 @@ export async function runTurnStreamAttempt(
       }
     }
   } catch (error) {
-    // A lifecycle disconnect fences the next request, not the already admitted
-    // title stream. Join and persist its bounded response before recovery.
-    if (isCoreSourceDisconnectedError(error)) await finishParallelSessionTitle();
+    // A lifecycle disconnect or quarantine fences the next request, not the
+    // already admitted title stream. Join and persist its bounded response
+    // before recovery.
+    if (isCoreSourceLifecycleError(error)) await finishParallelSessionTitle();
     throw error;
   } finally {
     steerWatch?.close();

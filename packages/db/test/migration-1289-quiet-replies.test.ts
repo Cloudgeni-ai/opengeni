@@ -260,13 +260,15 @@ describe("1289 a quiet run leaves no trace for the person", () => {
       { text: `\n${answer}\n` },
     ]);
     const completed = events.find((event) => event.type === "turn.completed")!;
+    const answered = events.filter((event) => event.type === "agent.message.completed").at(-1)!;
     expect(await unreadFrontier(owner)).toBe(completed.sequence);
     const all = await pushes(owner);
-    // One finished run, one notification, carrying the chat's answer.
+    // One finished run, one notification, carrying the chat's answer and,
+    // since 1987, opening the chat at that answer.
     expect(all).toHaveLength(1);
     expect(all[0]).toMatchObject({
       rule: "reply_ready",
-      payload: { eventType: "turn.completed", body: answer, sequence: completed.sequence },
+      payload: { eventType: "turn.completed", body: answer, sequence: answered.sequence },
     });
     const [item] = await replyItems(owner);
     expect(item).toMatchObject({

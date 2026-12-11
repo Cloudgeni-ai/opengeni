@@ -1,5 +1,5 @@
 /**
- * Migration 1951: a session content blob row whose value is NULL is a
+ * Migration 1991: a session content blob row whose value is NULL is a
  * reference to the workspace's shared value with the same digest. Readers
  * return exactly the value that was written from either form, a session
  * archive carries the resolved value, and the workspace content collector
@@ -251,6 +251,75 @@ describe("workspace content blobs", () => {
     expect(await collectWorkspaceContentGarbage(client.db, owner, 2)).toBe(2);
     expect(await collectWorkspaceContentGarbage(client.db, owner, 2)).toBe(1);
     expect(await sharedDigests(owner)).toEqual([]);
+  });
+
+  test("a candidate a writer refers to between selection and delete survives", async () => {
+    if (!shared) return;
+    const owner = await workspace();
+    const writerSession = await session(owner);
+    const kept = "a".repeat(64);
+    const doomed = "b".repeat(64);
+    await shared.admin`
+      insert into workspace_content_blobs (account_id, workspace_id, digest, value, created_at)
+      values (${owner.accountId}, ${owner.workspaceId}, ${kept}, '"kept"'::jsonb,
+          now() - interval '1 hour'),
+        (${owner.accountId}, ${owner.workspaceId}, ${doomed}, '"doomed"'::jsonb,
+          now() - interval '1 hour')`;
+
+    // Step one, as the collector runs it without the content lock.
+    const [found] = await shared.admin<{ candidates: string[] }[]>`
+      select opengeni_private.workspace_content_garbage_of_v1(
+        ${owner.workspaceId}::uuid, ${owner.accountId}::uuid,
+        now() - interval '10 minutes', 10000) as candidates`;
+    expect([...found!.candidates].sort()).toEqual([kept, doomed]);
+
+    // A writer refers to one of them and commits.
+    await shared.admin.begin(async (tx) => {
+      await tx`select pg_advisory_xact_lock_shared(
+        hashtextextended(${`workspace-content-blobs:${owner.workspaceId}`}, 0))`;
+      await tx`
+        insert into session_content_blobs (account_id, workspace_id, session_id, digest, value)
+        values (${owner.accountId}, ${owner.workspaceId}, ${writerSession.sessionId}, ${kept}, null)`;
+    });
+
+    // Step two, under the content lock.
+    const deleted = await shared.admin.begin(async (tx) => {
+      await tx`select pg_advisory_xact_lock(
+        hashtextextended(${`workspace-content-blobs:${owner.workspaceId}`}, 0))`;
+      const [row] = await tx<{ deleted: number }[]>`
+        select opengeni_private.delete_workspace_content_garbage_v1(
+          ${owner.workspaceId}::uuid, now() - interval '10 minutes',
+          ${tx.array(found!.candidates)}::text[]) as deleted`;
+      return row!.deleted;
+    });
+    expect(deleted).toBe(1);
+    expect(await sharedDigests(owner)).toEqual([kept]);
+  });
+
+  test("a workspace with nothing to collect is recorded without taking the content lock", async () => {
+    if (!shared) return;
+    await grantDeferredRuntimeAccess(shared.admin);
+    const owner = await workspace();
+    const scope = await session(owner);
+    await persistCatalog(scope);
+    await shareValues(scope);
+    await ageShared(owner);
+    const writer = postgres(shared.adminUrl, { max: 1 });
+    try {
+      await writer.begin(async (tx) => {
+        // A writer holds the lock shared: an exclusive request would fail.
+        await tx`select pg_advisory_xact_lock_shared(
+          hashtextextended(${`workspace-content-blobs:${owner.workspaceId}`}, 0))`;
+        expect(await collectWorkspaceContentGarbage(client.db, owner, 100)).toBe(0);
+      });
+    } finally {
+      await writer.end();
+    }
+    const [recorded] = await shared.admin<{ n: number }[]>`
+      select count(*)::int as n from opengeni_private.workspace_content_collections
+      where workspace_id = ${owner.workspaceId}`;
+    expect(recorded!.n).toBe(1);
+    expect(await sharedDigests(owner)).toHaveLength(3);
   });
 
   test("the collector waits for writers holding the workspace's content lock", async () => {

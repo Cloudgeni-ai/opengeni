@@ -603,6 +603,7 @@ const ALL_CONNECT_CHOICES = [
   "OpenRouter",
   "Vercel AI Gateway",
   "Opper",
+  "Google Vertex AI",
   "Custom endpoint",
 ];
 
@@ -2515,7 +2516,7 @@ describe("One Models page for the organization and the workspace", () => {
       const input = page.container.querySelector<HTMLInputElement>(
         'input[aria-label="Azure OpenAI deployment name"]',
       )!;
-      expect(input.placeholder).toBe("gpt-6.1-sol");
+      expect(input.placeholder).toBe("gpt-6.2-sol");
       await typeInto(input, "gpt 6.1 sol");
       expect(button(page.container, "Add deployment")!.disabled).toBe(true);
       expect(page.container.textContent).toContain(
@@ -2953,6 +2954,73 @@ describe("One Models page for the organization and the workspace", () => {
             directModelProvider: expect.objectContaining({
               baseUrl: "http://localhost:11434/v1",
               model: "llama3.2",
+            }),
+          }),
+        }),
+      );
+
+      // Google Vertex AI is a compatible endpoint: the key file is its key,
+      // and the project and region make its address.
+      await act(async () => navigateTo({ view: "connect:google_vertex" }));
+      await flush();
+      expect(view.container.querySelector("h1")?.textContent).toBe("Connect Google Vertex AI");
+      expect(button(view.container, "Connect Vertex AI")!.disabled).toBe(true);
+      const keyFile = JSON.stringify({
+        type: "service_account",
+        project_id: "acme-models",
+        client_email: "opengeni@acme-models.iam.gserviceaccount.com",
+        // The form only reads the file's shape; the API signs in with it.
+        private_key: "a fixture, not a PRIVATE KEY",
+      });
+      const keyField = view.container.querySelector<HTMLTextAreaElement>(
+        'textarea[aria-label="Service account key file"]',
+      )!;
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(
+          keyField,
+          keyFile,
+        );
+        const propsKey = Object.keys(keyField).find((name) => name.startsWith("__reactProps$"));
+        (
+          keyField as unknown as Record<
+            string,
+            { onChange?: (event: { target: HTMLTextAreaElement }) => void }
+          >
+        )[propsKey ?? ""]?.onChange?.({ target: keyField });
+      });
+      // The project comes from the key file, and the region starts at global.
+      expect(
+        view.container.querySelector<HTMLInputElement>('input[placeholder="my-project-123"]')!
+          .value,
+      ).toBe("acme-models");
+      expect(view.container.textContent).toContain(
+        "Signs in as opengeni@acme-models.iam.gserviceaccount.com.",
+      );
+      // A bare Gemini ID gets Google's publisher prefix.
+      await typeInto(
+        view.container.querySelector<HTMLInputElement>(
+          'input[placeholder="google/gemini-3.8-flash"]',
+        )!,
+        "gemini-3.8-flash",
+      );
+      await act(async () => button(view.container, "Connect Vertex AI")!.click());
+      await flush();
+      await flush();
+      expect(client.createConnection).toHaveBeenLastCalledWith(
+        "workspace-a",
+        expect.objectContaining({
+          providerDomain: "aiplatform.googleapis.com",
+          credential: { apiKey: keyFile },
+          verifyModelAccess: true,
+          metadata: expect.objectContaining({
+            credentialRole: "direct_openai_compatible",
+            credentialLabel: "Vertex AI",
+            directModelProvider: expect.objectContaining({
+              provider: "openai_compatible",
+              baseUrl:
+                "https://aiplatform.googleapis.com/v1/projects/acme-models/locations/global/endpoints/openapi",
+              model: "google/gemini-3.8-flash",
+              api: "chat",
             }),
           }),
         }),

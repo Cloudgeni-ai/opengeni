@@ -1,6 +1,6 @@
 {
   "name": "@opengeni/db",
-  "version": "6.47.0",
+  "version": "6.51.1",
   "description": "Opengeni persistence: Drizzle schema, RLS-scoped query layer, the SQL migration runner, and role provisioning.",
   "license": "Apache-2.0",
   "repository": {
@@ -50,6 +50,10 @@
     "./workspace-tool-defaults": {
       "types": "./src/workspace-tool-defaults.ts",
       "default": "./src/workspace-tool-defaults.ts"
+    },
+    "./session-turn-fixtures": {
+      "types": "./src/session-turn-fixtures.ts",
+      "default": "./src/session-turn-fixtures.ts"
     },
     ".": {
       "types": "./src/index.ts",

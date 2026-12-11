@@ -1,5 +1,6 @@
 import { subscriptionConnections } from "./subscription-core-schema";
 import type { StoredSessionAdmissionBlock } from "./session-admission-block";
+import { timeOrderedUuid } from "./time-ordered-uuid";
 import type { StoredApiIntegrationRevision } from "./capability-integrations";
 import type { ConnectionOAuthClient } from "./connection-oauth-client";
 import {
@@ -5246,6 +5247,9 @@ export const workspaceModelPolicies = pgTable(
       .references(() => workspaces.id, { onDelete: "cascade" }),
     allowedProviders: text("allowed_providers").array(),
     allowedModels: text("allowed_models").array(),
+    // 1972: a listed model also allows its catalog-declared newer versions on
+    // the same route. Null reads as false (exact ids only).
+    includeNewerModels: boolean("include_newer_models"),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },
@@ -5268,6 +5272,8 @@ export const organizationModelDefaults = pgTable("organization_model_defaults", 
   } | null>(),
   allowedProviders: text("allowed_providers").array(),
   allowedModels: text("allowed_models").array(),
+  // 1972: see workspace_model_policies.include_newer_models.
+  includeNewerModels: boolean("include_newer_models"),
   modelCompactionThresholds: jsonb("model_compaction_thresholds")
     .$type<Record<string, number>>()
     .notNull()
@@ -5614,6 +5620,9 @@ export const sessions = pgTable(
     // every existing + new row is a behavior-preserving no-op). CHECK-constrained
     // to the SandboxOs enum (linux|macos|windows) in migration 0018.
     sandboxOs: text("sandbox_os").notNull().default("linux"),
+    // NULL: the standard size. 'large': the session asked for the larger
+    // sandbox, and so does every session sharing its box (1952).
+    sandboxSize: text("sandbox_size"),
     // The shared-sandbox group this session's box belongs to. Defaults to the
     // session's OWN id (a singleton group: group === session — today's 1:1
     // behavior). When spawned shared via session_create, set to the PARENT's
@@ -5880,6 +5889,11 @@ export const sessions = pgTable(
     contentArchiveStateIndex: index("sessions_content_archive_state_idx")
       .on(table.contentArchiveState, table.contentArchiveStartedAt)
       .where(sql`${table.contentArchiveState} is not null`),
+    // The session-work reconciler's inventory finds requested compactions and
+    // open input waits through this; both are rare at any moment.
+    pendingSessionWork: index("sessions_pending_session_work_idx")
+      .on(table.workspaceId, table.id)
+      .where(sql`${table.compactRequested} or ${table.inputWaitTurnId} is not null`),
     importedArchiveInert: check(
       "sessions_imported_archive_inert_check",
       sql`
@@ -8478,6 +8492,21 @@ export const sessionTurns = pgTable(
         'voice', 'site', 'automation', 'mcp', 'system'
       )`,
     ),
+    // A turn that can still run carries its accepted authority (1941/1942);
+    // only settled turns from before v2 authority keep NULL.
+    liveSubscriptionAuthority: check(
+      "session_turns_live_subscription_authority_check",
+      sql`${table.subscriptionAuthority} is not null
+        or ${table.status} in ('completed', 'failed', 'cancelled', 'superseded', 'withdrawn_for_edit')`,
+    ),
+    // The origin and initiator every creation path supplies (1941/1942).
+    creationAttribution: check(
+      "session_turns_creation_attribution_check",
+      sql`${table.source} in ('user', 'scheduled_task', 'api', 'goal', 'system', 'compaction')
+        and ${table.initiatorKind} in ('subject', 'service')
+        and btrim(${table.initiatorSubjectId}) <> ''
+        and jsonb_typeof(${table.initiatorContext}) = 'object'`,
+    ),
   }),
 );
 
@@ -9261,7 +9290,7 @@ export const sessionContentBlobs = pgTable(
   }),
 );
 
-/** Content values a workspace's sessions share (migration 1951). */
+/** Content values a workspace's sessions share (migration 1991). */
 export const workspaceContentBlobs = pgTable(
   "workspace_content_blobs",
   {
@@ -9333,6 +9362,7 @@ export const sessionAttemptCodemodeCalls = pgTable(
     result: jsonb("result").$type<AttemptToolResult>(),
     errorCode: text("error_code"),
     errorMessage: text("error_message"),
+    outcomeCodecVersion: losslessCodecVersion("outcome_codec_version"),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     claimedAt: timestamp("claimed_at", { withTimezone: true }),
     executionStartedAt: timestamp("execution_started_at", {
@@ -9401,6 +9431,10 @@ export const sessionAttemptCodemodeCalls = pgTable(
     activeAttempt: index("session_attempt_codemode_calls_active_attempt_idx")
       .on(table.workspaceId, table.attemptId, table.state)
       .where(sql`${table.state} in ('queued', 'running')`),
+    // The per-turn active-operation budget counted at Codemode admission.
+    activeTurn: index("session_attempt_codemode_calls_active_turn_idx")
+      .on(table.workspaceId, table.turnId)
+      .where(sql`${table.state} in ('queued', 'running', 'waiting_for_approval')`),
     generationsValid: check(
       "session_attempt_codemode_calls_generation_check",
       sql`${table.executionGeneration} > 0`,
@@ -9421,10 +9455,11 @@ export const sessionAttemptCodemodeCalls = pgTable(
         and octet_length(${table.arguments}::text) between 2 and 4194304`,
     ),
     resultSize: check(
-      "session_attempt_codemode_calls_result_size_check",
+      "session_attempt_codemode_calls_result_storage_check",
       sql`${table.result} is null or (
         jsonb_typeof(${table.result}) = 'object'
-        and octet_length(${table.result}::text) between 2 and 16777216
+        and octet_length(${table.result}::text) between 2 and
+          case when ${table.outcomeCodecVersion} = 1 then 134217728 else 16777216 end
       )`,
     ),
     lifecycleValid: check(
@@ -10298,6 +10333,13 @@ export const sessionGoals = pgTable(
       table.sessionId,
     ),
     status: index("session_goals_workspace_status_idx").on(table.workspaceId, table.status),
+    // The session-work reconciler's inventory finds armed goal continuations
+    // (a wake revision ahead of the observed one) through this.
+    armedWork: index("session_goals_armed_work_idx")
+      .on(table.workspaceId, table.sessionId)
+      .where(
+        sql`${table.status} = 'active' and ${table.continuationWakeRevision} > ${table.continuationObservedRevision}`,
+      ),
     continuationRevisionValid: check(
       "session_goals_continuation_revision_check",
       sql`${table.continuationWakeRevision} >= 0 and ${table.continuationObservedRevision} >= 0 and ${table.continuationObservedRevision} <= ${table.continuationWakeRevision} and ${table.continuationWakeRevision} <= 9007199254740991 and ${table.continuationObservedRevision} <= 9007199254740991`,
@@ -10545,7 +10587,7 @@ export const sessionImportBatches = opengeniPrivateSchema.table(
 export const sessionEvents = pgTable(
   "session_events",
   {
-    id: uuid("id").primaryKey().defaultRandom(),
+    id: uuid("id").primaryKey().defaultRandom().$defaultFn(timeOrderedUuid),
     accountId: uuid("account_id")
       .notNull()
       .references(() => managedAccounts.id, { onDelete: "cascade" }),
@@ -11013,7 +11055,7 @@ export const sessionHumanInputRequests = pgTable(
 export const sessionHistoryItems = pgTable(
   "session_history_items",
   {
-    id: uuid("id").primaryKey().defaultRandom(),
+    id: uuid("id").primaryKey().defaultRandom().$defaultFn(timeOrderedUuid),
     accountId: uuid("account_id")
       .notNull()
       .references(() => managedAccounts.id, { onDelete: "cascade" }),
@@ -11051,6 +11093,13 @@ export const sessionHistoryItems = pgTable(
     }),
     providerArtifactInvalidationReason: text("provider_artifact_invalidation_reason"),
     providerArtifactInvalidatedByAttemptId: uuid("provider_artifact_invalidated_by_attempt_id"),
+    // Migration 1979: the call ID of a tool call or result row (the stored
+    // string of callId, call_id, providerData.callId, providerData.call_id or
+    // id, in that order), else NULL. The
+    // session_history_items_tool_call_id trigger derives it on every write;
+    // no writer sets it. Receipt proofs look calls up by it instead of reading
+    // the turn.
+    toolCallId: text("tool_call_id"),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (table) => ({
@@ -11066,6 +11115,10 @@ export const sessionHistoryItems = pgTable(
     scopeTurnPositionIdx: index("session_history_items_scope_turn_position_idx")
       .on(table.workspaceId, table.sessionId, table.turnId, table.position)
       .where(sql`${table.turnId} IS NOT NULL`),
+    // Migration 1980: receipt proofs find one turn's rows for given calls.
+    scopeTurnToolCallIdx: index("session_history_items_scope_turn_tool_call_idx")
+      .on(table.workspaceId, table.sessionId, table.turnId, table.toolCallId)
+      .where(sql`${table.toolCallId} IS NOT NULL`),
   }),
 );
 
@@ -13831,7 +13884,7 @@ export const githubInstallationRepositoryRemovals = pgTable(
 export const usageEvents = pgTable(
   "usage_events",
   {
-    id: uuid("id").primaryKey().defaultRandom(),
+    id: uuid("id").primaryKey().defaultRandom().$defaultFn(timeOrderedUuid),
     accountId: uuid("account_id")
       .notNull()
       .references(() => managedAccounts.id, { onDelete: "cascade" }),
@@ -13993,7 +14046,7 @@ export const modelCallFactReconciliationCandidates = pgTable(
 export const modelCallFacts = pgTable(
   "model_call_facts",
   {
-    id: uuid("id").primaryKey().defaultRandom(),
+    id: uuid("id").primaryKey().defaultRandom().$defaultFn(timeOrderedUuid),
     accountId: uuid("account_id")
       .notNull()
       .references(() => managedAccounts.id, { onDelete: "cascade" }),
@@ -14075,6 +14128,12 @@ export const modelCallFacts = pgTable(
     workspaceSessionOccurred: index("model_call_facts_workspace_session_occurred_idx").on(
       table.workspaceId,
       table.sessionId,
+      table.occurredAt,
+    ),
+    // Recent calls filtered on a payer the workspace's calls rarely have (1975).
+    workspaceBillingOccurred: index("model_call_facts_workspace_billing_occurred_idx").on(
+      table.workspaceId,
+      table.billingPath,
       table.occurredAt,
     ),
     subscriptionConnectionOccurred: index("model_call_facts_connection_occurred_idx")
@@ -14448,6 +14507,14 @@ export const creditLedgerEntries = pgTable(
       ),
     modelDebitSource: index("credit_ledger_entries_model_debit_source_idx")
       .on(table.accountId, table.sourceId)
+      .where(
+        sql`${table.type}='model_usage_debit' and ${table.sourceType}='model_response' and ${table.amountMicros}<0`,
+      ),
+    // One workspace's model debits in time order (or the account's debits
+    // without one), so the charge rollup backfill finds a scope's next range
+    // by index probes, however few its debits in a busy account (1976).
+    modelDebitWorkspace: index("credit_ledger_entries_model_debit_workspace_idx")
+      .on(table.accountId, table.workspaceId, table.occurredAt)
       .where(
         sql`${table.type}='model_usage_debit' and ${table.sourceType}='model_response' and ${table.amountMicros}<0`,
       ),

@@ -80,9 +80,9 @@ for each page, as the complete list always has. Grant it in a rolling
 migration once a release containing 1917 is the pinned previous release
 ([expand/contract](migrations-expand-contract.md)). No configuration is needed.
 
-## Owner routines and the caller's temporary schema (1866, 1867, 1868, 1931)
+## Owner routines and the caller's temporary schema (1866, 1867, 1868, 1931, 1968, 1989)
 
-All four migrations are rolling. Routines the migration owner owns run as the
+All six migrations are rolling. Routines the migration owner owns run as the
 owner, and PostgreSQL searches the calling session's temporary schema first
 for tables, views and types unless the routine's `search_path` lists `pg_temp`
 last. `1866_owner_routines_temp_schema_last.sql` lists it last on every owner
@@ -107,7 +107,45 @@ still pins a path without it, so an install where 1866 left one alone gets a
 second pass. On an install whose data schema is `public` this includes any
 function there that the migration owner owns and that pins a path. After it,
 every owner routine that pins a path lists `pg_temp` last. It too logs
-`left alone` for a routine it skips.
+`left alone` for a routine it skips. From the release with 1989 readiness
+accepts only `pg_catalog, pg_temp` for those 27 routines (and only
+`pg_catalog, <data schema>, pg_temp` for the maintenance-probe routines), so
+an install where 1931 left one alone fails `db:assert-runtime-posture` in the
+migration job until its path is fixed.
+
+`1968_runtime_role_owner_trigger_execute.sql` (rolling) revokes EXECUTE from
+PUBLIC and the application roles on the trigger functions the migration owner
+owns in the data schema and the `opengeni_` schemas. Triggers fire without
+it. Readiness up to @opengeni/db 6.47.0 still requires the grant on some
+private trigger functions, so those keep it for now (role provisioning keeps
+exactly those too); a later release revokes them. Every SECURITY DEFINER
+trigger function the migration owner owns now first refuses to run for a
+table whose owner lacks its rights (only the owner itself, a member of it or
+a superuser has them), so a grant left in place or restored later
+lends no owner rights. One it cannot change that way (not PL/pgSQL, or
+attached to another role's table) is left as it is with a warning and loses
+its grants. `opengeni_private.ensure_workspace_session_activity_revision`,
+whose runtime grant older readiness also requires, now writes only to a
+schema whose revisions table has such an owner. Readiness from @opengeni/db
+6.15.0 on reports a revoked grant it expects as degraded and pods keep
+serving; an install still on an older release should drain its old pods
+before this migration runs. On a `public` install the revoke covers every
+trigger function the migration owner owns in that schema.
+
+`1989_runtime_role_owner_trigger_execute_rest.sql` (rolling) revokes the
+grants 1968 kept: EXECUTE for PUBLIC and the application roles on every
+trigger function the migration owner owns in the data schema and the
+`opengeni_` schemas, and on
+`opengeni_private.ensure_workspace_session_activity_revision`. Readiness from
+@opengeni/db 6.48.0 (the release with 1968) requires neither; readiness from
+6.15.0 to 6.47.0 reports them as degraded and keeps serving. Role
+provisioning revokes the same grants on every run, so it also clears the
+default PUBLIC grant of a trigger function a later migration creates. From
+this release the strict posture check (`db:assert-runtime-posture`, the
+compatibility workflow) rejects runtime or PUBLIC EXECUTE on an owner trigger
+function or the seed. Running pods report it as degraded instead of going
+unready, because a later migration's new trigger function holds PUBLIC's
+default grant until role provisioning revokes it.
 
 `1868_subscription_connection_lifecycle_policies_name_routine_by_schema.sql`
 makes two `subscription_connections` policies look up the lifecycle routine
@@ -4260,7 +4298,7 @@ The runtime secret must provide values such as:
   `opperModels` entry schemas; see "Code-mode managed model lists" in
   [`model-providers.md`](model-providers.md)
 - `OPENGENI_OBJECT_STORAGE_BACKEND=s3-compatible` plus endpoint/access-key settings for local/self-contained modes
-- `OPENGENI_OBJECT_STORAGE_BACKEND=azure-blob` plus Azure Blob connection string/account-key settings
+- `OPENGENI_OBJECT_STORAGE_BACKEND=azure-blob` plus Azure Blob connection string/account-key settings, or `OPENGENI_OBJECT_STORAGE_AZURE_AUTH=deployment_identity|managed_identity` to sign in without a key (see "Azure Blob without Shared Key" below)
 - `OPENGENI_OBJECT_STORAGE_BACKEND=aws-s3` plus `OPENGENI_OBJECT_STORAGE_REGION`; prefer IRSA/EKS Pod Identity over static keys
 - `OPENGENI_OBJECT_STORAGE_BACKEND=gcs` plus `OPENGENI_OBJECT_STORAGE_GCS_PROJECT_ID`; prefer GKE Workload Identity over service-account JSON
 - `OPENGENI_PRODUCT_ACCESS_MODE=local|configured|managed`, independent of cloud/infrastructure profile
@@ -4986,6 +5024,77 @@ Opengeni's storage package intentionally exposes a small provider-neutral bounda
 
 Attached files reach every sandbox backend, with every storage provider, as short-lived signed downloads materialized under `.opengeni/files/<file-id>/`. They are never storage mounts: a sandbox outlives the turn that created it, later turns resume or restore it, and a live sandbox cannot gain new mounts, so a file attached to a later message would otherwise never appear.
 
+### Azure Blob without Shared Key
+
+`OPENGENI_OBJECT_STORAGE_AZURE_AUTH` chooses how the `azure-blob` backend signs
+in. It is explicit: identity variables in the environment never switch a
+deployment off its key, and a key never quietly stands in for an identity.
+
+| `OPENGENI_OBJECT_STORAGE_AZURE_AUTH` | Server-side calls | Signed URLs | Needs |
+| --- | --- | --- | --- |
+| `shared_key` (default) | Account key | Service SAS signed with the account key | `OPENGENI_OBJECT_STORAGE_AZURE_CONNECTION_STRING`, or `OPENGENI_OBJECT_STORAGE_AZURE_ACCOUNT_NAME` plus `OPENGENI_OBJECT_STORAGE_AZURE_ACCOUNT_KEY` |
+| `deployment_identity` | Microsoft Entra token | User delegation SAS | `OPENGENI_OBJECT_STORAGE_AZURE_ACCOUNT_NAME`, and `AZURE_TENANT_ID` and `AZURE_CLIENT_ID` with `AZURE_FEDERATED_TOKEN_FILE` (AKS workload identity sets all three) or `AZURE_CLIENT_SECRET` (an app registration) |
+| `managed_identity` | Microsoft Entra token | User delegation SAS | `OPENGENI_OBJECT_STORAGE_AZURE_ACCOUNT_NAME`; the host's managed identity, or the user-assigned one named by `AZURE_CLIENT_ID` |
+
+`OPENGENI_OBJECT_STORAGE_AZURE_ENDPOINT` stays optional in every mode (a
+private endpoint or a sovereign cloud); without it the address is
+`https://<account>.blob.core.windows.net`. `AZURE_AUTHORITY_HOST` selects a
+sovereign cloud's sign-in host. With an identity mode the API, both workers and
+the artifact materializer refuse to start while
+`OPENGENI_OBJECT_STORAGE_AZURE_CONNECTION_STRING` or
+`OPENGENI_OBJECT_STORAGE_AZURE_ACCOUNT_KEY` is still set, or while the identity
+variables or the account name are missing; remove the key from the runtime
+Secret when you switch.
+
+Give the identity two roles:
+
+- **Storage Blob Data Contributor** on the container (or the storage account):
+  reads, writes and deletes, for every server-side call and for what the signed
+  URLs allow. A user delegation SAS grants at most what its identity may do.
+- **Storage Blob Delegator** on the storage account: lets the identity request
+  the user delegation key that signs URLs. Azure checks that permission at the
+  storage account (or resource group or subscription), so a Data Contributor
+  assignment on only the container needs it. A Data Contributor assignment on
+  the whole account already includes it.
+
+Then turn Shared Key off on the account (`az storage account update
+--allow-shared-key-access false`, or `shared_access_key_enabled = false` in
+Terraform). Every upload, download, attachment, artifact, site and recording
+URL and every sandbox file materialization keeps working, because each is a
+user delegation SAS or an Entra-signed call. Role assignments can take a few
+minutes to apply.
+
+How it behaves:
+
+- One Entra token for `https://storage.azure.com/.default` is cached per
+  identity and refreshed before it expires; a workload identity's projected
+  token file is read again for every refresh.
+- One user delegation key is cached per process, requested for 24 hours, and
+  replaced an hour before it expires. A URL is never signed with a key that
+  expires before the URL does; a URL that needs longer gets a longer key, up to
+  Azure's 7-day limit, and a URL longer than that is refused. While a key
+  refresh fails, a cached key that still covers the URL keeps signing and the
+  refresh is retried after 30 seconds.
+- Revoking the identity's roles, or calling Azure's Revoke User Delegation
+  Keys, invalidates every outstanding URL.
+- Pods and the API need outbound HTTPS to the Entra sign-in host
+  (`login.microsoftonline.com`, or `AZURE_AUTHORITY_HOST`) or, for
+  `managed_identity`, the instance metadata endpoint. Allow it in a restrictive
+  `networkPolicy.egress`.
+
+On AKS with workload identity, annotate the chart's ServiceAccount with
+`azure.workload.identity/client-id`, label the API, worker and (when enabled)
+artifact materializer pods with `azure.workload.identity/use: "true"` through
+their `podLabels`, federate the ServiceAccount's subject with the identity,
+and set `OPENGENI_OBJECT_STORAGE_AZURE_AUTH` and
+`OPENGENI_OBJECT_STORAGE_AZURE_ACCOUNT_NAME` in `config`
+(`deploy/helm/opengeni/values.azure-managed.example.yaml` shows the shape). The
+artifact materializer projects only dedicated keys, so it signs in through the
+webhook-injected workload identity variables, not an `AZURE_CLIENT_SECRET`.
+
+Workspace backups (`docs/backups.md`) use their own storage credentials and are
+not covered by this setting.
+
 ## Provider web search
 
 Models without hosted web search (Claude, Gemini, DeepSeek, GLM and other
@@ -5373,10 +5482,13 @@ and credential renewal and refuse unsigned requests.
    the chart adds them before anything starts. Otherwise an upgrade never
    fails for lack of them, and the `helm upgrade` notes name what is missing:
    without the three passwords every component stays on the shared `control`
-   login (now restricted); without the xkey pair or the signing key the
-   release stops at step 2. The next upgrade after you add them moves on. The
+   login (now restricted); without the xkey pair the release stops at step 2;
+   without the signing key the API and workers send unsigned control
+   requests and agents are never told to refuse them, while everything else
+   moves on. The next upgrade after you add them moves on. The
    render fails, naming the keys, on a fresh install, when the release already
-   uses what a key enables, when a setting below is forced on, or when the
+   uses what a key enables (for the signing key: when its agents already
+   refuse unsigned requests), when a setting below is forced on, or when the
    shared `control` login is missing too. Renders without cluster access can't
    see the Secret, so there the keys must exist before the first sync. A
    setting turned off (`xkey: false`, `controlSignatures: false`) needs no key.
@@ -5395,17 +5507,24 @@ and credential renewal and refuse unsigned requests.
    worker, worker-turns and artifact outbox dispatcher Deployments, and no
    older pod still terminating), `helm upgrade` again with the same values.
    The chart sees that every client pod runs this release, drops the shared
-   login, turns on `xkey` and tells agents
-   to enforce signatures; machines pick up the key at their next credential
-   renewal or enrollment. Later upgrades stay in this state.
+   login, turns on `xkey` and, once every pod holds the signing key, tells
+   agents to enforce signatures; machines pick up the key at their next
+   credential renewal or enrollment. Later upgrades stay in this state.
+   Signatures wait for pods that hold the signing key whatever
+   `controlSignatures` was: a key added later, or a release that ran with
+   `controlSignatures: false`, takes one upgrade to roll out pods that sign
+   and the next to enforce. Earlier chart versions marked releases as being
+   in this state without the signing key (on NATS you run yourself, or with
+   `controlSignatures: false`), so those pods may never have signed; only a
+   release whose agents already enforce signatures needs the key to upgrade.
 4. Optionally delete `OPENGENI_SELFHOSTED_NATS_CONTROL_PASSWORD` from the
    runtime Secret.
 
 The chart decides between steps 2 and 3 by looking up the live Deployments,
-their pods and the runtime Secret (`nats.authCallout.legacyControlUser`,
+their pods, the runtime Secret and its own ConfigMap (`nats.authCallout.legacyControlUser`,
 `nats.authCallout.xkey` and `selfhosted.controlSignatures`, all `auto`), so
-the identity running `helm upgrade` needs to get Secrets and Deployments and
-list Pods in the namespace. Renders without cluster access
+the identity running `helm upgrade` needs to get Secrets, ConfigMaps and
+Deployments and list Pods in the namespace. Renders without cluster access
 (`helm template`, Argo CD, Flux with offline rendering) look like a fresh
 install, so set `legacyControlUser: true`, `xkey: false` and
 `controlSignatures: false` for the first sync and, after it has rolled out,
@@ -6170,7 +6289,7 @@ Minimum production alerts:
 - Turn admission: Temporal's oldest eligible `runAgentTurn` backlog is above 30 seconds for 5 minutes, or a pod remains above 90% of memory-safe slots while eligible work waits. Durable prompts behind a pause do not count.
 - Turn startup SLOs: cumulative queue p95 above 5 seconds, queue-to-provider-dispatch p95 above 20 seconds (warning; a paging critical tier above 60 seconds replaces it), or queue-to-first-byte p95 above 120 seconds for 15 minutes with at least five samples. The Helm values are configurable; use the phase dashboard before assigning the delay to the sandbox or provider.
 - Model-request latency split: Opengeni's own per-request pre-dispatch work (`opengeni_model_request_pre_dispatch_seconds`: SDK model entry through admission, durable history/audit checkpoints and credit revalidation to the literal provider dispatch) warns when its p95 exceeds 2 seconds for 10 minutes with at least 20 requests. Provider time-to-first-token (`opengeni_model_provider_ttft_seconds{content="any"}`: literal dispatch to the first streamed reasoning-or-answer delta) never alerts on an absolute number; `OpenGeniModelProviderTtftRegression` warns only when a provider's 30-minute p90 exceeds 2x its own trailing 24-hour p90 (offset by 30 minutes), above a 5-second floor, with at least 30 recent and 200 baseline requests, and not while the pre-dispatch condition holds. Where a provider reports response start (`opengeni_model_request_phase_duration_seconds{phase="headers"}`: response headers, or the first provider event on a persistent socket) in its baseline window, the alert judges that (`signal="headers"`), because context size and reasoning length barely move it; other providers are judged on first streamed content (`signal="first_content"`). A provider that is simply slower - reasoning models, subscription routes - stays quiet; the absolute `opengeni_stream_ttft_seconds` view remains on Streaming Health for investigation. Ratio, floor and sample gates are Helm values; a freshly deployed metric has no baseline and stays quiet until it accrues one.
-- Streaming write and delivery latency: durable session-event append p99 above 1 second for 10 minutes (warning) or above 2 seconds over 5 minutes (critical), and live NATS publish p99 above 500 ms for 10 minutes. Each needs at least 100 observations in its window (`observability.prometheusRule.sessionEventMinSamples`): below 100, a p99 is just the slowest single observation, so one slow write on a quiet deployment must not page.
+- Streaming write and delivery latency: durable session-event append p99 above 1 second for 10 minutes (warning) or above 2 seconds over a 15-minute window for 10 minutes (critical, which keeps firing for 10 minutes after it clears, so a p99 hovering at 2 seconds pages once), and live NATS publish p99 above 500 ms for 10 minutes. A burst of a few minutes shows only as the warning. Each needs at least 100 observations in its window (`observability.prometheusRule.sessionEventMinSamples`): below 100, a p99 is just the slowest single observation, so one slow write on a quiet deployment must not page.
 - Context compaction: an exact active attempt's latest automatic compaction landmark remains durably `started` for 15 minutes. Terminal skips settle normally, and the control-worker projection survives turn-worker replacement while following each resolved model's actual threshold.
 - Sandbox create failures: sandbox create failure ratio is above 20% for 10 minutes.
 - Sandbox orphan growth: `increase(opengeni_sandbox_orphans_terminated_total[30m]) > 0`.

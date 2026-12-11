@@ -222,6 +222,12 @@ export interface BatchRun {
    * failure is final and is judged without a retry.
    */
   final?: true;
+  /**
+   * GitHub has left it queued without a single job for longer than a run
+   * takes to start, and it never ran before: it will never run, so the batch
+   * has no result from it (see `stuckRun` in pass.ts).
+   */
+  neverStarted?: true;
 }
 
 export interface Batch {
@@ -329,6 +335,9 @@ export function verdict(batch: Batch, now: number, settings: Settings): Verdict 
   // the queue forever.
   if (batch.runs.some((run) => run.final))
     return { kind: "failed", runs: batch.runs.filter(failedRun) };
+  // Nor would waiting for a run GitHub will never start. It tested nothing,
+  // so the batch is built again rather than judged on it.
+  if (batch.runs.some((run) => run.neverStarted)) return { kind: "missing" };
   if (batch.runs.some((run) => run.status !== "completed")) return { kind: "running" };
   const failed = batch.runs.filter((run) => !PASSING.has(run.conclusion ?? ""));
   if (!failed.length) return { kind: "passed" };

@@ -64,6 +64,7 @@ import {
   type ProductUsageMetricsSink,
 } from "../product-usage-metrics";
 import { saveAgentLearningSettings } from "@opengeni/db";
+import { resolveSandboxPlanStandingInWorkspace } from "@opengeni/db";
 import { withSessionRlsActorContext } from "@opengeni/db";
 import { teamsOrganizationAgentIdFromSubject } from "@opengeni/db";
 import {
@@ -107,9 +108,12 @@ import {
   resolveSessionFirstPartyMcpTools,
   deploymentUnavailableFirstPartyMcpTools,
   sandboxBackendServed,
+  sandboxSizeOffered,
+  sandboxResourceClassForPlanTier,
   unservedSandboxBackendMessage,
   resolveFirstPartyMcpToolPolicy,
   policyChargesCreditsForModel,
+  policyPredecessorIdsForModel,
   policyProviderIdForModel,
   resolveTurnExecutionPolicyV1,
   TurnExecutionPolicyModelUnavailableError,
@@ -1166,10 +1170,11 @@ export async function createAndStartSessionWithOutcome(input: {
   /** Internal database-only composition seam. The exact session shell and this
    * linkage commit together before its first event/turn can be initialized. */
   beforeCreateCommit?: (tx: Database, sessionId: string) => Promise<void>;
-  /** `beforeCreateCommit` reauthorizes external continuation authority, which
-   * holds the organization membership lock exclusively; the create takes it
-   * exclusively up front instead of shared. */
-  organizationMembershipFence?: "exclusive";
+  /** `beforeCreateCommit` rechecks external continuation authority under the
+   * organization membership lock; the create takes it up front, before any
+   * workspace or session lock, in the same mode the recheck uses (a shared
+   * hold is never upgraded). */
+  organizationMembershipFence?: "shared" | "exclusive";
   /** Backend-only accepted-work composition. Recheck live caller authority
    * here before capturing; session-shell authorization may have happened in
    * an earlier transaction. Called only for a newly inserted initial turn. */
@@ -1326,6 +1331,8 @@ export async function createAndStartSessionWithOutcome(input: {
   // targeted machine's enrollment OS is threaded in so the row + resume path +
   // OS-labeling surfaces honestly reflect the machine.
   sandboxOs?: Session["sandboxOs"];
+  /** "large": the session's box is the larger size. Omitted: standard. */
+  sandboxSize?: Session["sandboxSize"];
   // Create-time machine targeting (A-2a, RACE-FREE): the enrolled machine (a
   // sandbox id) to run this session on. When set, target liveness is preflighted
   // before insertion, then the active-sandbox pointer is authority-checked and
@@ -1557,6 +1564,7 @@ export async function createAndStartSessionWithOutcome(input: {
           selectedInstalledSkillIds: input.selectedInstalledSkillIds ?? [],
           sandboxGroupId: input.sandboxGroupId ?? null,
           ...(input.sandboxOs ? { sandboxOs: input.sandboxOs } : {}),
+          ...(input.sandboxSize ? { sandboxSize: input.sandboxSize } : {}),
           mcpServers: input.mcpServers ?? [],
           mcpApprovalPolicies: input.mcpApprovalPolicies ?? {},
           personalConnectionDelegations: input.personalConnectionDelegations ?? [],
@@ -1688,6 +1696,7 @@ export async function createAndStartSessionWithOutcome(input: {
           : {}),
         sandboxGroupId: input.sandboxGroupId ?? null,
         ...(input.sandboxOs ? { sandboxOs: input.sandboxOs } : {}),
+        ...(input.sandboxSize ? { sandboxSize: input.sandboxSize } : {}),
         mcpServers: input.mcpServers ?? [],
         mcpApprovalPolicies: input.mcpApprovalPolicies ?? {},
         personalConnectionDelegations: input.personalConnectionDelegations ?? [],
@@ -2192,6 +2201,7 @@ export async function assertWorkspaceModelPolicyAllows(
     providerId,
     modelId: canonicalModel,
     chargesCredits: policyChargesCreditsForModel(settings, canonicalModel),
+    predecessorModelIds: () => policyPredecessorIdsForModel(settings, canonicalModel),
   });
   if (!verdict.allowed) {
     const message =
@@ -2274,6 +2284,15 @@ type PostUserMessageTurnInput = {
   connectionAccountGaps?: ConnectionAccountGap[];
 
   captureTurnAuthority?: (tx: Database, turnId: string) => Promise<void>;
+  /**
+   * How the prompt transaction holds the organization-membership fence,
+   * ahead of the tenancy fence and the canonical prefix. Membership lifecycle
+   * writers hold it exclusively, so either mode orders the message against
+   * every membership change. "shared" requires every taker inside the
+   * transaction (captureTurnAuthority included) to take it shared too.
+   * Defaults to exclusive when captureTurnAuthority is set, none otherwise.
+   */
+  organizationMembershipFence?: "shared" | "exclusive";
   personalResourceAttachment?: PersonalResourceAttachmentIntent;
   delivery?: SessionPromptDelivery;
   origin?: "human" | "operator";
@@ -2544,7 +2563,7 @@ export async function postUserMessageTurn(
           "shared",
           // Linked-actor capture reauthorizes under the organization-membership
           // lock; take it before the tenancy fence and the canonical prefix.
-          Boolean(input.captureTurnAuthority),
+          input.organizationMembershipFence ?? (input.captureTurnAuthority ? "exclusive" : false),
         ),
     );
   } catch (error) {
@@ -2916,6 +2935,28 @@ async function withSessionCreateUsageRecording(input: {
   return { ...input.createOutcome, usageRecording };
 }
 
+/** Whether an organization's plan lets its boxes be large: a Free or unpaid
+ * organization gets the unpaid resource class, whose boxes are always
+ * standard. A failed read counts as not allowed, so a create is never refused
+ * over it and the session is standard. */
+export async function organizationPlanAllowsLargeSandbox(
+  db: ApiRouteDeps["db"],
+  settings: Pick<Settings, "subscriptionPlansEnabled">,
+  input: { accountId: string; workspaceId: string },
+): Promise<boolean> {
+  try {
+    const standing = await resolveSandboxPlanStandingInWorkspace(db, input);
+    return (
+      sandboxResourceClassForPlanTier(standing.tier, {
+        paidHistory: standing.paidHistory,
+        subscriptionPlansEnabled: settings.subscriptionPlansEnabled,
+      }) !== "unpaid"
+    );
+  } catch {
+    return false;
+  }
+}
+
 async function createSessionForRequestInFileScope(
   unresolvedDeps: ApiRouteDeps,
   grant: AccessGrant,
@@ -2979,7 +3020,11 @@ async function createSessionForRequestInFileScope(
   });
   payload.metadata = sessionCreationMetadata(payload.metadata);
   const creationMetadata = externalCreationMetadata(payload.metadata, authorization, grant);
-  const externalCommitAuthorizer = externalContinuationCommitAuthorizer(authorization);
+  // The create holds the organization-membership fence shared (below), so
+  // the recheck reads under it in shared mode and never upgrades it.
+  const externalCommitAuthorizer = externalContinuationCommitAuthorizer(authorization, {
+    membershipFence: "shared",
+  });
   const teamsProof = requestOptions.teamsConversation;
   if (teamsProof && grant.metadata?.["sessionId"]) {
     throw new HTTPException(403, { message: "teams_private_session_proof_invalid" });
@@ -3880,7 +3925,9 @@ async function createSessionForRequestInFileScope(
   // exposes nothing.
   let tools = withFirstPartyTools(selectedTools, runtimeSettings);
 
-  const captureLinkedAuthority = prepareExternalLinkTurnAdmission(authorization);
+  const captureLinkedAuthority = prepareExternalLinkTurnAdmission(authorization, {
+    membershipFence: "shared",
+  });
   const attachmentOwnerContext = await measureSessionStartPhase(
     unresolvedDeps.observability,
     "resource_validation",
@@ -4326,6 +4373,24 @@ async function createSessionForRequestInFileScope(
   let sandboxGroupId: string | null = null;
   let inheritedBackend: Session["sandboxBackend"] | undefined;
   let inheritedSandboxOs: Session["sandboxOs"] | undefined;
+  // The size of the box a shared spawn joins. A box keeps the size it was
+  // created with, so every session of a group carries the group's size.
+  let inheritedSandboxSize: NonNullable<Session["sandboxSize"]> | undefined;
+  // A Free or unpaid organization's box is never large, so its sessions are
+  // created standard and never split a box over size. Read only when a large
+  // size is asked for where the deployment offers it.
+  const planAllowsLarge =
+    payload.sandboxSize === "large" && sandboxSizeOffered(settings, "compute", "large")
+      ? await organizationPlanAllowsLargeSandbox(db, settings, {
+          accountId: grant.accountId,
+          workspaceId,
+        })
+      : false;
+  // Whether this deployment can give this session on `backend` the large size.
+  const largeSizeOffered = (backend: Session["sandboxBackend"]): boolean => {
+    const managed = managedSessionGroupBackend(settings.sandboxBackend, backend);
+    return managed !== null && sandboxSizeOffered(settings, managed, "large") && planAllowsLarge;
+  };
   let inheritedActiveTarget: {
     sandboxId: string;
     workingDir: string | null;
@@ -4356,6 +4421,17 @@ async function createSessionForRequestInFileScope(
     }
     const parent = parentSession;
     const parentBoxed = parent.sandboxBackend !== "none";
+    const parentSize = parent.sandboxSize ?? "standard";
+    // An omitted `sandbox` with a size the creator's box does not have, which
+    // an own box could have, means an own box at that size. A child naming
+    // `sandbox` explicitly joins and keeps the box's size.
+    const sizeSplit =
+      payload.sandbox === undefined &&
+      parentBoxed &&
+      payload.sandboxSize !== undefined &&
+      payload.sandboxSize !== parentSize &&
+      (payload.sandboxSize === "standard" ||
+        largeSizeOffered(payload.sandboxBackend ?? settings.sandboxBackend));
     let rigMismatch = parentBoxed && !rigVersionMatchesGroup(parent.rigVersionId ?? null);
     if (parentBoxed && !rigMismatch) {
       const memberRigVersionIds = await listDistinctRigVersionIdsInGroup(
@@ -4380,10 +4456,11 @@ async function createSessionForRequestInFileScope(
       // conflict — the worker gets its own box (resolved like a top-level
       // create: payload.sandboxBackend, else the deployment default) and its
       // turn runs.
-    } else {
+    } else if (!sizeSplit) {
       sandboxGroupId = parent.sandboxGroupId;
       inheritedBackend = parent.sandboxBackend;
       inheritedSandboxOs = parent.sandboxOs;
+      inheritedSandboxSize = parentSize;
       // A Connected Machine route is session-local even when two sessions share
       // one logical sandbox group. Copy the trusted parent's exact active route
       // so an omitted child sandbox really does share the creator's current box
@@ -4424,6 +4501,7 @@ async function createSessionForRequestInFileScope(
     sandboxGroupId = sandboxChoice.groupId;
     inheritedBackend = member.sandboxBackend;
     inheritedSandboxOs = member.sandboxOs;
+    inheritedSandboxSize = member.sandboxSize ?? "standard";
     // Naming the creator's own group is the explicit spelling of "shared".
     // The machine route is session-local, so copy the trusted parent's exact
     // route as the omitted default does; otherwise the child lands on the
@@ -4522,6 +4600,13 @@ async function createSessionForRequestInFileScope(
   const effectiveSandboxBackend =
     inheritedBackend ?? machineHomeBackend ?? payload.sandboxBackend ?? settings.sandboxBackend;
   const effectiveSandboxOs = inheritedSandboxOs ?? machineHomeOs;
+  // Never refuses a create: a size this deployment does not offer for the
+  // session's box is the standard size.
+  const effectiveSandboxSize =
+    inheritedSandboxSize ??
+    (payload.sandboxSize === "large" && largeSizeOffered(effectiveSandboxBackend)
+      ? "large"
+      : "standard");
   const effectiveSeedTarget = payload.targetSandboxId
     ? {
         sandboxId: payload.targetSandboxId,
@@ -4693,11 +4778,16 @@ async function createSessionForRequestInFileScope(
       // Mirror the backend relabel on the OS axis: a machine-targeted own-box
       // create carries a derived OS; shared spawns inherit the exact parent box.
       ...(effectiveSandboxOs ? { sandboxOs: effectiveSandboxOs } : {}),
+      ...(effectiveSandboxSize === "large" ? { sandboxSize: effectiveSandboxSize } : {}),
       sandboxGroupId,
       metadata: creationMetadata ?? {},
       ...(beforeCreateCommit ? { beforeCreateCommit } : {}),
-      // External continuation reauthorizes under the exclusive lock.
-      ...(externalCommitAuthorizer ? { organizationMembershipFence: "exclusive" as const } : {}),
+      // External continuation rechecks its authority under the membership
+      // fence. It only reads there, so the create holds the fence shared:
+      // ordered against every membership change (those writers hold it
+      // exclusively) without queueing the organization's creates and
+      // messages behind each other.
+      ...(externalCommitAuthorizer ? { organizationMembershipFence: "shared" as const } : {}),
 
       ...(payload.startMode !== "realtime"
         ? {
@@ -5399,7 +5489,13 @@ async function acceptSessionUserMessageInFileScope(
       ...frozen.omittedSelections,
     ];
 
-    const captureLinkedAuthority = prepareExternalLinkTurnAdmission(input.authorization);
+    // Every message of an organization holds its membership fence shared: it
+    // only reads membership state (the linked recheck below reads in shared
+    // mode too), so messages stay ordered against every membership change
+    // without queueing behind each other.
+    const captureLinkedAuthority = prepareExternalLinkTurnAdmission(input.authorization, {
+      membershipFence: "shared",
+    });
     const surface = resolveTurnSurface({
       grant,
       authorization: input.authorization,
@@ -5456,6 +5552,7 @@ async function acceptSessionUserMessageInFileScope(
         : {}),
       ...(timeZone ? { timeZone } : {}),
 
+      organizationMembershipFence: "shared",
       captureTurnAuthority: async (tx: Database, turnId: string) => {
         await teamsCommitAuthorizer?.(tx);
         await captureLinkedAuthority?.(tx, sessionId, turnId);

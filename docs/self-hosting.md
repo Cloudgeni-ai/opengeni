@@ -153,8 +153,8 @@ Run these on the VM, as a user that can use `sudo`.
 
    Open `https://opengeni.example.com`, choose **Sign up**, and create your
    account with an address from `OPENGENI_ALLOWED_USER_EMAILS` and the setup
-   code. Later accounts don't need it. When asked what you do, choose
-   **Software engineer**: the other choice hides the settings this guide uses
+   code. Later accounts don't need it. When asked how you will use Opengeni, choose
+   **For engineering**: the other choice hides the settings this guide uses
    (turn **Simplified interface** off under **Settings → Preferences** to get
    them back).
 

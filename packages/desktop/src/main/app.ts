@@ -1408,6 +1408,15 @@ export class DesktopShell {
         // Ignore messages from anything but an account's own page.
       }
     });
+    ipcMain.on(DESKTOP_IPC.inboxChanged, (event) => {
+      try {
+        this.senderAccount(event);
+        // One read of every account at a time; a burst joins the read in flight.
+        void this.inbox.poll();
+      } catch {
+        // Ignore messages from anything but an account's own page.
+      }
+    });
     ipcMain.on(DESKTOP_IPC.menuActionsSet, (event, value: unknown) => {
       let account: StoredAccount;
       try {

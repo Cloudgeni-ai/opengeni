@@ -350,8 +350,9 @@ struct ServeArgs {
     /// used only once its guest has acknowledged which sandbox it is.
     #[arg(long, requires = "restore_notice_port")]
     template_ready_port: Option<u32>,
-    /// A shape, as `VCPUSxMEMORY_MIB[:READY]` such as `2x1024` or
-    /// `1x512:16`, whose template is built as soon as the agent starts;
+    /// A shape, as `VCPUSxMEMORY_MIB[+scratch][:READY]` such as `2x1024`
+    /// or `1x512:16`, whose template is built as soon as the agent starts;
+    /// `+scratch` for sandboxes whose disk takes no flushes (ADR 48);
     /// other shapes get one on first use. `:READY` also keeps that many
     /// sandboxes of the shape restored, warm and paused, so a create of it
     /// only claims one. Repeatable. Needs `--template-ready-port`.

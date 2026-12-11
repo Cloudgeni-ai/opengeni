@@ -623,6 +623,8 @@ export const PutWorkspaceCloudIdentityAwsRequest = /* @__PURE__ */ defineSchema(
   PutWorkspaceAwsRoleRequest.extend({
     /** Defaults to the role's current federation, `external_id` for a new role. */
     federation: z.enum(["external_id", "web_identity"]).optional(),
+    /** Write only if the saved identity's `updatedAt` is still this, otherwise 409, never creating one; null creates it only if none is saved. */
+    expectedUpdatedAt: primitives.dateTime.nullable().optional(),
   }).strict(),
 );
 export type PutWorkspaceCloudIdentityAwsRequest = z.input<
@@ -657,6 +659,8 @@ export const PutWorkspaceCloudIdentityAzureRequest = /* @__PURE__ */ defineSchem
         .nullable()
         .optional(),
       enabled: primitives.optionalBoolean,
+      /** Write only if the saved identity's `updatedAt` is still this, otherwise 409, never creating one; null creates it only if none is saved. */
+      expectedUpdatedAt: primitives.dateTime.nullable().optional(),
     })
     .strict(),
 );
@@ -693,6 +697,8 @@ export const PutWorkspaceCloudIdentityGcpRequest = /* @__PURE__ */ defineSchema(
         .nullable()
         .optional(),
       enabled: primitives.optionalBoolean,
+      /** Write only if the saved identity's `updatedAt` is still this, otherwise 409, never creating one; null creates it only if none is saved. */
+      expectedUpdatedAt: primitives.dateTime.nullable().optional(),
     })
     .strict(),
 );
@@ -710,6 +716,19 @@ export const PutWorkspaceCloudIdentityRequest = /* @__PURE__ */ defineSchema(() 
 );
 export type PutWorkspaceCloudIdentityRequest = z.input<typeof PutWorkspaceCloudIdentityRequest>;
 
+/** The optional body of `DELETE …/cloud-identities/{cloud}`. */
+export const DeleteWorkspaceCloudIdentityRequest = /* @__PURE__ */ defineSchema(() =>
+  z
+    .object({
+      /** Remove only if the saved identity's `updatedAt` is still this; otherwise 409. */
+      expectedUpdatedAt: primitives.dateTime.optional(),
+    })
+    .strict(),
+);
+export type DeleteWorkspaceCloudIdentityRequest = z.input<
+  typeof DeleteWorkspaceCloudIdentityRequest
+>;
+
 /** One exchange with the cloud, as agent commands would make it. */
 export const VerifyWorkspaceCloudIdentityResponse = /* @__PURE__ */ defineSchema(() =>
   z
@@ -717,6 +736,11 @@ export const VerifyWorkspaceCloudIdentityResponse = /* @__PURE__ */ defineSchema
       ok: primitives.boolean,
       /** What went wrong and what to fix; null when it worked. */
       message: primitives.string.nullable(),
+      /**
+       * The same, without the identity and trust values the settings page
+       * already shows; null when it worked.
+       */
+      brief: primitives.string.nullable().optional(),
     })
     .strict(),
 );

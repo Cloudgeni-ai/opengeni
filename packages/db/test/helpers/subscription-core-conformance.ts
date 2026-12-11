@@ -51,7 +51,6 @@ import {
   createSession,
   deliverSubscriptionCoreProviderWakes,
   enqueueSessionWorkflowWakeInTransaction,
-  enqueueSessionTurn,
   deliverSubscriptionCoreProviderWake,
   ensureManagedAccessForUser,
   getSubscriptionCoreCapacityWaitForSession,
@@ -68,6 +67,7 @@ import {
   type DbClient,
   type SubscriptionCoreWaiterProvider,
 } from "../../src";
+import { enqueueSessionTurnForTest } from "../../src/session-turn-fixtures";
 import {
   chooseSubscriptionCoreSessionAccount,
   readSubscriptionCoreSessionAccountChoice,
@@ -751,7 +751,7 @@ export function describeSubscriptionCoreConformance<Credential>(
       : { subjectId: service ? org.ownerSubjectId : sender };
     const triggerEventId = crypto.randomUUID();
     const turn = await withSessionRlsActorContext(actor, () =>
-      enqueueSessionTurn(db(), {
+      enqueueSessionTurnForTest(db(), {
         accountId: org.accountId,
         workspaceId,
         sessionId: session.id,

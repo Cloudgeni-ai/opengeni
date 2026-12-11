@@ -227,8 +227,10 @@ const config = defineConfig({
               // Questions and command controls mount only when their session
               // surface is active. Keep their implementations behind those
               // lazy imports instead of recursively merging them into chat.
+              // The question form's choice rows and secret field go with it:
+              // left to grouping they land in a chunk every new chat loads.
               name: "session-conditional-panels",
-              test: /(?:packages[\\/]react[\\/]src[\\/](?:components[\\/](?:human-input-(?:form|surface)|session-commands(?:-panel)?)\.tsx|hooks[\\/]use-session-background-commands\.tsx?)$|packages[\\/]react[\\/]src[\\/]app[\\/]components[\\/]session[\\/]commands\.tsx$)/,
+              test: /(?:packages[\\/]react[\\/]src[\\/](?:components[\\/](?:human-input-(?:form|surface)|choice-row|secret-question-field|session-commands(?:-panel)?)\.tsx|hooks[\\/]use-session-background-commands\.tsx?)$|packages[\\/]react[\\/]src[\\/]app[\\/]components[\\/]session[\\/]commands\.tsx$)/,
               includeDependenciesRecursively: false,
               priority: 21,
             },
@@ -797,6 +799,16 @@ const config = defineConfig({
               priority: 20,
             },
             {
+              // The list toolbar (search and filters) is used by lazy list
+              // pages only. Entry-aware merging can fold it into the small
+              // in-app-click chunk that Console confirm dialogs load, so a
+              // Console page opened directly downloads it for nothing.
+              name: "list-toolbar",
+              test: /packages[\\/]react[\\/]src[\\/]ui[\\/]toolbar\.tsx$/,
+              includeDependenciesRecursively: false,
+              priority: 20,
+            },
+            {
               // The Meetings hooks load only with the lazy recorder host and
               // the Meetings pages. Entry-aware merging otherwise folds them
               // into the shared chunk that carries the session page's media
@@ -1000,6 +1012,12 @@ const config = defineConfig({
     // management-ui-primitives chunk those pages already load, so its ~17.5 KB
     // turned from used into unused without any new download; that allowance
     // grew by 16 KB to match.
+    // On 10 Dec 2026 (#8729) the shared management primitives gained the
+    // quiet icon button and the detail header's inline actions, which the
+    // Members and Usage pages load but don't render: about 3.6 KB over, so
+    // that allowance grew by 8 KB.
+    // Main alone then measured 194,934 unused bytes for those pages, over
+    // its own 176 KB; this branch measured 193,338, so it grew to 192 KB.
     eagerGraphPlugin({
       directRoutes: [
         {
@@ -1044,7 +1062,7 @@ const config = defineConfig({
         {
           name: "Console members or usage opened directly",
           routes: ["src/routes/console/shell.tsx", "src/routes/console/organization-pages.tsx"],
-          allowanceBytes: 176 * 1024,
+          allowanceBytes: 192 * 1024,
         },
       ],
       allowanceBytes: 32 * 1024,

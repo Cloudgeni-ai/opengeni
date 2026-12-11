@@ -25,7 +25,7 @@ import * as schema from "./schema";
  * never races them.
  *
  * A row's value may instead live once per workspace in
- * `workspace_content_blobs` (migration 1951): a NULL value is a reference to
+ * `workspace_content_blobs` (migration 1991): a NULL value is a reference to
  * the workspace's value with the same digest. Readers resolve both forms, and
  * a session archive carries the resolved value, so a restored session holds
  * its values itself again.

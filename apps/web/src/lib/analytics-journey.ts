@@ -92,6 +92,7 @@ const SECTIONS = new Set([
   "people",
   "recovery",
   "developer",
+  "cloud",
   "agents",
   "files",
   "access",

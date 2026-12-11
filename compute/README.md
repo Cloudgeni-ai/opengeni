@@ -365,6 +365,16 @@ otherwise write a sixty-fourth of the space added. Only images whose init
 is from a release that grows its disk do so; an older one runs with its
 image's file system on the longer disk.
 
+A running sandbox's disk can also grow where it is
+([ADR 49](docs/adr/0049-a-disk-grows-where-its-sandbox-runs.md)):
+`POST /v1/sandboxes/{id}/grow-disk` with `{"disk_mib"}` has its host book
+and lengthen the disk and tell its VMM, and the guest grows its file
+system as it runs, with nothing handed off. A host that cannot now
+answers `busy` or `no_capacity`, and one from before this `unavailable`;
+the caller asks again later. Opengeni asks for this when its agent
+reports less than 2 GiB free, about 8 GiB at a time, up to
+`OPENGENI_COMPUTE_DISK_GROWTH_MAX_MIB` (32 GiB by default).
+
 A team may also save a sandbox as a template
 ([ADR 22](docs/adr/0022-templates-saved-from-sandboxes.md)):
 `POST /v1/sandboxes/{id}/templates` saves the sandbox, has its host copy
@@ -413,7 +423,8 @@ sandboxes reach the store only as they sleep. With `--gcp-group` the
 leader grows a Google Cloud managed instance group before spare memory runs
 out (`--scale-spare-per-mille`, `--scale-spare-largest`), and shrinks it by
 removing a drained host once it has long had more spare than it needs,
-without costing any sandbox its programs (`--scale-shrink-after-s`,
+without costing any sandbox its programs (`--scale-shrink-after-s`;
+`--scale-shrink-to-target` lets it shrink down to one host;
 [ADR 45](docs/adr/0045-the-leader-removes-a-spare-host-keeping-programs.md)).
 
 ## The E2B front door

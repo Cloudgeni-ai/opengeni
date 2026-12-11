@@ -2407,6 +2407,9 @@ export class OpenGeniClient {
         ...(request.sessionId !== undefined ? { sessionId: request.sessionId } : {}),
         ...(request.groupBy !== undefined ? { groupBy: request.groupBy } : {}),
         ...(request.order !== undefined ? { order: request.order } : {}),
+        ...(request.recentSessions !== undefined
+          ? { recentSessions: String(request.recentSessions) }
+          : {}),
         ...(request.archiveStatus !== undefined ? { archiveStatus: request.archiveStatus } : {}),
         ...(request.limit !== undefined ? { limit: String(request.limit) } : {}),
         ...(request.cursor !== undefined ? { cursor: request.cursor } : {}),
@@ -3651,6 +3654,7 @@ export class OpenGeniClient {
       {
         method: "GET",
         headers: { ...this.headers(correlationId), Accept: "application/json" },
+        ...(listOptions?.signal ? { signal: listOptions.signal } : {}),
       },
     );
     assertApiContractResponse(response, this.apiContractStrict);
@@ -3816,6 +3820,30 @@ export class OpenGeniClient {
       ...(options.reason ? { reason: options.reason } : {}),
       ...(options.expectedControlEtag ? { expectedControlEtag: options.expectedControlEtag } : {}),
     });
+  }
+
+  /**
+   * Stop what the session and the sessions it started are doing now. The
+   * running response ends as stopped, questions and approvals close, an
+   * active goal pauses and queued messages return to the composer of whoever
+   * sent them.
+   * The session is not paused: nothing starts again until a new message.
+   */
+  async stopSession(
+    workspaceId: string,
+    sessionId: string,
+    options: { reason?: string; clientEventId?: string } = {},
+  ): Promise<SessionControlResponse> {
+    // The same control route; controlSession's own signature stays unchanged.
+    return await this.requestSessionCommand<SessionControlResponse>(
+      "POST",
+      `${sessionPath(workspaceId, sessionId)}/control`,
+      {
+        action: "stop",
+        clientEventId: options.clientEventId ?? crypto.randomUUID(),
+        ...(options.reason ? { reason: options.reason } : {}),
+      },
+    );
   }
 
   async sendApprovalDecision(

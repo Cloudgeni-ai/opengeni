@@ -150,6 +150,7 @@ import {
   ConnectAttemptConflictError,
   ConnectAttemptNotFoundError,
   configureChildLifecycleNotices,
+  configurePolicyPredecessorResolver,
   configureStoredCommandOutputRedaction,
   configureCodeSearchDeploymentPolicy,
   configureWorkspaceControlRequestLockTimeoutMs,
@@ -276,6 +277,7 @@ import {
   requireAccessContext,
   requirePermission,
   releaseManagedAuthRequestActorLease,
+  deploymentPolicyPredecessorResolver,
   resolveCatalogSettings,
   resolveWorkspaceCatalogSettings,
   resolveCallerWorkspaceModelSelections,
@@ -682,6 +684,9 @@ export function createAppComposition(
   // Pause) run inside API-originated db commands; install the boot-validated
   // rollout flag once for this process.
   configureChildLifecycleNotices({ enabled: deps.settings.childLifecycleNoticesEnabled });
+  // Model policies that include newer models read catalog predecessors in
+  // subscription funding checks too.
+  configurePolicyPredecessorResolver(deploymentPolicyPredecessorResolver(deps.db, deps.settings));
   // Internal accounts on the billing terms from before the app/API split.
   configureBillingLegacyAccounts(deps.settings.billingLegacyAccountIds);
   // Saved secret values in tool output are fingerprinted with this key, the
@@ -2111,6 +2116,8 @@ export function createAppComposition(
           enabled: sessionUsageLimitsProducerEnabled(deps.settings),
         },
         eventTriggers: { enabled: eventTriggersEnabled(deps.settings) },
+        // Clients offer "Runs as: The workspace" only on servers that accept it.
+        scheduledTaskRunAsWorkspace: true,
         fileUploads: {
           enabled: objectStorage !== null,
           maxSizeBytes: objectStorage?.maxSinglePutSizeBytes ?? 5_000_000_000,

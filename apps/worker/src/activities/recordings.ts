@@ -50,6 +50,7 @@ import {
 } from "@opengeni/core/transcription-service";
 import {
   beginRecordingAudioExpiry,
+  endAbandonedRecordingCapture,
   withCreditDebitAttribution,
   claimRecordingTranscriptVersion,
   completeRecordingAudioExpiry,
@@ -792,9 +793,10 @@ export function speakerScanMilliseconds(scan: Uint8Array): number {
 
 /**
  * Whether enough new audio arrived to scan again: a minute, or a tenth of
- * what was scanned (at most five minutes) once a meeting runs long, since
- * every scan reads the track from its start. After the meeting ends, at most
- * that much is left for the final transcript to go through.
+ * what was scanned (at most five minutes) once a meeting runs long. The model
+ * only goes through the new audio, but every scan still decodes the track
+ * from its start. After the meeting ends, at most that much is left for the
+ * final transcript to go through.
  */
 export function speakerScanDue(input: {
   audioMilliseconds: number;
@@ -910,7 +912,7 @@ export function createRecordingActivities(
       return await storage
         .getObjectBytes(key)
         .then((found) => found?.bytes ?? null)
-        // Without it every window is scanned now, which is only slower.
+        // Without it the whole track is scanned now, which is only slower.
         .catch(() => null);
     };
     const leased = await claimRecordingTranscriptVersion(db, {
@@ -1531,7 +1533,6 @@ export function createRecordingActivities(
                       ...(requested.speakers !== undefined && prepared.length === 1
                         ? { speakers: requested.speakers }
                         : { maxSpeakers: requested.speakers ?? requested.maxSpeakers }),
-                      callAudio: track.source === "system" || track.source === "browser_tab",
                       signal,
                     }),
                   ).catch((error: unknown) => {
@@ -2385,8 +2386,9 @@ export function createRecordingActivities(
   /**
    * Tell the speakers apart in a meeting's audio while it is still being
    * recorded, so after it ends only the last minutes are left to go through.
-   * Each audio track's windows so far are kept beside its audio, and the
-   * next scan and the final transcript reuse them. `again` is false once
+   * Each audio track's scan so far (the model's state and what it found)
+   * is kept beside its audio, and the next scan and the final transcript
+   * carry on from it. `again` is false once
    * there is nothing more to do: the meeting ended, it never uses our
    * diarizer, or no audio has arrived for a long while. While this worker
    * is still fetching the speaker models it scans nothing but asks again.
@@ -2725,13 +2727,17 @@ export function createRecordingActivities(
   /**
    * Apply each workspace's recording retention: delete the audio of meetings
    * past their audio period (the transcript stays), and delete meetings past
-   * their transcript period, as their owner would. Then bring meetings kept
-   * the earlier way to one compact file per track, for a bounded time.
+   * their transcript period, as their owner would. Captures whose device
+   * never came back end too: a dictation is deleted, a meeting keeps the audio
+   * that arrived for its owner to transcribe. Then bring meetings kept the
+   * earlier way to one compact file per track, for a bounded time.
    */
   async function applyRecordingRetention(): Promise<{
     found: number;
     audioDeleted: number;
     recordingsDeleted: number;
+    /** Meetings ended because the device recording them never came back. */
+    capturesEnded: number;
     failed: number;
     /** Earlier meetings brought to one compact file per track. */
     compaction: Awaited<ReturnType<typeof compactKeptRecordingAudio>>;
@@ -2740,10 +2746,32 @@ export function createRecordingActivities(
     const due = await listDueRecordingRetention(db, 50);
     let audioDeleted = 0;
     let recordingsDeleted = 0;
+    let capturesEnded = 0;
     let failed = 0;
     for (const item of due) {
       const actor = { workspaceId: item.workspaceId, subjectId: item.ownerSubjectId };
       try {
+        if (item.kind === "abandoned_capture") {
+          const ended = await endAbandonedRecordingCapture(db, {
+            ...actor,
+            recordingId: item.recordingId,
+          });
+          if (ended === null) continue;
+          const prefix = `workspaces/${item.workspaceId}/recordings/${item.recordingId}/`;
+          if (ended.objectKeys.length > 0 && !objectStorage) {
+            // The pieces are no longer listed; they stay stored until the recording is deleted.
+            observability.warn("abandoned capture pieces were not deleted", {
+              workspaceId: item.workspaceId,
+              recordingId: item.recordingId,
+              count: ended.objectKeys.length,
+            });
+          }
+          for (const key of ended.objectKeys) {
+            if (objectStorage && key.startsWith(prefix)) await objectStorage.deleteObject(key);
+          }
+          capturesEnded += 1;
+          continue;
+        }
         if (item.kind === "recording") {
           await markRecordingDeleting(db, { ...actor, recordingId: item.recordingId });
           // The recovery sweep starts it later if this start fails.
@@ -2791,6 +2819,7 @@ export function createRecordingActivities(
       found: due.length,
       audioDeleted,
       recordingsDeleted,
+      capturesEnded,
       failed,
       compaction,
     };

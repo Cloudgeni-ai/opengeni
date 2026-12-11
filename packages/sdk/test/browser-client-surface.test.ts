@@ -231,10 +231,6 @@ const pendingBillingAlertMethods = ["listBillingCreditNotifications"];
 // by SDK callers. Remove the entry when a browser consumer lands.
 const pendingAgentsMethods = ["listAgentRevisions"];
 
-// The chat Details panel's summary lands as a backend/SDK slice before its
-// separately owned web panel. Remove the entry when that browser consumer lands.
-const pendingChatDetailsMethods = ["getSessionDetails"];
-
 // A shared agent is in every linked Slack workspace, so the web neither places
 // it in one Slack workspace nor takes it out of one; the methods stay for
 // existing callers (put places it, delete answers why it cannot leave).
@@ -290,6 +286,10 @@ const workspacePageMethods = ["listWorkspacesPage"];
 // The settings rail can show "needs you" counts, but none are placed yet (a
 // product decision). Remove the entry when a browser consumer lands.
 const pendingAttentionCountMethods = ["getWorkspaceAttentionCounts"];
+
+// SDK callers read one agent's usage; the web's agent page no longer shows its
+// cost (Insights > Usage groups by Agent through its own usage source).
+const agentUsageMethods = ["getWorkspaceInsightsUsage"];
 
 function countIdentifier(source: string, identifier: string): number {
   const escaped = identifier.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -371,7 +371,6 @@ describe("browser client runtime surface", () => {
         ...pendingModelAccountMethods,
         ...pendingBillingAlertMethods,
         ...pendingAgentsMethods,
-        ...pendingChatDetailsMethods,
         ...alwaysAvailableAgentSlackMethods,
         ...retiredLegacyAgentScreenMethods,
         ...chatShareLinkMethods,
@@ -379,6 +378,7 @@ describe("browser client runtime surface", () => {
         ...retiredDeadWebComponentMethods,
         ...workspacePageMethods,
         ...pendingAttentionCountMethods,
+        ...agentUsageMethods,
       ].sort(),
     );
   });

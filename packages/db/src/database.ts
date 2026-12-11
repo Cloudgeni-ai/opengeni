@@ -1858,6 +1858,13 @@ export function isTransactionHandle(db: Database): boolean {
   return typeof (db as Database & { rollback?: unknown }).rollback === "function";
 }
 
+/**
+ * How a session-activity scope holds the organization-membership fence:
+ * false takes none, true or "exclusive" takes it exclusively, "shared" takes
+ * it shared (see withSessionActivityRlsScope).
+ */
+export type OrganizationMembershipFence = boolean | "shared" | "exclusive";
+
 /** Session activity is stamped by the row trigger; retain the scoped writer API. */
 export async function withSessionActivityRlsContext<T>(
   db: Database,
@@ -1865,7 +1872,7 @@ export async function withSessionActivityRlsContext<T>(
   fn: (db: SessionActivityDatabase) => Promise<T>,
   transactionConfig?: PgTransactionConfig,
   fenceMode: "shared" | "none" = "shared",
-  organizationMembershipFence = false,
+  organizationMembershipFence: OrganizationMembershipFence = false,
 ): Promise<T> {
   if (typeof context.accountId !== "string" || context.accountId.trim() === "") {
     throw new Error("setRlsContext: a non-empty accountId is required to establish an RLS context");
@@ -1886,19 +1893,23 @@ async function withSessionActivityRlsScope<T>(
   fn: (db: SessionActivityDatabase) => Promise<T>,
   transactionConfig: PgTransactionConfig | undefined,
   fenceMode: "shared" | "none",
-  organizationMembershipFence: boolean,
+  organizationMembershipFence: OrganizationMembershipFence,
 ): Promise<T> {
   // Only callers that reauthorize or mutate under the membership lifecycle
-  // lock take it, always exclusively, and before even a shared tenancy fence:
-  // an exclusive tenancy/control waiter can otherwise complete the same lock
-  // cycle. The turn claim deliberately takes no membership fence at all. The
-  // scope's setup statement takes both in this order.
+  // lock take it, before even a shared tenancy fence: an exclusive
+  // tenancy/control waiter can otherwise complete the same lock cycle. The
+  // turn claim deliberately takes no membership fence at all. The scope's
+  // setup statement takes both in this order. `true` is exclusive; "shared"
+  // is for a transaction whose callback only reads under the fence and never
+  // asks for it exclusively (a shared hold must never be upgraded).
+  const membershipFenceMode =
+    organizationMembershipFence === true ? "exclusive" : organizationMembershipFence;
   const locks: RlsScopeLock[] = [
-    ...(organizationMembershipFence
+    ...(membershipFenceMode
       ? [
           {
             key: { accountPrefix: "organization-membership:" },
-            mode: "exclusive",
+            mode: membershipFenceMode,
             hash: "extended",
           } satisfies RlsScopeLock,
         ]
@@ -1934,7 +1945,7 @@ export async function withWorkspaceSessionActivityRls<T>(
   workspaceId: string,
   fn: (db: SessionActivityDatabase) => Promise<T>,
   transactionConfig?: PgTransactionConfig,
-  organizationMembershipFence = false,
+  organizationMembershipFence: OrganizationMembershipFence = false,
 ): Promise<T> {
   // The tenant account is resolved inside the scope's setup statement.
   return await withSessionActivityRlsScope(
@@ -2045,7 +2056,7 @@ export async function withWorkspaceSubjectSessionActivityRls<T>(
   fn: (db: SessionActivityDatabase) => Promise<T>,
   transactionConfig?: PgTransactionConfig,
   fenceMode: "shared" | "none" = "shared",
-  organizationMembershipFence = false,
+  organizationMembershipFence: OrganizationMembershipFence = false,
 ): Promise<T> {
   if (!subjectId.trim()) {
     throw new Error("withWorkspaceSubjectSessionActivityRls: a non-empty subjectId is required");

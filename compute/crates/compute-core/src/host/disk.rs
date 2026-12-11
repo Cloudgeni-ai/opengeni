@@ -394,6 +394,24 @@ impl Host {
         self.rebook_disk(id);
     }
 
+    /// Takes in [`crate::Input::DiskBound`]: `id`'s whole disk may take
+    /// `bytes` from now on, and what it may still grow by changes by as
+    /// much as that bound did. Less than it booked stays booked until the
+    /// next reading, as for [`Self::disk_growth`].
+    pub(super) fn disk_bound(&mut self, id: SandboxId, bytes: u64) {
+        if let Some(slot) = self.sandboxes.get_mut(&id) {
+            let growth = slot.local_disk.growth;
+            slot.local_disk.growth = if bytes >= slot.size.disk {
+                growth.saturating_add(bytes - slot.size.disk)
+            } else {
+                growth.saturating_sub(slot.size.disk - bytes)
+            };
+            slot.size.disk = bytes;
+            self.mark(id);
+        }
+        self.rebook_disk(id);
+    }
+
     /// Takes in [`crate::Input::Hydrating`]. What a finished wake no
     /// longer books is rebooked at once, as for [`Self::disk_growth`], so
     /// a reading later in the same batch, which shows what it wrote, ends

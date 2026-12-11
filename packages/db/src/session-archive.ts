@@ -437,7 +437,7 @@ function idColumnOf(spec: SessionArchiveExportTable): SQL {
 
 /**
  * The rows a table exports, as `t`. A session content blob row whose value
- * lives in `workspace_content_blobs` (migration 1951) exports that value, so
+ * lives in `workspace_content_blobs` (migration 1991) exports that value, so
  * the bundle stays self-contained and a restored session holds its own values.
  */
 function exportSource(spec: SessionArchiveExportTable): SQL {

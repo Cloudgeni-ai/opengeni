@@ -188,6 +188,12 @@ separately. Pass `conversationProps` for message rendering and tool renderers,
 `createSession` to create chats through your own endpoint, or `sessionId` /
 `onSessionChange` to control the selection (for example from the URL).
 
+Sending returns a scrolled-up reader to the latest message by default. To
+keep their reading position, set `followOwnSend={false}` on `SessionConversation`,
+`SessionConversationView`, `SessionApp`, or `MessageTimeline`. With `OpenGeniChat`,
+pass `conversationProps={{ followOwnSend: false }}`. This leaves live following at
+the bottom and the **Jump to latest** button unchanged.
+
 Live voice is opt-in, because a call spends your credits and asks the browser
 for the microphone. Turn it on with `realtimeVoice={true}` (via `OpenGeniChat`'s
 `conversationProps` too).
@@ -196,8 +202,13 @@ voice model (for example hosted GPT Live with credits): the user talks, the
 voice model answers and hands work to the agent in the same chat, and the
 transcript lands in the timeline. It stays hidden when no model is available
 or when you pass `realtimeVoice={false}`. The voice code loads lazily on first display.
-The voice button never names the voice model (the model menu does, when
-shown), and neither does the React Native call screen. To name the action
+To let users change the voice language (when supported) and manage calls
+without showing model or provider names, pass
+`realtimeVoiceProps={{ modelMenu: "settings-only" }}`. This also keeps names
+out of the voice button's accessibility text, error messages, and menu
+diagnostics. `modelMenu: "none"` removes the menu entirely.
+`modelMenu: "context"` drops the caret beside the voice button and opens the
+same settings on right-click or long-press, upward from the button. To name the action
 after your assistant, set its text through `messages`: on the web,
 `"realtime.realtimeControl.startVoice": "Talk to Ava"`, with
 `"realtime.realtimeControl.tryVoiceAgain"` and
@@ -221,10 +232,11 @@ someone else's product with zero styling:
   cards are opaque mixes of the host background, so a navy app gets navy cards.
   Host-customized `--og-color-*` tokens are kept; `surface="theme"` uses the
   token surfaces as they are.
-- **Run control is Stop, not Pause**: a Stop control appears only while a
-  response runs, and the next message continues a stopped conversation. Opt
-  into the console's workstream Pause with `composerProps={{ runControl: "pause" }}`
-  (`"none"` hides both).
+- **Run control is Stop, not Pause**: while the agent works (including
+  sub-chats and queued work, when the client has a workstream control) and
+  the box is empty, Send turns into Stop, and Escape stops too. The next
+  message continues a stopped conversation. Opt into the console's workstream
+  Pause with `composerProps={{ runControl: "pause" }}` (`"none"` hides both).
 - **No model picker by default**: end users rarely choose models. Pass
   `modelPicker`, or report `modelSelection: true` from the proxy
   (`createSessionProxyHandler({ modelSelection: true })`); `modelSelection: false`
@@ -1773,6 +1785,14 @@ model has no adjustable reasoning levels. Availability and Codex-only session re
 Use `allowModelOptions={false}` for policies that save only a model identity,
 such as a fallback order. This hides effort and speed controls without changing
 the catalog, payment-source labels, or model eligibility.
+
+Settings that can inherit a model pass `inheritOption` (type
+`ModelPolicyPickerInheritOption`): a first choice such as "Workspace default",
+named with the model it resolves to. While it is `selected`, the trigger shows
+its label and no model is checked; `model` and `effort` still describe what it
+resolves to, so the thinking controls apply to that model. Choosing any model,
+even the inherited one, calls `onModelChange`; choosing the inheriting row calls
+its `onSelect`.
 
 The trigger renders immediately; the searchable popover loads when opened. Hosts
 can translate its search, current-selection, empty-result, attachment-warning, and

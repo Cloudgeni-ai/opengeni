@@ -230,8 +230,9 @@ const DIRECT_TABLES: readonly DirectTableSpec[] = [
     session: { column: "session_id" },
     cells: [
       { column: "arguments", kind: "jsonb" },
-      { column: "result", kind: "jsonb" },
-      { column: "error_message", kind: "text" },
+      { column: "result", kind: "jsonb", codec: "outcome_codec_version" },
+      { column: "error_code", kind: "text", codec: "outcome_codec_version" },
+      { column: "error_message", kind: "text", codec: "outcome_codec_version" },
     ],
   },
   {
@@ -992,7 +993,7 @@ async function scrubBlobs(context: Context, sessionId: string) {
       await withRlsContext(context.db, scope, async (tx) => {
         const rows = await rawRows<{ key: string; value: string | null; unreferenced: boolean }>(
           tx,
-          // A reference row (NULL value, migration 1951) is scanned through
+          // A reference row (NULL value, migration 1991) is scanned through
           // the workspace's shared value. The cell writer deletes only a row
           // whose own value still matches what was read, so it keeps a
           // reference; the session content collector removes it once nothing
