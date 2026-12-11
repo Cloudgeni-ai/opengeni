@@ -182,6 +182,27 @@ export function restoreMissedStylesheets(): Promise<boolean | null> | null {
   });
 }
 
+/**
+ * Whether the server says a missed stylesheet is gone (404 or 410): this
+ * tab's build is no longer served, so a reload, not a retry, recovers it. An
+ * outage (an error status, no answer, offline) is not that.
+ */
+export async function missedStylesheetGone(): Promise<boolean> {
+  const hrefs = Array.from(stillMissing, (stylesheet) => stylesheet.link.href);
+  if (hrefs.length === 0) return false;
+  const answers = await briefly(
+    Promise.all(
+      hrefs.map((href) =>
+        fetch(href, { method: "HEAD", cache: "no-store" }).then(
+          (response) => response.status === 404 || response.status === 410,
+          () => false,
+        ),
+      ),
+    ),
+  );
+  return answers?.some(Boolean) ?? false;
+}
+
 /** `promise`, or null once a navigation has waited long enough for it. */
 function briefly<T>(promise: Promise<T>, onLate?: () => void): Promise<T | null> {
   let timer: ReturnType<typeof setTimeout> | undefined;

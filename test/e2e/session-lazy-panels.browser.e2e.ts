@@ -516,6 +516,9 @@ describe("production session conditional loading", () => {
     ["plugins", "stalled"],
     // One stalls and the other keeps failing: the stalled one doesn't hide it.
     ["plugins", "mixed"],
+    // Gone from the server (an older build): a page that needs them, never
+    // warmed, takes the one recovery reload.
+    ["settings", "gone"],
   ] as const) {
     test(`a page whose stylesheets stayed missing through warming, opened with the outage ${outage} (${opened})`, async () => {
       const context = await browser.newContext({
@@ -538,9 +541,13 @@ describe("production session conditional loading", () => {
       for (const file of agentsStylesheets) {
         stylesheetFetches[file] = 0;
         await page.route(`${baseUrl}/${file}`, async (route) => {
+          // Asking whether it's gone isn't a fetch of the stylesheet.
+          if (route.request().method() === "HEAD")
+            return route.fulfill({ status: outage === "gone" ? 404 : 503, body: "" });
           stylesheetFetches[file]! += 1;
           if (Object.values(stylesheetFetches).every((count) => count >= failures)) exhausted();
-          if (outage === "ongoing" || stylesheetFetches[file]! <= failures)
+          if (outage === "gone") await route.fulfill({ status: 404, body: "" });
+          else if (outage === "ongoing" || stylesheetFetches[file]! <= failures)
             await route.fulfill({ status: 503, body: "" });
           else if (outage === "stalled") await new Promise(() => undefined);
           else if (outage === "mixed") {
@@ -581,12 +588,13 @@ describe("production session conditional loading", () => {
           window.history.pushState(null, "", path);
           window.dispatchEvent(new PopStateEvent("popstate"));
         }, `/workspaces/${workspaceId}/${opened}`);
-        if (outage === "ongoing") {
+        if (outage === "ongoing" || outage === "gone") {
           // Still failing when opened: the usual single reload for this build.
           const reloaded = page.waitForEvent("load");
           await reload;
           await reloaded;
           expect(documents).toHaveLength(2);
+          expect(new URL(page.url()).pathname).toBe(`/workspaces/${workspaceId}/${opened}`);
           expect(
             await page.evaluate(() =>
               sessionStorage.getItem("opengeni:vite-preload-recovery-build"),

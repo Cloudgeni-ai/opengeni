@@ -175,10 +175,16 @@ import {
 import { navigableWorkspaces } from "@opengeni/react/app/lib/managed-self-context";
 import { installDesktopShell } from "@opengeni/react/app/lib/desktop";
 import {
+  missedStylesheetGone,
   restoreMissedStylesheets,
   warmablePageImport,
   warmAppPages,
 } from "@opengeni/react/app/lib/warm-pages";
+import {
+  availableSessionStorage,
+  claimVitePreloadRecovery,
+  currentViteBuildId,
+} from "@/lib/vite-preload-recovery";
 import { configureAppLinks } from "@opengeni/react/app/lib/app-links";
 import { recordFeedbackNavigation } from "@opengeni/react/app/lib/feedback-trail";
 import type { DocumentAuthorityKind } from "@opengeni/sdk";
@@ -478,7 +484,7 @@ const LazyConsoleSettingsRoute = lazyRouteComponent(
 const rootRoute = createRootRoute({
   // On a Console host, an in-app link into the app (a workspace, a chat, the
   // organization settings) opens the matching Console page instead.
-  beforeLoad: ({ location }) => {
+  beforeLoad: ({ location, preload }) => {
     if (typeof window === "undefined") return;
     const target = consoleHostRedirectPath(
       window.location.hostname,
@@ -488,10 +494,18 @@ const rootRoute = createRootRoute({
     if (target) throw redirect({ href: target, replace: true });
     // A stylesheet a page warm-up missed is fetched again before the next page
     // draws (for a moment at most): many pages and panels share it, and Vite
-    // never asks again. Which pages need it isn't known here, so a failure
-    // never reloads: the page whose own warm-up missed it does that.
+    // never asks again. Which pages need it isn't known here, so an outage
+    // never reloads (the page whose own warm-up missed it does that). Only a
+    // stylesheet the server no longer has, from an older build, makes this
+    // navigation the tab's one recovery reload.
     const restoring = restoreMissedStylesheets();
-    if (restoring) return restoring.then(() => undefined);
+    if (!restoring) return;
+    return restoring.then(async (restored) => {
+      if (restored !== false || preload || !(await missedStylesheetGone())) return;
+      const storage = availableSessionStorage(window);
+      if (storage && claimVitePreloadRecovery(storage, currentViteBuildId(document)))
+        throw redirect({ href: location.href, reloadDocument: true });
+    });
   },
   component: RootRouteComponent,
   errorComponent: RootRouteErrorPanel,
