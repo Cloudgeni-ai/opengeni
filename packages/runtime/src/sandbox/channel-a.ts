@@ -3538,9 +3538,10 @@ export class SandboxChannelAService {
    *  that failure is thrown as it is, since its message says what is known. */
   async terminalExec(req: TerminalExecRequest): Promise<TerminalExecResponse> {
     const abort = new AbortController();
+    const abandonSignal = this.abandonSignal;
     const controller = createTurnToolCancellationController(
       abort.signal,
-      this.abandonSignal ? { abandonSignal: this.abandonSignal } : {},
+      abandonSignal ? { abandonSignal } : {},
     );
     const timeoutReason = new Error(`Terminal command exceeded ${req.timeoutMs}ms`);
     let timedOut = false;
@@ -3548,6 +3549,12 @@ export class SandboxChannelAService {
       timedOut = true;
       abort.abort(timeoutReason);
     }, req.timeoutMs);
+    // An abandoned request cancels its command at once (a Connected Machine
+    // command gets its OpCancel), instead of waiting for the command's own
+    // timeout.
+    const onAbandon = (): void => abort.abort(abandonSignal!.reason);
+    abandonSignal?.addEventListener("abort", onAbandon, { once: true });
+    if (abandonSignal?.aborted) onAbandon();
     const terminalWorkdir = this.terminalWorkdir(req.cwd);
     let r: Awaited<ReturnType<typeof controller.runSandboxCommandStructured>>;
     try {
@@ -3569,6 +3576,7 @@ export class SandboxChannelAService {
     } catch (error) {
       controller.cancel(error);
       await controller.waitForQuiescence();
+      abandonSignal?.throwIfAborted();
       if (timedOut && error instanceof SelfhostedControlError) throw error;
       if (!timedOut && !(error instanceof TurnSandboxCommandCancelledError)) throw error;
       r = {
@@ -3579,6 +3587,7 @@ export class SandboxChannelAService {
       };
     } finally {
       clearTimeout(timer);
+      abandonSignal?.removeEventListener("abort", onAbandon);
     }
     if (req.emitStream && (r.stdout || r.stderr)) {
       const events: { type: SessionEventType; payload: unknown }[] = [];

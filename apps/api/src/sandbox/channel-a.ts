@@ -261,6 +261,10 @@ export type ChannelAHandle = {
    * step with its own longer limit (a browser state transfer). Never shortens
    * it. */
   extendDeadline: (minimumRemainingMs: number) => void;
+  /** Run one Browser or Computer controller request for this request: refused
+   * once it is stopped, and counted as in flight so its holder stays while
+   * the controller may still be acting. */
+  trackControllerRequest: <T>(request: () => Promise<T>) => Promise<T>;
 };
 
 /**
@@ -887,12 +891,15 @@ function operationSignalFor(
 }
 
 /** Browser and Computer operations that go through the read seam but act on
- * the page or screen: a stopped one may have acted. */
+ * the page or screen, or mint a viewer grant (attach): a stopped one may have
+ * acted, so it is not safe to repeat automatically. */
 const ACTING_READ_OPERATIONS: ReadonlySet<string> = new Set<ChannelAOperation>([
   "browser.action",
   "browser.control",
+  "browser.attach",
   "computer.action",
   "computer.control",
+  "computer.attach",
 ]);
 
 /** For a browser control client reached through an API-direct request: keep
@@ -1048,6 +1055,7 @@ async function withChannelAOperation<T>(
       pinnedMachine,
       requestId,
       extendDeadline: budget.extendDeadline,
+      trackControllerRequest: budget.trackControllerRequest,
     });
     // The direct request has accepted the result in memory. Finalize every
     // Connected Machine backend the routing proxy reached so a mid-request
@@ -1718,6 +1726,7 @@ async function withChannelAOperation<T>(
                 // This request still owns its direct holder, so the exact live identity
                 // should be stable. Revalidate it before rebuilding the provider handle.
                 const live = await readLease(db, workspaceId, sandboxGroupId);
+                operationSignal.throwIfAborted();
                 if (
                   !live ||
                   live.liveness !== "warm" ||
@@ -1729,6 +1738,12 @@ async function withChannelAOperation<T>(
                   });
                 }
                 const refreshed = await establishAttachedLiveHandle(live, "none");
+                if (operationSignal.aborted) {
+                  // The request answered while the handle was being rebuilt:
+                  // never publish it.
+                  await dropEstablishedHandle(refreshed.established);
+                  operationSignal.throwIfAborted();
+                }
                 established = refreshed.established;
                 establishedCacheKey = refreshed.cacheKey;
                 establishedCacheKind = "read";

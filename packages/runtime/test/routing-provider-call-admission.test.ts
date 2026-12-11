@@ -130,3 +130,37 @@ test("a mutating call is admitted before its durable admission, so a refused one
   expect(mutationsInFlight).toBe(0);
   budget.dispose();
 });
+
+test("a call admitted early never reaches the provider if the request is stopped during its durable admission", async () => {
+  let providerWrites = 0;
+  const settlements: string[] = [];
+  const backend: RoutableBackendSession = {
+    async writeFile() {
+      providerWrites += 1;
+    },
+  };
+  const budget = new DirectSandboxOperationBudget({ deadlineMs: 30, refusalDelayMs: 1 });
+  const proxy = new RoutingSandboxSession({
+    readPointer: async () => ({ activeSandboxId: null, activeEpoch: 0 }),
+    resolveActiveBackend: async () => ({ session: backend, sandboxId: null, kind: "modal" }),
+    admitProviderCall: budget.admitProviderCall,
+    trackWorkspaceMutation: budget.trackWorkspaceMutation,
+    // The deadline passes while the durable admission is being written.
+    beforeMutation: async ({ op }) => {
+      await new Promise((resolve) => budget.signal.addEventListener("abort", resolve));
+      return { op };
+    },
+    afterMutation: async ({ outcome }) => {
+      settlements.push(outcome);
+      return null;
+    },
+  });
+  const error = await proxy
+    .writeFile({ path: "/workspace/a", content: "x" })
+    .catch((caught: unknown) => caught);
+  expect(budget.abandoned).toMatchObject({ reason: "deadline" });
+  expect(error).toBe(budget.abandoned!);
+  expect(providerWrites).toBe(0);
+  expect(settlements).toEqual(["rejected"]);
+  budget.dispose();
+});

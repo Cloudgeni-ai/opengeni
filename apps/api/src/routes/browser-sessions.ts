@@ -357,6 +357,9 @@ type BrowserPlacement = {
   /** Keep the API-direct request that reached this placement alive for a
    *  bounded step longer than its remaining time (a browser state transfer). */
   extendDeadline?: (minimumRemainingMs: number) => void;
+  /** Run each controller request under the API-direct request that reached
+   *  this placement (`ChannelAHandle.trackControllerRequest`). */
+  trackControllerRequest?: <T>(request: () => Promise<T>) => Promise<T>;
 };
 
 /**
@@ -3003,7 +3006,7 @@ export function registerBrowserSessionRoutes(
                       adminToken,
                       nativeAuthority: nativeBrowserControllerAuthority(workspaceId, placement),
                       ...(origin ? { allowedOrigins: [origin] } : {}),
-                      ...placementLongRequestOption(placement),
+                      ...placementClientOptions(placement),
                     }));
                     const linkedComputer = await ensureLinkedComputerController(
                       deps,
@@ -4272,6 +4275,7 @@ export function registerBrowserSessionRoutes(
               lease: handle.lease,
               transport: { kind: "managed" },
               extendDeadline: handle.extendDeadline,
+              trackControllerRequest: handle.trackControllerRequest,
             });
           }
 
@@ -4290,6 +4294,7 @@ export function registerBrowserSessionRoutes(
               lease: handle.lease,
               transport: externalBrowserTransport(deps, expectedPlacement),
               extendDeadline: handle.extendDeadline,
+              trackControllerRequest: handle.trackControllerRequest,
             });
           }
 
@@ -4322,6 +4327,7 @@ export function registerBrowserSessionRoutes(
               lease: null,
               transport: { kind: "managed" },
               extendDeadline: handle.extendDeadline,
+              trackControllerRequest: handle.trackControllerRequest,
             });
           }
           if (resolved.sandboxId === null) {
@@ -4345,6 +4351,7 @@ export function registerBrowserSessionRoutes(
               lease: handle.lease,
               transport: { kind: "managed" },
               extendDeadline: handle.extendDeadline,
+              trackControllerRequest: handle.trackControllerRequest,
             });
           }
           if (resolved.kind === "selfhosted") {
@@ -4360,6 +4367,7 @@ export function registerBrowserSessionRoutes(
               lease: null,
               transport: { kind: "managed" },
               extendDeadline: handle.extendDeadline,
+              trackControllerRequest: handle.trackControllerRequest,
             });
           }
           throw new BrowserControlUnsupportedError(
@@ -4515,7 +4523,7 @@ export function registerBrowserSessionRoutes(
       createCachedClient: (url) =>
         new BrowserControlClient(controllerOnlySession(url), {
           adminToken,
-          ...placementLongRequestOption(placement),
+          ...placementClientOptions(placement),
         }),
       prepareCachedClient: async (client) => {
         if (origin) await client.addAllowedOrigins([origin]);
@@ -4536,7 +4544,7 @@ export function registerBrowserSessionRoutes(
           adminToken,
           nativeAuthority: nativeBrowserControllerAuthority(workspaceId, placement),
           ...(origin ? { allowedOrigins: [origin] } : {}),
-          ...placementLongRequestOption(placement),
+          ...placementClientOptions(placement),
         });
         return client;
       },
@@ -6278,19 +6286,25 @@ async function provisionController(
       adminToken,
       nativeAuthority: nativeBrowserControllerAuthority(record.session.workspaceId, placement),
       ...(origin ? { allowedOrigins: [origin] } : {}),
-      ...placementLongRequestOption(placement),
+      ...placementClientOptions(placement),
     })
   ).client;
 }
 
-/** Browser state transfers outlast the client's default limit; let them keep
- *  the API-direct request that reached this placement alive for their own. */
-function placementLongRequestOption(placement: BrowserPlacement): {
+/** Client options that bind controller requests to the API-direct request
+ *  that reached this placement: browser state transfers (which outlast the
+ *  client's default limit) keep it alive for their own, and every request is
+ *  refused once it stops and keeps its holder while in flight. */
+function placementClientOptions(placement: BrowserPlacement): {
   beforeLongRequest?: (timeoutMs: number) => void;
+  trackRequest?: <T>(request: () => Promise<T>) => Promise<T>;
 } {
-  return placement.extendDeadline
-    ? { beforeLongRequest: directOperationDeadlineExtender(placement.extendDeadline) }
-    : {};
+  return {
+    ...(placement.extendDeadline
+      ? { beforeLongRequest: directOperationDeadlineExtender(placement.extendDeadline) }
+      : {}),
+    ...(placement.trackControllerRequest ? { trackRequest: placement.trackControllerRequest } : {}),
+  };
 }
 
 function connectController(
@@ -6308,7 +6322,7 @@ function connectController(
       placementInstanceId: placement.placementInstanceId,
     }),
     nativeAuthority: nativeBrowserControllerAuthority(record.session.workspaceId, placement),
-    ...placementLongRequestOption(placement),
+    ...placementClientOptions(placement),
   });
 }
 

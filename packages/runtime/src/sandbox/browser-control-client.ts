@@ -588,6 +588,18 @@ export type PlacementBrowserWorkingCopyInspection = PlacementBrowserSessionRefer
   activeAdoption: PlacementBrowserWorkingCopyAdoption | null;
 };
 
+/** Runs one controller request on behalf of its owner (see
+ * `BrowserControlClient`'s `trackRequest` option). */
+export type ControllerRequestTracker = <T>(request: () => Promise<T>) => Promise<T>;
+
+type JsonControllerRequest = {
+  method: "GET" | "POST" | "PUT" | "DELETE";
+  path: string;
+  token: string;
+  body?: unknown;
+  timeoutMs?: number;
+};
+
 export type ProvisionBrowserControlClientInput = {
   adminToken: string;
   adminTokenFile?: string;
@@ -597,6 +609,8 @@ export type ProvisionBrowserControlClientInput = {
   /** Called before a request whose own limit exceeds the client default (a
    *  browser state transfer), with that limit. */
   beforeLongRequest?: (timeoutMs: number) => void;
+  /** See the `BrowserControlClient` option of the same name. */
+  trackRequest?: ControllerRequestTracker;
   /** Native connected-machine sidecar authority. Ignored by image-backed
    * placements, whose browserd is already supervised inside the sandbox image. */
   nativeAuthority?: {
@@ -783,6 +797,7 @@ export async function provisionBrowserControlClient(
         nativeAuthority: input.nativeAuthority,
         ...(input.timeoutMs === undefined ? {} : { timeoutMs: input.timeoutMs }),
         ...(input.beforeLongRequest ? { beforeLongRequest: input.beforeLongRequest } : {}),
+        ...(input.trackRequest ? { trackRequest: input.trackRequest } : {}),
       }),
       server: { port, marker: `agent:${ensured.sidecarGeneration}` },
     };
@@ -825,6 +840,7 @@ export async function provisionBrowserControlClient(
       ...(input.nativeAuthority ? { nativeAuthority: input.nativeAuthority } : {}),
       ...(input.timeoutMs === undefined ? {} : { timeoutMs: input.timeoutMs }),
       ...(input.beforeLongRequest ? { beforeLongRequest: input.beforeLongRequest } : {}),
+      ...(input.trackRequest ? { trackRequest: input.trackRequest } : {}),
     });
     if (input.allowedOrigins && input.allowedOrigins.length > 0) {
       await client.addAllowedOrigins(input.allowedOrigins);
@@ -843,6 +859,7 @@ export class BrowserControlClient {
   private readonly timeoutMs: number;
   private readonly nativeAuthority: { scopeId: string; scopeGeneration: string } | undefined;
   private readonly beforeLongRequest: ((timeoutMs: number) => void) | undefined;
+  private readonly trackRequest: ControllerRequestTracker | undefined;
 
   constructor(
     session: BrowserControlPlacementSession,
@@ -855,6 +872,9 @@ export class BrowserControlClient {
        * (a browser state transfer), so the caller can keep its own deadline
        * above it. */
       beforeLongRequest?: (timeoutMs: number) => void;
+      /** Wraps each controller request, so the caller can refuse new ones and
+       * know while one is still in flight. */
+      trackRequest?: ControllerRequestTracker;
     },
   ) {
     requirePlacementRequestSurface(session);
@@ -864,6 +884,7 @@ export class BrowserControlClient {
     this.timeoutMs = boundedTimeout(options.timeoutMs ?? INTERACTION_REQUEST_TIMEOUT_MS);
     this.nativeAuthority = options.nativeAuthority;
     this.beforeLongRequest = options.beforeLongRequest;
+    this.trackRequest = options.trackRequest;
   }
 
   /** True when the controller ships inside the placement's Opengeni agent
@@ -1547,14 +1568,19 @@ export class BrowserControlClient {
   }
 
   private async requestJson(
-    input: {
-      method: "GET" | "POST" | "PUT" | "DELETE";
-      path: string;
-      token: string;
-      body?: unknown;
-      timeoutMs?: number;
-    },
+    input: JsonControllerRequest,
     retryNativeEndpoint = true,
+  ): Promise<unknown> {
+    // One request (with its internal endpoint retry) is one tracked request.
+    if (retryNativeEndpoint && this.trackRequest) {
+      return await this.trackRequest(async () => await this.requestJsonOnce(input, true));
+    }
+    return await this.requestJsonOnce(input, retryNativeEndpoint);
+  }
+
+  private async requestJsonOnce(
+    input: JsonControllerRequest,
+    retryNativeEndpoint: boolean,
   ): Promise<unknown> {
     if (input.timeoutMs !== undefined && input.timeoutMs > this.timeoutMs) {
       try {
@@ -1776,6 +1802,16 @@ export class BrowserControlClient {
   private async requestBytes(
     input: FrameRequest,
     retryNativeEndpoint = true,
+  ): Promise<ComputerControlFrame | BrowserControlFrame> {
+    if (retryNativeEndpoint && this.trackRequest) {
+      return await this.trackRequest(async () => await this.requestBytesOnce(input, true));
+    }
+    return await this.requestBytesOnce(input, retryNativeEndpoint);
+  }
+
+  private async requestBytesOnce(
+    input: FrameRequest,
+    retryNativeEndpoint: boolean,
   ): Promise<ComputerControlFrame | BrowserControlFrame> {
     const requireHostFetch = this.session.requireHostFetchController === true;
     if (this.session.resolveExposedPort && !this.session.ensureBrowserControl) {

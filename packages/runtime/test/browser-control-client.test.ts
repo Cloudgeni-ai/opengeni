@@ -3931,4 +3931,46 @@ describe("a long controller request inside an API-direct request", () => {
       server.stop(true);
     }
   });
+
+  test("each controller request runs under its owner, which can refuse it", async () => {
+    let served = 0;
+    const server = Bun.serve({
+      port: 0,
+      fetch: async (request) => {
+        served += 1;
+        const body = (await request.json()) as { origins: string[] };
+        return success({ origins: body.origins });
+      },
+    });
+    try {
+      let tracked = 0;
+      let refuse = false;
+      const client = new BrowserControlClient(
+        {
+          resolveExposedPort: async () => ({ host: "127.0.0.1", port: server.port!, tls: false }),
+        },
+        {
+          adminToken,
+          trackRequest: async (request) => {
+            if (refuse) throw new Error("direct operation stopped");
+            tracked += 1;
+            return await request();
+          },
+        },
+      );
+      expect(await client.addAllowedOrigins(["https://example.test"])).toEqual([
+        "https://example.test",
+      ]);
+      expect(tracked).toBe(1);
+      expect(served).toBe(1);
+      refuse = true;
+      await expect(client.addAllowedOrigins(["https://example.test"])).rejects.toThrow(
+        "direct operation stopped",
+      );
+      // A refused request never reaches the controller.
+      expect(served).toBe(1);
+    } finally {
+      server.stop(true);
+    }
+  });
 });

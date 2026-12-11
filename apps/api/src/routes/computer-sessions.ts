@@ -193,7 +193,19 @@ type ComputerPlacement = {
   /** Where an attached device's Chrome profile is stored: its machine's
    *  enrollment workspace, which can be another workspace. */
   attachedDeviceWorkspaceId?: string;
+  /** Run each controller request under the API-direct request that reached
+   *  this placement (`ChannelAHandle.trackControllerRequest`). */
+  trackControllerRequest?: <T>(request: () => Promise<T>) => Promise<T>;
 };
+
+/** Bind controller requests to the API-direct request that reached this
+ *  placement: refused once it stops, and its holder stays while one is in
+ *  flight. */
+function controllerRequestTracking(placement: ComputerPlacement): {
+  trackRequest?: <T>(request: () => Promise<T>) => Promise<T>;
+} {
+  return placement.trackControllerRequest ? { trackRequest: placement.trackControllerRequest } : {};
+}
 
 type ActiveComputerControllerCallback<T> = (input: {
   client: BrowserControlClient;
@@ -1490,6 +1502,7 @@ export function registerComputerSessionRoutes(
               placementInstanceId: handle.lease.instanceId,
               session: handle.homeSession,
               lease: handle.lease,
+              trackControllerRequest: handle.trackControllerRequest,
             });
           }
 
@@ -1553,6 +1566,7 @@ export function registerComputerSessionRoutes(
               placementInstanceId,
               session: resolved.session as unknown as BrowserControlPlacementSession,
               lease: null,
+              trackControllerRequest: handle.trackControllerRequest,
               screenControlAllowed,
             });
           }
@@ -1574,6 +1588,7 @@ export function registerComputerSessionRoutes(
               placementInstanceId: handle.lease.instanceId,
               session: handle.homeSession,
               lease: handle.lease,
+              trackControllerRequest: handle.trackControllerRequest,
             });
           }
           if (resolved.kind === "selfhosted") {
@@ -1585,6 +1600,7 @@ export function registerComputerSessionRoutes(
               placementInstanceId: resolved.providerInstanceId ?? resolved.sandboxId,
               session: resolved.session as unknown as BrowserControlPlacementSession,
               lease: null,
+              trackControllerRequest: handle.trackControllerRequest,
               screenControlAllowed,
             });
           }
@@ -1713,7 +1729,10 @@ export function registerComputerSessionRoutes(
           ? cachedUrl
           : null,
       createCachedClient: (url) =>
-        new BrowserControlClient(controllerOnlySession(url), { adminToken }),
+        new BrowserControlClient(controllerOnlySession(url), {
+          adminToken,
+          ...controllerRequestTracking(placement),
+        }),
       prepareCachedClient: async (client) => {
         if (origin) await client.addAllowedOrigins([origin]);
       },
@@ -1733,6 +1752,7 @@ export function registerComputerSessionRoutes(
           adminToken,
           nativeAuthority: nativeControllerAuthority(workspaceId, placement),
           ...(origin ? { allowedOrigins: [origin] } : {}),
+          ...controllerRequestTracking(placement),
         });
         return client;
       },
@@ -2068,6 +2088,7 @@ export function registerComputerSessionRoutes(
         adminToken,
         nativeAuthority: nativeControllerAuthority(record.session.workspaceId, placement),
         ...(origin ? { allowedOrigins: [origin] } : {}),
+        ...controllerRequestTracking(placement),
       })
     ).client;
   }
@@ -2086,6 +2107,7 @@ export function registerComputerSessionRoutes(
         placementInstanceId: placement.placementInstanceId,
       }),
       nativeAuthority: nativeControllerAuthority(record.session.workspaceId, placement),
+      ...controllerRequestTracking(placement),
     });
   }
 

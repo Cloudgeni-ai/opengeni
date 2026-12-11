@@ -1248,4 +1248,34 @@ describe("an abandoned direct request's Connected Machine command", () => {
     );
     await invocation;
   });
+
+  test("a direct terminal exec sends its OpCancel as soon as the request is abandoned", async () => {
+    const rig = makeRig({
+      defaultScript: () => ({ frames: [], live: true, holdUntilCancel: true }),
+      sessionDeps: { execTimeoutMs: 0 },
+    });
+    const abandon = new AbortController();
+    const service = new SandboxChannelAService({
+      session: rig.session,
+      workspaceRoot: "/workspace",
+      abandonSignal: abandon.signal,
+    });
+    // The command's own timeout is far away; only the abandonment stops it.
+    const exec = service
+      .terminalExec({
+        command: "long running command",
+        cwd: "",
+        timeoutMs: 60_000,
+        emitStream: false,
+      })
+      .catch((error: unknown) => error);
+    await waitFor(() => rig.runner.starts.length === 1, "the command to start");
+    const abandoned = new Error("direct operation abandoned");
+    abandon.abort(abandoned);
+    await waitFor(
+      () => rig.requests.some((request) => request.op?.$case === "opCancel"),
+      "OpCancel for the abandoned command",
+    );
+    expect(await exec).toBe(abandoned);
+  });
 });

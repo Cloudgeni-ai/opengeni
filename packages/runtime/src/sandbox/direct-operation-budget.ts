@@ -74,7 +74,8 @@ export type DirectOperationProviderOutcome =
 /** Settles one admitted provider call with its outcome. `start` marks the
  * moment an early-admitted call actually starts, so its failure is counted
  * against the failures that happened before it started, not before its
- * admission. */
+ * admission. It throws the abandonment if the operation was abandoned in
+ * between: the call must not reach the provider then. */
 export type DirectOperationProviderCallSettle = ((
   outcome: DirectOperationProviderOutcome,
 ) => void) & { start?: () => void };
@@ -254,14 +255,7 @@ export class DirectSandboxOperationBudget {
     op: string,
     options?: { backoff?: boolean },
   ): Promise<DirectOperationProviderCallSettle> => {
-    const refused = this.abandoned;
-    if (refused) {
-      await new Promise<void>((resolve) => {
-        const timer = setTimeout(resolve, this.refusalDelayMs);
-        (timer as { unref?: () => void }).unref?.();
-      });
-      throw refused;
-    }
+    await this.refuseIfAbandoned();
     if (this.consecutiveFailures > 0 && options?.backoff !== false) {
       const backoffMs = Math.min(
         this.backoffMaxMs,
@@ -280,7 +274,9 @@ export class DirectSandboxOperationBudget {
       this.notifyIfIdle();
     };
     settle.start = () => {
-      if (!settled) startedGeneration = this.generation;
+      if (settled) return;
+      this.throwIfAbandoned();
+      startedGeneration = this.generation;
     };
     return settle;
   };
@@ -296,6 +292,33 @@ export class DirectSandboxOperationBudget {
       this.notifyIfIdle();
     }
   };
+
+  /** Track one request to a Browser or Computer controller (which does not go
+   * through the routed provider session): refused once the operation is
+   * abandoned, and counted as in flight until it returns, so the caller keeps
+   * its hold on the sandbox while the controller may still be acting. */
+  trackControllerRequest = async <T>(request: () => Promise<T>): Promise<T> => {
+    await this.refuseIfAbandoned();
+    this.inFlightCalls += 1;
+    try {
+      return await request();
+    } finally {
+      this.inFlightCalls -= 1;
+      this.notifyIfIdle();
+    }
+  };
+
+  /** A refusal arrives only after a short delay, so a caller loop that
+   * ignores errors and does not wait cannot spin. */
+  private async refuseIfAbandoned(): Promise<void> {
+    const refused = this.abandoned;
+    if (!refused) return;
+    await new Promise<void>((resolve) => {
+      const timer = setTimeout(resolve, this.refusalDelayMs);
+      (timer as { unref?: () => void }).unref?.();
+    });
+    throw refused;
+  }
 
   /**
    * Run the operation until it settles or the budget abandons it. After

@@ -2416,6 +2416,20 @@ describe("API-direct operations always end and release their holder", () => {
     expect((read as ApiHttpError).outcomeUnknown).toBeFalsy();
     expect((read as ApiHttpError).message).toContain("Try again shortly");
     expect(await directHolders(workspaceId, sandboxGroupId)).toEqual([]);
+
+    // An attach goes through the read seam but mints a viewer grant: it may
+    // have acted, so it is not marked safe to repeat.
+    for (const operation of ["browser.attach", "computer.attach"] as const) {
+      const attach = await withChannelARead(
+        { db, settings: deadlineSettings, bus: new MemoryEventBus() },
+        { accountId, workspaceId, session: session!, subjectId: "viewer", operation },
+        async () => await new Promise<never>(() => {}),
+      ).then(
+        () => null,
+        (error: unknown) => error,
+      );
+      expect(attach).toMatchObject({ status: 503, retryable: false, outcomeUnknown: true });
+    }
   }, 60_000);
 
   test("a terminal command that loses its process stops at the deadline, and the reconciler can take the process", async () => {

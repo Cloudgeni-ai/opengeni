@@ -307,6 +307,38 @@ describe("DirectSandboxOperationBudget", () => {
     budget.dispose();
   });
 
+  test("a controller request in flight keeps the hold; a new one is refused once stopped", async () => {
+    const budget = new DirectSandboxOperationBudget({ deadlineMs: 20, ...fast });
+    let finishAction!: () => void;
+    const action = new Promise<void>((resolve) => {
+      finishAction = resolve;
+    });
+    let controllerRequests = 0;
+    const error = await budget
+      .run(async () => {
+        void budget.trackControllerRequest(async () => {
+          controllerRequests += 1;
+          await action;
+        });
+        await abortable(budget.signal);
+      })
+      .catch((e: unknown) => e);
+    expect(error).toMatchObject({ reason: "deadline" });
+    // A browser action is still running on the controller.
+    const unsettled = budget.unsettledOperation;
+    expect(unsettled).not.toBeNull();
+    // A callback resuming after the stop cannot start another request.
+    await expect(
+      budget.trackControllerRequest(async () => {
+        controllerRequests += 1;
+      }),
+    ).rejects.toBe(budget.abandoned!);
+    expect(controllerRequests).toBe(1);
+    finishAction();
+    await unsettled;
+    budget.dispose();
+  });
+
   test("an operation with nothing in flight leaves nothing unsettled, even if it never unwinds", async () => {
     const budget = new DirectSandboxOperationBudget({ deadlineMs: 20, ...fast });
     const error = await budget

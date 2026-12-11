@@ -429,7 +429,9 @@ export type RoutingSandboxOperationObserver = (
 /** Settles one admitted provider call. `not_dispatched` means the call never
  * reached the provider (it was admitted early, before durable mutation
  * admission, and stopped before dispatch). `start`, when present, marks the
- * moment an early-admitted call is actually dispatched. */
+ * moment an early-admitted call is actually dispatched; it throws to refuse a
+ * call whose admission is no longer valid (the request was abandoned while
+ * its durable admission was being written). */
 export type RoutingSandboxProviderCallSettle = ((
   outcome: RoutingSandboxOperationObservation["outcome"] | "not_dispatched",
 ) => void) & { start?: () => void };
