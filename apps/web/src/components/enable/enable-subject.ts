@@ -189,7 +189,8 @@ export function turnOnBlocker({
   if (!added && !canAdd) return `Ask an admin to add ${subjectName}.`;
   if (added && !canEdit) return `Needs edit access to ${subjectName}.`;
   if (repositoriesMissing) return "Choose at least one repository.";
-  if (repositoriesOff) return "Its repositories are all off. Turn one on under Repositories first.";
+  if (repositoriesOff)
+    return "Its repositories are all off. Add another here, or turn one on from the agent's page.";
   if (!triggerFound) return `${subjectName} has nothing to turn on.`;
   return null;
 }
