@@ -163,22 +163,53 @@ function keepMissedStylesheets(whenIdle: (task: () => void) => void): MissedStyl
  * For a host's navigations and the browser coming back online: fetch again
  * every stylesheet a warm-up missed that is still missing. Other pages and
  * panels share them, and Vite never asks for them again. Null when none is
- * missing; otherwise true once all are back, false if one failed, or null
- * if they are still loading after a short wait, so a stalled connection never
- * holds a navigation (the fetches carry on).
+ * missing. Otherwise it waits a short while at most, so a stalled connection
+ * never holds a navigation (the fetches carry on), and settles "restored"
+ * once all are back, "failed" if one failed, or "pending" if some are still
+ * loading. With `probe`, a failure also asks the server whether that
+ * stylesheet is gone: "gone" then settles at once.
  */
-export function restoreMissedStylesheets(): Promise<boolean | null> | null {
+export function restoreMissedStylesheets(probe?: {
+  signal: AbortSignal;
+}): Promise<StylesheetRestore> | null {
   if (stillMissing.size === 0) return null;
   // Fetches that already outlasted one wait aren't waited on again; they carry on.
   const missed = Array.from(stillMissing).filter(
     (stylesheet) => !(stylesheet.loading && stylesheet.stalled),
   );
   if (missed.length === 0) return null;
-  // False as soon as one fails, so a stalled one doesn't hide it.
-  const restoring = firstAnswer(missed.map(fetchStylesheetAgain), (loaded) => !loaded, true);
-  return briefly(restoring, () => {
-    for (const stylesheet of missed) if (stylesheet.loading) stylesheet.stalled = true;
+  let failed = false;
+  let goneCheck: Promise<boolean> | null = null;
+  let confirmGone!: (outcome: "gone") => void;
+  const gone = new Promise<"gone">((resolve) => {
+    confirmGone = resolve;
   });
+  const fetched = Promise.all(
+    missed.map((stylesheet) =>
+      fetchStylesheetAgain(stylesheet).then((loaded) => {
+        if (loaded) return;
+        failed = true;
+        // Ask at once; only a confirmed "gone" cuts the wait short.
+        if (probe && !goneCheck) {
+          goneCheck = missedStylesheetGone(probe.signal);
+          void goneCheck.then((isGone) => isGone && confirmGone("gone"));
+        }
+      }),
+    ),
+  );
+  const settled = briefly(fetched, () => {
+    for (const stylesheet of missed) if (stylesheet.loading) stylesheet.stalled = true;
+  }).then(async (): Promise<StylesheetRestore> => {
+    if (!failed) return stillMissing.size === 0 || missed.every(isBack) ? "restored" : "pending";
+    return goneCheck && (await goneCheck) ? "gone" : "failed";
+  });
+  return Promise.race([settled, gone]);
+}
+
+export type StylesheetRestore = "restored" | "failed" | "gone" | "pending";
+
+function isBack(stylesheet: MissedStylesheet): boolean {
+  return !stillMissing.has(stylesheet);
 }
 
 /**
@@ -186,13 +217,13 @@ export function restoreMissedStylesheets(): Promise<boolean | null> | null {
  * tab's build is no longer served, so a reload, not a retry, recovers it. An
  * outage (an error status, no answer, offline) is not that.
  */
-export async function missedStylesheetGone(signal?: AbortSignal): Promise<boolean> {
+async function missedStylesheetGone(signal: AbortSignal): Promise<boolean> {
   const hrefs = Array.from(stillMissing, (stylesheet) => stylesheet.link.href);
   if (hrefs.length === 0) return false;
   // True as soon as one is gone, so an unanswered probe doesn't hide it.
   const gone = firstAnswer(
     hrefs.map((href) =>
-      fetch(href, { method: "HEAD", cache: "no-store", ...(signal ? { signal } : {}) }).then(
+      fetch(href, { method: "HEAD", cache: "no-store", signal }).then(
         (response) => response.status === 404 || response.status === 410,
         () => false,
       ),

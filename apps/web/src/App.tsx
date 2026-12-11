@@ -175,7 +175,6 @@ import {
 import { navigableWorkspaces } from "@opengeni/react/app/lib/managed-self-context";
 import { installDesktopShell } from "@opengeni/react/app/lib/desktop";
 import {
-  missedStylesheetGone,
   restoreMissedStylesheets,
   warmablePageImport,
   warmAppPages,
@@ -498,13 +497,12 @@ const rootRoute = createRootRoute({
     // never reloads (the page whose own warm-up missed it does that). Only a
     // stylesheet the server no longer has, from an older build, makes this
     // navigation the tab's one recovery reload.
-    const restoring = restoreMissedStylesheets();
-    if (!restoring) return;
     const { signal } = abortController;
-    return restoring.then(async (restored) => {
-      if (restored !== false || preload || !(await missedStylesheetGone(signal))) return;
+    const restoring = restoreMissedStylesheets(preload ? undefined : { signal });
+    if (!restoring) return;
+    return restoring.then((outcome) => {
       // A navigation replaced by another must not spend the one reload.
-      if (signal.aborted) return;
+      if (outcome !== "gone" || preload || signal.aborted) return;
       const storage = availableSessionStorage(window);
       if (storage && claimVitePreloadRecovery(storage, currentViteBuildId(document)))
         throw redirect({ href: location.href, reloadDocument: true });

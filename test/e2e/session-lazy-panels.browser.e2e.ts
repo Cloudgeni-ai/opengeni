@@ -516,6 +516,9 @@ describe("production session conditional loading", () => {
     ["plugins", "stalled"],
     // One stalls and the other keeps failing: the stalled one doesn't hide it.
     ["plugins", "mixed"],
+    // One keeps failing while another comes back slowly: Settings waits for
+    // the slow one instead of drawing as soon as the other fails.
+    ["settings", "partial"],
     // Gone from the server (an older build): a page that needs them, never
     // warmed, takes the one recovery reload.
     ["settings", "gone"],
@@ -580,7 +583,13 @@ describe("production session conditional loading", () => {
           else if (outage === "ongoing" || stylesheetFetches[file]! <= failures)
             await route.fulfill({ status: 503, body: "" });
           else if (outage === "stalled") await new Promise(() => undefined);
-          else if (outage === "mixed") {
+          else if (outage === "partial") {
+            if (file !== sharedWithSettings[0]) await route.fulfill({ status: 503, body: "" });
+            else {
+              await new Promise((resolve) => setTimeout(resolve, 1_800));
+              await route.continue();
+            }
+          } else if (outage === "mixed") {
             if (file === agentsStylesheets[0]) await new Promise(() => undefined);
             else await route.fulfill({ status: 503, body: "" });
           } else await route.continue();
@@ -619,6 +628,44 @@ describe("production session conditional loading", () => {
             window.history.pushState(null, "", target);
             window.dispatchEvent(new PopStateEvent("popstate"));
           }, path);
+        if (outage === "partial") {
+          void reload.catch(() => undefined);
+          const slow = sharedWithSettings[0]!;
+          expect(agentsStylesheets.some((file) => file !== slow)).toBe(true);
+          // Note whether the slow one was applied when Settings first drew.
+          await page.evaluate((file) => {
+            const state = window as unknown as { settingsDrewStyled?: boolean };
+            const check = () => {
+              const drawn =
+                window.location.pathname.endsWith("/settings") &&
+                document.querySelector("[data-settings-rail]") !== null;
+              if (!drawn) return void requestAnimationFrame(check);
+              state.settingsDrewStyled = Array.from(
+                document.querySelectorAll<HTMLLinkElement>('link[rel="stylesheet"]'),
+              ).some(
+                (link) => link.href.endsWith(`/${file}`) && (link.sheet?.cssRules.length ?? 0) > 0,
+              );
+            };
+            requestAnimationFrame(check);
+          }, slow);
+          await open(`/workspaces/${workspaceId}/${opened}`);
+          await page.waitForFunction(
+            () =>
+              (window as unknown as { settingsDrewStyled?: boolean }).settingsDrewStyled !==
+              undefined,
+            undefined,
+            { timeout: 20_000 },
+          );
+          expect(
+            await page.evaluate(
+              () => (window as unknown as { settingsDrewStyled?: boolean }).settingsDrewStyled,
+            ),
+          ).toBe(true);
+          // The other one is still failing, but it isn't gone: nothing reloads.
+          await page.waitForTimeout(1_000);
+          expect(documents).toHaveLength(1);
+          return;
+        }
         if (outage === "gone-superseded") {
           await open(`/workspaces/${workspaceId}/plugins`);
           await firstProbes;
