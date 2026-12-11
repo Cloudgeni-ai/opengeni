@@ -14,6 +14,11 @@ if [ -z "$device" ] || [ "$device" = "null" ]; then
   echo "No iPhone simulator is available." >&2
   exit 1
 fi
+# Approve opengeni:// links for the simulator bridge, so `simctl openurl` reaches the
+# app instead of stopping at the "Open in Opengeni?" prompt.
+xcrun simctl shutdown "$device" >/dev/null 2>&1 || true
+defaults write "$HOME/Library/Developer/CoreSimulator/Devices/$device/data/Library/Preferences/com.apple.launchservices.schemeapproval" \
+  "com.apple.CoreSimulator.CoreSimulatorBridge-->opengeni" -string "$bundle"
 xcrun simctl boot "$device"
 xcrun simctl bootstatus "$device" -b
 
@@ -27,7 +32,7 @@ running() {
 
 check() {
   local step="$1"
-  sleep 12
+  sleep "${2:-12}"
   xcrun simctl io "$device" screenshot "$out/$step.png" >/dev/null
   if ! running || [ -n "$(crash_reports)" ]; then
     echo "The app stopped after: $step" >&2
@@ -41,7 +46,7 @@ check() {
 touch "$out/started"
 xcrun simctl install "$device" "$app"
 xcrun simctl launch "$device" "$bundle"
-check launch
+check launch 25
 
 session="00000000-0000-4000-8000-000000000001"
 workspace="00000000-0000-4000-8000-000000000002"
