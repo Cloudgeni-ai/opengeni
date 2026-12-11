@@ -281,7 +281,9 @@ import {
   type SessionUnattendedSetting,
   parseSessionRemovedRepositories,
   type SessionRemovedRepository,
+  type ModelAllowlist,
 } from "@opengeni/contracts";
+import { workspaceModelAllowlists } from "./workspace-model-allowlists";
 import { API_CREDITS_REQUIRED_MESSAGE, WORKSPACE_OWNER_PERMISSIONS } from "@opengeni/contracts";
 import { recordToolApproval } from "@opengeni/observability";
 import { connectorActionFingerprint } from "./connector-action-fingerprint";
@@ -31112,6 +31114,11 @@ export async function readSubscriptionCoreCodexResetAuthority(
 export type WorkspaceModelPolicy = {
   allowedProviders: string[] | null;
   allowedModels: string[] | null;
+  /**
+   * True: a listed model also allows its catalog-declared newer versions on
+   * the same route (`modelAllowlistAllows`). Omitted or false: exact ids only.
+   */
+  includeNewerModels?: boolean;
 };
 
 /**
@@ -31123,6 +31130,13 @@ export type WorkspaceModelPolicy = {
 export type EffectiveWorkspaceModelPolicy = WorkspaceModelPolicy & {
   /** False blocks every model billed in Opengeni credits, current and future. */
   allowCreditModels: boolean;
+  /**
+   * The model lists a model must pass, each with its own newer-version choice:
+   * the organization's, then the workspace's own. Present only when one of
+   * them includes newer models; `allowedModels` is then the narrowed exact
+   * list, for readers that only show it.
+   */
+  modelAllowlists?: ModelAllowlist[];
 };
 
 function restrictsAnything(policy: WorkspaceModelPolicy | null | undefined): boolean {
@@ -31172,9 +31186,11 @@ export async function getWorkspaceModelPolicyLayers(
         workspaceSettings: schema.workspaces.settings,
         workspaceAllowedProviders: schema.workspaceModelPolicies.allowedProviders,
         workspaceAllowedModels: schema.workspaceModelPolicies.allowedModels,
+        workspaceIncludeNewerModels: schema.workspaceModelPolicies.includeNewerModels,
         workspacePolicyId: schema.workspaceModelPolicies.id,
         organizationAllowedProviders: schema.organizationModelDefaults.allowedProviders,
         organizationAllowedModels: schema.organizationModelDefaults.allowedModels,
+        organizationIncludeNewerModels: schema.organizationModelDefaults.includeNewerModels,
       })
       .from(schema.workspaces)
       .leftJoin(
@@ -31191,12 +31207,17 @@ export async function getWorkspaceModelPolicyLayers(
     const organization = {
       allowedProviders: row.organizationAllowedProviders ?? null,
       allowedModels: row.organizationAllowedModels ?? null,
+      // Only a saved list carries the choice (also enforced by the 1985 trigger).
+      includeNewerModels:
+        row.organizationAllowedModels != null && row.organizationIncludeNewerModels === true,
     };
     return {
       workspace: row.workspacePolicyId
         ? {
             allowedProviders: row.workspaceAllowedProviders ?? null,
             allowedModels: row.workspaceAllowedModels ?? null,
+            includeNewerModels:
+              row.workspaceAllowedModels != null && row.workspaceIncludeNewerModels === true,
           }
         : null,
       organization: restrictsAnything(organization) ? organization : null,
@@ -31223,10 +31244,12 @@ function effectiveWorkspaceModelPolicy(
 ): EffectiveWorkspaceModelPolicy | null {
   const allowlists = narrowWorkspaceModelPolicy(layers.organization, layers.workspace);
   if (!restrictsAnything(allowlists) && layers.allowCreditModels) return null;
+  const modelAllowlists = workspaceModelAllowlists(layers.organization, layers.workspace);
   return {
     allowedProviders: allowlists?.allowedProviders ?? null,
     allowedModels: allowlists?.allowedModels ?? null,
     allowCreditModels: layers.allowCreditModels,
+    ...(modelAllowlists ? { modelAllowlists } : {}),
   };
 }
 
@@ -31258,6 +31281,8 @@ export async function upsertWorkspaceModelPolicy(
     workspaceId: string;
     allowedProviders: string[] | null;
     allowedModels: string[] | null;
+    /** Undefined keeps the saved choice (false for a new row). */
+    includeNewerModels?: boolean | undefined;
   },
 ): Promise<WorkspaceModelPolicy> {
   return await withRlsContext(
@@ -31271,20 +31296,33 @@ export async function upsertWorkspaceModelPolicy(
           workspaceId: input.workspaceId,
           allowedProviders: input.allowedProviders,
           allowedModels: input.allowedModels,
+          includeNewerModels: input.includeNewerModels ?? null,
         })
         .onConflictDoUpdate({
           target: [schema.workspaceModelPolicies.workspaceId],
           set: {
             allowedProviders: input.allowedProviders,
             allowedModels: input.allowedModels,
+            // Omitted keeps the saved choice, but only one saved with a list:
+            // a list recreated over a cleared one starts exact.
+            includeNewerModels:
+              input.allowedModels === null
+                ? false
+                : input.includeNewerModels === undefined
+                  ? sql`case when ${schema.workspaceModelPolicies.allowedModels} is null then false else ${schema.workspaceModelPolicies.includeNewerModels} end`
+                  : input.includeNewerModels,
             updatedAt: new Date(),
           },
         })
         .returning({
           allowedProviders: schema.workspaceModelPolicies.allowedProviders,
           allowedModels: schema.workspaceModelPolicies.allowedModels,
+          includeNewerModels: schema.workspaceModelPolicies.includeNewerModels,
         });
-      return row!;
+      return {
+        ...row!,
+        includeNewerModels: row!.allowedModels != null && row!.includeNewerModels === true,
+      };
     },
   );
 }
@@ -107170,6 +107208,14 @@ export {
   type SubscriptionCoreFailoverPlacement,
 } from "./subscription-core/failover";
 export { type SubscriptionCoreFailoverModel } from "./subscription-core/failover-world";
+export {
+  configurePolicyPredecessorResolver,
+  resolvePolicyPredecessors,
+  workspaceModelAllowlists,
+  type PolicyPredecessorResolver,
+  type PolicyPredecessorsByModel,
+  type WorkspaceModelAllowlistLayer,
+} from "./workspace-model-allowlists";
 export { readSubscriptionCoreFailoverProvider } from "./subscription-core/failover-readiness";
 export {
   recordSubscriptionCoreServingPolicyForTurnAttempt,

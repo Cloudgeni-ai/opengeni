@@ -7,6 +7,7 @@ import { sql } from "drizzle-orm";
 import {
   acquireSubscriptionTurnLease,
   acquireSubscriptionOperationLease,
+  configurePolicyPredecessorResolver,
   assertSubscriptionTurnLeaseCurrent,
   assertSubscriptionOperationLeaseCurrent,
   claimSubscriptionCapacityWakeDeliveries,
@@ -751,6 +752,136 @@ describe("provider-neutral subscription runtime persistence", () => {
         expect(result.value.models).toHaveLength(2);
         expect(result.value.allowedModelIds).toEqual(["codex/b"]);
         expect(result.value.decision).toMatchObject({ kind: "run", modelId: "codex/b" });
+      }
+    },
+    180_000,
+  );
+
+  test.skipIf(process.env.OPENGENI_REQUIRE_REAL_DB !== "1")(
+    "a list that includes newer versions places them, with the catalog read before the transaction",
+    async () => {
+      const state = await fixture();
+      const [membership] = await shared!.admin<{ id: string }[]>`
+        select id::text as id from organization_memberships
+        where account_id = ${state.accountId}::uuid and subject_id = ${state.subjectId}
+          and status = 'active' and revoked_at is null
+        limit 1`;
+      await shared!.admin`
+        insert into subscription_connection_assignment_policies (
+          account_id, connection_id, workspace_id, inference_pool
+        ) values (
+          ${state.accountId}::uuid, ${state.connectionId}::uuid,
+          ${state.workspaceId}::uuid, 'organization'
+        )`;
+      await shared!.admin`
+        insert into subscription_settings (
+          account_id, rotation, providers, cross_provider_failover, fallback_order,
+          personal_connections_allowed, personal_fallback_allowed
+        ) values (
+          ${state.accountId}::uuid, ${shared!.admin.json({ codex: { mode: "spread" } })}::jsonb,
+          '{}'::jsonb, false, '{}'::jsonb, true, true
+        )`;
+      // The organization lists codex/a and includes newer versions; the
+      // catalog says codex/b is a newer version of codex/a.
+      await shared!.admin`
+        insert into organization_model_defaults (account_id, allowed_models, include_newer_models)
+        values (${state.accountId}::uuid, ARRAY['codex/a']::text[], true)`;
+      let operationStarted = false;
+      const resolvedDuringTransaction: string[] = [];
+      configurePolicyPredecessorResolver((modelId) => {
+        if (operationStarted) resolvedDuringTransaction.push(modelId);
+        return modelId === "codex/b" ? ["codex/a"] : [];
+      });
+      const place = () =>
+        withSubscriptionCorePlacementWorld(
+          client!.db,
+          {
+            accountId: state.accountId,
+            workspaceId: state.workspaceId,
+            sessionId: state.sessionId,
+            turnId: state.turnId,
+            sessionOwnerSubjectId: state.subjectId,
+            sessionOwnerMembershipId: membership!.id,
+            initiatingHumanSubjectId: state.subjectId,
+            acceptedAuthorityV2: { version: 2, personal: [] },
+            preferredModelId: "codex/b",
+            reasoningLevel: "medium",
+            models: [
+              { id: "codex/a", provider: "codex", reasoningLevels: ["medium"] },
+              { id: "codex/b", provider: "codex", reasoningLevels: ["medium"] },
+              { id: "codex/c", provider: "codex", reasoningLevels: ["medium"] },
+            ],
+            reselectionPoints: [],
+            now: new Date(),
+          },
+          async (_tx, input) => {
+            operationStarted = true;
+            return input.workspace.allowedModelIds;
+          },
+        );
+      try {
+        const included = await place();
+        expect(included).toEqual({ status: "completed", value: ["codex/a", "codex/b"] });
+        expect(resolvedDuringTransaction).toEqual([]);
+        // The same list without the switch stays exact.
+        await shared!.admin`
+          update organization_model_defaults set include_newer_models = false
+          where account_id = ${state.accountId}::uuid`;
+        operationStarted = false;
+        expect(await place()).toEqual({ status: "completed", value: ["codex/a"] });
+
+        // Placement nested in a caller's transaction on a pool of one
+        // connection: a catalog read through the pool would wait forever for
+        // the connection the caller holds, so it must go through the caller.
+        await shared!.admin`
+          update organization_model_defaults set include_newer_models = true
+          where account_id = ${state.accountId}::uuid`;
+        const single = createDb(shared!.appUrl, { max: 1 });
+        const readThrough: string[] = [];
+        configurePolicyPredecessorResolver(async (modelId, readDb) => {
+          // A real read on whatever handle the caller passed (the pool otherwise).
+          await rawRows(readDb ?? single.db, sql`select 1 as one`);
+          readThrough.push(readDb ? "transaction" : "pool");
+          return modelId === "codex/b" ? ["codex/a"] : [];
+        });
+        try {
+          const nested = await Promise.race([
+            single.db.transaction(async (tx) => {
+              await rawRows(tx, sql`select 1 as one`);
+              return await withSubscriptionCorePlacementWorld(
+                tx as never,
+                {
+                  accountId: state.accountId,
+                  workspaceId: state.workspaceId,
+                  sessionId: state.sessionId,
+                  turnId: state.turnId,
+                  sessionOwnerSubjectId: state.subjectId,
+                  sessionOwnerMembershipId: membership!.id,
+                  initiatingHumanSubjectId: state.subjectId,
+                  acceptedAuthorityV2: { version: 2, personal: [] },
+                  preferredModelId: "codex/b",
+                  reasoningLevel: "medium",
+                  models: [
+                    { id: "codex/a", provider: "codex", reasoningLevels: ["medium"] },
+                    { id: "codex/b", provider: "codex", reasoningLevels: ["medium"] },
+                  ],
+                  reselectionPoints: [],
+                  now: new Date(),
+                },
+                async (_tx, input) => input.workspace.allowedModelIds,
+              );
+            }),
+            new Promise<never>((_, reject) =>
+              setTimeout(() => reject(new Error("placement waited on a held connection")), 20_000),
+            ),
+          ]);
+          expect(nested).toEqual({ status: "completed", value: ["codex/a", "codex/b"] });
+          expect(readThrough).toEqual(["transaction", "transaction"]);
+        } finally {
+          await single.close().catch(() => undefined);
+        }
+      } finally {
+        configurePolicyPredecessorResolver(undefined);
       }
     },
     180_000,
