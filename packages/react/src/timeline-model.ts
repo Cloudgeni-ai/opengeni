@@ -37,6 +37,7 @@ export {
   readableWorkStatus,
   rollingActivityItem,
 } from "./timeline/work-presentation";
+export { latestReplyId, liveNoteIds } from "./timeline/latest-reply";
 export type { ActivityGroup, ReadableWorkOptions, TurnGroup } from "./timeline/work-presentation";
 export { timelineGroupContainsPresentedImage } from "./timeline/presented-image";
 export { mcpToolLeaf, toolDisplayName } from "./timeline/tool-display-name";

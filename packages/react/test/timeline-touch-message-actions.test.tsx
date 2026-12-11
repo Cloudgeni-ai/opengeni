@@ -207,12 +207,42 @@ test("on touch a progress note mid-turn doesn't take the latest reply's row", as
       "turn-p2",
     ),
   ];
-  const view = await renderComponent(<MessageTimeline events={events} />);
+  const view = await renderComponent(
+    <MessageTimeline events={events} turnSummary={{ rolling: true }} />,
+  );
   try {
     await flush(50);
     // The reply stays the latest one: a note arriving mid-turn must not fold
     // its row and move what the reader is looking at.
     expect(foldedOnTouch(footerOf(view.container, "Earlier answer"))).toBe(false);
+  } finally {
+    await view.unmount();
+  }
+});
+
+test("on touch a finished turn that ends on a progress note keeps that note's row", async () => {
+  pointer("coarse");
+  sequence = 300;
+  const events = [
+    ...exchange("turn-w1", "First question", "Earlier answer"),
+    event("user.message", { text: "Wait for the deploy" }, null),
+    event("turn.started", {}, "turn-w2"),
+    event(
+      "agent.message.completed",
+      { text: "Waiting for the deploy to finish", messageId: "turn-w2-note", phase: "commentary" },
+      "turn-w2",
+    ),
+    event("turn.completed", {}, "turn-w2"),
+    event("session.status.changed", { status: "idle" }, null),
+  ];
+  const view = await renderComponent(
+    <MessageTimeline events={events} turnSummary={{ rolling: true }} />,
+  );
+  try {
+    await flush(50);
+    // A turn that yields to a wait has no final answer: its note is its reply.
+    expect(foldedOnTouch(footerOf(view.container, "Waiting for the deploy to finish"))).toBe(false);
+    expect(foldedOnTouch(footerOf(view.container, "Earlier answer"))).toBe(true);
   } finally {
     await view.unmount();
   }

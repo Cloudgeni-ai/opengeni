@@ -1097,6 +1097,40 @@ test("on a phone only the latest reply shows copy and time; a tap shows another'
   }
 });
 
+test("on a phone a progress note mid-turn doesn't take the latest reply's copy and time", async () => {
+  sequence = 0;
+  const events = [
+    event("user.message", { text: "First question" }, null),
+    event("turn.started", {}, "turn-1"),
+    event(
+      "agent.message.completed",
+      { text: "Earlier answer", messageId: "turn-1-answer" },
+      "turn-1",
+    ),
+    event("turn.completed", { output: "Earlier answer" }, "turn-1"),
+    event("user.message", { text: "Next question" }, null),
+    event("turn.started", {}, "turn-2"),
+    event(
+      "agent.message.completed",
+      { text: "Checking the logs", messageId: "turn-2-note", phase: "commentary" },
+      "turn-2",
+    ),
+  ];
+  const view = await renderComponent(<MessageTimeline events={events} onCopy={() => {}} />);
+  try {
+    await flush(20);
+    const rows = [...view.container.querySelectorAll('[aria-label="Copy message"]')];
+    // The earlier answer keeps its row while the turn's notes come in.
+    expect(rows).toHaveLength(1);
+    const answer = [...view.container.querySelectorAll("button")].find(
+      (button) => button.textContent === "Earlier answer",
+    )!;
+    expect(answer.parentElement?.parentElement?.contains(rows[0]!) ?? false).toBe(true);
+  } finally {
+    await view.unmount();
+  }
+});
+
 test("with VoiceOver on every message shows copy and time, and taps don't hide them", async () => {
   sequence = 0;
   screenReaderOn = true;

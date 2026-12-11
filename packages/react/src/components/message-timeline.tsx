@@ -32,6 +32,7 @@ import {
 } from "./timeline-search";
 import { GenieLoadingOptionsContext, type GenieLoadingOptions } from "../timeline/genie-loading";
 import { useTimelinePauses } from "../timeline/use-timeline-pauses";
+import { latestReplyId } from "../timeline/latest-reply";
 import { ChildSessionLink } from "./child-session-link";
 import { useStartupDetails } from "../timeline/startup-preference";
 import { compactionPresentation } from "../timeline/compaction-copy";
@@ -776,17 +777,6 @@ export function MessageTimeline({
       (item) => item.kind !== "auth-needed" || shouldRenderAuthNeeded(item),
     );
   }, [items, events, shouldRenderAuthNeeded, agentSignals, showPurchasePrompts, t]);
-  const latestAgentMessageId = useMemo(() => {
-    for (let index = resolvedItems.length - 1; index >= 0; index -= 1) {
-      const item = resolvedItems[index];
-      // Progress notes aren't the reply: each new one would fold the last
-      // one's row and move what the reader is looking at mid-turn.
-      if (item?.kind === "agent-message" && item.phase !== "commentary") {
-        return item.id;
-      }
-    }
-    return null;
-  }, [resolvedItems]);
   const searchItem = searchTarget
     ? resolvedItems.find((item) => isTimelineSearchTarget(item, searchTarget))
     : undefined;
@@ -1278,6 +1268,10 @@ export function MessageTimeline({
   useLayoutEffect(() => {
     liveNoteIdsByWorkRef.current = liveNoteIdsByWork;
   }, [liveNoteIdsByWork]);
+  const latestAgentMessageId = useMemo(
+    () => latestReplyId(resolvedItems, new Set([...liveNoteIdsByWork.values()].flat())),
+    [resolvedItems, liveNoteIdsByWork],
+  );
   const turnsWithOutput = useMemo(() => timelineTurnsWithOutput(resolvedItems), [resolvedItems]);
   const skillTitles = useMemo(() => knownSkillTitles(resolvedItems), [resolvedItems]);
   // By value, so a new timeline with the same unloaded turns re-renders no rows.
