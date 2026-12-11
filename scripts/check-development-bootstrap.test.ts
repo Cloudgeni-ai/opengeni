@@ -122,6 +122,28 @@ describe("development bootstrap import graph", () => {
     ).toEqual(["picomatch", "semver", "yaml", "zod"]);
   });
 
+  test("follows relative imports in inline bun -e code from the repository root", () => {
+    const root = fixture({
+      "scripts/dev-stack.sh": [
+        "#!/usr/bin/env bash",
+        `bun -e 'import "./scripts/inline-ok.ts"'`,
+        `bun -e 'import { bad } from "./scripts/inline-bad"; console.log(bad)'`,
+        "bun install --frozen-lockfile",
+      ].join("\n"),
+      "scripts/inline-ok.ts": 'import { join } from "node:path";\nexport const ok = join("a");\n',
+      "scripts/inline-bad.ts": 'import YAML from "yaml";\nexport const bad = YAML;\n',
+    });
+    const graph = developmentBootstrapGraph(root);
+    expect(graph.modules).toContain("scripts/inline-ok.ts");
+    expect(graph.violations).toEqual([
+      {
+        file: "scripts/inline-bad.ts",
+        specifier: "yaml",
+        reason: "package import needs installed node_modules",
+      },
+    ]);
+  });
+
   test("fails closed when the launcher no longer installs dependencies itself", () => {
     const root = fixture({ "scripts/dev-stack.sh": "#!/usr/bin/env bash\nbun install\n" });
     expect(developmentBootstrapGraph(root).violations).toEqual([

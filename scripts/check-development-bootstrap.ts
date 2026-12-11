@@ -57,8 +57,8 @@ function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-function resolveRelativeModule(fromFile: string, specifier: string): string | null {
-  const base = resolve(dirname(fromFile), specifier);
+function resolveRelativeModule(fromDirectory: string, specifier: string): string | null {
+  const base = resolve(fromDirectory, specifier);
   const candidates = [base, `${base}.ts`, `${base}.tsx`, `${base}.js`, join(base, "index.ts")];
   return (
     candidates.find((candidate) => statSync(candidate, { throwIfNoEntry: false })?.isFile()) ?? null
@@ -140,17 +140,20 @@ export function developmentBootstrapGraph(repositoryRoot: string): BootstrapGrap
   const moduleQueue = entries.modules.map((path) => join(root, path));
   const shellQueue = entries.shells.map((path) => join(root, path));
 
-  const checkSpecifier = (file: string, specifier: string, enqueue: boolean) => {
+  // Modules resolve relative imports from their own directory. Inline `bun -e`
+  // code resolves them from the working directory, and every bootstrap shell
+  // runs from the repository root.
+  const checkSpecifier = (file: string, specifier: string, fromDirectory: string) => {
     if (isBuiltin(specifier)) return;
     if (specifier.startsWith("./") || specifier.startsWith("../")) {
-      const target = resolveRelativeModule(file, specifier);
+      const target = resolveRelativeModule(fromDirectory, specifier);
       if (!target)
         violations.push({
           file: display(file),
           specifier,
           reason: "relative import does not resolve",
         });
-      else if (enqueue) moduleQueue.push(target);
+      else moduleQueue.push(target);
       return;
     }
     violations.push({
@@ -180,7 +183,7 @@ export function developmentBootstrapGraph(repositoryRoot: string): BootstrapGrap
           });
         } else text = text.slice(0, install.index);
       }
-      for (const specifier of shellInlineSpecifiers(text)) checkSpecifier(shell, specifier, false);
+      for (const specifier of shellInlineSpecifiers(text)) checkSpecifier(shell, specifier, root);
       const references = shellReferences(text);
       moduleQueue.push(...references.modules.map((path) => join(root, path)));
       shellQueue.push(...references.shells.map((path) => join(root, path)));
@@ -205,7 +208,7 @@ export function developmentBootstrapGraph(repositoryRoot: string): BootstrapGrap
       });
       continue;
     }
-    for (const { path } of imports) checkSpecifier(file, path, true);
+    for (const { path } of imports) checkSpecifier(file, path, dirname(file));
   }
   return {
     modules: [...modules].map(display).sort(),
