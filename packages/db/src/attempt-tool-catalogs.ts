@@ -65,6 +65,10 @@ export async function persistAttemptToolCatalog(
         }
 
         const encoded = encodeAttemptToolCatalogContent(catalog);
+        // Catalog entries are nearly the same in every session of a
+        // workspace, so each is stored once per workspace and the session
+        // holds a reference (docs/session-storage-lifecycle.md, "Workspace
+        // content blobs").
         await writeSessionContentBlobs(
           tx,
           {
@@ -73,6 +77,7 @@ export async function persistAttemptToolCatalog(
             sessionId: catalog.sessionId,
           },
           encoded.blobs,
+          { sharedInWorkspace: true },
         );
         const [inserted] = await tx
           .insert(schema.sessionAttemptToolCatalogs)

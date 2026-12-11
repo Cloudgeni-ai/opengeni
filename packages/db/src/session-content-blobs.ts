@@ -412,17 +412,48 @@ export async function lockSessionContentShared(
 }
 
 /**
+ * Hold the workspace's content lock shared until the transaction ends. The
+ * shared-value collector (`collect_workspace_content_garbage_v1`, migration
+ * 1991) deletes a value only while it holds this lock exclusively, so a
+ * writer holding it can rely on a shared value it found or stored staying
+ * until it commits the reference that names it.
+ */
+export async function lockWorkspaceContentShared(
+  tx: Pick<Database, "execute">,
+  workspaceId: string,
+): Promise<void> {
+  await tx.execute(
+    sql`select pg_advisory_xact_lock_shared(hashtextextended(${`workspace-content-blobs:${workspaceId}`}, 0))`,
+  );
+}
+
+export type WriteSessionContentBlobsOptions = {
+  /**
+   * Store each value once per workspace (`workspace_content_blobs`) and give
+   * the session a reference to it (a row with a NULL value). For values most
+   * sessions of a workspace repeat, such as tool catalog entries.
+   */
+  sharedInWorkspace?: boolean;
+};
+
+/**
  * Insert the values this session does not already hold. Idempotent and
  * race-safe; must run in the transaction that writes the row referring to them.
+ * A value the session already holds, inline or by reference, is left as it is.
  */
 export async function writeSessionContentBlobs(
   tx: BlobWriter,
   scope: SessionContentScope,
   blobs: ReadonlyMap<string, unknown>,
+  options: WriteSessionContentBlobsOptions = {},
 ): Promise<number> {
-  const digests = [...blobs.keys()];
+  // In digest order: sessions storing the same shared values concurrently
+  // then wait for each other's uncommitted rows in one global order, never in
+  // a cycle.
+  const digests = [...blobs.keys()].sort();
   if (digests.length === 0) return 0;
   await lockSessionContentShared(tx, scope.sessionId);
+  let workspaceLocked = false;
   let inserted = 0;
   for (let offset = 0; offset < digests.length; offset += BLOB_STATEMENT_BATCH) {
     const batch = digests.slice(offset, offset + BLOB_STATEMENT_BATCH);
@@ -439,6 +470,39 @@ export async function writeSessionContentBlobs(
     const known = new Set(present.map((row) => row.digest));
     const missing = batch.filter((digest) => !known.has(digest));
     if (missing.length === 0) continue;
+    if (options.sharedInWorkspace) {
+      if (!workspaceLocked) {
+        await lockWorkspaceContentShared(tx, scope.workspaceId);
+        workspaceLocked = true;
+      }
+      // A value another session already stored is kept as it is: values are
+      // content-addressed, so it is the same value.
+      await tx
+        .insert(schema.workspaceContentBlobs)
+        .values(
+          missing.map((digest) => ({
+            accountId: scope.accountId,
+            workspaceId: scope.workspaceId,
+            digest,
+            value: blobs.get(digest),
+          })),
+        )
+        .onConflictDoNothing();
+      await tx
+        .insert(schema.sessionContentBlobs)
+        .values(
+          missing.map((digest) => ({
+            accountId: scope.accountId,
+            workspaceId: scope.workspaceId,
+            sessionId: scope.sessionId,
+            digest,
+            value: null,
+          })),
+        )
+        .onConflictDoNothing();
+      inserted += missing.length;
+      continue;
+    }
     await tx
       .insert(schema.sessionContentBlobs)
       .values(

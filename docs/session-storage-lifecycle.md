@@ -132,6 +132,19 @@ is NULL is a reference to it.
   indexes references by `(workspace_id, digest)`. The session storage pass
   runs the collector after collecting session blobs.
 
+Tool catalog entries are written this way (`persistAttemptToolCatalog`,
+`writeSessionContentBlobs` with `sharedInWorkspace`). For each entry the
+session does not already hold, inline or by reference, the writer takes the
+workspace's content lock shared, stores the value in `workspace_content_blobs`
+unless the workspace already has it, and inserts a reference. Values are
+inserted in digest order, so sessions storing the same new values at the same
+time never wait for each other in a cycle. A second session with the same
+catalog stores no values, only references. Model-context snapshot content
+stays inline: its body chunks are mostly the session's own conversation, its
+instruction, layer, tool and skill fields are one row each per distinct
+value, and the session collector already deletes what a newer snapshot
+replaced.
+
 Rolling out is expand/contract, because binaries that predate 1991 would read
 a reference as a NULL value:
 
@@ -139,10 +152,10 @@ a reference as a NULL value:
    creates the collector without runtime `EXECUTE` (the previous release
    rejects a grant on a definer it does not know), so the pass reports it
    unavailable; there is nothing to collect yet.
-2. Once that release is the previous production release, the next one grants
-   the collector and stores new tool catalog entries as references. Existing
-   inline rows stay valid and leave with their sessions' archives, so no
-   backfill rewrites them.
+2. Once that release is the previous production release, the next one (1996)
+   grants the collector and stores new tool catalog entries as references.
+   Existing inline rows stay valid and leave with their sessions' archives,
+   so no backfill rewrites them.
 
 ### Legacy compaction
 

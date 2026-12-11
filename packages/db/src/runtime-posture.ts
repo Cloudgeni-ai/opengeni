@@ -213,9 +213,8 @@ export const RUNTIME_DEFINER_ROUTINES = [
  * so their two queues (call deltas and chat attribute changes) grow too.
  * 1982 withholds the organization-wide large compute box count; until it is
  * granted, large-size admission counts workspace by workspace.
- * 1991 withholds the workspace content collector and its inventory; until
- * they are granted, the session storage pass collects no shared values (this
- * release writes none).
+ * 1991 withheld the workspace content collector and its inventory and 1996
+ * granted them.
  */
 export const DEFERRED_RUNTIME_PRIVATE_ROUTINES = [
   "session_machine_owner_subject_v1(uuid, uuid, uuid)",
@@ -232,8 +231,6 @@ export const DEFERRED_RUNTIME_PRIVATE_ROUTINES = [
   "list_organization_workspace_page_v1(uuid, timestamp with time zone, uuid, uuid[], integer)",
   "maintain_insights_usage_charge_rollups_v1(integer, boolean)",
   "organization_large_compute_boxes_v1(uuid, uuid)",
-  "workspace_content_garbage_candidates_v1(integer)",
-  "collect_workspace_content_garbage_v1(uuid, integer)",
 ] as const satisfies readonly (typeof RUNTIME_DEFINER_ROUTINES)[number][];
 
 /**
