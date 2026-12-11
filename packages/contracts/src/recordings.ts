@@ -389,6 +389,14 @@ export const CreateRecordingRequest = /* @__PURE__ */ defineSchema(() =>
        * kept in the recording's `metadata.calendarEvent`.
        */
       calendarEvent: RecordingCalendarEventRef.optional(),
+      /**
+       * The app the recorded call is in, when your app noticed it, such as
+       * "Slack", "Zoom" or "Microsoft Teams"; leave it out for a browser,
+       * which can join any service. A calendar event whose links all join
+       * other services then never names the meeting. Opengeni keeps it with
+       * the recording, apart from its `metadata`.
+       */
+      callApp: z.string().trim().min(1).max(100).optional(),
     })
     .strict(),
 );

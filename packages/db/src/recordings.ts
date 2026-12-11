@@ -49,7 +49,7 @@ import { namedSubjectPersonalWorkspaceId } from "./slack-routing-personal-worksp
 import { joinedWorkspaceIsNotPersonal } from "./personal-workspace-membership";
 import { normalizeWorkspaceMembershipPermissions } from "./workspace-membership-permissions";
 import * as schema from "./schema";
-import type { RecordingWordTiming } from "./recordings-schema";
+import type { RecordingNameHints, RecordingWordTiming } from "./recordings-schema";
 import { CreditDebitAttribution } from "./credit-debit-attribution";
 import {
   consentedVoiceprints,
@@ -391,6 +391,8 @@ export type CreateRecordingInput = RecordingActor & {
   startedAt?: Date | undefined;
   externalRef?: string | undefined;
   metadata?: Record<string, unknown> | undefined;
+  /** What the recorder said about the meeting, for naming it once it ends. */
+  nameHints?: RecordingNameHints | undefined;
   tracks: ReadonlyArray<{
     trackNumber: number;
     source: TrackRow["source"];
@@ -429,6 +431,9 @@ export async function createRecording(
         startedAt,
         externalRef: input.externalRef ?? null,
         metadata: input.metadata ?? {},
+        // Empty when the recorder said nothing; null only for recordings
+        // created before hints were kept, or not through the API's create.
+        nameHints: input.nameHints ?? null,
         transcription: input.transcription ?? {},
       })
       .onConflictDoNothing({ target: schema.recordings.id })
@@ -1128,6 +1133,28 @@ export type UpdateRecordingInput = RecordingActor & {
    */
   sharedWorkspaceId?: string | null | undefined;
 };
+
+/**
+ * What a recording's recorder said about it on create; null when it said
+ * nothing, or for a recording this person can't see.
+ */
+export async function recordingNameHints(
+  db: Database,
+  input: RecordingActor & { recordingId: string },
+): Promise<RecordingNameHints | null> {
+  return await withWorkspaceSubjectRls(db, input.workspaceId, input.subjectId, async (tx) => {
+    const [row] = await tx
+      .select({ nameHints: schema.recordings.nameHints })
+      .from(schema.recordings)
+      .where(
+        and(
+          eq(schema.recordings.workspaceId, input.workspaceId),
+          eq(schema.recordings.id, input.recordingId),
+        ),
+      );
+    return row?.nameHints ?? null;
+  });
+}
 
 /**
  * Anyone who can see a recording may rename it; only its owner may share or
@@ -2252,6 +2279,13 @@ export type FinalizeRecordingInput = RecordingActor & {
    * instead of waiting for a finalize that is refused every time.
    */
   transcriptRefusedCode?: string | undefined;
+  /**
+   * The name of the owner's calendar event the meeting was of, read before
+   * finalizing: saved with the end of capture, so its transcript and notes
+   * never start under an earlier name. Kept only while nothing that
+   * outranks a calendar named it.
+   */
+  calendarTitle?: string | undefined;
 };
 
 /**
@@ -2375,12 +2409,19 @@ export async function finalizeRecording(
     await saveUnrecordedStretches(tx, input.workspaceId, input.recordingId);
     const endedAt = input.endedAt ?? new Date();
     const refusedCode = input.transcriptRefusedCode?.slice(0, 128) ?? null;
+    const calendarTitle =
+      input.calendarTitle?.replace(/\s+/gu, " ").trim().slice(0, 300).trim() ?? "";
+    const named =
+      calendarTitle.length > 0 &&
+      recording.purpose === "meeting" &&
+      recordingTitleSourceOutranks("calendar", recording.titleSource);
     const [finalized] = await tx
       .update(schema.recordings)
       .set({
         state: refusedCode ? "failed" : "processing",
         captureEndedAt: endedAt < recording.startedAt ? recording.startedAt : endedAt,
         durationMilliseconds: recordingDuration,
+        ...(named ? { title: calendarTitle, titleSource: "calendar" as const } : {}),
         updatedAt: sql`clock_timestamp()`,
       })
       .where(

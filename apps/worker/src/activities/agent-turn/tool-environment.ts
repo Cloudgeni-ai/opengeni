@@ -1613,6 +1613,9 @@ export async function prepareTurnToolRuntime(deps: PrepareTurnToolRuntimeDeps) {
   try {
     eventing.preparedTools = await waitForTurnOperation(
       runtime.prepareTools(githubRestMcp.settings, githubRestMcp.tools, {
+        // A connect still running when the turn is cancelled is counted and
+        // logged as cancelled, never as a failing server.
+        ...(cancellationSignal ? { cancellationSignal } : {}),
         ...(credentialRestriction ? { credentialRestriction } : {}),
         inputWaitReplyGuard: async (request) =>
           (await eventing.inputWaitReplyGuard?.(request)) ?? null,

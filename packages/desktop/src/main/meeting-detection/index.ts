@@ -778,9 +778,15 @@ export function promptRequest(
       ...(replace ? { replace: true } : {}),
     };
   }
-  return prompt.kind === "record"
-    ? { kind: "record", app: prompt.app.name, title: recordingTitle(prompt.app, words) }
-    : { kind: "stop", app: prompt.app.name };
+  if (prompt.kind !== "record") return { kind: "stop", app: prompt.app.name };
+  return {
+    kind: "record",
+    app: prompt.app.name,
+    title: recordingTitle(prompt.app, words),
+    // The app the call is in, so a calendar meeting on another service never
+    // names it. A browser can join any service, so it names none.
+    ...(prompt.app.browser ? {} : { callApp: prompt.app.name }),
+  };
 }
 
 /**
