@@ -596,10 +596,17 @@ $create$::text);
   -- in one pass that checks them against a hashed list: never one pass of
   -- the workspace's chat sets per chat, as a lookup per chat is when its
   -- statistics predate the workspace's rows (right after a backfill starts).
+  -- It is planned for 10 rows: most calls look up a few chats, and a caller
+  -- that passes thousands still hashes the result (as measured up to 20,000).
+  -- Plain joins of chat sets by chat (the move's UPDATE, the reader's small
+  -- trees) need no helper: with statistics that predate the workspace's
+  -- rows they hash its chat sets in one pass, and with current ones they
+  -- use the primary key. Only a lookup forced per chat (a LATERAL with
+  -- OFFSET 0) repeats a pass of the workspace's chat sets for each chat.
   bodies := bodies || ($create$
 CREATE FUNCTION opengeni_insights_internal.insights_usage_chat_sets_of(a uuid, w uuid, ids uuid[])
     RETURNS TABLE(session_id uuid, root_session_id uuid, dim_id bigint)
-    LANGUAGE plpgsql STABLE
+    LANGUAGE plpgsql STABLE ROWS 10
     SET search_path TO 'pg_catalog', 'opengeni_private', 'pg_temp'
     SET plan_cache_mode TO 'force_custom_plan'
     AS $fn$
