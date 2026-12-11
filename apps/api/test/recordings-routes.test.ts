@@ -969,11 +969,17 @@ describe("recording routes", () => {
     const relabeled = await capturedRecording(scope, undefined, {
       startedAt: "2026-12-11T07:30:00Z",
       ...huddle,
+      // Opengeni's keys come only from their own fields.
+      metadata: { project: "acme", calendarEvent: { provider: "google", id: "standup" } },
+    });
+    expect((await scope.owner.call("GET", `/recordings/${relabeled}`)).body.metadata).toEqual({
+      project: "acme",
+      callApp: "Slack",
     });
     const patched = await scope.owner.call("PATCH", `/recordings/${relabeled}`, {
-      metadata: { project: "acme", callApp: "Zoom" },
+      metadata: { project: "globex", callApp: "Zoom" },
     });
-    expect(patched.body.metadata).toEqual({ project: "acme", callApp: "Slack" });
+    expect(patched.body.metadata).toEqual({ project: "globex", callApp: "Slack" });
     const relabeledEnd = await scope.owner.call("POST", `/recordings/${relabeled}/finalize`, {
       endedAt: "2026-12-11T07:40:00Z",
       tracks: [{ trackNumber: 0, chunkCount: 1 }],

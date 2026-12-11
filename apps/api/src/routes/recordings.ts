@@ -94,6 +94,7 @@ import {
   updateRecording,
   updateRecordingSegments,
   updateRecordingSpeakers,
+  withOpengeniMetadata,
   type CreditDebitAttribution,
   releaseRecordingLiveGrant,
   type RecordingLiveModel,
@@ -1125,15 +1126,12 @@ export function registerRecordingRoutes(
         startedAt,
         externalRef: body.externalRef,
         // The calendar event it was started for, and the app its call is
-        // in, stay with it for naming it when it ends.
-        metadata:
-          body.calendarEvent || body.callApp
-            ? {
-                ...body.metadata,
-                ...(body.calendarEvent ? { calendarEvent: body.calendarEvent } : {}),
-                ...(body.callApp ? { callApp: body.callApp } : {}),
-              }
-            : body.metadata,
+        // in, stay with it for naming it when it ends; only from their own
+        // fields, never from the product's metadata.
+        metadata: withOpengeniMetadata(body.metadata ?? {}, {
+          calendarEvent: body.calendarEvent,
+          callApp: body.callApp,
+        }),
         tracks: body.tracks,
         transcription,
         ownerName,
@@ -1475,7 +1473,9 @@ export function registerRecordingRoutes(
       // When the recording's end is known, its calendar is read alongside
       // finalizing, so it adds little or no wait. It never fails the
       // finalize, even when finalizing does first.
-      const knownEnd = current.captureEndedAt ?? body.endedAt ?? null;
+      // An end stored by an earlier finalize without one may be when that
+      // upload finished, so only the recorder's own end counts here.
+      const knownEnd = body.endedAt ?? null;
       const namedEarly = knownEnd
         ? calendarTitleAtEnd(actor, current, new Date(knownEnd)).catch(() => null)
         : null;

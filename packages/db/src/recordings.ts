@@ -1133,11 +1133,12 @@ export type UpdateRecordingInput = RecordingActor & {
 const OPENGENI_METADATA_KEYS = ["calendarEvent", "callApp"] as const;
 
 /**
- * A product's new metadata, with Opengeni's own keys as they were: replacing
- * its metadata never drops or changes the calendar event a meeting was
- * started for or the app its call was in.
+ * A product's metadata with Opengeni's own keys taken from `stored` only: on
+ * create, the request's own `calendarEvent` and `callApp`; on update, the
+ * recording's, so replacing its metadata never drops or changes the calendar
+ * event a meeting was started for or the app its call was in.
  */
-function withOpengeniMetadata(
+export function withOpengeniMetadata(
   next: Record<string, unknown>,
   stored: Record<string, unknown> | null | undefined,
 ): Record<string, unknown> {
