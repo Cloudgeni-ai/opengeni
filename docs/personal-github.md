@@ -767,22 +767,23 @@ instead of the proxy (a failed or timed-out check is repeated after a
 minute; for a shim, only a fail-closed answer is kept, for a minute).
 Without a login, an old `gh` can only send the placeholder, which GitHub
 refuses.
-The check sees the command as it starts. A `gh` the command picks later
-(a PowerShell or login-shell profile that changes `PATH`, a `cd`, a nested
+
+The check sees the command as it starts. A `gh` the command picks later (a
+PowerShell or login-shell profile that changes `PATH`, a `cd`, a nested
 shell or an explicit path) isn't checked; if it is older than 1.12, it uses
 the command's own login, as every `gh` did before this feature. It never
 acts as the person.
 
-The `gh` the command starts with never falls back to the machine's own
-login in such a chat. When the
-person's identity can't be used (reconnect needed, repository detached, no
-public origin), the proxy answers every GitHub request with the same reason
-and link as Git. A chat with repositories from more than one Your GitHub
-account can't pick one for `gh`, so `gh` fails with that reason; if the proxy
-cannot start, `gh` gets a configuration directory that does not exist and a
-placeholder token, and fails. So does `gh` in a chat whose machine's agent
-was replaced, during the session, by one without the capability: the
-workspace layout already says `gh` acts as the person there.
+The `gh` the command starts with never falls back to the machine's own login
+in such a chat. When the person's identity can't be used (reconnect needed,
+repository detached, no public origin), the proxy answers every GitHub
+request with the same reason and link as Git. A chat with repositories from
+more than one Your GitHub account can't pick one for `gh`, so `gh` fails with
+that reason; if the proxy cannot start, `gh` gets a configuration directory
+that does not exist and a placeholder token, and fails. So does `gh` in a
+chat whose machine's agent was replaced, during the session, by one without
+the capability: the workspace layout already says `gh` acts as the person
+there.
 
 The bearer is the command's Git pass, so like Git on the machine it lasts a
 few minutes from the start of the command and is not renewed while the

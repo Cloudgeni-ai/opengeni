@@ -21,8 +21,8 @@ github_personal__* tools; gh and raw GitHub API calls on this machine use its
 own login, not the person's." and is now "For pull requests, reviews and other
 GitHub API work on these repositories, use the github_personal__* tools, or gh
 where the workspace layout says it acts as the person." On a supporting
-machine, the layout's sentence about `gh` reads "gh on this machine acts only
-as the person through Your GitHub, for every repository; raw GitHub API calls
+machine, the layout's sentence about `gh` reads "gh on this machine acts as
+the person through Your GitHub, for every repository; raw GitHub API calls
 don't. In clones of the chat's Your GitHub repositories, pass
 `--repo <owner>/<repo>` to gh and push with git before
 `gh pr create --head <branch>`."
