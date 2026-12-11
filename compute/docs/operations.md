@@ -582,10 +582,11 @@ but not the binaries of the `containerd.io` package (containerd, its
 shim, `ctr` and runc), so copy those out with `docker cp` and scan them
 with `trivy rootfs`. A merge publishes the image as `main`; a pool moves
 to it once its template's stored image names the new digest
-(`imageSources`). A pool's warm
-template moves only when its branch next moves, so after the base
-template changes, delete the pool's warm templates (or push to the
-branch) and the next refresh starts from the new base.
+(`imageSources`). A pool's warm template moves only when its branch next
+moves: after the base changes, push a commit to the watched branch and
+the next refresh starts from the new base. Don't delete a live warm
+template to force this; the pool keeps naming it until its branch moves
+or another replica takes the lead.
 
 ## Hosts
 

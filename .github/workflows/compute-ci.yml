@@ -263,10 +263,12 @@ jobs:
         run: |
           set -euo pipefail
           # The release's own check: a configuration the runner cannot
-          # read must start it, be read from the environment, and be refused.
+          # read must start it, be read from the environment and decoded
+          # (its JSON is refused), and end it.
           out="$(docker run --rm --privileged -e ACTIONS_RUNNER_INPUT_JITCONFIG=bm90LWEtY29uZmln \
             compute-github-runner:pr 2>&1 || true)"
-          grep -q "Runner execution has finished" <<<"$out" || { echo "$out" >&2; exit 1; }
+          { grep -q "Unexpected character encountered while parsing value: n" <<<"$out" &&
+            grep -q "Runner execution has finished" <<<"$out"; } || { echo "$out" >&2; exit 1; }
 
   kvm:
     name: real Firecracker on KVM

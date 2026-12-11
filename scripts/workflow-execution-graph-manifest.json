@@ -50,11 +50,11 @@
     },
     {
       "path": ".github/workflows/compute-ci.yml",
-      "sha256": "a75dfa5e99c7a041b68873ee851a1db5584a1fbde4cc013d042d1582fd715a35"
+      "sha256": "699fb5dcc70cd4b6de31de8d7d6a05033b43dc344dfb72558b324dc39ce97f63"
     },
     {
       "path": ".github/workflows/compute-release.yml",
-      "sha256": "ba2926e49f1cbde29f94cf1911fa4fde7fe5db8df16341d783eb2f88279344e1"
+      "sha256": "b103537b899f7ad71406acd9aec66bd92bb5f82af67872b9e3752a3373cd7463"
     },
     {
       "path": ".github/workflows/desktop-app-release.yml",
@@ -1327,7 +1327,7 @@
       "workflow": ".github/workflows/compute-ci.yml",
       "job": "runner",
       "step": "Check the image starts a runner",
-      "sha256": "46249913ae0291a03071a0b5f1a993121e09d3d5d8547db4436cf83642ac4680"
+      "sha256": "556a6d551f43e5f4f00da8ae9fbc1a83df2babcb829bebe6f98c3bd5e01e3ccb"
     },
     {
       "workflow": ".github/workflows/compute-ci.yml",
@@ -1405,7 +1405,7 @@
       "workflow": ".github/workflows/compute-release.yml",
       "job": "runner-image",
       "step": "Check the pushed image starts a runner",
-      "sha256": "d23c21c84cda264ab643ec9c7ac46360d9a0bbd3af103a9fb09d12015d4e88f0"
+      "sha256": "e382d531891ee69e08b9ee9e8964a1434e0496e0e36419a9fa0aaa424daacdc2"
     },
     {
       "workflow": ".github/workflows/desktop-app-release.yml",

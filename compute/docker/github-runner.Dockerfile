@@ -79,7 +79,7 @@ RUN set -eux; \
   cp /etc/apt/sources.list.d/docker.list "$sources/"; \
   apt="apt-get -qq -o Dir::Etc::SourceList=/dev/null -o Dir::Etc::SourceParts=$sources \
     -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold"; \
-  $apt update; \
+  $apt -o APT::Update::Error-Mode=any update; \
   DEBIAN_FRONTEND=noninteractive $apt upgrade -y --with-new-pkgs >/dev/null; \
   suffix="~ubuntu.${VERSION_ID}~${VERSION_CODENAME}"; \
   DEBIAN_FRONTEND=noninteractive $apt install -y --no-install-recommends \
