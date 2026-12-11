@@ -360,13 +360,13 @@ BEGIN
                 r.value_id,r.value_text,k.leaf_owner_subject AS owner_subject,k.leaf_owner_membership AS owner_membership,
                 CASE WHEN v.sign>0 THEN r.recorded_at END AS recorded_at,@MSIGNAS(r)@,v.sign*r.charged_micros AS charged_micros,
                 v.sign*r.debits AS debits
-              FROM(VALUES(CASE WHEN org THEN first_day ELSE least(first_day,mx_lo) END,
-                  CASE WHEN org THEN last_day ELSE greatest(first_day,mx_lo) END),
-                (CASE WHEN org THEN last_day ELSE least(last_day,mx_hi) END,CASE WHEN org THEN last_day ELSE greatest(last_day,mx_hi) END)
-                ) g(f,t)
-              CROSS JOIN LATERAL(SELECT r.* FROM opengeni_private.insights_usage_axis_rollups r
-                WHERE r.account_id=a AND r.workspace_id=w AND r.axis=axis_n AND NOT r.monthly AND r.start>=g.f AND r.start<g.t
-                OFFSET 0) r
+              FROM(SELECT r.* FROM opengeni_private.insights_usage_axis_rollups r
+                WHERE r.account_id=a AND r.workspace_id=w AND r.axis=axis_n AND NOT r.monthly
+                  AND r.start>=CASE WHEN org THEN first_day ELSE least(first_day,mx_lo) END
+                  AND r.start<CASE WHEN org THEN last_day ELSE greatest(first_day,mx_lo) END
+                UNION ALL SELECT r.* FROM opengeni_private.insights_usage_axis_rollups r
+                WHERE NOT org AND r.account_id=a AND r.workspace_id=w AND r.axis=axis_n AND NOT r.monthly
+                  AND r.start>=least(last_day,mx_hi) AND r.start<greatest(last_day,mx_hi)) r
               JOIN cls k ON k.id=r.class_id
               CROSS JOIN LATERAL(SELECT CASE WHEN r.start>=first_day AND r.start<last_day THEN 1 ELSE -1 END::bigint AS sign) v
               UNION ALL
@@ -438,13 +438,13 @@ BEGIN
           WHERE want_facets AND k.kind='item' AND k.class_id=k.id
           UNION ALL
           SELECT r.axis,r.provider,r.model,r.payer,r.value_id,r.value_text,v.sign*r.calls,v.sign*r.debits
-          FROM(VALUES(least(first_day,mx_lo),greatest(first_day,mx_lo)),(least(last_day,mx_hi),greatest(last_day,mx_hi))) g(f,t)
+          FROM cls k CROSS JOIN(VALUES(least(first_day,mx_lo),greatest(first_day,mx_lo)),
+            (least(last_day,mx_hi),greatest(last_day,mx_hi))) g(f,t)
           CROSS JOIN LATERAL(SELECT r.* FROM opengeni_private.insights_usage_axis_rollups r
-            WHERE want_facets AND r.account_id=a AND r.workspace_id=w AND r.axis IN(1,2,3,4,5) AND NOT r.monthly AND r.priced
+            WHERE r.account_id=a AND r.workspace_id=w AND r.axis IN(1,2,3,4,5) AND NOT r.monthly AND r.class_id=k.id AND r.priced
               AND r.start>=g.f AND r.start<g.t OFFSET 0) r
-          JOIN cls k ON k.id=r.class_id
           CROSS JOIN LATERAL(SELECT CASE WHEN r.start>=first_day AND r.start<last_day THEN 1 ELSE -1 END::bigint AS sign) v
-          WHERE k.kind='item'
+          WHERE want_facets AND k.kind='item' AND k.class_id=k.id AND g.f<g.t
           UNION ALL
           SELECT v.axis,e.provider,e.model,e.payer,
             CASE v.axis WHEN 2 THEN e.scheduled_task_id WHEN 3 THEN e.root_channel_id WHEN 4 THEN e.root_agent_id
