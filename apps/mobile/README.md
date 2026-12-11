@@ -298,7 +298,7 @@ Notifications). The server has one APNs credential set: don't replace it if
 that would break another iOS app served by the same deployment.
 
 The Mobile release check workflow (`.github/workflows/mobile-release-check.yml`)
-builds this App Store configuration unsigned for the iOS simulator, and a
+builds this App Store configuration for the iOS simulator, signed only to run locally, and a
 Release APK for Android, then starts both without Metro
 (`apps/mobile/scripts/release-smoke-ios.sh` and
 `apps/mobile/scripts/release-smoke-android.sh`). It runs on

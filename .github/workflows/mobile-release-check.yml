@@ -51,7 +51,7 @@ jobs:
           cd apps/mobile
           bun install --frozen-lockfile
       # The App Store configuration with a placeholder team: the simulator
-      # build is unsigned, so no Apple credentials are needed.
+      # build is signed only to run locally, so no Apple credentials are needed.
       - name: Generate the App Store project
         working-directory: apps/mobile
         env:
@@ -60,13 +60,17 @@ jobs:
         run: |
           bun run prebuild:ios:store
           (cd ios && pod install)
+      # Signed to run locally (ad hoc, no team), so the app gets its keychain
+      # entitlement on the simulator; an unsigned build can't read saved accounts.
       - name: Build Release for the simulator
         working-directory: apps/mobile
         run: |
           xcodebuild -workspace ios/Opengeni.xcworkspace -scheme Opengeni \
             -configuration Release -sdk iphonesimulator \
             -destination 'generic/platform=iOS Simulator' \
-            -derivedDataPath "$RUNNER_TEMP/dd" CODE_SIGNING_ALLOWED=NO build
+            -derivedDataPath "$RUNNER_TEMP/dd" \
+            CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY=- DEVELOPMENT_TEAM= \
+            PROVISIONING_PROFILE_SPECIFIER= build
       - name: Start it on a simulator
         run: |
           apps/mobile/scripts/release-smoke-ios.sh \
@@ -126,6 +130,10 @@ jobs:
           disable-animations: true
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
           script: apps/mobile/scripts/release-smoke-android.sh apps/mobile/android/app/build/outputs/apk/release/app-release.apk "$RUNNER_TEMP/smoke-android"
+      # Named so nobody mistakes it for a store build: it carries the debug key.
+      - name: Name the APK for what it is
+        if: always()
+        run: cp apps/mobile/android/app/build/outputs/apk/release/app-release.apk "$RUNNER_TEMP/app-release-debugsigned.apk" || true
       - name: Keep the app and smoke output
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -133,6 +141,6 @@ jobs:
           name: mobile-release-android
           path: |
             ${{ runner.temp }}/smoke-android
-            apps/mobile/android/app/build/outputs/apk/release/app-release.apk
+            ${{ runner.temp }}/app-release-debugsigned.apk
           if-no-files-found: ignore
           retention-days: 14

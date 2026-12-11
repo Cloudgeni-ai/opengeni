@@ -82,7 +82,7 @@
     },
     {
       "path": ".github/workflows/mobile-release-check.yml",
-      "sha256": "c5c6dffd1287cee892363d466c8bf19aa598ce1f2d1ccdd1cb1af27328819dde"
+      "sha256": "b2f7ca008c6c9f0ecea8391179881cba48c4d7bec0849a282ef0ec96e63921d2"
     },
     {
       "path": ".github/workflows/open-version-pr.yml",
@@ -1593,9 +1593,15 @@
     },
     {
       "workflow": ".github/workflows/mobile-release-check.yml",
+      "job": "android",
+      "step": "Name the APK for what it is",
+      "sha256": "3a76ea683dff286444b597e3f101f820c8ce5bfb859539798bad98ae3bc9e55c"
+    },
+    {
+      "workflow": ".github/workflows/mobile-release-check.yml",
       "job": "ios",
       "step": "Build Release for the simulator",
-      "sha256": "2ad584e15fc3c1afff1520db02c7835c442f416e03d99e304aea126bf0430f02"
+      "sha256": "3a5c38cd058474da2c9075dc5534405e4e78ad5c98d7d02110b96a8376dd2ab2"
     },
     {
       "workflow": ".github/workflows/mobile-release-check.yml",

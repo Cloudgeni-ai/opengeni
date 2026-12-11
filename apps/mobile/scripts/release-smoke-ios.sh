@@ -14,13 +14,29 @@ if [ -z "$device" ] || [ "$device" = "null" ]; then
   echo "No iPhone simulator is available." >&2
   exit 1
 fi
-# Approve opengeni:// links for the simulator bridge, so `simctl openurl` reaches the
-# app instead of stopping at the "Open in Opengeni?" prompt.
+# Approve the app's URL schemes for the simulator bridge, so `simctl openurl` reaches
+# the app instead of stopping at the "Open in Opengeni?" prompt.
+schemes="$(plutil -extract CFBundleURLTypes json -o - "$app/Info.plist" | jq -r '.[].CFBundleURLSchemes[]?')"
 xcrun simctl shutdown "$device" >/dev/null 2>&1 || true
-defaults write "$HOME/Library/Developer/CoreSimulator/Devices/$device/data/Library/Preferences/com.apple.launchservices.schemeapproval" \
-  "com.apple.CoreSimulator.CoreSimulatorBridge-->opengeni" -string "$bundle"
+prefs="$HOME/Library/Developer/CoreSimulator/Devices/$device/data/Library/Preferences"
+mkdir -p "$prefs"
+for scheme in $schemes; do
+  key="com.apple.CoreSimulator.CoreSimulatorBridge-->$scheme"
+  /usr/libexec/PlistBuddy -c "Delete :$key" "$prefs/com.apple.launchservices.schemeapproval.plist" >/dev/null 2>&1 || true
+  /usr/libexec/PlistBuddy -c "Add :$key string $bundle" "$prefs/com.apple.launchservices.schemeapproval.plist"
+done
 xcrun simctl boot "$device"
 xcrun simctl bootstatus "$device" -b
+for scheme in $schemes; do
+  xcrun simctl spawn "$device" defaults write com.apple.launchservices.schemeapproval \
+    "com.apple.CoreSimulator.CoreSimulatorBridge-->$scheme" -string "$bundle"
+done
+echo "Approved URL schemes:" $schemes
+
+app_log() {
+  xcrun simctl spawn "$device" log show --last 15m --style compact --predicate 'process == "Opengeni"' >"$out/app.log" 2>&1 || true
+}
+trap app_log EXIT
 
 crash_reports() {
   find "$HOME/Library/Logs/DiagnosticReports" -name 'Opengeni*' -newer "$out/started" 2>/dev/null || true
@@ -37,7 +53,6 @@ check() {
   if ! running || [ -n "$(crash_reports)" ]; then
     echo "The app stopped after: $step" >&2
     crash_reports | while read -r report; do cp "$report" "$out/"; done
-    xcrun simctl spawn "$device" log show --last 5m --predicate "process == \"Opengeni\"" >"$out/app.log" 2>&1 || true
     exit 1
   fi
   echo "Still running after: $step"
