@@ -404,8 +404,8 @@ jobs:
           fetch-depth: 1
           persist-credentials: false
 
-      # Approval can come long after admission: right before the first
-      # registry write, publish nothing if a newer admitted run supersedes this.
+      # Approval can come long after admission: before settling, publish
+      # nothing if a newer admitted run already supersedes this.
       - name: Stop if a newer publication supersedes this run
         id: supersession
         if: steps.package-plan.outputs.needs_publish == 'true'
@@ -438,9 +438,20 @@ jobs:
           bun .release/latest-guard/scripts/npm-latest-guard.ts check \
             --root "$GITHUB_WORKSPACE" --plan evidence/release-packages-plan.json
 
+      # A newer run can be admitted while this one waits for npm to settle, and
+      # its cancel leaves this active job alone. Recheck as the last step before
+      # the first registry write; it fails closed.
+      - name: Recheck supersession right before publishing
+        id: final-supersession
+        if: steps.package-plan.outputs.needs_publish == 'true' && steps.supersession.outputs.superseded != 'true'
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          SOURCE_SHA: ${{ inputs.source_sha }}
+        run: bun .release/latest-guard/scripts/supersede-package-publications.ts recheck
+
       - name: Publish unpublished package versions
         id: publish
-        if: steps.package-plan.outputs.needs_publish == 'true' && steps.supersession.outputs.superseded != 'true'
+        if: steps.package-plan.outputs.needs_publish == 'true' && steps.supersession.outputs.superseded != 'true' && steps.final-supersession.outputs.superseded != 'true'
         uses: changesets/action@a45c4d594aa4e2c509dc14a9f2b3b67ba3780d0d
         with:
           publish: bun run release:publish
@@ -461,7 +472,7 @@ jobs:
             --cli-receipt "$RUNNER_TEMP/opengeni-cli-publication.json"
 
       - name: Reconcile exact registry package identity
-        if: steps.supersession.outputs.superseded != 'true'
+        if: steps.supersession.outputs.superseded != 'true' && steps.final-supersession.outputs.superseded != 'true'
         env:
           OPENGENI_RELEASE_SOURCE_SHA: ${{ inputs.source_sha }}
           OPENGENI_EXPECTED_PACKAGES: ${{ inputs.expected_packages }}
@@ -473,13 +484,13 @@ jobs:
       # Only after publication can registry-only consumers test actual declared
       # dependency ranges without blocking a legitimate unpublished train.
       - name: Verify registry dependency exports from packed and published packages
-        if: steps.supersession.outputs.superseded != 'true'
+        if: steps.supersession.outputs.superseded != 'true' && steps.final-supersession.outputs.superseded != 'true'
         run: |
           bun run test:registry-dependency-exports --candidate
           bun run test:registry-dependency-exports --published-source
 
       - name: Retain verified package identity
-        if: steps.supersession.outputs.superseded != 'true'
+        if: steps.supersession.outputs.superseded != 'true' && steps.final-supersession.outputs.superseded != 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: package-publication-verified-${{ inputs.source_sha }}-${{ github.run_id }}-${{ github.run_attempt }}

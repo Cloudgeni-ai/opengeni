@@ -122,7 +122,7 @@
     },
     {
       "path": ".github/workflows/publish-packages.yml",
-      "sha256": "4454ea2feaceed1823b27a9f1fffe5edc4329bc6ef2732b68fb7d3729aa08051"
+      "sha256": "b4445094ed9a5ab8e6cc6428b3a290e70a26f928cccce1711ffa3abf0289111f"
     },
     {
       "path": ".github/workflows/publish-speaker-models.yml",
@@ -1932,8 +1932,14 @@
     {
       "workflow": ".github/workflows/publish-packages.yml",
       "job": "publish",
+      "step": "Recheck supersession right before publishing",
+      "sha256": "f60ec3c94d436ca76599bacfb180daa5fe265916e329980cfc66da954f90e404"
+    },
+    {
+      "workflow": ".github/workflows/publish-packages.yml",
+      "job": "publish",
       "step": "Reconcile exact registry package identity",
-      "sha256": "454d26f427a246bb2e70631bce86a4bcd502b35038f73b3c1d3e87e5be0297be"
+      "sha256": "34f798bc1b68fcf94653b5684c47161b5a00354ee2e4cc9cf204bc2c6ac4cf51"
     },
     {
       "workflow": ".github/workflows/publish-packages.yml",
@@ -1963,7 +1969,7 @@
       "workflow": ".github/workflows/publish-packages.yml",
       "job": "publish",
       "step": "Verify registry dependency exports from packed and published packages",
-      "sha256": "3791214c4c22eeec14495caea0ee747239a61b35c7c4399f9d0c6749d76eb28f"
+      "sha256": "e7706c95d3e17308bb462511c256ed60a42d24b42d92aaf460a7fc4513065457"
     },
     {
       "workflow": ".github/workflows/publish-packages.yml",

@@ -213,6 +213,37 @@ describe("superseding stale npm publications", () => {
     expect(logs[0]).toContain("Superseded by newer publication run #90 (1090)");
   });
 
+  test("a run admitted while this one settles stops it at the final recheck", async () => {
+    // Run 89's first recheck finds nothing newer. Run 90 is admitted while 89
+    // waits for npm to settle; its cancel keeps 89 (active), so 89's final
+    // recheck, right before its first registry write, must stop it.
+    const current89 = { id: 1_089, runNumber: 89, sourceSha: sha(40) };
+    const recheck = async (runs: FakeRun[]) => {
+      const outputs: string[] = [];
+      const code = await runMode(
+        "recheck",
+        fakeApi(runs).api,
+        current89,
+        () => {},
+        (name, value) => outputs.push(`${name}=${value}`),
+      );
+      return { code, outputs };
+    };
+    const run89: FakeRun = {
+      runNumber: 89,
+      status: "in_progress",
+      source: 40,
+      admission: "success",
+    };
+    expect(await recheck([run89])).toEqual({ code: 0, outputs: ["superseded=false"] });
+    expect(
+      await recheck([
+        run89,
+        { runNumber: 90, status: "in_progress", source: 50, admission: "success" },
+      ]),
+    ).toEqual({ code: 0, outputs: ["superseded=true"] });
+  });
+
   test("the recheck fails closed and the pre-approval check fails open", async () => {
     const { api } = fakeApi([], { failRuns: true });
     const outputs: string[] = [];
@@ -332,15 +363,25 @@ describe("superseding stale npm publications", () => {
     );
     expect(recheck).toBeGreaterThan(index(publish, "Plan exact package publication"));
     expect(recheck).toBeLessThan(index(publish, "Check npm latest before publishing"));
+    // A newer run admitted while this one settles: recheck as the last step before writing.
+    const finalRecheck = index(publish, "Recheck supersession right before publishing");
+    expect(publish!.steps[finalRecheck]).toMatchObject({
+      id: "final-supersession",
+      run: "bun .release/latest-guard/scripts/supersede-package-publications.ts recheck",
+    });
+    expect(finalRecheck).toBeGreaterThan(index(publish, "Wait for earlier npm writes to settle"));
+    expect(finalRecheck).toBeGreaterThan(index(publish, "Check npm latest before publishing"));
+    expect(finalRecheck).toBe(index(publish, "Publish unpublished package versions") - 1);
     const publishStep = publish!.steps[index(publish, "Publish unpublished package versions")]!;
     expect(publishStep.if).toContain("steps.supersession.outputs.superseded != 'true'");
+    expect(publishStep.if).toContain("steps.final-supersession.outputs.superseded != 'true'");
     for (const name of [
       "Reconcile exact registry package identity",
       "Verify registry dependency exports from packed and published packages",
       "Retain verified package identity",
     ]) {
       expect(publish!.steps[index(publish, name)]!.if).toBe(
-        "steps.supersession.outputs.superseded != 'true'",
+        "steps.supersession.outputs.superseded != 'true' && steps.final-supersession.outputs.superseded != 'true'",
       );
     }
     // The scripts deciding supersession come from this workflow's commit.
