@@ -8040,52 +8040,70 @@ function ownResourceFolder(resource: {
   }
 }
 
-/**
- * The `owner/name`s a GitHub trigger is narrowed to (its
- * `data.repository.full_name` condition), or null when it can be about any.
- */
-function triggerRepositoryNames(trigger: {
-  conditions?: readonly { field: string; op: string; value?: unknown }[] | undefined;
-}): string[] | null {
-  let names: string[] | null = null;
-  for (const condition of trigger.conditions ?? []) {
-    if (condition.field !== "data.repository.full_name") continue;
-    const values =
-      condition.op === "equals"
-        ? [condition.value]
-        : condition.op === "in"
-          ? condition.value
-          : null;
-    if (!Array.isArray(values)) continue;
-    const these = values.filter((value): value is string => typeof value === "string");
-    names = names ? names.filter((name) => these.includes(name)) : these;
+/** The folder a GitHub repository named `owner/name` opens in, as the collision check compares it. */
+function githubRepositoryFolder(name: unknown): string | null {
+  if (typeof name !== "string") return null;
+  try {
+    return resourceMountPathCollisionKey(
+      defaultRepositoryMountPath(`https://github.com/${name}.git`, "github"),
+    );
+  } catch {
+    return null;
   }
-  return names;
 }
 
-/** Whether every repository a trigger's events can be about keeps its default folder free. */
-function eventFoldersFree(
-  trigger: Parameters<typeof triggerRepositoryNames>[0],
-  folders: readonly string[],
+/**
+ * Whether an event about the repository whose folder this is could fire the
+ * trigger: its `data.repository.full_name` conditions, as event matching
+ * reads them (names compared by their folder; `contains` ignores case). A
+ * condition it can't read counts as matching.
+ */
+function repositoryFolderCouldMatch(
+  conditions: readonly { field: string; op: string; value?: unknown }[],
+  folder: string,
 ): boolean {
-  const names = triggerRepositoryNames(trigger);
-  // About any repository: a folder shaped like one's (`repos/github.com/<owner>/<repo>`) could be taken.
-  if (names === null)
-    return !folders.some(
-      (key) =>
-        key.startsWith(`${GITHUB_REPOSITORY_FOLDERS}/`) &&
-        key.slice(GITHUB_REPOSITORY_FOLDERS.length + 1).split("/").length === 2,
-    );
-  return names.every((name) => {
-    try {
-      const folder = resourceMountPathCollisionKey(
-        defaultRepositoryMountPath(`https://github.com/${name}.git`, "github"),
-      );
-      return !folders.includes(folder);
-    } catch {
-      return true;
+  const name = folder.slice(GITHUB_REPOSITORY_FOLDERS.length + 1);
+  const among = (value: unknown) =>
+    (Array.isArray(value) ? value : [value]).some((one) => githubRepositoryFolder(one) === folder);
+  return conditions.every((condition) => {
+    if (condition.field !== "data.repository.full_name") return true;
+    switch (condition.op) {
+      case "equals":
+      case "in":
+        return among(condition.value);
+      case "not_equals":
+      case "not_in":
+        return !among(condition.value);
+      case "contains":
+        return typeof condition.value === "string"
+          ? name.includes(condition.value.toLowerCase())
+          : true;
+      case "not_exists":
+        return false;
+      default:
+        return true;
     }
   });
+}
+
+/**
+ * Whether every repository a trigger's events can be about keeps its default
+ * folder free: no folder of the automation's own resources shaped like a
+ * repository's (`repos/github.com/<owner>/<repo>`) belongs to one the
+ * trigger's repository conditions let through.
+ */
+function eventFoldersFree(
+  trigger: {
+    conditions?: readonly { field: string; op: string; value?: unknown }[] | undefined;
+  },
+  folders: readonly string[],
+): boolean {
+  return !folders.some(
+    (folder) =>
+      folder.startsWith(`${GITHUB_REPOSITORY_FOLDERS}/`) &&
+      folder.slice(GITHUB_REPOSITORY_FOLDERS.length + 1).split("/").length === 2 &&
+      repositoryFolderCouldMatch(trigger.conditions ?? [], folder),
+  );
 }
 
 /**

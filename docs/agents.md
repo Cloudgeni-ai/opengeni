@@ -1052,9 +1052,9 @@ folder), or the trigger's. Runs that continue a chat
 chat holds. Runs that make a chat have the automation's own saved repository
 (from before agents had repositories) or, when it starts only on GitHub
 events with a new chat per run, the repository each event is about (unless a
-resource of its own takes that repository's folder: one of the repositories
-the trigger is narrowed to, or any `repos/github.com/<owner>/<repo>` when it
-isn't narrowed). Without one it is the same 409, with an empty
+resource of its own takes that repository's folder: a
+`repos/github.com/<owner>/<repo>` folder of a repository the trigger's
+repository conditions let through). Without one it is the same 409, with an empty
 `details.missing` and "It needs a repository to work on." (or, when the
 agent has repositories GitHub no longer shares, a message pointing to
 Reconnect on the agent; when only that chat can't open them, one pointing to

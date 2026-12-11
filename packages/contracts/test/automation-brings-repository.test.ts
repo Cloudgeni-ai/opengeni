@@ -44,7 +44,7 @@ test("not when a schedule starts it, a chat is reused, or another source or an u
 
 test("not when its own file takes the folder an event's repository would open in", () => {
   const kind = (trigger: { sourceId: string }) => kinds(trigger.sourceId);
-  const withFile = (mountPath: string, names?: string[]) => ({
+  const withFile = (mountPath: string, names?: string[], op = "in") => ({
     ...onGitHub,
     agentConfig: { resources: [{ kind: "file", mountPath }] },
     ...(names
@@ -53,7 +53,13 @@ test("not when its own file takes the folder an event's repository would open in
             triggers: [
               {
                 sourceId: "source-github",
-                conditions: [{ field: "data.repository.full_name", op: "in", value: names }],
+                conditions: [
+                  {
+                    field: "data.repository.full_name",
+                    op,
+                    value: op === "in" || op === "not_in" ? names : names[0],
+                  },
+                ],
               },
             ],
           },
@@ -75,6 +81,26 @@ test("not when its own file takes the folder an event's repository would open in
   expect(
     automationBringsRepository(withFile("repos/github.com/acme/other", ["acme/api"]), kind),
   ).toBe(true);
+  // Excluded by the filter, the file's folder is never needed.
+  expect(
+    automationBringsRepository(withFile("repos/github.com/acme/api", ["acme/api"], "not_in"), kind),
+  ).toBe(true);
+  expect(
+    automationBringsRepository(
+      withFile("repos/github.com/acme/api", ["acme/api"], "not_equals"),
+      kind,
+    ),
+  ).toBe(true);
+  expect(
+    automationBringsRepository(withFile("repos/github.com/acme/api", ["web"], "contains"), kind),
+  ).toBe(true);
+  // Let through, it is.
+  expect(
+    automationBringsRepository(withFile("repos/github.com/acme/api", ["acme/web"], "not_in"), kind),
+  ).toBe(false);
+  expect(
+    automationBringsRepository(withFile("repos/github.com/acme/api", ["API"], "contains"), kind),
+  ).toBe(false);
 });
 
 test("the server's form reads each source once, and only when a trigger lacks its kind", async () => {
