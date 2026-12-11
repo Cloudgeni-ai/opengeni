@@ -797,9 +797,9 @@ repositories go through the Git broker as the person, and other repositories
 use the machine's own Git credentials, as before (including `gh`'s credential
 helper, which reads the linked login, and which `gh auth setup-git` installs
 for plain `git` too). `gh`'s own API requests for those other repositories go
-through the gateway and are refused, so `gh` acts only as the person. Unlike
-a managed sandbox, Git is not rewritten
-to the gateway's Git route: on a machine the environment applies to every
+through the gateway and are refused, so `gh`'s API requests act only as the
+person. Unlike a managed sandbox, Git is not rewritten to the gateway's Git
+route: on a machine the environment applies to every
 program the command runs, so that would change Git for the machine's
 unrelated repositories. Because Git rewrites the remote of a personal
 repository's clone to its broker route, `gh` can't tell the repository from

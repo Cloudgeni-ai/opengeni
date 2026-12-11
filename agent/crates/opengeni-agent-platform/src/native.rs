@@ -1544,6 +1544,20 @@ impl Platform for NativePlatform {
         for (k, v) in &req.env {
             cmd.env(k, v);
         }
+        // Refuse an unsupported policy before anything runs for this command
+        // (the gh version check below starts gh).
+        let requested_policy = requested_policy(policy)?;
+        if requested_policy.has_limits()
+            && self
+                .cgroups
+                .as_ref()
+                .is_none_or(|cgroups| !cgroups.supports_policy(requested_policy))
+        {
+            return Err(PlatformError::Unsupported(
+                "operation resource policy requires the corresponding delegated Linux cgroup-v2 controller support on the runner"
+                    .to_string(),
+            ));
+        }
         // gh acts as the person through Your GitHub, through a proxy private
         // to this command (Capabilities.github_gateway_proxy).
         let github_gateway = req.github_gateway.as_ref().map(|request| {
@@ -1569,18 +1583,6 @@ impl Platform for NativePlatform {
             cmd.env("PATH", path);
         }
 
-        let requested_policy = requested_policy(policy)?;
-        if requested_policy.has_limits()
-            && self
-                .cgroups
-                .as_ref()
-                .is_none_or(|cgroups| !cgroups.supports_policy(requested_policy))
-        {
-            return Err(PlatformError::Unsupported(
-                "operation resource policy requires the corresponding delegated Linux cgroup-v2 controller support on the runner"
-                    .to_string(),
-            ));
-        }
         // Name the program actually started (the shell in shell mode), never the
         // command text: a shell command can be a whole script.
         let program = describe_program(cmd.as_std().get_program());
