@@ -616,9 +616,10 @@ to hosts that offer them; other pools' teams reach none.
   beyond its target, which a group of two hosts never has, so it never
   shrinks below two. With `--scale-shrink-to-target`
   (`computeControl.scaling.shrinkToTarget: true`) it shrinks as soon as
-  the hosts left would keep the target, with room for one more sandbox of
-  up to the largest on each of them, so it can reach `--scale-min=1`; the
-  group a shrink leaves never grows at once, and growing is unchanged.
+  the hosts left would keep the target after budgeting one more sandbox
+  of the largest size per host left (a margin for the group, not room
+  kept on each host), so it can reach `--scale-min=1`; the group a
+  shrink leaves never grows at once, and growing is unchanged.
   Either way, memory
   idle sandboxes hold counts as spare. A host of the group
   that you drain yourself (or drain again while the leader drains it)

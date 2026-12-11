@@ -4,10 +4,10 @@
 //! The group's policy says when it has more spare than it needs
 //! ([`ScaleDecision::Shrink`]: a whole new host's worth beyond its target
 //! even with one host gone, or with
-//! [`compute_fleet::ScalePolicy::shrink_to_target`] the target with room
-//! for one more sandbox of up to the largest on each host left; nothing
-//! booting, draining or stalled, and more hosts than its minimum). The
-//! leader acts
+//! [`compute_fleet::ScalePolicy::shrink_to_target`] the target with a
+//! margin for the group of one more sandbox of up to the largest per host
+//! left; nothing booting, draining or stalled, and more hosts than its
+//! minimum). The leader acts
 //! on that only once every
 //! look has said so for [`Shrinking::after`], and as long after the group
 //! last grew or lost a host, so a burst that comes and goes moves nothing;

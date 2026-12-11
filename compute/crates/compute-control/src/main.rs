@@ -312,12 +312,13 @@ struct Serve {
     #[arg(long, default_value_t = 1800)]
     scale_shrink_after_s: u64,
     /// Shrink the group as soon as the hosts left once one has drained
-    /// would keep the spare the other --scale-* flags ask for, with room
-    /// for one more sandbox of up to the largest on each of them, so that
-    /// it can reach --scale-min, even one host. Without it, the group
-    /// shrinks only with a whole new host's worth spare beyond that, which
-    /// a group of two hosts never has. Growing and --scale-shrink-after-s
-    /// are the same either way.
+    /// would keep the spare the other --scale-* flags ask for, after
+    /// budgeting one more sandbox of the largest size per host left, so
+    /// that it can reach --scale-min, even one host. That margin is the
+    /// group's, not room kept on each host. Without it, the group shrinks
+    /// only with a whole new host's worth spare beyond that, which a group
+    /// of two hosts never has. Growing and --scale-shrink-after-s are the
+    /// same either way.
     #[arg(long)]
     scale_shrink_to_target: bool,
     /// Seconds a host the leader drains may take to empty before it is

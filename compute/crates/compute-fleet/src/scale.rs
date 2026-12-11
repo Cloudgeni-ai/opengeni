@@ -13,9 +13,9 @@
 //! default it never shrinks to one. With
 //! [`ScalePolicy::shrink_to_target`], a group shrinks instead as soon as
 //! the hosts left once one has drained keep the target, measured as
-//! growing measures it, with one more sandbox of up to the largest awake
-//! on each of them: the state a shrink leaves never grows the group, so
-//! it cannot flap. What
+//! growing measures it, with as many more sandboxes of up to the largest
+//! awake as there are hosts left, wherever they land: the state a shrink
+//! leaves never grows the group, so it cannot flap. What
 //! idle sandboxes hold counts as spare either way, as it does for growing:
 //! a host frees it at once by ending their VM processes, their state saved,
 //! and the drain puts them to sleep in the store.
@@ -59,7 +59,9 @@ pub struct ScalePolicy {
     pub max_hosts: u32,
     /// Whether the group shrinks as soon as the live hosts left once one
     /// has drained keep its target, measured as growing measures it, with
-    /// one more sandbox of up to the largest awake on each of them
+    /// as many more sandboxes of up to the largest awake as there are hosts
+    /// left, wherever they land, a margin for the group and not room kept
+    /// on each host
     /// ([`ScalePolicy::without_a_host`]); otherwise only with a whole new
     /// host's worth beyond the target besides, which a group of two hosts
     /// never has.
@@ -237,15 +239,16 @@ impl ScalePolicy {
     }
 
     /// Whether the live hosts `view` has left once one has drained and gone
-    /// would keep the group from growing even with one more sandbox awake
-    /// on each of them, each of any size up to the largest: when it
-    /// shrinks with
+    /// would keep the group from growing even with as many more sandboxes
+    /// awake as there are of them, each of any size up to the largest and
+    /// wherever they land: when it shrinks with
     /// [`ScalePolicy::shrink_to_target`]. Growing never asks more of a
     /// group with more spare, so the group a shrink leaves does not grow,
-    /// and takes a wake on every host left before it would, or one on the
-    /// last.
+    /// and takes as many wakes as it has hosts before it would, or one on
+    /// the last. The margin is the group's, taken from its sums and rooms:
+    /// a host left may already be full.
     ///
-    /// A wake on each host, not one of the largest in all: a sandbox lands
+    /// A wake for each host, not one of the largest in all: a sandbox lands
     /// whole on one host, so even the smallest can take its host's last
     /// room for the largest, and small ones waking across the hosts left,
     /// as those the drained host put to sleep may, take a room from each
