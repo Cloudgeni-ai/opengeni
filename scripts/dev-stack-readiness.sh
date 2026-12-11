@@ -9,6 +9,8 @@ OPENGENI_DEV_READINESS_DEFAULT_TIMEOUT_SECONDS=600
 
 stack_endpoint_names=()
 stack_endpoint_urls=()
+# Per endpoint: why it was not ready when last probed ("" once ready).
+stack_endpoint_problems=()
 stack_unready=()
 
 stack_endpoints() {
@@ -39,14 +41,46 @@ stack_endpoint_problem() {
   return 1
 }
 
-# Fills stack_unready with "name: url (reason)" lines; succeeds when all are ready.
+# Probes every endpoint once and fills stack_unready with "name: url (reason)"
+# lines. Before each probe it checks the started processes and returns 2 as soon
+# as one has exited. With a deadline (a $SECONDS value) as $1, each probe is
+# capped to the time left, and endpoints the round reaches after the deadline
+# keep the reason from their last probe. $SECONDS counts whole seconds, so the
+# deadline second itself still gets a probe of up to 1 second: the wait never
+# ends early and overruns by about a second at most. Returns 0 when all are ready.
 stack_http_ready() {
-  local timeout="${STACK_PROBE_TIMEOUT:-1}" index problem
+  local timeout="${STACK_PROBE_TIMEOUT:-1}" deadline="${1:-}" index probe_timeout remaining problem
   stack_endpoints
+  for ((index = 0; index < ${#stack_endpoint_urls[@]}; index++)); do
+    if [ -z "${stack_endpoint_problems[$index]+set}" ]; then
+      stack_endpoint_problems[index]="not checked yet"
+    fi
+    if ! dev_processes_running; then
+      return 2
+    fi
+    probe_timeout="$timeout"
+    if [ -n "$deadline" ]; then
+      remaining=$((deadline - SECONDS))
+      if [ "$remaining" -lt 0 ]; then
+        continue
+      fi
+      if [ "$remaining" -lt 1 ]; then
+        remaining=1
+      fi
+      if [ "$remaining" -lt "$probe_timeout" ]; then
+        probe_timeout="$remaining"
+      fi
+    fi
+    if problem="$(stack_endpoint_problem "${stack_endpoint_urls[$index]}" "$probe_timeout")"; then
+      stack_endpoint_problems[index]=""
+    else
+      stack_endpoint_problems[index]="$problem"
+    fi
+  done
   stack_unready=()
   for ((index = 0; index < ${#stack_endpoint_urls[@]}; index++)); do
-    if ! problem="$(stack_endpoint_problem "${stack_endpoint_urls[$index]}" "$timeout")"; then
-      stack_unready+=("${stack_endpoint_names[$index]}: ${stack_endpoint_urls[$index]} (${problem})")
+    if [ -n "${stack_endpoint_problems[$index]}" ]; then
+      stack_unready+=("${stack_endpoint_names[$index]}: ${stack_endpoint_urls[$index]} (${stack_endpoint_problems[$index]})")
     fi
   done
   [ "${#stack_unready[@]}" -eq 0 ]
@@ -73,16 +107,22 @@ stack_readiness_timeout_seconds() {
 }
 
 wait_for_stack_readiness() {
-  local timeout started report_every next_report pending line
+  local timeout started deadline report_every next_report pending line status
   timeout="$(stack_readiness_timeout_seconds)"
   started=$SECONDS
+  deadline=$((started + timeout))
   report_every="${STACK_READINESS_REPORT_SECONDS:-30}"
   next_report=$((SECONDS + report_every))
-  while ! STACK_PROBE_TIMEOUT=5 stack_http_ready; do
-    if ! dev_processes_running; then
+  stack_endpoint_problems=()
+  while true; do
+    STACK_PROBE_TIMEOUT=5 stack_http_ready "$deadline" && status=0 || status=$?
+    if [ "$status" -eq 2 ] || ! dev_processes_running; then
       return 1
     fi
-    if [ $((SECONDS - started)) -ge "$timeout" ]; then
+    if [ "$status" -eq 0 ]; then
+      break
+    fi
+    if [ "$SECONDS" -gt "$deadline" ]; then
       echo "Opengeni dev stack did not become ready within ${timeout} seconds. Not ready:" >&2
       print_stack_unready
       echo "If this machine is just slow, raise OPENGENI_DEV_READINESS_TIMEOUT_SECONDS in .env. Stopping all processes." >&2
@@ -103,9 +143,14 @@ wait_for_stack_readiness() {
 }
 
 monitor_dev_stack() {
-  local unhealthy_checks=0
+  local unhealthy_checks=0 status
+  stack_endpoint_problems=()
   while dev_processes_running; do
-    if STACK_PROBE_TIMEOUT=5 stack_http_ready; then
+    STACK_PROBE_TIMEOUT=5 stack_http_ready && status=0 || status=$?
+    if [ "$status" -eq 2 ]; then
+      return 1
+    fi
+    if [ "$status" -eq 0 ]; then
       unhealthy_checks=0
     else
       unhealthy_checks=$((unhealthy_checks + 1))

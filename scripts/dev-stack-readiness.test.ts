@@ -37,18 +37,35 @@ function serve(status: () => number): number {
   return server.port as number;
 }
 
+/** Accepts connections but never answers. */
+function stalled(): number {
+  const server = Bun.serve({
+    port: 0,
+    hostname: "127.0.0.1",
+    fetch: () => new Promise<Response>(() => {}),
+  });
+  servers.push(server);
+  return server.port as number;
+}
+
 async function waitForReadiness(
   ports: Record<PortVariable, number>,
   env: Record<string, string> = {},
-  processesRunning = true,
+  processesRunning: boolean | string = true,
 ) {
+  const liveness =
+    typeof processesRunning === "string"
+      ? processesRunning
+      : processesRunning
+        ? "return 0"
+        : "return 1";
   const child = Bun.spawn(
     [
       "bash",
       "-c",
       `set -euo pipefail
 failed_process_status=0
-dev_processes_running() { ${processesRunning ? "return 0" : "return 1"}; }
+dev_processes_running() { ${liveness}; }
 . "$READINESS"
 if wait_for_stack_readiness; then echo "result=ready"; else echo "result=failed status=$failed_process_status"; fi`,
     ],
@@ -156,6 +173,45 @@ describe("development stack supervision", () => {
     expect(result.stdout).toContain("result=failed");
     expect(Date.now() - startedAt).toBeLessThan(5_000);
   });
+
+  test("a stalled endpoint cannot hold the wait past its deadline", async () => {
+    const ok = () => 200;
+    const ports = {
+      OPENGENI_API_PORT: serve(ok),
+      OPENGENI_WORKER_HTTP_PORT: serve(ok),
+      OPENGENI_TURN_WORKER_HTTP_PORT: serve(ok),
+      OPENGENI_ARTIFACT_MATERIALIZER_HTTP_PORT: serve(ok),
+      OPENGENI_ARTIFACT_OUTBOX_HTTP_PORT: serve(ok),
+      OPENGENI_WEB_PORT: stalled(),
+    };
+    const startedAt = Date.now();
+    const result = await waitForReadiness(ports, { OPENGENI_DEV_READINESS_TIMEOUT_SECONDS: "1" });
+    // Probes are capped to the time left, not their 5 s startup timeout.
+    expect(Date.now() - startedAt).toBeLessThan(4_000);
+    expect(result.stdout).toContain("result=failed status=1");
+    expect(result.stderr).toMatch(
+      new RegExp(
+        `  - web: http://127\\.0\\.0\\.1:${ports.OPENGENI_WEB_PORT}/ \\(no answer within \\ds\\)`,
+      ),
+    );
+  });
+
+  test("a service that exits during a stalled probe round stops the wait before the round ends", async () => {
+    const ports = Object.fromEntries(PORT_VARIABLES.map((name) => [name, stalled()])) as Record<
+      PortVariable,
+      number
+    >;
+    const startedAt = Date.now();
+    // Alive for the first check only: the exit happens while the first probe stalls.
+    const result = await waitForReadiness(
+      ports,
+      {},
+      'liveness_checks=$((${liveness_checks:-0} + 1)); [ "$liveness_checks" -le 1 ]',
+    );
+    expect(result.stdout).toContain("result=failed");
+    // One probe (5 s), not a whole round of six.
+    expect(Date.now() - startedAt).toBeLessThan(9_000);
+  }, 20_000);
 
   test("the deadline defaults to ten minutes and ignores an invalid override", async () => {
     const readTimeout = async (value?: string) => {

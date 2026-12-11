@@ -65,16 +65,32 @@ function resolveRelativeModule(fromFile: string, specifier: string): string | nu
   );
 }
 
+/** Script arguments of `bun -e`/`--eval`/`-p`/`--print`, single- or double-quoted. */
+function bunEvalScripts(text: string): string[] {
+  const pattern = /\bbun\s+(?:-e|--eval|-p|--print)\s+(?:'([^']*)'|"((?:[^"\\]|\\.)*)")/g;
+  return [...text.matchAll(pattern)].map(
+    (match) => match[1] ?? (match[2] ?? "").replace(/\\(["\\$`])/g, "$1"),
+  );
+}
+
 /** Inline `import`/`require` specifiers in shell text (for example `bun -e '...'`). */
 function shellInlineSpecifiers(text: string): string[] {
-  const found: string[] = [];
+  const found = new Set<string>();
+  for (const script of bunEvalScripts(text)) {
+    try {
+      for (const { path } of transpiler.scanImports(script)) found.add(path);
+    } catch {
+      // Unparseable inline code still gets the pattern scan below.
+    }
+  }
+  // Also scan the whole text, for inline code the extraction above cannot see.
   const pattern =
-    /\bfrom\s+["']([^"'\s]+)["']|\bimport\s*\(\s*["']([^"'\s]+)["']\s*\)|\brequire\s*\(\s*["']([^"'\s]+)["']\s*\)|^\s*import\s+["']([^"'\s]+)["']/gm;
+    /\bfrom\s+["']([^"'\s]+)["']|\bimport\s*\(\s*["']([^"'\s]+)["']\s*\)|\brequire\s*\(\s*["']([^"'\s]+)["']\s*\)|\bimport\s*["']([^"'\s]+)["']/g;
   for (const match of text.matchAll(pattern)) {
     const specifier = match[1] ?? match[2] ?? match[3] ?? match[4];
-    if (specifier) found.push(specifier);
+    if (specifier) found.add(specifier);
   }
-  return found;
+  return [...found];
 }
 
 /** Repository scripts a shell region runs or sources: `bun scripts/x.ts`, `bash scripts/x.sh`, `. ./scripts/x.sh`. */

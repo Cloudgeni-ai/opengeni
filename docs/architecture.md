@@ -38,7 +38,7 @@ boundary and accounting semantics.
 
 ## 1. Startup
 
-Preflight: `scripts/run-development-stack.ts`; ownership: `scripts/dev-stack-lock.ts`; readiness: `scripts/dev-stack.sh`.
+Preflight: `scripts/run-development-stack.ts`; ownership: `scripts/dev-stack-lock.ts`; readiness: `scripts/dev-stack-readiness.sh`.
 
 Turn post-provision timing uses the existing startup events/metrics through
 `apps/worker/src/activities/agent-turn/sandbox-startup-phase.ts`. Lazy credential

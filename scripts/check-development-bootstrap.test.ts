@@ -100,6 +100,28 @@ describe("development bootstrap import graph", () => {
     ]);
   });
 
+  test("checks every import form in inline bun -e code", () => {
+    const root = fixture({
+      "scripts/dev-stack.sh": [
+        "#!/usr/bin/env bash",
+        `bun -e 'import "yaml"'`,
+        `value="$(bun -e 'const x = 1; import "zod"; process.stdout.write(String(x))')"`,
+        `bun --eval "import { a } from \\"semver\\"; console.log(a)"`,
+        `bun -e '`,
+        `  const { b } = require("picomatch");`,
+        `  import { randomBytes } from "node:crypto";`,
+        `  console.log(b, randomBytes(1));`,
+        `'`,
+        "bun install --frozen-lockfile",
+      ].join("\n"),
+    });
+    expect(
+      developmentBootstrapGraph(root)
+        .violations.map(({ specifier }) => specifier)
+        .sort(),
+    ).toEqual(["picomatch", "semver", "yaml", "zod"]);
+  });
+
   test("fails closed when the launcher no longer installs dependencies itself", () => {
     const root = fixture({ "scripts/dev-stack.sh": "#!/usr/bin/env bash\nbun install\n" });
     expect(developmentBootstrapGraph(root).violations).toEqual([
