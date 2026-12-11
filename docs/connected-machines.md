@@ -351,7 +351,10 @@ The model that follows from this: a machine-bound session has **no phantom Modal
 "home box"**, **no Opengeni Git token is stored on the machine** (it uses
 its own SSH / `gh` / credential helper; only a chat's repositories attached as
 the person get that person's short-lived Git broker values in each command's
-environment, see [personal-github.md](personal-github.md#git-on-connected-machines)),
+environment, see [personal-github.md](personal-github.md#git-on-connected-machines),
+and on agents with `github_gateway_proxy` `gh` reaches GitHub as the person
+through a proxy the agent runs for that command, see
+[gh on Connected Machines](personal-github.md#gh-on-connected-machines)),
 repos are **not cloned onto it**, and
 the agent runs under a **per-session working directory** (making its own
 worktrees under that path as it needs them). The authoritative runner Hello
