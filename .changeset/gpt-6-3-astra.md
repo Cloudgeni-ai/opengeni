@@ -1,7 +1,6 @@
 ---
 "@opengeni/config": minor
 "@opengeni/codex": minor
-"@opengeni/deployment": patch
 "@opengeni/react": patch
 ---
 
