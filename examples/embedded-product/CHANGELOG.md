@@ -1,5 +1,18 @@
 # @opengeni/example-embedded-product
 
+## 0.0.123
+
+### Patch Changes
+
+- Updated dependencies [44f6a85]
+- Updated dependencies [b5cf9bd]
+- Updated dependencies [c94d160]
+- Updated dependencies [dc3542d]
+  - @opengeni/contracts@6.50.0
+  - @opengeni/sdk@6.50.0
+  - @opengeni/react@6.50.0
+  - @opengeni/connect@6.50.0
+
 ## 0.0.122
 
 ### Patch Changes

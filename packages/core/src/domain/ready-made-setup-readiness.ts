@@ -20,14 +20,17 @@ import { HTTPException } from "hono/http-exception";
 import {
   evaluateSetupReadiness,
   type AccessGrant,
+  type AgentRepository,
   type AgentTemplate,
   type CapabilityCatalogItem,
   type ReadyMadeSetup,
+  type ResourceRef,
   type ScheduledTask,
   type SetupConnection,
   type SetupConnectionFacts,
   type SetupMissing,
   type SetupReadiness,
+  type SessionRemovedRepository,
 } from "@opengeni/contracts";
 import {
   catalogItemConnectable,
@@ -35,11 +38,15 @@ import {
 } from "@opengeni/contracts/personal-integration-setup";
 import type { Settings } from "@opengeni/config";
 import {
+  agentRepositoryAllowKey,
+  agentRepositoriesToAttach,
   getAgent,
   getEventSource,
+  listAllowedGitHubRepositoryIdsForWorkspace,
   listScheduledTasks,
   hasAuditableGitHubInstallationAuthority,
   listGitHubInstallationAccessForWorkspace,
+  withAgentRepositoryResources,
   type Database,
 } from "@opengeni/db";
 import { withOrganizationIntegrationPolicyFence } from "@opengeni/db/organization-integration-policy";
@@ -505,11 +512,95 @@ export function ownerMissingMessage(
 }
 
 /**
+ * The agent's repositories its chats still open: those the workspace's GitHub
+ * allowlist offers now through the installation saved with them, as session
+ * admission decides.
+ */
+export async function agentRepositoriesStillShared(
+  db: Database,
+  workspaceId: string,
+  stored: readonly unknown[],
+): Promise<AgentRepository[]> {
+  const repositories = agentRepositoriesToAttach(stored);
+  const out: AgentRepository[] = [];
+  for (const installationId of new Set(repositories.map((repo) => repo.githubInstallationId))) {
+    const mine = repositories.filter((repo) => repo.githubInstallationId === installationId);
+    const allowed = new Set(
+      await listAllowedGitHubRepositoryIdsForWorkspace(
+        db,
+        workspaceId,
+        installationId,
+        mine.map((repo) => repo.githubRepositoryId),
+      ),
+    );
+    out.push(...mine.filter((repo) => allowed.has(repo.githubRepositoryId)));
+  }
+  return out;
+}
+
+/**
+ * A chat runs continue: what it holds, and what someone removed from it. Or,
+ * for runs that make one (`newChat`), the resources it starts with.
+ */
+export type AgentRepositoryChat = {
+  resources: readonly ResourceRef[];
+  removedRepositories?: readonly SessionRemovedRepository[] | null | undefined;
+  newChat?: boolean;
+};
+
+/**
+ * The agent's repositories a continued chat gets, as its runs add them
+ * (`withAgentRepositoryResources`): not one someone removed from it, one it
+ * holds already, or one whose folder another resource there uses.
+ */
+export function agentRepositoriesChatOpens(
+  repositories: readonly AgentRepository[],
+  chat: AgentRepositoryChat,
+): AgentRepository[] {
+  const added = withAgentRepositoryResources(
+    chat.resources,
+    repositories,
+    new Set(repositories.map(agentRepositoryAllowKey)),
+    chat.removedRepositories ?? [],
+  ).slice(chat.resources.length);
+  const keys = new Set(
+    added.map((resource) =>
+      resource.kind === "repository"
+        ? `${resource.githubInstallationId}:${resource.githubRepositoryId}`
+        : "",
+    ),
+  );
+  return repositories.filter((repository) => keys.has(agentRepositoryAllowKey(repository)));
+}
+
+/**
+ * Whether a trigger of a template that works only in repositories
+ * (`setup.repository` "required") would run with none: the agent has none it
+ * can open, and the trigger keeps none of its own.
+ */
+export function agentTriggerLacksRepository(
+  setup: Pick<ReadyMadeSetup, "repository"> | null | undefined,
+  agentRepositories: readonly unknown[],
+  trigger: { ownRepository: boolean },
+): boolean {
+  return (
+    setup?.repository === "required" &&
+    !trigger.ownRepository &&
+    agentRepositoriesToAttach(agentRepositories).length === 0
+  );
+}
+
+/**
  * Keeps a ready-made agent's triggers off until its required connections are
  * on for the person turning one on: refuses with the reason in words (409,
  * `agent_setup_incomplete`). Only the template's required connections count;
  * an agent with no template never blocks. A check that can't run doesn't
  * block either: it is logged and counted.
+ *
+ * A template that works only in repositories (`setup.repository`
+ * "required") also needs one: the agent's own, or the trigger's (one saved
+ * before agents had repositories, or the repository each GitHub event is
+ * about). Refused the same way, with no missing connection.
  */
 export async function requireAgentTriggerReady(
   deps: ReadinessDeps,
@@ -519,11 +610,32 @@ export async function requireAgentTriggerReady(
     githubEvents?: () => Promise<boolean>;
     /** Checked as the trigger's owner for someone else (an admin's resume). */
     forOwner?: boolean;
+    /**
+     * Whether the trigger's runs have a repository without the agent's (its
+     * own, its existing chat's, or the one each GitHub event is about). Asked
+     * only when it matters.
+     */
+    ownRepository?: () => Promise<boolean>;
+    /**
+     * Check only that its runs have a repository, not its connections: an
+     * edit of an active trigger that changes where its repository comes from.
+     */
+    repositoryOnly?: boolean;
+    /**
+     * The chat its runs post into, when they reuse one (an existing chat, or
+     * its own reusable chat): the agent's repositories count only as that
+     * chat gets them (`agentRepositoriesChatOpens`).
+     */
+    chat?: () => Promise<AgentRepositoryChat | null>;
   } = {},
 ): Promise<void> {
   if (!agentId) return;
-  let readiness: SetupReadiness;
+  let readiness: SetupReadiness | null = null;
   let githubEvents = false;
+  let repositoryMissing = false;
+  // It has repositories, but GitHub no longer shares any of them, or the chat
+  // its runs continue can't open those it shares.
+  let repositoriesBlocked: "unshared" | "chat" | "files" | null = null;
   try {
     const agent = await getAgent(
       deps.db,
@@ -531,17 +643,67 @@ export async function requireAgentTriggerReady(
       agentId,
     );
     const setup = agent?.templateKey ? agentTemplateByKey(agent.templateKey)?.setup : null;
-    if (!setup || !setup.connections.some((connection) => connection.required)) return;
-    githubEvents =
-      setup.connections.some(isGitHub) && options.githubEvents
-        ? await options.githubEvents()
-        : false;
-    readiness = await setupReadinessFor(deps, grant, setup, { githubEvents });
+    const saved = agentRepositoriesToAttach(agent?.repositories ?? []);
+    const shared =
+      setup?.repository === "required"
+        ? await agentRepositoriesStillShared(deps.db, grant.workspaceId, saved)
+        : saved;
+    let usable = shared;
+    let newChat = false;
+    if (setup?.repository === "required" && shared.length > 0 && options.chat) {
+      const chat = await options.chat();
+      if (chat) usable = agentRepositoriesChatOpens(shared, chat);
+      newChat = chat?.newChat === true;
+    }
+    repositoryMissing =
+      agentTriggerLacksRepository(setup, usable, { ownRepository: false }) &&
+      !(options.ownRepository ? await options.ownRepository() : false);
+    repositoriesBlocked = !repositoryMissing
+      ? null
+      : shared.length > 0
+        ? newChat
+          ? "files"
+          : "chat"
+        : saved.length > 0
+          ? "unshared"
+          : null;
+    if (
+      !options.repositoryOnly &&
+      setup &&
+      setup.connections.some((connection) => connection.required)
+    ) {
+      githubEvents =
+        setup.connections.some(isGitHub) && options.githubEvents
+          ? await options.githubEvents()
+          : false;
+      readiness = await setupReadinessFor(deps, grant, setup, { githubEvents });
+    }
   } catch (error) {
     recordUncheckedTrigger(agentId, error);
     return;
   }
-  if (readiness.ready) return;
+  if (!readiness || readiness.ready) {
+    if (!repositoryMissing) return;
+    throw new HTTPException(409, {
+      message:
+        repositoriesBlocked === "files"
+          ? options.forOwner
+            ? "Its own files take the folders its repositories need. Its owner or an editor can move them or choose other repositories."
+            : "Its own files take the folders its repositories need. Move them or choose other repositories first."
+          : repositoriesBlocked === "chat"
+            ? options.forOwner
+              ? "The chat it posts into can't open its repositories. Its owner or an editor can add one in that chat or choose another chat."
+              : "The chat it posts into can't open its repositories. Add one in that chat or choose another chat first."
+            : repositoriesBlocked === "unshared"
+              ? options.forOwner
+                ? "GitHub no longer shares its repositories with this workspace. Its owner or an editor can reconnect them or choose others on the agent."
+                : "GitHub no longer shares its repositories with this workspace. Reconnect them or choose others on the agent first."
+              : options.forOwner
+                ? "It needs a repository to work on. Its owner or an editor can choose one on the agent."
+                : "It needs a repository to work on. Choose one on the agent first.",
+      cause: { code: "agent_setup_incomplete", missing: [] } satisfies AgentSetupIncompleteCause,
+    });
+  }
   const cause: AgentSetupIncompleteCause = {
     code: "agent_setup_incomplete",
     missing: readiness.missing,

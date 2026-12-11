@@ -10,6 +10,7 @@
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import type {
   Agent,
+  AgentRepository,
   AgentSummary,
   AgentTemplate,
   AppTemplate,
@@ -17,6 +18,7 @@ import type {
   SetupReadiness,
 } from "@opengeni/sdk";
 
+import { automationBringsRepository } from "@opengeni/contracts";
 import { useAppContext } from "@opengeni/react/app/app-context";
 import {
   addAgentSuggestedTrigger,
@@ -25,6 +27,10 @@ import {
   agentTriggerRunsAs,
   agentTriggerSaveError,
 } from "@opengeni/react/app/components/agents/agent-trigger-dialog";
+import {
+  AgentRepositoryPicker,
+  agentRepositoriesRequest,
+} from "@opengeni/react/app/components/agents/agent-repositories";
 import {
   chosenAppPackage,
   type ChosenAppPackage,
@@ -67,7 +73,16 @@ import { retiredReadyMadeApp } from "./retired-ready-made-apps";
 
 type TriggerState =
   | { kind: "on" }
-  | { kind: "paused"; taskId: string; runsAs: string }
+  | {
+      kind: "paused";
+      taskId: string;
+      runsAs: string;
+      /**
+       * Its runs have a repository without the agent's: saved with its own,
+       * or started only by GitHub events (`automationBringsRepository`).
+       */
+      ownRepository: boolean;
+    }
   | { kind: "off" }
   | { kind: "unknown" };
 
@@ -235,6 +250,8 @@ function AgentEnable({
   const [triggerOpen, setTriggerOpen] = useState(false);
   const [justOn, setJustOn] = useState(false);
   const [firstSessionId, setFirstSessionId] = useState<string | null>(null);
+  // The repositories chosen here; until then, the added agent's own.
+  const [chosenRepositories, setChosenRepositories] = useState<AgentRepository[] | null>(null);
 
   const { templateKey, triggerName: setupTriggerName } = subject;
   useEffect(() => {
@@ -270,6 +287,24 @@ function AgentEnable({
           summary && tasks && triggerName
             ? setupTriggerTask(tasks, summary.id, { triggerName })
             : null;
+        // Whether a paused one's runs have a repository without the agent's,
+        // by the server's rule; its triggers' sources only when that needs them.
+        // When they can't be read, the server decides (null).
+        const sourceKinds =
+          task &&
+          task.status !== "active" &&
+          (task.events?.triggers ?? []).some((trigger) => trigger.sourceKind === undefined)
+            ? await client.listEventSources(workspaceId).catch(() => null)
+            : [];
+        const bringsRepository = !task
+          ? false
+          : sourceKinds === null
+            ? automationBringsRepository(task, () => "github")
+            : automationBringsRepository(
+                task,
+                (trigger) =>
+                  sourceKinds.find((source) => source.id === trigger.sourceId)?.kind ?? null,
+              );
         if (!live) return;
         setFailed(null);
         const partner = template?.setup?.worksWellWith ?? null;
@@ -290,6 +325,7 @@ function AgentEnable({
                     kind: "paused",
                     taskId: task.id,
                     runsAs: agentTriggerRunsAs(task, subjectId),
+                    ownRepository: bringsRepository,
                   },
         });
       } catch (error) {
@@ -317,6 +353,9 @@ function AgentEnable({
     template?.suggestedTriggers.find((entry) => entry.name === triggerName) ?? null;
   const agent = data?.agent ?? null;
   const on = justOn || data?.trigger.kind === "on";
+  const repositoryNeed = template?.setup?.repository ?? null;
+  const repositories = chosenRepositories ?? agent?.repositories ?? [];
+  const githubConnected = githubConnectedOf(context.githubStatus?.status);
   const canAdd = hasWorkspacePermission(accessContext, workspaceId, "sessions:create");
   const triggersUnknown = data?.trigger.kind === "unknown";
   const blocker =
@@ -324,7 +363,7 @@ function AgentEnable({
       ? "This ready-made agent isn't offered here."
       : // Without its triggers, Turn on could add a second one.
         triggersUnknown
-        ? "Couldn't check its triggers."
+        ? "Couldn't check its automations."
         : turnOnBlocker({
             readiness,
             canAdd,
@@ -332,6 +371,12 @@ function AgentEnable({
             added: agent !== null,
             triggerFound: suggestion !== null,
             subjectName: name,
+            // A paused one whose runs have a repository of their own (saved
+            // with one, or GitHub events only) is resumed as it is.
+            repositoriesMissing:
+              repositoryNeed === "required" &&
+              repositories.length === 0 &&
+              !(data?.trigger.kind === "paused" && data.trigger.ownRepository),
           });
 
   const openAgent = (id: string) =>
@@ -344,13 +389,26 @@ function AgentEnable({
       to: "/workspaces/$workspaceId/sessions/$sessionId",
       params: { workspaceId, sessionId },
     });
+  /** The agent, added with the repositories chosen here, or saved with them. */
   const ensureAgent = async (): Promise<Agent> => {
-    if (agent) return agent;
-    const created = await client.createAgentFromTemplate(workspaceId, subject.templateKey, {
-      editAccess: "everyone",
-    });
-    setData((current) => (current ? { ...current, agent: created } : current));
-    return created;
+    const ids = (list: readonly AgentRepository[]) =>
+      // Both ids: the same repository under a reinstalled App is a change.
+      list.map((repo) => `${repo.githubRepositoryId}:${repo.githubInstallationId}`).join(",");
+    if (agent && ids(repositories) === ids(agent.repositories ?? [])) return agent;
+    const saved = agent
+      ? await client.updateAgent(workspaceId, agent.id, {
+          expectedVersion: agent.version,
+          repositories: agentRepositoriesRequest(repositories),
+        })
+      : await client.createAgentFromTemplate(workspaceId, subject.templateKey, {
+          editAccess: "everyone",
+          ...(repositories.length > 0
+            ? { repositories: agentRepositoriesRequest(repositories) }
+            : {}),
+        });
+    setData((current) => (current ? { ...current, agent: saved } : current));
+    setChosenRepositories(null);
+    return saved;
   };
   // After a new trigger is on: it says hello on its own, in an ordinary chat.
   // Turning a paused one back on doesn't repeat the hello.
@@ -388,7 +446,7 @@ function AgentEnable({
         workspaceId,
         agent: target,
         suggestion,
-        githubConnected: githubConnectedOf(context.githubStatus?.status),
+        githubConnected,
         timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
         now: new Date(),
       });
@@ -410,7 +468,17 @@ function AgentEnable({
   const finishLater = async () => {
     if (busy) return;
     if (agent) {
-      openAgent(agent.id);
+      // Keeps the repositories chosen here, without turning its trigger on.
+      setBusy(true);
+      try {
+        openAgent((await ensureAgent()).id);
+      } catch (error) {
+        toast.error(`Couldn't save ${name}'s repositories`, {
+          description: userErrorText(error),
+        });
+      } finally {
+        setBusy(false);
+      }
       return;
     }
     if (!canAdd) {
@@ -450,7 +518,7 @@ function AgentEnable({
     ...(suggestion
       ? [
           {
-            label: "Trigger",
+            label: "Automation",
             description: `${suggestion.name}. ${
               data?.trigger.kind === "paused" ? data.trigger.runsAs : "Runs as you"
             }.`,
@@ -480,11 +548,26 @@ function AgentEnable({
           (data?.readinessFailed
             ? "Couldn't check its connections."
             : triggersUnknown
-              ? "Couldn't check its triggers."
+              ? "Couldn't check its automations."
               : null)
         }
         onRetry={reload}
-        repository={template?.setup?.repository ?? null}
+        repository={repositoryNeed}
+        repositories={{
+          picker:
+            githubConnected && (context.githubRepos?.length ?? 0) + repositories.length > 0 ? (
+              <AgentRepositoryPicker
+                value={repositories}
+                onChange={setChosenRepositories}
+                disabled={busy || agent?.viewer.canEdit === false}
+              />
+            ) : null,
+          note: !githubConnected
+            ? "Connect GitHub to choose them."
+            : (context.githubRepos?.length ?? 0) + repositories.length === 0
+              ? "GitHub shares no repositories with Opengeni yet."
+              : "Every new chat and run opens them.",
+        }}
         facts={facts}
         wontDoWithoutAsking={template?.setup?.wontDoWithoutAsking ?? []}
         worksWellWith={

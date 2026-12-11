@@ -124,10 +124,41 @@ export type ModelPolicyPickerProps = {
   triggerStyle?: "pill" | "field" | undefined;
   /** Muted text after the model name in the "field" trigger. */
   triggerMeta?: ReactNode;
+  /**
+   * A first choice that follows an inherited setting, such as "Workspace
+   * default", for settings that can inherit. While `selected`, the trigger
+   * shows its label and no model is checked; `model` and `effort` still name
+   * what it resolves to, so the reasoning choice applies to that model.
+   * Choosing a model, even the same one, leaves it. With it set, a model row
+   * click always calls `onModelChange` (even for the current model) before
+   * `onEffortChange`, so the host can tell it from a Thinking choice.
+   */
+  inheritOption?: ModelPolicyPickerInheritOption | undefined;
   messages?: Partial<ModelPolicyPickerMessages> | undefined;
   onModelChange: (modelId: string) => void;
   onEffortChange: (effort: ReasoningEffort) => void;
   onLatencyModeChange: (latencyMode: LatencyMode) => void;
+};
+
+export type ModelPolicyPickerInheritOption = {
+  /** "Workspace default". */
+  label: string;
+  /** The model it resolves to now: its mark and name show on the row. */
+  model?: string | null | undefined;
+  selected: boolean;
+  onSelect: () => void;
+  /**
+   * A first Thinking choice that follows the inherited level ("Default"), for
+   * settings that store the level apart from the model. Choosing it leaves
+   * the model as it is.
+   */
+  effort?:
+    | {
+        label: string;
+        selected: boolean;
+        onSelect: () => void;
+      }
+    | undefined;
 };
 
 const SLIDE_EASE = [0.22, 1, 0.36, 1] as const;
@@ -360,9 +391,13 @@ export function ModelPolicyPicker(props: ModelPolicyPickerProps) {
   const selected = findPickerRow(rows, props.model);
   const needsModel =
     !rows.some((row) => row.selectable) && (rows.length > 0 || Boolean(props.connectModelsHref));
+  const inheriting = props.inheritOption?.selected === true;
+  const modelName = inheriting
+    ? props.inheritOption!.label
+    : (selected?.label ?? fallbackName(props));
   const selectedDescription = needsModel
     ? messages.connectTitle
-    : [selected?.label ?? fallbackName(props), labelReasoningEffort(t, props.effort)].join(" · ");
+    : [modelName, labelReasoningEffort(t, props.effort)].join(" · ");
   const triggerTitle = props.keyShortcut
     ? `${messages.label} (${props.keyShortcut.label})`
     : undefined;
@@ -408,7 +443,7 @@ export function ModelPolicyPicker(props: ModelPolicyPickerProps) {
             <SelectedModelMark props={props} selected={selected} />
           )}
           <span className="min-w-0 truncate font-medium">
-            {needsModel ? messages.connectTitle : (selected?.label ?? fallbackName(props))}
+            {needsModel ? messages.connectTitle : modelName}
           </span>
           {props.triggerMeta && !needsModel ? (
             <span className="min-w-0 shrink-[9999] truncate text-og-fg-muted">
@@ -475,7 +510,7 @@ export function ModelPolicyPicker(props: ModelPolicyPickerProps) {
             !needsModel && "text-og-fg",
           )}
         >
-          {needsModel ? messages.connectTitle : (selected?.label ?? fallbackName(props))}
+          {needsModel ? messages.connectTitle : modelName}
         </span>
         <span
           className={cn(
@@ -485,7 +520,9 @@ export function ModelPolicyPicker(props: ModelPolicyPickerProps) {
         >
           {needsModel
             ? messages.connectTitle
-            : (selected?.shortLabel ?? selected?.label ?? fallbackName(props))}
+            : inheriting
+              ? modelName
+              : (selected?.shortLabel ?? selected?.label ?? fallbackName(props))}
         </span>
         {selected && !needsModel && modelOffersEffortChoice(selected.catalog) ? (
           <span

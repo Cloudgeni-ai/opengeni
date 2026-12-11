@@ -716,6 +716,7 @@ export type {
   ModelPolicyPickerMessages,
   ModelPolicyPickerProps,
   ModelPolicyPickerGroupPresentation,
+  ModelPolicyPickerInheritOption,
 } from "./components/model-policy-picker";
 export {
   advancedSourceSummary,

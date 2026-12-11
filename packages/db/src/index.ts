@@ -1,4 +1,11 @@
 export * from "./billing-credit-notifications";
+export {
+  agentRepositoriesToAttach,
+  agentRepositoryAllowKey,
+  agentRepositoryResource,
+  resourcesIncludeGitHubRepositoryId,
+  withAgentRepositoryResources,
+} from "./agent-session-repositories";
 export * from "./account-denial";
 export * from "./session-secret-output-redactions";
 export * from "./session-turn-creation";
@@ -286,6 +293,11 @@ import {
 import { workspaceModelAllowlists } from "./workspace-model-allowlists";
 import { API_CREDITS_REQUIRED_MESSAGE, WORKSPACE_OWNER_PERMISSIONS } from "@opengeni/contracts";
 import { recordToolApproval } from "@opengeni/observability";
+import {
+  agentRepositoriesToAttach,
+  agentRepositoryAllowKey,
+  withAgentRepositoryResources,
+} from "./agent-session-repositories";
 import { connectorActionFingerprint } from "./connector-action-fingerprint";
 import {
   resolveConnectorActionPolicy,
@@ -6844,41 +6856,71 @@ export async function listAllowedGitHubRepositoryIdsForWorkspace(
   const requestedIds = [...new Set(repositoryIds)];
   if (requestedIds.length === 0) return [];
   return await withWorkspaceRls(db, workspaceId, async (scopedDb) => {
-    const [installation] = await scopedDb
+    const allowedIds =
+      (
+        await allowedGitHubRepositoryIdsByInstallation(
+          scopedDb,
+          workspaceId,
+          [installationId],
+          requestedIds,
+        )
+      ).get(installationId) ?? new Set<number>();
+    return requestedIds.filter((id) => allowedIds.has(id));
+  });
+}
+
+/**
+ * The requested repository ids each of these installations offers this
+ * workspace now, read in the caller's workspace-scoped transaction: only
+ * installations of the workspace with auditable authority count.
+ */
+async function allowedGitHubRepositoryIdsByInstallation(
+  scopedDb: Database,
+  workspaceId: string,
+  installationIds: readonly number[],
+  repositoryIds: readonly number[],
+): Promise<Map<number, Set<number>>> {
+  const allowed = new Map<number, Set<number>>();
+  if (installationIds.length === 0 || repositoryIds.length === 0) return allowed;
+  const [installations, rows] = await Promise.all([
+    scopedDb
       .select()
       .from(schema.githubInstallations)
       .where(
         and(
           eq(schema.githubInstallations.workspaceId, workspaceId),
-          eq(schema.githubInstallations.installationId, installationId),
+          inArray(schema.githubInstallations.installationId, [...installationIds]),
         ),
-      )
-      .limit(1);
-    if (!installation) {
-      return [];
-    }
-    const allowed = await scopedDb
+      ),
+    scopedDb
       .select({
+        installationId: schema.githubInstallationRepositories.installationId,
         repositoryId: schema.githubInstallationRepositories.repositoryId,
       })
       .from(schema.githubInstallationRepositories)
       .where(
         and(
           eq(schema.githubInstallationRepositories.workspaceId, workspaceId),
-          eq(schema.githubInstallationRepositories.installationId, installationId),
-          inArray(schema.githubInstallationRepositories.repositoryId, requestedIds),
+          inArray(schema.githubInstallationRepositories.installationId, [...installationIds]),
+          inArray(schema.githubInstallationRepositories.repositoryId, [...repositoryIds]),
         ),
-      );
+      ),
+  ]);
+  for (const installation of installations) {
+    const ids = rows
+      .filter((row) => row.installationId === installation.installationId)
+      .map((row) => row.repositoryId);
     if (
       !hasAuditableGitHubInstallationAuthority({
         ...mapGitHubInstallation(installation),
-        repositoryIds: allowed.map((row) => row.repositoryId),
+        repositoryIds: ids,
       })
-    )
-      return [];
-    const allowedIds = new Set(allowed.map((row) => row.repositoryId));
-    return requestedIds.filter((id) => allowedIds.has(id));
-  });
+    ) {
+      continue;
+    }
+    allowed.set(installation.installationId, new Set(ids));
+  }
+  return allowed;
 }
 
 export async function deleteGitHubInstallationBinding(
@@ -34776,11 +34818,16 @@ async function sessionAgentBinding(
   agentId: string,
   /** The Only me chat's owner, when it is one. */
   privateOwnerSubjectId: string | null = null,
-): Promise<{ agentId: string; revision: number }> {
+): Promise<{ agentId: string; revision: number; repositories: unknown[] }> {
   const subjectId = input.subjectId ?? null;
-  const [row] = await rawRows<{ id: string; current_revision: number; visibility: string }>(
+  const [row] = await rawRows<{
+    id: string;
+    current_revision: number;
+    visibility: string;
+    repositories: unknown;
+  }>(
     tx,
-    sql`select a.id::text as id, a.current_revision, a.visibility
+    sql`select a.id::text as id, a.current_revision, a.visibility, a.repositories
       from agents a
       where a.workspace_id = ${input.workspaceId}::uuid and a.id = ${agentId}::uuid
         and (a.visibility = 'workspace'
@@ -34796,7 +34843,45 @@ async function sessionAgentBinding(
   if (row.visibility !== "workspace" && privateOwnerSubjectId !== subjectId) {
     throw new SessionAgentNotFoundError(agentId);
   }
-  return { agentId: row.id, revision: Number(row.current_revision) };
+  return {
+    agentId: row.id,
+    revision: Number(row.current_revision),
+    repositories: Array.isArray(row.repositories) ? row.repositories : [],
+  };
+}
+
+/**
+ * The chat's resources with its agent's repositories (agent-session-repositories.ts):
+ * only those the workspace's GitHub allowlist offers now through the
+ * installation saved with them.
+ */
+async function sessionResourcesWithAgentRepositories(
+  tx: Database,
+  workspaceId: string,
+  resources: ResourceRef[],
+  stored: readonly unknown[],
+  removed: readonly SessionRemovedRepository[],
+): Promise<ResourceRef[]> {
+  const repositories = agentRepositoriesToAttach(stored);
+  if (repositories.length === 0) return resources;
+  const byInstallation = await allowedGitHubRepositoryIdsByInstallation(
+    tx,
+    workspaceId,
+    [...new Set(repositories.map((repository) => repository.githubInstallationId))],
+    repositories.map((repository) => repository.githubRepositoryId),
+  );
+  const allowed = new Set<string>();
+  for (const [installationId, repositoryIds] of byInstallation) {
+    for (const repositoryId of repositoryIds) {
+      allowed.add(
+        agentRepositoryAllowKey({
+          githubInstallationId: installationId,
+          githubRepositoryId: repositoryId,
+        }),
+      );
+    }
+  }
+  return withAgentRepositoryResources(resources, repositories, allowed, removed);
 }
 
 async function createSessionInTransaction(
@@ -35121,6 +35206,16 @@ async function createSessionInTransaction(
   if (agentBinding && input.orgAgent) {
     throw new Error("A chat runs a workspace agent or an organization agent, not both");
   }
+  // Every chat of an agent opens the agent's repositories (docs/agents.md, "Repositories").
+  const resources = agentBinding
+    ? await sessionResourcesWithAgentRepositories(
+        tx as unknown as Database,
+        input.workspaceId,
+        input.resources,
+        agentBinding.repositories,
+        removedRepositories,
+      )
+    : input.resources;
   // An organization agent chat: named on create, or inherited by a worker chat.
   const orgAgentBinding = input.orgAgent
     ? input.orgAgent
@@ -35152,7 +35247,7 @@ async function createSessionInTransaction(
         initialModelContext: input.initialModelContext ?? null,
         title: AUTOMATIC_SESSION_TITLE_FALLBACK,
         titleSource: "agent",
-        resources: input.resources,
+        resources,
         removedRepositories,
         tools: input.tools ?? [],
         toolPolicy: input.toolPolicy ?? {

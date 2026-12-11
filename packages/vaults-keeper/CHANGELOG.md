@@ -1,5 +1,16 @@
 # @opengeni/vaults-keeper
 
+## 6.50.0
+
+### Patch Changes
+
+- Updated dependencies [44f6a85]
+- Updated dependencies [b5cf9bd]
+- Updated dependencies [c94d160]
+- Updated dependencies [dc3542d]
+  - @opengeni/contracts@6.50.0
+  - @opengeni/vaults@6.50.0
+
 ## 6.49.0
 
 ### Patch Changes
