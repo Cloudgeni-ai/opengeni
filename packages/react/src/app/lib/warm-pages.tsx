@@ -174,9 +174,8 @@ export function restoreMissedStylesheets(): Promise<boolean | null> | null {
     (stylesheet) => !(stylesheet.loading && stylesheet.stalled),
   );
   if (missed.length === 0) return null;
-  const restoring = Promise.all(missed.map(fetchStylesheetAgain)).then((loaded) =>
-    loaded.every(Boolean),
-  );
+  // False as soon as one fails, so a stalled one doesn't hide it.
+  const restoring = firstAnswer(missed.map(fetchStylesheetAgain), (loaded) => !loaded, true);
   return briefly(restoring, () => {
     for (const stylesheet of missed) if (stylesheet.loading) stylesheet.stalled = true;
   });
@@ -187,20 +186,39 @@ export function restoreMissedStylesheets(): Promise<boolean | null> | null {
  * tab's build is no longer served, so a reload, not a retry, recovers it. An
  * outage (an error status, no answer, offline) is not that.
  */
-export async function missedStylesheetGone(): Promise<boolean> {
+export async function missedStylesheetGone(signal?: AbortSignal): Promise<boolean> {
   const hrefs = Array.from(stillMissing, (stylesheet) => stylesheet.link.href);
   if (hrefs.length === 0) return false;
-  const answers = await briefly(
-    Promise.all(
-      hrefs.map((href) =>
-        fetch(href, { method: "HEAD", cache: "no-store" }).then(
-          (response) => response.status === 404 || response.status === 410,
-          () => false,
-        ),
+  // True as soon as one is gone, so an unanswered probe doesn't hide it.
+  const gone = firstAnswer(
+    hrefs.map((href) =>
+      fetch(href, { method: "HEAD", cache: "no-store", ...(signal ? { signal } : {}) }).then(
+        (response) => response.status === 404 || response.status === 410,
+        () => false,
       ),
     ),
+    (isGone) => isGone,
+    false,
   );
-  return answers?.some(Boolean) ?? false;
+  return (await briefly(gone)) === true;
+}
+
+/** The first answer `decides` accepts, or `otherwise` once all answered without one. */
+function firstAnswer(
+  answers: Promise<boolean>[],
+  decides: (answer: boolean) => boolean,
+  otherwise: boolean,
+): Promise<boolean> {
+  return new Promise((resolve) => {
+    let pending = answers.length;
+    if (pending === 0) resolve(otherwise);
+    for (const answer of answers) {
+      void answer.then((value) => {
+        if (decides(value)) resolve(value);
+        else if (--pending === 0) resolve(otherwise);
+      });
+    }
+  });
 }
 
 /** `promise`, or null once a navigation has waited long enough for it. */

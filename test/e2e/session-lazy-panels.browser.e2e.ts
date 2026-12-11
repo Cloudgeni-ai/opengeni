@@ -519,6 +519,10 @@ describe("production session conditional loading", () => {
     // Gone from the server (an older build): a page that needs them, never
     // warmed, takes the one recovery reload.
     ["settings", "gone"],
+    // One is gone while the other stalls: the stalled one doesn't hide it.
+    ["settings", "gone-stalled"],
+    // Capabilities first, replaced at once by Settings: only Settings reloads.
+    ["settings", "gone-superseded"],
   ] as const) {
     test(`a page whose stylesheets stayed missing through warming, opened with the outage ${outage} (${opened})`, async () => {
       const context = await browser.newContext({
@@ -534,6 +538,17 @@ describe("production session conditional loading", () => {
       // connection is back, or not yet.
       const failures = 4;
       const stylesheetFetches: Record<string, number> = {};
+      // Superseded: the first navigation's probes are held until the second
+      // has started, then answered before the second's.
+      let probes = 0;
+      let firstProbesArrived!: () => void;
+      const firstProbes = new Promise<void>((resolve) => {
+        firstProbesArrived = resolve;
+      });
+      let releaseProbes!: () => void;
+      const probesReleased = new Promise<void>((resolve) => {
+        releaseProbes = resolve;
+      });
       let exhausted!: () => void;
       const retriesExhausted = new Promise<void>((resolve) => {
         exhausted = resolve;
@@ -542,11 +557,26 @@ describe("production session conditional loading", () => {
         stylesheetFetches[file] = 0;
         await page.route(`${baseUrl}/${file}`, async (route) => {
           // Asking whether it's gone isn't a fetch of the stylesheet.
-          if (route.request().method() === "HEAD")
-            return route.fulfill({ status: outage === "gone" ? 404 : 503, body: "" });
+          const gone = outage.startsWith("gone");
+          const stalls = outage === "gone-stalled" && file === agentsStylesheets[0];
+          if (route.request().method() === "HEAD") {
+            if (stalls) return new Promise(() => undefined);
+            if (outage === "gone-superseded") {
+              probes += 1;
+              if (probes === agentsStylesheets.length) firstProbesArrived();
+              const second = probes > agentsStylesheets.length;
+              await probesReleased;
+              if (second) await new Promise((resolve) => setTimeout(resolve, 300));
+              // A probe the app gave up on can't be answered.
+              return route.fulfill({ status: 404, body: "" }).catch(() => undefined);
+            }
+            return route.fulfill({ status: gone ? 404 : 503, body: "" });
+          }
           stylesheetFetches[file]! += 1;
           if (Object.values(stylesheetFetches).every((count) => count >= failures)) exhausted();
-          if (outage === "gone") await route.fulfill({ status: 404, body: "" });
+          if (stalls && stylesheetFetches[file]! > failures) await new Promise(() => undefined);
+          else if (stalls) await route.fulfill({ status: 503, body: "" });
+          else if (gone) await route.fulfill({ status: 404, body: "" });
           else if (outage === "ongoing" || stylesheetFetches[file]! <= failures)
             await route.fulfill({ status: 503, body: "" });
           else if (outage === "stalled") await new Promise(() => undefined);
@@ -584,11 +614,19 @@ describe("production session conditional loading", () => {
           timeout: 20_000,
         });
         // Open the page inside the app, as the person would.
-        await page.evaluate((path) => {
-          window.history.pushState(null, "", path);
-          window.dispatchEvent(new PopStateEvent("popstate"));
-        }, `/workspaces/${workspaceId}/${opened}`);
-        if (outage === "ongoing" || outage === "gone") {
+        const open = (path: string) =>
+          page.evaluate((target) => {
+            window.history.pushState(null, "", target);
+            window.dispatchEvent(new PopStateEvent("popstate"));
+          }, path);
+        if (outage === "gone-superseded") {
+          await open(`/workspaces/${workspaceId}/plugins`);
+          await firstProbes;
+          await open(`/workspaces/${workspaceId}/${opened}`);
+          await page.waitForTimeout(200);
+          releaseProbes();
+        } else await open(`/workspaces/${workspaceId}/${opened}`);
+        if (outage === "ongoing" || outage.startsWith("gone")) {
           // Still failing when opened: the usual single reload for this build.
           const reloaded = page.waitForEvent("load");
           await reload;

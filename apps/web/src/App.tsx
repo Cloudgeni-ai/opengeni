@@ -484,7 +484,7 @@ const LazyConsoleSettingsRoute = lazyRouteComponent(
 const rootRoute = createRootRoute({
   // On a Console host, an in-app link into the app (a workspace, a chat, the
   // organization settings) opens the matching Console page instead.
-  beforeLoad: ({ location, preload }) => {
+  beforeLoad: ({ location, preload, abortController }) => {
     if (typeof window === "undefined") return;
     const target = consoleHostRedirectPath(
       window.location.hostname,
@@ -500,8 +500,11 @@ const rootRoute = createRootRoute({
     // navigation the tab's one recovery reload.
     const restoring = restoreMissedStylesheets();
     if (!restoring) return;
+    const { signal } = abortController;
     return restoring.then(async (restored) => {
-      if (restored !== false || preload || !(await missedStylesheetGone())) return;
+      if (restored !== false || preload || !(await missedStylesheetGone(signal))) return;
+      // A navigation replaced by another must not spend the one reload.
+      if (signal.aborted) return;
       const storage = availableSessionStorage(window);
       if (storage && claimVitePreloadRecovery(storage, currentViteBuildId(document)))
         throw redirect({ href: location.href, reloadDocument: true });
