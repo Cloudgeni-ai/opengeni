@@ -35,6 +35,7 @@ async function engine(mode: "serve" | "crash" = "serve"): Promise<string> {
       `pwd > ${join(dir, "engine-cwd")}\n` +
       `ls -l /proc/$$/fd > ${join(dir, "engine-fds")}\n` +
       `echo started >> ${join(dir, "engine-starts")}\n` +
+      `cp ${join(dir, "firewall")} ${join(dir, "firewall-at-start")} 2>/dev/null\n` +
       (mode === "crash"
         ? `echo "failed to start daemon: no iptables" >&2\nexit 1\n`
         : `sleep 0.3\nexec ${BUN} ${server} "$@"\n`),
@@ -89,7 +90,8 @@ async function cli(): Promise<string> {
 
 function environment(dockerd: string, cliPath: string, env: Record<string, string> = {}) {
   return {
-    PATH: process.env.PATH ?? "/usr/bin:/bin",
+    // The stand-in firewall comes first, so a test never changes the real one.
+    PATH: `${join(dir, "bin")}:${process.env.PATH ?? "/usr/bin:/bin"}`,
     HOME: dir,
     OPENGENI_DOCKER_CLI: cliPath,
     OPENGENI_DOCKERD: dockerd,
@@ -138,6 +140,24 @@ beforeEach(async () => {
   runDir = join(dir, "run");
   await mkdir(runDir);
   handStarted = [];
+  // A stand-in iptables and ip6tables: `-C` finds a rule `-I` recorded;
+  // with FIREWALL_REFUSES set, `-I` fails as an unprivileged one would.
+  await mkdir(join(dir, "bin"));
+  for (const tables of ["iptables", "ip6tables"]) {
+    const path = join(dir, "bin", tables);
+    await writeFile(
+      path,
+      `#!${SH}\n` +
+        `op="$2"; shift 2\n` +
+        `rule="${tables} $*"\n` +
+        `case "$op" in\n` +
+        `  -C) grep -qxF -- "$rule" ${join(dir, "firewall")} 2>/dev/null ;;\n` +
+        `  -I) [ -z "\${FIREWALL_REFUSES:-}" ] || { echo "Permission denied" >&2; exit 4; }\n` +
+        `      echo "$rule" >> ${join(dir, "firewall")} ;;\n` +
+        `esac\n`,
+    );
+    await chmod(path, 0o755);
+  }
 });
 
 afterEach(async () => {
@@ -338,6 +358,48 @@ describe("docker on the headless sandbox image", () => {
     }
     expect(await lines("cli-calls")).toEqual(["ps"]);
     expect(await lines("engine-starts")).toEqual([]);
+  });
+});
+
+describe("containers and the desktop's services", () => {
+  const rules = ["iptables", "ip6tables"].flatMap((tables) =>
+    ["docker0", "br-+"].flatMap((bridge) =>
+      [5900, 6080, 7681].map(
+        (port) =>
+          `${tables} INPUT -i ${bridge} -p tcp --dport ${port} -j REJECT --reject-with tcp-reset`,
+      ),
+    ),
+  );
+
+  test("Docker's bridges are refused the desktop's ports before the engine starts, once", async () => {
+    const dockerd = await engine();
+    expect(await docker(["ps"], dockerd)).toEqual({ code: 0, stderr: "" });
+    expect(await lines("firewall-at-start")).toEqual(rules);
+    // A restarted engine finds the rules in place and adds none.
+    process.kill(await enginePid(), "SIGKILL");
+    await Bun.sleep(100);
+    expect((await docker(["ps"], dockerd)).code).toBe(0);
+    expect(await lines("engine-starts")).toEqual(["started", "started"]);
+    expect(await lines("firewall")).toEqual(rules);
+  });
+
+  test("a firewall that cannot be set leaves the engine starting, noted in its log", async () => {
+    const dockerd = await engine();
+    expect(await docker(["ps"], dockerd, { FIREWALL_REFUSES: "1" })).toEqual({
+      code: 0,
+      stderr: "",
+    });
+    expect(await lines("engine-starts")).toEqual(["started"]);
+    const log = await readFile(join(dir, "dockerd.log"), "utf8");
+    expect(log).toContain("iptables could not refuse docker0 to port 7681");
+  });
+
+  test("the desktop's passwordless VNC server listens on loopback only", async () => {
+    const up = await readFile(resolve(root, "docker/desktop/opengeni-desktop-up.sh"), "utf8");
+    const x11vnc = up.match(/^start x11vnc x11vnc .*-nopw.*$/m)?.[0] ?? "";
+    expect(x11vnc.split(/\s+/)).toContain("-localhost");
+    // noVNC reaches it through loopback.
+    expect(up).toContain("--vnc localhost:5900");
   });
 });
 

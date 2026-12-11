@@ -26,6 +26,12 @@
 # Where the engine cannot run (an unprivileged container, gVisor, a kernel
 # without the features it needs), the command fails at once with the engine's own
 # last log lines instead of the CLI's "Is the docker daemon running?".
+#
+# Containers never reach the desktop's unauthenticated services on this box
+# (x11vnc 5900, noVNC 6080, ttyd 7681): before the engine starts, connections
+# from Docker's bridges (docker0, br-*) to those ports are refused. Providers
+# reach 6080 and 7681 through their own tunnels, so those still listen on
+# every interface. Nothing else from containers to the box is blocked.
 set -u
 
 cli="${OPENGENI_DOCKER_CLI:-/usr/bin/docker}"
@@ -33,6 +39,7 @@ dockerd="${OPENGENI_DOCKERD:-/usr/sbin/dockerd}"
 run_dir="${OPENGENI_DOCKER_RUN_DIR:-/var/run}"
 log="${OPENGENI_DOCKERD_LOG:-/var/log/opengeni-dockerd.log}"
 wait_seconds="${OPENGENI_DOCKERD_WAIT_SECONDS:-60}"
+desktop_ports="5900 6080 7681"
 socket="$run_dir/docker.sock"
 pidfile="$run_dir/opengeni-dockerd.pid"
 lock="$run_dir/opengeni-dockerd.lock"
@@ -145,6 +152,25 @@ engine_ready() {
   done
 }
 
+# Refuses connections from Docker's bridges to the desktop's ports, adding
+# each rule only when it is missing (the engine never removes them). Where
+# the firewall cannot be set the engine cannot run either, so this is noted
+# in the engine's log and the start goes on. One rule per port: compute's
+# kernel has no multiport match.
+fence_desktop() {
+  PATH="$PATH:/usr/sbin:/sbin"
+  for tables in iptables ip6tables; do
+    command -v "$tables" >/dev/null 2>&1 || continue
+    for bridge in docker0 br-+; do
+      for port in $desktop_ports; do
+        set -- INPUT -i "$bridge" -p tcp --dport "$port" -j REJECT --reject-with tcp-reset
+        "$tables" -w -C "$@" 2>/dev/null || "$tables" -w -I "$@" 2>>"$log" ||
+          echo "opengeni-docker: $tables could not refuse $bridge to port $port" >>"$log"
+      done
+    done
+  done
+}
+
 start_engine() {
   # Another docker command started it, and may have stopped waiting for it.
   if engine_alive; then
@@ -162,6 +188,7 @@ start_engine() {
     mv -f "$log" "$log.1"
   fi
   : >>"$log" 2>/dev/null || log=/dev/null
+  fence_desktop
   env -i \
     PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" \
     ${HTTP_PROXY:+HTTP_PROXY="$HTTP_PROXY"} \

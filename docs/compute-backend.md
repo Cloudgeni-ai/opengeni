@@ -458,6 +458,15 @@ gVisor sandboxes, the engine cannot start (no overlay mounts, no iptables
 NAT); a docker command that needs it fails within seconds with the engine's
 own last log lines, and commands that need no engine still work.
 
+Containers cannot reach the desktop's unauthenticated services. x11vnc
+(5900) listens on loopback only, and before the wrapper starts the engine it
+refuses connections from Docker's bridges (`docker0`, `br-*`) to noVNC (6080)
+and ttyd (7681), which keep listening on every interface for the provider
+tunnels that reach them. Every other port on the box stays reachable from
+containers. An engine started by hand (`dockerd &`) gets no such rule. Image
+pulls from Docker Hub are anonymous and share the hosts' public addresses, so
+they can hit Docker Hub's pull rate limits; `docker login` lifts that.
+
 ## Configuration
 
 | Setting | Meaning |
