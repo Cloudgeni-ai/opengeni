@@ -1,6 +1,7 @@
 -- deployment-mode: rolling
--- online-safety-exception: explicit-lock: takes SHARE ROW EXCLUSIVE on workspaces (as the new foreign keys do anyway) and EXCLUSIVE on the owner-only day rollup tables that only the worker's folds write, first, in 300 ms retried attempts, so no fold commits rows into the tables this migration empties
+-- online-safety-exception: explicit-lock: takes SHARE ROW EXCLUSIVE on workspaces (as the new foreign keys do anyway) and EXCLUSIVE on the owner-only day rollup tables that only the worker's folds write, first, in 300 ms retried attempts, so no fold writes them while this migration empties them; a previous release's fold already under way may still add rows after this migration commits, and the backfill makes every level whole against its own rows
 -- online-safety-exception: unbatched-data: empties the owner-only day rollup tables, chat sets and attribute sets, which hold no rows in production because the worker cannot run their folds yet; every scope is then backfilled again by the worker's batched steps
+-- online-safety-exception: nonconcurrent-index: the scopes table holds one row per workspace and is already held in EXCLUSIVE mode by this migration; the partial index is empty until a ready scope gets its levels
 -- Spend reads stay under a second at a year of a busy workspace, by root
 -- chat too.
 --
@@ -40,15 +41,21 @@
 -- Only large workspaces keep these levels: a day scope gets them
 -- (insights_usage_day_rollup_scopes.levels) once its workspace holds at
 -- least opengeni.insights_usage_level_hours hourly call rollup rows
--- (100,000 unless set), decided when its backfill starts or, for a ready
--- scope, at the end of a fold that adds calls (it is then backfilled again
--- with the levels). A smaller workspace's day rollups are small enough to
--- read directly: Spend reads them as 1977 does, and by root chat per chat.
--- So a workspace with little usage keeps no rows beyond 1977's.
+-- (100,000 unless set, or set to something other than a whole number),
+-- decided when its backfill starts or, for a ready scope, at the end of a
+-- fold that adds calls. A ready scope that gets them stays ready: its
+-- levels alone are backfilled (levels_from), and Spend reads its day
+-- rollups as before until they are whole (levels_ready). A ready scope
+-- recounts its hourly rows only once the calls its folds added since the
+-- last count (level_hours, an upper bound: each new hourly row queues a
+-- call delta) could have reached the threshold. A smaller workspace's day
+-- rollups are small enough to read directly: Spend reads them as 1977
+-- does, and by root chat per chat. So a workspace with little usage keeps
+-- no rows beyond 1977's.
 --
 -- Spend's new reader (insights_usage_day_payloads_v2, used when the caller
 -- sets opengeni.insights_usage_day_protocol = 2 and the scope has the
--- levels) reads in one statement:
+-- levels, whole) reads in one statement:
 -- the pre-summed rows, the corrections not folded yet (queued attribute
 -- changes, call deltas and charges) and the ragged edges. A queued large
 -- root swaps its tree per attribute set from the root rollups, not one row
@@ -79,9 +86,11 @@
 -- Rolling: new owner-only tables and routines; 1977's routines get new
 -- bodies with the same signatures, owner and grants; Spend's reader gets
 -- an anchored patch that calls the new payloads only when the caller sets
--- the new protocol and the scope has the levels (and per chat, for a root
--- chat read of a scope without them), so the previous release reads as
--- before. The day rollups are emptied and every day scope is backfilled
+-- the new protocol and the scope's levels are whole (and per chat, for a
+-- root chat read of a scope without them), so the previous release reads
+-- as before. Spend's readers become STABLE, so a read takes the rollups
+-- and the queues in one snapshot. The day rollups are emptied and every
+-- day scope is backfilled
 -- again (production has none ready: the worker still cannot run the
 -- maintenance definer).
 SET LOCAL statement_timeout = '5min';
@@ -108,8 +117,14 @@ $lock$;
 -- class's attributes, so the same classification reads both.
 ALTER TABLE opengeni_private.insights_usage_dims ADD COLUMN class_id bigint;
 -- Whether the scope keeps the levels above its day rollups (large
--- workspaces only).
-ALTER TABLE opengeni_private.insights_usage_day_rollup_scopes ADD COLUMN levels boolean NOT NULL DEFAULT false;
+-- workspaces only); whether they are whole, so Spend reads them; how far
+-- back a ready scope's levels are backfilled; and an upper bound of its
+-- hourly call rollup rows while it has no levels.
+ALTER TABLE opengeni_private.insights_usage_day_rollup_scopes ADD COLUMN levels boolean NOT NULL DEFAULT false,
+  ADD COLUMN levels_ready boolean NOT NULL DEFAULT false, ADD COLUMN levels_from timestamp with time zone,
+  ADD COLUMN level_hours bigint;
+CREATE INDEX insights_usage_day_rollup_scopes_levels_idx
+  ON opengeni_private.insights_usage_day_rollup_scopes (account_id) WHERE ready AND levels AND NOT levels_ready;
 
 CREATE TABLE opengeni_private.insights_usage_root_rollups (
     account_id uuid NOT NULL,
@@ -228,17 +243,20 @@ CREATE TABLE opengeni_private.insights_usage_root_ranks (
 COMMENT ON TABLE opengeni_private.insights_usage_root_ranks IS
   'Day sums per root chat, visibility class and payer, for ranking root chats (1988). Read only for a ready scope.';
 
--- Per scope: a fold that failed or ran out of time waits before its retry.
+-- Per scope: a fold that failed or ran out of time waits before its retry,
+-- and takes half the batch per failure (failures) until four successes in
+-- a row (wins) let it double again.
 CREATE TABLE opengeni_private.insights_usage_fold_backoff (
     account_id uuid NOT NULL,
     workspace_key uuid NOT NULL,
     failures integer NOT NULL,
+    wins integer NOT NULL DEFAULT 0,
     retry_at timestamp with time zone NOT NULL,
     last_error text,
     PRIMARY KEY (account_id, workspace_key)
 );
 COMMENT ON TABLE opengeni_private.insights_usage_fold_backoff IS
-  'Scopes whose last fold failed or ran out of time, and when the next pass may fold them again (1988).';
+  'Scopes whose folds failed or ran out of time: when the next pass may fold them again, and how far their batch is halved (1988).';
 
 CREATE TYPE opengeni_private.insights_usage_day_move AS (
     session_id uuid,
@@ -568,15 +586,34 @@ CREATE FUNCTION opengeni_insights_internal.insights_usage_day_levels(a uuid, w u
     $fn$;
 $create$::text);
 
+  -- How many hourly call rollup rows make a workspace large enough for the
+  -- levels: opengeni.insights_usage_level_hours, or 100,000 when it is not
+  -- set or not a whole number (with a warning, so a bad setting never
+  -- stops the folds).
+  bodies := bodies || ($create$
+CREATE FUNCTION opengeni_insights_internal.insights_usage_level_threshold() RETURNS bigint
+    LANGUAGE plpgsql STABLE
+    SET search_path TO 'pg_catalog', 'pg_temp'
+    AS $fn$
+    DECLARE v text:=btrim(coalesce(current_setting('opengeni.insights_usage_level_hours',true),''));
+    BEGIN
+      IF v='' THEN RETURN 100000; END IF;
+      IF v ~ '^-?[0-9]{1,18}$' THEN RETURN greatest(v::bigint,0); END IF;
+      RAISE WARNING 'Insights usage rollups: opengeni.insights_usage_level_hours is not a whole number (%), so 100000 is used',
+        left(v,100);
+      RETURN 100000;
+    END
+    $fn$;
+$create$::text);
+
   -- Whether a workspace is large enough for the levels: it holds at least
-  -- opengeni.insights_usage_level_hours hourly call rollup rows (100,000
-  -- unless set; counted no further than that).
+  -- the threshold's hourly call rollup rows (counted no further than that).
   bodies := bodies || ($create$
 CREATE FUNCTION opengeni_insights_internal.insights_usage_level_due(a uuid, w uuid) RETURNS boolean
     LANGUAGE plpgsql STABLE
     SET search_path TO 'pg_catalog', 'opengeni_private', 'pg_temp'
     AS $fn$
-    DECLARE t bigint:=greatest(coalesce(nullif(current_setting('opengeni.insights_usage_level_hours',true),'')::bigint,100000),0);
+    DECLARE t bigint:=opengeni_insights_internal.insights_usage_level_threshold();
     BEGIN
       RETURN w IS NOT NULL AND(SELECT count(*) FROM(SELECT 1 FROM opengeni_private.insights_usage_hourly_rollups h
         WHERE h.account_id=a AND h.workspace_id=w LIMIT greatest(t,1)) x)>=t;
@@ -587,7 +624,9 @@ $create$::text);
   -- How Spend reads a workspace's day buckets: 0 per chat (not ready, or a
   -- root chat read of a scope without the levels, whose day rollups name no
   -- root chat), 1 from the day rollups (1977's payloads, and the previous
-  -- release's protocol), 2 from the levels (insights_usage_day_payloads_v2).
+  -- release's protocol), 2 from the levels (insights_usage_day_payloads_v2)
+  -- once they are whole. While a ready scope's levels are backfilled it
+  -- reads as a scope without them.
   bodies := bodies || ($create$
 CREATE FUNCTION opengeni_insights_internal.insights_usage_day_reader(a uuid, w uuid) RETURNS smallint
     LANGUAGE plpgsql STABLE
@@ -597,7 +636,8 @@ CREATE FUNCTION opengeni_insights_internal.insights_usage_day_reader(a uuid, w u
     BEGIN
       IF NOT opengeni_insights_internal.insights_usage_day_ready(a,w) THEN RETURN 0; END IF;
       IF current_setting('opengeni.insights_usage_day_protocol',true) IS DISTINCT FROM '2' THEN RETURN 1; END IF;
-      IF opengeni_insights_internal.insights_usage_day_levels(a,w) THEN RETURN 2; END IF;
+      IF EXISTS(SELECT 1 FROM opengeni_private.insights_usage_day_rollup_scopes s
+          WHERE s.account_id=a AND s.workspace_id=w AND s.levels AND s.levels_ready) THEN RETURN 2; END IF;
       q:=coalesce(nullif(current_setting('opengeni.insights_usage_day_query',true),'')::jsonb,'{}'::jsonb);
       IF jsonb_typeof(q->'roots')='array' OR q->>'groupBy'='rootSession' THEN RETURN 0; END IF;
       RETURN 1;
@@ -984,8 +1024,8 @@ $create$::text);
   -- queued adds no recording time: its recorded set may no longer be how a
   -- viewer sees it, and its move adds the time under its current one. A
   -- ready scope without the levels that has grown large enough gets them
-  -- (and is backfilled again). Then builds the root rollups of trees marked
-  -- large. Returns the rows folded.
+  -- (it stays ready, and its levels alone are backfilled). Then builds the
+  -- root rollups of trees marked large. Returns the rows folded.
   bodies := bodies || ($create$
 CREATE OR REPLACE FUNCTION opengeni_insights_internal.insights_usage_day_calls_fold(a uuid, w uuid, max_rows integer) RETURNS integer
     LANGUAGE plpgsql
@@ -993,6 +1033,7 @@ CREATE OR REPLACE FUNCTION opengeni_insights_internal.insights_usage_day_calls_f
     SET jit TO 'off'
     AS $fn$
     DECLARE bound bigint;n integer;taken opengeni_private.insights_usage_call_deltas[];absent bigint;stale uuid[];
+      t bigint;seen bigint;
     BEGIN
       @OWNER_CHECK@
       SELECT max(q.id) INTO bound FROM(SELECT x.id FROM opengeni_private.insights_usage_call_deltas x
@@ -1022,18 +1063,35 @@ CREATE OR REPLACE FUNCTION opengeni_insights_internal.insights_usage_day_calls_f
           WHERE c.account_id=a AND c.workspace_id=w AND c.session_id=t.session_id OFFSET 0) c ON true
         LEFT JOIN(SELECT DISTINCT u.id AS session_id FROM unnest(stale) u(id)) q ON q.session_id=t.session_id
         LEFT JOIN(SELECT DISTINCT u.id AS session_id FROM unnest(stale) u(id)) r ON r.session_id=c.root_session_id));
-      IF n>0 AND NOT opengeni_insights_internal.insights_usage_day_levels(a,w)
-        AND EXISTS(SELECT 1 FROM opengeni_private.insights_usage_day_rollup_scopes s
-          WHERE s.account_id=a AND s.workspace_id=w AND s.ready)
-        AND opengeni_insights_internal.insights_usage_level_due(a,w) THEN
-        -- The levels are backfilled with the scope; its large trees are
-        -- marked now and built below from what the day rollups hold.
-        UPDATE opengeni_private.insights_usage_day_rollup_scopes s SET levels=true,ready=false,backfilled_from=NULL
-          WHERE s.account_id=a AND s.workspace_id=w;
-        PERFORM opengeni_insights_internal.insights_usage_root_trees_grow(a,w,ARRAY(
-          SELECT c.root_session_id FROM opengeni_private.insights_usage_chat_dims c
-          WHERE c.account_id=a AND c.workspace_id=w AND c.root_session_id IS NOT NULL
-          GROUP BY c.root_session_id HAVING count(*)>=@TREE@));
+      -- A ready scope without the levels: the calls added since its last
+      -- count bound its new hourly rows, so it counts them again only once
+      -- that bound could reach the threshold.
+      IF n>0 THEN
+        UPDATE opengeni_private.insights_usage_day_rollup_scopes s SET level_hours=s.level_hours+n
+          WHERE s.account_id=a AND s.workspace_id=w AND s.ready AND NOT s.levels
+          RETURNING s.level_hours INTO seen;
+        IF FOUND THEN
+          t:=opengeni_insights_internal.insights_usage_level_threshold();
+          IF seen IS NULL OR seen>=t THEN
+            SELECT count(*) INTO seen FROM(SELECT 1 FROM opengeni_private.insights_usage_hourly_rollups h
+              WHERE h.account_id=a AND h.workspace_id=w LIMIT greatest(t,1)) x;
+            IF seen>=t THEN
+              -- The scope stays ready and reads its day rollups while its
+              -- levels alone are backfilled; its large trees are marked now
+              -- and built below.
+              UPDATE opengeni_private.insights_usage_day_rollup_scopes s
+                SET levels=true,levels_ready=false,levels_from=NULL,level_hours=NULL
+                WHERE s.account_id=a AND s.workspace_id=w;
+              PERFORM opengeni_insights_internal.insights_usage_root_trees_grow(a,w,ARRAY(
+                SELECT c.root_session_id FROM opengeni_private.insights_usage_chat_dims c
+                WHERE c.account_id=a AND c.workspace_id=w AND c.root_session_id IS NOT NULL
+                GROUP BY c.root_session_id HAVING count(*)>=@TREE@));
+            ELSE
+              UPDATE opengeni_private.insights_usage_day_rollup_scopes s SET level_hours=seen
+                WHERE s.account_id=a AND s.workspace_id=w;
+            END IF;
+          END IF;
+        END IF;
       END IF;
       PERFORM opengeni_insights_internal.insights_usage_root_trees_build(a,w);
       RETURN n;
@@ -1048,7 +1106,9 @@ $create$::text);
   -- not write is made whole too. Chats are looked up by primary key one by
   -- one (the chat sets may have no statistics yet on a first backfill). A
   -- chat whose move (or its recorded root's) is queued adds no recording
-  -- time, as in a fold.
+  -- time, as in a fold. A ready scope whose levels are not whole yet steps
+  -- through its levels alone (from levels_from back), while its folds and
+  -- reads carry on with the day rollups.
   bodies := bodies || ($create$
 CREATE OR REPLACE FUNCTION opengeni_insights_internal.insights_usage_day_backfill_step(a uuid, w uuid, max_rows integer)
     RETURNS timestamp with time zone
@@ -1065,6 +1125,8 @@ CREATE OR REPLACE FUNCTION opengeni_insights_internal.insights_usage_day_backfil
       nth timestamp with time zone;
       absent bigint;
       lv boolean;
+      only_levels boolean;
+      levels_done_from timestamp with time zone;
       deltas opengeni_private.insights_usage_day_rollups[];
       target opengeni_private.insights_usage_root_rollups[];
     BEGIN
@@ -1074,15 +1136,20 @@ CREATE OR REPLACE FUNCTION opengeni_insights_internal.insights_usage_day_backfil
       LOCK TABLE @SCHEMA@.model_call_facts, @SCHEMA@.credit_ledger_entries, @SCHEMA@.sessions,
         opengeni_private.insights_usage_hourly_rollups IN ACCESS SHARE MODE;
       IF NOT pg_try_advisory_xact_lock(opengeni_insights_internal.insights_usage_charge_fold_lock(a,wk)) THEN RETURN NULL; END IF;
-      SELECT s.backfilled_from INTO done_from FROM opengeni_private.insights_usage_day_rollup_scopes s
-        WHERE s.account_id=a AND s.workspace_id IS NOT DISTINCT FROM w AND NOT s.ready;
+      SELECT s.ready,s.backfilled_from,s.levels_from INTO only_levels,done_from,levels_done_from
+        FROM opengeni_private.insights_usage_day_rollup_scopes s
+        WHERE s.account_id=a AND s.workspace_id IS NOT DISTINCT FROM w AND(NOT s.ready OR(s.levels AND NOT s.levels_ready));
       IF NOT FOUND THEN RETURN NULL; END IF;
+      IF only_levels THEN
+        IF w IS NULL THEN RETURN NULL; END IF;
+        done_from:=levels_done_from;
+      END IF;
       PERFORM 1 FROM @SCHEMA@.managed_accounts WHERE id=a FOR KEY SHARE;
       IF NOT FOUND THEN RETURN NULL; END IF;
       IF w IS NOT NULL THEN
         PERFORM 1 FROM @SCHEMA@.workspaces WHERE id=w AND account_id=a FOR KEY SHARE;
         IF NOT FOUND THEN RETURN NULL; END IF;
-        IF done_from IS NULL THEN
+        IF done_from IS NULL AND NOT only_levels THEN
           UPDATE opengeni_private.insights_usage_day_rollup_scopes s SET levels=true
           WHERE s.account_id=a AND s.workspace_id=w AND NOT s.levels AND opengeni_insights_internal.insights_usage_level_due(a,w);
         END IF;
@@ -1175,7 +1242,9 @@ CREATE OR REPLACE FUNCTION opengeni_insights_internal.insights_usage_day_backfil
           PERFORM opengeni_insights_internal.insights_usage_classify(a,w,ARRAY(SELECT DISTINCT t.dim_id FROM unnest(target) t));
         END IF;
         -- Each level gets the difference between these amounts and its own
-        -- rows of [lo,hi) (folds may have added some already).
+        -- rows of [lo,hi) (folds may have added some already). A ready
+        -- scope's day rollups are whole already.
+        IF NOT only_levels THEN
         PERFORM opengeni_insights_internal.insights_usage_day_apply(ARRAY(
           SELECT ROW(a,w,x.day,x.dim_id,x.provider,x.model,x.payer,x.scheduled_task_id,max(x.recorded_at),@MSUM(x)@,
               sum(x.charged_micros)::bigint,sum(x.debits)::bigint)::opengeni_private.insights_usage_day_rollups
@@ -1187,6 +1256,7 @@ CREATE OR REPLACE FUNCTION opengeni_insights_internal.insights_usage_day_backfil
           GROUP BY x.day,x.dim_id,x.provider,x.model,x.payer,x.scheduled_task_id
           HAVING NOT(@MSUMZERO(x)@ AND sum(x.charged_micros)=0 AND sum(x.debits)=0)
             OR max(x.recorded_at)>coalesce(max(x.held),'-infinity')));
+        END IF;
       END IF;
       IF w IS NOT NULL AND lv THEN
         PERFORM opengeni_insights_internal.insights_usage_axis_apply(a,w,ARRAY(
@@ -1229,8 +1299,15 @@ CREATE OR REPLACE FUNCTION opengeni_insights_internal.insights_usage_day_backfil
             OR max(x.recorded_at)>coalesce(max(x.held),'-infinity')));
         PERFORM opengeni_insights_internal.insights_usage_root_trees_build(a,w);
       END IF;
-      UPDATE opengeni_private.insights_usage_day_rollup_scopes s SET backfilled_from=lo,ready=(lo='-infinity')
-        WHERE s.account_id=a AND s.workspace_id IS NOT DISTINCT FROM w AND NOT s.ready;
+      IF only_levels THEN
+        UPDATE opengeni_private.insights_usage_day_rollup_scopes s SET levels_from=lo,levels_ready=(lo='-infinity')
+          WHERE s.account_id=a AND s.workspace_id=w AND s.ready AND s.levels AND NOT s.levels_ready;
+      ELSE
+        -- A scope backfilled whole has whole levels too, if it keeps them.
+        UPDATE opengeni_private.insights_usage_day_rollup_scopes s SET backfilled_from=lo,ready=(lo='-infinity'),
+            levels_ready=(lo='-infinity' AND s.levels),levels_from=NULL
+          WHERE s.account_id=a AND s.workspace_id IS NOT DISTINCT FROM w AND NOT s.ready;
+      END IF;
       IF NOT FOUND THEN RAISE EXCEPTION 'Insights day rollup scope changed during a backfill step' USING ERRCODE='40001'; END IF;
       RETURN lo;
     END
@@ -2091,8 +2168,9 @@ $create$::text);
   -- with a warning the worker logs, and the pass moves on; a fold that ran
   -- out of time ends the pass there, with the cursor past that scope, and
   -- the call commits the other scopes' folds. A scope still backing off is
-  -- skipped; once retried, it takes half the batch per failure in a row, so
-  -- a batch too large for the call's time shrinks until it fits. A pass
+  -- skipped; once retried, it takes half the batch per failure, so a batch
+  -- too large for the call's time shrinks until it fits, and keeps that
+  -- batch until four successes in a row let it double again. A pass
   -- enters at most 63 scopes (one subtransaction each, within the 64 a
   -- backend caches) and looks at most at 1,000. Reads stay exact meanwhile
   -- (they add what is not folded).
@@ -2142,7 +2220,9 @@ CREATE OR REPLACE FUNCTION opengeni_private.maintain_insights_usage_charge_rollu
       IF coalesce(backfill,false) THEN
         FOR scope IN SELECT s.kind,s.account_id,s.workspace_id FROM(
             SELECT 'charge'::text AS kind,c.account_id,c.workspace_id FROM opengeni_private.insights_usage_charge_rollup_scopes c WHERE NOT c.ready
-            UNION ALL SELECT 'day',d.account_id,d.workspace_id FROM opengeni_private.insights_usage_day_rollup_scopes d WHERE NOT d.ready) s
+            UNION ALL SELECT 'day',d.account_id,d.workspace_id FROM opengeni_private.insights_usage_day_rollup_scopes d WHERE NOT d.ready
+            UNION ALL SELECT 'day',d.account_id,d.workspace_id FROM opengeni_private.insights_usage_day_rollup_scopes d
+              WHERE d.ready AND d.levels AND NOT d.levels_ready) s
             WHERE NOT EXISTS(SELECT 1 FROM opengeni_private.insights_usage_fold_backoff b
               WHERE b.account_id=s.account_id AND b.workspace_key=coalesce(s.workspace_id,nil) AND b.retry_at>clock_timestamp())
             ORDER BY pg_catalog.random() LIMIT 63 LOOP
@@ -2173,8 +2253,17 @@ CREATE OR REPLACE FUNCTION opengeni_private.maintain_insights_usage_charge_rollu
             END IF;
             DELETE FROM opengeni_private.insights_fact_read_runtime_capabilities
               WHERE backend_pid=pg_backend_pid() AND transaction_id=pg_current_xact_id() AND capability_kind='model_call_facts';
-            DELETE FROM opengeni_private.insights_usage_fold_backoff b
-              WHERE b.account_id=scope.account_id AND b.workspace_key=coalesce(scope.workspace_id,nil);
+            IF fails IS NOT NULL THEN
+              UPDATE opengeni_private.insights_usage_fold_backoff b
+                SET failures=b.failures-(b.wins>=3)::integer,wins=CASE WHEN b.wins>=3 THEN 0 ELSE b.wins+1 END,
+                  retry_at=clock_timestamp()
+                WHERE b.account_id=scope.account_id AND b.workspace_key=coalesce(scope.workspace_id,nil)
+                RETURNING b.failures INTO fails;
+              IF fails<=0 THEN
+                DELETE FROM opengeni_private.insights_usage_fold_backoff b
+                  WHERE b.account_id=scope.account_id AND b.workspace_key=coalesce(scope.workspace_id,nil);
+              END IF;
+            END IF;
           EXCEPTION WHEN query_canceled THEN
             timed_out:=true;
             failure:=SQLERRM;
@@ -2184,11 +2273,11 @@ CREATE OR REPLACE FUNCTION opengeni_private.maintain_insights_usage_charge_rollu
           IF failure IS NOT NULL THEN
             INSERT INTO opengeni_private.insights_usage_fold_backoff AS b(account_id,workspace_key,failures,retry_at,last_error)
             VALUES(scope.account_id,coalesce(scope.workspace_id,nil),1,clock_timestamp()+interval '1 second',left(failure,500))
-            ON CONFLICT(account_id,workspace_key) DO UPDATE SET failures=b.failures+1,
+            ON CONFLICT(account_id,workspace_key) DO UPDATE SET failures=b.failures+1,wins=0,
               retry_at=clock_timestamp()+least(interval '1 second'*power(2,least(b.failures,12)),interval '1 hour'),
               last_error=excluded.last_error
             RETURNING b.failures INTO fails;
-            RAISE WARNING 'Insights usage rollups: % backfill step of scope %/% failed (% in a row): %',
+            RAISE WARNING 'Insights usage rollups: % backfill step of scope %/% failed (its batch is now halved % times): %',
               scope.kind,scope.account_id,coalesce(scope.workspace_id,nil),fails,failure;
             failure:=NULL;
           END IF;
@@ -2270,7 +2359,16 @@ CREATE OR REPLACE FUNCTION opengeni_private.maintain_insights_usage_charge_rollu
             least(batch-done,greatest(1,batch>>least(coalesce(fails,0),30))));
           DELETE FROM opengeni_private.insights_fact_read_runtime_capabilities
             WHERE backend_pid=pg_backend_pid() AND transaction_id=pg_current_xact_id() AND capability_kind='model_call_facts';
-          DELETE FROM opengeni_private.insights_usage_fold_backoff b WHERE b.account_id=ca AND b.workspace_key=cw;
+          IF fails IS NOT NULL THEN
+            UPDATE opengeni_private.insights_usage_fold_backoff b
+              SET failures=b.failures-(b.wins>=3)::integer,wins=CASE WHEN b.wins>=3 THEN 0 ELSE b.wins+1 END,
+                retry_at=clock_timestamp()
+              WHERE b.account_id=ca AND b.workspace_key=cw
+              RETURNING b.failures INTO fails;
+            IF fails<=0 THEN
+              DELETE FROM opengeni_private.insights_usage_fold_backoff b WHERE b.account_id=ca AND b.workspace_key=cw;
+            END IF;
+          END IF;
         EXCEPTION WHEN query_canceled THEN
           timed_out:=true;
           failure:=SQLERRM;
@@ -2280,11 +2378,11 @@ CREATE OR REPLACE FUNCTION opengeni_private.maintain_insights_usage_charge_rollu
         IF failure IS NOT NULL THEN
           INSERT INTO opengeni_private.insights_usage_fold_backoff AS b(account_id,workspace_key,failures,retry_at,last_error)
           VALUES(ca,cw,1,clock_timestamp()+interval '1 second',left(failure,500))
-          ON CONFLICT(account_id,workspace_key) DO UPDATE SET failures=b.failures+1,
+          ON CONFLICT(account_id,workspace_key) DO UPDATE SET failures=b.failures+1,wins=0,
             retry_at=clock_timestamp()+least(interval '1 second'*power(2,least(b.failures,12)),interval '1 hour'),
             last_error=excluded.last_error
           RETURNING b.failures INTO fails;
-          RAISE WARNING 'Insights usage rollups: fold of scope %/% failed (% in a row): %',ca,cw,fails,failure;
+          RAISE WARNING 'Insights usage rollups: fold of scope %/% failed (its batch is now halved % times): %',ca,cw,fails,failure;
           failure:=NULL;
         END IF;
         EXIT WHEN timed_out OR done>=batch OR entered>=63 OR visited>=1000 OR clock_timestamp()-started>=interval '10 seconds';
@@ -2321,6 +2419,7 @@ END
 $install$;
 
 REVOKE ALL ON FUNCTION opengeni_insights_internal.insights_usage_day_levels(uuid, uuid) FROM PUBLIC;
+REVOKE ALL ON FUNCTION opengeni_insights_internal.insights_usage_level_threshold() FROM PUBLIC;
 REVOKE ALL ON FUNCTION opengeni_insights_internal.insights_usage_level_due(uuid, uuid) FROM PUBLIC;
 REVOKE ALL ON FUNCTION opengeni_insights_internal.insights_usage_day_reader(uuid, uuid) FROM PUBLIC;
 REVOKE ALL ON FUNCTION opengeni_insights_internal.insights_usage_axis_apply(uuid, uuid, opengeni_private.insights_usage_axis_rollups[]) FROM PUBLIC;
@@ -2337,10 +2436,23 @@ REVOKE ALL ON FUNCTION opengeni_insights_internal.insights_usage_day_extra(uuid,
 REVOKE ALL ON FUNCTION opengeni_insights_internal.insights_usage_group_key(jsonb, text) FROM PUBLIC;
 REVOKE ALL ON FUNCTION opengeni_insights_internal.insights_usage_day_payloads_v2(uuid, uuid, text, timestamp with time zone, timestamp with time zone, boolean, boolean, text, text, boolean, boolean) FROM PUBLIC;
 
+-- Spend's readers only read. As VOLATILE functions (1977 declared none
+-- otherwise) each statement of theirs took its own snapshot, so 1977's
+-- payloads read the folded day rollups in one snapshot and the queues not
+-- folded yet (insights_usage_day_inputs) in a later one: a fold that
+-- committed in between was missing from both. STABLE, every function of a
+-- read sees the snapshot of the statement that called it.
+ALTER FUNCTION opengeni_insights_internal.insights_usage_day_payloads(uuid, uuid, text, timestamp with time zone, timestamp with time zone, boolean, boolean, text, text, boolean, boolean) STABLE;
+ALTER FUNCTION opengeni_insights_internal.insights_usage_day_inputs(uuid, uuid, timestamp with time zone, timestamp with time zone) STABLE;
+ALTER FUNCTION opengeni_insights_internal.insights_usage_day_unassigned(uuid, timestamp with time zone, timestamp with time zone) STABLE;
+ALTER FUNCTION opengeni_insights_internal.insights_usage_amount_inputs(uuid, uuid, timestamp with time zone, timestamp with time zone, text) STABLE;
+ALTER FUNCTION opengeni_insights_internal.insights_usage_day_payloads_v2(uuid, uuid, text, timestamp with time zone, timestamp with time zone, boolean, boolean, text, text, boolean, boolean) STABLE;
+
 -- Spend's reader calls the single-pass payloads when the caller sets the
--- new protocol and the scope keeps the levels, and 1977's otherwise (the
--- previous release, and smaller scopes); a root chat read of a scope
--- without the levels reads per chat (insights_usage_day_reader). Patched
+-- new protocol and the scope's levels are whole, and 1977's otherwise (the
+-- previous release, smaller scopes, and levels still being backfilled); a
+-- root chat read of a scope without them reads per chat
+-- (insights_usage_day_reader). Patched
 -- in place at exact anchors, as 1977 did; a definition that no longer
 -- matches fails the migration.
 DO $reader$

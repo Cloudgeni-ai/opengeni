@@ -1696,6 +1696,12 @@ test("a scope whose fold is blocked backs off and the other scopes still fold", 
     const made = await call(grant, { sessionId, at });
     await debit(grant, { of: made, at, micros: 17, sessionId });
   };
+  const backoff = async () =>
+    (
+      await shared.admin<{ failures: number; wins: number }[]>`
+        select failures, wins from opengeni_private.insights_usage_fold_backoff
+        where account_id = ${stuck.accountId}::uuid and workspace_key = ${stuck.workspaceId}::uuid`
+    )[0];
   await charge(stuck, stuckChat);
   await charge(free, freeChat);
   await maintain();
@@ -1714,22 +1720,29 @@ test("a scope whose fold is blocked backs off and the other scopes still fold", 
     }
     expect(await queued(free.accountId)).toBe(0);
     expect(await queued(stuck.accountId)).toBeGreaterThan(0);
-    const [backoff] = await shared.admin<{ failures: number }[]>`
-      select failures from opengeni_private.insights_usage_fold_backoff
-      where account_id = ${stuck.accountId}::uuid and workspace_key = ${stuck.workspaceId}::uuid`;
-    expect(backoff?.failures).toBeGreaterThanOrEqual(1);
+    expect((await backoff())?.failures).toBeGreaterThanOrEqual(1);
   } finally {
     await blocker`rollback`;
     blocker.release();
   }
+  const failures = (await backoff())!.failures;
   await expectRollupsExact(free.accountId, [free.workspaceId]);
   // Once the rows are free and the backoff has passed, the scope folds.
   await shared.admin`update opengeni_private.insights_usage_fold_backoff set retry_at = now()
     where account_id = ${stuck.accountId}::uuid`;
   await expectRollupsExact(stuck.accountId, [stuck.workspaceId]);
-  const left = await shared.admin`select 1 from opengeni_private.insights_usage_fold_backoff
-    where account_id = ${stuck.accountId}::uuid`;
-  expect(left.length).toBe(0);
+  // It keeps its halved batch after a success, and doubles it again only
+  // after four successes in a row, until the full batch is back.
+  expect(await backoff()).toEqual({ failures, wins: 1 });
+  for (let fold = 1; fold < 4 * failures; fold++) {
+    await charge(stuck, stuckChat);
+    await maintain();
+    if (fold === 3 && failures > 1) {
+      expect(await backoff()).toEqual({ failures: failures - 1, wins: 0 });
+    }
+  }
+  expect(await backoff()).toBeUndefined();
+  await expectRollupsExact(stuck.accountId, [stuck.workspaceId]);
 }, 300_000);
 
 // Grouping and filtering by root chat read the root ranks and root rollups
@@ -2173,6 +2186,7 @@ async function levelState(accountId: string, workspaceId: string) {
     {
       ready: boolean;
       levels: boolean;
+      levelsReady: boolean;
       axis: number;
       ranks: number;
       roots: number;
@@ -2180,7 +2194,7 @@ async function levelState(accountId: string, workspaceId: string) {
       classified: number;
     }[]
   >`
-    select s.ready, s.levels,
+    select s.ready, s.levels, s.levels_ready as "levelsReady",
       (select count(*)::int from opengeni_private.insights_usage_axis_rollups r
         where r.account_id = s.account_id and r.workspace_id = s.workspace_id) as axis,
       (select count(*)::int from opengeni_private.insights_usage_root_ranks r
@@ -2196,12 +2210,26 @@ async function levelState(accountId: string, workspaceId: string) {
   return row!;
 }
 
+/**
+ * How Spend's current reader takes a workspace's day buckets (1988): 0 per
+ * chat, 1 from the day rollups, 2 from the levels.
+ */
+async function dayReader(accountId: string, workspaceId: string): Promise<number> {
+  const [row] = await owner.begin(async (tx) => {
+    await tx`select set_config('opengeni.insights_usage_day_protocol', '2', true)`;
+    return tx<{ reader: number }[]>`
+      select opengeni_insights_internal.insights_usage_day_reader(${accountId}::uuid, ${workspaceId}::uuid)::int as reader`;
+  });
+  return row!.reader;
+}
+
 // Most workspaces are small: their day rollups read in well under a second,
 // and the levels above them would cost more than their ledger. So a small
 // workspace keeps none (1988): Spend reads its day rollups as 1977 does,
 // and by root chat per chat, exactly. One that grows large gets the levels
-// at its next fold that adds calls, is backfilled again with them, and
-// reads them exactly.
+// at its next fold that adds calls and stays ready: while its levels alone
+// are backfilled it reads its day rollups (and by root chat per chat), not
+// per chat, exactly; once they are whole it reads them, exactly.
 test("a small workspace keeps no levels and reads exactly; once large it gets them", async () => {
   await maintain();
   // The production threshold, on this connection only.
@@ -2247,6 +2275,7 @@ test("a small workspace keeps no levels and reads exactly; once large it gets th
     expect(await levelState(accountId, workspaceId)).toEqual({
       ready: true,
       levels: false,
+      levelsReady: false,
       axis: 0,
       ranks: 0,
       roots: 0,
@@ -2297,18 +2326,45 @@ test("a small workspace keeps no levels and reads exactly; once large it gets th
     };
     const before = await read();
     expect(before).toEqual(await rawRead());
+    expect(await dayReader(accountId, workspaceId)).toBe(1);
 
     // Large now (the suite's threshold): its next fold that adds calls gives
-    // it the levels and its large tree.
+    // it the levels and its large tree, and it stays ready.
     const made = await call(grant, { sessionId: loose, at: new Date(now.getTime() - 2 * HOUR) });
     await debit(grant, { of: made, at: made.at, micros: 77, sessionId: loose });
+    await owner`select opengeni_private.maintain_insights_usage_charge_rollups_v1(5000, false)`;
+    expect(await levelState(accountId, workspaceId)).toMatchObject({
+      ready: true,
+      levels: true,
+      levelsReady: false,
+    });
+    expect(await dayReader(accountId, workspaceId)).toBe(1);
+    const crossed = await read();
+    expect(crossed).not.toEqual(before);
+    expect(crossed).toEqual(await rawRead());
+    // Partly built levels (a few small steps of the levels alone, and a call
+    // folded meanwhile) are not read: the day rollups are, exactly.
+    for (let step = 0; step < 3; step++) {
+      await owner`select opengeni_private.maintain_insights_usage_charge_rollups_v1(2, true)`;
+    }
+    const late = await call(grant, { sessionId: loose, at: new Date(now.getTime() - 3 * HOUR) });
+    await debit(grant, { of: late, at: late.at, micros: 5, sessionId: loose });
+    await owner`select opengeni_private.maintain_insights_usage_charge_rollups_v1(5000, false)`;
+    const building = await levelState(accountId, workspaceId);
+    expect(building).toMatchObject({ ready: true, levels: true, levelsReady: false });
+    expect(building.axis).toBeGreaterThan(0);
+    expect(await dayReader(accountId, workspaceId)).toBe(1);
+    const partly = await read();
+    expect(partly).not.toEqual(crossed);
+    expect(partly).toEqual(await rawRead());
     await maintain();
     const grown = await levelState(accountId, workspaceId);
-    expect(grown).toMatchObject({ ready: true, levels: true, trees: 1 });
+    expect(grown).toMatchObject({ ready: true, levels: true, levelsReady: true, trees: 1 });
     expect(Math.min(grown.axis, grown.ranks, grown.roots, grown.classified)).toBeGreaterThan(0);
+    expect(await dayReader(accountId, workspaceId)).toBe(2);
     await expectRollupsExact(accountId, [workspaceId]);
     const after = await read();
-    expect(after).not.toEqual(before);
+    expect(after).toEqual(partly);
     expect(after).toEqual(await rawRead());
   } finally {
     await small.end();
@@ -2452,6 +2508,132 @@ test("data through never shows a call of a chat the viewer cannot see once folde
   expect(tree.rolled).toBeLessThanOrEqual(tree.raw);
   for (const sessionId of [hiding, root, ...children]) {
     expect(tree.rolled).not.toBe(await recorded(sessionId));
+  }
+  await expectRollupsExact(accountId, [workspaceId]);
+}, 300_000);
+
+// Spend's day reader (1977's, which every scope without the levels uses)
+// reads the folded day rollups and the queues not folded yet in one
+// snapshot, so a fold that commits during a read never drops what it
+// moved. Its readers were VOLATILE, so the queues were read in a later
+// snapshot than the rollups; a lock taken inside the queue read holds it at
+// that point while a fold commits.
+test("a read that overlaps a fold reads the rollups and the queues in one snapshot", async () => {
+  await maintain();
+  const small = postgres(shared.ownerUrl, {
+    max: 1,
+    connection: { search_path: shared.schema, "opengeni.insights_usage_level_hours": "100000" },
+    onnotice: () => {},
+  });
+  const holder = await shared.admin.reserve();
+  const inputs =
+    "opengeni_insights_internal.insights_usage_day_inputs(uuid,uuid,timestamptz,timestamptz)";
+  const [found] = await owner<{ definition: string }[]>`
+    select pg_get_functiondef(${inputs}::regprocedure) as definition`;
+  const definition = found!.definition;
+  const key = 1_977_000 + Math.floor(Math.random() * 1_000_000);
+  try {
+    const grant = await workspace();
+    const { accountId, workspaceId, subjectId } = grant;
+    const sessionId = await chat(grant);
+    const at = new Date(Math.floor((Date.now() - 2 * DAY) / HOUR) * HOUR + 10 * MINUTE);
+    const charge = async (micros: number) => {
+      const made = await call(grant, { sessionId, at });
+      await debit(grant, { of: made, at, micros, sessionId });
+    };
+    for (let i = 0; i < 5; i++) await charge(100);
+    for (let calls = 0; (await maintainOnce(5_000, small)) > 0; calls++) {
+      if (calls > 1_000) throw new Error("maintenance did not finish");
+    }
+    for (let i = 0; i < 3; i++) await charge(1_000);
+    expect(await dayReader(accountId, workspaceId)).toBe(1);
+    const now = new Date();
+    const read = () =>
+      withSessionRlsActorContext({ subjectId }, () =>
+        readInsightsUsage(client.db, {
+          accountId,
+          workspaceId,
+          detailsWorkspaceIds: [workspaceId],
+          now,
+          query: InsightsUsageQuery.parse({ range: "30d", groupBy: "model" }),
+        }),
+      ) as Promise<{ totals: { calls: number; chargedMicros: number } }>;
+    const before = await read();
+    expect(before.totals).toMatchObject({ calls: 8, chargedMicros: 3_500 });
+
+    // The queue read waits on the holder's lock, after the read's snapshot.
+    const held = definition.replace(
+      /\n(\s*)BEGIN\n/,
+      `\n$1BEGIN\n$1  PERFORM pg_advisory_lock_shared(${key}); PERFORM pg_advisory_unlock_shared(${key});\n`,
+    );
+    expect(held).not.toBe(definition);
+    await owner.unsafe(held);
+    await holder`select pg_advisory_lock(${key})`;
+    const reading = read();
+    for (let waits = 0; ; waits++) {
+      const [lock] = await shared.admin<{ waiting: number }[]>`
+        select count(*)::int as waiting from pg_locks
+        where locktype = 'advisory' and not granted and objid = ${key}`;
+      if (lock!.waiting > 0) break;
+      if (waits > 200) throw new Error("the read never reached the queue read");
+      await Bun.sleep(50);
+    }
+    await small`select opengeni_private.maintain_insights_usage_charge_rollups_v1(5000, false)`;
+    expect(await queued(accountId)).toBe(0);
+    await holder`select pg_advisory_unlock(${key})`;
+    const during = await reading;
+    expect(during.totals).toMatchObject({ calls: 8, chargedMicros: 3_500 });
+    expect(during).toEqual(before);
+    await owner.unsafe(definition);
+    expect(await read()).toEqual(before);
+    await expectRollupsExact(accountId, [workspaceId]);
+  } finally {
+    await owner.unsafe(definition);
+    await holder`select pg_advisory_unlock_all()`;
+    holder.release();
+    await small.end();
+  }
+}, 300_000);
+
+// The level threshold is an operator setting. A value that is not a whole
+// number falls back to the default with a warning; the folds and backfill
+// steps go on.
+test("a level threshold that is not a whole number falls back to the default", async () => {
+  await maintain();
+  const notices: string[] = [];
+  const odd = postgres(shared.ownerUrl, {
+    max: 1,
+    connection: { search_path: shared.schema, "opengeni.insights_usage_level_hours": "abc" },
+    onnotice: (notice) => notices.push(String(notice.message)),
+  });
+  const grant = await workspace();
+  const { accountId, workspaceId } = grant;
+  try {
+    const sessionId = await chat(grant);
+    const charge = async () => {
+      const at = new Date(Date.now() - 2 * HOUR);
+      const made = await call(grant, { sessionId, at });
+      await debit(grant, { of: made, at, micros: 40, sessionId });
+    };
+    await charge();
+    for (let calls = 0; (await maintainOnce(5_000, odd)) > 0; calls++) {
+      if (calls > 1_000) throw new Error("maintenance did not finish");
+    }
+    expect(await levelState(accountId, workspaceId)).toMatchObject({ ready: true, levels: false });
+    // A fold that adds calls to a ready scope without the levels counts its
+    // hourly rows against the default too.
+    await charge();
+    for (let calls = 0; (await maintainOnce(5_000, odd)) > 0; calls++) {
+      if (calls > 1_000) throw new Error("maintenance did not finish");
+    }
+    expect(await queued(accountId)).toBe(0);
+    expect(await levelState(accountId, workspaceId)).toMatchObject({ ready: true, levels: false });
+    const failed = await shared.admin`select 1 from opengeni_private.insights_usage_fold_backoff
+      where account_id = ${accountId}::uuid`;
+    expect(failed.length).toBe(0);
+    expect(notices.some((message) => message.includes("insights_usage_level_hours"))).toBe(true);
+  } finally {
+    await odd.end();
   }
   await expectRollupsExact(accountId, [workspaceId]);
 }, 300_000);
