@@ -5063,6 +5063,12 @@ export class AgentBrowserDriver implements BrowserInteractionDriver {
             }
             if (
               page &&
+              // A request the tab never saw start is not one the page made:
+              // Chrome's inspector re-reads a document or stylesheet from its
+              // cache only (after CSS.enable, during a full-page capture), and
+              // a no-store one fails with ERR_CACHE_MISS. It has no URL to
+              // report either.
+              request !== undefined &&
               event.params.canceled !== true &&
               event.params.errorText !== "net::ERR_ABORTED"
             ) {

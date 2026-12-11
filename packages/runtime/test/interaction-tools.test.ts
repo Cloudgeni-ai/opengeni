@@ -5135,6 +5135,97 @@ describe("interaction attempt tools", () => {
     expect((confirmed.content[0] as { text: string }).text).not.toContain(line);
   });
 
+  test("a browser action names the page requests that failed since the model's last reading", async () => {
+    const target = browserTarget();
+    const failure = (sequence: number, method: string, url: string, message: string) => ({
+      sequence,
+      kind: "failed_request" as const,
+      level: "error" as const,
+      message,
+      url,
+      method,
+      status: null,
+      filename: null,
+      occurredAt: now,
+    });
+    const journal = [
+      failure(1, "GET", "https://example.test/missing.css", "HTTP 404"),
+      failure(
+        3,
+        "POST",
+        "https://upload.example.test/status?ticket=secret",
+        "net::ERR_NETWORK_CHANGED",
+      ),
+    ];
+    let failedCount = 1;
+    const debugReads: Array<{ after?: number | undefined }> = [];
+    const definitions = createInteractionAttemptToolDefinitions({
+      transport: partialTransport({
+        actInBrowser: async (_workspaceId, _browserSessionId, value) =>
+          browserReceipt(value.operationId, {
+            ...browserObservation(target),
+            diagnostics: {
+              consoleErrorCount: 0,
+              failedRequestCount: failedCount,
+              downloadCount: 0,
+              pageErrorCount: 0,
+            },
+          }),
+        listBrowserDiagnostics: async (_workspaceId, _browserSessionId, _targetId, options) => {
+          debugReads.push({ after: options?.after });
+          const entries = journal
+            .slice(0, failedCount)
+            .filter((entry) => entry.sequence > (options?.after ?? 0));
+          return {
+            browserSessionId,
+            controllerGeneration: target.controllerGeneration,
+            targetId: target.id,
+            targetGeneration: target.targetGeneration,
+            entries,
+            cursor: Math.max(options?.after ?? 0, ...entries.map((entry) => entry.sequence)),
+            truncated: false,
+          };
+        },
+      }),
+      workspaceId,
+      sessionId,
+      selectedTools: ["browser_act"],
+      permissions: ["sessions:control"],
+    });
+    const act = async (caller: "model" | "codemode" = "model") => {
+      const result = await definitions[0]!.execute(
+        {
+          browserSessionId,
+          targetId: target.id,
+          action: { type: "scroll", deltaX: 0, deltaY: 400 },
+        },
+        { operationId: randomUUID(), caller: { kind: caller, subjectId: `${caller}:test` } },
+      );
+      return (result.content[0] as { text: string }).text;
+    };
+    // The first reading reports what the tab has seen, and names it.
+    const first = await act();
+    expect(first).toContain("Page reported 1 failed request");
+    expect(first).toContain("- failed request: GET https://example.test/missing.css: HTTP 404");
+    // Nothing new failed: no count carried over from earlier.
+    expect(await act()).not.toContain("failed request");
+    expect(debugReads).toHaveLength(1);
+    // The upload's status request fails during the next action.
+    failedCount = 2;
+    const third = await act();
+    expect(third).toContain("Since your last reading, the page reported 1 failed request");
+    expect(third).toContain(
+      "- failed request: POST https://upload.example.test/status: net::ERR_NETWORK_CHANGED",
+    );
+    expect(third).not.toContain("missing.css");
+    expect(third).not.toContain("secret");
+    expect(debugReads).toEqual([{ after: undefined }, { after: 1 }]);
+    // A Code Mode program reads no diagnostics on the model's behalf.
+    failedCount = 2;
+    await act("codemode");
+    expect(debugReads).toHaveLength(2);
+  });
+
   test("a browser action's outline shows only what changed since the outline the model last saw", async () => {
     const target = browserTarget();
     const links = Array.from({ length: 8 }, (_, index) => ({
