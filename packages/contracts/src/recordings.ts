@@ -140,7 +140,8 @@ const jsonValue: z.ZodType<unknown> = z.lazy(() =>
  * Product-owned metadata; Opengeni stores and filters on it but never
  * interprets it. Two keys are Opengeni's, which it writes from the create
  * request: `calendarEvent`, the calendar event a recording was started for,
- * and `callApp`, the app its call was in.
+ * and `callApp`, the app its call was in. Metadata you update keeps them as
+ * they were.
  */
 const recordingMetadata = z
   .record(z.string().min(1).max(128), jsonValue)

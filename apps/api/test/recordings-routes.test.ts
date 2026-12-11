@@ -942,7 +942,7 @@ describe("recording routes", () => {
     expect(quick).toMatchObject({ started: huddleName, ended: huddleName });
     expect(quick.metadata).toEqual({ callApp: "Slack" });
     // At the end the calendar is read for the recording's own time.
-    expect(windows.at(-1)).toBe("2026-12-11T07:20:00.000Z..2026-12-11T07:22:00.001Z");
+    expect(windows.at(-1)).toBe("2026-12-11T07:20:00.000Z..2026-12-11T07:22:01.000Z");
     // The same from a browser tab, which can't tell the app: still its own name.
     const unnamed = await record("07:20", "07:22");
     expect(unnamed.ended).toEqual({
@@ -964,6 +964,33 @@ describe("recording routes", () => {
     // A Slack huddle during the Google Meet meeting is another call.
     const during = await record("07:30", "07:40", huddle);
     expect(during).toMatchObject({ started: huddleName, ended: huddleName });
+
+    // Still so after the product replaced its own metadata while it recorded.
+    const relabeled = await capturedRecording(scope, undefined, {
+      startedAt: "2026-12-11T07:30:00Z",
+      ...huddle,
+    });
+    const patched = await scope.owner.call("PATCH", `/recordings/${relabeled}`, {
+      metadata: { project: "acme", callApp: "Zoom" },
+    });
+    expect(patched.body.metadata).toEqual({ project: "acme", callApp: "Slack" });
+    const relabeledEnd = await scope.owner.call("POST", `/recordings/${relabeled}/finalize`, {
+      endedAt: "2026-12-11T07:40:00Z",
+      tracks: [{ trackNumber: 0, chunkCount: 1 }],
+    });
+    expect(relabeledEnd.body.recording).toMatchObject(huddleName);
+
+    // Finalized without an end from the recorder: its audio (1 second here)
+    // tells how long it ran, never the time the upload finished.
+    const unended = await capturedRecording(scope, undefined, {
+      startedAt: "2026-12-11T07:20:00Z",
+      ...huddle,
+    });
+    const unendedEnd = await scope.owner.call("POST", `/recordings/${unended}/finalize`, {
+      tracks: [{ trackNumber: 0, chunkCount: 1 }],
+    });
+    expect(unendedEnd.body.recording).toMatchObject(huddleName);
+    expect(windows.at(-1)).toBe("2026-12-11T07:20:00.000Z..2026-12-11T07:20:02.000Z");
 
     // A name a person gave is never replaced; finalizing again changes nothing.
     const typed = await record("07:23", "07:52", { title: "Pricing chat" });

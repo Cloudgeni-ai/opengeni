@@ -1129,6 +1129,26 @@ export type UpdateRecordingInput = RecordingActor & {
   sharedWorkspaceId?: string | null | undefined;
 };
 
+/** The metadata keys Opengeni writes when a recording is created. */
+const OPENGENI_METADATA_KEYS = ["calendarEvent", "callApp"] as const;
+
+/**
+ * A product's new metadata, with Opengeni's own keys as they were: replacing
+ * its metadata never drops or changes the calendar event a meeting was
+ * started for or the app its call was in.
+ */
+function withOpengeniMetadata(
+  next: Record<string, unknown>,
+  stored: Record<string, unknown> | null | undefined,
+): Record<string, unknown> {
+  const metadata = { ...next };
+  for (const key of OPENGENI_METADATA_KEYS) {
+    delete metadata[key];
+    if (stored?.[key] !== undefined) metadata[key] = stored[key];
+  }
+  return metadata;
+}
+
 /**
  * Anyone who can see a recording may rename it; only its owner may share or
  * unshare it, or change where their Only me meeting works.
@@ -1210,7 +1230,9 @@ export async function updateRecording(
           : { title: input.title, titleSource: "person" as const }),
         ...(visibility === undefined ? {} : { visibility }),
         ...(input.externalRef === undefined ? {} : { externalRef: input.externalRef }),
-        ...(input.metadata === undefined ? {} : { metadata: input.metadata }),
+        ...(input.metadata === undefined
+          ? {}
+          : { metadata: withOpengeniMetadata(input.metadata, row.metadata) }),
         ...(reach === undefined ? {} : { reachWorkspaceIds: reach }),
         updatedAt: sql`clock_timestamp()`,
       })

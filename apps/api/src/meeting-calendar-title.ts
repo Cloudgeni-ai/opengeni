@@ -374,8 +374,10 @@ function eventsRequest(
   connection: ConnectionMetadataWithVerification,
   window: { from: Date; to: Date; join: boolean },
 ) {
-  const from = window.from.toISOString();
-  const to = window.to.toISOString();
+  // Whole seconds, widened: Google ignores milliseconds, and its end is
+  // exclusive. The events read are matched to the exact times afterwards.
+  const from = new Date(Math.floor(window.from.getTime() / 1000) * 1000).toISOString();
+  const to = new Date(Math.ceil(window.to.getTime() / 1000) * 1000).toISOString();
   if (connection.providerDomain.toLowerCase() === GOOGLE_CALENDAR_PROVIDER_DOMAIN) {
     const url = new URL(GOOGLE_EVENTS_URL);
     url.searchParams.set("timeMin", from);

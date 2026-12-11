@@ -760,7 +760,7 @@ describe("a call recorded just before a calendar meeting", () => {
     expect(await meetingCalendarTitle(lookup, { ...huddle, until: time("07:22") })).toBeNull();
     const asked = new URL(requests.at(-1)!);
     expect(asked.searchParams.get("timeMin")).toBe("2026-12-11T07:20:00.000Z");
-    expect(asked.searchParams.get("timeMax")).toBe("2026-12-11T07:22:00.001Z");
+    expect(asked.searchParams.get("timeMax")).toBe("2026-12-11T07:22:01.000Z");
     expect(asked.searchParams.get("fields")).toContain("hangoutLink");
     // In the browser, joined two minutes early and stayed.
     expect(
@@ -848,6 +848,16 @@ describe("a call recorded just before a calendar meeting", () => {
     });
     const asked = new URL(requests.at(-1)!);
     expect(asked.searchParams.get("timeMin")).toBe("2026-12-11T08:00:00.000Z");
-    expect(asked.searchParams.get("timeMax")).toBe("2026-12-11T10:00:00.001Z");
+    expect(asked.searchParams.get("timeMax")).toBe("2026-12-11T10:00:01.000Z");
+    // An event starting right at the cutoff is still read: Google's end is
+    // exclusive and in whole seconds. 08:00 to 08:12 reads to just past 08:10.
+    await meetingCalendarTitle(lookup, {
+      subjectId: owner,
+      at: time("08:00"),
+      until: time("08:12"),
+    });
+    expect(new URL(requests.at(-1)!).searchParams.get("timeMax")).toBe(
+      "2026-12-11T08:10:01.000Z",
+    );
   });
 });

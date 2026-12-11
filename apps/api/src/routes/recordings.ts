@@ -1472,17 +1472,13 @@ export function registerRecordingRoutes(
     );
     let finalized = false;
     try {
-      // Read alongside finalizing, so it adds little or no wait. It never
-      // fails the finalize, even when finalizing does first.
-      const named = calendarTitleAtEnd(
-        actor,
-        current,
-        current.captureEndedAt
-          ? new Date(current.captureEndedAt)
-          : body.endedAt
-            ? new Date(body.endedAt)
-            : new Date(),
-      ).catch(() => null);
+      // When the recording's end is known, its calendar is read alongside
+      // finalizing, so it adds little or no wait. It never fails the
+      // finalize, even when finalizing does first.
+      const knownEnd = current.captureEndedAt ?? body.endedAt ?? null;
+      const namedEarly = knownEnd
+        ? calendarTitleAtEnd(actor, current, new Date(knownEnd)).catch(() => null)
+        : null;
       // Finish saving captured audio even when we cannot process it. Do not
       // select a provider or bill for a transcription the person hasn't allowed.
       const consentRefusal = await aiProcessingConsentRefusal(c, deps);
@@ -1506,7 +1502,17 @@ export function registerRecordingRoutes(
         }),
       );
       // Named before its transcript starts, so its notes see the name.
-      const title = await named;
+      // Without an end from the recorder, the audio's own length tells it,
+      // never the time the upload finished.
+      const title = await (namedEarly ??
+        calendarTitleAtEnd(
+          actor,
+          result.recording,
+          new Date(
+            new Date(result.recording.startedAt).getTime() +
+              (result.recording.durationMilliseconds ?? 0),
+          ),
+        ).catch(() => null));
       if (title) {
         const renamed = await nameRecording(db, {
           ...actor,
