@@ -730,7 +730,8 @@ const OWNER_INTERNAL_PRIVATE_ROUTINES = new Set<string>([
   "plan_general_balance(uuid)",
   "expire_refunded_plan_credit()",
   // Migration 1968: only the activity revision trigger calls it, as the owner.
-  // Migration 1989 revokes the runtime grant releases before 1968 required.
+  // Migration 1989 revokes the runtime grant releases before 1968 required,
+  // and ownerTriggerExecuteViolations rejects it.
   "ensure_workspace_session_activity_revision(text, uuid, uuid)",
   "enforce_organization_plan_seats()",
   // Migration 0598's Claude pool activation receipt. Readiness no longer
@@ -4644,12 +4645,16 @@ export function evaluateRuntimeDatabasePosture(
 }
 
 const OWNER_TRIGGER_EXECUTE_FINDING = "runtime role or PUBLIC can execute owner trigger function";
+/** Called only by the activity revision trigger, as the owner (1968); 1989 revokes runtime EXECUTE. */
+export const ACTIVITY_REVISION_SEED_ROUTINE =
+  "ensure_workspace_session_activity_revision(text, uuid, uuid)";
 
 /**
  * Owner trigger functions the runtime role or PUBLIC can execute. A trigger
  * fires its function whatever the writing role holds, so no write needs the
  * grant; it only lets a role attach the function to a table of its own. 1968
- * and 1989 revoke it, and role provisioning keeps it revoked. The owner is
+ * and 1989 revoke it, and role provisioning keeps it revoked. The activity
+ * revision seed, which only its trigger calls, is checked the same way. The owner is
  * the owner of `sessions`, whose trigger functions those migrations cover;
  * extension members are left alone, as there.
  * The other opengeni_ schemas 1989 covers are not inventoried: the runtime
@@ -4690,6 +4695,14 @@ function ownerTriggerExecuteViolations(
         violations.push(`${OWNER_TRIGGER_EXECUTE_FINDING} ${schema}.${routine.name}`);
       }
     }
+  }
+  const seed = posture.privateRoutines.find(
+    (routine) => routine.name === ACTIVITY_REVISION_SEED_ROUTINE,
+  );
+  if (seed !== undefined && seed.owner === owner && (seed.execute || seed.publicExecute === true)) {
+    violations.push(
+      `runtime role or PUBLIC can execute owner routine opengeni_private.${ACTIVITY_REVISION_SEED_ROUTINE}`,
+    );
   }
   return violations;
 }
@@ -5990,8 +6003,8 @@ function evaluateRuntimeDatabaseContract(
           `automatic session title policy trigger ${routine.name} owner ${routine.owner} does not match table owner ${automaticTitleFanoutOutbox.owner}`,
         );
       }
-      // A trigger fires whatever the writing role holds (1968); older
-      // readiness alone needs the grant.
+      // A trigger fires whatever the writing role holds (1968), so only a
+      // policy routine that is not a trigger function needs the grant.
       if (!routine.execute && routine.triggerCallable !== true) {
         violations.push(
           `runtime role lacks rolling-compatible automatic session title policy trigger ${routine.name}`,

@@ -3794,9 +3794,22 @@ describe("runtime database posture evaluator", () => {
       name: "future_public_trigger()",
       publicExecute: true,
     });
+    // The activity revision seed only its trigger calls (1968, 1989).
+    const seedName = "ensure_workspace_session_activity_revision(text, uuid, uuid)";
+    posture.privateRoutines = posture.privateRoutines.filter(
+      (routine) => routine.name !== seedName,
+    );
+    posture.privateRoutines.push({
+      ...trigger,
+      name: seedName,
+      securityDefiner: true,
+      triggerCallable: false,
+      execute: true,
+    });
     const expected = [
       "runtime role or PUBLIC can execute owner trigger function opengeni_private.future_runtime_trigger()",
       "runtime role or PUBLIC can execute owner trigger function public.future_public_trigger()",
+      `runtime role or PUBLIC can execute owner routine opengeni_private.${seedName}`,
     ];
     const findings = evaluateRuntimeDatabasePosture(posture, options);
     expect(findings.filter((finding) => !baseline.includes(finding))).toEqual(expected);
@@ -4879,13 +4892,14 @@ describe("runtime readiness: a missing required EXECUTE grant degrades a feature
         }
         const classified = runtimePosture.classifyRuntimeDatabasePosture(unsafe.posture, options);
         // A combined finding may move to fatal; nothing may become degraded,
-        // except runtime or PUBLIC EXECUTE on an owner trigger function, which
-        // always is (the unsafe change's own findings stay fatal).
+        // except runtime or PUBLIC EXECUTE on an owner trigger function or the
+        // activity revision seed, which always is (the unsafe change's own
+        // findings stay fatal).
         expect(
           classified.degraded.filter(
             (finding) =>
               !revocation.degraded.includes(finding) &&
-              !finding.startsWith("runtime role or PUBLIC can execute owner trigger function "),
+              !finding.startsWith("runtime role or PUBLIC can execute owner "),
           ),
           `${name}: ${label}`,
         ).toEqual([]);

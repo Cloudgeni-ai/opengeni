@@ -410,10 +410,10 @@ spec:
           labels:
             severity: warning
           annotations:
-            summary: 'The runtime database role is missing an EXECUTE grant that this release needs, or holds one on an owner trigger function; pods stay ready, but the features behind missing routines fail.'
-            headline: 'Runtime database grant missing'
+            summary: 'The runtime database role is missing an EXECUTE grant that this release needs, or holds one on an owner trigger function; pods stay ready.'
+            headline: 'Runtime database grants differ from this release'
             value: '{{ "{{ printf `%.0f` $value }}" }} finding(s)'
-            user_impact: 'Features that call the affected database routines fail with a permission error; everything else keeps working.'
+            user_impact: 'A missing grant makes the features that call the affected routines fail with a permission error; an extra trigger function grant has no user impact. Everything else keeps working.'
             next_step: 'Read the "Runtime database posture is degraded" warning for the routine names, then apply the migration or grant that provides them, or rerun role provisioning to revoke a trigger function grant.'
             description: Startup and readiness report a missing required runtime EXECUTE grant, or runtime or PUBLIC EXECUTE on an owner trigger function, as degraded instead of failing. The strict posture check in the migration job and the compatibility workflow still rejects it.
         # Runnable prompts, not prompts held behind a running turn, a Pause,

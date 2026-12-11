@@ -137,13 +137,15 @@ grants 1968 kept: EXECUTE for PUBLIC and the application roles on every
 trigger function the migration owner owns in the data schema and the
 `opengeni_` schemas, and on
 `opengeni_private.ensure_workspace_session_activity_revision`. Readiness from
-@opengeni/db 6.48.0 (the release with 1968) requires neither; older readiness
-reports them as degraded and keeps serving. Role provisioning keeps them
-revoked, and from this release the strict posture check
-(`db:assert-runtime-posture`, the compatibility workflow) rejects runtime or
-PUBLIC EXECUTE on an owner trigger function. Running pods report it as
-degraded instead of going unready, because a later migration's new trigger
-function holds PUBLIC's default grant until role provisioning revokes it.
+@opengeni/db 6.48.0 (the release with 1968) requires neither; readiness from
+6.15.0 to 6.47.0 reports them as degraded and keeps serving. Role
+provisioning revokes the same grants on every run, so it also clears the
+default PUBLIC grant of a trigger function a later migration creates. From
+this release the strict posture check (`db:assert-runtime-posture`, the
+compatibility workflow) rejects runtime or PUBLIC EXECUTE on an owner trigger
+function or the seed. Running pods report it as degraded instead of going
+unready, because a later migration's new trigger function holds PUBLIC's
+default grant until role provisioning revokes it.
 
 `1868_subscription_connection_lifecycle_policies_name_routine_by_schema.sql`
 makes two `subscription_connections` policies look up the lifecycle routine
