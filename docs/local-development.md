@@ -25,6 +25,10 @@ before `node_modules` exists: the launcher checks prerequisites using only Bun
 built-ins, then `bun run dev` runs `bun install --frozen-lockfile` on every start.
 Keep that pre-install code free of package imports; the
 `scripts/check-development-bootstrap.ts` CI guard enforces it.
+A cold first start can take a few minutes while services compile for the first
+time. The launcher reports which services it is still waiting for every 30
+seconds and stops after `OPENGENI_DEV_READINESS_TIMEOUT_SECONDS` (default 600),
+listing the services that never answered; a service that exits stops it at once.
 The native infrastructure path additionally needs PostgreSQL server/client tools
 (`pg_config`, `psql`, `pg_isready`, `initdb`, `pg_ctl`) with `pgcrypto` and
 `vector` extensions, NATS server, Temporal CLI and the selected object-storage
