@@ -1,10 +1,9 @@
 #!/usr/bin/env bash
 # Starts a Release simulator build (no Metro), signed out, and checks that each step
-# shows the screen it should: the sign-in screen at launch, the chat screen after a
-# chat link, a reply push reaching the app (from its log) with the app still up and
-# unprompted, and the sign-in screen after a relaunch. The screen is read from
-# screenshots with Vision. A push is only delivered here; tapping it needs a device
-# or TestFlight.
+# shows the screen it should: sign-in at launch, sign-in again after a chat link and
+# a reply push that reached the app (from its log), with no system prompt, and
+# sign-in after a relaunch. The screen is read from screenshots with Vision. A push
+# is only delivered here; tapping it needs a device or TestFlight.
 # Usage: release-smoke-ios.sh <Opengeni.app> <output dir>
 set -euo pipefail
 
@@ -77,9 +76,18 @@ check() {
   echo "Shows the expected screen after: $step"
 }
 
+# Signed out, a chat link or notification shows sign-in, and the chat opens after.
 signed_out="sign-in|sign in"
-# Signed out, the chat screen opens and says it can't load the chat.
-chat_screen="load this session"
+
+# app_received <since> <text>: the app's own process logged <text> since then.
+# The system logs handing the app a link or a push there. If iOS rewords these
+# lines, this check fails without an app change: look here first.
+app_received() {
+  local logged
+  logged="$(xcrun simctl spawn "$device" log show --start "$1" --style compact \
+    --predicate "process == \"Opengeni\" AND eventMessage CONTAINS \"$2\"" || true)"
+  grep -q "$2" <<<"$logged"
+}
 
 touch "$out/started"
 xcrun simctl install "$device" "$app"
@@ -89,8 +97,14 @@ check launch 25 "$signed_out"
 session="00000000-0000-4000-8000-000000000001"
 workspace="00000000-0000-4000-8000-000000000002"
 subject="00000000-0000-4000-8000-000000000003"
+linked_at="$(date '+%Y-%m-%d %H:%M:%S')"
 xcrun simctl openurl "$device" "opengeni://session/$session?workspace=$workspace&at=5"
-check chat-link 12 "$chat_screen"
+check chat-link 12 "$signed_out"
+if ! app_received "$linked_at" UIOpenURLAction; then
+  echo "The chat link never reached the app." >&2
+  exit 1
+fi
+echo "The chat link reached the app."
 
 # The shape apps/api/src/native-push-dispatch.ts sends for a ready reply.
 cat >"$out/reply-push.json" <<JSON
@@ -113,13 +127,8 @@ cat >"$out/reply-push.json" <<JSON
 JSON
 pushed_at="$(date '+%Y-%m-%d %H:%M:%S')"
 xcrun simctl push "$device" "$bundle" "$out/reply-push.json"
-check reply-push 12 "$chat_screen"
-# The system hands a push for the app in front to the app itself; it logs that in
-# the app's process. Without it the push never reached the app.
-# If iOS rewords this line, this check fails without an app change: look here first.
-received="$(xcrun simctl spawn "$device" log show --start "$pushed_at" --style compact \
-  --predicate 'process == "Opengeni" AND eventMessage CONTAINS "UIWillPresentNotificationAction"' || true)"
-if ! grep -q UIWillPresentNotificationAction <<<"$received"; then
+check reply-push 12 "$signed_out"
+if ! app_received "$pushed_at" UIWillPresentNotificationAction; then
   echo "The reply push never reached the app." >&2
   exit 1
 fi

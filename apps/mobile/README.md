@@ -33,6 +33,12 @@ workspaces, settings and notifications.
   An account whose saved sign-in is missing shows as signed out everywhere.
   One whose sign-in exists but can't be read right now isn't signed out: its
   screen says so and offers Try again, with signing in again as the fallback.
+- **Signed out, every screen but Home gives way to sign-in.** The screens that
+  need an account (`src/sign-in-return.ts` lists them) are guarded in
+  `app/_layout.tsx`. A link or notification that opens one while signed out
+  lands on sign-in, and the app opens it once an account signs in. A 401 on
+  any screen checks the account again, which signs it out if its sign-in has
+  ended.
 - **Organizations and workspaces** use the same rules as the web rail
   (`@opengeni/react/organization-model`).
 - Administration stays on the web: Settings links to workspace, organization
@@ -302,7 +308,8 @@ builds this App Store configuration for the iOS simulator, signed only to run
 locally, and a Release APK for Android, then starts both signed out without
 Metro (`apps/mobile/scripts/release-smoke-ios.sh` and
 `apps/mobile/scripts/release-smoke-android.sh`). Each step must show its
-expected screen: sign-in at launch and the chat screen after a chat link. It
+expected screen: sign-in at launch, and sign-in again after a chat link that
+reached the app (a chat link waits for sign-in, then opens). It
 runs on pull requests that change the native configuration and on demand, and
 keeps the built apps and screenshots as run artifacts. Before archiving a store
 release, run it on the release commit (Actions → Mobile release check → Run
