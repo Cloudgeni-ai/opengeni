@@ -25,6 +25,26 @@ test("permissions discovery retains the full shared catalog allowance across pag
   expect(seen).toEqual([undefined, "page2"]);
 });
 
+test("permissions discovery admits one provider's catalog over 4 MiB", async () => {
+  const large = Array.from({ length: 1_850 }, (_, index) => ({
+    name: `tool_${index}`,
+    description: "d".repeat(2_400),
+    inputSchema: { type: "object" as const },
+  }));
+  expect(Buffer.byteLength(JSON.stringify(large))).toBeGreaterThan(4 * 1024 * 1024);
+  const result = await collectConnectorToolPages(
+    {
+      async listTools(params) {
+        return params?.cursor
+          ? { tools: large.slice(925) }
+          : { tools: large.slice(0, 925), nextCursor: "page2" };
+      },
+    },
+    new AbortController().signal,
+  );
+  expect(result).toHaveLength(1_850);
+});
+
 test("permissions discovery still rejects overflow, duplicate names and repeated cursors", async () => {
   for (const page of [
     { tools: tools(4097) },
