@@ -1023,10 +1023,8 @@ for (const width of [1280, 390]) {
       assert.equal(await transcript.getByText("Start this next step.", { exact: true }).count(), 1);
       assert.equal(await page.getByRole("button", { name: /queued prompt/i }).count(), 0);
       assert.equal(await page.locator('[data-og-session-chrome-panel="queue"]').count(), 0);
-      assert.equal(
-        await page.locator("header [data-status=queued]").first().textContent(),
-        "Starting",
-      );
+      // The chat's header shows no status; the startup line above says it.
+      assert.equal(await page.locator("header [data-status]").count(), 0);
       await state.gates.dispatchDetail.entered;
       assert.equal(
         await startup.getByText("A little longer than usual…", { exact: true }).count(),
@@ -1085,14 +1083,29 @@ for (const width of [1280, 390]) {
       await capture("retry");
       Object.assign(state.session, { status: "waiting_capacity" });
       await page.reload();
-      await page.locator("header [data-status=waiting_capacity]:visible").waitFor();
+      // The sidebar says what the chat is doing (a phone's is behind its
+      // navigation); the calm header stays quiet.
+      const sidebarSays = async (text: string) => {
+        const phone = width < 1024;
+        if (phone) await page.getByRole("button", { name: "Open navigation", exact: true }).click();
+        const row = page.locator(`a[data-session-row="${sessionId}"]:visible`);
+        await row.getByText(text, { exact: true }).waitFor();
+        if (phone) {
+          await page.keyboard.press("Escape");
+          await row.waitFor({ state: "hidden" });
+        }
+      };
+      await sidebarSays("Limit reached.");
+      await transcript.getByText("Start this next step.", { exact: true }).waitFor();
+      assert.equal(await page.locator("header [data-status]").count(), 0);
       assert.equal(await startup.count(), 0);
       assert.equal(await page.locator("[data-og-startup-dispatch-details]").count(), 0);
       await capture("capacity");
       Object.assign(state.session, { status: "running", activeTurnId: turnId });
       state.turns = [];
       await page.reload();
-      await page.locator("header [data-status=running]:visible").waitFor();
+      await sidebarSays("Working.");
+      assert.equal(await page.locator("header [data-status]").count(), 0);
       await transcript.getByText("Start this next step.", { exact: true }).waitFor();
       assert.equal(await page.locator("[data-og-startup-dispatch-details]").count(), 0);
       assert.equal(await page.getByText("Unable to start yet.", { exact: true }).count(), 0);
@@ -1279,7 +1292,10 @@ for (const width of [1280, 390]) {
           state.gates.history = gate();
           await page.goBack();
           await state.gates.history.entered;
-          await page.locator("[data-page-loading]").waitFor();
+          // A chat seen before shows its kept view at once while the fresh
+          // read lands: no loading page, and still never the first message.
+          await transcript.getByText("History question 5000", { exact: true }).waitFor();
+          assert.equal(await page.locator("[data-page-loading]").count(), 0);
           assert.equal(
             await transcript.getByText(state.session.initialMessage, { exact: true }).count(),
             0,

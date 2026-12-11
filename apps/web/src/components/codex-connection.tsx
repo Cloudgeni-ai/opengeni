@@ -27,6 +27,7 @@ import {
 import {
   invalidateSharedQueries,
   MODEL_SETTINGS_STALE_TIME_MS,
+  peekSharedQuery,
   sharedQueryWriter,
   useSharedQuery,
   useSharedQueryValue,
@@ -768,11 +769,41 @@ export function useCodexSubscriptions({
     userCode: string;
     verificationUri: string;
   } | null>(null);
+  // The saved readings answer at once (no provider call) and show while the
+  // live overview reads the provider; the live result then replaces them.
+  const liveOverviewKey = ["model-settings", "codex-overview", workspaceId];
+  useSharedQuery<CodexOverviewResponse>(
+    client,
+    ["model-settings", "codex-overview", workspaceId, "stored"],
+    async (signal) => {
+      const write = sharedQueryWriter(client);
+      const result = await client.codexOverview(workspaceId, { source: "stored" });
+      // Never over a live reading that already landed.
+      if (!signal.aborted && !peekSharedQuery(client, liveOverviewKey)?.data)
+        recordCodexLiveUsage(
+          write,
+          client,
+          workspaceId,
+          Object.fromEntries(
+            Object.entries(result.accounts).map(([id, overview]) => {
+              const { status, usage } = codexOverviewUsage(overview.usage);
+              return [id, { status, usage }];
+            }),
+          ) as CodexUsageMap,
+          "replace",
+        );
+      return result;
+    },
+    {
+      enabled: readsAccounts && Boolean(data?.accounts.length),
+      staleTimeMs: MODEL_SETTINGS_STALE_TIME_MS,
+    },
+  );
   // Retain the independently-settled usage and reset inventory together.
   // A revisit only checks the provider after five minutes (or explicit Refresh).
   const overviewQuery = useSharedQuery<CodexOverviewResponse>(
     client,
-    ["model-settings", "codex-overview", workspaceId],
+    liveOverviewKey,
     async (signal) => {
       const write = sharedQueryWriter(client);
       const result = await client.codexOverview(workspaceId);
@@ -822,7 +853,7 @@ export function useCodexSubscriptions({
   );
 
   // LIVE batched overview refresh: usage + reset-credit details settle
-  // independently per account under the server's max-four provider-call cap.
+  // independently per account, every account read at once.
   const refreshUsage = useCallback(async () => {
     // Also used after redemption: a completion after navigation must evict
     // retained inventory, not silently skip a refresh with no mounted readers.

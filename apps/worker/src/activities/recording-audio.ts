@@ -8,6 +8,7 @@ import {
   type RecordingAudioContainer,
 } from "@opengeni/contracts";
 import { pcmWavPiece, readPcmWav } from "./dictation-pieces";
+import { recordingPriorityPrefix } from "./recording-priority";
 import { readTail, stoppedBySignal, trackRecordingProcesses } from "./recording-usage";
 import { measureRecordingTiming } from "@opengeni/observability";
 
@@ -265,7 +266,8 @@ async function runFfmpegProcess(
   stderrBytes = 16_384,
   streams: FfmpegStreams = {},
 ): Promise<{ stderr: string }> {
-  const child = Bun.spawn([ffmpegPath, ...args], {
+  // Background work (a live scan, a compact copy) runs below what someone waits for.
+  const child = Bun.spawn([...recordingPriorityPrefix("ffmpeg"), ffmpegPath, ...args], {
     stdin: streams.stdin ? "pipe" : "ignore",
     stdout: streams.stdout ? "pipe" : "ignore",
     stderr: "pipe",

@@ -57,8 +57,8 @@ export function SessionPersonalGitHubCapabilityCard({
     if (starting) return;
     setStarting(true);
     const begin = needsReconnect
-      ? context.reconnectPersonalGitHub(workspaceId)
-      : context.connectPersonalGitHub(workspaceId);
+      ? context.reconnectPersonalGitHub(workspaceId, page)
+      : context.connectPersonalGitHub(workspaceId, page);
     // Success leaves the page for GitHub; a failure toasts and the card stays.
     void begin.finally(() => setStarting(false));
   };
@@ -96,7 +96,14 @@ export function SessionPersonalGitHubCapabilityCard({
             ? "Opening GitHub…"
             : needsReconnect
               ? "Reconnect"
-              : "Connect your GitHub"
+              : "Connect"
+      }
+      actionAriaLabel={
+        connected || starting
+          ? undefined
+          : needsReconnect
+            ? "Reconnect your GitHub"
+            : "Connect your GitHub"
       }
       busy={starting}
       opensDialog={false}
@@ -108,10 +115,7 @@ export function SessionPersonalGitHubCapabilityCard({
       cardRef={cardRef}
       details={
         connected && count > 0 && canConnect ? (
-          <div
-            data-slot="personal-github-repos"
-            className="border-t border-border px-[19px] pt-3 pb-4 max-[480px]:px-3.5"
-          >
+          <div data-slot="personal-github-repos" className="px-[19px] pt-3 pb-4 max-[480px]:px-3.5">
             <Button
               type="button"
               size="sm"

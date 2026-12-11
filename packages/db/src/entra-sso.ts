@@ -106,11 +106,15 @@ export async function getEntraSsoConnection(
 /**
  * Entra SSO is an Enterprise offering: an operator puts the organization on
  * the operator-only `enterprise` plan, and only then can its admins connect.
+ * A self-hosted install can offer it to every organization instead
+ * (OPENGENI_ENTRA_SSO_FOR_ALL_ORGANIZATIONS).
  */
 export async function entraSsoOfferedToOrganization(
   db: Database,
   accountId: string,
+  options: { allOrganizations?: boolean } = {},
 ): Promise<boolean> {
+  if (options.allOrganizations) return true;
   const [row] = await withAccountRls(db, accountId, (scoped) =>
     rawRows<{ plan_key: string }>(
       scoped,

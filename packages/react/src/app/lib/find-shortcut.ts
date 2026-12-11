@@ -7,8 +7,15 @@ import { useEffect } from "react";
  * only while focus is inside it and the rest of the page (and the browser)
  * keeps its own find. A null scope (a panel not mounted yet) takes nothing.
  */
-export function useFindShortcut(input: { scope: EventTarget | null }, open: () => void): void {
-  const { scope } = input;
+export function useFindShortcut(
+  input: {
+    scope: EventTarget | null;
+    /** With chats side by side: whether this chat's pane hears the key now. */
+    hears?: ((event: Event) => boolean) | undefined;
+  },
+  open: () => void,
+): void {
+  const { scope, hears } = input;
   useEffect(() => {
     if (!scope) return;
     const onKeyDown = (event: KeyboardEvent) => {
@@ -19,6 +26,7 @@ export function useFindShortcut(input: { scope: EventTarget | null }, open: () =
         event.key.toLowerCase() !== "f"
       )
         return;
+      if (hears && !hears(event)) return;
       const target = event.target;
       // Dialogs and embedded editors own their own keyboard search behavior.
       if (
@@ -31,5 +39,5 @@ export function useFindShortcut(input: { scope: EventTarget | null }, open: () =
     };
     scope.addEventListener("keydown", onKeyDown as EventListener);
     return () => scope.removeEventListener("keydown", onKeyDown as EventListener);
-  }, [open, scope]);
+  }, [hears, open, scope]);
 }

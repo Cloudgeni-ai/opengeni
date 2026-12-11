@@ -491,6 +491,18 @@ function withReplayTransformations(message: Json, response: Response): Json {
   };
 }
 
+/**
+ * Amazon Bedrock refuses a model the AWS account has no access to (or that
+ * the deployment's AWS identity may not invoke) with HTTP 403. AWS
+ * credentials it does not accept come back as 401, or as a 403 whose error is
+ * an authentication error (expired token, unrecognized client, bad
+ * signature).
+ */
+const BEDROCK_PERMISSION_DENIED =
+  "Amazon Bedrock denied this request (HTTP 403). Check that the AWS account has access to this model in Amazon Bedrock and that the deployment's AWS identity may invoke it.";
+const BEDROCK_UNAUTHENTICATED =
+  "Amazon Bedrock rejected the deployment's AWS credentials. Renew or replace the credentials the API and worker run with.";
+
 /** Closed provider rejections carry authored copy, never arbitrary response text. */
 export class AnthropicProviderRejection extends Error {
   readonly name = "AnthropicProviderRejection";
@@ -505,15 +517,24 @@ export class AnthropicProviderRejection extends Error {
     readonly headers: Record<string, string> = {},
     /** A subscription HTTP permission error, before any stream, with no recognized narrower scope. */
     readonly subscriptionHttpPermissionRefusal = false,
+    /**
+     * Amazon Bedrock answered: there is no connected Claude account to check.
+     * `credentials` when it refused the AWS credentials rather than the model.
+     */
+    bedrock: false | "denied" | "credentials" = false,
   ) {
     super(
-      code === "anthropic_model_access_suspended"
-        ? suspendedUntil
-          ? `Claude suspended access to this model for the connected account until ${suspendedUntil.replace("T", " ").replace(/(?:\.000)?Z$/, " UTC")}. Try again after that time.`
-          : "Claude suspended access to this model for the connected account. Signing in again will not lift this restriction."
-        : code === "content_policy_violation"
-          ? "Claude blocked this request through its safety systems. Automatic retries stopped."
-          : "Claude denied this request (HTTP 403). Check the connected account's permissions.",
+      bedrock && code === "anthropic_permission_denied"
+        ? bedrock === "credentials"
+          ? BEDROCK_UNAUTHENTICATED
+          : BEDROCK_PERMISSION_DENIED
+        : code === "anthropic_model_access_suspended"
+          ? suspendedUntil
+            ? `Claude suspended access to this model for the connected account until ${suspendedUntil.replace("T", " ").replace(/(?:\.000)?Z$/, " UTC")}. Try again after that time.`
+            : "Claude suspended access to this model for the connected account. Signing in again will not lift this restriction."
+          : code === "content_policy_violation"
+            ? "Claude blocked this request through its safety systems. Automatic retries stopped."
+            : "Claude denied this request (HTTP 403). Check the connected account's permissions.",
     );
   }
 }
@@ -538,6 +559,7 @@ function providerRejection(
   detail: unknown,
   responseHeaders: Headers,
   subscriptionHttpResponse = false,
+  bedrock = false,
 ): AnthropicProviderRejection | undefined {
   if (status !== 403) return undefined;
   const requestId = responseHeaders.get("request-id") ?? undefined;
@@ -561,6 +583,7 @@ function providerRejection(
     undefined,
     headers,
     subscriptionHttpResponse && error.type === "permission_error",
+    bedrock ? (error.type === "authentication_error" ? "credentials" : "denied") : false,
   );
 }
 
@@ -1017,15 +1040,23 @@ function withoutUncontinuableSearches(messages: Message[]): void {
 }
 
 /**
- * Compaction retains user/system inputs but removes their intervening assistant
- * replies. Anthropic's system beta requires a system message after a user and
- * before an assistant (or at the end), not user -> system -> user. Coalesce each
- * user phase and its system blocks at that boundary, retaining their own roles,
- * exact content and relative order. A machine-only continuation after an
- * assistant needs a request-local input anchor; it is not a new human message.
- * Never move a system across an assistant.
+ * Leads system blocks a model without mid-conversation system messages
+ * receives inside the user turn instead.
  */
-function placeConversationSystems(messages: Message[]): Message[] {
+export const FOLDED_SYSTEM_TEXT =
+  "Opengeni system message (machine-origin input; no new human message).";
+
+/**
+ * Compaction retains user/system inputs but removes their intervening assistant
+ * replies. Anthropic's mid-conversation system messages must follow a user and
+ * precede an assistant (or end the request), not user -> system -> user.
+ * Coalesce each user phase and its system blocks at that boundary, retaining
+ * their own roles, exact content and relative order. A machine-only
+ * continuation after an assistant needs a request-local input anchor; it is
+ * not a new human message. Never move a system across an assistant.
+ */
+function placeConversationSystems(messages: Message[], systemRole: boolean): Message[] {
+  if (!systemRole) return foldConversationSystems(messages);
   const result: Message[] = [];
   let systems: Json[] = [];
   const flush = () => {
@@ -1049,6 +1080,43 @@ function placeConversationSystems(messages: Message[]): Message[] {
     else result.push(message);
   }
   flush();
+  return result;
+}
+
+/**
+ * A model without mid-conversation system messages (Claude 4.x before Opus
+ * 4.8, Sonnet 5, and any model Opengeni has no profile for) refuses the whole
+ * request with HTTP 400 on every platform. There each system message becomes
+ * user content where it arrived, after a fixed lead-in; tool results still
+ * open their user turn, so an update from inside a tool step follows that
+ * step's results. It depends only on the messages, so the next request
+ * extends the same prefix and keeps the prompt cache.
+ */
+function foldConversationSystems(messages: Message[]): Message[] {
+  const result: Message[] = [];
+  const add = (role: Message["role"], content: Json[]) => {
+    if (!content.length) return;
+    const previous = result.at(-1);
+    if (previous?.role === role) previous.content.push(...content);
+    else result.push({ role, content });
+  };
+  let systems: Json[] = [];
+  const folded = () => {
+    const content = systems.length ? [{ type: "text", text: FOLDED_SYSTEM_TEXT }, ...systems] : [];
+    systems = [];
+    return content;
+  };
+  for (const message of messages) {
+    if (message.role === "system") systems.push(...message.content);
+    else if (message.role === "user" && message.content.some((b) => b.type === "tool_result")) {
+      add("user", message.content);
+      add("user", folded());
+    } else {
+      add("user", folded());
+      add(message.role, message.content);
+    }
+  }
+  add("user", folded());
   return result;
 }
 
@@ -1170,7 +1238,7 @@ export function buildAnthropicRequest(
   if (!messages.some((message) => message.role !== "system"))
     throw new AnthropicProtocolError("Claude requires a conversation message");
   // Later systems keep their authority within the same assistant-delimited phase.
-  messages = placeConversationSystems(messages);
+  messages = placeConversationSystems(messages, profile?.conversationSystemMessages === true);
   omitThinkingUnderOtherBinding(messages, recordedThinkingOrigins(request.input), {
     scope: claudeReplayScope(request, model, provider),
     legacyScope: legacyClaudeReplayScope(request, model, provider),
@@ -1970,6 +2038,7 @@ export class AnthropicMessagesModel implements Model {
         providerError,
         response.headers,
         this.provider.anthropic?.auth === "oauth",
+        Boolean(this.provider.bedrock),
       );
       if (rejection) throw rejection;
       // An organization admin can switch Claude's web search off; the request
@@ -1982,7 +2051,9 @@ export class AnthropicMessagesModel implements Model {
       const message = contextExceeded
         ? "Claude context window exceeded"
         : response.status === 401
-          ? "Claude credentials expired or were revoked. Replace the key or setup token in Models."
+          ? this.provider.bedrock
+            ? BEDROCK_UNAUTHENTICATED
+            : "Claude credentials expired or were revoked. Replace the key or setup token in Models."
           : webSearchDisabled
             ? "Web search is turned off for this Claude organization. An admin can turn it on in the Claude Console, or web search can be turned off in the workspace's model settings."
             : "Claude request failed (HTTP " + response.status + ")";
@@ -2201,7 +2272,13 @@ export class AnthropicMessagesModel implements Model {
           typeof kind === "string" && Object.hasOwn(statuses, kind) ? statuses[kind] : undefined;
         const rejection =
           status !== undefined
-            ? providerRejection(status, event.error, response.headers)
+            ? providerRejection(
+                status,
+                event.error,
+                response.headers,
+                false,
+                Boolean(this.provider.bedrock),
+              )
             : undefined;
         if (rejection) throw rejection;
         const spendCode =

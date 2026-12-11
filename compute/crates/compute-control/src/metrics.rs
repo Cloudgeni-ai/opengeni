@@ -786,6 +786,42 @@ fn render_shrink(out: &mut Text, shrink: &ShrinkSeen) {
             shrink.taken_back[why as usize],
         );
     }
+    render_rotation(out, shrink);
+}
+
+/// The leader's rotation of hosts past their age (--scale-rotate-after-s),
+/// as it last sized the group.
+fn render_rotation(out: &mut Text, shrink: &ShrinkSeen) {
+    let count = |value: usize| u64::try_from(value).unwrap_or(u64::MAX);
+    for (name, kind, help, value) in [
+        (
+            "compute_fleet_rotation_aged_hosts",
+            "gauge",
+            "Hosts of the group whose instance is older than --scale-rotate-after-s, waiting to be replaced or on their way out; 0 without rotation.",
+            count(shrink.aged),
+        ),
+        (
+            "compute_fleet_rotation_outgoing",
+            "gauge",
+            "1 while the host on its way out goes for its age rather than for the group's spare.",
+            u64::from(shrink.rotating),
+        ),
+        (
+            "compute_fleet_rotation_replacements_total",
+            "counter",
+            "Growths of the group by one the leader asked for in this leadership, so that a host past its age could go without the group running short or below its minimum.",
+            shrink.replacements,
+        ),
+        (
+            "compute_fleet_rotation_removals_total",
+            "counter",
+            "Hosts past their age whose instance the leader had the group delete in this leadership (also counted in compute_fleet_shrink_removals_total).",
+            shrink.rotated,
+        ),
+    ] {
+        out.family(name, kind, help);
+        out.sample(name, &[], value);
+    }
 }
 
 /// The text format, as it is written.

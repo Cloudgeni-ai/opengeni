@@ -108,6 +108,11 @@ pub async fn create<S: Store>(
         .as_ref()
         .and_then(|network| network.allow_public_traffic)
         .unwrap_or(true);
+    // A new fleet's image of this name may still be being built: wait for
+    // it before the sandbox is recorded, so the wait never counts against
+    // the create's deadline (`CREATE_WITHIN_MS`), which the host's create
+    // and the init fill on their own.
+    front.service.image_ready(&template.image).await?;
     let id = new_id()?;
     let now = now_ms();
     let record = Record {
@@ -154,7 +159,9 @@ pub async fn create<S: Store>(
     // stop such work for good. It is never resumed either, so it is not
     // copied to object storage while it runs: a sandbox its host loses is
     // lost, as on E2B, and a checkpoint would only stop its programs for
-    // nothing.
+    // nothing. For the same reason its disk is scratch (ADR 48): what its
+    // guest syncs need not reach the host's disk, which would only slow
+    // work that syncs often, such as a CI runner's image builds.
     let sleep = if auto_pause {
         front.service.settings().sleep.keeping_memory()
     } else {
@@ -164,6 +171,7 @@ pub async fn create<S: Store>(
         image: template.image.clone(),
         config: template
             .config(sleep)
+            .with_scratch_disk(!auto_pause)
             .with_reach(front.service.settings().reach_of(team)),
         agent: None,
     };

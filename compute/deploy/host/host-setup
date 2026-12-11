@@ -23,14 +23,51 @@
 #                       sizes compute's swap file and zswap pool from
 #                       COMPUTE_MEMORY_TOTAL_MIB, the sandboxes' share of
 #                       its memory, which it must set.
+#   COMPUTE_MIN_FREE_KBYTES, COMPUTE_WATERMARK_SCALE_FACTOR
+#                       the kernel's free-memory reserve (vm.min_free_kbytes)
+#                       and how far ahead of it kswapd reclaims
+#                       (vm.watermark_scale_factor). Empty: on a dedicated
+#                       machine 1/256 of its memory (at most 1 GiB, never
+#                       less than the kernel's own) and 150 (1.5 % of
+#                       memory); a shared machine keeps its own.
+#   COMPUTE_CONSOLE_LOG the journal's lowest priority copied to the serial
+#                       console (/dev/ttyS0), where the cloud keeps it after
+#                       the host is gone (GCE: Cloud Logging), or `off`.
+#                       Empty: info on a dedicated machine, off on a shared
+#                       one.
 set -eu
 
+# Tests only: a directory standing for / (test-host-setup).
+root=${COMPUTE_ROOT:-}
+here=$(cd "$(dirname "$0")" && pwd)
 machine=${COMPUTE_MACHINE:-dedicated}
 case "$machine" in
   dedicated | shared) ;;
   *) echo "host-setup: COMPUTE_MACHINE must be dedicated or shared, not $machine" >&2; exit 1 ;;
 esac
-memory_kib=$(awk '/^MemTotal:/ { print $2 }' /proc/meminfo)
+number() {
+  case "$2" in
+    '' | *[!0-9]*) echo "host-setup: $1 must be a number, not $2" >&2; exit 1 ;;
+  esac
+}
+min_free=${COMPUTE_MIN_FREE_KBYTES:-}
+scale=${COMPUTE_WATERMARK_SCALE_FACTOR:-}
+[ -z "$min_free" ] || number COMPUTE_MIN_FREE_KBYTES "$min_free"
+[ -z "$scale" ] || number COMPUTE_WATERMARK_SCALE_FACTOR "$scale"
+if [ -n "$scale" ] && { [ "$scale" -lt 1 ] || [ "$scale" -gt 3000 ]; }; then
+  echo "host-setup: COMPUTE_WATERMARK_SCALE_FACTOR must be from 1 to 3000, not $scale" >&2
+  exit 1
+fi
+console_log=${COMPUTE_CONSOLE_LOG:-}
+if [ -z "$console_log" ]; then
+  console_log=off
+  [ "$machine" = shared ] || console_log=info
+fi
+case "$console_log" in
+  off | emerg | alert | crit | err | warning | notice | info | debug) ;;
+  *) echo "host-setup: COMPUTE_CONSOLE_LOG must be a journal priority (such as info) or off, not $console_log" >&2; exit 1 ;;
+esac
+memory_kib=$(awk '/^MemTotal:/ { print $2 }' "$root/proc/meminfo")
 share_kib=$memory_kib
 if [ "$machine" = shared ]; then
   case "${COMPUTE_MEMORY_TOTAL_MIB:-}" in
@@ -47,8 +84,8 @@ if [ "$machine" = shared ]; then
 fi
 
 if [ -n "${COMPUTE_HUGE_PAGES:-}" ] && [ "${COMPUTE_HUGE_PAGES}" != 0 ]; then
-  echo "$COMPUTE_HUGE_PAGES" >/proc/sys/vm/nr_hugepages
-  have=$(cat /proc/sys/vm/nr_hugepages)
+  echo "$COMPUTE_HUGE_PAGES" >"$root/proc/sys/vm/nr_hugepages"
+  have=$(cat "$root/proc/sys/vm/nr_hugepages")
   # The kernel reserves only the 2 MiB runs it finds free. A host that has
   # just unpacked its base image keeps most of its memory as page cache,
   # and what is left is scattered: write back and drop the cache, compact
@@ -58,12 +95,12 @@ if [ -n "${COMPUTE_HUGE_PAGES:-}" ] && [ "${COMPUTE_HUGE_PAGES}" != 0 ]; then
   while [ "$have" -lt "$COMPUTE_HUGE_PAGES" ] && [ "$tries" -lt 3 ]; do
     tries=$((tries + 1))
     sync
-    echo 3 >/proc/sys/vm/drop_caches
-    if [ -e /proc/sys/vm/compact_memory ]; then
-      echo 1 >/proc/sys/vm/compact_memory
+    echo 3 >"$root/proc/sys/vm/drop_caches"
+    if [ -e "$root/proc/sys/vm/compact_memory" ]; then
+      echo 1 >"$root/proc/sys/vm/compact_memory"
     fi
-    echo "$COMPUTE_HUGE_PAGES" >/proc/sys/vm/nr_hugepages
-    have=$(cat /proc/sys/vm/nr_hugepages)
+    echo "$COMPUTE_HUGE_PAGES" >"$root/proc/sys/vm/nr_hugepages"
+    have=$(cat "$root/proc/sys/vm/nr_hugepages")
   done
   if [ "$have" -lt "$COMPUTE_HUGE_PAGES" ]; then
     echo "host-setup: asked for $COMPUTE_HUGE_PAGES huge pages, the kernel reserved $have" >&2
@@ -72,11 +109,11 @@ if [ -n "${COMPUTE_HUGE_PAGES:-}" ] && [ "${COMPUTE_HUGE_PAGES}" != 0 ]; then
 else
   # Bare metal compresses paused VMs into memory with zswap, which works
   # only in front of a swap device.
-  swapfile=/var/lib/compute/swapfile
+  swapfile=$root/var/lib/compute/swapfile
   if ! swapon --show=NAME --noheadings | grep -qx "$swapfile"; then
     size=${COMPUTE_SWAP_SIZE:-}
     if [ -z "$size" ]; then
-      quarter_kib=$(($(df -Pk /var/lib/compute | awk 'NR == 2 { print $4 }') / 4))
+      quarter_kib=$(($(df -Pk "$root/var/lib/compute" | awk 'NR == 2 { print $4 }') / 4))
       # The file's own space counts as free for its next size.
       if [ -f "$swapfile" ]; then
         quarter_kib=$((quarter_kib + $(du -k "$swapfile" | awk '{ print $1 }') / 4))
@@ -94,25 +131,55 @@ else
     if [ ! -f "$swapfile" ]; then
       fallocate -l "$size" "$swapfile.part"
       chmod 600 "$swapfile.part"
-      mkswap -q "$swapfile.part"
+      # No -q: util-linux 2.37 (Amazon Linux 2023) doesn't know it.
+      mkswap "$swapfile.part" >/dev/null
       mv "$swapfile.part" "$swapfile"
     fi
     swapon "$swapfile"
   fi
-  echo 1 >/sys/module/zswap/parameters/enabled
-  echo zstd >/sys/module/zswap/parameters/compressor || true
+  echo 1 >"$root/sys/module/zswap/parameters/enabled"
+  echo zstd >"$root/sys/module/zswap/parameters/compressor" || true
   # The pool may hold up to 40 % of the sandboxes' memory, counted, as
   # zswap counts it, against all of the machine's.
-  echo $(((40 * share_kib + memory_kib - 1) / memory_kib)) >/sys/module/zswap/parameters/max_pool_percent
+  echo $(((40 * share_kib + memory_kib - 1) / memory_kib)) >"$root/sys/module/zswap/parameters/max_pool_percent"
 fi
 # The agent decides what is in memory; the kernel does not merge pages
 # behind it. Only programs that ask for huge pages get them where they are
 # `madvise`, and the VMs' never ask, so a shared machine keeps that (or
 # `never`) for its other work, such as other hypervisors' guests.
 if [ "$machine" = dedicated ]; then
-  echo never >/sys/kernel/mm/transparent_hugepage/enabled
-elif grep -q '\[always\]' /sys/kernel/mm/transparent_hugepage/enabled; then
-  echo madvise >/sys/kernel/mm/transparent_hugepage/enabled
+  echo never >"$root/sys/kernel/mm/transparent_hugepage/enabled"
+elif grep -q '\[always\]' "$root/sys/kernel/mm/transparent_hugepage/enabled"; then
+  echo madvise >"$root/sys/kernel/mm/transparent_hugepage/enabled"
+fi
+
+# The free memory the kernel keeps for allocations that cannot wait
+# (vm.min_free_kbytes), and how far above that kswapd starts and stops
+# reclaiming in the background (vm.watermark_scale_factor, in 1/10000 of
+# memory). Their defaults suit a desktop: on a 32 GiB host, turning
+# transparent huge pages off above even drops the reserve from the ~66 MiB
+# the kernel keeps for them to ~22 MiB, and kswapd works in a ~30 MiB band.
+# A burst of sandboxes faulting their memory in, and the page cache of the
+# state volume's disk images, use that band up faster than kswapd refills
+# it: vCPU, VMM and agent threads stall in direct reclaim and compaction,
+# which guests see as lockups, and at the floor the page reclaim itself
+# needs to swap out fails ("page allocation failure: order:0" in
+# folio_alloc_swap). Set after transparent huge pages, which resets the
+# reserve. See operations.md, "Host memory headroom".
+if [ "$machine" = dedicated ]; then
+  if [ -z "$min_free" ]; then
+    min_free=$((memory_kib / 256))
+    [ "$min_free" -le 1048576 ] || min_free=1048576
+    kernel_min_free=$(cat "$root/proc/sys/vm/min_free_kbytes")
+    [ "$min_free" -ge "$kernel_min_free" ] || min_free=$kernel_min_free
+  fi
+  scale=${scale:-150}
+fi
+if [ -n "$min_free" ]; then
+  echo "$min_free" >"$root/proc/sys/vm/min_free_kbytes"
+fi
+if [ -n "$scale" ]; then
+  echo "$scale" >"$root/proc/sys/vm/watermark_scale_factor"
 fi
 
 # On a dedicated machine the guard feeds a watchdog that resets the machine
@@ -121,10 +188,73 @@ fi
 # shared machine the guard feeds systemd's watchdog of its service instead
 # (compute-guard-shared.conf), and the machine's stays the machine's.
 if [ "$machine" = dedicated ]; then
-  if [ ! -e /dev/watchdog0 ]; then
+  if [ ! -e "$root/dev/watchdog0" ]; then
     modprobe softdog soft_margin=3 nowayout=1
   fi
-  [ -e /dev/watchdog0 ] || { echo "host-setup: no watchdog device" >&2; exit 1; }
+  [ -e "$root/dev/watchdog0" ] || { echo "host-setup: no watchdog device" >&2; exit 1; }
+fi
+
+# The journal on the serial console, where the cloud keeps it after the
+# host is gone. compute-console-log follows the journal, kernel messages
+# included, and writes it there at the port's pace (about 11 KB/s), behind
+# when logs come faster, never holding anything up. Neither of the other
+# ways does that: journald's ForwardToConsole= writes each message before
+# taking the next, so a burst held every program logging to the port's
+# speed, and it never forwards kernel messages; and rsyslog's rule from
+# the GCE guest environment (90-google.conf) stops for good once anything,
+# such as a package upgrade, restarts rsyslog after the console device has
+# changed hands (open error: Permission denied). That rule would repeat
+# what compute-console-log writes, so it is set aside: renamed out of
+# rsyslog's *.conf, which leaves every other rule as it was.
+tty=$root/dev/ttyS0
+google_rule=$root/etc/rsyslog.d/90-google.conf
+google_rule_off=$google_rule.compute-off
+# rsyslog's console rule is set aside only while compute-console-log runs:
+# one that could not start leaves it copying what it can. Type=exec makes
+# systemd-run fail when the unit cannot start its program, as when the
+# port cannot be opened or its user cannot be made.
+console_running=no
+if [ "$console_log" != off ] && [ -c "$tty" ]; then
+  if systemctl is-active -q compute-console-log.service; then
+    console_running=yes
+  else
+    systemctl reset-failed compute-console-log.service >/dev/null 2>&1 || true
+    if systemd-run --quiet --unit=compute-console-log \
+      --description="Opengeni compute host journal on the serial console" \
+      --property=Type=exec --property=Restart=always --property=RestartSec=5 \
+      --property=DynamicUser=yes --property=SupplementaryGroups=systemd-journal \
+      --property=StateDirectory=compute-console-log \
+      --property=StandardOutput="file:$tty" --property=Nice=10 \
+      --setenv=SYSTEMD_COLORS=0 "$here/console-log" "$console_log"; then
+      console_running=yes
+    else
+      echo "host-setup: could not start compute-console-log; leaving rsyslog's console rule to copy what it can" >&2
+    fi
+  fi
+fi
+if [ "$console_running" = yes ]; then
+  # A package that writes the rule anew has it set aside again. A file
+  # with anything but comments and plain selector lines writing to
+  # /dev/console, or that cannot be read, is left be: a repeated line
+  # loses nothing. grep answers 1 when no line is anything else.
+  other_rules=0
+  [ ! -f "$google_rule" ] ||
+    grep -Evq '^[[:space:]]*(#.*)?$|^[[:space:]]*[a-z*][a-z0-9*.,;=!]*[[:space:]]+-?/dev/console[[:space:]]*$' "$google_rule" ||
+    other_rules=$?
+  if [ -f "$google_rule" ] && [ "$other_rules" -eq 1 ]; then
+    mv -f "$google_rule" "$google_rule_off"
+    systemctl try-restart rsyslog.service || true
+  fi
+else
+  systemctl stop compute-console-log.service >/dev/null 2>&1 || true
+  if [ -e "$google_rule_off" ]; then
+    if [ -e "$google_rule" ]; then
+      rm -f "$google_rule_off"
+    else
+      mv "$google_rule_off" "$google_rule"
+      systemctl try-restart rsyslog.service || true
+    fi
+  fi
 fi
 
 # A machine that suspends could run its VMs again on resuming before the

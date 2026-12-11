@@ -895,9 +895,15 @@ type SessionRow = {
   updated_us: string;
 };
 
+// A session's activity lives on its event cursor row `c` (1878), which every
+// read of these columns joins.
 const SESSION_COLUMNS = sql.raw(`s.id, s.workspace_id, s.title, s.visibility, s.owner_subject_id,
-  s.created_by_subject_id, s.status, s.model, s.reasoning_effort, s.created_at, s.updated_at,
-  (extract(epoch from s.updated_at) * 1000000)::bigint::text as updated_us`);
+  s.created_by_subject_id, s.status, s.model, s.reasoning_effort, s.created_at,
+  c.activity_at as updated_at,
+  (extract(epoch from c.activity_at) * 1000000)::bigint::text as updated_us`);
+const SESSION_ACTIVITY_JOIN = sql.raw(
+  `join session_event_cursors c on c.workspace_id = s.workspace_id and c.session_id = s.id`,
+);
 
 function endUserSubject(row: SessionRow): string | null {
   if (row.owner_subject_id?.startsWith("external_user:")) return row.owner_subject_id;
@@ -984,17 +990,17 @@ export async function listConsoleSessions(
       await scopeWorkspace(tx, workspaceId);
       const rows = await rawRows<SessionRow>(
         tx,
-        sql`select ${SESSION_COLUMNS} from sessions s
+        sql`select ${SESSION_COLUMNS} from sessions s ${SESSION_ACTIVITY_JOIN}
           where s.account_id = ${input.accountId}::uuid and s.workspace_id = ${workspaceId}::uuid
             and s.parent_session_id is null
             and ${CONSOLE_REVIEWABLE_SESSION_SQL("s")}
             ${
               input.cursor
-                ? sql`and (s.updated_at, s.id) < (timestamptz 'epoch' + (${input.cursor.updatedUs} || ' microseconds')::interval, ${input.cursor.id}::uuid)`
+                ? sql`and (c.activity_at, c.session_id) < (timestamptz 'epoch' + (${input.cursor.updatedUs} || ' microseconds')::interval, ${input.cursor.id}::uuid)`
                 : sql``
             }
             ${filtered ? sql`and (${consoleSessionSearchSql(endUsers, contentPattern)})` : sql``}
-          order by s.updated_at desc, s.id desc
+          order by c.activity_at desc, c.session_id desc
           limit ${input.limit + 1}`,
       );
       candidates.push(...rows);
@@ -1187,7 +1193,7 @@ export async function getConsoleSession(
     await scopeWorkspace(tx, input.workspace.id);
     const [row] = await rawRows<SessionRow>(
       tx,
-      sql`select ${SESSION_COLUMNS} from sessions s
+      sql`select ${SESSION_COLUMNS} from sessions s ${SESSION_ACTIVITY_JOIN}
         where s.account_id = ${input.accountId}::uuid and s.workspace_id = ${input.workspace.id}::uuid
           and s.id = ${input.sessionId}::uuid and s.parent_session_id is null
           and ${CONSOLE_REVIEWABLE_SESSION_SQL("s")}`,

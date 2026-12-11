@@ -15,6 +15,16 @@ import {
   modalSessionMatchesCheckpointProviderBinding,
   resolveModalCheckpointProviderBindingForSession,
 } from "../src/sandbox/providers/modal";
+import { admitSandboxCreate } from "@opengeni/config";
+
+const TEST_SANDBOX_CREATE_ADMISSION = {
+  accountId: "test-account",
+  workspaceId: "test-workspace",
+  sandboxGroupId: "test-group",
+  leaseId: "test-lease",
+  leaseEpoch: 1,
+  bounded: false,
+};
 
 const liveGate = process.env.OPENGENI_LIVE_MODAL_SNAPSHOT === "1" && hasModalCredentials();
 const workspacePersistence =
@@ -193,6 +203,7 @@ describe("Modal native checkpoint round trip (opt-in live service)", () => {
           {
             sessionId: crypto.randomUUID(),
             recovery: "create-or-restore",
+            admission: admitSandboxCreate(TEST_SANDBOX_CREATE_ADMISSION),
             backendOverride: "modal",
             onSandboxCreated: async (created) => {
               attributedIds.push(created.instanceId);

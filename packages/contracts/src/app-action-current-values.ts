@@ -43,7 +43,10 @@ type AppActionRead = {
   read: Omit<ToolReviewCurrentValueRead, "tool" | "arguments">;
 };
 
-type AppActionReadOverride = (body: Record<string, unknown>) => AppActionRead | undefined;
+type AppActionReadOverride = (
+  body: Record<string, unknown>,
+  path: Record<string, unknown>,
+) => AppActionRead | undefined;
 
 /* --------------------------------- Sidebar -------------------------------- */
 
@@ -466,7 +469,35 @@ const SITE_ARTIFACT: AppActionReadOverride = () => ({
 /** A chat's own settings, read with the chat. */
 const SESSION: AppActionReadOverride = () => ({ action: "getSession", read: {} });
 
+/** A whole-record PUT that leaves `enabled` out turns a paused record back on. */
+const pausedTurnsOn = (record: Record<string, unknown>, sent: Record<string, unknown>) =>
+  !Object.hasOwn(sent, "enabled") && record.enabled === false
+    ? { before: { enabled: false }, after: { enabled: true } }
+    : undefined;
+/** The optional fields of each cloud identity, cleared when a PUT leaves them out. */
+const CLOUD_IDENTITY_OPTIONAL: Readonly<Record<string, Readonly<Record<string, string>>>> = {
+  // An omitted durationSeconds keeps the saved lifetime here (unlike /aws-role).
+  aws: { region: "region" },
+  azure: { subscriptionId: "subscriptionId" },
+  gcp: { serviceAccountEmail: "serviceAccountEmail", projectId: "projectId" },
+};
+
 const READ_OVERRIDES: Readonly<Record<string, AppActionReadOverride>> = {
+  // Each cloud's identity is one record of the read. PUT writes the whole
+  // identity, like the AWS role below.
+  putWorkspaceCloudIdentity: (_body, path) => {
+    const cloud = typeof path.cloud === "string" ? path.cloud : "";
+    const fields = Object.hasOwn(CLOUD_IDENTITY_OPTIONAL, cloud)
+      ? CLOUD_IDENTITY_OPTIONAL[cloud]
+      : undefined;
+    return {
+      action: "getWorkspaceCloudIdentities",
+      read: fields
+        ? // An omitted `enabled` keeps a paused identity paused here.
+          { at: cloud, fields, replacesAll: true }
+        : { at: cloud },
+    };
+  },
   // Settings are read with the workspace; these merge one level down.
   updateWorkspaceSettings: () => ({
     action: "getWorkspace",
@@ -508,6 +539,18 @@ const READ_OVERRIDES: Readonly<Record<string, AppActionReadOverride>> = {
   updateSessionArchive: SESSION,
   updateSessionUnattended: SESSION,
   updateSessionAttention: SESSION,
+  // The role is read beside the deployment's flag. PUT writes the whole role,
+  // so a region or duration it leaves out is cleared, and an `enabled` it
+  // leaves out turns a paused role back on.
+  putWorkspaceAwsRole: () => ({
+    action: "getWorkspaceAwsRole",
+    read: {
+      at: "awsRole",
+      fields: { region: "region", durationSeconds: "durationSeconds" },
+      replacesAll: true,
+      derive: pausedTurnsOn,
+    },
+  }),
 };
 
 /**
@@ -604,9 +647,10 @@ export function appActionCurrentValueReadPlan(args: unknown): ToolReviewReadPlan
   if (!entry || !plainObject(body) || Object.keys(body).length === 0) return undefined;
   // Never one that carries a secret, nor one only a person in the app makes.
   if ((entry.secretFields?.length ?? 0) > 0 || entry.browserOnly !== undefined) return undefined;
+  const sentPath = plainObject(call.pathParameters) ? call.pathParameters : {};
   const override = Object.hasOwn(READ_OVERRIDES, entry.id) ? READ_OVERRIDES[entry.id] : undefined;
   const planned: AppActionRead | undefined = override
-    ? override(body)
+    ? override(body, sentPath)
     : (() => {
         const read = samePathRead(entry);
         return read ? { action: read.id, read: {} } : undefined;
@@ -616,7 +660,6 @@ export function appActionCurrentValueReadPlan(args: unknown): ToolReviewReadPlan
   if (!readable(readEntry)) return undefined;
   // The read names the same records: the call's own path ids, as sent; a
   // workspace it leaves out is the chat's, as for the update itself.
-  const sentPath = plainObject(call.pathParameters) ? call.pathParameters : {};
   const pathParameters: Record<string, string> = {};
   for (const name of pathParameterNames(readEntry.path)) {
     const value = sentPath[name];

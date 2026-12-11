@@ -9,6 +9,7 @@ import type {
   RecordingAlignedWords,
   RecordingDiarizer,
   RecordingDiarizerResult,
+  RecordingDiarizerRun,
   RecordingTranscriptionAudio,
   RecordingWordAligner,
 } from "@opengeni/core";
@@ -18,6 +19,7 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { RECORDING_TIMELINE_FILTER } from "./recording-audio";
+import { recordingPriorityPrefix } from "./recording-priority";
 import { speakerModelsDirFor } from "../speaker-models/provision";
 import {
   ALIGNER_BYTES,
@@ -90,6 +92,43 @@ type RawDiarization = {
   speakers: Array<{ speaker: number; speechMs: number; embedding: number[] }>;
 };
 
+/** What the executable says about its own run, on both a scan and a diarization. */
+type RawRun = { audioMs?: number; chunks?: number; reusedMs?: number };
+
+/**
+ * What a run did, from the executable's report (`stdout`) and the time it
+ * waited for memory and then took. A report without the figures counts as
+ * nothing reused.
+ */
+export function diarizerRun(
+  stdout: string,
+  timing: { waitedMilliseconds: number; ranMilliseconds: number },
+): RecordingDiarizerRun {
+  let raw: RawRun = {};
+  try {
+    raw = JSON.parse(stdout) as RawRun;
+  } catch {
+    // Not the executable's report; only the timing is known.
+  }
+  const count = (value: unknown) =>
+    typeof value === "number" && Number.isFinite(value) && value >= 0 ? Math.round(value) : 0;
+  return {
+    audioMilliseconds: count(raw.audioMs),
+    reusedMilliseconds: count(raw.reusedMs),
+    modelChunks: count(raw.chunks),
+    waitedMilliseconds: Math.round(timing.waitedMilliseconds),
+    ranMilliseconds: Math.round(timing.ranMilliseconds),
+  };
+}
+
+/** The files our diarizer reads from the models directory. */
+const DIARIZER_FILES = [
+  "sortformer.onnx",
+  "sortformer-mel-filterbank.f32",
+  "sortformer-silence.f32",
+  "embedding.onnx",
+];
+
 /**
  * The configured speaker models, or null when this worker has none. The
  * image's baked directory wins; a fetched copy fills in when it is absent.
@@ -100,15 +139,11 @@ export function recordingSpeakersConfig(settings: {
   voiceInputFfmpegPath: string;
 }): RecordingSpeakersConfig | null {
   const binaryPath = settings.recordingSpeakersBinaryPath;
-  const modelsDir = speakerModelsDirFor(settings.recordingSpeakerModelsDir, [
-    "segmentation.onnx",
-    "embedding.onnx",
-  ]);
+  const modelsDir = speakerModelsDirFor(settings.recordingSpeakerModelsDir, DIARIZER_FILES);
   if (!binaryPath || !modelsDir) return null;
   if (
     !existsSync(binaryPath) ||
-    !existsSync(join(modelsDir, "segmentation.onnx")) ||
-    !existsSync(join(modelsDir, "embedding.onnx"))
+    !DIARIZER_FILES.every((name) => existsSync(join(modelsDir, name)))
   ) {
     return null;
   }
@@ -160,6 +195,7 @@ export function memoizeWhenAvailable<S, T>(
 /** ffmpeg decoding `input` to the models' 16 kHz mono float PCM on its stdout. */
 function decoderCommand(config: RecordingSpeakersConfig, input: string): string[] {
   return [
+    ...recordingPriorityPrefix("ffmpeg"),
     config.ffmpegPath,
     "-nostdin",
     "-loglevel",
@@ -297,7 +333,7 @@ function spawnSpeakers(
 ) {
   return Bun.spawn(
     [
-      ...LOWER_PRIORITY,
+      ...recordingPriorityPrefix("speakers"),
       config.binaryPath,
       ...args,
       "--models",
@@ -610,30 +646,34 @@ export function createLocalDiarizer(config: RecordingSpeakersConfig): RecordingD
   return {
     id: "opengeni-cpu",
     async diarize(audio, options) {
+      const asked = performance.now();
       const release = await memory.take(
         speakerDetectionBytes(options.durationMilliseconds),
         options.signal,
       );
+      const started = performance.now();
       const { stdout } = await runSpeakers(
         config,
         audio,
         [
           "diarize",
           ...(options.speakers
-            ? [
-                "--min-speakers",
-                String(options.speakers),
-                "--max-speakers",
-                String(options.speakers),
-              ]
+            ? ["--speakers", String(options.speakers)]
             : options.maxSpeakers
               ? ["--max-speakers", String(options.maxSpeakers)]
               : []),
         ],
         options.signal,
-        // Windows scanned while the meeting was recorded are not scanned again.
-        options.cache ? [{ flag: "cache-in", name: "windows.bin", contents: options.cache }] : [],
+        // What the scans went through while the meeting was recorded is not
+        // gone through again.
+        options.cache ? [{ flag: "cache-in", name: "scan.bin", contents: options.cache }] : [],
       ).finally(release);
+      options.onRun?.(
+        diarizerRun(stdout, {
+          waitedMilliseconds: started - asked,
+          ranMilliseconds: performance.now() - started,
+        }),
+      );
       voiceModel ??= embeddingModelId(config.modelsDir).catch((error: unknown) => {
         voiceModel = null;
         throw error;
@@ -641,19 +681,28 @@ export function createLocalDiarizer(config: RecordingSpeakersConfig): RecordingD
       return parseDiarization(stdout, await voiceModel);
     },
     async scan(audio, options) {
+      const asked = performance.now();
       const release = await memory.take(
         speakerDetectionBytes(options.durationMilliseconds),
         options.signal,
       );
-      const { output } = await runSpeakers(
+      const started = performance.now();
+      const { stdout, output } = await runSpeakers(
         config,
         audio,
         ["diarize", "--scan-only", "true"],
         options.signal,
-        options.cache ? [{ flag: "cache-in", name: "windows.bin", contents: options.cache }] : [],
-        { flag: "cache-out", name: "windows-out.bin" },
+        options.cache ? [{ flag: "cache-in", name: "scan.bin", contents: options.cache }] : [],
+        { flag: "cache-out", name: "scan-out.bin" },
       ).finally(release);
-      if (!output) throw new RecordingSpeakersError("speaker detection kept no windows");
+      if (!output)
+        throw new RecordingSpeakersError("speaker detection kept nothing to resume from");
+      options.onRun?.(
+        diarizerRun(stdout, {
+          waitedMilliseconds: started - asked,
+          ranMilliseconds: performance.now() - started,
+        }),
+      );
       return output;
     },
   };

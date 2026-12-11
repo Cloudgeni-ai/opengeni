@@ -96,11 +96,11 @@ const MEMBER_FULL = serviceAccountFullAccessPermissions("member");
 const MEMBER_FULL_HINT =
   "Everything except managing people, keys, billing and budgets. Includes secret values.";
 
-/** Each permission's own checkbox field, found by the permission it names. */
+/** Each permission's own checkbox field, found by its scope id (shown on hover). */
 const permissionField = (container: ParentNode, permission: string) =>
-  Array.from(container.querySelectorAll<HTMLLabelElement>("label"))
-    .map((label) => label.parentElement?.parentElement ?? null)
-    .find((each) => each?.textContent?.includes(permission));
+  Array.from(container.querySelectorAll<HTMLLabelElement>("label")).find((label) =>
+    label.querySelector(`[title="${permission}"]`),
+  )?.parentElement?.parentElement ?? undefined;
 
 beforeEach(() => {
   toastSuccess.mockClear();
@@ -284,7 +284,7 @@ describe("organization API keys section", () => {
     await act(async () => holderPicker().click());
     await act(async () => option("CI bot")!.click());
     expect(field("api_keys:manage")?.hasAttribute("data-disabled")).toBe(true);
-    expect(field("api_keys:manage")?.textContent).toContain("needs an admin service account");
+    expect(field("api_keys:manage")?.textContent).toContain("Needs an admin service account");
     expect(field("workspace:admin")?.hasAttribute("data-disabled")).toBe(false);
     await act(async () => container.querySelector("form")!.requestSubmit());
     await flush();
@@ -362,17 +362,20 @@ describe("organization API keys section", () => {
     );
     await act(async () => custom!.click());
     // People, key and billing administration can't be ticked.
-    // Each permission's own checkbox field, found by the permission it names.
-    const field = (permission: string) =>
+    // Each permission's own checkbox field, found by its plain label.
+    const field = (text: string) =>
       Array.from(container.querySelectorAll<HTMLLabelElement>("label"))
         .map((label) => label.parentElement?.parentElement ?? null)
-        .find((each) => each?.textContent?.includes(permission));
-    expect(field("api_keys:manage")?.hasAttribute("data-disabled")).toBe(true);
-    expect(field("billing:manage")?.hasAttribute("data-disabled")).toBe(true);
-    expect(field("sessions:read")?.hasAttribute("data-disabled")).toBe(false);
+        .find((each) => each?.textContent?.includes(text));
+    expect(field("Manage API keys")?.hasAttribute("data-disabled")).toBe(true);
+    expect(field("Manage billing")?.hasAttribute("data-disabled")).toBe(true);
+    expect(field("Read sessions")?.hasAttribute("data-disabled")).toBe(false);
+    // Raw scope ids stay out of the text; they show only on hover.
+    expect(container.textContent).not.toContain("sessions:read");
+    expect(container.querySelector('[title="sessions:read"]')?.textContent).toBe("Read sessions");
     // An organization admin holds people administration; it's the owner's to give, not beyond them.
-    expect(field("members:manage")?.textContent).toContain("only the organization owner");
-    expect(container.textContent).not.toContain("beyond your own access");
+    expect(field("Manage who has access")?.textContent).toContain("Only the organization owner");
+    expect(container.textContent).not.toContain("Beyond your own access");
     // Full access sends everything a member service account's keys may hold.
     await act(async () => accessPicker.click());
     await act(async () => option("Full member access")!.click());
@@ -439,13 +442,13 @@ describe("organization API keys section", () => {
     );
     expect(option("Full member access")?.textContent).not.toContain("beyond your own access");
     await act(async () => option("Custom")!.click());
-    const field = (permission: string) =>
+    const field = (text: string) =>
       Array.from(container.querySelectorAll<HTMLLabelElement>("label"))
         .map((label) => label.parentElement?.parentElement ?? null)
-        .find((each) => each?.textContent?.includes(permission));
-    expect(field("secrets:read")?.hasAttribute("data-disabled")).toBe(true);
-    expect(field("secrets:read")?.textContent).toContain("only for chosen workspaces");
-    expect(field("billing:manage")?.textContent).toContain("only the organization owner");
+        .find((each) => each?.textContent?.includes(text));
+    expect(field("Read secret values")?.hasAttribute("data-disabled")).toBe(true);
+    expect(field("Read secret values")?.textContent).toContain("Only for chosen workspaces");
+    expect(field("Manage billing")?.textContent).toContain("Only the organization owner");
     await act(async () => accessPicker!.click());
     await act(async () => option("Full member access")!.click());
     await act(async () => container.querySelector("form")!.requestSubmit());

@@ -350,6 +350,7 @@
   --radius-og-md: var(--og-radius-md);
   --radius-og-lg: var(--og-radius-lg);
   --radius-og-xl: var(--og-radius-xl);
+  --radius-og-composer: var(--og-radius-composer);
   --radius-sm: var(--og-radius-sm);
   --radius-md: var(--og-radius-md);
   --radius-lg: var(--og-radius-lg);
@@ -791,7 +792,8 @@
 
 /* A phone footer cannot fit capture chrome beside model, realtime, Pause, and
    Send controls. While voice input owns the microphone, reserve the row for its
-   Cancel/Stop actions so unrelated Pause chrome cannot masquerade as Stop. */
+   Cancel/Stop actions so unrelated Pause chrome cannot masquerade as Stop.
+   Dictation sits with the trailing actions, so that group stays for it alone. */
 @media (max-width: 39.999rem) {
   .og-composer-footer[data-footer-transcription-capturing]
     .og-composer-controls
@@ -799,7 +801,9 @@
     display: none;
   }
 
-  .og-composer-footer[data-footer-transcription-capturing] .og-composer-actions {
+  .og-composer-footer[data-footer-transcription-capturing]
+    .og-composer-actions
+    > :not([data-transcription-capturing]) {
     display: none;
   }
 
@@ -811,10 +815,11 @@
     display: none;
   }
 
-  /* Host extras (live voice, custom actions) step aside too; Pause/Stop/Send stay. */
+  /* Host extras (live voice, custom actions) step aside too; dictation and
+     Pause/Stop/Send stay. */
   .og-composer-footer[data-footer-transcription-attention]
     .og-composer-actions
-    > :not([data-analytics-action]) {
+    > :not([data-analytics-action], [data-transcription-attention]) {
     display: none;
   }
 
@@ -956,8 +961,17 @@
 .og-rolling-status { display:flex; align-items:center; gap:12px; min-width:0; width:100%; }
 .og-rolling-window { position:relative; display:block; flex:1; min-width:0; height:24px; overflow:hidden;  }
 .og-rolling-face { position:absolute; inset:0; display:flex; align-items:center;  }
+/*
+ * A face is one line, whatever a renderer puts in it: nothing inside wraps
+ * (important, so a renderer's own `whitespace-normal` can't reopen wrapping),
+ * and its content is cut off with an ellipsis instead of growing taller than
+ * the window, which would show two half lines.
+ */
+.og-rolling-face, .og-rolling-face * { white-space:nowrap !important; }
+.og-rolling-face > * { min-width:0; max-width:100%; max-height:100%; overflow:hidden; text-overflow:ellipsis; }
 .og-rolling-label { display:flex; align-items:center; gap:8px; min-width:0; width:100%; font-size:13px; font-weight:450; line-height:20px; color:var(--og-color-fg-muted); }
 .og-rolling-label > svg { flex-shrink:0; }
+.og-rolling-text { min-width:0; overflow:hidden; text-overflow:ellipsis; }
 .og-rolling-count { flex-shrink:0; font-size:11px; color:var(--og-color-fg-subtle); font-variant-numeric:tabular-nums; }
 
 /* The complete text line rolls as one surface, without moving its layout box. */
@@ -974,9 +988,14 @@
 .og-reasoning-preview br { display: none; }
 .og-reasoning-preview :is(p,li,h1,h2,h3,h4)::after { content: " "; }
 
-/* Details consume leftover width; they never push the activity name away. */
-.og-reel-title { flex:0 0 auto; min-width:0; max-width:75%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-.og-reel-title:only-child { max-width:100%; }
+/*
+ * Details consume leftover width; they never push the activity name away. The
+ * name keeps a quarter of the line free only for details that follow it; the
+ * row marks that case with og-reel-title-with-preview, since a selector that
+ * looks at the following sibling would invalidate styles beyond the title.
+ */
+.og-reel-title { flex:0 0 auto; min-width:0; max-width:100%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.og-reel-title.og-reel-title-with-preview { max-width:75%; }
 .og-reel-preview { flex:1 1 0%; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 
 /*

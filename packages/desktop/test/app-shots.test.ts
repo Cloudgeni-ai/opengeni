@@ -27,6 +27,7 @@ import {
   mergeAppShotSettings,
   parseAppShotShortcut,
 } from "../src/main/app-shots/settings";
+import { meetingClock, meetingImageNotice } from "../src/main/app-shots/meeting-notice";
 
 describe("settings", () => {
   test("are off by default, with both Command keys on macOS", () => {
@@ -304,10 +305,12 @@ describe("the controller", () => {
   function controller(
     platform: AppShotPlatform | null,
     settings?: Partial<DesktopAppShotSettings>,
+    meeting: { positionMilliseconds: number; target?: unknown } | null = null,
   ) {
     let saved: DesktopAppShotSettings = { ...defaultAppShotSettings("darwin"), ...settings };
     const registered = new Map<string, () => void>();
     const delivered: DesktopAppShotResult[] = [];
+    const targets: unknown[] = [];
     const events: string[] = [];
     const shots = new AppShots({
       platform,
@@ -321,14 +324,16 @@ describe("the controller", () => {
         unregister: (accelerator) => void registered.delete(accelerator),
       },
       reveal: () => events.push("reveal"),
-      deliver: (result) => {
+      meeting: () => meeting,
+      deliver: (result, target) => {
         events.push("deliver");
         delivered.push(result);
+        targets.push(target);
       },
       onChange: () => undefined,
       now: () => new Date("2026-10-20T08:00:00.000Z"),
     });
-    return { shots, registered, delivered, events, saved: () => saved };
+    return { shots, registered, delivered, targets, events, saved: () => saved };
   }
 
   function fakePlatform(overrides: Partial<AppShotPlatform> = {}) {
@@ -398,6 +403,49 @@ describe("the controller", () => {
     });
   });
 
+  test("during a meeting, leaves the window where it is and says when in the meeting", async () => {
+    const { platform } = fakePlatform();
+    const { shots, delivered, events } = controller(
+      platform,
+      { enabled: true },
+      { positionMilliseconds: 754_321.6 },
+    );
+    await shots.trigger();
+    expect(events).toEqual(["deliver"]);
+    expect(delivered[0]).toMatchObject({
+      ok: true,
+      shot: { app: "Safari" },
+      meeting: { positionMilliseconds: 754_322 },
+    });
+  });
+
+  test("during a meeting, goes to the window that was recording when the shortcut was pressed", async () => {
+    const { platform } = fakePlatform();
+    const recordingWindow = { id: 7 };
+    const { shots, targets } = controller(
+      platform,
+      { enabled: true },
+      { positionMilliseconds: 1_000, target: recordingWindow },
+    );
+    await shots.trigger();
+    expect(targets).toEqual([recordingWindow]);
+  });
+
+  test("during a meeting, still comes forward to say why a capture failed", async () => {
+    const { platform } = fakePlatform({
+      capture: async () => {
+        throw new AppShotError("permission", "Allow Screen Recording.", "screenRecording");
+      },
+    });
+    const { shots, events } = controller(
+      platform,
+      { enabled: true },
+      { positionMilliseconds: 1_000 },
+    );
+    await shots.trigger();
+    expect(events).toEqual(["reveal", "deliver"]);
+  });
+
   test("reports a failed capture instead of attaching anything", async () => {
     const { platform } = fakePlatform({
       capture: async () => {
@@ -437,5 +485,40 @@ describe("the controller", () => {
   test("is unsupported without a platform", async () => {
     const { shots } = controller(null);
     expect(await shots.status()).toMatchObject({ supported: false, permissions: [] });
+  });
+});
+
+describe("a capture during a meeting", () => {
+  test("is announced with its time in the meeting, offering a chat instead", () => {
+    expect(meetingClock(754_000)).toBe("12:34");
+    expect(meetingClock(3_723_000)).toBe("1:02:03");
+    expect(
+      meetingImageNotice({
+        kind: "added",
+        imageId: "img-1",
+        positionMilliseconds: 754_000,
+        app: "Figma",
+      }),
+    ).toEqual({
+      title: "Added to the meeting at 12:34",
+      body: "The Figma window. Click to send it to a chat instead.",
+      movesToChat: true,
+    });
+    expect(
+      meetingImageNotice({ kind: "failed", message: "The upload didn't go through." }),
+    ).toEqual({
+      title: "Couldn't add the screenshot to the meeting",
+      body: "The upload didn't go through. It's in a chat instead.",
+      movesToChat: false,
+    });
+  });
+
+  test("ignores anything else a page sends", () => {
+    expect(meetingImageNotice(null)).toBeNull();
+    expect(meetingImageNotice({ kind: "added", imageId: "", positionMilliseconds: 1 })).toBeNull();
+    expect(
+      meetingImageNotice({ kind: "added", imageId: "a", positionMilliseconds: NaN }),
+    ).toBeNull();
+    expect(meetingImageNotice({ kind: "other" })).toBeNull();
   });
 });

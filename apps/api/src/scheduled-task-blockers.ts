@@ -43,6 +43,15 @@ export const SCHEDULED_TASK_FREQUENT_INTERVAL_SECONDS = 3_600;
 
 const SETTLED = new Set(["succeeded", "failed", "skipped"]);
 
+/**
+ * A `skip` schedule that starts a new chat per run is skipped because its
+ * previous run's chat is paused with that run unfinished. It never clears by
+ * itself, so the owner is told on the first such skip, however often the
+ * schedule runs; the schedule keeps its place and runs again once that chat is
+ * resumed and finishes, or is stopped.
+ */
+const SCHEDULED_PREVIOUS_RUN_PAUSED = "scheduled_previous_run_paused";
+
 type Blocker = { reason: string; text: string };
 
 const RESUME = "then resume the schedule.";
@@ -215,6 +224,21 @@ function streakBlocker(
       text: `${runs} skipped because its chat is waiting for a model account, such as a Codex plan with no usage left or none connected. Pick another model in that chat to continue it. ${keepsTrying}`,
     };
   }
+  // The previous run's chat is paused with that run unfinished. Only a person
+  // ends that: resuming the chat lets the run finish, stopping it frees the
+  // schedule. The newest skip says so; older busy skips were the same chat.
+  if (
+    streak[0]?.error === SCHEDULED_PREVIOUS_RUN_PAUSED &&
+    streak.every(
+      (run) =>
+        run.error === SCHEDULED_PREVIOUS_RUN_PAUSED || run.error === "scheduled_session_not_idle",
+    )
+  ) {
+    return {
+      reason: SCHEDULED_PREVIOUS_RUN_PAUSED,
+      text: `${runs} skipped because the previous run's chat is paused with that run unfinished. Resume that chat or stop its run, and new runs start again. ${keepsTrying}`,
+    };
+  }
   if (streak.every((run) => run.error === "scheduled_session_not_idle")) {
     return {
       reason: "scheduled_session_not_idle",
@@ -338,7 +362,9 @@ export function decideScheduledTaskBlocker(
     if (!SETTLED.has(run.status) || run.status === "succeeded" || !current(run)) break;
     streak.push(run);
   }
-  if (streak.length < cadence.streak) return none(latest.id);
+  if (streak.length < cadence.streak && latest.error !== SCHEDULED_PREVIOUS_RUN_PAUSED) {
+    return none(latest.id);
+  }
   const soft = streakBlocker(streak, cadence.laterRuns, {
     events: Boolean(task.events),
     eventsRepeat: Boolean(task.events && !task.events.once),

@@ -4,9 +4,12 @@ Depends on backend PR #4591 and `docs/subscription-plans.md`.
 
 Use the console's Inter typography and semantic neutral palette: canvas white,
 foreground #242424, muted #5f5f5f, border #dedede, primary wash #ebf2f0.
-Keep the existing settings frame. A quiet current-plan summary leads into a
-responsive four-column plan comparison; top-ups remain a separate section.
-Only the recommended next plan gets a primary action. Short confirmations
+Keep the existing settings frame. Billing reads top to bottom: a quiet
+current-plan summary, the Credits card (plan credit and credits as rows, then
+Add credits, Promo code and Payment details), then a responsive plan comparison
+built from the shared `PlanCard` (`components/plans/plan-card.tsx`, also used by
+onboarding). Only the recommended next plan gets a filled action; everything
+else on the page is outline. Short confirmations
 explain immediate prorated upgrades versus period-end changes. No decorative
 marketing treatment or invented payment state.
 

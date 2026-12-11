@@ -1,6 +1,6 @@
 import { PurchasePresentationProvider } from "@opengeni/react/app/lib/purchase-presentation";
 import { useRetainedReads } from "@opengeni/react/session";
-import { OpenGeniReactNativeProvider } from "@opengeni/react-native";
+import { OpenGeniNativePendingSends, OpenGeniReactNativeProvider } from "@opengeni/react-native";
 import { Stack } from "expo-router";
 import { StatusBar } from "expo-status-bar";
 import { ActivityIndicator, Platform, View } from "react-native";
@@ -17,7 +17,7 @@ import { FeedbackHost } from "@/feedback/host";
 import { AppKeyboardProvider } from "@/keyboard-frame";
 import { MeetingRecorderProvider } from "@/meetings";
 import { SessionsDrawerBackdrop, SessionsDrawerHost } from "@/sessions-drawer";
-import { NotificationRouting } from "@/notifications";
+import { NotificationRouting, notifyUnsentMessage } from "@/notifications";
 import { canOpenLabRoutes } from "@/store-review";
 
 // A link opened from outside lands on its screen with Home underneath, so Back works.
@@ -46,6 +46,33 @@ function NativeEnvironment({ children }: { children: React.ReactNode }) {
   );
 }
 
+/**
+ * Sends the signed-in account's messages that were written without a
+ * connection, once it is back, for chats that are not open (an open chat
+ * sends its own). Only with a signed-in client, so none is refused.
+ */
+function PendingSends() {
+  const { status, account, client } = useAccount();
+  if (status !== "ready" || !account) return null;
+  const subjectId = account.subjectId;
+  return (
+    <OpenGeniNativePendingSends
+      key={account.id}
+      client={client}
+      onSendFailed={(target) => {
+        // Named after its chat; a title that can't be read leaves it plain.
+        void client
+          .getSession(target.workspaceId, target.sessionId)
+          .then(
+            (session) => session.title,
+            () => null,
+          )
+          .then((chatTitle) => notifyUnsentMessage({ ...target, subjectId, chatTitle }));
+      }}
+    />
+  );
+}
+
 export default function RootLayout() {
   return (
     // The iOS app never offers purchases: chats and errors say what is
@@ -65,6 +92,7 @@ export default function RootLayout() {
                         <NotificationRouting />
                         <AppLinkRouting />
                         <FeedbackHost />
+                        <PendingSends />
                         <SessionsDrawerBackdrop>
                           <Stack screenOptions={{ headerShown: true }}>
                             <Stack.Screen name="index" options={{ title: "Opengeni" }} />

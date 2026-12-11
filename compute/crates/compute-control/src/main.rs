@@ -311,6 +311,17 @@ struct Serve {
     /// it; 0 never shrinks the group.
     #[arg(long, default_value_t = 1800)]
     scale_shrink_after_s: u64,
+    /// Shrink the group as soon as the hosts left once one has drained
+    /// would keep the spare the other --scale-* flags ask for, after
+    /// budgeting one more sandbox of the largest size per host left, so
+    /// that it can reach --scale-min, even one host. That margin is the
+    /// group's, not room kept on each host. Without it, the group shrinks
+    /// only with a whole new host's worth spare beyond that, which two
+    /// hosts no larger than a new one never have while any spare is kept
+    /// (--scale-min=2 keeps two hosts whatever their sizes). Growing and
+    /// --scale-shrink-after-s are the same either way.
+    #[arg(long)]
+    scale_shrink_to_target: bool,
     /// Seconds a host the leader drains may take to empty before it is
     /// taken back.
     #[arg(long, default_value_t = 21_600)]
@@ -322,6 +333,15 @@ struct Serve {
     /// replica led then.
     #[arg(long, default_value_t = 0)]
     scale_adopt_drained_after_s: u64,
+    /// Seconds a host of the group may run, from when its instance was
+    /// made, before the leader replaces it: it drains the oldest such host
+    /// keeping its sandboxes' programs, after growing the group by one if
+    /// the group would run short or below --scale-min without it, and
+    /// removes it, one host at a time. New hosts come from the group's
+    /// template, so this is how kernel updates reach the hosts. 0, the
+    /// default, never.
+    #[arg(long, default_value_t = 0)]
+    scale_rotate_after_s: u64,
     /// Where the E2B front door listens; without it there is none.
     #[arg(long)]
     e2b_listen: Option<SocketAddr>,
@@ -571,25 +591,31 @@ impl Serve {
         );
         Ok(Some(Scaling {
             group: Arc::new(GcpGroup::with_tokens(path, &self.gcp_api, tokens)?),
-            policy: ScalePolicy {
-                spare_per_mille: self.scale_spare_per_mille,
-                spare_largest: self.scale_spare_largest,
-                largest_mib: self.scale_largest_mib,
-                largest_cpu_millis: self.scale_largest_cpu_millis,
-                host_memory_mib: self.scale_host_memory_mib,
-                min_hosts: self.scale_min,
-                max_hosts: self.scale_max,
-            },
+            policy: self.scale_policy(),
             every: Duration::from_secs(self.scale_every_s),
             boot_within: Duration::from_secs(self.scale_boot_within_s),
-            shrinking: (self.scale_shrink_after_s > 0).then(|| Shrinking {
-                after: Duration::from_secs(self.scale_shrink_after_s),
-                drain_within: Duration::from_secs(self.scale_drain_within_s),
-                adopt_after: (self.scale_adopt_drained_after_s > 0)
-                    .then(|| Duration::from_secs(self.scale_adopt_drained_after_s)),
-                ..Shrinking::RECOMMENDED
-            }),
+            shrinking: Shrinking::from_seconds(
+                self.scale_shrink_after_s,
+                self.scale_drain_within_s,
+                self.scale_adopt_drained_after_s,
+                self.scale_rotate_after_s,
+            ),
         }))
+    }
+
+    /// What the group keeps spare and how far it may grow, by the
+    /// `--scale-*` flags.
+    fn scale_policy(&self) -> ScalePolicy {
+        ScalePolicy {
+            spare_per_mille: self.scale_spare_per_mille,
+            spare_largest: self.scale_spare_largest,
+            largest_mib: self.scale_largest_mib,
+            largest_cpu_millis: self.scale_largest_cpu_millis,
+            host_memory_mib: self.scale_host_memory_mib,
+            min_hosts: self.scale_min,
+            max_hosts: self.scale_max,
+            shrink_to_target: self.scale_shrink_to_target,
+        }
     }
 
     /// Where the group's tokens come from: the key file, if one is named.

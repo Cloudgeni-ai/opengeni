@@ -7,7 +7,9 @@ import {
   type ModelCallService,
 } from "@opengeni/core";
 import { testSettings } from "@opengeni/testing/settings";
+import { modelResponseUsageFromResponse } from "@opengeni/runtime";
 import { createApp } from "../src/app";
+import { chatCompletionUsage } from "../src/model-calls/chat-completions";
 
 const SECRET = "chat-completions-route-secret";
 const WORKSPACE = "00000000-0000-4000-8000-000000000011";
@@ -332,6 +334,25 @@ describe("chat completions route", () => {
       usage: { prompt_tokens: 12, completion_tokens: 3, total_tokens: 15 },
     });
     expect(new Set(chunks.map((chunk) => chunk.id)).size).toBe(1);
+  });
+
+  test("usage counts reasoning a server reports outside completion_tokens", () => {
+    // Vertex AI's form: reasoning sits beside completion_tokens, inside the total.
+    const usage = modelResponseUsageFromResponse({
+      usage: {
+        prompt_tokens: 15,
+        completion_tokens: 3,
+        total_tokens: 194,
+        completion_tokens_details: { reasoning_tokens: 176 },
+      },
+    });
+    expect(chatCompletionUsage(usage)).toEqual({
+      prompt_tokens: 15,
+      completion_tokens: 179,
+      total_tokens: 194,
+      prompt_tokens_details: { cached_tokens: 0 },
+      completion_tokens_details: { reasoning_tokens: 176 },
+    });
   });
 
   test("usage.cost is the Opengeni credits the call charged, in USD", async () => {

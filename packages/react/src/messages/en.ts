@@ -504,6 +504,11 @@ export const englishMessages = {
   "automations.panel.whereNewChat":
     "Starts a new chat each run, with the workspace's default tools and the owner's access.",
   "automations.panel.whereOtherChat": "Continues a chat.",
+  "automations.paste.azureMonitor.secretName": "secret",
+  "automations.paste.azureMonitor.secretStep":
+    "Azure Monitor can't sign its deliveries, so the URL carries a secret instead. Paste the secret you added to the URL, at least 24 letters and digits.",
+  "automations.paste.azureMonitor.urlStep":
+    "In the Azure portal, open Monitor, then Alerts, then Action groups. Add a Webhook action with this URL, with ?{parameter}= and a long random secret added at the end, and turn on the common alert schema.",
   "automations.paste.custom.app": "the app",
   "automations.paste.custom.secretName": "signing secret",
   "automations.paste.custom.secretStep":
@@ -595,6 +600,8 @@ export const englishMessages = {
     "Skipped the owner's private events because this automation's chat is shared. Make its chat Only me, or run it in a new chat each time, to include later ones.",
   "automations.run.error.chatPaused":
     "Skipped because the chat was paused. Resume the chat to let later runs start; skipped runs aren't replayed.",
+  "automations.run.error.previousRunPaused":
+    "Skipped because the previous run's chat is paused with that run unfinished. Resume that chat or stop its run to let later runs start; skipped runs aren't replayed.",
   "automations.run.error.machineUnavailable":
     "The machine it runs on isn't available. Reconnect it or choose another machine.",
   "automations.run.error.modelUnavailable":
@@ -633,6 +640,8 @@ export const englishMessages = {
   "automations.source.addMcp": "Add an MCP server",
   "automations.source.addWebhook": "Add a webhook",
   "automations.source.addWorkspace": "Add this workspace",
+  "automations.source.azureMonitor.description":
+    "Alerts that fire and resolve: metric, log and activity log alerts. You add a webhook to an Azure Monitor action group once.",
   "automations.source.github.description":
     "Pull requests, issues, pushes, reviews and checks in the repositories you connected.",
   "automations.source.githubPersonal.description":
@@ -718,7 +727,7 @@ export const englishMessages = {
   "automations.template.meetingNotes.description":
     "A summary, decisions and action items from each meeting you record.",
   "automations.template.meetingNotes.instructions":
-    "Write notes for the meeting from the event; its data.recordingId names the meeting. Read the whole meeting with meeting_read, following nextCursor until it is null; it lists each speaker's label (and personId for a person from the workspace), the notes taken during it and the written-up notes with their revision. Write the notes in Markdown, in this order: a one-paragraph overview; a ## heading for each topic discussed, with nested bullets; ## Decisions; and ## Action items as a checklist, each with its owner and a due date when one was said. Write all of it in the meeting's language, the headings too. Use the names and terms people used, and leave out small talk. Link a person from the workspace as [Name](person:<personId>) and any other speaker as [Name](speaker:<label>), using the labels and ids meeting_read gave. Unless the meeting already has notes (a revision above 0), save them with meeting_notes_save and expectedRevision 0. Reply with the notes.",
+    "Write notes for the meeting from the event; its data.recordingId names the meeting. Read the whole meeting with meeting_read and images true, following nextCursor until it is null; it lists each speaker's label (and personId for a person from the workspace), the notes taken during it and the written-up notes with their revision. Use what its images (screenshots and photos added at moments of the meeting) and their windows' text show where it matters. Write the notes in Markdown, in this order: a one-paragraph overview; a ## heading for each topic discussed, with nested bullets; ## Decisions; and ## Action items as a checklist, each with its owner and a due date when one was said. Write all of it in the meeting's language, the headings too. Use the names and terms people used, and leave out small talk. Link a person from the workspace as [Name](person:<personId>) and any other speaker as [Name](speaker:<label>), using the labels and ids meeting_read gave. Unless the meeting already has notes (a revision above 0), save them with meeting_notes_save and expectedRevision 0. Reply with the notes.",
   "automations.template.meetingNotes.name": "Meeting notes",
   "automations.template.meetingNotes.when": "When a meeting's transcript is ready",
   "automations.template.morningBrief.description":
@@ -1226,6 +1235,10 @@ export const englishMessages = {
   "commands.registry.thisViewCanTBe":
     "This view can't be cleared here (no local timeline to reset).",
   "composer.appShotSummary": "{app} · App-shot",
+  "composer.pastedText": "Pasted text",
+  "composer.pastedTextLines_one": "{count} line",
+  "composer.pastedTextLines_other": "{count} lines",
+  "composer.editPastedText": "Edit as text",
   "composer.imageTag": "Image {number}",
   "composer.appShotTextIncluded":
     "The agent also gets the text this window shows, including parts scrolled out of view. Remove the app-shot to send nothing from this window.",
@@ -1310,7 +1323,7 @@ export const englishMessages = {
     "Steer: the agent reads it as soon as it can, usually within seconds. Running tools aren't cut off.",
   "composerMessages.stillPausedByDisplayname": "Still paused by {displayName}",
   "composerMessages.stop": "Stop",
-  "composerMessages.stopTheResponse": "Stop the response",
+  "composerMessages.stopEsc": "Stop (Esc)",
   "composerMessages.thatSASlashCommand":
     "That's a slash command — press Enter in the command list to run it, or edit the line to send a message.",
   "composerMessages.thisDraftChangedInAnother":
@@ -1986,18 +1999,16 @@ export const englishMessages = {
     "Delivery was interrupted; retry to reconcile this message.",
   "hooks.useComposer.draftSyncTimedOutRetrying": "Draft sync timed out. Retrying…",
   "hooks.useComposer.messageReferenceCorrelationid": "{message} Reference: {correlationId}.",
-  "hooks.useComposer.notConfirmedCheckStatus":
-    "The request could not be confirmed. Check its status before retrying.",
+  "hooks.useComposer.notConfirmedCheckStatus": "Couldn't confirm it was sent.",
   "hooks.useComposer.notConfirmedCheckStatusWithReference":
-    "The request could not be confirmed. Check its status before retrying. Reference: {reference}.",
+    "Couldn't confirm it was sent. Reference: {reference}.",
   "hooks.useComposer.notConfirmedRetry": "Not confirmed. Retry.",
   "hooks.useComposer.notConfirmedRetryToCheck":
     "Not confirmed. Retry to check the same direction change.",
   "hooks.useComposer.seeAttachedContext": "(see attached context)",
   "hooks.useComposer.theDurableComposerDraftIs":
     "The durable composer draft is not ready for delivery.",
-  "hooks.useComposer.theRequestCouldNotBe":
-    "The request could not be confirmed. Check its status before retrying.",
+  "hooks.useComposer.theRequestCouldNotBe": "Couldn't confirm it was sent.",
   "hooks.useComputerFrameStream.desktopViewLostConnection": "Desktop view lost connection.",
   "hooks.useComputerInputPosture.desktopInputAvailabilityCouldNot":
     "Desktop input availability could not be verified.",
@@ -2325,7 +2336,7 @@ export const englishMessages = {
   "lib.format.yourOrganizationDoesnTHave":
     "There aren't enough credits for this model. Add credits, or choose another model.",
   "lib.providerRecovery.anImageFromEarlierIn":
-    "An image from earlier in this conversation can't be read from storage",
+    "A file from earlier in this conversation can't be read from storage",
   "lib.providerRecovery.opengeniToolServiceUnavailable":
     "Opengeni’s tool service is temporarily unavailable",
   "lib.providerRecovery.aRequiredMcpServerIs": "A required MCP server is unreachable",
@@ -2895,6 +2906,8 @@ export const englishMessages = {
   "meetings.detailPage.theNewVersionReplacesThis":
     "The new version replaces this one when it's ready.",
   "meetings.detailPage.theTranscriptFailed": "The transcript failed",
+  /** Title when the device recording the meeting never came back. */
+  "meetings.detailPage.recordingInterrupted": "The recording was interrupted",
   "meetings.detailPage.theTranscriptShowsHereWhen": "The transcript appears here when it's ready.",
   "meetings.detailPage.theUploadDidnTFinish": "The upload didn't finish",
   "meetings.detailPage.they": "they",
@@ -2905,6 +2918,8 @@ export const englishMessages = {
   "meetings.detailPage.title": "Title",
   "meetings.detailPage.transcribe": "Transcribe",
   "meetings.detailPage.transcribeAgain": "Transcribe again",
+  /** Transcribes the part of an interrupted meeting's audio that reached the server. */
+  "meetings.detailPage.transcribeWhatArrived": "Transcribe what arrived",
   "meetings.detailPage.transcribeWithModel": "Transcribe with {modelName}",
   "meetings.detailPage.transcribing": "Transcribing",
   "meetings.detailPage.transcribingAgain": "Transcribing again…",
@@ -2952,6 +2967,20 @@ export const englishMessages = {
   "meetings.detailPage.yesItSName": "Yes, it's {name}",
   "meetings.detailPage.yourVoiceIsForgotten": "Your voice is forgotten",
   "meetings.detailPage.yourVoiceWillBeRemembered": "Your voice will be remembered",
+  "meetings.images.addImage": "Add image",
+  "meetings.images.addImageOrPaste":
+    "Add an image to this moment. You can also paste a screenshot.",
+  "meetings.images.adding": "Adding…",
+  "meetings.images.couldntAddImage": "Couldn't add the image",
+  "meetings.images.couldntRemoveImage": "Couldn't remove the image",
+  "meetings.images.imageAtTime": "Image at {time}",
+  "meetings.images.imageAtTimeOfCaption": "Image at {time}: {caption}",
+  "meetings.images.images": "Images",
+  "meetings.images.openLabel": "Open {label}",
+  "meetings.images.playFromTime": "Play from {time}",
+  "meetings.images.removeImageAtTime": "Remove the image at {time}",
+  "meetings.images.removed": "Image removed",
+  "meetings.images.tryAgain": "Try again.",
   "meetings.languages.detectAutomatically": "Detect automatically",
   "meetings.listPage.checkYourConnectionThenTry":
     "Check your connection and try again. A recording in progress keeps going.",
@@ -3221,6 +3250,8 @@ export const englishMessages = {
   "meetings.recordings.inProgress": "In progress",
   "meetings.recordings.transcribing": "Transcribing",
   "meetings.recordings.transcriptFailed": "Transcript failed",
+  /** The device recording the meeting never came back. */
+  "meetings.recordings.interrupted": "Interrupted",
   "meetings.recordings.noTranscript": "No transcript",
   "meetings.recordings.errorMissingProviderKey":
     "This model's provider isn't connected. Try another model, or an admin can connect it in Organization settings, under Models.",
@@ -3260,7 +3291,13 @@ export const englishMessages = {
     "Transcribing took too long and was stopped. Try again, or try another model.",
   "meetings.recordings.errorWorkerStopped":
     "The server kept stopping while it transcribed this meeting, most likely for lack of memory. Try again later, or ask whoever runs this server.",
+  "meetings.recordings.errorSpeakerModelsUnavailable":
+    "The server couldn't download the models that tell speakers apart. Try again later, or ask whoever runs this server.",
   "meetings.recordings.errorSuperseded": "Replaced by a newer transcript before it finished.",
+  "meetings.recordings.errorCaptureInterrupted":
+    "The device recording this meeting stopped sending audio, and the rest never arrived. You can transcribe the part that did.",
+  "meetings.recordings.errorNoAudioReceived":
+    "None of this meeting's audio reached the server. The device recording it stopped before uploading any.",
   "meetings.recordings.errorUnknown":
     "Something went wrong while transcribing. Try again, or pick another model.",
   /** A speaker nobody has named yet. */
@@ -3615,8 +3652,12 @@ export const englishMessages = {
   "messageTimeline.voiceContextSent": "Context sent to agent",
   "messageTimeline.voiceHandoff": "Voice handoff",
   "messageTimeline.voiceRequest": "Voice request",
+  /** A message written without a connection, held on the device until it is back. */
+  "messageTimeline.waitingForConnection": "Waiting for connection",
   /** A step-up card's button while the consent page of {consent} ("Google") is open. */
   "messageTimeline.waitingForConsent": "Waiting for {consent}…",
+  /** A message held on the device behind an earlier one that is not sent yet. */
+  "messageTimeline.waitingToSend": "Waiting to send",
   "messageTimeline.workerCompleted": "Worker completed",
   "messageTimeline.workerFailed": "Worker failed",
   "messageTimeline.workerPaused": "Worker paused",
@@ -3817,6 +3858,7 @@ export const englishMessages = {
   "native.presentation.noQueuedPrompts": "No queued prompts",
   "native.presentation.other": "Other",
   "native.presentation.pause": "Pause",
+  "native.presentation.stop": "Stop",
   "native.presentation.preparing": "Preparing…",
   "native.presentation.queue": "Queue",
   "native.presentation.queued": "Queued",
@@ -3890,8 +3932,6 @@ export const englishMessages = {
   "native.meetings.meetingView.nameSpeaker": "Name speaker",
   /** Turns down, for now, remembering the voice of a speaker someone just named. */
   "native.meetings.meetingView.notNow": "Not now",
-  "native.meetings.meetingView.recordingNowTheTranscriptStarts":
-    "Recording. The transcript comes after you stop.",
   "native.meetings.meetingView.renameName": "Rename {name}",
   "native.meetings.meetingView.searchPeopleOrTypeAName": "Search people or type a name",
   "native.meetings.meetingView.shareWithWorkspace": "Share with workspace",
@@ -3954,6 +3994,18 @@ export const englishMessages = {
     "Turn on the microphone for this app in Settings, then start again.",
   "native.meetings.phoneText.updateTheAppToRecord":
     "Update the app to record meetings on this phone.",
+  "native.meetings.photos.addedAt": "Photo added at {time}",
+  "native.meetings.photos.cameraIsOff": "Camera access is off",
+  "native.meetings.photos.couldntAddThePhoto": "Couldn't add the photo",
+  "native.meetings.photos.notNow": "Not now",
+  "native.meetings.photos.photoAtTime": "Photo at {time}",
+  "native.meetings.photos.takePhoto": "Take a photo for the meeting",
+  "native.meetings.photos.thePhotoIsTooLarge": "The photo is too large to add.",
+  "native.meetings.photos.turnOnCameraAccess":
+    "Turn on camera access for this app in Settings to add photos to meetings.",
+  "native.meetings.photos.uploading": "Uploading…",
+  "native.meetings.photos.waiting_one": "A photo is waiting to upload.",
+  "native.meetings.photos.waiting_other": "{count} photos are waiting to upload.",
   "native.realtime.agentCall.callFailed": "Call failed",
   "native.realtime.agentCall.canTCallThisSession": "Can't call this session",
   "native.realtime.agentCall.connecting": "Connecting…",
@@ -4281,7 +4333,9 @@ export const englishMessages = {
     "Everyone in this workspace and their agents can use it.",
   "native.timeline.secretFieldModel.yourLoginForSite": "Your login for {site}",
   "native.timeline.sessionActions.renameChat": "Rename chat",
+  "native.timeline.sessionList.archived": "Archived",
   "native.timeline.sessionList.cancel": "Cancel",
+  "native.timeline.sessionList.inParent": "in {parent}",
   "native.timeline.sessionScreen.removeName": "Remove {name}",
   "native.timeline.sessionScreen.retryName": "Retry {name}",
   "native.timeline.sessionScreen.tapToRetrySuffix": " · tap to retry",
@@ -4693,7 +4747,11 @@ export const englishMessages = {
     "The voice listens and replies in this language.",
   "realtime.realtimeControl.voiceModel": "Voice model",
   "realtime.realtimeControl.voiceModelLabel": "Voice model: {label}",
+  "realtime.realtimeControl.voiceSettingsHint": "Right-click for voice settings",
+  "realtime.realtimeControl.otherVoices": "Other voices",
   "realtime.realtimeControl.voiceModelUnavailable": "Voice model unavailable",
+  "realtime.realtimeControl.voiceReady": "Voice ready",
+  "realtime.realtimeControl.voiceSettings": "Voice settings",
   "realtime.realtimeControl.voiceUnavailable": "Voice unavailable",
   "realtime.realtimeControl.yourGateway": "Your Gateway",
   "realtime.realtimeControl.yourElevenlabs": "Your ElevenLabs",
@@ -5296,6 +5354,7 @@ export const englishMessages = {
     "Connected, but it couldn't be added to this chat's tools. Choose it in this chat's tools.",
   "sessionIntegrationCapabilityCard.closeSignInWindow": "You can close the sign-in window.",
   "sessionIntegrationCapabilityCard.connected": "Your account is connected",
+  "sessionIntegrationCapabilityCard.connect": "Connect",
   "sessionIntegrationCapabilityCard.connectName": "Connect {name}",
   "sessionIntegrationCapabilityCard.couldNotLoad": "Couldn't check this connection.",
   "sessionIntegrationCapabilityCard.couldNotStart": "Couldn't start connecting. Try again.",
@@ -5361,6 +5420,8 @@ export const englishMessages = {
   "sessionMcpCapabilityCard.serviceSaid":
     "Connection setup could not finish. The service said: {reason}",
   "sessionMcpCapabilityCard.connectName": "Connect {name}",
+  "sessionMcpCapabilityCard.connect": "Connect",
+  "sessionMcpCapabilityCard.reconnect": "Reconnect",
   "sessionMcpCapabilityCard.connectsYourOwnAccountOnly":
     "Connects your own account. Only work you start can use it.",
   "sessionMcpCapabilityCard.continueToName": "Continue to {name}",
@@ -6198,6 +6259,7 @@ export const englishMessages = {
   "timeline.projection.filesCouldNotBeSaved":
     "This chat's files couldn't be saved before its workspace machine shut down.",
   "timeline.projection.interrupted": "Interrupted.",
+  "timeline.projection.stopped": "Stopped.",
   "timeline.projection.messageAnsweredWhenThereIsRoom":
     "Your message will be answered as soon as there is room. To continue sooner, switch to another model.",
   "timeline.projection.needsYou": "Needs you",
@@ -6773,6 +6835,9 @@ export const englishMessages = {
   "timeline.turnSummary.copyTurn": "Copy turn",
   "timeline.turnSummary.interrupted": "· interrupted",
   "timeline.turnSummary.interruptedAlone": "Interrupted",
+  "timeline.turnSummary.stopped": "· stopped",
+  "timeline.turnSummary.stoppedAlone": "Stopped",
+  "timeline.turnSummary.stopping": "Stopping",
   "timeline.turnSummary.failed": "Failed",
   "timeline.turnSummary.paused": "Paused",
   "timeline.turnSummary.preparation": "Preparation",
@@ -7023,6 +7088,7 @@ export const englishMessages = {
   "workspaceDock.openWorkspace": "Open workspace",
   "workspaceDock.restoreDock": "Restore dock",
   "workspaceDock.restoreEsc": "Restore (Esc)",
+  "workspaceDock.switchTool": "Switch tool",
   "workspaceDock.workspace": "Workspace",
   "workspaceDock.workspacePanels": "Workspace panels",
 } as const;

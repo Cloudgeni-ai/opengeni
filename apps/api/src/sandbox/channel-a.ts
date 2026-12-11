@@ -18,12 +18,13 @@
 // (the agent-loop-free leaf) — enforced by sandbox-access-import-guard.test.ts.
 
 import {
+  sandboxComputePolicy,
   applyGitAuthPointerEnvironment,
   hasGitCredentialRepositorySelection,
   sandboxLifecycleTransitionWaitMs,
-  sandboxFleetLimits,
-  sandboxPlanLimits,
   settingsForSandboxPlanTier,
+  settingsForSandboxSize,
+  largeSandboxRequest,
   sandboxWarmRateMicrosPerSecond,
   stableSandboxEnvironmentForRun,
   type Settings,
@@ -92,7 +93,7 @@ import {
   BrowserControlTransportError,
   SelfhostedControlError,
   agentErrorToControlError,
-  codemodeTokenFileFromEnvironment,
+  NO_CODEMODE_TOKEN_FILE,
   offlineAgentError,
   resolveConnectedMachineWorkspaceRoot,
   gitSessionKey,
@@ -799,7 +800,7 @@ async function withChannelAOperation<T>(
     (machineAuthorityResult ??= channelAMachineAuthority(db, ctx));
 
   // The STABLE run-environment used by both a cloud home and a machine home.
-  // It also carries the per-session Codemode pointer selected below. Constants
+  // Its Codemode pointer is replaced below by one naming no bearer. Constants
   // only: user secrets are resolved per command (W1), never seeded here.
   // `none` describes only the durable home. A session without a home sandbox
   // that attached a Connected Machine runs its turns there (the worker gives
@@ -837,11 +838,11 @@ async function withChannelAOperation<T>(
     };
     const routingSession = routed.session as RoutingSandboxSession;
     const credentialSession = withRunCredentialsSession(routingSession as object, session.id);
+    // A person's file, Git and terminal operations are no agent attempt: their
+    // commands carry no Codemode bearer, exactly like the box's terminal
+    // server. Agent bearers belong to the attempt that started a command.
     const tokenScopedSession = environment.OPENGENI_CODEMODE_TOKEN_FILE
-      ? withCodemodeTokenSession(
-          credentialSession,
-          codemodeTokenFileFromEnvironment(environment, session.id),
-        )
+      ? withCodemodeTokenSession(credentialSession, NO_CODEMODE_TOKEN_FILE)
       : credentialSession;
     const fileSystemAuthority = await routingSession.fileSystemAuthority();
     // On a managed box several chats can share, this chat's commands use its
@@ -1103,14 +1104,15 @@ async function withChannelAOperation<T>(
       captureWaitMs: sandboxLifecycleTransitionWaitMs(settings),
       // A direct operation that would start a new box counts against the
       // organization's running-box limit (429 at the limit).
-      sandboxPlanLimits: sandboxPlanLimits(settings),
-      subscriptionPlansEnabled: settings.subscriptionPlansEnabled,
-      sandboxFleetLimits: sandboxFleetLimits(settings),
+      computePolicy: sandboxComputePolicy(settings),
       // The person behind the operation (an agent attempt's initiating
       // human): their other organizations count toward the per-person bounds.
       actingSubjectId: sandboxActingPerson((await machineAuthority()).subjectId),
       onComputeStandingFallback: sandboxComputeStandingFallbackObserver(services.observability),
       ...(ctx.waitSignal ? { waitSignal: ctx.waitSignal } : {}),
+      // A new box is large only where offered and below the organization's
+      // large-box cap, decided under the organization lock.
+      ...largeSandboxRequest(settings, session),
     });
     // Close the commit/abort race before any provider handle is established.
     // The catch below drops an exact holder committed just before disconnect.
@@ -1315,10 +1317,15 @@ async function withChannelAOperation<T>(
         );
         const result = await establishApiSandboxSpawner({
           db,
-          // A Free or unpaid organization's box gets the unpaid ceilings.
-          settings: settingsForSandboxPlanTier(providerSettings, acquired.sandboxPlanTier, {
-            paidHistory: acquired.sandboxPaidHistory,
-          }),
+          // A Free or unpaid organization's box gets the unpaid ceilings; a
+          // session that asked for the large size gets it when its admission
+          // granted it (offered, and below the organization's large-box cap).
+          settings: settingsForSandboxSize(
+            settingsForSandboxPlanTier(providerSettings, acquired.sandboxPlanTier, {
+              paidHistory: acquired.sandboxPaidHistory,
+            }),
+            acquired.sandboxSize,
+          ),
           accountId,
           workspaceId,
           sandboxGroupId,
@@ -1327,6 +1334,7 @@ async function withChannelAOperation<T>(
           environment,
           expectedEpoch,
           acquiredLease: acquired.lease,
+          createAdmission: acquired.createAdmission,
           fallbackEnvelope: envelope,
           dataPlaneUrl: acquired.lease.dataPlaneUrl,
           ...(services.objectStorage !== undefined

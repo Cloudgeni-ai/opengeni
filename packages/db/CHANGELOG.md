@@ -1,5 +1,411 @@
 # @opengeni/db
 
+## 6.52.0
+
+### Minor Changes
+
+- 79ae8ba: An agent's repositories can be turned off without removing them. On the agent page, every row under When it works and Repositories now has the same ⋯ and switch in the same place, removing an entry for good is in the row's ⋯ menu instead of a trash button beside it, and Repositories adds with the same + on its title as When it works. `SelectMenu` takes `trigger="icon"` to open a combobox from a small + icon button.
+
+  - `enabled` on an agent's repositories (`AgentRepository`, `AgentRepositoryInput`). Absent means on, so existing agents need no migration. A repository that is off stays on the agent, but new chats don't open it and its GitHub triggers don't start for events about it; with every one off they start for none. Like removing one, turning it off doesn't take it out of a chat that already has it. Turning one back on restores it.
+  - `PATCH /agents/:id` with `repositories` takes `enabled` per repository; an item that omits it keeps the state the agent has (a new one is on), so older clients don't turn repositories back on. Turning one on or off is not adding one and needs no GitHub access.
+  - A GitHub trigger that names its own repositories doesn't start for an event about one of the agent's repositories that is off.
+  - Turning on a schedule of a ready-made agent that needs a repository is refused with "Its repositories are all off" when the agent has repositories but none is on; the Enable page and the Add automation dialog say so before.
+
+### Patch Changes
+
+- 2eb6fba: A BrowserIdentity now says where its default saved browser opens, in a new `opensOn` field (`{ platform, architecture }`, or null before anything is saved). Chromium encrypts a profile's sign-ins for the operating system that saved it, so a profile saved on Linux x64 cannot open on a macOS arm64 machine. Agents see `opensOn` in `browser_identity` and in workspace-scope `interaction_discover`, so they can pick a matching placement before they try to open the identity.
+- bbf7e3c: Reads and writes of a session's live history name `active` as a bare column, never as a bound `active = $n`, so every plan can use the partial `session_history_items_active_idx`. Once a prepared statement switched to its generic plan, the bound form could not use that index and read every history row the session ever had. A turn start's context channel lookups, which hold the session's write fence, then took seconds to tens of seconds on long-lived sessions, and every write to that session waited for them. A plan test and a source guard keep the predicate in this form.
+- 626b967: Prompt-cache diagnostics have a new warm-miss class, `shared_prefix_only`. It takes misses out of `unexplained` that read part of the prompt from cache, but no more than the session's first call of the same model read. That first call could only read cache other requests wrote, so such a miss reached a cache that held the prefix the session shares with them (tools, system prompt and any common leading items) but none of its own history. This is what happens when many sessions share one cache-routing key and the provider spreads them over its cache. The miss records `sharedPrefixTokens`, and the warm-miss metrics count it under the new class. Requests and their cache keys are unchanged.
+- 42cc004: Readiness reads routines and tables in one fixed order. A routine signature can exist in both the data schema and `opengeni_private`, and the routines query ordered only by name and argument types, so the two rows came back in whichever order the plan produced. The query now also orders by schema and routine id, the `opengeni_subscription_internal` routine query has an order, and the owner-only M3 check looks at a signature in both schemas instead of only the first one it finds. A PostgreSQL test runs the queries under several plans and requires one order.
+- 4c50164: Migration 1989 (rolling) revokes the EXECUTE grants migration 1968 kept for PUBLIC and the application roles on owner trigger functions, and on `opengeni_private.ensure_workspace_session_activity_revision`. Role provisioning no longer grants them. The strict runtime posture check rejects runtime or PUBLIC EXECUTE on an owner trigger function, and running processes report it as degraded. Readiness no longer accepts a plain `search_path=pg_catalog` for owner routines (only `pg_catalog, pg_temp`), and the maintenance-probe routines must pin `pg_catalog, <data schema>, pg_temp`. `RUNTIME_TRIGGER_EXECUTE_PENDING_REVOKE` is removed.
+- 989f5d2: The session content collector no longer holds a session's content lock while it reads the session's references. Migration 1988 splits `collect_session_content_garbage_v1` (same signature and grants) into two steps. First, without the lock and in one statement, it lists the unreferenced blobs older than ten minutes (up to the batch) and the row version of every model-context snapshot and tool catalog row it judged them by. Then, only when there are candidates, it takes the lock exclusively (only if it is free, as before) and deletes the candidates that no row changed since then names. A writer that referred to a candidate in between keeps it. On a long session, reading the references took seconds under the lock, and every blob writer and snapshot reader of the session waited for it. Now the lock is held for about as long as one batch's delete, and a session with nothing to collect never takes it and is recorded as collected.
+- 289fba6: Usage-allowance maintenance no longer deadlocks. A maintenance pass handles several due workspaces in one transaction and used to wait for each workspace's allowance lock while holding the earlier ones. Passes run on every API replica and can order the same workspaces differently, so two passes could each hold one workspace and wait for the other's. PostgreSQL then cancelled one of them, and could also cancel an allowance read or change of those workspaces queued behind them, failing a live request. A pass now takes each workspace only if it is free (`pg_try_advisory_xact_lock`, and `FOR KEY SHARE SKIP LOCKED` on the workspace row) and leaves a busy one due for a later pass, so it never waits while holding another workspace. `maintainWorkspaceAllowances` now also counts the workspaces it skipped as busy, so the pump comes back after its short interval. Migration 1990 replaces `maintain_usage_allowances` (rolling, same signature).
+- Updated dependencies [79ae8ba]
+- Updated dependencies [2eb6fba]
+- Updated dependencies [8a9ab2a]
+- Updated dependencies [626b967]
+  - @opengeni/contracts@6.52.0
+  - @opengeni/codemode@6.52.0
+  - @opengeni/codex@6.52.0
+  - @opengeni/config@6.52.0
+  - @opengeni/observability@6.52.0
+  - @opengeni/vaults@6.52.0
+  - @opengeni/network@6.52.0
+  - @opengeni/subscriptions@6.52.0
+  - @opengeni/xai-subscription@6.52.0
+
+## 6.51.1
+
+### Patch Changes
+
+- 0509f23: Stop follow-ups. A second Stop now holds new intent that arrived after the first one (for example another agent's message) when no turn had started in between: it waits for the next turn, as everything else the stopped work leaves behind does. Before, it could start a turn after the second Stop. New intent sent after a Stop but before the stopped response settles still runs. A compaction asked for before a Stop (`/compact`, the idle checkpoint or a model switch's rebuild) no longer starts a compaction turn once the stopped response settles; a `/compact` sent after the Stop runs as usual, and the next turn on another model than Codex asks for the rebuild again.
+
+  In `@opengeni/react`, `Composer.StopButton` works again in custom composers that use their own send control: under `runControl="stop"` it shows the standalone Stop while the conversation works. Beside `Composer.SendButton`, which turns into Stop, it still renders nothing, so a layout never shows two Stops. It is no longer deprecated.
+
+  - @opengeni/codemode@6.51.1
+  - @opengeni/codex@6.51.1
+  - @opengeni/config@6.51.1
+  - @opengeni/contracts@6.51.1
+  - @opengeni/network@6.51.1
+  - @opengeni/observability@6.51.1
+  - @opengeni/subscriptions@6.51.1
+  - @opengeni/vaults@6.51.1
+  - @opengeni/xai-subscription@6.51.1
+
+## 6.51.0
+
+### Minor Changes
+
+- 68d6d49: Agents can now work in several GitHub repositories. Choose them once on the agent, in its form, on its page's Repositories section, or in a ready-made agent's setup, and every chat and run of the agent opens all of them: chats people start with it, scheduled and event runs, Slack chats and delegated chats. A job that spans several repositories needs one trigger, not one per repository.
+
+  - `repositories` on agents (at most 10). Create, template add and `PATCH /agents/:id` take `{ githubRepositoryId, githubInstallationId }`; a new one must be in the workspace's GitHub connection and is stored with GitHub's name and default branch. Migration 1986 adds the column (empty for existing agents).
+  - A schedule no longer asks for a repository. A GitHub trigger of an agent with repositories starts only for events about them unless the trigger names its own; the event's repository is still checked out.
+  - A ready-made agent whose template needs a repository needs at least one, and Enable's step is now Repositories with a multi-select. Turning one of its automations on (create, edit, resume, an admin's resume) is refused with `agent_setup_incomplete` while neither the agent nor the automation has a repository (an automation that starts only on GitHub events opens each event's repository, and one that posts into an existing chat uses that chat's, so both count). An edit of an active automation is refused when it takes away the repository its runs had.
+  - The agent page's per-repository trigger matrix is replaced by the agent's own list. Triggers saved with a repository condition, and schedules saved with a repository, keep working as before.
+
+### Patch Changes
+
+- 21a4479: A phone push for a finished reply now waits about 10 seconds and points at the answer itself, so a reply someone is already reading on any device sends no push (`nativePushReplyRead`). The held push wakes the dispatcher when it comes due.
+- Updated dependencies [68d6d49]
+  - @opengeni/contracts@6.51.0
+  - @opengeni/codemode@6.51.0
+  - @opengeni/codex@6.51.0
+  - @opengeni/config@6.51.0
+  - @opengeni/observability@6.51.0
+  - @opengeni/vaults@6.51.0
+  - @opengeni/network@6.51.0
+  - @opengeni/subscriptions@6.51.0
+  - @opengeni/xai-subscription@6.51.0
+
+## 6.50.0
+
+### Minor Changes
+
+- dc3542d: Allowed models can include newer versions. An organization's or workspace's model list gains an optional `includeNewerModels` switch, off by default, so every saved list keeps its exact meaning. When its owner turns it on, a listed model also allows the newer models the deployment catalog declares as replacing it (the new optional `supersedes` field on catalog models), only on the same provider route, credential source, billing, cost class and residency. The organization and workspace lists are each checked with their own switch. Workspace catalog models report `newerVersionOf`, and Allowed models shows the newer versions a list allows as checked and locked.
+
+### Patch Changes
+
+- 7fa96e1: A large compute box now counts as its factor (2 for twice the memory) in an organization's running-box limit where the large size is offered, so waking sleeping large boxes cannot take an organization past its plan's limit. The large cap still limits only how many new large boxes an organization starts; wakes are bounded by the running-box limit. Going over behaves as that limit always has: a turn waits, other holders are refused, and a new large box that would pass it is made standard. Organizations with only standard boxes, and deployments without the large size, are unchanged.
+- c94d160: Searching messages across a workspace (`searchSessionMessages` without `sessionId`) stays fast in large workspaces. Before, a short or common query read every matching message in the workspace before the first result, so it could take seconds or hit the statement timeout. A rare literal is now ranked from the trigram index in one statement; a common one walks chats in bounded chunks and stops when the page is full. Chats are found in key ranges sized from measured time, so a workspace where the searcher can see few chats still answers each page within the budget. Results stay exact and pagination still reaches all history; with `order: "newest"`, chats that become active while the search pages are visited at the end.
+
+  `groupBy: "session"` now accepts `order: "newest"` (it returned HTTP 400), which returns the most recently active matching chats first. "Search messages for …" in ⌘K uses it, and falls back to the previous order against a server that rejects it. Existing requests keep their order: the default `oldest` and ungrouped `newest` stay in session id order.
+
+  The optional `recentSessions` field (1–500, with `order: "newest"` and no `sessionId`) searches only that many of the searcher's most recently active chats. From three characters, ⌘K uses it to list a few matching messages from the 500 most recent chats as you type; choosing one opens the chat at that message. A server that doesn't accept the field lists none.
+
+  Workspace cursors from older servers still finish in their original order. A workspace cursor from a new server sent to an older one during a rolling deploy is rejected as an invalid cursor (HTTP 400), so that search starts again.
+
+  The agent tool `session_events` takes an optional `query`: it finds the chat's user and assistant messages containing that literal text, newest first, and returns each one's sequence and a snippet.
+
+- dc3542d: Image generation uses newer OpenAI image models. The Vercel AI Gateway image route defaults to `openai/gpt-image-2.6-sunburst` at the same Opengeni credit price as `openai/gpt-image-2`, which stays priced for deployments that set `OPENGENI_IMAGE_GENERATION_MODEL` to it. The native hosted `image_generation` tool on direct OpenAI uses `gpt-image-2.5-sunburst`, the newest model the Responses API image tool accepts. An image tool call retried on a worker with a different image model at the same price no longer fails: before the provider is called it switches to that model, and afterwards the reserved operation is recovered without a second provider call. A switch to a model with a different price or credit usage model is still refused.
+- Updated dependencies [44f6a85]
+- Updated dependencies [b5cf9bd]
+- Updated dependencies [7fa96e1]
+- Updated dependencies [c94d160]
+- Updated dependencies [dc3542d]
+- Updated dependencies [dc3542d]
+  - @opengeni/contracts@6.50.0
+  - @opengeni/config@6.50.0
+  - @opengeni/codemode@6.50.0
+  - @opengeni/codex@6.50.0
+  - @opengeni/observability@6.50.0
+  - @opengeni/vaults@6.50.0
+  - @opengeni/network@6.50.0
+  - @opengeni/subscriptions@6.50.0
+  - @opengeni/xai-subscription@6.50.0
+
+## 6.49.0
+
+### Minor Changes
+
+- b628998: Workspace cloud identities are now ready to set up without the API. Workspace admins open Settings > Cloud identities (under Advanced; listed for workspace admins of shared workspaces) to copy the issuer, subject and audience to trust in AWS, Azure or Google Cloud, save the cloud's settings, and verify them in one step. `WorkspaceSettingsSection` in `@opengeni/react` gains `cloud`.
+
+  The Azure CLI now signs in by itself with the workspace's Azure identity: agent commands no longer need `az login`. Before each `az` command, a small wrapper signs in with the workspace's federated token when that token has changed, so long sessions keep working after the first token expires. The Azure CLI's sign-in state is kept with the run's credentials outside the workspace folder, so it stays out of workspace archives and directory snapshots. If Azure refuses the sign-in, the command still runs, with Azure's reason; a subscription the identity cannot use leaves the CLI signed out rather than on another subscription. Azure DevOps and local `az` commands skip the sign-in, and on boxes that mount `/tmp` noexec the wrapper runs from `$HOME/.opengeni/run-credential-bin/`. Signing in as another identity with `az login`, or `az logout`, turns the automatic sign-in off for that run. AWS Secrets Manager, Azure Key Vault and Google Secret Manager now show their cloud's mark in Secrets.
+
+  `PUT /v1/workspaces/{id}/cloud-identities/{cloud}` without `enabled` (or, for AWS, without `durationSeconds`) now keeps the saved value instead of resetting it, so editing a paused identity no longer resumes it. Send `"enabled": true` to resume.
+
+  `PUT …/cloud-identities/{cloud}` accepts `expectedUpdatedAt`: the write applies only while the saved identity's `updatedAt` is still that, otherwise 409, and it never creates one; `null` creates one only if none is saved (409 otherwise). These version conflicts answer 409 with `details.code` `cloud_identity_changed` (`WORKSPACE_CLOUD_IDENTITY_CHANGED_CODE` in `@opengeni/sdk/workspace-integrations`), apart from other 409s. The settings page sends it with every save and Resume of a saved identity, and `null` with every new setup, so a form left open never undoes another admin's change, replaces an identity set up meanwhile, or brings back a removed one. `DELETE …/cloud-identities/{cloud}` accepts an optional body with `expectedUpdatedAt` too: it removes only that version, otherwise 409, so the settings page never removes an identity another admin saved meanwhile. Without a body it removes whatever is saved, as before.
+
+  `POST …/cloud-identities/{cloud}/verify` adds `brief`: the cloud's reason and the fix without the role, client, issuer, subject and audience the settings page already shows; `message` keeps the full, self-contained text. For Azure with a subscription, verify now also checks the identity can read that subscription, so it no longer passes for a subscription agents can't use. The app-action review for `putWorkspaceCloudIdentity` no longer says an omitted `enabled` resumes or an omitted AWS `durationSeconds` is cleared. Copy values in `CopyField`'s `field` variant now show one copy icon inside the value instead of a labelled button.
+
+- 2e865cf: A session can ask for a larger Opengeni compute sandbox with `sandboxSize: "large"` on create, for heavy work such as a full typecheck or database test suites. A deployment offers it by setting `OPENGENI_COMPUTE_LARGE_MEMORY_MIB` (and optionally `OPENGENI_COMPUTE_LARGE_VCPUS`, `..._LARGE_MEMORY_REQUEST_MIB`, `..._LARGE_CPU_REQUEST_MILLIS`, `..._LARGE_DISK_MIB`; unset requests scale with the box), and bounds how many new large boxes one organization starts while it runs that many with `OPENGENI_COMPUTE_LARGE_MAX_PER_ORGANIZATION` (default 3). The standard size stays the default for everyone. A create is never refused over it: where the large size is not offered, the organization is on a Free or unpaid plan, it is at its cap, or a large sandbox cannot be placed, the session gets the standard size and is told so once. A large sandbox's warm time is metered and priced as that many standard sandboxes, so box-time limits and Insights weigh it, only for the sessions that ask. Migration 1952 (rolling) adds the nullable `sessions.sandbox_size` and lets agent-created children carry it. The per-organization cap counts running large boxes when a new box is admitted, under the organization lock, for turns and for opening a desktop, terminal or file editor; a sleeping large box holds no slot and always wakes at its own size. Migration 1982 (rolling) adds an organization-wide large-box count, created without runtime EXECUTE; until a later migration grants it, admission counts workspace by workspace. An invalid large size is not offered and is logged, never a boot failure.
+
+### Patch Changes
+
+- 3d9c709: An answered agent call now tells the voice who is calling: the agent's name, or else the chat's title, and for a call to a teammate the person the agent works for. The call instruction also says never to introduce itself by a model, maker or product name.
+- 5591d7f: Codemode submit takes the per-turn active-operation budget lock before the admission fence, not after it. A submit waiting for the budget now holds no session, turn or attempt row lock, so a burst of parallel Codemode calls queued on the budget no longer holds off that session's event appends until the whole queue has drained; an append waits for at most the one admission holding the budget. A replay of an existing operation id consumes no budget and skips the lock. The budget stays exact.
+- 996731f: A subscription turn whose leased connection is quarantined by another turn's refusal (for example a 403) now re-places onto another account within its failover bound, as the refused turns do, instead of ending with "lost access". The pre-dispatch fence reports a quarantine as `subscription_core_source_unavailable`; real loss of access stays terminal.
+- 290c776: A `wait_for_input` deadline that fires after a person's message was answered no longer tells the agent that nothing newer arrived. The `session_wait_timeout` input then says when the person wrote, when the answer turn finished, not to repeat that answer, and to recheck only what the wait was for; its payload carries `answeredPerson` (`turnId`, `messageAt`, `finishedAt`). Without such a turn the input is unchanged. The wait itself still stays held through a person's turn, so the deadline still wakes the agent once to recheck. The `wait_for_input` description now says so.
+- 953fc78: Retiring a completed tool call's receipt no longer reads the turn's history while every event append of the session waits.
+
+  - The call/result proof looks the pending calls up by a new `session_history_items.tool_call_id` column, derived by a trigger on every write and indexed (migrations 1979 and 1980), instead of reading the turn newest-first until both items were found. Before, a call whose pair was not written yet (a native tool search completes before the agent history holds its pair) read the entire turn under the session's append fence on every checkpoint, which held up the session's event appends for seconds on long turns.
+  - The turn history sink carries a completed call's ID on every later history write until one makes its result durable, so the write that adds the pair also retires the receipt. Before, that write did not name the call and the receipt stayed until the turn settled, making every later settlement check read the turn too.
+  - Rolling migration 1981 retires the completed receipts earlier releases left behind whose call and result are already in their turn's history.
+
+- 90ac6e1: A new-chat-per-run schedule that skips overlapping runs now says so when the previous run's chat is paused with that run unfinished. Such a fire still skips, but records `scheduled_previous_run_paused` instead of `scheduled_session_not_idle`, and the owner is told once, at once, in the paused chat ("resume that chat or stop its run"), instead of a misleading "still busy" notice after a streak. The notice is withdrawn when a later run succeeds.
+- 0f58430: A turn handed to a new worker attempt no longer loses tools or queued Code Mode calls on the way.
+
+  - A best-effort MCP server call cancelled by its own caller (worker shutdown, Pause or an attempt fence) is rethrown instead of being reported as "This tool is unavailable for the rest of this turn". The call settles as cancelled or outcome-unknown, so the model and Code Mode programs are told to inspect state rather than to stop using a tool that still works.
+  - A durable Code Mode operation that the previous attempt queued but never prepared (no effect digest bound yet, no review) is adopted by the recovering attempt and prepared there, as `docs/tool-approvals.md` describes. Before, every such call was cancelled as `approval_stale` ("The tool or account changed") on recovery. Operations that already have a bound digest or a linked review keep the existing stale check.
+
+- 9333683: Spend on the Usage page answers fast over a month or longer on busy workspaces: charged amounts for complete hours come from hourly charge rollups plus the charges not folded into them yet, and day buckets read daily sums per kind of chat (its visibility, owner, project, agent and site audience) instead of one row per chat, so their cost no longer grows with the number of chats. Ledger, call and chat writes only append to queues and take no lock other writers wait on; the worker folds the queues and fills earlier usage online once a follow-up release grants it. Grouping or filtering by root chat still reads per chat. Recent calls with a provider, model, payer, schedule or root chat filter read only the calls that can match, and the usage series and hidden-row sums no longer rescan or spill rows. Amounts, rows, visibility and response shapes are unchanged; after a chat is hidden or deleted, "data through" can show a later time than before.
+- Updated dependencies [af6bda6]
+- Updated dependencies [b628998]
+- Updated dependencies [2e865cf]
+- Updated dependencies [566b2c2]
+- Updated dependencies [f809da2]
+- Updated dependencies [9b64628]
+- Updated dependencies [290c776]
+- Updated dependencies [7b47ff1]
+- Updated dependencies [30c013a]
+  - @opengeni/config@6.49.0
+  - @opengeni/network@6.49.0
+  - @opengeni/contracts@6.49.0
+  - @opengeni/codex@6.49.0
+  - @opengeni/observability@6.49.0
+  - @opengeni/xai-subscription@6.49.0
+  - @opengeni/codemode@6.49.0
+  - @opengeni/vaults@6.49.0
+  - @opengeni/subscriptions@6.49.0
+
+## 6.48.0
+
+### Minor Changes
+
+- dd30ab6: An organization admin can now make another person an admin: invite someone as an admin, change a member's role to admin, and revoke a pending admin invitation. Before, an admin could invite and manage members only, so every new admin needed an owner. Making someone an owner stays owner-only, and an admin still cannot change, suspend or remove another admin or an owner, so only an owner can take the admin role away again; the web app says so when an admin picks Admin for someone. An admin's invitation is also refused while an unexpired owner invitation for the same person is pending, because a new invitation replaces the pending ones; before, an admin's member invitation could cancel a pending owner invitation. Migration 1945 (rolling) changes the rule in the database, which is where it is decided for the web app, API keys and agents acting as a person alike. `organizationMemberCapabilities`, `canInviteOrganizationRole` and `canRevokeOrganizationInvitation` in `@opengeni/react` follow the new rule.
+- b0c8da1: Event automations no longer lose, repeat or hold back events when replicas overlap, a writer stays open or the server is down.
+
+  - Event source feeds and MCP Events subscriptions count their claims (`claim_generation`). Only the latest claim stores deliveries, moves the position or finishes a step, so a replica that stalled past its lease can't move a feed back. `finishEventSourceFeedStep` and `finishMcpEventSubscriptionStep` take `claimGeneration`, `recordEventSourceFeedDelivery` takes `claim` and throws `EventFeedLeaseLostError` when it lost it, and each delivery renews the lease.
+  - "This workspace" feeds read by the writing transaction (`writer_xact_id`) from the oldest transaction still running at their last read, instead of looking back 10 minutes by time, so a fact whose transaction stayed open longer is still delivered, once. Stored positions carry over.
+  - The API asks GitHub again, every 5 minutes, for the deployment's own App's webhook deliveries that got no answer, a 408, a 429 or a 5xx, with a wait that doubles per attempt; deliveries are recorded once by their delivery id. `listGitHubAppWebhookDeliveries` and `redeliverGitHubAppWebhookDelivery` in `@opengeni/github`, `reconcileGitHubWebhookDeliveries` in `@opengeni/core`. A GitHub delivery that fails for one workspace still reaches the others.
+  - A delivery without a sender id is deduplicated by its body's digest only within 24 hours; the same body later is a new event.
+  - A dispatcher that dies after claiming an automation's event runs and before starting them leaves them due a minute later, so the next claim starts them.
+
+  Migrations 1909 to 1916 are rolling and carry existing data: new columns are nullable or defaulted without a rewrite, the two indexes are built concurrently, and `github_webhook_reconciliations` is new.
+
+- 17e669e: Meetings can hold images pinned to moments of the recording. Add them on the meeting page (the image button while recording, Add image or paste afterwards), or with the desktop app-shot shortcut while a meeting records, which leaves the window in place and offers to send the screenshot to a chat instead. Images show in the transcript, on the player and in an Images list. New API routes under `…/recordings/:recordingId/images`, the SDK's `addRecordingImage`, React's `useRecordingImages`, and a `recording.images.updated` event.
+- b5244bb: Sessions keep their system prompt and tool descriptions fixed for each live history and model (prompt epochs, `docs/prompt-epochs.md`), so releases and session state changes no longer rewrite a prefix an earlier request already sent. The session's own instructions changed mid-session arrive as one `<opengeni_session_instructions>` developer item with a line diff against the epoch's instructions (or the full text when that is smaller), a Skill save appends an `<opengeni_skill_catalog_update>` with only the changed entries instead of the whole Skill index, and Skills whose files changed without a new name or description are named in an `<opengeni_skill_updates>` item so the model reads them again. Compaction or a model switch starts the next epoch, which renders afresh. Adds migration 1938 (`session_prompt_epochs`). Existing sessions record their current render on their next request, so their bytes do not change.
+- fa0866b: Build each sandbox admission's compute policy once, with every bound required. `acquireLease` takes `computePolicy` (from `sandboxComputePolicy(settings)`, or the named `"unbounded_test_fixture"` opt-out) in place of the separate `sandboxPlanLimits`, `subscriptionPlansEnabled` and `sandboxFleetLimits` fields, so leaving one out can no longer mean "no limit". The spawner result now carries a `createAdmission`, and `establishSandboxSessionFromEnvelope` requires it for `create-or-restore` (it replaces `createIdentity`), so only the holder lease admission elected can create a provider box. A deployment that configures subscription plans, plan limits or fleet limits must enable `OPENGENI_SANDBOX_OWNERSHIP_ENABLED`: startup refuses that configuration otherwise, because the unowned per-run path creates boxes outside any lease.
+- 749d0ed: Schedules no longer run a burst after downtime, twice when the clocks go back, or not at all when they go forward.
+
+  - Fires missed while Opengeni or Temporal was down give one catch-up run instead of one run per missed fire, whatever the overlap policy. A fire that is processed one period or more after its time runs as the catch-up; every other fire already due by then is merged into it. On-time fires run as before.
+  - A calendar schedule whose local time occurs twice on the night the clocks go back runs once.
+  - A calendar schedule whose local time is skipped on the night the clocks go forward runs at the first minute after the skip (02:30 in Europe/Oslo runs at 03:00 on the last Sunday of March). Existing schedules get these fires on their next fire, when the API writes their Temporal spec again.
+  - Migration `1894_scheduled_task_fire_state` is rolling: a new FORCE-RLS table, no backfill. `@opengeni/core` exports `scheduledTaskLocalMinute`, `scheduledTaskNextCalendarFire` and `scheduledTaskSpringForwardFires`; `@opengeni/db` exports `claimScheduledTaskFire` and `markScheduledTaskTemporalSpecSynced`.
+
+- 5d2c26a: The operator of a deployment can name email domains whose people use no plan seat in any organization, so its own support staff can join a customer's organization without taking a seat the customer pays for. The list is empty by default, and then seat counting is unchanged. A person is exempt only while their own sign-in email is verified and at a listed domain; taking a domain off the list makes its people count again, and nobody loses access. Set it with `bun run plans:catalog -- --seat-exempt-domains example.com --revision 0 --operator <name> --reason <reason>`; see "Seat-exempt email domains" in docs/subscription-plans.md.
+- 8a877ea: Self-hosting is easier to install and run.
+
+  - `docs/self-hosting.md` installs Opengeni on one VM (k3s) or an existing cluster in a few commands, with the essential settings, models (OpenAI, Anthropic, Claude on Amazon Bedrock), email, GitHub, sandboxes, upgrade, rollback, backups and troubleshooting.
+  - The Helm chart adds an opt-in `values.self-host.yaml` profile: set `publicUrl` and the allowed sign-up addresses, and the chart derives the ingress, TLS and URLs and creates every Secret it needs, never overwriting existing keys. Missing required settings stop the install with the setting to fix.
+  - `OPENGENI_FIRST_ACCOUNT_SETUP_CODE`: while a deployment has no account, email sign-up needs this code, so nobody who learns an allowed address can create the first account before you. The sign-up form asks for it (client config `setupCodeRequired`), and once an account exists it is no longer asked for. The self-host profile generates it and the install prints how to read it.
+  - `helm test` runs a smoke check that the API, TLS, sign-in, a model reply and a sandbox command work, with PASS, FAIL or SKIP per check.
+  - `deploy/stacks` adds production values for Temporal, NATS, ingress-nginx, cert-manager and external-secrets.
+  - Managed email can send through Amazon SES: `OPENGENI_MANAGED_EMAIL_DELIVERY=ses` with `OPENGENI_SES_REGION` and `OPENGENI_EMAIL_FROM` uses the AWS SDK default credential chain, so no email key is stored. Resend stays the default.
+  - Microsoft sign-in works with a single-tenant Entra app: `OPENGENI_MANAGED_AUTH_MICROSOFT_TENANT_ID` limits sign-in and SSO admin consent to that tenant. `OPENGENI_ENTRA_SSO_FOR_ALL_ORGANIZATIONS` offers Entra ID single sign-on to every organization; it is on in the self-host profile and off by default.
+  - Existing deployments render and behave as before.
+
+- 21d4bbf: A session whose wake was lost is now woken again whatever its work is. One definition, `sessionHasWork`, says whether a session has work (the admission peek plus the producers' own machine-input wake policy, `systemUpdateMayWakeSession`), and one reconciler, `reconcileSessionWork`, wakes every session that has work and no pending or recent wake. Before, only two kinds were repaired: a recovering turn still owed its quiescence receipt or stranded by a worker death, and a child result for an idle parent with no goal. A queued prompt, an answered approval, a requested compaction, a timed-out `wait_for_input`, a child result for a parent with an active goal or any other machine input whose wake was lost stayed stranded until something else woke the session.
+
+  - `reconcileSessionWork`, `sessionHasWork`, `systemUpdateMayWakeSession`, `classifySessionWorkReconcileFailure`, `SESSION_WORK_RECONCILE_CLOSE_GRACE_SECONDS` and `SESSION_WORK_RECONCILE_WAKE_QUIET_SECONDS` replace `repairMissingQuiescenceReceiptWakes`, `repairPendingChildTerminalResultWakes`, `classifyQuiescenceReceiptWakeRepairFailure`, `QUIESCENCE_REPAIR_CLOSE_GRACE_SECONDS` and `QUIESCENCE_REPAIR_WAKE_QUIET_SECONDS` (same values).
+  - The worker logs "Session work reconciliation failed" and "Session work reconciliation row failed" instead of the two old repair messages.
+  - Work that was already stranded when this release shipped is not run late. The migration records a one-time cutover (`opengeni_private.session_work_cutover_v1()`); a session stranded before it is not woken to run. A recovering turn, a capacity-waiting turn without a live capacity waiter (a live waiter resumes its own turn), or an approval or human input answered (since its current pause) before the cutover, is stopped with the existing worker-loss outcome so the person can resume it; a turn that cannot be stopped yet (its attempt still owes its quiescence receipt, or an ancestor's or the workspace's Pause holds it) gets the existing worker-loss expiry marker instead, so no claim runs a recovering one, and a recovering one owing its receipt is woken only to settle it when nothing else is pending; an approval still unanswered keeps waiting; a pending schedule fire from before the cutover is superseded and its run skipped (`scheduled_update_superseded`), even under Pause or after a later wake, and every claim of this release drops one before admission (`supersedeScheduledFiresBeforeCutover`); queued prompts and agent messages stay pending and recallable but are not dispatched on their own. Any new work for such a session makes it ordinary again. The previous release never sees these sessions: only this release selects the inventory's settlement mode. `stopStrandedBeforeCutover` is exported for this settlement.
+  - An armed goal continuation whose wake was lost is woken too (without materializing anything), unless the goal materializer would decline it (held wait, compaction failure, exhausted Codex failover, capacity waiter, Pause, a turn in flight); a paced continuation's lost `goal_idle_backoff` wake is restored at its original deadline.
+  - A delivered wake is no longer acknowledged while an unclaimed compaction request, an answered approval or human input, an armed goal continuation or a superseded input wait remains (`markSessionWorkflowWakeDelivered` blockers `pending_compaction`, `pending_approval_response`, `pending_goal_continuation`, `pending_input_wait`).
+  - Migrations add small partial indexes on sessions with a requested compaction or an open input wait and on armed active goals, and replace the body of the existing inventory routine (same name, signature, owner and grants). The new inventory is selected by the reconciler's transaction setting; the previous release's call receives exactly its original candidates during a rolling deploy.
+
+- 6d14672: Agents can use AWS through an IAM role, with no long-lived keys. A workspace admin sets the role with `PUT /v1/workspaces/:workspaceId/aws-role` (`putWorkspaceAwsRole` in `@opengeni/sdk/workspace-integrations`); Opengeni generates the external ID for the role's trust policy. The worker assumes the role with its own AWS identity (EC2 instance profile, EKS IRSA or Pod Identity, or environment) and gives agent commands `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN` and, when set, `AWS_REGION`, renewed before they expire. A refused AssumeRole shows the agent and the person why and how to fix it, without blocking the turn. Operators opt in with `OPENGENI_AWS_ROLE_CREDENTIALS_ENABLED=true`; the worker honors `AWS_ENDPOINT_URL_STS`. Setup: `docs/credentials.md#aws-iam-roles`.
+- cca5130: Workspace cloud identities for AWS, Azure and Google Cloud, and cloud secret stores as vaults. Opengeni signs a short-lived token for each workspace (subject `workspace:<id>`) as its organization's OpenID Connect issuer; the customer's cloud trusts it for that workspace and agent commands get the cloud's standard variables and files, renewed before they expire: AWS keys through `AssumeRoleWithWebIdentity` (no worker AWS identity or `OPENGENI_AWS_ROLE_CREDENTIALS_ENABLED` needed), an Azure federated token file (`AZURE_FEDERATED_TOKEN_FILE`, `ARM_USE_OIDC`), and a GCP workload identity federation configuration (`GOOGLE_APPLICATION_CREDENTIALS`). Admins set them with `GET/PUT/DELETE /v1/workspaces/:workspaceId/cloud-identities[/:cloud]` and test them with `POST …/:cloud/verify` (`getWorkspaceCloudIdentities`, `putWorkspaceCloudIdentity`, `deleteWorkspaceCloudIdentity`, `verifyWorkspaceCloudIdentity`). AWS Secrets Manager, Azure Key Vault and Google Secret Manager connect as read-only vault providers that authenticate with the same identity, link per workspace like any provider vault, and resolve values at execution time. The `/aws-role` routes and external-ID roles keep working unchanged. Setup: `docs/credentials.md#cloud-identities`, `docs/external-vaults.md#cloud-secret-stores`. Installs on a private network can publish the issuer's discovery document and public keys to a public bucket (`OPENGENI_IDENTITY_ISSUER_URL`, `OPENGENI_IDENTITY_ISSUER_BUCKET`); the signing key stays in Opengeni. Organization admins rotate the signing key with `POST /v1/organizations/:organizationId/identity/rotate` (the next key is always published ahead and starts signing a day after clouds can read it; the previous one stays published) and publish again with `POST …/identity/publish` (`rotateOrganizationIdentityIssuer`, `publishOrganizationIdentityIssuer`).
+
+### Patch Changes
+
+- 548c7ae: An agent's token never exercises an organization power beyond what the one who started its turn holds in the organization right now. When a token carries `account:read`, `account:admin`, `workspace:create`, `billing:read`, `billing:manage`, `api_keys:manage`, `members:manage` or `usage_allowances:manage`, each counts at the organization only if the live turn's initiator holds it literally or holds `account:admin`; otherwise organization routes answer 403, saying that whoever started the turn doesn't hold it. So an agent in a chat started by a Workspace admin who isn't the owner can no longer list, revoke or mint the organization's keys, change billing or manage members, even if the chat carries those permissions. The owner's agents are unchanged, and workspace-level `api_keys:manage` and `members:manage` still work in the agent's own workspace. A token whose turn has ended, or whose turn was started by a key, for an external user, or under a service name a key caller asserted, holds no organization power: key-started turns are recorded like asserted service names, so neither is read as an identity. A child chat keeps a power from its parent only while the token creating it still carries it literally; one that omits its permissions inherits without it. Local and configured access are unchanged. Recorded as a security exception in docs/design/api-compatibility-policy.md#exception-log.
+- f26c15a: The person who set up a paused app data sync, including one an app install adds paused, can now run it. Its schedule stays off, and paused automations still can't be started.
+- 4fda5d2: Turn writes cost less disk work on a busy database. Session events, session history items, usage events and model call facts now get time-ordered (UUID version 7) ids, so each insert lands on the right edge of the id indexes instead of a random page: the indexes no longer need to stay fully cached, and a checkpoint no longer makes every insert write full-page images of random index pages to the WAL. Ids stay ordinary UUIDs, and rows already stored keep theirs.
+
+  Recording that a connection was used is now kept to one write per connection per minute and never waits for the row. Parallel tool calls on one connection no longer queue a write each, so credential resolves, and the event appends of the session they lock, no longer wait behind them.
+
+  - `timeOrderedUuid()` returns a version 7 UUID.
+  - `CONNECTION_LAST_USE_RESOLUTION_MS` is how stale a connection's `lastUsedAt` may get (one minute).
+
+- 424ac05: Azure OpenAI usage is priced by the deployment type that serves it. A Global Standard deployment keeps the catalogue rate; a Data Zone Standard deployment pays Azure's published Data Zone rate (+10% in the US data zone, and in the EU data zone +20% for the GPT-6 family and +10% for GPT-5.6 and the embedding models). Regional Standard, and data zones other than the US and EU, have no verified rate and stay unpriced instead of borrowing one. A built-in or registry Azure route takes its type from its residency declaration; an undeclared one is priced as Global Standard. An organization's Azure deployment, or a workspace's Azure model key, priced from a base model can now name its deployment type (`listPrice.azureDeployment`: `global`, `data_zone_us`, `data_zone_eu` or `regional`), set in the price dialog's new Deployment type field. Explicit operator and administrator rates are never changed, and usage already recorded keeps its cost.
+- 5a0d37d: OAuth refresh is now bound to the connection's client registration. Each OAuth connection records which client it refreshes with (new column `connections.oauth_client`, migration 1886): a client the deployment configures, by key, or the connection's own client. A configured client's secret, auth method and token endpoint come from settings and that binding only, so rotating a configured client secret (Slack, Microsoft Dynamics, Fiken, `OPENGENI_INTEGRATIONS_OAUTH_CLIENTS_JSON` entries) now takes effect without reconnecting. A stored client ID alone no longer selects a configured client. Connect flows still write the earlier copy of a configured client's secret so that the previous release keeps refreshing during a rolling update; refresh no longer reads it, and the next release stops writing it.
+
+  After the release has fully rolled out, run `bun run db:backfill-connection-oauth-clients` (counts only) and then with `-- --apply` to record the binding for existing connections and remove the configured secrets copied into them; run it again after the release that stops writing the copy. See "Which client a refresh uses" in docs/remote-mcp-credentials.md.
+
+- 35cec06: Add `GET /v1/workspaces/:workspaceId/sessions/:sessionId/details` and `client.getSessionDetails(workspaceId, sessionId)`: a cheap summary of a chat for its Details panel, from stored data and without model calls. It returns the context in use (`usedTokens`, `windowTokens`, `compactAtTokens` and `parts` by kind, summing to `usedTokens`), the chat's connectors and how many need reconnecting, the instruction layers applied, and the Knowledge scopes the chat can search. Values the server cannot know are null. The worker now records a small content-free summary of each model request with that call's usage (migration 1943), so the read takes one small row and never loads the captured request.
+- d715ccd: A sandbox checkpoint that this deployment's Modal credential is not allowed to delete (its workspace or environment differs from the one it was made in, as after staging's move off the shared `main` environment) no longer retries forever. After 5 refusals in a row it becomes `delete_fenced`: checkpoint GC stops claiming it and the `OpenGeniSandboxCheckpointDeletionFailed` alert resolves, while the info-level `OpenGeniSandboxCheckpointDeletionFenced` shows for an hour after the first ones appear or more become fenced. Any other deletion failure resets the count and retries as before. The fence itself is unchanged. Only the owner's routines move a fenced checkpoint; registering its provider object again is refused until then. The migration owner lists fenced checkpoints with `opengeni_private.list_fenced_sandbox_checkpoint_artifacts_v1` and resolves them with `opengeni_private.resolve_fenced_sandbox_checkpoint_artifacts_v1`: `requeue` hands them back to GC once the credential owns their binding again; to delete the objects with the owning credential, `reserve` them first (new state `delete_reserved`, which nothing else moves and nothing hands back), then record `deleted`, both under a reservation id the job picks, so repeating a call is safe. `@opengeni/runtime` exports `ModalCheckpointBindingFencedError` for the refusal.
+- a69cd98: Codemode submit, claim, execution start and approval transitions take a read-only admission fence: the session, turn and attempt rows FOR SHARE and no event-cursor lock. Parallel Codemode calls of one session are admitted concurrently instead of queueing on the session row, and that session's event appends no longer wait behind the whole queue. The active-operation budget stays exact through a per-turn transaction lock around its count and insert, backed by a new partial index (migration 1970, rolling).
+- 9ffd844: Codex usage boxes appear at once. The workspace overview (`GET /v1/workspaces/:workspaceId/codex/overview`) and an organization account's overview (`GET /v1/organizations/:organizationId/codex/accounts/:accountId/overview`) accept `?source=stored`, which answers from each account's last saved usage reading and reset count with no provider call; the default live read is unchanged in shape. `codexOverview(workspaceId, { source: "stored" })` in `@opengeni/sdk` reads it. The Models pages show the saved reading first and replace it when the live read lands.
+
+  - Accounts no longer wait for each other. The four-reads-per-organization provider budget is gone, the workspace overview reads every account at once, and one caller's concurrent live reads of the same account share a single provider read while it runs.
+  - An organization administrator's account reads take the organization membership fence shared instead of exclusive, so reads of different accounts never queue behind each other (membership writers still exclude them).
+  - An organization account's usage check no longer holds a transaction or lock across the provider request: a short transaction admits the exact credential, the GET runs outside any transaction, and a second short transaction re-checks authority and generation before recording the reading. A disconnect no longer waits for an in-flight check; that check then records and returns nothing.
+
+- 2d4bdd5: A connection card's button now says only what it does ("Connect", "Reconnect"), since the card's title already names the service; its accessible name keeps the full "Connect <name>".
+
+  Connection cards no longer flash a step that isn't needed, and a chat no longer says it is waiting on you after its connection is done. A card for a server the agent asked to add shows that server's connection card from the first paint when the server is already in the workspace, and a quiet "Checking connection…" while that isn't known yet, instead of "Review server" before turning Connected. A card that finds its setup already finished when it loads (finished in the system browser after the card closed, in another window or on another device) now settles its chat's wait, so the chat stops reading "Waiting on you". The capability continuation request takes an optional `alreadyDone` for this; the server settles only that chat, and only for the person the card asked.
+
+- 594b996: Reads of one specific event type keep using their type index. The conversation page index from migration 1944 compared `type` with a plain `NOT IN`, which any single-type read also satisfies, so the planner could walk it by sequence instead (for example the effective model-policy lookup). Migration 1947 builds `session_events_conversation_page_v2_idx` concurrently with the predicate under `COLLATE "C"`, which only the conversation page spells, and migration 1948 drops the old index. Pages return the same rows.
+- a766240: Loading older history in a long chat is fast again. A conversation-first events page (step types excluded, presented tool calls kept) used to walk the session's sequence index backwards and fetch every skipped tool-call step from the table, so sessions with tens of thousands of steps took tens of seconds per page. The page now reads conversation rows from a small partial index, `session_events_conversation_page_idx` (migration 1944, built concurrently after release), and presented tool calls from the existing tool-name index, so a page costs about the rows it returns. The events route also cancels its database statement and answers 499 when the client disconnects.
+- 92930e6: Every credit debit now records where the spend came from, so usage can be broken down by source.
+
+  - `credit_ledger_entries` gains `spend_source` (`interactive`, `schedule`, `app` or `other`) and `spend_worker`, stamped by the database on every debit (migration 1881) and immutable. The source is the origin of the root request: a person in a chat (web, Slack, voice) is interactive; a scheduled task or event-triggered automation is schedule; an API key, SDK or embedding host, MCP client or Site (and a Site's platform usage) is app; Opengeni's own work, or anything whose origin was not recorded, is other. `spend_worker` marks spend in a child session (a worker), which still counts under its root's source.
+  - Debits written before the release are classified by a post-release backfill (migration 1883) from the same facts. Until it finishes, an unclassified debit reads as other.
+  - `GET /v1/billing/credit-spend` adds `sources` to each day and to the hour: `[{ source, spendMicros, workerMicros }]`, in the order interactive, schedule, app, other, only sources with spend, adding up to `spendMicros`. `workerMicros` is the part workers spent. `@opengeni/contracts` adds `BILLING_CREDIT_SPEND_SOURCES`, `BillingCreditSpendSource` and `BillingCreditSourceSpend`, and `@opengeni/sdk` exports the two types; existing fields are unchanged.
+
+- 87623c4: Use a PostgreSQL substring index for selective chat searches, and read short searches in activity order instead of sorting every match. The existing literal matches, chat visibility, and page order are unchanged.
+- d7731b7: Recoverable tool operations no longer hold up an organization's session work. Recording, reading and settling a tool operation took the organization's membership fence exclusively, so each one waited for every request reading the organization's membership, every later request (authentication, session creation, turn admission) queued behind it, and tool operations of different sessions in one organization ran one at a time. The ledger now holds the fence shared, like the other membership readers: membership changes still exclude it, and one operation's writes are still serialized by its attempt and operation locks.
+- 4ca4974: Sending messages no longer makes an organization's other requests wait. Every message held the organization's membership lock exclusively, so each one queued every other message, chat creation and authenticated request of the organization behind it. Messages, chats created by a product's end users, and linked-user requests now hold it shared, and the linked-user recheck inside them reads under the shared lock too, so nothing upgrades it. Membership changes still hold it exclusively, so every check stays ordered against them. Model requests, lease renewals and placements on one subscription account also no longer wait for each other: migration 1951 makes the disconnect guard take the account's refresh lock shared, and request reservations take it shared too. Disconnect, connect, sharing changes, credential refresh and an administrator's provider reads (one at a time per account, by design) still take it exclusively.
+- 5dedc89: Ordinary migrations no longer deadlock with live session writes or fail a release on a busy lock. Each lock wait is bounded at 300 ms and a file that timed out on a lock or lost a deadlock is rerun (the last attempt waits up to 5 s, as before); a file that sets its own `lock_timeout` keeps its single wait after a lock timeout. A final lock failure names the file, attempts and time spent. Migration 1890, which locked `sessions` for a foreign key before its `sessions` policies, now takes ACCESS EXCLUSIVE on `sessions` first. The online-safety check flags new migrations that upgrade a lock on a hot table (including through dropped foreign keys and indexes, dynamic SQL and row locks) or lengthen its lock timeout.
+- 26600c1: Every session turn is now created through one function, `insertSessionTurn`, which takes the turn's origin (source, surface, billing origin) and its accepted authority (initiator, causal human, delegations, provider snapshots, subscription authority) as required inputs. The five hand-written inserts are gone, and tests build turns through the same function via `@opengeni/db/session-turn-fixtures`; the test-only `enqueueSessionTurn` export is removed. A turn that can still run always carries its subscription authority: the new `session_turns_live_subscription_authority_check` constraint refuses a NULL on any queued, running, recovering, waiting or requires-action turn, added `NOT VALID` and validated in a separate migration. A fill trigger gives the empty value to the two rare NULL writes the previous release can still make during a rolling deploy.
+- 0b2aac1: A sandbox request a turn left open no longer pins its box after a Stop, a Steer, or a turn that ended after an earlier attempt paused or waited. The database now marks a turn's open requests as orphaned when the turn finishes (or when an attempt loses its worker), in the closing transaction, and refuses an open, unmarked request of a finished turn at commit. Drains, captures and containment decide from that mark instead of a list of attempt outcomes. Migration 1899 marks existing requests of finished turns.
+- d950066: Migration 1931 lists `pg_temp` last on the 27 owner routines that still pinned exactly `search_path=pg_catalog`, keeping their other settings, and gives any other owner routine whose pinned path still lacks `pg_temp` last a second pass. A runtime session's temporary objects can no longer stand in for names those routines look up. The migration is rolling from @opengeni/db 6.46.0 or later; an install upgrading from 6.45.1 or older should apply this release in a maintenance window. See "Owner routines and the caller's temporary schema" in docs/deployment.md.
+- 01ca9c3: A pooled database connection no longer keeps alive the async context of the query that opened it or last used it. On Bun, a socket's handlers and a timer's callback capture the async context active when they are created. A connection opened or re-armed inside an agent turn therefore pinned that turn's whole per-turn state (model request bodies, tool results, the model-context snapshot cache) until the connection retired, up to the pool's maximum lifetime. Under session churn this showed up as a turns worker whose post-GC heap and external memory kept rising. Connections now open their sockets and arm their idle, lifetime and reconnect timers outside the caller's context; query results still resume in the caller's context.
+
+  `undiciFetch` and the pinned request adapter likewise dispatch outside the caller's context, so a keep-alive socket pooled by Undici's global dispatcher no longer pins the caller that opened it.
+
+- a7f4851: Preserve Code Mode results and error details that contain NUL characters, so an operation can complete and replay its original output.
+- 91630b3: Role provisioning matches the owner trigger guard against the whole routine body. It used `starts_with`, which reads only a slice of a compressed body; PostgreSQL 18.2, 17.8, 16.12, 15.16 and 14.21 reject such a slice with "invalid byte sequence for encoding" when it ends inside a multibyte character, so `db:provision-roles` failed after migration 1968 on those versions.
+- 967a523: Model-call fact reconciliation no longer locks and rewrites a workspace's progress row when its last scan finished and nothing is queued. The reconciler visits every workspace on every run, so this removes one row update per idle workspace per run.
+- 9c839d3: The `earlierTurnToolOutput` workspace setting is retired. Chats always keep every earlier turn's tool output in the model's copy, as before the setting existed. The settings API still accepts `"keep"`, `"clear"` or `null` for the field so no caller breaks, but nothing reads it any more. Its types are marked deprecated, and the `OPENGENI_EARLIER_TURN_TOOL_OUTPUT` deployment variable is no longer read.
+
+  The internal exports added with the setting are removed again: `Settings.earlierTurnToolOutput` in `@opengeni/config`, and `getSessionHistoryItemById` and `getSessionFirstRequestToolsRevision` in `@opengeni/db`. They only appeared in canary releases and are not part of the public SDK surface.
+
+- a5b202d: Migration 1968 and role provisioning revoke the runtime role's and PUBLIC's EXECUTE on owner trigger functions, which no write needs; the few that older readiness still requires keep it for now. Every owner SECURITY DEFINER trigger function now refuses to run for a table whose owner lacks the function owner's rights, and the workspace activity revision seed writes only to a data schema. Readiness no longer requires EXECUTE on trigger functions or on that seed. See "Owner routines and the caller's temporary schema" in docs/deployment.md.
+- 56e03d6: Attaching to an existing sandbox no longer takes the advisory lock used to create the first lease. Attach and recovery still serialize on the same lease row, and holder counts and the lease deadline refresh in one database statement. Session append alerts now direct operators to check blocking transactions as well as database load.
+- 096b167: Saved secret values no longer come back to the agent in tool output. When a chat uses a saved secret, its exact value (and its JSON-escaped, URL-encoded and base64 forms) in command output (including what a Codemode program prints), file reads, browser and connector results and tool errors is replaced with `[redacted secret: Item/field]` before the result is stored or sent to the model. Values shorter than 8 characters, usernames, URLs and one-time codes are left as they are, and `secret_get` still returns the value when asked for it. Redacting command output as it is stored for the timeline is off by default for this release; turn it on with `OPENGENI_STORED_COMMAND_OUTPUT_REDACTION_ENABLED=true` once no older release runs.
+- 6aa4a07: A session's activity time now lives on its compact event cursor row as well as on the wide sessions row. Migration 1878 adds `activity_at` and `activity_xid` to `session_event_cursors`, stamps them in the same statement that advances the cursor for an appended event, mirrors every other activity change of a session onto its cursor with a sessions trigger, and backfills existing rows. 1879 and 1880 build the list indexes concurrently. Chat lists, chat details, the updated-since and updated-before filters, discovery, Insights, the console and organization agent lists now read and order activity from the cursor. Nothing reads the per-event activity columns on sessions any more, so a later release can stop writing the sessions row on every event append.
+- e3095ae: Read ordinary active session pages in event-cursor index order, instead of scanning and sorting the workspace before returning the newest sessions. The result, pagination, and authorization are unchanged.
+- e9e310a: Sending a message in one chat no longer waits for an unrelated chat's deletion to finish in the same workspace. Deletion still removes the whole tree atomically and prevents new descendants or shared-sandbox sessions from joining it.
+- 8397eb4: Agents can send Slack direct messages to people as the workspace bot: `slack_bot_prepare_message` accepts a person's user ID as `channelId` and refuses bots, deactivated people and people outside the bot's Slack workspace; sending opens the bot's direct message and posts through the same post ledger, so retries never double-post. New direct messages link back to the sending chat. New chats also get `slack_bot_list_users` by default, so they can find the person to message.
+- ab0d8c2: A person's reply in the thread of a Slack direct message an agent sent as the workspace bot now reaches the chat that sent it, under that chat's usual Slack authority; only the person messaged can reply into it, a refused reply says so in the thread, and a reply that arrives before the send has recorded its thread waits for it. Images on a reply into the person's own Only-me chat stay private to them. The bot-send approval card names the person being messaged. Agents can read a direct message only if their chat started there, or the thread of a direct message the chat sent, which `slack_bot_thread_replies` reads by the person's user ID.
+- 3b66823: A person's own Chrome no longer reads as connected after its computer has gone away, and an agent that can't reach it, or a computer listed on the Connected Machine card, now gets the way to fix it or reach it.
+
+  - A Chrome profile is connected only while the computer it is on is connected. A computer that stopped without saying goodbye (turned off, reinstalled, its connection lost) used to leave its profiles "connected" with their tabs, for days, in discovery and in `GET /v1/attached-browsers`. They now read disconnected from when its connection ended, and connected again as soon as it is back; nothing is rewritten. Its bridge shows offline as before. A computer enrolled in two workspaces lists its profile as the copy that opening it by id uses, so a live shared copy no longer stands in for an expired personal one. Open browser lists reread their profiles' state every 20 seconds while the page is visible, so both a lease running out and the computer coming back show within that time. Ending a session whose machine's lease only ran out still tears it down on that machine as before; only a recorded disconnect or a removed machine counts as gone.
+  - A person's own computer that is set up again (a reinstall, or its agent enrolled anew) gets a new enrollment while the old one stays, offline, until they remove it. Its Chrome profile keeps its id, but when it announced itself to the new enrollment it was refused as "already owned by another active enrollment", so it stayed on the old, unreachable machine. It now moves to the new enrollment when the old one is offline and both are the same person's own machines (personal scope, same organization membership). A connected machine, or anyone else's or a workspace machine, keeps its profiles as before, and so does one whose lease renewal is in flight. Migration 1919 widens the database guard on that move to match and keeps its search path pinned with `pg_temp` last.
+  - Opening or using a person's Chrome whose profile is disconnected or whose computer is offline now refuses with HTTP 409 and the new error code `attached_browser_unavailable` (added to `ErrorCode` in `@opengeni/contracts`), with a message that says the person reconnects it on that computer. An agent's tool that gets it posts the Chrome setup card and tells the agent so, as it already did when no profile was connected at all. Before, it was a bare `conflict`: "Attached browser machine is unavailable".
+  - The Connected Machine card's result tells the agent, for each listed computer it can reach now, the placement that opens it (`computer_open` or `browser_open` with `{"kind":"connected_machine","sandboxId":...}`), and that this chat then runs there. A computer set up again under the same name leaves an older entry offline; the result names each such name once, so the agent no longer sees the same computer twice.
+
+- d28199f: A long agent turn no longer keeps every earlier model request body alive. The per-run model-context snapshot cache reused the previous request body's chunk strings for the shared prefix of the next body. Each chunk is a substring of the body it was cut from, and on Bun a substring keeps its whole parent string alive, so a run with many model calls retained the sum of all its request bodies (quadratic in the run's length) instead of the latest one. Reused prefix chunks are now sliced from the latest body; digests, chunks and byte counts are unchanged.
+
+  A pooled database connection also no longer keeps its last finished transaction alive. postgres.js set each connection's close handler to a closure over the transaction callback and left it in place after the transaction ended, so every pooled connection held its last transaction's state (for an agent turn, including that snapshot cache) until its next transaction. The pinned postgres.js patch now clears the handler when the transaction ends.
+
+- b68265e: The "Unusual credit spending" alert now compares the last hour with the busiest hour of the previous seven days instead of the average hour: it fires only when the last hour costs at least $20 and at least twice the busiest 60 minutes of that week. Ordinary working-hours use no longer looks unusual because idle nights and weekends pull the average down. Organizations are sampled in turns, so each sample judges every hour that ended since the previous one (up to an hour back), and a runaway that starts between samples is still caught. The notice is dated at the end of the hour it reports, so the inbox's "used in the last hour" is that hour; the email says "Spent in one hour", and its top spending and the usage link show that hour. The 24-hour minimum history, one email per 24 hours and once-per-incident rules are unchanged. The notice's `baselineHourlySpendMicros` now holds that busiest hour, and the email shows it.
+
+  Organization owners (and API keys granted `billing:manage`) can turn the alert off per organization, like the low-balance threshold. `BillingAlertSettings` gains optional `unusualSpendAlertsEnabled` (on by default; servers from before it omit the field), and `PUT /v1/billing/alerts` changes only the settings it names, so `lowBalanceThresholdMicros` is now optional and a client that sends only the threshold leaves the switch unchanged. Low-balance, exhausted, top-up and cap notices are unaffected. The web billing page shows the switch under Credit alerts when the server reports it.
+
+  The alert sample is also cheaper: it remembers that an organization is funded (the ledger is append-only) instead of searching its whole ledger every minute, and reads the week only when the last hour could be unusual.
+
+- a5df33a: Changing usage allowances no longer holds up an organization's session work. Setting or clearing a workspace allowance, setting a member rule and granting credits took the organization's membership fence exclusively, so each change waited for every request that was reading the organization's membership, and every later request (authentication, session creation, turn admission) queued behind the change. A burst of allowance updates across many workspaces stalled the whole organization. The changes now hold the fence shared, like the other membership readers: membership and administrator changes still exclude them, and changes to one workspace still run one at a time.
+- e700b61: Load the Usage page's Spend and Activity views faster on busy workspaces: recent calls look up each call's charge through the ledger's source index, charged amounts are matched to their calls through the calls' unique index and summed per bucket, recent calls and Activity read private chat visibility once instead of per row, two credit ledger row policies no longer run a per-row check the tenant policy already answers (where the table owner does not bypass row security), and the current and previous periods are read at the same time. Amounts, rows, visibility and response shapes are unchanged.
+- 2882ee9: Email verification and organization setup links can no longer be forged by anyone holding a copy of the Better Auth secret.
+
+  - A verification link only verifies an account with a stored password, because the link is bound to that password's hash. A link for an account without a password is refused like an invalid one, and no verification email is sent to such an account.
+  - Organization setup links are now also signed over a random key that each delivery stores in the database. Delivery and invitation ids, which organization admins can see, are no longer enough to build a working link. Links already sent keep working.
+  - `bun run db:sweep-organization-retention` loads in the API image again: it now builds like the API process, so its image library resolves from the API runtime. The image build now imports every bundled command, so a command that can't load fails the build. `db:assert-runtime-posture` no longer runs when merely imported.
+
+- b623a30: Deleting a workspace now removes its data outside Postgres reliably. The deletion transaction records each Site SQL database, Site Data file and stored app package file in a new `workspace_deletion_cleanup_outbox` table (migration 1908, rolling), and the API removes them right after the commit and retries any that fail until they are gone, instead of trying once and only logging failures. Stored files are recorded even while object storage is not configured, and removed once it is. Each stored-file removal is bounded, a retry pass shares one time limit across workspaces, and stopping the API abandons removals in flight and releases their records, so an object store that does not answer delays only its own records and never shutdown. A Site SQL database counts as removed only when the Site gateway confirms that every copy is erased, including its earlier (pre-EU) copy: the gateway now answers a reset or rebuild with `SITE_DB_LEGACY_ERASE_HEADER` (`x-og-site-db-legacy-erase: erased` or `pending`), and anything else is retried, so deploy the Site gateway with or before the API. Each API replica runs the retry pump; no configuration is needed. See "Workspace deletion" in docs/site-data.md.
+
+  An environment or vault value that is the empty string now decrypts again: an encrypted empty value was refused as malformed, so saving an empty field or file and reading or resolving it failed.
+
+- 3d4986c: The workspace list can be read in pages. `GET /v1/workspaces?view=page&limit=&cursor=` returns `{ workspaces, nextCursor }` with at most `limit` workspaces (default 100; a limit above 200 returns 200), newest first, and reads only that page's workspaces, so the request no longer grows with how many workspaces the caller has. A `limit` or `cursor` alone also selects the page view. Without any of them the route still returns the complete array.
+
+  - SDK: `listWorkspacesPage({ limit, cursor })` returns one page; an older API's historical array comes back as a single last page. `listWorkspaces()` still reads the complete list in one request.
+  - `WorkspaceListPage` is exported from `@opengeni/contracts` and `@opengeni/sdk`.
+  - Database: rolling migrations 1893 (a concurrent index on workspaces by organization and creation time) and 1917 (`opengeni_private.list_organization_workspace_page_v1`, created without a runtime grant). Until a later release grants it, an organization key's pages each read the organization's workspace inventory.
+
+- Updated dependencies [0c0b9a0]
+- Updated dependencies [5c2a4cc]
+- Updated dependencies [f073941]
+- Updated dependencies [424ac05]
+- Updated dependencies [c5a00a6]
+- Updated dependencies [de9c5ad]
+- Updated dependencies [5a0d37d]
+- Updated dependencies [708137a]
+- Updated dependencies [35cec06]
+- Updated dependencies [e04f06b]
+- Updated dependencies [f9a27de]
+- Updated dependencies [f19ce96]
+- Updated dependencies [2d4bdd5]
+- Updated dependencies [b0080ef]
+- Updated dependencies [92930e6]
+- Updated dependencies [b2ab0ae]
+- Updated dependencies [66a28db]
+- Updated dependencies [5d37061]
+- Updated dependencies [17e669e]
+- Updated dependencies [845d1f0]
+- Updated dependencies [57b4c48]
+- Updated dependencies [3bff237]
+- Updated dependencies [7a982a4]
+- Updated dependencies [01ca9c3]
+- Updated dependencies [b5244bb]
+- Updated dependencies [9c839d3]
+- Updated dependencies [fa0866b]
+- Updated dependencies [580f8b7]
+- Updated dependencies [096b167]
+- Updated dependencies [8a877ea]
+- Updated dependencies [634f78c]
+- Updated dependencies [9737669]
+- Updated dependencies [21d4bbf]
+- Updated dependencies [8397eb4]
+- Updated dependencies [23de966]
+- Updated dependencies [3b66823]
+- Updated dependencies [fca0257]
+- Updated dependencies [b68265e]
+- Updated dependencies [6d14672]
+- Updated dependencies [cca5130]
+- Updated dependencies [b623a30]
+- Updated dependencies [3d4986c]
+- Updated dependencies [062843d]
+  - @opengeni/config@6.48.0
+  - @opengeni/contracts@6.48.0
+  - @opengeni/observability@6.48.0
+  - @opengeni/codemode@6.48.0
+  - @opengeni/network@6.48.0
+  - @opengeni/vaults@6.48.0
+  - @opengeni/codex@6.48.0
+  - @opengeni/xai-subscription@6.48.0
+  - @opengeni/subscriptions@6.48.0
+
+## 6.47.0
+
+### Patch Changes
+
+- 13920cb: Recovering a chat whose work failed before its turn was claimed no longer requires the event append to have rewritten `sessions.last_sequence`. The recovery update fenced on that wide compatibility column having been advanced by the event trigger in the same transaction. The session row is already locked and the recovery event is sequenced against the event cursor, so the predicate only tied recovery to a projection write that event appends are about to stop making.
+- bb9580e: Spending notices open where the credits went.
+
+  - "Spending is higher than usual", "Credits are running low" and "General credits are used up" now open the organization's usage view, not billing. Their inbox action reads "See usage", with Manage billing as a quiet second action, and their emails list "See usage" before "Manage billing". Notices about payments and top-ups still open billing.
+  - The usage view (`?section=insights&view=credits`) shows credits per day for 14 days against a usual day (the median of earlier days). A spike's link carries the instant it was noticed, so the view states the hour before it in the notice's own figure and lists that hour's top chats, people, models or agents, with links to the chats. Images, video, voice and search count in the figures and are named as an amount. Other people's private chats stay amounts only.
+  - Billing's Usage row opens the same view.
+  - New `GET /v1/billing/credit-spend` (billing:read): credits spent per UTC day, up to 31 days, and optionally in one hour, counted like the notices count them. `@opengeni/sdk` adds `getBillingCreditDailySpend`; `@opengeni/contracts` adds `BillingCreditDailySpend` and `BillingCreditDailySpendQuery` (at `@opengeni/contracts/billing-credit-spend`), and `billingCreditUsagePath` and `isBillingCreditUsageKind`. `@opengeni/react` adds `billingInboxUsagePath`. The notice's public `action` (label "Manage billing") is unchanged.
+
+- Updated dependencies [bb9580e]
+  - @opengeni/contracts@6.47.0
+  - @opengeni/codemode@6.47.0
+  - @opengeni/codex@6.47.0
+  - @opengeni/config@6.47.0
+  - @opengeni/observability@6.47.0
+  - @opengeni/network@6.47.0
+  - @opengeni/subscriptions@6.47.0
+  - @opengeni/xai-subscription@6.47.0
+
+## 6.46.1
+
+### Patch Changes
+
+- cbfb8a7: Creating a private (Only me) or Site chat no longer makes an organization's other requests wait. Creating one, and the per-minute credit alert check, held the organization's membership lock exclusively, so each one queued every other chat creation and every authenticated request from the organization's product users behind it. They now hold it shared, like every other reader of membership; suspending, offboarding, role changes and the Only me setting still hold it exclusively, so every check stays ordered against them. Migration 1874 moves the two database steps of a create that take the same lock (the private-create capability check and the Site conversation trigger) to shared as well, so a create never asks to upgrade it. A chat created by a product's end user still reauthorizes that user under the lock held exclusively, so such a create takes it exclusively up front, before any workspace or chat lock, instead of holding it shared and upgrading (two such creates would otherwise deadlock). Database transaction and savepoint spans now also summarize the statements they ran (count, summed time, the slowest statement's shape and time, and the wait before the first statement), so a slow request still shows where its database time went after its span budget is spent.
+- 60be8ac: Repair rolling database upgrades so configured application roles can settle automation runs and owner maintenance routines resolve existing mixed-case data schemas correctly.
+- Updated dependencies [a33cfa9]
+- Updated dependencies [cbfb8a7]
+  - @opengeni/contracts@6.46.1
+  - @opengeni/observability@6.46.1
+  - @opengeni/codemode@6.46.1
+  - @opengeni/codex@6.46.1
+  - @opengeni/config@6.46.1
+  - @opengeni/network@6.46.1
+  - @opengeni/subscriptions@6.46.1
+  - @opengeni/xai-subscription@6.46.1
+
 ## 6.46.0
 
 ### Minor Changes

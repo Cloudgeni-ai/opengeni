@@ -174,31 +174,6 @@ export function installDesktopShell(navigate: (path: string) => void): void {
   };
 }
 
-/**
- * The desktop app is one long-lived window: once it is idle after opening,
- * fetch the code for the pages people move between, so the first visit to
- * each one renders at once instead of showing a loading state.
- */
-export function warmDesktopPages(
-  pages: readonly { preload?: (() => unknown) | undefined }[],
-): void {
-  if (!desktopBridge) return;
-  const warm = () => {
-    for (const page of pages) {
-      try {
-        void Promise.resolve(page.preload?.()).catch(() => undefined);
-      } catch {
-        // A page that fails to load now loads (and reports) on its first visit.
-      }
-    }
-  };
-  if (typeof window.requestIdleCallback === "function") {
-    window.requestIdleCallback(warm, { timeout: 3_000 });
-  } else {
-    window.setTimeout(warm, 1_500);
-  }
-}
-
 const RESTORE_KEY = "opengeni.desktop.webSessionRestoredAt";
 
 /**

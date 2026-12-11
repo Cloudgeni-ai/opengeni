@@ -28,9 +28,17 @@ import {
   githubAppMissingSettings,
   listGitHubAppRepositories,
   listGitHubAppRepositoryBranches,
+  listGitHubAppWebhookDeliveries,
+  redeliverGitHubAppWebhookDelivery,
   setGitHubAppWebhookUrl,
 } from "@opengeni/github";
-import type { ApiRouteDeps, GitHubAppWebhookPort } from "@opengeni/core";
+import type {
+  ApiRouteDeps,
+  GitHubAppWebhookPort,
+  GitHubWebhookRedeliveryPort,
+} from "@opengeni/core";
+import { errorMessage } from "@opengeni/contracts/values";
+import { HTTPException } from "hono/http-exception";
 import {
   createGitHubRepositoryCatalog,
   type GitHubRepositoryCatalog,
@@ -69,6 +77,31 @@ export function githubAppWebhookPort(
   return {
     getWebhookSetup: async () => await getGitHubAppWebhookSetup(settings),
     setWebhookUrl: async ({ url }) => await setGitHubAppWebhookUrl(settings, { url, secret }),
+  };
+}
+
+/**
+ * This deployment's own GitHub App's delivery record, for the webhook
+ * reconciler; null when a host provides the App (and its webhooks) or the
+ * App isn't configured.
+ */
+export function githubWebhookRedeliveryPort(
+  deps: Pick<ApiRouteDeps, "githubAppApi" | "settings">,
+): GitHubWebhookRedeliveryPort | null {
+  if (deps.githubAppApi) return null;
+  const { settings } = deps;
+  const appId = settings.githubAppId?.trim();
+  if (!appId || !settings.githubAppPrivateKey?.trim() || !settings.githubWebhookSecret?.trim()) {
+    return null;
+  }
+  return {
+    appId,
+    getWebhookUrl: async () => (await getGitHubAppWebhookSetup(settings)).webhookUrl,
+    listAttempts: async (cursor) => {
+      const page = await listGitHubAppWebhookDeliveries(settings, { cursor });
+      return { attempts: page.attempts, nextCursor: page.nextCursor };
+    },
+    redeliver: async (attemptId) => await redeliverGitHubAppWebhookDelivery(settings, attemptId),
   };
 }
 
@@ -456,6 +489,25 @@ export function isTransientGitHubRepositoryListFailure(error: unknown): boolean 
     return error.status === 408 || error.status === 429 || error.status >= 500;
   }
   return true;
+}
+
+/**
+ * A GitHub outage (5xx, rate limit, timeout, network) stays a 502 that clients
+ * may retry. GitHub refusing the installation (401, 403, 404) is not an outage:
+ * it is a 409 that asks for a reconnect, so background reads stop retrying it.
+ */
+export function githubRepositoryListRouteError(error: unknown): HTTPException {
+  if (error instanceof GitHubAppConfigurationError) {
+    return new HTTPException(409, {
+      message: JSON.stringify({ message: error.message, missing: error.missing }),
+    });
+  }
+  if (error instanceof GitHubAppApiError && !isTransientGitHubRepositoryListFailure(error)) {
+    return new HTTPException(409, {
+      message: "GitHub no longer grants access to this installation; reconnect GitHub",
+    });
+  }
+  return new HTTPException(502, { message: errorMessage(error) });
 }
 
 function repositoryCatalogFor(deps: ApiRouteDeps): GitHubRepositoryCatalog {

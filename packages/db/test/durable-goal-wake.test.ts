@@ -49,6 +49,7 @@ import {
   recordSkippedContextCompaction,
   reconcileSubscriptionCoreCodexCapacityWait,
   sendAgentMessageInTransaction,
+  sessionHasWork,
   settleScheduledTaskRunInTransaction,
   setSessionGoalStatusWithEvent,
   GoalStoppedWithFailedChatError,
@@ -59,6 +60,7 @@ import {
   withWorkspaceSessionActivityRls as withWorkspaceRls,
   withWorkspaceSubjectSessionActivityRls as withWorkspaceSubjectRls,
 } from "../src/index";
+import { reconcileSessionWorkWith } from "../src/session-work-reconciler";
 
 let shared: SharedTestDatabase;
 let client: ReturnType<typeof createDb>;
@@ -2906,7 +2908,33 @@ describe("session-level wait_for_input", () => {
     expect(answer.claimed.turn.id).toBe(question.turn.id);
     expect(answer.claimed.turn.source).toBe(source);
     await settleClaimedIdle(ctx, answer.claimed, answer.attemptId);
-    return waiting;
+    return { ...waiting, answerTurnId: answer.claimed.turn.id };
+  }
+
+  // What the deadline wake tells an agent that already answered a person.
+  const ANSWERED_TIMEOUT_SUMMARY =
+    /^The wait_for_input deadline passed\. A person wrote at \d{4}-\d\d-\d\d \d\d:\d\d:\d\d UTC, and you already answered in a turn that finished at \d{4}-\d\d-\d\d \d\d:\d\d:\d\d UTC; do not repeat that answer\. Recheck only what you were waiting for: Waiting for the child count$/;
+
+  async function expectAnsweredTimeoutInput(ctx: GoalFixture, answerTurnId: string) {
+    const updates = await listOutstandingSessionSystemUpdates(
+      client.db,
+      ctx.grant.workspaceId!,
+      ctx.session.id,
+    );
+    expect(updates.map((update) => update.kind)).toEqual(["session_wait_timeout"]);
+    expect(updates[0]!.summary).toMatch(ANSWERED_TIMEOUT_SUMMARY);
+    const [turn] = await shared.admin<Array<{ created_at: Date; finished_at: Date }>>`
+      select created_at, finished_at from session_turns where id = ${answerTurnId}`;
+    expect(updates[0]!.payload).toMatchObject({
+      type: "session_wait_timeout",
+      waitTurnId: ctx.turn.id,
+      reason: "Waiting for the child count",
+      answeredPerson: {
+        turnId: answerTurnId,
+        messageAt: turn!.created_at.toISOString(),
+        finishedAt: turn!.finished_at.toISOString(),
+      },
+    });
   }
 
   test.each(["user", "api"] as const)(
@@ -2964,15 +2992,45 @@ describe("session-level wait_for_input", () => {
       expect((await waitFinishedEvents(ctx)).map((event) => event.payload.outcome)).toEqual([
         "timeout",
       ]);
+      // The deadline still wakes the agent once to recheck, and says that the
+      // person was already answered.
+      await expectAnsweredTimeoutInput(ctx, waiting.answerTurnId);
+    },
+  );
+
+  test.each(["user", "api"] as const)(
+    "a person's %s answer turn that ends after the deadline still gets one wake, which says the person was answered",
+    async (source) => {
+      const ctx = await runningGoalFixture();
+      await clearSessionGoal(client.db, ctx.grant.workspaceId!, ctx.session.id);
+      await submitPrompt(ctx, source, "and the result?");
+      await wait(ctx, { timeoutSeconds: 600, reason: "Waiting for the child count" });
+      await settleIdle(ctx);
+      const answer = await claimNext(ctx);
+      expect(answer.claimed.turn.source).toBe(source);
+      // The deadline passes while the answer turn runs; it ends without
+      // waiting again, as the tool contract allows.
+      await shared.admin`update sessions set input_wait_until = now() - interval '1 second'
+        where id = ${ctx.session.id}`;
+      await settleClaimedIdle(ctx, answer.claimed, answer.attemptId);
+
       expect(
-        (
-          await listOutstandingSessionSystemUpdates(
-            client.db,
-            ctx.grant.workspaceId!,
-            ctx.session.id,
-          )
-        ).map((update) => update.kind),
-      ).toEqual(["session_wait_timeout"]);
+        await peekSessionWork(client.db, ctx.grant.workspaceId!, ctx.session.id),
+      ).toMatchObject({ kind: "input-wait", disposition: "timeout", waitTurnId: ctx.turn.id });
+      const settle = (disposition: "held" | "timeout" | "superseded") =>
+        settleSessionInputWait(client.db, {
+          accountId: ctx.grant.accountId,
+          workspaceId: ctx.grant.workspaceId!,
+          sessionId: ctx.session.id,
+          waitTurnId: ctx.turn.id,
+          disposition,
+        });
+      expect((await settle("timeout")).action).toBe("timeout");
+      expect((await settle("timeout")).action).toBe("stale");
+      await expectAnsweredTimeoutInput(ctx, answer.claimed.turn.id);
+      expect(await peekSessionWork(client.db, ctx.grant.workspaceId!, ctx.session.id)).toEqual({
+        kind: "runnable",
+      });
     },
   );
 
@@ -3887,6 +3945,182 @@ describe("session-level wait_for_input", () => {
     });
   });
 
+  /** One idle session whose schedule fire's wake was lost (delivered to a
+   * workflow run that closed without it), optionally weeks before the
+   * session-work cutover. */
+  async function lostScheduledFire(beforeCutover: boolean, paused = false) {
+    const ctx = await runningGoalFixture();
+    await clearSessionGoal(client.db, ctx.grant.workspaceId!, ctx.session.id);
+    await settleIdle(ctx);
+    const scheduled = await addAcceptedScheduledOccurrence(ctx);
+    if (!scheduled.added) throw new Error("scheduled input was not inserted");
+    if (paused) await sessionControl(ctx, "pause");
+    // Shift the whole history back, keeping its order.
+    const [shifted] = await shared.admin<{ secs: number }[]>`
+      select extract(epoch from now() - opengeni_private.session_work_cutover_v1()
+        + interval '29 days')::float8 as secs`;
+    const secs = beforeCutover ? shifted!.secs : 20 * 60;
+    await shared.admin.begin(async (tx) => {
+      await tx`set local session_replication_role = replica`;
+      // After the cutover the session and its fire stay newer than it.
+      const created = beforeCutover ? secs : 0;
+      await tx`update sessions set created_at = created_at - make_interval(secs => ${created})
+        where id = ${ctx.session.id}`;
+      await tx`update session_turns set created_at = created_at - make_interval(secs => ${created})
+        where session_id = ${ctx.session.id}`;
+      await tx`update session_system_updates
+        set created_at = created_at - make_interval(secs => ${created})
+        where session_id = ${ctx.session.id}`;
+      await tx`update session_turn_attempts
+        set started_at = started_at - make_interval(secs => ${secs}),
+          closed_at = closed_at - make_interval(secs => ${secs}),
+          updated_at = updated_at - make_interval(secs => ${secs})
+        where session_id = ${ctx.session.id}`;
+      await tx`update session_workflow_wake_outbox set delivered_revision = wake_revision,
+          updated_at = updated_at - make_interval(secs => ${secs})
+        where session_id = ${ctx.session.id}`;
+    });
+    expect(await sessionHasWork(client.db, ctx.grant.workspaceId!, ctx.session.id)).toBe(
+      paused ? null : "machine_input",
+    );
+    const [fire] = await shared.admin<{ run_id: string }[]>`
+      select scheduled_task_run_id::text as run_id from session_system_updates
+      where id = ${scheduled.update.id}`;
+    return { ctx, runId: fire!.run_id };
+  }
+
+  async function sessionControl(ctx: GoalFixture, action: "pause" | "resume") {
+    await withWorkspaceRls(client.db, ctx.grant.workspaceId!, (db) =>
+      db.transaction((tx) =>
+        mutateSessionControlInTransaction(tx as unknown as typeof db, {
+          accountId: ctx.grant.accountId,
+          workspaceId: ctx.grant.workspaceId!,
+          sessionId: ctx.session.id,
+          actor: { type: "human", subjectId: ctx.grant.subjectId },
+          operationKey: crypto.randomUUID(),
+          action,
+        }),
+      ),
+    );
+  }
+
+  /** One reconciler pass over just this session. */
+  async function reconcileOnly(sessionId: string) {
+    const only: typeof sessionHasWork = async (db, workspaceId, id) =>
+      id === sessionId ? await sessionHasWork(db, workspaceId, id) : null;
+    let cursor = null;
+    do {
+      const lap = await reconcileSessionWorkWith(only, client.db, 100, cursor);
+      expect(lap.failed).toBe(0);
+      cursor = lap.cursor;
+    } while (cursor);
+  }
+
+  test("a schedule fire stranded before the session-work cutover is dropped, not run", async () => {
+    const { ctx, runId } = await lostScheduledFire(true);
+    await reconcileOnly(ctx.session.id);
+    const [fire] = await shared.admin<{ state: string }[]>`
+      select state from session_system_updates
+      where session_id = ${ctx.session.id} and kind = 'scheduled_occurrence'`;
+    expect(fire?.state).toBe("superseded");
+    const [run] = await shared.admin<{ status: string; error: string | null }[]>`
+      select status, error from scheduled_task_runs where id = ${runId}`;
+    expect(run).toEqual({ status: "skipped", error: "scheduled_update_superseded" });
+    const [wake] = await shared.admin<{ pending: boolean }[]>`
+      select wake_revision > delivered_revision as pending
+      from session_workflow_wake_outbox where session_id = ${ctx.session.id}`;
+    expect(wake?.pending).toBe(false);
+    expect(await sessionHasWork(client.db, ctx.grant.workspaceId!, ctx.session.id)).toBeNull();
+  });
+
+  // Pause holds the fire, so the reconciler has no wake to repair; the
+  // cutover still drops it, so Resume does not run a weeks-old fire.
+  test("a paused session's schedule fire from before the cutover is dropped, and Resume does not run it", async () => {
+    const { ctx, runId } = await lostScheduledFire(true, true);
+    await reconcileOnly(ctx.session.id);
+    const [fire] = await shared.admin<{ state: string }[]>`
+      select state from session_system_updates
+      where session_id = ${ctx.session.id} and kind = 'scheduled_occurrence'`;
+    expect(fire?.state).toBe("superseded");
+    const [run] = await shared.admin<{ status: string; error: string | null }[]>`
+      select status, error from scheduled_task_runs where id = ${runId}`;
+    expect(run).toEqual({ status: "skipped", error: "scheduled_update_superseded" });
+    await sessionControl(ctx, "resume");
+    expect(await sessionHasWork(client.db, ctx.grant.workspaceId!, ctx.session.id)).toBeNull();
+  });
+
+  // The previous release's receipt repair (or this release's own
+  // settlement-only wake) may wake a paused session after the cutover. That
+  // wake makes the session no longer stranded, but its weeks-old fire is
+  // still stale: it is dropped all the same, and Resume does not run it.
+  test("a paused session's old schedule fire stays dropped after a settlement-only wake from either release", async () => {
+    const { ctx, runId } = await lostScheduledFire(true, true);
+    // The wake must be after the cutover and past the reconciler's quiet window.
+    const [age] = await shared.admin<{ secs: number }[]>`
+      select extract(epoch from now() - opengeni_private.session_work_cutover_v1())::float8 as secs`;
+    if (age!.secs < 125) await Bun.sleep((125 - age!.secs) * 1000);
+    await shared.admin`update session_workflow_wake_outbox
+      set wake_revision = wake_revision + 1, delivered_revision = wake_revision + 1,
+        reason = 'quiescence_receipt_repair',
+        updated_at = opengeni_private.session_work_cutover_v1() + interval '1 second'
+      where session_id = ${ctx.session.id}`;
+    await reconcileOnly(ctx.session.id);
+    const [fire] = await shared.admin<{ state: string }[]>`
+      select state from session_system_updates
+      where session_id = ${ctx.session.id} and kind = 'scheduled_occurrence'`;
+    expect(fire?.state).toBe("superseded");
+    const [run] = await shared.admin<{ status: string; error: string | null }[]>`
+      select status, error from scheduled_task_runs where id = ${runId}`;
+    expect(run).toEqual({ status: "skipped", error: "scheduled_update_superseded" });
+    await sessionControl(ctx, "resume");
+    expect(await sessionHasWork(client.db, ctx.grant.workspaceId!, ctx.session.id)).toBeNull();
+  }, 180_000);
+
+  // A fresh settlement-only wake (from either release) leaves the session
+  // not quiet, so no reconciler pass settles it first; the claim itself
+  // drops the old fire before admission, so Resume cannot run it.
+  test("a claim after Resume drops an old schedule fire that a fresh wake left pending", async () => {
+    const { ctx, runId } = await lostScheduledFire(true, true);
+    await shared.admin`update session_workflow_wake_outbox
+      set wake_revision = wake_revision + 1, delivered_revision = wake_revision + 1,
+        reason = 'quiescence_receipt_repair', updated_at = now()
+      where session_id = ${ctx.session.id}`;
+    await reconcileOnly(ctx.session.id);
+    const pendingFire = async () =>
+      (
+        await shared.admin<{ state: string }[]>`
+          select state from session_system_updates
+          where session_id = ${ctx.session.id} and kind = 'scheduled_occurrence'`
+      )[0]?.state;
+    expect(await pendingFire()).toBe("pending");
+    await sessionControl(ctx, "resume");
+    const claimed = await claimSessionWorkForAttempt(client.db, ctx.grant.workspaceId!, {
+      sessionId: ctx.session.id,
+      workflowId: `session-${ctx.session.id}`,
+      workflowRunId: crypto.randomUUID(),
+      attemptId: crypto.randomUUID(),
+      dispatchId: `dispatch-${crypto.randomUUID()}`,
+      trigger: { kind: "next" },
+    });
+    expect(claimed).toEqual({ action: "unclaimed", reason: "no-work" });
+    expect(await pendingFire()).toBe("superseded");
+    const [run] = await shared.admin<{ status: string; error: string | null }[]>`
+      select status, error from scheduled_task_runs where id = ${runId}`;
+    expect(run).toEqual({ status: "skipped", error: "scheduled_update_superseded" });
+  });
+
+  test("a schedule fire whose wake was lost after the cutover is woken", async () => {
+    const { ctx, runId } = await lostScheduledFire(false);
+    await reconcileOnly(ctx.session.id);
+    const [wake] = await shared.admin<{ pending: boolean; reason: string }[]>`
+      select wake_revision > delivered_revision as pending, reason
+      from session_workflow_wake_outbox where session_id = ${ctx.session.id}`;
+    expect(wake).toEqual({ pending: true, reason: "session_work_reconcile:machine_input" });
+    const [run] = await shared.admin<{ status: string }[]>`
+      select status from scheduled_task_runs where id = ${runId}`;
+    expect(run?.status).toBe("dispatched");
+  });
+
   test.each(["before", "after"] as const)(
     "machine input arriving %s turn settlement supersedes the wait",
     async (timing) => {
@@ -4029,14 +4263,17 @@ describe("session-level wait_for_input", () => {
       ctx.session.id,
     );
     expect(updates).toHaveLength(1);
+    // With no person's turn since the wait began, the input is exactly what
+    // it always was.
     expect(updates[0]).toMatchObject({
       kind: "session_wait_timeout",
-      payload: {
-        type: "session_wait_timeout",
-        waitTurnId: ctx.turn.id,
-        deadlineAt: expiredDeadline,
-        reason: "waiting for CI",
-      },
+      summary: "The wait_for_input timeout elapsed without newer input.",
+    });
+    expect(updates[0]!.payload).toEqual({
+      type: "session_wait_timeout",
+      waitTurnId: ctx.turn.id,
+      deadlineAt: expiredDeadline,
+      reason: "waiting for CI",
     });
     expect((await waitColumns(ctx)).input_wait_turn_id).toBeNull();
     expect(await peekSessionWork(client.db, ctx.grant.workspaceId!, ctx.session.id)).toEqual({
@@ -4186,6 +4423,22 @@ describe("session-level wait_for_input", () => {
         expect(
           (await getSession(client.db, ctx.grant.workspaceId!, ctx.session.id))?.inputWait,
         ).toBeNull();
+        if (holding) {
+          // The read already hides a superseded wait, but its durable
+          // settlement still has to run before the transport may ACK.
+          expect(await markSessionWorkflowWakeDelivered(client.db, receipt)).toEqual({
+            action: "pending_admission",
+            blocker: "pending_input_wait",
+          });
+          const settled = await settleSessionInputWait(client.db, {
+            accountId: ctx.grant.accountId,
+            workspaceId: ctx.grant.workspaceId!,
+            sessionId: ctx.session.id,
+            waitTurnId: ctx.turn.id,
+            disposition: "superseded",
+          });
+          expect(settled.action).toBe("superseded");
+        }
         expect(await markSessionWorkflowWakeDelivered(client.db, receipt)).toEqual({
           action: "acknowledged",
         });

@@ -382,7 +382,9 @@ describe("fail-closed change impact", () => {
     expect(sdk.typecheckProjects).toContain("packages/sdk");
     expect(sdk.unitTests).toContain("packages/sdk/test/client.test.ts");
     expect(sdk.e2eTests).toEqual([
+      "packages/react/test/rolling-activity-reel.browser.e2e.ts",
       "packages/react/test/timeline-search.browser.e2e.ts",
+      "packages/runtime/test/litellm-gateway.e2e.ts",
       "test/e2e/admin-step-up-page-load.browser.e2e.ts",
       "test/e2e/agents.browser.e2e.ts",
       AI_GATEWAY_CONNECTION_E2E,
@@ -407,6 +409,7 @@ describe("fail-closed change impact", () => {
       "test/e2e/composer-responsive.browser.e2e.ts",
       "test/e2e/connected-machine-removal.browser.e2e.ts",
       CONNECTOR_ACCOUNTS_E2E,
+      "test/e2e/credits-insights.browser.e2e.ts",
       CRYPTO_RANDOM_UUID_E2E,
       "test/e2e/desktop-corner.browser.e2e.ts",
       "test/e2e/desktop-rail.browser.e2e.ts",
@@ -1052,7 +1055,9 @@ describe("fail-closed change impact", () => {
     const tests = discoverTestFiles();
     expect(tests.integration.length).toBeGreaterThan(0);
     expect(tests.e2e).toEqual([
+      "packages/react/test/rolling-activity-reel.browser.e2e.ts",
       "packages/react/test/timeline-search.browser.e2e.ts",
+      "packages/runtime/test/litellm-gateway.e2e.ts",
       "test/e2e/admin-step-up-page-load.browser.e2e.ts",
       "test/e2e/agents.browser.e2e.ts",
       AI_GATEWAY_CONNECTION_E2E,
@@ -1077,6 +1082,7 @@ describe("fail-closed change impact", () => {
       "test/e2e/composer-responsive.browser.e2e.ts",
       "test/e2e/connected-machine-removal.browser.e2e.ts",
       CONNECTOR_ACCOUNTS_E2E,
+      "test/e2e/credits-insights.browser.e2e.ts",
       CRYPTO_RANDOM_UUID_E2E,
       "test/e2e/desktop-corner.browser.e2e.ts",
       "test/e2e/desktop-rail.browser.e2e.ts",

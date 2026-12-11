@@ -129,6 +129,46 @@ describe("provider account refusals", () => {
     }
   });
 
+  test("Claude's out-of-credits and spend-limit 400s are the customer's account; other 400s are not", async () => {
+    const credit =
+      "Your credit balance is too low to access the Anthropic API. Please go to Plans & Billing to upgrade or purchase credits.";
+    const spend =
+      "You have reached your specified API usage limits. You will regain access on 2027-01-01 at 00:00 UTC.";
+    for (const message of [credit, spend]) {
+      // Claude's own body shape: a top-level `error` of type invalid_request_error.
+      const body = JSON.stringify({
+        type: "error",
+        error: { type: "invalid_request_error", message },
+      });
+      const response = new Response(body, { status: 400 });
+      expect(await classifyProviderAccountRefusalResponse(response)).toBe("credits_exhausted");
+      // The caller still reads the untouched provider body.
+      expect(await response.text()).toBe(body);
+      expect(classifyProviderAccountRefusal({ status: null, texts: [`400 ${message}`] })).toBe(
+        "credits_exhausted",
+      );
+      // 402 and 429 are already the customer's by status; 401, 404 and 5xx are not this.
+      for (const status of [401, 402, 404, 429, 500]) {
+        expect(classifyProviderAccountRefusal({ status, texts: [message] })).toBeNull();
+      }
+    }
+    // Ordinary malformed requests stay our own request faults.
+    for (const message of [
+      "messages.1.content.0.tool_use.id: String should match pattern",
+      "prompt is too long: 210000 tokens > 200000 maximum",
+      "Invalid 'input[3].name': string too long.",
+      "Your organization has insufficient credits for this feature tier.",
+    ]) {
+      expect(
+        await classifyProviderAccountRefusalResponse(
+          new Response(JSON.stringify({ error: { type: "invalid_request_error", message } }), {
+            status: 400,
+          }),
+        ),
+      ).toBeNull();
+    }
+  });
+
   test("a refused body that stalls is left unclassified after the read deadline", async () => {
     let cancelled = false;
     const stalled = new ReadableStream<Uint8Array>({

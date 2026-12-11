@@ -1,0 +1,126 @@
+import { describe, expect, test } from "bun:test";
+import {
+  createMeetingPhotoQueue,
+  meetingPhotoGivenUp,
+  type MeetingPhotoStorage,
+  type PendingMeetingPhoto,
+} from "../src/meetings/meeting-photo-queue";
+
+function photo(imageId: string, capturedAt: string): Omit<PendingMeetingPhoto, "uri"> {
+  return {
+    imageId,
+    workspaceId: "ws",
+    recordingId: "rec",
+    positionMilliseconds: 1_000,
+    capturedAt,
+    mimeType: "image/jpeg",
+    width: 4032,
+    height: 3024,
+  };
+}
+
+/** Storage in memory: what a phone keeps in its documents. */
+function memoryStorage(saved: PendingMeetingPhoto[] = []) {
+  const kept = new Map(saved.map((item) => [item.imageId, item]));
+  const unreadable = new Set<string>();
+  const storage: MeetingPhotoStorage = {
+    list: () => [...kept.values()],
+    save: async (item, from) => {
+      const stored = { ...item, uri: `kept/${item.imageId}?from=${from}` };
+      kept.set(item.imageId, stored);
+      return stored;
+    },
+    read: async (item) => {
+      if (unreadable.has(item.imageId)) throw new Error("gone");
+      return new Uint8Array([1]);
+    },
+    remove: (item) => void kept.delete(item.imageId),
+  };
+  return { storage, kept, unreadable };
+}
+
+function failure(status: number): Error & { status: number } {
+  return Object.assign(new Error(`HTTP ${status}`), { status });
+}
+
+describe("meeting photo queue", () => {
+  test("photos saved before a restart are waiting, oldest first, and leave once sent", async () => {
+    const { storage, kept } = memoryStorage([
+      { ...photo("b", "2026-12-08T09:02:00Z"), uri: "kept/b" },
+      { ...photo("a", "2026-12-08T09:01:00Z"), uri: "kept/a" },
+    ]);
+    const queue = createMeetingPhotoQueue(storage);
+    expect(queue.photos().map((item) => item.imageId)).toEqual(["a", "b"]);
+    const sent: string[] = [];
+    let changes = 0;
+    queue.subscribe(() => void (changes += 1));
+    expect(await queue.send(async (item) => void sent.push(item.imageId))).toBe(true);
+    expect(sent).toEqual(["a", "b"]);
+    expect(queue.photos()).toEqual([]);
+    expect(kept.size).toBe(0);
+    expect(changes).toBe(2);
+  });
+
+  test("a failure that may pass keeps the photo for a retry, which sends it with the same id", async () => {
+    const { storage, kept } = memoryStorage();
+    const queue = createMeetingPhotoQueue(storage);
+    await queue.add(photo("a", "2026-12-08T09:01:00Z"), "camera/a.jpg");
+    await queue.add(photo("b", "2026-12-08T09:02:00Z"), "camera/b.jpg");
+    const tries: string[] = [];
+    expect(
+      await queue.send(async (item) => {
+        tries.push(item.imageId);
+        throw failure(503);
+      }),
+    ).toBe(false);
+    expect(tries).toEqual(["a"]);
+    expect(kept.size).toBe(2);
+    expect(await queue.send(async (item) => void tries.push(item.imageId))).toBe(true);
+    expect(tries).toEqual(["a", "a", "b"]);
+    expect(queue.photos()).toEqual([]);
+  });
+
+  test("a meeting that is gone or refuses lets the photo go, and an unreadable picture is dropped", async () => {
+    const { storage, kept, unreadable } = memoryStorage();
+    const queue = createMeetingPhotoQueue(storage);
+    await queue.add(photo("gone", "2026-12-08T09:01:00Z"), "camera/1.jpg");
+    await queue.add(photo("lost", "2026-12-08T09:02:00Z"), "camera/2.jpg");
+    unreadable.add("lost");
+    const sent: string[] = [];
+    expect(
+      await queue.send(async (item) => {
+        sent.push(item.imageId);
+        throw failure(404);
+      }),
+    ).toBe(true);
+    expect(sent).toEqual(["gone"]);
+    expect(kept.size).toBe(0);
+    expect([400, 403, 404, 410, 422].every((status) => meetingPhotoGivenUp(failure(status)))).toBe(
+      true,
+    );
+    expect(meetingPhotoGivenUp(failure(500))).toBe(false);
+    expect(meetingPhotoGivenUp(new TypeError("Network request failed"))).toBe(false);
+  });
+
+  test("a photo taken while sending goes in the same pass, and a second send joins the first", async () => {
+    const { storage } = memoryStorage();
+    const queue = createMeetingPhotoQueue(storage);
+    await queue.add(photo("a", "2026-12-08T09:01:00Z"), "camera/a.jpg");
+    const sent: string[] = [];
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    const first = queue.send(async (item) => {
+      if (item.imageId === "a") await gate;
+      sent.push(item.imageId);
+    });
+    const joined = queue.send(async () => {
+      throw new Error("a second pass must not run");
+    });
+    expect(joined).toBe(first);
+    await queue.add(photo("b", "2026-12-08T09:02:00Z"), "camera/b.jpg");
+    expect(queue.photos().map((item) => item.imageId)).toEqual(["a", "b"]);
+    release();
+    expect(await first).toBe(true);
+    expect(sent).toEqual(["a", "b"]);
+  });
+});

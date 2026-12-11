@@ -1003,6 +1003,7 @@ export async function fetchAuthSession(): Promise<AuthSession | null> {
 
 export async function signUpEmail(input: {
   signupChallengeToken?: string;
+  setupCode?: string;
   name: string;
   email: string;
   password: string;

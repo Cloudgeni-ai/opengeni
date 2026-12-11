@@ -17,6 +17,7 @@ import {
   failOverCoreSubscriptionTurn,
   SUBSCRIPTION_CORE_TURN_REFUSAL_LIMIT,
   type CoreFailoverBinding,
+  type CoreSourceLifecycleRefusal,
 } from "./subscription-core-failover";
 import type { CodexSubscriptionCoreTurn } from "./turn-context";
 
@@ -52,20 +53,20 @@ const CODEX_CORE_FAILOVER: CoreFailoverBinding = {
 };
 
 /**
- * Re-place the same turn after graceful source disappearance, without a
- * refusal/quarantine budget, or settle a recorded refusal within its bound.
+ * Re-place the same turn after graceful source disappearance or a health
+ * quarantine met before dispatch, without a refusal/quarantine budget, or settle a recorded refusal within its bound.
  * A usage-verification refusal (`origin`) does not count toward the bound.
  * Returns null when automatic replay is unsafe.
  */
 export async function failOverCoreCodexTurn(
   deps: TurnFailureDeps,
   core: CodexSubscriptionCoreTurn,
-  refusal: CodexCredentialFailure | "source_disconnected",
+  refusal: CodexCredentialFailure | CoreSourceLifecycleRefusal,
 ): Promise<RunAgentTurnResult | null> {
   return await failOverCoreSubscriptionTurn(
     deps,
     core,
-    refusal === "source_disconnected"
+    typeof refusal === "string"
       ? refusal
       : { kind: refusal.kind, unbounded: refusal.origin !== undefined },
     CODEX_CORE_FAILOVER,

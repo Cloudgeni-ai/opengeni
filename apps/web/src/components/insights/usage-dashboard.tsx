@@ -1474,7 +1474,7 @@ function canDrillHint(groupBy: UsageGroupBy, allowed: boolean): string {
   return `Select ${/^[aeiou]/u.test(noun) ? "an" : "a"} ${noun} to filter everything to it.`;
 }
 
-function ShareCell(props: { share: number | null }) {
+export function ShareCell(props: { share: number | null }) {
   if (props.share === null) return <span className="text-fg-subtle">—</span>;
   return (
     <span className="inline-flex w-full items-center justify-end gap-2">

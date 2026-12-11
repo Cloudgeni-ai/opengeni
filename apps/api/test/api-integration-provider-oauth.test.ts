@@ -889,9 +889,19 @@ describe("API Integration provider OAuth", () => {
     expect(credential?.credential).toMatchObject({
       refresh_token: "microsoft-refresh-token",
       client_id: MICROSOFT_CLIENT_ID,
-      client_secret: MICROSOFT_CLIENT_SECRET,
       token_endpoint: MICROSOFT_ONEDRIVE_INTEGRATION_DEFINITION.authentication.tokenUrl,
     });
+    // The connection names the configured client, so refresh uses its current
+    // secret from settings; the stored copy only serves earlier releases.
+    expect(credential?.credential).toMatchObject({ client_secret: MICROSOFT_CLIENT_SECRET });
+    expect(credential?.oauthClient).toMatchObject({
+      source: "operator",
+      clientId: MICROSOFT_CLIENT_ID,
+      tokenEndpoint: MICROSOFT_ONEDRIVE_INTEGRATION_DEFINITION.authentication.tokenUrl,
+    });
+    expect(credential?.oauthClient?.source === "operator" && credential.oauthClient.key).toMatch(
+      /^integrations:/,
+    );
     expect(fixture.tokenRequests[0]?.body.get("client_secret")).toBe(MICROSOFT_CLIENT_SECRET);
 
     const genericPatch = await testApp(fixture).request(

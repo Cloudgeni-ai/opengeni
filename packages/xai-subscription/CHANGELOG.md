@@ -1,5 +1,58 @@
 # @opengeni/xai-subscription
 
+## 6.52.0
+
+### Patch Changes
+
+- @opengeni/network@6.52.0
+
+## 6.51.1
+
+### Patch Changes
+
+- @opengeni/network@6.51.1
+
+## 6.51.0
+
+### Patch Changes
+
+- @opengeni/network@6.51.0
+
+## 6.50.0
+
+### Patch Changes
+
+- @opengeni/network@6.50.0
+
+## 6.49.0
+
+### Patch Changes
+
+- Updated dependencies [af6bda6]
+- Updated dependencies [566b2c2]
+- Updated dependencies [30c013a]
+  - @opengeni/network@6.49.0
+
+## 6.48.0
+
+### Patch Changes
+
+- Updated dependencies [01ca9c3]
+- Updated dependencies [062843d]
+  - @opengeni/network@6.48.0
+
+## 6.47.0
+
+### Patch Changes
+
+- @opengeni/network@6.47.0
+
+## 6.46.1
+
+### Patch Changes
+
+- @opengeni/network@6.46.1
+
 ## 6.46.0
 
 ### Patch Changes

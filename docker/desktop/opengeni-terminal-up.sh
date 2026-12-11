@@ -39,6 +39,8 @@ if [[ -r /etc/profile.d/00-opengeni-terminal-ready.sh ]] &&
 fi
 
 # Launch ttyd DETACHED so it outlives the exec stream that spawned it.
+# IPv4 only, on purpose: docker/opengeni-docker fences this port from
+# containers with iptables, and compute has no IPv6 firewall to do the same.
 setsid env HOME=/workspace ttyd --writable --port "${PORT}" --interface 0.0.0.0 \
   --cwd /workspace --max-clients 8 "${READY_ARGS[@]}" -- "${SHELL_ARGS[@]}" \
   >"$RUN/ttyd.log" 2>&1 </dev/null &

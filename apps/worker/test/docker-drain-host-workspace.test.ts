@@ -35,6 +35,16 @@ import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/te
 import { testSettings } from "@opengeni/testing/settings";
 import { createSandboxLeaseActivities } from "../src/activities/sandbox-lease";
 import type { ActivityServices } from "../src/activities/types";
+import { admitSandboxCreate } from "@opengeni/config";
+
+const TEST_SANDBOX_CREATE_ADMISSION = {
+  accountId: "test-account",
+  workspaceId: "test-workspace",
+  sandboxGroupId: "test-group",
+  leaseId: "test-lease",
+  leaseEpoch: 1,
+  bounded: false,
+};
 
 const execFileAsync = promisify(execFile);
 const enabled = process.env.OPENGENI_DOCKER_LIFECYCLE_LIVE === "1";
@@ -102,6 +112,7 @@ describe("Docker drain host workspace (live daemon)", () => {
       const created = await establishSandboxSessionFromEnvelope(settings, null, {
         sessionId: "docker-drain-host-workspace",
         recovery: "create-or-restore",
+        admission: admitSandboxCreate(TEST_SANDBOX_CREATE_ADMISSION),
         backendOverride: "docker",
         environment: {},
       });
@@ -196,6 +207,7 @@ describe("Docker drain host workspace (live daemon)", () => {
       const created = await establishSandboxSessionFromEnvelope(settings, null, {
         sessionId: "docker-drain-orphan",
         recovery: "create-or-restore",
+        admission: admitSandboxCreate(TEST_SANDBOX_CREATE_ADMISSION),
         backendOverride: "docker",
         environment: {},
       });
@@ -323,6 +335,7 @@ describe("Docker drain host workspace (live daemon)", () => {
       const created = await establishSandboxSessionFromEnvelope(settings, null, {
         sessionId: "docker-drain-missing",
         recovery: "create-or-restore",
+        admission: admitSandboxCreate(TEST_SANDBOX_CREATE_ADMISSION),
         backendOverride: "docker",
         environment: {},
       });
@@ -389,6 +402,7 @@ describe("Docker drain host workspace (live daemon)", () => {
         {
           sessionId: "docker-drain-missing",
           recovery: "create-or-restore",
+          admission: admitSandboxCreate(TEST_SANDBOX_CREATE_ADMISSION),
           backendOverride: "docker",
           environment: {},
         },

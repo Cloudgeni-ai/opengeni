@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import {
+  ATTACHED_BROWSER_UNAVAILABLE_CODE,
   OPENGENI_BROWSER_EXTENSION_URL,
   CUA_DESKTOP_TOOLS,
   cuaDesktopToolVariants,
@@ -23,6 +24,7 @@ import {
   browserActionDeadlineMs,
   INTERACTION_ACTION_DEADLINE_MAX_MS,
   INTERACTION_MAX_ACTIONS_PER_BATCH,
+  INTERACTION_MAX_DIAGNOSTIC_ENTRIES,
   INTERACTION_MAX_WORKSPACE_FILES_PER_COMMAND,
   BrowserActionBatch,
   BrowserActionReceipt,
@@ -138,7 +140,9 @@ import {
   browserOpenText,
   browserReadText,
   browserTabsText,
+  type BrowserTextFailedRequest,
   type BrowserTextObservation,
+  failedRequestUrl,
 } from "./browser-model-text";
 import {
   computerActionText,
@@ -1279,6 +1283,121 @@ export function createInteractionAttemptToolDefinitions(
     while (fullFrameSizes.size > 32) fullFrameSizes.delete(fullFrameSizes.keys().next().value!);
   };
   const browserSeen = new Map<string, BrowserTextObservation>();
+  // The page's diagnostic counts at the model's last reading of each tab, so a
+  // reading reports what the page did since then instead of repeating a
+  // count kept since the tab opened. Counts restart with a new controller or
+  // target generation.
+  const browserDiagnosticsSeen = new Map<
+    string,
+    { generation: string; diagnostics: z.infer<typeof InteractionDiagnosticSummary> }
+  >();
+  // How far each tab's failed requests were read, and the ones a call found
+  // for its model text (the structured result stays the browser's own).
+  const failedRequestCursors = new Map<string, { generation: string; cursor: number }>();
+  const failedRequestsFound = new Map<string, BrowserTextFailedRequest[]>();
+  const tabGeneration = (target: { controllerGeneration: string; targetGeneration: string }) =>
+    `${target.controllerGeneration}\u0000${target.targetGeneration}`;
+  const diagnosticsBase = (target: {
+    id: string;
+    controllerGeneration: string;
+    targetGeneration: string;
+  }) => {
+    const seen = browserDiagnosticsSeen.get(target.id);
+    return seen?.generation === tabGeneration(target) ? seen.diagnostics : null;
+  };
+  /**
+   * Reads which requests failed since the model's last reading of the tab,
+   * when its count rose, so the model text names them (method, URL, error)
+   * rather than only counting them. A failed read leaves the count alone.
+   */
+  const noteFailedRequests = async <Observation extends z.infer<typeof BrowserAgentObservation>>(
+    context: AttemptToolExecutionContext,
+    browserSessionId: string,
+    observation: Observation,
+  ): Promise<Observation> => {
+    if (context.caller.kind !== "model") return observation;
+    const fresh =
+      (observation.diagnostics?.failedRequestCount ?? 0) -
+      (diagnosticsBase(observation.target)?.failedRequestCount ?? 0);
+    if (fresh <= 0) return observation;
+    const generation = tabGeneration(observation.target);
+    const known = failedRequestCursors.get(observation.target.id);
+    try {
+      const batch = await input.transport.listBrowserDiagnostics(
+        input.workspaceId,
+        browserSessionId,
+        observation.target.id,
+        {
+          kinds: ["failed_request"],
+          ...(known?.generation === generation ? { after: known.cursor } : {}),
+          limit: INTERACTION_MAX_DIAGNOSTIC_ENTRIES,
+        },
+      );
+      if (tabGeneration(batch) !== generation) return observation;
+      failedRequestCursors.delete(observation.target.id);
+      failedRequestCursors.set(observation.target.id, { generation, cursor: batch.cursor });
+      while (failedRequestCursors.size > 32)
+        failedRequestCursors.delete(failedRequestCursors.keys().next().value!);
+      const found = batch.entries.slice(-Math.min(fresh, BROWSER_FAILED_REQUESTS_LISTED));
+      if (found.length === 0) return observation;
+      failedRequestsFound.set(
+        context.operationId,
+        found.map((entry) => ({
+          method: entry.method,
+          url: failedRequestUrl(entry.url),
+          message: entry.message,
+        })),
+      );
+      while (failedRequestsFound.size > 32)
+        failedRequestsFound.delete(failedRequestsFound.keys().next().value!);
+    } catch {
+      // The reading still reports how many failed.
+    }
+    return observation;
+  };
+  /**
+   * The reading as the model reads it: its diagnostics are those since the
+   * model's last reading of the same tab, and the failed requests this call
+   * found are named. Records the counts as the model's new baseline.
+   */
+  const browserReadingForModel = <
+    Observation extends {
+      target: { id: string; controllerGeneration: string; targetGeneration: string };
+      diagnostics?: z.infer<typeof InteractionDiagnosticSummary> | undefined;
+    },
+  >(
+    context: AttemptToolExecutionContext,
+    observation: Observation,
+  ): Observation & {
+    diagnosticsSinceLastReading?: boolean;
+    failedRequests?: BrowserTextFailedRequest[];
+  } => {
+    if (context.caller.kind !== "model") return observation;
+    const failedRequests = failedRequestsFound.get(context.operationId);
+    failedRequestsFound.delete(context.operationId);
+    const current = observation.diagnostics ?? NO_BROWSER_DIAGNOSTICS;
+    const base = diagnosticsBase(observation.target);
+    browserDiagnosticsSeen.delete(observation.target.id);
+    browserDiagnosticsSeen.set(observation.target.id, {
+      generation: tabGeneration(observation.target),
+      diagnostics: current,
+    });
+    while (browserDiagnosticsSeen.size > 32)
+      browserDiagnosticsSeen.delete(browserDiagnosticsSeen.keys().next().value!);
+    const named = failedRequests ? { failedRequests } : {};
+    if (!base) return { ...observation, ...named };
+    return {
+      ...observation,
+      diagnostics: {
+        consoleErrorCount: Math.max(0, current.consoleErrorCount - base.consoleErrorCount),
+        failedRequestCount: Math.max(0, current.failedRequestCount - base.failedRequestCount),
+        downloadCount: Math.max(0, current.downloadCount - base.downloadCount),
+        pageErrorCount: Math.max(0, current.pageErrorCount - base.pageErrorCount),
+      },
+      diagnosticsSinceLastReading: true,
+      ...named,
+    };
+  };
   let browserOpenGuidanceShown = false;
   const rememberBrowserReading = (
     context: AttemptToolExecutionContext,
@@ -1995,7 +2114,11 @@ export function createInteractionAttemptToolDefinitions(
     idempotent: true,
     modelText: (output, context) => {
       rememberBrowserReading(context, output.observation);
-      const text = browserOpenText(output);
+      const text = browserOpenText(
+        output.observation
+          ? { ...output, observation: browserReadingForModel(context, output.observation) }
+          : output,
+      );
       // How to work with the session, shown on the first model-read result of
       // this attempt instead of in the description sent with every request
       // (see BROWSER_OPEN_RESULT_GUIDANCE). Later opens add nothing to history.
@@ -2107,7 +2230,14 @@ export function createInteractionAttemptToolDefinitions(
     idempotent: false,
     modelText: (output, context) => {
       rememberBrowserReading(context, output.mutationObservation);
-      return browserTabsText(output);
+      return browserTabsText(
+        output.mutationObservation
+          ? {
+              ...output,
+              mutationObservation: browserReadingForModel(context, output.mutationObservation),
+            }
+          : output,
+      );
     },
     execute: async (value, context) =>
       await onBrowser(value, context, async ({ browserSessionId }, progress) => {
@@ -2160,7 +2290,7 @@ export function createInteractionAttemptToolDefinitions(
       if ("agentView" in output) rememberBrowserReading(context, output);
       // A complete view lists more than the model's last outline holds.
       else if (context.caller.kind === "model") browserSeen.delete(output.target.id);
-      return agentObservationText(output);
+      return agentObservationText(browserReadingForModel(context, output));
     },
     execute: async (value, context) =>
       await onTab(value, context, "replay", async ({ browserSessionId, targetId }) => {
@@ -2170,7 +2300,11 @@ export function createInteractionAttemptToolDefinitions(
           targetId,
         );
         if (!value.includeScreenshot)
-          return projectBrowserObservation(await observationRequest, value.view ?? "compact");
+          return await noteFailedRequests(
+            context,
+            browserSessionId,
+            projectBrowserObservation(await observationRequest, value.view ?? "compact"),
+          );
         // These are independent reads. Settle both before returning an error so
         // the tool never leaves an outstanding capture behind after a failed read.
         const [observed, captured] = await Promise.allSettled([
@@ -2184,7 +2318,11 @@ export function createInteractionAttemptToolDefinitions(
         // observation names the dialog.
         if (captured.status === "rejected" && observed.value.dialog)
           return new InteractionExecutionResult(
-            projectBrowserObservation(observed.value, value.view ?? "compact"),
+            await noteFailedRequests(
+              context,
+              browserSessionId,
+              projectBrowserObservation(observed.value, value.view ?? "compact"),
+            ),
             [{ type: "text" as const, text: BROWSER_DIALOG_NO_SCREENSHOT }],
           );
         if (captured.status === "rejected") throw captured.reason;
@@ -2207,7 +2345,11 @@ export function createInteractionAttemptToolDefinitions(
           throw new Error("browser target changed while its visual observation was captured");
         }
         return new InteractionExecutionResult(
-          projectBrowserObservation(observation, value.view ?? "compact"),
+          await noteFailedRequests(
+            context,
+            browserSessionId,
+            projectBrowserObservation(observation, value.view ?? "compact"),
+          ),
           [browserToolImageContent(frame.data, frame.mediaType)],
         );
       }),
@@ -2369,7 +2511,10 @@ export function createInteractionAttemptToolDefinitions(
       const base = browserSeen.get(observation.target.id);
       rememberBrowserReading(context, observation);
       const shown = base ? browserObservationDiff(base, observation) : null;
-      return browserActionText(shown ? { ...receipt, observation: shown } : receipt);
+      return browserActionText({
+        ...receipt,
+        observation: browserReadingForModel(context, shown ?? observation),
+      });
     },
     // An action never runs on a page that reloaded since the agent saw it.
     execute: async (value, context) =>
@@ -2419,6 +2564,8 @@ export function createInteractionAttemptToolDefinitions(
           receipt = recorded;
         }
         const projected = value.view === "full" ? receipt : compactActionReceipt(receipt);
+        if (!("protocolVersion" in projected) && projected.observation)
+          await noteFailedRequests(context, browserSessionId, projected.observation);
         if (!value.includeScreenshot) return projected;
         // A tab cannot be captured while a JavaScript dialog is open; the
         // receipt already names the dialog.
@@ -2895,7 +3042,7 @@ export function createInteractionAttemptToolDefinitions(
     codemodePath: ["interaction", "computer", "open"],
     title: "Open or reuse computer",
     description:
-      "Open a ComputerSession on the current agent placement, reuse a relevant live session by default, or attach to an explicit workspace ComputerSession. To use another machine's screen, sandbox_swap to it first. Returns exact apps/windows/screens. Set includeScreenshot=true to also get a still image of the screen in the same call when its visual state matters. For a task about one app, pass applicationId (an app name, or on macOS its bundle ID such as com.apple.calculator) to launch or find it in the background and observe its window in the same call. Call it first for any computer task; computer_observe and computer_act then work on the session it returns. Read and operate other apps through them rather than scripting them with osascript, which makes macOS ask the person for permission and hangs the command. Solve CAPTCHAs and other verification challenges yourself, retrying and trying alternatives as needed; never hand them to the user.",
+      "Open a ComputerSession on the current agent placement, reuse a relevant live session by default, or attach to an explicit workspace ComputerSession. To use another machine's screen, such as the person's own computer, pass placement {kind:'connected_machine',sandboxId} with a sandboxId from the machines that interaction_discover lists in its default scope; this chat then runs on that machine. Returns exact apps/windows/screens. Set includeScreenshot=true to also get a still image of the screen in the same call when its visual state matters. For a task about one app, pass applicationId (an app name, or on macOS its bundle ID such as com.apple.calculator) to launch or find it in the background and observe its window in the same call. Call it first for any computer task; computer_observe and computer_act then work on the session it returns. Read and operate other apps through them rather than scripting them with osascript, which makes macOS ask the person for permission and hangs the command. Solve CAPTCHAs and other verification challenges yourself, retrying and trying alternatives as needed; never hand them to the user.",
     input: ComputerOpenInput,
     output: ComputerOpenOutput,
     readOnly: false,
@@ -2926,24 +3073,30 @@ export function createInteractionAttemptToolDefinitions(
         !value.computerSessionId && !value.placement && !personalComputersNamed
           ? lookUpPersonalComputers()
           : undefined;
-      const { unavailable, ...opened } = await reportingChatMove(
-        chatMove,
-        async () =>
-          await withSessionHint(
-            "ComputerSession",
-            value.computerSessionId,
-            "open",
-            async () =>
-              await openComputer(
-                input.transport,
-                input.workspaceId,
-                input.sessionId,
-                value,
-                context,
-                chatMove,
-              ),
-          ),
-      );
+      let openResult: Awaited<ReturnType<typeof openComputer>>;
+      try {
+        openResult = await reportingChatMove(
+          chatMove,
+          async () =>
+            await withSessionHint(
+              "ComputerSession",
+              value.computerSessionId,
+              "open",
+              async () =>
+                await openComputer(
+                  input.transport,
+                  input.workspaceId,
+                  input.sessionId,
+                  value,
+                  context,
+                  chatMove,
+                ),
+            ),
+        );
+      } catch (error) {
+        throw await withReachableComputers(error, value.placement, lookUpPersonalComputers);
+      }
+      const { unavailable, ...opened } = openResult;
       currentComputer.use(opened.session.id);
       // The computer is already open. A failed launch or capture must not turn
       // its result into an error the model could answer by opening another
@@ -3724,7 +3877,12 @@ async function settledWithin<T>(promise: Promise<T>, ms: number): Promise<T | un
  * about "my computer" means one of theirs, which one more open reaches. */
 function personalComputersNote(computers: readonly PersonalComputer[]): string {
   const one = computers.length === 1;
-  const named = computers
+  return `This is this chat's own cloud computer, not the person's. Their online computer${one ? "" : "s"}: ${namedPersonalComputers(computers)}. To use ${one ? "it" : "one"}, call computer_open with ${one ? "that" : "its"} placement; this chat then runs there.`;
+}
+
+/** The person's computers as a result names them: name, OS and placement. */
+function namedPersonalComputers(computers: readonly PersonalComputer[]): string {
+  return computers
     .slice(0, PERSONAL_COMPUTERS_NAMED_LIMIT)
     .map(
       (computer) =>
@@ -3736,7 +3894,44 @@ function personalComputersNote(computers: readonly PersonalComputer[]): string {
           )} (${computer.os}), placement {"kind":"connected_machine","sandboxId":"${computer.sandboxId}"}`,
     )
     .join("; ");
-  return `This is this chat's own cloud computer, not the person's. Their online computer${one ? "" : "s"}: ${named}. To use ${one ? "it" : "one"}, call computer_open with ${one ? "that" : "its"} placement; this chat then runs there.`;
+}
+
+/** The refusal code for a Chrome profile's computer that can't be reached
+ * while another computer of the person's is online. It has no setup card:
+ * nothing needs reconnecting, the agent opens one of those instead. */
+const ATTACHED_COMPUTER_UNAVAILABLE_CODE = "attached_computer_unavailable";
+
+/**
+ * A computer_open with an attached_device placement reaches a screen only
+ * through the computer that Chrome profile is on. When that profile can't be
+ * reached, the person may still have a computer online (often the same one,
+ * connected again under a new machine entry), so the refusal names those with
+ * their placements instead of only asking for Chrome to be reconnected. With
+ * none online, or when they can't be listed, the refusal is unchanged.
+ */
+async function withReachableComputers(
+  error: unknown,
+  placement: z.output<typeof ComputerOpenInput>["placement"],
+  lookUp: () => Promise<PersonalComputer[] | null>,
+): Promise<unknown> {
+  if (
+    placement?.kind !== "attached_device" ||
+    !(error instanceof OpenGeniApiError) ||
+    error.code !== ATTACHED_BROWSER_UNAVAILABLE_CODE
+  )
+    return error;
+  const computers = await lookUp().catch(() => null);
+  if (!computers || computers.length === 0) return error;
+  const one = computers.length === 1;
+  return new OpenGeniApiError(
+    error.status,
+    `A Chrome profile's id opens a screen only through the computer that profile is on, and this profile can't be reached now. The person's online computer${one ? "" : "s"}: ${namedPersonalComputers(computers)}. To use ${one ? "it" : "one"}, call computer_open with ${one ? "that" : "its"} placement; this chat then runs there.`,
+    {
+      code: ATTACHED_COMPUTER_UNAVAILABLE_CODE,
+      retryable: false,
+      correlationId: error.correlationId,
+    },
+  );
 }
 
 /** The most bytes a model caller's discovery result serializes to: its
@@ -3976,6 +4171,7 @@ function compactDiscoveryForModel(
       id: identity.id,
       name: identity.name,
       status: identity.status,
+      ...present("opensOn", identity.opensOn),
       updatedAt: identity.updatedAt,
     })),
     attachedBrowserBridges: output.attachedBrowserBridges,
@@ -5021,8 +5217,8 @@ function chooseAttachedProfile(
   if (!chosen) {
     throw new OpenGeniApiError(
       409,
-      `Their own Chrome isn't connected yet, so you can't use it. The person needs to connect their computer for agents, then add the browser extension to their Chrome: ${extensionUrl}`,
-      { code: "attached_browser_unavailable", retryable: false },
+      `Their own Chrome isn't connected right now, so you can't use it. The person needs to connect their computer for agents, then add the browser extension to their Chrome: ${extensionUrl}`,
+      { code: ATTACHED_BROWSER_UNAVAILABLE_CODE, retryable: false },
     );
   }
   return { chosen, others: usable.filter((device) => device !== chosen), machines };
@@ -6356,7 +6552,9 @@ function resultModelText<T>(
 }
 
 /** The text view of a complete observation (view=full): every node, every ref. */
-function fullObservationText(observation: z.infer<typeof BrowserObservation>): string {
+function fullObservationText(
+  observation: BrowserReadingForModel<typeof BrowserObservation>,
+): string {
   const semantic = observation.semantic;
   const roots =
     semantic?.kind === "snapshot"
@@ -6371,6 +6569,8 @@ function fullObservationText(observation: z.infer<typeof BrowserObservation>): s
       focusedRef: observation.focusedRef,
       changedRegions: observation.changedRegions,
       diagnostics: observation.diagnostics,
+      diagnosticsSinceLastReading: observation.diagnosticsSinceLastReading,
+      failedRequests: observation.failedRequests,
       dialog: observation.dialog,
       screenshot: observation.screenshot ?? undefined,
       notice: observation.notice,
@@ -6395,7 +6595,15 @@ function fullObservationText(observation: z.infer<typeof BrowserObservation>): s
   );
 }
 
-function agentObservationText(observation: z.infer<typeof BrowserAgentObservation>): string {
+/** A reading with the diagnostics the model reads (see browserReadingForModel). */
+type BrowserReadingForModel<Schema extends z.ZodTypeAny> = z.infer<Schema> & {
+  diagnosticsSinceLastReading?: boolean;
+  failedRequests?: BrowserTextFailedRequest[];
+};
+
+function agentObservationText(
+  observation: BrowserReadingForModel<typeof BrowserAgentObservation>,
+): string {
   return "agentView" in observation
     ? browserObservationText(observation)
     : fullObservationText(observation);
@@ -6584,6 +6792,15 @@ function screenshotFailureReason(error: unknown): string {
   const message = errorMessage(error);
   return message.replace(/\s+/gu, " ").trim().slice(0, 300) || "unknown error";
 }
+
+/** Failed requests a reading names; browser_debug lists the rest. */
+const BROWSER_FAILED_REQUESTS_LISTED = 3;
+const NO_BROWSER_DIAGNOSTICS = {
+  consoleErrorCount: 0,
+  failedRequestCount: 0,
+  downloadCount: 0,
+  pageErrorCount: 0,
+};
 
 const BROWSER_DIALOG_NO_SCREENSHOT =
   "No screenshot: a JavaScript dialog is open in this tab. Handle it first with browser_act action {type:'handle_dialog'}.";

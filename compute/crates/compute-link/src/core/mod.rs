@@ -66,7 +66,7 @@
 mod conns;
 mod frames;
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use bytes::Bytes;
 use compute_protocol::link::{
@@ -230,11 +230,11 @@ pub enum Effect {
 pub struct Core {
     settings: Settings,
     rng: u64,
-    sandboxes: HashMap<String, Sandbox>,
-    conns: HashMap<ConnId, Conn>,
-    links: HashMap<String, Link>,
+    sandboxes: BTreeMap<String, Sandbox>,
+    conns: BTreeMap<ConnId, Conn>,
+    links: BTreeMap<String, Link>,
     /// The gateway of each link that is up.
-    link_ids: HashMap<LinkId, String>,
+    link_ids: BTreeMap<LinkId, String>,
     effects: Vec<Effect>,
 }
 
@@ -266,7 +266,7 @@ struct Sandbox {
     /// The requests delivered to its agent that it owes an answer to, by
     /// reply subject, with when each arrived; those waiting for it are
     /// owed as long as they wait.
-    unanswered: HashMap<String, u64>,
+    unanswered: BTreeMap<String, u64>,
     /// When the latest request delivered to its agent arrived that
     /// [`Sandbox::unanswered`] had no room for: until it is
     /// [`Settings::hold_ms`] old, the agent owes an answer as if it never
@@ -275,7 +275,7 @@ struct Sandbox {
     /// The no-wake requests delivered to its agent that it has not
     /// answered, by reply subject, with when each arrived. It is never
     /// woken for them: the host answers them itself when it sleeps.
-    quiet: HashMap<String, u64>,
+    quiet: BTreeMap<String, u64>,
     /// Whether it runs, as the host last said; every session that opens is
     /// told.
     running: Option<Running>,
@@ -451,7 +451,7 @@ impl Waiting {
         if self.messages.is_empty() {
             return Vec::new();
         }
-        let mut kept_sids = HashSet::new();
+        let mut kept_sids = BTreeSet::new();
         let mut taken = Vec::new();
         let mut kept = VecDeque::new();
         for queued in std::mem::take(&mut self.messages) {
@@ -498,7 +498,7 @@ struct Conn {
     pending: Vec<ClientOp>,
     pending_bytes: usize,
     /// Its sids.
-    sids: HashMap<String, Target>,
+    sids: BTreeMap<String, Target>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -521,7 +521,7 @@ struct Link {
     max_payload: u32,
     next_s: u32,
     /// The sandbox of each session on the link that is up.
-    sessions: HashMap<u32, String>,
+    sessions: BTreeMap<u32, String>,
 }
 
 impl Core {
@@ -530,10 +530,10 @@ impl Core {
         Self {
             rng: settings.seed | 1,
             settings,
-            sandboxes: HashMap::new(),
-            conns: HashMap::new(),
-            links: HashMap::new(),
-            link_ids: HashMap::new(),
+            sandboxes: BTreeMap::new(),
+            conns: BTreeMap::new(),
+            links: BTreeMap::new(),
+            link_ids: BTreeMap::new(),
             effects: Vec::new(),
         }
     }
@@ -664,9 +664,9 @@ impl Core {
                 retry_delay: self.settings.retry_min_ms,
                 grace_until: None,
                 woke_at: None,
-                unanswered: HashMap::new(),
+                unanswered: BTreeMap::new(),
                 untracked: None,
-                quiet: HashMap::new(),
+                quiet: BTreeMap::new(),
                 running: None,
                 busy: None,
             },
@@ -735,7 +735,7 @@ impl Core {
                     id: None,
                     max_payload: 0,
                     next_s: 1,
-                    sessions: HashMap::new(),
+                    sessions: BTreeMap::new(),
                 },
             );
             self.effects.push(Effect::Dial {
@@ -1202,9 +1202,8 @@ impl Core {
         if sandbox.quiet.is_empty() {
             return;
         }
-        let mut replies: Vec<(u64, String)> = sandbox
-            .quiet
-            .drain()
+        let mut replies: Vec<(u64, String)> = std::mem::take(&mut sandbox.quiet)
+            .into_iter()
             .filter(|(_, at)| now < at.saturating_add(hold))
             .map(|(reply, at)| (at, reply))
             .collect();

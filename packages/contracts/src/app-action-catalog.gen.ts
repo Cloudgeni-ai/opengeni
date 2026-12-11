@@ -2237,11 +2237,27 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     "permission": "workspace:admin"
   },
   {
+    "id": "deleteWorkspaceAwsRole",
+    "method": "DELETE",
+    "path": "/v1/workspaces/:workspaceId/aws-role",
+    "request": [],
+    "response": []
+  },
+  {
     "id": "deleteWorkspaceClaudeCustomModel",
     "method": "DELETE",
     "path": "/v1/workspaces/:workspaceId/model-providers/:providerKind/custom-models/:customModelId",
     "request": [
       "DeleteWorkspaceGatewayCustomModelRequest"
+    ],
+    "response": []
+  },
+  {
+    "id": "deleteWorkspaceCloudIdentity",
+    "method": "DELETE",
+    "path": "/v1/workspaces/:workspaceId/cloud-identities/:cloud",
+    "request": [
+      "DeleteWorkspaceCloudIdentityRequest"
     ],
     "response": []
   },
@@ -2451,6 +2467,16 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     ],
     "response": [],
     "permission": "workspace:read"
+  },
+  {
+    "id": "dismissBillingCreditNotification",
+    "method": "POST",
+    "path": "/v1/billing/notifications/:notificationId/dismiss",
+    "request": [],
+    "query": [
+      "accountId"
+    ],
+    "response": []
   },
   {
     "id": "downloadEditableArtifactMaterialization",
@@ -3755,6 +3781,23 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     ]
   },
   {
+    "id": "getBillingCreditDailySpend",
+    "method": "GET",
+    "path": "/v1/billing/credit-spend",
+    "request": [
+      "BillingCreditDailySpendQuery"
+    ],
+    "query": [
+      "accountId",
+      "from",
+      "hourEndingAt",
+      "to"
+    ],
+    "response": [
+      "BillingCreditDailySpend"
+    ]
+  },
+  {
     "id": "getBillingEntitlements",
     "method": "GET",
     "path": "/v1/billing/entitlements",
@@ -4351,6 +4394,16 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     "permission": "workspace:read"
   },
   {
+    "id": "getOpenGeniSlackAppSetup",
+    "method": "GET",
+    "path": "/v1/workspaces/:workspaceId/connections/slack-bot/app-setup",
+    "request": [],
+    "response": [
+      "OpenGeniSlackAppSetup"
+    ],
+    "permission": "connections:read"
+  },
+  {
     "id": "getOpenGeniSlackBotOrganizationAccess",
     "method": "GET",
     "path": "/v1/workspaces/:workspaceId/connections/:connectionId/slack-bot/organization-access",
@@ -4765,6 +4818,16 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     ]
   },
   {
+    "id": "getSessionDetails",
+    "method": "GET",
+    "path": "/v1/workspaces/:workspaceId/sessions/:sessionId/details",
+    "request": [],
+    "response": [
+      "SessionDetailsResponse"
+    ],
+    "permission": "sessions:read"
+  },
+  {
     "id": "getSessionInboxMute",
     "method": "GET",
     "path": "/v1/workspaces/:workspaceId/sessions/:sessionId/inbox-mute",
@@ -5145,6 +5208,24 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     "permission": "artifacts:read"
   },
   {
+    "id": "getWorkspaceAttentionCounts",
+    "method": "GET",
+    "path": "/v1/workspaces/:workspaceId/attention-counts",
+    "request": [],
+    "response": [
+      "WorkspaceAttentionCounts"
+    ]
+  },
+  {
+    "id": "getWorkspaceAwsRole",
+    "method": "GET",
+    "path": "/v1/workspaces/:workspaceId/aws-role",
+    "request": [],
+    "response": [
+      "GetWorkspaceAwsRoleResponse"
+    ]
+  },
+  {
     "id": "getWorkspaceCapture",
     "method": "GET",
     "path": "/v1/workspaces/:workspaceId/sessions/:sessionId/workspace/capture",
@@ -5175,6 +5256,15 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     "request": [],
     "response": [
       "ClaudeSubscriptionUsage"
+    ]
+  },
+  {
+    "id": "getWorkspaceCloudIdentities",
+    "method": "GET",
+    "path": "/v1/workspaces/:workspaceId/cloud-identities",
+    "request": [],
+    "response": [
+      "GetWorkspaceCloudIdentitiesResponse"
     ]
   },
   {
@@ -7050,6 +7140,7 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     "request": [],
     "query": [
       "agentId",
+      "include",
       "limit",
       "offset",
       "sessionId"
@@ -7377,8 +7468,14 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     "method": "GET",
     "path": "/v1/workspaces",
     "request": [],
+    "query": [
+      "cursor",
+      "limit",
+      "view"
+    ],
     "response": [
-      "Workspace"
+      "Workspace",
+      "WorkspaceListPage"
     ]
   },
   {
@@ -8871,6 +8968,15 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     "permission": "sessions:control"
   },
   {
+    "id": "publishOrganizationIdentityIssuer",
+    "method": "POST",
+    "path": "/v1/organizations/:organizationId/identity/publish",
+    "request": [],
+    "response": [
+      "OrganizationIdentityIssuerKeys"
+    ]
+  },
+  {
     "id": "publishSandboxFileArtifact",
     "method": "POST",
     "path": "/v1/workspaces/:workspaceId/sessions/:sessionId/artifacts/publish",
@@ -9207,6 +9313,28 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     ],
     "response": [
       "OrganizationWorkspaceAccessMember"
+    ]
+  },
+  {
+    "id": "putWorkspaceAwsRole",
+    "method": "PUT",
+    "path": "/v1/workspaces/:workspaceId/aws-role",
+    "request": [
+      "PutWorkspaceAwsRoleRequest"
+    ],
+    "response": [
+      "PutWorkspaceAwsRoleResponse"
+    ]
+  },
+  {
+    "id": "putWorkspaceCloudIdentity",
+    "method": "PUT",
+    "path": "/v1/workspaces/:workspaceId/cloud-identities/:cloud",
+    "request": [
+      "PutWorkspaceCloudIdentityRequest"
+    ],
+    "response": [
+      "GetWorkspaceCloudIdentitiesResponse"
     ]
   },
   {
@@ -9957,6 +10085,15 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     ]
   },
   {
+    "id": "rotateOrganizationIdentityIssuer",
+    "method": "POST",
+    "path": "/v1/organizations/:organizationId/identity/rotate",
+    "request": [],
+    "response": [
+      "RotateOrganizationIdentityIssuerResponse"
+    ]
+  },
+  {
     "id": "rotateOrganizationWebhookSecret",
     "method": "POST",
     "path": "/v1/organizations/:organizationId/webhooks/:webhookId/rotate-secret",
@@ -10185,6 +10322,7 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
       "limit",
       "order",
       "query",
+      "recentSessions",
       "sessionId"
     ],
     "response": [
@@ -12080,6 +12218,15 @@ export const ACTION_CATALOG: readonly ActionCatalogEntry[] = [
     "request": [],
     "response": [
       "RigChange"
+    ]
+  },
+  {
+    "id": "verifyWorkspaceCloudIdentity",
+    "method": "POST",
+    "path": "/v1/workspaces/:workspaceId/cloud-identities/:cloud/verify",
+    "request": [],
+    "response": [
+      "VerifyWorkspaceCloudIdentityResponse"
     ]
   },
   {

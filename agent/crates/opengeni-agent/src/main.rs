@@ -45,6 +45,7 @@ mod cli;
 mod codemode;
 mod compute;
 mod config;
+mod control_signature;
 mod credential_renewal;
 mod dispatch;
 mod embedded_runtime;
@@ -61,6 +62,10 @@ mod log_file;
 mod metrics;
 mod ops;
 mod overrides;
+// Only a Windows agent can run inside an app package; the plan is plain Rust
+// and tested everywhere.
+#[cfg_attr(not(windows), allow(dead_code))]
+mod packaged_native_host;
 mod restart;
 mod rpc_replay;
 mod service;

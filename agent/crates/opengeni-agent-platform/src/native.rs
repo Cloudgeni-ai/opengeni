@@ -932,6 +932,7 @@ impl ExecProcessGroup {
             stdout_fd: stdout.map(release_fd),
             stderr_fd: stderr.map(release_fd),
             op_cgroup,
+            github_gateway_dir: None,
         }
     }
 
@@ -1212,6 +1213,10 @@ pub struct ContainedExec {
     /// The lifecycle handle (anchored process group on Unix / Job Object on Windows).
     /// Its `Drop` terminates the group.
     group: ExecProcessGroup,
+    /// The command's private GitHub gateway proxy, when it asked for one. Its
+    /// `Drop` (exit, kill, timeout, cancel or handover) stops the proxy and
+    /// removes its directory.
+    github_gateway: Option<crate::GitHubGatewayGuard>,
 }
 
 impl ContainedExec {
@@ -1287,11 +1292,20 @@ impl ContainedExec {
         match prepared {
             Err(error) => Err((self, error)),
             Ok((anchor, child, pipes)) => {
+                // The command outlives this process's gh proxy; its directory
+                // stays, so gh in it fails instead of using another login,
+                // and the successor removes it when the command ends.
+                let github_gateway_dir = self
+                    .github_gateway
+                    .take()
+                    .map(crate::github_gateway::GitHubGatewayGuard::stop_keeping_directory);
                 // The duplicates keep every pipe open; these registrations go.
                 self.stdin = None;
                 self.stdout = None;
                 self.stderr = None;
-                Ok(self.group.finish_handover(anchor, child, pipes))
+                let mut handover = self.group.finish_handover(anchor, child, pipes);
+                handover.github_gateway_dir = github_gateway_dir;
+                Ok(handover)
             }
         }
     }
@@ -1314,6 +1328,10 @@ impl ContainedExec {
             stdout,
             stderr,
             group,
+            github_gateway: handover
+                .github_gateway_dir
+                .as_deref()
+                .and_then(crate::github_gateway::GitHubGatewayGuard::adopt_kept_directory),
         })
     }
 }
@@ -1376,6 +1394,7 @@ fn spawn_contained_with_policy(
         stdout,
         stderr,
         group,
+        github_gateway: None,
     })
 }
 
@@ -1514,7 +1533,7 @@ impl Platform for NativePlatform {
             // Entered as the user by the credential hook, never here as root.
             cmd.envs(run_as.identity.login_env());
         } else {
-            cmd.current_dir(cwd);
+            cmd.current_dir(&cwd);
         }
         // Scripts that start `/bin/sh` by path (Opengeni's own command
         // wrappers among them) read the fallback from here while it is gone.
@@ -1525,14 +1544,8 @@ impl Platform for NativePlatform {
         for (k, v) in &req.env {
             cmd.env(k, v);
         }
-        if let Some(email) = crate::default_git_email(req.env.keys()) {
-            cmd.env("EMAIL", email);
-        }
-        // The agent's own shell tools go last, so the machine's copies win.
-        if let Some(path) = crate::shell_tools::path_with_shell_tools(&req.env) {
-            cmd.env("PATH", path);
-        }
-
+        // Refuse an unsupported policy before anything runs for this command
+        // (the gh version check below starts gh).
         let requested_policy = requested_policy(policy)?;
         if requested_policy.has_limits()
             && self
@@ -1545,6 +1558,31 @@ impl Platform for NativePlatform {
                     .to_string(),
             ));
         }
+        // gh acts as the person through Your GitHub, through a proxy private
+        // to this command (Capabilities.github_gateway_proxy).
+        let github_gateway = req.github_gateway.as_ref().map(|request| {
+            let gateway = crate::github_gateway::prepare(
+                request,
+                &req.env,
+                run_as.as_ref().map(|run_as| &run_as.identity),
+                &cwd,
+            );
+            for name in gateway.remove {
+                cmd.env_remove(name);
+            }
+            for (name, value) in gateway.set {
+                cmd.env(name, value);
+            }
+            gateway.guard
+        });
+        if let Some(email) = crate::default_git_email(req.env.keys()) {
+            cmd.env("EMAIL", email);
+        }
+        // The agent's own shell tools go last, so the machine's copies win.
+        if let Some(path) = crate::shell_tools::path_with_shell_tools(&req.env) {
+            cmd.env("PATH", path);
+        }
+
         // Name the program actually started (the shell in shell mode), never the
         // command text: a shell command can be a whole script.
         let program = describe_program(cmd.as_std().get_program());
@@ -1554,6 +1592,10 @@ impl Platform for NativePlatform {
             requested_policy,
             run_as.as_ref(),
         )
+        .map(|mut contained| {
+            contained.github_gateway = github_gateway.flatten();
+            contained
+        })
         .map_err(|e| {
             // Quoted, so the runtime can tell a program name (which may hold
             // spaces or backslashes) from an older agent's command text.

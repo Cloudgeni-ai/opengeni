@@ -33,9 +33,14 @@ export const MeetingPlayer = forwardRef<
     onTime?: ((milliseconds: number) => void) | undefined;
     /** A track's link expired or failed; the parent fetches fresh links. */
     onSourceError?: (() => void) | undefined;
+    /** Moments to mark on the bar, such as where the meeting's images were taken. */
+    markers?: readonly number[] | undefined;
     className?: string | undefined;
   }
->(function MeetingPlayer({ sources, durationMilliseconds, onTime, onSourceError, className }, ref) {
+>(function MeetingPlayer(
+  { sources, durationMilliseconds, onTime, onSourceError, markers, className },
+  ref,
+) {
   const msg = useOpenGeniText();
   const audioRefs = useRef<Map<number, HTMLAudioElement>>(new Map());
   const [playing, setPlaying] = useState(false);
@@ -206,6 +211,17 @@ export const MeetingPlayer = forwardRef<
         <span aria-hidden="true" className="h-1 w-full overflow-hidden rounded-full bg-surface-3">
           <span className="block h-full rounded-full bg-brand" style={{ width: `${progress}%` }} />
         </span>
+        {total > 0
+          ? [...new Set(markers ?? [])].map((milliseconds) => (
+              <span
+                key={milliseconds}
+                aria-hidden="true"
+                data-player-marker=""
+                className="pointer-events-none absolute top-1/2 h-2.5 w-[3px] -translate-x-1/2 -translate-y-1/2 rounded-full bg-fg-muted ring-2 ring-surface"
+                style={{ left: `${Math.min(100, (milliseconds / 1000 / total) * 100)}%` }}
+              />
+            ))
+          : null}
         <span
           aria-hidden="true"
           className="pointer-events-none absolute top-1/2 size-3 -translate-x-1/2 -translate-y-1/2 rounded-full bg-brand shadow-[0_1px_2px_rgb(0_0_0/0.2)] ring-2 ring-surface transition-transform duration-[120ms] peer-hover:scale-125 peer-focus-visible:ring-4 peer-focus-visible:ring-ring/50"

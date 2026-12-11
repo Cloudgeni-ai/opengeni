@@ -1,6 +1,6 @@
 {
   "name": "@opengeni/browserd",
-  "version": "0.4.70",
+  "version": "0.4.78",
   "private": true,
   "description": "Placement-resident browser controller for Opengeni: launches and drives managed Chrome over CDP.",
   "license": "Apache-2.0",
@@ -18,7 +18,7 @@
     "@opengeni/contracts": "workspace:*",
     "@opengeni/interaction": "workspace:*",
     "@trycua/cua-driver": "0.68.0",
-    "ws": "8.21.1",
+    "ws": "8.23.0",
     "zod": "4.6.7"
   },
   "devDependencies": {

@@ -356,7 +356,7 @@ test("an organization that doesn't exist warns and joins nobody", async () => {
   expect(logs.map((log) => [log.level, log.message, log.attributes])).toEqual([
     [
       "warn",
-      "OPENGENI_DEFAULT_ORGANIZATION_ID adds anyone who signs up with a verified email; set OPENGENI_DEFAULT_ORGANIZATION_EMAIL_DOMAINS or OPENGENI_ALLOWED_USER_EMAILS to limit it to your staff",
+      "OPENGENI_DEFAULT_ORGANIZATION_ID adds anyone who signs up with a verified email; set OPENGENI_DEFAULT_ORGANIZATION_EMAIL_DOMAINS, OPENGENI_ALLOWED_USER_EMAILS or OPENGENI_ALLOWED_USER_EMAIL_DOMAINS to limit it to your staff",
       {},
     ],
     [
@@ -386,6 +386,8 @@ test("the startup check warns only when nothing limits who joins", async () => {
   for (const limited of [
     { defaultOrganizationEmailDomains: [org.domain] },
     { allowedUserEmails: [`owner@${org.domain}`] },
+    // OPENGENI_ALLOWED_USER_EMAIL_DOMAINS alone sets an empty allowlist.
+    { allowedUserEmails: [] },
     { managedAuthNewSignupsEnabled: false },
   ]) {
     const { logs, observability } = recorder();
@@ -403,7 +405,7 @@ test("the startup check warns only when nothing limits who joins", async () => {
     observability,
   );
   expect(logs.map((log) => log.message)).toEqual([
-    "OPENGENI_DEFAULT_ORGANIZATION_ID adds anyone who signs up with a verified email; set OPENGENI_DEFAULT_ORGANIZATION_EMAIL_DOMAINS or OPENGENI_ALLOWED_USER_EMAILS to limit it to your staff",
+    "OPENGENI_DEFAULT_ORGANIZATION_ID adds anyone who signs up with a verified email; set OPENGENI_DEFAULT_ORGANIZATION_EMAIL_DOMAINS, OPENGENI_ALLOWED_USER_EMAILS or OPENGENI_ALLOWED_USER_EMAIL_DOMAINS to limit it to your staff",
   ]);
 });
 

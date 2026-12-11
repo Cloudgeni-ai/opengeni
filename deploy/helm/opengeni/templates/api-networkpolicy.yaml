@@ -43,6 +43,13 @@ spec:
               {{- include "opengeni.selectorLabels" . | nindent 14 }}
               app.kubernetes.io/component: otel-collector
         {{- end }}
+        {{- if .Values.smokeTest.enabled }}
+        # `helm test`: the smoke check calls the API Service directly.
+        - podSelector:
+            matchLabels:
+              {{- include "opengeni.selectorLabels" . | nindent 14 }}
+              app.kubernetes.io/component: smoke-test
+        {{- end }}
         - namespaceSelector:
             {{- toYaml .Values.networkPolicy.ingressController.namespaceSelector | nindent 12 }}
           podSelector:

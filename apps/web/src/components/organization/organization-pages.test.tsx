@@ -693,7 +693,7 @@ describe("People page", () => {
     expect(list.container.textContent).not.toContain("Maria Chen");
     await list.unmount();
 
-    // A person's own "← People" link returns to the same search.
+    // A person's own "← Members" link returns to the same search.
     const page = mount(null);
     await page.render(
       <Provider client={client}>
@@ -701,7 +701,7 @@ describe("People page", () => {
       </Provider>,
     );
     await flush();
-    await act(async () => button(page.container, "People").click());
+    await act(async () => button(page.container, "Members").click());
     await page.unmount();
     const back = mount(null);
     await back.render(
@@ -784,7 +784,7 @@ describe("People page", () => {
           await act(async () => resolveBilling({ balance: { plan } }));
           await flush();
         }
-        expect(view.container.textContent).toContain("5 / 5 seats used");
+        expect(view.container.textContent).toContain("5 of 5 seats used");
         expect(view.container.textContent).toContain("View upgrade options");
         expect(view.container.textContent).not.toContain("Couldn't send the invitation");
         expect(view.container.textContent).toContain("new@example.test");
@@ -851,7 +851,7 @@ describe("People page", () => {
   test("a full plan names the one plan that adds a seat before anyone is invited", async () => {
     const view = await invitePage(seatPlan("pro", 2), true);
     try {
-      expect(view.container.textContent).toContain("2 / 2 seats used");
+      expect(view.container.textContent).toContain("2 of 2 seats used");
       expect(view.container.textContent).toContain("Your plan's seat limit is reached");
       expect(view.container.textContent).not.toContain("View upgrade options");
       await act(async () => button(view.container, "Upgrade to Max").click());
@@ -904,7 +904,7 @@ describe("People page", () => {
     // The directory still believes there is room, as when someone else took the seat.
     const view = await invitePage(seatPlan("pro", 1), true, create);
     try {
-      expect(view.container.textContent).toContain("1 / 2 seats used");
+      expect(view.container.textContent).toContain("1 of 2 seats used");
       expect(view.container.textContent).not.toContain("seat limit is reached");
       const paste = new Event("paste", { bubbles: true, cancelable: true });
       Object.defineProperty(paste, "clipboardData", {
@@ -1033,19 +1033,19 @@ describe("People page", () => {
     );
     await flush();
     try {
-      expect(view.container.textContent).toContain("1 / 2 seats used");
+      expect(view.container.textContent).toContain("1 of 2 seats used");
       await submitEmails(view.container, "a@example.test, b@example.test,");
       expect(create).toHaveBeenCalledTimes(2);
       // The re-read is in flight: the previous plan keeps the one notice up.
       expect(release).not.toBeNull();
       // No local guess at the count: it only changes once the server answers.
-      expect(view.container.textContent).toContain("1 / 2 seats used");
+      expect(view.container.textContent).toContain("1 of 2 seats used");
       expect(view.container.textContent).toContain("Your plan's seat limit is reached");
       expect(view.container.textContent).not.toContain("Couldn't send the invitation");
       expect(button(view.container, "Upgrade to Max")).toBeDefined();
       await act(async () => release!());
       await flush();
-      expect(view.container.textContent).toContain("2 / 2 seats used");
+      expect(view.container.textContent).toContain("2 of 2 seats used");
       expect(view.container.textContent).toContain("Your plan's seat limit is reached");
     } finally {
       await view.unmount();
@@ -1370,7 +1370,11 @@ describe("Product users", () => {
     );
     await flush();
     const tabs = members.container.querySelector('[role="tablist"]');
-    expect(tabs?.textContent).toContain("Members");
+    // The page is Members; its tabs never repeat that name or call product
+    // users members.
+    expect(tabs?.getAttribute("aria-label")).toBe("Members");
+    expect(tabs?.textContent).toContain("Team");
+    expect(tabs?.textContent).not.toContain("Members");
     expect(tabs?.textContent).toContain("Product users2");
     // The tabs control real panels.
     const panel = members.container.querySelector('[role="tabpanel"]');

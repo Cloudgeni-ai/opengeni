@@ -3,6 +3,8 @@ import {
   ResourceRef,
   boundSessionRemovedRepositories,
   findSessionRemovedRepository,
+  findSessionRemovedRepositoryResource,
+  sessionRemovedRepositoryMatches,
   parseSessionRemovedRepositories,
   repositoryMembershipKey,
   resourcesIncludeRepository,
@@ -43,10 +45,14 @@ export function admitRequestedRepositories(input: {
   const reattached = new Set<SessionRemovedRepository>();
   for (const resource of input.requested) {
     if (resource.kind !== "repository") continue;
-    const entry = findSessionRemovedRepository(input.removedRepositories, resource.uri);
+    // By GitHub id when known: a rename must not bring back a removal.
+    const entry = findSessionRemovedRepositoryResource(input.removedRepositories, resource);
     if (!entry) continue;
     if (input.requester === "agent") throw new SessionRepositoryRemovedError(resource.uri);
-    reattached.add(entry);
+    // A person's re-attach clears every record of it, under any name.
+    for (const removed of input.removedRepositories) {
+      if (sessionRemovedRepositoryMatches(removed, resource)) reattached.add(removed);
+    }
   }
   return {
     removedRepositories: input.removedRepositories.filter((entry) => !reattached.has(entry)),

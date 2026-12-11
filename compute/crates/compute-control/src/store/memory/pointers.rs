@@ -4,9 +4,10 @@
 
 use std::collections::BTreeMap;
 
-use compute_fleet::{HostState, Stamp};
+use compute_fleet::{HostId, HostState, Stamp};
+use compute_protocol::host::Id;
 
-use super::Inner;
+use super::{Inner, MemoryStore};
 use crate::store::{Found, Import, Imported, PointerRow};
 
 /// The fleet's pointers, by name, and whether they were imported.
@@ -28,7 +29,43 @@ impl Pointers {
     }
 }
 
+impl MemoryStore {
+    /// Counts a read of pointer `name` ([`MemoryStore::pointer_reads`]).
+    pub(super) fn read_pointer(&self, name: &str) {
+        *self
+            .calls
+            .pointer_reads
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .entry(name.to_owned())
+            .or_default() += 1;
+    }
+}
+
 impl Inner {
+    /// Sandbox `id`'s owner and its pointer, under the one lock.
+    pub(super) fn sandbox_pointer(&self, id: Id) -> Option<(Option<HostId>, Option<PointerRow>)> {
+        let owner = self.sandboxes.get(&id)?.ownership.owner;
+        Some((owner, self.pointer(&id.to_string())))
+    }
+
+    /// As [`Inner::write_pointer`], only while sandbox `name` is `host`'s
+    /// under `owner`'s epoch.
+    pub(super) fn write_held_pointer(
+        &mut self,
+        name: &str,
+        host: HostId,
+        owner: Stamp,
+        pointer: &[u8],
+        on: Option<i64>,
+    ) -> Option<i64> {
+        let row = self.sandboxes.get(&name.parse::<Id>().ok()?)?;
+        if row.ownership.owner != Some(host) || row.ownership.epoch != owner.epoch {
+            return None;
+        }
+        self.write_pointer(name, owner, pointer, on)
+    }
+
     /// Whether a host that does or does not keep its pointers in the
     /// service (`in_service`) is outdated: one that does not, once the
     /// fleet's pointers are imported.

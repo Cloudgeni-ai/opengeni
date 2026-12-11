@@ -12,7 +12,7 @@ gateway. Off by default; hosted Opengeni runs the gateway on Cloudflare.
 {{- $runnerName := printf "%s-app-runtime-runner" $fullname }}
 {{- $serverCode := $rt.serverCode.enabled }}
 {{- $sitesDomain := required "appRuntime.sitesDomain is required (for example sites.example.com; the gateway serves og.<sitesDomain>)" $rt.sitesDomain }}
-{{- $publicBase := index .Values.config "OPENGENI_PUBLIC_BASE_URL" | default "" }}
+{{- $publicBase := index .Values.config "OPENGENI_PUBLIC_BASE_URL" | default (include "opengeni.publicUrl" .) }}
 {{- $appOrigin := $rt.appOrigin | default $publicBase | trimSuffix "/" }}
 {{- if not (hasPrefix "https://" $appOrigin) }}
 {{- fail "appRuntime.appOrigin (or config.OPENGENI_PUBLIC_BASE_URL) must be the console's https:// origin: apps open in a frame that only it may embed" }}

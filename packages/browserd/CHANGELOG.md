@@ -1,5 +1,116 @@
 # @opengeni/browserd
 
+## 0.4.78
+
+### Patch Changes
+
+- d6d9046: Browser readings now say which page requests failed, and only report what is new since the agent's last reading of the tab.
+
+  - An agent's browser action and observation results name the requests that failed since its last reading of the tab, up to three, with method, URL (without query, fragment or credentials) and error, for example `- failed request: POST https://upload.example/status: net::ERR_NETWORK_CHANGED`, and say how many more `browser_debug` lists. Before, they only repeated a count kept since the tab opened.
+  - The console error, page error, failed request and download counts in those results cover what happened since the agent's last reading of the same tab ("Since your last reading, the page reported …"). The first reading of a tab still reports its totals. Code Mode results and structured output are unchanged.
+  - A full-page screenshot no longer records a failed request (`net::ERR_CACHE_MISS`, no URL) on pages served `no-store`. Chrome's inspector re-reads the document from its cache during the capture; browserd now ignores failures of requests the tab never saw start.
+
+- 8a9ab2a: A browser page read (an observation, a tab's state, a DOM read) now ends within the time the API waits for it. On a page that keeps its main thread busy for seconds at a time, such as one rendering WebGL in software, each of a read's page commands answered within its own timeout, but together they ran past the API's 60 seconds. The API then reported the workspace as temporarily unavailable and tried the read once more, so the caller waited two minutes for a misleading error. The read now stops 10 seconds before the API gives up and reports `tab_not_responding`, the same as for a tab that stops answering entirely. Reads made as part of an action keep the action's own budget.
+- Updated dependencies [79ae8ba]
+- Updated dependencies [2eb6fba]
+- Updated dependencies [8a9ab2a]
+- Updated dependencies [626b967]
+  - @opengeni/contracts@6.52.0
+  - @opengeni/interaction@6.52.0
+
+## 0.4.77
+
+### Patch Changes
+
+- @opengeni/contracts@6.51.1
+- @opengeni/interaction@6.51.1
+
+## 0.4.76
+
+### Patch Changes
+
+- Updated dependencies [68d6d49]
+  - @opengeni/contracts@6.51.0
+  - @opengeni/interaction@6.51.0
+
+## 0.4.75
+
+### Patch Changes
+
+- Updated dependencies [44f6a85]
+- Updated dependencies [b5cf9bd]
+- Updated dependencies [c94d160]
+- Updated dependencies [dc3542d]
+  - @opengeni/contracts@6.50.0
+  - @opengeni/interaction@6.50.0
+
+## 0.4.74
+
+### Patch Changes
+
+- 078b785: Managed Linux browsers now get their own network namespace on machines without pasta installed. The Linux agent ships a static pasta (passt release 2026_12_04.a39d958 plus three patches in `agent/vendor/pasta`, built reproducibly by `scripts/build-static-pasta.sh`), writes it out beside browserd and passes it as `OPENGENI_BROWSERD_PASTA_BINARY`; browserd prefers it over a system pasta. Before, those machines fell back to the shared network, where a container or VPN interface coming or going made Chrome cancel requests in flight with `ERR_NETWORK_CHANGED`. The patches forward each host loopback port only on the address families the host listens on (which the launch probe requires, and stock pasta fails), cut an idle pasta from about 12 MB to about 4 MB of memory, and scan for host listeners with sock_diag instead of reading `/proc/net/tcp` every second (about 0.3% to 0.02% of a core per idle browser).
+- Updated dependencies [b628998]
+- Updated dependencies [2e865cf]
+- Updated dependencies [566b2c2]
+- Updated dependencies [f809da2]
+- Updated dependencies [9b64628]
+- Updated dependencies [290c776]
+  - @opengeni/contracts@6.49.0
+  - @opengeni/interaction@6.49.0
+
+## 0.4.73
+
+### Patch Changes
+
+- Updated dependencies [0c0b9a0]
+- Updated dependencies [5c2a4cc]
+- Updated dependencies [424ac05]
+- Updated dependencies [c5a00a6]
+- Updated dependencies [de9c5ad]
+- Updated dependencies [35cec06]
+- Updated dependencies [e04f06b]
+- Updated dependencies [2d4bdd5]
+- Updated dependencies [b0080ef]
+- Updated dependencies [92930e6]
+- Updated dependencies [66a28db]
+- Updated dependencies [5d37061]
+- Updated dependencies [17e669e]
+- Updated dependencies [845d1f0]
+- Updated dependencies [57b4c48]
+- Updated dependencies [3bff237]
+- Updated dependencies [7a982a4]
+- Updated dependencies [b5244bb]
+- Updated dependencies [9c839d3]
+- Updated dependencies [580f8b7]
+- Updated dependencies [8a877ea]
+- Updated dependencies [634f78c]
+- Updated dependencies [9737669]
+- Updated dependencies [8397eb4]
+- Updated dependencies [3b66823]
+- Updated dependencies [b68265e]
+- Updated dependencies [6d14672]
+- Updated dependencies [cca5130]
+- Updated dependencies [b623a30]
+- Updated dependencies [3d4986c]
+  - @opengeni/contracts@6.48.0
+  - @opengeni/interaction@6.48.0
+
+## 0.4.72
+
+### Patch Changes
+
+- Updated dependencies [bb9580e]
+  - @opengeni/contracts@6.47.0
+  - @opengeni/interaction@6.47.0
+
+## 0.4.71
+
+### Patch Changes
+
+- Updated dependencies [a33cfa9]
+  - @opengeni/contracts@6.46.1
+  - @opengeni/interaction@6.46.1
+
 ## 0.4.70
 
 ### Patch Changes

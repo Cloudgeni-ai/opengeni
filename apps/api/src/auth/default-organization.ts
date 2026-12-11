@@ -217,7 +217,7 @@ export async function checkDefaultOrganizationAtStartup(
     settings.managedAuthNewSignupsEnabled !== false
   ) {
     observability?.warn(
-      "OPENGENI_DEFAULT_ORGANIZATION_ID adds anyone who signs up with a verified email; set OPENGENI_DEFAULT_ORGANIZATION_EMAIL_DOMAINS or OPENGENI_ALLOWED_USER_EMAILS to limit it to your staff",
+      "OPENGENI_DEFAULT_ORGANIZATION_ID adds anyone who signs up with a verified email; set OPENGENI_DEFAULT_ORGANIZATION_EMAIL_DOMAINS, OPENGENI_ALLOWED_USER_EMAILS or OPENGENI_ALLOWED_USER_EMAIL_DOMAINS to limit it to your staff",
     );
   }
   try {

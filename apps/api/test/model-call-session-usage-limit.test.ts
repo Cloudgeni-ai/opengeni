@@ -154,6 +154,17 @@ describe("single-model calls and task usage limits", () => {
     });
     // Existing usage attribution is unchanged: no session on the usage event.
     expect(h.settle.mock.calls[0]![2]).not.toHaveProperty("sessionId");
+    // The debit names the calling chat and turn for its spend source only.
+    expect(h.settle.mock.calls[0]![2]).toMatchObject({
+      debitMetadata: { modelCallId: "req-1", agentSessionId: SESSION, agentTurnId: "t" },
+    });
+    expect(h.settle.mock.calls[0]![2].debitMetadata).not.toHaveProperty("sessionId");
+  });
+
+  test("a call without a live agent attempt names no chat on its debit", async () => {
+    const h = harness({ allowed: true, state: null });
+    await call(h.service, "api_key");
+    expect(h.settle.mock.calls[0]![2].debitMetadata).toEqual({ modelCallId: "req-1" });
   });
 
   test("the call reports the credits its settlement charged, fee included, or null when unknown", async () => {

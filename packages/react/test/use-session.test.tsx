@@ -268,6 +268,60 @@ test("useSession refreshes wait settlement and pending-input status without repl
   await hook.unmount();
 });
 
+test("useSession re-reads the chat when a connection card's wait is withdrawn", async () => {
+  const notice = (
+    sequence: number,
+    type: "session.notification.posted" | "session.notification.withdrawn",
+    key: string,
+  ) => ({ ...titleEvent("", sequence), type, payload: { key } }) as SessionEvent;
+  const cardKey = "connection-card:capability:mcp:opengeni";
+  // History the first read already covers: posting and settling earlier cards.
+  const history = [
+    notice(1, "session.notification.posted", "connection-card:capability:mcp:linear"),
+    notice(2, "session.notification.withdrawn", "connection-card:capability:mcp:linear"),
+    notice(3, "session.notification.posted", "agent:build-done"),
+    notice(4, "session.notification.posted", cardKey),
+  ];
+  let value = {
+    ...serverSession,
+    status: "idle",
+    awaitingConnectionSince: "2026-12-07T12:15:00.000Z",
+    lastSequence: 4,
+  } as Session;
+  let reads = 0;
+  const client = fakeClient({
+    getSession: async () => {
+      reads++;
+      return value;
+    },
+  });
+  const hook = await renderHook(
+    (events: SessionEvent[]) =>
+      useSession(SESSION_ID, { client, workspaceId: WORKSPACE_ID, events }),
+    history,
+  );
+  await flush();
+  expect(hook.result.current.session?.awaitingConnectionSince).toBe("2026-12-07T12:15:00.000Z");
+  // The read covers the history, so none of it reads again.
+  expect(reads).toBe(1);
+  // A notice that isn't a connection card leaves the wait alone: no read.
+  value = { ...value, lastSequence: 5 };
+  const other = notice(5, "session.notification.posted", "agent:review-ready");
+  await hook.rerender([...history, other]);
+  await flush();
+  expect(reads).toBe(1);
+  value = { ...value, awaitingConnectionSince: null, lastSequence: 6 };
+  const withdrawn = notice(6, "session.notification.withdrawn", cardKey);
+  await hook.rerender([...history, other, withdrawn]);
+  await flush();
+  expect(hook.result.current.session?.awaitingConnectionSince).toBeNull();
+  const readsAfter = reads;
+  await hook.rerender([...history, other, withdrawn]);
+  await flush();
+  expect(reads).toBe(readsAfter);
+  await hook.unmount();
+});
+
 test("a coherent failed detail cursor lets the revival event refresh browser state", async () => {
   let calls = 0;
   const client = new OpenGeniClient({

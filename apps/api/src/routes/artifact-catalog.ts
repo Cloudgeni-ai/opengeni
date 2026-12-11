@@ -1,4 +1,4 @@
-import { resolveFirstPartyDelegationSecret } from "@opengeni/config";
+import { resolveFirstPartyDelegationVerificationSecrets } from "@opengeni/config";
 import {
   ArtifactCatalogItem,
   ArtifactCatalogKind,
@@ -332,12 +332,12 @@ export function registerArtifactCatalogRoutes(app: Hono, deps: Dependencies): vo
         const readable = await Promise.all(tree.map(canReadSession));
         sourceSessionIds = tree.filter((_id, index) => readable[index]);
       }
-      const secret = resolveFirstPartyDelegationSecret(deps.settings);
-      if (!secret)
+      const secrets = resolveFirstPartyDelegationVerificationSecrets(deps.settings);
+      if (secrets.length === 0)
         throw new HTTPException(503, { message: "Artifact catalog cursor signing is unavailable" });
       const filters = { ...query, cursor: undefined };
       const codec = artifactCatalogCursorCodec(
-        secret,
+        secrets,
         JSON.stringify({
           accountId: grant.accountId,
           workspaceId,

@@ -72,6 +72,7 @@ export function buildSubscriptionCoreTurnTokenResolver<Snapshot>(
       relogin: mapping.relogin,
       leaseLost: () => provider.errors.leaseLost(),
       accessLost: () => provider.errors.accessLost(),
+      sourceUnavailable: () => provider.errors.sourceUnavailable(),
     },
   });
 }

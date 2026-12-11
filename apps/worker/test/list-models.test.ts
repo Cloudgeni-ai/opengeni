@@ -88,7 +88,7 @@ describe("list_models", () => {
       [
         "Current: gpt-5.6-sol",
         "- gpt-5.6-luna | GPT-5.6 Luna | credits",
-        `- ${DEFAULT_OPENROUTER_MODEL_ID} | Nemotron 3 Super 120B | free | Good for bounded tool-driven work.`,
+        `- ${DEFAULT_OPENROUTER_MODEL_ID} | Nemotron 3 Ultra | free | Good for bounded tool-driven work.`,
       ].join("\n"),
     );
   });

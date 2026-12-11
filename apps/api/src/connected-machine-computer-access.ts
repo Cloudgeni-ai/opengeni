@@ -17,7 +17,7 @@ export type ConnectedMachineComputerAccessError = {
  *  telling them their computer has no display. */
 const OTHER_COMPUTER_HINT =
   "This is the machine the session is working on, which may not be the person's own computer: " +
-  "if they mean another computer, find it with sandboxes_list, sandbox_swap to it, and open the screen there.";
+  "if they mean another computer, open its screen with computer_open placement {kind:'connected_machine',sandboxId}, using a sandboxId from the machines interaction_discover lists in its default scope.";
 
 function machineLabel(machineName: string | null | undefined): string {
   const name = machineName?.trim();

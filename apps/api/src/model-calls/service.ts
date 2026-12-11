@@ -10,6 +10,7 @@ import {
 import {
   codexUpstreamModelSlugs,
   creditBillingActive,
+  policyPredecessorIdsForModel,
   organizationDirectModelIdPrefix,
   organizationDirectModelProviderOf,
   resolveModelProvider,
@@ -367,7 +368,16 @@ export function createModelCallService(deps: ModelCallServiceDeps): ModelCallSer
             owedReceipt = held;
             logSettlementFailure(error);
           },
-          debitMetadata: { modelCallId: input.requestId },
+          // The calling agent's chat and turn, so the debit's spend source is
+          // that turn's origin. Their own keys: usage attribution (sessionId)
+          // and allowance attribution (turnId) are unchanged.
+          debitMetadata: {
+            modelCallId: input.requestId,
+            ...(usageLimitSessionId ? { agentSessionId: usageLimitSessionId } : {}),
+            ...(usageLimitSessionId && attemptTurnId(input.grant)
+              ? { agentTurnId: attemptTurnId(input.grant) }
+              : {}),
+          },
           billingOrigin,
           byok,
         }),
@@ -583,6 +593,7 @@ export function createModelCallService(deps: ModelCallServiceDeps): ModelCallSer
           modelId: model.id,
           chargesCredits:
             creditBillingActive(settings) && model.billing.metering === "opengeni_credits",
+          predecessorModelIds: () => policyPredecessorIdsForModel(settings, model.id),
         }).allowed
       )
         throw modelNotFound(modelId);
@@ -666,6 +677,13 @@ function sessionUsageUnavailable(): ModelCallError {
     code: "session_usage_limit_unavailable",
     message: "Usage for this task is temporarily unavailable. Try again shortly.",
   });
+}
+
+/** The turn of a verified live agent attempt, when its credential names one. */
+function attemptTurnId(grant: ModelCallInput["grant"]): string | null {
+  if (grant?.principalKind !== "agent_attempt") return null;
+  const turnId = grant.metadata?.turnId;
+  return typeof turnId === "string" && turnId.length > 0 ? turnId : null;
 }
 
 /** The session of a verified live agent attempt, or null for every other caller. */

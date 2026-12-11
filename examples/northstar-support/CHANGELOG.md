@@ -1,5 +1,136 @@
 # @opengeni/example-northstar-support
 
+## 0.0.267
+
+### Patch Changes
+
+- Updated dependencies [79ae8ba]
+- Updated dependencies [2eb6fba]
+- Updated dependencies [7f166a4]
+- Updated dependencies [2ee259d]
+  - @opengeni/react@6.52.0
+  - @opengeni/sdk@6.52.0
+
+## 0.0.266
+
+### Patch Changes
+
+- Updated dependencies [0509f23]
+  - @opengeni/react@6.51.1
+  - @opengeni/sdk@6.51.1
+
+## 0.0.265
+
+### Patch Changes
+
+- Updated dependencies [68d6d49]
+- Updated dependencies [68d6d49]
+- Updated dependencies [68d6d49]
+- Updated dependencies [21a4479]
+- Updated dependencies [68d6d49]
+- Updated dependencies [21a4479]
+  - @opengeni/react@6.51.0
+  - @opengeni/sdk@6.51.0
+
+## 0.0.264
+
+### Patch Changes
+
+- Updated dependencies [b5cf9bd]
+- Updated dependencies [c94d160]
+- Updated dependencies [dc3542d]
+  - @opengeni/sdk@6.50.0
+  - @opengeni/react@6.50.0
+
+## 0.0.263
+
+### Patch Changes
+
+- Updated dependencies [528b6e7]
+- Updated dependencies [f006cd7]
+- Updated dependencies [b628998]
+- Updated dependencies [2e865cf]
+- Updated dependencies [3450de5]
+- Updated dependencies [566b2c2]
+- Updated dependencies [f809da2]
+- Updated dependencies [9b64628]
+- Updated dependencies [89fff0f]
+- Updated dependencies [3e8a2c7]
+- Updated dependencies [a13aec1]
+- Updated dependencies [290c776]
+- Updated dependencies [90ac6e1]
+  - @opengeni/react@6.49.0
+  - @opengeni/sdk@6.49.0
+
+## 0.0.262
+
+### Patch Changes
+
+- Updated dependencies [dd30ab6]
+- Updated dependencies [5c2a4cc]
+- Updated dependencies [66a28db]
+- Updated dependencies [b5f4ff2]
+- Updated dependencies [424ac05]
+- Updated dependencies [c5a00a6]
+- Updated dependencies [77d5478]
+- Updated dependencies [2b7e58f]
+- Updated dependencies [35cec06]
+- Updated dependencies [e04f06b]
+- Updated dependencies [961fe84]
+- Updated dependencies [9ffd844]
+- Updated dependencies [2d4bdd5]
+- Updated dependencies [b0080ef]
+- Updated dependencies [92930e6]
+- Updated dependencies [37d2f26]
+- Updated dependencies [917d172]
+- Updated dependencies [66a28db]
+- Updated dependencies [27a98e7]
+- Updated dependencies [5d37061]
+- Updated dependencies [17e669e]
+- Updated dependencies [b68dfb7]
+- Updated dependencies [5a03283]
+- Updated dependencies [57b4c48]
+- Updated dependencies [3bff237]
+- Updated dependencies [7a982a4]
+- Updated dependencies [1950900]
+- Updated dependencies [5c90dd0]
+- Updated dependencies [363c9a5]
+- Updated dependencies [8dd0422]
+- Updated dependencies [9c839d3]
+- Updated dependencies [580f8b7]
+- Updated dependencies [8a877ea]
+- Updated dependencies [634f78c]
+- Updated dependencies [9737669]
+- Updated dependencies [a1f9d49]
+- Updated dependencies [3b66823]
+- Updated dependencies [002d4ba]
+- Updated dependencies [c55f07f]
+- Updated dependencies [707d092]
+- Updated dependencies [64699fb]
+- Updated dependencies [1d542d2]
+- Updated dependencies [6d14672]
+- Updated dependencies [cca5130]
+- Updated dependencies [3d4986c]
+  - @opengeni/react@6.48.0
+  - @opengeni/sdk@6.48.0
+
+## 0.0.261
+
+### Patch Changes
+
+- Updated dependencies [91a6c38]
+- Updated dependencies [bb9580e]
+  - @opengeni/react@6.47.0
+  - @opengeni/sdk@6.47.0
+
+## 0.0.260
+
+### Patch Changes
+
+- Updated dependencies [a33cfa9]
+  - @opengeni/react@6.46.1
+  - @opengeni/sdk@6.46.1
+
 ## 0.0.259
 
 ### Patch Changes

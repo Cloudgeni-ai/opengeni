@@ -167,7 +167,13 @@ async fn instance(
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     }
     match compute.status(&name, &zone) {
-        Some(status) => Json(json!({ "name": name, "status": status })).into_response(),
+        Some(status) => Json(json!({
+            "name": name,
+            "status": status,
+            "id": format!("{zone}-{name}"),
+            "creationTimestamp": "2026-12-01T00:00:00.000-08:00",
+        }))
+        .into_response(),
         None => StatusCode::NOT_FOUND.into_response(),
     }
 }
@@ -579,6 +585,7 @@ async fn the_leader_fences_a_lapsed_host_of_a_regional_group_in_its_zone() {
             host_memory_mib: 65_536,
             min_hosts: 1,
             max_hosts: 10,
+            shrink_to_target: false,
         },
         every: Duration::from_millis(200),
         boot_within: Duration::from_secs(3),
@@ -607,4 +614,31 @@ async fn the_leader_fences_a_lapsed_host_of_a_regional_group_in_its_zone() {
         },
     )
     .await;
+}
+
+/// A regional group's instance's age is read in its zone. One not where
+/// the listing puts it is an error, read again later, never taken for gone
+/// (which would read a replaced host's age as none at all); one in no zone
+/// is gone. Before regional groups, ages were read in the group's zone.
+#[tokio::test]
+async fn a_regional_instances_age_is_read_in_its_zone() {
+    let (compute, _, group) = regional().await;
+    let made = group.made("hosts-b1").await.unwrap().expect("it exists");
+    assert_eq!(made.id.as_deref(), Some("r-b-hosts-b1"));
+    assert_eq!(made.at_ms, 1_796_112_000_000);
+    assert!(
+        compute.asked().contains(&"get r-b hosts-b1".to_owned()),
+        "{:?}",
+        compute.asked()
+    );
+    assert!(group.made("hosts-gone").await.unwrap().is_none());
+
+    // Moved to r-a while the listing still says r-b.
+    compute.put("hosts-b1", "r-a", "RUNNING");
+    compute
+        .stale
+        .lock()
+        .unwrap()
+        .insert("hosts-b1".into(), "r-b".into());
+    assert!(group.made("hosts-b1").await.is_err());
 }

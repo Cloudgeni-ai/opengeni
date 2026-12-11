@@ -14,13 +14,37 @@ locals {
   oidc_issuer_url     = aws_eks_cluster.this.identity[0].oidc[0].issuer
   oidc_provider_host  = replace(local.oidc_issuer_url, "https://", "")
   runtime_bucket_arns = var.object_storage.mode == "managed" ? [aws_s3_bucket.files[0].arn] : ["arn:aws:s3:::${var.object_storage.bucket}"]
+  # Opengeni's Bedrock provider serves Claude; bedrock.resources widens or
+  # narrows it.
+  bedrock_resources = var.bedrock == null ? [] : var.bedrock.resources != null ? var.bedrock.resources : [
+    "arn:${data.aws_partition.current.partition}:bedrock:*::foundation-model/anthropic.claude-*",
+    "arn:${data.aws_partition.current.partition}:bedrock:*:${data.aws_caller_identity.current.account_id}:inference-profile/*anthropic.claude-*",
+    "arn:${data.aws_partition.current.partition}:bedrock:*:${data.aws_caller_identity.current.account_id}:application-inference-profile/*",
+  ]
 }
 
 data "aws_caller_identity" "current" {}
 
+data "aws_partition" "current" {}
+
+data "aws_availability_zones" "available" {
+  count = var.network.create_vpc && var.network.availability_zones == null && var.region != "us-east-1" ? 1 : 0
+  # Regular zones only (no Local or Wavelength Zones), without the zones
+  # EKS cannot place a control plane in. No state filter: a zone that is
+  # briefly impaired must not shift the list and replace the subnets.
+  exclude_zone_ids = ["use1-az3", "usw1-az2", "cac1-az3"]
+  filter {
+    name   = "opt-in-status"
+    values = ["opt-in-not-required"]
+  }
+}
+
 locals {
   selected_subnet_ids = var.network.create_vpc ? aws_subnet.public[*].id : var.network.subnet_ids
   selected_vpc_id     = var.network.create_vpc ? aws_vpc.this[0].id : var.network.vpc_id
+  availability_zones = var.network.availability_zones != null ? var.network.availability_zones : (
+    var.region == "us-east-1" ? ["us-east-1a", "us-east-1b"] : try(data.aws_availability_zones.available[0].names, [])
+  )
 }
 
 resource "aws_vpc" "this" {
@@ -41,13 +65,20 @@ resource "aws_subnet" "public" {
   count                   = var.network.create_vpc ? length(var.network.public_subnet_cidrs) : 0
   vpc_id                  = aws_vpc.this[0].id
   cidr_block              = var.network.public_subnet_cidrs[count.index]
-  availability_zone       = var.network.availability_zones[count.index]
+  availability_zone       = try(local.availability_zones[count.index], null)
   map_public_ip_on_launch = true
   tags = merge(local.tags, {
     Name                                          = "${var.name_prefix}-public-${count.index + 1}"
     "kubernetes.io/cluster/${local.cluster_name}" = "shared"
     "kubernetes.io/role/elb"                      = "1"
   })
+
+  lifecycle {
+    precondition {
+      condition     = length(local.availability_zones) >= length(var.network.public_subnet_cidrs)
+      error_message = "Fewer availability zones than public subnets: set network.availability_zones, one zone per entry of network.public_subnet_cidrs."
+    }
+  }
 }
 
 resource "aws_route_table" "public" {
@@ -99,6 +130,7 @@ resource "aws_eks_cluster" "this" {
   vpc_config {
     subnet_ids              = local.selected_subnet_ids
     endpoint_public_access  = var.eks.endpoint_public_access
+    public_access_cidrs     = var.eks.endpoint_public_access ? var.eks.public_access_cidrs : null
     endpoint_private_access = true
   }
 
@@ -261,12 +293,78 @@ data "aws_iam_policy_document" "runtime" {
     actions   = ["s3:ListBucket"]
     resources = local.runtime_bucket_arns
   }
+
+  dynamic "statement" {
+    for_each = var.bedrock == null ? [] : [1]
+    content {
+      sid       = "BedrockInvoke"
+      actions   = ["bedrock:InvokeModel", "bedrock:InvokeModelWithResponseStream"]
+      resources = local.bedrock_resources
+    }
+  }
+
+  dynamic "statement" {
+    for_each = var.bedrock == null ? [] : [1]
+    content {
+      sid       = "BedrockDiscovery"
+      actions   = ["bedrock:ListInferenceProfiles", "bedrock:ListFoundationModels"]
+      resources = ["*"]
+    }
+  }
+
+  dynamic "statement" {
+    for_each = length(var.agent_role_arns) == 0 ? [] : [1]
+    content {
+      sid       = "AgentRoles"
+      actions   = ["sts:AssumeRole"]
+      resources = var.agent_role_arns
+    }
+  }
 }
 
 resource "aws_iam_role_policy" "runtime" {
   name   = "${var.name_prefix}-runtime"
   role   = aws_iam_role.runtime.id
   policy = data.aws_iam_policy_document.runtime.json
+}
+
+data "aws_iam_policy_document" "compute_control_assume_role" {
+  count = var.compute_control == null ? 0 : 1
+
+  statement {
+    actions = ["sts:AssumeRoleWithWebIdentity"]
+
+    principals {
+      type        = "Federated"
+      identifiers = [aws_iam_openid_connect_provider.eks.arn]
+    }
+
+    condition {
+      test     = "StringEquals"
+      variable = "${local.oidc_provider_host}:aud"
+      values   = ["sts.amazonaws.com"]
+    }
+
+    condition {
+      test     = "StringEquals"
+      variable = "${local.oidc_provider_host}:sub"
+      values   = ["system:serviceaccount:${var.kubernetes_workload_identity.namespace}:${var.compute_control.service_account}"]
+    }
+  }
+}
+
+resource "aws_iam_role" "compute_control" {
+  count              = var.compute_control == null ? 0 : 1
+  name               = "${var.name_prefix}-compute-control"
+  assume_role_policy = data.aws_iam_policy_document.compute_control_assume_role[0].json
+  tags               = local.tags
+}
+
+resource "aws_iam_role_policy" "compute_control" {
+  for_each = var.compute_control == null ? {} : var.compute_control.policies
+  name     = each.key
+  role     = aws_iam_role.compute_control[0].id
+  policy   = each.value
 }
 
 resource "aws_ecr_repository" "workloads" {

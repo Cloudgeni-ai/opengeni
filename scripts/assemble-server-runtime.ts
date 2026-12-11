@@ -13,6 +13,7 @@ import {
   writeFile,
 } from "node:fs/promises";
 import { join, relative, resolve, sep } from "node:path";
+import { COMMAND_ENTRIES_MANIFEST } from "./check-image-commands";
 import { copyRuntimeDependencies } from "./copy-runtime-dependencies";
 
 // The standalone API always queues Documents parsing through Temporal. Keep
@@ -77,6 +78,7 @@ const databaseCommands = [
   "provision-roles",
   "runtime-posture-cli",
   "lifecycle-fact-backfill",
+  "connection-oauth-client-backfill",
   "session-content-compaction",
 ] as const;
 
@@ -89,13 +91,16 @@ export const DATABASE_COMMAND_RUNNERS: Readonly<Record<string, string>> = {
   migrate: "runMigrateCli",
   "provision-roles": "runProvisionRolesCli",
   "lifecycle-fact-backfill": "runLifecycleFactBackfillCli",
+  "connection-oauth-client-backfill": "runConnectionOAuthClientBackfillCli",
   "session-content-compaction": "runSessionContentCompactionCli",
 };
 
 /**
- * Make a bundled command entry run when executed. A source entry guarded by
- * `import.meta.main` either keeps that guard in its own output, or has a
- * registered runner that the entry calls; anything else would silently no-op.
+ * Make a bundled command entry run when executed. Every command source runs
+ * only as the main module (`import.meta.main`), so the image build can import
+ * each one to prove it loads without running it. The guard either survives in
+ * the entry's own output, or the entry calls a registered runner; anything
+ * else would silently no-op.
  */
 export function finalizeCommandEntry(input: {
   command: string;
@@ -103,8 +108,14 @@ export function finalizeCommandEntry(input: {
   output: string;
   runner?: string;
 }): string {
-  const guarded = input.source.includes("import.meta.main");
-  if (!guarded || input.output.includes("import.meta.main")) return input.output;
+  // Comments are ignored, so a commented-out guard doesn't count.
+  const code = input.source.replace(/\/\*[\s\S]*?\*\/|\/\/[^\n]*/g, "");
+  if (!/\bif\s*\(\s*import\.meta\.main\s*\)/.test(code)) {
+    throw new Error(
+      `Command ${input.command} must run only as the main module (import.meta.main): the image build imports every command`,
+    );
+  }
+  if (input.output.includes("import.meta.main")) return input.output;
   if (!input.runner) {
     throw new Error(
       `Bundled command ${input.command} lost its import.meta.main entry; register an exported runner`,
@@ -126,7 +137,6 @@ const operatorCommands = [
   "backfill-organization-memberships",
   "backfill-connection-authority",
   "verify-resource-classification",
-  "sweep-organization-retention",
   "admission-settings",
 ] as const;
 
@@ -141,6 +151,35 @@ export const API_RUNTIME_SCRIPT_COMMANDS = [
   { script: "model-catalog:upsert", path: "scripts/upsert-model-catalog.ts" },
 ] as const;
 
+/**
+ * Commands that load the API's own module graph (managed auth, and through it
+ * the runtime's native image library). They live under apps/api and keep the
+ * API process's externals, so `sharp`, Better Auth and the asset-reading SDKs
+ * resolve from the API runtime closure exactly as they do for the API process.
+ */
+export const API_PROCESS_SCRIPT_COMMANDS = [
+  // Run by hand during a Better Auth secret rotation (docs/deployment.md).
+  { script: "auth:reencrypt-tokens", path: "apps/api/src/reencrypt-managed-auth-tokens.ts" },
+  // Removes retained organization data (docs/organization-tenancy.md); it
+  // drops app SQL databases through the API's own site-sql module.
+  {
+    script: "db:sweep-organization-retention",
+    path: "apps/api/src/sweep-organization-retention.ts",
+  },
+] as const;
+
+/**
+ * The API process build's externals (scripts/build-runtime-processes.ts) that
+ * the API image ships. The worker-only document parser is left out: the API
+ * image never carries it, so a command must not depend on it.
+ */
+export const API_PROCESS_COMMAND_EXTERNALS = [
+  ...API_RUNTIME_EXTERNALS,
+  "better-auth/*",
+  "@better-auth/*",
+  "@1password/sdk-core",
+];
+
 /** Every script kept in the slim API root package.json. */
 export const API_RUNTIME_PACKAGE_SCRIPTS = [
   "db:migrate",
@@ -148,11 +187,13 @@ export const API_RUNTIME_PACKAGE_SCRIPTS = [
   "db:provision-roles",
   "db:assert-runtime-posture",
   "db:backfill-lifecycle-facts",
+  "db:backfill-connection-oauth-clients",
   // admission-settings is run by path (`bun scripts/admission-settings.ts`); it has no root script.
   ...operatorCommands
     .filter((command) => command !== "admission-settings")
     .map((command) => `db:${command}`),
   ...API_RUNTIME_SCRIPT_COMMANDS.map(({ script }) => script),
+  ...API_PROCESS_SCRIPT_COMMANDS.map(({ script }) => script),
 ];
 
 /** Source files bundled as runnable command entries into the API image. */
@@ -160,6 +201,19 @@ export const API_RUNTIME_COMMAND_ENTRIES: readonly (readonly [command: string, p
   ...databaseCommands.map((name) => [name, `packages/db/src/${name}.ts`] as const),
   ...operatorCommands.map((name) => [name, `scripts/${name}.ts`] as const),
   ...API_RUNTIME_SCRIPT_COMMANDS.map(({ script, path }) => [script, path] as const),
+];
+
+/**
+ * Every bundled command in the API image, written to `/app/command-entries.json`.
+ * The image build imports each one on the shipped base
+ * (scripts/check-image-commands.ts), so a command that can't load (a missing
+ * native package, a bundling regression) fails the build instead of the first
+ * operator who runs it.
+ */
+export const API_COMMAND_ENTRIES_MANIFEST = COMMAND_ENTRIES_MANIFEST;
+export const API_IMAGE_COMMAND_ENTRIES: readonly (readonly [command: string, path: string])[] = [
+  ...API_RUNTIME_COMMAND_ENTRIES,
+  ...API_PROCESS_SCRIPT_COMMANDS.map(({ script, path }) => [script, path] as const),
 ];
 
 /** Where the API bundle carries the agents baked into the image (apps/api/src/routes/install.ts). */
@@ -279,6 +333,32 @@ export async function assembleServerRuntime(root: string, role: "api" | "worker"
         }),
       );
     }
+    const processCommands = await Bun.build({
+      entrypoints: API_PROCESS_SCRIPT_COMMANDS.map(({ path }) => join(root, path)),
+      root,
+      outdir: destination,
+      naming: { entry: "[dir]/[name].ts", chunk: "apps/api/src/command-runtime-[hash].js" },
+      splitting: true,
+      external: API_PROCESS_COMMAND_EXTERNALS,
+      target: "bun",
+      format: "esm",
+      minify: { syntax: true, whitespace: true, identifiers: false },
+      sourcemap: "none",
+    });
+    if (!processCommands.success) {
+      throw new Error(`API operator command build failed: ${processCommands.logs.join("\n")}`);
+    }
+    for (const { script, path } of API_PROCESS_SCRIPT_COMMANDS) {
+      const builtPath = join(destination, path);
+      await writeFile(
+        builtPath,
+        finalizeCommandEntry({
+          command: script,
+          source: await readFile(join(root, path), "utf8"),
+          output: await readFile(builtPath, "utf8"),
+        }),
+      );
+    }
     await cp(join(root, "packages/db/drizzle"), join(destination, "packages/db/drizzle"), {
       recursive: true,
     });
@@ -297,6 +377,10 @@ export async function assembleServerRuntime(root: string, role: "api" | "worker"
           API_RUNTIME_PACKAGE_SCRIPTS.map((command) => [command, manifest.scripts[command]]),
         ),
       }),
+    );
+    await writeFile(
+      join(destination, API_COMMAND_ENTRIES_MANIFEST),
+      JSON.stringify(API_IMAGE_COMMAND_ENTRIES.map(([command, path]) => ({ command, path }))),
     );
     await separateBakedAgents(root, destination);
   }

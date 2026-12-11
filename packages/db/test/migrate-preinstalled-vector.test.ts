@@ -9,7 +9,7 @@ const secondPart = BASELINE_MIGRATIONS[1]!;
 const first = await readFile(new URL(`../drizzle/${firstPart}`, import.meta.url), "utf8");
 const vectorStatement = "\nCREATE EXTENSION IF NOT EXISTS vector;\n";
 const preamble =
-  "SELECT\n  pg_catalog.set_config('lock_timeout', '5s', true),\n  pg_catalog.set_config('opengeni.sandbox_recovery_protocol_v2', '1', true),\n  pg_catalog.set_config('opengeni.session_variable_set_attachments_v1', '1', true);\n";
+  "SELECT\n  pg_catalog.set_config('lock_timeout', '300ms', true),\n  pg_catalog.set_config('opengeni.sandbox_recovery_protocol_v2', '1', true),\n  pg_catalog.set_config('opengeni.session_variable_set_attachments_v1', '1', true);\n";
 
 function connection(present: boolean) {
   const statements: string[] = [];

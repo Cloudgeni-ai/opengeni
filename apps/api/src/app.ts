@@ -68,6 +68,7 @@ import {
 } from "@opengeni/contracts";
 import {
   declaredRejectionReason,
+  delegatedRequestLogAttributes,
   httpRejectionFactsFromEnvelope,
   httpRejectionFactsFromError,
   readRejectionEnvelope,
@@ -95,13 +96,15 @@ import {
   environmentsEncryptionKeyBytes,
   landingOriginEntries,
   orgAgentsEnabledForAccount,
-  resolveFirstPartyDelegationSecret,
+  resolveFirstPartyDelegationVerificationSecrets,
+  resolveBetterAuthVerificationSecrets,
   resolveFirstPartyMcpToolPolicy,
   UnsupportedLatencyModeError,
   voiceInputPricingIssues,
   type Settings,
   type FirstPartyMcpToolPolicySettings,
 } from "@opengeni/config";
+import { configureSecretRedactionKey } from "@opengeni/vaults";
 import {
   AGENT_CAPABILITY_IDS,
   ClientConfig,
@@ -130,6 +133,7 @@ import {
   type ErrorCode,
   type FirstPartyMcpToolName,
   type Session,
+  API_MAX_REQUEST_BODY_BYTES,
 } from "@opengeni/contracts";
 import {
   createDocumentServices,
@@ -147,6 +151,8 @@ import {
   ConnectAttemptConflictError,
   ConnectAttemptNotFoundError,
   configureChildLifecycleNotices,
+  configurePolicyPredecessorResolver,
+  configureStoredCommandOutputRedaction,
   configureCodeSearchDeploymentPolicy,
   configureWorkspaceControlRequestLockTimeoutMs,
   setConnectAttemptTransitionObserver,
@@ -233,6 +239,10 @@ import {
 } from "./http/request-body";
 import { invalidPathIdentifierHttpError } from "./http/path-identifier";
 import { replaceTrustedClientAddressHeader } from "./http/request-source";
+import {
+  managedAuthCookieNames,
+  resignRetiredManagedAuthCookies,
+} from "./auth/managed-auth-secret-rotation";
 import { HTTP_REQUEST_CHILD_SPAN_LIMIT, requestSpanTraceParent } from "./http/request-trace";
 import { unmatchedRoute } from "./http/unmatched-route";
 import type { ContentfulStatusCode } from "hono/utils/http-status";
@@ -268,6 +278,7 @@ import {
   requireAccessContext,
   requirePermission,
   releaseManagedAuthRequestActorLease,
+  deploymentPolicyPredecessorResolver,
   resolveCatalogSettings,
   resolveWorkspaceCatalogSettings,
   resolveCallerWorkspaceModelSelections,
@@ -291,6 +302,7 @@ import {
   browserExtension,
 } from "@opengeni/core";
 import { createManagedAuthNewSignupsGate } from "./auth/new-signups-gate";
+import { createDatabaseFirstAccountSetupGate } from "./auth/first-account-setup";
 import {
   createManagedAuth,
   isolatedManagedAuthOAuthCallbackRequest,
@@ -461,6 +473,7 @@ import { registerChannelRoutes } from "./routes/channels";
 import { registerSidebarLayoutRoutes } from "./routes/sidebar-layout";
 import { registerRigRoutes } from "./routes/rigs";
 import { registerScheduledTaskRoutes } from "./routes/scheduled-tasks";
+import { registerWorkspaceAttentionRoutes } from "./routes/workspace-attention";
 import { registerEventSourceRoutes } from "./routes/event-sources";
 import { registerAutomationTemplateRoutes } from "./routes/automation-templates";
 import { registerAgentRoutes } from "./routes/agents";
@@ -588,7 +601,7 @@ export { workflowIdForSession } from "@opengeni/core";
 import { nangoBackendsFor, nangoReplacedSocialProviders } from "@opengeni/core";
 export { replaySessionEvents, sseSessionStream, sseWorkspaceControlStream } from "./http/sse";
 
-export const API_MAX_REQUEST_BODY_BYTES = 32 * 1024 * 1024;
+export { API_MAX_REQUEST_BODY_BYTES };
 const managedAuthReaperDatabases = new WeakSet<object>();
 const MANAGED_AUTH_REAPER_INTERVAL_MS = 60_000;
 
@@ -633,7 +646,7 @@ export async function resolveWorkspaceMcpRouteDeps(
 function signedStateSecret(
   settings: AppDependencies["settings"],
   observability: Pick<ReturnType<typeof createObservability>, "warn">,
-): string {
+): string | readonly string[] {
   const resolved = resolveSignedStateSecret(settings);
   if (resolved.source === "process_random" && !["local", "test"].includes(settings.environment)) {
     observability.warn(
@@ -641,7 +654,7 @@ function signedStateSecret(
       { source: resolved.source },
     );
   }
-  return resolved.secret;
+  return resolved.previous ? [resolved.secret, resolved.previous] : resolved.secret;
 }
 
 export function createAppComposition(
@@ -672,8 +685,17 @@ export function createAppComposition(
   // Pause) run inside API-originated db commands; install the boot-validated
   // rollout flag once for this process.
   configureChildLifecycleNotices({ enabled: deps.settings.childLifecycleNoticesEnabled });
+  // Model policies that include newer models read catalog predecessors in
+  // subscription funding checks too.
+  configurePolicyPredecessorResolver(deploymentPolicyPredecessorResolver(deps.db, deps.settings));
   // Internal accounts on the billing terms from before the app/API split.
   configureBillingLegacyAccounts(deps.settings.billingLegacyAccountIds);
+  // Saved secret values in tool output are fingerprinted with this key, the
+  // same in every API and worker process (docs/secrets.md).
+  configureSecretRedactionKey(environmentsEncryptionKeyBytes(deps.settings));
+  configureStoredCommandOutputRedaction({
+    enabled: deps.settings.storedCommandOutputRedactionEnabled,
+  });
   // Sessions created by this process freeze their code_search decision from
   // the boot-parsed deployment policy.
   configureCodeSearchDeploymentPolicy(codeSearchDeploymentPolicy(deps.settings));
@@ -694,11 +716,13 @@ export function createAppComposition(
     settings: deps.settings,
     observability,
   });
+  const firstAccountSetupGate = createDatabaseFirstAccountSetupGate(deps.db, deps.settings);
   const managedAuth =
     deps.managedAuth ??
     createManagedAuth(deps.settings, deps.db, managedEmailTransport, {
       observability,
       newSignupsGate: managedAuthNewSignupsGate,
+      firstAccountSetupGate,
     });
   const managedAuthSessionAdapter =
     deps.managedAuthSessionAdapter ??
@@ -1021,6 +1045,36 @@ export function createAppComposition(
     await next();
   });
 
+  // While the Better Auth secret rotates, a sign-in cookie signed under the
+  // retired secret is re-signed under the current one before anything reads
+  // it, so nobody is signed out by the switch. Off outside a rotation.
+  const [currentManagedAuthSecret, ...retiredManagedAuthSecrets] =
+    resolveBetterAuthVerificationSecrets(deps.settings);
+  if (managedAuth && currentManagedAuthSecret && retiredManagedAuthSecrets.length > 0) {
+    // A failed Better Auth start fails its own routes; re-signing then stays off.
+    const cookieNames = managedAuth.$context.then(
+      (context) => managedAuthCookieNames(context.authCookies),
+      (error: unknown) => {
+        observability.warn("Better Auth cookie re-signing is off: Better Auth failed to start", {
+          error: error instanceof Error ? error.name : "unknown",
+        });
+        return null;
+      },
+    );
+    app.use("*", async (c, next) => {
+      const names = await cookieNames;
+      if (names) {
+        resignRetiredManagedAuthCookies(
+          c.req.raw.headers,
+          currentManagedAuthSecret,
+          retiredManagedAuthSecrets,
+          names,
+        );
+      }
+      await next();
+    });
+  }
+
   app.use("*", async (c, next) => {
     const oauthToken = mcpOAuthBearerToken(c.req.raw);
     if (
@@ -1271,9 +1325,13 @@ export function createAppComposition(
             ...(rejection
               ? await rejectedCallerLogAttributes(
                   c.req.raw.headers,
-                  resolveFirstPartyDelegationSecret(deps.settings),
+                  resolveFirstPartyDelegationVerificationSecrets(deps.settings),
                 )
               : {}),
+            ...(await delegatedRequestLogAttributes(
+              c.req.raw.headers,
+              resolveFirstPartyDelegationVerificationSecrets(deps.settings),
+            )),
           });
         } catch (error) {
           const status = httpStatusForError(error);
@@ -2005,8 +2063,15 @@ export function createAppComposition(
           ? { azureOpenAIDeploymentIdentity: true }
           : {}),
         connectedMachines: deps.settings.sandboxSelfhostedEnabled,
+        publicSkillSources: deps.settings.publicSkillSourcesEnabled,
+        remoteImageFetch: deps.settings.remoteImageFetchEnabled,
         ...(orgAgentsEnabled ? { orgAgents: true } : {}),
         artifactExport: deps.settings.artifactMaterializerDeployed,
+        mcpRegistryDiscovery: deps.settings.mcpRegistryDiscoveryEnabled,
+        // The /desktop routes answer 404 when the release lookup is off and no
+        // version is pinned, so the console must not link to them then.
+        desktopDownloads:
+          deps.settings.desktopReleaseLookupEnabled || Boolean(deps.settings.desktopStableVersion),
         browserExtension: browserExtension(deps.settings),
         apiContractRevision: OPENGENI_API_CONTRACT_REVISION,
         ...(deps.settings.serverVersion ? { serverVersion: deps.settings.serverVersion } : {}),
@@ -2052,6 +2117,8 @@ export function createAppComposition(
           enabled: sessionUsageLimitsProducerEnabled(deps.settings),
         },
         eventTriggers: { enabled: eventTriggersEnabled(deps.settings) },
+        // Clients offer "Runs as: The workspace" only on servers that accept it.
+        scheduledTaskRunAsWorkspace: true,
         fileUploads: {
           enabled: objectStorage !== null,
           maxSizeBytes: objectStorage?.maxSinglePutSizeBytes ?? 5_000_000_000,
@@ -2092,6 +2159,14 @@ export function createAppComposition(
           deps.settings.productAccessMode === "managed" && heedeoKeysConfigured(deps.settings)
             ? heedeoClientConfig(deps.settings, await readHeedeoSignupMode(deps.db))
             : undefined,
+          deps.settings.productAccessMode === "managed" &&
+            // The server still enforces the code at sign-up if this read fails.
+            (await firstAccountSetupGate.required().catch((error: unknown) => {
+              observability.warn("Could not check whether the first account exists", {
+                error: error instanceof Error ? error.message : String(error),
+              });
+              return false;
+            })),
         ),
         documentationUrl: deps.settings.documentationUrl,
         analytics: clientAnalyticsConfig(deps.settings),
@@ -3076,6 +3151,7 @@ export function createAppComposition(
   registerOrganizationIntegrationRoutes(app, routeDeps);
   registerEntraSsoRoutes(app, routeDeps);
   registerScheduledTaskRoutes(app, routeDeps);
+  registerWorkspaceAttentionRoutes(app, routeDeps);
   registerEventSourceRoutes(app, routeDeps);
   registerAutomationTemplateRoutes(app, routeDeps);
   registerBotTemplateRoutes(app, routeDeps);
@@ -3441,6 +3517,7 @@ function clientAuthConfig(
   settings: AppDependencies["settings"],
   newSignupsEnabled: boolean,
   heedeo?: { publishableKey: string; scriptUrl: string },
+  setupCodeRequired = false,
 ) {
   if (settings.productAccessMode === "managed") {
     return {
@@ -3454,6 +3531,8 @@ function clientAuthConfig(
         ? { signupChallengeSiteKey: settings.signupChallengeSiteKey }
         : {}),
       ...(emailSignInChallengeRequired(settings) ? { signInChallengeRequired: true } : {}),
+      ...(setupCodeRequired ? { setupCodeRequired: true } : {}),
+      ...(settings.managedAuthSignUpMicrosoftOnly ? { signUpMicrosoftOnly: true } : {}),
       ...(heedeo ? { heedeo } : {}),
       socialProviders: ManagedSignInProvider.options.filter((provider) =>
         managedSocialClientId(settings, provider),
@@ -4635,6 +4714,10 @@ const routeLabelPatterns: Array<{
   {
     pattern: /^\/v1\/workspaces\/[^/]+\/social\/posts$/,
     label: "/v1/workspaces/:workspaceId/social/posts",
+  },
+  {
+    pattern: /^\/v1\/workspaces\/[^/]+\/attention-counts$/,
+    label: "/v1/workspaces/:workspaceId/attention-counts",
   },
   {
     pattern: /^\/v1\/workspaces\/[^/]+\/connections$/,

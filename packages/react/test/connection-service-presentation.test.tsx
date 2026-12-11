@@ -5,6 +5,7 @@ import { ConnectController, type ConnectProvider, type ConnectTransport } from "
 import { ConnectAccountIdentity } from "../src/connect-account-identity";
 import { ConnectPanel } from "../src/connect-panel";
 import { connectionServicePresentation } from "../src/connection-service-presentation";
+import { SERVICE_MARKS, type ServiceMarkKey } from "../src/service-marks";
 import { actRun, registerDom, renderComponent } from "./render-hook";
 registerDom();
 const gmail = {
@@ -27,23 +28,23 @@ test("personal Gmail keeps service name and brand without an installation bindin
     <ConnectAccountIdentity account={account} capabilities={[gmail]} />,
   );
   expect(html).toContain("<strong>Gmail</strong>");
-  expect(html).toContain("gmail.ico");
+  expect(html).toContain(SERVICE_MARKS.gmail);
   expect(html).toContain("Only you");
 });
 
 // The reviewed Microsoft 365 integration definitions (CORE_INTEGRATION_DEFINITIONS).
 // Their chat setup card takes its name and mark from here; a missing mark shows a letter.
 test.each([
-  ["microsoft-outlook-mail", "Outlook Mail", "outlook.ico"],
-  ["microsoft-outlook-calendar", "Outlook Calendar", "outlook.ico"],
-  ["microsoft-outlook-contacts", "Outlook Contacts", "outlook.ico"],
-  ["microsoft-onedrive", "OneDrive", "onedrive.svg"],
-  ["microsoft-sharepoint", "SharePoint", "sharepoint.svg"],
-  ["microsoft-teams", "Microsoft Teams", "microsoft-teams.svg"],
-])("%s shows %s with its bundled %s mark", (id, name, file) => {
+  ["microsoft-outlook-mail", "Outlook Mail", "outlook"],
+  ["microsoft-outlook-calendar", "Outlook Calendar", "outlook"],
+  ["microsoft-outlook-contacts", "Outlook Contacts", "outlook"],
+  ["microsoft-onedrive", "OneDrive", "onedrive"],
+  ["microsoft-sharepoint", "SharePoint", "sharepoint"],
+  ["microsoft-teams", "Microsoft Teams", "microsoft-teams"],
+] as const)("%s shows %s with its bundled %s mark", (id, name, mark: ServiceMarkKey) => {
   const presentation = connectionServicePresentation({ id, label: id });
   expect(presentation.name).toBe(name);
-  expect(presentation.logo).toContain(file.replace(/\.\w+$/, ""));
+  expect(presentation.logo).toBe(SERVICE_MARKS[mark]);
 });
 test("known service branding survives missing catalog metadata", () => {
   const html = renderToStaticMarkup(
@@ -53,7 +54,7 @@ test("known service branding survives missing catalog metadata", () => {
     />,
   );
   expect(html).toContain("<strong>Outlook Mail</strong>");
-  expect(html).toContain("outlook.ico");
+  expect(html).toContain(SERVICE_MARKS.outlook);
   expect(html).toContain("person@example.test");
 });
 

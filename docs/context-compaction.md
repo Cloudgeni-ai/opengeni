@@ -347,49 +347,6 @@ classified or rewritten, and deleting or reordering an earlier
 `view_image` call/result pair is not. Only the fenced durable replacement below
 may remove active history.
 
-### Earlier turns' tool output (opt-in)
-
-A chat that keeps getting new turns, such as an API integration that sends
-every pull-request push to the same session, re-reads its earlier turns' tool
-output on every request: file reads, diffs and API listings that a later turn
-usually fetches again. With the workspace setting `earlierTurnToolOutput:
-"clear"` (PATCH `/v1/workspaces/:workspaceId/settings`; `null` follows the
-deployment default, `OPENGENI_EARLIER_TURN_TOOL_OUTPUT`, which is `keep`), the
-model's copy replaces each text-only output of 2,048 bytes or more from an
-earlier turn with a note:
-
-```text
-[Opengeni: the output of this earlier tool call (N bytes) is left out to save context. If you need it, read it with tool_result_read {"resultId":"<history row id>"}; for the current state, run the tool again.]
-```
-
-The tool call and its arguments stay. Never cleared: results of the current
-turn and of the turn that just ended (so a Steer, goal continuation or
-follow-up keeps what it just read), results with an image or a file, small
-results, `skill_read`, `repository_skill_read` and `tool_search` results
-(instructions rather than state), and hosted tool items such as
-`shell_call_output`. Clearing applies only in sessions whose every request
-carries `tool_result_read` (first-request tools revision 2 or later); older
-sessions keep every output. Stored history is never changed, and
-`tool_result_read` returns the cleared output from the session's own history
-row exactly as the model first saw it.
-
-The cleared set is decided from the stored rows (with the same turn starts as
-older history images, see "Prompt-cache stability"): it only grows at the
-start of a turn that follows an idle gap of 30 minutes
-(`EARLIER_TURN_TOOL_OUTPUT_IDLE_GAP_MS`), longer than the providers keep the
-prompt cache (a deployment that gives Claude the optional 1-hour cache
-lifetime may still clear a warm Claude cache after 30 to 60 idle minutes, once
-per such turn), so a clearing does not throw away a warm cache. Turns that follow
-more closely clear nothing; compaction bounds them as before. Every request of
-a turn, the turn's compaction request and every later turn reproduce the same
-set, so later turns read the cleared prefix from the cache. The summarizer sees
-the same cleared copy, so compaction reads the turn's cache; a summary rarely
-keeps the result ids, so after compaction a cleared output is in practice only
-recovered by running the tool again. Automatic compaction still decides on
-the previous request's reported size, so the turn that clears may compact as
-before; later turns start smaller and compact later. Clearing never adds a
-compaction.
-
 ## What the summarizer sees
 
 The compaction model receives:
@@ -495,6 +452,26 @@ can summarize the history, so it never reads the warm cache.
 of one session must not be in the system prompt, because changing it rewrites
 the start of every later request:
 
+- Whatever is still rendered into the system prompt and tool descriptions is
+  fixed per prompt epoch ([prompt epochs](prompt-epochs.md)): the first
+  request of a live history on a model stores what it rendered, and every
+  later request of that history and model sends the stored bytes. A release
+  that rewords the prompt or a tool, or a setting a prompt clause follows,
+  reaches a session at its next compaction or model switch. Compaction starts
+  the next epoch, which renders afresh.
+- The session's own instructions are part of the epoch's system prompt. An
+  edit during the session appends one `<opengeni_session_instructions>`
+  developer item before the turn that first sees it, a line diff against the
+  epoch's instructions (or the full text when that is not larger). Compaction
+  drops these items, and the next epoch's system prompt carries the current
+  text.
+- A Skill whose files changed while its index entry did not is named in one
+  `<opengeni_skill_updates>` developer item before the turn that first sees
+  the new version (`opengeniSkillUpdatesHistoryId` freezes it for retries).
+  Compaction drops these items; the earlier reads go with the history.
+- A Skill save appends an `<opengeni_skill_catalog_update>` item with only the
+  entries added, changed or removed, not another full index. Compaction
+  re-adds one full index with the updates folded in.
 - Workspace governance (instruction policies, learning settings, organization
   profile) differs by who starts a turn and changes when an administrator edits
   a policy. It is a durable developer history item, written before the turn
@@ -553,9 +530,10 @@ Codex prompt-cache affinity is keyed by the session's scope subject, not by
 the human who started the turn, so turns started by different people in one
 session share one cache.
 
-Known remaining system-prompt changes are deliberate and rare: a machine swap
-or SDK filesystem manifest change (`workspace_root_changed_this_turn`) changes
-the system prompt or tools, and the next request is a full write.
+Known remaining prefix changes are deliberate and rare: inside an epoch, only
+a change of the tool set or of a tool's parameter shape (for example attaching
+or detaching compute, or a workspace turning agent questions off) changes the
+request's start, and the earlier tools keep their bytes and order.
 
 **Diagnostics.** The worker fingerprints every provider request after dispatch
 (tools, system without billing metadata, and chained history digests at item
@@ -943,7 +921,7 @@ does not consume those updates, but a successful checkpoint supplies newer
 finished-turn truth so the existing pending batch can run next. Every reader
 of runnable work applies the same hold: work peek, claim, pre-claim failure,
 goal materialization, final idle settlement, the workflow-wake delivery ACK and
-the child-result wake repair. Held-only input therefore neither keeps a wake
+the session-work reconciler. Held-only input therefore neither keeps a wake
 revision open (the dispatcher would otherwise re-signal a closed workflow
 forever) nor wakes a session, while a sender's new message after the failure
 always wakes it. A further compaction failure starts a new hold at its own

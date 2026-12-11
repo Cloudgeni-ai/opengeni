@@ -55,7 +55,10 @@ mock.module("../../app-context", () => ({
   useAppContext: () => context,
   useOptionalAppContext: () => context,
 }));
-mock.module("../../lib/navigation", () => ({ useNavigate: () => navigate }));
+// The rest of the module stays real: the agent form reaches the composer's
+// model picker, whose shortcut wiring imports other navigation hooks.
+const realNavigation = await import("../../lib/navigation");
+mock.module("../../lib/navigation", () => ({ ...realNavigation, useNavigate: () => navigate }));
 mock.module("sonner", () => ({
   toast: Object.assign(() => 0, { error: () => 0, success: () => 0 }),
 }));

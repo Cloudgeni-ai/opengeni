@@ -1138,8 +1138,9 @@ impl Engine for Firecracker {
     }
 
     fn set_memory_limit(&self, vm: &FirecrackerVm, bytes: Option<u64>) -> Result<(), EngineError> {
+        let ceiling = crate::spec::memory_ceiling(vm.memory);
         vm.cgroup
-            .set_memory_max(bytes)
+            .set_memory_max(Some(bytes.map_or(ceiling, |bytes| bytes.min(ceiling))))
             .map_err(|error| EngineError::io("set_memory_limit", error))
     }
 
@@ -1157,8 +1158,12 @@ impl Engine for Firecracker {
             .map_err(|error| EngineError::io("held_frozen", error))
     }
 
-    async fn resize_drives(&self, vm: &FirecrackerVm, spec: &VmSpec) -> Result<(), EngineError> {
-        drives::resize(vm, spec).await
+    fn resize_drives(
+        &self,
+        vm: &FirecrackerVm,
+        spec: &VmSpec,
+    ) -> impl Future<Output = Result<(), EngineError>> + Send + 'static {
+        drives::resize(vm, spec)
     }
 
     fn cpu_time(&self, vm: &FirecrackerVm) -> Result<Duration, EngineError> {

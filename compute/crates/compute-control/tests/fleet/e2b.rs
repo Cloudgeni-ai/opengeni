@@ -484,8 +484,9 @@ async fn an_e2b_create_reaches_the_offers_its_team_is_given() {
 /// A sandbox killed at its timeout runs until then and never sleeps, as on
 /// E2B: a sleeping sandbox wakes only from outside, so work it does on its
 /// own, like a CI runner's, would stop for good. It is never resumed, so it
-/// is not checkpointed either. One that pauses at its timeout sleeps and is
-/// checkpointed like any fleet sandbox.
+/// is not checkpointed either, and its disk is scratch (ADR 48). One that
+/// pauses at its timeout sleeps, is checkpointed like any fleet sandbox and
+/// keeps a disk whose flushes reach its host's.
 #[tokio::test]
 async fn only_e2b_sandboxes_that_pause_at_their_timeout_sleep_or_are_checkpointed() {
     let fleet = Fleet::start_with(None, |settings| {
@@ -495,7 +496,7 @@ async fn only_e2b_sandboxes_that_pause_at_their_timeout_sleep_or_are_checkpointe
     let seen = Arc::new(Seen::default());
     let (host, _levels) = host_offering(&fleet, &seen, &[]).await;
     let door = Door::start(&fleet).await;
-    let sleep_of = |id: &Value| {
+    let config_of = |id: &Value| {
         let id: Id = id.as_str().unwrap().parse().unwrap();
         host.seen()
             .into_iter()
@@ -504,20 +505,28 @@ async fn only_e2b_sandboxes_that_pause_at_their_timeout_sleep_or_are_checkpointe
                     id: created,
                     config,
                     ..
-                } if created == id => Some(config.sleep),
+                } if created == id => Some(config),
                 _ => None,
             })
             .expect("the host was asked to create it")
     };
-    let killed = sleep_of(&door.create(json!({"templateID": "base"})).await["sandboxID"]);
-    let paused = sleep_of(
+    let killed = config_of(&door.create(json!({"templateID": "base"})).await["sandboxID"]);
+    let paused = config_of(
         &door
             .create(json!({"templateID": "base", "autoPause": true}))
             .await["sandboxID"],
     );
-    assert_eq!(killed, SleepConfig::default(), "it never sleeps");
-    assert_eq!(paused.checkpoint_every_ms, Some(600_000));
-    assert!(paused.pause_after_ms.is_some(), "it sleeps the fleet's way");
+    assert_eq!(killed.sleep, SleepConfig::default(), "it never sleeps");
+    assert!(killed.scratch_disk, "nothing on its disk outlives its host");
+    assert_eq!(paused.sleep.checkpoint_every_ms, Some(600_000));
+    assert!(
+        paused.sleep.pause_after_ms.is_some(),
+        "it sleeps the fleet's way"
+    );
+    assert!(
+        !paused.scratch_disk,
+        "its disk passes its guest's flushes on"
+    );
 }
 
 #[tokio::test]
@@ -1504,4 +1513,69 @@ async fn a_filesystem_snapshot_is_a_template_creates_start_from() {
     }
     let (_, listed) = door.get("/snapshots").await;
     assert_eq!(listed, json!([]));
+}
+
+/// An E2B create in a new fleet, from a template whose image the release
+/// is still building for the first time, waits for that build before the
+/// sandbox is recorded: the wait never counts against the create's
+/// deadline, which the host's create and the init fill on their own.
+/// Before, the sandbox was recorded first, so the wait ate into the ten
+/// minutes the sweeper gives a create.
+#[tokio::test]
+async fn an_e2b_create_waits_for_its_image_before_its_deadline_starts() {
+    const SOURCE: &str = "registry.example/sandbox@sha256:\
+        00000000000000000000000000000000000000000000000000000000000000ab";
+    let fleet = Fleet::start_with_sources(&[("sandbox", SOURCE)], |_| {}).await;
+    let mut settings = Settings::default();
+    settings.templates.insert(
+        "sandbox".into(),
+        Template {
+            image: "sandbox".into(),
+            vcpus: 2,
+            memory_mib: 1024,
+            memory_request_mib: None,
+            cpu_request_millis: None,
+            disk: None,
+            disk_mib: 4096,
+        },
+    );
+    let door = Door::start_with(&fleet, settings).await;
+    let seen = Arc::new(Seen::default());
+    let create = door.post("/v2/sandboxes", json!({"templateID": "sandbox"}));
+    let join = async {
+        // The create waits with no host to build its image, and nothing
+        // is recorded for it meanwhile.
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let (_, listed) = door.get("/v2/sandboxes").await;
+        assert_eq!(listed, json!([]), "recorded while it waits");
+        let joined = e2b::wire::rfc3339(now_ms());
+        let host = host(&fleet, &seen).await;
+        (host, joined)
+    };
+    let ((status, sandbox), ((host, _levels), joined)) = tokio::join!(create, join);
+    assert_eq!(status, 201, "create: {sandbox}");
+    let id = sandbox["sandboxID"].as_str().unwrap();
+    let (status, detail) = door.get(&format!("/sandboxes/{id}")).await;
+    assert_eq!(status, 200, "{detail}");
+    // Both in the same fixed RFC 3339 form, which sorts as the times do.
+    let started = detail["startedAt"].as_str().unwrap();
+    assert!(
+        *started >= *joined,
+        "recorded at {started}, before the host joined at {joined}"
+    );
+    let created = host
+        .seen()
+        .into_iter()
+        .find_map(|seen| match seen.envelope.request {
+            Request::Create { config, .. } => Some(config.image),
+            _ => None,
+        });
+    assert_eq!(created, Some(Some(crate::support::built_from(SOURCE))));
+}
+
+fn now_ms() -> u64 {
+    let since = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap();
+    u64::try_from(since.as_millis()).unwrap()
 }

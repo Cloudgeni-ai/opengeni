@@ -87,9 +87,18 @@ const client = {
   listAgents: mock(async () => agents),
   getAgent: mock(async () => agent),
   listScheduledTasks: mock(async () => tasks),
+  listEventSources: mock(async () => [{ id: "source-github", name: "GitHub", kind: "github" }]),
   resumeScheduledTask: mock(async () => ({})),
-  createAgentFromTemplate: mock(async () => agent),
+  createAgentFromTemplate: mock(
+    async (_workspaceId: string, _key: string, _request: Record<string, unknown>) => agent,
+  ),
   createSession: mock(async () => ({ id: "session-1" })),
+  updateAgent: mock(
+    async (_workspaceId: string, _agentId: string, request: Record<string, unknown>) => ({
+      ...agent,
+      repositories: request.repositories,
+    }),
+  ),
   getGitHubApp: mock(async () => ({ status: "unbound", configured: true, linkUrl: null })),
   requestSetupConnection: mock(async () => ({ status: "requested", adminsAsked: 2 })),
   listAppTemplates: mock(async () => appTemplates),
@@ -124,6 +133,7 @@ mock.module("@opengeni/react/app/components/agents/agent-trigger-dialog", () => 
   addAgentSuggestedTrigger: addTrigger,
   agentTriggerSaveError: () => "error",
   agentTriggerRunsAs: () => "Runs as you",
+  agentTriggerFullFormState: () => ({}),
   AgentTriggerDialog: ({ open }: { open: boolean }) =>
     open ? <div data-testid="trigger-dialog" /> : null,
 }));
@@ -152,7 +162,16 @@ afterAll(() => {
   );
 });
 
+const repo = (id: number, fullName: string) => ({
+  id,
+  installationId: 9,
+  fullName,
+  cloneUrl: `https://github.com/${fullName}.git`,
+  defaultBranch: "main",
+});
+
 beforeEach(() => {
+  context.githubRepos = [repo(1, "acme/api"), repo(2, "acme/web"), repo(3, "acme/docs")];
   readiness = readinessOf([]);
   agents = [];
   tasks = [];
@@ -191,6 +210,24 @@ function turnOnButton(container: HTMLElement): HTMLButtonElement {
   const button = container.querySelector<HTMLButtonElement>("[data-enable-turn-on]");
   if (!button) throw new Error("no Turn on");
   return button;
+}
+
+/** Chooses repositories in Enable's Repositories row. */
+async function chooseRepositories(container: HTMLElement, names: string[]) {
+  for (const name of names) {
+    const add = container.querySelector<HTMLElement>(
+      "[data-enable-repository] [aria-label='Add a repository']",
+    );
+    if (!add) throw new Error("no repository picker");
+    await act(async () => add.click());
+    await settle();
+    const option = [...document.querySelectorAll<HTMLElement>("[role='option']")].find((entry) =>
+      entry.textContent?.includes(name),
+    );
+    if (!option) throw new Error(`no option ${name}`);
+    await act(async () => option.click());
+    await settle();
+  }
 }
 
 function row(container: HTMLElement, provider: string): HTMLElement {
@@ -359,6 +396,7 @@ test("ready: Turn on adds it, turns on its trigger, says hello and suggests a fi
   readiness = readinessOf([connection({ connected: true })]);
   const { container, root } = await render();
   expect(container.textContent).toContain("1 of 1 required connected");
+  await chooseRepositories(container, ["acme/web", "acme/api"]);
   expect(turnOnButton(container).disabled).toBe(false);
   await act(async () => {
     turnOnButton(container).click();
@@ -366,6 +404,10 @@ test("ready: Turn on adds it, turns on its trigger, says hello and suggests a fi
   await settle();
   expect(client.createAgentFromTemplate).toHaveBeenCalledWith("workspace-a", "dependency-updater", {
     editAccess: "everyone",
+    repositories: [
+      { githubRepositoryId: 2, githubInstallationId: 9, fullName: "acme/web", enabled: true },
+      { githubRepositoryId: 1, githubInstallationId: 9, fullName: "acme/api", enabled: true },
+    ],
   });
   expect(addTrigger).toHaveBeenCalledTimes(1);
   expect(client.createSession).toHaveBeenCalledWith("workspace-a", {
@@ -387,14 +429,32 @@ test("ready: Turn on adds it, turns on its trigger, says hello and suggests a fi
   root.unmount();
 });
 
+test("a required Repositories row: Turn on waits for at least one, and says why", async () => {
+  readiness = readinessOf([connection({ connected: true })]);
+  const { container, root } = await render();
+  const repositories = container.querySelector<HTMLElement>("[data-enable-repository]")!;
+  expect(repositories.textContent).toContain("Repositories");
+  expect(repositories.textContent).toContain("Required");
+  expect(turnOnButton(container).disabled).toBe(true);
+  expect(container.textContent).toContain("Choose at least one repository.");
+  await chooseRepositories(container, ["acme/docs"]);
+  expect(turnOnButton(container).disabled).toBe(false);
+  expect(container.textContent).not.toContain("Choose at least one repository.");
+  root.unmount();
+});
+
 test("a paused trigger is resumed rather than added again", async () => {
   agents = [{ ...agent, templateKey: "dependency-updater" }];
+  // Saved with its own repository, before agents had repositories.
   tasks = [
     {
       id: "task-1",
       name: "Dependency updater: Every Monday morning",
       status: "paused",
-      agentConfig: { agentId: "agent-1" },
+      agentConfig: {
+        agentId: "agent-1",
+        resources: [{ kind: "repository", uri: "https://github.com/acme/docs.git" }],
+      },
     },
   ];
   const { container, root } = await render();
@@ -409,6 +469,84 @@ test("a paused trigger is resumed rather than added again", async () => {
   root.unmount();
 });
 
+test("a paused trigger that runs on the agent's repositories waits for one before it resumes", async () => {
+  agents = [{ ...agent, templateKey: "dependency-updater" }];
+  tasks = [
+    {
+      id: "task-1",
+      name: "Dependency updater: Every Monday morning",
+      status: "paused",
+      agentConfig: { agentId: "agent-1" },
+    },
+  ];
+  readiness = readinessOf([connection({ connected: true })]);
+  client.resumeScheduledTask.mockClear();
+  const { container, root } = await render();
+  expect(turnOnButton(container).disabled).toBe(true);
+  expect(container.textContent).toContain("Choose at least one repository.");
+  await chooseRepositories(container, ["acme/docs"]);
+  await act(async () => {
+    turnOnButton(container).click();
+  });
+  await settle();
+  expect(client.resumeScheduledTask).toHaveBeenCalledWith("workspace-a", "task-1");
+  root.unmount();
+});
+
+test("a paused automation started only by GitHub events resumes without the agent's repositories", async () => {
+  agents = [{ ...agent, templateKey: "dependency-updater" }];
+  // Each run opens the repository its event is about.
+  tasks = [
+    {
+      id: "task-1",
+      name: "Dependency updater: Every Monday morning",
+      status: "paused",
+      runMode: "new_session_per_run",
+      schedule: { type: "manual" },
+      agentConfig: { agentId: "agent-1" },
+      events: { triggers: [{ sourceId: "source-github", eventTypes: ["issues.labeled"] }] },
+    },
+  ];
+  readiness = readinessOf([connection({ connected: true })]);
+  client.resumeScheduledTask.mockClear();
+  const { container, root } = await render();
+  expect(turnOnButton(container).disabled).toBe(false);
+  await act(async () => {
+    turnOnButton(container).click();
+  });
+  await settle();
+  expect(client.resumeScheduledTask).toHaveBeenCalledWith("workspace-a", "task-1");
+  root.unmount();
+});
+
+test("its event sources can't be read: a paused GitHub-event automation can still be turned on", async () => {
+  agents = [{ ...agent, templateKey: "dependency-updater" }];
+  tasks = [
+    {
+      id: "task-1",
+      name: "Dependency updater: Every Monday morning",
+      status: "paused",
+      runMode: "new_session_per_run",
+      schedule: { type: "manual" },
+      agentConfig: { agentId: "agent-1" },
+      events: { triggers: [{ sourceId: "source-github", eventTypes: ["issues.labeled"] }] },
+    },
+  ];
+  readiness = readinessOf([connection({ connected: true })]);
+  client.listEventSources.mockImplementationOnce(async () => {
+    throw new Error("offline");
+  });
+  client.resumeScheduledTask.mockClear();
+  const { container, root } = await render();
+  expect(turnOnButton(container).disabled).toBe(false);
+  await act(async () => {
+    turnOnButton(container).click();
+  });
+  await settle();
+  expect(client.resumeScheduledTask).toHaveBeenCalledWith("workspace-a", "task-1");
+  root.unmount();
+});
+
 test("its triggers can't be read: Turn on stays off so it can't add a second one", async () => {
   agents = [{ ...agent, templateKey: "dependency-updater" }];
   client.listScheduledTasks.mockImplementationOnce(async () => {
@@ -416,7 +554,7 @@ test("its triggers can't be read: Turn on stays off so it can't add a second one
   });
   const { container, root } = await render();
   expect(turnOnButton(container).disabled).toBe(true);
-  expect(container.textContent).toContain("Couldn't check its triggers.");
+  expect(container.textContent).toContain("Couldn't check its automations.");
   root.unmount();
 });
 
@@ -444,6 +582,125 @@ test("Finish later adds it, leaves it off and opens it", async () => {
   expect(client.createAgentFromTemplate).toHaveBeenCalledTimes(1);
   expect(addTrigger).not.toHaveBeenCalled();
   expect(navigations.at(-1)).toMatchObject({ params: { agentId: "agent-1" } });
+  root.unmount();
+});
+
+test("Finish later keeps the repositories chosen for an agent added earlier, and leaves it off", async () => {
+  agents = [{ ...agent, templateKey: "dependency-updater" }];
+  tasks = [
+    {
+      id: "task-1",
+      name: "Dependency updater: Every Monday morning",
+      status: "paused",
+      agentConfig: { agentId: "agent-1" },
+    },
+  ];
+  readiness = readinessOf([connection({ connected: true })]);
+  client.updateAgent.mockClear();
+  client.resumeScheduledTask.mockClear();
+  const { container, root } = await render();
+  await chooseRepositories(container, ["acme/docs"]);
+  const later = [...container.querySelectorAll("button")].find(
+    (button) => button.textContent === "Finish later",
+  );
+  await act(async () => {
+    later?.click();
+  });
+  await settle();
+  expect(client.updateAgent).toHaveBeenCalledTimes(1);
+  const request = client.updateAgent.mock.calls[0]![2] as {
+    repositories: { fullName: string }[];
+  };
+  expect(request.repositories.map((repository) => repository.fullName)).toEqual(["acme/docs"]);
+  expect(client.createAgentFromTemplate).not.toHaveBeenCalled();
+  expect(client.resumeScheduledTask).not.toHaveBeenCalled();
+  expect(addTrigger).not.toHaveBeenCalled();
+  expect(navigations.at(-1)).toMatchObject({ params: { agentId: "agent-1" } });
+  root.unmount();
+});
+
+test("Finish later saves a repository chosen again under a reinstalled App", async () => {
+  agents = [
+    {
+      ...agent,
+      templateKey: "dependency-updater",
+      repositories: [
+        {
+          fullName: "acme/api",
+          githubRepositoryId: 1,
+          githubInstallationId: 8,
+          defaultBranch: "main",
+        },
+      ],
+    },
+  ];
+  readiness = readinessOf([connection({ connected: true })]);
+  client.updateAgent.mockClear();
+  client.getAgent.mockImplementationOnce(async () => agents[0] as typeof agent);
+  const { container, root } = await render();
+  const remove = container.querySelector<HTMLButtonElement>(
+    "[data-enable-repository] [aria-label='Remove acme/api']",
+  );
+  await act(async () => remove?.click());
+  await settle();
+  await chooseRepositories(container, ["acme/api"]);
+  const later = [...container.querySelectorAll("button")].find(
+    (button) => button.textContent === "Finish later",
+  );
+  await act(async () => {
+    later?.click();
+  });
+  await settle();
+  expect(client.updateAgent).toHaveBeenCalledTimes(1);
+  const request = client.updateAgent.mock.calls[0]![2] as {
+    repositories: { githubRepositoryId: number; githubInstallationId: number }[];
+  };
+  expect(request.repositories).toEqual([
+    expect.objectContaining({ githubRepositoryId: 1, githubInstallationId: 9 }),
+  ]);
+  root.unmount();
+});
+
+test("a repository off on the agent, removed and chosen again, is saved on", async () => {
+  agents = [
+    {
+      ...agent,
+      templateKey: "dependency-updater",
+      repositories: [
+        {
+          fullName: "acme/api",
+          githubRepositoryId: 1,
+          githubInstallationId: 9,
+          defaultBranch: "main",
+          enabled: false,
+        },
+      ],
+    },
+  ];
+  readiness = readinessOf([connection({ connected: true })]);
+  client.updateAgent.mockClear();
+  client.getAgent.mockImplementationOnce(async () => agents[0] as typeof agent);
+  const { container, root } = await render();
+  const remove = container.querySelector<HTMLButtonElement>(
+    "[data-enable-repository] [aria-label='Remove acme/api']",
+  );
+  await act(async () => remove?.click());
+  await settle();
+  await chooseRepositories(container, ["acme/api"]);
+  const later = [...container.querySelectorAll("button")].find(
+    (button) => button.textContent === "Finish later",
+  );
+  await act(async () => {
+    later?.click();
+  });
+  await settle();
+  expect(client.updateAgent).toHaveBeenCalledTimes(1);
+  const request = client.updateAgent.mock.calls[0]![2] as {
+    repositories: { githubRepositoryId: number; enabled?: boolean }[];
+  };
+  expect(request.repositories).toEqual([
+    expect.objectContaining({ githubRepositoryId: 1, githubInstallationId: 9, enabled: true }),
+  ]);
   root.unmount();
 });
 

@@ -137,10 +137,11 @@ function acquire(
     holderId: options.holderId ?? `${kind}-${crypto.randomUUID()}`,
     backend: options.backend ?? "modal",
     leaseTtlMs: 90_000,
-    sandboxPlanLimits: options.planLimits ?? (withoutPlans ? limitsWithoutPlans : limits),
-    ...(options.subscriptionPlansEnabled !== undefined
-      ? { subscriptionPlansEnabled: options.subscriptionPlansEnabled }
-      : {}),
+    computePolicy: {
+      planLimits: options.planLimits ?? (withoutPlans ? limitsWithoutPlans : limits),
+      subscriptionPlansEnabled: options.subscriptionPlansEnabled ?? true,
+      fleetLimits: {},
+    },
     ...(options.subjectId
       ? {
           actingSubjectId: options.subjectId,
@@ -187,6 +188,25 @@ async function endTurn(org: Org, group: string, holderId: string): Promise<void>
 }
 
 describe("free compute bounds (real PostgreSQL)", () => {
+  test("only the admitted spawner gets the permission to create its box", async () => {
+    const org = await organization({ plan: "free" });
+    const group = crypto.randomUUID();
+    const spawner = await acquire(org, "turn", { group, holderId: "t1" });
+    if (spawner.role !== "spawner") throw new Error(`expected spawner, got ${spawner.role}`);
+    expect(spawner.createAdmission).toMatchObject({
+      accountId: org.accountId,
+      workspaceId: org.workspaceId,
+      sandboxGroupId: group,
+      leaseId: spawner.lease.id,
+      leaseEpoch: spawner.lease.leaseEpoch,
+      bounded: true,
+    });
+    // Joining the box being created licenses no second create.
+    const joined = await acquire(org, "viewer", { group, holderId: "v1" });
+    expect(joined.role).toBe("attached");
+    expect("createAdmission" in joined).toBe(false);
+  }, 60_000);
+
   test("a held or denied organization that has not paid gets no sandbox of any kind", async () => {
     for (const decision of ["held", "denied"] as const) {
       for (const planKey of ["free", undefined]) {
@@ -618,7 +638,7 @@ describe("free compute bounds (real PostgreSQL)", () => {
       holderId: `rig-verification:${crypto.randomUUID()}`,
       backend: "modal",
       leaseTtlMs: 90_000,
-      sandboxPlanLimits: "unbounded_test_fixture",
+      computePolicy: "unbounded_test_fixture",
     });
     expect(unbounded.role).toBe("spawner");
   }, 60_000);

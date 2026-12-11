@@ -1,13 +1,18 @@
+import { useState } from "react";
+
 import { WorkspaceChecklist } from "@opengeni/react/app/components/workspace-reach";
+import { Button } from "@opengeni/react/ui/button";
 import { ChoiceCard, ChoiceCards } from "@opengeni/react/ui/choice-cards";
 import { CheckboxField, Field } from "@opengeni/react/ui/field";
 import {
+  ACCESS_PRESET_CHOICES,
   ACCESS_PRESET_COPY,
+  accessChoiceFor,
+  choicePolicy,
   ORGANIZATION_PERMISSION_GROUPS,
   organizationPermissionLabel,
-  presetPermissions,
+  type AccessChoice,
   type OrganizationAccessPolicy,
-  type OrganizationAccessPreset,
   type OrganizationWorkspaceScope,
 } from "@/lib/organization-access";
 
@@ -16,7 +21,8 @@ import {
    shared by the agent sign-in page, a connected agent's page and the
    organization API key form, so the same choice reads the same everywhere:
 
-     Access         Read only / Full access / Custom (+ grouped checkboxes)
+     Access         Full access / Everyday work / Read only, or Choose
+                    permissions (grouped checkboxes)
      Available in   All workspaces, new ones too / Only selected workspaces
 
    For an agent acting as a person, `ceiling` is what that person can do:
@@ -87,7 +93,23 @@ export function OrganizationAccessFields({
   );
 }
 
-/** Read only, Full access or Custom; Custom reveals the grouped checklist. */
+/** Order-free identity of a policy's access, to tell our own changes from the parent's. */
+function accessKey(policy: Pick<OrganizationAccessPolicy, "preset" | "permissions">): string {
+  return `${policy.preset}:${[...policy.permissions].sort().join(",")}`;
+}
+
+/** The permissions the checklist shows; nothing else is ever sent from it. */
+const SHOWN_PERMISSIONS = new Set(
+  ORGANIZATION_PERMISSION_GROUPS.flatMap((group) => group.permissions),
+);
+
+/**
+ * Full access, Everyday work or Read only; Choose permissions reveals the
+ * grouped checklist. The checklist keeps its own picks: they start from the
+ * access the fields opened with (on the sign-in page, today's default) and
+ * then follow the person's own ticks; choosing a preset never overwrites
+ * them, so Full access and back never ticks everything.
+ */
 export function AccessPresetFields({
   policy,
   onPolicyChange,
@@ -106,24 +128,55 @@ export function AccessPresetFields({
   disabled?: boolean;
 }) {
   const canGrant = (permission: string) => !ceiling || ceiling.has(permission);
-  const choose = (next: OrganizationAccessPreset) =>
-    onPolicyChange(
-      next === "custom"
-        ? { ...policy, preset: "custom", permissions: policy.permissions.filter(canGrant) }
-        : // A preset is stored whole; acting as a person, the server caps it by
-          // their live access, so "Full access" keeps meaning "all you can do".
-          { ...policy, preset: next, permissions: presetPermissions(next) },
+  const derived = accessChoiceFor(policy, ceiling);
+  // Custom's own state: whether the checklist is open, and its picks. Reset
+  // only when the parent replaces the access (another organization, Cancel),
+  // never by choices made here.
+  const fresh = () => ({
+    open: derived === "custom",
+    picks: [...policy.permissions] as string[],
+    key: accessKey(policy),
+  });
+  const [custom, setCustom] = useState(fresh);
+  let state = custom;
+  if (accessKey(policy) !== custom.key) {
+    state = fresh();
+    setCustom(state);
+  }
+  const choice: AccessChoice = state.open || derived === "custom" ? "custom" : derived;
+  const send = (next: OrganizationAccessPolicy, open: boolean, picks: string[]) => {
+    setCustom({ open, picks, key: accessKey(next) });
+    onPolicyChange(next);
+  };
+  const choosePreset = (next: Exclude<AccessChoice, "custom">) =>
+    send(choicePolicy(next, policy, ceiling), false, state.picks);
+  // Both ways into the checklist meet here, so it never sends a permission
+  // it doesn't show or the person can't give.
+  const pickPermissions = (picked: string[]) => {
+    const permissions = picked.filter(
+      (permission) => SHOWN_PERMISSIONS.has(permission) && canGrant(permission),
     );
+    send(
+      {
+        ...policy,
+        preset: "custom",
+        permissions: permissions as OrganizationAccessPolicy["permissions"],
+      },
+      true,
+      permissions,
+    );
+  };
+  const chooseOwn = () => pickPermissions(state.picks);
   return (
     <div className="flex min-w-0 flex-col gap-4">
       <ChoiceCards
         label="Access"
-        value={policy.preset}
+        value={choice === "custom" ? "" : choice}
         disabled={disabled}
-        onValueChange={(next) => choose(next as OrganizationAccessPreset)}
-        {...(policy.preset !== "custom" && error ? { error } : {})}
+        onValueChange={(next) => choosePreset(next as Exclude<AccessChoice, "custom">)}
+        {...(choice !== "custom" && error ? { error } : {})}
       >
-        {(["full", "read_only", "custom"] as const).map((preset) => (
+        {ACCESS_PRESET_CHOICES.map((preset) => (
           <ChoiceCard
             key={preset}
             value={preset}
@@ -138,18 +191,27 @@ export function AccessPresetFields({
           />
         ))}
       </ChoiceCards>
-      {policy.preset === "custom" ? (
+      {choice === "custom" ? (
         <Field label="Permissions" group error={error}>
           <PermissionChecklist
             selected={policy.permissions}
             canGrant={canGrant}
             disabled={disabled}
-            onChange={(permissions) =>
-              onPolicyChange({ ...policy, permissions: permissions as typeof policy.permissions })
-            }
+            onChange={pickPermissions}
           />
         </Field>
-      ) : null}
+      ) : (
+        <Button
+          type="button"
+          variant="link"
+          size="sm"
+          disabled={disabled}
+          className="-mt-1 h-auto self-start px-0 text-sm font-medium text-fg-muted hover:text-fg"
+          onClick={chooseOwn}
+        >
+          Choose permissions
+        </Button>
+      )}
     </div>
   );
 }
@@ -228,7 +290,10 @@ export function WorkspaceScopeFields({
   );
 }
 
-/** Every permission in groups people recognise; ones beyond the ceiling stay visible, off. */
+/**
+ * Every permission in groups people recognise, in plain words (the raw scope
+ * shows on hover); ones beyond the ceiling stay visible, off, saying why.
+ */
 export function PermissionChecklist({
   selected,
   canGrant,
@@ -257,20 +322,17 @@ export function PermissionChecklist({
                 return (
                   <CheckboxField
                     key={permission}
-                    label={organizationPermissionLabel(permission)}
-                    description={
-                      <span className="font-mono">
-                        {permission}
-                        {allowed ? null : (
-                          <span className="font-sans">
-                            {" "}
-                            ·{" "}
-                            {typeof withheldHint === "function"
+                    label={
+                      <span title={permission}>{organizationPermissionLabel(permission)}</span>
+                    }
+                    disabledReason={
+                      allowed
+                        ? undefined
+                        : sentenceCase(
+                            typeof withheldHint === "function"
                               ? withheldHint(permission)
-                              : withheldHint}
-                          </span>
-                        )}
-                      </span>
+                              : withheldHint,
+                          )
                     }
                     checked={allowed && selected.includes(permission)}
                     disabled={disabled || !allowed}
@@ -290,4 +352,8 @@ export function PermissionChecklist({
       </div>
     </div>
   );
+}
+
+function sentenceCase(text: string): string {
+  return text.charAt(0).toUpperCase() + text.slice(1);
 }

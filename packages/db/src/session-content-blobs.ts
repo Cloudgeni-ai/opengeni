@@ -17,12 +17,18 @@ import * as schema from "./schema";
  * representation is an implementation detail: hydrated values are exactly the
  * values that were written.
  *
- * Blobs are owned by one session (never shared across sessions or workspaces),
- * so their lifecycle is the session's: they cascade with it and move with it
- * into a session archive. A blob that no stored row names any more (a
- * snapshot's chunks after the next request replaced it) is deleted by the
- * collector in `session-content-garbage.ts`; writers and snapshot readers hold
- * the session's content lock shared so that never races them.
+ * Blob rows are owned by one session, so their lifecycle is the session's:
+ * they cascade with it and move with it into a session archive. A blob that no
+ * stored row names any more (a snapshot's chunks after the next request
+ * replaced it) is deleted by the collector in `session-content-garbage.ts`;
+ * writers and snapshot readers hold the session's content lock shared so that
+ * never races them.
+ *
+ * A row's value may instead live once per workspace in
+ * `workspace_content_blobs` (migration 1991): a NULL value is a reference to
+ * the workspace's value with the same digest. Readers resolve both forms, and
+ * a session archive carries the resolved value, so a restored session holds
+ * its values itself again.
  */
 
 export const SESSION_CONTENT_REFS_VERSION = 1 as const;
@@ -273,7 +279,10 @@ export class ModelContextSnapshotContentCache {
       for (let index = 0; index < previous.chunks.length - 1; index += 1) {
         const chunk = previous.chunks[index]!;
         if (!text.startsWith(chunk, offset)) break;
-        chunks.push(chunk);
+        // Slice the reused chunk out of the new text: the old chunk is a
+        // substring of the previous body and would keep that whole body alive,
+        // so a long run would retain every earlier request body.
+        chunks.push(text.slice(offset, offset + chunk.length));
         digests.push(previous.digests[index]!);
         jsonBytes.push(previous.jsonBytes[index]!);
         offset += chunk.length;
@@ -447,7 +456,11 @@ export async function writeSessionContentBlobs(
   return inserted;
 }
 
-/** Load exact referenced values; a missing blob is corruption, never an empty value. */
+/**
+ * Load exact referenced values, from the session's own rows or, for a row that
+ * is a reference, the workspace's shared value. A missing blob is corruption,
+ * never an empty value.
+ */
 export async function readSessionContentBlobs(
   tx: BlobReader,
   scope: Pick<SessionContentScope, "workspaceId" | "sessionId">,
@@ -464,9 +477,19 @@ export async function readSessionContentBlobs(
         // drizzle's jsonb column parses a string result again, so a stored
         // string that is itself JSON (a small request body, one chunk) would
         // come back as the object it spells.
-        value: sql<string>`${schema.sessionContentBlobs.value}::text`,
+        value: sql<
+          string | null
+        >`coalesce(${schema.sessionContentBlobs.value}, ${schema.workspaceContentBlobs.value})::text`,
       })
       .from(schema.sessionContentBlobs)
+      .leftJoin(
+        schema.workspaceContentBlobs,
+        and(
+          sql`${schema.sessionContentBlobs.value} is null`,
+          eq(schema.workspaceContentBlobs.workspaceId, schema.sessionContentBlobs.workspaceId),
+          eq(schema.workspaceContentBlobs.digest, schema.sessionContentBlobs.digest),
+        ),
+      )
       .where(
         and(
           eq(schema.sessionContentBlobs.workspaceId, scope.workspaceId),
@@ -474,7 +497,9 @@ export async function readSessionContentBlobs(
           anyOf(schema.sessionContentBlobs.digest, batch),
         ),
       );
-    for (const row of rows) values.set(row.digest, JSON.parse(row.value) as unknown);
+    for (const row of rows) {
+      if (row.value !== null) values.set(row.digest, JSON.parse(row.value) as unknown);
+    }
   }
   for (const digest of unique) {
     if (!values.has(digest)) throw new SessionContentBlobMissingError(digest);

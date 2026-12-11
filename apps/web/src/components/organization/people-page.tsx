@@ -104,7 +104,7 @@ import {
 } from "./organization-people-model";
 
 /* ----------------------------------------------------------------------------
-   Organization settings > People: one list for everyone in the organization,
+   Organization settings > Members: one list for everyone in the organization,
    invitations included. A person's page changes their organization role and
    their access to each shared workspace; Invite people is its own page.
    -------------------------------------------------------------------------- */
@@ -242,7 +242,7 @@ export function OrganizationPeoplePage({
   consoleRoles?: ConsoleRolesView | undefined;
 }) {
   const directory = useOrganizationDirectory();
-  // Every way back to the list (a page's "← People", after removing someone)
+  // Every way back to the list (a page's "← Members", after removing someone)
   // finds the search it was opened from.
   const nav = useListReturnNavigation(
     workspaceId,
@@ -559,8 +559,8 @@ function PeopleTabs({ nav, actions }: { nav: OrganizationNavigation; actions: Pe
       className="flex min-w-0 flex-col gap-4"
     >
       {showTabs ? (
-        <LineTabsList aria-label="People">
-          <LineTabsTrigger value="members">Members</LineTabsTrigger>
+        <LineTabsList aria-label="Members">
+          <LineTabsTrigger value="members">Team</LineTabsTrigger>
           <LineTabsTrigger value="product-users" count={productUsers ?? undefined}>
             Product users
           </LineTabsTrigger>
@@ -1123,7 +1123,7 @@ function PersonPage({
 }) {
   const directory = useOrganizationDirectory();
   const roleHeadingId = useId();
-  const back = { label: "People", onClick: () => nav.openSection("people") };
+  const back = { label: "Members", onClick: () => nav.openSection("people") };
   const member = directory.members.value.find((candidate) => candidate.id === id) ?? null;
 
   if (!member) {
@@ -1174,7 +1174,7 @@ function PersonPage({
           : !capability.canChangeRole
             ? "Only owners can change an owner's or admin's role."
             : undefined;
-  const roles = organizationRoleOptions(capability.allowedRoles);
+  const roles = organizationRoleOptions(capability.allowedRoles, directory.actorRole);
   const accessLocked = suspended
     ? "Restore their access first."
     : removed
@@ -1314,7 +1314,7 @@ function InvitationPage({
   actions: PeopleActions;
 }) {
   const directory = useOrganizationDirectory();
-  const back = { label: "People", onClick: () => nav.openSection("people") };
+  const back = { label: "Members", onClick: () => nav.openSection("people") };
   const invitation =
     directory.invitations.value.invitations.find((candidate) => candidate.id === id) ?? null;
   useInvitationWorkspaceNames(directory, invitation ? [invitation] : []);
@@ -1526,7 +1526,7 @@ function InvitePage({
     <ModelsFormPage
       title="Invite people"
       description={`They'll get an email with a link to join ${organizationName}.`}
-      backLabel="People"
+      backLabel="Members"
       onClose={() => nav.openSection("people")}
       submitLabel={count > 1 ? `Send ${count} invitations` : "Send invitation"}
       submitAnalyticsAction="invite_member"
@@ -1537,7 +1537,7 @@ function InvitePage({
         setShowErrors(true);
         if (emails.length === 0 || problems.length > 0) return false;
         if (!canInviteOrganizationRole(directory.actorRole, role)) {
-          throw new Error("Only owners can invite owners and admins.");
+          throw new Error("Only owners can invite owners.");
         }
         const result = await directory.invite({
           emails,
@@ -1618,7 +1618,7 @@ function InvitePage({
                 disabledReason={
                   canInviteOrganizationRole(directory.actorRole, option.id)
                     ? undefined
-                    : "Only owners can invite owners and admins."
+                    : "Only owners can invite owners."
                 }
               />
             ))}

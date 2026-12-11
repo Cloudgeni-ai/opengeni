@@ -7,6 +7,7 @@
 //! each write conditional on the row's version. A write that loses to
 //! another replica's decides again from the row as it is then.
 
+mod grow;
 mod holds;
 mod images;
 mod moves;
@@ -139,6 +140,10 @@ pub struct Settings {
     pub disk_mib: u64,
     /// How long a wake or connect may take in all.
     pub wake_within: Duration,
+    /// How long a create waits for the image it names while the release's
+    /// image of that name is built for the first time, as in a new fleet,
+    /// before it is answered unavailable for now (tried again).
+    pub build_within: Duration,
     /// The image a create that names none starts from.
     pub image: String,
     /// How a sandbox whose create says nothing sleeps.
@@ -215,6 +220,7 @@ impl Default for Settings {
             terms: LeaseTerms::RECOMMENDED,
             disk_mib: 1024,
             wake_within: Duration::from_secs(60),
+            build_within: Duration::from_secs(90),
             image: "base".into(),
             sleep: DEFAULT_SLEEP,
             images: crate::images::Images::default(),

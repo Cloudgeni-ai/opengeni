@@ -8,12 +8,98 @@ import {
 import { lastUsedOrganizationId } from "@/routes/connect-agent";
 import {
   ORGANIZATION_PERMISSION_GROUPS,
+  accessChoiceFor,
   apiKeyPolicySummary,
+  choicePolicy,
   connectedAgentDefaultPolicy,
   creatorCanGive,
   creatorCanGiveInChosenWorkspaces,
+  everydayPermissions,
+  policySummary,
+  presetPermissions,
   serviceAccountFullAccessPermissions,
 } from "./organization-access";
+
+describe("Everyday work", () => {
+  test("is today's sign-in default, so the preselection is unchanged", () => {
+    expect(connectedAgentDefaultPolicy().permissions).toEqual(everydayPermissions());
+    const ceiling = new Set(["sessions:read", "sessions:create", "members:manage"]);
+    expect(connectedAgentDefaultPolicy(ceiling).permissions).toEqual(everydayPermissions(ceiling));
+  });
+
+  test("never reaches people, keys, billing, administration or secret values", () => {
+    const everyday = new Set<string>(everydayPermissions());
+    for (const permission of [
+      "members:manage",
+      "api_keys:manage",
+      "billing:manage",
+      "account:admin",
+      "workspace:create",
+      "workspace:admin",
+      "connections:write",
+      "connections:personal",
+      "capabilities:manage",
+      "secrets:read",
+      "secrets:write",
+      "terminal:attach",
+    ])
+      expect(everyday.has(permission)).toBe(false);
+    for (const permission of [
+      "sessions:create",
+      "sessions:control",
+      "artifacts:publish",
+      "scheduled_tasks:manage",
+      "files:write",
+      "documents:manage",
+      "secrets:use",
+      "goals:manage",
+    ])
+      expect(everyday.has(permission)).toBe(true);
+  });
+
+  test("goes to the server as exactly its permissions, limited to the person's access", () => {
+    const base = connectedAgentDefaultPolicy();
+    const ceiling = new Set(["sessions:read", "sessions:create", "members:manage"]);
+    const policy = choicePolicy("everyday", base, ceiling);
+    expect(policy.preset).toBe("custom");
+    expect([...policy.permissions].sort()).toEqual(["sessions:create", "sessions:read"]);
+    const normalized = normalizeOrganizationAccessPolicy(
+      policy as Parameters<typeof normalizeOrganizationAccessPolicy>[0],
+    );
+    expect([...normalized.permissions].sort()).toEqual(["sessions:create", "sessions:read"]);
+    // Full access and Read only stay whole presets; the server caps them.
+    expect(choicePolicy("full", base, ceiling)).toMatchObject({
+      preset: "full",
+      permissions: presetPermissions("full"),
+    });
+  });
+
+  test("reads back as its own choice; anything else picked is Custom", () => {
+    const ceiling = new Set(["sessions:read", "sessions:create"]);
+    const everyday = { preset: "custom" as const, permissions: everydayPermissions() };
+    expect(accessChoiceFor(everyday)).toBe("everyday");
+    expect(accessChoiceFor(everyday, ceiling)).toBe("everyday");
+    const capped = { preset: "custom" as const, permissions: everydayPermissions(ceiling) };
+    expect(accessChoiceFor(capped, ceiling)).toBe("everyday");
+    expect(accessChoiceFor(capped)).toBe("custom");
+    expect(accessChoiceFor({ preset: "custom", permissions: everydayPermissions().slice(1) })).toBe(
+      "custom",
+    );
+    expect(accessChoiceFor({ preset: "read_only", permissions: [] })).toBe("read_only");
+    expect(policySummary({ ...everyday, workspaceScope: { kind: "all" } })).toBe("Everyday work");
+    // Organization API keys name their own presets.
+    expect(apiKeyPolicySummary({ ...everyday, workspaceScope: { kind: "all" } })).toBe(
+      `Custom · ${everydayPermissions().length} permissions`,
+    );
+    expect(
+      policySummary({
+        preset: "custom",
+        permissions: ["sessions:read"],
+        workspaceScope: { kind: "all" },
+      }),
+    ).toBe("Custom · 1 permission");
+  });
+});
 
 describe("what an organization admin who isn't the owner can give a key", () => {
   const creator = {

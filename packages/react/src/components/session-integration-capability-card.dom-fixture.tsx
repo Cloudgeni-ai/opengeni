@@ -226,7 +226,10 @@ const connected = (host: HTMLElement) =>
   (host.textContent?.includes("Your account is connected") ?? false);
 
 function button(host: HTMLElement, label: string) {
-  return [...host.querySelectorAll("button")].find((entry) => entry.textContent?.trim() === label);
+  // By accessible name: the Connect button shows only the verb.
+  return [...host.querySelectorAll("button")].find(
+    (entry) => (entry.getAttribute("aria-label") ?? entry.textContent?.trim()) === label,
+  );
 }
 
 test("one click signs in, installs the reviewed tools, adds them to this chat and continues", async () => {
@@ -235,6 +238,7 @@ test("one click signs in, installs the reviewed tools, adds them to this chat an
     () => !!button(host, "Connect Outlook Mail") && !button(host, "Connect Outlook Mail")!.disabled,
     "Connect",
   );
+  expect(button(host, "Connect Outlook Mail")!.textContent?.trim()).toBe("Connect");
   expect(host.textContent).toContain("Reading your newest emails needs your Hotmail inbox.");
   // Before sign-in nothing steers a personal Hotmail account toward
   // organization approval; the approval link appears only if Microsoft asks.

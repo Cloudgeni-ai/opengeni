@@ -204,6 +204,7 @@ describe("boundViewerOnlyWarmBoxes (real PostgreSQL)", () => {
         holderId: kind === "viewer" ? holderId : `${kind}-${groupId}`,
         backend: "modal",
         leaseTtlMs: 90_000,
+        computePolicy: "unbounded_test_fixture",
       });
     }
     const committed = await commitWarmingToWarm(db, {

@@ -1,0 +1,27 @@
+{{- if and .Release.IsInstall .Values.generatedSecrets.enabled (not (or .Values.secret.create .Values.externalSecret.enabled)) (eq (toString .Values.config.OPENGENI_PRODUCT_ACCESS_MODE) "managed") }}
+The first account needs this install's setup code when you sign up:
+
+  kubectl -n {{ .Release.Namespace }} get secret {{ .Values.secret.existingSecret }} -o jsonpath='{.data.OPENGENI_FIRST_ACCOUNT_SETUP_CODE}' | base64 -d; echo
+
+Once an account exists, the code is no longer asked for.
+{{- end }}
+{{- $natsMissing := include "opengeni.natsLeastPrivilegeMissingKeys" . | fromJson }}
+{{- if $natsMissing.components }}
+
+NATS least privilege is waiting for keys: Secret {{ include "opengeni.secretName" . }} has no {{ join ", " $natsMissing.components }}.
+Until they exist, components keep the shared NATS login of earlier releases.
+{{- end }}
+{{- if $natsMissing.control }}
+
+Secret {{ include "opengeni.secretName" . }} has no {{ join ", " $natsMissing.control }}.
+Until they exist, the chart's NATS keeps the shared login and auth-callout requests are not sealed.
+{{- end }}
+{{- $signingMissing := and $natsMissing.signing (ne (toString .Values.selfhosted.controlSignatures) "false") }}
+{{- if $signingMissing }}
+
+Secret {{ include "opengeni.secretName" . }} has no {{ join ", " $natsMissing.signing }}.
+Until it exists, the API and workers send unsigned control requests, and machine agents accept them.
+{{- end }}
+{{- if or $natsMissing.components $natsMissing.control $signingMissing }}
+Add them (docs/deployment.md, NATS least privilege) and upgrade again.
+{{- end }}

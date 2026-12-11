@@ -605,6 +605,10 @@ export type BrowserIdentity = {
   status: BrowserIdentityStatus;
   version: number;
   defaultRevisionId: string | null;
+  /** Where the default revision's saved browser opens. Chromium encrypts a
+   *  profile's sign-ins for the system that saved it. Null without a default
+   *  revision. */
+  opensOn: { platform: "linux" | "macos" | "windows"; architecture: "x64" | "arm64" } | null;
   headGeneration: number;
   revisionCount: number;
   createdBySubjectId: string;

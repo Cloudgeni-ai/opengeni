@@ -271,7 +271,7 @@ export function DirectModelProviderForm({
             onChange={(e) => setModel(e.target.value)}
             placeholder={
               provider === "openai"
-                ? "gpt-6-sol"
+                ? "gpt-6.2-sol"
                 : compatible
                   ? "The model’s ID, like provider/model-name"
                   : "Your model deployment name"

@@ -110,7 +110,7 @@ describe("trusted worker credential restriction", () => {
         });
         const renewed = await verifyDelegatedAccessToken(
           settings.delegationSecret!,
-          prepared.transientCodemodeEnvironment!().OPENGENI_CODEMODE_TOKEN!,
+          (await prepared.transientExecEnvironment!()).OPENGENI_CODEMODE_TOKEN!,
         );
         expect(renewed.credentialRestriction).toBe(expected);
         expect(renewed.permissions).toEqual(["codemode:call"]);

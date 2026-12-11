@@ -639,7 +639,15 @@ provider keys with no key eligible for the request (a 404 whose body carries
 OpenRouter's restriction wording, since OpenRouter sends no structured code),
 `customer_verification_required` for a Vercel AI Gateway 403 with that
 structured type, and `key_limit_exceeded` for an OpenRouter 403 refusing the
-customer's own key at the credit or budget limit the customer set on it. Vercel AI Gateway credit and budget refusals (402) are already
+customer's own key at the credit or budget limit the customer set on it, and
+`credits_exhausted` for a Claude 400 whose wording says the customer's account
+has no credits left or reached the API usage limit the customer set (Claude
+sends both as `invalid_request_error`, so only that wording tells them from a
+malformed request). An organization whose keys are all out of credits parks
+its turns in a capacity wait that sends the request again every few minutes;
+each refused recheck is still counted as a failed call, as
+`customer_provider`, so the provider's own refusal stays visible while the
+platform alert ignores it. Vercel AI Gateway credit and budget refusals (402) are already
 exhausted quota. Other 404s, including other "No endpoints found" refusals, stay
 platform failures. Generic provider-unavailable
 turn failures remain unclassified because they can also represent our transport
@@ -648,10 +656,12 @@ names, malformed requests, internal lease errors, persistence failures and
 unknown errors remain platform failures even on a customer's connection.
 Transport-call attribution uses reserved connected-provider identities (including
 the workspace's direct and organization compatible connections) and
-provider HTTP responses (401/402/403/429/5xx, and a 404 whose bounded body clone
-carries the same account refusal); statusless failures remain unclassified. A
-404 call is counted once its body clone is classified, off the request path; a
-body that does not arrive within five seconds is counted as an unclassified 404. It
+provider HTTP responses (401/402/403/429/5xx, and a 400 or 404 whose bounded body
+clone carries the same account refusal); statusless failures remain unclassified. A
+400 or 404 call is counted once its body clone is classified, off the request path; a
+body that does not arrive within five seconds is counted unclassified. A 400
+that is an account refusal is not counted in
+`opengeni_model_invalid_requests_total`: it is not a malformed request. It
 does not change retries, copy, billing, history or session outcomes.
 
 The canonical turn-failure, model-call-failure and first-byte-availability alerts

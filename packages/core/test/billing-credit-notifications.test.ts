@@ -10,7 +10,11 @@ test("unusual spend names the organization, non-production host and top spend gr
   const personal = crypto.randomUUID();
   const result = billingCreditEmail({
     kind: "unusual_spend",
-    details: { availableBalanceMicros: 29_210_986, lastHourSpendMicros: 17_248_466 },
+    details: {
+      availableBalanceMicros: 29_210_986,
+      lastHourSpendMicros: 17_248_466,
+      baselineHourlySpendMicros: 8_100_000,
+    },
     spend: {
       windowHours: 1,
       workspaces: [
@@ -33,7 +37,10 @@ test("unusual spend names the organization, non-production host and top spend gr
   expect(result.subject).not.toMatch(/[\r\n]/);
   expect(result.text).toContain("Sent from staging.app.test.");
   expect(result.text).toContain(
-    "Top spending in the last hour:\n- Dev <script>: $17.20\n- Personal workspaces: $0.03\n- Other usage: $0.02",
+    "Spent in one hour: $17.25.\nBusiest hour in the previous 7 days: $8.10.",
+  );
+  expect(result.text).toContain(
+    "Top spending in that hour:\n- Dev <script>: $17.20\n- Personal workspaces: $0.03\n- Other usage: $0.02",
   );
   expect(result.html).not.toContain("<script>");
   expect(result.html).toContain(
@@ -43,6 +50,33 @@ test("unusual spend names the organization, non-production host and top spend gr
   expect(result.html).not.toContain(personal);
   expect(result.html).toContain("<li>Personal workspaces: $0.03</li>");
   expect(result.html).toContain("<li>Other usage: $0.02</li>");
+});
+
+test("usage notices link to the usage view first, billing second", () => {
+  const result = billingCreditEmail({
+    kind: "unusual_spend",
+    details: { availableBalanceMicros: 1_000_000, lastHourSpendMicros: 2_000_000 },
+    sender: "sender@example.test",
+    email: "owner@example.test",
+    billingUrl: "https://app.test/w/p/organization?section=billing",
+    usageUrl:
+      "https://app.test/w/p/organization?section=insights&view=credits&at=2026-12-07T13:07:15Z",
+  });
+  expect(result.text).toEndWith(
+    "\n\nSee usage: https://app.test/w/p/organization?section=insights&view=credits&at=2026-12-07T13:07:15Z\nManage billing: https://app.test/w/p/organization?section=billing",
+  );
+  expect(result.html).toEndWith(
+    '<p><a href="https://app.test/w/p/organization?section=insights&amp;view=credits&amp;at=2026-12-07T13:07:15Z">See usage</a></p><p><a href="https://app.test/w/p/organization?section=billing">Manage billing</a></p>',
+  );
+  const billingOnly = billingCreditEmail({
+    kind: "topup_success",
+    details: { availableBalanceMicros: 1_000_000, amountMicros: 1_000_000 },
+    sender: "sender@example.test",
+    email: "owner@example.test",
+    billingUrl: "https://app.test/billing",
+  });
+  expect(billingOnly.text).toEndWith("\n\nManage billing: https://app.test/billing");
+  expect(billingOnly.html).not.toContain("See usage");
 });
 
 test("names truncate on whole visible characters and keep joined emoji", () => {

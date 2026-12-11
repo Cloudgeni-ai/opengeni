@@ -1,0 +1,374 @@
+{
+  "metricResolved": {
+    "schemaId": "azureMonitorCommonAlertSchema",
+    "data": {
+      "essentials": {
+        "alertId": "/subscriptions/<subscription ID>/providers/Microsoft.AlertsManagement/alerts/aaaa0a0a-bb1b-cc2c-dd3d-eeeeee4e4e4e",
+        "alertRule": "WCUS-R2-Gen2",
+        "alertRuleId": "/subscriptions/<subscription ID>/resourceGroups/<resource-group>/providers/microsoft.insights/metricAlerts/WCUS-R2-Gen2",
+        "severity": "Sev3",
+        "signalType": "Metric",
+        "monitorCondition": "Resolved",
+        "monitoringService": "Platform",
+        "alertTargetIDs": [
+          "/subscriptions/<subscription ID>/resourcegroups/pipelinealertrg/providers/microsoft.compute/virtualmachines/wcus-r2-gen2"
+        ],
+        "configurationItems": [
+          "wcus-r2-gen2"
+        ],
+        "originAlertId": "3f2d4487-b0fc-4125-8bd5-7ad17384221e_PipeLineAlertRG_microsoft.insights_metricAlerts_WCUS-R2-Gen2_-117781227",
+        "firedDateTime": "2019-03-22T13:58:24.3713213Z",
+        "resolvedDateTime": "2019-03-22T14:03:16.2246313Z",
+        "description": "",
+        "essentialsVersion": "1.0",
+        "alertContextVersion": "1.0"
+      },
+      "alertContext": {
+        "properties": null,
+        "conditionType": "SingleResourceMultipleMetricCriteria",
+        "condition": {
+          "windowSize": "PT5M",
+          "allOf": [
+            {
+              "metricName": "Percentage CPU",
+              "metricNamespace": "Microsoft.Compute/virtualMachines",
+              "operator": "GreaterThan",
+              "threshold": "25",
+              "timeAggregation": "Average",
+              "dimensions": [
+                {
+                  "name": "ResourceId",
+                  "value": "a0a0a0a0-bbbb-cccc-dddd-e1e1e1e1e1e1"
+                }
+              ],
+              "metricValue": 7.727
+            }
+          ]
+        }
+      },
+      "customProperties": {
+        "Key1": "Value1",
+        "Key2": "Value2"
+      }
+    }
+  },
+  "activityLogFired": {
+    "schemaId": "azureMonitorCommonAlertSchema",
+    "data": {
+      "essentials": {
+        "alertId": "/subscriptions/aaaa0a0a-bb1b-cc2c-dd3d-eeeeee4e4e4e/resourceGroups/test-RG/providers/microsoft.insights/activityLogAlerts/Test_Alert",
+        "alertRule": "test-activityLogAlertRule",
+        "severity": "Sev4",
+        "signalType": "Activity Log",
+        "monitorCondition": "Fired",
+        "monitoringService": "Activity Log - Administrative",
+        "alertTargetIDs": [
+          "/subscriptions/aaaa0a0a-bb1b-cc2c-dd3d-eeeeee4e4e4e/resourcegroups/test-RG/providers/microsoft.compute/virtualmachines/test-VM"
+        ],
+        "configurationItems": [
+          "test-VM"
+        ],
+        "originAlertId": "dddd3333-ee44-5555-66ff-777777aaaaaa_123456789012345678901234567890ab",
+        "firedDateTime": "2025-04-15T11:26:21.386Z",
+        "description": "Alert rule description",
+        "essentialsVersion": "1.0",
+        "alertContextVersion": "1.0"
+      },
+      "alertContext": {
+        "authorization": {
+          "action": "Microsoft.Compute/virtualMachines/restart/action",
+          "scope": "/subscriptions/aaaa0a0a-bb1b-cc2c-dd3d-eeeeee4e4e4e/resourceGroups/test-RG/providers/Microsoft.Compute/virtualMachines/test-VM"
+        },
+        "channels": "Operation",
+        "claims": "{}",
+        "caller": "user@contoso.com",
+        "correlationId": "cccc2222-dd33-4444-55ee-666666ffffff",
+        "eventSource": "Administrative",
+        "eventTimestamp": "2025-04-15T11:26:21.386Z",
+        "eventDataId": "dddd3333-ee44-5555-66ff-777777aaaaaa",
+        "level": "Informational",
+        "operationName": "Microsoft.Compute/virtualMachines/restart/action",
+        "operationId": "bbbbbbbb-1111-2222-3333-cccccccccccc",
+        "properties": {
+          "eventCategory": "Administrative",
+          "entity": "/subscriptions/aaaa0a0a-bb1b-cc2c-dd3d-eeeeee4e4e4e/resourceGroups/test-RG/providers/Microsoft.Compute/virtualMachines/test-VM",
+          "message": "Microsoft.Compute/virtualMachines/restart/action",
+          "hierarchy": "22222222-2222-2222-2222-222222222222/CnAIOrchestrationServicePublicCorpprod/33333333-3333-3333-3333-3333333333333/cccccccc-2222-3333-4444-dddddddddddd/dddddddd-3333-4444-5555-eeeeeeeeeeee/aaaa0a0a-bb1b-cc2c-dd3d-eeeeee4e4e4e"
+        },
+        "status": "Succeeded",
+        "subStatus": "",
+        "submissionTimestamp": "2025-04-15T11:26:21.386Z",
+        "Activity Log Event Description": ""
+      }
+    }
+  },
+  "logV1Fired": {
+    "schemaId": "azureMonitorCommonAlertSchema",
+    "data": {
+      "essentials": {
+        "alertId": "/subscriptions/aaaa0a0a-bb1b-cc2c-dd3d-eeeeee4e4e4e/providers/Microsoft.AlertsManagement/alerts/eeeeeeee-4444-5555-6666-ffffffffffff",
+        "alertRule": "test-logAlertRule-v1-numResults",
+        "severity": "Sev4",
+        "signalType": "Log",
+        "monitorCondition": "Fired",
+        "monitoringService": "Log Analytics",
+        "alertTargetIDs": [
+          "/subscriptions/aaaa0a0a-bb1b-cc2c-dd3d-eeeeee4e4e4e/resourcegroups/test-RG/providers/microsoft.operationalinsights/workspaces/test-logAnalyticsWorkspace"
+        ],
+        "configurationItems": [
+          "test-computer"
+        ],
+        "originAlertId": "22222222-2222-2222-2222-222222222222",
+        "firedDateTime": "2025-04-15T18:04:40.852Z",
+        "description": "Alert rule description",
+        "essentialsVersion": "1.0",
+        "alertContextVersion": "1.1"
+      },
+      "alertContext": {
+        "SearchQuery": "Heartbeat",
+        "SearchIntervalStartTimeUtc": "2025-04-15T18:04:40.852Z",
+        "SearchIntervalEndtimeUtc": "2025-04-15T18:04:40.852Z",
+        "ResultCount": 1,
+        "LinkToSearchResults": "https://portal.azure.com#@cccc2222-dd33-4444-55ee-666666ffffff/blade/Microsoft_Azure_Monitoring_Logs/LogsBlade/source/Alerts.EmailLinks/scope/%7B%22resources%22%3A%5B%7B%22resourceId%22%3A%22%2Fsubscriptions%2Faaaa0a0a-bb1b-cc2c-dd3d-eeeeee4e4e4e%2FresourceGroups%2Ftest-RG%2Fproviders%2FMicrosoft.OperationalInsights%2Fworkspaces%2Ftest-logAnalyticsWorkspace%22%7D%5D%7D/q/aBcDeFgHi%2ABCDE%3D%3D/prettify/1/timespan/2021-11-15T15%3a15%3a24.0000000Z%2f2021-11-16T15%3a15%3a24.0000000Z",
+        "LinkToFilteredSearchResultsUI": "https://portal.azure.com#@cccc2222-dd33-4444-55ee-666666ffffff/blade/Microsoft_Azure_Monitoring_Logs/LogsBlade/source/Alerts.EmailLinks/scope/%7B%22resources%22%3A%5B%7B%22resourceId%22%3A%22%2Fsubscriptions%2Faaaa0a0a-bb1b-cc2c-dd3d-eeeeee4e4e4e%2FresourceGroups%2Ftest-RG%2Fproviders%2FMicrosoft.OperationalInsights%2Fworkspaces%2Ftest-logAnalyticsWorkspace%22%7D%5D%7D/q/aBcDeFgHi%2ABCDE%3D%3D/prettify/1/timespan/2021-11-15T15%3a15%3a24.0000000Z%2f2021-11-16T15%3a15%3a24.0000000Z",
+        "LinkToSearchResultsAPI": "https://api.loganalytics.io/v1/workspaces/ffffffff-eeee-dddd-cccc-bbbbbbbbbbb0/query?query=Heartbeat%0A&timespan=2021-11-15T15%3a15%3a24.0000000Z%2f2021-11-16T15%3a15%3a24.0000000Z",
+        "LinkToFilteredSearchResultsAPI": "https://api.loganalytics.io/v1/workspaces/ffffffff-eeee-dddd-cccc-bbbbbbbbbbb0/query?query=Heartbeat%0A&timespan=2021-11-15T15%3a15%3a24.0000000Z%2f2021-11-16T15%3a15%3a24.0000000Z",
+        "SeverityDescription": "Informational",
+        "WorkspaceId": "dddd3333-ee44-5555-66ff-777777aaaaaa",
+        "SearchIntervalDurationMin": "1440",
+        "AffectedConfigurationItems": [
+          "test-computer"
+        ],
+        "AlertType": "Number of results",
+        "IncludeSearchResults": true,
+        "SearchIntervalInMinutes": "1440",
+        "SearchResults": {
+          "tables": [
+            {
+              "name": "PrimaryResult",
+              "columns": [
+                {
+                  "name": "TenantId",
+                  "type": "string"
+                },
+                {
+                  "name": "Computer",
+                  "type": "string"
+                },
+                {
+                  "name": "TimeGenerated",
+                  "type": "datetime"
+                }
+              ],
+              "rows": [
+                [
+                  "dddd3333-ee44-5555-66ff-777777aaaaaa",
+                  "test-computer",
+                  "2025-04-15T18:04:40.852Z"
+                ]
+              ]
+            }
+          ],
+          "dataSources": [
+            {
+              "resourceId": "/subscriptions/aaaabbbb-0000-cccc-1111-dddd2222eeee/resourcegroups/test-RG/providers/microsoft.operationalinsights/workspaces/test-logAnalyticsWorkspace",
+              "region": "eastus",
+              "tables": [
+                "Heartbeat"
+              ]
+            }
+          ]
+        },
+        "Threshold": 0,
+        "Operator": "Greater Than",
+        "IncludedSearchResults": "True"
+      }
+    }
+  },
+  "logV2Fired": {
+    "schemaId": "azureMonitorCommonAlertSchema",
+    "data": {
+      "essentials": {
+        "alertId": "/subscriptions/aaaa0a0a-bb1b-cc2c-dd3d-eeeeee4e4e4e/providers/Microsoft.AlertsManagement/alerts/eeeeeeee-4444-5555-6666-ffffffffffff",
+        "alertRule": "test-logAlertRule-v2",
+        "severity": "Sev4",
+        "signalType": "Log",
+        "monitorCondition": "Fired",
+        "monitoringService": "Log Alerts V2",
+        "alertTargetIDs": [
+          "/subscriptions/aaaa0a0a-bb1b-cc2c-dd3d-eeeeee4e4e4e/resourcegroups/test-RG/providers/microsoft.operationalinsights/workspaces/test-logAnalyticsWorkspace"
+        ],
+        "configurationItems": [
+          "test-computer"
+        ],
+        "originAlertId": "22222222-2222-2222-2222-222222222222",
+        "firedDateTime": "2025-04-15T18:08:03.626Z",
+        "description": "Alert rule description",
+        "essentialsVersion": "1.0",
+        "alertContextVersion": "1.0"
+      },
+      "alertContext": {
+        "properties": {
+          "customKey1": "value1",
+          "customKey2": "value2"
+        },
+        "conditionType": "LogQueryCriteria",
+        "condition": {
+          "windowSize": "PT1H",
+          "allOf": [
+            {
+              "searchQuery": "Heartbeat",
+              "metricMeasureColumn": null,
+              "targetResourceTypes": "['Microsoft.OperationalInsights/workspaces']",
+              "operator": "GreaterThan",
+              "threshold": "0",
+              "timeAggregation": "Count",
+              "dimensions": [
+                {
+                  "name": "Computer",
+                  "value": "test-computer"
+                }
+              ],
+              "metricValue": 3.0,
+              "failingPeriods": {
+                "numberOfEvaluationPeriods": 1,
+                "minFailingPeriodsToAlert": 1
+              },
+              "linkToSearchResultsUI": "https://portal.azure.com#@cccc2222-dd33-4444-55ee-666666ffffff/blade/Microsoft_Azure_Monitoring_Logs/LogsBlade/source/Alerts.EmailLinks/scope/%7B%22resources%22%3A%5B%7B%22resourceId%22%3A%22%2Fsubscriptions%2Faaaa0a0a-bb1b-cc2c-dd3d-eeeeee4e4e4e%2FresourceGroups%2Ftest-RG%2Fproviders%2FMicrosoft.OperationalInsights%2Fworkspaces%2Ftest-logAnalyticsWorkspace%22%7D%5D%7D/q/aBcDeFgHiJkLmNaBcDeFgHiJkLmNaBcDeFgHiJkLmNaBcDeFgHiJkLmN1234567890ZAZBZiaGBlaG5lbKlnAAFRmnp6WNUZoqvTBAA%3D/prettify/1/timespan/2021-11-16T10%3a17%3a39.0000000Z%2f2021-11-16T11%3a17%3a39.0000000Z",
+              "linkToFilteredSearchResultsUI": "https://portal.azure.com#@cccc2222-dd33-4444-55ee-666666ffffff/blade/Microsoft_Azure_Monitoring_Logs/LogsBlade/source/Alerts.EmailLinks/scope/%7B%22resources%22%3A%5B%7B%22resourceId%22%3A%22%2Fsubscriptions%2Faaaa0a0a-bb1b-cc2c-dd3d-eeeeee4e4e4e%2FresourceGroups%2Ftest-RG%2Fproviders%2FMicrosoft.OperationalInsights%2Fworkspaces%2Ftest-logAnalyticsWorkspace%22%7D%5D%7D/q/aBcDeFgHiJkLmN%2Fl35oOTZoKioEOouaBcDeFgHiJkLmN%2BaBcDeFgHiJkLmN%2BaBcDeFgHiJkLmN7HHgOCZTR0Ak%2FaBcDeFgHiJkLmN1234567890Ltcw%2FOqZS%2FuX0L5d%2Bx3iMHNzQiu3Y%2BzsjpFSWlOzgA87vAxeHW2MoAtQxe6OUvVrZR3XYZPXrd%2FIE/prettify/1/timespan/2021-11-16T10%3a17%3a39.0000000Z%2f2021-11-16T11%3a17%3a39.0000000Z",
+              "linkToSearchResultsAPI": "https://api.loganalytics.io/v1/workspaces/ffffffff-eeee-dddd-cccc-bbbbbbbbbbb0/query?query=Heartbeat%7C%20where%20TimeGenerated%20between%28datetime%282021-11-16T10%3A17%3A39.0000000Z%29..datetime%282021-11-16T11%3A17%3A39.0000000Z%29%29&timespan=2021-11-16T10%3a17%3a39.0000000Z%2f2021-11-16T11%3a17%3a39.0000000Z",
+              "linkToFilteredSearchResultsAPI": "https://api.loganalytics.io/v1/workspaces/ffffffff-eeee-dddd-cccc-bbbbbbbbbbb0/query?query=Heartbeat%7C%20where%20TimeGenerated%20between%28datetime%282021-11-16T10%3A17%3A39.0000000Z%29..datetime%282021-11-16T11%3A17%3A39.0000000Z%29%29%7C%20where%20tostring%28Computer%29%20%3D%3D%20%27test-computer%27&timespan=2021-11-16T10%3a17%3a39.0000000Z%2f2021-11-16T11%3a17%3a39.0000000Z"
+            }
+          ],
+          "windowStartTime": "2025-04-15T18:08:03.626Z",
+          "windowEndTime": "2025-04-15T18:08:03.626Z"
+        }
+      }
+    }
+  },
+  "metricFired": {
+    "schemaId": "azureMonitorCommonAlertSchema",
+    "data": {
+      "essentials": {
+        "alertId": "/subscriptions/aaaa0a0a-bb1b-cc2c-dd3d-eeeeee4e4e4e/providers/Microsoft.AlertsManagement/alerts/eeeeeeee-4444-5555-6666-ffffffffffff",
+        "alertRule": "test-metricAlertRule",
+        "severity": "Sev4",
+        "signalType": "Metric",
+        "monitorCondition": "Fired",
+        "monitoringService": "Platform",
+        "alertTargetIDs": [
+          "/subscriptions/aaaa0a0a-bb1b-cc2c-dd3d-eeeeee4e4e4e/resourcegroups/test-RG/providers/microsoft.storage/storageaccounts/test-storageAccount"
+        ],
+        "configurationItems": [
+          "test-storageAccount"
+        ],
+        "originAlertId": "aaaa0a0a-bb1b-cc2c-dd3d-eeeeee4e4e4e_test-RG_microsoft.insights_metricAlerts_test-metricAlertRule_1234567890",
+        "firedDateTime": "2025-04-15T18:17:12.851Z",
+        "description": "Alertruledescription",
+        "essentialsVersion": "1.0",
+        "alertContextVersion": "1.0"
+      },
+      "alertContext": {
+        "properties": {
+          "customKey1": "value1",
+          "customKey2": "value2"
+        },
+        "conditionType": "SingleResourceMultipleMetricCriteria",
+        "condition": {
+          "windowSize": "PT5M",
+          "allOf": [
+            {
+              "metricName": "Transactions",
+              "metricNamespace": "Microsoft.Storage/storageAccounts",
+              "operator": "GreaterThan",
+              "threshold": "0",
+              "timeAggregation": "Total",
+              "dimensions": [
+                {
+                  "name": "ApiName",
+                  "value": "GetBlob"
+                }
+              ],
+              "metricValue": 100,
+              "webTestName": null
+            }
+          ],
+          "windowStartTime": "2025-04-15T18:17:12.851Z",
+          "windowEndTime": "2025-04-15T18:17:12.851Z"
+        }
+      },
+      "customProperties": {
+        "customKey1": "value1",
+        "customKey2": "value2"
+      }
+    }
+  },
+  "serviceHealthFired": {
+    "schemaId": "azureMonitorCommonAlertSchema",
+    "data": {
+      "essentials": {
+        "alertId": "/subscriptions/aaaa0a0a-bb1b-cc2c-dd3d-eeeeee4e4e4e/providers/Microsoft.AlertsManagement/alerts/1234abcd5678efgh1234abcd5678efgh1234abcd5678efgh1234abcd5678efgh",
+        "alertRule": "test-ServiceHealthAlertRule",
+        "severity": "Sev4",
+        "signalType": "ActivityLog",
+        "monitorCondition": "Fired",
+        "monitoringService": "ServiceHealth",
+        "alertTargetIDs": [
+          "/subscriptions/aaaa0a0a-bb1b-cc2c-dd3d-eeeeee4e4e4e"
+        ],
+        "originAlertId": "eeeeeeee-4444-5555-6666-ffffffffffff",
+        "firedDateTime": "2025-04-15T18:20:36.256Z",
+        "description": "Alertruledescription",
+        "essentialsVersion": "1.0",
+        "alertContextVersion": "1.0"
+      },
+      "alertContext": {
+        "authorization": null,
+        "channels": 1,
+        "claims": null,
+        "caller": null,
+        "correlationId": "aaaa0000-bb11-2222-33cc-444444dddddd",
+        "eventSource": 2,
+        "eventTimestamp": "2025-04-15T18:20:36.256Z",
+        "httpRequest": null,
+        "eventDataId": "eeeeeeee-4444-5555-6666-ffffffffffff",
+        "level": 3,
+        "operationName": "Microsoft.ServiceHealth/incident/action",
+        "operationId": "aaaa0000-bb11-2222-33cc-444444dddddd",
+        "properties": {
+          "title": "TestActionGroup-TestServiceHealthAlert",
+          "service": "AzureServiceName",
+          "region": "Global",
+          "communication": "<p>ThisisatestfromServiceHealthAlert</p>",
+          "incidentType": "Incident",
+          "trackingId": "TEST-TTT",
+          "impactStartTime": "2025-04-15T18:20:36.256Z",
+          "impactMitigationTime": "2025-04-15T18:20:36.256Z",
+          "impactedServices": [
+            {
+              "ImpactedRegions": [
+                {
+                  "RegionName": "Global"
+                }
+              ],
+              "ServiceName": "AzureServiceName"
+            }
+          ],
+          "impactedServicesTableRows": "<tr><td>Thisisatestfromservicehealthalert</<td>/<tr>",
+          "defaultLanguageTitle": "TestActionGroup-TestServiceHealthAlert",
+          "defaultLanguageContent": "<p>ThisisatestfromServiceHealthAlert</p>",
+          "stage": "Resolved",
+          "communicationId": "11223344556677",
+          "isHIR": "false",
+          "IsSynthetic": "True",
+          "impactType": "SubscriptionList",
+          "version": "0.1.1"
+        },
+        "status": "Resolved",
+        "subStatus": null,
+        "submissionTimestamp": "2025-04-15T18:20:36.256Z",
+        "ResourceType": null
+      }
+    }
+  }
+}

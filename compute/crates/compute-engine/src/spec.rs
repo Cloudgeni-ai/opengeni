@@ -14,6 +14,10 @@ pub struct Drive {
     pub root: bool,
     /// Whether the guest may only read it.
     pub read_only: bool,
+    /// Whether it is scratch: nothing on it needs to survive its host
+    /// losing power, so the guest's flushes need not reach the host's disk
+    /// (ADR 48).
+    pub scratch: bool,
 }
 
 /// A network interface backed by a host tap device.
@@ -61,9 +65,10 @@ pub struct VmSpec {
     pub cpu_weight: u16,
     /// Host memory in bytes the VM may hold at most, VMM included: its
     /// cgroup's `memory.max`. A VM that needs more is ended by the kernel
-    /// rather than take memory the host never set aside for it. `None` for
-    /// no limit beyond its guest memory; see [`crate::Engine::set_memory_limit`]
-    /// to change it later.
+    /// rather than take memory the host never set aside for it. `None`
+    /// limits it to its guest memory and what running it takes besides
+    /// ([`VmSpec::memory_ceiling`]), which also caps any limit given here;
+    /// see [`crate::Engine::set_memory_limit`] to change it later.
     pub memory_limit: Option<u64>,
     /// Uncompressed guest kernel.
     pub kernel: PathBuf,
@@ -96,6 +101,32 @@ impl VmSpec {
     pub fn memory_bytes(&self) -> u64 {
         u64::from(self.memory_mib) << 20
     }
+
+    /// The most host memory the VM may ever hold: see [`memory_ceiling`].
+    #[must_use]
+    pub fn memory_ceiling(&self) -> u64 {
+        memory_ceiling(self.memory_bytes())
+    }
+}
+
+/// Host memory a VM's own cgroup holds beyond its guest memory at most,
+/// whatever its size.
+pub const VMM_OVERHEAD: u64 = 256 << 20;
+
+/// The most host memory a VM with `guest` bytes of guest memory may hold,
+/// everything in its cgroup counted: the guest memory, the VMM, the pager
+/// that serves its pages, the page tables mapping its memory (a few
+/// thousandths of it) and the kernel's buffers for its sockets and files.
+/// Generous on purpose: past it the kernel ends the VM, so it only stops
+/// a VMM (or a guest working one) that takes memory nothing set aside for
+/// it. File pages its drives and memory files leave in the page cache are
+/// counted too, but the kernel reclaims those before it ends anything,
+/// and a balloon or freed pages only lower what the VM holds.
+#[must_use]
+pub const fn memory_ceiling(guest: u64) -> u64 {
+    guest
+        .saturating_add(VMM_OVERHEAD)
+        .saturating_add(guest / 32)
 }
 
 /// Where a snapshot is written on local disk.

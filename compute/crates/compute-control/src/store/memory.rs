@@ -12,8 +12,8 @@ use compute_protocol::host::{Id, ImageId};
 
 use super::{
     Admission, Admits, Collector, Counted, Forsaken, Found, Gone, HostRow, Import, Imported,
-    Inserted, LifecycleRow, Linked, LostCopy, PointerRow, RequestRow, Result, SandboxRow, Store,
-    TemplateRow, Write, admits, rule,
+    Inserted, Left, LifecycleRow, Linked, LostCopy, PointerRow, RequestRow, Result, SandboxRow,
+    Store, TemplateRow, Write, admits, rule,
 };
 
 mod pointers;
@@ -36,6 +36,8 @@ struct Inner {
     hosts: BTreeMap<HostId, Host>,
     by_name: HashMap<String, HostId>,
     sandboxes: BTreeMap<Id, SandboxRow>,
+    /// Who last left each sandbox without an owner ([`Left`]).
+    left: HashMap<Id, Left>,
     keys: HashMap<String, String>,
     lifecycles: BTreeMap<Id, LifecycleRow>,
     /// By team, then request id.
@@ -61,15 +63,43 @@ impl Inner {
     }
 
     /// Each sandbox host `id` owns that its registration does not hold
-    /// (`held`) goes on from the store.
-    fn lose_unheld(&mut self, id: HostId, held: &[Held]) {
+    /// (`held`) goes on from the store; the host, named `name`, left it.
+    fn lose_unheld(&mut self, id: HostId, name: &str, held: &[Held]) {
         for sandbox in self.sandboxes.values_mut() {
             if sandbox.ownership.owner == Some(id) && !held.iter().any(|kept| kept.id == sandbox.id)
             {
-                sandbox.ownership = sandbox.ownership.lose().set;
+                let change = sandbox.ownership.lose();
+                if let Some(left) = Left::of(change.expect, change.set, |_| Some(name.to_owned())) {
+                    self.left.insert(sandbox.id, left);
+                }
+                sandbox.ownership = change.set;
                 sandbox.version += 1;
             }
         }
+    }
+
+    /// Notes who left sandbox `id`, if a change of its ownership from
+    /// `before` to `after` takes it from an owner to none.
+    fn note_left(
+        &mut self,
+        id: Id,
+        before: compute_fleet::Ownership,
+        after: compute_fleet::Ownership,
+    ) {
+        let hosts = &self.hosts;
+        let name = |host: HostId| hosts.get(&host).map(|host| host.row.info.name.clone());
+        if let Some(left) = Left::of(before, after, name) {
+            self.left.insert(id, left);
+        }
+    }
+
+    /// Sandbox `id`'s row as a registration rules on it.
+    fn ruled(
+        &self,
+        id: Id,
+    ) -> Option<(compute_fleet::Ownership, Option<&LostCopy>, Option<&Left>)> {
+        let row = self.sandboxes.get(&id)?;
+        Some((row.ownership, row.lost.as_ref(), self.left.get(&id)))
     }
 
     /// The live or draining host `id` named one of `names`, under `epoch`.
@@ -220,10 +250,9 @@ impl MemoryStore {
         inner.next_host_epoch += 1;
         let epoch = HostEpoch(inner.next_host_epoch);
         let mut rulings = Vec::with_capacity(register.held.len());
+        let (name, sets_aside) = (&register.info.name, register.capacity.sets_aside);
         for held in &register.held {
-            let row = inner.sandboxes.get(&held.id);
-            let ruled = row.map(|row| (row.ownership, row.lost.as_ref()));
-            let (ruling, change) = rule(id, *held, ruled, register.capacity.sets_aside);
+            let (ruling, change) = rule(id, name, *held, inner.ruled(held.id), sets_aside);
             if let Some(sandbox) = inner.sandboxes.get_mut(&held.id) {
                 match (change, ruling.verdict) {
                     // A reclaim: nobody took it since, so nothing was lost.
@@ -247,7 +276,7 @@ impl MemoryStore {
             rulings.push(ruling);
         }
         // What waited for it that it no longer has goes on from the store.
-        inner.lose_unheld(id, &register.held);
+        inner.lose_unheld(id, &register.info.name, &register.held);
         let known = inner.hosts.get(&id);
         let renewals = known.map_or(0, |host| host.row.renewals) + 1;
         let run = known.and_then(|host| host.row.run);
@@ -408,7 +437,8 @@ impl MemoryStore {
         for id in owned {
             let saved_ms = inner.saved_ms(&id.to_string());
             let sandbox = inner.sandboxes.get_mut(&id).expect("listed above");
-            sandbox.ownership = sandbox.ownership.lose().set;
+            let change = sandbox.ownership.lose();
+            sandbox.ownership = change.set;
             sandbox.lost = Some(LostCopy {
                 host: name.clone(),
                 why,
@@ -418,6 +448,9 @@ impl MemoryStore {
                 set_aside_ms: None,
             });
             sandbox.version += 1;
+            if let Some(left) = Left::of(change.expect, change.set, |_| Some(name.clone())) {
+                inner.left.insert(id, left);
+            }
             forsaken.push(Forsaken { id, saved_ms });
         }
         Some(forsaken)
@@ -537,10 +570,12 @@ impl MemoryStore {
         if stored.version != row.version {
             return Write::Conflict;
         }
+        let before = stored.ownership;
         let lost = stored.lost.take();
         *stored = row.clone();
         stored.lost = lost;
         stored.version += 1;
+        inner.note_left(row.id, before, row.ownership);
         Write::Done
     }
 
@@ -571,6 +606,7 @@ impl MemoryStore {
         }
         let team = row.team.clone();
         inner.sandboxes.remove(&id);
+        inner.left.remove(&id);
         if let Some(at) = retire_at {
             for request in inner.requests.values_mut() {
                 if request.id == id && request.team == team && request.gone_ms.is_none() {
@@ -1020,24 +1056,30 @@ impl Store for MemoryStore {
         &self,
         epoch: u64,
         names: &[String],
-    ) -> impl Future<Output = Result<bool>> + Send {
+    ) -> impl Future<Output = Result<Option<HostId>>> + Send {
         let inner = self.lock();
-        ready(Ok(inner.hosts.values().any(|host| {
-            host.row.epoch == HostEpoch(epoch)
-                && host.row.state != HostState::Lost
-                && names.contains(&host.row.info.name)
-        })))
+        ready(Ok(inner
+            .hosts
+            .values()
+            .find(|host| {
+                host.row.epoch == HostEpoch(epoch)
+                    && host.row.state != HostState::Lost
+                    && names.contains(&host.row.info.name)
+            })
+            .map(|host| host.row.id)))
     }
 
     fn pointer(&self, name: &str) -> impl Future<Output = Result<Option<PointerRow>>> + Send {
-        *self
-            .calls
-            .pointer_reads
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .entry(name.to_owned())
-            .or_default() += 1;
+        self.read_pointer(name);
         ready(Ok(self.lock().pointer(name)))
+    }
+
+    fn sandbox_pointer(
+        &self,
+        id: Id,
+    ) -> impl Future<Output = Result<Option<(Option<HostId>, Option<PointerRow>)>>> + Send {
+        self.read_pointer(&id.to_string());
+        ready(Ok(self.lock().sandbox_pointer(id)))
     }
 
     fn write_pointer(
@@ -1048,6 +1090,19 @@ impl Store for MemoryStore {
         on: Option<i64>,
     ) -> impl Future<Output = Result<Option<i64>>> + Send {
         ready(Ok(self.lock().write_pointer(name, owner, pointer, on)))
+    }
+
+    fn write_held_pointer(
+        &self,
+        name: &str,
+        host: HostId,
+        owner: Stamp,
+        pointer: &[u8],
+        on: Option<i64>,
+    ) -> impl Future<Output = Result<Option<i64>>> + Send {
+        ready(Ok(self
+            .lock()
+            .write_held_pointer(name, host, owner, pointer, on)))
     }
 
     fn pointer_names(&self) -> impl Future<Output = Result<Vec<String>>> + Send {

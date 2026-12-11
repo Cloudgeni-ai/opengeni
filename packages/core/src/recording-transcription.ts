@@ -254,6 +254,24 @@ export type RecordingDiarizerResult = {
 };
 
 /**
+ * What one run of a diarizer did, for telling where a slow transcript's time
+ * went: how much it carried on from an earlier scan rather than going
+ * through again, and how long it waited for memory and then ran.
+ */
+export type RecordingDiarizerRun = {
+  /** The audio it was given. */
+  audioMilliseconds: number;
+  /** The audio an earlier scan had gone through, which it carried on from. */
+  reusedMilliseconds: number;
+  /** How many pieces of audio its model went through now. */
+  modelChunks: number;
+  /** How long it waited for its share of the worker's memory. */
+  waitedMilliseconds: number;
+  /** How long it ran once it had that memory. */
+  ranMilliseconds: number;
+};
+
+/**
  * Tells speakers apart in audio on its own, for models that cannot. Our CPU
  * diarizer implements this; GPU diarizers can later sit behind it too.
  */
@@ -265,11 +283,13 @@ export type RecordingDiarizer = {
       maxSpeakers?: number | undefined;
       /** Exactly this many speakers, when known. */
       speakers?: number | undefined;
-      /** Windows `scan` already went through, reused rather than scanned again. */
+      /** What `scan` already went through, reused rather than gone through again. */
       cache?: Uint8Array | null | undefined;
       /** How long the audio is, for setting aside the memory it takes. */
       durationMilliseconds?: number | undefined;
       signal?: AbortSignal | undefined;
+      /** Told what the run did, once it succeeds. */
+      onRun?: ((run: RecordingDiarizerRun) => void) | undefined;
     },
   ): Promise<RecordingDiarizerResult>;
   /**
@@ -283,6 +303,8 @@ export type RecordingDiarizer = {
       cache?: Uint8Array | null | undefined;
       durationMilliseconds?: number | undefined;
       signal?: AbortSignal | undefined;
+      /** Told what the run did, once it succeeds. */
+      onRun?: ((run: RecordingDiarizerRun) => void) | undefined;
     },
   ): Promise<Uint8Array>;
 };

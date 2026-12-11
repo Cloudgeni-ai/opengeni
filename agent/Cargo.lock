@@ -948,9 +948,9 @@ checksum = "3f9eec918d3f24069decb9af1554cad7c880e2da24a9afd88aca000531ab82c1"
 
 [[package]]
 name = "form_urlencoded"
-version = "1.2.2"
+version = "1.2.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cb4cb245038516f5f85277875cdaa4f7d2c9a0fa0468de06ed190163b1581fcf"
+checksum = "afa489199eaffb1211795df1c6236ce1ad0d41a6fa45250add73e3b02420f06e"
 dependencies = [
  "percent-encoding",
 ]
@@ -1971,7 +1971,7 @@ checksum = "384b8ab6d37215f3c5301a95a4accb5d64aa607f1fcb26a11b5303878451b4fe"
 
 [[package]]
 name = "opengeni-agent"
-version = "0.1.173"
+version = "0.1.175"
 dependencies = [
  "async-nats",
  "async-trait",
@@ -1991,6 +1991,7 @@ dependencies = [
  "opengeni-agent-update",
  "opengeni-agent-windows-ffi",
  "prost",
+ "quick-xml",
  "rand 0.8.7",
  "reqwest",
  "rustls",
@@ -2019,7 +2020,7 @@ dependencies = [
 
 [[package]]
 name = "opengeni-agent-files-ffi"
-version = "0.1.173"
+version = "0.1.175"
 
 [[package]]
 name = "opengeni-agent-harness"
@@ -2044,7 +2045,7 @@ dependencies = [
 
 [[package]]
 name = "opengeni-agent-linux-ffi"
-version = "0.1.173"
+version = "0.1.175"
 dependencies = [
  "libc",
  "signal-hook-registry",
@@ -2053,7 +2054,7 @@ dependencies = [
 
 [[package]]
 name = "opengeni-agent-macos-ffi"
-version = "0.1.173"
+version = "0.1.175"
 dependencies = [
  "accessibility-sys",
  "block2",
@@ -2072,7 +2073,7 @@ dependencies = [
 
 [[package]]
 name = "opengeni-agent-pipewire-ffi"
-version = "0.1.173"
+version = "0.1.175"
 dependencies = [
  "libc",
  "thiserror 2.0.20",
@@ -2080,10 +2081,13 @@ dependencies = [
 
 [[package]]
 name = "opengeni-agent-platform"
-version = "0.1.173"
+version = "0.1.175"
 dependencies = [
  "async-trait",
  "blake3",
+ "bytes",
+ "http-body",
+ "httparse",
  "image",
  "nix 0.29.0",
  "opengeni-agent-engine",
@@ -2094,6 +2098,7 @@ dependencies = [
  "opengeni-agent-windows-ffi",
  "portable-pty",
  "prost",
+ "reqwest",
  "rustix 1.1.4",
  "serde",
  "serde_json",
@@ -2101,6 +2106,7 @@ dependencies = [
  "thiserror 2.0.20",
  "tokio",
  "tracing",
+ "uds_windows",
  "uuid",
  "x11rb",
  "xattr",
@@ -2108,7 +2114,7 @@ dependencies = [
 
 [[package]]
 name = "opengeni-agent-proto"
-version = "0.1.173"
+version = "0.1.175"
 dependencies = [
  "prost",
  "prost-build",
@@ -2117,7 +2123,7 @@ dependencies = [
 
 [[package]]
 name = "opengeni-agent-stream"
-version = "0.1.173"
+version = "0.1.175"
 dependencies = [
  "async-trait",
  "bytes",
@@ -2134,7 +2140,7 @@ dependencies = [
 
 [[package]]
 name = "opengeni-agent-update"
-version = "0.1.173"
+version = "0.1.175"
 dependencies = [
  "blake3",
  "hex",
@@ -2154,7 +2160,7 @@ dependencies = [
 
 [[package]]
 name = "opengeni-agent-windows-ffi"
-version = "0.1.173"
+version = "0.1.175"
 dependencies = [
  "thiserror 2.0.20",
  "windows-sys 0.61.2",
@@ -2162,7 +2168,7 @@ dependencies = [
 
 [[package]]
 name = "opengeni-computer-native"
-version = "0.1.173"
+version = "0.1.175"
 dependencies = [
  "arboard",
  "async-lock",
@@ -2195,7 +2201,7 @@ dependencies = [
 
 [[package]]
 name = "opengeni-relay"
-version = "0.1.173"
+version = "0.1.175"
 dependencies = [
  "async-trait",
  "axum",
@@ -3652,9 +3658,9 @@ checksum = "8ecb6da28b8a351d773b68d5825ac39017e680750f980f3a1a85cd8dd28a47c1"
 
 [[package]]
 name = "url"
-version = "2.5.8"
+version = "2.5.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ff67a8a4397373c3ef660812acab3268222035010ab8680ec4215f38ba3d0eed"
+checksum = "f00cd2407bb42c0ef17be88d4cf020f5cceffd121665bac9b8b9493a369b3b1a"
 dependencies = [
  "form_urlencoded",
  "idna",

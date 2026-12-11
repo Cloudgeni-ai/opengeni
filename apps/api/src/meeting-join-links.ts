@@ -93,3 +93,28 @@ export function firstMeetingJoinLink(
   }
   return null;
 }
+
+/**
+ * Every service the join links among `links` and in `texts` join, such as
+ * an event with a Google Meet link its calendar added and a Zoom link its
+ * organizer pasted into the location.
+ */
+export function meetingJoinServices(
+  links: readonly unknown[],
+  texts: readonly unknown[],
+): string[] {
+  const services = new Set<string>();
+  for (const link of links) {
+    const found = meetingJoinLink(link);
+    if (found) services.add(found.service);
+  }
+  for (const text of texts) {
+    if (typeof text !== "string") continue;
+    const plain = text.slice(0, 20_000).replace(/&amp;/giu, "&");
+    for (const match of plain.matchAll(LINK)) {
+      const found = meetingJoinLink(match[0].replace(/[.,;:!?]+$/u, ""));
+      if (found) services.add(found.service);
+    }
+  }
+  return [...services];
+}

@@ -37,6 +37,8 @@ function fakeServer() {
     finalized: null as FinalizeRecordingRequest | null,
     deleted: false,
     capturing: true,
+    /** The server already ended the recording without this device (it went quiet too long). */
+    endedWithoutDevice: false,
     putFailures: 0,
     dropStorageOnce: false,
     refuse: null as null | { status: number; code: string },
@@ -132,6 +134,12 @@ function fakeServer() {
       request: FinalizeRecordingRequest,
     ) {
       state.calls.push("finalize");
+      if (state.endedWithoutDevice) {
+        throw Object.assign(new Error("already finalized"), {
+          status: 409,
+          details: { code: "already_finalized" },
+        });
+      }
       for (const track of request.tracks) {
         for (let chunk = 0; chunk < track.chunkCount; chunk += 1) {
           if (!reserved.get(key(track.trackNumber, chunk))?.uploaded) {
@@ -362,6 +370,20 @@ describe("RecordingUploader", () => {
       { trackNumber: 0, chunkCount: 1 },
       { trackNumber: 1, chunkCount: 1 },
     ]);
+  });
+
+  test("a device back after the server ended its recording without it lets the recording go", async () => {
+    const server = fakeServer();
+    const store = createMemoryRecordingChunkStore();
+    const { uploader } = uploaderFor(server, store);
+    await uploader.begin({ workspaceId: WORKSPACE, recordingId: RECORDING, create });
+    await uploader.addChunk(await testChunk(0, 0, "a"));
+    // Every piece reached the server, but the device went away before it finalized.
+    server.state.endedWithoutDevice = true;
+    const status = await uploader.finish(RECORDING);
+    expect(status.finalized).toBe(true);
+    expect(status.failed).toBeFalsy();
+    expect(await store.listChunks(RECORDING)).toEqual([]);
   });
 
   test("resume() leaves a recording that is still being captured alone", async () => {
@@ -755,6 +777,39 @@ describe("RecordingUploader", () => {
     expect(status.failed).toBeNull();
     expect(status.finalized).toBe(true);
     expect(server.state.createdTitle).toBe("Zoom meeting");
+  });
+
+  test("a server from before callApp still gets the app's title as a guess", async () => {
+    const server = fakeServer();
+    const sent: Array<Record<string, unknown>> = [];
+    const create0 = server.client.createRecording.bind(server.client);
+    server.client.createRecording = async (...args: Parameters<typeof create0>) => {
+      sent.push({ ...args[1] });
+      if (args[1].callApp !== undefined) {
+        throw Object.assign(new Error("Unrecognized key: callApp"), {
+          status: 400,
+          retryable: false,
+          details: { code: "invalid_request" },
+        });
+      }
+      return await create0(...args);
+    };
+    const { uploader } = uploaderFor(server);
+    await uploader.begin({
+      workspaceId: WORKSPACE,
+      recordingId: RECORDING,
+      create: { ...create, title: "Slack huddle", titleSource: "app", callApp: "Slack" },
+    });
+    await uploader.addChunk(await testChunk(0, 0, "a"));
+    const status = await uploader.finish(RECORDING);
+    expect(status.failed).toBeNull();
+    expect(status.finalized).toBe(true);
+    expect(server.state.createdTitle).toBe("Slack huddle");
+    // Only the field it doesn't know is left out: the title stays the app's guess.
+    expect(sent.map((request) => [request.titleSource, request.callApp])).toEqual([
+      ["app", "Slack"],
+      ["app", undefined],
+    ]);
   });
 
   test("a name someone typed is sent as theirs and never replaced by the server's", async () => {

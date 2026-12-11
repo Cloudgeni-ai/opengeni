@@ -505,6 +505,100 @@ describe("GitHub read tools", () => {
     });
   });
 
+  test("lists pull requests by last update with when each merged or closed", async () => {
+    const urls: string[] = [];
+    const server = buildServer(async (url) => {
+      urls.push(String(url));
+      // GitHub's list response carries merged_at but no `merged` field.
+      return response([
+        {
+          number: 7,
+          state: "closed",
+          created_at: "2026-12-01T10:00:00Z",
+          closed_at: "2026-12-02T11:00:00Z",
+          merged_at: "2026-12-02T11:00:00Z",
+        },
+        { number: 8, state: "closed", closed_at: "2026-12-03T09:00:00Z", merged_at: null },
+        { number: 9, state: "open", closed_at: null, merged_at: null },
+      ]);
+    });
+    const result = await server.callToolResult("pull_requests_list", {
+      repository: repository.fullName,
+      state: "all",
+      sort: "updated",
+      direction: "desc",
+    });
+    expect(result.isError).toBeUndefined();
+    const listed = new URL(urls[0]!);
+    expect(listed.pathname).toBe("/repos/Cloudgeni-ai/opengeni/pulls");
+    expect(listed.searchParams.get("state")).toBe("all");
+    expect(listed.searchParams.get("sort")).toBe("updated");
+    expect(listed.searchParams.get("direction")).toBe("desc");
+    expect(result.structuredContent.data).toMatchObject([
+      {
+        number: 7,
+        merged: true,
+        mergedAt: "2026-12-02T11:00:00Z",
+        closedAt: "2026-12-02T11:00:00Z",
+      },
+      { number: 8, merged: false, mergedAt: null, closedAt: "2026-12-03T09:00:00Z" },
+      { number: 9, merged: false, mergedAt: null, closedAt: null },
+    ]);
+
+    const plain = await server.callToolResult("pull_requests_list", {
+      repository: repository.fullName,
+    });
+    expect(plain.isError).toBeUndefined();
+    const defaults = new URL(urls[1]!);
+    expect(defaults.searchParams.get("state")).toBe("open");
+    expect(defaults.searchParams.has("sort")).toBe(false);
+    expect(defaults.searchParams.has("direction")).toBe(false);
+
+    // GitHub's own default for `updated` is oldest first; the tool asks for newest first.
+    const updated = await server.callToolResult("pull_requests_list", {
+      repository: repository.fullName,
+      sort: "updated",
+    });
+    expect(updated.isError).toBeUndefined();
+    const byUpdate = new URL(urls[2]!);
+    expect(byUpdate.searchParams.get("sort")).toBe("updated");
+    expect(byUpdate.searchParams.get("direction")).toBe("desc");
+
+    const invalid = await server.callToolResult("pull_requests_list", {
+      repository: repository.fullName,
+      sort: "popularity",
+    });
+    expect(invalid.isError).toBe(true);
+    expect(urls).toHaveLength(3);
+  });
+
+  test("lists workflow runs with their head commit time", async () => {
+    const server = buildServer(async () =>
+      response({
+        total_count: 1,
+        workflow_runs: [
+          {
+            id: 6,
+            status: "completed",
+            conclusion: "success",
+            head_sha: "b".repeat(40),
+            head_commit: { id: "b".repeat(40), timestamp: "2026-12-08T00:46:35Z" },
+            created_at: "2026-12-08T00:46:40Z",
+          },
+          { id: 7, status: "queued", head_sha: "c".repeat(40) },
+        ],
+      }),
+    );
+    const result = await server.callToolResult("workflow_runs_list", {
+      repository: repository.fullName,
+      workflow: "ci.yml",
+    });
+    expect(result.structuredContent.data.runs).toMatchObject([
+      { id: 6, headCommitAt: "2026-12-08T00:46:35Z", createdAt: "2026-12-08T00:46:40Z" },
+      { id: 7, headCommitAt: null },
+    ]);
+  });
+
   test("gets a run with its jobs and steps", async () => {
     const server = buildServer(async (url) =>
       String(url).includes("/jobs")

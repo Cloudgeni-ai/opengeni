@@ -55,13 +55,38 @@ export type PageGraph = Readonly<{
  * composer's microphone uses learned to reopen a silent microphone and move its
  * live transcript to the new input (about 8 KB raw, 1.6 KB gzip, on main's
  * 5.15 MB and 5.42 MB raw then).
+ * The first load and sign-in page were measured again on 8 Dec 2026, when
+ * meetings learned to keep images pinned to a moment: the image shapes in the
+ * recordings contract and the desktop app-shot route that sends a shortcut's
+ * screenshot to the meeting being recorded add about 6.5 KB raw (1.2 KB gzip)
+ * on main's 2.32 MB and 2.34 MB raw then.
+ * The two chat pages were measured again on 9 Dec 2026, when the Inbox became
+ * one calm list (#8722): its grouped rows and the Inbox settings moving to
+ * Preferences shift the entry-aware split, which adds one small shared chunk
+ * and about 4.5 KB raw (1.5 KB gzip) on main's 5.20 MB and 5.48 MB raw then.
+ * The question form's choice rows and secret field, which that split had put
+ * in a chunk every new chat loads, now stay with the form.
+ * The Console pages were measured again on 9 Dec 2026, when the shared list
+ * rows learned a desktop column header and page headers a sized ⋯ menu (calm
+ * management pages): about 2.5 KB raw (0.6 KB gzip) on main's 2.73 MB raw then.
+ * The two chat pages were measured again on 10 Dec 2026 for the calm
+ * workbench (chats side by side, the one-tool session panel,
+ * the calm chat header and the Details tool). It adds about 5.7 KB raw (0.9 KB
+ * gzip) to the first load and every page on it, and about 37-40 KB raw (14 KB
+ * gzip, 4 files) to the chat pages, the side pane and Details loading on
+ * demand.
+ * The two chat pages were measured again on 10 Dec 2026 for calm phones and
+ * instant pages (#8719): the pasted-text chip, the New Chat audience gates
+ * that decide when a paste may upload, the shared model picker and the
+ * tap-to-reveal reply actions add about 15-16 KB raw (8 KB gzip, 1 file) on
+ * main's 5.24 MB and 5.53 MB raw then.
  */
 export const PAGE_GRAPHS: readonly PageGraph[] = [
-  { name: "first load", routes: [], measured: { raw: 2_301_840, gzip: 611_475, files: 53 } },
+  { name: "first load", routes: [], measured: { raw: 2_326_921, gzip: 619_335, files: 53 } },
   {
     name: "chat opened directly",
     routes: ["src/routes/workspace.tsx", "src/routes/session-route.tsx"],
-    measured: { raw: 5_158_274, gzip: 1_516_418, files: 144 },
+    measured: { raw: 5_256_939, gzip: 1_550_653, files: 151 },
   },
   {
     name: "new chat in a workspace",
@@ -70,37 +95,41 @@ export const PAGE_GRAPHS: readonly PageGraph[] = [
       "packages/react/src/app/routes/sessions-index.tsx",
       "src/routes/session-route.tsx",
     ],
-    measured: { raw: 5_432_883, gzip: 1_606_635, files: 162 },
+    measured: { raw: 5_543_827, gzip: 1_645_337, files: 171 },
   },
   {
     name: "sign-in page",
     routes: ["src/components/signed-out-page.tsx"],
-    measured: { raw: 2_324_000, gzip: 620_381, files: 60 },
+    measured: { raw: 2_349_081, gzip: 628_232, files: 60 },
   },
   {
     name: "Console opened directly",
     routes: ["src/routes/console/shell.tsx", "src/routes/console/overview.tsx"],
-    measured: { raw: 2_707_719, gzip: 751_153, files: 82 },
+    measured: { raw: 2_735_615, gzip: 758_149, files: 81 },
   },
   {
     name: "Console API keys opened directly",
     routes: ["src/routes/console/shell.tsx", "src/routes/console/api-keys.tsx"],
-    measured: { raw: 2_707_346, gzip: 751_042, files: 81 },
+    measured: { raw: 2_735_242, gzip: 758_041, files: 80 },
   },
   {
     name: "Console session opened directly",
     routes: ["src/routes/console/shell.tsx", "src/routes/console/session-detail.tsx"],
-    measured: { raw: 2_726_836, gzip: 757_936, files: 83 },
+    measured: { raw: 2_755_031, gzip: 765_015, files: 82 },
   },
   {
     name: "Console agent opened directly",
     routes: ["src/routes/console/shell.tsx", "src/routes/console/agent-detail.tsx"],
-    measured: { raw: 2_748_283, gzip: 765_862, files: 86 },
+    measured: { raw: 2_776_338, gzip: 772_907, files: 85 },
   },
   {
     name: "Console members or usage opened directly",
     routes: ["src/routes/console/shell.tsx", "src/routes/console/organization-pages.tsx"],
-    measured: { raw: 2_858_075, gzip: 803_522, files: 100 },
+    // 7 Dec 2026: the Billing page it embeds gained the shared PlanCard and
+    // inline credit rows (#8603).
+    // 10 Dec 2026: main's later pages plus the shared management primitives'
+    // quiet icon button and detail-header inline actions (#8729).
+    measured: { raw: 2_910_035, gzip: 820_955, files: 104 },
   },
 ];
 

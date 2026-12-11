@@ -27,6 +27,7 @@ import {
   BROWSER_PROFILE_ARTIFACT_FORMAT,
   BROWSER_STATE_ARTIFACT_CONTENT_TYPE,
   INTERACTION_ACTION_DEADLINE_MAX_MS,
+  INTERACTION_REQUEST_TIMEOUT_MS,
   browserActionDeadlineMs,
   computerActionDeadlineMs,
   BrowserActionCommand,
@@ -701,6 +702,19 @@ export class BrowserControlRequestError extends Error {
   }
 }
 
+/** The controller no longer holds this browser: it has no runtime for it (a
+ * 404 from a controller that restarted or dropped it), or it no longer
+ * accepts the browser's tokens. Retrying the same request cannot succeed. */
+export function isMissingBrowserControllerSession(error: unknown): boolean {
+  if (!(error instanceof BrowserControlRequestError)) return false;
+  if (error.status === 401 && error.error.code === "permission_denied") return true;
+  return (
+    error.status === 404 &&
+    error.error.code === "resource_not_found" &&
+    ["browser session not found", "browser session is not active"].includes(error.error.message)
+  );
+}
+
 /** A browser action receipt with the operator-only failure reason the
  * controller returned beside it, if any. The reason is not part of
  * BrowserActionReceipt: remove it before passing the receipt on. */
@@ -837,7 +851,7 @@ export class BrowserControlClient {
     this.session = session;
     this.adminToken = requireToken(options.adminToken, "browser controller admin token");
     this.port = boundedPort(options.port ?? BROWSER_CONTROL_PORT);
-    this.timeoutMs = boundedTimeout(options.timeoutMs ?? 60_000);
+    this.timeoutMs = boundedTimeout(options.timeoutMs ?? INTERACTION_REQUEST_TIMEOUT_MS);
     this.nativeAuthority = options.nativeAuthority;
   }
 

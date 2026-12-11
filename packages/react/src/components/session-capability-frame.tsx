@@ -18,6 +18,7 @@ import { useRef, useState, type ReactNode, type RefObject } from "react";
 import { usePortalTokenStyle } from "../lib/use-portal-token-style";
 import { useOpenGeniText } from "../messages/runtime";
 import { displayImageSrc } from "../lib/content-hosting";
+import { useLogoInk } from "../use-logo-ink";
 
 const DialogContainedPortal = containedPortal(Dialog.Portal);
 
@@ -51,7 +52,17 @@ export type SessionCapabilityFrameProps = {
   complete: boolean;
   /** Completion copy must reflect the provider's actual scope of access. */
   completeLabel?: string | undefined;
+  /**
+   * The host already says the completed status beside the card (a summary
+   * line above it), so the card doesn't say it a second time.
+   */
+  statusShownOutside?: boolean | undefined;
   actionLabel: string;
+  /**
+   * The action's full name when its label is only the verb ("Connect"),
+   * because the card's title already names what it connects.
+   */
+  actionAriaLabel?: string | undefined;
   /** Direct navigation actions should not announce a dialog on the card. */
   opensDialog?: boolean;
   note: string;
@@ -114,6 +125,7 @@ function Mark({
 }) {
   const [failed, setFailed] = useState<string | null>(null);
   const Icon = icon ? MARK_ICONS[icon] : null;
+  const { ink, measure } = useLogoInk(src);
   return (
     <span
       className="og-session-capability-logo"
@@ -122,11 +134,14 @@ function Mark({
     >
       {src && failed !== src ? (
         <img
+          ref={measure}
           src={displayImageSrc(src)}
           alt=""
           loading="lazy"
           decoding="async"
           referrerPolicy="no-referrer"
+          data-og-logo-ink={ink}
+          onLoad={(event) => measure(event.currentTarget)}
           onError={() => setFailed(src)}
         />
       ) : Icon ? (
@@ -153,7 +168,9 @@ export function SessionCapabilityFrame({
   expanded,
   complete,
   completeLabel,
+  statusShownOutside = false,
   actionLabel,
+  actionAriaLabel,
   opensDialog = true,
   note,
   onOpen,
@@ -201,19 +218,21 @@ export function SessionCapabilityFrame({
       >
         <div className="og-session-capability-header">{identity}</div>
         {complete ? (
-          // One status, its check beside it. Focusable so a card that just
-          // finished can keep keyboard focus.
-          <p
-            role="status"
-            tabIndex={-1}
-            className="og-session-capability-copy og-session-capability-status"
-          >
-            <CheckIcon size={14} aria-hidden />
-            {completeLabel ??
-              (skill
-                ? t("sessionCapabilityFrame.installed")
-                : t("sessionCapabilityFrame.connected"))}
-          </p>
+          statusShownOutside ? null : (
+            // One status, its check beside it. Focusable so a card that just
+            // finished can keep keyboard focus.
+            <p
+              role="status"
+              tabIndex={-1}
+              className="og-session-capability-copy og-session-capability-status"
+            >
+              <CheckIcon size={14} aria-hidden />
+              {completeLabel ??
+                (skill
+                  ? t("sessionCapabilityFrame.installed")
+                  : t("sessionCapabilityFrame.connected"))}
+            </p>
+          )
         ) : (
           <>
             <p
@@ -248,6 +267,7 @@ export function SessionCapabilityFrame({
                   type="button"
                   onClick={onOpen}
                   disabled={busy}
+                  aria-label={actionAriaLabel}
                   aria-haspopup={opensDialog ? "dialog" : undefined}
                   aria-expanded={opensDialog ? expanded : undefined}
                 >

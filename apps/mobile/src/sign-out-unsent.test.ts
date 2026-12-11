@@ -1,0 +1,43 @@
+import { expect, test } from "bun:test";
+import { forgetAccountUnsentMessages } from "./sign-out-unsent";
+
+function storage(keys: string[]) {
+  const held = new Set(keys);
+  return {
+    held,
+    getAllKeys: async () => [...held],
+    multiRemove: async (remove: readonly string[]) => {
+      for (const key of remove) held.delete(key);
+    },
+  };
+}
+
+test("signing out deletes only that account's unsent messages", async () => {
+  const device = storage([
+    "opengeni:native:a1:opengeni.optimistic-sends.v1:w%00s",
+    "opengeni:native:a1:opengeni.pending-composer.v1:w%00s",
+    "opengeni:native:a1:opengeni.something-else",
+    "opengeni:native:a12:opengeni.optimistic-sends.v1:w%00s",
+    "opengeni:native:b2:opengeni.optimistic-sends.v1:w%00s",
+  ]);
+  await forgetAccountUnsentMessages(device, "a1");
+  expect(device.held).toEqual(
+    new Set([
+      "opengeni:native:a1:opengeni.something-else",
+      "opengeni:native:a12:opengeni.optimistic-sends.v1:w%00s",
+      "opengeni:native:b2:opengeni.optimistic-sends.v1:w%00s",
+    ]),
+  );
+});
+
+test("unreadable storage never stops a sign-out", async () => {
+  await forgetAccountUnsentMessages(
+    {
+      getAllKeys: async () => {
+        throw new Error("locked");
+      },
+      multiRemove: async () => undefined,
+    },
+    "a1",
+  );
+});

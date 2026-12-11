@@ -164,3 +164,53 @@ test("a cancelled request-scoped statement still cancels and ends its span as fa
     await pool.close();
   }
 }, 30_000);
+
+test("transaction and savepoint spans summarize statements whose own spans the budget dropped", async () => {
+  const pool = createDb(shared.appUrl, { max: 1 });
+  const { observability, spans, bodies } = tracing();
+  try {
+    // Room for the transaction and savepoint spans only: every statement span
+    // is dropped, as on a long request that spent its budget earlier.
+    const root = observability.startSpan(
+      "HTTP POST /v1/x",
+      {},
+      { kind: "server", childSpanLimit: 2 },
+    );
+    await withTraceContext(root, async () => {
+      await pool.db.transaction(async (tx) => {
+        await tx.transaction(async (savepoint) => {
+          await rawRows(savepoint, sql`select ${SENTINEL}::text as value`);
+          await rawRows(savepoint, sql`select pg_sleep(0.2)`);
+          await rawRows(savepoint, sql`select 1 as value`);
+        });
+        await rawRows(tx, sql`select pg_backend_pid() as pid`);
+      });
+    });
+    root.end();
+    const exported = await spans();
+    expect(exported.filter((span) => span.name.startsWith("SELECT"))).toEqual([]);
+    const request = exported.find((span) => span.spanId === root.spanId);
+    expect(attribute(request, "opengeni.child_spans_dropped")).toBe(4);
+    const savepoint = exported.find((span) => span.name === "db savepoint");
+    expect(attribute(savepoint, "opengeni.db.statements")).toBe(3);
+    expect(attribute(savepoint, "opengeni.db.statement_spans_dropped")).toBe(3);
+    expect(attribute(savepoint, "opengeni.db.slowest_statement")).toBe("SELECT pg_sleep");
+    expect(
+      Number(attribute(savepoint, "opengeni.db.slowest_statement_duration_ms")),
+    ).toBeGreaterThanOrEqual(190);
+    expect(
+      Number(attribute(savepoint, "opengeni.db.statements_duration_ms")),
+    ).toBeGreaterThanOrEqual(190);
+    expect(
+      Number(attribute(savepoint, "opengeni.db.first_statement_delay_ms")),
+    ).toBeGreaterThanOrEqual(0);
+    // The transaction's summary includes its savepoint's statements.
+    const transaction = exported.find((span) => span.name === "db transaction");
+    expect(attribute(transaction, "opengeni.db.statements")).toBe(4);
+    expect(attribute(transaction, "opengeni.db.statement_spans_dropped")).toBe(4);
+    expect(attribute(transaction, "opengeni.db.slowest_statement")).toBe("SELECT pg_sleep");
+    expect(JSON.stringify(bodies)).not.toContain(SENTINEL);
+  } finally {
+    await pool.close();
+  }
+}, 30_000);

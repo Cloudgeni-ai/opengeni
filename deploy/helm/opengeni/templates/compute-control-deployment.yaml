@@ -34,6 +34,9 @@ spec:
       labels:
         {{- include "opengeni.selectorLabels" . | nindent 8 }}
         app.kubernetes.io/component: compute-control
+        {{- with $cc.podLabels }}
+        {{- include "opengeni.podLabels" . | nindent 8 }}
+        {{- end }}
       annotations:
         # Replicas reload keys, TLS material and the database password only
         # at start; a new database.passwordRevision rolls them.
@@ -173,10 +176,33 @@ spec:
             - --scale-min={{ int64 $cc.scaling.min }}
             - --scale-max={{ int64 $cc.scaling.max }}
             {{- if not (kindIs "invalid" $cc.scaling.shrinkAfterSeconds) }}
-            {{- if not (regexMatch "^[0-9]+$" (toString $cc.scaling.shrinkAfterSeconds)) }}
+            {{- /* int64 reads a string with a leading 0 as octal: 08 would render as 0. */}}
+            {{- if not (regexMatch "^(0|[1-9][0-9]{0,9})$" (toString $cc.scaling.shrinkAfterSeconds)) }}
             {{- fail "computeControl.scaling.shrinkAfterSeconds must be a whole number of seconds (0 never shrinks the group)" }}
             {{- end }}
             - --scale-shrink-after-s={{ int64 $cc.scaling.shrinkAfterSeconds }}
+            {{- end }}
+            {{- $toTarget := $cc.scaling.shrinkToTarget }}
+            {{- if not (or (kindIs "invalid" $toTarget) (kindIs "bool" $toTarget)) }}
+            {{- fail "computeControl.scaling.shrinkToTarget must be true or false" }}
+            {{- end }}
+            {{- if $toTarget }}
+            - --scale-shrink-to-target
+            {{- end }}
+            {{- $rotate := $cc.scaling.rotateAfterSeconds }}
+            {{- if not (kindIs "invalid" $rotate) }}
+            {{- /* Days of seconds pass 10^6, which a YAML number reaches as a float that toString prints as 1.2096e+06. */}}
+            {{- /* A string must be written as a decimal number without a leading 0, which int64 would read as octal, and of at most ten digits. */}}
+            {{- $whole := false }}
+            {{- if kindIs "string" $rotate }}
+            {{- $whole = regexMatch "^(0|[1-9][0-9]{0,9})$" $rotate }}
+            {{- else if or (kindIs "float64" $rotate) (kindIs "int64" $rotate) (kindIs "int" $rotate) }}
+            {{- $whole = and (ge (float64 $rotate) 0.0) (le (float64 $rotate) 9999999999.0) (eq (float64 (int64 $rotate)) (float64 $rotate)) }}
+            {{- end }}
+            {{- if not $whole }}
+            {{- fail "computeControl.scaling.rotateAfterSeconds must be a whole number of seconds (0 never rotates hosts)" }}
+            {{- end }}
+            - --scale-rotate-after-s={{ int64 $rotate }}
             {{- end }}
             {{- end }}
             {{- if $cc.e2b.enabled }}

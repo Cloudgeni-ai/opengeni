@@ -19,6 +19,7 @@ import {
   enqueueMemorySlackPublication,
   enqueueSlackAppHomeRefresh,
   enqueueSlackInteractionInbox,
+  initializeSessionStartAtomically,
   prepareBrowserSessionCreate,
   prepareBrowserSessionSuspend,
   type DbClient,
@@ -78,6 +79,7 @@ const WAKE_TABLES = [
   "session_attempt_interruptions",
   "session_events",
   "workspace_inference_controls",
+  "subscription_capacity_waiters",
 ];
 const ROUTINES = [
   "claim_browser_state_artifact_cleanup",
@@ -790,4 +792,83 @@ test("a held claim admits only the transaction that opened it", async () => {
     await shared.admin`
       delete from opengeni_private.maintenance_claim_capabilities where operation = 'slack_app_home'`;
   }
+}, 60_000);
+
+test("the cutover settlement leaves a live capacity waiter's turn to it under either owner posture", async () => {
+  const suffix = crypto.randomUUID();
+  const access = await bootstrapWorkspace(client.db, {
+    accountExternalSource: "test",
+    accountExternalId: `account-${suffix}`,
+    accountName: "Cutover capacity",
+    workspaceExternalSource: "test",
+    workspaceExternalId: `workspace-${suffix}`,
+    workspaceName: "Cutover capacity",
+    subjectId: `subject-${suffix}`,
+  });
+  const grant = access.workspaceGrants[0]!;
+  const workspaceId = grant.workspaceId!;
+  /** A chat parked waiting for capacity weeks before the session-work cutover. */
+  async function parked(waiter: boolean) {
+    const session = await createSession(client.db, {
+      accountId: grant.accountId,
+      workspaceId,
+      resources: [],
+      metadata: {},
+      model: "test-model",
+      reasoningEffort: "medium",
+      latencyMode: "standard",
+      sandboxBackend: "none",
+      initialMessage: "wait for capacity",
+    });
+    await initializeSessionStartAtomically(client.db, {
+      accountId: grant.accountId,
+      workspaceId,
+      sessionId: session.id,
+      reasoningEffortFallback: "low",
+      createdEventPayload: {},
+    });
+    await shared.admin.begin(async (tx) => {
+      await tx`set local session_replication_role = replica`;
+      await tx`update session_turns set status = 'waiting_capacity',
+          created_at = opengeni_private.session_work_cutover_v1() - interval '30 days'
+        where session_id = ${session.id}`;
+      await tx`update sessions session set status = 'waiting_capacity',
+          created_at = opengeni_private.session_work_cutover_v1() - interval '30 days',
+          active_turn_id = (select turn.id from session_turns turn where turn.session_id = session.id)
+        where session.id = ${session.id}`;
+      await tx`update session_workflow_wake_outbox set delivered_revision = wake_revision,
+          updated_at = opengeni_private.session_work_cutover_v1() - interval '29 days'
+        where session_id = ${session.id}`;
+      if (waiter) {
+        await tx`insert into subscription_capacity_waiters (
+            account_id, workspace_id, session_id, turn_id, provider, wait_reason,
+            blocked_turn_generation, updated_at)
+          select session.account_id, session.workspace_id, session.id, turn.id, 'codex',
+            'no_eligible_capacity', turn.execution_generation, now()
+          from sessions session join session_turns turn on turn.id = session.active_turn_id
+          where session.id = ${session.id}`;
+      }
+    });
+    return session.id;
+  }
+  const waiting = await parked(true);
+  const orphaned = await parked(false);
+  const selected: Record<string, string[]> = {};
+  try {
+    for (const posture of ["nobypassrls", "bypassrls"] as const) {
+      await shared.admin.unsafe(`alter role "${shared.ownerRole}" ${posture}`);
+      selected[posture] = await rolledBack(async (tx) => {
+        await tx`select set_config('opengeni.session_work_cutover_settlement', 'on', true)`;
+        const rows = await tx<{ session_id: string }[]>`
+          select session_id::text
+          from opengeni_private.list_quiescence_receipt_wake_repairs_v1(100, null, null)`;
+        return rows.map((row) => row.session_id).filter((id) => id === waiting || id === orphaned);
+      });
+    }
+  } finally {
+    await shared.admin.unsafe(`alter role "${shared.ownerRole}" nobypassrls`);
+  }
+  // A turn left waiting with no waiter is settled; one whose waiter will
+  // resume it is not selected, also when FORCE RLS binds the owner.
+  expect(selected).toEqual({ nobypassrls: [orphaned], bypassrls: [orphaned] });
 }, 60_000);

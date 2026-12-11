@@ -113,3 +113,44 @@ export type SessionModelContextResponse = {
   turnId: string | null;
   snapshot: ModelContextSnapshot | null;
 };
+
+/** What a share of a chat's context is spent on. */
+export type SessionContextPartId =
+  | "instructions"
+  | "tools"
+  | "skills"
+  | "conversation"
+  | "tool_results"
+  | "files"
+  | "other";
+
+export type SessionDetailsKnowledgeScope = "organization" | "workspace" | "personal";
+
+/**
+ * `GET /v1/workspaces/:workspaceId/sessions/:sessionId/details`: a cheap
+ * summary of one chat for its Details panel, from stored data. A field the
+ * server cannot know honestly is null.
+ */
+export type SessionDetailsResponse = {
+  sessionId: string;
+  /** Null until a model response of the chat reported its input tokens. */
+  context: {
+    /** Provider-reported input tokens of the latest model response, cached included. */
+    usedTokens: number;
+    windowTokens: number | null;
+    compactAtTokens: number | null;
+    /** Largest first, summing exactly to `usedTokens`; null when not broken down. */
+    parts: { id: SessionContextPartId; tokens: number }[] | null;
+    /** When the model call `parts` describes completed; null with `parts`. */
+    capturedAt: string | null;
+  } | null;
+  /** The chat's connectors, and how many have an account the reader must sign in to again. */
+  connections: { total: number; needsReconnect: number } | null;
+  /** Instruction layers applied to the chat's latest model request. */
+  instructions: { active: number } | null;
+  /**
+   * The Knowledge scopes the chat's agent can search; `active` is the number
+   * of scopes, not of Knowledge entries.
+   */
+  knowledge: { active: number; scopes: SessionDetailsKnowledgeScope[] } | null;
+};

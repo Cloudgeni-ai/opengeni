@@ -742,11 +742,32 @@ export function promptText(
 }
 
 /**
+ * The name a recording of `app`'s call gets, in the host's words. The English
+ * words keep each app's own name for its calls.
+ */
+export function recordingTitle(app: CallApp, words: MeetingWords = ENGLISH_MEETING_WORDS): string {
+  const english = ENGLISH_MEETING_WORDS;
+  const untitled =
+    words.untitledMeeting && words.untitledMeeting !== english.untitledMeeting
+      ? words.untitledMeeting
+      : null;
+  if (app.browser) return untitled ?? app.title;
+  if (words.callTitle && words.callTitle !== english.callTitle) {
+    return fillMeetingWords(words.callTitle, { app: app.name });
+  }
+  return untitled ?? app.title;
+}
+
+/**
  * The request the page gets when the person acts on a prompt: a recording's
  * card stops it; a reminder's records its calendar event, named after it
- * unless it is private on the calendar.
+ * unless it is private on the calendar. A call's recording is named in the
+ * host's `words`.
  */
-export function promptRequest(prompt: MeetingPrompt): DesktopMeetingRequest {
+export function promptRequest(
+  prompt: MeetingPrompt,
+  words: MeetingWords = ENGLISH_MEETING_WORDS,
+): DesktopMeetingRequest {
   if (prompt.kind === "join") {
     const { meeting, replace } = prompt.reminder;
     return {
@@ -757,9 +778,15 @@ export function promptRequest(prompt: MeetingPrompt): DesktopMeetingRequest {
       ...(replace ? { replace: true } : {}),
     };
   }
-  return prompt.kind === "record"
-    ? { kind: "record", app: prompt.app.name, title: prompt.app.title }
-    : { kind: "stop", app: prompt.app.name };
+  if (prompt.kind !== "record") return { kind: "stop", app: prompt.app.name };
+  return {
+    kind: "record",
+    app: prompt.app.name,
+    title: recordingTitle(prompt.app, words),
+    // The app the call is in, so a calendar meeting on another service never
+    // names it. A browser can join any service, so it names none.
+    ...(prompt.app.browser ? {} : { callApp: prompt.app.name }),
+  };
 }
 
 /**
@@ -1029,7 +1056,7 @@ export class MeetingDetection {
         enabled: () => this.autoRecord(),
         start: (app) => {
           this.options.log(`Meeting detection: recording a call without asking (${app.id}).`);
-          this.deliver(promptRequest({ kind: "record", app }), { quiet: true });
+          this.deliver(promptRequest({ kind: "record", app }, this.words()), { quiet: true });
         },
         stop: (app) => {
           this.options.log(
@@ -1362,7 +1389,9 @@ export class MeetingDetection {
       }
       // Stopping a recording that started without asking stays in the background.
       if (outcome === "chosen" && prompt.kind !== "stopped") {
-        this.deliver(promptRequest(prompt), { quiet: prompt.kind === "recording" });
+        this.deliver(promptRequest(prompt, this.words()), {
+          quiet: prompt.kind === "recording",
+        });
       }
     });
     return {
@@ -1384,13 +1413,18 @@ export class MeetingDetection {
   /** Post a system notification saying what the card says; null when there is none. */
   private notify(prompt: MeetingPrompt, click: () => void): ShownPrompt | null {
     if (!this.options.notify) return null;
-    const text = promptText(this.describe(prompt), this.options.words?.() ?? ENGLISH_MEETING_WORDS);
+    const text = promptText(this.describe(prompt), this.words());
     try {
       return this.options.notify({ title: text.question, body: text.reason, click });
     } catch (error) {
       this.options.log("Meeting detection: couldn't post a notification.", error);
       return null;
     }
+  }
+
+  /** The host's words for the card, notifications and recording names. */
+  private words(): MeetingWords {
+    return this.options.words?.() ?? ENGLISH_MEETING_WORDS;
   }
 
   /** The notification was clicked: show the recording, in the account that records. */

@@ -269,6 +269,100 @@ describe("email verification keeps the newest sign-up's password", () => {
   }
 });
 
+// Without a stored password there is nothing a link can be bound to, so the
+// deployment's secret alone must never verify such an account (or, in legacy
+// mode, sign the holder in).
+describe("an account without a password is never verified by a link", () => {
+  for (const mode of ["legacy", "dual", "broker"] as const) {
+    test(`a link signed with the deployment secret is refused in ${mode} mode`, async () => {
+      if (!shared || !client) return;
+      await shared!.admin`delete from auth_rate_limits where key like '%verify-email%'`;
+      const h = harness(mode);
+      const email = `passwordless-${mode}-${crypto.randomUUID()}@example.test`;
+      await h.signUp(email, "Passwordless", "passwordless-password-1");
+      const [user] = await shared!.admin<Array<{ id: string }>>`
+        select id from auth_users where lower(email) = lower(${email})`;
+      await shared!.admin`
+        delete from auth_identities where user_id = ${user!.id} and provider_id = 'credential'`;
+
+      // Signed exactly as Better Auth signs its own verification links.
+      const token = await new SignJWT({ email, userId: user!.id })
+        .setProtectedHeader({ alg: "HS256" })
+        .setIssuedAt()
+        .setExpirationTime("1h")
+        .sign(new TextEncoder().encode(SECRET));
+      const forgedLink = new URL(`http://opengeni.test/v1/auth/verify-email?token=${token}`);
+      const forged = await h.follow(forgedLink);
+      expect(forged.status).toBe(401);
+      expect(((await forged.json()) as { code?: string }).code).toBe("INVALID_TOKEN");
+      expect(signedIn(forged)).toBe(false);
+      forgedLink.searchParams.set("callbackURL", "/");
+      const redirected = await h.follow(forgedLink);
+      expect(redirected.headers.get("location")).toBe("/?error=INVALID_TOKEN");
+      expect(signedIn(redirected)).toBe(false);
+      expect(await accountState(email)).toEqual({ users: 1, verified: false });
+
+      // Nor is a verification email sent: no link could verify the account.
+      const before = mail.length;
+      const resend = await h.app.request("/v1/auth/send-verification-email", {
+        method: "POST",
+        headers: requestHeaders(),
+        body: JSON.stringify({ email }),
+      });
+      expect(resend.status).toBe(200);
+      expect(verificationMailTo(email, before)).toEqual([]);
+    }, 120_000);
+  }
+});
+
+// Better Auth reads the verified state without a lock before its hook runs.
+// A forged link whose request waits while the owner's own click verifies the
+// address must still be refused, not signed in as the owner.
+describe("a link that was never valid never signs anyone in", () => {
+  for (const mode of ["legacy", "dual"] as const) {
+    test(`a forged link racing the owner's verification is refused in ${mode} mode`, async () => {
+      if (!shared || !client) return;
+      await shared!.admin`delete from auth_rate_limits where key like '%verify-email%'`;
+      const h = harness(mode);
+      const email = `race-${mode}-${crypto.randomUUID()}@example.test`;
+      await h.signUp(email, "Owner", "owner-password-123");
+      const [user] = await shared!.admin<Array<{ id: string }>>`
+        select id from auth_users where lower(email) = lower(${email})`;
+      const token = await new SignJWT({ email, userId: user!.id })
+        .setProtectedHeader({ alg: "HS256" })
+        .setIssuedAt()
+        .setExpirationTime("1h")
+        .sign(new TextEncoder().encode(SECRET));
+
+      let forged: Promise<Response> | null = null;
+      await shared!.admin.begin(async (tx) => {
+        const [holder] = await tx<Array<{ pid: number }>>`
+          select pg_backend_pid() as pid from auth_users where id = ${user!.id} for update`;
+        forged = h.follow(new URL(`http://opengeni.test/v1/auth/verify-email?token=${token}`));
+        // Wait until the forged request's hook is blocked on this row lock.
+        const deadline = Date.now() + 30_000;
+        for (;;) {
+          const [waiting] = await shared!.admin<Array<{ count: number }>>`
+            select count(*)::int as count from pg_stat_activity
+             where ${holder!.pid}::int = any(pg_blocking_pids(pid))`;
+          if (waiting!.count > 0) break;
+          if (Date.now() > deadline) throw new Error("the forged request never reached the lock");
+          await Bun.sleep(25);
+        }
+        // The owner's own click commits first.
+        await tx`update auth_users set email_verified = true where id = ${user!.id}`;
+      });
+      const response = await forged!;
+      expect(response.status).toBe(401);
+      expect(((await response.json()) as { code?: string }).code).toBe("INVALID_TOKEN");
+      expect(signedIn(response)).toBe(false);
+      const [sessions] = await shared!.admin<Array<{ count: number }>>`
+        select count(*)::int as count from auth_sessions where user_id = ${user!.id}`;
+      expect(sessions!.count).toBe(0);
+    }, 120_000);
+  }
+});
+
 // Opengeni never sends change-email links, but Better Auth's verify-email
 // moves an account to a correctly signed token's `updateTo` address and keeps
 // it verified, after which a password reset goes to the new address. Holding

@@ -1,5 +1,6 @@
 import { expect, mock, test } from "bun:test";
 import { act, createElement, useImperativeHandle, type ReactNode, type Ref } from "react";
+import Yoga, { Edge, Errata, Gutter } from "yoga-layout";
 import { registerDom, renderComponent } from "../../react/test/render-hook";
 
 /*
@@ -17,6 +18,15 @@ const fieldStyles: FieldStyle[] = [];
 const fieldPrompts: { placeholder?: string | undefined; hint?: string | undefined }[] = [];
 type LayoutStyle = { width?: number; height?: number; margin?: number; gap?: number };
 const viewStyles: LayoutStyle[] = [];
+type DockStyle = LayoutStyle & { paddingTop?: number; paddingHorizontal?: number };
+type LayoutEvent = { nativeEvent: { layout: { height: number } } };
+/** Every view's flattened style and layout callback, in render order. */
+const layoutViews: { style: DockStyle; onLayout?: ((event: LayoutEvent) => void) | undefined }[] =
+  [];
+function flatten(style: unknown): DockStyle {
+  if (!Array.isArray(style)) return (style as DockStyle | null | undefined) ?? {};
+  return Object.assign({}, ...style.map(flatten));
+}
 const buttons: { label?: string; hitSlop?: number; style: LayoutStyle }[] = [];
 const textLayouts: ((event: { nativeEvent: { lines: unknown[] } }) => void)[] = [];
 let fontScale = 1;
@@ -39,16 +49,20 @@ function host(tag: string) {
     return createElement(tag, null, props.children);
   };
 }
-type PaddingStyle = { paddingBottom?: number } | (PaddingStyle | null)[];
-function findPadding(style?: PaddingStyle): number | undefined {
-  if (!Array.isArray(style)) return style?.paddingBottom;
+type PaddingStyle = { paddingBottom?: number; marginBottom?: number } | (PaddingStyle | null)[];
+function findPadding(
+  style?: PaddingStyle,
+  key: "paddingBottom" | "marginBottom" = "paddingBottom",
+): number | undefined {
+  if (!Array.isArray(style)) return style?.[key];
   return style.reduce<number | undefined>(
-    (previous, nested) => (nested === null ? undefined : findPadding(nested)) ?? previous,
+    (previous, nested) => (nested === null ? undefined : findPadding(nested, key)) ?? previous,
     undefined,
   );
 }
 function HostView(props: {
   style?: PaddingStyle & LayoutStyle;
+  onLayout?: (event: LayoutEvent) => void;
   children?: ReactNode;
   ref?: Ref<{
     measureInWindow: (callback: (x: number, y: number, w: number, h: number) => void) => void;
@@ -58,7 +72,15 @@ function HostView(props: {
     measureInWindow: (callback) => callback(0, dockBottom - 60, 390, 60),
   }));
   if (props.style && !Array.isArray(props.style)) viewStyles.push(props.style);
-  return createElement("div", { "data-padding-bottom": findPadding(props.style) }, props.children);
+  layoutViews.push({ style: flatten(props.style), onLayout: props.onLayout });
+  return createElement(
+    "div",
+    {
+      "data-padding-bottom": findPadding(props.style),
+      "data-margin-bottom": findPadding(props.style, "marginBottom"),
+    },
+    props.children,
+  );
 }
 mock.module("react-native", () => ({
   View: HostView,
@@ -186,7 +208,8 @@ mock.module("react-native-reanimated", () => ({
 
 registerDom();
 
-const { SessionComposer } = await import("../src/timeline/composer");
+const { SessionComposer, composerAboveEmpty, composerDockRoom } =
+  await import("../src/timeline/composer");
 const { KeyboardLiftColumn, NativeKeyboardFrameProvider, keyboardLiftPadding } =
   await import("../src/timeline/keyboard-frame");
 
@@ -532,6 +555,12 @@ function padding({ container }: Awaited<ReturnType<typeof renderComponent>>) {
   );
 }
 
+function margin({ container }: Awaited<ReturnType<typeof renderComponent>>) {
+  return Number(
+    container.querySelector("[data-margin-bottom]")?.getAttribute("data-margin-bottom"),
+  );
+}
+
 async function setKeyboard(metrics: typeof keyboardMetrics) {
   await act(async () => {
     keyboardMetrics = metrics;
@@ -714,7 +743,11 @@ test("the conversation's room ends at the live keyboard, less what the composer 
       }),
     );
     try {
-      expect(padding(view)).toBe(expected);
+      // The column's own box ends there (a margin): the composer floats at its
+      // bottom edge with absolute insets, which padding would leave behind
+      // the keyboard.
+      expect(margin(view)).toBe(expected);
+      expect(padding(view)).toBeNaN();
     } finally {
       await view.unmount();
     }
@@ -730,7 +763,125 @@ test("the conversation's room ends at the live keyboard, less what the composer 
   );
   try {
     expect(padding(plain)).toBeNaN();
+    expect(margin(plain)).toBeNaN();
   } finally {
     await plain.unmount();
+  }
+});
+
+test("an `above` that renders nothing takes no room: the dock starts at the surface", async () => {
+  // The session screen always passes its queue and approvals; with neither,
+  // the floating chips sit 8pt above the surface, over nothing opaque.
+  platform = "ios";
+  keyboardMetrics = undefined;
+  layoutViews.length = 0;
+  const Nothing = () => null;
+  const view = await renderComponent(
+    createElement(SessionComposer, {
+      value: "",
+      onChangeText: () => {},
+      onSend: () => {},
+      canSend: false,
+      floating: true,
+      above: createElement(Nothing),
+    }),
+  );
+  const latest = (
+    match: (style: DockStyle & { flexShrink?: number; minHeight?: number }) => boolean,
+  ) => layoutViews.findLast((entry) => match(entry.style))!;
+  const dockStyle = () => latest((style) => style.paddingHorizontal === 12).style;
+  const above = () => latest((style) => style.flexShrink === 1 && style.minHeight === 0);
+  try {
+    const room = () => [dockStyle().paddingTop, dockStyle().gap];
+    const lay = (height: number) =>
+      act(async () => above().onLayout!({ nativeEvent: { layout: { height } } }));
+    // Empty is the usual case, so it starts empty: nothing moves on open.
+    expect(room()).toEqual([0, 0]);
+    await lay(0);
+    expect(room()).toEqual([0, 0]);
+    // Something shows above it (a queued message): the room comes back.
+    await lay(40);
+    expect(room()).toEqual([6, 8]);
+    await lay(0);
+    expect(room()).toEqual([0, 0]);
+    // The keyboard squeezes the queue: given back no more than the 14pt it
+    // would cost, it stays empty instead of flipping back and forth.
+    await lay(10);
+    expect(room()).toEqual([0, 0]);
+    await lay(14);
+    expect(room()).toEqual([0, 0]);
+    // Rounded to physical pixels at fractional display scales (2.625×, 2.75×).
+    await lay(14.09524);
+    expect(room()).toEqual([0, 0]);
+    await lay(14.18182);
+    expect(room()).toEqual([0, 0]);
+    // Room for real content again: the room comes back.
+    await lay(40);
+    expect(room()).toEqual([6, 8]);
+  } finally {
+    await view.unmount();
+  }
+  // No `above` at all (the home screen): the dock keeps its top padding.
+  layoutViews.length = 0;
+  const home = await renderComponent(
+    createElement(SessionComposer, {
+      value: "",
+      onChangeText: () => {},
+      onSend: () => {},
+      canSend: false,
+      floating: true,
+    }),
+  );
+  try {
+    expect(dockStyle().paddingTop).toBe(6);
+  } finally {
+    await home.unmount();
+  }
+});
+
+test("a queue squeezed by the keyboard settles: the dock never flips its room back and forth", () => {
+  // Yoga with the dock's styles, as Fabric lays it out: a capped floating
+  // dock, its keyboard padding, the shrinkable `above` slot holding a 32pt
+  // queue, and the surface. Each pass feeds the slot's laid-out height back
+  // into the composer's decision, as `onLayout` does on a device.
+  function slotHeights(scale: number, cap: number) {
+    const config = Yoga.Config.create();
+    config.setErrata(Errata.Classic);
+    config.setPointScaleFactor(scale);
+    let empty = true;
+    const heights: number[] = [];
+    for (let pass = 0; pass < 8; pass += 1) {
+      const room = composerDockRoom(empty);
+      const dockNode = Yoga.Node.create(config);
+      dockNode.setMaxHeight(cap);
+      dockNode.setPadding(Edge.Bottom, 90);
+      dockNode.setPadding(Edge.Top, room.paddingTop);
+      dockNode.setGap(Gutter.All, room.gap);
+      const slot = Yoga.Node.create(config);
+      slot.setFlexShrink(1);
+      slot.setMinHeight(0);
+      const queue = Yoga.Node.create(config);
+      queue.setHeight(32);
+      slot.insertChild(queue, 0);
+      const surface = Yoga.Node.create(config);
+      surface.setHeight(70);
+      dockNode.insertChild(slot, 0);
+      dockNode.insertChild(surface, 1);
+      dockNode.calculateLayout(390, undefined);
+      const height = slot.getComputedHeight();
+      dockNode.freeRecursive();
+      heights.push(height);
+      empty = composerAboveEmpty(empty, height);
+    }
+    config.free();
+    return heights;
+  }
+  for (const scale of [1, 2, 2.625, 2.75, 3]) {
+    // 10 to 40pt left over the surface, across the 14pt boundary.
+    for (const cap of [170, 174, 174.5, 175, 176, 200]) {
+      const heights = slotHeights(scale, cap);
+      // Settled within two passes: every later pass lays out the same.
+      expect(new Set(heights.slice(2)).size).toBe(1);
+    }
   }
 });

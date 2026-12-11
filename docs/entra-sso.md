@@ -9,6 +9,12 @@ Better Auth's built-in `microsoft` provider, through one multi-tenant Entra app
 (any tenant and personal accounts, `tenant=common`), in
 `apps/api/src/auth/microsoft-sign-in.ts`:
 
+- With `OPENGENI_MANAGED_AUTH_MICROSOFT_TENANT_ID` the app is single-tenant:
+  sign-in and admin consent use that tenant's endpoints, and ID tokens from
+  any other tenant are refused. Before setting or changing it, turn off
+  Require SSO in organizations connected to another tenant: their members
+  could no longer sign in, and turning SSO on again is refused until they
+  reconnect.
 - The app authenticates with a certificate (RS256 client assertion with an
   `x5t#S256` header); a client secret is accepted as a fallback.
 - `getUserInfo` replaces Better Auth's decode-only default: the ID token is
@@ -37,8 +43,10 @@ tenant context exists, so the access layer scopes every read and write.
 
 SSO is an Enterprise offering: an organization can connect only once an
 operator puts it on the operator-only `enterprise` plan
-(`entraSsoOfferedToOrganization`). A connected organization keeps seeing the
-page so it can turn SSO off or disconnect.
+(`entraSsoOfferedToOrganization`), or the deployment offers it to every
+organization (`OPENGENI_ENTRA_SSO_FOR_ALL_ORGANIZATIONS`, set by the chart's
+self-host profile). A connected organization keeps seeing the page so it can
+turn SSO off or disconnect.
 
 Connecting (`apps/api/src/routes/entra-sso.ts`) is admin consent followed by an
 authorization-code sign-in (PKCE, nonce) in exactly that tenant. The signer

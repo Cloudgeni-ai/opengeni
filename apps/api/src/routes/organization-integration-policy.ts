@@ -1,6 +1,7 @@
 import { UpdateOrganizationIntegrationPolicyRequest } from "@opengeni/contracts";
 import {
   accountScopedApiKeyWorkspaceAuthority,
+  holdsOrganizationAdministration,
   organizationIntegrationCatalog,
   requireAccessContext,
   requireCanonicalLocalAccountAdministrator,
@@ -47,6 +48,32 @@ export async function authorizeOrganizationIntegrationAdministration(
   }
   if (mutation) requireSameOriginBrowserMutation(context, deps);
   return { accountId, subjectId: human.subjectId };
+}
+
+/**
+ * The same check plus the person's live organization role, for writes that
+ * do not run inside the database's organization administrator check.
+ * Organization keys with workspace:admin pass as above.
+ */
+export async function authorizeOrganizationAdministrator(
+  context: Context,
+  deps: ApiRouteDeps,
+  accountId: string,
+): Promise<{ accountId: string; subjectId: string }> {
+  const actor = await authorizeOrganizationIntegrationAdministration(
+    context,
+    deps,
+    accountId,
+    true,
+  );
+  if (
+    deps.settings.productAccessMode !== "local" &&
+    !actor.subjectId.startsWith("api_key:") &&
+    !holdsOrganizationAdministration(await requireAccessContext(context, deps), accountId)
+  ) {
+    throw new HTTPException(403, { message: "Organization administration required" });
+  }
+  return actor;
 }
 
 async function policyResponse<T>(readOrWrite: () => Promise<T>): Promise<T> {

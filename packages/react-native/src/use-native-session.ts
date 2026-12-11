@@ -15,6 +15,7 @@ import {
   useSessionLineage,
   useSessionMcpApprovalPolicy,
   useTurnQueue,
+  useSettlingStop,
   type ComposerBusySend,
   type FileAttachmentClientLike,
   type GoalClientLike,
@@ -41,6 +42,7 @@ import {
   type NativeFileAttachmentsResult,
 } from "./attachments";
 import { useOpenGeniReactNativeEnvironment } from "./environment";
+import { useNativeOpenChat } from "./pending-sends";
 import {
   useNativeReadAcknowledgement,
   type SessionAttentionClientLike,
@@ -147,6 +149,21 @@ type NativeSessionOptions<Client extends ChatClient = OpenGeniClient> = {
   busySend?: ComposerBusySend;
   /** Under `busySend: "steer"`, also offer Queue beside Send while the agent works. */
   offerQueue?: boolean;
+  /**
+   * Messages sent without a connection wait on the device and go out, once
+   * and in order, when it is back (the composer's `offlineSendQueue`). Off
+   * unless set; with it, mount `OpenGeniNativePendingSends` to also send them
+   * while the chat is closed or after a restart.
+   */
+  offlineSendQueue?: boolean;
+  /**
+   * The newest event sequence the person has seen in this chat. Omitted:
+   * everything loaded counts as read while the app is in front. Pass the
+   * sequence the timeline showed (see `onNewestInView`), or null while the
+   * screen is covered: replies after it stay unread, so their notifications
+   * still go out.
+   */
+  readThrough?: number | null;
 };
 
 export function useOpenGeniNativeSession(
@@ -205,7 +222,9 @@ export function useOpenGeniNativeSession(
     sendExtras: () => ({ resources: attachments.readyResources }),
     sendBlocked: () => attachments.hasUnresolved,
     ...nativeComposerAttachmentCallbacks(attachments),
+    offlineSendQueue: input.offlineSendQueue === true,
   });
+  useNativeOpenChat(input.workspaceId, input.sessionId);
   const control = useSessionControl(input.sessionId, {
     client: input.client,
     workspaceId: input.workspaceId,
@@ -240,7 +259,8 @@ export function useOpenGeniNativeSession(
     sessionId: input.sessionId,
     session: session.session ?? null,
     events: events.events,
-    active: environment.active,
+    active: environment.active && input.readThrough !== null,
+    seenThrough: input.readThrough ?? undefined,
   });
   const mcpApprovalPolicy = useSessionMcpApprovalPolicy(
     input.sessionId,
@@ -280,6 +300,18 @@ export function useOpenGeniNativeSession(
     : sessionStatus === "requires_action" &&
       (latestChange?.blocked === true || (detail !== null && sessionAdmissionBlocked(detail)));
   const archived = detail !== null && sessionArchived(detail);
+  // A blocked session runs nothing: the composer offers Send, not Stop.
+  const runActive = !admissionBlocked && sessionRunActive(sessionStatus);
+  // As on web: an accepted Stop stays "stopping" until the run is seen to end,
+  // so Stop does not come back while that news is on its way.
+  const settlingStop = useSettlingStop(composer.stop, composer.stopping === true, runActive);
+  const settledComposer = useMemo(
+    () =>
+      composer.stop
+        ? { ...composer, stop: settlingStop.stop, stopping: settlingStop.stopping }
+        : composer,
+    [composer, settlingStop.stop, settlingStop.stopping],
+  );
 
   return {
     sessionId: input.sessionId,
@@ -300,7 +332,7 @@ export function useOpenGeniNativeSession(
     loadingOlder: events.loadingOlder,
     loadOlder: events.loadOlder,
     queue,
-    composer,
+    composer: settledComposer,
     attachments,
     approvals,
     control,
@@ -309,8 +341,7 @@ export function useOpenGeniNativeSession(
     goal,
     lineage,
     active: environment.active,
-    // A blocked session runs nothing: the composer offers Send, not Stop.
-    runActive: !admissionBlocked && sessionRunActive(sessionStatus),
+    runActive,
     error:
       events.error ??
       session.error ??

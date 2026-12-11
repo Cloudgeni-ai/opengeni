@@ -8,16 +8,30 @@ import {
 } from "./password-breach";
 import { heedeoSignupAdmission, recordHeedeoSignupAfterCreate } from "./heedeo-signup";
 import { requireSignupChallenge } from "./signup-challenge";
-import { canonicalPublicOrigin, managedUserEmailAllowed, type Settings } from "@opengeni/config";
+import {
+  createDatabaseFirstAccountSetupGate,
+  firstAccountSetupCodeMatches,
+  ManagedAuthSetupCodeRequiredError,
+  type FirstAccountSetupGate,
+} from "./first-account-setup";
+import {
+  canonicalPublicOrigin,
+  managedUserEmailAdmission,
+  managedUserEmailAllowed,
+  managedUserEmailDomainAllowed,
+  type Settings,
+} from "@opengeni/config";
 import {
   MANAGED_AUTH_NEW_SIGNUPS_PAUSED_CODE,
   MANAGED_AUTH_SIGN_IN_EMAIL_NOT_ALLOWED_CODE,
   MANAGED_AUTH_SIGNUP_EMAIL_NOT_ALLOWED_CODE,
+  MANAGED_AUTH_SIGNUP_MICROSOFT_ONLY_CODE,
 } from "@opengeni/contracts";
 import { ManagedSignInProvider } from "@opengeni/contracts/managed-sign-in-methods";
 import { isConsoleHostname } from "@opengeni/contracts/console-sign-in";
 import {
   configureManagedUserAdmission,
+  configureManagedUserDomainAdmission,
   recordManagedAuthLoggedFailure,
   type ManagedAuth,
   type ManagedEmailMessage,
@@ -61,6 +75,7 @@ import {
   MANAGED_AUTH_BETTER_AUTH_RATE_LIMIT_RULES,
 } from "./managed-auth-rate-limits";
 import { deliverManagedSignInNotification } from "./managed-sign-in-notifications";
+import { managedAuthSecretOptions } from "./managed-auth-secret-rotation";
 import { managedAppleProviderOptions } from "./apple-sign-in";
 import { managedMicrosoftProviderOptions } from "./microsoft-sign-in";
 import {
@@ -167,14 +182,99 @@ export class ManagedAuthSignupEmailNotAllowedError extends APIError {
 
 /** True when the user-create hook refuses only because the address isn't on the allowed list. */
 export function managedAuthSignupEmailNotAllowed(
-  settings: Pick<Settings, "allowedUserEmails"> &
+  settings: Pick<Settings, "allowedUserEmails" | "allowedUserEmailDomains"> &
     Partial<Pick<Settings, "managedAuthNewSignupsEnabled">>,
   email: unknown,
 ): boolean {
   return (
     settings.managedAuthNewSignupsEnabled !== false &&
-    !managedUserEmailAllowed(settings.allowedUserEmails, email)
+    managedUserEmailAdmission(settings, email) === false
   );
+}
+
+/**
+ * Thrown when a deployment that creates new accounts only with Microsoft
+ * sign-in (`OPENGENI_MANAGED_AUTH_SIGNUP_MICROSOFT_ONLY`) is asked to create one
+ * another way. Better Auth returns it as `403 { code: "SIGNUP_MICROSOFT_ONLY" }`;
+ * an OAuth callback redirects with `error=signup_microsoft_only`.
+ */
+export class ManagedAuthSignupMicrosoftOnlyError extends APIError {
+  constructor() {
+    super("FORBIDDEN", {
+      code: MANAGED_AUTH_SIGNUP_MICROSOFT_ONLY_CODE,
+      message: "signup microsoft only",
+    });
+  }
+}
+
+/**
+ * The deployment's sign-up rules for one new account, beyond the address list.
+ *
+ * - The first account, made with the setup code (`firstAccountSetup` with
+ *   email sign-up), is the person who installed it: the rules below don't
+ *   apply to it.
+ * - With Microsoft-only sign-up, any other method is refused.
+ * - An address admitted only by its domain needs proof from the domain's own
+ *   identity provider that whoever signs up owns it: Microsoft or Google with
+ *   a verified email, or email sign-up with email verification on. GitHub,
+ *   Apple and passkey never admit a domain match: an address verified there
+ *   once stays verified after its owner leaves the company. Where Microsoft
+ *   is set up, the refusal says to use it. While no account exists, only the
+ *   setup code or a listed address can make the first one.
+ */
+export function managedAuthSignupRuleRefusal(
+  settings: Pick<Settings, "allowedUserEmails" | "environment"> &
+    Partial<
+      Pick<
+        Settings,
+        | "allowedUserEmailDomains"
+        | "managedAuthSignUpMicrosoftOnly"
+        | "managedAuthRequireEmailVerification"
+        | "managedAuthMicrosoftClientId"
+      >
+    >,
+  input: {
+    email: unknown;
+    providerId: string;
+    firstAccountSetup: boolean;
+    emailVerified?: boolean;
+  },
+): "email_not_allowed" | "microsoft_only" | undefined {
+  const admission = managedUserEmailAdmission(settings, input.email);
+  if (admission === false) return "email_not_allowed";
+  const setupCodeAccount = input.firstAccountSetup && input.providerId === "credential";
+  if (setupCodeAccount) return undefined;
+  if (settings.managedAuthSignUpMicrosoftOnly && input.providerId !== "microsoft") {
+    return "microsoft_only";
+  }
+  if (admission !== "domain") return undefined;
+  if (input.firstAccountSetup) return "email_not_allowed";
+  if (input.providerId === "microsoft" || input.providerId === "google") {
+    return input.emailVerified === false ? "email_not_allowed" : undefined;
+  }
+  if (input.providerId === "credential" && managedAuthRequiresEmailVerification(settings)) {
+    return undefined;
+  }
+  return settings.managedAuthMicrosoftClientId ? "microsoft_only" : "email_not_allowed";
+}
+
+/**
+ * Whether Google vouches for the address. One the deployment admits only by
+ * its domain needs a Google Workspace account (`hd`, the Workspace's primary
+ * domain, so it may differ for an address on a secondary domain; a Workspace
+ * address is always on a domain its organization verified). A consumer Google
+ * account made with a company address stays verified after its owner leaves.
+ */
+export function managedGoogleEmailVerified(
+  settings: {
+    allowedUserEmails?: readonly string[] | undefined;
+    allowedUserEmailDomains?: readonly string[] | undefined;
+  },
+  profile: { email?: unknown; email_verified?: unknown; hd?: unknown },
+): boolean {
+  if (profile.email_verified !== true) return false;
+  if (managedUserEmailAdmission(settings, profile.email) !== "domain") return true;
+  return typeof profile.hd === "string" && profile.hd.trim() !== "";
 }
 
 /**
@@ -202,14 +302,14 @@ export class ManagedAuthSignInEmailNotAllowedError extends APIError {
  * back whether the password was right, wrong, or the account doesn't exist.
  */
 export function managedAuthSignInEmailNotAllowed(
-  settings: Pick<Settings, "allowedUserEmails">,
+  settings: Pick<Settings, "allowedUserEmails" | "allowedUserEmailDomains">,
   email: unknown,
 ): boolean {
   return (
     settings.allowedUserEmails !== undefined &&
     typeof email === "string" &&
     email.trim() !== "" &&
-    !managedUserEmailAllowed(settings.allowedUserEmails, email)
+    managedUserEmailAdmission(settings, email) === false
   );
 }
 
@@ -247,14 +347,39 @@ export function isMicrosoftOAuthCallback(
 
 export function managedAuthUserCreateAdmission(
   settings: Pick<Settings, "environment" | "allowedUserEmails"> &
-    Partial<Pick<Settings, "managedAuthNewSignupsEnabled" | "managedAuthRequireEmailVerification">>,
+    Partial<
+      Pick<
+        Settings,
+        | "managedAuthNewSignupsEnabled"
+        | "managedAuthRequireEmailVerification"
+        | "allowedUserEmailDomains"
+        | "managedAuthSignUpMicrosoftOnly"
+        | "managedAuthMicrosoftClientId"
+      >
+    >,
   user: { emailVerified: boolean } & Record<string, unknown>,
   providerId: string,
+  firstAccountSetup = false,
 ): { data: typeof user } | false | undefined {
   // Backstop for every Better Auth user-create path. Invited-user account
   // setup does not create users through Better Auth, so it is unaffected.
   if (settings.managedAuthNewSignupsEnabled === false) return false;
-  if (!managedUserEmailAllowed(settings.allowedUserEmails, user.email)) return false;
+  if (
+    !managedUserEmailAllowed(settings.allowedUserEmails, user.email) &&
+    !managedUserEmailDomainAllowed(settings.allowedUserEmailDomains, user.email)
+  ) {
+    return false;
+  }
+  if (
+    managedAuthSignupRuleRefusal(settings, {
+      email: user.email,
+      providerId,
+      firstAccountSetup,
+      emailVerified: user.emailVerified,
+    })
+  ) {
+    return false;
+  }
   // `.invalid` addresses (RFC 2606) reach no one. Only passkey sign-up stores
   // one, as the placeholder of an account without an email address; an
   // account created any other way with such an address would pass for one.
@@ -528,6 +653,7 @@ export function createManagedAuth(
   options: {
     observability?: ManagedAuthObservability;
     newSignupsGate?: ManagedAuthNewSignupsGate;
+    firstAccountSetupGate?: FirstAccountSetupGate;
     /** Breached-password lookup; Have I Been Pwned unless a test replaces it. */
     passwordBreachLookup?: PasswordBreachLookup;
     /** Heedeo signup scoring's HTTP client; fetch unless a test replaces it. */
@@ -554,15 +680,18 @@ export function createManagedAuth(
   const apple = managedAppleProviderOptions(settings, newSignupsSocialProviderOptions);
   const microsoft = managedMicrosoftProviderOptions(settings, newSignupsSocialProviderOptions, {
     ssoDomain: (email) => isEntraSsoDomain(db, email),
+    domainAdmissionOnly: (email) => managedUserEmailAdmission(settings, email) === "domain",
   });
   const newSignupsGate =
     options.newSignupsGate ??
     createManagedAuthNewSignupsGate({ db, settings, observability: options.observability });
+  const firstAccountSetupGate =
+    options.firstAccountSetupGate ?? createDatabaseFirstAccountSetupGate(db, settings);
   const auth = betterAuth({
     appName: "Opengeni",
     baseURL: betterAuthBaseUrl(settings),
     basePath: "/v1/auth",
-    secret: settings.betterAuthSecret,
+    ...managedAuthSecretOptions(settings),
     database: {
       dialect: new PostgresDialect({ pool }),
       type: "postgres",
@@ -628,6 +757,20 @@ export function createManagedAuth(
           if (typeof email === "string" && managedAuthSignupEmailNotAllowed(settings, email)) {
             throw new ManagedAuthSignupEmailNotAllowedError();
           }
+          const firstAccountSetup = await firstAccountSetupGate.required();
+          if (
+            firstAccountSetup &&
+            !firstAccountSetupCodeMatches(settings, (body as { setupCode?: unknown })?.setupCode)
+          ) {
+            throw new ManagedAuthSetupCodeRequiredError();
+          }
+          const refusal = managedAuthSignupRuleRefusal(settings, {
+            email,
+            providerId: "credential",
+            firstAccountSetup,
+          });
+          if (refusal === "microsoft_only") throw new ManagedAuthSignupMicrosoftOnlyError();
+          if (refusal === "email_not_allowed") throw new ManagedAuthSignupEmailNotAllowedError();
           if (!(await newSignupsGate.signupsOpen())) throw new ManagedAuthNewSignupsPausedError();
         },
       ),
@@ -792,6 +935,11 @@ export function createManagedAuth(
               clientId: settings.managedAuthGoogleClientId,
               clientSecret: settings.managedAuthGoogleClientSecret,
               prompt: "select_account" as const,
+              mapProfileToUser: (profile: {
+                email?: unknown;
+                email_verified?: unknown;
+                hd?: unknown;
+              }) => ({ emailVerified: managedGoogleEmailVerified(settings, profile) }),
               ...newSignupsSocialProviderOptions,
             },
           }
@@ -839,7 +987,8 @@ export function createManagedAuth(
                   userId: user.id,
                   passwordHash: await context.password.hash(password),
                 });
-          if (passwordHash === "verified") return;
+          // No password to activate: no link could verify this account.
+          if (passwordHash === "verified" || passwordHash === null) return;
           const url = await verificationUrl(
             settings,
             request,
@@ -875,6 +1024,9 @@ export function createManagedAuth(
       // like a repeated sign-up's.
       sendVerificationEmail: async ({ user, url: providerUrl }) => {
         const { secret } = await auth.$context;
+        const passwordHash = await currentManagedSignUpPasswordHash(pool, user.id);
+        // No password to activate: no link could verify this account.
+        if (!passwordHash) return;
         const url = new URL(providerUrl);
         url.searchParams.set(
           "token",
@@ -883,11 +1035,7 @@ export function createManagedAuth(
             user.email,
             undefined,
             undefined,
-            managedSignUpVerificationClaims(
-              secret,
-              user.id,
-              await currentManagedSignUpPasswordHash(pool, user.id),
-            ),
+            managedSignUpVerificationClaims(secret, user.id, passwordHash),
           ),
         );
         await sendManagedAuthEmail(
@@ -896,14 +1044,15 @@ export function createManagedAuth(
         );
       },
       // Only the newest sign-up's link verifies the address, keeping that
-      // sign-up's password; an earlier link is refused like an invalid one.
+      // sign-up's password; an earlier link, or any link for an account
+      // without a password, is refused like an invalid one.
       beforeEmailVerification: async (user, request) => {
         const outcome = await verifyManagedSignUpEmail(pool, {
           secret: (await auth.$context).secret,
           userId: user.id,
           signUp: managedSignUpOfVerificationRequest(request),
         });
-        if (outcome === "superseded") throw invalidManagedVerificationLink(request);
+        if (outcome === "refused") throw invalidManagedVerificationLink(request);
       },
       afterEmailVerification: async (user) => {
         funnel?.recordEmailVerified();
@@ -960,7 +1109,11 @@ export function createManagedAuth(
               const user = result.rows[0];
               // opengeni-ops proves staging candidates by these exact checks
               // (release/staging-admission-source.ts); keep their wording.
-              if (user && !managedUserEmailAllowed(settings.allowedUserEmails, user.email)) {
+              if (
+                user &&
+                !managedUserEmailAllowed(settings.allowedUserEmails, user.email) &&
+                !managedUserEmailDomainAllowed(settings.allowedUserEmailDomains, user.email)
+              ) {
                 throw managedAuthOAuthCallbackRefusal(
                   new ManagedAuthSignInEmailNotAllowedError(),
                   context?.path,
@@ -1113,14 +1266,28 @@ export function createManagedAuth(
         create: {
           before: async (user, context) => {
             try {
+              const providerId = currentManagedAuthProviderId();
+              const firstAccountSetup = await firstAccountSetupGate.required();
               const admission = managedAuthUserCreateAdmission(
                 settings,
                 user,
-                currentManagedAuthProviderId(),
+                providerId,
+                firstAccountSetup,
               );
               if (admission === false) {
-                if (managedAuthSignupEmailNotAllowed(settings, user.email)) {
-                  throw new ManagedAuthSignupEmailNotAllowedError();
+                if (settings.managedAuthNewSignupsEnabled !== false) {
+                  const refusal = managedAuthSignupRuleRefusal(settings, {
+                    email: user.email,
+                    providerId,
+                    firstAccountSetup,
+                    emailVerified: user.emailVerified,
+                  });
+                  if (refusal === "email_not_allowed") {
+                    throw new ManagedAuthSignupEmailNotAllowedError();
+                  }
+                  if (refusal === "microsoft_only") {
+                    throw new ManagedAuthSignupMicrosoftOnlyError();
+                  }
                 }
                 return false;
               }
@@ -1132,7 +1299,6 @@ export function createManagedAuth(
               requireSignupChallenge(settings);
               // Heedeo scoring last, just before the account exists. Fails
               // open; only enforce mode refuses, with the generic refusal.
-              const providerId = currentManagedAuthProviderId();
               if (
                 (await heedeoSignupAdmission({
                   settings,
@@ -1177,6 +1343,7 @@ export function createManagedAuth(
     },
   }) as ManagedAuth;
   configureManagedUserAdmission(auth, settings.allowedUserEmails);
+  configureManagedUserDomainAdmission(auth, settings.allowedUserEmailDomains);
   return auth;
 }
 

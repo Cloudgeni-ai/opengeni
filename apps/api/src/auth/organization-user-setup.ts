@@ -48,14 +48,16 @@ export function assertManagedEmailTransportMetadata(transport: ManagedEmailTrans
   ) {
     throw new Error("Managed email sender is invalid");
   }
-  const { scope, retentionSeconds } = transport.idempotency;
+  const { scope, retentionSeconds, unkeyed } = transport.idempotency;
   if (
     scope.trim() !== scope ||
     !/^[a-z0-9][a-z0-9:._-]*$/.test(scope) ||
     encoder.encode(scope).byteLength > 200 ||
     !Number.isInteger(retentionSeconds) ||
     retentionSeconds < 0 ||
-    retentionSeconds > 31_536_000
+    retentionSeconds > 31_536_000 ||
+    // A provider without idempotency keys cannot also promise to keep one.
+    (unkeyed === true && retentionSeconds !== 0)
   ) {
     throw new Error("Managed email idempotency contract is invalid");
   }
@@ -66,6 +68,13 @@ export async function deriveOrganizationUserSetupToken(
   input: {
     invitationId: string;
     deliveryId: string;
+    /**
+     * The delivery's random server-only key. Organization admins can read
+     * both ids, so without it the link would follow from the Better Auth
+     * secret alone. Absent only for deliveries prepared before the key
+     * existed, whose frozen emails a retry must rebuild exactly.
+     */
+    setupTokenKey?: string | null;
     transport?: OrganizationUserSetupEmailTokenTransport;
     /** Where the link opens; defaults to OPENGENI_PUBLIC_BASE_URL. */
     baseUrl?: string;
@@ -83,7 +92,9 @@ export async function deriveOrganizationUserSetupToken(
     "HMAC",
     key,
     encoder.encode(
-      `opengeni:organization-user-setup-delivery:v1:${input.deliveryId}:${input.invitationId}`,
+      input.setupTokenKey
+        ? `opengeni:organization-user-setup-delivery:v2:${input.setupTokenKey}:${input.deliveryId}:${input.invitationId}`
+        : `opengeni:organization-user-setup-delivery:v1:${input.deliveryId}:${input.invitationId}`,
     ),
   );
   const token = base64Url(new Uint8Array(signature));
@@ -174,6 +185,8 @@ export async function resolveOrganizationUserSetupDeliveryEmail(
   input: {
     invitationId: string;
     deliveryId: string;
+    /** The claim's setup-link key; see {@link deriveOrganizationUserSetupToken}. */
+    setupTokenKey: string | null;
     senderEmail: string;
     recipientEmail: string;
     recipientName: string | null;
@@ -206,12 +219,22 @@ export async function resolveOrganizationUserSetupDeliveryEmail(
     ? input.setupBaseUrls
     : [requiredPublicBaseUrl(settings)];
   const baseCandidates = input.frozenPayloadDigest ? bases : bases.slice(0, 1);
-  for (const [transport, baseUrl] of candidates.flatMap((candidate) =>
-    baseCandidates.map((base) => [candidate, base] as const),
+  // A new link always binds the delivery's key. An email a release without
+  // the key already froze is rebuilt exactly, so a frozen retry may also
+  // match the keyless link it was sent with.
+  const keys =
+    input.frozenPayloadDigest && input.setupTokenKey
+      ? [input.setupTokenKey, null]
+      : [input.setupTokenKey];
+  for (const [setupTokenKey, transport, baseUrl] of keys.flatMap((key) =>
+    candidates.flatMap((candidate) =>
+      baseCandidates.map((base) => [key, candidate, base] as const),
+    ),
   )) {
     const setup = await deriveOrganizationUserSetupToken(settings, {
       invitationId: input.invitationId,
       deliveryId: input.deliveryId,
+      setupTokenKey,
       transport,
       baseUrl,
     });

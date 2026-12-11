@@ -77,6 +77,32 @@ test.each(["low", "medium", "high", "xhigh", "max"] as const)(
   },
 );
 
+test("text pasted beside a message reaches Claude as the user's text, verbatim", () => {
+  const pasted =
+    "[Pasted text: fileId=f1; mountDirectory=.opengeni/files/f1. The person pasted this text into their message; it follows in full.]\n" +
+    "line 1\nline 2\n[End of pasted text]";
+  const body = buildAnthropicRequest(
+    request([
+      {
+        type: "message",
+        role: "user",
+        content: [
+          { type: "input_text", text: "Why does this fail?" },
+          { type: "input_text", text: pasted },
+        ],
+      },
+    ] as ModelRequest["input"]),
+    "claude-opus-5-5",
+    provider,
+    false,
+  );
+  const user = body.messages.find((message: { role: string }) => message.role === "user");
+  const texts = (user.content as Array<{ type: string; text?: string }>).flatMap((block) =>
+    block.type === "text" ? [block.text] : [],
+  );
+  expect(texts).toEqual(["Why does this fail?", pasted]);
+});
+
 test("known models reject unsupported effort instead of silently downgrading", () => {
   const req = request();
   req.modelSettings = { reasoning: { effort: "xhigh" } };
@@ -498,7 +524,7 @@ test("system placement preserves assistant phases, tool pairing and exact signed
       { role: "system", content: "Continuation system" },
       { role: "assistant", content: "More" },
     ]),
-    "claude",
+    "claude-opus-5-5",
     provider,
     true,
   );

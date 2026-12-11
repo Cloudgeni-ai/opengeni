@@ -708,23 +708,63 @@ describe("computeControl", () => {
       "--scale-max=10",
     ]);
     expect(await args({ shrinkAfterSeconds: null })).toEqual(unset);
+    expect(await args({ rotateAfterSeconds: null })).toEqual(unset);
 
     expect(await args({ shrinkAfterSeconds: 7200 })).toContain("--scale-shrink-after-s=7200");
     expect(await args({ shrinkAfterSeconds: "900" })).toContain("--scale-shrink-after-s=900");
     expect(await args({ shrinkAfterSeconds: 0 })).toContain("--scale-shrink-after-s=0");
+    expect(await args({ rotateAfterSeconds: 1_209_600 })).toContain(
+      "--scale-rotate-after-s=1209600",
+    );
+    expect(await args({ rotateAfterSeconds: 0 })).toContain("--scale-rotate-after-s=0");
+    expect(await args({ rotateAfterSeconds: "86400" })).toContain("--scale-rotate-after-s=86400");
 
-    for (const wrong of [-1, 1.5, "half an hour"]) {
-      const refused = await helmTemplate({
-        ...enabled,
-        computeControl: {
-          ...enabled.computeControl,
-          gcpGroup: group,
-          scaling: { hostMemoryMib: 26_438, shrinkAfterSeconds: wrong },
-        },
-      });
+    for (const setting of ["shrinkAfterSeconds", "rotateAfterSeconds"]) {
+      // A leading 0 would be read as octal ("08" as 0, never), and a
+      // number past ten digits would not fit.
+      for (const wrong of [-1, 1.5, "half an hour", "08", "0120", "99999999999", 1e11, 1e30]) {
+        const refused = await helmTemplate({
+          ...enabled,
+          computeControl: {
+            ...enabled.computeControl,
+            gcpGroup: group,
+            scaling: { hostMemoryMib: 26_438, [setting]: wrong },
+          },
+        });
+        expect(refused.exitCode).not.toBe(0);
+        expect(refused.stderr).toContain(
+          `computeControl.scaling.${setting} must be a whole number of seconds`,
+        );
+      }
+    }
+  });
+
+  test("lets the group shrink to its target only when asked", async () => {
+    const group = "projects/p/zones/z/instanceGroupManagers/hosts";
+    const values = (shrinkToTarget: unknown) => ({
+      ...enabled,
+      computeControl: {
+        ...enabled.computeControl,
+        gcpGroup: group,
+        scaling: { hostMemoryMib: 26_438, shrinkToTarget },
+      },
+    });
+    const args = async (shrinkToTarget: unknown) =>
+      find(await render(values(shrinkToTarget)), "Deployment", "cc-opengeni-compute-control").spec
+        .template.spec.containers[0].args as string[];
+
+    // Off by default: the arguments are as before.
+    const off = await args(false);
+    expect(off).not.toContain("--scale-shrink-to-target");
+    expect(await args(null)).toEqual(off);
+    const on = await args(true);
+    expect(on.filter((arg) => arg !== "--scale-shrink-to-target")).toEqual(off);
+    expect(on.filter((arg) => arg === "--scale-shrink-to-target")).toHaveLength(1);
+    for (const wrong of ["true", 1, "yes"]) {
+      const refused = await helmTemplate(values(wrong));
       expect(refused.exitCode).not.toBe(0);
       expect(refused.stderr).toContain(
-        "computeControl.scaling.shrinkAfterSeconds must be a whole number of seconds",
+        "computeControl.scaling.shrinkToTarget must be true or false",
       );
     }
   });

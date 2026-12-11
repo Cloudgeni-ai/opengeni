@@ -1,11 +1,14 @@
 /*
  * Organization access in product words: what an organization API key or a
- * connected agent can do (Read only, Full access, Custom) and where (every
- * workspace including new ones, or selected ones).
+ * connected agent can do (Full access, Everyday work, Read only, or chosen
+ * permissions) and where (every workspace including new ones, or selected
+ * ones).
  *
  * Presets come from the shared contract (@opengeni/contracts
  * organization-access.ts), so the form and the server always agree. The server
- * is the authority; these helpers only label what a person picks.
+ * is the authority; these helpers only label what a person picks. Everyday
+ * work is a fixed permission set the server stores as Custom, so it needs no
+ * contract or server change and is enforced exactly as listed.
  */
 
 import {
@@ -55,6 +58,71 @@ export function presetPermissions(
   preset: Exclude<OrganizationAccessPreset, "custom">,
 ): Permission[] {
   return organizationAccessPresetPermissions(preset);
+}
+
+/** What the Access choice offers: the three presets, or permissions picked one by one. */
+export type AccessChoice = "full" | "everyday" | "read_only" | "custom";
+
+/** The presets shown as cards, broadest first. */
+export const ACCESS_PRESET_CHOICES = ["full", "everyday", "read_only"] as const;
+
+/**
+ * Everyday work: Read only plus CONNECTED_AGENT_EVERYDAY_PERMISSIONS
+ * (sessions, files, knowledge, apps, automations, goals, and using secrets,
+ * GitHub and sandbox environments), limited to the permissions the form
+ * shows. Never people, keys, billing or workspace administration, managing
+ * connections, capabilities or machines, terminals, or secret values. For an
+ * agent acting as a person it is limited to what they can give (`ceiling`),
+ * as the sign-in default always was; the server still caps every request by
+ * their live access.
+ */
+export function everydayPermissions(ceiling?: ReadonlySet<string>): Permission[] {
+  const shown = new Set(ORGANIZATION_PERMISSION_GROUPS.flatMap((group) => group.permissions));
+  const wanted = new Set<string>([
+    ...presetPermissions("read_only"),
+    ...CONNECTED_AGENT_EVERYDAY_PERMISSIONS,
+  ]);
+  return allOrganizationPermissions().filter(
+    (permission) =>
+      wanted.has(permission) && shown.has(permission) && (!ceiling || ceiling.has(permission)),
+  );
+}
+
+/**
+ * The policy a preset card stands for. Full access and Read only are stored
+ * whole (acting as a person, the server caps them by their live access);
+ * Everyday work goes to the server as Custom, limited to `ceiling`.
+ */
+export function choicePolicy(
+  choice: Exclude<AccessChoice, "custom">,
+  policy: OrganizationAccessPolicy,
+  ceiling?: ReadonlySet<string>,
+): OrganizationAccessPolicy {
+  return choice === "everyday"
+    ? { ...policy, preset: "custom", permissions: everydayPermissions(ceiling) }
+    : { ...policy, preset: choice, permissions: presetPermissions(choice) };
+}
+
+function samePermissions(left: readonly string[], right: readonly string[]): boolean {
+  const wanted = new Set(left.map(normalizePermission));
+  // Connecting accounts includes connecting one's own (saved before it was separate).
+  if (wanted.has("connections:write")) wanted.add("connections:personal");
+  return wanted.size === right.length && right.every((permission) => wanted.has(permission));
+}
+
+/**
+ * Which choice a policy is: a preset, Everyday work (whole, or limited to
+ * `ceiling`), or its own permissions.
+ */
+export function accessChoiceFor(
+  policy: Pick<OrganizationAccessPolicy, "preset" | "permissions">,
+  ceiling?: ReadonlySet<string>,
+): AccessChoice {
+  if (policy.preset !== "custom") return policy.preset;
+  return samePermissions(policy.permissions, everydayPermissions()) ||
+    (ceiling !== undefined && samePermissions(policy.permissions, everydayPermissions(ceiling)))
+    ? "everyday"
+    : "custom";
 }
 
 /**
@@ -159,25 +227,21 @@ export function isMemberLevelApiKey(key: {
 /** The preset these permissions match exactly, or custom. */
 export function presetFor(permissions: readonly string[]): OrganizationAccessPreset {
   // Legacy variable-set names on older keys count as their canonical secrets permission.
-  const wanted = new Set(permissions.map(normalizePermission));
-  // Connecting accounts includes connecting one's own (saved before it was separate).
-  if (wanted.has("connections:write")) wanted.add("connections:personal");
   for (const preset of ["full", "read_only"] as const) {
-    const expected = presetPermissions(preset);
-    if (expected.length === wanted.size && expected.every((permission) => wanted.has(permission)))
-      return preset;
+    if (samePermissions(permissions, presetPermissions(preset))) return preset;
   }
   return "custom";
 }
 
-export const ACCESS_PRESET_COPY: Record<
-  OrganizationAccessPreset,
-  { label: string; description: string }
-> = {
+export const ACCESS_PRESET_COPY: Record<AccessChoice, { label: string; description: string }> = {
   read_only: {
     label: "Read only",
     description:
       "See sessions, files, knowledge and settings. Can't change anything or read secret values.",
+  },
+  everyday: {
+    label: "Everyday work",
+    description: "Sessions, apps, automations, files and knowledge. No admin or secret values.",
   },
   full: {
     label: "Full access",
@@ -193,10 +257,20 @@ export function countLabel(count: number): string {
   return `${count} ${count === 1 ? "permission" : "permissions"}`;
 }
 
-/** The saved choice in words; a preset stays its name even when capped by a person's access. */
-export function policySummary(policy: OrganizationAccessPolicy): string {
-  if (policy.preset === "custom") return `Custom · ${countLabel(policy.permissions.length)}`;
-  return ACCESS_PRESET_COPY[policy.preset].label;
+/**
+ * The saved choice in words; a preset stays its name even when capped by a
+ * person's access. `everyday: false` for organization API keys
+ * (`apiKeyPolicySummary`), whose form names its own presets, so a key is never
+ * called Everyday work.
+ */
+export function policySummary(
+  policy: OrganizationAccessPolicy,
+  { everyday = true }: { everyday?: boolean } = {},
+): string {
+  const found = accessChoiceFor(policy);
+  const choice = found === "everyday" && !everyday ? "custom" : found;
+  if (choice === "custom") return `Custom · ${countLabel(policy.permissions.length)}`;
+  return ACCESS_PRESET_COPY[choice].label;
 }
 
 /**
@@ -212,7 +286,7 @@ export function apiKeyPolicySummary(policy: OrganizationAccessPolicy): string {
     if (held.size === memberFull.length && memberFull.every((permission) => held.has(permission)))
       return "Full member access";
   }
-  return policySummary(policy);
+  return policySummary(policy, { everyday: false });
 }
 
 /** "All workspaces", "Design preview" or "3 workspaces". */
@@ -257,25 +331,16 @@ export function defaultPolicy(): OrganizationAccessPolicy {
 }
 
 /**
- * Where a coding agent connecting as a person starts: Read only plus
- * CONNECTED_AGENT_EVERYDAY_PERMISSIONS. Capped by what the person can do
- * (`ceiling`), so nothing they can't give starts checked, and limited to the
- * permissions the page shows. Shown as Custom, every box visible.
+ * Where a coding agent connecting as a person starts: Everyday work in every
+ * workspace, limited to what the person can do (`ceiling`), exactly as the
+ * sign-in default has always been.
  */
 export function connectedAgentDefaultPolicy(
   ceiling?: ReadonlySet<string>,
 ): OrganizationAccessPolicy {
-  const shown = new Set(ORGANIZATION_PERMISSION_GROUPS.flatMap((group) => group.permissions));
-  const wanted = new Set<string>([
-    ...presetPermissions("read_only"),
-    ...CONNECTED_AGENT_EVERYDAY_PERMISSIONS,
-  ]);
   return {
     preset: "custom",
-    permissions: allOrganizationPermissions().filter(
-      (permission) =>
-        wanted.has(permission) && shown.has(permission) && (!ceiling || ceiling.has(permission)),
-    ),
+    permissions: everydayPermissions(ceiling),
     workspaceScope: { kind: "all" },
   };
 }

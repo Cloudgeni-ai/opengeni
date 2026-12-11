@@ -1,12 +1,19 @@
-import { DEFAULT_MANAGED_EMAIL_FROM, type Settings } from "@opengeni/config";
+import {
+  DEFAULT_MANAGED_EMAIL_FROM,
+  resolveSmtpDeliverySettings,
+  type Settings,
+  type SmtpDeliverySettings,
+} from "@opengeni/config";
 import type {
   ManagedEmailDeliveryResult,
   ManagedEmailMessage,
   ManagedEmailTransport,
 } from "@opengeni/core";
 import type { createObservability } from "@opengeni/observability";
+import { SesClient, type SesSendResult } from "@opengeni/runtime/aws-ses";
 import { createHmac } from "node:crypto";
 import { Resend } from "resend";
+import { deliverSmtpEmail, SMTP_IDEMPOTENCY_SCOPE } from "./managed-email-smtp";
 
 const CAPTURE_MAX_MESSAGES = 250;
 const CAPTURE_TTL_MS = 15 * 60 * 1000;
@@ -22,6 +29,13 @@ type UndeliveredResult = Exclude<ManagedEmailDeliveryResult, { status: "sent" }>
 
 /** What the provider itself answered, when it answered. */
 type ProviderAnswer = { statusCode: number | null; errorName: string | null };
+
+type ReportedProvider = "resend" | "ses" | "smtp" | "none";
+const PROVIDER_LABEL: Record<Exclude<ReportedProvider, "none">, string> = {
+  resend: "Resend",
+  ses: "Amazon SES",
+  smtp: "The SMTP relay",
+};
 
 export type CapturedManagedEmail = ManagedEmailMessage & {
   capturedAt: string;
@@ -223,12 +237,91 @@ class ResendManagedEmailTransport implements ManagedEmailTransport {
   }
 }
 
+/**
+ * OPENGENI_MANAGED_EMAIL_DELIVERY=smtp: one connection per message to the
+ * operator's own relay. SMTP has no idempotency key, so the transport declares
+ * an unkeyed scope with zero retention. Every delivery ledger then treats an
+ * `outcome_unknown` send as final until a person reconciles it, and only a
+ * `failed` send, which the relay definitely did not accept, is offered again.
+ */
+class SmtpManagedEmailTransport implements ManagedEmailTransport {
+  readonly idempotency = {
+    scope: SMTP_IDEMPOTENCY_SCOPE,
+    retentionSeconds: 0,
+    unkeyed: true,
+  } as const;
+
+  constructor(
+    private readonly relay: SmtpDeliverySettings,
+    readonly sender: string,
+    private readonly observability: ManagedEmailObservability,
+  ) {}
+
+  async send(message: ManagedEmailMessage): Promise<ManagedEmailDeliveryResult> {
+    if (message.from !== this.sender) {
+      const result = { status: "failed", errorClass: "sender_changed" } as const;
+      reportUndeliveredManagedEmail(this.observability, {
+        provider: "smtp",
+        kind: message.kind,
+        sender: message.from,
+        result,
+      });
+      return result;
+    }
+    const { result, replyCode, messageId } = await deliverSmtpEmail(this.relay, message);
+    if (result.status !== "sent") {
+      reportUndeliveredManagedEmail(this.observability, {
+        provider: "smtp",
+        kind: message.kind,
+        sender: message.from,
+        result,
+        providerAnswer: { statusCode: replyCode, errorName: null },
+        messageId,
+      });
+    }
+    return result;
+  }
+}
+
 export function createManagedEmailTransport(
   settings: Settings,
   observability: ManagedEmailObservability,
 ): ManagedEmailTransport {
   if (settings.managedEmailDelivery === "disabled") {
     return new DisabledManagedEmailTransport(settings.emailFrom);
+  }
+  if (settings.managedEmailDelivery === "ses") {
+    if (!settings.sesRegion) {
+      throw new Error(
+        "OPENGENI_SES_REGION is required when OPENGENI_MANAGED_EMAIL_DELIVERY=ses; set it to the AWS region where your sender identity is verified",
+      );
+    }
+    return new SesManagedEmailTransport(
+      new SesClient({
+        region: settings.sesRegion,
+        ...(settings.sesEndpointUrl ? { endpointUrl: settings.sesEndpointUrl } : {}),
+      }),
+      settings.emailFrom,
+      settings.sesRegion,
+      settings.sesConfigurationSet,
+      observability,
+    );
+  }
+  if (settings.managedEmailDelivery === "smtp") {
+    // Settings built by an embedding host skip the environment loader, so the
+    // relay is validated again here, before any email can be attempted.
+    const relay = resolveSmtpDeliverySettings(settings);
+    if (!relay.tlsVerify && relay.tlsMode !== "none") {
+      observability.warn(
+        "Managed email SMTP relay certificate verification is off (OPENGENI_SMTP_TLS_VERIFY=false): the connection is encrypted but the relay is not authenticated.",
+      );
+    }
+    if (relay.tlsMode === "none") {
+      observability.warn(
+        "Managed email is sent to the SMTP relay unencrypted (OPENGENI_SMTP_TLS_MODE=none): invitation, verification and password-reset links cross the network in clear text.",
+      );
+    }
+    return new SmtpManagedEmailTransport(relay, settings.emailFrom, observability);
   }
   if (settings.resendApiKey) {
     if (!settings.betterAuthSecret) {
@@ -258,6 +351,165 @@ export function createManagedEmailTransport(
   return new UnconfiguredManagedEmailTransport(settings.emailFrom, observability);
 }
 
+/**
+ * Amazon SES (SESv2 SendEmail) with the AWS default credential chain, so the
+ * instance role, IRSA or Pod Identity sends mail and no key is stored.
+ */
+export class SesManagedEmailTransport implements ManagedEmailTransport {
+  readonly idempotency: ManagedEmailTransport["idempotency"];
+  /**
+   * Idempotency keys whose email SES may have accepted (sent, in flight or
+   * outcome unknown). SES has no idempotency keys, so a second send with the
+   * same key from this process is answered from here instead of SES.
+   */
+  private readonly started = new Map<
+    string,
+    { at: number; result: ManagedEmailDeliveryResult | null }
+  >();
+
+  constructor(
+    private readonly client: Pick<SesClient, "send">,
+    readonly sender: string,
+    region: string,
+    private readonly configurationSet: string | undefined,
+    private readonly observability: ManagedEmailObservability,
+    private readonly options: { retryDelaysMs?: readonly number[]; now?: () => number } = {},
+  ) {
+    this.idempotency = {
+      // SES has no idempotency keys, so a send SES may have accepted is never
+      // repeated: one second is the shortest window the outboxes accept, each
+      // of them waits a minute or more before a retry, and this process
+      // remembers the keys it sent. A send SES refused or throttled was not
+      // accepted, so `send` retries it right away.
+      scope: `ses-v2:${region}`,
+      retentionSeconds: SES_RETRY_WINDOW_SECONDS,
+    };
+  }
+
+  async send(message: ManagedEmailMessage): Promise<ManagedEmailDeliveryResult> {
+    if (message.from !== this.sender) {
+      return { status: "failed", errorClass: "sender_changed" };
+    }
+    const now = this.options.now ?? Date.now;
+    const key = message.idempotencyKey;
+    if (key) {
+      this.forgetOldKeys(now());
+      const earlier = this.started.get(key);
+      if (earlier) {
+        return earlier.result?.status === "sent"
+          ? earlier.result
+          : { status: "outcome_unknown", errorClass: "ses_not_resent" };
+      }
+      this.started.set(key, { at: now(), result: null });
+    }
+    const email = {
+      from: message.from,
+      to: message.to,
+      subject: message.subject,
+      text: message.text,
+      html: message.html,
+      ...(this.configurationSet ? { configurationSet: this.configurationSet } : {}),
+    };
+    const startedAt = now();
+    let answer = await this.client.send(email);
+    // Throttled or without credentials, SES accepted nothing, so retrying is
+    // safe; the retries fit in a caller's few-second budget.
+    for (const delayMs of this.options.retryDelaysMs ?? SES_RETRY_DELAYS_MS) {
+      if (!sesNotAccepted(answer) || now() - startedAt > SES_RETRY_BUDGET_MS) break;
+      await new Promise((resolve) => setTimeout(resolve, delayMs));
+      answer = await this.client.send(email);
+    }
+    const result = sesDeliveryResult(answer);
+    if (key) {
+      if (result.status === "failed") this.started.delete(key);
+      else this.started.set(key, { at: now(), result });
+    }
+    if (result.status !== "sent") {
+      reportUndeliveredManagedEmail(this.observability, {
+        provider: "ses",
+        kind: message.kind,
+        sender: message.from,
+        result,
+        sesAnswer: answer,
+        ...(answer.kind === "answered"
+          ? { providerAnswer: { statusCode: answer.statusCode, errorName: answer.errorName } }
+          : {}),
+      });
+    }
+    return result;
+  }
+
+  private forgetOldKeys(at: number): void {
+    for (const [key, entry] of this.started) {
+      if (this.started.size <= SES_REMEMBERED_KEYS && at - entry.at < SES_REMEMBER_MS) break;
+      this.started.delete(key);
+    }
+  }
+}
+
+const SES_RETRY_WINDOW_SECONDS = 1;
+const SES_RETRY_DELAYS_MS = [250, 750];
+const SES_RETRY_BUDGET_MS = 2_000;
+const SES_REMEMBERED_KEYS = 10_000;
+const SES_REMEMBER_MS = 24 * 60 * 60 * 1000;
+
+/** SES throttled the send, or no request was made: nothing was accepted. */
+function sesNotAccepted(answer: SesSendResult): boolean {
+  return (
+    answer.kind === "no_credentials" || (answer.kind === "answered" && answer.statusCode === 429)
+  );
+}
+
+function sesDeliveryResult(answer: SesSendResult): ManagedEmailDeliveryResult {
+  switch (answer.kind) {
+    case "sent":
+      return { status: "sent", providerMessageId: answer.messageId };
+    case "no_credentials":
+      // Nothing reached SES.
+      return { status: "failed", errorClass: "aws_credentials_unavailable" };
+    case "no_answer":
+      return {
+        status: "outcome_unknown",
+        errorClass: boundedErrorClass(answer.errorName, "transport_error"),
+      };
+    case "answered":
+      // SES rejects a throttled send without accepting it.
+      return clearProviderRefusal(answer.statusCode) || answer.statusCode === 429
+        ? {
+            status: "failed",
+            errorClass: boundedErrorClass(answer.errorName ?? "", "provider_refused"),
+          }
+        : {
+            status: "outcome_unknown",
+            errorClass: boundedErrorClass(answer.errorName ?? "", "provider_ambiguous"),
+          };
+  }
+}
+
+/** What to change for the SES refusals a new deployment usually meets. */
+function sesFixHint(answer: SesSendResult | undefined): string | null {
+  if (answer?.kind === "no_credentials") {
+    return `Amazon SES could not get AWS credentials (${answer.errorName}); give the API and worker pods an AWS identity (EC2 instance role with metadata hop limit 2, IRSA or EKS Pod Identity) allowed ses:SendEmail`;
+  }
+  if (answer?.kind !== "answered") return null;
+  if (answer.errorName === "AccessDeniedException") {
+    return "the AWS identity Opengeni runs with needs ses:SendEmail on the sender's verified identity";
+  }
+  if (answer.errorName === "MessageRejected") {
+    return "verify the OPENGENI_EMAIL_FROM address or domain in Amazon SES in OPENGENI_SES_REGION; while the SES account is in the sandbox, recipients must be verified too";
+  }
+  if (answer.errorName === "MailFromDomainNotVerifiedException") {
+    return "verify the custom MAIL FROM domain of the sender identity in Amazon SES";
+  }
+  if (
+    answer.errorName === "AccountSuspendedException" ||
+    answer.errorName === "SendingPausedException"
+  ) {
+    return "sending is paused for this Amazon SES account or configuration set";
+  }
+  return null;
+}
+
 /** The lowercase domain of a `Name <local@domain>` or `local@domain` sender. */
 export function managedEmailSenderDomain(sender: string): string | null {
   const domain = /@([^@<>\s]+)>?$/.exec(sender.trim())?.[1]?.toLowerCase().replace(/\.$/, "");
@@ -266,19 +518,23 @@ export function managedEmailSenderDomain(sender: string): string | null {
 
 /**
  * One structured error per undelivered managed email: its kind, outcome and
- * errorClass, the provider's HTTP status and error name, and the sender
- * domain. Recipients, bodies, links, tokens, provider message text and the
- * API key are never logged. The facts are also in the message text, because
+ * errorClass, the provider's HTTP status (or SMTP reply code) and error name,
+ * the sender domain and, for SMTP, the message's own Message-ID. Recipients,
+ * bodies, links, tokens, provider message text, the API key and the SMTP
+ * password are never logged. The facts are also in the message text, because
  * unstructured logging prints only the message.
  */
 function reportUndeliveredManagedEmail(
   observability: ManagedEmailObservability,
   input: {
-    provider: "resend" | "none";
+    provider: ReportedProvider;
     kind: ManagedEmailMessage["kind"];
     sender: string;
     result: UndeliveredResult;
     providerAnswer?: ProviderAnswer;
+    /** SMTP only: this message's own Message-ID, the handle for the relay's log. */
+    messageId?: string;
+    sesAnswer?: SesSendResult;
   },
 ): void {
   const senderDomain = managedEmailSenderDomain(input.sender);
@@ -287,12 +543,24 @@ function reportUndeliveredManagedEmail(
   const parts = [
     `Managed ${input.kind} email ${input.result.status} (${input.result.errorClass})`,
     input.provider === "none"
-      ? "no email provider is configured; set OPENGENI_RESEND_API_KEY or OPENGENI_MANAGED_EMAIL_DELIVERY=disabled"
-      : answer
-        ? `Resend answered ${answer.statusCode ?? "without a status"} ${answer.errorName ?? "without an error name"}`
-        : "Resend gave no answer",
+      ? "no email provider is configured; set OPENGENI_RESEND_API_KEY, OPENGENI_MANAGED_EMAIL_DELIVERY=ses, OPENGENI_MANAGED_EMAIL_DELIVERY=smtp with OPENGENI_SMTP_HOST, or OPENGENI_MANAGED_EMAIL_DELIVERY=disabled"
+      : input.provider === "smtp"
+        ? answer?.statusCode != null
+          ? `${PROVIDER_LABEL.smtp} answered ${answer.statusCode}`
+          : `${PROVIDER_LABEL.smtp} gave no reply code`
+        : answer
+          ? `${PROVIDER_LABEL[input.provider]} answered ${answer.statusCode ?? "without a status"} ${answer.errorName ?? "without an error name"}`
+          : `${PROVIDER_LABEL[input.provider]} gave no answer`,
     `sender domain ${senderDomain ?? "unparseable"}`,
   ];
+  if (input.messageId) parts.push(`Message-ID ${input.messageId}`);
+  if (input.provider === "smtp" && input.result.status === "outcome_unknown") {
+    parts.push(
+      "the relay may have accepted it; it is not sent again automatically, so check the relay's log for this Message-ID before sending another",
+    );
+  }
+  const sesHint = input.provider === "ses" ? sesFixHint(input.sesAnswer) : null;
+  if (sesHint) parts.push(sesHint);
   if (builtInSender && input.provider === "resend" && input.result.status === "failed") {
     parts.push(
       "this is the built-in default sender, which Resend accepts only on an account that verified its domain; set OPENGENI_EMAIL_FROM to a sender on a domain verified in your Resend account",
@@ -307,6 +575,7 @@ function reportUndeliveredManagedEmail(
     ...(answer?.statusCode != null ? { status: answer.statusCode } : {}),
     ...(answer?.errorName ? { providerErrorName: answer.errorName } : {}),
     ...(senderDomain ? { senderDomain } : {}),
+    ...(input.messageId ? { emailMessageId: input.messageId } : {}),
     builtInSender,
   });
 }

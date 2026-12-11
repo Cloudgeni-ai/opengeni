@@ -1607,6 +1607,7 @@ async function deliverOrganizationUserSetup(
   const prepared = await resolveOrganizationUserSetupDeliveryEmail(deps.settings, {
     invitationId: claim.invitationId,
     deliveryId: claim.delivery.id,
+    setupTokenKey: claim.setupTokenKey,
     senderEmail: deps.managedEmailTransport.sender,
     recipientEmail: claim.recipientEmail,
     recipientName: claim.recipientName,

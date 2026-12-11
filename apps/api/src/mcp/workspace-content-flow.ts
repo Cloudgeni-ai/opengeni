@@ -1,5 +1,5 @@
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
-import { resolveFirstPartyDelegationSecret, type Settings } from "@opengeni/config";
+import { resolveFirstPartyDelegationVerificationSecrets, type Settings } from "@opengeni/config";
 import { OPENGENI_CALLING_WORKSPACE_HEADER, openCallingWorkspaceProof } from "@opengeni/contracts";
 import {
   assertOrganizationContentExchangeAllowed,
@@ -213,8 +213,8 @@ export async function callingWorkspaceOf(
 ): Promise<WorkspaceContentFlowEnd | null> {
   const header = request.headers.get(OPENGENI_CALLING_WORKSPACE_HEADER);
   if (header === null) return null;
-  const secret = resolveFirstPartyDelegationSecret(settings);
-  const opened = secret ? await openCallingWorkspaceProof(secret, header) : null;
+  const secrets = resolveFirstPartyDelegationVerificationSecrets(settings);
+  const opened = secrets.length > 0 ? await openCallingWorkspaceProof(secrets, header) : null;
   if (opened?.status === "valid") return opened.proof;
   if (opened?.status === "foreign") return null;
   // No secret to check it with, or it opens under this secret but has expired

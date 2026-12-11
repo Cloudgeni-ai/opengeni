@@ -54,11 +54,24 @@ bun scripts/rewrite-entry-points.ts
 
 # Publish the unscoped `opengeni` CLI best-effort: it is outside the release
 # contract. If npm refuses it (for example an NPM_TOKEN limited to the @opengeni
-# scope), this step warns, marks the CLI private in this ephemeral checkout so
-# `changeset publish` skips it, and the release continues.
+# scope), this step warns and the release continues. Either way it marks the
+# CLI private in this ephemeral checkout so `changeset publish` never retries
+# it: npm shows a fresh publish minutes late, and a retry fails with E409.
 bun scripts/publish-unscoped-first.ts
+
+# Never move npm `latest` back: when this publication's versions are lower than
+# the current `latest` (a stale run approved after a newer one), publish them
+# under the `backfill` dist-tag instead. Unreadable registry tags fail here.
+release_dist_tag="$(bun scripts/npm-latest-guard.ts)"
 
 # changeset publish reads publishConfig (access: public, provenance: true) from
 # each package and runs `npm publish` with provenance under the hood. Keep npm
 # only as the provenance-capable registry transport; Bun owns CLI execution.
-bun node_modules/@changesets/cli/bin.js publish
+if [[ "$release_dist_tag" == latest ]]; then
+  bun node_modules/@changesets/cli/bin.js publish
+elif [[ "$release_dist_tag" == backfill ]]; then
+  bun node_modules/@changesets/cli/bin.js publish --tag backfill
+else
+  echo "release:publish — unexpected dist-tag decision: $release_dist_tag" >&2
+  exit 1
+fi

@@ -12,6 +12,16 @@ import {
 import { downloadWorkspaceArchiveSpool, type ObjectStorage } from "@opengeni/storage";
 import { testSettings } from "@opengeni/testing/settings";
 import { putVersion1TarArchiveOrInline } from "../src/sandbox-archive-storage";
+import { admitSandboxCreate } from "@opengeni/config";
+
+const TEST_SANDBOX_CREATE_ADMISSION = {
+  accountId: "test-account",
+  workspaceId: "test-workspace",
+  sandboxGroupId: "test-group",
+  leaseId: "test-lease",
+  leaseEpoch: 1,
+  bounded: false,
+};
 
 const large = process.env.OPENGENI_TEST_LARGE_WORKSPACE_ARCHIVE === "1";
 
@@ -24,6 +34,7 @@ test.skipIf(process.platform !== "linux")(
     const created = await establishSandboxSessionFromEnvelope(settings, null, {
       sessionId: "archive-spool-source",
       recovery: "create-or-restore",
+      admission: admitSandboxCreate(TEST_SANDBOX_CREATE_ADMISSION),
       backendOverride: "local",
       environment: {},
     });
@@ -159,6 +170,7 @@ test.skipIf(process.platform !== "linux")(
         {
           sessionId: "archive-spool-restored",
           recovery: "create-or-restore",
+          admission: admitSandboxCreate(TEST_SANDBOX_CREATE_ADMISSION),
           backendOverride: "local",
           environment: {},
           loadHostWorkspaceArchive: (ref) =>

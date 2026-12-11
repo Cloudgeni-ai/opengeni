@@ -5,7 +5,6 @@ import {
   AutoConnectSupport,
   CreateMcpTrustedIssuerRequest,
   ID_JAG_CLOCK_SKEW_SECONDS,
-  ID_JAG_GRANT_PROFILE,
   ID_JAG_JWT_TYPE,
   ID_JAG_MAX_ACCEPTED_LIFETIME_SECONDS,
   JWT_BEARER_GRANT_TYPE,
@@ -16,6 +15,8 @@ import {
   MCP_OAUTH_SCOPE,
   McpOAuthTokenResponse,
   McpTrustedIssuer,
+  OrganizationIdentityIssuerKeys,
+  RotateOrganizationIdentityIssuerResponse,
   TestOrganizationConnectorAutoConnectResponse,
   UpdateMcpTrustedIssuerRequest,
   type McpAutoConnectRefusalReason,
@@ -29,14 +30,20 @@ import {
   getMcpOAuthClient,
   getOrganizationIdentityIssuerKey,
   getWorkspace,
+  IDENTITY_KEY_ROTATION_SPACING_HOURS,
   listMcpTrustedIssuerEvents,
   listMcpTrustedIssuers,
+  markOrganizationIdentityNextKeyPublished,
   matchMcpAssertionMember,
   McpTrustedIssuerExistsError,
+  generateOrganizationIdentityKey,
+  identityIssuerBaseUrl,
   nestedPostgresSqlState,
+  organizationIdentityIssuerDocuments,
   organizationIdentityIssuerUrl,
   organizationIdentityJwksUrl,
   recordMcpTrustedIssuerRefusal,
+  rotateOrganizationIdentityIssuerKey,
   redeemMcpAssertion,
   updateMcpTrustedIssuer,
   upsertMcpOAuthMetadataDocumentClient,
@@ -45,11 +52,15 @@ import {
   type McpTrustedIssuerEventRecord,
   type McpTrustedIssuerRecord,
   type McpTrustedIssuerSummary,
+  type OrganizationIdentityIssuerKey,
 } from "@opengeni/db";
 import {
   accountScopedApiKeyWorkspaceAuthority,
   checkOrganizationConnectorAutoConnect,
   connectMemberToOrganizationConnector,
+  identityIssuerListsKey,
+  identityIssuerServedLive,
+  publishOrganizationIdentityIssuerAndRecord,
   requireAccessContext,
   requireAccessGrantAuthorization,
   testOrganizationConnectorAutoConnect,
@@ -69,7 +80,10 @@ import {
 } from "jose";
 import { z } from "zod";
 import { parseRequestBody } from "./http/request-body";
-import { authorizeOrganizationIntegrationAdministration } from "./routes/organization-integration-policy";
+import {
+  authorizeOrganizationAdministrator,
+  authorizeOrganizationIntegrationAdministration,
+} from "./routes/organization-integration-policy";
 
 /* ----------------------------------------------------------------------------
    MCP auto-connect (docs/mcp-surfaces.md, "Auto-connect").
@@ -662,32 +676,181 @@ export function isOrganizationIdentityIssuerPublicPath(pathname: string): boolea
 function registerIdentityIssuerRoutes(app: Hono, deps: ApiRouteDeps): void {
   const issuerKey = async (c: Context) => {
     const accountId = (c.req.param("organizationId") ?? "").toLowerCase();
-    if (!ORGANIZATION_ID.test(accountId) || !deps.settings.publicBaseUrl)
+    const issuerBase = identityIssuerBaseUrl(deps.settings);
+    if (!ORGANIZATION_ID.test(accountId) || !issuerBase)
       throw new HTTPException(404, { message: "not found" });
     const key = await getOrganizationIdentityIssuerKey(deps.db, accountId);
     if (!key) throw new HTTPException(404, { message: "not found" });
-    return { accountId, key, publicBaseUrl: deps.settings.publicBaseUrl };
+    return organizationIdentityIssuerDocuments(issuerBase, key);
   };
   const metadata = async (c: Context) => {
-    const { accountId, key, publicBaseUrl } = await issuerKey(c);
+    const { discovery } = await issuerKey(c);
     c.header("cache-control", "public, max-age=300");
-    return c.json({
-      issuer: organizationIdentityIssuerUrl(publicBaseUrl, accountId),
-      jwks_uri: organizationIdentityJwksUrl(publicBaseUrl, accountId),
-      id_token_signing_alg_values_supported: [key.algorithm],
-      authorization_grant_profiles_supported: [ID_JAG_GRANT_PROFILE],
-      subject_types_supported: ["public"],
-      response_types_supported: [],
-    });
+    return c.json(discovery);
   };
   const base = "/v1/organizations/:organizationId/identity";
   app.get(`${base}/.well-known/openid-configuration`, metadata);
   app.get(`${base}/.well-known/oauth-authorization-server`, metadata);
   app.get(`/.well-known/oauth-authorization-server${base}`, metadata);
   app.get(`${base}/jwks.json`, async (c) => {
-    const { key } = await issuerKey(c);
+    const { jwks } = await issuerKey(c);
     c.header("cache-control", "public, max-age=300");
-    return c.json({ keys: [{ ...key.publicJwk, kid: key.keyId, alg: key.algorithm, use: "sig" }] });
+    return c.json(jwks);
+  });
+
+  // Organization admins: rotate the signing key, or publish the documents
+  // again to the static location (docs/credentials.md#private-installs).
+  const state = async (
+    key: OrganizationIdentityIssuerKey,
+    authorize: () => Promise<{ accountId: string; subjectId: string }>,
+  ) => {
+    const issuerBase = identityIssuerBaseUrl(deps.settings);
+    if (!issuerBase) {
+      throw new HTTPException(409, {
+        message:
+          "This deployment has no public URL (OPENGENI_PUBLIC_BASE_URL or OPENGENI_IDENTITY_ISSUER_URL), so it has no identity issuer.",
+      });
+    }
+    const publication = await administrationResponse(() =>
+      publishOrganizationIdentityIssuerAndRecord(deps.db, deps.settings, key, authorize),
+    );
+    const jwksUri = organizationIdentityJwksUrl(issuerBase, key.accountId);
+    // Written is not seen: say when the next key's day has not started.
+    const unseen =
+      publication.published && key.nextKeyId && !publication.nextPublishedAt
+        ? `Written, but ${jwksUri} ${publication.listed.after === false ? "does not list the next key yet" : "could not be read"}. Make it publicly readable; the next key signs a day after it first shows there.`
+        : null;
+    return {
+      issuer: organizationIdentityIssuerUrl(issuerBase, key.accountId),
+      jwksUri,
+      signingKeyId: key.keyId,
+      nextKeyId: key.nextKeyId,
+      previousKeyId: key.previousKeyId,
+      rotatedAt: key.rotatedAt?.toISOString() ?? null,
+      published: publication.published,
+      message: publication.message ?? unseen,
+    };
+  };
+  const noIssuer = () =>
+    new HTTPException(404, {
+      message:
+        "The organization has no identity issuer yet. Saving a workspace cloud identity or turning auto-connect on creates it.",
+    });
+  app.post(`${base}/rotate`, async (c) => {
+    c.header("cache-control", "private, no-store");
+    const actor = await authorizeAdministration(c, deps, true, true);
+    const authorize = async () => actor;
+    const servedLive = identityIssuerServedLive(deps.settings);
+    if (!servedLive) {
+      // Clouds read a static copy: the next key must be in it before it
+      // signs. Check what they see first, then write the current keys.
+      const current = await getOrganizationIdentityIssuerKey(deps.db, actor.accountId);
+      if (!current) throw noIssuer();
+      if (current.nextKeyId) {
+        const nextKeyId = current.nextKeyId;
+        const jwksUri = organizationIdentityJwksUrl(
+          identityIssuerBaseUrl(deps.settings)!,
+          actor.accountId,
+        );
+        if (deps.settings.identityIssuerBucket) {
+          // Only what the public URL serves is what clouds see: a write that
+          // may have restored a lost next key starts its day again.
+          const publication = await administrationResponse(() =>
+            publishOrganizationIdentityIssuerAndRecord(deps.db, deps.settings, current, authorize),
+          );
+          if (!publication.published) {
+            throw new HTTPException(409, {
+              message:
+                `Not rotated: the next key must be published first. ${publication.message ?? ""}`.trim(),
+            });
+          }
+          if (!publication.nextPublishedAt) {
+            throw new HTTPException(409, {
+              message:
+                publication.listed.after === false
+                  ? `Not rotated: Opengeni wrote the issuer documents, but ${jwksUri} does not list the next key ${nextKeyId} yet. Check that this URL is publicly readable and serves the bucket's copy; the key signs a day after it first shows there.`
+                  : `Not rotated: Opengeni wrote the issuer documents, but could not read ${jwksUri} to check that it lists the next key ${nextKeyId}. Make that URL publicly readable; the key signs a day after it first shows there.`,
+            });
+          }
+          if (publication.listed.before !== true) {
+            const after = new Date(
+              publication.nextPublishedAt.getTime() +
+                IDENTITY_KEY_ROTATION_SPACING_HOURS * 3_600_000,
+            );
+            throw new HTTPException(409, {
+              message:
+                publication.listed.before === false
+                  ? `Not rotated: ${jwksUri} did not list the next key ${nextKeyId}, so Opengeni wrote it again. Rotate after ${after.toISOString()}.`
+                  : `Not rotated: Opengeni could not read ${jwksUri} to check that it listed the next key ${nextKeyId}, so it wrote the documents again. Rotate after ${after.toISOString()}.`,
+            });
+          }
+        } else {
+          const listed = await identityIssuerListsKey(deps.settings, actor.accountId, nextKeyId);
+          if (listed !== true) {
+            // A copy that lost the key starts its day again once it lists it.
+            if (current.nextPublishedAt) {
+              await administrationResponse(() =>
+                markOrganizationIdentityNextKeyPublished(
+                  deps.db,
+                  { accountId: actor.accountId },
+                  nextKeyId,
+                  authorize,
+                  { clear: true },
+                ),
+              );
+            }
+            throw new HTTPException(409, {
+              message:
+                listed === false
+                  ? `Not rotated: ${jwksUri} does not list the next key ${nextKeyId} yet. Copy the issuer documents there (GET this deployment's own …/identity/jwks.json and …/.well-known/openid-configuration), then rotate a day later.`
+                  : `Not rotated: Opengeni could not read ${jwksUri} to check that it lists the next key ${nextKeyId}. Make it reachable, then rotate a day later.`,
+            });
+          }
+          await administrationResponse(() =>
+            markOrganizationIdentityNextKeyPublished(
+              deps.db,
+              { accountId: actor.accountId },
+              nextKeyId,
+              authorize,
+            ),
+          );
+        }
+      }
+    }
+    const rotated = await administrationResponse(() =>
+      rotateOrganizationIdentityIssuerKey(
+        deps.db,
+        { accountId: actor.accountId },
+        () => generateOrganizationIdentityKey(deps.settings),
+        authorize,
+        { nextPublished: servedLive },
+      ),
+    );
+    if (!rotated) throw noIssuer();
+    if (rotated.outcome === "too_soon") {
+      const since = rotated.key.nextPublishedAt;
+      const after = since
+        ? new Date(since.getTime() + IDENTITY_KEY_ROTATION_SPACING_HOURS * 3_600_000)
+        : null;
+      throw new HTTPException(409, {
+        message: after
+          ? `Not rotated: the next key was published at ${since!.toISOString()}, and clouds may still hold the keys they fetched before. Rotate after ${after.toISOString()}.`
+          : "Not rotated: the next key has not been published where clouds read it yet. Publish the issuer, then rotate a day later.",
+      });
+    }
+    return c.json(
+      RotateOrganizationIdentityIssuerResponse.parse({
+        ...(await state(rotated.key, authorize)),
+        promoted: rotated.promoted,
+      }),
+    );
+  });
+  app.post(`${base}/publish`, async (c) => {
+    c.header("cache-control", "private, no-store");
+    const actor = await authorizeAdministration(c, deps, true, true);
+    const key = await getOrganizationIdentityIssuerKey(deps.db, actor.accountId);
+    if (!key) throw noIssuer();
+    return c.json(OrganizationIdentityIssuerKeys.parse(await state(key, async () => actor)));
   });
 }
 
@@ -697,6 +860,7 @@ async function authorizeAdministration(
   c: Context,
   deps: ApiRouteDeps,
   mutation: boolean,
+  liveRole = false,
 ): Promise<{ accountId: string; subjectId: string }> {
   const parsed = z.string().uuid().safeParse(c.req.param("organizationId"));
   if (!parsed.success) throw new HTTPException(422, { message: "Invalid organization identity" });
@@ -705,6 +869,8 @@ async function authorizeAdministration(
     throw new HTTPException(403, {
       message: "Auto-connect is managed by organization owners and admins",
     });
+  // Writes outside the database's administrator check read the role live.
+  if (liveRole) return await authorizeOrganizationAdministrator(c, deps, accountId);
   return await authorizeOrganizationIntegrationAdministration(c, deps, accountId, mutation);
 }
 

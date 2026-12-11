@@ -301,24 +301,63 @@ pub(crate) fn admits(row: Option<(HostState, u64)>, attempt: u64) -> Admits {
     }
 }
 
-/// The ruling on a sandbox `host` lists, given the sandbox's row and the
-/// loss it notes, if any, and the change to the row it needs: a reclaim,
-/// which the store applies in the same transaction as the registration
-/// (and which ends the loss: nobody took it since). A host that cannot
-/// set a copy aside (`sets_aside` false, from an earlier release) is told
-/// to drop it instead, loudly.
+/// The host that last left a sandbox without an owner, and the owner epoch
+/// it left it under, as the store notes them beside the sandbox's row
+/// whenever a change takes the sandbox from an owner to none. Only that
+/// host gets the sandbox back by listing it ([`compute_fleet::reconcile`]).
+/// By name, which its certificate gives it, so a host forgotten since and
+/// back under a new id is still the one; and with the epoch, so a note an
+/// older build left behind, writing changes without it, never matches.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Left {
+    pub host: String,
+    pub epoch: OwnerEpoch,
+}
+
+impl Left {
+    /// The note a change of a sandbox's ownership from `before` to `after`
+    /// leaves, if it takes the sandbox from an owner, named `name`, to
+    /// none; otherwise the note stays as it was.
+    #[must_use]
+    pub fn of(
+        before: Ownership,
+        after: Ownership,
+        name: impl FnOnce(HostId) -> Option<String>,
+    ) -> Option<Self> {
+        match (before.owner, after.owner) {
+            (Some(owner), None) => name(owner).map(|host| Self {
+                host,
+                epoch: after.epoch,
+            }),
+            _ => None,
+        }
+    }
+}
+
+/// The ruling on a sandbox `host`, named `name`, lists, given the
+/// sandbox's row, the loss it notes and the host that last left it
+/// without an owner, if any, and the change to the row it needs: a
+/// reclaim, which the store applies in the same transaction as the
+/// registration (and which ends the loss: nobody took it since). A host
+/// that cannot set a copy aside (`sets_aside` false, from an earlier
+/// release) is told to drop it instead, loudly.
 pub(crate) fn rule(
     host: HostId,
+    name: &str,
     held: Held,
-    row: Option<(Ownership, Option<&LostCopy>)>,
+    row: Option<(Ownership, Option<&LostCopy>, Option<&Left>)>,
     sets_aside: bool,
 ) -> (Ruling, Option<Change>) {
     let declared = row
-        .and_then(|(_, lost)| lost)
+        .and_then(|(_, lost, _)| lost)
         .map(|lost| OwnerEpoch(lost.epoch));
-    let row = row.map(|(ownership, _)| ownership);
+    let left = row
+        .and_then(|(_, _, left)| left)
+        .filter(|left| left.host == name)
+        .map(|left| left.epoch);
+    let row = row.map(|(ownership, _, _)| ownership);
     let listed = OwnerEpoch(held.owner_epoch);
-    let (verdict, change) = match compute_fleet::reconcile(host, listed, row, declared) {
+    let (verdict, change) = match compute_fleet::reconcile(host, listed, row, declared, left) {
         Verdict::Keep { epoch } => (
             Wire::Keep {
                 owner_epoch: epoch.0,
@@ -693,14 +732,26 @@ pub trait Store: Send + Sync + 'static {
     fn collected(&self, image: ImageId, collector: &str)
     -> impl Future<Output = Result<()>> + Send;
 
-    /// Whether a host holds the registration of host epoch `epoch` (no two
+    /// The host that holds the registration of host epoch `epoch` (no two
     /// registrations share one), is not given up on and is named one of
-    /// `names`: a host whose pointer requests the service answers.
-    fn registered(&self, epoch: u64, names: &[String])
-    -> impl Future<Output = Result<bool>> + Send;
+    /// `names`, if there is one: a host whose pointer requests the service
+    /// answers, for the pointers that host may use.
+    fn registered(
+        &self,
+        epoch: u64,
+        names: &[String],
+    ) -> impl Future<Output = Result<Option<HostId>>> + Send;
 
     /// Pointer `name`, or `None` when there is none.
     fn pointer(&self, name: &str) -> impl Future<Output = Result<Option<PointerRow>>> + Send;
+
+    /// Sandbox `id`'s owner and its pointer, read together, so the owner
+    /// is the one the pointer was read under; `None` when there is no such
+    /// sandbox.
+    fn sandbox_pointer(
+        &self,
+        id: Id,
+    ) -> impl Future<Output = Result<Option<(Option<HostId>, Option<PointerRow>)>>> + Send;
 
     /// Keeps `pointer` under `owner` as `name` only if it is still version
     /// `on` (with `None`, only if there is none): the version it is kept
@@ -708,6 +759,19 @@ pub trait Store: Send + Sync + 'static {
     fn write_pointer(
         &self,
         name: &str,
+        owner: Stamp,
+        pointer: &[u8],
+        on: Option<i64>,
+    ) -> impl Future<Output = Result<Option<i64>>> + Send;
+
+    /// As [`Store::write_pointer`], and only while sandbox `name` (its id)
+    /// is owned by `host` under `owner`'s epoch, checked in the same step
+    /// as the write: a host's write checked just before its sandbox moved
+    /// on never lands after.
+    fn write_held_pointer(
+        &self,
+        name: &str,
+        host: HostId,
         owner: Stamp,
         pointer: &[u8],
         on: Option<i64>,
@@ -824,7 +888,17 @@ mod tests {
             taken: OwnerEpoch(2),
             whole: Some(OwnerEpoch(3)),
         };
-        let (ruling, change) = rule(host, held, Some((cleared, None)), true);
+        let left = Left {
+            host: "host-4".into(),
+            epoch: OwnerEpoch(3),
+        };
+        let (ruling, change) = rule(
+            host,
+            "host-4",
+            held,
+            Some((cleared, None, Some(&left))),
+            true,
+        );
         let change = change.expect("a reclaim");
         assert_eq!(change.expect, cleared);
         assert_eq!(change.set.owner, Some(host));
@@ -834,7 +908,7 @@ mod tests {
                 owner_epoch: change.set.epoch.0
             }
         );
-        let (gone, none) = rule(host, held, None, true);
+        let (gone, none) = rule(host, "host-4", held, None, true);
         assert_eq!((gone.verdict, none), (Wire::Drop, None));
         let taken_since = Ownership {
             owner: Some(HostId(5)),
@@ -843,7 +917,15 @@ mod tests {
             whole: Some(OwnerEpoch(4)),
         };
         assert_eq!(
-            rule(host, held, Some((taken_since, None)), true).0.verdict,
+            rule(
+                host,
+                "host-4",
+                held,
+                Some((taken_since, None, Some(&left))),
+                true
+            )
+            .0
+            .verdict,
             Wire::Drop
         );
         // Its own again since, but from a copy nothing vouched for since it
@@ -855,12 +937,92 @@ mod tests {
             whole: Some(OwnerEpoch(4)),
         };
         assert_eq!(
-            rule(host, held, Some((lost_since, None)), true).0.verdict,
+            rule(host, "host-4", held, Some((lost_since, None, None)), true)
+                .0
+                .verdict,
             Wire::Refetch {
                 owner_epoch: 6,
                 whole: false
             }
         );
+    }
+
+    #[test]
+    fn a_sandbox_nobody_owns_goes_back_only_to_the_host_that_left_it() {
+        let id = Id(compute_fleet::SandboxId(9));
+        let held = Held { id, owner_epoch: 2 };
+        let handed_off = Ownership {
+            owner: None,
+            epoch: OwnerEpoch(3),
+            taken: OwnerEpoch(1),
+            whole: Some(OwnerEpoch(3)),
+        };
+        let left = Left {
+            host: "host-4".into(),
+            epoch: OwnerEpoch(3),
+        };
+        // Another host, even one the store now numbers as it numbered the
+        // one that left, lists it under an epoch it makes up: nothing.
+        for (host, name) in [(HostId(5), "host-5"), (HostId(4), "host-5")] {
+            let (ruling, change) = rule(
+                host,
+                name,
+                held,
+                Some((handed_off, None, Some(&left))),
+                true,
+            );
+            assert_eq!((ruling.verdict, change), (Wire::Drop, None));
+        }
+        // Nor without a note, as an older build leaves the row.
+        let (ruling, change) = rule(
+            HostId(4),
+            "host-4",
+            held,
+            Some((handed_off, None, None)),
+            true,
+        );
+        assert_eq!((ruling.verdict, change), (Wire::Drop, None));
+        // A note from an earlier time it left: something moved it since.
+        let stale = Left {
+            epoch: OwnerEpoch(2),
+            ..left.clone()
+        };
+        let (ruling, change) = rule(
+            HostId(4),
+            "host-4",
+            held,
+            Some((handed_off, None, Some(&stale))),
+            true,
+        );
+        assert_eq!((ruling.verdict, change), (Wire::Drop, None));
+        // The host that left it, under a new id after being forgotten.
+        let (_, change) = rule(
+            HostId(7),
+            "host-4",
+            held,
+            Some((handed_off, None, Some(&left))),
+            true,
+        );
+        assert_eq!(change.expect("a reclaim").set.owner, Some(HostId(7)));
+    }
+
+    #[test]
+    fn only_a_change_from_an_owner_to_none_notes_who_left() {
+        let name = |host: HostId| Some(format!("host-{}", host.0));
+        let owned = Ownership::created(HostId(4));
+        for change in [owned.release(), owned.clear(), owned.lose()] {
+            assert_eq!(
+                Left::of(change.expect, change.set, name),
+                Some(Left {
+                    host: "host-4".into(),
+                    epoch: change.set.epoch,
+                })
+            );
+        }
+        let nobody = owned.release().set;
+        assert_eq!(Left::of(nobody, nobody.give(HostId(5)).set, name), None);
+        assert_eq!(Left::of(nobody, nobody.retake(true).set, name), None);
+        assert_eq!(Left::of(owned, owned, name), None);
     }
 
     #[test]
@@ -883,9 +1045,12 @@ mod tests {
             taken: OwnerEpoch(4),
             whole: None,
         };
-        let row = Some((adopted, Some(&lost)));
-        assert_eq!(rule(host, held, row, true).0.verdict, Wire::SetAside);
+        let row = Some((adopted, Some(&lost), None));
+        assert_eq!(
+            rule(host, "host-4", held, row, true).0.verdict,
+            Wire::SetAside
+        );
         // A host of an earlier release cannot: it drops it, loudly.
-        assert_eq!(rule(host, held, row, false).0.verdict, Wire::Drop);
+        assert_eq!(rule(host, "host-4", held, row, false).0.verdict, Wire::Drop);
     }
 }

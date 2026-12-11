@@ -148,6 +148,12 @@ describe("personal GitHub gateway", () => {
     );
     expect(response.status).toBe(401);
     expect(upstream).toEqual([]);
+    // A Connected Machine's gh proxy recognises this answer (GATEWAY_PASS_REFUSAL
+    // in agent/crates/opengeni-agent-platform/src/github_gateway.rs) and tells gh
+    // to run the command again.
+    expect(((await response.json()) as { message: string }).message).toBe(
+      "GitHub access for this command is unavailable.",
+    );
   });
 
   test("forwards a read with the person's token and never the pass", async () => {

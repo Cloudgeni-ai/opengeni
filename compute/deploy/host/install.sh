@@ -165,7 +165,7 @@ fi
 
 log "release $version"
 release=$opt/releases/$version
-release_programs="compute-host check-host host-setup compute-host-certificate agent-inputs"
+release_programs="compute-host check-host host-setup console-log compute-host-certificate agent-inputs"
 release_data="pins.env VERSION SHA256SUMS"
 # Whether the release holds each of the bundle's files it is made of, as
 # they are in the bundle.

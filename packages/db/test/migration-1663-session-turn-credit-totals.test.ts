@@ -644,6 +644,12 @@ beforeAll(async () => {
   // migrations introduce (each adds them idempotently) so seeding works on
   // the pre-1663 schema.
   await owned.admin`alter table sessions add column if not exists prompt_workspace_persona jsonb`;
+  await owned.admin`alter table sessions add column if not exists scheduled_task_id text`;
+  await owned.admin`alter table sessions add column if not exists sandbox_size text`;
+  await owned.admin`alter table session_event_cursors
+    add column if not exists activity_at timestamp with time zone,
+    add column if not exists activity_xid xid8,
+    add column if not exists scheduled_task_id text`;
   await provisionRoles(owned.adminUrl, { appPassword: owned.appPassword, rlsStrategy: "force" });
   const appUrl = new URL(owned.ownerUrl);
   appUrl.username = "opengeni_app";
@@ -884,15 +890,25 @@ test("the batched backfill completes every pre-existing turn exactly while write
       }
     })(),
   );
+  // The writers load 1663's own steps through its backfill (1668). Later
+  // migrations are not under test here and take their own locks (1890's
+  // CREATE POLICY on sessions upgrades a lock its foreign key took first, so
+  // it can deadlock with these writers); they run after the writers stop.
+  const backfill = shippedFiles.findIndex((file) =>
+    file.endsWith("_session_turn_credit_totals_backfill.sql"),
+  );
+  if (backfill <= ours) throw new Error("the session turn credit totals backfill is missing");
   const backfillStarted = performance.now();
   try {
-    await linkThrough(shippedFiles.length - 1);
+    await linkThrough(backfill);
     await migrate(owned.ownerUrl, undefined, { migrationsDirectory: directory! });
   } finally {
     writing.stop = true;
     await Promise.all(loops);
   }
   const backfillMs = performance.now() - backfillStarted;
+  await linkThrough(shippedFiles.length - 1);
+  await migrate(owned.ownerUrl, undefined, { migrationsDirectory: directory! });
   console.info(
     `[turn credit totals backfill] ${preexisting.length} turns (${BIG_CALLS} calls in the largest), ` +
       `${backfillMs.toFixed(0)} ms with ${writes} concurrent writes; max write ${maxWriteMs.toFixed(1)} ms`,

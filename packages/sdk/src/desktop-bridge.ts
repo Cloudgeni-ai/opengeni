@@ -87,8 +87,8 @@ export interface DesktopMeetingDetectionStatus {
   /** This computer, its OS version and this app build can tell when a call starts. */
   available: boolean;
   /**
-   * The person's switch for reminders before calendar meetings: about a
-   * minute before a meeting with a join link starts, a card offers to join it
+   * The person's switch for reminders before calendar meetings: 30 seconds
+   * before a meeting with a join link starts, a card offers to join it
    * and start its recording. Absent from apps built before it existed.
    */
   calendarReminders?: boolean;
@@ -106,7 +106,10 @@ export interface DesktopMeetingDetectionStatus {
  * app just started, stop recording (the call ended, or Stop Recording in the
  * menu), or open the meeting this page records (its live transcript). `app` is
  * the call app's name ("Zoom", "Google Chrome"); `title` suggests a name for
- * the meeting. From a reminder before a calendar meeting (Join and start
+ * the meeting. `callApp` is the call app's name too, but only for a call app
+ * and not a browser, which can join any service: a calendar event whose link
+ * joins another service never names the meeting (absent from apps built
+ * before it). From a reminder before a calendar meeting (Join and start
  * recording), `calendarEvent` is that event, which names the meeting; with
  * `replace`, a meeting being recorded stops and is kept, and the new one
  * starts. `open` reaches only a page that described its recording with
@@ -117,6 +120,7 @@ export type DesktopMeetingRequest =
       kind: "record";
       app: string;
       title: string;
+      callApp?: string;
       calendarEvent?: { provider: "google" | "microsoft"; id: string };
       replace?: boolean;
     }
@@ -312,11 +316,42 @@ export type DesktopAppShotErrorCode =
   | "failed";
 
 export type DesktopAppShotResult =
-  | { ok: true; shot: DesktopAppShot }
+  | {
+      ok: true;
+      shot: DesktopAppShot;
+      /**
+       * Taken while the page records a meeting: the recorded time when the
+       * shortcut was pressed. The app's window stayed where it was, so the
+       * page adds it to the meeting and tells the app with `meetingImage`.
+       */
+      meeting?: DesktopAppShotMeeting;
+    }
   | {
       ok: false;
       code: DesktopAppShotErrorCode;
       permission?: DesktopAppShotPermissionId;
+      /** A plain English sentence. */
+      message: string;
+    };
+
+/** Where in the meeting being recorded a capture was taken. */
+export interface DesktopAppShotMeeting {
+  positionMilliseconds: number;
+}
+
+/** What became of a capture taken during a meeting, for the app to say while its window is away. */
+export type DesktopAppShotMeetingImage =
+  | {
+      kind: "added";
+      /** The meeting's image, which `onSendToChat` names to move it to a chat. */
+      imageId: string;
+      positionMilliseconds: number;
+      /** The captured app's name. */
+      app: string;
+    }
+  | {
+      /** It couldn't be added to the meeting; it went to a chat instead. */
+      kind: "failed";
       /** A plain English sentence. */
       message: string;
     };
@@ -733,6 +768,12 @@ export interface DesktopBridge {
   };
   /** Open a page in the default browser. Only http(s) URLs are accepted. */
   openExternal(url: string): Promise<void>;
+  /**
+   * The page heard that the person's inbox changed: the shell reads it again
+   * now, so its Dock or taskbar badge and notifications follow at once rather
+   * than at its next poll. Absent from older apps, which keep polling.
+   */
+  inboxChanged?(): void;
   readonly commands: {
     /** Carry out menu and shortcut commands; only the newest listener receives them. */
     onCommand(listener: (command: DesktopCommand) => void): Unsubscribe;
@@ -758,9 +799,18 @@ export interface DesktopBridge {
     requestPermission(id: DesktopAppShotPermissionId): Promise<void>;
     /**
      * Captures from the shortcut (the window then comes to the front), and
-     * their failures. Only the newest listener receives them.
+     * their failures. Only the newest listener receives them. During a
+     * meeting the window stays where it is; see `DesktopAppShotResult`.
      */
     onCapture(listener: (result: DesktopAppShotResult) => void): Unsubscribe;
+    /**
+     * What became of a capture taken during a meeting. The app says so with
+     * a system notification while its window isn't in front; clicking one
+     * about an added image asks `onSendToChat` to move it. Older apps lack it.
+     */
+    meetingImage?(result: DesktopAppShotMeetingImage): void;
+    /** The person asked to move a meeting's image (by its id) to a chat. Older apps lack it. */
+    onSendToChat?(listener: (imageId: string) => void): Unsubscribe;
     /** Settings, permissions or the shortcut's state changed. */
     onChange(listener: () => void): Unsubscribe;
   };
@@ -896,6 +946,7 @@ export const DESKTOP_IPC = {
   accountsSetWorkspace: "og:accounts:set-workspace",
   accountsRestoreWebSession: "og:accounts:restore-web-session",
   accountsChanged: "og:accounts:changed",
+  inboxChanged: "og:inbox:changed",
   computerStatus: "og:computer:status",
   computerConnect: "og:computer:connect",
   computerPause: "og:computer:pause",
@@ -913,6 +964,8 @@ export const DESKTOP_IPC = {
   appShotsUpdate: "og:app-shots:update",
   appShotsRequestPermission: "og:app-shots:request-permission",
   appShotsCaptured: "og:app-shots:captured",
+  appShotsMeetingImage: "og:app-shots:meeting-image",
+  appShotsSendToChat: "og:app-shots:send-to-chat",
   appShotsChanged: "og:app-shots:changed",
   updatesState: "og:updates:state",
   updatesInstall: "og:updates:install",

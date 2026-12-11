@@ -14,7 +14,6 @@ import {
   createDb,
   createSession,
   createWorkspaceInstructionPolicyDraft,
-  enqueueSessionTurn,
   initializeSessionStartAtomically,
   pinSessionPromptWorkspacePersona,
   savePersonalInstructions,
@@ -23,6 +22,7 @@ import {
   updateWorkspaceSettings,
   withSessionRlsActorContext,
 } from "@opengeni/db";
+import { enqueueSessionTurnForTest } from "@opengeni/db/session-turn-fixtures";
 import { resolveAgentConfig } from "@opengeni/contracts";
 import { createProductionAgentRuntime, type OpenGeniRuntime } from "@opengeni/runtime";
 import { createActivityTestHarness } from "../src/activities";
@@ -237,7 +237,7 @@ async function sendNext(f: Fixture, sessionId: string, text: string, subjectId =
     { type: "user.message", payload: { text } },
   ]);
   await withSessionRlsActorContext({ subjectId }, () =>
-    enqueueSessionTurn(app.db, {
+    enqueueSessionTurnForTest(app.db, {
       accountId: f.accountId,
       workspaceId: f.workspaceId,
       sessionId,

@@ -127,10 +127,10 @@ import {
   createSession,
   transitionSessionVisibility,
   withSessionRlsActorContext,
-  enqueueSessionTurn,
   appendSessionEvents,
   getSessionModelGate,
 } from "@opengeni/db";
+import { enqueueSessionTurnForTest } from "@opengeni/db/session-turn-fixtures";
 test("model admission projection preserves fresh effective policy and omits unused presentation reads", async () => {
   const { grant, parent, create } = await fixture("standard");
   const child = await create();
@@ -178,7 +178,7 @@ test("model admission projection preserves fresh effective policy and omits unus
       expect(narrowCount).toBeLessThan(fullCount);
     };
     const queue = async (model: string, source: "user" | "schedule" = "user") =>
-      enqueueSessionTurn(client.db, {
+      enqueueSessionTurnForTest(client.db, {
         accountId: grant.accountId,
         workspaceId: grant.workspaceId,
         sessionId: child.id,
