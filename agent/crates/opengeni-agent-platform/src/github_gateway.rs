@@ -2497,6 +2497,18 @@ mod tests {
         // PowerShell also runs a gh.ps1 beside a gh it could run: an old one
         // there fails the command closed.
         let system = std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".to_string());
+        // The first PowerShell start on a cold, busy CI machine can take
+        // longer than the check allows, so it would end before the script
+        // ran. This test is about which gh runs, not about that start: start
+        // PowerShell once, untimed, before the timed checks.
+        let _ = std::process::Command::new(
+            Path::new(&system).join("System32\\WindowsPowerShell\\v1.0\\powershell.exe"),
+        )
+        .args(["-NoProfile", "-NonInteractive", "-Command", "exit"])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status();
         // A script the command's execution policy refuses isn't run, and
         // fails closed.
         for (script_version, policy, guard) in [
@@ -2896,6 +2908,8 @@ mod tests {
             ("GH_CONFIG_DIR".to_string(), ".gh".to_string()),
             ("GH_TOKEN".to_string(), String::new()),
             ("GITHUB_TOKEN".to_string(), String::new()),
+            // No gh to check: not the machine's own gh from the agent's PATH.
+            ("PATH".to_string(), String::new()),
         ]);
         let gateway = prepare(&gateway_request(), &env, None, work.path());
         let guard = gateway.guard.expect("proxy started");
