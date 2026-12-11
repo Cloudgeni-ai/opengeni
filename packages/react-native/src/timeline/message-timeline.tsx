@@ -227,12 +227,14 @@ export interface NativeMessageTimelineProps extends NativeActivityOptions {
    */
   focusSequence?: number | null | undefined;
   /**
-   * Whether the newest messages are in view, reported when that changes: false
-   * once the reader scrolls away from them, true when they are back. A host
-   * can use it to treat what arrives while the reader looks at older messages
-   * as not yet seen.
+   * Whether the newest messages are in view, reported after the layout or
+   * scroll that measured it: true each time they are (the end of the content,
+   * the latest answer where the timeline keeps it, or a landing on the newest
+   * row), false once when they leave. A true report comes only after the
+   * content it describes is laid out, so a host can note what it has
+   * shown at that moment and treat what arrives off screen as not yet seen.
    */
-  onNewestInViewChange?: ((inView: boolean) => void) | undefined;
+  onNewestInView?: ((inView: boolean) => void) | undefined;
   contentInsetTop?: number | undefined;
   contentInsetBottom?: number | undefined;
   /** Height of host chrome floating over the timeline's bottom edge (a floating composer). */
@@ -322,7 +324,12 @@ export function MessageTimeline(props: NativeMessageTimelineProps) {
   const readerScrolling = useRef(false);
   const [showJump, setShowJump] = useState(false);
   const newestInView = useRef<boolean | null>(null);
-  const onNewestInViewChange = props.onNewestInViewChange;
+  const onNewestInView = props.onNewestInView;
+  // The newest row, and the landing on it (its key and scroll offset), if
+  // the timeline opened there: that row is on screen though its end is not.
+  const newestGroupKey = useRef<string | null>(null);
+  newestGroupKey.current = groups.length > 0 ? groupKey(groups[groups.length - 1]!) : null;
+  const landedOnNewest = useRef<{ key: string; y: number } | null>(null);
   // "Back to your message": prompt rows' content offsets, read on scroll.
   const promptFrames = useRef(new Map<string, { top: number; bottom: number }>()).current;
   const [questionNav, setQuestionNav] = useState<string | null>(null);
@@ -606,16 +613,25 @@ export function MessageTimeline(props: NativeMessageTimelineProps) {
   }, []);
   const reportNewestInView = useCallback(
     (inView: boolean) => {
-      if (newestInView.current === inView) return;
+      if (!inView && newestInView.current === false) return;
       newestInView.current = inView;
-      onNewestInViewChange?.(inView);
+      onNewestInView?.(inView);
     },
-    [onNewestInViewChange],
+    [onNewestInView],
   );
   // The newest is seen at the end of the content, and wherever the timeline
   // itself keeps it (following the latest prompt and its answer, which may
   // be taller than the screen).
-  const newestSeen = useCallback((distance: number) => following.current || distance < 48, []);
+  const newestSeen = useCallback((distance: number) => {
+    if (following.current || distance < 48) return true;
+    const landing = landedOnNewest.current;
+    // Still on the newest row it landed on (reading down it keeps it in view).
+    return (
+      landing !== null &&
+      landing.key === newestGroupKey.current &&
+      scrollY.current >= landing.y - 48
+    );
+  }, []);
   // Content that fits the screen, or a landing that leaves the offset where
   // it was, fires no scroll: the layout itself says whether the newest is
   // seen, once both the viewport and the content are measured.
@@ -631,9 +647,9 @@ export function MessageTimeline(props: NativeMessageTimelineProps) {
       // Mid-drag only releases follow; the drag's end decides whether to resume it.
       if (readerScrolling.current && distance >= 48) following.current = false;
       setShowJump(!empty.current && distance > 240 && (!following.current || !followTail.current));
-      reportNewestInView(newestSeen(distance));
       const { contentOffset, layoutMeasurement } = event.nativeEvent;
       scrollY.current = contentOffset.y;
+      reportNewestInView(newestSeen(distance));
       // The reader is approaching the oldest loaded row: fetch the window before it.
       // Momentum after a fling counts too, so this keys on follow, not the drag.
       if (!following.current && contentOffset.y < OLDER_HISTORY_PREFETCH_PX) requestOlder();
@@ -745,7 +761,12 @@ export function MessageTimeline(props: NativeMessageTimelineProps) {
     landed.current = focusSequence;
     scrollY.current = Math.max(0, top - 12);
     scrollRef.current?.scrollTo({ y: scrollY.current, animated: false });
-  }, [focusSequence, focusIndex, groups, groupTops, layoutPass, requestOlder]);
+    // Landing on the newest row shows it, even when it is taller than the screen.
+    if (focusIndex === groups.length - 1) {
+      landedOnNewest.current = { key: groupKey(groups[focusIndex]!), y: scrollY.current };
+      layoutNewestInView();
+    }
+  }, [focusSequence, focusIndex, groups, groupTops, layoutNewestInView, layoutPass, requestOlder]);
   const activityOptions = useMemo<NativeActivityOptions>(
     () => ({
       toolRenderers: props.toolRenderers,
@@ -809,6 +830,7 @@ export function MessageTimeline(props: NativeMessageTimelineProps) {
                       // times a second, and snapping to the end on each pass would undo
                       // the drag before it got far. Follow is re-decided when it ends.
                       following.current = false;
+                      landedOnNewest.current = null;
                       props.onReaderScrollStart?.();
                     }}
                     onScrollEndDrag={onScrollEnd}
@@ -863,6 +885,7 @@ export function MessageTimeline(props: NativeMessageTimelineProps) {
                       return prompt || landing || noteId !== null ? (
                         <View
                           key={key}
+                          testID={landing ? "timeline-landing-row" : undefined}
                           style={folded ? { display: "none" } : undefined}
                           onLayout={(event) => {
                             const { y, height } = event.nativeEvent.layout;

@@ -31,6 +31,8 @@ type ScrollProps = {
 const scrollOffsets: number[] = [];
 /** The timeline's scroll view, so a test can scroll it as a reader would. */
 let scrollView: ScrollProps | null = null;
+/** Each test-identified view's layout handler, so a test can lay it out. */
+const layoutHandlers = new Map<string, (event: Layout) => void>();
 /** The system text size a test reads with. */
 let fontScale = 1;
 
@@ -42,6 +44,7 @@ function host(tag: string) {
     testID?: string;
     onLayout?: (event: Layout) => void;
   }) {
+    if (props.testID && props.onLayout) layoutHandlers.set(props.testID, props.onLayout);
     return createElement(
       tag,
       {
@@ -266,7 +269,7 @@ test("the timeline says when its newest messages leave view and come back", asyn
   const view = await renderComponent(
     <MessageTimeline
       items={[userMessage("a", "first", { state: "sending" })]}
-      onNewestInViewChange={(inView) => void reports.push(inView)}
+      onNewestInView={(inView) => void reports.push(inView)}
     />,
   );
   const at = (offset: number): Scroll => ({
@@ -295,7 +298,7 @@ test("a timeline that fits the screen says its newest messages are in view witho
     <MessageTimeline
       items={[userMessage("a", "first", { state: "sending" })]}
       focusSequence={1}
-      onNewestInViewChange={(inView) => void reports.push(inView)}
+      onNewestInView={(inView) => void reports.push(inView)}
     />,
   );
   try {
@@ -316,7 +319,7 @@ test("opened at an older message, the viewport laid out before the content says 
       focusSequence={1}
       hasOlder
       onLoadOlder={() => undefined}
-      onNewestInViewChange={(inView) => void reports.push(inView)}
+      onNewestInView={(inView) => void reports.push(inView)}
     />,
   );
   try {
@@ -333,7 +336,7 @@ test("an answer taller than the screen, read from its start where the timeline k
   const view = await renderComponent(
     <MessageTimeline
       items={[userMessage("a", "first", { state: "sending" })]}
-      onNewestInViewChange={(inView) => void reports.push(inView)}
+      onNewestInView={(inView) => void reports.push(inView)}
     />,
   );
   try {
@@ -349,7 +352,50 @@ test("an answer taller than the screen, read from its start where the timeline k
         },
       }),
     );
-    expect(reports).toEqual([true]);
+    // Reported after each measurement, so a host notes what it holds then.
+    expect(reports).toEqual([true, true]);
+  } finally {
+    await view.unmount();
+  }
+});
+
+test("landing on the newest row, taller than the screen, counts as showing the newest", async () => {
+  const reports: boolean[] = [];
+  const answer = {
+    ...userMessage("a", "a long answer", { state: "sending" }),
+    sourceEvents: [{ eventId: "event-5", sequence: 5 }],
+  } as TimelineItem;
+  const view = await renderComponent(
+    <MessageTimeline
+      items={[answer]}
+      focusSequence={5}
+      onNewestInView={(inView) => void reports.push(inView)}
+    />,
+  );
+  try {
+    await act(async () => scrollView!.onLayout({ nativeEvent: { layout: { y: 0, height: 800 } } }));
+    await act(async () => scrollView!.onContentSizeChange(390, 5_000));
+    // Not landed yet: the top of a long chat is not its newest.
+    expect(reports).toEqual([false]);
+    await act(async () =>
+      layoutHandlers.get("timeline-landing-row")!({
+        nativeEvent: { layout: { y: 1_200, height: 3_800 } },
+      }),
+    );
+    expect(reports).toEqual([false, true]);
+    // Reading down the answer keeps it in view; dragging back above it does not.
+    const at = (offset: number): Scroll => ({
+      nativeEvent: {
+        contentOffset: { y: offset },
+        contentSize: { height: 5_000 },
+        layoutMeasurement: { height: 800 },
+      },
+    });
+    await act(async () => scrollView!.onScroll(at(2_000)));
+    expect(reports.at(-1)).toBe(true);
+    await act(async () => scrollView!.onScrollBeginDrag());
+    await act(async () => scrollView!.onScroll(at(600)));
+    expect(reports.at(-1)).toBe(false);
   } finally {
     await view.unmount();
   }

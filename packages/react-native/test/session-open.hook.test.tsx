@@ -339,7 +339,7 @@ describe("opening a conversation in the native session screen", () => {
 });
 
 describe("reading a conversation in the native session screen", () => {
-  test("a reply that arrives while the reader is scrolled up stays unread until it is in view", async () => {
+  test("only what the reader has seen is acknowledged; a reply that arrives off screen stays unread", async () => {
     const backend = server(8);
     const acknowledged: unknown[] = [];
     Object.assign(backend.client, {
@@ -353,15 +353,15 @@ describe("reading a conversation in the native session screen", () => {
         return {};
       },
     });
-    let setInView: (value: boolean) => void = () => undefined;
+    let setSeen: (value: number | null) => void = () => undefined;
     function Probe() {
-      const [inView, set] = useState(false);
-      setInView = set;
+      const [seen, set] = useState<number | null>(null);
+      setSeen = set;
       useOpenGeniNativeSession({
         client: backend.client,
         workspaceId: WORKSPACE_ID,
         sessionId: SESSION_ID,
-        readAcknowledgement: inView,
+        readThrough: seen,
       });
       return null;
     }
@@ -372,11 +372,16 @@ describe("reading a conversation in the native session screen", () => {
     );
     try {
       await settle();
-      // Scrolled up: the server still sees the reply unread, so its push can go.
+      // Nothing shown yet (or the screen covered): nothing is acknowledged.
       expect(acknowledged).toEqual([]);
-      setInView(true);
+      // Shown through the question before the reply (5 is the answer, 7 its
+      // turn's end): the reply stays unread, so its push can still go.
+      setSeen(4);
       await settle(50);
-      expect(acknowledged).toEqual([{ unread: false, acknowledgedThroughSequence: 8 }]);
+      expect(acknowledged).toEqual([{ unread: false, acknowledgedThroughSequence: 4 }]);
+      setSeen(8);
+      await settle(50);
+      expect(acknowledged.at(-1)).toEqual({ unread: false, acknowledgedThroughSequence: 8 });
     } finally {
       await mounted.unmount();
       await settle(10);

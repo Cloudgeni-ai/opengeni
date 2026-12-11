@@ -279,10 +279,12 @@ function LiveSession(props: {
   useEffect(() => {
     rememberOpenedSession({ workspaceId: props.workspaceId, sessionId: props.sessionId });
   }, [props.workspaceId, props.sessionId]);
-  // Reply and failure notices for this chat are read once it shows their
-  // answer: what arrives while the reader looks at older messages is not.
-  // Unknown until the timeline has laid out, so nothing counts as seen first.
-  const [newestInView, setNewestInView] = useState(false);
+  // How far this chat has been shown: the newest event it held when the
+  // timeline, after laying it out, had its newest messages in view. Reply
+  // and failure notices, inbox replies and the read marker go only that far;
+  // what arrives while the reader looks at older messages stays unread.
+  const [shown, setShown] = useState({ sessionId: props.sessionId, sequence: 0 });
+  const shownThrough = shown.sessionId === props.sessionId ? shown.sequence : 0;
   const native = useOpenGeniNativeSession({
     client: props.client,
     sessionId: props.sessionId,
@@ -292,7 +294,7 @@ function LiveSession(props: {
     offlineSendQueue: true,
     // A reply that arrives while the reader is scrolled up, or this screen is
     // covered, stays unread, so its push still goes out.
-    readAcknowledgement: focused && newestInView,
+    readThrough: focused && shownThrough > 0 ? shownThrough : null,
   });
   // Send, Steer and answers to the agent wait for the person's AI provider permission.
   const controller = useAiConsentGatedSession(native);
@@ -305,11 +307,23 @@ function LiveSession(props: {
       ),
     [native.events, props.sessionId],
   );
-  const [shown, setShown] = useState({ sessionId: props.sessionId, sequence: 0 });
-  useEffect(() => {
-    if (newestInView) setShown({ sessionId: props.sessionId, sequence: newestEvent });
-  }, [newestEvent, newestInView, props.sessionId]);
-  const shownThrough = shown.sessionId === props.sessionId ? shown.sequence : 0;
+  const newestEventRef = useRef(newestEvent);
+  newestEventRef.current = newestEvent;
+  const onNewestInView = useCallback(
+    (inView: boolean) => {
+      const sequence = newestEventRef.current;
+      if (!inView || sequence <= 0) return;
+      const sessionId = props.sessionId;
+      setShown((current) =>
+        current.sessionId !== sessionId
+          ? { sessionId, sequence }
+          : sequence > current.sequence
+            ? { sessionId, sequence }
+            : current,
+      );
+    },
+    [props.sessionId],
+  );
   const shownKey = useRef({}).current;
   useEffect(() => {
     noteChatShown(shownKey, props.sessionId, shownThrough > 0 ? shownThrough : null);
@@ -752,7 +766,7 @@ function LiveSession(props: {
         followOwnSend={false}
         pendingPrompt={pendingPrompt}
         focusSequence={props.focusSequence}
-        onNewestInViewChange={setNewestInView}
+        onNewestInView={onNewestInView}
         client={props.client}
         models={props.models}
         renderMarkdown={renderMarkdown}

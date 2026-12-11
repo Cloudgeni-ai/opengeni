@@ -156,12 +156,13 @@ type NativeSessionOptions<Client extends ChatClient = OpenGeniClient> = {
    */
   offlineSendQueue?: boolean;
   /**
-   * Whether the person sees the chat's newest messages now (default true).
-   * Set it false while they are scrolled up to older messages or the screen
-   * is covered: replies that arrive then stay unread, so their notifications
+   * The newest event sequence the person has seen in this chat. Omitted:
+   * everything loaded counts as read while the app is in front. Pass the
+   * sequence the timeline showed (see `onNewestInView`), or null while the
+   * screen is covered: replies after it stay unread, so their notifications
    * still go out.
    */
-  readAcknowledgement?: boolean;
+  readThrough?: number | null;
 };
 
 export function useOpenGeniNativeSession(
@@ -257,7 +258,8 @@ export function useOpenGeniNativeSession(
     sessionId: input.sessionId,
     session: session.session ?? null,
     events: events.events,
-    active: environment.active && (input.readAcknowledgement ?? true),
+    active: environment.active && input.readThrough !== null,
+    seenThrough: input.readThrough ?? undefined,
   });
   const mcpApprovalPolicy = useSessionMcpApprovalPolicy(
     input.sessionId,
