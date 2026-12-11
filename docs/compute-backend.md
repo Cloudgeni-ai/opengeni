@@ -461,8 +461,9 @@ own last log lines, and commands that need no engine still work.
 x11vnc (5900) listens on loopback only. noVNC (6080) and ttyd (7681) listen
 on every IPv4 interface for the provider tunnels that reach them, so before
 the wrapper starts the engine it refuses connections from Docker's IPv4
-bridges (`docker0`, `br-*`) to those ports (`STREAM_PORT` and
-`TERMINAL_PORT` when set). They are closed to IPv6 only because they listen
+bridges (`docker0`, `br-*`) to 5900, 6080 and 7681, plus any other valid
+port the image's `OPENGENI_DESKTOP_STREAM_PORT` or
+`OPENGENI_TERMINAL_STREAM_PORT` names. They are closed to IPv6 only because they listen
 on IPv4 only; the wrapper's ip6tables rules do not apply on compute, whose
 kernel has no IPv6 filter table. Not fenced: containers on the host's
 network (`--network host`, Compose `network_mode: host`) and an engine

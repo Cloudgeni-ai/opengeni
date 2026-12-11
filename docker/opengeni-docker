@@ -40,9 +40,12 @@ dockerd="${OPENGENI_DOCKERD:-/usr/sbin/dockerd}"
 run_dir="${OPENGENI_DOCKER_RUN_DIR:-/var/run}"
 log="${OPENGENI_DOCKERD_LOG:-/var/log/opengeni-dockerd.log}"
 wait_seconds="${OPENGENI_DOCKERD_WAIT_SECONDS:-60}"
-# The ports docker/desktop/opengeni-desktop-up.sh (x11vnc, noVNC) and
-# opengeni-terminal-up.sh (ttyd) listen on, from the same settings.
-desktop_ports="5900 ${STREAM_PORT:-${OPENGENI_DESKTOP_STREAM_PORT:-6080}} ${TERMINAL_PORT:-7681}"
+# The ports the desktop's start scripts listen on: x11vnc and noVNC
+# (docker/desktop/opengeni-desktop-up.sh) and ttyd (opengeni-terminal-up.sh).
+# The runtime always starts them on these. A port the image's own settings
+# name (OPENGENI_DESKTOP_STREAM_PORT, OPENGENI_TERMINAL_STREAM_PORT) is
+# fenced as well, never instead.
+desktop_ports="5900 6080 7681"
 socket="$run_dir/docker.sock"
 pidfile="$run_dir/opengeni-dockerd.pid"
 lock="$run_dir/opengeni-dockerd.lock"
@@ -157,23 +160,42 @@ engine_ready() {
 
 # Refuses connections from Docker's bridges to the desktop's ports, adding
 # each rule only when it is missing (the engine never removes them). One rule
-# per port: compute's kernel has no multiport match. A tool that cannot set
-# one rule cannot set any (compute has no IPv6 filter table; gVisor has no
-# firewall, nor an engine), so it gets one line in the engine's log, which
-# keeps the engine's own failure in the lines a failed command shows.
+# per port: compute's kernel has no multiport match. Every rule is tried; a
+# tool that fails (compute has no IPv6 filter table; gVisor has no firewall,
+# nor an engine) gets one line in the engine's log, which keeps the engine's
+# own failure in the lines a failed command shows.
 fence_desktop() {
   PATH="$PATH:/usr/sbin:/sbin"
+  ports="$desktop_ports"
+  for extra in "${OPENGENI_DESKTOP_STREAM_PORT:-}" "${OPENGENI_TERMINAL_STREAM_PORT:-}"; do
+    case " $ports " in *" $extra "*) continue ;; esac
+    case "$extra" in
+      "") ;;
+      *[!0-9]* | ??????* | 0*)
+        echo "opengeni-docker: ignored the desktop port setting \"$extra\", not a port number" >>"$log"
+        ;;
+      *)
+        if [ "$extra" -le 65535 ]; then
+          ports="$ports $extra"
+        else
+          echo "opengeni-docker: ignored the desktop port setting \"$extra\", not a port number" >>"$log"
+        fi
+        ;;
+    esac
+  done
   for tables in iptables ip6tables; do
     command -v "$tables" >/dev/null 2>&1 || continue
+    failed=""
     for bridge in docker0 br-+; do
-      for port in $desktop_ports; do
+      for port in $ports; do
         set -- INPUT -i "$bridge" -p tcp --dport "$port" -j REJECT --reject-with tcp-reset
         "$tables" -w -C "$@" 2>/dev/null && continue
-        error="$("$tables" -w -I "$@" 2>&1 >/dev/null)" && continue
-        echo "opengeni-docker: $tables could not fence the desktop's ports: $(printf '%s\n' "$error" | tail -n 1)" >>"$log"
-        continue 3
+        error="$("$tables" -w -I "$@" 2>&1 >/dev/null)" || failed="${failed:-${error:-failed}}"
       done
     done
+    if [ -n "$failed" ]; then
+      echo "opengeni-docker: $tables could not fence the desktop's ports: $(printf '%s\n' "$failed" | tail -n 1)" >>"$log"
+    fi
   done
 }
 

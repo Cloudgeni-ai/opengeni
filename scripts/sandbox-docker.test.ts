@@ -142,7 +142,7 @@ beforeEach(async () => {
   handStarted = [];
   // A stand-in iptables and ip6tables: `-C` finds a rule `-I` recorded; a
   // tool named in FIREWALL_REFUSES fails every `-I`, as compute's ip6tables
-  // and gVisor's iptables do.
+  // and gVisor's iptables do; FIREWALL_REFUSES_PORT fails that port's rules.
   await mkdir(join(dir, "bin"));
   for (const tables of ["iptables", "ip6tables"]) {
     const path = join(dir, "bin", tables);
@@ -155,6 +155,9 @@ beforeEach(async () => {
         `  -C) grep -qxF -- "$rule" ${join(dir, "firewall")} 2>/dev/null ;;\n` +
         `  -I) case " \${FIREWALL_REFUSES:-} " in *" ${tables} "*)\n` +
         `        echo "Warning: something first" >&2; echo "${tables}: Operation not supported" >&2; exit 4 ;;\n` +
+        `      esac\n` +
+        `      case "$* " in *"--dport \${FIREWALL_REFUSES_PORT:-none} "*)\n` +
+        `        echo "${tables}: Bad rule" >&2; exit 1 ;;\n` +
         `      esac\n` +
         `      echo "$rule" >> ${join(dir, "firewall")} ;;\n` +
         `esac\n`,
@@ -417,26 +420,52 @@ describe("containers and the desktop's services", () => {
     ]);
   });
 
-  test("the fenced ports follow the desktop's own port settings", async () => {
-    const dockerd = await engine();
-    expect(
-      (await docker(["ps"], dockerd, { STREAM_PORT: "6090", TERMINAL_PORT: "7690" })).code,
-    ).toBe(0);
-    expect(await lines("firewall")).toEqual(fence(["iptables", "ip6tables"], [5900, 6090, 7690]));
-    // The wrapper reads them as the start scripts do, with the same defaults.
-    const wrapper = await readFile(WRAPPER, "utf8");
-    const scripts = await Promise.all(
-      ["opengeni-desktop-up.sh", "opengeni-terminal-up.sh"].map((name) =>
-        readFile(resolve(root, "docker/desktop", name), "utf8"),
-      ),
-    );
-    for (const setting of [
-      "${STREAM_PORT:-${OPENGENI_DESKTOP_STREAM_PORT:-6080}}",
-      "${TERMINAL_PORT:-7681}",
+  test("the start scripts' own port variables in the shell change nothing", async () => {
+    // The runtime sets them only for the start scripts, on 6080 and 7681.
+    for (const env of [
+      { STREAM_PORT: "8080" },
+      { TERMINAL_PORT: "3000" },
+      { STREAM_PORT: "abc" },
     ]) {
-      expect(scripts.some((script) => script.includes(`PORT="${setting}"`))).toBe(true);
-      expect(wrapper).toContain(setting);
+      const dockerd = await engine();
+      expect((await docker(["ps"], dockerd, env)).code, JSON.stringify(env)).toBe(0);
+      expect(await lines("firewall"), JSON.stringify(env)).toEqual(rules);
+      expect(await logLines(), JSON.stringify(env)).toEqual([]);
+      process.kill(await enginePid(), "SIGKILL");
+      await rm(join(dir, "firewall"), { force: true });
+      await rm(join(dir, "dockerd.log"), { force: true });
     }
+  });
+
+  test("the image's port settings add a fenced port, never replace one", async () => {
+    const dockerd = await engine();
+    const env = { OPENGENI_DESKTOP_STREAM_PORT: "8080", OPENGENI_TERMINAL_STREAM_PORT: "7681" };
+    expect((await docker(["ps"], dockerd, env)).code).toBe(0);
+    expect(await lines("firewall")).toEqual(
+      fence(["iptables", "ip6tables"], [5900, 6080, 7681, 8080]),
+    );
+    expect(await logLines()).toEqual([]);
+  });
+
+  test("an image port setting that is not a port number is ignored, with one log line", async () => {
+    const dockerd = await engine();
+    const env = { OPENGENI_DESKTOP_STREAM_PORT: "abc", OPENGENI_TERMINAL_STREAM_PORT: "70000" };
+    expect((await docker(["ps"], dockerd, env)).code).toBe(0);
+    expect(await lines("firewall")).toEqual(rules);
+    expect(await logLines()).toEqual([
+      'opengeni-docker: ignored the desktop port setting "abc", not a port number',
+      'opengeni-docker: ignored the desktop port setting "70000", not a port number',
+    ]);
+  });
+
+  test("a rule that fails leaves every other rule set, with one log line per tool", async () => {
+    const dockerd = await engine();
+    expect((await docker(["ps"], dockerd, { FIREWALL_REFUSES_PORT: "5900" })).code).toBe(0);
+    expect(await lines("firewall")).toEqual(fence(["iptables", "ip6tables"], [6080, 7681]));
+    expect(await logLines()).toEqual([
+      "opengeni-docker: iptables could not fence the desktop's ports: iptables: Bad rule",
+      "opengeni-docker: ip6tables could not fence the desktop's ports: ip6tables: Bad rule",
+    ]);
   });
 
   test("the desktop's passwordless VNC server listens on loopback only", async () => {
