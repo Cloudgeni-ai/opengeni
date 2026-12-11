@@ -8,6 +8,11 @@ import {
 } from "../../timeline";
 import { isModelUnavailableSubmissionError, type CreditRefusalKind } from "../../lib/format";
 import { inertProps } from "../../lib/inert";
+import {
+  FLOATING_CONTROLS_MIN_VIEWPORT_PX,
+  usePhoneTouchLayout,
+  useShortOfRoom,
+} from "../../lib/phone-touch";
 import { retainedImageId } from "../../components/markdown";
 import { LazyPart } from "../../components/lazy-part";
 import { useConnectionAccounts } from "../components/capabilities/use-connection-accounts";
@@ -2811,6 +2816,15 @@ function SessionChatPane(props: {
   );
   const hostMessageContext = useHostMessageContext();
   const gutter = props.placement === "panel" ? "px-3" : "px-4 sm:px-6";
+  // On a phone the jump buttons and the goal and Activity chips float over the
+  // conversation instead of taking rows above the composer.
+  const phoneTouch = usePhoneTouchLayout();
+  // A conversation too short for them (a phone held sideways with the keyboard
+  // and a panel open) keeps the chips in the row, clear of a pinned work row.
+  const [timelineBoxRef, statusRowRef, shortOfRoom] = useShortOfRoom(
+    FLOATING_CONTROLS_MIN_VIEWPORT_PX,
+    phoneTouch,
+  );
   // Live voice starts only from the current build: a tab opened before a
   // deploy reloads onto it once and resumes voice via `?realtime=`.
   const realtimeClient = useMemo(
@@ -4865,6 +4879,10 @@ function SessionChatPane(props: {
   const modelRecovery = props.hasNewer
     ? null
     : currentModelRecovery({ ...props.session, effectiveControl: admissionControl }, props.events);
+  // Above the status row, or inside it on a phone (under the floating chips).
+  const modelRecoveryNotice = modelRecovery ? (
+    <ModelRecoveryNotice recovery={modelRecovery} inRow={phoneTouch} />
+  ) : null;
 
   const reviewDetailPane = reviewDetails ? (
     <div className="min-h-0 flex-1 overflow-y-auto" data-workspace-scroll-owner="self-managed">
@@ -4936,7 +4954,11 @@ function SessionChatPane(props: {
           ) : null}
           {
             <>
-              <div data-testid="session-timeline" className="min-h-0 min-w-0 flex-1">
+              <div
+                ref={timelineBoxRef}
+                data-testid="session-timeline"
+                className="min-h-0 min-w-0 flex-1"
+              >
                 <LearningRefusalActionsProvider onOpen={props.onLearningRefusalOpen}>
                   <KnowledgeActivityProvider
                     onInspect={props.onMemoryClick}
@@ -5067,6 +5089,7 @@ function SessionChatPane(props: {
                             turnSummary={{ rolling: true }}
                             key={props.session.id}
                             className="h-full"
+                            floatingControls={phoneTouch}
                             items={timelineItems}
                             searchTarget={activeSearchTarget}
                             focusSequence={momentSequence}
@@ -5176,12 +5199,18 @@ function SessionChatPane(props: {
 
           {repositories.removalDialog}
 
-          {modelRecovery ? <ModelRecoveryNotice recovery={modelRecovery} /> : null}
+          {phoneTouch ? null : modelRecoveryNotice}
 
           {/* One slim status row above the composer: the agent's wait, queue,
           goal and activity. Hides entirely when there are no signals. */}
-          <div className={cn("mb-1 w-full shrink-0 has-[>div:empty]:hidden", gutter)}>
-            <div className="mx-auto w-full max-w-3xl">
+          <div
+            ref={statusRowRef}
+            className={cn("mb-1 w-full shrink-0 has-[>div:empty]:hidden", gutter)}
+          >
+            {/* Positioned: on a phone the floating chips sit just above this row. */}
+            <div className={cn("mx-auto w-full max-w-3xl", phoneTouch && "relative")}>
+              {/* On a phone the retry notice joins the row, so the chips float above it. */}
+              {phoneTouch ? modelRecoveryNotice : null}
               <SessionAdmissionNotice
                 key={`${props.session.workspaceId}:${props.session.id}`}
                 session={props.session}
@@ -5331,6 +5360,7 @@ function SessionChatPane(props: {
                   </LazyPart>
                 }
                 agentsSignal={agentsSignal}
+                floatingSignals={phoneTouch && !shortOfRoom}
                 agentsPanel={
                   props.agentNodes.length > 0 ? (
                     <LazyPart fallback={<LoadingPanel label="Loading agents…" />}>

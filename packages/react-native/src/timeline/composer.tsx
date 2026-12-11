@@ -225,6 +225,29 @@ export function ComposerSurface({
   );
 }
 
+/** The dock's padding above its content, when `above` shows something. */
+const DOCK_TOP_PX = 6;
+/** Between `above` and the surface, when `above` shows something. */
+const DOCK_GAP_PX = 8;
+/**
+ * The most an empty `above` can be given and still count as empty: the room
+ * it would take back, plus a point because layout rounds to physical pixels
+ * (at 2.625× a 14pt squeeze lays out as 14.095pt).
+ */
+const DOCK_ROOM_TO_SHOW_PX = DOCK_TOP_PX + DOCK_GAP_PX + 1;
+
+/**
+ * Whether `SessionComposer`'s `above` slot counts as empty after it lays out
+ * at `height`. Exported for its layout test.
+ */
+export function composerAboveEmpty(wasEmpty: boolean, height: number): boolean {
+  return height === 0 || (wasEmpty && height <= DOCK_ROOM_TO_SHOW_PX);
+}
+/** The dock's padding and gap above its surface, for its layout test. */
+export function composerDockRoom(aboveEmpty: boolean) {
+  return { paddingTop: aboveEmpty ? 0 : DOCK_TOP_PX, gap: aboveEmpty ? 0 : DOCK_GAP_PX };
+}
+
 export function SessionComposer(props: SessionComposerProps) {
   const theme = useNativeTimelineTheme();
   const textFieldColors = useTextFieldSelectionColors();
@@ -246,6 +269,16 @@ export function SessionComposer(props: SessionComposerProps) {
   // (Android, older iOS) sits on an opaque band down to the screen edge.
   const glass = useLiquidGlass();
   const seeThrough = floating && glass;
+  // An `above` that renders nothing (no queue or approvals) takes no room:
+  // the dock then starts at the surface, so controls a host floats just
+  // above it (the session's chips) sit over nothing opaque. Empty is the
+  // common case, so it starts empty and never moves on open. Once empty, it
+  // takes more than the room it would give back, plus a point for layout
+  // rounding at fractional display scales, to count as content, so a queue
+  // squeezed by the keyboard can't flip it back and forth.
+  const [aboveEmpty, setAboveEmpty] = useState(true);
+  // Without an `above` at all (the home screen), the dock keeps its padding.
+  const roomless = props.above != null && aboveEmpty;
   const restingBottom = composerRestingBottom({ floating, ios, bottomInset: props.bottomInset });
   const Dock = Platform.OS === "android" ? AndroidComposerDock : AnimatedComposerDock;
   const t = useOpenGeniText();
@@ -385,8 +418,7 @@ export function SessionComposer(props: SessionComposerProps) {
       style={[
         {
           paddingHorizontal: props.inset ?? 12,
-          paddingTop: 6,
-          gap: 8,
+          ...composerDockRoom(roomless),
           backgroundColor: seeThrough ? "transparent" : c.bg,
         },
         // Never taller than the room under the chat header: the keyboard's
@@ -396,7 +428,14 @@ export function SessionComposer(props: SessionComposerProps) {
     >
       {seeThrough ? <ScrollEdgeFade color={c.bg} band={props.scrollEdge ?? true} /> : null}
       {props.above ? (
-        <View pointerEvents="box-none" style={{ flexShrink: 1, minHeight: 0 }}>
+        <View
+          pointerEvents="box-none"
+          onLayout={(event) => {
+            const height = event.nativeEvent.layout.height;
+            setAboveEmpty((wasEmpty) => composerAboveEmpty(wasEmpty, height));
+          }}
+          style={{ flexShrink: 1, minHeight: 0 }}
+        >
           {props.above}
         </View>
       ) : null}
