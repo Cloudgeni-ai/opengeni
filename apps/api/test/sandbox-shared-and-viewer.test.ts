@@ -2107,6 +2107,177 @@ function hasModalCredentials(): boolean {
   return false;
 }
 
+// inc-prod-direct-op-stdin-loop: one API-direct terminal request retried a
+// lost Modal process for 11 hours while its direct holder kept the sandbox.
+describe("API-direct operations always end and release their holder", () => {
+  type Counter = { name: string; labels?: Record<string, unknown> };
+  const recordingObservability = () => {
+    const counters: Counter[] = [];
+    const warnings: { message: string; attributes: Record<string, unknown> }[] = [];
+    const observability = {
+      incrementCounter: (input: Counter) => counters.push(input),
+      observeHistogram: () => {},
+      setGauge: () => {},
+      info: () => {},
+      warn: (message: string, attributes: Record<string, unknown>) =>
+        warnings.push({ message, attributes }),
+      error: () => {},
+    } as never;
+    return { counters, warnings, observability };
+  };
+  const directHolders = async (workspaceId: string, sandboxGroupId: string) =>
+    await admin<{ holder_id: string }[]>`
+      select holder_id from sandbox_lease_holders where lease_id = (
+        select id from sandbox_leases
+        where workspace_id = ${workspaceId} and sandbox_group_id = ${sandboxGroupId})
+      and kind = 'direct'`;
+
+  test("an operation whose provider keeps failing stops, answers 503 and releases its holder", async () => {
+    if (!available) return;
+    const { accountId, workspaceId } = await freshWorkspace();
+    const { sandboxGroupId, sessionId } = await seedWarmBox(accountId, workspaceId);
+    const session = await getSession(db, workspaceId, sessionId);
+    const { counters, warnings, observability } = recordingObservability();
+    let providerCalls = 0;
+    let heldWhileRunning = 0;
+
+    const caught = await withChannelA(
+      { db, settings: localDeploymentSettings, bus: new MemoryEventBus(), observability },
+      {
+        accountId,
+        workspaceId,
+        session: session!,
+        subjectId: "terminal-script",
+        operation: "terminal.exec",
+      },
+      async (handle) => {
+        heldWhileRunning = (await directHolders(workspaceId, sandboxGroupId)).length;
+        const provider = handle.homeSession as { pathExists?: unknown };
+        const original = provider.pathExists;
+        provider.pathExists = async () => {
+          providerCalls += 1;
+          throw new Error("Modal process handle is unavailable (missing_handle)");
+        };
+        try {
+          // The incident's shape: a loop that swallows each provider failure
+          // and retries until it sees proof it will never get.
+          for (;;) {
+            await handle.routingSession.pathExists("/workspace").catch(() => undefined);
+            await Bun.sleep(10);
+          }
+        } finally {
+          provider.pathExists = original;
+        }
+      },
+    ).then(
+      () => null,
+      (error: unknown) => error,
+    );
+
+    expect(caught).toMatchObject({
+      status: 503,
+      code: "upstream_unavailable",
+      retryable: true,
+      outcomeUnknown: true,
+      details: { code: "sandbox_direct_operation_abandoned", reason: "provider_failures" },
+    });
+    expect(caught).toBeInstanceOf(ApiHttpError);
+    expect(heldWhileRunning).toBe(1);
+    expect(providerCalls).toBe(10);
+    expect(await directHolders(workspaceId, sandboxGroupId)).toEqual([]);
+    expect(counters).toContainEqual({
+      name: "opengeni_sandbox_direct_operation_abandoned_total",
+      help: expect.any(String),
+      labels: { backend: "local", operation: "terminal.exec", reason: "provider_failures" },
+    });
+    expect(warnings).toContainEqual({
+      message: "sandbox direct operation abandoned",
+      attributes: expect.objectContaining({
+        sessionId,
+        operation: "terminal.exec",
+        reason: "provider_failures",
+        lastFailedOperation: "pathExists",
+        consecutiveFailures: 10,
+      }),
+    });
+    // Nothing keeps calling the provider after the request answered.
+    const after = providerCalls;
+    await Bun.sleep(500);
+    expect(providerCalls).toBe(after);
+  }, 90_000);
+
+  test("an operation that never settles stops at the hard deadline and releases its holder", async () => {
+    if (!available) return;
+    const { accountId, workspaceId } = await freshWorkspace();
+    const { sandboxGroupId, sessionId } = await seedWarmBox(accountId, workspaceId);
+    const session = await getSession(db, workspaceId, sessionId);
+    const { counters, observability } = recordingObservability();
+    const startedAt = performance.now();
+
+    const caught = await withChannelA(
+      {
+        db,
+        settings: testSettings({
+          ...localDeploymentSettings,
+          sandboxDirectOperationDeadlineMs: 1_500,
+        }),
+        bus: new MemoryEventBus(),
+        observability,
+      },
+      {
+        accountId,
+        workspaceId,
+        session: session!,
+        subjectId: "terminal-script",
+        operation: "terminal.exec",
+      },
+      async () => await new Promise<never>(() => {}),
+    ).then(
+      () => null,
+      (error: unknown) => error,
+    );
+
+    expect(caught).toMatchObject({
+      status: 503,
+      code: "upstream_unavailable",
+      details: { code: "sandbox_direct_operation_abandoned", reason: "deadline" },
+    });
+    // Deadline plus the bounded unwind grace.
+    expect(performance.now() - startedAt).toBeLessThan(20_000);
+    expect(await directHolders(workspaceId, sandboxGroupId)).toEqual([]);
+    expect(counters).toContainEqual(
+      expect.objectContaining({
+        name: "opengeni_sandbox_direct_operation_abandoned_total",
+        labels: { backend: "local", operation: "terminal.exec", reason: "deadline" },
+      }),
+    );
+  }, 60_000);
+
+  test("a healthy operation is unaffected and its provider calls succeed", async () => {
+    if (!available) return;
+    const { accountId, workspaceId } = await freshWorkspace();
+    const { sandboxGroupId, sessionId } = await seedWarmBox(accountId, workspaceId);
+    const session = await getSession(db, workspaceId, sessionId);
+    const { counters, observability } = recordingObservability();
+    const out = await withChannelA(
+      { db, settings: localDeploymentSettings, bus: new MemoryEventBus(), observability },
+      { accountId, workspaceId, session: session!, subjectId: "terminal-script" },
+      async ({ service }) =>
+        await service.terminalExec({
+          command: "printf ok",
+          cwd: "",
+          timeoutMs: 30_000,
+          emitStream: false,
+        }),
+    );
+    expect(out).toMatchObject({ stdout: "ok", exitCode: 0, running: false });
+    expect(await directHolders(workspaceId, sandboxGroupId)).toEqual([]);
+    expect(
+      counters.filter((c) => c.name === "opengeni_sandbox_direct_operation_abandoned_total"),
+    ).toEqual([]);
+  }, 60_000);
+});
+
 describe("a stored host-backend session the deployment does not serve", () => {
   // Rows stored before the create-time gate (or shared-box children of one)
   // may still name `local` or `docker` on a cloud deployment. Every API-direct

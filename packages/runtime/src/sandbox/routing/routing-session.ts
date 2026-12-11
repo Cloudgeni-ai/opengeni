@@ -281,6 +281,12 @@ export interface RoutingSandboxSessionDeps {
    * diagnostic only: callback failures are isolated and can never change the
    * provider result or durable mutation-settlement ordering. */
   onOperation?: RoutingSandboxOperationObserver;
+  /** Admit one physical provider-session call before it starts. It may wait
+   * (backoff) or refuse the call by throwing, which the caller sees as the
+   * operation's error; the provider is not called then. The returned callback
+   * receives the call's outcome. A direct request uses it to bound its
+   * provider failures and its overall run time. */
+  admitProviderCall?: RoutingSandboxProviderCallAdmission;
   /** Capture gates are not physical provider calls; observe every wait separately. */
   onCaptureWait?: RoutingSandboxCaptureWaitObserver;
   /** Observe the first complete routed operation and only the subphases that
@@ -412,6 +418,11 @@ export type RoutingSandboxOperationObservation = {
 export type RoutingSandboxOperationObserver = (
   observation: RoutingSandboxOperationObservation,
 ) => void;
+
+/** See `RoutingSandboxSessionDeps.admitProviderCall`. */
+export type RoutingSandboxProviderCallAdmission = (
+  op: string,
+) => Promise<(outcome: RoutingSandboxOperationObservation["outcome"]) => void>;
 
 export type RoutingSandboxCaptureWaitObserver = (observation: {
   backend: string;
@@ -2494,6 +2505,11 @@ export class RoutingSandboxSession implements RoutableBackendSession {
     fn: () => Promise<T>,
     onCaptureWait?: (observation: RoutingSandboxWaitObservation) => void,
   ): Promise<T> {
+    // Admission runs before the call is timed or observed: a refused call
+    // never reached the provider and is no provider failure.
+    const settleAdmission = this.deps.admitProviderCall
+      ? await this.deps.admitProviderCall(op)
+      : null;
     const startedAt = performance.now();
     let outcome: RoutingSandboxOperationObservation["outcome"] = "failed";
     let materializationFailureReason: MaterializationFailureReason | undefined;
@@ -2511,6 +2527,11 @@ export class RoutingSandboxSession implements RoutableBackendSession {
       }
       throw error;
     } finally {
+      try {
+        settleAdmission?.(outcome);
+      } catch {
+        // Admission bookkeeping never changes the provider result.
+      }
       try {
         this.deps.onOperation?.({
           backend: backend.kind,

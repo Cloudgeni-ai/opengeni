@@ -903,6 +903,7 @@ export {
   type RoutingSandboxFirstOperationPhaseObservation,
   type RoutingSandboxOperationObservation,
   type RoutingSandboxOperationObserver,
+  type RoutingSandboxProviderCallAdmission,
   type RoutingSandboxCaptureWaitObserver,
   type RoutingSandboxPhaseOutcome,
   type RoutingSandboxWaitObservation,
@@ -912,6 +913,13 @@ export {
   type RoutingSandboxSessionDeps,
   type RoutingTransitionEvent,
 } from "./routing/routing-session";
+export {
+  DIRECT_OPERATION_MAX_CONSECUTIVE_PROVIDER_FAILURES,
+  DirectSandboxOperationBudget,
+  SandboxDirectOperationAbandonedError,
+  type DirectOperationAbandonReason,
+  type DirectOperationBudgetOptions,
+} from "./direct-operation-budget";
 export {
   makeActiveBackendResolver,
   ActiveBackendUnresolvableError,

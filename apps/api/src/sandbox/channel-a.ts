@@ -71,9 +71,11 @@ import type { ObjectStorage } from "@opengeni/storage";
 
 import {
   buildSelfhostedBackendSession,
+  DirectSandboxOperationBudget,
   establishSandboxSessionFromEnvelope,
   isProviderSandboxNotFoundError,
   SandboxChannelAService,
+  SandboxDirectOperationAbandonedError,
   NatsControlRpc,
   NatsOpStreamTransport,
   SandboxResumeIdentityMismatchError,
@@ -512,7 +514,10 @@ export function shouldEvictChannelAHandleAfterError(
 ): boolean {
   return (
     cacheKind === "read" &&
-    (error instanceof ChannelAUnavailableError || isRetryableControllerTransport(error))
+    (error instanceof ChannelAUnavailableError ||
+      isRetryableControllerTransport(error) ||
+      (error instanceof SandboxDirectOperationAbandonedError &&
+        error.reason === "provider_failures"))
   );
 }
 
@@ -768,6 +773,53 @@ async function channelAMachineAuthority(
 
 /** How often a direct operation that is still running reports itself. */
 const DIRECT_OPERATION_SLOW_REPORT_MS = 60_000;
+
+/** Bound one direct operation: it gives up after repeated provider failures
+ * or at the deployment's hard deadline, and says so in a metric and a log. */
+function directOperationBudget(
+  services: ChannelAServices,
+  attributes: {
+    workspaceId: string;
+    sessionId: string;
+    sandboxGroupId: string | null;
+    backend: string;
+    operation: string;
+    holderId: string;
+  },
+): DirectSandboxOperationBudget {
+  return new DirectSandboxOperationBudget({
+    deadlineMs: services.settings.sandboxDirectOperationDeadlineMs,
+    onAbandon: (error) => {
+      const observability = services.observability;
+      if (!observability) return;
+      try {
+        observability.incrementCounter({
+          name: "opengeni_sandbox_direct_operation_abandoned_total",
+          help: "API-direct sandbox operations stopped after repeated provider failures or their hard deadline.",
+          labels: {
+            backend: attributes.backend,
+            operation: attributes.operation,
+            reason: error.reason,
+          },
+        });
+      } catch {
+        // Metrics never change whether the operation stops.
+      }
+      try {
+        observability.warn("sandbox direct operation abandoned", {
+          ...attributes,
+          reason: error.reason,
+          lastFailedOperation: error.lastFailedOperation,
+          consecutiveFailures: error.consecutiveFailures,
+          elapsedMs: error.elapsedMs,
+        });
+      } catch {
+        // Logs never change whether the operation stops.
+      }
+    },
+  });
+}
+
 /** How often a request that joined a box still starting reads its lease while
  * most starts finish; after that quick window it reads every
  * {@link WARMING_POLL_MAX_INTERVAL_MS}. */
@@ -822,6 +874,7 @@ async function withChannelAOperation<T>(
   }
 
   const runEstablished = async (
+    budget: DirectSandboxOperationBudget,
     routed: EstablishedSandboxSession,
     lease: LeaseSnapshot | null,
     homeSession: ChannelASession,
@@ -863,6 +916,7 @@ async function withChannelAOperation<T>(
         ? { providerPathMode: "workspace-relative" as const, fileReadScope: "machine" as const }
         : {}),
       emit,
+      abandonSignal: budget.signal,
     });
     const result = await fn({
       service,
@@ -885,6 +939,7 @@ async function withChannelAOperation<T>(
   // phantom home lease before following its active machine pointer.
   if (effectiveBackend === "selfhosted") {
     let established: EstablishedSandboxSession | undefined;
+    let budget: DirectSandboxOperationBudget | undefined;
     try {
       ctx.waitSignal?.throwIfAborted();
       const pointer = await readActiveSandbox(db, workspaceId, session.id);
@@ -920,121 +975,139 @@ async function withChannelAOperation<T>(
           message: "machine-home session has no active Connected Machine or managed sandbox",
         });
       }
-      const requestMachineAuthority = await machineAuthority();
-      const sandbox = await getChannelAMachineSandbox(
-        db,
-        { accountId: ctx.accountId, workspaceId, sessionId: session.id },
-        requestMachineAuthority,
-        pointer.activeSandboxId,
-      );
-      if (sandbox?.kind !== "selfhosted" || !sandbox.enrollmentId) {
-        throw new HTTPException(409, {
-          message: "machine-home session points to an unavailable Connected Machine",
-        });
-      }
-      const originWorkspaceId = sandbox.workspaceId;
-      const enrollment = await resolveChannelAMachineConnection(
-        db,
-        {
-          accountId,
-          workspaceId,
-          sessionId: session.id,
-          machineWorkspaceId: originWorkspaceId,
-          enrollmentId: sandbox.enrollmentId,
-        },
-        requestMachineAuthority,
-      );
-      if (!enrollment?.connectionInstanceId) {
-        // Preserve causal machine liveness through Channel-A. Generic callers
-        // retain the established 409 mapping below; Browser/Computer callers can
-        // project the same bounded `agent_offline` contract as control RPC.
-        throw agentErrorToControlError(
-          offlineAgentError("Connected Machine has no live runner connection", true),
-        );
-      }
-      if (!enrollment.workspaceRoot) {
-        throw new HTTPException(409, {
-          message:
-            "Connected Machine has not reported an absolute workspace root; reconnect it with a current agent",
-        });
-      }
-      const built = await buildSelfhostedBackendSession({
-        workspaceId: originWorkspaceId,
-        agentId: sandbox.enrollmentId,
-        connectionInstanceId: enrollment.connectionInstanceId,
-        workspaceRoot: resolveConnectedMachineWorkspaceRoot(
-          enrollment.workspaceRoot,
-          pointer.workingDir,
-        ),
-        relay: relayConfigFromSettings(settings),
-        controlRpcFactory: () => new NatsControlRpc(async () => bus.getRequestConnection()),
-        epoch: pointer.activeEpoch,
-        environment,
-        timeoutMs: settings.sandboxSelfhostedControlTimeoutMs,
-        execTimeoutMs: settings.sandboxSelfhostedExecTimeoutMs,
-        operationResourcePolicy: enrollment.operationPolicy,
-        operationResourcePolicySupported:
-          enrollment.agentCapabilities.operationResourcePolicy === true,
-        operationCpuQuotaSupported: enrollment.agentCapabilities.operationCpuQuota === true,
-        transactionalFsWriteSupported: enrollment.agentCapabilities.transactionalFsWrite === true,
-        transactionalFsWriteMachineSupported:
-          enrollment.agentCapabilities.transactionalFsWriteMachine === true,
-        browserControlHttpSupported: enrollment.agentCapabilities.browserControlHttp === true,
-        runAsSupported: enrollment.agentCapabilities.runAs === true,
-        abandonCommand: directRequestAbandonCommand(db, {
-          accountId,
-          workspaceId,
-          sessionId: session.id,
-        }),
-        ...(enrollment?.opStream === true && bus.getOpStreamConnection
-          ? {
-              opStream: {
-                transport: new NatsOpStreamTransport(
-                  async () => bus.getOpStreamConnection?.() ?? null,
-                ),
-                ...(enrollment.agentCapabilities.opRelease === true
-                  ? { outputReleaseSupported: true }
-                  : {}),
-                connectionGeneration: String(enrollment.connectionGeneration),
-              },
-            }
-          : {}),
-      });
-      established = {
-        client: built.client,
-        session: built.session,
-        sessionState: { agentId: sandbox.enrollmentId },
-        instanceId: sandbox.enrollmentId,
-        backendId: "selfhosted",
-      };
-      const routed = wrapChannelABoxWithRouting(
-        {
+      const activeSandboxId = pointer.activeSandboxId;
+      const machineBudget = (budget = directOperationBudget(services, {
+        workspaceId,
+        sessionId: session.id,
+        sandboxGroupId,
+        backend: session.sandboxBackend,
+        operation,
+        holderId,
+      }));
+      return await machineBudget.run(async () => {
+        const requestMachineAuthority = await machineAuthority();
+        const sandbox = await getChannelAMachineSandbox(
           db,
-          settings,
-          bus,
-          ...(onSandboxOperation ? { onSandboxOperation } : {}),
-          ...(onSandboxCaptureWait ? { onSandboxCaptureWait } : {}),
-          ...(ctx.waitSignal ? { waitSignal: ctx.waitSignal } : {}),
-          wakeSessionWorkflow: services.wakeSessionWorkflow,
-        },
-        {
-          accountId,
-          workspaceId,
-          sessionId: session.id,
-          resourceSubjectId: ctx.subjectId,
-          machineAuthority,
-          pinnedSelfhosted: {
-            sandboxId: sandbox.id,
-            epoch: pointer.activeEpoch,
+          { accountId: ctx.accountId, workspaceId, sessionId: session.id },
+          requestMachineAuthority,
+          activeSandboxId,
+        );
+        if (sandbox?.kind !== "selfhosted" || !sandbox.enrollmentId) {
+          throw new HTTPException(409, {
+            message: "machine-home session points to an unavailable Connected Machine",
+          });
+        }
+        const originWorkspaceId = sandbox.workspaceId;
+        const enrollment = await resolveChannelAMachineConnection(
+          db,
+          {
+            accountId,
+            workspaceId,
+            sessionId: session.id,
+            machineWorkspaceId: originWorkspaceId,
+            enrollmentId: sandbox.enrollmentId,
           },
-          directRequest: { requestId, holderId },
-        },
-        established,
-      );
-      return await runEstablished(routed, null, established.session as ChannelASession, {
-        sandboxId: sandbox.id,
-        sandboxWorkspaceId: originWorkspaceId,
-        enrollment,
+          requestMachineAuthority,
+        );
+        if (!enrollment?.connectionInstanceId) {
+          // Preserve causal machine liveness through Channel-A. Generic callers
+          // retain the established 409 mapping below; Browser/Computer callers can
+          // project the same bounded `agent_offline` contract as control RPC.
+          throw agentErrorToControlError(
+            offlineAgentError("Connected Machine has no live runner connection", true),
+          );
+        }
+        if (!enrollment.workspaceRoot) {
+          throw new HTTPException(409, {
+            message:
+              "Connected Machine has not reported an absolute workspace root; reconnect it with a current agent",
+          });
+        }
+        const built = await buildSelfhostedBackendSession({
+          workspaceId: originWorkspaceId,
+          agentId: sandbox.enrollmentId,
+          connectionInstanceId: enrollment.connectionInstanceId,
+          workspaceRoot: resolveConnectedMachineWorkspaceRoot(
+            enrollment.workspaceRoot,
+            pointer.workingDir,
+          ),
+          relay: relayConfigFromSettings(settings),
+          controlRpcFactory: () => new NatsControlRpc(async () => bus.getRequestConnection()),
+          epoch: pointer.activeEpoch,
+          environment,
+          timeoutMs: settings.sandboxSelfhostedControlTimeoutMs,
+          execTimeoutMs: settings.sandboxSelfhostedExecTimeoutMs,
+          operationResourcePolicy: enrollment.operationPolicy,
+          operationResourcePolicySupported:
+            enrollment.agentCapabilities.operationResourcePolicy === true,
+          operationCpuQuotaSupported: enrollment.agentCapabilities.operationCpuQuota === true,
+          transactionalFsWriteSupported: enrollment.agentCapabilities.transactionalFsWrite === true,
+          transactionalFsWriteMachineSupported:
+            enrollment.agentCapabilities.transactionalFsWriteMachine === true,
+          browserControlHttpSupported: enrollment.agentCapabilities.browserControlHttp === true,
+          runAsSupported: enrollment.agentCapabilities.runAs === true,
+          abandonCommand: directRequestAbandonCommand(db, {
+            accountId,
+            workspaceId,
+            sessionId: session.id,
+          }),
+          ...(enrollment?.opStream === true && bus.getOpStreamConnection
+            ? {
+                opStream: {
+                  transport: new NatsOpStreamTransport(
+                    async () => bus.getOpStreamConnection?.() ?? null,
+                  ),
+                  ...(enrollment.agentCapabilities.opRelease === true
+                    ? { outputReleaseSupported: true }
+                    : {}),
+                  connectionGeneration: String(enrollment.connectionGeneration),
+                },
+              }
+            : {}),
+        });
+        established = {
+          client: built.client,
+          session: built.session,
+          sessionState: { agentId: sandbox.enrollmentId },
+          instanceId: sandbox.enrollmentId,
+          backendId: "selfhosted",
+        };
+        const routed = wrapChannelABoxWithRouting(
+          {
+            db,
+            settings,
+            bus,
+            ...(onSandboxOperation ? { onSandboxOperation } : {}),
+            ...(onSandboxCaptureWait ? { onSandboxCaptureWait } : {}),
+            ...(ctx.waitSignal ? { waitSignal: ctx.waitSignal } : {}),
+            admitProviderCall: machineBudget.admitProviderCall,
+            wakeSessionWorkflow: services.wakeSessionWorkflow,
+          },
+          {
+            accountId,
+            workspaceId,
+            sessionId: session.id,
+            resourceSubjectId: ctx.subjectId,
+            machineAuthority,
+            pinnedSelfhosted: {
+              sandboxId: sandbox.id,
+              epoch: pointer.activeEpoch,
+            },
+            directRequest: { requestId, holderId },
+          },
+          established,
+        );
+        return await runEstablished(
+          machineBudget,
+          routed,
+          null,
+          established.session as ChannelASession,
+          {
+            sandboxId: sandbox.id,
+            sandboxWorkspaceId: originWorkspaceId,
+            enrollment,
+          },
+        );
       });
     } catch (error) {
       observeChannelAOperationFailure(services, {
@@ -1048,6 +1121,7 @@ async function withChannelAOperation<T>(
       });
       throw mapChannelAError(error, ctx.waitSignal);
     } finally {
+      budget?.dispose();
       await dropEstablishedHandle(established);
     }
   }
@@ -1234,6 +1308,17 @@ async function withChannelAOperation<T>(
     }
   }, 10_000);
   directHolderHeartbeat.unref?.();
+  // From here on the request holds the sandbox, so it must end: after repeated
+  // provider failures or at the hard deadline it stops, and `finally` below
+  // releases its holder so durable reconciliation can take over its processes.
+  const budget = directOperationBudget(services, {
+    workspaceId,
+    sessionId: session.id,
+    sandboxGroupId,
+    backend: session.sandboxBackend,
+    operation,
+    holderId,
+  });
 
   let established: EstablishedSandboxSession | undefined;
   let leaseSnapshot: LeaseSnapshot = acquired.lease;
@@ -1297,225 +1382,233 @@ async function withChannelAOperation<T>(
   };
 
   try {
-    const envelope = await getSandboxSessionEnvelope(db, workspaceId, session.id);
-    if (acquired.role === "spawner") {
-      // We won the cold->warming CAS: establish the box from the envelope, then
-      // commit warm. The established handle IS our live handle for the op.
-      const expectedEpoch = acquired.lease.leaseEpoch;
-      // Prefer the COLD lease's preserved resume_state when it carries a persisted
-      // /workspace snapshot (confirmDrainCold keeps a minimal archive-only envelope
-      // across draining->cold for exactly this re-warm). establishSandboxSessionFromEnvelope
-      // cold-creates a fresh box and replays the archive via hydrateWorkspace, so
-      // /workspace survives the box churn (sandbox-file-persistence). No archive ->
-      // the bare session envelope (a never-warmed cold start). The order matters:
-      // resume_state is the lease's authoritative box descriptor; the session
-      // `_sandbox` envelope is only the per-session fallback.
-      try {
-        const providerSettings = await providerSettingsForSessionSandboxRuntime(
-          sandboxRuntime,
-          session.sandboxBackend,
-        );
-        const result = await establishApiSandboxSpawner({
-          db,
-          // A Free or unpaid organization's box gets the unpaid ceilings; a
-          // session that asked for the large size gets it when its admission
-          // granted it (offered, and below the organization's large-box cap).
-          settings: settingsForSandboxSize(
-            settingsForSandboxPlanTier(providerSettings, acquired.sandboxPlanTier, {
-              paidHistory: acquired.sandboxPaidHistory,
-            }),
-            acquired.sandboxSize,
-          ),
-          accountId,
-          workspaceId,
-          sandboxGroupId,
-          sessionId: session.id,
-          backend: session.sandboxBackend,
-          environment,
-          expectedEpoch,
-          acquiredLease: acquired.lease,
-          createAdmission: acquired.createAdmission,
-          fallbackEnvelope: envelope,
-          dataPlaneUrl: acquired.lease.dataPlaneUrl,
-          ...(services.objectStorage !== undefined
-            ? { objectStorage: services.objectStorage }
-            : {}),
-        });
-        established = result.established;
-        leaseSnapshot = result.lease;
-        establishedCacheKey = establishedHandleCacheKey(workspaceId, session.id, leaseSnapshot);
-        establishedCacheKind = requestedCacheKind;
-        rememberEstablishedHandle(establishedCacheKey, established, establishedCacheKind);
-      } catch (error) {
-        throw new HTTPException(409, {
-          message: `sandbox not available (${error instanceof Error ? error.message : "spawn failed"})`,
-        });
-      }
-    } else {
-      // ATTACHED / REARMED: read the lease to get the authoritative
-      // resume_state, then resume by id for this op. A request can join a box
-      // another holder is still starting, as a fresh chat's first Browser or
-      // Computer open does while its first turn brings the sandbox up: it
-      // waits for that start, as a turn joining it does.
-      let live = await readLease(db, workspaceId, sandboxGroupId);
-      let expectedEpoch = acquired.lease.leaseEpoch;
-      if (live?.liveness === "warming" && live.leaseEpoch === expectedEpoch) {
-        live = await waitWhileLeaseWarming(db, workspaceId, sandboxGroupId, {
-          timeoutMs: settings.sandboxWarmingTimeoutMs,
-          pollMs: WARMING_POLL_INTERVAL_MS,
-          maxPollMs: WARMING_POLL_MAX_INTERVAL_MS,
-          signal: ctx.waitSignal,
-        });
-        // The spawner's commit to warm raises the epoch by one: that box is
-        // the one this request joined.
-        expectedEpoch += 1;
-      }
-      if (
-        !live ||
-        live.liveness !== "warm" ||
-        live.leaseEpoch !== expectedEpoch ||
-        live.instanceId === null
-      ) {
-        throw new HTTPException(409, {
-          message: `sandbox lease is not attachable; retry`,
-        });
-      }
-      leaseSnapshot = live;
-      const attached = await establishAttachedLiveHandle(live, requestedCacheKind);
-      established = attached.established;
-      establishedCacheKey = attached.cacheKey;
-      establishedCacheKind = requestedCacheKind;
-    }
-
-    const runProviderOperation = async (): Promise<T> => {
-      // Route every call through the same proxy, even when hot-swap is disabled:
-      // routing may be dormant, but its direct mutation admission is mandatory for
-      // every persistable provider write.
-      const routed = wrapChannelABoxWithRouting(
-        {
-          db,
-          settings,
-          bus,
-          ...(onSandboxOperation ? { onSandboxOperation } : {}),
-          ...(onSandboxCaptureWait ? { onSandboxCaptureWait } : {}),
-          ...(ctx.waitSignal ? { waitSignal: ctx.waitSignal } : {}),
-          wakeSessionWorkflow: services.wakeSessionWorkflow,
-        },
-        {
-          accountId,
-          workspaceId,
-          sessionId: session.id,
-          resourceSubjectId: ctx.subjectId,
-          machineAuthority,
-          homeLease: {
-            sandboxGroupId,
-            leaseEpoch: leaseSnapshot.leaseEpoch,
-            instanceId: leaseSnapshot.instanceId!,
-            backend: session.sandboxBackend,
-          },
-          directRequest: { requestId, holderId },
-        },
-        established!,
-      );
-      const run = async () =>
-        await runEstablished(routed, leaseSnapshot, established!.session as ChannelASession);
-      return readOnly && session.sandboxBackend === "modal"
-        ? await withSandboxProviderReadLock(
+    return await budget.run(async () => {
+      const envelope = await getSandboxSessionEnvelope(db, workspaceId, session.id);
+      if (acquired.role === "spawner") {
+        // We won the cold->warming CAS: establish the box from the envelope, then
+        // commit warm. The established handle IS our live handle for the op.
+        const expectedEpoch = acquired.lease.leaseEpoch;
+        // Prefer the COLD lease's preserved resume_state when it carries a persisted
+        // /workspace snapshot (confirmDrainCold keeps a minimal archive-only envelope
+        // across draining->cold for exactly this re-warm). establishSandboxSessionFromEnvelope
+        // cold-creates a fresh box and replays the archive via hydrateWorkspace, so
+        // /workspace survives the box churn (sandbox-file-persistence). No archive ->
+        // the bare session envelope (a never-warmed cold start). The order matters:
+        // resume_state is the lease's authoritative box descriptor; the session
+        // `_sandbox` envelope is only the per-session fallback.
+        try {
+          const providerSettings = await providerSettingsForSessionSandboxRuntime(
+            sandboxRuntime,
+            session.sandboxBackend,
+          );
+          const result = await establishApiSandboxSpawner({
             db,
-            {
-              workspaceId,
+            // A Free or unpaid organization's box gets the unpaid ceilings; a
+            // session that asked for the large size gets it when its admission
+            // granted it (offered, and below the organization's large-box cap).
+            settings: settingsForSandboxSize(
+              settingsForSandboxPlanTier(providerSettings, acquired.sandboxPlanTier, {
+                paidHistory: acquired.sandboxPaidHistory,
+              }),
+              acquired.sandboxSize,
+            ),
+            accountId,
+            workspaceId,
+            sandboxGroupId,
+            sessionId: session.id,
+            backend: session.sandboxBackend,
+            environment,
+            expectedEpoch,
+            acquiredLease: acquired.lease,
+            createAdmission: acquired.createAdmission,
+            fallbackEnvelope: envelope,
+            dataPlaneUrl: acquired.lease.dataPlaneUrl,
+            ...(services.objectStorage !== undefined
+              ? { objectStorage: services.objectStorage }
+              : {}),
+          });
+          established = result.established;
+          leaseSnapshot = result.lease;
+          establishedCacheKey = establishedHandleCacheKey(workspaceId, session.id, leaseSnapshot);
+          establishedCacheKind = requestedCacheKind;
+          rememberEstablishedHandle(establishedCacheKey, established, establishedCacheKind);
+        } catch (error) {
+          throw new HTTPException(409, {
+            message: `sandbox not available (${error instanceof Error ? error.message : "spawn failed"})`,
+          });
+        }
+      } else {
+        // ATTACHED / REARMED: read the lease to get the authoritative
+        // resume_state, then resume by id for this op. A request can join a box
+        // another holder is still starting, as a fresh chat's first Browser or
+        // Computer open does while its first turn brings the sandbox up: it
+        // waits for that start, as a turn joining it does.
+        let live = await readLease(db, workspaceId, sandboxGroupId);
+        let expectedEpoch = acquired.lease.leaseEpoch;
+        if (live?.liveness === "warming" && live.leaseEpoch === expectedEpoch) {
+          live = await waitWhileLeaseWarming(db, workspaceId, sandboxGroupId, {
+            timeoutMs: settings.sandboxWarmingTimeoutMs,
+            pollMs: WARMING_POLL_INTERVAL_MS,
+            maxPollMs: WARMING_POLL_MAX_INTERVAL_MS,
+            signal: ctx.waitSignal,
+          });
+          // The spawner's commit to warm raises the epoch by one: that box is
+          // the one this request joined.
+          expectedEpoch += 1;
+        }
+        if (
+          !live ||
+          live.liveness !== "warm" ||
+          live.leaseEpoch !== expectedEpoch ||
+          live.instanceId === null
+        ) {
+          throw new HTTPException(409, {
+            message: `sandbox lease is not attachable; retry`,
+          });
+        }
+        leaseSnapshot = live;
+        const attached = await establishAttachedLiveHandle(live, requestedCacheKind);
+        established = attached.established;
+        establishedCacheKey = attached.cacheKey;
+        establishedCacheKind = requestedCacheKind;
+      }
+
+      const runProviderOperation = async (): Promise<T> => {
+        // Route every call through the same proxy, even when hot-swap is disabled:
+        // routing may be dormant, but its direct mutation admission is mandatory for
+        // every persistable provider write.
+        const routed = wrapChannelABoxWithRouting(
+          {
+            db,
+            settings,
+            bus,
+            ...(onSandboxOperation ? { onSandboxOperation } : {}),
+            ...(onSandboxCaptureWait ? { onSandboxCaptureWait } : {}),
+            ...(ctx.waitSignal ? { waitSignal: ctx.waitSignal } : {}),
+            admitProviderCall: budget.admitProviderCall,
+            wakeSessionWorkflow: services.wakeSessionWorkflow,
+          },
+          {
+            accountId,
+            workspaceId,
+            sessionId: session.id,
+            resourceSubjectId: ctx.subjectId,
+            machineAuthority,
+            homeLease: {
               sandboxGroupId,
               leaseEpoch: leaseSnapshot.leaseEpoch,
               instanceId: leaseSnapshot.instanceId!,
+              backend: session.sandboxBackend,
             },
-            ctx.waitSignal,
-            run,
-          )
-        : await run();
-    };
+            directRequest: { requestId, holderId },
+          },
+          established!,
+        );
+        const run = async () =>
+          await runEstablished(
+            budget,
+            routed,
+            leaseSnapshot,
+            established!.session as ChannelASession,
+          );
+        return readOnly && session.sandboxBackend === "modal"
+          ? await withSandboxProviderReadLock(
+              db,
+              {
+                workspaceId,
+                sandboxGroupId,
+                leaseEpoch: leaseSnapshot.leaseEpoch,
+                instanceId: leaseSnapshot.instanceId!,
+              },
+              ctx.waitSignal,
+              run,
+            )
+          : await run();
+      };
 
-    // A failed attempt leaves the advisory-lock transaction before refresh;
-    // the retry acquires a new transaction/lock against the same fenced lease.
-    return readOnly
-      ? await runChannelAReadWithFreshHandleRetry(
-          runProviderOperation,
-          async (attempt) => {
-            const refreshStartedAt = performance.now();
-            const observeRefresh = (outcome: "ok" | "failed"): void => {
-              if (!services.observability) return;
-              const attributes = {
-                sandboxLeaseKey: sandboxLeaseTelemetryKey(workspaceId, sandboxGroupId),
-                backend: session.sandboxBackend,
-                reason: "provider_handle_unavailable",
-                outcome,
-                attempt,
-                durationMs: Math.max(0, Math.round(performance.now() - refreshStartedAt)),
+      // A failed attempt leaves the advisory-lock transaction before refresh;
+      // the retry acquires a new transaction/lock against the same fenced lease.
+      return readOnly
+        ? await runChannelAReadWithFreshHandleRetry(
+            runProviderOperation,
+            async (attempt) => {
+              const refreshStartedAt = performance.now();
+              const observeRefresh = (outcome: "ok" | "failed"): void => {
+                if (!services.observability) return;
+                const attributes = {
+                  sandboxLeaseKey: sandboxLeaseTelemetryKey(workspaceId, sandboxGroupId),
+                  backend: session.sandboxBackend,
+                  reason: "provider_handle_unavailable",
+                  outcome,
+                  attempt,
+                  durationMs: Math.max(0, Math.round(performance.now() - refreshStartedAt)),
+                };
+                try {
+                  services.observability.incrementCounter({
+                    name: "opengeni_channel_a_handle_refresh_total",
+                    help: "Channel-A provider handles rebuilt after a typed temporary-unavailable read.",
+                    labels: { backend: session.sandboxBackend, outcome },
+                  });
+                } catch {
+                  // Metrics can never alter lease or provider authority.
+                }
+                try {
+                  if (outcome === "ok") {
+                    services.observability.info(
+                      "Channel-A provider handle refresh completed",
+                      attributes,
+                    );
+                  } else {
+                    services.observability.warn(
+                      "Channel-A provider handle refresh failed",
+                      attributes,
+                    );
+                  }
+                } catch {
+                  // Logs can never alter lease or provider authority.
+                }
               };
               try {
-                services.observability.incrementCounter({
-                  name: "opengeni_channel_a_handle_refresh_total",
-                  help: "Channel-A provider handles rebuilt after a typed temporary-unavailable read.",
-                  labels: { backend: session.sandboxBackend, outcome },
-                });
-              } catch {
-                // Metrics can never alter lease or provider authority.
-              }
-              try {
-                if (outcome === "ok") {
-                  services.observability.info(
-                    "Channel-A provider handle refresh completed",
-                    attributes,
-                  );
-                } else {
-                  services.observability.warn(
-                    "Channel-A provider handle refresh failed",
-                    attributes,
-                  );
+                if (establishedCacheKey) {
+                  evictEstablishedHandle(establishedCacheKey, establishedCacheKind);
                 }
-              } catch {
-                // Logs can never alter lease or provider authority.
+                await dropEstablishedHandle(established);
+                // This request still owns its direct holder, so the exact live identity
+                // should be stable. Revalidate it before rebuilding the provider handle.
+                const live = await readLease(db, workspaceId, sandboxGroupId);
+                if (
+                  !live ||
+                  live.liveness !== "warm" ||
+                  live.leaseEpoch !== leaseSnapshot.leaseEpoch ||
+                  live.instanceId !== leaseSnapshot.instanceId
+                ) {
+                  throw new HTTPException(409, {
+                    message: `sandbox lease changed while refreshing its provider handle; retry`,
+                  });
+                }
+                const refreshed = await establishAttachedLiveHandle(live, "none");
+                established = refreshed.established;
+                establishedCacheKey = refreshed.cacheKey;
+                establishedCacheKind = "read";
+                leaseSnapshot = live;
+                rememberEstablishedHandle(refreshed.cacheKey, refreshed.established, "read");
+                observeRefresh("ok");
+              } catch (error) {
+                observeRefresh("failed");
+                throw error;
               }
-            };
-            try {
-              if (establishedCacheKey) {
-                evictEstablishedHandle(establishedCacheKey, establishedCacheKind);
-              }
-              await dropEstablishedHandle(established);
-              // This request still owns its direct holder, so the exact live identity
-              // should be stable. Revalidate it before rebuilding the provider handle.
-              const live = await readLease(db, workspaceId, sandboxGroupId);
-              if (
-                !live ||
-                live.liveness !== "warm" ||
-                live.leaseEpoch !== leaseSnapshot.leaseEpoch ||
-                live.instanceId !== leaseSnapshot.instanceId
-              ) {
-                throw new HTTPException(409, {
-                  message: `sandbox lease changed while refreshing its provider handle; retry`,
-                });
-              }
-              const refreshed = await establishAttachedLiveHandle(live, "none");
-              established = refreshed.established;
-              establishedCacheKey = refreshed.cacheKey;
-              establishedCacheKind = "read";
-              leaseSnapshot = live;
-              rememberEstablishedHandle(refreshed.cacheKey, refreshed.established, "read");
-              observeRefresh("ok");
-            } catch (error) {
-              observeRefresh("failed");
-              throw error;
-            }
-          },
-          {
-            maxFreshHandleRetries: session.sandboxBackend === "modal" ? 2 : 1,
-            allowOperationReplay: ctx.allowOperationReplay,
-            ...(ctx.waitSignal ? { waitSignal: ctx.waitSignal } : {}),
-            ...(ctx.retryControllerTransport
-              ? { retryableError: isRetryableControllerTransport }
-              : {}),
-          },
-        )
-      : await runProviderOperation();
+            },
+            {
+              maxFreshHandleRetries: session.sandboxBackend === "modal" ? 2 : 1,
+              allowOperationReplay: ctx.allowOperationReplay,
+              ...(ctx.waitSignal ? { waitSignal: ctx.waitSignal } : {}),
+              ...(ctx.retryControllerTransport
+                ? { retryableError: isRetryableControllerTransport }
+                : {}),
+            },
+          )
+        : await runProviderOperation();
+    });
   } catch (error) {
     // A read wrapper carries no yielded process state and is safe to discard.
     // A mutation/terminal wrapper may own the SDK's only local process object;
@@ -1536,6 +1629,7 @@ async function withChannelAOperation<T>(
     throw mapChannelAError(error, ctx.waitSignal);
   } finally {
     clearInterval(directHolderHeartbeat);
+    budget.dispose();
     await release();
     await dropEstablishedHandle(established);
   }
@@ -1585,6 +1679,20 @@ export function mapChannelAError(error: unknown, waitSignal?: AbortSignal): unkn
     });
   if (error instanceof SandboxProviderReadLockUnavailableError)
     return new HTTPException(503, { message: error.message });
+  if (error instanceof SandboxDirectOperationAbandonedError)
+    return new ApiHttpError(503, {
+      code: "upstream_unavailable",
+      message:
+        error.reason === "deadline"
+          ? `The sandbox operation reached its ${Math.round(error.deadlineMs / 60_000)}-minute limit and was stopped. Anything it started may still be running; check before you retry.`
+          : "The sandbox stopped responding, so the operation was stopped. Anything it started may still be running; check before you retry.",
+      retryable: true,
+      outcomeUnknown: true,
+      details: {
+        code: "sandbox_direct_operation_abandoned",
+        reason: error.reason,
+      },
+    });
   if (error instanceof SandboxImageConflictError || error instanceof SandboxRigConflictError)
     return new ApiHttpError(409, {
       code: "conflict",
@@ -1712,6 +1820,13 @@ export function channelAOperationFailureDiagnostic(
     };
   }
   if (error instanceof ChannelAUnavailableError || error instanceof BrowserControlTransportError) {
+    return {
+      reason: "provider_unavailable",
+      status: 503,
+      errorCode: "sandbox_channel_a_provider_unavailable",
+    };
+  }
+  if (error instanceof SandboxDirectOperationAbandonedError) {
     return {
       reason: "provider_unavailable",
       status: 503,

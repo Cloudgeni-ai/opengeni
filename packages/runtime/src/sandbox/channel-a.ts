@@ -406,6 +406,10 @@ export type SandboxChannelAServiceOptions = {
   commandRunner?: SynchronousCommandRunner;
   /** Stop admitting new Git reads; already-started reads retain collection/cleanup ownership. */
   signal?: AbortSignal;
+  /** The owning direct request gave up on this operation (provider-failure
+   * budget or deadline). Terminal cleanup loops stop retrying instead of
+   * waiting for exit proof, and leave the command to durable reconciliation. */
+  abandonSignal?: AbortSignal;
   // Canonical filesystem root advertised by the selected target. Relative paths
   // resolve beneath it; already-canonical absolute paths stay byte-for-byte paths
   // after validation against the operation's path scope.
@@ -796,6 +800,7 @@ export class SandboxChannelAService {
   private readonly session: ChannelASession;
   private readonly commandRunner: SynchronousCommandRunner | undefined;
   private readonly signal: AbortSignal | undefined;
+  private readonly abandonSignal: AbortSignal | undefined;
   private readonly workspaceRoot: string;
   private readonly providerPathMode: "canonical" | "workspace-relative";
   private readonly fileReadScope: "workspace" | "machine";
@@ -808,6 +813,7 @@ export class SandboxChannelAService {
     this.session = opts.session;
     this.commandRunner = opts.commandRunner;
     this.signal = opts.signal;
+    this.abandonSignal = opts.abandonSignal;
     const workspaceRoot = opts.workspaceRoot ?? "";
     this.workspaceRoot = isConnectedMachineAbsolutePath(workspaceRoot)
       ? resolveConnectedMachinePath(workspaceRoot, undefined)
@@ -3515,7 +3521,10 @@ export class SandboxChannelAService {
    *  that failure is thrown as it is, since its message says what is known. */
   async terminalExec(req: TerminalExecRequest): Promise<TerminalExecResponse> {
     const abort = new AbortController();
-    const controller = createTurnToolCancellationController(abort.signal);
+    const controller = createTurnToolCancellationController(
+      abort.signal,
+      this.abandonSignal ? { abandonSignal: this.abandonSignal } : {},
+    );
     const timeoutReason = new Error(`Terminal command exceeded ${req.timeoutMs}ms`);
     let timedOut = false;
     const timer = setTimeout(() => {
