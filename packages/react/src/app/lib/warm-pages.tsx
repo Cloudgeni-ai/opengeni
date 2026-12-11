@@ -73,6 +73,7 @@ function claimWarmupFailure(error: unknown): void {
 function watchStylesheets(): void {
   if (watchingStylesheets || typeof document === "undefined") return;
   watchingStylesheets = true;
+  window.addEventListener("online", () => void restoreMissedStylesheets());
   document.addEventListener(
     "error",
     (event) => {
@@ -148,6 +149,19 @@ function keepMissedStylesheets(whenIdle: (task: () => void) => void): MissedStyl
 }
 
 /**
+ * For a host's navigations and the browser coming back online: fetch again
+ * every stylesheet a warm-up missed that is still missing. Other pages and
+ * panels share them, and Vite never asks for them again. Null when none is
+ * missing; otherwise true once all are back.
+ */
+export function restoreMissedStylesheets(): Promise<boolean> | null {
+  if (stillMissing.size === 0) return null;
+  return Promise.all(Array.from(stillMissing, fetchStylesheetAgain)).then((loaded) =>
+    loaded.every(Boolean),
+  );
+}
+
+/**
  * A page's import, for both its warm-up and the router. Opening a warmed page
  * first waits for a warm-up fetching code right then: Vite asks for each
  * stylesheet once, so the page's import can finish before a stylesheet the
@@ -155,7 +169,8 @@ function keepMissedStylesheets(whenIdle: (task: () => void) => void): MissedStyl
  * still missing are fetched again, and the page waits for them. If those its
  * own warm-up missed still fail, that goes the way Vite reports a failed load,
  * so the app's usual reload recovers the page; a shared one that fails is left
- * to its idle retries. The warm-up itself only fetches the code (`warmOnly`).
+ * to the host's navigations (`restoreMissedStylesheets`) and the retries. The
+ * warm-up itself only fetches the code (`warmOnly`).
  */
 export function warmablePageImport<T>(
   importer: () => Promise<T>,

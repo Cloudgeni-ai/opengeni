@@ -174,7 +174,16 @@ import {
 } from "@opengeni/react/app/lib/workspace-navigation-preference";
 import { navigableWorkspaces } from "@opengeni/react/app/lib/managed-self-context";
 import { installDesktopShell } from "@opengeni/react/app/lib/desktop";
-import { warmablePageImport, warmAppPages } from "@opengeni/react/app/lib/warm-pages";
+import {
+  restoreMissedStylesheets,
+  warmablePageImport,
+  warmAppPages,
+} from "@opengeni/react/app/lib/warm-pages";
+import {
+  availableSessionStorage,
+  claimVitePreloadRecovery,
+  currentViteBuildId,
+} from "@/lib/vite-preload-recovery";
 import { configureAppLinks } from "@opengeni/react/app/lib/app-links";
 import { recordFeedbackNavigation } from "@opengeni/react/app/lib/feedback-trail";
 import type { DocumentAuthorityKind } from "@opengeni/sdk";
@@ -474,7 +483,7 @@ const LazyConsoleSettingsRoute = lazyRouteComponent(
 const rootRoute = createRootRoute({
   // On a Console host, an in-app link into the app (a workspace, a chat, the
   // organization settings) opens the matching Console page instead.
-  beforeLoad: ({ location }) => {
+  beforeLoad: ({ location, preload }) => {
     if (typeof window === "undefined") return;
     const target = consoleHostRedirectPath(
       window.location.hostname,
@@ -482,6 +491,17 @@ const rootRoute = createRootRoute({
       location.searchStr,
     );
     if (target) throw redirect({ href: target, replace: true });
+    // A stylesheet a page warm-up missed is fetched again before the next page
+    // draws: many pages and panels share it, and Vite never asks again. If it
+    // still fails, this navigation is the tab's one recovery reload.
+    const restoring = restoreMissedStylesheets();
+    if (!restoring) return;
+    return restoring.then((restored) => {
+      if (restored || preload) return;
+      const storage = availableSessionStorage(window);
+      if (storage && claimVitePreloadRecovery(storage, currentViteBuildId(document)))
+        throw redirect({ href: location.href, reloadDocument: true });
+    });
   },
   component: RootRouteComponent,
   errorComponent: RootRouteErrorPanel,

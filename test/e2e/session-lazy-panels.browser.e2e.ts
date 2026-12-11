@@ -47,6 +47,7 @@ describe("production session conditional loading", () => {
   let agentsAsset: string;
   let agentsStylesheets: string[];
   let sharedWithCapabilities: string[];
+  let sharedWithSettings: string[];
   const evidenceDir = `${repoRoot}/.agent/evidence/session-lazy-panels`;
 
   beforeAll(async () => {
@@ -106,6 +107,10 @@ describe("production session conditional loading", () => {
     const capabilitiesStylesheets = new Set(pageStylesheets("src/routes/capabilities.tsx"));
     sharedWithCapabilities = agentsStylesheets.filter((file) => capabilitiesStylesheets.has(file));
     expect(sharedWithCapabilities.length).toBeGreaterThan(0);
+    // Workspace settings, which is never warmed, shares some too.
+    const settingsStylesheets = new Set(pageStylesheets("src/routes/workspace-settings.tsx"));
+    sharedWithSettings = agentsStylesheets.filter((file) => settingsStylesheets.has(file));
+    expect(sharedWithSettings.length).toBeGreaterThan(0);
     // Shared conversation state must not pull the embedded view's optional
     // question/command implementations into the direct session's static graph.
     expect(eager.has(panelKey)).toBe(false);
@@ -444,6 +449,8 @@ describe("production session conditional loading", () => {
     ["agents", "ongoing"],
     // Warmed after Agents, it shares stylesheets Vite then never asks for again.
     ["plugins", "over"],
+    // Never warmed, it shares them too: the navigation fetches them again.
+    ["settings", "over"],
   ] as const) {
     test(`a page whose stylesheets stayed missing through warming, opened with the outage ${outage} (${opened})`, async () => {
       const context = await browser.newContext({
@@ -512,7 +519,12 @@ describe("production session conditional loading", () => {
           return;
         }
         void reload.catch(() => undefined);
-        const expected = opened === "agents" ? agentsStylesheets : sharedWithCapabilities;
+        const expected =
+          opened === "agents"
+            ? agentsStylesheets
+            : opened === "plugins"
+              ? sharedWithCapabilities
+              : sharedWithSettings;
         await page.waitForFunction(
           (files) =>
             files.every((file) =>
