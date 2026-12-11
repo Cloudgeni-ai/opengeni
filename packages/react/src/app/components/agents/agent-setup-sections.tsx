@@ -380,6 +380,8 @@ export function AgentWhenItWorks({
                 name="Slack"
                 items={
                   <DropdownMenuItem
+                    // Only someone who manages its Slack can change it there.
+                    disabled={!agent.viewer.canManageSlack}
                     onSelect={() =>
                       void navigate({
                         to: "/workspaces/$workspaceId/agents/$agentId/settings",
@@ -389,7 +391,16 @@ export function AgentWhenItWorks({
                     data-agent-slack-settings=""
                   >
                     <SettingsIcon />
-                    Change in Settings
+                    {agent.viewer.canManageSlack ? (
+                      "Change in Settings"
+                    ) : (
+                      <span className="flex min-w-0 flex-col">
+                        Change in Settings
+                        <span className="text-xs text-fg-muted">
+                          Only people who manage its Slack can change this.
+                        </span>
+                      </span>
+                    )}
                   </DropdownMenuItem>
                 }
               >
