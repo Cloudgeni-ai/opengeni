@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # Starts a Release simulator build (no Metro), signed out, and checks that each step
 # shows the screen it should: the sign-in screen at launch, the chat screen after a
-# chat link, the app still up and unprompted after a reply push arrives, and the
-# sign-in screen after a relaunch. The screen is read from screenshots with Vision.
-# A push is only delivered here; tapping it needs a device or TestFlight.
+# chat link, a reply push reaching the app (from its log) with the app still up and
+# unprompted, and the sign-in screen after a relaunch. The screen is read from
+# screenshots with Vision. A push is only delivered here; tapping it needs a device
+# or TestFlight.
 # Usage: release-smoke-ios.sh <Opengeni.app> <output dir>
 set -euo pipefail
 
@@ -110,8 +111,18 @@ cat >"$out/reply-push.json" <<JSON
   }
 }
 JSON
+pushed_at="$(date '+%Y-%m-%d %H:%M:%S')"
 xcrun simctl push "$device" "$bundle" "$out/reply-push.json"
 check reply-push 12 "$chat_screen"
+# The system hands a push for the app in front to the app itself; it logs that in
+# the app's process. Without it the push never reached the app.
+if ! xcrun simctl spawn "$device" log show --start "$pushed_at" --style compact \
+  --predicate 'process == "Opengeni" AND eventMessage CONTAINS "UIWillPresentNotificationAction"' |
+  grep -q UIWillPresentNotificationAction; then
+  echo "The reply push never reached the app." >&2
+  exit 1
+fi
+echo "The reply push reached the app."
 
 xcrun simctl terminate "$device" "$bundle"
 xcrun simctl launch "$device" "$bundle"
