@@ -534,8 +534,8 @@ BEGIN
             @MCOLS(r)@,r.charged_micros,r.debits
           FROM $P p JOIN opengeni_private.insights_usage_root_trees b ON b.workspace_id=w AND b.account_id=a
             AND b.root_session_id=p.root AND b.built
-          JOIN opengeni_private.insights_usage_root_rollups r ON r.workspace_id=w AND r.account_id=a AND r.root_session_id=p.root
-            AND r.day>=first_day AND r.day<last_day
+          CROSS JOIN LATERAL(SELECT r.* FROM opengeni_private.insights_usage_root_rollups r WHERE r.workspace_id=w
+            AND r.account_id=a AND r.root_session_id=p.root AND r.day>=first_day AND r.day<last_day OFFSET 0) r
           UNION ALL
           SELECT c.root_session_id,f.day,c.dim_id,f.provider,f.model,f.payer,f.scheduled_task_id,f.recorded_at,@MCOLS(f)@,
             f.charged_micros,f.debits
@@ -598,11 +598,15 @@ $create$::text);
   -- statistics predate the workspace's rows (right after a backfill starts).
   -- It is planned for 10 rows: most calls look up a few chats, and a caller
   -- that passes thousands still hashes the result (as measured up to 20,000).
-  -- Plain joins of chat sets by chat (the move's UPDATE, the reader's small
-  -- trees) need no helper: with statistics that predate the workspace's
-  -- rows they hash its chat sets in one pass, and with current ones they
-  -- use the primary key. Only a lookup forced per chat (a LATERAL with
-  -- OFFSET 0) repeats a pass of the workspace's chat sets for each chat.
+  -- The reader's join of the window's rows to chat sets by chat (its small
+  -- trees) needs no helper: with statistics that predate the workspace's
+  -- rows it plans a nested loop over the workspace's chat sets with an
+  -- index probe for each, and with current ones a hash join; both are one
+  -- pass, and the reader forces custom plans, so no generic plan repeats a
+  -- pass per chat. Only a lookup forced per chat (a LATERAL with OFFSET 0)
+  -- repeats a pass of the workspace's chat sets for each chat. The move's
+  -- UPDATEs look chat sets up by the moving chats' ids, or per set by its
+  -- root.
   bodies := bodies || ($create$
 CREATE FUNCTION opengeni_insights_internal.insights_usage_chat_sets_of(a uuid, w uuid, ids uuid[])
     RETURNS TABLE(session_id uuid, root_session_id uuid, dim_id bigint)
@@ -701,12 +705,12 @@ CREATE FUNCTION opengeni_insights_internal.insights_usage_classify(a uuid, w uui
       ON CONFLICT(account_id,workspace_id,attrs_key) DO NOTHING;
       UPDATE opengeni_private.insights_usage_dims d SET class_id=coalesce(d.class_id,x.class_id)
       FROM(SELECT n.id,c.id AS class_id FROM opengeni_private.insights_usage_dims n
-          JOIN opengeni_private.insights_usage_dims c ON c.account_id=a AND c.workspace_id=w
-            AND c.attrs_key=opengeni_insights_internal.insights_usage_dim_key(@CLASS(n)@)
+          CROSS JOIN LATERAL(SELECT c.id FROM opengeni_private.insights_usage_dims c WHERE c.account_id=a AND c.workspace_id=w
+            AND c.attrs_key=opengeni_insights_internal.insights_usage_dim_key(@CLASS(n)@) OFFSET 0) c
           WHERE n.id=ANY(need)
         UNION ALL SELECT c.id,c.id FROM opengeni_private.insights_usage_dims n
-          JOIN opengeni_private.insights_usage_dims c ON c.account_id=a AND c.workspace_id=w
-            AND c.attrs_key=opengeni_insights_internal.insights_usage_dim_key(@CLASS(n)@)
+          CROSS JOIN LATERAL(SELECT c.id,c.class_id FROM opengeni_private.insights_usage_dims c WHERE c.account_id=a
+            AND c.workspace_id=w AND c.attrs_key=opengeni_insights_internal.insights_usage_dim_key(@CLASS(n)@) OFFSET 0) c
           WHERE n.id=ANY(need) AND c.class_id IS NULL) x
       WHERE d.id=x.id AND d.class_id IS NULL;
     END
@@ -1005,7 +1009,8 @@ CREATE OR REPLACE FUNCTION opengeni_insights_internal.insights_usage_chat_dims_e
       INSERT INTO opengeni_private.insights_usage_chat_dims(account_id,workspace_id,session_id,root_session_id,dim_id)
       SELECT a,w,k.session_id,k.root_session_id,coalesce(s.id,d.id) FROM keyed k
       LEFT JOIN sets s ON s.attrs_key=k.key
-      LEFT JOIN opengeni_private.insights_usage_dims d ON s.id IS NULL AND d.account_id=a AND d.workspace_id=w AND d.attrs_key=k.key
+      LEFT JOIN LATERAL(SELECT d.id FROM opengeni_private.insights_usage_dims d
+        WHERE s.id IS NULL AND d.account_id=a AND d.workspace_id=w AND d.attrs_key=k.key OFFSET 0) d ON true
       ORDER BY k.session_id;
       PERFORM opengeni_insights_internal.insights_usage_root_trees_grow(a,w,ARRAY(
         SELECT DISTINCT t.root_session_id FROM unnest(missing) t WHERE t.root_session_id IS DISTINCT FROM t.session_id));
@@ -1325,8 +1330,9 @@ CREATE OR REPLACE FUNCTION opengeni_insights_internal.insights_usage_day_backfil
                 WHERE b.workspace_id=w AND b.account_id=a AND b.built)
             UNION ALL SELECT r.root_session_id,r.day,r.dim_id,r.provider,r.model,r.payer,r.scheduled_task_id,NULL,r.recorded_at,
                 @MNEG(r)@,-r.charged_micros,-r.debits
-              FROM opengeni_private.insights_usage_root_trees b JOIN opengeni_private.insights_usage_root_rollups r
-                ON r.workspace_id=w AND r.account_id=a AND r.root_session_id=b.root_session_id AND r.day>=lo AND r.day<hi
+              FROM opengeni_private.insights_usage_root_trees b CROSS JOIN LATERAL(SELECT r.*
+                FROM opengeni_private.insights_usage_root_rollups r WHERE r.workspace_id=w AND r.account_id=a
+                  AND r.root_session_id=b.root_session_id AND r.day>=lo AND r.day<hi OFFSET 0) r
               WHERE b.workspace_id=w AND b.account_id=a AND b.built) x
           GROUP BY x.root_session_id,x.day,x.dim_id,x.provider,x.model,x.payer,x.scheduled_task_id
           HAVING NOT(@MSUMZERO(x)@ AND sum(x.charged_micros)=0 AND sum(x.debits)=0)
@@ -1362,45 +1368,59 @@ CREATE FUNCTION opengeni_insights_internal.insights_usage_day_settle(a uuid, w u
     SET search_path TO 'pg_catalog', @SCHEMA@, 'opengeni_private', 'pg_temp'
     SET jit TO 'off'
     AS $fn$
-    DECLARE axes opengeni_private.insights_usage_axis_rollups[];
+    DECLARE axes opengeni_private.insights_usage_axis_rollups[];found tid[];
     BEGIN
       @OWNER_CHECK@
       IF moved IS NULL OR NOT EXISTS(SELECT 1 FROM unnest(moved) m WHERE m.recorded_at IS NOT NULL) THEN RETURN; END IF;
+      -- Each moved key finds its own rows by the table's key (a lateral),
+      -- and they are updated by row: no plan joins the workspace's rows
+      -- against the moved keys, whatever the statistics.
+      found:=ARRAY(SELECT x.ctid FROM(SELECT m.day,m.dim_id,m.provider,m.model,m.payer,m.scheduled_task_id,max(m.recorded_at) AS mx
+          FROM unnest(moved) m WHERE m.recorded_at IS NOT NULL GROUP BY 1,2,3,4,5,6) m
+        CROSS JOIN LATERAL(SELECT r.ctid FROM opengeni_private.insights_usage_day_rollups r
+          WHERE r.account_id=a AND r.workspace_id=w AND r.day=m.day AND r.dim_id=m.dim_id AND r.provider IS NOT DISTINCT FROM m.provider
+            AND r.model IS NOT DISTINCT FROM m.model AND r.payer=m.payer AND r.scheduled_task_id IS NOT DISTINCT FROM m.scheduled_task_id
+            AND r.recorded_at>r.day AND r.recorded_at<=m.mx OFFSET 0) x);
       UPDATE opengeni_private.insights_usage_day_rollups r SET recorded_at=r.day
-      FROM(SELECT m.day,m.dim_id,m.provider,m.model,m.payer,m.scheduled_task_id,max(m.recorded_at) AS mx FROM unnest(moved) m
-        WHERE m.recorded_at IS NOT NULL GROUP BY 1,2,3,4,5,6) m
-      WHERE r.account_id=a AND r.workspace_id=w AND r.day=m.day AND r.dim_id=m.dim_id AND r.provider IS NOT DISTINCT FROM m.provider
-        AND r.model IS NOT DISTINCT FROM m.model AND r.payer=m.payer AND r.scheduled_task_id IS NOT DISTINCT FROM m.scheduled_task_id
-        AND r.recorded_at>r.day AND r.recorded_at<=m.mx;
+      WHERE r.ctid=ANY(found) AND r.account_id=a AND r.workspace_id=w AND r.recorded_at>r.day;
       IF NOT opengeni_insights_internal.insights_usage_day_levels(a,w) THEN RETURN; END IF;
+      found:=ARRAY(SELECT x.ctid FROM(SELECT m.root_session_id,m.day,m.dim_id,m.provider,m.model,m.payer,m.scheduled_task_id,
+            max(m.recorded_at) AS mx
+          FROM unnest(moved) m WHERE m.recorded_at IS NOT NULL AND m.root_session_id IS NOT NULL GROUP BY 1,2,3,4,5,6,7) m
+        CROSS JOIN LATERAL(SELECT r.ctid FROM opengeni_private.insights_usage_root_rollups r
+          WHERE r.workspace_id=w AND r.account_id=a AND r.root_session_id=m.root_session_id AND r.day=m.day AND r.dim_id=m.dim_id
+            AND r.provider IS NOT DISTINCT FROM m.provider AND r.model IS NOT DISTINCT FROM m.model AND r.payer=m.payer
+            AND r.scheduled_task_id IS NOT DISTINCT FROM m.scheduled_task_id AND r.recorded_at>r.day AND r.recorded_at<=m.mx
+          OFFSET 0) x);
       UPDATE opengeni_private.insights_usage_root_rollups r SET recorded_at=r.day
-      FROM(SELECT m.root_session_id,m.day,m.dim_id,m.provider,m.model,m.payer,m.scheduled_task_id,max(m.recorded_at) AS mx
-        FROM unnest(moved) m WHERE m.recorded_at IS NOT NULL AND m.root_session_id IS NOT NULL GROUP BY 1,2,3,4,5,6,7) m
-      WHERE r.workspace_id=w AND r.account_id=a AND r.root_session_id=m.root_session_id AND r.day=m.day AND r.dim_id=m.dim_id
-        AND r.provider IS NOT DISTINCT FROM m.provider AND r.model IS NOT DISTINCT FROM m.model AND r.payer=m.payer
-        AND r.scheduled_task_id IS NOT DISTINCT FROM m.scheduled_task_id AND r.recorded_at>r.day AND r.recorded_at<=m.mx;
+      WHERE r.ctid=ANY(found) AND r.workspace_id=w AND r.account_id=a AND r.recorded_at>r.day;
       axes:=ARRAY(SELECT ROW(a,w,x.axis,false,x.day,x.class_id,x.priced,x.payer,x.provider,x.model,x.value_id,x.value_text,
           max(x.recorded_at),@MZERO()@,0::bigint,0::bigint)::opengeni_private.insights_usage_axis_rollups
         FROM(SELECT @AXES(m)@ FROM unnest(moved) m JOIN opengeni_private.insights_usage_dims k ON k.id=m.dim_id
           CROSS JOIN @AXISN()@ WHERE m.recorded_at IS NOT NULL) x
         GROUP BY x.axis,x.day,x.class_id,x.priced,x.payer,x.provider,x.model,x.value_id,x.value_text);
-      UPDATE opengeni_private.insights_usage_axis_rollups r SET recorded_at=r.start FROM unnest(axes) m
-      WHERE r.workspace_id=w AND r.account_id=a AND r.axis=m.axis AND NOT r.monthly AND r.start=m.start AND r.class_id=m.class_id
-        AND r.priced=m.priced AND r.payer=m.payer AND r.provider IS NOT DISTINCT FROM m.provider AND r.model IS NOT DISTINCT FROM m.model
-        AND r.value_id IS NOT DISTINCT FROM m.value_id AND r.value_text IS NOT DISTINCT FROM m.value_text
-        AND r.recorded_at>r.start AND r.recorded_at<=m.recorded_at;
+      found:=ARRAY(SELECT x.ctid FROM unnest(axes) m
+        CROSS JOIN LATERAL(SELECT r.ctid FROM opengeni_private.insights_usage_axis_rollups r
+          WHERE r.workspace_id=w AND r.account_id=a AND r.axis=m.axis AND NOT r.monthly AND r.start=m.start AND r.class_id=m.class_id
+            AND r.priced=m.priced AND r.payer=m.payer AND r.provider IS NOT DISTINCT FROM m.provider
+            AND r.model IS NOT DISTINCT FROM m.model AND r.value_id IS NOT DISTINCT FROM m.value_id
+            AND r.value_text IS NOT DISTINCT FROM m.value_text AND r.recorded_at>r.start AND r.recorded_at<=m.recorded_at OFFSET 0) x);
+      UPDATE opengeni_private.insights_usage_axis_rollups r SET recorded_at=r.start
+      WHERE r.ctid=ANY(found) AND r.workspace_id=w AND r.account_id=a AND NOT r.monthly AND r.recorded_at>r.start;
+      found:=ARRAY(SELECT x.ctid FROM(SELECT m.axis,@MONTH(m.start)@ AS start,m.class_id,m.priced,m.payer,m.provider,m.model,
+            m.value_id,m.value_text,max(m.recorded_at) AS mx FROM unnest(axes) m GROUP BY 1,2,3,4,5,6,7,8,9) m
+        CROSS JOIN LATERAL(SELECT r.ctid FROM opengeni_private.insights_usage_axis_rollups r
+          WHERE r.workspace_id=w AND r.account_id=a AND r.axis=m.axis AND r.monthly AND r.start=m.start AND r.class_id=m.class_id
+            AND r.priced=m.priced AND r.payer=m.payer AND r.provider IS NOT DISTINCT FROM m.provider
+            AND r.model IS NOT DISTINCT FROM m.model AND r.value_id IS NOT DISTINCT FROM m.value_id
+            AND r.value_text IS NOT DISTINCT FROM m.value_text AND r.recorded_at<=m.mx OFFSET 0) x);
       UPDATE opengeni_private.insights_usage_axis_rollups r SET recorded_at=(
           SELECT max(d.recorded_at) FROM opengeni_private.insights_usage_axis_rollups d
           WHERE d.account_id=a AND d.workspace_id=w AND d.axis=r.axis AND NOT d.monthly AND d.class_id=r.class_id
             AND d.start>=r.start AND d.start<r.start+interval '1 month' AND d.priced=r.priced AND d.payer=r.payer
             AND d.provider IS NOT DISTINCT FROM r.provider AND d.model IS NOT DISTINCT FROM r.model
             AND d.value_id IS NOT DISTINCT FROM r.value_id AND d.value_text IS NOT DISTINCT FROM r.value_text)
-      FROM(SELECT m.axis,@MONTH(m.start)@ AS start,m.class_id,m.priced,m.payer,m.provider,m.model,m.value_id,m.value_text,
-          max(m.recorded_at) AS mx FROM unnest(axes) m GROUP BY 1,2,3,4,5,6,7,8,9) m
-      WHERE r.workspace_id=w AND r.account_id=a AND r.axis=m.axis AND r.monthly AND r.start=m.start AND r.class_id=m.class_id
-        AND r.priced=m.priced AND r.payer=m.payer AND r.provider IS NOT DISTINCT FROM m.provider AND r.model IS NOT DISTINCT FROM m.model
-        AND r.value_id IS NOT DISTINCT FROM m.value_id AND r.value_text IS NOT DISTINCT FROM m.value_text
-        AND r.recorded_at<=m.mx;
+      WHERE r.ctid=ANY(found) AND r.workspace_id=w AND r.account_id=a AND r.monthly;
     END
     $fn$;
 $create$::text);
@@ -1425,6 +1445,7 @@ CREATE OR REPLACE FUNCTION opengeni_insights_internal.insights_usage_day_moves(a
     AS $fn$
     DECLARE bound bigint;n integer;taken bigint[];differing bigint;lim integer:=greatest(max_rows,1);
       chats opengeni_private.insights_usage_day_move[];sets opengeni_private.insights_usage_day_move[];
+      mv opengeni_private.insights_usage_day_move;chat_ids uuid[];
       applied opengeni_private.insights_usage_root_rollups[];settled opengeni_private.insights_usage_root_rollups[];
     BEGIN
       @OWNER_CHECK@
@@ -1487,13 +1508,18 @@ CREATE OR REPLACE FUNCTION opengeni_insights_internal.insights_usage_day_moves(a
       IF cardinality(chats)>0 THEN
         -- A chat's folded amounts leave its recorded root and set for its
         -- current ones (with its recording times); summed per day first.
+        -- Each chat looks up its attribute set by key, and the chat sets
+        -- are found by the moving chats' ids (at most one pass of the
+        -- workspace's chat sets whatever the statistics).
+        chat_ids:=ARRAY(SELECT m.session_id FROM unnest(chats) m ORDER BY 1);
         WITH g AS MATERIALIZED(
             SELECT x.sign,x.root,x.day,x.dim,x.provider,x.model,x.payer,x.scheduled_task_id,max(x.recorded_at) AS recorded_at,
               @MSUMAS(x)@,sum(x.charged_micros)::bigint AS charged_micros,sum(x.debits)::bigint AS debits
             FROM(SELECT v.sign,v.root,f.day,v.dim,f.provider,f.model,f.payer,f.scheduled_task_id,f.recorded_at,@MSIGNAS(f)@,
                 v.sign*f.charged_micros AS charged_micros,v.sign*f.debits AS debits
               FROM unnest(chats) m
-              JOIN opengeni_private.insights_usage_dims d ON d.account_id=a AND d.workspace_id=w AND d.attrs_key=m.attrs_key
+              CROSS JOIN LATERAL(SELECT d.id FROM opengeni_private.insights_usage_dims d
+                WHERE d.account_id=a AND d.workspace_id=w AND d.attrs_key=m.attrs_key OFFSET 0) d
               CROSS JOIN LATERAL opengeni_insights_internal.insights_usage_day_chat_folded(a,w,m.session_id,'-infinity','infinity') f
               CROSS JOIN LATERAL(VALUES(-1::bigint,m.from_root,m.from_dim),(1::bigint,m.to_root,d.id)) v(sign,root,dim)) x
             GROUP BY x.sign,x.root,x.day,x.dim,x.provider,x.model,x.payer,x.scheduled_task_id)
@@ -1506,28 +1532,38 @@ CREATE OR REPLACE FUNCTION opengeni_insights_internal.insights_usage_day_moves(a
         PERFORM opengeni_insights_internal.insights_usage_day_apply_rooted(a,w,applied);
         PERFORM opengeni_insights_internal.insights_usage_day_settle(a,w,settled);
         UPDATE opengeni_private.insights_usage_chat_dims c SET dim_id=d.id,root_session_id=m.to_root
-        FROM unnest(chats) m JOIN opengeni_private.insights_usage_dims d ON d.account_id=a AND d.workspace_id=w AND d.attrs_key=m.attrs_key
-        WHERE c.account_id=a AND c.workspace_id=w AND c.session_id=m.session_id;
+        FROM unnest(chats) m CROSS JOIN LATERAL(SELECT d.id FROM opengeni_private.insights_usage_dims d
+          WHERE d.account_id=a AND d.workspace_id=w AND d.attrs_key=m.attrs_key OFFSET 0) d
+        WHERE c.account_id=a AND c.workspace_id=w AND c.session_id=ANY(chat_ids) AND c.session_id=m.session_id;
         PERFORM opengeni_insights_internal.insights_usage_root_trees_grow(a,w,ARRAY(
           SELECT m.to_root FROM unnest(chats) m WHERE m.to_root IS DISTINCT FROM m.from_root));
       END IF;
       IF cardinality(sets)>0 THEN
-        -- A root's set moves whole: its root rollups, then its chats.
-        settled:=ARRAY(SELECT x FROM unnest(sets) m JOIN opengeni_private.insights_usage_root_rollups x ON x.account_id=a
-          AND x.workspace_id=w AND x.root_session_id=m.from_root AND x.dim_id=m.from_dim WHERE x.recorded_at IS NOT NULL);
+        -- A root's set moves whole: its root rollups, then its chats. Each
+        -- set reads its own rows (a lateral on the root rollups' key and the
+        -- attribute sets' key, then an UPDATE of its chats by its root), so
+        -- no plan joins the workspace's root rollups or chat sets against
+        -- the sets, whatever the statistics.
+        settled:=ARRAY(SELECT ROW(x.*)::opengeni_private.insights_usage_root_rollups FROM unnest(sets) m
+          CROSS JOIN LATERAL(SELECT x.* FROM opengeni_private.insights_usage_root_rollups x WHERE x.workspace_id=w
+            AND x.account_id=a AND x.root_session_id=m.from_root AND x.dim_id=m.from_dim OFFSET 0) x
+          WHERE x.recorded_at IS NOT NULL);
         PERFORM opengeni_insights_internal.insights_usage_day_apply_rooted(a,w,ARRAY(
           SELECT ROW(a,w,x.root_session_id,x.day,v.dim,x.provider,x.model,x.payer,x.scheduled_task_id,
               CASE WHEN v.sign>0 THEN x.recorded_at END,@MSIGNROW(x)@,v.sign*x.charged_micros,v.sign*x.debits)
               ::opengeni_private.insights_usage_root_rollups
           FROM unnest(sets) m
-          JOIN opengeni_private.insights_usage_dims d ON d.account_id=a AND d.workspace_id=w AND d.attrs_key=m.attrs_key
-          JOIN opengeni_private.insights_usage_root_rollups x ON x.account_id=a AND x.workspace_id=w
-            AND x.root_session_id=m.from_root AND x.dim_id=m.from_dim
+          CROSS JOIN LATERAL(SELECT d.id FROM opengeni_private.insights_usage_dims d
+            WHERE d.account_id=a AND d.workspace_id=w AND d.attrs_key=m.attrs_key OFFSET 0) d
+          CROSS JOIN LATERAL(SELECT x.* FROM opengeni_private.insights_usage_root_rollups x WHERE x.workspace_id=w
+            AND x.account_id=a AND x.root_session_id=m.from_root AND x.dim_id=m.from_dim OFFSET 0) x
           CROSS JOIN LATERAL(VALUES(-1::bigint,m.from_dim),(1::bigint,d.id)) v(sign,dim)));
         PERFORM opengeni_insights_internal.insights_usage_day_settle(a,w,settled);
-        UPDATE opengeni_private.insights_usage_chat_dims c SET dim_id=d.id
-        FROM unnest(sets) m JOIN opengeni_private.insights_usage_dims d ON d.account_id=a AND d.workspace_id=w AND d.attrs_key=m.attrs_key
-        WHERE c.account_id=a AND c.workspace_id=w AND c.root_session_id=m.from_root AND c.dim_id=m.from_dim;
+        FOREACH mv IN ARRAY sets LOOP
+          UPDATE opengeni_private.insights_usage_chat_dims c SET dim_id=(SELECT d.id FROM opengeni_private.insights_usage_dims d
+            WHERE d.account_id=a AND d.workspace_id=w AND d.attrs_key=mv.attrs_key)
+          WHERE c.account_id=a AND c.workspace_id=w AND c.root_session_id=mv.from_root AND c.dim_id=mv.from_dim;
+        END LOOP;
       END IF;
       RETURN n;
     END
@@ -1702,14 +1738,14 @@ CREATE FUNCTION opengeni_insights_internal.insights_usage_day_extra(a uuid, w uu
       UNION ALL
       SELECT r.root_session_id,r.day,r.provider,r.model,r.payer,r.scheduled_task_id,r.recorded_at,@MCOLS(r)@,r.charged_micros,
         r.debits,@ATTRS(t)@
-      FROM sets s JOIN opengeni_private.insights_usage_root_rollups r ON r.account_id=a AND r.workspace_id=w
-        AND r.root_session_id=s.root AND r.dim_id=s.dim_id AND r.day>=first_day AND r.day<last_day
+      FROM sets s CROSS JOIN LATERAL(SELECT r.* FROM opengeni_private.insights_usage_root_rollups r WHERE r.workspace_id=w
+        AND r.account_id=a AND r.root_session_id=s.root AND r.dim_id=s.dim_id AND r.day>=first_day AND r.day<last_day OFFSET 0) r
       CROSS JOIN LATERAL(SELECT (s.t).*) t
       UNION ALL
       SELECT r.root_session_id,r.day,r.provider,r.model,r.payer,r.scheduled_task_id,NULL::timestamptz,@MNEG(r)@,-r.charged_micros,
         -r.debits,@ATTRS(d)@
-      FROM sets s JOIN opengeni_private.insights_usage_root_rollups r ON r.account_id=a AND r.workspace_id=w
-        AND r.root_session_id=s.root AND r.dim_id=s.dim_id AND r.day>=first_day AND r.day<last_day
+      FROM sets s CROSS JOIN LATERAL(SELECT r.* FROM opengeni_private.insights_usage_root_rollups r WHERE r.workspace_id=w
+        AND r.account_id=a AND r.root_session_id=s.root AND r.dim_id=s.dim_id AND r.day>=first_day AND r.day<last_day OFFSET 0) r
       JOIN opengeni_private.insights_usage_dims d ON d.id=s.dim_id;
     END
     $fn$;

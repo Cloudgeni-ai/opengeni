@@ -2701,3 +2701,90 @@ test("a backfill step reads the chat sets once whatever their statistics", async
   await maintain();
   await expectRollupsExact(accountId, [workspaceId]);
 }, 300_000);
+
+// A root's set moves whole (its root rollups, then its chats). With
+// statistics that predate the workspace's rows, joins by root and set could
+// plan a pass of the workspace's root rollups and chat sets for each moving
+// set. Each set reads its own rows instead, so what one fold that moves
+// every large tree reads of those tables follows the trees, not the
+// workspace's rows times the sets.
+test("a whole-set move reads each set's own rows whatever the statistics", async () => {
+  await maintain();
+  const tables = [
+    "opengeni_private.insights_usage_root_rollups",
+    "opengeni_private.insights_usage_dims",
+    "opengeni_private.insights_usage_chat_dims",
+  ];
+  for (const table of tables) {
+    await shared.admin.unsafe(`alter table ${table} set (autovacuum_enabled = false)`);
+    await shared.admin.unsafe(`analyze ${table}`);
+  }
+  const grant = await workspace();
+  const { accountId, workspaceId, subjectId } = grant;
+  const fillers = 20_000;
+  try {
+    const at = new Date(Math.floor((Date.now() - DAY) / HOUR) * HOUR + 10 * MINUTE);
+    const roots: string[] = [];
+    for (let t = 0; t < 5; t++) {
+      const root = await chat(grant);
+      roots.push(root);
+      for (let i = 0; i < 64; i++) {
+        const sessionId = i === 0 ? root : await chat(grant, { parentSessionId: root });
+        const made = await call(grant, { sessionId, at });
+        await debit(grant, { of: made, at, micros: 11, sessionId });
+      }
+    }
+    await maintain();
+    await expectRollupsExact(accountId, [workspaceId]);
+    // Root rollups of other roots and chat sets of other chats of the
+    // workspace, recorded after the statistics.
+    await shared.admin`
+      insert into opengeni_private.insights_usage_root_rollups
+      select (jsonb_populate_record(null::opengeni_private.insights_usage_root_rollups,
+        to_jsonb(r) || jsonb_build_object('root_session_id', gen_random_uuid()))).*
+      from (select * from opengeni_private.insights_usage_root_rollups
+        where account_id = ${accountId}::uuid and workspace_id = ${workspaceId}::uuid limit 1) r
+      cross join generate_series(1, ${fillers})`;
+    const [set] = await owner<{ id: string }[]>`
+      select opengeni_insights_internal.insights_usage_absent_dim(${accountId}::uuid, ${workspaceId}::uuid)::text as id`;
+    await shared.admin`insert into opengeni_private.insights_usage_chat_dims
+        (account_id, workspace_id, session_id, root_session_id, dim_id)
+      select ${accountId}::uuid, ${workspaceId}::uuid, gen_random_uuid(), null, ${set!.id}::bigint
+      from generate_series(1, ${fillers})`;
+    const project = await withSessionRlsActorContext({ subjectId }, () =>
+      createChannel(client.db, { accountId, workspaceId, name: "Whole-set moves" }),
+    );
+    await shared.admin`update sessions set channel_id = ${project.id}::uuid where id = any(${roots}::uuid[])`;
+    const rows = await owner.begin(async (tx) => {
+      await tx`select opengeni_private.maintain_insights_usage_charge_rollups_v1(1000, false)`;
+      return tx<{ name: string; read: string }[]>`
+        select t.relname as name, (coalesce(t.seq_tup_read, 0) + coalesce(t.idx_tup_fetch, 0))::text as read
+        from pg_stat_xact_user_tables t
+        where t.relid in (${tables[0]!}::regclass, ${tables[1]!}::regclass, ${tables[2]!}::regclass)`;
+    });
+    const read = Object.fromEntries(rows.map((row) => [row.name, Number(row.read)]));
+    const [moves] = await shared.admin<{ rows: number }[]>`
+      select count(*)::int as rows from opengeni_private.insights_usage_attr_changes
+      where account_id = ${accountId}::uuid and workspace_id = ${workspaceId}::uuid`;
+    expect(moves!.rows).toBe(0);
+    // The sets' own root rollups, never the workspace's for each set.
+    expect(read.insights_usage_root_rollups ?? 0).toBeLessThan(fillers);
+    // At most a pass of the workspace's chat sets for the moving chats'
+    // lookups by id (as a backfill step's), not one for each of the 5 sets.
+    expect(read.insights_usage_chat_dims ?? 0).toBeLessThan(3 * fillers);
+    expect(read.insights_usage_dims ?? 0).toBeLessThan(fillers);
+  } finally {
+    await shared.admin`delete from opengeni_private.insights_usage_root_rollups r
+      where r.account_id = ${accountId}::uuid and r.workspace_id = ${workspaceId}::uuid
+        and not exists (select 1 from sessions s where s.id = r.root_session_id)`;
+    await shared.admin`delete from opengeni_private.insights_usage_chat_dims c
+      where c.account_id = ${accountId}::uuid and c.workspace_id = ${workspaceId}::uuid
+        and not exists (select 1 from sessions s where s.id = c.session_id)`;
+    for (const table of tables) {
+      await shared.admin.unsafe(`alter table ${table} reset (autovacuum_enabled)`);
+      await shared.admin.unsafe(`analyze ${table}`);
+    }
+  }
+  await maintain();
+  await expectRollupsExact(accountId, [workspaceId]);
+}, 300_000);
