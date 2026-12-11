@@ -16,7 +16,7 @@ import { SimplifiedInterfaceProvider } from "@opengeni/react/app/lib/simplified-
 import { markClassicScrollbars } from "@opengeni/react/scrollbars";
 import React from "react";
 import { createRoot } from "react-dom/client";
-import { App, appDestinationRoutePattern, appNavigationPending, appRoutePattern } from "./App";
+import { App, appDestinationRoutePattern, appRoutePattern } from "./App";
 import { apiBaseUrl, bundleDeploymentRevision } from "./api";
 import {
   CLIENT_ERRORS_PATH,
@@ -35,7 +35,7 @@ import { retainIdentityLinkContinuation } from "./lib/identity-link-continuation
 import { setAnalyticsConsentDecisionSender } from "@opengeni/react/app/lib/analytics-consent";
 import { recordErrorToasts } from "@opengeni/react/app/lib/recent-errors";
 import { installFeedbackTrail } from "@opengeni/react/app/lib/feedback-trail";
-import { pageWarmupInFlight } from "@opengeni/react/app/lib/warm-pages";
+import { holdDuringPageWarmup } from "@opengeni/react/app/lib/warm-pages";
 import { reportCaughtExceptionToAnalytics } from "./lib/caught-exception-analytics";
 import { ANALYTICS_CONSENT_PATH } from "@opengeni/contracts/analytics-consent-report";
 import {
@@ -83,12 +83,8 @@ if (reportClientSignals) {
 installGlobalClientErrorReporting({ target: window, routePattern: appRoutePattern });
 // Content-free count of analytics banner answers; see lib/analytics-consent.ts.
 setAnalyticsConsentDecisionSender(beaconSender(`${apiBaseUrl}${ANALYTICS_CONSENT_PATH}`));
-// A failed idle page warm-up is not a navigation: no report, no reload.
-installWarmupPreloadErrorFilter({
-  target: window,
-  warming: pageWarmupInFlight,
-  navigating: appNavigationPending,
-});
+// A failed idle page warm-up is not the person's request: no report, no reload.
+installWarmupPreloadErrorFilter({ target: window, hold: holdDuringPageWarmup });
 // Before the recovery listener, so the report is sent before a reload starts.
 installVitePreloadErrorReporting({ target: window, routePattern: appDestinationRoutePattern });
 const preloadRecoveryStorage = availableSessionStorage(window);

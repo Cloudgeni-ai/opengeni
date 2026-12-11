@@ -1657,11 +1657,6 @@ export function appRoutePattern(): string {
   return routePatternFromMatches(router.state.matches);
 }
 
-/** True while the router is loading a page the person navigated to. */
-export function appNavigationPending(): boolean {
-  return router.state.status === "pending" || router.state.isLoading;
-}
-
 /**
  * The pattern of the route the router is showing or still loading. A lazy
  * route chunk fails while its navigation is pending, before `state.matches`

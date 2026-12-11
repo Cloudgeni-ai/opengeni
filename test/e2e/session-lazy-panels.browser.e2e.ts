@@ -189,6 +189,71 @@ describe("production session conditional loading", () => {
     }
   }, 45_000);
 
+  test("a panel the person opens that fails during a warm-up still reloads to recover", async () => {
+    const context = await browser.newContext({
+      viewport: { width: 1280, height: 900 },
+      reducedMotion: "reduce",
+    });
+    const page = await context.newPage();
+    const documents: string[] = [];
+    page.on("request", (request) => {
+      if (request.resourceType() === "document") documents.push(request.url());
+    });
+    let inboxStarted!: () => void;
+    const inboxWarming = new Promise<void>((resolve) => {
+      inboxStarted = resolve;
+    });
+    let releaseInbox!: () => void;
+    const inboxHeld = new Promise<void>((resolve) => {
+      releaseInbox = resolve;
+    });
+    // The Inbox warm-up stays in flight while the person opens Files.
+    await page.route(`${baseUrl}/${inboxAsset}`, async (route) => {
+      inboxStarted();
+      await inboxHeld;
+      await route.continue();
+    });
+    // Files' code is gone, as after a deploy.
+    await page.route(`${baseUrl}/${workspaceFilesAsset}`, (route) =>
+      route.fulfill({ status: 503, body: "" }),
+    );
+    await installApi(page, baseUrl, {
+      mode: "variables",
+      answers: [],
+      stops: 0,
+      commandReads: 0,
+      fileReads: 0,
+    });
+    try {
+      await page.goto(`${baseUrl}/workspaces/${workspaceId}/sessions/${sessionId}`);
+      const transcript = page
+        .locator('[data-testid="timeline-user"]')
+        .getByText("Keep this message visible.", { exact: true });
+      await transcript.waitFor();
+      await inboxWarming;
+      const reload = page.waitForRequest(
+        (request) => request.resourceType() === "document" && documents.length >= 1,
+        { timeout: 15_000 },
+      );
+      await page.getByRole("button", { name: "Open workspace", exact: true }).click();
+      await openDockTab(page, "Files");
+      // The usual recovery: one reload for this build, while the warm-up is
+      // still fetching.
+      await reload;
+      await page.waitForLoadState("load");
+      await transcript.waitFor();
+      expect(documents).toHaveLength(2);
+      expect(
+        await page.evaluate(() => sessionStorage.getItem("opengeni:vite-preload-recovery-build")),
+      ).not.toBeNull();
+    } catch (error) {
+      throw new Error(`panel-during-warmup: ${JSON.stringify({ documents })}`, { cause: error });
+    } finally {
+      releaseInbox();
+      await context.close();
+    }
+  }, 45_000);
+
   for (const width of [320, 1280]) {
     test(`workspace Files loads outside the eager graph without replacing chat at ${width}px`, async () => {
       const context = await browser.newContext({

@@ -21,21 +21,31 @@ export function availableSessionStorage(owner: SessionStorageOwner): Storage | n
 
 /**
  * Keep a failed idle page warm-up (`warmAppPages`) away from the chunk-load
- * report and the reload below: the person did not navigate, and the page loads,
- * and recovers, on its first visit. Install it before them. While the router is
- * loading a page the failure may be that page's, so it goes through as before.
+ * report and the reload below: the person did not ask for that page, which
+ * loads, and recovers, on its first visit. Install it before them. While a
+ * warm-up runs, `hold` keeps each failure back for a moment; one that is not the
+ * warm-up's own goes on to them as a new event.
  */
 export function installWarmupPreloadErrorFilter({
   target,
-  warming,
-  navigating,
+  hold,
 }: {
-  target: PreloadRecoveryTarget;
-  warming: () => boolean;
-  navigating: () => boolean;
+  target: PreloadRecoveryTarget & Pick<EventTarget, "dispatchEvent">;
+  hold: (error: unknown, release: () => void) => boolean;
 }): () => void {
+  const released = new WeakSet<Event>();
   const onPreloadError: EventListener = (event) => {
-    if (warming() && !navigating()) event.stopImmediatePropagation();
+    if (released.has(event)) return;
+    // Vite puts the import error on the event as `payload`.
+    const payload = (event as Event & { payload?: unknown }).payload;
+    const held = hold(payload, () => {
+      const again = Object.assign(new Event("vite:preloadError", { cancelable: true }), {
+        payload,
+      });
+      released.add(again);
+      target.dispatchEvent(again);
+    });
+    if (held) event.stopImmediatePropagation();
   };
   target.addEventListener("vite:preloadError", onPreloadError);
   return () => target.removeEventListener("vite:preloadError", onPreloadError);

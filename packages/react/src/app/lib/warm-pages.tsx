@@ -11,15 +11,27 @@ const QUIET_MS = 1_500;
 const INPUT_EVENTS = ["pointerdown", "touchstart", "scroll", "wheel", "keydown"] as const;
 
 let warmupsInFlight = 0;
+const heldFailures = new Set<{ error: unknown }>();
 
 /**
- * True while an idle warm-up is fetching a page. The person did not ask for
- * that page, so the web app's stale-asset reload ignores a failure then
- * (`apps/web/src/lib/vite-preload-recovery.ts`); the page loads, and recovers,
- * on its first visit.
+ * For a host's failed-lazy-load listener: while a warm-up is fetching a page,
+ * hold `error` for a moment. The warm-up's own failure is claimed below and
+ * dropped: the person did not ask for that page, which loads, and recovers, on
+ * its first visit. Any other failure (a panel the person opened) is handed to
+ * `release` right after. Returns false when nothing is warming, so the host
+ * handles the failure as usual (`apps/web/src/lib/vite-preload-recovery.ts`).
  */
-export function pageWarmupInFlight(): boolean {
-  return warmupsInFlight > 0;
+export function holdDuringPageWarmup(error: unknown, release: () => void): boolean {
+  if (warmupsInFlight === 0) return false;
+  const held = { error };
+  heldFailures.add(held);
+  // A failed import hands its error to the warm-up's catch below in the same
+  // round of promise callbacks, so whatever is still held after it is not the
+  // warm-up's.
+  setTimeout(() => {
+    if (heldFailures.delete(held)) release();
+  }, 0);
+  return true;
 }
 
 /**
@@ -89,7 +101,9 @@ export function warmAppPages(
     void Promise.resolve()
       .then(page.load)
       .then(() => page.page.preload?.())
-      .catch(() => undefined)
+      .catch((error: unknown) => {
+        for (const held of heldFailures) if (held.error === error) heldFailures.delete(held);
+      })
       .then(() => {
         warmupsInFlight -= 1;
         host.whenIdle(() => warm(index + 1));

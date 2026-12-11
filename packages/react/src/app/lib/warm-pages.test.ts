@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { pageWarmupInFlight, warmAppPages } from "./warm-pages";
+import { holdDuringPageWarmup, warmAppPages } from "./warm-pages";
 
 function host(overrides: { desktop?: boolean; saveData?: boolean } = {}) {
   const idle: Array<() => void> = [];
@@ -77,26 +77,38 @@ test("a browser that asks to save data loads nothing ahead; the desktop app stil
   expect(loaded).toEqual(["inbox"]);
 });
 
-test("a warm-up counts as in flight until its page has loaded or failed", async () => {
-  let fail!: (error: Error) => void;
+test("only a warm-up's own failure is held back; others go on", async () => {
+  const released: string[] = [];
+  const hold = (name: string, error: unknown) =>
+    holdDuringPageWarmup(error, () => void released.push(name));
+  // Nothing warming: the host handles every failure itself.
+  expect(hold("idle", new Error("idle"))).toBe(false);
+
+  let fail!: () => void;
+  const own = new Error("warm-up chunk");
   const browser = host();
   warmAppPages(
     [
       {
+        // Like Vite's import helper: report the failure, then reject with it.
         load: () =>
           new Promise((_resolve, reject) => {
-            fail = reject;
+            fail = () => {
+              hold("warm-up", own);
+              reject(own);
+            };
           }),
         page: {},
       },
     ],
     browser.host,
   );
-  expect(pageWarmupInFlight()).toBe(false);
   browser.idle.shift()!();
   await new Promise((resolve) => setTimeout(resolve, 0));
-  expect(pageWarmupInFlight()).toBe(true);
-  fail(new Error("chunk"));
+  // A panel the person opens fails while the warm-up is fetching.
+  expect(hold("panel", new Error("panel chunk"))).toBe(true);
+  fail();
   await browser.runIdle();
-  expect(pageWarmupInFlight()).toBe(false);
+  expect(released).toEqual(["panel"]);
+  expect(hold("after", new Error("after"))).toBe(false);
 });
