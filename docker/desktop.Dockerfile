@@ -381,7 +381,8 @@ ARG OPENGENI_PIP_VERSION=26.3.1
 ARG UV_VERSION=0.12.24
 # certifi 2026.10.19 drops the compromised emSign ECC Root CA - G3. It is newer
 # than the shared PyPI cutoff, so it gets a later one; so do the security
-# releases of pypdf and pip. This pip takes over from the system's own pip.
+# releases of pypdf and pip. pip comes only from here: the image installs no
+# Debian python3-pip.
 ARG OPENGENI_PYTHON_PACKAGES="requests==2.34.2 certifi==2026.10.19 pandas==3.0.6 numpy==2.5.3 matplotlib==3.11.2 pytest==9.1.1 psycopg==3.3.6 psycopg-binary==3.3.6 openpyxl==3.1.5 python-docx==1.2.0 python-pptx==1.0.2 reportlab==5.0.1 pypdf==6.21.4 pip==26.3.1"
 ARG OPENGENI_PYTHON_EXCLUDE_NEWER=2026-09-25T00:00:00Z
 ARG NOVNC_REF=v1.5.0
@@ -418,7 +419,7 @@ RUN set -eux; \
       > /etc/apt/sources.list.d/opengeni-chromium-snapshot.list; \
     base_packages=" \
         bash ca-certificates coreutils curl gpg git jq openssh-client poppler-utils postgresql-client \
-        fuse3 procps rclone ripgrep unzip wget python3 python3-pip python3-venv python-is-python3 \
+        fuse3 procps rclone ripgrep unzip wget python3 python3-venv python-is-python3 \
         apt-transport-https net-tools netcat-openbsd sudo util-linux uuid-runtime xxd file \
         bc binutils iproute2 patch time zip \
     "; \
@@ -442,8 +443,8 @@ RUN set -eux; \
 # compiler; node-gyp downloads matching headers itself when one is added.
 # dpkg leaves them out, and the exclude file is removed at the end of the step.
 # The npm bundled with Node 20 is no longer updated, so dpkg leaves it out too
-# and the next step copies in the npm of the pinned Node 22 release
-# (node-target), which supports Node 20. That exclude file stays, so a later
+# and the npm of the pinned Node 22 release (node-target), which supports
+# Node 20, is copied in near the end of the image. That exclude file stays, so a later
 # nodejs upgrade or reinstall in a box never unpacks the old npm over it.
 RUN set -eux; \
     export DEBIAN_FRONTEND=noninteractive TZ=Etc/UTC; \
@@ -465,10 +466,6 @@ RUN set -eux; \
     test ! -e /usr/include/node/node.h; \
     test ! -e /usr/lib/node_modules/npm/package.json; \
     node --version
-COPY --from=node-target /usr/local/lib/node_modules/npm /usr/lib/node_modules/npm
-RUN set -eux; \
-    npm --version; \
-    npx --version
 
 # ---- Layer 2: DESKTOP STACK (X server + DE + pixel server + computer-use + record) ----
 # NO xfce4-goodies (pulls screensaver/power-manager/notifyd that fight a headless box);
@@ -646,13 +643,16 @@ RUN set -eux; \
 # with its matching psycopg-binary wheel (exactly what `psycopg[binary]` resolves
 # to on CPython), which bundles its own libpq, so Postgres access never depends
 # on the distro libpq that postgresql-client pulls in.
+# uv verifies TLS against the system's CA store (system-certs) instead of the
+# roots built into the uv binary, which still trust the distrusted emSign ECC
+# Root CA - G3 that the system store no longer has.
 # The office smoke writes and reads back a real DOCX, XLSX, PPTX and PDF, so an
 # image that cannot make the files agents are asked for never ships.
 RUN --mount=type=bind,source=docker/office-export-smoke.py,target=/tmp/office-export-smoke.py \
     set -eux; \
     printf '[global]\nbreak-system-packages = true\nroot-user-action = ignore\ncache-dir = /var/cache/pip\n' > /etc/pip.conf; \
     install -d -m 0755 /etc/uv; \
-    printf 'cache-dir = "/var/cache/uv"\n\n[pip]\nbreak-system-packages = true\n' > /etc/uv/uv.toml; \
+    printf 'cache-dir = "/var/cache/uv"\nsystem-certs = true\n\n[pip]\nbreak-system-packages = true\n' > /etc/uv/uv.toml; \
     arch="${TARGETARCH:-$(dpkg --print-architecture)}"; \
     case "${arch}" in \
       amd64) uv_arch="x86_64"; expected="b4dfaef47d491a7296981f8374a4595f55dbf84e8937c8ecd2983574d8bb3da6" ;; \
@@ -670,12 +670,12 @@ RUN --mount=type=bind,source=docker/office-export-smoke.py,target=/tmp/office-ex
     rm -rf "$archive" "/tmp/${uv_dir}"; \
     test "$(uv --version | cut -d' ' -f2)" = "${UV_VERSION}"; \
     test "$(uv cache dir)" = /var/cache/uv; \
-    test "$(python3 -m pip cache dir)" = /var/cache/pip; \
     uv pip install --system --no-cache --compile-bytecode --only-binary :all: \
       --exclude-newer "${OPENGENI_PYTHON_EXCLUDE_NEWER}" \
       --exclude-newer-package certifi=2026-10-21T00:00:00Z \
       --exclude-newer-package pypdf=2026-10-29T00:00:00Z \
       --exclude-newer-package pip=2026-12-11T00:00:00Z ${OPENGENI_PYTHON_PACKAGES}; \
+    test "$(python3 -m pip cache dir)" = /var/cache/pip; \
     python3 -m pip install --no-cache-dir --no-index --dry-run ${OPENGENI_PYTHON_PACKAGES}; \
     python3 -c 'import matplotlib; matplotlib.use("Agg"); import matplotlib.pyplot, numpy, pandas, psycopg, pytest, requests'; \
     python3 /tmp/office-export-smoke.py; \
@@ -760,6 +760,12 @@ RUN set -eux; \
 # Terraform, Checkov, GitHub CLI, and ttyd across source revisions.
 # The builder still pins every byte and runs real DOCX/XLSX/PPTX plus PNG/WebP
 # smoke probes before this copy, and the final image still doctors that runtime.
+# The desktop's Node 20 uses the npm of the pinned Node 22 release; it sits
+# here so a Node bump leaves the stable toolchain layers above cached.
+COPY --from=node-target /usr/local/lib/node_modules/npm /usr/lib/node_modules/npm
+RUN set -eux; \
+    npm --version; \
+    npx --version
 COPY --from=artifact-runtime-builder /opt/opengeni/artifact-runtime /opt/opengeni/artifact-runtime
 RUN set -eux; \
     if [ -f /opt/opengeni/artifact-runtime/installation.json ]; then \

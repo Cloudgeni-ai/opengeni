@@ -488,7 +488,7 @@ RUN set -eux; \
     for attempt in 1 2 3; do \
         rm -rf /var/lib/apt/lists/* /var/cache/apt/archives/partial/*; \
         apt-get update \
-        && apt-get upgrade -y --with-new-pkgs --download-only \
+        && apt-get upgrade -y --with-new-pkgs \
         && apt-get install -y --download-only --no-install-recommends \
             $packages \
             "chromium=${OPENGENI_CHROMIUM_VERSION}" \
@@ -497,7 +497,6 @@ RUN set -eux; \
         if [ "$attempt" = "3" ]; then exit 1; fi; \
         sleep $((attempt * 5)); \
     done; \
-    apt-get upgrade -y --with-new-pkgs; \
     apt-get install -y --no-install-recommends \
         $packages \
         "chromium=${OPENGENI_CHROMIUM_VERSION}" \
@@ -670,13 +669,16 @@ RUN set -eux; \
 # with its matching psycopg-binary wheel (exactly what `psycopg[binary]` resolves
 # to on CPython), which bundles its own libpq, so Postgres access never depends
 # on the distro libpq that postgresql-client pulls in.
+# uv verifies TLS against the system's CA store (system-certs) instead of the
+# roots built into the uv binary, which still trust the distrusted emSign ECC
+# Root CA - G3 that the system store no longer has.
 # The office smoke writes and reads back a real DOCX, XLSX, PPTX and PDF, so an
 # image that cannot make the files agents are asked for never ships.
 RUN --mount=type=bind,source=docker/office-export-smoke.py,target=/tmp/office-export-smoke.py \
     set -eux; \
     printf '[global]\nbreak-system-packages = true\nroot-user-action = ignore\ncache-dir = /var/cache/pip\n' > /etc/pip.conf; \
     install -d -m 0755 /etc/uv; \
-    printf 'cache-dir = "/var/cache/uv"\n\n[pip]\nbreak-system-packages = true\n' > /etc/uv/uv.toml; \
+    printf 'cache-dir = "/var/cache/uv"\nsystem-certs = true\n\n[pip]\nbreak-system-packages = true\n' > /etc/uv/uv.toml; \
     arch="${TARGETARCH:-$(dpkg --print-architecture)}"; \
     case "${arch}" in \
       amd64) uv_arch="x86_64"; expected="b4dfaef47d491a7296981f8374a4595f55dbf84e8937c8ecd2983574d8bb3da6" ;; \
@@ -694,12 +696,12 @@ RUN --mount=type=bind,source=docker/office-export-smoke.py,target=/tmp/office-ex
     rm -rf "$archive" "/tmp/${uv_dir}"; \
     test "$(uv --version | cut -d' ' -f2)" = "${UV_VERSION}"; \
     test "$(uv cache dir)" = /var/cache/uv; \
-    test "$(python3 -m pip cache dir)" = /var/cache/pip; \
     uv pip install --system --no-cache --compile-bytecode --only-binary :all: \
       --exclude-newer "${OPENGENI_PYTHON_EXCLUDE_NEWER}" \
       --exclude-newer-package certifi=2026-10-21T00:00:00Z \
       --exclude-newer-package pypdf=2026-10-29T00:00:00Z \
       --exclude-newer-package pip=2026-12-11T00:00:00Z ${OPENGENI_PYTHON_PACKAGES}; \
+    test "$(python3 -m pip cache dir)" = /var/cache/pip; \
     python3 -m pip install --no-cache-dir --no-index --dry-run ${OPENGENI_PYTHON_PACKAGES}; \
     python3 -c 'import matplotlib; matplotlib.use("Agg"); import matplotlib.pyplot, numpy, pandas, psycopg, pytest, requests'; \
     python3 /tmp/office-export-smoke.py; \

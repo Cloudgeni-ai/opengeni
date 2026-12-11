@@ -42,8 +42,14 @@ describe("sandbox and desktop image security refresh", () => {
       const upgrade = firstApt!.lastIndexOf("apt-get upgrade -y --with-new-pkgs");
       expect(upgrade).toBeGreaterThan(firstApt!.indexOf("apt-get update"));
       expect(upgrade).toBeLessThan(firstApt!.lastIndexOf("apt-get install"));
-      // Nothing pulls from testing or unstable.
-      expect(dockerfile).not.toMatch(/\b(?:testing|unstable|sid|forky)\b[^\n]*main/u);
+      // The base image's docker-clean dpkg hook deletes downloaded packages
+      // whenever dpkg runs, so the upgrade happens inside the retried download
+      // loop, never between it and the final install.
+      expect(firstApt!.slice(firstApt!.indexOf("done;"))).not.toContain("apt-get upgrade");
+      // Every Debian source stays on trixie.
+      for (const source of dockerfile.matchAll(/\bdeb \[[^\]]*\] (\S+) (\S+)/gu)) {
+        if (source[1]!.includes("debian")) expect(source[2]).toMatch(/^trixie(?:-security)?$/u);
+      }
     }
   });
 
@@ -63,9 +69,16 @@ describe("sandbox and desktop image security refresh", () => {
     expect(copy).toBeGreaterThan(
       stage.indexOf("apt-get install -y --no-install-recommends nodejs"),
     );
+    // Late in the image, so a Node bump leaves the stable layers cached.
+    expect(copy).toBeGreaterThan(stage.indexOf("uv pip install --system"));
     expect(stage.slice(copy)).toMatch(
       /^COPY [^\n]+\nRUN set -eux; \\\n {4}npm --version; \\\n {4}npx --version\n/u,
     );
+  });
+
+  test("install pip only through the agent toolchain on the desktop", async () => {
+    const { desktop } = await readDockerfiles();
+    expect(desktop).not.toMatch(/base_packages="[^"]*\bpython3-pip\b[^"]*"/u);
   });
 
   test("verify the pinned Terraform release for every architecture in both images", async () => {

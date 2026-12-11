@@ -118,7 +118,7 @@ describe("sandbox Python toolchain", () => {
       "printf '[global]\\nbreak-system-packages = true\\nroot-user-action = ignore\\ncache-dir = /var/cache/pip\\n' > /etc/pip.conf",
     );
     expect(block).toContain(
-      `printf 'cache-dir = "/var/cache/uv"\\n\\n[pip]\\nbreak-system-packages = true\\n' > /etc/uv/uv.toml`,
+      `printf 'cache-dir = "/var/cache/uv"\\nsystem-certs = true\\n\\n[pip]\\nbreak-system-packages = true\\n' > /etc/uv/uv.toml`,
     );
     // No command-line override: the build install itself proves the global
     // configuration, exactly as an agent's bare `pip install` would hit it.
