@@ -133,14 +133,21 @@ function aboutChatOnScreen(
   return data.subjectId === undefined || data.subjectId === subjectId;
 }
 
+/**
+ * Dismiss the notices `sessionId`, open as `subjectId`, already shows. Both
+ * are taken when the chat shows them: if another account comes on screen
+ * meanwhile, what this one has read says nothing about its notices.
+ */
 async function dismissChatNotifications(
   sessionId: string,
   shownThrough: number | null,
+  subjectId: string | null,
 ): Promise<void> {
   const presented = await Notifications.getPresentedNotificationsAsync().catch(() => []);
   for (const notification of presented) {
+    if (visibleSubjectId !== subjectId) return;
     const data = notification.request.content.data as PushData | undefined;
-    if (!readOnScreen(data, sessionId, shownThrough, visibleSubjectId)) {
+    if (!readOnScreen(data, sessionId, shownThrough, subjectId)) {
       continue;
     }
     await Notifications.dismissNotificationAsync(notification.request.identifier).catch(
@@ -647,8 +654,14 @@ export function noteChatShown(screen: object, sessionId: string, sequence: numbe
   }
   shownChats.set(screen, { sessionId, sequence });
   if (visibleSessionId === sessionId) {
-    void dismissChatNotifications(sessionId, shownThroughFor(sessionId));
+    void dismissChatNotifications(sessionId, shownThroughFor(sessionId), visibleSubjectId);
   }
+}
+
+/** The chat on screen (null when none) and the account it is open as. */
+export function noteChatOnScreen(sessionId: string | null, subjectId: string | null): void {
+  visibleSessionId = sessionId;
+  visibleSubjectId = subjectId;
 }
 
 /**
@@ -727,14 +740,19 @@ Notifications.setNotificationHandler({
 export function NotificationRouting() {
   const { accounts, account, status, switchAccount, setWorkspaceId, client } = useAccount();
   const pathname = usePathname();
-  visibleSessionId = pathname.startsWith("/session/") ? pathname.slice("/session/".length) : null;
-  visibleSubjectId = account?.subjectId ?? null;
-  const openSessionId = visibleSessionId;
+  const openSessionId = pathname.startsWith("/session/")
+    ? pathname.slice("/session/".length)
+    : null;
+  const openSubjectId = account?.subjectId ?? null;
+  noteChatOnScreen(openSessionId, openSubjectId);
   // Opening a chat reads its notices about what it already shows; the rest
-  // go once it shows them (`noteChatShown`).
+  // go once it shows them (`noteChatShown`). Again when another account
+  // opens it.
   useEffect(() => {
-    if (openSessionId) void dismissChatNotifications(openSessionId, shownThroughFor(openSessionId));
-  }, [openSessionId]);
+    if (openSessionId) {
+      void dismissChatNotifications(openSessionId, shownThroughFor(openSessionId), openSubjectId);
+    }
+  }, [openSessionId, openSubjectId]);
 
   const open = useCallback(
     (data: PushData) => {

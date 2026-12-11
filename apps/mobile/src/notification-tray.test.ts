@@ -6,12 +6,17 @@ mock.module("react", () => React);
 
 // What was posted.
 const posted: Array<{ title: string; body: string; data: unknown }> = [];
+// What Notification Center lists, and what the app dismissed from it.
+let presentedNow: () => Promise<unknown[]> = async () => [];
+const dismissed: string[] = [];
 mock.module("expo-notifications", () => ({
   setNotificationCategoryAsync: async () => undefined,
   setNotificationHandler: () => undefined,
   setBadgeCountAsync: async () => undefined,
-  getPresentedNotificationsAsync: async () => [],
-  dismissNotificationAsync: async () => undefined,
+  getPresentedNotificationsAsync: () => presentedNow(),
+  dismissNotificationAsync: async (identifier: string) => {
+    dismissed.push(identifier);
+  },
   getPermissionsAsync: async () => ({ granted: true }),
   scheduleNotificationAsync: async (request: {
     content: { title: string; body: string; data: unknown };
@@ -39,6 +44,7 @@ mock.module("@/push-registration", () => ({
 
 const {
   keptForChatOnScreen,
+  noteChatOnScreen,
   notifyUnsentMessage,
   noteChatShown,
   pushPresentation,
@@ -86,6 +92,45 @@ test("a chat open as one account leaves another account's notices for it alone",
   });
   expect(pushPresentation(unsentForA, "shared", true, 30, "user:a").shouldShowList).toBe(false);
   noteChatShown(screen, "shared", null);
+});
+
+test("a dismissal under way when another account opens the chat leaves its notices", async () => {
+  const presented = (identifier: string, subjectId: string | undefined) => ({
+    request: {
+      identifier,
+      content: { data: { sessionId: "shared", subjectId, rule: "reply_ready", sequence: 20 } },
+    },
+  });
+  const tray = [presented("for-a", "user:a"), presented("for-b", "user:b")];
+  const listing = () => {
+    let list!: () => void;
+    presentedNow = () =>
+      new Promise((resolve) => {
+        list = () => resolve(tray);
+      });
+    return () => list();
+  };
+  const screen = {};
+  dismissed.length = 0;
+  // Open as A, showing the reply: A's notice goes.
+  noteChatOnScreen("shared", "user:a");
+  let list = listing();
+  noteChatShown(screen, "shared", 30);
+  list();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  expect(dismissed).toEqual(["for-a"]);
+  // B comes on screen while A's dismissal is still reading the tray:
+  // what A has read dismisses none of B's notices.
+  dismissed.length = 0;
+  list = listing();
+  noteChatShown(screen, "shared", 31);
+  noteChatOnScreen("shared", "user:b");
+  list();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  expect(dismissed).toEqual([]);
+  noteChatShown(screen, "shared", null);
+  noteChatOnScreen(null, null);
+  presentedNow = async () => [];
 });
 
 test("stacked chat screens each keep how far they show; closing one leaves the other's", () => {
