@@ -132,6 +132,7 @@ import {
   markScheduledTaskRunSkippedIfQueued,
   recordUsageEvent,
   requireScheduledTaskIncidentAuthorityInTransaction,
+  getSession,
   requireSession,
   requireWorkspace,
   settleScheduledTaskRunInTransaction,
@@ -2406,12 +2407,20 @@ export function createScheduledTaskActivities(services: () => Promise<ControlAct
             if (!run) throw new Error("scheduled task run was not created");
             const scheduledRun = run;
             const session = await requireSession(dispatchDb, task.workspaceId, existingSessionId!);
-            await bindScheduledTaskRunSessionInTransaction(dispatchDb, {
-              accountId: task.accountId,
-              workspaceId: task.workspaceId,
-              runId: run.id,
-              sessionId: session.id,
-            });
+            if (
+              (await bindScheduledRunToExistingSession(dispatchDb, {
+                accountId: task.accountId,
+                workspaceId: task.workspaceId,
+                runId: run.id,
+                session,
+              })) === "cancelled"
+            ) {
+              return {
+                kind: "blocked" as const,
+                result: { action: "blocked" as const, reason: "scheduled_run_terminal" as const },
+                run: { ...run, status: "skipped" as const, error: "session_cancelled" },
+              };
+            }
             // A user-cancelled (terminal) reusable session must not be revived and
             // re-billed on the next fire. This cheap check gives an early answer;
             // the locked admission check below remains authoritative. Mirrors
@@ -2849,6 +2858,51 @@ class ScheduledRunTerminalAuthorityError extends Error {
   ) {
     super(message);
     this.name = "ScheduledRunTerminalAuthorityError";
+  }
+}
+
+/**
+ * Bind a run to the existing chat it runs in. The run's admission saw the chat
+ * live, but a person may cancel it before this bind: the bind then refuses
+ * (SQLSTATE 42501, like a rejected authority proof). That occurrence settles
+ * as skipped `session_cancelled`, as a cancel seen at admission does, and
+ * never as `scheduled_run_authority_proof_rejected`, which tells the schedule's
+ * owner their access changed.
+ */
+async function bindScheduledRunToExistingSession(
+  db: Database,
+  input: {
+    accountId: string;
+    workspaceId: string;
+    runId: string;
+    session: Pick<Awaited<ReturnType<typeof requireSession>>, "id" | "status">;
+  },
+): Promise<"bound" | "cancelled"> {
+  const skipCancelled = async () => {
+    // The run never got this chat, so it settles without one.
+    await markScheduledTaskRunSkippedIfQueued(db, {
+      workspaceId: input.workspaceId,
+      runId: input.runId,
+      sessionId: null,
+      error: "session_cancelled",
+    });
+    return "cancelled" as const;
+  };
+  if (input.session.status === "cancelled") return await skipCancelled();
+  try {
+    await bindScheduledTaskRunSessionInTransaction(db, {
+      accountId: input.accountId,
+      workspaceId: input.workspaceId,
+      runId: input.runId,
+      sessionId: input.session.id,
+    });
+    return "bound";
+  } catch (error) {
+    const current = await getSession(db, input.workspaceId, input.session.id).catch(
+      () => undefined,
+    );
+    if (current?.status === "cancelled") return await skipCancelled();
+    throw error;
   }
 }
 
@@ -3488,12 +3542,16 @@ async function recoverBoundScheduledTaskDispatch(input: {
     session = await requireSession(input.db, task.workspaceId, targetSessionId);
     // Same backstop for a first attempt that died before its bind landed.
     assertReusableSessionBindingMatches(session, task);
-    await bindScheduledTaskRunSessionInTransaction(input.db, {
-      accountId: task.accountId,
-      workspaceId: task.workspaceId,
-      runId: input.run.id,
-      sessionId: session.id,
-    });
+    if (
+      (await bindScheduledRunToExistingSession(input.db, {
+        accountId: task.accountId,
+        workspaceId: task.workspaceId,
+        runId: input.run.id,
+        session,
+      })) === "cancelled"
+    ) {
+      return { action: "blocked", reason: "scheduled_run_terminal" };
+    }
   }
   if (generatedSession) {
     session = await seedScheduledGeneratedSessionRoute({
