@@ -131,12 +131,20 @@ are older than ten minutes, and records how far the session is collected in
 `limit` rows.
 
 Collection is lossless. Every blob writer and every snapshot reader holds the
-session's content advisory lock shared for its whole transaction; the collector
-takes it exclusively, and only if it is free, otherwise it returns 0 and tries
-again on a later pass. A writer that found a blob present therefore always
-commits its reference before the blob can be judged unreferenced, and a reader
-never sees a snapshot whose blobs were deleted between two statements. Archived
-and archiving sessions are skipped; their blobs leave with the archive purge.
+session's content advisory lock shared for its whole transaction. The collector
+chooses its candidates without that lock, so writers and readers never wait
+while it reads the session's references: in one statement it lists the
+unreferenced blobs older than the cutoff (up to the batch) and the row version
+of every snapshot and tool catalog row it judged them by. Only when there are
+candidates does it take the lock, exclusively and only if it is free (otherwise
+it returns 0 and tries again on a later pass), and then it deletes the
+candidates that no row changed since then names. A writer that found a blob
+present and referred to it after the candidates were chosen has committed a new
+row version by the time the lock is free, so its references are read and those
+blobs stay. The lock is held for about as long as deleting one batch, and a
+session with nothing to collect never takes it. A reader never sees a snapshot
+whose blobs were deleted between two statements. Archived and archiving
+sessions are skipped; their blobs leave with the archive purge.
 
 Migration 1359 created both routines without runtime `EXECUTE`, because the
 previous release rejected a grant on a definer it did not know; 1697 grants

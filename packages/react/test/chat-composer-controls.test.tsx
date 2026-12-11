@@ -821,6 +821,77 @@ describe("ChatComposer delivery and lifecycle controls", () => {
     expect(stop()?.disabled).toBe(false);
   });
 
+  test("a custom composer with its own send control keeps the standalone Stop", async () => {
+    const spy = { sends: [] as string[], pauses: 0, resumes: 0, stops: 0 };
+    const active: EffectiveSessionControl = {
+      state: "active",
+      controlVersion: 0,
+      controlEtag: "active",
+      directState: "active",
+      primaryBlocker: null,
+      additionalBlockerCount: 0,
+      blockers: [],
+      resumeOptions: [],
+      override: null,
+      settlement: null,
+    };
+    function CustomComposer({
+      state,
+      librarySend,
+    }: {
+      state: ComposerState;
+      librarySend: boolean;
+    }) {
+      const controller = Composer.useChatComposerController({
+        delivery: state,
+        draft: state,
+        control: state,
+        effectiveControl: active,
+        runControl: "stop",
+      });
+      return (
+        <Composer.Root controller={controller}>
+          <Composer.Frame>
+            <Composer.Surface>
+              <Composer.Input />
+              <Composer.Footer>
+                <Composer.Actions>
+                  <Composer.StopButton />
+                  {librarySend ? (
+                    <Composer.SendButton />
+                  ) : (
+                    <button type="button" data-host-send="">
+                      Go
+                    </button>
+                  )}
+                </Composer.Actions>
+              </Composer.Footer>
+            </Composer.Surface>
+          </Composer.Frame>
+        </Composer.Root>
+      );
+    }
+    const stops = () => mounted!.container.querySelectorAll("[data-og-composer-stop]");
+    const typed = { ...composer(spy), working: true };
+    // Its own send control: Stop stays a separate button, even with a draft.
+    mounted = await renderComponent(<CustomComposer state={typed} librarySend={false} />);
+    expect(stops()).toHaveLength(1);
+    await act(async () => (stops()[0] as HTMLButtonElement).click());
+    expect(spy.stops).toBe(1);
+    // Nothing working: no Stop.
+    await mounted.rerender(
+      <CustomComposer state={{ ...composer(spy), working: false }} librarySend={false} />,
+    );
+    expect(stops()).toHaveLength(0);
+    // Beside the library Send, Send is the one Stop.
+    await mounted.rerender(
+      <CustomComposer state={{ ...emptyComposer(spy), working: true }} librarySend />,
+    );
+    expect(stops()).toHaveLength(1);
+    expect(stops()[0]!.getAttribute("data-analytics-action")).toBe("stop");
+    expect(mounted.container.querySelector("[data-host-send]")).toBeNull();
+  });
+
   test("typing while it works turns Stop back into Send, which queues; clearing brings Stop back", async () => {
     const spy = { sends: [] as string[], pauses: 0, resumes: 0, stops: 0 };
     const active: EffectiveSessionControl = {

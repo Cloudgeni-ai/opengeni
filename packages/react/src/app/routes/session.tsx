@@ -243,7 +243,7 @@ import {
   ReadOnlySessionNotice,
   sessionReadOnlyArchive,
 } from "../components/session/session-retention";
-import { useOptionalRail, useRail } from "../components/rail/rail-context";
+import { useRail } from "../components/rail/rail-context";
 import { machineDisplayName, sessionComputeLabel } from "../../sandbox-label-model";
 import { useBackgroundAttentionTitle } from "../lib/background-attention-title";
 import { ChatViewportFileDropTarget } from "../components/session/chat-viewport-file-drop-target";
@@ -414,7 +414,6 @@ import type {
 import type { ConnectionMetadata, Session, SessionEvent } from "../types";
 import { PaneEventTarget } from "../lib/pane-ui-events";
 import { useUiEventTarget } from "../lib/ui-events";
-import { panelToolShortcut, usePanelToolRequest } from "../lib/panel-tools";
 import { FORK_CURRENT_CHAT_EVENT } from "../lib/actions/events";
 import { usePortalContainer } from "../../ui/portal-container";
 import { sessionHasPendingWake, withLineageAutomationFacts } from "../../session-list-model";
@@ -2139,14 +2138,9 @@ function SessionDockPanel(props: SessionDockProps) {
   }, [agentSettingsRequestId, props.sessionId]);
   const goalPausedAtLimit = useMemo(() => goalPausedAtUsageLimit(props.events), [props.events]);
   const currentTabRequest = tabRequest?.sessionId === props.sessionId ? tabRequest : null;
-  // The calm workbench's panel: one tool at a time, from a list with
-  // shortcuts (⌥⌘1 – ⌥⌘9 open the tools in the list's order).
+  // The calm workbench's panel: one tool at a time, from a list. Its tools have
+  // no number keys: ⌥⌘1 – ⌥⌘9 switch accounts in the desktop app.
   const workbench = useSessionUiFeature("workbench");
-  // The tools' chords work where the app's shortcuts are on and the panel sits
-  // beside the chat (ActionsProvider's panelTools), so only there do they show.
-  const narrow = useOptionalRail()?.isMobile ?? false;
-  const panelToolKeys = useSessionUiFeature("keyboardShortcuts") && !narrow;
-  const toolRequest = usePanelToolRequest(workbench);
   const dockLayoutStorageId = sessionDockLayoutStorageId(
     context.accessContext.subjectId,
     props.sessionId,
@@ -2529,13 +2523,7 @@ function SessionDockPanel(props: SessionDockProps) {
         </ArtifactLinkBoundary>
       }
       openTabRequest={currentTabRequest}
-      {...(workbench
-        ? {
-            launcher: true,
-            toolRequest,
-            ...(panelToolKeys ? { toolShortcut: panelToolShortcut } : {}),
-          }
-        : {})}
+      {...(workbench ? { launcher: true } : {})}
       leadingTabs={leadingTabs}
       trailingTabs={trailingTabs}
       pullRequest={linkedPullRequest}

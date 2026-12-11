@@ -18,7 +18,7 @@ import type {
   SetupReadiness,
 } from "@opengeni/sdk";
 
-import { automationBringsRepository } from "@opengeni/contracts";
+import { agentRepositoryOn, automationBringsRepository } from "@opengeni/contracts";
 import { useAppContext } from "@opengeni/react/app/app-context";
 import {
   addAgentSuggestedTrigger,
@@ -355,6 +355,8 @@ function AgentEnable({
   const on = justOn || data?.trigger.kind === "on";
   const repositoryNeed = template?.setup?.repository ?? null;
   const repositories = chosenRepositories ?? agent?.repositories ?? [];
+  // Repositories turned off on the agent stay chosen, but no run opens them.
+  const repositoriesOn = repositories.filter(agentRepositoryOn).length;
   const githubConnected = githubConnectedOf(context.githubStatus?.status);
   const canAdd = hasWorkspacePermission(accessContext, workspaceId, "sessions:create");
   const triggersUnknown = data?.trigger.kind === "unknown";
@@ -377,6 +379,11 @@ function AgentEnable({
               repositoryNeed === "required" &&
               repositories.length === 0 &&
               !(data?.trigger.kind === "paused" && data.trigger.ownRepository),
+            repositoriesOff:
+              repositoryNeed === "required" &&
+              repositories.length > 0 &&
+              repositoriesOn === 0 &&
+              !(data?.trigger.kind === "paused" && data.trigger.ownRepository),
           });
 
   const openAgent = (id: string) =>
@@ -392,8 +399,14 @@ function AgentEnable({
   /** The agent, added with the repositories chosen here, or saved with them. */
   const ensureAgent = async (): Promise<Agent> => {
     const ids = (list: readonly AgentRepository[]) =>
-      // Both ids: the same repository under a reinstalled App is a change.
-      list.map((repo) => `${repo.githubRepositoryId}:${repo.githubInstallationId}`).join(",");
+      // Both ids: the same repository under a reinstalled App is a change, and
+      // so is one off on the agent that was removed and chosen again (on).
+      list
+        .map(
+          (repo) =>
+            `${repo.githubRepositoryId}:${repo.githubInstallationId}:${agentRepositoryOn(repo)}`,
+        )
+        .join(",");
     if (agent && ids(repositories) === ids(agent.repositories ?? [])) return agent;
     const saved = agent
       ? await client.updateAgent(workspaceId, agent.id, {
@@ -566,7 +579,9 @@ function AgentEnable({
             ? "Connect GitHub to choose them."
             : (context.githubRepos?.length ?? 0) + repositories.length === 0
               ? "GitHub shares no repositories with Opengeni yet."
-              : "Every new chat and run opens them.",
+              : repositoriesOn < repositories.length
+                ? "New chats open the ones that are on. Chats that already have one keep it."
+                : "Every new chat and run opens them.",
         }}
         facts={facts}
         wontDoWithoutAsking={template?.setup?.wontDoWithoutAsking ?? []}

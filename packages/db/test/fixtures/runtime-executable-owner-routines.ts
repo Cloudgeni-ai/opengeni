@@ -1,8 +1,7 @@
 // Owner routines the runtime role may EXECUTE (see
 // owner-trigger-runtime-execute-postgres.test.ts). The guard fails when the
-// runtime role or PUBLIC can execute an owner SECURITY DEFINER routine or an
-// owner trigger function that is not listed here (or, for trigger functions,
-// in RUNTIME_TRIGGER_EXECUTE_PENDING_REVOKE), and when a listed one is
+// runtime role or PUBLIC can execute an owner SECURITY DEFINER routine that is
+// not listed here, or any owner trigger function, and when a listed one is
 // gone or no longer executable, so this list is the reviewed grant inventory.
 
 /**
@@ -392,10 +391,6 @@ export const RUNTIME_EXECUTABLE_OWNER_DEFINERS: readonly string[] = [
   "opengeni_private.enqueue_native_push_v2(uuid,text,text,text,text,text,jsonb)",
   "opengeni_private.enqueue_native_push_v3(uuid,text,text,text,text,text,jsonb,text,boolean)",
   "opengeni_private.ensure_editable_artifact_scope_authorization_head(uuid,uuid,name)",
-  // Only the activity revision trigger calls it, as the owner, and since 1968 it
-  // accepts only a schema whose revisions table has the owner's rights. Older readiness
-  // still requires the runtime grant; a later release revokes it.
-  "opengeni_private.ensure_workspace_session_activity_revision(text,uuid,uuid)",
   "opengeni_private.external_membership_service_authority(jsonb)",
   "opengeni_private.external_workspace_service_permissions(uuid,text)",
   "opengeni_private.fail_subscription_codex_apps_refresh(uuid,uuid,uuid,bigint,text)",

@@ -5,12 +5,23 @@
  * connection), Learns (its Memory entries) and Skills. Each saves on its own.
  */
 import { useEffect, useState } from "react";
-import { PencilIcon, PlusIcon, Trash2Icon } from "lucide-react";
-import { automationBringsRepository, slackAgentCallText } from "@opengeni/contracts";
+import {
+  PencilIcon,
+  PlusIcon,
+  SettingsIcon,
+  SlidersHorizontalIcon,
+  Trash2Icon,
+} from "lucide-react";
+import {
+  agentRepositoryOn,
+  automationBringsRepository,
+  slackAgentCallText,
+} from "@opengeni/contracts";
 import type { Agent, AgentTemplate, KnowledgeEntrySummary, ScheduledTask } from "@opengeni/sdk";
 
 import { userErrorText } from "../../../ui/api-error";
 import { Button } from "../../../ui/button";
+import { DropdownMenuItem } from "../../../ui/dropdown-menu";
 import { inAppClick } from "../../../ui/in-app-click";
 import { RelativeTime } from "../../../ui/relative-time";
 import { Section } from "../../../ui/section";
@@ -27,6 +38,7 @@ import { toast } from "../../lib/toast";
 import { usePersonName } from "../../lib/use-person-name";
 import { AgentCanUse as AgentCanUseSection } from "./agent-can-use";
 import { AgentRepositories as AgentRepositoriesSection } from "./agent-repositories";
+import { AgentRowControls } from "./agent-row-controls";
 import { AgentSkills as AgentSkillsSection } from "./agent-skills";
 import {
   AgentTriggerDialog,
@@ -153,8 +165,9 @@ function onFirst<T extends { status: string }>(tasks: readonly T[] | null): T[] 
 
 /**
  * When it works: each trigger as one readable sentence, whose access it runs
- * with and when it last ran, with a switch and remove for whoever may change
- * it; then a few suggestions still to set up, and Add automation.
+ * with and when it last ran, with a switch for whoever may change it and
+ * Remove in its ⋯ (as Repositories has); then a few suggestions still to set
+ * up, and Add automation.
  */
 export function AgentWhenItWorks({
   agent,
@@ -322,6 +335,9 @@ export function AgentWhenItWorks({
     : [];
   // A shared agent already starts when someone asks it in Slack.
   const inSlack = agent.visibility !== "private" && agent.slack.length > 0;
+  // Repositories its runs open: only those that are on.
+  const repositoriesOn = (agent.repositories ?? []).filter(agentRepositoryOn).length;
+  const repositoriesOff = (agent.repositories ?? []).length - repositoriesOn;
   const now = new Date();
   return (
     <>
@@ -357,6 +373,49 @@ export function AgentWhenItWorks({
             data-agent-slack-trigger=""
             label={`When someone mentions ${agent.name} in Slack`}
             description={`Runs as the person who mentions it · ${slackAgentCallText(agent.name)}`}
+            control={
+              // On while it is in Slack, with the same switch as every row;
+              // where it answers in Slack is changed in its Settings.
+              <AgentRowControls
+                name="Slack"
+                items={
+                  <DropdownMenuItem
+                    // Only someone who manages its Slack can change it there.
+                    disabled={!agent.viewer.canManageSlack}
+                    onSelect={() =>
+                      void navigate({
+                        to: "/workspaces/$workspaceId/agents/$agentId/settings",
+                        params: { workspaceId, agentId: agent.id },
+                      })
+                    }
+                    data-agent-slack-settings=""
+                  >
+                    <SettingsIcon />
+                    {agent.viewer.canManageSlack ? (
+                      "Change in Settings"
+                    ) : (
+                      <span className="flex min-w-0 flex-col">
+                        Change in Settings
+                        <span className="text-xs text-fg-muted">
+                          Only people who manage its Slack can change this.
+                        </span>
+                      </span>
+                    )}
+                  </DropdownMenuItem>
+                }
+              >
+                <Switch
+                  aria-label={`When someone mentions ${agent.name} in Slack on`}
+                  checked
+                  disabled
+                  disabledReason={
+                    agent.viewer.canManageSlack
+                      ? "Change where it answers in Slack in its Settings, under Who can use it."
+                      : "On while it answers in Slack."
+                  }
+                />
+              </AgentRowControls>
+            }
           />
         ) : null}
         {onFirst(tasks).map((task) => {
@@ -376,7 +435,7 @@ export function AgentWhenItWorks({
             task.status !== "active" &&
             sourcesRead === "read" &&
             template?.setup?.repository === "required" &&
-            (agent.repositories ?? []).length === 0 &&
+            repositoriesOn === 0 &&
             !automationBringsRepository(
               task,
               (trigger) => sources.find((source) => source.id === trigger.sourceId)?.kind ?? null,
@@ -410,7 +469,12 @@ export function AgentWhenItWorks({
                 </span>
               }
               control={
-                <div className="flex items-center gap-1">
+                <AgentRowControls
+                  name={sentence}
+                  busy={busy === task.id}
+                  onRemove={access.canRemove ? () => void remove(task) : undefined}
+                  removeBlocked={access.removeReason}
+                >
                   <Switch
                     aria-label={`${sentence} on`}
                     checked={task.status === "active"}
@@ -419,22 +483,14 @@ export function AgentWhenItWorks({
                     disabledReason={
                       access.reason ??
                       (needsRepository
-                        ? "It needs a repository to work on. Choose one under Repositories."
+                        ? repositoriesOff > 0
+                          ? "Its repositories are all off. Turn one on under Repositories."
+                          : "It needs a repository to work on. Choose one under Repositories."
                         : undefined)
                     }
                     onCheckedChange={(on) => void setOn(task, on)}
                   />
-                  {access.canRemove ? (
-                    <IconButton
-                      variant="ghost"
-                      label={`Remove ${sentence}`}
-                      disabled={busy === task.id}
-                      onClick={() => void remove(task)}
-                    >
-                      <Trash2Icon />
-                    </IconButton>
-                  ) : null}
-                </div>
+                </AgentRowControls>
               }
             />
           );
@@ -453,17 +509,32 @@ export function AgentWhenItWorks({
                   suggestionMentionHint(offer.suggestion, productName, githubMention) ?? undefined
                 }
                 control={
-                  <Switch
-                    aria-label={`${offer.suggestion.name} on`}
-                    checked={false}
-                    pending={busy === offer.key}
-                    disabled={busy !== null && busy !== offer.key}
-                    onCheckedChange={(on) => {
-                      if (!on) return;
-                      if (offer.suggestion.oneClick) void addNow(offer);
-                      else setAdding({ offer });
-                    }}
-                  />
+                  <AgentRowControls
+                    name={offer.suggestion.name}
+                    busy={busy !== null}
+                    items={
+                      // Its setup first, to change its details before it's added.
+                      <DropdownMenuItem
+                        onSelect={() => setAdding({ offer })}
+                        data-agent-suggestion-setup=""
+                      >
+                        <SlidersHorizontalIcon />
+                        Set up…
+                      </DropdownMenuItem>
+                    }
+                  >
+                    <Switch
+                      aria-label={`${offer.suggestion.name} on`}
+                      checked={false}
+                      pending={busy === offer.key}
+                      disabled={busy !== null && busy !== offer.key}
+                      onCheckedChange={(on) => {
+                        if (!on) return;
+                        if (offer.suggestion.oneClick) void addNow(offer);
+                        else setAdding({ offer });
+                      }}
+                    />
+                  </AgentRowControls>
                 }
               />
             ))

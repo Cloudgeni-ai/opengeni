@@ -783,7 +783,7 @@ describe("release image workflow contract", () => {
     const withoutRuntimeBlock =
       dockerfile.slice(0, runtimeBlockStart) + dockerfile.slice(runtimeBlockEnd);
     const terraformLayer = withoutRuntimeBlock.indexOf(
-      'RUN set -eux; \\\n    arch="${TARGETARCH:-$(dpkg --print-architecture)}"; \\\n    case "${arch}" in amd64) terraform_arch=',
+      'RUN set -eux; \\\n    arch="${TARGETARCH:-$(dpkg --print-architecture)}"; \\\n    case "${arch}" in \\\n      amd64) terraform_arch=',
     );
     const previousOrdering =
       withoutRuntimeBlock.slice(0, terraformLayer) +

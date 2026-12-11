@@ -540,15 +540,44 @@ that spans several repositories needs one trigger, not one per repository.
   attached the agent's way (optional, GitHub App bound, default folder), since
   the agent's list may change between creating the chat and recovering it
   (`sessionResourcesMatchEventRun`).
+- On or off: each repository has `enabled` (absent means on, so nothing is
+  migrated). One that is off stays on the agent, but `agentRepositoriesToAttach`
+  skips it, so no new chat, continued run or readiness check counts it, and a
+  GitHub trigger held to the agent's repositories doesn't start for events
+  about it; with every one off such a trigger starts for none (only events
+  about no repository), never again for every repository. A trigger that
+  names its own repositories keeps them. Like removing one from the agent,
+  turning one off doesn't take it out of a chat that already has it (a
+  reusable automation's chat, say): the chat can't tell it from one a person
+  attached, and its folder may hold work. The page says so ("Chats that
+  already have one keep it."). `PATCH /agents/:id` takes `enabled`
+  per item; an item that omits it keeps the agent's stored state (a new one
+  is on), so an older client's save doesn't turn one back on. Off is stored
+  as `enabled: false`, on without the field. Turning one on or off is not
+  adding one and needs no `github:use`. A trigger that names its own
+  repositories still doesn't start for an event about one of the agent's
+  that is off (`agentTriggerRepositoriesOff`). A schedule of a ready-made
+  agent that needs a repository can't be turned on while every one is off
+  ("Its repositories are all off. Turn one on under Repositories first."),
+  and the Enable page and Add automation dialog say so first. During a
+  rolling deploy the previous release ignores the field: it opens a
+  repository that is off and drops the field when it saves the list.
 - Older data: nothing is migrated. A schedule saved with a repository keeps
   opening it (plus the agent's), and a trigger narrowed with `equals`, `in`,
   `contains` or `not_in` keeps its condition; an agent without repositories
   behaves exactly as before.
 
 In the app, the agent page's **Repositories** section (`agent-repositories.tsx`,
-after Starts when) lists them, one row each with a remove button, and an add
-picker over the repositories the workspace's GitHub shares; each change saves
-at once. It shows when the agent has repositories, or when the viewer may edit
+after When it works) lists them, one row each with the same switch the
+triggers above have and Remove in the row's ⋯ (`agent-row-controls.tsx`, also
+used by every trigger, suggestion and Slack row, so every ⋯ and switch sits
+in the same place and removing is one step away), and the same + on its
+title as When it works, opening a search over the repositories the
+workspace's GitHub shares; each change saves at once. Its description says
+when some or all are off. A repository GitHub shares again through a new
+installation gets a **Reconnect** link under its row. Someone who can't edit
+the agent sees the switches disabled, with the reason, no +, and Remove in ⋯
+unavailable with why. It shows when the agent has repositories, or when the viewer may edit
 it, GitHub shares some and it is either made from scratch or a ready-made one
 whose template sets `setup.repository`. When the template's repository is
 `required` and the agent has none (added from its preview page or

@@ -1,7 +1,8 @@
 /**
  * An agent's repositories in a new chat of the agent (docs/agents.md,
  * "Repositories"): every chat it starts with, a schedule's or event's run, a
- * Slack chat or a delegated one opens all of them.
+ * Slack chat or a delegated one opens all of them that are on. One turned off
+ * (`enabled: false`) stays on the agent and no chat or run opens it.
  *
  * Each is attached as the repository picker binds a GitHub repository, best
  * effort (`optional`), so one GitHub can no longer clone leaves the chat
@@ -13,6 +14,7 @@
  */
 import {
   agentRepositoriesFrom,
+  agentRepositoryOn,
   defaultRepositoryMountPath,
   findSessionRemovedRepositoryResource,
   githubRepositoryIdOf,
@@ -48,9 +50,10 @@ export function agentRepositoryResource(repository: AgentRepository): Repository
   };
 }
 
-/** The stored agent repositories that can be attached, as resources. */
+/** The stored agent repositories that are on and can be attached, as resources. */
 export function agentRepositoriesToAttach(stored: readonly unknown[]): AgentRepository[] {
   return agentRepositoriesFrom(stored).filter((repository) => {
+    if (!agentRepositoryOn(repository)) return false;
     try {
       agentRepositoryResource(repository);
       return true;

@@ -8,7 +8,6 @@ mock.module("../src/ui/dropdown-menu", dropdownMenuStub);
 
 const { act, useState } = await import("react");
 const { WorkspaceDock } = await import("../src/components/workspace-dock");
-const { panelToolShortcut } = await import("../src/app/lib/panel-tools");
 
 async function click(element: Element | null): Promise<void> {
   expect(element).not.toBeNull();
@@ -115,15 +114,6 @@ describe("WorkspaceDock launcher", () => {
     await flush();
     expect(rendered.container.querySelector("[data-dock-launcher]")).not.toBeNull();
     await rendered.unmount();
-  });
-
-  test("each tool keeps its shortcut number whichever tools a chat has", () => {
-    const files = panelToolShortcut("files");
-    const details = panelToolShortcut("details");
-    expect(files).toBeDefined();
-    expect(details).toBeDefined();
-    expect(files).not.toBe(details);
-    expect(panelToolShortcut("linked")).toBeUndefined();
   });
 
   test("on a phone, the overlay's close closes the tool, so the panel comes back on its list", async () => {

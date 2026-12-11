@@ -4,6 +4,7 @@ import {
   CircleAlertIcon,
   LoaderCircleIcon,
   LockIcon,
+  PlusIcon,
   SearchIcon,
 } from "lucide-react";
 import { Popover } from "radix-ui";
@@ -20,6 +21,7 @@ import {
 } from "react";
 
 import { useFieldControlProps } from "./field";
+import { IconButton } from "./icon-button";
 import {
   MENU_CHECK_CLASS,
   MENU_LABEL_CLASS,
@@ -116,6 +118,12 @@ export interface SelectMenuProps<V extends string = string> {
   searching?: boolean | undefined;
   /** Menu alignment against the trigger. */
   align?: "start" | "end" | undefined;
+  /**
+   * Combobox: `icon` opens it from a small plus icon button, as a section
+   * title's Add does, instead of a field; its name and tooltip is
+   * `aria-label`, and `disabledReason` is not shown under it.
+   */
+  trigger?: "field" | "icon" | undefined;
   id?: string | undefined;
   name?: string | undefined;
   "aria-label"?: string | undefined;
@@ -819,6 +827,7 @@ export function ComboboxSelect<V extends string>({
   filterLocally = true,
   searching,
   align = "start",
+  trigger = "field",
   id: idProp,
   name,
   "aria-label": ariaLabel,
@@ -899,43 +908,66 @@ export function ComboboxSelect<V extends string>({
   };
 
   const busy = Boolean(searching);
+  const openFromKeys = (event: KeyboardEvent<HTMLButtonElement>) => {
+    if (!open && (event.key === "ArrowDown" || event.key === "ArrowUp")) {
+      event.preventDefault();
+      setOpenState(true);
+    }
+  };
 
   return (
-    <DisabledReasonWrapper reasonId={reasonId} reason={showReason ? disabledReason : null}>
+    <DisabledReasonWrapper
+      reasonId={reasonId}
+      reason={showReason && trigger === "field" ? disabledReason : null}
+    >
       <Popover.Root open={open} onOpenChange={setOpenState}>
         <Popover.Anchor asChild>
-          <button
-            ref={anchorRef}
-            id={id}
-            type="button"
-            aria-haspopup="dialog"
-            aria-expanded={open}
-            aria-label={ariaLabel}
-            aria-labelledby={ariaLabelledBy}
-            aria-describedby={joinIds(ariaDescribedBy, showReason && reasonId)}
-            aria-invalid={invalid || undefined}
-            aria-busy={loading || undefined}
-            disabled={blocked}
-            data-slot="select-menu-trigger"
-            data-size={size}
-            onClick={() => setOpenState(!open)}
-            onKeyDown={(event) => {
-              if (!open && (event.key === "ArrowDown" || event.key === "ArrowUp")) {
-                event.preventDefault();
-                setOpenState(true);
-              }
-            }}
-            className={cn(TRIGGER_CLASS, size === "sm" ? "h-8" : "h-9", className)}
-          >
-            <TriggerValue
-              option={selected}
-              placeholder={placeholder}
-              showMeta={showMetaInTrigger}
-              loading={loading}
-              loadingLabel={loadingLabel}
-            />
-            <TriggerIcon loading={loading} />
-          </button>
+          {trigger === "icon" ? (
+            <IconButton
+              ref={anchorRef}
+              id={id}
+              label={ariaLabel ?? placeholder}
+              aria-haspopup="dialog"
+              aria-expanded={open}
+              aria-describedby={ariaDescribedBy}
+              aria-busy={loading || undefined}
+              disabled={blocked}
+              data-slot="select-menu-trigger"
+              onClick={() => setOpenState(!open)}
+              onKeyDown={openFromKeys}
+              className={className}
+            >
+              <PlusIcon />
+            </IconButton>
+          ) : (
+            <button
+              ref={anchorRef}
+              id={id}
+              type="button"
+              aria-haspopup="dialog"
+              aria-expanded={open}
+              aria-label={ariaLabel}
+              aria-labelledby={ariaLabelledBy}
+              aria-describedby={joinIds(ariaDescribedBy, showReason && reasonId)}
+              aria-invalid={invalid || undefined}
+              aria-busy={loading || undefined}
+              disabled={blocked}
+              data-slot="select-menu-trigger"
+              data-size={size}
+              onClick={() => setOpenState(!open)}
+              onKeyDown={openFromKeys}
+              className={cn(TRIGGER_CLASS, size === "sm" ? "h-8" : "h-9", className)}
+            >
+              <TriggerValue
+                option={selected}
+                placeholder={placeholder}
+                showMeta={showMetaInTrigger}
+                loading={loading}
+                loadingLabel={loadingLabel}
+              />
+              <TriggerIcon loading={loading} />
+            </button>
+          )}
         </Popover.Anchor>
         <PopoverContainedPortal>
           <Popover.Content

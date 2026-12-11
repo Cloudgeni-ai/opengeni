@@ -1039,6 +1039,16 @@ export type ChatComposerController = ReturnType<typeof useChatComposerController
 
 const ComposerContext = createContext<ChatComposerController | null>(null);
 
+/**
+ * Whether a {@link SendButton} is mounted in this composer. While one is, Send
+ * is the Stop control and {@link StopButton} renders nothing; a custom
+ * composer with its own send control keeps the standalone Stop.
+ */
+const ComposerSendPresenceContext = createContext<{
+  sendMounted: boolean;
+  registerSend: () => () => void;
+} | null>(null);
+
 function useComposerController(): ChatComposerController {
   const controller = useContext(ComposerContext);
   if (!controller) throw new Error("useChatComposer must be used inside <Composer.Root>");
@@ -1099,26 +1109,37 @@ export const Root = forwardRef<HTMLDivElement, ComposerRootProps>(function Compo
     () => ({ responsiveBasis, rootRef: responsiveRootRef }),
     [responsiveBasis],
   );
+  const [sendCount, setSendCount] = useState(0);
+  const registerSend = useCallback(() => {
+    setSendCount((count) => count + 1);
+    return () => setSendCount((count) => count - 1);
+  }, []);
+  const sendPresence = useMemo(
+    () => ({ sendMounted: sendCount > 0, registerSend }),
+    [sendCount, registerSend],
+  );
   // Provider stays on Root so optional Radix tip surfaces (voice input) work.
   // Ordinary composer actions use native `title` via ComposerTip to avoid
   // pulling Popper into every tip hotspot.
   return (
     <ComposerContext.Provider value={controller}>
-      <ComposerResponsiveContext.Provider value={responsiveContext}>
-        <TooltipProvider delayDuration={300}>
-          <div
-            {...props}
-            ref={mergeRefs(controller.rootRef, responsiveRootRef, forwardedRef)}
-            data-og-composer-id={controller.id}
-            data-og-responsive-basis={responsiveBasis}
-            className={cn("og-root og-composer", className)}
-            style={{ paddingBottom: "env(safe-area-inset-bottom)", ...style }}
-          >
-            {children}
-            <ComposerAnnouncements />
-          </div>
-        </TooltipProvider>
-      </ComposerResponsiveContext.Provider>
+      <ComposerSendPresenceContext.Provider value={sendPresence}>
+        <ComposerResponsiveContext.Provider value={responsiveContext}>
+          <TooltipProvider delayDuration={300}>
+            <div
+              {...props}
+              ref={mergeRefs(controller.rootRef, responsiveRootRef, forwardedRef)}
+              data-og-composer-id={controller.id}
+              data-og-responsive-basis={responsiveBasis}
+              className={cn("og-root og-composer", className)}
+              style={{ paddingBottom: "env(safe-area-inset-bottom)", ...style }}
+            >
+              {children}
+              <ComposerAnnouncements />
+            </div>
+          </TooltipProvider>
+        </ComposerResponsiveContext.Provider>
+      </ComposerSendPresenceContext.Provider>
     </ComposerContext.Provider>
   );
 });
@@ -1785,14 +1806,51 @@ export type ComposerStopButtonProps = Omit<
 >;
 
 /**
- * Kept for custom composers built before Stop moved into Send. It renders
- * nothing: {@link SendButton} turns into Stop while the conversation works
- * and there is no draft, so a layout with both never shows two Stops.
- * @deprecated Send is the Stop control; remove this part.
+ * The standalone Stop, for custom composers with their own send control: shown
+ * under `runControl="stop"` while the conversation works. Beside a
+ * {@link SendButton} it renders nothing, since Send turns into Stop while the
+ * conversation works and there is no draft, so a layout never shows two Stops.
  */
 export const StopButton = forwardRef<HTMLButtonElement, ComposerStopButtonProps>(
-  function ComposerStopButton(_props, _ref) {
-    return null;
+  function ComposerStopButton(
+    { className, "aria-label": ariaLabel, title, children, ...props },
+    ref,
+  ) {
+    const t = useOpenGeniText();
+    const controller = useComposerController();
+    const sendPresence = useContext(ComposerSendPresenceContext);
+    if (sendPresence?.sendMounted || stopPresence(controller) !== "shown") return null;
+    const busy = controller.stopping || controller.pausing || controller.resuming;
+    const label = ariaLabel ?? controller.messages.stopAriaLabel ?? t("composer.stop");
+    const tip = title ?? controller.messages.stopTitle ?? label;
+    return (
+      <ComposerTip tip={tip}>
+        <button
+          data-analytics-action="stop"
+          data-og-composer-stop=""
+          {...props}
+          ref={ref}
+          type="button"
+          onClick={() => void controller.stop()}
+          disabled={busy}
+          aria-label={label}
+          aria-keyshortcuts="Escape"
+          className={cn(
+            "inline-flex size-8 items-center justify-center rounded-full border border-og-border pointer-coarse:size-11",
+            "bg-og-surface-1 text-og-fg transition-colors duration-150",
+            "hover:bg-og-surface-2 disabled:opacity-50",
+            className,
+          )}
+        >
+          {children ??
+            (busy ? (
+              <LoaderCircleIcon className="size-3.5 animate-og-spin" />
+            ) : (
+              <SquareIcon className="size-3 fill-current" />
+            ))}
+        </button>
+      </ComposerTip>
+    );
   },
 );
 
@@ -1895,6 +1953,10 @@ export const SendButton = forwardRef<HTMLButtonElement, ComposerSendButtonProps>
   ) {
     const t = useOpenGeniText();
     const controller = useComposerController();
+    // While Send is on screen it is the Stop control, so a StopButton in the
+    // same composer steps aside. A layout effect registers it before paint.
+    const registerSend = useContext(ComposerSendPresenceContext)?.registerSend;
+    useLayoutEffect(() => registerSend?.(), [registerSend]);
     // While the conversation works and there is nothing to send, Send is
     // Stop, in the same place and size (Escape in the chat does the same).
     // Typing turns it back into Send, which queues as usual.
