@@ -784,12 +784,18 @@ describe("the calm workbench header", () => {
     // readable width and the header would move parts into "…". The calm header
     // keeps the panel button, who can see the chat and the model in the row.
     const proto = HTMLElement.prototype;
-    Object.defineProperty(proto, "getBoundingClientRect", {
-      configurable: true,
-      value: () => new DOMRect(0, 0, 100, 24),
-    });
-    Object.defineProperty(proto, "scrollWidth", { configurable: true, get: () => 500 });
-    Object.defineProperty(proto, "clientWidth", { configurable: true, get: () => 200 });
+    const overrides: Record<string, PropertyDescriptor> = {
+      getBoundingClientRect: { configurable: true, value: () => new DOMRect(0, 0, 100, 24) },
+      scrollWidth: { configurable: true, get: () => 500 },
+      clientWidth: { configurable: true, get: () => 200 },
+    };
+    // Whatever HTMLElement.prototype had of its own comes back afterwards.
+    const saved = Object.keys(overrides).map(
+      (key) => [key, Object.getOwnPropertyDescriptor(proto, key)] as const,
+    );
+    for (const [key, descriptor] of Object.entries(overrides)) {
+      Object.defineProperty(proto, key, descriptor);
+    }
     const container = document.createElement("div");
     document.body.append(container);
     const root = createRoot(container, { calm: true });
@@ -802,10 +808,13 @@ describe("the calm workbench header", () => {
     } finally {
       await act(async () => root.unmount());
       container.remove();
-      // The overrides live on HTMLElement.prototype; removing them restores Element's.
-      delete (proto as { getBoundingClientRect?: unknown }).getBoundingClientRect;
-      delete (proto as { scrollWidth?: unknown }).scrollWidth;
-      delete (proto as { clientWidth?: unknown }).clientWidth;
+      for (const [key, descriptor] of saved) {
+        if (descriptor) Object.defineProperty(proto, key, descriptor);
+        else delete (proto as unknown as Record<string, unknown>)[key];
+      }
+    }
+    for (const [key, descriptor] of saved) {
+      expect(Object.getOwnPropertyDescriptor(proto, key)).toEqual(descriptor);
     }
   });
 
