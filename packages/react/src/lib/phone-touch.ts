@@ -8,6 +8,43 @@ export const PHONE_TOUCH_QUERY =
   "(pointer: coarse) and (max-width: 639.98px), (pointer: coarse) and (max-height: 499.98px)";
 
 /**
+ * Shortest conversation that fits the floating controls: the jump stack's
+ * 76px plus its 12px inset, below the 64px the header covers, rounded up.
+ * Shorter (a phone held sideways with the keyboard and a panel open), the
+ * floating ↑ hides and the chips go back into the status row, so neither
+ * covers the header or a pinned work row.
+ */
+export const FLOATING_CONTROLS_MIN_VIEWPORT_PX = 160;
+
+/**
+ * Whether the element given to the returned ref is shorter than `min` px,
+ * tracked as it resizes. False until measured, while disabled, without
+ * ResizeObserver, and at a pre-layout height (<= 1).
+ */
+export function useShorterThan(
+  min: number,
+  enabled: boolean,
+): readonly [(node: HTMLElement | null) => void, boolean] {
+  const [node, setNode] = useState<HTMLElement | null>(null);
+  const [short, setShort] = useState(false);
+  useEffect(() => {
+    if (!enabled || !node || typeof ResizeObserver !== "function") {
+      setShort(false);
+      return;
+    }
+    const measure = () => {
+      const height = node.clientHeight;
+      setShort(height > 1 && height < min);
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [enabled, min, node]);
+  return [setNode, short] as const;
+}
+
+/**
  * Whether the chat is on a phone, where floating controls overlay the
  * conversation instead of taking rows. False without media queries (server
  * render, tests, old hosts), so those keep the desktop layout.

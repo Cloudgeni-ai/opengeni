@@ -8,14 +8,19 @@
    -------------------------------------------------------------------------- */
 import { afterEach, expect, test } from "bun:test";
 import type { SessionEvent } from "@opengeni/sdk";
-import { act } from "react";
+import { act, useCallback } from "react";
 import { createOpenGeniText } from "../src/messages/runtime";
 import { buildTimeline } from "../src/timeline/projection";
 import { flush, registerDom, renderComponent, renderHook } from "./render-hook";
 
 registerDom();
 const { MessageTimeline } = await import("../src");
-const { PHONE_TOUCH_QUERY, usePhoneTouchLayout } = await import("../src/lib/phone-touch");
+const {
+  FLOATING_CONTROLS_MIN_VIEWPORT_PX,
+  PHONE_TOUCH_QUERY,
+  usePhoneTouchLayout,
+  useShorterThan,
+} = await import("../src/lib/phone-touch");
 const t = createOpenGeniText();
 
 let sequence = 0;
@@ -241,5 +246,60 @@ test("without media queries the desktop layout stays", async () => {
     expect(hook.result.current).toBe(false);
   } finally {
     await hook.unmount();
+  }
+});
+
+test("a conversation too short for the floating controls is noticed as it resizes", async () => {
+  const resizes: Array<() => void> = [];
+  const RealResizeObserver = globalThis.ResizeObserver;
+  globalThis.ResizeObserver = class {
+    active = true;
+    constructor(callback: ResizeObserverCallback) {
+      resizes.push(() => {
+        if (this.active) callback([], this as unknown as ResizeObserver);
+      });
+    }
+    observe() {}
+    unobserve() {}
+    disconnect() {
+      this.active = false;
+    }
+  } as unknown as typeof ResizeObserver;
+  let height = 70;
+  function Probe(props: { enabled: boolean }) {
+    const [ref, short] = useShorterThan(FLOATING_CONTROLS_MIN_VIEWPORT_PX, props.enabled);
+    const attach = useCallback(
+      (node: HTMLDivElement | null) => {
+        if (node) Object.defineProperty(node, "clientHeight", { get: () => height });
+        ref(node);
+      },
+      [ref],
+    );
+    return <div ref={attach} data-short={String(short)} />;
+  }
+  const short = (container: HTMLElement) =>
+    container.querySelector<HTMLElement>("[data-short]")!.dataset.short;
+  const view = await renderComponent(<Probe enabled />);
+  try {
+    expect(FLOATING_CONTROLS_MIN_VIEWPORT_PX).toBe(160);
+    expect(short(view.container)).toBe("true");
+    height = 400;
+    await act(async () => resizes.forEach((resize) => resize()));
+    expect(short(view.container)).toBe("false");
+    height = 120;
+    await act(async () => resizes.forEach((resize) => resize()));
+    expect(short(view.container)).toBe("true");
+    // Before layout (or headless) is not short.
+    height = 0;
+    await act(async () => resizes.forEach((resize) => resize()));
+    expect(short(view.container)).toBe("false");
+    // Off a phone it is never short.
+    height = 70;
+    await view.rerender(<Probe enabled={false} />);
+    await act(async () => resizes.forEach((resize) => resize()));
+    expect(short(view.container)).toBe("false");
+  } finally {
+    await view.unmount();
+    globalThis.ResizeObserver = RealResizeObserver;
   }
 });

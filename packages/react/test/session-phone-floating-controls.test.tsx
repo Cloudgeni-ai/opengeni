@@ -226,6 +226,50 @@ function statusRow(container: HTMLElement): HTMLElement {
 }
 
 describe("the session page on a phone", () => {
+  test("a conversation too short for them keeps the chips in the row", async () => {
+    stubMatchMedia(true);
+    // Remember what each observer watches, to resize just the conversation.
+    const watched = new Map<Element, Array<() => void>>();
+    const RealResizeObserver = globalThis.ResizeObserver;
+    globalThis.ResizeObserver = class {
+      active = true;
+      constructor(private readonly callback: ResizeObserverCallback) {}
+      observe(target: Element) {
+        const list = watched.get(target) ?? [];
+        list.push(() => {
+          if (this.active) this.callback([], this as unknown as ResizeObserver);
+        });
+        watched.set(target, list);
+      }
+      unobserve() {}
+      disconnect() {
+        this.active = false;
+      }
+    } as unknown as typeof ResizeObserver;
+    const view = await openChat();
+    try {
+      expect(seen.floatingSignals.at(-1)).toBe(true);
+      const conversation = view.container.querySelector<HTMLElement>(
+        '[data-testid="session-timeline"]',
+      )!;
+      let height = 70;
+      Object.defineProperty(conversation, "clientHeight", { get: () => height });
+      await actRun(() => (watched.get(conversation) ?? []).forEach((resize) => resize()));
+      await flush(20);
+      // The chips go back into the row; the timeline still floats ↓ (its own
+      // guard hides ↑ at this height).
+      expect(seen.floatingSignals.at(-1)).toBe(false);
+      expect(seen.floatingControls.at(-1)).toBe(true);
+      height = 400;
+      await actRun(() => (watched.get(conversation) ?? []).forEach((resize) => resize()));
+      await flush(20);
+      expect(seen.floatingSignals.at(-1)).toBe(true);
+    } finally {
+      await view.unmount();
+      globalThis.ResizeObserver = RealResizeObserver;
+    }
+  });
+
   test("floats the jump buttons and chips, over a positioned status row", async () => {
     stubMatchMedia(true);
     const view = await openChat();

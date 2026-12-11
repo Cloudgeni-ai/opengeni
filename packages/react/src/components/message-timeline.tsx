@@ -86,6 +86,7 @@ import {
 } from "react";
 import { cn } from "../lib/cn";
 import { inertProps } from "../lib/inert";
+import { FLOATING_CONTROLS_MIN_VIEWPORT_PX } from "../lib/phone-touch";
 import {
   MessageSenderContext,
   MessageSenderSlot,
@@ -528,12 +529,6 @@ const LIVE_NOTE_GAP_PX = 20;
 const END_ROOM_PX = 24;
 /** The `h-8` end spacer kept under controls floating over the bottom edge. */
 const FLOATING_ROOM_PX = 32;
-/**
- * Shortest timeline that fits the floating ↑ above ↓: the stack's 76px plus
- * its 12px inset, below the 64px the header covers (`pt-16`), rounded up.
- * Shorter (a landscape phone with the keyboard and a panel open), ↑ hides.
- */
-const FLOATING_QUESTION_NAV_MIN_VIEWPORT_PX = 160;
 /** Longest a bottom-space loan waits for an opening work list to grow into it. */
 const LIVE_NOTE_RESERVE_MS = 700;
 /** Lets a live work disclosure report whether it is open (see `reportLiveFold`). */
@@ -977,7 +972,7 @@ export function MessageTimeline({
   const [questionNav, setQuestionNav] = useState<QuestionNav | null>(null);
   const questionNavMinViewportRef = useRef(questionNavMinViewportHeight);
   questionNavMinViewportRef.current = floatingControls
-    ? Math.max(questionNavMinViewportHeight, FLOATING_QUESTION_NAV_MIN_VIEWPORT_PX)
+    ? Math.max(questionNavMinViewportHeight, FLOATING_CONTROLS_MIN_VIEWPORT_PX)
     : questionNavMinViewportHeight;
   const scheduleQuestionNavRef = useRef<() => void>(() => {});
   // Unpinned is not the same as away from the tip: selecting text or opening a

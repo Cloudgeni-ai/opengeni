@@ -8,7 +8,11 @@ import {
 } from "../../timeline";
 import { isModelUnavailableSubmissionError, type CreditRefusalKind } from "../../lib/format";
 import { inertProps } from "../../lib/inert";
-import { usePhoneTouchLayout } from "../../lib/phone-touch";
+import {
+  FLOATING_CONTROLS_MIN_VIEWPORT_PX,
+  usePhoneTouchLayout,
+  useShorterThan,
+} from "../../lib/phone-touch";
 import { retainedImageId } from "../../components/markdown";
 import { LazyPart } from "../../components/lazy-part";
 import { useConnectionAccounts } from "../components/capabilities/use-connection-accounts";
@@ -2827,6 +2831,12 @@ function SessionChatPane(props: {
   // On a phone the jump buttons and the goal and Activity chips float over the
   // conversation instead of taking rows above the composer.
   const phoneTouch = usePhoneTouchLayout();
+  // A conversation too short for them (a phone held sideways with the keyboard
+  // and a panel open) keeps the chips in the row, clear of a pinned work row.
+  const [timelineBoxRef, timelineShort] = useShorterThan(
+    FLOATING_CONTROLS_MIN_VIEWPORT_PX,
+    phoneTouch,
+  );
   // Live voice starts only from the current build: a tab opened before a
   // deploy reloads onto it once and resumes voice via `?realtime=`.
   const realtimeClient = useMemo(
@@ -4956,7 +4966,11 @@ function SessionChatPane(props: {
           ) : null}
           {
             <>
-              <div data-testid="session-timeline" className="min-h-0 min-w-0 flex-1">
+              <div
+                ref={timelineBoxRef}
+                data-testid="session-timeline"
+                className="min-h-0 min-w-0 flex-1"
+              >
                 <LearningRefusalActionsProvider onOpen={props.onLearningRefusalOpen}>
                   <KnowledgeActivityProvider
                     onInspect={props.onMemoryClick}
@@ -5355,7 +5369,7 @@ function SessionChatPane(props: {
                   </LazyPart>
                 }
                 agentsSignal={agentsSignal}
-                floatingSignals={phoneTouch}
+                floatingSignals={phoneTouch && !timelineShort}
                 agentsPanel={
                   props.agentNodes.length > 0 ? (
                     <LazyPart fallback={<LoadingPanel label="Loading agents…" />}>
