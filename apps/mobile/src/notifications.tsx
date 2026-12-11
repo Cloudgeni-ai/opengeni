@@ -108,17 +108,29 @@ function sessionPath(data: PushData): string {
  * leave Notification Center then. A reply or failure counts only once the
  * chat has shown its event (`shownThrough`, the newest sequence it shows; null
  * while its history has not loaded); a message not sent shows from the
- * device at once.
+ * device at once. A notice for another account signed in on this phone is
+ * not about the chat on screen, even when both can open that chat.
  */
 function readOnScreen(
   data: PushData | undefined,
   sessionId: string,
   shownThrough: number | null,
+  subjectId: string | null,
 ): boolean {
-  if (data?.sessionId !== sessionId) return false;
-  if (data.unsent === true) return true;
-  if (data.rule !== "reply_ready" && data.rule !== "failed") return false;
-  return shownThrough !== null && (data.sequence === undefined || data.sequence <= shownThrough);
+  if (!aboutChatOnScreen(data, sessionId, subjectId)) return false;
+  if (data!.unsent === true) return true;
+  if (data!.rule !== "reply_ready" && data!.rule !== "failed") return false;
+  return shownThrough !== null && (data!.sequence === undefined || data!.sequence <= shownThrough);
+}
+
+/** The notice is about `sessionId` as the account on screen (`subjectId`) sees it. */
+function aboutChatOnScreen(
+  data: PushData | undefined,
+  sessionId: string | null,
+  subjectId: string | null,
+): boolean {
+  if (sessionId === null || data === undefined || data.sessionId !== sessionId) return false;
+  return data.subjectId === undefined || data.subjectId === subjectId;
 }
 
 async function dismissChatNotifications(
@@ -128,7 +140,7 @@ async function dismissChatNotifications(
   const presented = await Notifications.getPresentedNotificationsAsync().catch(() => []);
   for (const notification of presented) {
     const data = notification.request.content.data as PushData | undefined;
-    if (!readOnScreen(data, sessionId, shownThrough)) {
+    if (!readOnScreen(data, sessionId, shownThrough, visibleSubjectId)) {
       continue;
     }
     await Notifications.dismissNotificationAsync(notification.request.identifier).catch(
@@ -291,6 +303,7 @@ export async function syncInboxBadge(
       !keptForChatOnScreen(
         presented.find((each) => each.identifier === identifier)?.data,
         visibleSessionId,
+        visibleSubjectId,
       ),
   );
   if (closed.length === 0) return;
@@ -585,6 +598,8 @@ function agentCallSection(input: {
 
 /** The session the person is looking at, so its own pushes stay quiet. */
 let visibleSessionId: string | null = null;
+/** The account it is open as: another account's pushes are not about it. */
+let visibleSubjectId: string | null = null;
 /**
  * How far each mounted chat screen shows its history (its newest event).
  * Chat screens stack (a sub-agent opened from its parent), so each keeps
@@ -609,12 +624,13 @@ export function shownThroughFor(sessionId: string | null): number | null {
 export function keptForChatOnScreen(
   data: PushData | undefined,
   onScreenSessionId: string | null,
+  onScreenSubjectId: string | null = null,
 ): boolean {
   return (
     data?.rule === "reply_ready" &&
     onScreenSessionId !== null &&
-    data.sessionId === onScreenSessionId &&
-    !readOnScreen(data, onScreenSessionId, shownThroughFor(onScreenSessionId))
+    aboutChatOnScreen(data, onScreenSessionId, onScreenSubjectId) &&
+    !readOnScreen(data, onScreenSessionId, shownThroughFor(onScreenSessionId), onScreenSubjectId)
   );
 }
 
@@ -647,18 +663,19 @@ export function pushPresentation(
   onScreenSessionId: string | null,
   appActive: boolean,
   shownThrough: number | null,
+  onScreenSubjectId: string | null = null,
 ): {
   shouldShowBanner: boolean;
   shouldShowList: boolean;
   shouldPlaySound: boolean;
   shouldSetBadge: boolean;
 } {
-  const quiet = Boolean(data?.sessionId && data.sessionId === onScreenSessionId);
+  const quiet = aboutChatOnScreen(data, onScreenSessionId, onScreenSubjectId);
   const read =
     quiet &&
     appActive &&
     onScreenSessionId !== null &&
-    readOnScreen(data, onScreenSessionId, shownThrough);
+    readOnScreen(data, onScreenSessionId, shownThrough, onScreenSubjectId);
   return {
     shouldShowBanner: !quiet,
     shouldShowList: !read,
@@ -697,6 +714,7 @@ Notifications.setNotificationHandler({
       visibleSessionId,
       AppState.currentState === "active",
       shownThroughFor(visibleSessionId),
+      visibleSubjectId,
     );
   },
 });
@@ -710,6 +728,7 @@ export function NotificationRouting() {
   const { accounts, account, status, switchAccount, setWorkspaceId, client } = useAccount();
   const pathname = usePathname();
   visibleSessionId = pathname.startsWith("/session/") ? pathname.slice("/session/".length) : null;
+  visibleSubjectId = account?.subjectId ?? null;
   const openSessionId = visibleSessionId;
   // Opening a chat reads its notices about what it already shows; the rest
   // go once it shows them (`noteChatShown`).

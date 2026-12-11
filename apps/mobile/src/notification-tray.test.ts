@@ -62,6 +62,32 @@ test("the chat on screen keeps a reply notice the inbox calls read until it show
   expect(keptForChatOnScreen(reply, null)).toBe(false);
 });
 
+test("a chat open as one account leaves another account's notices for it alone", () => {
+  const screen = {};
+  noteChatShown(screen, "shared", 30);
+  const forA = {
+    sessionId: "shared",
+    subjectId: "user:a",
+    rule: "reply_ready" as const,
+    sequence: 20,
+  };
+  const unsentForA = { sessionId: "shared", subjectId: "user:a", unsent: true };
+  // Open as B: A's reply and unsent notices are not about this screen.
+  expect(pushPresentation(forA, "shared", true, 30, "user:b")).toMatchObject({
+    shouldShowBanner: true,
+    shouldShowList: true,
+  });
+  expect(pushPresentation(unsentForA, "shared", true, 30, "user:b").shouldShowList).toBe(true);
+  expect(keptForChatOnScreen(forA, "shared", "user:b")).toBe(false);
+  // Open as A, the same notices are read there.
+  expect(pushPresentation(forA, "shared", true, 30, "user:a")).toMatchObject({
+    shouldShowBanner: false,
+    shouldShowList: false,
+  });
+  expect(pushPresentation(unsentForA, "shared", true, 30, "user:a").shouldShowList).toBe(false);
+  noteChatShown(screen, "shared", null);
+});
+
 test("stacked chat screens each keep how far they show; closing one leaves the other's", () => {
   const parent = {};
   const subAgent = {};
