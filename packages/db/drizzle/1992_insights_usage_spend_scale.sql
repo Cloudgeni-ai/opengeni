@@ -1,7 +1,7 @@
 -- deployment-mode: rolling
--- online-safety-exception: explicit-lock: takes SHARE ROW EXCLUSIVE on workspaces (as the new foreign keys do anyway) and EXCLUSIVE on the owner-only day rollup tables that only the worker's folds write, first, in 300 ms retried attempts, so no fold writes them while this migration empties them; a previous release's fold already under way may still add rows after this migration commits, and the backfill makes every level whole against its own rows
+-- online-safety-exception: explicit-lock: takes SHARE ROW EXCLUSIVE on workspaces (as the new foreign keys do anyway) and ACCESS EXCLUSIVE on the owner-only day rollup tables (as the new columns need anyway) first, in 300 ms retried attempts, so a Spend read in flight is waited out instead of failing the migration and no fold writes the tables while this migration empties them; no later statement needs a stronger lock; a previous release's fold already under way may still add rows after this migration commits, and the backfill makes every level whole against its own rows
 -- online-safety-exception: unbatched-data: empties the owner-only day rollup tables, chat sets and attribute sets, which hold no rows in production because the worker cannot run their folds yet; every scope is then backfilled again by the worker's batched steps
--- online-safety-exception: nonconcurrent-index: the scopes table holds one row per workspace and is already held in EXCLUSIVE mode by this migration; the partial index is empty until a ready scope gets its levels
+-- online-safety-exception: nonconcurrent-index: the scopes table holds one row per workspace and is already held in ACCESS EXCLUSIVE mode by this migration; the partial index is empty until a ready scope gets its levels
 -- Spend reads stay under a second at a year of a busy workspace, by root
 -- chat too.
 --
@@ -102,8 +102,11 @@ BEGIN
     BEGIN
       PERFORM pg_catalog.set_config('lock_timeout', '300ms', true);
       LOCK TABLE workspaces IN SHARE ROW EXCLUSIVE MODE;
+      -- ACCESS EXCLUSIVE, which the column additions below need anyway: a
+      -- weaker lock here would leave that upgrade to one try outside this
+      -- loop, which an in-flight Spend read (ACCESS SHARE) would fail.
       LOCK TABLE opengeni_private.insights_usage_day_rollup_scopes, opengeni_private.insights_usage_day_rollups,
-        opengeni_private.insights_usage_chat_dims, opengeni_private.insights_usage_dims IN EXCLUSIVE MODE;
+        opengeni_private.insights_usage_chat_dims, opengeni_private.insights_usage_dims IN ACCESS EXCLUSIVE MODE;
       EXIT;
     EXCEPTION WHEN lock_not_available THEN
       IF attempt = 30 THEN RAISE; END IF;
@@ -586,6 +589,27 @@ CREATE FUNCTION opengeni_insights_internal.insights_usage_day_levels(a uuid, w u
     $fn$;
 $create$::text);
 
+  -- The recorded root and set of each of these chats, in one statement
+  -- whatever the chat sets' statistics. The ids are planned as a constant
+  -- (a custom plan for every call), so the chats are found by primary key
+  -- or, if the planner takes another index of the workspace's chat sets,
+  -- in one pass that checks them against a hashed list: never one pass of
+  -- the workspace's chat sets per chat, as a lookup per chat is when its
+  -- statistics predate the workspace's rows (right after a backfill starts).
+  bodies := bodies || ($create$
+CREATE FUNCTION opengeni_insights_internal.insights_usage_chat_sets_of(a uuid, w uuid, ids uuid[])
+    RETURNS TABLE(session_id uuid, root_session_id uuid, dim_id bigint)
+    LANGUAGE plpgsql STABLE
+    SET search_path TO 'pg_catalog', 'opengeni_private', 'pg_temp'
+    SET plan_cache_mode TO 'force_custom_plan'
+    AS $fn$
+    BEGIN
+      RETURN QUERY SELECT c.session_id,c.root_session_id,c.dim_id FROM opengeni_private.insights_usage_chat_dims c
+        WHERE c.account_id=a AND c.workspace_id=w AND c.session_id=ANY(ids);
+    END
+    $fn$;
+$create$::text);
+
   -- How many hourly call rollup rows make a workspace large enough for the
   -- levels: opengeni.insights_usage_level_hours, or 100,000 when it is not
   -- set or not a whole number (with a warning, so a bad setting never
@@ -958,8 +982,8 @@ CREATE OR REPLACE FUNCTION opengeni_insights_internal.insights_usage_chat_dims_e
     BEGIN
       @OWNER_CHECK@
       missing:=ARRAY(SELECT t FROM opengeni_insights_internal.insights_usage_chat_attrs_of(a,w,ARRAY(
-          SELECT DISTINCT x.id FROM unnest(ids) x(id) WHERE x.id IS NOT NULL AND NOT EXISTS(
-            SELECT 1 FROM opengeni_private.insights_usage_chat_dims c WHERE c.account_id=a AND c.workspace_id=w AND c.session_id=x.id))) t);
+          SELECT x.id FROM unnest(ids) x(id) WHERE x.id IS NOT NULL
+          EXCEPT SELECT c.session_id FROM opengeni_insights_internal.insights_usage_chat_sets_of(a,w,ids) c)) t);
       IF cardinality(missing)=0 THEN RETURN; END IF;
       -- Each chat's key computed once, in one pass over the chats (an array
       -- read by subscript would walk it from the start for every chat).
@@ -984,8 +1008,9 @@ $create$::text);
 
   -- Charge rollup deltas of one scope: a workspace's go to every level
   -- under each chat's recorded root and set; the account's debits without a
-  -- workspace to its day rollups, as before. Chats are looked up by primary
-  -- key one by one, so the plan holds before the chat sets have statistics.
+  -- workspace to its day rollups, as before. The chats' sets are looked up
+  -- in one statement (insights_usage_chat_sets_of), whatever the chat sets'
+  -- statistics.
   bodies := bodies || ($create$
 CREATE OR REPLACE FUNCTION opengeni_insights_internal.insights_usage_day_charges(deltas opengeni_private.insights_usage_charge_rollups[]) RETURNS void
     LANGUAGE plpgsql
@@ -1011,8 +1036,8 @@ CREATE OR REPLACE FUNCTION opengeni_insights_internal.insights_usage_day_charges
       PERFORM opengeni_insights_internal.insights_usage_day_apply_rooted(a,w,ARRAY(
         SELECT ROW(a,w,c.root_session_id,@DAY(d.hour)@,coalesce(c.dim_id,absent),d.provider,d.model,'opengeni_credits',
           d.scheduled_task_id,NULL::timestamptz,@MZERO()@,d.charged_micros,d.debits)::opengeni_private.insights_usage_root_rollups
-        FROM unnest(deltas) d LEFT JOIN LATERAL(SELECT c.root_session_id,c.dim_id FROM opengeni_private.insights_usage_chat_dims c
-          WHERE c.account_id=a AND c.workspace_id=w AND c.session_id=d.session_id OFFSET 0) c ON true));
+        FROM unnest(deltas) d LEFT JOIN opengeni_insights_internal.insights_usage_chat_sets_of(a,w,ARRAY(
+          SELECT DISTINCT d.session_id FROM unnest(deltas) d WHERE d.session_id IS NOT NULL)) c ON c.session_id=d.session_id));
     END
     $fn$;
 $create$::text);
@@ -1059,8 +1084,8 @@ CREATE OR REPLACE FUNCTION opengeni_insights_internal.insights_usage_day_calls_f
           ::opengeni_private.insights_usage_root_rollups
         FROM(SELECT t.session_id,@DAY(t.hour)@ AS day,t.provider,t.model,t.payer,t.scheduled_task_id,max(t.recorded_at) AS recorded_at,
             @MSUMAS(t)@ FROM unnest(taken) t GROUP BY t.session_id,2,t.provider,t.model,t.payer,t.scheduled_task_id) t
-        LEFT JOIN LATERAL(SELECT c.root_session_id,c.dim_id FROM opengeni_private.insights_usage_chat_dims c
-          WHERE c.account_id=a AND c.workspace_id=w AND c.session_id=t.session_id OFFSET 0) c ON true
+        LEFT JOIN opengeni_insights_internal.insights_usage_chat_sets_of(a,w,ARRAY(
+          SELECT DISTINCT t.session_id FROM unnest(taken) t WHERE t.session_id IS NOT NULL)) c ON c.session_id=t.session_id
         LEFT JOIN(SELECT DISTINCT u.id AS session_id FROM unnest(stale) u(id)) q ON q.session_id=t.session_id
         LEFT JOIN(SELECT DISTINCT u.id AS session_id FROM unnest(stale) u(id)) r ON r.session_id=c.root_session_id));
       -- A ready scope without the levels: the calls added since its last
@@ -1103,8 +1128,10 @@ $create$::text);
   -- decides whether the scope keeps the levels (a scope that has them keeps
   -- them). Each level gets the difference between the step's amounts and
   -- its own rows of those days, so a level a previous release's fold did
-  -- not write is made whole too. Chats are looked up by primary key one by
-  -- one (the chat sets may have no statistics yet on a first backfill). A
+  -- not write is made whole too. The chats' sets are looked up in one
+  -- statement (insights_usage_chat_sets_of), so a step reads the chat sets
+  -- once even when their statistics predate the workspace's rows, as they
+  -- do right after this migration empties them. A
   -- chat whose move (or its recorded root's) is queued adds no recording
   -- time, as in a fold. A ready scope whose levels are not whole yet steps
   -- through its levels alone (from levels_from back), while its folds and
@@ -1207,8 +1234,8 @@ CREATE OR REPLACE FUNCTION opengeni_insights_internal.insights_usage_day_backfil
             WHERE q.account_id=a AND q.workspace_id=w AND(q.account_id,q.workspace_id,q.id)>=(a,w,0) AND q.hour>=lo AND q.hour<hi));
         absent:=opengeni_insights_internal.insights_usage_absent_dim(a,w);
         -- The workspace's amounts in [lo,hi) per day, recorded root chat and
-        -- set, from one snapshot (this statement's); each chat is looked up
-        -- once by primary key (the chat sets may have no statistics yet).
+        -- set, from one snapshot (this statement's); the chats' sets in one
+        -- lookup (the chat sets may have no statistics of them yet).
         target:=ARRAY(
           WITH src AS MATERIALIZED(
               SELECT u.day,u.session_id,u.provider,u.model,u.payer,u.scheduled_task_id,max(u.recorded_at) AS recorded_at,
@@ -1227,8 +1254,8 @@ CREATE OR REPLACE FUNCTION opengeni_insights_internal.insights_usage_day_backfil
               GROUP BY 1,2,3,4,5,6),
             chats AS MATERIALIZED(
               SELECT s.session_id,c.root_session_id,c.dim_id FROM(SELECT DISTINCT s.session_id FROM src s) s
-              LEFT JOIN LATERAL(SELECT c.root_session_id,c.dim_id FROM opengeni_private.insights_usage_chat_dims c
-                WHERE c.account_id=a AND c.workspace_id=w AND c.session_id=s.session_id OFFSET 0) c ON true),
+              LEFT JOIN opengeni_insights_internal.insights_usage_chat_sets_of(a,w,ARRAY(
+                SELECT DISTINCT s.session_id FROM src s WHERE s.session_id IS NOT NULL)) c ON c.session_id=s.session_id),
             stale AS MATERIALIZED(
               SELECT DISTINCT x.session_id FROM opengeni_private.insights_usage_attr_changes x
               WHERE x.account_id=a AND x.workspace_id=w AND(x.account_id,x.workspace_id,x.id)>=(a,w,0)
@@ -1304,8 +1331,9 @@ CREATE OR REPLACE FUNCTION opengeni_insights_internal.insights_usage_day_backfil
           WHERE s.account_id=a AND s.workspace_id=w AND s.ready AND s.levels AND NOT s.levels_ready;
       ELSE
         -- A scope backfilled whole has whole levels too, if it keeps them.
+        -- Its hourly row bound is dropped, so its first fold counts again.
         UPDATE opengeni_private.insights_usage_day_rollup_scopes s SET backfilled_from=lo,ready=(lo='-infinity'),
-            levels_ready=(lo='-infinity' AND s.levels),levels_from=NULL
+            levels_ready=(lo='-infinity' AND s.levels),levels_from=NULL,level_hours=NULL
           WHERE s.account_id=a AND s.workspace_id IS NOT DISTINCT FROM w AND NOT s.ready;
       END IF;
       IF NOT FOUND THEN RAISE EXCEPTION 'Insights day rollup scope changed during a backfill step' USING ERRCODE='40001'; END IF;
@@ -1402,9 +1430,8 @@ CREATE OR REPLACE FUNCTION opengeni_insights_internal.insights_usage_day_moves(a
           WHERE x.account_id=a AND x.workspace_id=w AND(x.account_id,x.workspace_id,x.id)>=(a,w,0)
             AND(x.account_id,x.workspace_id,x.id)<=(a,w,bound)),
         ids AS MATERIALIZED(SELECT DISTINCT q.session_id FROM queued q),
-        own AS MATERIALIZED(SELECT c.session_id,c.root_session_id,c.dim_id FROM ids i CROSS JOIN LATERAL(
-            SELECT c.session_id,c.root_session_id,c.dim_id FROM opengeni_private.insights_usage_chat_dims c
-            WHERE c.account_id=a AND c.workspace_id=w AND c.session_id=i.session_id OFFSET 0) c),
+        own AS MATERIALIZED(SELECT c.session_id,c.root_session_id,c.dim_id
+            FROM opengeni_insights_internal.insights_usage_chat_sets_of(a,w,ARRAY(SELECT i.session_id FROM ids i)) c),
         parts AS MATERIALIZED(SELECT p.* FROM opengeni_insights_internal.insights_usage_root_parts(a,w,ARRAY(SELECT i.session_id FROM ids i)) p),
         root_sets AS MATERIALIZED(SELECT DISTINCT p.id AS root,c.dim_id FROM parts p CROSS JOIN LATERAL(
             SELECT c.dim_id FROM opengeni_private.insights_usage_chat_dims c
@@ -1562,9 +1589,8 @@ CREATE FUNCTION opengeni_insights_internal.insights_usage_day_extra(a uuid, w uu
           CROSS JOIN LATERAL(SELECT @TAU(d)@ AS t) t
           WHERE opengeni_insights_internal.insights_usage_dim_key(t.t)<>d.attrs_key
         ), candidates AS MATERIALIZED(
-          SELECT c.session_id,c.root_session_id,c.dim_id FROM queued q CROSS JOIN LATERAL(
-            SELECT c.session_id,c.root_session_id,c.dim_id FROM opengeni_private.insights_usage_chat_dims c
-            WHERE c.account_id=a AND c.workspace_id=w AND c.session_id=q.session_id OFFSET 0) c
+          SELECT c.session_id,c.root_session_id,c.dim_id
+          FROM opengeni_insights_internal.insights_usage_chat_sets_of(a,w,ARRAY(SELECT DISTINCT q.session_id FROM queued q)) c
           UNION SELECT c.session_id,c.root_session_id,c.dim_id FROM sets s CROSS JOIN LATERAL(
             SELECT c.session_id,c.root_session_id,c.dim_id FROM opengeni_private.insights_usage_chat_dims c
             WHERE c.account_id=a AND c.workspace_id=w AND c.root_session_id=s.root AND c.dim_id=s.dim_id OFFSET 0) c
@@ -1639,11 +1665,10 @@ CREATE FUNCTION opengeni_insights_internal.insights_usage_day_extra(a uuid, w uu
         ), known AS MATERIALIZED(
           -- A chat with a recorded set, neither it nor its recorded root
           -- queued: its current attributes are its recorded set's.
-          SELECT s.session_id,c.root_session_id,c.dim_id
-          FROM(SELECT DISTINCT r.session_id FROM chat_rows r WHERE r.session_id IS NOT NULL) s
-          CROSS JOIN LATERAL(SELECT c.root_session_id,c.dim_id FROM opengeni_private.insights_usage_chat_dims c
-            WHERE c.account_id=a AND c.workspace_id=w AND c.session_id=s.session_id OFFSET 0) c
-          WHERE NOT EXISTS(SELECT 1 FROM stale q WHERE q.session_id=s.session_id)
+          SELECT c.session_id,c.root_session_id,c.dim_id
+          FROM opengeni_insights_internal.insights_usage_chat_sets_of(a,w,ARRAY(
+            SELECT DISTINCT r.session_id FROM chat_rows r WHERE r.session_id IS NOT NULL)) c
+          WHERE NOT EXISTS(SELECT 1 FROM stale q WHERE q.session_id=c.session_id)
             AND NOT EXISTS(SELECT 1 FROM stale q WHERE q.session_id=c.root_session_id)
         ), attrs AS MATERIALIZED(
           SELECT t.* FROM opengeni_insights_internal.insights_usage_chat_attrs_of(a,w,ARRAY(SELECT DISTINCT r.session_id FROM chat_rows r
@@ -2153,8 +2178,8 @@ CREATE OR REPLACE FUNCTION opengeni_insights_internal.insights_usage_charge_trun
         DELETE FROM opengeni_private.insights_usage_chat_dims;
         DELETE FROM opengeni_private.insights_usage_dims;
       END IF;
-      UPDATE opengeni_private.insights_usage_day_rollup_scopes SET ready=false,backfilled_from=NULL
-        WHERE ready OR backfilled_from IS NOT NULL;
+      UPDATE opengeni_private.insights_usage_day_rollup_scopes SET ready=false,backfilled_from=NULL,level_hours=NULL
+        WHERE ready OR backfilled_from IS NOT NULL OR level_hours IS NOT NULL;
       RETURN NULL;
     END
     $fn$;
@@ -2420,6 +2445,7 @@ $install$;
 
 REVOKE ALL ON FUNCTION opengeni_insights_internal.insights_usage_day_levels(uuid, uuid) FROM PUBLIC;
 REVOKE ALL ON FUNCTION opengeni_insights_internal.insights_usage_level_threshold() FROM PUBLIC;
+REVOKE ALL ON FUNCTION opengeni_insights_internal.insights_usage_chat_sets_of(uuid, uuid, uuid[]) FROM PUBLIC;
 REVOKE ALL ON FUNCTION opengeni_insights_internal.insights_usage_level_due(uuid, uuid) FROM PUBLIC;
 REVOKE ALL ON FUNCTION opengeni_insights_internal.insights_usage_day_reader(uuid, uuid) FROM PUBLIC;
 REVOKE ALL ON FUNCTION opengeni_insights_internal.insights_usage_axis_apply(uuid, uuid, opengeni_private.insights_usage_axis_rollups[]) FROM PUBLIC;

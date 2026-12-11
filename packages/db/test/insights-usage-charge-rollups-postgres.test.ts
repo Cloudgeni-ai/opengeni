@@ -2637,3 +2637,67 @@ test("a level threshold that is not a whole number falls back to the default", a
   }
   await expectRollupsExact(accountId, [workspaceId]);
 }, 300_000);
+
+// Right after 1992 empties the chat sets, every scope backfills into tables
+// whose statistics predate its rows, so the planner may take the chat sets'
+// root or workspace index for a lookup by chat. A backfill step looks its
+// chats' sets up in one statement, so what it reads of the chat sets grows
+// with the workspace's chat sets once, not once per chat of the step.
+test("a backfill step reads the chat sets once whatever their statistics", async () => {
+  await maintain();
+  const grant = await workspace();
+  const { accountId, workspaceId } = grant;
+  const at = new Date(Math.floor((Date.now() - 2 * DAY) / HOUR) * HOUR + 10 * MINUTE);
+  const chats = 100;
+  for (let i = 0; i < chats; i++) {
+    const sessionId = await chat(grant);
+    const made = await call(grant, { sessionId, at });
+    await debit(grant, { of: made, at, micros: 7, sessionId });
+  }
+  await maintain();
+  await expectRollupsExact(accountId, [workspaceId]);
+  const table = "opengeni_private.insights_usage_chat_dims";
+  const fillers = 20_000;
+  await shared.admin.unsafe(`alter table ${table} set (autovacuum_enabled = false)`);
+  try {
+    // As 1992 leaves a scope, with statistics taken before its chat sets.
+    await forgetDayRollups(accountId);
+    await shared.admin`delete from opengeni_private.insights_usage_chat_dims
+      where account_id = ${accountId}::uuid and workspace_id = ${workspaceId}::uuid`;
+    await shared.admin`update opengeni_private.insights_usage_day_rollup_scopes
+      set ready = false, backfilled_from = null
+      where account_id = ${accountId}::uuid and workspace_id = ${workspaceId}::uuid`;
+    await shared.admin.unsafe(`analyze ${table}`);
+    // The chat sets the workspace's earlier steps recorded, without a root.
+    const [set] = await owner<{ id: string }[]>`
+      select opengeni_insights_internal.insights_usage_absent_dim(${accountId}::uuid, ${workspaceId}::uuid)::text as id`;
+    await shared.admin`insert into opengeni_private.insights_usage_chat_dims
+        (account_id, workspace_id, session_id, root_session_id, dim_id)
+      select ${accountId}::uuid, ${workspaceId}::uuid, gen_random_uuid(), null, ${set!.id}::bigint
+      from generate_series(1, ${fillers})`;
+    let read = 0;
+    for (let steps = 0; ; steps++) {
+      if (steps > 100) throw new Error("the backfill did not finish");
+      const [step] = await owner.begin(async (tx) => {
+        await tx`select opengeni_private.maintain_insights_usage_charge_rollups_v1(5000, true)`;
+        return tx<{ read: string; ready: boolean }[]>`
+          select (coalesce(t.seq_tup_read, 0) + coalesce(t.idx_tup_fetch, 0))::text as read,
+            (select s.ready from opengeni_private.insights_usage_day_rollup_scopes s
+              where s.account_id = ${accountId}::uuid and s.workspace_id = ${workspaceId}::uuid) as ready
+          from pg_stat_xact_user_tables t where t.relid = ${table}::regclass`;
+      });
+      read += Number(step!.read);
+      if (step!.ready) break;
+    }
+    // Per chat it would be at least chats × fillers (2,000,000).
+    expect(read).toBeLessThan(5 * (fillers + chats));
+  } finally {
+    await shared.admin`delete from opengeni_private.insights_usage_chat_dims c
+      where c.account_id = ${accountId}::uuid and c.workspace_id = ${workspaceId}::uuid
+        and not exists (select 1 from sessions s where s.id = c.session_id)`;
+    await shared.admin.unsafe(`alter table ${table} reset (autovacuum_enabled)`);
+    await shared.admin.unsafe(`analyze ${table}`);
+  }
+  await maintain();
+  await expectRollupsExact(accountId, [workspaceId]);
+}, 300_000);
