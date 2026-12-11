@@ -266,7 +266,8 @@ test("a conversation too short for the floating controls is noticed as it resize
       this.active = false;
     }
   } as unknown as typeof ResizeObserver;
-  let height = 70;
+  // Before layout: not short.
+  let height = 0;
   function Probe(props: { enabled: boolean }) {
     const [ref, short] = useShorterThan(FLOATING_CONTROLS_MIN_VIEWPORT_PX, props.enabled);
     const attach = useCallback(
@@ -283,6 +284,14 @@ test("a conversation too short for the floating controls is noticed as it resize
   const view = await renderComponent(<Probe enabled />);
   try {
     expect(FLOATING_CONTROLS_MIN_VIEWPORT_PX).toBe(160);
+    expect(short(view.container)).toBe("false");
+    height = 70;
+    await act(async () => resizes.forEach((resize) => resize()));
+    expect(short(view.container)).toBe("true");
+    // The row the answer adds squeezes the conversation shut: still short,
+    // so the chips don't float again and flip back and forth.
+    height = 0;
+    await act(async () => resizes.forEach((resize) => resize()));
     expect(short(view.container)).toBe("true");
     height = 400;
     await act(async () => resizes.forEach((resize) => resize()));
@@ -290,10 +299,6 @@ test("a conversation too short for the floating controls is noticed as it resize
     height = 120;
     await act(async () => resizes.forEach((resize) => resize()));
     expect(short(view.container)).toBe("true");
-    // Before layout (or headless) is not short.
-    height = 0;
-    await act(async () => resizes.forEach((resize) => resize()));
-    expect(short(view.container)).toBe("false");
     // Off a phone it is never short.
     height = 70;
     await view.rerender(<Probe enabled={false} />);

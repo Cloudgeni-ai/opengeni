@@ -18,8 +18,10 @@ export const FLOATING_CONTROLS_MIN_VIEWPORT_PX = 160;
 
 /**
  * Whether the element given to the returned ref is shorter than `min` px,
- * tracked as it resizes. False until measured, while disabled, without
- * ResizeObserver, and at a pre-layout height (<= 1).
+ * tracked as it resizes. False until measured, while disabled and without
+ * ResizeObserver. A height of 1px or less (before layout, or squeezed shut by
+ * the very row the answer adds) keeps the last answer, so it can't flip back
+ * and forth.
  */
 export function useShorterThan(
   min: number,
@@ -34,7 +36,8 @@ export function useShorterThan(
     }
     const measure = () => {
       const height = node.clientHeight;
-      setShort(height > 1 && height < min);
+      if (height <= 1) return;
+      setShort(height < min);
     };
     measure();
     const observer = new ResizeObserver(measure);

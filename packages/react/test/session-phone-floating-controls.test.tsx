@@ -281,6 +281,17 @@ describe("the session page on a phone", () => {
       await actRun(() => seen.onActiveChange!(null));
       await flush(20);
       expect(seen.floatingSignals.at(-1)).toBe(false);
+
+      // The row squeezes the conversation shut: the chips stay in it rather
+      // than flipping back and forth, and float again once there's room.
+      height = 0;
+      await actRun(() => (watched.get(conversation) ?? []).forEach((resize) => resize()));
+      await flush(20);
+      expect(seen.floatingSignals.at(-1)).toBe(false);
+      height = 400;
+      await actRun(() => (watched.get(conversation) ?? []).forEach((resize) => resize()));
+      await flush(20);
+      expect(seen.floatingSignals.at(-1)).toBe(true);
     } finally {
       await view.unmount();
       globalThis.ResizeObserver = RealResizeObserver;
