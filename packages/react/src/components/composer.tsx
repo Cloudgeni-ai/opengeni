@@ -70,7 +70,7 @@ import type { PickerModelRow } from "../model-policy";
 import { readStoredFilePreviewUrl, useStoredFiles } from "../stored-file-preview";
 import { OPEN_WORKSTREAM_CONTROL_EVENT } from "../workstream-control-event";
 import { CommandPalette as CommandPaletteView } from "./command-palette";
-import { ModelPicker as ModelPickerView } from "./model-picker";
+import { ModelPolicyPicker } from "./model-policy-picker";
 import { TooltipProvider } from "./tooltip";
 import { useOpenGeniText } from "../messages/runtime";
 import { useComposerImageTags } from "../hooks/use-composer-image-tags";
@@ -117,7 +117,7 @@ export type ComposerDraftState = Pick<
   | "restoredResources"
   | "removeRestoredResource"
 > &
-  Partial<Pick<ComposerState, "fileSource">>;
+  Partial<Pick<ComposerState, "fileSource" | "draftLoading">>;
 
 export type ComposerControlState = Pick<
   ComposerState,
@@ -139,6 +139,123 @@ export type ComposerSubmitMode = "queue" | "steer";
  * after that the hold ends and the person is told to try again.
  */
 const HELD_SEND_LIMIT_MS = 30_000;
+
+/** Pasted text longer than this becomes a "Pasted text" chip instead of filling the box. */
+const PASTED_TEXT_CHIP_MAX_LINES = 20;
+const PASTED_TEXT_CHIP_MAX_CHARS = 2_000;
+
+/**
+ * The line count when a plain-text paste is long enough to become a chip
+ * (over 20 lines or 2,000 characters), or `null` when it goes into the box as
+ * usual.
+ */
+export function pastedTextAttachmentLines(text: string): number | null {
+  if (!text.trim()) return null;
+  const lines = text.replace(/(\r?\n)+$/, "").split("\n").length;
+  return lines > PASTED_TEXT_CHIP_MAX_LINES || text.length > PASTED_TEXT_CHIP_MAX_CHARS
+    ? lines
+    : null;
+}
+
+// Keys a screen keyboard doesn't send: pressing one shows a hardware keyboard.
+const HARDWARE_KEYBOARD_KEY =
+  /^(?:Arrow(?:Up|Down|Left|Right)|Escape|Home|End|PageUp|PageDown|F(?:[1-9]|1[0-2]))$/u;
+// A screen keyboard takes far more of the page than this; a hardware
+// keyboard's shortcut bar (iPad) or rounding takes less.
+const SCREEN_KEYBOARD_MIN_HEIGHT = 120;
+// The tallest the page has been at each width: where a screen keyboard
+// resizes the whole page (an app's web view, `interactive-widget=
+// resizes-content`), it still shows as height lost from that.
+const tallestViewportByWidth = new Map<number, number>();
+
+/** Whether this key press could only come from a hardware keyboard. */
+export function isHardwareKeyboardKey(event: {
+  key: string;
+  metaKey?: boolean;
+  ctrlKey?: boolean;
+  altKey?: boolean;
+}): boolean {
+  return (
+    Boolean(event.metaKey || event.ctrlKey || event.altKey) || HARDWARE_KEYBOARD_KEY.test(event.key)
+  );
+}
+
+/**
+ * Whether a screen keyboard shows now: "covers" when it lies over the page,
+ * "shrinks" when the whole page got shorter than it was at this width (a
+ * keyboard in an app's web view, or a split screen), false when neither, and
+ * null where that can't be measured (no visual viewport, inside another page's
+ * frame, or a width not seen before a keyboard could rise, as after rotating).
+ */
+function screenKeyboardShown(): "covers" | "shrinks" | false | null {
+  const viewport = window.visualViewport;
+  if (!viewport) return null;
+  try {
+    if (window.top !== window.self) return null;
+  } catch {
+    return null;
+  }
+  const visible = viewport.height * viewport.scale;
+  if (window.innerHeight - visible > SCREEN_KEYBOARD_MIN_HEIGHT) return "covers";
+  const tallest = tallestViewportByWidth.get(window.innerWidth);
+  if (tallest === undefined) return null;
+  return tallest - visible > SCREEN_KEYBOARD_MIN_HEIGHT ? "shrinks" : false;
+}
+
+/**
+ * Note the page's height before a screen keyboard can shrink it: as focus
+ * arrives (the keyboard has not risen yet), or while nothing takes typing.
+ */
+function noteViewportHeight(focusArrived?: Event): void {
+  if (typeof window === "undefined") return;
+  const active = document.activeElement;
+  if (
+    !focusArrived &&
+    active instanceof HTMLElement &&
+    (active.isContentEditable || /^(?:INPUT|TEXTAREA|SELECT)$/u.test(active.tagName))
+  ) {
+    return;
+  }
+  const width = window.innerWidth;
+  const height = Math.max(window.innerHeight, window.visualViewport?.height ?? 0);
+  if (height > (tallestViewportByWidth.get(width) ?? 0)) tallestViewportByWidth.set(width, height);
+}
+
+/**
+ * True while the person types on a phone or tablet's screen keyboard: there
+ * Return adds a new line and the send button sends, as in the iOS app. A
+ * device with a mouse or trackpad keeps Enter to send, and so does a
+ * touch-only tablet typing on a hardware keyboard: no screen keyboard shows,
+ * or (where the page only got shorter, or nothing can be measured) it pressed
+ * a key only hardware sends.
+ */
+export function returnAddsNewLine(hardwareKeyboardSeen = false): boolean {
+  if (typeof window === "undefined" || typeof window.matchMedia !== "function") return false;
+  if (
+    !window.matchMedia("(pointer: coarse)").matches ||
+    window.matchMedia("(any-pointer: fine)").matches
+  ) {
+    return false;
+  }
+  const keyboard = screenKeyboardShown();
+  if (keyboard === "covers") return true;
+  if (keyboard === false) return false;
+  return !hardwareKeyboardSeen;
+}
+
+/**
+ * The send a key press asks for, or null when it edits the text. Enter sends
+ * (Cmd/Ctrl+Enter the other way), except that plain Return adds a new line on
+ * a screen keyboard.
+ */
+export function composerKeySubmitMode(
+  event: Parameters<typeof shouldSubmitOnKey>[0],
+  screenKeyboard: boolean,
+): ComposerSubmitMode | null {
+  if (!shouldSubmitOnKey(event)) return null;
+  if (shouldSteerOnKey(event)) return "steer";
+  return screenKeyboard ? null : "queue";
+}
 
 export type ComposerSubmitBlocker =
   | "disabled"
@@ -773,6 +890,17 @@ export function useChatComposerController({
     }
   }, [messages.queuedPromptAlreadySent, placeCaretAtEnd, queuedRecall, t]);
 
+  // The visible page height when a key only a hardware keyboard sends was
+  // last pressed. It counts only while the page keeps that height: a screen
+  // keyboard rising later (the hardware one put away) changes it.
+  const hardwareKeyHeight = useRef<number | null>(null);
+  // The page's height before a screen keyboard opens: on mount, and as focus
+  // arrives, before the keyboard has risen.
+  useEffect(() => {
+    noteViewportHeight();
+    window.addEventListener("focusin", noteViewportHeight);
+    return () => window.removeEventListener("focusin", noteViewportHeight);
+  }, []);
   const handleKeyDown = useCallback(
     (event: KeyboardEvent<HTMLTextAreaElement>) => {
       if (paletteEnabled && paletteMounted && palette.onKeyDown(event)) return;
@@ -794,9 +922,17 @@ export function useChatComposerController({
         void recallQueued();
         return;
       }
-      if (!shouldSubmitOnKey(event)) return;
+      const visibleHeight = window.visualViewport
+        ? window.visualViewport.height * window.visualViewport.scale
+        : -1;
+      if (isHardwareKeyboardKey(event)) hardwareKeyHeight.current = visibleHeight;
+      const hardwareKeyboard =
+        hardwareKeyHeight.current !== null &&
+        Math.abs(hardwareKeyHeight.current - visibleHeight) < 1;
+      const mode = composerKeySubmitMode(event, returnAddsNewLine(hardwareKeyboard));
+      if (!mode) return;
       event.preventDefault();
-      void submit(shouldSteerOnKey(event) ? "steer" : "queue");
+      void submit(mode);
     },
     [
       attachments,
@@ -815,10 +951,123 @@ export function useChatComposerController({
     (event: ClipboardEvent<HTMLTextAreaElement>) => {
       if (disabled) return;
       onPaste?.(event);
+      // A wall of pasted text (logs, an email, a document) becomes one chip, so
+      // the person's own words stay readable and the box keeps its size. The
+      // agent still reads it in full, inside the message. Only where the chip
+      // can be put back as text (`pastedTextFile`) and the host knows who will
+      // see the chat (`pasteAsFile`, opt-in); otherwise the native paste.
+      const clipboard = event.clipboardData;
+      if (
+        attachments?.pastedTextFile &&
+        attachments.pasteAsFile === true &&
+        clipboard &&
+        !event.defaultPrevented &&
+        !clipboard.files?.length
+      ) {
+        const text = clipboard.getData("text/plain");
+        const lines = pastedTextAttachmentLines(text);
+        if (lines !== null) {
+          event.preventDefault();
+          attachments.addFiles([new File([text], "Pasted text.txt", { type: "text/plain" })], {
+            pastedText: { lines },
+          });
+          return;
+        }
+      }
       attachments?.addFromPaste(event);
     },
     [attachments, disabled, onPaste],
   );
+  // A pasted-text chip goes back into the box as text: on request (to edit
+  // it), or on its own when its upload fails, so a paste is never stuck.
+  const attachmentListRef = useRef(attachments?.attachments);
+  attachmentListRef.current = attachments?.attachments;
+  // One restore per chip, whether asked for or on a failed upload.
+  const restoringPastes = useRef(new Set<string>());
+  // The caret to settle once the restored text has rendered.
+  const restoredCaretRef = useRef<{
+    start: number;
+    end: number;
+    focus: boolean;
+    value: string;
+  } | null>(null);
+  const settleRestoredCaret = useCallback(() => {
+    const caret = restoredCaretRef.current;
+    const textarea = textareaRef.current;
+    // Only once the restored text is in the box; React may not have drawn it yet.
+    if (!caret || !textarea || textarea.value !== caret.value) return;
+    restoredCaretRef.current = null;
+    if (caret.focus) textarea.focus();
+    textarea.setSelectionRange(caret.start, caret.end);
+  }, []);
+  useLayoutEffect(() => settleRestoredCaret(), [settleRestoredCaret, visibleValue]);
+  const editPastedText = useCallback(
+    async (attachmentId: string, { focus = true }: { focus?: boolean } = {}) => {
+      const file = attachments?.pastedTextFile?.(attachmentId);
+      if (!file || restoringPastes.current.has(attachmentId)) return;
+      restoringPastes.current.add(attachmentId);
+      let text: string;
+      try {
+        // A textarea reads Windows line endings as "\n"; match it, so the
+        // caret settles once the restored text is in the box.
+        text = (await file.text()).replace(/\r\n?/gu, "\n");
+      } catch {
+        restoringPastes.current.delete(attachmentId);
+        return;
+      }
+      // The chip may be gone, or this composer (another chat now shows).
+      if (
+        !mountedRef.current ||
+        !attachmentListRef.current?.some((attachment) => attachment.id === attachmentId)
+      ) {
+        restoringPastes.current.delete(attachmentId);
+        return;
+      }
+      attachments?.remove(attachmentId);
+      // Where the paste was: the box keeps its caret while a chip has focus.
+      const textarea = textareaRef.current;
+      const current = liveValueRef.current;
+      // A failed upload restores on its own, after the person may have
+      // selected other words: it goes at the end, never over a selection.
+      const caret = focus && textarea !== null && textarea.value === current;
+      const start = caret ? textarea.selectionStart : current.length;
+      const end = caret ? textarea.selectionEnd : current.length;
+      // Appended on its own: the person's caret or selection stays put.
+      const kept = textarea && !focus ? [textarea.selectionStart, textarea.selectionEnd] : null;
+      const next = current.slice(0, start) + text + current.slice(end);
+      // A failed upload restores on its own; it must not open a phone's
+      // keyboard the person didn't ask for.
+      if (textarea && (focus || textarea.ownerDocument.activeElement === textarea)) {
+        restoredCaretRef.current = kept
+          ? { start: kept[0]!, end: kept[1]!, focus, value: next }
+          : { start: start + text.length, end: start + text.length, focus, value: next };
+        // Settled when the text renders, or next frame if it already had.
+        requestAnimationFrame(settleRestoredCaret);
+      }
+      setComposerValue(next);
+    },
+    [attachments, setComposerValue, settleRestoredCaret],
+  );
+  const restoredFailedPastes = useRef(new Set<string>());
+  const canReadPastes = Boolean(attachments?.pastedTextFile);
+  // A saved draft still loading would replace the box's text when it lands:
+  // a failed paste goes back after it, appended to the saved text.
+  const draftLoading = draft?.draftLoading === true;
+  useEffect(() => {
+    // Until the pasted text can be read (a host may withhold it briefly), wait
+    // rather than mark the chip as handled.
+    if (!canReadPastes || draftLoading) return;
+    for (const attachment of attachments?.attachments ?? []) {
+      if (
+        attachment.pastedText &&
+        attachment.status === "failed" &&
+        !restoredFailedPastes.current.has(attachment.id)
+      ) {
+        restoredFailedPastes.current.add(attachment.id);
+        void editPastedText(attachment.id, { focus: false });
+      }
+    }
+  }, [attachments?.attachments, canReadPastes, draftLoading, editPastedText]);
   const handleFileChange = useCallback(
     (event: ChangeEvent<HTMLInputElement>) => {
       if (!disabled && event.target.files) attachments?.addFiles(event.target.files);
@@ -980,6 +1229,7 @@ export function useChatComposerController({
     hasDraftState: draft !== undefined,
     draftConflict: draft?.draftConflict ?? null,
     draftSaving: draft?.draftSaving ?? false,
+    draftLoading: draft?.draftLoading ?? false,
     restoredResources: draft?.restoredResources ?? [],
     removeRestoredResource: draft?.removeRestoredResource,
     fileSource: draft?.fileSource,
@@ -1032,6 +1282,7 @@ export function useChatComposerController({
     focusInput: () => textareaRef.current?.focus(),
     setValue: setComposerValue,
     value: visibleValue,
+    editPastedText,
   };
 }
 
@@ -1378,6 +1629,11 @@ export function Attachments() {
       disabled={controller.disabled}
       onRemove={controller.attachments.remove}
       onRetry={controller.attachments.retry}
+      editPastedText={(id) =>
+        controller.attachments?.pastedTextFile?.(id)
+          ? () => void controller.editPastedText(id)
+          : undefined
+      }
       onRetainPreview={controller.attachments.retainPreview}
       onLoadPreview={controller.attachments.loadPreview}
       imageNumbers={controller.imageNumbers}
@@ -1670,6 +1926,12 @@ export type ComposerModelPickerProps = {
   codexOnly?: boolean | undefined;
 };
 
+const keepModelOption = () => undefined;
+
+/**
+ * The composer's model choice: the same picker as the app's composer, in its
+ * model-only form (this API chooses a model, not effort or speed).
+ */
 export function ModelPicker({
   models,
   rows,
@@ -1680,14 +1942,26 @@ export function ModelPicker({
   codexOnly,
 }: ComposerModelPickerProps) {
   const controller = useComposerController();
+  // Empty catalog rows (still loading) fall back to `models`, as the select did.
+  const catalogRows = rows?.length ? rows : undefined;
+  // Nothing to choose yet: no control, as the select did.
+  if (!catalogRows && !models?.length) return null;
   return (
-    <ModelPickerView
+    <ModelPolicyPicker
       models={models}
-      rows={rows}
-      value={value}
-      onChange={(modelId) => onChange?.(modelId)}
+      rows={catalogRows}
+      // Without a value, show the first model, as the select it replaces did.
+      model={value ?? catalogRows?.find((row) => row.selectable)?.id ?? models?.[0]?.id ?? ""}
+      effort="medium"
+      latencyMode="standard"
+      allowLatencyMode={false}
+      allowModelOptions={false}
+      menuSide="top"
+      onModelChange={(modelId) => onChange?.(modelId)}
+      onEffortChange={keepModelOption}
+      onLatencyModeChange={keepModelOption}
       disabled={controller.disabled}
-      label={label ?? controller.messages.modelLabel}
+      messages={{ label: label ?? controller.messages.modelLabel }}
       className={className}
       codexOnly={codexOnly}
     />

@@ -75,6 +75,14 @@ import {
 } from "../components/rail/channel-create-dialog";
 import { ConsoleComposer, useDraftAttachments } from "../components/Composer";
 import {
+  newChatAgentAudience,
+  newChatPasteUploadsGate,
+  newChatProjectAudience,
+  newChatSavedDraftStatus,
+  type NewChatSavedDraftStatus,
+  usePasteChips,
+} from "../../hooks/use-file-attachments";
+import {
   PendingFirstMessageView,
   type PendingFirstMessage,
 } from "../components/session/pending-first-message";
@@ -221,6 +229,7 @@ import {
   isSessionDraftComputeReady,
   newSessionCreateVisibility,
   newSessionDraftOptionsFromSessionDraft,
+  newChatVisibilityFromDraft,
   rememberedMachineFolder,
   sessionDraftFromNewSessionDraftOptions,
   submissionFromSessionDraft,
@@ -258,6 +267,10 @@ import { ComposerAgentChip } from "../components/agents/composer-agent-chip";
 import { agentAvatar } from "../lib/agent-avatar";
 import { useAgents } from "../lib/agents";
 import { AGENT_ONLY_ME_CHAT, useComposerAgent } from "../lib/composer-agent";
+import {
+  useDeselectMissingProject,
+  useOnlyMeProjectAudience,
+} from "../lib/only-me-project-audience";
 import { composerAgentModelStep } from "../lib/composer-agent-model";
 import { useWindowBarTitle } from "../../ui/window-bar-title";
 
@@ -351,7 +364,9 @@ function SessionsIndexRouteContent({
   );
   const navigate = useNavigate();
   const modelCatalog = useWorkspaceModelCatalog(workspaceId);
-  const channelsQuery = useChannels({ pollIntervalMs: 60_000 });
+  // Read anew: whether a chosen project still exists, and whether it is Only
+  // me, decide who can see the chat.
+  const channelsQuery = useChannels({ pollIntervalMs: 60_000, freshRead: true });
   const launchChannelId = launch.channelId === "default" ? null : launch.channelId;
   const [selectedChannelId, setSelectedChannelId] = useState<string | null>(
     launchChannelId ?? null,
@@ -453,10 +468,6 @@ function SessionsIndexRouteContent({
   const draftVaultRows = draftVaults.vaults
     ? draftSecretsRows(draftVaults.vaults, draftVaultPolicy)
     : null;
-  const attachments = useDraftAttachments(
-    workspaceId,
-    draft.visibility === "private" ? "personal" : "workspace",
-  );
   const fixedResourceCatalogEnabled = draft.compute.kind === "sandbox";
   const canUseRigs = hasWorkspacePermission(context.accessContext, workspaceId, "rigs:use");
   const rigs = useWorkspaceRigs({
@@ -469,6 +480,15 @@ function SessionsIndexRouteContent({
     defaultVisibility?: "private" | "workspace" | undefined;
   } | null>(null);
   const tenancyCapabilityGeneration = useRef(0);
+  // Whether the saved draft has been read (below; it restores the draft's
+  // files and who can see the chat). A paste uploads on its own only after
+  // that, so the restored files never drop it and it never uploads to a
+  // guessed audience.
+  const [savedDraftStatus, setSavedDraftStatus] = useState<NewChatSavedDraftStatus>("loading");
+  // Who can see the chat is settled once the saved draft is shown in the form,
+  // or once the person picks it. A reconnect that keeps edits made while
+  // offline takes the saved draft only as a base for saving, not its audience.
+  const [audienceSettled, setAudienceSettled] = useState(false);
   // Whether the person picked who can see this new chat. Until they do, it
   // starts with the organization's default.
   const visibilityChosenRef = useRef(false);
@@ -767,15 +787,12 @@ function SessionsIndexRouteContent({
     selectProject(channelId, launchChannelId !== undefined);
   }, [launchChannelId, recentChannelId, selectProject]);
 
-  useEffect(() => {
-    if (
-      selectedChannelId !== null &&
-      !channelsQuery.loading &&
-      !channelsQuery.channels.some((channel) => channel.id === selectedChannelId)
-    ) {
-      selectProject(null, false);
-    }
-  }, [channelsQuery.channels, channelsQuery.loading, selectedChannelId, selectProject]);
+  useDeselectMissingProject({
+    selectedProjectId: selectedChannelId,
+    listed: channelsQuery.listed,
+    projects: channelsQuery.channels,
+    deselectProject: () => selectProject(null, false),
+  });
   const createProject = useCallback(async () => {
     const name = projectNameDraft.trim();
     if (!name) return;
@@ -801,19 +818,10 @@ function SessionsIndexRouteContent({
 
   // An Only me project holds only Only me chats, so choosing one makes the new
   // chat Only me. Where Only me is off, its Only me projects take no new chats.
-  const selectedProjectOnlyMe =
-    channelsQuery.channels.find((channel) => channel.id === selectedChannelId)?.visibility ===
-    "private";
-  useEffect(() => {
-    if (!selectedProjectOnlyMe || !tenancyCapabilities) return;
-    if (!canCreatePrivateChat) {
-      selectProject(null, false);
-      return;
-    }
-    setDraft((current) =>
-      current.visibility === "private" ? current : { ...current, visibility: "private" },
-    );
-  }, [canCreatePrivateChat, selectProject, selectedProjectOnlyMe, tenancyCapabilities]);
+  const selectedProject = channelsQuery.channels.find(
+    (channel) => channel.id === selectedChannelId,
+  );
+  const selectedProjectOnlyMe = selectedProject?.visibility === "private";
 
   const setDraftVisibility = useCallback(
     (visibility: "private" | "workspace") =>
@@ -822,6 +830,14 @@ function SessionsIndexRouteContent({
       ),
     [],
   );
+  useOnlyMeProjectAudience({
+    projectOnlyMe: selectedProjectOnlyMe,
+    capabilitiesKnown: tenancyCapabilities !== null,
+    canCreatePrivate: canCreatePrivateChat,
+    visibility: draft.visibility,
+    setVisibility: setDraftVisibility,
+    deselectProject: () => selectProject(null, false),
+  });
   const composerAgent = useComposerAgent({
     workspaceId,
     agentId: launchAgentId,
@@ -830,6 +846,36 @@ function SessionsIndexRouteContent({
     setVisibility: setDraftVisibility,
     keepOnlyMe: selectedProjectOnlyMe,
   });
+  // An Only me agent or project makes the chat Only me once it has loaded,
+  // so pastes wait for the chosen agent and project too.
+  const pasteUploadsReady = newChatPasteUploadsGate(
+    tenancyCapabilities,
+    savedDraftStatus,
+    newChatAgentAudience({
+      agentChosen: Boolean(launchAgentId),
+      loading: composerAgent.loading,
+      failed: composerAgent.blocker !== null,
+      onlyMe: composerAgent.onlyMe,
+      visibility: draft.visibility,
+    }),
+    newChatProjectAudience({
+      projectChosen: selectedChannelId !== null,
+      found: selectedProject !== undefined,
+      listed: channelsQuery.listed,
+      failed: channelsQuery.error !== null,
+      onlyMe: selectedProjectOnlyMe,
+      visibility: draft.visibility,
+    }),
+  );
+  const attachments = useDraftAttachments(
+    workspaceId,
+    draft.visibility === "private" ? "personal" : "workspace",
+    pasteUploadsReady,
+  );
+  // A long paste becomes a file only once who can see the new chat is
+  // settled, so an Only me chat's paste is never stored for the whole
+  // workspace. Until then it stays text in the box.
+  const composerAttachments = usePasteChips(attachments, pasteUploadsReady === true);
   const newSessionAgent = composerAgent.agent
     ? { id: composerAgent.agent.id, avatar: agentAvatar(composerAgent.agent) }
     : undefined;
@@ -993,7 +1039,12 @@ function SessionsIndexRouteContent({
         fallback: projectSelection.compute,
         backend: defaultSandboxBackend,
       });
-      setDraft({ ...restored, compute });
+      setDraft((current) => ({
+        ...restored,
+        visibility: newChatVisibilityFromDraft(remote.options.visibility, current.visibility),
+        compute,
+      }));
+      setAudienceSettled(true);
       setModel(remote.model);
       setReasoningEffort(remote.reasoningEffort);
       setLatencyMode(remote.latencyMode);
@@ -1055,6 +1106,18 @@ function SessionsIndexRouteContent({
     // GitHub remains optional and must not keep the composer unsendable.
     resourceHydrationReady: context.workspaceMcpCatalogReady && tenancyCapabilities !== null,
   });
+  const savedDraftFailed = newSessionDraft.error !== null;
+  useEffect(
+    () =>
+      setSavedDraftStatus((previous) =>
+        newChatSavedDraftStatus(previous, {
+          loading: newSessionDraft.loading,
+          read: audienceSettled,
+          failed: savedDraftFailed,
+        }),
+      ),
+    [newSessionDraft.loading, audienceSettled, savedDraftFailed],
+  );
   useEffect(() => {
     if (newSessionDraft.loading || !context.workspaceMcpCatalogReady || toolSelectionExplicit)
       return;
@@ -2007,6 +2070,7 @@ function SessionsIndexRouteContent({
     : null;
   const changeVisibility = (visibility: "private" | "workspace") => {
     visibilityChosenRef.current = true;
+    setAudienceSettled(true);
     composerAgent.visibilityChosen();
     // A shared chat can't go in an Only me project.
     if (visibility === "workspace" && selectedProjectOnlyMe) selectProject(null);
@@ -2265,7 +2329,7 @@ function SessionsIndexRouteContent({
           <ConsoleComposer
             workspaceId={workspaceId}
             composer={createComposer}
-            attachments={attachments}
+            attachments={composerAttachments}
             autoFocus
             disabled={newSessionDraft.loading || submitting}
             fileUploadsEnabled={context.clientConfig.fileUploads.enabled === true}

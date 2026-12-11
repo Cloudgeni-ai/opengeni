@@ -47,11 +47,17 @@ function nginxBytes(size: string): number {
   return Number(match[1]) * unit;
 }
 
-/** The API's own request body ceiling, read from its source. */
+/** The API's own request body ceiling, read from its source (the API re-exports it from contracts). */
 async function apiMaxRequestBodyBytes(): Promise<number> {
-  const source = await Bun.file(resolve(import.meta.dir, "../../../../apps/api/src/app.ts")).text();
+  const source = await Bun.file(
+    resolve(import.meta.dir, "../../../../packages/contracts/src/request-limits.ts"),
+  ).text();
   const match = /export const API_MAX_REQUEST_BODY_BYTES = ([\d\s*]+);/.exec(source);
-  if (!match) throw new Error("API_MAX_REQUEST_BODY_BYTES not found in apps/api/src/app.ts");
+  if (!match) {
+    throw new Error(
+      "API_MAX_REQUEST_BODY_BYTES not found in packages/contracts/src/request-limits.ts",
+    );
+  }
   return match[1]!.split("*").reduce((product, factor) => product * Number(factor.trim()), 1);
 }
 

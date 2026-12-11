@@ -1334,6 +1334,7 @@ describe("release image workflow contract", () => {
     expect(String(web.with?.["build-args"]).trim().split(/\r?\n/)).toEqual([
       `OPENGENI_DEPLOYMENT_REVISION=${sourceRevision}`,
       "OPENGENI_SERVER_VERSION=${{ steps.meta.outputs.version }}",
+      "OPENGENI_DEBIAN_UPDATES=${{ vars.OPENGENI_DEBIAN_UPDATES || 'apply' }}",
     ]);
     expect(web.with?.tags).toBe(
       "${{ env.OPENGENI_RELEASE_OCI_PREFIX }}/opengeni-web:${{ steps.meta.outputs.candidate_tag }}",
@@ -2632,27 +2633,27 @@ ${parser}`,
       {
         jobName: "api-image",
         name: "Build API image",
-        fingerprint: "f9b514069dc7b801a51df6e9f82f995aff9d1dd99dc8b847da7ef99e55aa7a35",
+        fingerprint: "09dff88e2e7ada304aca1f38deb1369d4d804db465b864869f10606d1d2985f6",
       },
       {
         jobName: "worker-image",
         name: "Build worker image",
-        fingerprint: "307774ed642aa66817fc7371a48c40cb6f7d63ea8b4e6e8b09cb37c4f75ba487",
+        fingerprint: "663cf5ac4b5881cc714a81cbc8a3c8a4be8650f104d66d7dced8d4a747608676",
       },
       {
         jobName: "web-image",
         name: "Build web image",
-        fingerprint: "8be22303b9c3720f675c5dba4f60eb2e24f839eddcc2428841921836a9c4ab09",
+        fingerprint: "92d03771a123b20f8ecbe7f3514de1297aaa74c0bd543a497bcefe75a8cb3af7",
       },
       {
         jobName: "artifact-materializer-image",
         name: "Build artifact materializer image",
-        fingerprint: "6583f0f1b5b4785d1175081c9600003b3a5fdfd486021e69ad60a1ae1da0ec5e",
+        fingerprint: "1d50037a6d2b8f6aa5ce047530a3623ddd3c1e2d99c80e60665d0fcc815983fd",
       },
       {
         jobName: "artifact-outbox-dispatcher-image",
         name: "Build artifact outbox dispatcher image",
-        fingerprint: "aa4f30a4e0931f9585de0395bfa73392c7ea9501c0326f217d49a5b9abb17809",
+        fingerprint: "c4d7039330eee5f39db1bdd6656375e98af5987f57784ec247f97a0df63a0296",
       },
       {
         jobName: "app-runtime-image",

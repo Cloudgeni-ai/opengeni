@@ -1855,15 +1855,15 @@ describe("runtime database posture evaluator", () => {
         ).length;
       const contracts = hasCurrentMainActivityLedger
         ? ([
-            [FORCE_RLS_TABLES, 340],
+            [FORCE_RLS_TABLES, 341],
             [NON_RLS_RUNTIME_TABLES, 19],
             [RUNTIME_FULL_DML_TABLES, 180],
             [RUNTIME_READ_ONLY_TABLES, 26],
             [readUpdateTables, 1],
-            [RUNTIME_READ_INSERT_TABLES, 47],
+            [RUNTIME_READ_INSERT_TABLES, 48],
             [RUNTIME_READ_INSERT_UPDATE_TABLES, 33],
             [PROTECTED_NO_DIRECT_DML_TABLES, 72],
-            [RUNTIME_DML_TABLES, 287],
+            [RUNTIME_DML_TABLES, 288],
           ] as const)
         : ([
             [FORCE_RLS_TABLES, 223],
@@ -2264,7 +2264,7 @@ describe("runtime database posture evaluator", () => {
 
       expect(Object.keys(RUNTIME_TABLE_PRIVILEGES).sort()).toEqual([...RUNTIME_DML_TABLES]);
       const tableCount =
-        (hasCurrentMainActivityLedger ? 342 : 218) +
+        (hasCurrentMainActivityLedger ? 343 : 218) +
         9 +
         12 +
         2 +
@@ -4415,6 +4415,7 @@ describe("runtime definers: granted ones require runtime EXECUTE, deferred ones 
     "session_goal_revisions",
     "session_message_search_texts",
     "session_content_blobs",
+    "workspace_content_blobs",
     "session_events",
     "session_attempt_model_context_snapshots",
     "session_attempt_tool_catalogs",
@@ -4453,6 +4454,7 @@ describe("runtime definers: granted ones require runtime EXECUTE, deferred ones 
     "native_push_devices",
     "native_push_deliveries",
     "session_content_collections",
+    "workspace_content_collections",
     "modal_inventory_read_capabilities",
     "inbox_items",
     "organization_tenancy_inventory_capabilities",
@@ -4577,6 +4579,8 @@ describe("runtime definers: granted ones require runtime EXECUTE, deferred ones 
       "list_organization_workspace_page_v1(uuid, timestamp with time zone, uuid, uuid[], integer)",
       "maintain_insights_usage_charge_rollups_v1(integer, boolean)",
       "organization_large_compute_boxes_v1(uuid, uuid)",
+      "workspace_content_garbage_candidates_v1(integer)",
+      "collect_workspace_content_garbage_v1(uuid, integer)",
     ]);
     expect(runtimePosture.DEFERRED_RUNTIME_PRIVATE_ROUTINES).toEqual([
       "session_machine_owner_subject_v1(uuid, uuid, uuid)",
@@ -4593,6 +4597,8 @@ describe("runtime definers: granted ones require runtime EXECUTE, deferred ones 
       "list_organization_workspace_page_v1(uuid, timestamp with time zone, uuid, uuid[], integer)",
       "maintain_insights_usage_charge_rollups_v1(integer, boolean)",
       "organization_large_compute_boxes_v1(uuid, uuid)",
+      "workspace_content_garbage_candidates_v1(integer)",
+      "collect_workspace_content_garbage_v1(uuid, integer)",
     ]);
     expect(evaluateRuntimeDatabasePosture(eventPosture(true), eventOptions)).toEqual([]);
     expect(evaluateRuntimeDatabasePosture(eventPosture(false), eventOptions)).toContain(
@@ -4683,6 +4689,8 @@ describe("runtime definers: granted ones require runtime EXECUTE, deferred ones 
       "list_organization_workspace_page_v1(uuid, timestamp with time zone, uuid, uuid[], integer)",
       "maintain_insights_usage_charge_rollups_v1(integer, boolean)",
       "organization_large_compute_boxes_v1(uuid, uuid)",
+      "workspace_content_garbage_candidates_v1(integer)",
+      "collect_workspace_content_garbage_v1(uuid, integer)",
     ]) {
       const posture = eventPosture(false);
       posture.privateRoutines = posture.privateRoutines.filter((entry) => entry.name !== name);
