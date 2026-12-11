@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { createAttemptToolEnvironment } from "@opengeni/codemode";
 import {
   CUA_DESKTOP_TOOLS,
+  ATTACHED_BROWSER_UNAVAILABLE_CODE,
   BrowserSession as BrowserSessionSchema,
   EPHEMERAL_CHROMIUM_DRIVER_ID,
   ComputerSession as ComputerSessionSchema,
@@ -5135,6 +5136,97 @@ describe("interaction attempt tools", () => {
     expect((confirmed.content[0] as { text: string }).text).not.toContain(line);
   });
 
+  test("a browser action names the page requests that failed since the model's last reading", async () => {
+    const target = browserTarget();
+    const failure = (sequence: number, method: string, url: string, message: string) => ({
+      sequence,
+      kind: "failed_request" as const,
+      level: "error" as const,
+      message,
+      url,
+      method,
+      status: null,
+      filename: null,
+      occurredAt: now,
+    });
+    const journal = [
+      failure(1, "GET", "https://example.test/missing.css", "HTTP 404"),
+      failure(
+        3,
+        "POST",
+        "https://upload.example.test/status?ticket=secret",
+        "net::ERR_NETWORK_CHANGED",
+      ),
+    ];
+    let failedCount = 1;
+    const debugReads: Array<{ after?: number | undefined }> = [];
+    const definitions = createInteractionAttemptToolDefinitions({
+      transport: partialTransport({
+        actInBrowser: async (_workspaceId, _browserSessionId, value) =>
+          browserReceipt(value.operationId, {
+            ...browserObservation(target),
+            diagnostics: {
+              consoleErrorCount: 0,
+              failedRequestCount: failedCount,
+              downloadCount: 0,
+              pageErrorCount: 0,
+            },
+          }),
+        listBrowserDiagnostics: async (_workspaceId, _browserSessionId, _targetId, options) => {
+          debugReads.push({ after: options?.after });
+          const entries = journal
+            .slice(0, failedCount)
+            .filter((entry) => entry.sequence > (options?.after ?? 0));
+          return {
+            browserSessionId,
+            controllerGeneration: target.controllerGeneration,
+            targetId: target.id,
+            targetGeneration: target.targetGeneration,
+            entries,
+            cursor: Math.max(options?.after ?? 0, ...entries.map((entry) => entry.sequence)),
+            truncated: false,
+          };
+        },
+      }),
+      workspaceId,
+      sessionId,
+      selectedTools: ["browser_act"],
+      permissions: ["sessions:control"],
+    });
+    const act = async (caller: "model" | "codemode" = "model") => {
+      const result = await definitions[0]!.execute(
+        {
+          browserSessionId,
+          targetId: target.id,
+          action: { type: "scroll", deltaX: 0, deltaY: 400 },
+        },
+        { operationId: randomUUID(), caller: { kind: caller, subjectId: `${caller}:test` } },
+      );
+      return (result.content[0] as { text: string }).text;
+    };
+    // The first reading reports what the tab has seen, and names it.
+    const first = await act();
+    expect(first).toContain("Page reported 1 failed request");
+    expect(first).toContain("- failed request: GET https://example.test/missing.css: HTTP 404");
+    // Nothing new failed: no count carried over from earlier.
+    expect(await act()).not.toContain("failed request");
+    expect(debugReads).toHaveLength(1);
+    // The upload's status request fails during the next action.
+    failedCount = 2;
+    const third = await act();
+    expect(third).toContain("Since your last reading, the page reported 1 failed request");
+    expect(third).toContain(
+      "- failed request: POST https://upload.example.test/status: net::ERR_NETWORK_CHANGED",
+    );
+    expect(third).not.toContain("missing.css");
+    expect(third).not.toContain("secret");
+    expect(debugReads).toEqual([{ after: undefined }, { after: 1 }]);
+    // A Code Mode program reads no diagnostics on the model's behalf.
+    failedCount = 2;
+    await act("codemode");
+    expect(debugReads).toHaveLength(2);
+  });
+
   test("a browser action's outline shows only what changed since the outline the model last saw", async () => {
     const target = browserTarget();
     const links = Array.from({ length: 8 }, (_, index) => ({
@@ -9769,6 +9861,79 @@ describe("open reuses only a session on the chat's current machine", () => {
     const unlisted = await definitions()[0]!.execute({}, context());
     expect(unlisted.isError).not.toBe(true);
     expect(texts(unlisted).some((text) => text.startsWith("This is this chat's own"))).toBe(false);
+  });
+
+  // A Chrome profile's id reaches a screen only through the computer that
+  // profile is on. When it can't be reached but the person has a computer
+  // online (often the same one, connected again), the refusal names it with
+  // its placement instead of only asking for Chrome to be reconnected.
+  test("computer_open on an unreachable Chrome profile names the person's online computers", async () => {
+    const pcSandboxId = randomUUID();
+    let machines: unknown[] = [
+      {
+        sandboxId: pcSandboxId,
+        enrollmentId: randomUUID(),
+        scope: "user",
+        name: "Windows PC",
+        kind: "selfhosted",
+        state: "online",
+        active: false,
+        isSessionGroup: false,
+        os: "windows",
+        arch: "x86_64",
+        hasDisplay: true,
+      },
+    ];
+    const cards: string[] = [];
+    const definitions = () =>
+      createInteractionAttemptToolDefinitions({
+        transport: {
+          ...partialTransport({
+            listComputerSessions: async () => ({ revision: 0, sessions: [] }),
+            createComputerSession: async () => {
+              throw new OpenGeniApiError(
+                409,
+                "The computer this Chrome profile is on isn't connected now. The person reconnects it on that computer.",
+                { code: ATTACHED_BROWSER_UNAVAILABLE_CODE, retryable: false },
+              );
+            },
+          }),
+          getSession: async () =>
+            ({ id: sessionId, sandboxGroupId: groupId, activeSandboxId: null }) as never,
+          listMachines: async () => ({ activeSandboxId: null, activeEpoch: 1, machines }) as never,
+        },
+        workspaceId,
+        sessionId,
+        selectedTools: ["computer_open"],
+        permissions: ["sessions:read", "sessions:control"],
+        postSetupCard: async (blocker) => {
+          cards.push(blocker.code);
+          return null;
+        },
+      });
+    const placement = { kind: "attached_device", deviceId: randomUUID() } as const;
+    const refusal = (result: { content: unknown[] }) =>
+      JSON.parse((result.content[0] as { text: string }).text) as {
+        error: { code: string; message: string; retryable: boolean };
+      };
+
+    const refused = await definitions()[0]!.execute({ placement }, context());
+    expect(refused.isError).toBe(true);
+    expect(refusal(refused).error).toEqual({
+      code: "attached_computer_unavailable",
+      message: `API 409: A Chrome profile's id opens a screen only through the computer that profile is on, and this profile can't be reached now. The person's online computer: "Windows PC" (windows), placement {"kind":"connected_machine","sandboxId":"${pcSandboxId}"}. To use it, call computer_open with that placement; this chat then runs there.`,
+      retryable: false,
+    });
+    // Nothing needs reconnecting, so no Chrome setup card.
+    expect(cards).toEqual([]);
+
+    // No computer of theirs online: the refusal and its card are as before.
+    machines = [];
+    const unchanged = await definitions()[0]!.execute({ placement }, context());
+    expect(unchanged.isError).toBe(true);
+    expect(refusal(unchanged).error.code).toBe(ATTACHED_BROWSER_UNAVAILABLE_CODE);
+    expect(refusal(unchanged).error.message).not.toContain("A Chrome profile's id");
+    expect(cards).toEqual([ATTACHED_BROWSER_UNAVAILABLE_CODE]);
   });
 
   // Naming the person's computers only helps: a slow or stuck read of them

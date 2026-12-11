@@ -777,6 +777,24 @@ describe("runtime database posture evaluator", () => {
           `subscription M3 owner-only private routine ${name} is executable`,
         );
       }
+      // A safe private copy does not hide an executable owner-schema copy.
+      const twin = safePosture();
+      const safeCopy = {
+        name,
+        owner: "opengeni_migrator",
+        execute: false,
+        publicExecute: false,
+        securityDefiner: true,
+        configuration: ["search_path=pg_catalog, public, opengeni_private, pg_temp"],
+      };
+      twin.privateRoutines.push(safeCopy);
+      twin.subscriptionOwnerRoutines = [
+        ...(twin.subscriptionOwnerRoutines ?? []),
+        { ...safeCopy, execute: true },
+      ];
+      expect(evaluateRuntimeDatabasePosture(twin, options)).toContain(
+        `subscription M3 owner-only private routine ${name} is executable`,
+      );
     }
   });
 
