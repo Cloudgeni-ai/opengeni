@@ -1602,7 +1602,7 @@ export class CuaComputerBackend implements ComputerBackend {
     const notShown = () =>
       new ComputerBackendError(
         "unsupported",
-        `${targetId} is minimized, or Windows is not showing it on this screen (it is on another virtual desktop, or its app is suspended), so it has no picture. Its elements can still be read and used with semantic actions. To see it, open it from the taskbar (or ask the person to), then list windows and observe it again.`,
+        `${targetId} is minimized, or Windows is not showing it on this screen (it is on another virtual desktop, or its app is suspended), so it has no picture. Its elements can still be read and used with semantic actions. To see it, bring it to the front (with the bring_to_front desktop tool if you have it, otherwise from the taskbar), then observe it again.`,
         false,
         false,
       );
