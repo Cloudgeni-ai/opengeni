@@ -178,7 +178,7 @@ describe("1987 a reply push opens the answer and waits for a reader", () => {
     expect(source).not.toMatch(/CREATE\s+FUNCTION/i);
   });
 
-  test("the push trigger keeps the owner-table guard and the runtime role's grant (1968)", async () => {
+  test("the push trigger keeps the owner-table guard and the runtime role cannot execute it (1989)", async () => {
     if (!client) return;
     const [routine] = await owned!.admin<Array<{ source: string; runtime: boolean }>>`
       select p.prosrc as source,
@@ -186,8 +186,8 @@ describe("1987 a reply push opens the answer and waits for a reader", () => {
       from pg_proc p
       where p.oid = 'opengeni_private.enqueue_native_push_for_session_event_v1()'::regprocedure`;
     expect(routine!.source.startsWith(OWNER_TRIGGER_GUARD_PREFIX)).toBe(true);
-    // Readiness of the release before 1968 still requires this grant.
-    expect(routine!.runtime).toBe(true);
+    // 1989 revokes the grant 1968 kept; the trigger still fires without it.
+    expect(routine!.runtime).toBe(false);
   });
 
   test("the push carries the answer's sequence, so a tap lands on the answer", async () => {

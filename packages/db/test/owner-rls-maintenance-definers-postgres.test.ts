@@ -1415,7 +1415,7 @@ test("one owner-only policy per table and command tests the registry", async () 
 
   // Rerunning this change's migrations, and the later ones that pin their
   // routines' paths with pg_temp last, redefine one of them or wrap it (1968),
-  // changes nothing.
+  // or revoke the runtime role's EXECUTE on the rest (1989), changes nothing.
   const directory = new URL("../drizzle/", import.meta.url);
   const files = (await readdir(directory))
     .filter((name) =>
@@ -1424,7 +1424,7 @@ test("one owner-only policy per table and command tests the registry", async () 
       ),
     )
     .sort();
-  expect(files).toHaveLength(62);
+  expect(files).toHaveLength(63);
   const migrator = postgres(shared.ownerUrl, {
     max: 1,
     onnotice: () => undefined,
