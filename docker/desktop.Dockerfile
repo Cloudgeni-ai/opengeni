@@ -411,12 +411,14 @@ ENV LC_ALL=C.UTF-8
 # The base image's own packages (libc, OpenSSL, util-linux, ...) are upgraded
 # first to the current Debian security releases, so every rebuild of this
 # layer ships the base system's fixes too, not only those of the packages
-# installed below. Any index that fails to download fails the attempt, so the
-# layer is never built, and cached, without those fixes. The HTTPS security
-# snapshot (pinned Chromium for later steps) is added after this step's
-# installs, because the base image has no CA certificates until then.
+# installed below. apt-get update succeeds even when an index fails to
+# download, so each attempt also requires the freshly fetched trixie-security
+# index; the layer is never built, and cached, without those fixes.
 RUN set -eux; \
     export DEBIAN_FRONTEND=noninteractive TZ=Etc/UTC; \
+    printf '%s\n' \
+      "deb [check-valid-until=no signed-by=/usr/share/keyrings/debian-archive-keyring.gpg] https://snapshot.debian.org/archive/debian-security/${OPENGENI_DEBIAN_SECURITY_SNAPSHOT} trixie-security main" \
+      > /etc/apt/sources.list.d/opengeni-chromium-snapshot.list; \
     base_packages=" \
         bash ca-certificates coreutils curl gpg git jq openssh-client poppler-utils postgresql-client \
         fuse3 procps rclone ripgrep unzip wget python3 python3-venv python-is-python3 \
@@ -425,16 +427,14 @@ RUN set -eux; \
     "; \
     for attempt in 1 2 3; do \
         rm -rf /var/lib/apt/lists/* /var/cache/apt/archives/partial/*; \
-        apt-get update --error-on=any \
+        apt-get update \
+        && test -n "$(find /var/lib/apt/lists -name 'deb.debian.org_debian-security_dists_trixie-security_main_binary-*_Packages*' -print -quit)" \
         && apt-get upgrade -y --with-new-pkgs \
         && apt-get install -y --no-install-recommends $base_packages \
         && break; \
         if [ "$attempt" = "3" ]; then exit 1; fi; sleep $((attempt * 5)); \
     done; \
     rm -rf /var/lib/apt/lists/*; \
-    printf '%s\n' \
-      "deb [check-valid-until=no signed-by=/usr/share/keyrings/debian-archive-keyring.gpg] https://snapshot.debian.org/archive/debian-security/${OPENGENI_DEBIAN_SECURITY_SNAPSHOT} trixie-security main" \
-      > /etc/apt/sources.list.d/opengeni-chromium-snapshot.list; \
     psql --version; \
     uuidgen | grep -Eqx '[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}'; \
     pdftotext -v; \

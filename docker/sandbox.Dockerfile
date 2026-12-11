@@ -430,7 +430,9 @@ ARG OPENGENI_DEBIAN_SECURITY_SNAPSHOT=20261211T003600Z
 # The base image's own packages (libc, OpenSSL, util-linux, ...) are upgraded
 # first to the current Debian security releases, so every rebuild of this
 # layer ships the base system's fixes too, not only those of the packages
-# installed below.
+# installed below. apt-get update succeeds even when an index fails to
+# download, so each attempt also requires the freshly fetched trixie-security
+# index; the layer is never built, and cached, without those fixes.
 RUN set -eux; \
     export DEBIAN_FRONTEND=noninteractive; \
     printf '%s\n' 'path-exclude=/usr/lib/chromium/libVkLayer_khronos_validation.so*' \
@@ -487,7 +489,8 @@ RUN set -eux; \
     "; \
     for attempt in 1 2 3; do \
         rm -rf /var/lib/apt/lists/* /var/cache/apt/archives/partial/*; \
-        apt-get update --error-on=any \
+        apt-get update \
+        && test -n "$(find /var/lib/apt/lists -name 'deb.debian.org_debian-security_dists_trixie-security_main_binary-*_Packages*' -print -quit)" \
         && apt-get upgrade -y --with-new-pkgs \
         && apt-get install -y --download-only --no-install-recommends \
             $packages \
