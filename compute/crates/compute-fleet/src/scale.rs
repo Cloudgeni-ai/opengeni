@@ -254,6 +254,11 @@ impl ScalePolicy {
     /// as those the drained host put to sleep may, take a room from each
     /// though they take little memory. Each wake takes at most one room,
     /// and at most the largest's memory and processor time.
+    ///
+    /// Growing cannot price what a new host would not bring: processor
+    /// time when the hosts guaranteed none as they registered, or rooms a
+    /// new host would not have. So beside growing's check, the hosts left
+    /// must keep each target themselves, as the default rule asks of them.
     fn spare_without_a_host(&self, view: &GroupView) -> bool {
         let left = self.without_a_host(view);
         let wakes = u64::from(left.hosts.max(1));
@@ -268,7 +273,14 @@ impl ScalePolicy {
             rooms: left.rooms.saturating_sub(wakes),
             ..left
         };
+        let (rooms, host_rooms, removed_rooms) = self.rooms_of(&busier);
         self.wanted(&busier) <= left.hosts + left.booting
+            && busier.free_memory_mib >= self.target_mib(&busier)
+            && self
+                .target_cpu_millis(&busier)
+                .is_none_or(|cpu_target| busier.free_cpu_millis >= cpu_target)
+            // A host too small for the largest sandbox has no rooms to lose.
+            && (host_rooms.max(removed_rooms) == 0 || rooms >= u64::from(self.spare_largest))
     }
 
     /// The group `view` describes once one of its live hosts, whichever it
@@ -769,6 +781,44 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// Hosts that guaranteed no processor time as they registered bring
+    /// none when new, so growing cannot price it: the group still keeps
+    /// the processor time and rooms its target asks for, and never drains
+    /// the one host guaranteeing any now.
+    #[test]
+    fn to_target_keeps_the_processor_time_growing_cannot_bring() {
+        // Two idle staging hosts that registered guaranteeing nothing; one
+        // guarantees 5000 millicores now, all free.
+        let recovered = |cpu: u64| GroupView {
+            hosts: 2,
+            memory_mib: 2 * HOST_MIB,
+            most_memory_mib: HOST_MIB,
+            free_memory_mib: 2 * HOST_MIB,
+            memory_rooms: 2 * STAGING.rooms(HOST_MIB, None),
+            cpu_millis: cpu,
+            free_cpu_millis: cpu,
+            host_cpu_millis: 0,
+            most_cpu_millis: cpu,
+            rooms: STAGING.rooms(HOST_MIB, Some(cpu)) + STAGING.rooms(HOST_MIB, Some(0)),
+            ..GroupView::default()
+        };
+        for cpu in [2000, 5000, 7500] {
+            let view = recovered(cpu);
+            assert_eq!(STAGING.decide(&view), ScaleDecision::Hold, "{cpu}");
+            assert_eq!(TO_TARGET.decide(&view), ScaleDecision::Hold, "{cpu}");
+        }
+        // Once both guarantee their processors as they registered, it
+        // shrinks.
+        let both = GroupView {
+            cpu_millis: 2 * HOST_CPU,
+            free_cpu_millis: 2 * HOST_CPU,
+            host_cpu_millis: HOST_CPU,
+            rooms: 2 * STAGING.rooms(HOST_MIB, Some(HOST_CPU)),
+            ..recovered(HOST_CPU)
+        };
+        assert_eq!(TO_TARGET.decide(&both), ScaleDecision::Shrink);
     }
 
     /// A shrink never leaves a group that grows: not while its host drains
