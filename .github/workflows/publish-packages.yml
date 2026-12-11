@@ -414,7 +414,16 @@ jobs:
           SOURCE_SHA: ${{ inputs.source_sha }}
         run: bun .release/latest-guard/scripts/supersede-package-publications.ts recheck
 
-      # A source with scripts/npm-latest-guard.ts publishes versions lower than
+      # npm can acknowledge a write minutes before it moves latest. Wait until
+      # no earlier write to these packages is still settling.
+      - name: Wait for earlier npm writes to settle
+        if: steps.package-plan.outputs.needs_publish == 'true' && steps.supersession.outputs.superseded != 'true'
+        run: |
+          bun .release/latest-guard/scripts/npm-latest-guard.ts settle \
+            --root "$GITHUB_WORKSPACE" --plan evidence/release-packages-plan.json
+
+      # Runs after earlier writes settled, so it reads the latest they set. A source
+      # with scripts/npm-latest-guard.ts publishes versions lower than
       # npm latest under backfill. A source from before it tags them latest, so
       # refuse it when that would move npm latest back.
       - name: Check npm latest before publishing
@@ -429,14 +438,6 @@ jobs:
           bun .release/latest-guard/scripts/npm-latest-guard.ts check \
             --root "$GITHUB_WORKSPACE" --plan evidence/release-packages-plan.json
 
-      # npm can acknowledge a write minutes before it moves latest. Wait until
-      # no earlier write to these packages is still settling.
-      - name: Wait for earlier npm writes to settle
-        if: steps.package-plan.outputs.needs_publish == 'true' && steps.supersession.outputs.superseded != 'true'
-        run: |
-          bun .release/latest-guard/scripts/npm-latest-guard.ts settle \
-            --root "$GITHUB_WORKSPACE" --plan evidence/release-packages-plan.json
-
       - name: Publish unpublished package versions
         id: publish
         if: steps.package-plan.outputs.needs_publish == 'true' && steps.supersession.outputs.superseded != 'true'
@@ -448,6 +449,7 @@ jobs:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
           NPM_CONFIG_PROVENANCE: "true"
           OPENGENI_EXPECTED_PACKAGES: ${{ inputs.expected_packages }}
+          OPENGENI_CLI_PUBLISH_RECEIPT: ${{ runner.temp }}/opengeni-cli-publication.json
 
       # Still holding npm-stable-latest, wait until this run's writes have
       # settled, also when the publish failed part way.
@@ -455,7 +457,8 @@ jobs:
         if: always() && contains(fromJSON('["success","failure","cancelled"]'), steps.publish.outcome)
         run: |
           bun .release/latest-guard/scripts/npm-latest-guard.ts settle --after-publish \
-            --root "$GITHUB_WORKSPACE" --plan evidence/release-packages-plan.json
+            --root "$GITHUB_WORKSPACE" --plan evidence/release-packages-plan.json \
+            --cli-receipt "$RUNNER_TEMP/opengeni-cli-publication.json"
 
       - name: Reconcile exact registry package identity
         if: steps.supersession.outputs.superseded != 'true'

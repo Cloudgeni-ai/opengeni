@@ -146,7 +146,13 @@ jobs:
           fetch-depth: 1
           persist-credentials: false
 
-      # A source with scripts/npm-latest-guard.ts publishes versions lower than
+      # npm can acknowledge a write minutes before it moves latest. Wait until
+      # no earlier write to these packages is still settling.
+      - name: Wait for earlier npm writes to settle
+        run: bun .release/latest-guard/scripts/npm-latest-guard.ts settle --root "$GITHUB_WORKSPACE"
+
+      # Runs after earlier writes settled, so it reads the latest they set. A source
+      # with scripts/npm-latest-guard.ts publishes versions lower than
       # npm latest under backfill. A source from before it tags them latest, so
       # refuse it when that would move npm latest back.
       - name: Check npm latest before publishing
@@ -159,17 +165,13 @@ jobs:
           fi
           bun .release/latest-guard/scripts/npm-latest-guard.ts check --root "$GITHUB_WORKSPACE"
 
-      # npm can acknowledge a write minutes before it moves latest. Wait until
-      # no earlier write to these packages is still settling.
-      - name: Wait for earlier npm writes to settle
-        run: bun .release/latest-guard/scripts/npm-latest-guard.ts settle --root "$GITHUB_WORKSPACE"
-
       - name: Publish stable versions
         id: publish
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
           NPM_CONFIG_PROVENANCE: "true"
           OPENGENI_RELEASE: "1"
+          OPENGENI_CLI_PUBLISH_RECEIPT: ${{ runner.temp }}/opengeni-cli-publication.json
         # npm verifies GITHUB_SHA against the signed workflow identity.
         # Verify exact source above and the source-named receipt bind the checkout.
         run: bun scripts/publish-stable.ts
@@ -180,7 +182,8 @@ jobs:
         if: always() && contains(fromJSON('["success","failure","cancelled"]'), steps.publish.outcome)
         run: |
           bun .release/latest-guard/scripts/npm-latest-guard.ts settle --after-publish \
-            --root "$GITHUB_WORKSPACE"
+            --root "$GITHUB_WORKSPACE" \
+            --cli-receipt "$RUNNER_TEMP/opengeni-cli-publication.json"
 
   speaker-models:
     name: Publish speaker models artifact

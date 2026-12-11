@@ -20,11 +20,20 @@
  *
  * The version is tagged `latest` only when that does not move `latest` back
  * (see `npm-latest-guard.ts`); a lower version is published as `backfill`.
+ *
+ * When OPENGENI_CLI_PUBLISH_RECEIPT names a file, it records whether this run
+ * may have written the CLI. The workflow's settle step requires npm to show
+ * the CLI unless the receipt says npm certainly has no write of this run.
  */
 import { spawnSync } from "node:child_process";
 import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { registryLatest, releaseDistTag, type ReleaseDistTag } from "./npm-latest-guard";
+import {
+  type CliPublishReceipt,
+  registryLatest,
+  releaseDistTag,
+  type ReleaseDistTag,
+} from "./npm-latest-guard";
 import {
   OPENGENI_CLI_PACKAGE_NAME,
   publishableWorkspacePackages,
@@ -47,6 +56,8 @@ export type UnscopedPublisher = {
   registryIntegrity(name: string, version: string): Promise<string | null>;
   /** Keep a later `changeset publish` from trying the package in `directory`. */
   exclude(directory: string): void;
+  /** Record for the workflow whether this run may have written the CLI. */
+  record?(receipt: CliPublishReceipt): void;
   log(message: string): void;
   warn(message: string): void;
 };
@@ -67,6 +78,16 @@ export function isVersionConflict(error: unknown): boolean {
   return /\bE409\b|\bEPUBLISHCONFLICT\b|cannot publish over (?:the )?previously (?:published|staged) version/iu.test(
     text,
   );
+}
+
+/**
+ * Whether npm certainly refused the write: it rejected the credentials or
+ * the rights to publish, so no version was accepted. A timeout, a server
+ * error or an unknown failure may still have been accepted.
+ */
+export function isDefinitiveRefusal(error: unknown): boolean {
+  const text = error instanceof NpmPublishError ? error.output : "";
+  return /\bE40[0-4]\b|\bENEEDAUTH\b|\bEOTP\b/u.test(text);
 }
 
 function errorMessage(error: unknown): string {
@@ -197,6 +218,10 @@ const npmPublisher: UnscopedPublisher = {
   localIntegrity: npmPackIntegrity,
   registryIntegrity: (name, version) => registryIntegrity(name, version),
   exclude: markPrivate,
+  record: (receipt) => {
+    const path = process.env.OPENGENI_CLI_PUBLISH_RECEIPT;
+    if (path) writeFileSync(path, `${JSON.stringify(receipt)}\n`);
+  },
   log: (message) => process.stdout.write(`${message}\n`),
   warn: githubWarning,
 };
@@ -233,14 +258,22 @@ export async function publishUnscopedFirst(
       `Could not read the ${OPENGENI_CLI_PACKAGE_NAME} package (${errorMessage(error)}); ` +
         "the @opengeni packages publish without it.",
     );
+    record(publisher, { name: OPENGENI_CLI_PACKAGE_NAME, version: null, mayHaveWritten: false });
     return "skipped";
   }
   if (!cli) {
     publisher.log(`${OPENGENI_CLI_PACKAGE_NAME} is not in the publishable set; nothing to do`);
+    record(publisher, { name: OPENGENI_CLI_PACKAGE_NAME, version: null, mayHaveWritten: false });
     return "absent";
   }
   const directory = join(repoRoot, cli.dir);
-  const outcome = await publishCli(publisher, cli, directory);
+  const write = { attempted: false, refused: false };
+  const outcome = await publishCli(publisher, cli, directory, write);
+  record(publisher, {
+    name: cli.name,
+    version: cli.version,
+    mayHaveWritten: write.attempted && !write.refused,
+  });
   try {
     publisher.exclude(directory);
   } catch (excludeError) {
@@ -251,10 +284,20 @@ export async function publishUnscopedFirst(
   return outcome;
 }
 
+function record(publisher: UnscopedPublisher, receipt: CliPublishReceipt): void {
+  try {
+    publisher.record?.(receipt);
+  } catch (error) {
+    // Without a receipt the settle step requires npm to show the CLI.
+    publisher.warn(`Could not record the ${receipt.name} publication: ${errorMessage(error)}`);
+  }
+}
+
 async function publishCli(
   publisher: UnscopedPublisher,
   cli: Pick<WorkspacePackage, "name" | "version" | "dir">,
   directory: string,
+  write: { attempted: boolean; refused: boolean },
 ): Promise<Exclude<UnscopedPublication, "absent">> {
   try {
     if (publisher.published(cli.name, cli.version)) {
@@ -266,8 +309,10 @@ async function publishCli(
       `Publishing ${cli.name}@${cli.version} (best-effort, dist-tag ${tag}) before the @opengeni packages`,
     );
     try {
+      write.attempted = true;
       publisher.publish(directory, tag);
     } catch (error) {
+      write.refused = isDefinitiveRefusal(error);
       if (isVersionConflict(error) && (await conflictIsSameVersion(publisher, cli, directory))) {
         publisher.log(
           `npm already has ${cli.name}@${cli.version} with the same tarball integrity; ` +

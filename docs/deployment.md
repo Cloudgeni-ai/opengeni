@@ -2873,9 +2873,16 @@ interleave between them, and refuses before publishing an older source without
 the guard that would move `latest` back (`publish-cli.yml` refuses a CLI that is
 not newer). npm can acknowledge a write minutes before it moves `latest`, so
 each writer runs `npm-latest-guard.ts settle` from its own commit, still
-holding the group, right before publishing and always after publishing (also
-when the publish failed part way): it waits while npm shows a stable version
-above `latest` published in the last hour, and fails after 10 minutes. GitHub
+holding the group, right before its `latest` check and publishing, and always
+after publishing (also when the publish failed part way). It waits while npm
+shows a stable version above `latest`, published in the last hour, that no
+other dist-tag (such as `backfill`) points at. After publishing it also waits
+for npm to show every version this run may have written; the best-effort CLI
+is exempt only when the source recorded that it was never written. It fails
+after 10 minutes: check npm before approving another stable publication. After
+deliberately moving `latest` back within an hour of a publication, tag the
+withdrawn version (for example `npm dist-tag add @opengeni/sdk@<version>
+withdrawn`), or stable publication waits for it. GitHub
 takes the group before environment approval, so a writer
 waiting for approval holds back the other stable writers until it is approved
 or rejected, or a newer `publish-packages.yml` run supersedes it. Canary

@@ -29,17 +29,21 @@
  *     package of the source counts. The source's CLI counts while npm does
  *     not have its version.
  *
- *   settle --root <source> [--plan <receipt> | --cli-only] [--after-publish]
+ *   settle --root <source> [--plan <receipt> | --cli-only]
+ *          [--after-publish [--cli-receipt <file>]]
  *     npm can acknowledge a write minutes before it serves the version or
  *     moves `latest`. While npm shows a stable version of a package above its
- *     `latest` that was published in the last hour, a write may still be
- *     settling. Every stable writer runs this, still holding the group, right
- *     before publishing (so an earlier writer's late write cannot land after
- *     its own) and always after publishing, even when the publish failed part
- *     way. `--after-publish` also waits for npm to show each planned version
- *     (a version npm never shows was not published). It fails when npm has not
- *     settled within 10 minutes. The packages are those `check` uses, plus
- *     the source's CLI (with `--cli-only`, only the CLI).
+ *     `latest` that was published in the last hour and that no other dist-tag
+ *     (such as `backfill`) points at, a write may still be settling. Every
+ *     stable writer runs this, still holding the group, right before
+ *     publishing (so an earlier writer's late write cannot land after its
+ *     own) and always after publishing, even when the publish failed part
+ *     way. `--after-publish` also requires npm to show each planned version:
+ *     this run may have written it, so a version npm does not show is
+ *     unconfirmed and fails. Only the best-effort CLI is exempt, when the
+ *     source's `--cli-receipt` says it was never written. It fails when npm
+ *     has not settled within 10 minutes. The packages are those `check` uses,
+ *     plus the source's CLI (with `--cli-only`, only the CLI).
  */
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -205,8 +209,15 @@ export async function registryHasVersion(
   );
 }
 
-/** A package's `latest` and the publish time of each version npm shows. */
-export type PackageState = { latest: string | null; published: Record<string, string> };
+/**
+ * A package's `latest`, the versions other dist-tags point at, and the
+ * publish time of each version npm shows.
+ */
+export type PackageState = {
+  latest: string | null;
+  otherTagged: string[];
+  published: Record<string, string>;
+};
 /** The package's state, or null when npm has no such package. */
 export type PackageStateReader = (name: string) => Promise<PackageState | null>;
 
@@ -239,8 +250,13 @@ export async function registryPackageState(
       >;
       const versions =
         body.versions && typeof body.versions === "object" ? Object.keys(body.versions) : [];
+      const tags = body["dist-tags"];
+      const latest = latestOf(tags, name);
       return {
-        latest: latestOf(body["dist-tags"], name),
+        latest,
+        otherTagged: Object.entries(tags as Record<string, unknown>).flatMap(([tag, version]) =>
+          tag !== LATEST_DIST_TAG && typeof version === "string" ? [version] : [],
+        ),
         published: Object.fromEntries(
           versions.map((version) => [
             version,
@@ -264,8 +280,11 @@ const STABLE_VERSION_PATTERN = /^\d+\.\d+\.\d+(?:\+[0-9A-Za-z.-]+)?$/u;
 
 /**
  * Stable versions npm shows above `latest` (any, when there is no `latest`)
- * that were published within the settling window: a write that may not have
- * moved `latest` yet. Older ones are a deliberate rollback and are ignored.
+ * that were published within the settling window and that no other dist-tag
+ * points at: a write that may not have moved `latest` yet. A version another
+ * tag points at was written under that tag (a `backfill` publication, or a
+ * rolled-back version an operator tagged), and older ones are a deliberate
+ * rollback; both are ignored.
  */
 export function settlingVersions(
   state: PackageState,
@@ -273,10 +292,12 @@ export function settlingVersions(
   windowMs = SETTLING_WINDOW_MS,
 ): string[] {
   if (state.latest !== null) assertVersion(state.latest, "npm latest");
+  const otherTagged = new Set(state.otherTagged);
   return Object.entries(state.published)
     .filter(([version, time]) => {
       if (!STABLE_VERSION_PATTERN.test(version)) return false;
       if (state.latest !== null && Bun.semver.order(version, state.latest) <= 0) return false;
+      if (otherTagged.has(version)) return false;
       const publishedAt = Date.parse(time);
       return !Number.isFinite(publishedAt) || nowMs - publishedAt < windowMs;
     })
@@ -284,7 +305,7 @@ export function settlingVersions(
     .sort((a, b) => Bun.semver.order(a, b));
 }
 
-/** A package to settle; `mustAppear` also waits for npm to show its version. */
+/** A package to settle; `mustAppear` also requires npm to show its version. */
 export type SettleTarget = PackageVersion & { mustAppear: boolean };
 
 export type SettleOptions = {
@@ -296,9 +317,9 @@ export type SettleOptions = {
 
 /**
  * Waits until no package has a version still settling, and every `mustAppear`
- * version is on npm. At the deadline a version npm still does not show was
- * not published and is only logged; anything still settling or unreadable
- * throws.
+ * version is on npm. Anything still settling, unreadable or missing at the
+ * deadline throws: a `mustAppear` version this run may have written, which
+ * npm does not show, is an unconfirmed write.
  */
 export async function awaitSettled(
   targets: readonly SettleTarget[],
@@ -319,27 +340,24 @@ export async function awaitSettled(
       const state = states[index];
       const label = `${target.name}@${target.version}`;
       if (state instanceof Error) {
-        return [{ target, absent: false, line: `${label}: ${state.message}` }];
+        return [{ target, line: `${label}: ${state.message}` }];
       }
       const settling = state ? settlingVersions(state, now()) : [];
       if (settling.length > 0) {
         const line = `${target.name}: npm latest ${state?.latest ?? "none"} is below ${settling.join(", ")}, published in the last hour`;
-        return [{ target, absent: false, line }];
+        return [{ target, line }];
       }
       if (target.mustAppear && !(state && target.version in state.published)) {
-        return [{ target, absent: true, line: `${label}: npm does not show it yet` }];
+        return [
+          { target, line: `${label}: npm does not show it, so this run's write is unconfirmed` },
+        ];
       }
       return [];
     });
     if (waiting.length === 0) return;
     if (now() >= deadline) {
-      for (const { line } of waiting.filter((entry) => entry.absent)) {
-        options.log(`${line}; this run did not publish it`);
-      }
-      const blocking = waiting.filter((entry) => !entry.absent);
-      if (blocking.length === 0) return;
       throw new Error(
-        `npm latest has not settled: ${blocking.map((entry) => entry.line).join("; ")}. ` +
+        `npm has not settled: ${waiting.map((entry) => entry.line).join("; ")}. ` +
           "Check npm before approving another stable npm publication",
       );
     }
@@ -383,6 +401,32 @@ export function sourceCliPackage(root: string): PackageVersion | null {
   return { name: OPENGENI_CLI_PACKAGE_NAME, version: manifest.version };
 }
 
+/**
+ * What `publish-unscoped-first.ts` records about the CLI write in the file
+ * named by OPENGENI_CLI_PUBLISH_RECEIPT. `version` is null when it never
+ * found the CLI's version; `mayHaveWritten` is false only when npm certainly
+ * has no write of this run (never attempted, or refused for lack of rights).
+ */
+export type CliPublishReceipt = { name: string; version: string | null; mayHaveWritten: boolean };
+
+/**
+ * Whether the receipt proves this run never wrote `cli`. A missing or
+ * malformed receipt (a source from before receipts, or a crash) proves nothing.
+ */
+export function cliCertainlyUnwritten(path: string | undefined, cli: PackageVersion): boolean {
+  if (!path || !existsSync(path)) return false;
+  try {
+    const receipt = JSON.parse(readFileSync(path, "utf8")) as Partial<CliPublishReceipt>;
+    return (
+      receipt.name === cli.name &&
+      (receipt.version === null || receipt.version === cli.version) &&
+      receipt.mayHaveWritten === false
+    );
+  } catch {
+    return false;
+  }
+}
+
 export type CliDeps = {
   readLatest: LatestReader;
   hasVersion: (name: string, version: string) => Promise<boolean>;
@@ -424,6 +468,7 @@ export async function runCli(
       plan: { type: "string" },
       "cli-only": { type: "boolean" },
       "after-publish": { type: "boolean" },
+      "cli-receipt": { type: "string" },
     },
     strict: true,
     allowPositionals: false,
@@ -432,12 +477,19 @@ export async function runCli(
     deps.stderr("--root <source checkout> is required");
     return 2;
   }
-  if (mode === "check" && (values["cli-only"] || values["after-publish"])) {
+  if (
+    mode === "check" &&
+    (values["cli-only"] || values["after-publish"] || values["cli-receipt"])
+  ) {
     deps.stderr("check takes only --root and --plan");
     return 2;
   }
   if (values["cli-only"] && values.plan) {
     deps.stderr("--cli-only and --plan exclude each other");
+    return 2;
+  }
+  if (values["cli-receipt"] && (!values["after-publish"] || values["cli-only"])) {
+    deps.stderr("--cli-receipt needs --after-publish and the scoped packages");
     return 2;
   }
   const planned = values["cli-only"]
@@ -454,8 +506,15 @@ export async function runCli(
     const afterPublish = values["after-publish"] === true;
     const targets: SettleTarget[] = [
       ...planned.map((pkg) => ({ ...pkg, mustAppear: afterPublish })),
-      // Elsewhere the CLI is best-effort, so it may never appear.
-      ...(cli ? [{ ...cli, mustAppear: afterPublish && values["cli-only"] === true }] : []),
+      // The best-effort CLI need not appear only when this run certainly never wrote it.
+      ...(cli
+        ? [
+            {
+              ...cli,
+              mustAppear: afterPublish && !cliCertainlyUnwritten(values["cli-receipt"], cli),
+            },
+          ]
+        : []),
     ];
     await awaitSettled(targets, deps.readState, { ...deps.settle, log: deps.stderr });
     deps.stdout(`npm has settled for ${targets.length} packages`);

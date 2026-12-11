@@ -122,7 +122,7 @@
     },
     {
       "path": ".github/workflows/publish-packages.yml",
-      "sha256": "9058a0599e7893aec52a3a171266cf216877236449b4b1e36af780f0548b6d79"
+      "sha256": "4454ea2feaceed1823b27a9f1fffe5edc4329bc6ef2732b68fb7d3729aa08051"
     },
     {
       "path": ".github/workflows/publish-speaker-models.yml",
@@ -130,7 +130,7 @@
     },
     {
       "path": ".github/workflows/publish-stable.yml",
-      "sha256": "fb7e56911e1ed31eb7e4bc1a9c9f6cfb1f2b2fb8b8eaf8cc4be0389dd84ad82b"
+      "sha256": "5b7598789a98349b9da14726ae1f89a9602562b56655b6a7b3cba9a0e87258ee"
     },
     {
       "path": ".github/workflows/reconcile-canary-publication.yml",
@@ -154,7 +154,7 @@
     },
     {
       "path": ".github/workflows/release-embedded.yml",
-      "sha256": "1d59edbf4c01a794ee95e3c822fa70c144dfb2b7c5d9b45b090e6349d364f821"
+      "sha256": "c307ef0fa40edeb30474b283aeb4a69f435bc04de14b21454787534688f3f98b"
     },
     {
       "path": ".github/workflows/release-publication-admission.yml",
@@ -166,7 +166,7 @@
     },
     {
       "path": ".github/workflows/release.yml",
-      "sha256": "3ba14e5bef4575d7d77c5396bca1866099e4c7227e69d89bb53a7856eb0fa678"
+      "sha256": "d08f04060692157344fc382ac60997200b7f7de55b9f1eb4a7f5433c15ebb998"
     },
     {
       "path": ".github/workflows/retain-release-controller.yml",
@@ -1975,7 +1975,7 @@
       "workflow": ".github/workflows/publish-packages.yml",
       "job": "publish",
       "step": "Wait for this publication to settle on npm",
-      "sha256": "7b3f097b8332890fbf5085bb40bb95e6600781ada9922c8e36fc792fd1289a00"
+      "sha256": "4dd5635db14188aa6f7fb833b8da4044a5756ebdca64f48c283d07ab28db4e3f"
     },
     {
       "workflow": ".github/workflows/publish-packages.yml",
@@ -2065,7 +2065,7 @@
       "workflow": ".github/workflows/publish-stable.yml",
       "job": "publish",
       "step": "Publish stable versions",
-      "sha256": "2723afc8fcd8890af588b5d2ce7120fe62f6d9cd2ddc51fb417730d4ef9136ad"
+      "sha256": "d1a4dc34b24d04d606afbb05ab56ea6a938598a3914ca447bfc97da2c9a95cba"
     },
     {
       "workflow": ".github/workflows/publish-stable.yml",
@@ -2083,7 +2083,7 @@
       "workflow": ".github/workflows/publish-stable.yml",
       "job": "publish",
       "step": "Wait for this publication to settle on npm",
-      "sha256": "55c4f7cf4731cba533d98e3d37fa97edd5f77b772eb5da0e7cc2ab2c3dbcceb0"
+      "sha256": "4e3f7ac744c29f08253db07d1bd496af18c8fe36790120037452ae64b63c42d8"
     },
     {
       "workflow": ".github/workflows/reconcile-canary-publication.yml",
@@ -2479,7 +2479,7 @@
       "workflow": ".github/workflows/release-embedded.yml",
       "job": "release",
       "step": "Wait for this publication to settle on npm",
-      "sha256": "c1316f7e65e2c93b7fd2d061524e51d60fe8256b18d79cce88f94504b3d8a60d"
+      "sha256": "487d265b7601ff24c7f832485700c4425ec3d964520fe72d3231e59eecffedc9"
     },
     {
       "workflow": ".github/workflows/release-embedded.yml",
@@ -2665,7 +2665,7 @@
       "workflow": ".github/workflows/release.yml",
       "job": "publish",
       "step": "Wait for this publication to settle on npm",
-      "sha256": "e361ed483184eb02e6f7111aa0750416108ef0ae410644074020b5fe680cbcc6"
+      "sha256": "9d528d300d4c82ae984a5c53ec978351c731da06e3a5578f1a1b0f309a338bb5"
     },
     {
       "workflow": ".github/workflows/release.yml",

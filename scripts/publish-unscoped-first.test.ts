@@ -2,7 +2,9 @@ import { describe, expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import type { CliPublishReceipt } from "./npm-latest-guard";
 import {
+  isDefinitiveRefusal,
   isVersionConflict,
   markPrivate,
   NpmPublishError,
@@ -16,6 +18,7 @@ type Recorder = UnscopedPublisher & {
   publishes: { directory: string; tag: string }[];
   excluded: string[];
   warnings: string[];
+  receipts: CliPublishReceipt[];
   integrityReads: number;
 };
 
@@ -30,6 +33,7 @@ function publisher(
     publishes: [],
     excluded: [],
     warnings: [],
+    receipts: [],
     integrityReads: 0,
     packages: () => packages,
     published: () => published,
@@ -44,6 +48,9 @@ function publisher(
     },
     exclude: (directory) => {
       recorder.excluded.push(directory);
+    },
+    record: (receipt) => {
+      recorder.receipts.push(receipt);
     },
     log: () => {},
     warn: (message) => {
@@ -182,6 +189,71 @@ describe("best-effort unscoped CLI publication", () => {
       throw new Error("bad manifest");
     };
     expect(await publishUnscopedFirst(listing)).toBe("skipped");
+  });
+
+  test("records whether this run may have written the CLI, for the settle step", async () => {
+    const written = (receipts: CliPublishReceipt[]) => receipts.map((r) => r.mayHaveWritten);
+    const fresh = publisher([cli], false);
+    await publishUnscopedFirst(fresh);
+    expect(fresh.receipts).toEqual([{ name: "opengeni", version: "6.30.2", mayHaveWritten: true }]);
+    // A conflict npm does not confirm may be a staged write npm still hides.
+    const staged = publisher([cli], false);
+    staged.publish = () => {
+      throw conflict();
+    };
+    expect(await publishUnscopedFirst(staged)).toBe("skipped");
+    expect(written(staged.receipts)).toEqual([true]);
+    // An unknown failure may still have been accepted.
+    const unknown = publisher([cli], false);
+    unknown.publish = () => {
+      throw new NpmPublishError("npm publish exited 1", "npm error code ETIMEDOUT");
+    };
+    await publishUnscopedFirst(unknown);
+    expect(written(unknown.receipts)).toEqual([true]);
+    // npm refused the credentials or rights: nothing was written.
+    const refused = publisher([cli], false);
+    refused.publish = () => {
+      throw new NpmPublishError(
+        "npm publish exited 1",
+        "npm error code E403\nnpm error 403 Forbidden",
+      );
+    };
+    await publishUnscopedFirst(refused);
+    expect(written(refused.receipts)).toEqual([false]);
+    // Never attempted: latest unreadable, already published, or no CLI at all.
+    const unreadable = publisher([cli], false);
+    unreadable.latest = async () => {
+      throw new Error("registry unreachable");
+    };
+    await publishUnscopedFirst(unreadable);
+    expect(written(unreadable.receipts)).toEqual([false]);
+    const existing = publisher([cli], true);
+    await publishUnscopedFirst(existing);
+    expect(written(existing.receipts)).toEqual([false]);
+    const absent = publisher([sdk], false);
+    await publishUnscopedFirst(absent);
+    expect(absent.receipts).toEqual([{ name: "opengeni", version: null, mayHaveWritten: false }]);
+    // A receipt that cannot be written warns; the settle step then requires the CLI.
+    const unrecorded = publisher([cli], false);
+    unrecorded.record = () => {
+      throw new Error("read-only");
+    };
+    expect(await publishUnscopedFirst(unrecorded)).toBe("published");
+    expect(unrecorded.warnings).toEqual(["Could not record the opengeni publication: read-only"]);
+  });
+
+  test("only credential and rights refusals are definitive", () => {
+    for (const code of ["E401", "E403", "E404", "ENEEDAUTH", "EOTP"]) {
+      expect(
+        isDefinitiveRefusal(new NpmPublishError("npm publish exited 1", `npm error code ${code}`)),
+      ).toBe(true);
+    }
+    for (const code of ["E409", "E500", "ETIMEDOUT", "ECONNRESET"]) {
+      expect(
+        isDefinitiveRefusal(new NpmPublishError("npm publish exited 1", `npm error code ${code}`)),
+      ).toBe(false);
+    }
+    expect(isDefinitiveRefusal(new Error("E403"))).toBe(false);
   });
 
   test("classifies only npm's version-conflict refusals as conflicts", () => {

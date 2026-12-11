@@ -693,7 +693,16 @@ jobs:
           node-version: 24
           registry-url: https://registry.npmjs.org
 
-      # A source with scripts/npm-latest-guard.ts publishes versions lower than
+      # npm can acknowledge a write minutes before it moves latest. Wait until
+      # no earlier write to these packages is still settling.
+      - name: Wait for earlier npm writes to settle
+        if: steps.package-plan.outputs.needs_publish == 'true'
+        run: |
+          bun .release/controller/scripts/npm-latest-guard.ts settle \
+            --root "$GITHUB_WORKSPACE" --plan "$GITHUB_WORKSPACE/evidence/release-packages-plan.json"
+
+      # Runs after earlier writes settled, so it reads the latest they set. A source
+      # with scripts/npm-latest-guard.ts publishes versions lower than
       # npm latest under backfill. A source from before it tags them latest, so
       # the controller refuses it when that would move npm latest back.
       - name: Check npm latest before publishing
@@ -706,14 +715,6 @@ jobs:
             exit 0
           fi
           bun .release/controller/scripts/npm-latest-guard.ts check \
-            --root "$GITHUB_WORKSPACE" --plan "$GITHUB_WORKSPACE/evidence/release-packages-plan.json"
-
-      # npm can acknowledge a write minutes before it moves latest. Wait until
-      # no earlier write to these packages is still settling.
-      - name: Wait for earlier npm writes to settle
-        if: steps.package-plan.outputs.needs_publish == 'true'
-        run: |
-          bun .release/controller/scripts/npm-latest-guard.ts settle \
             --root "$GITHUB_WORKSPACE" --plan "$GITHUB_WORKSPACE/evidence/release-packages-plan.json"
 
       - name: Set up source Bun for package publication
@@ -733,6 +734,7 @@ jobs:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
           NPM_CONFIG_PROVENANCE: "true"
           OPENGENI_EXPECTED_PACKAGES: ${{ inputs.expected_packages }}
+          OPENGENI_CLI_PUBLISH_RECEIPT: ${{ runner.temp }}/opengeni-cli-publication.json
 
       # A fresh controller copy, so the wait below also runs when the
       # publication failed part way.
@@ -752,7 +754,8 @@ jobs:
         if: always() && contains(fromJSON('["success","failure","cancelled"]'), steps.publish.outcome)
         run: |
           bun .release/latest-settle/scripts/npm-latest-guard.ts settle --after-publish \
-            --root "$GITHUB_WORKSPACE" --plan "$GITHUB_WORKSPACE/evidence/release-packages-plan.json"
+            --root "$GITHUB_WORKSPACE" --plan "$GITHUB_WORKSPACE/evidence/release-packages-plan.json" \
+            --cli-receipt "$RUNNER_TEMP/opengeni-cli-publication.json"
 
       - name: Restore the controller after source publication
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
