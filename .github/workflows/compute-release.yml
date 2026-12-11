@@ -202,10 +202,12 @@ jobs:
         run: |
           set -euo pipefail
           # A configuration the runner cannot read: it must start, read it
-          # from the environment, and refuse it.
+          # from the environment, decode it (its JSON, "not-a-config", is
+          # refused), and end.
           out="$(docker run --rm --privileged -e ACTIONS_RUNNER_INPUT_JITCONFIG=bm90LWEtY29uZmln \
             "$RUNNER_IMAGE@$DIGEST" 2>&1 || true)"
-          grep -q "Runner execution has finished" <<<"$out" || { echo "$out" >&2; exit 1; }
+          { grep -q "Unexpected character encountered while parsing value: n" <<<"$out" &&
+            grep -q "Runner execution has finished" <<<"$out"; } || { echo "$out" >&2; exit 1; }
           echo "Pushed the candidate \`$RUNNER_IMAGE@$DIGEST\`" >> "$GITHUB_STEP_SUMMARY"
 
   host-bundle:

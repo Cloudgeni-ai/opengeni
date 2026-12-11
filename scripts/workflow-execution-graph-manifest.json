@@ -50,11 +50,11 @@
     },
     {
       "path": ".github/workflows/compute-ci.yml",
-      "sha256": "7ee71bd8b3eb0abfaab0064731495c8a4693348af49ceec4289d56c8cbb98c39"
+      "sha256": "adfd3dd621e8d24eb3f979816702e2d03a85b62e5cf631ef1b451efb9ffba3a0"
     },
     {
       "path": ".github/workflows/compute-release.yml",
-      "sha256": "ba2926e49f1cbde29f94cf1911fa4fde7fe5db8df16341d783eb2f88279344e1"
+      "sha256": "b103537b899f7ad71406acd9aec66bd92bb5f82af67872b9e3752a3373cd7463"
     },
     {
       "path": ".github/workflows/desktop-app-release.yml",
@@ -1325,6 +1325,18 @@
     },
     {
       "workflow": ".github/workflows/compute-ci.yml",
+      "job": "runner",
+      "step": "Check the image starts a runner",
+      "sha256": "556a6d551f43e5f4f00da8ae9fbc1a83df2babcb829bebe6f98c3bd5e01e3ccb"
+    },
+    {
+      "workflow": ".github/workflows/compute-ci.yml",
+      "job": "runner",
+      "step": "Does the change touch the image?",
+      "sha256": "3e7758043f1cb16f35ac8900b7ef76470dd7bf32fbad174de1452e38e4d1408b"
+    },
+    {
+      "workflow": ".github/workflows/compute-ci.yml",
       "job": "test",
       "step": "An XFS directory for the checkpoint tests",
       "sha256": "3536d57583ed03dfdab080533839b5c40282db074d225bf20af102194693bcc3"
@@ -1393,7 +1405,7 @@
       "workflow": ".github/workflows/compute-release.yml",
       "job": "runner-image",
       "step": "Check the pushed image starts a runner",
-      "sha256": "d23c21c84cda264ab643ec9c7ac46360d9a0bbd3af103a9fb09d12015d4e88f0"
+      "sha256": "e382d531891ee69e08b9ee9e8964a1434e0496e0e36419a9fa0aaa424daacdc2"
     },
     {
       "workflow": ".github/workflows/desktop-app-release.yml",
