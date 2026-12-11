@@ -26,7 +26,11 @@ import type { SessionEventsConnectionState } from "../../../hooks/use-session-ev
 import type { ChatSession as SessionSummary } from "@opengeni/sdk";
 import { SiteOriginLink, SiteOriginMenuItem } from "../session/site-origin-link";
 import { sessionSiteOrigin } from "../../lib/session-site-origin";
-import { sessionAgentRef, sessionAgentSourceLine, useSessionAgent } from "../../lib/session-agent";
+import {
+  sessionAgentRef,
+  sessionAgentSourceLine,
+  useSessionAgentState,
+} from "../../lib/session-agent";
 import { SessionAgentChip } from "../agents/session-agent-chip";
 import {
   ArchiveIcon,
@@ -57,7 +61,17 @@ import {
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { Popover } from "radix-ui";
 
-import { BillingClassMark, type BillingClass } from "../billing-class-mark";
+import {
+  BillingClassMark,
+  openGeniGroupPresentation,
+  type BillingClass,
+} from "../billing-class-mark";
+import { ModelPolicyMark } from "../../../components/model-policy-picker";
+import {
+  TITLE_ITEM_CLASS,
+  TITLE_ITEM_INTERACTIVE_CLASS,
+  TITLE_ITEM_LABEL_CLASS,
+} from "../session/private-session-indicator";
 import { ConnectionPill } from "../common";
 import {
   GrantSessionAdminAccessDialog,
@@ -362,7 +376,10 @@ export function SessionHeader({
   const hasCrumb =
     Boolean(session.parentSessionId) || ancestors.length > 0 || Boolean(lineageError);
   // A chat with an agent names it beside the title; the agent's icon is on the chip.
-  const agent = useSessionAgent(session.workspaceId, sessionAgentRef(session));
+  const { info: agent, loading: agentLoading } = useSessionAgentState(
+    session.workspaceId,
+    sessionAgentRef(session),
+  );
   // Where it started, when not here: "Started in Slack by Kari".
   const sourceLine = sessionAgentSourceLine(session);
   const hasSubline = !hasCrumb && sourceLine !== null;
@@ -524,21 +541,37 @@ export function SessionHeader({
           {agent && !inMenu("agent") ? (
             <span
               ref={part("agent")}
-              className={cn("flex min-w-0 items-center", calm ? "shrink" : "shrink-0")}
+              // The title gives way first; the agent shortens only once it is at its least.
+              className={cn("flex min-w-0 items-center", calm ? "shrink-[0.01]" : "shrink-0")}
             >
-              <SessionAgentChip
-                agent={agent}
-                workspaceId={session.workspaceId}
-                className={calm ? "@max-[34rem]/titlebar:max-w-32" : undefined}
-              />
+              <SessionAgentChip agent={agent} workspaceId={session.workspaceId} quiet={calm} />
             </span>
           ) : null}
-          {calm && !agent ? (
-            <span className="flex min-w-0 shrink items-center">
+          {calm && !agent && agentLoading ? (
+            // The agent's place while its name loads, never the model first.
+            <span
+              data-session-agent-loading=""
+              className={TITLE_ITEM_CLASS}
+              aria-busy="true"
+              aria-label="Loading agent"
+            >
+              <Skeleton className="size-4 shrink-0 rounded-full" />
+              <Skeleton className={cn(TITLE_ITEM_LABEL_CLASS, "h-3 w-20")} />
+            </span>
+          ) : null}
+          {calm && !agent && !agentLoading ? (
+            <span className="flex min-w-0 shrink-[0.01] items-center">
               <SessionModelChip
                 loading={Boolean(policyLoading)}
-                providerControl={providerControl}
-                accountControl={isSubscriptionRail && Boolean(accountSlot)}
+                mark={
+                  // The composer picker's own mark for this model, so both say it alike.
+                  <ModelPolicyMark
+                    billingClass={resolvedBilling}
+                    presentation={openGeniGroupPresentation[resolvedBilling]}
+                    model={{ id: modelId, logoUrl: modelLogoUrl }}
+                    className="size-3.5 shrink-0"
+                  />
+                }
                 bits={policyBits}
                 onChoose={chooseModel}
               />
@@ -887,9 +920,9 @@ export function SessionHeader({
                 Open in app
               </DropdownMenuItem>
             ) : null}
-            {calm && agent && isSubscriptionRail && accountSlot && !policyLoading ? (
-              // A chat with an agent names the agent, not its model, beside the
-              // title; choosing the subscription account it runs on is here.
+            {calm && isSubscriptionRail && accountSlot && !policyLoading ? (
+              // The calm header names the agent or model beside the title;
+              // choosing the subscription account it runs on is here.
               <MenuControlRow
                 data-session-menu-account=""
                 className="justify-between text-fg-muted"
@@ -1025,74 +1058,71 @@ export function SessionHeader({
 }
 
 /**
- * What runs a chat with no agent, beside its title: the model's mark (or the
- * subscription account picker) and the model and effort it last started
- * with. The words open the composer's model picker, which chooses the model
- * for the next message. Narrow title bars keep just the model's name.
+ * What runs a chat with no agent, beside its title: the mark the composer's
+ * picker shows for the model and the model and effort it last started with,
+ * quiet like who can see it. It opens the composer's model picker, which
+ * chooses the model for the next message. Phones and narrow title bars keep
+ * just the mark; a middling one drops the effort first.
  */
 function SessionModelChip({
   loading,
-  providerControl,
-  accountControl,
+  mark,
   bits,
   onChoose,
 }: {
   loading: boolean;
-  providerControl: ReactNode;
-  /** `providerControl` is the account picker, a pill of its own. */
-  accountControl: boolean;
+  mark: ReactNode;
   bits: readonly string[];
   onChoose: (() => void) | null;
 }) {
   if (loading) {
     return (
-      <Skeleton
-        className="h-6 w-28 shrink-0 rounded-full"
-        aria-busy="true"
-        aria-label="Loading model"
-      />
+      <span className={TITLE_ITEM_CLASS} aria-busy="true" aria-label="Loading model">
+        <Skeleton className="size-3.5 shrink-0 rounded-full" />
+        <Skeleton className={cn(TITLE_ITEM_LABEL_CLASS, "h-3 w-20")} />
+      </span>
     );
   }
   const [name, ...rest] = bits;
-  const words = (
+  const content = (
     <>
-      {name}
-      {rest.length > 0 ? (
-        <span className="text-fg-muted @max-[34rem]/titlebar:hidden">
-          {rest.map((bit) => ` · ${bit}`).join("")}
-        </span>
-      ) : null}
+      {mark}
+      <span className={cn(TITLE_ITEM_LABEL_CLASS, "max-w-64")}>
+        {name}
+        {rest.length > 0 ? (
+          <span className="@max-[44rem]/titlebar:hidden">
+            {rest.map((bit) => ` · ${bit}`).join("")}
+          </span>
+        ) : null}
+      </span>
     </>
   );
-  const wordsClass = "min-w-0 truncate pr-2.5";
+  const label = bits.join(", ");
+  if (!onChoose) {
+    return (
+      <span
+        data-session-header-model=""
+        role="img"
+        aria-label={`Model: ${label}`}
+        title={bits.join(" · ")}
+        className={cn(TITLE_ITEM_CLASS, "shrink")}
+      >
+        {content}
+      </span>
+    );
+  }
   return (
-    <span
+    <button
+      type="button"
       data-session-header-model=""
+      data-session-choose-model=""
+      aria-label={`Model: ${label}. Choose model`}
       title={bits.join(" · ")}
-      className={cn(
-        "inline-flex h-6 max-w-64 min-w-0 items-center gap-1 rounded-full bg-surface-2 text-xs font-medium whitespace-nowrap text-fg-label transition-colors @max-[34rem]/titlebar:max-w-32",
-        accountControl ? "pl-0" : "pl-2",
-        onChoose && "has-[[data-session-choose-model]:hover]:bg-hover",
-      )}
+      onClick={onChoose}
+      className={cn(TITLE_ITEM_CLASS, TITLE_ITEM_INTERACTIVE_CLASS, "shrink text-left")}
     >
-      {providerControl}
-      {onChoose ? (
-        <button
-          type="button"
-          data-session-choose-model=""
-          aria-label={`Model: ${bits.join(", ")}. Choose model`}
-          onClick={onChoose}
-          className={cn(
-            wordsClass,
-            "relative self-stretch rounded-r-full text-left outline-hidden hover:text-fg focus-visible:ring-2 focus-visible:ring-ring/40 pointer-coarse:after:absolute pointer-coarse:after:-inset-y-2.5 pointer-coarse:after:inset-x-0",
-          )}
-        >
-          {words}
-        </button>
-      ) : (
-        <span className={wordsClass}>{words}</span>
-      )}
-    </span>
+      {content}
+    </button>
   );
 }
 

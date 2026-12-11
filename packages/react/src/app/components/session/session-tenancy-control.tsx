@@ -186,7 +186,12 @@ export function SessionTenancyRouteControl({
     managedSession,
   });
   const transition = context.captureWorkspaceInvocation(session.workspaceId);
-  if (!transition) return null;
+  // Not this workspace's turn to act (a chat beside from another workspace):
+  // still say who can see it, read-only, rather than nothing.
+  if (!transition)
+    return session.tenancy ? (
+      <SessionVisibilityFace visibility={session.tenancy.visibility} />
+    ) : null;
   const scopeLabel = personalWorkspace
     ? `${workspace?.name ?? "this workspace"} Personal workspace`
     : (workspace?.name ?? "this workspace");
@@ -401,7 +406,7 @@ export function SessionTenancyControl({
           !current.tenancy
             ? "Session access controls are no longer available."
             : current.tenancy.visibility === "private"
-              ? "Session is private to you."
+              ? "Only you can see this chat."
               : `Session is visible to ${scopeLabel}.`,
         );
       })
@@ -478,7 +483,7 @@ export function SessionTenancyControl({
           if (authoritative.tenancy) {
             const message =
               authoritative.tenancy.visibility === "private"
-                ? "Session is private to you."
+                ? "Only you can see this chat."
                 : `Session is visible to ${scopeLabel}.`;
             setAnnouncement(message);
             toast.info("Session access refreshed", { description: message });
@@ -498,7 +503,7 @@ export function SessionTenancyControl({
         operationController.settleVisibility(operationScope, attempt);
         const message =
           result.value.visibility === "private"
-            ? "Session is private to you."
+            ? "Only you can see this chat."
             : `Session is visible to ${scopeLabel}.`;
         setAnnouncement(message);
         toast.success("Session access updated", { description: message });
@@ -534,7 +539,7 @@ export function SessionTenancyControl({
           const message = !authoritative.tenancy
             ? "Session access controls are no longer available."
             : authoritative.tenancy.visibility === "private"
-              ? "Session is private to you."
+              ? "Only you can see this chat."
               : `Session is visible to ${scopeLabel}.`;
           setAnnouncement(message);
           toast.info("Session access refreshed", { description: message });
@@ -660,7 +665,7 @@ export function SessionTenancyControl({
         operationController.settleFork(operationScope, attempt);
         const description =
           result.value.visibility === "private"
-            ? "The independent copy is private to you."
+            ? "Only you can see the copy."
             : `The independent copy is visible to ${scopeLabel}.`;
         setAnnouncement(description);
         toast.success(result.value.replay ? "Session fork recovered" : "Session fork created", {
@@ -839,7 +844,7 @@ export function SessionTenancyControl({
           confirmation?.kind === "fork"
             ? confirmation.visibility === "workspace"
               ? `Fork a workspace-visible copy?`
-              : "Fork a private copy?"
+              : "Fork a copy only you can see?"
             : confirmation?.visibility === "workspace"
               ? `Share this session with ${scopeLabel}?`
               : "Limit this session to you?"

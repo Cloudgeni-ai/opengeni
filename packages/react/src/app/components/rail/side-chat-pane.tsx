@@ -10,7 +10,17 @@ import {
   SquareArrowOutUpRightIcon,
   XIcon,
 } from "lucide-react";
-import { lazy, Suspense, useEffect, useId, useMemo, useRef, type CSSProperties } from "react";
+import {
+  lazy,
+  Suspense,
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type CSSProperties,
+} from "react";
 import type { ChatSession } from "@opengeni/sdk";
 
 import { sessionDisplayTitle } from "../../../session-list-model";
@@ -24,7 +34,11 @@ import {
 } from "../../../ui/dropdown-menu";
 import { ResizeHandle } from "../../../ui/resize-handle";
 import { Skeleton } from "../../../ui/skeleton";
-import { useOptionalAppContext } from "../../app-context";
+import {
+  createSessionEventFeedStore,
+  useOptionalAppContext,
+  type SessionEventFeedStore,
+} from "../../app-context";
 import { useActionShortcut } from "../../lib/actions/actions-provider";
 import { readChatDirectory, useChatDirectoryVersion } from "../../lib/actions/chat-directory";
 import { useChatOperations } from "../../lib/actions/chat-operations";
@@ -68,6 +82,9 @@ export default function SideChatPane({
 }) {
   const paneId = useId();
   const pane = useRef<HTMLElement>(null);
+  // The chat's events, shared by its route and its header (who can see it
+  // follows a change made elsewhere, as in the page's header).
+  const [eventFeed] = useState(createSessionEventFeedStore);
   const swapped = workbench.layout.swapped;
   const upper = Math.max(SIDE_PANE_MIN_WIDTH, maxWidth);
   const width = sidePaneWidth(workbench.layout.width, maxWidth);
@@ -125,7 +142,7 @@ export default function SideChatPane({
         onCollapse={close}
       />
       <PaneUiEvents pane="side" focusedPane={workbench.focusedPaneRef}>
-        <SidePaneHeader chat={chat} workbench={workbench} onClose={close} />
+        <SidePaneHeader chat={chat} workbench={workbench} eventFeed={eventFeed} onClose={close} />
         <div className="flex min-h-0 flex-1 flex-col">
           <SessionUiFeaturesOff features={["dock"]}>
             <ScopedPage page={sidePage}>
@@ -137,6 +154,7 @@ export default function SideChatPane({
                   placement="panel"
                   followOwnSend={false}
                   onSessionChange={workbench.setSideSession}
+                  eventFeed={eventFeed}
                 />
               </Suspense>
             </ScopedPage>
@@ -166,10 +184,12 @@ export function useCloseSide(workbench: Workbench): () => void {
 function SidePaneHeader({
   chat,
   workbench,
+  eventFeed,
   onClose: close,
 }: {
   chat: SideChat;
   workbench: Workbench;
+  eventFeed: SessionEventFeedStore;
   onClose: () => void;
 }) {
   const app = useOptionalAppContext();
@@ -182,6 +202,12 @@ function SidePaneHeader({
   const copyLinkKeys = useActionShortcut("chat.copyLink");
   const afterMenuClose = useRef<(() => void) | null>(null);
   const live = workbench.sideSession?.id === chat.sessionId ? workbench.sideSession : null;
+  const feed = useSyncExternalStore(
+    eventFeed.subscribe,
+    eventFeed.getSnapshot,
+    eventFeed.getSnapshot,
+  );
+  const events = feed && feed.sessionId === chat.sessionId ? feed.events : undefined;
   // The name the app already knows shows at once; the live one follows renames.
   const known = subjectId
     ? readChatDirectory(subjectId, chat.workspaceId).rows.get(chat.sessionId)?.title
@@ -191,10 +217,10 @@ function SidePaneHeader({
   return (
     <div
       data-side-pane-header=""
-      className="flex min-h-14 shrink-0 items-center gap-1 border-b border-border bg-canvas/80 px-[clamp(0.5rem,2.5vw,1.25rem)] pt-1.5 pb-1"
+      className="@container/titlebar flex min-h-14 shrink-0 items-center gap-1 border-b border-border bg-canvas/80 px-[clamp(0.5rem,2.5vw,1.25rem)] pt-1.5 pb-1"
     >
       <div className="flex min-w-0 flex-1 items-center gap-1">
-        <h2 className="flex min-w-0 shrink-[100] items-center" data-side-pane-title="">
+        <h2 className="flex min-w-20 shrink-[100] items-center" data-side-pane-title="">
           {live && app ? (
             <SidePaneTitle
               session={live}
@@ -215,7 +241,7 @@ function SidePaneHeader({
         {/* Who can see it, as in the page's chat header. */}
         {live ? (
           <span className="flex shrink-0 items-center" data-side-pane-access="">
-            <SessionAccessSlot session={live} />
+            <SessionAccessSlot session={live} events={events} />
           </span>
         ) : null}
       </div>

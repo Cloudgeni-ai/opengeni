@@ -116,7 +116,7 @@ test("who can see a chat: an icon above the composer on Home, the header chip in
   expect(slot).toContain("<LazySessionTenancyRouteControl session={session} events={events} />");
   // So does the chat beside it in a split, between its title and "…".
   expect(pane).toMatch(
-    /<\/h2>[\s\S]{0,200}<SessionAccessSlot session=\{live\} \/>[\s\S]{0,300}More actions for the chat beside/,
+    /<\/h2>[\s\S]{0,200}<SessionAccessSlot session=\{live\} events=\{events\} \/>[\s\S]{0,300}More actions for the chat beside/,
   );
   expect(chat).not.toContain("ComposerPrivacyButton");
 });

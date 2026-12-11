@@ -606,6 +606,12 @@ function MemoryHost({ children }: { children: ReactNode }) {
   return <AppHostProvider host={{ navigation } as unknown as AppHost}>{children}</AppHostProvider>;
 }
 
+// An agent whose read never finishes.
+const pendingAgentContext = {
+  accessContext: { subjectId: "user-me" },
+  client: { getAgent: () => new Promise(() => undefined) },
+} as unknown as AppContextValue;
+
 const agentReads: string[] = [];
 const agentContext = {
   accessContext: { subjectId: "user-me" },
@@ -832,6 +838,127 @@ describe("the calm workbench header", () => {
       const row = container.querySelector("[data-session-title-row]");
       expect(row?.querySelector("[data-session-agent]")?.textContent).toBe("Data desk");
       expect(row?.querySelector('[data-testid="session-access-slot"]')).not.toBeNull();
+      expect(container.querySelector("[data-session-header-model]")).toBeNull();
+      // Quiet like who can see it: no fill, and its name still says where it goes when narrow.
+      const link = row!.querySelector("[data-session-agent]")!.closest("a");
+      expect(link?.className).not.toContain("bg-surface-2");
+      expect(link?.getAttribute("aria-label")).toBe("Open Data desk");
+    } finally {
+      await act(async () => root.unmount());
+      container.remove();
+    }
+  });
+
+  test("the model beside the title wears the composer picker's mark and no fill", async () => {
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container, { calm: true });
+    try {
+      await act(async () =>
+        root.render(
+          <SessionHeader
+            session={{ ...session, model: "openai/gpt-6-luna" }}
+            ancestors={[]}
+            connectionState="live"
+            status="idle"
+            keyAuthRequired={false}
+            onForgetAccessKey={() => undefined}
+            inspectorOpen={false}
+            onRename={async () => null}
+            onPin={async () => null}
+            billingClass="opengeni_credits"
+          />,
+        ),
+      );
+      const model = container.querySelector("[data-session-header-model]");
+      expect(model).not.toBeNull();
+      // Opengeni credits: the Opengeni mark the composer shows, not the maker's logo.
+      expect(
+        model!.querySelector('[data-testid="billing-class-icon-opengeni_credits"]'),
+      ).not.toBeNull();
+      expect(model!.querySelector("[data-model-vendor]")).toBeNull();
+      expect(model!.className).not.toContain("bg-surface-2");
+    } finally {
+      await act(async () => root.unmount());
+      container.remove();
+    }
+  });
+
+  test("a subscription chat names its model beside the title and chooses the account in …", async () => {
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container, { calm: true });
+    try {
+      await act(async () =>
+        root.render(
+          <SessionHeader
+            session={{ ...session, model: "organization-claude-subscription/claude-opus-5-5" }}
+            ancestors={[]}
+            connectionState="live"
+            status="idle"
+            keyAuthRequired={false}
+            onForgetAccessKey={() => undefined}
+            inspectorOpen={false}
+            onRename={async () => null}
+            onPin={async () => null}
+            billingClass="claude_subscription"
+            accountSlot={<button type="button" data-testid="account-control" />}
+          />,
+        ),
+      );
+      const row = container.querySelector("[data-session-title-row]");
+      const model = row?.querySelector("[data-session-header-model]");
+      expect(model?.textContent).toContain("Opus 5.5");
+      expect(
+        model?.querySelector('[data-testid="billing-class-icon-claude_subscription"]'),
+      ).not.toBeNull();
+      // One quiet item beside the title; the account picker isn't in the bar.
+      expect(container.querySelector('[data-testid="account-control"]')).toBeNull();
+      await act(async () => {
+        container
+          .querySelector('[aria-label="More session actions"]')!
+          .dispatchEvent(
+            new PointerEvent("pointerdown", { bubbles: true, button: 0, pointerType: "mouse" }),
+          );
+      });
+      const account = document.querySelector("[role='menu'] [data-session-menu-account]");
+      expect(account?.querySelector('[data-testid="account-control"]')).not.toBeNull();
+    } finally {
+      await act(async () => root.unmount());
+      container.remove();
+    }
+  });
+
+  test("an agent chat holds the agent's place while it loads, never showing the model first", async () => {
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createReactRoot(container);
+    try {
+      await act(async () =>
+        root.render(
+          <MemoryHost>
+            <AppContext.Provider value={pendingAgentContext}>
+              <SessionUiFeaturesProvider preset="app" features={{ workbench: true }}>
+                <SessionHeader
+                  session={
+                    { ...session, agentId: "33333333-3333-4333-8333-333333333333" } as Session
+                  }
+                  ancestors={[]}
+                  connectionState="live"
+                  status="idle"
+                  keyAuthRequired={false}
+                  onForgetAccessKey={() => undefined}
+                  inspectorOpen={false}
+                  onRename={async () => null}
+                  onPin={async () => null}
+                />
+              </SessionUiFeaturesProvider>
+            </AppContext.Provider>
+          </MemoryHost>,
+        ),
+      );
+      const row = container.querySelector("[data-session-title-row]");
+      expect(row?.querySelector("[data-session-agent-loading]")).not.toBeNull();
       expect(container.querySelector("[data-session-header-model]")).toBeNull();
     } finally {
       await act(async () => root.unmount());

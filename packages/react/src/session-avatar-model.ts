@@ -178,6 +178,18 @@ export function useSessionAgentInfo(
   ref: SessionAgentRef | null,
   resolveClient: () => SessionAgentClient | null | undefined,
 ): SessionAgentInfo | null {
+  return useSessionAgentRead(workspaceId, ref, resolveClient).info;
+}
+
+/**
+ * `useSessionAgentInfo`, and whether the agent's read is still on its way
+ * (so a header can hold the agent's place instead of showing something else).
+ */
+export function useSessionAgentRead(
+  workspaceId: string,
+  ref: SessionAgentRef | null,
+  resolveClient: () => SessionAgentClient | null | undefined,
+): { info: SessionAgentInfo | null; loading: boolean } {
   // An organization agent isn't a workspace agent: there is nothing to read.
   const id = ref && !ref.managed ? ref.id : null;
   const [loaded, setLoaded] = useState<{ key: string; value: CachedAgent } | null>(null);
@@ -206,21 +218,28 @@ export function useSessionAgentInfo(
       live = false;
     };
   }, [client, id, key, workspaceId]);
-  if (!ref) return null;
+  if (!ref) return { info: null, loading: false };
+  const loading = Boolean(key && typeof client?.getAgent === "function" && loaded?.key !== key);
   const current = loaded?.key === key ? loaded.value : null;
   if (current) {
     return {
-      id: ref.id,
-      name: current.name,
-      avatar: agentAvatar({ id: ref.id, name: current.name, avatar: current.avatar }),
-      live: true,
+      info: {
+        id: ref.id,
+        name: current.name,
+        avatar: agentAvatar({ id: ref.id, name: current.name, avatar: current.avatar }),
+        live: true,
+      },
+      loading: false,
     };
   }
-  if (!ref.name) return null;
+  if (!ref.name) return { info: null, loading };
   return {
-    id: ref.id,
-    name: ref.name,
-    avatar: agentAvatar({ id: ref.id, name: ref.name, avatar: null }),
-    live: false,
+    info: {
+      id: ref.id,
+      name: ref.name,
+      avatar: agentAvatar({ id: ref.id, name: ref.name, avatar: null }),
+      live: false,
+    },
+    loading,
   };
 }

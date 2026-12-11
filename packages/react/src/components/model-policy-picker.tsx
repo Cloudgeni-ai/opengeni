@@ -240,23 +240,43 @@ function SelectedModelMark(input: {
       />
     );
   }
-  if (modelLogoUrl(model)) {
-    return <ModelMark model={model} className="text-og-fg" />;
+  return (
+    <ModelPolicyMark
+      billingClass={billingClass}
+      presentation={presentation}
+      model={model}
+      className="text-og-fg"
+    />
+  );
+}
+
+/**
+ * The mark the picker's trigger shows for a model, for anything that names
+ * the chosen model elsewhere (the chat header) so it looks the same.
+ */
+export function ModelPolicyMark(input: {
+  billingClass: PickerBillingClass;
+  presentation?: ModelPolicyPickerGroupPresentation[PickerBillingClass] | undefined;
+  model: Parameters<typeof ModelMark>[0]["model"];
+  className?: string | undefined;
+}) {
+  if (modelLogoUrl(input.model)) {
+    return <ModelMark model={input.model} className={input.className} />;
   }
   if (
-    presentation?.icon !== undefined ||
-    BRANDED_BILLING_CLASSES.has(billingClass) ||
-    !modelHasMark(model)
+    input.presentation?.icon !== undefined ||
+    BRANDED_BILLING_CLASSES.has(input.billingClass) ||
+    !modelHasMark(input.model)
   ) {
     return (
       <BillingClassMark
-        billingClass={billingClass}
-        presentation={presentation}
-        className="text-og-fg"
+        billingClass={input.billingClass}
+        presentation={input.presentation}
+        className={input.className}
       />
     );
   }
-  return <ModelMark model={model} className="text-og-fg" />;
+  return <ModelMark model={input.model} className={input.className} />;
 }
 
 const SCOPED_MARK_LABELS = (t: OpenGeniText): Partial<Record<PickerBillingClass, string>> => ({

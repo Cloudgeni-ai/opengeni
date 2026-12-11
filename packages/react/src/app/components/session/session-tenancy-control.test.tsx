@@ -756,7 +756,7 @@ describe("SessionTenancyControl", () => {
     expect(requests).toHaveLength(1);
     expect(requests[0]).toMatchObject({ visibility: "private", stopActiveWork: true });
     expect(toastSuccess).toHaveBeenCalledWith("Session access updated", {
-      description: "Session is private to you.",
+      description: "Only you can see this chat.",
     });
 
     await act(async () => root.unmount());
@@ -850,7 +850,7 @@ describe("SessionTenancyControl", () => {
     expect(requests[2]).toMatchObject({ stopActiveWork: true });
     expect(new Set(requests.map((request) => request.idempotencyKey)).size).toBe(1);
     expect(toastSuccess).toHaveBeenCalledWith("Session access updated", {
-      description: "Session is private to you.",
+      description: "Only you can see this chat.",
     });
 
     await act(async () => root.unmount());
@@ -963,7 +963,7 @@ describe("SessionTenancyControl", () => {
     expect(getSession).toHaveBeenCalledTimes(1);
     expect(container.textContent).toContain("Only you can open this session.");
     expect(toastInfo).toHaveBeenCalledWith("Session access refreshed", {
-      description: "Session is private to you.",
+      description: "Only you can see this chat.",
     });
 
     await act(async () => root.unmount());

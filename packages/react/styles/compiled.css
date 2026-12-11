@@ -2665,6 +2665,9 @@
 :where(.og-root).shrink-3,:where(.og-root) .shrink-3 {
     flex-shrink: 3;
   }
+:where(.og-root).shrink-\[0\.01\],:where(.og-root) .shrink-\[0\.01\] {
+    flex-shrink: 0.01;
+  }
 :where(.og-root).shrink-\[2\],:where(.og-root) .shrink-\[2\] {
     flex-shrink: 2;
   }
@@ -3274,9 +3277,6 @@
 :where(.og-root).self-start,:where(.og-root) .self-start {
     align-self: flex-start;
   }
-:where(.og-root).self-stretch,:where(.og-root) .self-stretch {
-    align-self: stretch;
-  }
 :where(.og-root).justify-self-end,:where(.og-root) .justify-self-end {
     justify-self: flex-end;
   }
@@ -3464,10 +3464,6 @@
 :where(.og-root).rounded-r-\[6px\],:where(.og-root) .rounded-r-\[6px\] {
     border-top-right-radius: 6px;
     border-bottom-right-radius: 6px;
-  }
-:where(.og-root).rounded-r-full,:where(.og-root) .rounded-r-full {
-    border-top-right-radius: calc(infinity * 1px);
-    border-bottom-right-radius: calc(infinity * 1px);
   }
 :where(.og-root).rounded-r-none,:where(.og-root) .rounded-r-none {
     border-top-right-radius: 0;
@@ -9379,11 +9375,6 @@
       }
     }
   }
-:where(.og-root).has-\[\[data-session-choose-model\]\:hover\]\:bg-hover,:where(.og-root) .has-\[\[data-session-choose-model\]\:hover\]\:bg-hover {
-    &:has(*:is([data-session-choose-model]:hover)) {
-      background-color: var(--color-hover);
-    }
-  }
 :where(.og-root).has-\[\[data-session-focus\]\:focus-visible\]\:bg-hover,:where(.og-root) .has-\[\[data-session-focus\]\:focus-visible\]\:bg-hover {
     &:has(*:is([data-session-focus]:focus-visible)) {
       background-color: var(--color-hover);
@@ -11320,6 +11311,11 @@
       display: inline;
     }
   }
+:where(.og-root).\@max-\[44rem\]\/titlebar\:hidden,:where(.og-root) .\@max-\[44rem\]\/titlebar\:hidden {
+    @container titlebar (width < 44rem) {
+      display: none;
+    }
+  }
 :where(.og-root).\@max-\[34rem\]\/titlebar\:hidden,:where(.og-root) .\@max-\[34rem\]\/titlebar\:hidden {
     @container titlebar (width < 34rem) {
       display: none;
@@ -11333,11 +11329,6 @@
 :where(.og-root).\@max-\[34rem\]\/titlebar\:inline-flex\!,:where(.og-root) .\@max-\[34rem\]\/titlebar\:inline-flex\! {
     @container titlebar (width < 34rem) {
       display: inline-flex !important;
-    }
-  }
-:where(.og-root).\@max-\[34rem\]\/titlebar\:max-w-32,:where(.og-root) .\@max-\[34rem\]\/titlebar\:max-w-32 {
-    @container titlebar (width < 34rem) {
-      max-width: calc(var(--spacing) * 32);
     }
   }
 :where(.og-root).\@max-md\/notice\:order-last,:where(.og-root) .\@max-md\/notice\:order-last {
