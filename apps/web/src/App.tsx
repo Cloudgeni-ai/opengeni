@@ -174,7 +174,7 @@ import {
 } from "@opengeni/react/app/lib/workspace-navigation-preference";
 import { navigableWorkspaces } from "@opengeni/react/app/lib/managed-self-context";
 import { installDesktopShell } from "@opengeni/react/app/lib/desktop";
-import { warmAppPages } from "@opengeni/react/app/lib/warm-pages";
+import { warmablePageImport, warmAppPages } from "@opengeni/react/app/lib/warm-pages";
 import { configureAppLinks } from "@opengeni/react/app/lib/app-links";
 import { recordFeedbackNavigation } from "@opengeni/react/app/lib/feedback-trail";
 import type { DocumentAuthorityKind } from "@opengeni/sdk";
@@ -203,10 +203,10 @@ export {
   workspaceSessionsPath,
 } from "@opengeni/react/app/lib/routes";
 
-const capabilitiesRouteModule = () => import("@/routes/capabilities");
+const capabilitiesRouteModule = warmablePageImport(() => import("@/routes/capabilities"));
 const LazyCapabilitiesRoute = lazyRouteComponent(capabilitiesRouteModule, "CapabilitiesRoute");
 const LazyIntegrationsReturnRoute = lazyRouteComponent(
-  () => import("@/routes/capabilities"),
+  capabilitiesRouteModule,
   "IntegrationsReturnRoute",
 );
 const LazySidebarCustomizeRoute = lazyRouteComponent(
@@ -306,67 +306,46 @@ const LazyReadOnlyChatsRoute = lazyRouteComponent(
   () => import("@/routes/read-only-chats"),
   "ReadOnlyChatsRoute",
 );
-const inboxRouteModule = () => import("@/routes/inbox");
+const inboxRouteModule = warmablePageImport(() => import("@/routes/inbox"));
 const LazyInboxRoute = lazyRouteComponent(inboxRouteModule, "InboxRoute");
 const LazyRigDetailRoute = lazyRouteComponent(
   () => import("@/routes/rig-detail"),
   "RigDetailRoute",
 );
-const automationsRouteModule = () => import("@/routes/automations");
+const automationsRouteModule = warmablePageImport(() => import("@/routes/automations"));
 const LazyAutomationsRoute = lazyRouteComponent(automationsRouteModule, "AutomationsRoute");
-const meetingsRouteModule = () => import("@/routes/meetings");
+const meetingsRouteModule = warmablePageImport(() => import("@/routes/meetings"));
 const LazyMeetingsRoute = lazyRouteComponent(meetingsRouteModule, "MeetingsRoute");
-const LazyMeetingDetailRoute = lazyRouteComponent(
-  () => import("@/routes/meetings"),
-  "MeetingDetailRoute",
-);
+const LazyMeetingDetailRoute = lazyRouteComponent(meetingsRouteModule, "MeetingDetailRoute");
 const LazyAutomationDetailRoute = lazyRouteComponent(
-  () => import("@/routes/automations"),
+  automationsRouteModule,
   "AutomationDetailRoute",
 );
-const LazyAutomationFormRoute = lazyRouteComponent(
-  () => import("@/routes/automations"),
-  "AutomationFormRoute",
-);
-const LazyEventSourcesRoute = lazyRouteComponent(
-  () => import("@/routes/automations"),
-  "EventSourcesRoute",
-);
-const LazyEventSourceNewRoute = lazyRouteComponent(
-  () => import("@/routes/automations"),
-  "EventSourceNewRoute",
-);
+const LazyAutomationFormRoute = lazyRouteComponent(automationsRouteModule, "AutomationFormRoute");
+const LazyEventSourcesRoute = lazyRouteComponent(automationsRouteModule, "EventSourcesRoute");
+const LazyEventSourceNewRoute = lazyRouteComponent(automationsRouteModule, "EventSourceNewRoute");
 const LazyEventSourceDetailRoute = lazyRouteComponent(
-  () => import("@/routes/automations"),
+  automationsRouteModule,
   "EventSourceDetailRoute",
 );
 const LazyAutomationTemplatesRoute = lazyRouteComponent(
-  () => import("@/routes/automations"),
+  automationsRouteModule,
   "AutomationTemplatesRoute",
 );
-const agentsRouteModule = () => import("@/routes/agents");
+const agentsRouteModule = warmablePageImport(() => import("@/routes/agents"));
 const LazyAgentsRoute = lazyRouteComponent(agentsRouteModule, "AgentsRoute");
 const LazyGetStartedRoute = lazyRouteComponent(
   () => import("@/routes/get-started"),
   "GetStartedRoute",
 );
 const LazyEnableRoute = lazyRouteComponent(() => import("@/routes/enable"), "EnableRoute");
-const LazyAgentRoute = lazyRouteComponent(() => import("@/routes/agents"), "AgentRoute");
-const LazyNewAgentRoute = lazyRouteComponent(() => import("@/routes/agents"), "NewAgentRoute");
-const LazyEditAgentRoute = lazyRouteComponent(() => import("@/routes/agents"), "EditAgentRoute");
-const LazyAgentSettingsRoute = lazyRouteComponent(
-  () => import("@/routes/agents"),
-  "AgentSettingsRoute",
-);
-const LazyReadyMadeAgentRoute = lazyRouteComponent(
-  () => import("@/routes/agents"),
-  "ReadyMadeAgentRoute",
-);
-const LazyAgentSlackIntroRoute = lazyRouteComponent(
-  () => import("@/routes/agents"),
-  "AgentSlackIntroRoute",
-);
-const sessionRouteModule = () => import("@/routes/session-route");
+const LazyAgentRoute = lazyRouteComponent(agentsRouteModule, "AgentRoute");
+const LazyNewAgentRoute = lazyRouteComponent(agentsRouteModule, "NewAgentRoute");
+const LazyEditAgentRoute = lazyRouteComponent(agentsRouteModule, "EditAgentRoute");
+const LazyAgentSettingsRoute = lazyRouteComponent(agentsRouteModule, "AgentSettingsRoute");
+const LazyReadyMadeAgentRoute = lazyRouteComponent(agentsRouteModule, "ReadyMadeAgentRoute");
+const LazyAgentSlackIntroRoute = lazyRouteComponent(agentsRouteModule, "AgentSlackIntroRoute");
+const sessionRouteModule = warmablePageImport(() => import("@/routes/session-route"));
 const LazySessionRoute = lazyRouteComponent(sessionRouteModule, "SessionRoute");
 const LazyPlaygroundRoute = lazyRouteComponent(
   () => import("@/routes/playground"),
@@ -376,20 +355,24 @@ const LazySessionDeepLinkRoute = lazyRouteComponent(
   () => import("@/routes/session-deep-link"),
   "SessionDeepLinkRoute",
 );
-const sessionsIndexRouteModule = () => import("@opengeni/react/app/routes/sessions-index");
+const sessionsIndexRouteModule = warmablePageImport(
+  () => import("@opengeni/react/app/routes/sessions-index"),
+);
 const LazySessionsIndexRoute = lazyRouteComponent(sessionsIndexRouteModule, "SessionsIndexRoute");
 const LazyWorkspaceSettingsRoute = lazyRouteComponent(
   () => import("@/routes/workspace-settings"),
   "WorkspaceSettingsRoute",
 );
-const workspaceStateRouteModule = () => import("@/routes/workspace-state");
+const workspaceStateRouteModule = warmablePageImport(() => import("@/routes/workspace-state"));
 const LazyWorkspaceStateRoute = lazyRouteComponent(
   workspaceStateRouteModule,
   "WorkspaceStateRoute",
 );
-const artifactsRouteModule = () => import("@opengeni/react/app/routes/artifacts");
+const artifactsRouteModule = warmablePageImport(
+  () => import("@opengeni/react/app/routes/artifacts"),
+);
 const LazyArtifactsRoute = lazyRouteComponent(artifactsRouteModule, "ArtifactsRoute");
-const appsRouteModule = () => import("@opengeni/react/app/routes/apps");
+const appsRouteModule = warmablePageImport(() => import("@opengeni/react/app/routes/apps"));
 const LazyAppsRoute = lazyRouteComponent(appsRouteModule, "AppsRoute");
 const LazySiteViewRoute = lazyRouteComponent(
   () => import("@opengeni/react/app/routes/site-view"),

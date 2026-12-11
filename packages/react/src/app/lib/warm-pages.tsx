@@ -11,6 +11,10 @@ const QUIET_MS = 1_500;
 const INPUT_EVENTS = ["pointerdown", "touchstart", "scroll", "wheel", "keydown"] as const;
 const STYLESHEET_TRIES = 3;
 
+type PageImport = () => Promise<unknown>;
+/** A stylesheet a warm-up missed: its current link and how often it was fetched again. */
+type MissedStylesheet = { link: HTMLLinkElement; tries: number; loading: Promise<boolean> | null };
+
 let warmupsInFlight = 0;
 const heldFailures = new Set<{ error: unknown }>();
 /** Stylesheet links that failed to load while a warm-up ran. */
@@ -18,6 +22,8 @@ const missedStylesheets = new Set<HTMLLinkElement>();
 /** Fresh copies already being fetched again, so they are not counted twice. */
 const refetching = new WeakSet<HTMLLinkElement>();
 let watchingStylesheets = false;
+/** Per page import, the stylesheets its warm-up missed that are still missing. */
+const unstyledPages = new Map<PageImport, Set<MissedStylesheet>>();
 
 /**
  * For a host's failed-lazy-load listener: while a warm-up is fetching a page,
@@ -78,31 +84,77 @@ function watchStylesheets(): void {
 /**
  * Vite asks for each stylesheet once, so one that failed during a warm-up
  * would leave its page unstyled for the visit. Put a fresh copy of its link in
- * place once the browser is online and idle, as Vite would have added it.
+ * place, as Vite would have added it; true once it has loaded.
  */
-function refetchStylesheet(link: HTMLLinkElement, whenIdle: (task: () => void) => void): void {
-  let current = link;
-  let tries = 0;
+function fetchStylesheetAgain(
+  missed: MissedStylesheet,
+  owner: Set<MissedStylesheet>,
+): Promise<boolean> {
+  if (missed.loading) return missed.loading;
+  if (!missed.link.isConnected) {
+    owner.delete(missed);
+    return Promise.resolve(true);
+  }
+  missed.tries += 1;
+  const fresh = missed.link.cloneNode() as HTMLLinkElement;
+  refetching.add(fresh);
+  const loading = new Promise<boolean>((resolve) => {
+    fresh.addEventListener("load", () => resolve(true), { once: true });
+    fresh.addEventListener("error", () => resolve(false), { once: true });
+  }).then((loaded) => {
+    missed.loading = null;
+    if (loaded) owner.delete(missed);
+    return loaded;
+  });
+  missed.loading = loading;
+  missed.link.replaceWith(fresh);
+  missed.link = fresh;
+  return loading;
+}
+
+/** Fetch a missed stylesheet again once the browser is online and idle, a few times. */
+function retryStylesheet(
+  missed: MissedStylesheet,
+  owner: Set<MissedStylesheet>,
+  whenIdle: (task: () => void) => void,
+): void {
   const later = (task: () => void) => {
     if (navigator.onLine === false) window.addEventListener("online", task, { once: true });
     else whenIdle(task);
   };
-  const retry = () => {
-    if (!current.isConnected) return;
-    tries += 1;
-    const fresh = current.cloneNode() as HTMLLinkElement;
-    refetching.add(fresh);
-    fresh.addEventListener(
-      "error",
-      () => {
-        if (tries < STYLESHEET_TRIES) later(retry);
-      },
-      { once: true },
+  later(() => {
+    void fetchStylesheetAgain(missed, owner).then((loaded) => {
+      if (!loaded && missed.tries < STYLESHEET_TRIES) retryStylesheet(missed, owner, whenIdle);
+    });
+  });
+}
+
+/**
+ * A page's import, for both its warm-up and the router. Opening a page whose
+ * stylesheets its warm-up missed first fetches them again and waits for them.
+ * If they still fail, that goes the way Vite reports a failed load, so the
+ * app's usual reload recovers the page.
+ */
+export function warmablePageImport<T>(importer: () => Promise<T>): () => Promise<T> {
+  const load = async (): Promise<T> => {
+    const module = await importer();
+    const missed = unstyledPages.get(load);
+    if (!missed || missed.size === 0) return module;
+    const loaded = await Promise.all(
+      Array.from(missed, (stylesheet) => fetchStylesheetAgain(stylesheet, missed)),
     );
-    current.replaceWith(fresh);
-    current = fresh;
+    if (loaded.every(Boolean)) return module;
+    const [failed] = missed;
+    const error = new Error(`Unable to preload CSS for ${failed?.link.href ?? "a page"}`);
+    // As Vite's import helper does: a listener that cancels it reloads the page.
+    const event = Object.assign(new Event("vite:preloadError", { cancelable: true }), {
+      payload: error,
+    });
+    window.dispatchEvent(event);
+    if (!event.defaultPrevented) throw error;
+    return module;
   };
-  later(retry);
+  return load;
 }
 
 /**
@@ -178,9 +230,16 @@ export function warmAppPages(
       })
       .then(() => {
         warmupsInFlight -= 1;
-        const missed = Array.from(missedStylesheets);
-        missedStylesheets.clear();
-        for (const link of missed) refetchStylesheet(link, host.whenIdle);
+        if (missedStylesheets.size > 0) {
+          const owner = unstyledPages.get(page.load) ?? new Set<MissedStylesheet>();
+          unstyledPages.set(page.load, owner);
+          for (const link of missedStylesheets) {
+            const missed: MissedStylesheet = { link, tries: 0, loading: null };
+            owner.add(missed);
+            retryStylesheet(missed, owner, host.whenIdle);
+          }
+          missedStylesheets.clear();
+        }
         host.whenIdle(() => warm(index + 1));
       });
   };

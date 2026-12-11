@@ -328,6 +328,97 @@ describe("production session conditional loading", () => {
     }
   }, 45_000);
 
+  for (const outage of ["over", "ongoing"] as const) {
+    test(`a page whose stylesheets stayed missing through warming, opened with the outage ${outage}`, async () => {
+      const context = await browser.newContext({
+        viewport: { width: 1280, height: 900 },
+        reducedMotion: "reduce",
+      });
+      const page = await context.newPage();
+      const documents: string[] = [];
+      page.on("request", (request) => {
+        if (request.resourceType() === "document") documents.push(request.url());
+      });
+      // A longer outage: the warm-up and all three idle tries fail. Then the
+      // connection is back, or not yet.
+      const failures = 4;
+      const stylesheetFetches: Record<string, number> = {};
+      let exhausted!: () => void;
+      const retriesExhausted = new Promise<void>((resolve) => {
+        exhausted = resolve;
+      });
+      for (const file of agentsStylesheets) {
+        stylesheetFetches[file] = 0;
+        await page.route(`${baseUrl}/${file}`, async (route) => {
+          stylesheetFetches[file]! += 1;
+          if (Object.values(stylesheetFetches).every((count) => count >= failures)) exhausted();
+          if (outage === "ongoing" || stylesheetFetches[file]! <= failures)
+            await route.fulfill({ status: 503, body: "" });
+          else await route.continue();
+        });
+      }
+      await installApi(page, baseUrl, {
+        mode: "variables",
+        answers: [],
+        stops: 0,
+        commandReads: 0,
+        fileReads: 0,
+      });
+      try {
+        await page.goto(`${baseUrl}/workspaces/${workspaceId}/sessions/${sessionId}`);
+        await page
+          .locator('[data-testid="timeline-user"]')
+          .getByText("Keep this message visible.", { exact: true })
+          .waitFor();
+        await retriesExhausted;
+        // Let the last idle try settle; nothing more is fetched while idle.
+        await page.waitForTimeout(500);
+        expect(Object.values(stylesheetFetches)).toEqual(agentsStylesheets.map(() => failures));
+        const reload = page.waitForRequest((request) => request.resourceType() === "document", {
+          timeout: 20_000,
+        });
+        // Open Agents inside the app, as the person would.
+        await page.evaluate((path) => {
+          window.history.pushState(null, "", path);
+          window.dispatchEvent(new PopStateEvent("popstate"));
+        }, `/workspaces/${workspaceId}/agents`);
+        if (outage === "ongoing") {
+          // Still failing when opened: the usual single reload for this build.
+          const reloaded = page.waitForEvent("load");
+          await reload;
+          await reloaded;
+          expect(documents).toHaveLength(2);
+          expect(
+            await page.evaluate(() =>
+              sessionStorage.getItem("opengeni:vite-preload-recovery-build"),
+            ),
+          ).not.toBeNull();
+          return;
+        }
+        void reload.catch(() => undefined);
+        await page.waitForFunction(
+          (files) =>
+            files.every((file) =>
+              Array.from(document.querySelectorAll<HTMLLinkElement>('link[rel="stylesheet"]')).some(
+                (link) => link.href.endsWith(`/${file}`) && (link.sheet?.cssRules.length ?? 0) > 0,
+              ),
+            ),
+          agentsStylesheets,
+          { timeout: 20_000 },
+        );
+        expect(Object.values(stylesheetFetches)).toEqual(agentsStylesheets.map(() => failures + 1));
+        expect(documents).toHaveLength(1);
+      } catch (error) {
+        throw new Error(
+          `stylesheets-on-open: ${JSON.stringify({ stylesheetFetches, documents, url: page.url() })}`,
+          { cause: error },
+        );
+      } finally {
+        await context.close();
+      }
+    }, 60_000);
+  }
+
   for (const width of [320, 1280]) {
     test(`workspace Files loads outside the eager graph without replacing chat at ${width}px`, async () => {
       const context = await browser.newContext({
