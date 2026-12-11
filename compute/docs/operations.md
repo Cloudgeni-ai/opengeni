@@ -613,8 +613,10 @@ to hosts that offer them; other pools' teams reach none.
   the chart, `computeControl.scaling.shrinkAfterSeconds` sets
   `--scale-shrink-after-s`. By default the group has more spare than it
   needs when, with one host gone, it still keeps a whole new host's worth
-  beyond its target, which a group of two hosts never has, so it never
-  shrinks below two. With `--scale-shrink-to-target`
+  beyond its target, which two hosts no larger than a new one never have
+  while any spare is kept, so such a group never shrinks below two (set
+  `--scale-min=2` to keep two hosts whatever their sizes). With
+  `--scale-shrink-to-target`
   (`computeControl.scaling.shrinkToTarget: true`) it shrinks as soon as
   the hosts left would keep the target after budgeting one more sandbox
   of the largest size per host left (a margin for the group, not room

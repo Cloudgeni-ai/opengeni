@@ -1985,8 +1985,9 @@ computeControl:
   # budgeting one more sandbox of the largest size per host left (a margin
   # for the group, not room kept on each host), so it can reach min even
   # at one host (--scale-shrink-to-target); false, the default, shrinks
-  # only with a whole host's worth beyond that, so two hosts never become
-  # one.
+  # only with a whole host's worth beyond that, which two hosts no larger
+  # than a new one never have while any spare is kept (min: 2 keeps two
+  # hosts whatever their sizes).
   # rotateAfterSeconds is how long a host may run before the leader replaces
   # it with a new one from the group's template, one at a time
   # (--scale-rotate-after-s; unset or 0 never). Other --scale-* flags go in

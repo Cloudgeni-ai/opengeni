@@ -8,9 +8,10 @@
 //! falls below the target, and shrinks one host at a time, by draining the
 //! emptiest, only when it has more than two hosts' worth beyond it.
 //!
-//! That margin keeps a shrink from ever being undone at once, but a group
-//! of two hosts never has two hosts' worth spare beyond its target, so by
-//! default it never shrinks to one. With
+//! That margin keeps a shrink from ever being undone at once, but two
+//! hosts no larger than a new one never have two hosts' worth spare beyond
+//! a target above nothing, so by default such a group never shrinks to
+//! one. With
 //! [`ScalePolicy::shrink_to_target`], a group shrinks instead as soon as
 //! the hosts left once one has drained keep the target, measured as
 //! growing measures it, with as many more sandboxes of up to the largest
@@ -63,8 +64,8 @@ pub struct ScalePolicy {
     /// left, wherever they land, a margin for the group and not room kept
     /// on each host
     /// ([`ScalePolicy::without_a_host`]); otherwise only with a whole new
-    /// host's worth beyond the target besides, which a group of two hosts
-    /// never has.
+    /// host's worth beyond the target besides, which two hosts no larger
+    /// than a new one never have while the target is above nothing.
     pub shrink_to_target: bool,
 }
 
@@ -266,27 +267,44 @@ impl ScalePolicy {
     fn spare_without_a_host(&self, view: &GroupView) -> bool {
         let left = self.without_a_host(view);
         let wakes = u64::from(left.hosts.max(1));
+        let (_, host_rooms, _) = self.rooms_of(&left);
+        // Rooms decide nothing only while neither a new host nor any live
+        // one could take the largest sandbox, as while a smaller template
+        // rolls out they may.
+        let rooms_count = host_rooms.max(view.most_rooms) > 0;
+        let cpu_counts = self.target_cpu_millis(&left).is_some();
+        // The wakes take what they take whatever the targets: with none to
+        // keep, the hosts left must still have it.
+        let take = |have: u64, each: u64, counts: bool| {
+            let taken = wakes.saturating_mul(each);
+            if counts {
+                have.checked_sub(taken)
+            } else {
+                Some(have.saturating_sub(taken))
+            }
+        };
+        let (Some(free_memory_mib), Some(free_cpu_millis), Some(memory_rooms), Some(rooms)) = (
+            take(left.free_memory_mib, self.largest_mib, true),
+            take(left.free_cpu_millis, self.largest_cpu_millis, cpu_counts),
+            take(left.memory_rooms, 1, rooms_count),
+            take(left.rooms, 1, rooms_count),
+        ) else {
+            return false;
+        };
         let busier = GroupView {
-            free_memory_mib: left
-                .free_memory_mib
-                .saturating_sub(wakes.saturating_mul(self.largest_mib)),
-            free_cpu_millis: left
-                .free_cpu_millis
-                .saturating_sub(wakes.saturating_mul(self.largest_cpu_millis)),
-            memory_rooms: left.memory_rooms.saturating_sub(wakes),
-            rooms: left.rooms.saturating_sub(wakes),
+            free_memory_mib,
+            free_cpu_millis,
+            memory_rooms,
+            rooms,
             ..left
         };
-        let (rooms, host_rooms, _) = self.rooms_of(&busier);
+        let (rooms, _, _) = self.rooms_of(&busier);
         self.wanted(&busier) <= left.hosts + left.booting
             && busier.free_memory_mib >= self.target_mib(&busier)
             && self
                 .target_cpu_millis(&busier)
                 .is_none_or(|cpu_target| busier.free_cpu_millis >= cpu_target)
-            // Rooms decide nothing only while neither a new host nor any
-            // live one could take the largest sandbox, as while a smaller
-            // template rolls out they may.
-            && (host_rooms.max(view.most_rooms) == 0 || rooms >= u64::from(self.spare_largest))
+            && (!rooms_count || rooms >= u64::from(self.spare_largest))
     }
 
     /// The group `view` describes once one of its live hosts, whichever it
@@ -860,6 +878,84 @@ mod tests {
         assert_eq!(
             policy.decide(&sixteens(&policy, 30_000, &idle)),
             ScaleDecision::Shrink
+        );
+    }
+
+    /// With no spare to keep, the hosts left must still take a wake each:
+    /// the margin is not the targets'.
+    #[test]
+    fn to_target_keeps_the_wakes_with_no_spare_to_keep() {
+        const GIB: u64 = 1024;
+        let none = ScalePolicy {
+            spare_per_mille: 0,
+            spare_largest: 0,
+            host_memory_mib: 16 * GIB,
+            max_hosts: 10,
+            ..TO_TARGET
+        };
+        // 12 GiB and 2 GiB free: whichever goes, the other could not take
+        // one of the largest.
+        let tight = [(12 * GIB, 30_000), (2 * GIB, 30_000)];
+        assert_eq!(
+            none.decide(&sixteens(&none, 30_000, &tight)),
+            ScaleDecision::Hold
+        );
+        // Nor without processor time for one, or rooms for one.
+        let no_cpu = [(16 * GIB, 1000), (16 * GIB, 1000)];
+        assert_eq!(
+            none.decide(&sixteens(&none, 30_000, &no_cpu)),
+            ScaleDecision::Hold
+        );
+        let no_rooms = [
+            (16 * GIB, 30_000),
+            (8 * GIB, 30_000),
+            (7 * GIB / 2, 30_000),
+            (7 * GIB / 2, 30_000),
+        ];
+        assert_eq!(
+            none.decide(&sixteens(&none, 30_000, &no_rooms)),
+            ScaleDecision::Hold
+        );
+        // With room for it, they shrink.
+        let idle = [(16 * GIB, 30_000), (16 * GIB, 30_000)];
+        assert_eq!(
+            none.decide(&sixteens(&none, 30_000, &idle)),
+            ScaleDecision::Shrink
+        );
+        // Where no host could take the largest, so rooms decide nothing,
+        // its memory and processor time still count: three idle 16 GiB
+        // hosts don't shrink for sandboxes of 32 GiB, nor hosts
+        // guaranteeing 1.5 processors for sandboxes of 2.
+        let huge = ScalePolicy {
+            largest_mib: 32 * GIB,
+            ..none
+        };
+        let three = [(16 * GIB, 30_000); 3];
+        let view = sixteens(&huge, 30_000, &three);
+        assert_eq!(view.most_rooms, 0);
+        assert_eq!(huge.decide(&view), ScaleDecision::Hold);
+        let view = sixteens(&none, 1500, &[(16 * GIB, 1500); 3]);
+        assert_eq!(view.most_rooms, 0);
+        assert_eq!(none.decide(&view), ScaleDecision::Hold);
+        // By default, with no spare to keep and a new host counted smaller
+        // than the live ones, two hosts can shrink to one too: only
+        // --scale-min keeps two whatever their sizes.
+        let legacy = ScalePolicy {
+            host_memory_mib: 8 * GIB,
+            shrink_to_target: false,
+            ..none
+        };
+        assert_eq!(
+            legacy.decide(&sixteens(&legacy, 30_000, &idle)),
+            ScaleDecision::Shrink
+        );
+        let two = ScalePolicy {
+            min_hosts: 2,
+            ..legacy
+        };
+        assert_eq!(
+            two.decide(&sixteens(&two, 30_000, &idle)),
+            ScaleDecision::Hold
         );
     }
 
