@@ -450,7 +450,13 @@ export async function checkWorkspaceAllowance(
   return null;
 }
 
-/** Bounded periodic work, independent of reads/admission and webhook delivery. */
+/**
+ * Bounded periodic work, independent of reads/admission and webhook delivery.
+ * Returns the workspaces maintained plus those skipped because another
+ * transaction held them (they stay due for a later pass); either means the
+ * caller should come back soon. A pass never waits for a workspace while it
+ * holds another, so concurrent passes cannot deadlock.
+ */
 export async function maintainWorkspaceAllowances(
   db: Database,
   input: { limit?: number; memberLimit?: number } = {},
