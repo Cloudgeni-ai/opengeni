@@ -4,6 +4,7 @@ import {
   RoutingSandboxSession,
   type RoutableBackendSession,
 } from "../src/sandbox";
+import { withSandboxProviderCapture } from "../src/sandbox/provider-operation-gate";
 
 function proxyFor(
   backend: RoutableBackendSession,
@@ -162,5 +163,53 @@ test("a call admitted early never reaches the provider if the request is stopped
   expect(error).toBe(budget.abandoned!);
   expect(providerWrites).toBe(0);
   expect(settlements).toEqual(["rejected"]);
+  budget.dispose();
+});
+
+test("a write queued behind a capture is counted from when it starts, so its failure is not lost", async () => {
+  const backend: RoutableBackendSession = {
+    async writeFile() {
+      throw new Error("provider transport unavailable");
+    },
+  };
+  const budget = new DirectSandboxOperationBudget({
+    deadlineMs: 60_000,
+    maxConsecutiveFailures: 2,
+    backoffBaseMs: 1,
+    backoffMaxMs: 1,
+    failureWindowMs: 0,
+  });
+  const proxy = new RoutingSandboxSession({
+    readPointer: async () => ({ activeSandboxId: null, activeEpoch: 0 }),
+    resolveActiveBackend: async () => ({ session: backend, sandboxId: null, kind: "modal" }),
+    admitProviderCall: budget.admitProviderCall,
+    trackWorkspaceMutation: budget.trackWorkspaceMutation,
+  });
+  let releaseCapture!: () => void;
+  const captureHeld = new Promise<void>((resolve) => {
+    releaseCapture = resolve;
+  });
+  let captureEntered!: () => void;
+  const entered = new Promise<void>((resolve) => {
+    captureEntered = resolve;
+  });
+  const capture = withSandboxProviderCapture(backend, async () => {
+    captureEntered();
+    await captureHeld;
+  });
+  await entered;
+  // The write is admitted, then waits behind the capture.
+  const write = proxy
+    .writeFile({ path: "/workspace/a", content: "x" })
+    .catch((error: unknown) => error);
+  await Bun.sleep(10);
+  // Another call of the same request fails meanwhile.
+  (await budget.admitProviderCall("pathExists"))("failed");
+  releaseCapture();
+  await capture;
+  expect(await write).toBeInstanceOf(Error);
+  // Both failures count: the write's own failure is not discarded as part of
+  // an earlier fan-out.
+  expect(budget.abandoned).toMatchObject({ reason: "provider_failures" });
   budget.dispose();
 });

@@ -427,11 +427,11 @@ export type RoutingSandboxOperationObserver = (
 ) => void;
 
 /** Settles one admitted provider call. `not_dispatched` means the call never
- * reached the provider (it was admitted early, before durable mutation
- * admission, and stopped before dispatch). `start`, when present, marks the
- * moment an early-admitted call is actually dispatched; it throws to refuse a
- * call whose admission is no longer valid (the request was abandoned while
- * its durable admission was being written). */
+ * reached the provider (it was admitted, then stopped before dispatch).
+ * `start`, when present, marks the moment the call is actually dispatched,
+ * once the provider gate is open; it throws to refuse a call whose request
+ * was stopped after its admission (while its durable admission was written,
+ * or while it waited behind a capture). */
 export type RoutingSandboxProviderCallSettle = ((
   outcome: RoutingSandboxOperationObservation["outcome"] | "not_dispatched",
 ) => void) & { start?: () => void };
@@ -1999,7 +1999,6 @@ export class RoutingSandboxSession implements RoutableBackendSession {
         take: () => {
           const taken = settle;
           settle = undefined;
-          taken?.start?.();
           return taken;
         },
       });
@@ -2661,11 +2660,25 @@ export class RoutingSandboxSession implements RoutableBackendSession {
     const startedAt = performance.now();
     let outcome: RoutingSandboxOperationObservation["outcome"] = "failed";
     let materializationFailureReason: MaterializationFailureReason | undefined;
+    let refused = false;
+    // The call starts once the provider gate is open (it may have waited
+    // behind a capture): it is counted against the failures from then, and
+    // refused there if its request stopped in the meantime.
+    const dispatch = async (): Promise<T> => {
+      try {
+        settleAdmission?.start?.();
+      } catch (error) {
+        refused = true;
+        throw error;
+      }
+      return await fn();
+    };
     try {
-      const result = await withSandboxProviderOperation(backend.session, fn, onCaptureWait);
+      const result = await withSandboxProviderOperation(backend.session, dispatch, onCaptureWait);
       outcome = "ok";
       return result;
     } catch (error) {
+      if (refused) throw error;
       retainTypedMutationUncertainty(error);
       materializationFailureReason = materializationVerificationDiagnostic(error)?.reason;
       if (isReadOnlyPathProbeMiss(op, error)) {
@@ -2676,20 +2689,23 @@ export class RoutingSandboxSession implements RoutableBackendSession {
       throw error;
     } finally {
       try {
-        settleAdmission?.(outcome);
+        settleAdmission?.(refused ? "not_dispatched" : outcome);
       } catch {
         // Admission bookkeeping never changes the provider result.
       }
-      try {
-        this.deps.onOperation?.({
-          backend: backend.kind,
-          op,
-          outcome,
-          durationMs: Math.max(0, performance.now() - startedAt),
-          ...(materializationFailureReason ? { materializationFailureReason } : {}),
-        });
-      } catch {
-        // Telemetry is never part of provider or durable-settlement authority.
+      // A refused call never reached the provider: it is no provider outcome.
+      if (!refused) {
+        try {
+          this.deps.onOperation?.({
+            backend: backend.kind,
+            op,
+            outcome,
+            durationMs: Math.max(0, performance.now() - startedAt),
+            ...(materializationFailureReason ? { materializationFailureReason } : {}),
+          });
+        } catch {
+          // Telemetry is never part of provider or durable-settlement authority.
+        }
       }
     }
   }
