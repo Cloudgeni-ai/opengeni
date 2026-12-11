@@ -857,7 +857,7 @@ describe("P2.1 warm-time metering (real packages/db + RLS)", () => {
     }
   }, 60_000);
 
-  test("the large count is the organization-wide definer 1991 grants, and a count that fails admits standard", async () => {
+  test("the large count is the organization-wide definer 1994 grants, and a count that fails admits standard", async () => {
     if (!available) return;
     const first = await freshWorkspace();
     const second = await workspaceOf(first.accountId);
@@ -879,7 +879,7 @@ describe("P2.1 warm-time metering (real packages/db + RLS)", () => {
     const sizeOf = (result: Awaited<ReturnType<typeof acquire>>) =>
       result.role === "spawner" ? (result.sandboxSize ?? "standard") : result.role;
     const routine = "opengeni_private.organization_large_compute_boxes_v1(uuid, uuid)";
-    // Migration 1982 creates the definer withheld and 1991 grants it, never PUBLIC.
+    // Migration 1982 creates the definer withheld and 1994 grants it, never PUBLIC.
     const [grant] = await admin<{ runtime: boolean; public: boolean }[]>`
       select has_function_privilege('opengeni_app', ${routine}, 'EXECUTE') as runtime,
         has_function_privilege('public', ${routine}, 'EXECUTE') as public`;

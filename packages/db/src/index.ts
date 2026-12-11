@@ -54491,7 +54491,7 @@ type OrganizationLargeComputeBoxes = {
  * admission granted), except a sleeping box no turn holds (migration 1574),
  * so sleeping boxes don't hold the organization's large slots. Every one of
  * them is also a running box (organization_warm_sandbox_counts_v1). One
- * organization-wide count (migration 1982, granted by 1991) under the
+ * organization-wide count (migration 1982, granted by 1994) under the
  * organization lock; it counts boxes only, so each weighs `factor`. */
 async function organizationLargeComputeBoxes(
   tx: Database,
