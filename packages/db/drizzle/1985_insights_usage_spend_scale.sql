@@ -10,11 +10,14 @@
 -- summed them for seconds, and grouping or filtering by root chat read one
 -- row per chat. This migration adds three levels above them, all exact for
 -- every viewer:
--- * insights_usage_root_rollups: the day rollups per root chat as well.
---   For each root chat and attribute set they hold exactly the folded
---   amounts of the chats recorded under that root and set. They make a
---   root's change cheap to fold and to read (its chats move as sets, not one
---   by one) and serve reads filtered by root chat.
+-- * insights_usage_root_rollups: the day rollups of each large root chat
+--   (a recorded tree of at least 64 chats, insights_usage_root_trees). For
+--   each such root and attribute set they hold exactly the folded amounts
+--   of the chats recorded under that root and set. They make a large root's
+--   change cheap to fold and to read (its chats move as sets, not one by
+--   one) and serve reads filtered by it. Most roots are single chats or
+--   small trees: they keep no root rows, and reads and moves take them per
+--   chat, which costs a few rows.
 -- * insights_usage_axis_rollups: per day (and per UTC month) the sums per
 --   visibility class and one grouping value: none (axis 0), provider and
 --   model (1), schedule (2), project (3), agent (4) or person (5). A class
@@ -24,8 +27,9 @@
 --   its groups and filter lists from the month rows of the window's whole
 --   months and the day rows of the others; its chart reads day rows only of
 --   the classes that hold the largest groups, and the rest from axis 0.
--- * insights_usage_root_ranks: per day the sums per root chat, class and
---   payer, for ranking root chats.
+-- * insights_usage_root_ranks: per day the calls, list and charged amounts
+--   per root chat, class, pricing and payer (nothing else), for ranking
+--   and counting root chats.
 -- The day rollups stay (filters other than payer and root chat read them),
 -- and every level is written by one function (day_apply_rooted) from the
 -- same deltas, so they always agree.
@@ -33,17 +37,19 @@
 -- Spend's new reader (insights_usage_day_payloads_v2, used when the caller
 -- sets opengeni.insights_usage_day_protocol = 2) reads in one statement:
 -- the pre-summed rows, the corrections not folded yet (queued attribute
--- changes, call deltas and charges) and the ragged edges. A queued root
--- chat swaps its tree per attribute set from the root rollups, not one row
--- per chat and day. The edges read the hourly call and charge rollups of
--- their whole hours and take each chat's attributes from its recorded set
--- unless it or its root is queued. In a workspace it ranks the groups as
--- Spend does and returns one row per group for the window and one per day
--- for the six largest groups and the rest, instead of one row per day and
--- value.
+-- changes, call deltas and charges) and the ragged edges. A queued large
+-- root swaps its tree per attribute set from the root rollups, not one row
+-- per chat and day. An edge shorter than its day's complement is read as
+-- such; otherwise the whole day is read and the complement subtracted. The
+-- edges read the hourly call and charge rollups of their whole hours and
+-- take each chat's attributes from its recorded set unless it or its root
+-- is queued. In a workspace it ranks the groups as Spend does and returns
+-- one row per group for the window and one per day for the six largest
+-- groups and the rest, instead of one row per day and value.
 --
--- Folds: a root's change moves its root rollups per set; only chats whose
--- own attributes changed move one by one. Each scope folds in its own
+-- Folds: a large root's change moves its root rollups per set; a small
+-- tree's chats, and chats whose own attributes changed, move one by one.
+-- Each scope folds in its own
 -- subtransaction with a lock timeout, and a scope that fails or runs out of
 -- time backs off, so one slow workspace no longer stops the others.
 --
@@ -84,8 +90,8 @@ ALTER TABLE opengeni_private.insights_usage_dims ADD COLUMN class_id bigint;
 CREATE TABLE opengeni_private.insights_usage_root_rollups (
     account_id uuid NOT NULL,
     workspace_id uuid NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
-    -- The recorded root chat; null for calls and charges without a chat.
-    root_session_id uuid,
+    -- The recorded root chat, one of the workspace's large trees.
+    root_session_id uuid NOT NULL,
     day timestamp with time zone NOT NULL,
     dim_id bigint NOT NULL,
     provider text,
@@ -113,13 +119,24 @@ CREATE TABLE opengeni_private.insights_usage_root_rollups (
     charged_micros bigint NOT NULL,
     debits bigint NOT NULL,
     CONSTRAINT insights_usage_root_rollups_key UNIQUE NULLS NOT DISTINCT
-      (account_id, workspace_id, root_session_id, day, dim_id, provider, model, payer, scheduled_task_id)
+      (workspace_id, account_id, root_session_id, day, dim_id, provider, model, payer, scheduled_task_id)
 );
--- Backfill steps compare a range of days.
-CREATE INDEX insights_usage_root_rollups_day_idx ON opengeni_private.insights_usage_root_rollups (account_id, workspace_id, day);
-CREATE INDEX insights_usage_root_rollups_workspace_idx ON opengeni_private.insights_usage_root_rollups (workspace_id);
 COMMENT ON TABLE opengeni_private.insights_usage_root_rollups IS
-  'Day rollups per recorded root chat as well: per root and attribute set exactly the folded amounts of its recorded chats (1985).';
+  'Day rollups of the large root chats (insights_usage_root_trees): per root and attribute set exactly the folded amounts of its recorded chats (1985).';
+
+-- The root chats with at least 64 recorded chats. Only these keep root
+-- rollups; a smaller tree is read per chat. A root is marked (built false)
+-- when its tree reaches the threshold and its root rollups are built from
+-- its chats' folded amounts at the end of that fold or backfill step.
+CREATE TABLE opengeni_private.insights_usage_root_trees (
+    account_id uuid NOT NULL,
+    workspace_id uuid NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+    root_session_id uuid NOT NULL,
+    built boolean NOT NULL,
+    PRIMARY KEY (workspace_id, account_id, root_session_id)
+);
+COMMENT ON TABLE opengeni_private.insights_usage_root_trees IS
+  'Root chats whose recorded trees are large enough to keep root rollups (1985).';
 
 CREATE TABLE opengeni_private.insights_usage_axis_rollups (
     account_id uuid NOT NULL,
@@ -158,9 +175,8 @@ CREATE TABLE opengeni_private.insights_usage_axis_rollups (
     charged_micros bigint NOT NULL,
     debits bigint NOT NULL,
     CONSTRAINT insights_usage_axis_rollups_key UNIQUE NULLS NOT DISTINCT
-      (account_id, workspace_id, axis, monthly, start, class_id, priced, payer, provider, model, value_id, value_text)
+      (workspace_id, account_id, axis, monthly, start, class_id, priced, payer, provider, model, value_id, value_text)
 );
-CREATE INDEX insights_usage_axis_rollups_workspace_idx ON opengeni_private.insights_usage_axis_rollups (workspace_id);
 -- The chart reads the day rows of the classes that hold its largest groups.
 CREATE INDEX insights_usage_axis_rollups_class_idx
   ON opengeni_private.insights_usage_axis_rollups (account_id, workspace_id, axis, monthly, class_id, start);
@@ -170,37 +186,19 @@ COMMENT ON TABLE opengeni_private.insights_usage_axis_rollups IS
 CREATE TABLE opengeni_private.insights_usage_root_ranks (
     account_id uuid NOT NULL,
     workspace_id uuid NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
-    root_session_id uuid NOT NULL,
     day timestamp with time zone NOT NULL,
+    root_session_id uuid NOT NULL,
     class_id bigint NOT NULL,
     priced boolean NOT NULL,
     payer text NOT NULL,
-    recorded_at timestamp with time zone,
+    -- Only what ranking needs: the amount, the calls and the debits.
     calls bigint NOT NULL,
-    "tokenKnownCalls" bigint NOT NULL,
-    "cacheKnownCalls" bigint NOT NULL,
-    "cacheWriteKnownCalls" bigint NOT NULL,
-    "listClassKnownCalls" bigint NOT NULL,
-    "uncachedInput" bigint NOT NULL,
-    "cacheRead" bigint NOT NULL,
-    "cacheWrite" bigint NOT NULL,
-    output bigint NOT NULL,
-    reasoning bigint NOT NULL,
     "listMicros" bigint NOT NULL,
-    "pricedCalls" bigint NOT NULL,
-    "listApproxCalls" bigint NOT NULL,
-    "listUncachedInput" bigint NOT NULL,
-    "listCacheRead" bigint NOT NULL,
-    "listCacheWrite" bigint NOT NULL,
-    "listOutput" bigint NOT NULL,
     charged_micros bigint NOT NULL,
     debits bigint NOT NULL,
-    CONSTRAINT insights_usage_root_ranks_key UNIQUE (account_id, workspace_id, root_session_id, day, class_id, priced, payer)
+    -- Ranking reads the window's days.
+    CONSTRAINT insights_usage_root_ranks_key PRIMARY KEY (workspace_id, account_id, day, root_session_id, class_id, priced, payer)
 );
--- Ranking reads the window's days from this index alone.
-CREATE INDEX insights_usage_root_ranks_day_idx ON opengeni_private.insights_usage_root_ranks (account_id, workspace_id, day)
-  INCLUDE (root_session_id, class_id, priced, payer, calls, "listMicros", charged_micros, debits);
-CREATE INDEX insights_usage_root_ranks_workspace_idx ON opengeni_private.insights_usage_root_ranks (workspace_id);
 COMMENT ON TABLE opengeni_private.insights_usage_root_ranks IS
   'Day sums per root chat, visibility class and payer, for ranking root chats (1985). Read only for a ready scope.';
 
@@ -226,6 +224,7 @@ CREATE TYPE opengeni_private.insights_usage_day_move AS (
 );
 
 REVOKE ALL ON TABLE opengeni_private.insights_usage_root_rollups FROM PUBLIC;
+REVOKE ALL ON TABLE opengeni_private.insights_usage_root_trees FROM PUBLIC;
 REVOKE ALL ON TABLE opengeni_private.insights_usage_axis_rollups FROM PUBLIC;
 REVOKE ALL ON TABLE opengeni_private.insights_usage_root_ranks FROM PUBLIC;
 REVOKE ALL ON TABLE opengeni_private.insights_usage_fold_backoff FROM PUBLIC;
@@ -467,6 +466,44 @@ BEGIN
           LEFT JOIN @SCHEMA@.workspace_memberships access ON f.axis=5 AND access.account_id=a AND access.workspace_id=w
             AND access.subject_id=f.value_text
           LEFT JOIN @SCHEMA@.auth_users u ON access.subject_id='user:'||u.id)$sql$,
+    -- The folded rows of the root chats in relation $P (column root) per
+    -- day and set: a large tree's from its root rollups, a small one's from
+    -- its chats.
+    'ROOTROWS', $sql$SELECT r.root_session_id AS root,r.day,r.dim_id,r.provider,r.model,r.payer,r.scheduled_task_id,r.recorded_at,
+            @MCOLS(r)@,r.charged_micros,r.debits
+          FROM $P p JOIN opengeni_private.insights_usage_root_trees b ON b.workspace_id=w AND b.account_id=a
+            AND b.root_session_id=p.root AND b.built
+          JOIN opengeni_private.insights_usage_root_rollups r ON r.workspace_id=w AND r.account_id=a AND r.root_session_id=p.root
+            AND r.day>=first_day AND r.day<last_day
+          UNION ALL
+          SELECT c.root_session_id,f.day,c.dim_id,f.provider,f.model,f.payer,f.scheduled_task_id,f.recorded_at,@MCOLS(f)@,
+            f.charged_micros,f.debits
+          FROM $P p CROSS JOIN LATERAL(SELECT c.session_id,c.root_session_id,c.dim_id FROM opengeni_private.insights_usage_chat_dims c
+            WHERE c.account_id=a AND c.workspace_id=w AND c.root_session_id=p.root OFFSET 0) c
+          CROSS JOIN LATERAL opengeni_insights_internal.insights_usage_day_chat_folded(a,w,c.session_id,first_day,last_day) f
+          WHERE first_day<last_day AND NOT EXISTS(SELECT 1 FROM opengeni_private.insights_usage_root_trees b
+            WHERE b.workspace_id=w AND b.account_id=a AND b.root_session_id=p.root AND b.built)$sql$,
+    -- The folded rows of the window's chats of small trees per recorded root
+    -- chat, day and set (hourly call rollups less their queued deltas, and
+    -- charge rollups).
+    'SMALLROWS', $sql$SELECT c.root_session_id AS root,u.day,c.dim_id,u.provider,u.model,u.payer,u.scheduled_task_id,
+            max(u.recorded_at) AS recorded_at,@MSUMAS(u)@,sum(u.charged_micros)::bigint AS charged_micros,sum(u.debits)::bigint AS debits
+          FROM(SELECT h.session_id,@DAY(h.hour)@ AS day,h.provider,h.model,h.payer,h.scheduled_task_id,h.recorded_at,@MCOLS(h)@,
+              0::bigint AS charged_micros,0::bigint AS debits
+            FROM opengeni_private.insights_usage_hourly_rollups h
+            WHERE h.account_id=a AND h.workspace_id=w AND h.hour>=first_day AND h.hour<last_day
+            UNION ALL SELECT q.session_id,@DAY(q.hour)@,q.provider,q.model,q.payer,q.scheduled_task_id,NULL,@MNEG(q)@,0,0
+            FROM opengeni_private.insights_usage_call_deltas q
+            WHERE q.account_id=a AND q.workspace_id=w AND(q.account_id,q.workspace_id,q.id)>=(a,w,0)
+              AND(q.account_id,q.workspace_id,q.id)<=(a,w,@MAXID@) AND q.hour>=first_day AND q.hour<last_day
+            UNION ALL SELECT d.session_id,@DAY(d.hour)@,d.provider,d.model,'opengeni_credits',d.scheduled_task_id,NULL,@MZERO()@,
+              d.charged_micros,d.debits
+            FROM opengeni_private.insights_usage_charge_rollups d
+            WHERE d.account_id=a AND d.workspace_id=w AND d.hour>=first_day AND d.hour<last_day) u
+          JOIN opengeni_private.insights_usage_chat_dims c ON c.account_id=a AND c.workspace_id=w AND c.session_id=u.session_id
+          WHERE NOT EXISTS(SELECT 1 FROM opengeni_private.insights_usage_root_trees b
+            WHERE b.workspace_id=w AND b.account_id=a AND b.root_session_id=c.root_session_id AND b.built)
+          GROUP BY c.root_session_id,u.day,c.dim_id,u.provider,u.model,u.payer,u.scheduled_task_id$sql$,
     -- The latest recording time of the window's visible items.
     'THROUGH', $sql$thru AS(
           SELECT max(x.recorded_at) AS recorded_at FROM(
@@ -535,49 +572,28 @@ CREATE FUNCTION opengeni_insights_internal.insights_usage_root_parts(a uuid, w u
     $fn$;
 $create$::text);
 
-  -- Adds root rollup deltas of one workspace to every level: the root
-  -- rollups, the day rollups (and a missing scope row, ready), the axis
-  -- rollups per day and month, and the root ranks; rows left empty are
-  -- deleted by the addresses the upserts returned. Folds and steps only,
-  -- under the scope's fold lock.
+  -- Adds day rollup deltas of one workspace to the day rollups (and a
+  -- missing scope row, ready) and to the axis rollups per day and month;
+  -- rows left empty are deleted by the addresses the upserts returned. Folds
+  -- and steps only, under the scope's fold lock.
   bodies := bodies || ($create$
-CREATE FUNCTION opengeni_insights_internal.insights_usage_day_apply_rooted(a uuid, w uuid,
-    deltas opengeni_private.insights_usage_root_rollups[]) RETURNS void
+CREATE FUNCTION opengeni_insights_internal.insights_usage_day_apply_levels(a uuid, w uuid,
+    deltas opengeni_private.insights_usage_day_rollups[]) RETURNS void
     LANGUAGE plpgsql
     SET search_path TO 'pg_catalog', @SCHEMA@, 'opengeni_private', 'pg_temp'
     SET jit TO 'off'
     AS $fn$
-    DECLARE emptied tid[];grouped opengeni_private.insights_usage_root_rollups[];
+    DECLARE emptied tid[];
     BEGIN
       @OWNER_CHECK@
       IF deltas IS NULL OR cardinality(deltas)=0 THEN RETURN; END IF;
       IF EXISTS(SELECT 1 FROM unnest(deltas) d WHERE d.account_id<>a OR d.workspace_id IS DISTINCT FROM w) THEN
-        RAISE EXCEPTION 'Insights root rollups take one workspace''s deltas at a time' USING ERRCODE='22023'; END IF;
-      grouped:=ARRAY(SELECT ROW(a,w,d.root_session_id,d.day,d.dim_id,d.provider,d.model,d.payer,d.scheduled_task_id,max(d.recorded_at),
-          @MSUM(d)@,sum(d.charged_micros)::bigint,sum(d.debits)::bigint)::opengeni_private.insights_usage_root_rollups
-        FROM unnest(deltas) d
-        GROUP BY d.root_session_id,d.day,d.dim_id,d.provider,d.model,d.payer,d.scheduled_task_id
-        HAVING NOT(@MSUMZERO(d)@ AND sum(d.charged_micros)=0 AND sum(d.debits)=0) OR max(d.recorded_at) IS NOT NULL
-        ORDER BY d.root_session_id,d.day,d.dim_id,d.provider,d.model,d.payer,d.scheduled_task_id);
-      IF cardinality(grouped)=0 THEN RETURN; END IF;
-      PERFORM opengeni_insights_internal.insights_usage_classify(a,w,ARRAY(SELECT DISTINCT g.dim_id FROM unnest(grouped) g));
-      WITH applied AS(
-        INSERT INTO opengeni_private.insights_usage_root_rollups AS r SELECT * FROM unnest(grouped)
-        ON CONFLICT(account_id,workspace_id,root_session_id,day,dim_id,provider,model,payer,scheduled_task_id) DO UPDATE
-          SET recorded_at=greatest(r.recorded_at,excluded.recorded_at),@MSET(r)@,
-            charged_micros=r.charged_micros+excluded.charged_micros,debits=r.debits+excluded.debits
-        RETURNING r.ctid AS row_id,r.*)
-      SELECT array_agg(e.row_id) INTO emptied FROM applied e WHERE @MISZERO(e)@ AND e.charged_micros=0 AND e.debits=0;
-      IF emptied IS NOT NULL THEN
-        DELETE FROM opengeni_private.insights_usage_root_rollups r
-        WHERE r.ctid=ANY(emptied) AND @MISZERO(r)@ AND r.charged_micros=0 AND r.debits=0;
-      END IF;
-      PERFORM opengeni_insights_internal.insights_usage_day_apply(ARRAY(
-        SELECT ROW(a,w,g.day,g.dim_id,g.provider,g.model,g.payer,g.scheduled_task_id,g.recorded_at,@MCOLS(g)@,
-          g.charged_micros,g.debits)::opengeni_private.insights_usage_day_rollups FROM unnest(grouped) g));
+        RAISE EXCEPTION 'Insights day rollups take one workspace''s deltas at a time' USING ERRCODE='22023'; END IF;
+      PERFORM opengeni_insights_internal.insights_usage_classify(a,w,ARRAY(SELECT DISTINCT g.dim_id FROM unnest(deltas) g));
+      PERFORM opengeni_insights_internal.insights_usage_day_apply(deltas);
       WITH src AS MATERIALIZED(
           SELECT g.*,k.class_id,k.root_channel_id,k.root_agent_id,k.leaf_owner_subject,k.leaf_owner_membership
-          FROM unnest(grouped) g JOIN opengeni_private.insights_usage_dims k ON k.id=g.dim_id),
+          FROM unnest(deltas) g JOIN opengeni_private.insights_usage_dims k ON k.id=g.dim_id),
         expanded AS(
           SELECT v.axis,v.monthly,CASE WHEN v.monthly THEN @MONTH(s.day)@ ELSE s.day END AS start,s.class_id,
             s.provider IS NOT NULL AS priced,s.payer,CASE WHEN v.axis=1 THEN s.provider END AS provider,
@@ -598,7 +614,7 @@ CREATE FUNCTION opengeni_insights_internal.insights_usage_day_apply_rooted(a uui
         applied AS(
           INSERT INTO opengeni_private.insights_usage_axis_rollups AS r
           SELECT * FROM delta ORDER BY axis,monthly,start,class_id,priced,payer,provider,model,value_id,value_text
-          ON CONFLICT(account_id,workspace_id,axis,monthly,start,class_id,priced,payer,provider,model,value_id,value_text) DO UPDATE
+          ON CONFLICT(workspace_id,account_id,axis,monthly,start,class_id,priced,payer,provider,model,value_id,value_text) DO UPDATE
             SET recorded_at=greatest(r.recorded_at,excluded.recorded_at),@MSET(r)@,
               charged_micros=r.charged_micros+excluded.charged_micros,debits=r.debits+excluded.debits
           RETURNING r.ctid AS row_id,r.*)
@@ -607,25 +623,194 @@ CREATE FUNCTION opengeni_insights_internal.insights_usage_day_apply_rooted(a uui
         DELETE FROM opengeni_private.insights_usage_axis_rollups r
         WHERE r.ctid=ANY(emptied) AND @MISZERO(r)@ AND r.charged_micros=0 AND r.debits=0;
       END IF;
+    END
+    $fn$;
+$create$::text);
+
+  -- Adds root rank deltas of one workspace (ranking amounts per day, root
+  -- chat, class and payer); rows left empty are deleted. Folds and steps
+  -- only, under the scope's fold lock.
+  bodies := bodies || ($create$
+CREATE FUNCTION opengeni_insights_internal.insights_usage_rank_apply(a uuid, w uuid,
+    deltas opengeni_private.insights_usage_root_ranks[]) RETURNS void
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', @SCHEMA@, 'opengeni_private', 'pg_temp'
+    SET jit TO 'off'
+    AS $fn$
+    DECLARE emptied tid[];
+    BEGIN
+      @OWNER_CHECK@
+      IF deltas IS NULL OR cardinality(deltas)=0 THEN RETURN; END IF;
       WITH delta AS(
-          SELECT a AS account_id,w AS workspace_id,g.root_session_id,g.day,k.class_id,g.provider IS NOT NULL AS priced,g.payer,
-            max(g.recorded_at) AS recorded_at,@MSUMAS(g)@,sum(g.charged_micros)::bigint AS charged_micros,sum(g.debits)::bigint AS debits
-          FROM unnest(grouped) g JOIN opengeni_private.insights_usage_dims k ON k.id=g.dim_id
+          SELECT a AS account_id,w AS workspace_id,g.day,g.root_session_id,g.class_id,g.priced,g.payer,
+            sum(g.calls)::bigint AS calls,sum(g."listMicros")::bigint AS "listMicros",
+            sum(g.charged_micros)::bigint AS charged_micros,sum(g.debits)::bigint AS debits
+          FROM unnest(deltas) g
           WHERE g.root_session_id IS NOT NULL
-          GROUP BY g.root_session_id,g.day,k.class_id,g.provider IS NOT NULL,g.payer
-          HAVING NOT(@MSUMZERO(g)@ AND sum(g.charged_micros)=0 AND sum(g.debits)=0) OR max(g.recorded_at) IS NOT NULL),
+          GROUP BY g.day,g.root_session_id,g.class_id,g.priced,g.payer
+          HAVING sum(g.calls)<>0 OR sum(g."listMicros")<>0 OR sum(g.charged_micros)<>0 OR sum(g.debits)<>0),
         applied AS(
           INSERT INTO opengeni_private.insights_usage_root_ranks AS r
-          SELECT * FROM delta ORDER BY root_session_id,day,class_id,priced,payer
-          ON CONFLICT(account_id,workspace_id,root_session_id,day,class_id,priced,payer) DO UPDATE
+          SELECT * FROM delta ORDER BY day,root_session_id,class_id,priced,payer
+          ON CONFLICT(workspace_id,account_id,day,root_session_id,class_id,priced,payer) DO UPDATE
+            SET calls=r.calls+excluded.calls,"listMicros"=r."listMicros"+excluded."listMicros",
+              charged_micros=r.charged_micros+excluded.charged_micros,debits=r.debits+excluded.debits
+          RETURNING r.ctid AS row_id,r.*)
+      SELECT array_agg(e.row_id) INTO emptied FROM applied e
+      WHERE e.calls=0 AND e."listMicros"=0 AND e.charged_micros=0 AND e.debits=0;
+      IF emptied IS NOT NULL THEN
+        DELETE FROM opengeni_private.insights_usage_root_ranks r
+        WHERE r.ctid=ANY(emptied) AND r.calls=0 AND r."listMicros"=0 AND r.charged_micros=0 AND r.debits=0;
+      END IF;
+    END
+    $fn$;
+$create$::text);
+
+  -- Adds root rollup deltas of one workspace to the root rollups of its
+  -- built large trees (the deltas of other roots are not kept); rows left
+  -- empty are deleted. Folds and steps only, under the scope's fold lock.
+  bodies := bodies || ($create$
+CREATE FUNCTION opengeni_insights_internal.insights_usage_root_apply(a uuid, w uuid,
+    deltas opengeni_private.insights_usage_root_rollups[]) RETURNS void
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', @SCHEMA@, 'opengeni_private', 'pg_temp'
+    SET jit TO 'off'
+    AS $fn$
+    DECLARE emptied tid[];
+    BEGIN
+      @OWNER_CHECK@
+      IF deltas IS NULL OR cardinality(deltas)=0 THEN RETURN; END IF;
+      WITH delta AS(
+          SELECT a AS account_id,w AS workspace_id,d.root_session_id,d.day,d.dim_id,d.provider,d.model,d.payer,d.scheduled_task_id,
+            max(d.recorded_at) AS recorded_at,@MSUMAS(d)@,sum(d.charged_micros)::bigint AS charged_micros,sum(d.debits)::bigint AS debits
+          FROM unnest(deltas) d
+          WHERE d.root_session_id IN(SELECT t.root_session_id FROM opengeni_private.insights_usage_root_trees t
+            WHERE t.workspace_id=w AND t.account_id=a AND t.built)
+          GROUP BY d.root_session_id,d.day,d.dim_id,d.provider,d.model,d.payer,d.scheduled_task_id
+          HAVING NOT(@MSUMZERO(d)@ AND sum(d.charged_micros)=0 AND sum(d.debits)=0) OR max(d.recorded_at) IS NOT NULL),
+        applied AS(
+          INSERT INTO opengeni_private.insights_usage_root_rollups AS r
+          SELECT * FROM delta ORDER BY root_session_id,day,dim_id,provider,model,payer,scheduled_task_id
+          ON CONFLICT(workspace_id,account_id,root_session_id,day,dim_id,provider,model,payer,scheduled_task_id) DO UPDATE
             SET recorded_at=greatest(r.recorded_at,excluded.recorded_at),@MSET(r)@,
               charged_micros=r.charged_micros+excluded.charged_micros,debits=r.debits+excluded.debits
           RETURNING r.ctid AS row_id,r.*)
       SELECT array_agg(e.row_id) INTO emptied FROM applied e WHERE @MISZERO(e)@ AND e.charged_micros=0 AND e.debits=0;
       IF emptied IS NOT NULL THEN
-        DELETE FROM opengeni_private.insights_usage_root_ranks r
+        DELETE FROM opengeni_private.insights_usage_root_rollups r
         WHERE r.ctid=ANY(emptied) AND @MISZERO(r)@ AND r.charged_micros=0 AND r.debits=0;
       END IF;
+    END
+    $fn$;
+$create$::text);
+
+  -- Adds deltas per recorded root chat of one workspace to every level: the
+  -- day and axis rollups, the root ranks and the root rollups of the large
+  -- trees. Folds and steps only, under the scope's fold lock.
+  bodies := bodies || ($create$
+CREATE FUNCTION opengeni_insights_internal.insights_usage_day_apply_rooted(a uuid, w uuid,
+    deltas opengeni_private.insights_usage_root_rollups[]) RETURNS void
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', @SCHEMA@, 'opengeni_private', 'pg_temp'
+    SET jit TO 'off'
+    AS $fn$
+    BEGIN
+      @OWNER_CHECK@
+      IF deltas IS NULL OR cardinality(deltas)=0 THEN RETURN; END IF;
+      IF EXISTS(SELECT 1 FROM unnest(deltas) d WHERE d.account_id<>a OR d.workspace_id IS DISTINCT FROM w) THEN
+        RAISE EXCEPTION 'Insights root rollups take one workspace''s deltas at a time' USING ERRCODE='22023'; END IF;
+      PERFORM opengeni_insights_internal.insights_usage_day_apply_levels(a,w,ARRAY(
+        SELECT ROW(a,w,d.day,d.dim_id,d.provider,d.model,d.payer,d.scheduled_task_id,d.recorded_at,@MCOLS(d)@,
+          d.charged_micros,d.debits)::opengeni_private.insights_usage_day_rollups FROM unnest(deltas) d));
+      PERFORM opengeni_insights_internal.insights_usage_rank_apply(a,w,ARRAY(
+        SELECT ROW(a,w,d.day,d.root_session_id,k.class_id,d.provider IS NOT NULL,d.payer,d.calls,d."listMicros",
+          d.charged_micros,d.debits)::opengeni_private.insights_usage_root_ranks
+        FROM unnest(deltas) d JOIN opengeni_private.insights_usage_dims k ON k.id=d.dim_id WHERE d.root_session_id IS NOT NULL));
+      PERFORM opengeni_insights_internal.insights_usage_root_apply(a,w,deltas);
+    END
+    $fn$;
+$create$::text);
+
+  -- Marks the given root chats of one workspace whose recorded trees reach
+  -- @TREE@ chats as large (not built yet). Folds and steps only, under the
+  -- scope's fold lock.
+  bodies := bodies || ($create$
+CREATE FUNCTION opengeni_insights_internal.insights_usage_root_trees_grow(a uuid, w uuid, roots uuid[]) RETURNS void
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', @SCHEMA@, 'opengeni_private', 'pg_temp'
+    SET jit TO 'off'
+    AS $fn$
+    BEGIN
+      @OWNER_CHECK@
+      IF roots IS NULL OR cardinality(roots)=0 THEN RETURN; END IF;
+      INSERT INTO opengeni_private.insights_usage_root_trees(account_id,workspace_id,root_session_id,built)
+      SELECT a,w,r.id,false FROM(SELECT DISTINCT u.id FROM unnest(roots) u(id) WHERE u.id IS NOT NULL) r
+      WHERE NOT EXISTS(SELECT 1 FROM opengeni_private.insights_usage_root_trees t
+          WHERE t.workspace_id=w AND t.account_id=a AND t.root_session_id=r.id)
+        AND(SELECT count(*) FROM(SELECT 1 FROM opengeni_private.insights_usage_chat_dims c
+          WHERE c.account_id=a AND c.workspace_id=w AND c.root_session_id=r.id LIMIT @TREE@) x)>=@TREE@
+      ORDER BY r.id
+      ON CONFLICT(workspace_id,account_id,root_session_id) DO NOTHING;
+    END
+    $fn$;
+$create$::text);
+
+  -- Builds the root rollups of the workspace's large trees marked since
+  -- the last build, from their recorded chats' folded amounts. Called where
+  -- every taken queue row is applied (the end of a fold or backfill step),
+  -- so the folded amounts are exactly what the other levels hold.
+  bodies := bodies || ($create$
+CREATE FUNCTION opengeni_insights_internal.insights_usage_root_trees_build(a uuid, w uuid) RETURNS void
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', @SCHEMA@, 'opengeni_private', 'pg_temp'
+    SET jit TO 'off'
+    AS $fn$
+    DECLARE marked uuid[];
+    BEGIN
+      @OWNER_CHECK@
+      marked:=ARRAY(SELECT t.root_session_id FROM opengeni_private.insights_usage_root_trees t
+        WHERE t.workspace_id=w AND t.account_id=a AND NOT t.built ORDER BY 1);
+      IF cardinality(marked)=0 THEN RETURN; END IF;
+      UPDATE opengeni_private.insights_usage_root_trees t SET built=true
+      WHERE t.workspace_id=w AND t.account_id=a AND t.root_session_id=ANY(marked);
+      PERFORM opengeni_insights_internal.insights_usage_root_apply(a,w,ARRAY(
+        SELECT ROW(a,w,c.root_session_id,f.day,c.dim_id,f.provider,f.model,f.payer,f.scheduled_task_id,f.recorded_at,@MCOLS(f)@,
+          f.charged_micros,f.debits)::opengeni_private.insights_usage_root_rollups
+        FROM unnest(marked) m(id) CROSS JOIN LATERAL(SELECT c.session_id,c.root_session_id,c.dim_id
+          FROM opengeni_private.insights_usage_chat_dims c
+          WHERE c.account_id=a AND c.workspace_id=w AND c.root_session_id=m.id OFFSET 0) c
+        CROSS JOIN LATERAL opengeni_insights_internal.insights_usage_day_chat_folded(a,w,c.session_id,'-infinity','infinity') f));
+    END
+    $fn$;
+$create$::text);
+
+  -- As 1977's, with each attribute set's key computed once, and a tree that
+  -- reaches the threshold marked large.
+  bodies := bodies || ($create$
+CREATE OR REPLACE FUNCTION opengeni_insights_internal.insights_usage_chat_dims_ensure(a uuid, w uuid, ids uuid[]) RETURNS void
+    LANGUAGE plpgsql
+    SET search_path TO 'pg_catalog', @SCHEMA@, 'opengeni_private', 'pg_temp'
+    SET jit TO 'off'
+    AS $fn$
+    DECLARE missing opengeni_private.insights_usage_chat_attrs[];keys text[];
+    BEGIN
+      @OWNER_CHECK@
+      missing:=ARRAY(SELECT t FROM opengeni_insights_internal.insights_usage_chat_attrs_of(a,w,ARRAY(
+          SELECT DISTINCT x.id FROM unnest(ids) x(id) WHERE x.id IS NOT NULL AND NOT EXISTS(
+            SELECT 1 FROM opengeni_private.insights_usage_chat_dims c WHERE c.account_id=a AND c.workspace_id=w AND c.session_id=x.id))) t);
+      IF cardinality(missing)=0 THEN RETURN; END IF;
+      -- Each key once: keys[i] is missing[i]'s.
+      keys:=ARRAY(SELECT opengeni_insights_internal.insights_usage_dim_key(missing[i]) FROM generate_subscripts(missing,1) i ORDER BY i);
+      INSERT INTO opengeni_private.insights_usage_dims(account_id,workspace_id,attrs_key,@ATTRNAMES()@)
+      SELECT DISTINCT ON(keys[i]) a,w,keys[i],@ATTRS(t)@ FROM generate_subscripts(missing,1) i
+        CROSS JOIN LATERAL(SELECT (missing[i]).*) t ORDER BY keys[i]
+      ON CONFLICT(account_id,workspace_id,attrs_key) DO NOTHING;
+      INSERT INTO opengeni_private.insights_usage_chat_dims(account_id,workspace_id,session_id,root_session_id,dim_id)
+      SELECT a,w,(missing[i]).session_id,(missing[i]).root_session_id,d.id FROM generate_subscripts(missing,1) i
+        JOIN opengeni_private.insights_usage_dims d ON d.account_id=a AND d.workspace_id=w AND d.attrs_key=keys[i]
+      ORDER BY (missing[i]).session_id;
+      PERFORM opengeni_insights_internal.insights_usage_root_trees_grow(a,w,ARRAY(
+        SELECT DISTINCT t.root_session_id FROM unnest(missing) t WHERE t.root_session_id IS DISTINCT FROM t.session_id));
     END
     $fn$;
 $create$::text);
@@ -666,8 +851,10 @@ CREATE OR REPLACE FUNCTION opengeni_insights_internal.insights_usage_day_charges
 $create$::text);
 
   -- Folds at most max_rows queued call deltas of one workspace into every
-  -- level under each chat's recorded root and set. The rows are deleted and
-  -- read in one statement. Returns the rows folded.
+  -- level under each chat's recorded root and set (summed per chat and day
+  -- first, so each chat is looked up once). The rows are deleted and read in
+  -- one statement. Then builds the root rollups of trees marked large.
+  -- Returns the rows folded.
   bodies := bodies || ($create$
 CREATE OR REPLACE FUNCTION opengeni_insights_internal.insights_usage_day_calls_fold(a uuid, w uuid, max_rows integer) RETURNS integer
     LANGUAGE plpgsql
@@ -681,7 +868,10 @@ CREATE OR REPLACE FUNCTION opengeni_insights_internal.insights_usage_day_calls_f
         WHERE x.account_id=a AND x.workspace_id=w AND(x.account_id,x.workspace_id,x.id)>=(a,w,0)
           AND(x.account_id,x.workspace_id,x.id)<=(a,w,@MAXID@)
         ORDER BY x.account_id,x.workspace_id,x.id LIMIT greatest(max_rows,1)) q;
-      IF bound IS NULL THEN RETURN 0; END IF;
+      IF bound IS NULL THEN
+        PERFORM opengeni_insights_internal.insights_usage_root_trees_build(a,w);
+        RETURN 0;
+      END IF;
       WITH done AS(DELETE FROM opengeni_private.insights_usage_call_deltas x
           WHERE x.account_id=a AND x.workspace_id=w AND(x.account_id,x.workspace_id,x.id)>=(a,w,0)
             AND(x.account_id,x.workspace_id,x.id)<=(a,w,bound) RETURNING x.*)
@@ -689,10 +879,13 @@ CREATE OR REPLACE FUNCTION opengeni_insights_internal.insights_usage_day_calls_f
       PERFORM opengeni_insights_internal.insights_usage_chat_dims_ensure(a,w,ARRAY(SELECT t.session_id FROM unnest(taken) t));
       absent:=opengeni_insights_internal.insights_usage_absent_dim(a,w);
       PERFORM opengeni_insights_internal.insights_usage_day_apply_rooted(a,w,ARRAY(
-        SELECT ROW(a,w,c.root_session_id,@DAY(t.hour)@,coalesce(c.dim_id,absent),t.provider,t.model,t.payer,t.scheduled_task_id,
+        SELECT ROW(a,w,c.root_session_id,t.day,coalesce(c.dim_id,absent),t.provider,t.model,t.payer,t.scheduled_task_id,
           t.recorded_at,@MCOLS(t)@,0::bigint,0::bigint)::opengeni_private.insights_usage_root_rollups
-        FROM unnest(taken) t LEFT JOIN LATERAL(SELECT c.root_session_id,c.dim_id FROM opengeni_private.insights_usage_chat_dims c
+        FROM(SELECT t.session_id,@DAY(t.hour)@ AS day,t.provider,t.model,t.payer,t.scheduled_task_id,max(t.recorded_at) AS recorded_at,
+            @MSUMAS(t)@ FROM unnest(taken) t GROUP BY t.session_id,2,t.provider,t.model,t.payer,t.scheduled_task_id) t
+        LEFT JOIN LATERAL(SELECT c.root_session_id,c.dim_id FROM opengeni_private.insights_usage_chat_dims c
           WHERE c.account_id=a AND c.workspace_id=w AND c.session_id=t.session_id OFFSET 0) c ON true));
+      PERFORM opengeni_insights_internal.insights_usage_root_trees_build(a,w);
       RETURN n;
     END
     $fn$;
@@ -718,7 +911,7 @@ CREATE OR REPLACE FUNCTION opengeni_insights_internal.insights_usage_day_backfil
       nth timestamp with time zone;
       absent bigint;
       deltas opengeni_private.insights_usage_day_rollups[];
-      rooted opengeni_private.insights_usage_root_rollups[];
+      target opengeni_private.insights_usage_root_rollups[];
     BEGIN
       @OWNER_CHECK@
       IF current_setting('transaction_isolation')<>'read committed' THEN
@@ -786,33 +979,72 @@ CREATE OR REPLACE FUNCTION opengeni_insights_internal.insights_usage_day_backfil
           UNION SELECT q.session_id FROM opengeni_private.insights_usage_call_deltas q
             WHERE q.account_id=a AND q.workspace_id=w AND(q.account_id,q.workspace_id,q.id)>=(a,w,0) AND q.hour>=lo AND q.hour<hi));
         absent:=opengeni_insights_internal.insights_usage_absent_dim(a,w);
-        -- One snapshot (this statement's) for every input.
-        rooted:=ARRAY(
-          SELECT ROW(a,w,x.root_session_id,x.day,x.dim_id,x.provider,x.model,x.payer,x.scheduled_task_id,max(x.recorded_at),
-            @MSUM(x)@,sum(x.charged_micros)::bigint,sum(x.debits)::bigint)::opengeni_private.insights_usage_root_rollups
-          FROM(SELECT u.day,cd.root_session_id,coalesce(cd.dim_id,absent) AS dim_id,u.provider,u.model,u.payer,u.scheduled_task_id,
-                u.recorded_at,u.held,@MCOLS(u)@,u.charged_micros,u.debits
+        -- The workspace's amounts in [lo,hi) per day, recorded root chat and
+        -- set, from one snapshot (this statement's); each chat is looked up
+        -- once by primary key (the chat sets may have no statistics yet).
+        target:=ARRAY(
+          WITH src AS MATERIALIZED(
+              SELECT u.day,u.session_id,u.provider,u.model,u.payer,u.scheduled_task_id,max(u.recorded_at) AS recorded_at,
+                @MSUMAS(u)@,sum(u.charged_micros)::bigint AS charged_micros,sum(u.debits)::bigint AS debits
               FROM(SELECT @DAY(c.hour)@ AS day,c.session_id,c.provider,c.model,c.payer,c.scheduled_task_id,c.recorded_at,
-                    NULL::timestamptz AS held,@MCOLS(c)@,0::bigint AS charged_micros,0::bigint AS debits
+                    @MCOLS(c)@,0::bigint AS charged_micros,0::bigint AS debits
                   FROM opengeni_private.insights_usage_hourly_rollups c
                   WHERE c.account_id=a AND c.workspace_id=w AND c.hour>=lo AND c.hour<hi
-                UNION ALL SELECT @DAY(q.hour)@,q.session_id,q.provider,q.model,q.payer,q.scheduled_task_id,NULL,NULL,@MNEG(q)@,0,0
+                UNION ALL SELECT @DAY(q.hour)@,q.session_id,q.provider,q.model,q.payer,q.scheduled_task_id,NULL,@MNEG(q)@,0,0
                   FROM opengeni_private.insights_usage_call_deltas q
                   WHERE q.account_id=a AND q.workspace_id=w AND(q.account_id,q.workspace_id,q.id)>=(a,w,0) AND q.hour>=lo AND q.hour<hi
-                UNION ALL SELECT @DAY(d.hour)@,d.session_id,d.provider,d.model,'opengeni_credits',d.scheduled_task_id,NULL,NULL,
+                UNION ALL SELECT @DAY(d.hour)@,d.session_id,d.provider,d.model,'opengeni_credits',d.scheduled_task_id,NULL,
                     @MZERO()@,d.charged_micros,d.debits
                   FROM opengeni_private.insights_usage_charge_rollups d
                   WHERE d.account_id=a AND d.workspace_id=w AND d.hour>=lo AND d.hour<hi) u
-              LEFT JOIN LATERAL(SELECT cd.root_session_id,cd.dim_id FROM opengeni_private.insights_usage_chat_dims cd
-                WHERE cd.account_id=a AND cd.workspace_id=w AND cd.session_id=u.session_id OFFSET 0) cd ON true
-            UNION ALL SELECT r.day,r.root_session_id,r.dim_id,r.provider,r.model,r.payer,r.scheduled_task_id,NULL,r.recorded_at,
-                @MNEG(r)@,-r.charged_micros,-r.debits
-              FROM opengeni_private.insights_usage_root_rollups r
-              WHERE r.account_id=a AND r.workspace_id=w AND r.day>=lo AND r.day<hi) x
-          GROUP BY x.day,x.root_session_id,x.dim_id,x.provider,x.model,x.payer,x.scheduled_task_id
+              GROUP BY 1,2,3,4,5,6),
+            chats AS MATERIALIZED(
+              SELECT s.session_id,c.root_session_id,c.dim_id FROM(SELECT DISTINCT s.session_id FROM src s) s
+              LEFT JOIN LATERAL(SELECT c.root_session_id,c.dim_id FROM opengeni_private.insights_usage_chat_dims c
+                WHERE c.account_id=a AND c.workspace_id=w AND c.session_id=s.session_id OFFSET 0) c ON true)
+          SELECT ROW(a,w,c.root_session_id,s.day,coalesce(c.dim_id,absent),s.provider,s.model,s.payer,s.scheduled_task_id,
+              s.recorded_at,@MCOLS(s)@,s.charged_micros,s.debits)::opengeni_private.insights_usage_root_rollups
+          FROM src s JOIN chats c ON coalesce(c.session_id,@NIL@)=coalesce(s.session_id,@NIL@));
+        PERFORM opengeni_insights_internal.insights_usage_classify(a,w,ARRAY(SELECT DISTINCT t.dim_id FROM unnest(target) t));
+        -- Each level gets the difference between these amounts and its rows
+        -- of [lo,hi) (folds may have added some already).
+        PERFORM opengeni_insights_internal.insights_usage_day_apply_levels(a,w,ARRAY(
+          SELECT ROW(a,w,x.day,x.dim_id,x.provider,x.model,x.payer,x.scheduled_task_id,max(x.recorded_at),@MSUM(x)@,
+              sum(x.charged_micros)::bigint,sum(x.debits)::bigint)::opengeni_private.insights_usage_day_rollups
+          FROM(SELECT t.day,t.dim_id,t.provider,t.model,t.payer,t.scheduled_task_id,t.recorded_at,NULL::timestamptz AS held,
+                @MCOLS(t)@,t.charged_micros,t.debits FROM unnest(target) t
+            UNION ALL SELECT r.day,r.dim_id,r.provider,r.model,r.payer,r.scheduled_task_id,NULL,r.recorded_at,@MNEG(r)@,
+                -r.charged_micros,-r.debits
+              FROM opengeni_private.insights_usage_day_rollups r WHERE r.account_id=a AND r.workspace_id=w AND r.day>=lo AND r.day<hi) x
+          GROUP BY x.day,x.dim_id,x.provider,x.model,x.payer,x.scheduled_task_id
           HAVING NOT(@MSUMZERO(x)@ AND sum(x.charged_micros)=0 AND sum(x.debits)=0)
-            OR max(x.recorded_at)>coalesce(max(x.held),'-infinity'));
-        PERFORM opengeni_insights_internal.insights_usage_day_apply_rooted(a,w,rooted);
+            OR max(x.recorded_at)>coalesce(max(x.held),'-infinity')));
+        PERFORM opengeni_insights_internal.insights_usage_rank_apply(a,w,ARRAY(
+          SELECT ROW(a,w,x.day,x.root,x.class_id,x.priced,x.payer,sum(x.calls)::bigint,sum(x."listMicros")::bigint,
+              sum(x.charged_micros)::bigint,sum(x.debits)::bigint)::opengeni_private.insights_usage_root_ranks
+          FROM(SELECT t.day,t.root_session_id AS root,k.class_id,t.provider IS NOT NULL AS priced,t.payer,t.calls,t."listMicros",
+                t.charged_micros,t.debits
+              FROM unnest(target) t JOIN opengeni_private.insights_usage_dims k ON k.id=t.dim_id WHERE t.root_session_id IS NOT NULL
+            UNION ALL SELECT r.day,r.root_session_id,r.class_id,r.priced,r.payer,-r.calls,-r."listMicros",-r.charged_micros,-r.debits
+              FROM opengeni_private.insights_usage_root_ranks r WHERE r.workspace_id=w AND r.account_id=a AND r.day>=lo AND r.day<hi) x
+          GROUP BY x.day,x.root,x.class_id,x.priced,x.payer
+          HAVING sum(x.calls)<>0 OR sum(x."listMicros")<>0 OR sum(x.charged_micros)<>0 OR sum(x.debits)<>0));
+        PERFORM opengeni_insights_internal.insights_usage_root_apply(a,w,ARRAY(
+          SELECT ROW(a,w,x.root_session_id,x.day,x.dim_id,x.provider,x.model,x.payer,x.scheduled_task_id,max(x.recorded_at),
+              @MSUM(x)@,sum(x.charged_micros)::bigint,sum(x.debits)::bigint)::opengeni_private.insights_usage_root_rollups
+          FROM(SELECT t.root_session_id,t.day,t.dim_id,t.provider,t.model,t.payer,t.scheduled_task_id,t.recorded_at,
+                NULL::timestamptz AS held,@MCOLS(t)@,t.charged_micros,t.debits FROM unnest(target) t
+              WHERE t.root_session_id IN(SELECT b.root_session_id FROM opengeni_private.insights_usage_root_trees b
+                WHERE b.workspace_id=w AND b.account_id=a AND b.built)
+            UNION ALL SELECT r.root_session_id,r.day,r.dim_id,r.provider,r.model,r.payer,r.scheduled_task_id,NULL,r.recorded_at,
+                @MNEG(r)@,-r.charged_micros,-r.debits
+              FROM opengeni_private.insights_usage_root_trees b JOIN opengeni_private.insights_usage_root_rollups r
+                ON r.workspace_id=w AND r.account_id=a AND r.root_session_id=b.root_session_id AND r.day>=lo AND r.day<hi
+              WHERE b.workspace_id=w AND b.account_id=a AND b.built) x
+          GROUP BY x.root_session_id,x.day,x.dim_id,x.provider,x.model,x.payer,x.scheduled_task_id
+          HAVING NOT(@MSUMZERO(x)@ AND sum(x.charged_micros)=0 AND sum(x.debits)=0)
+            OR max(x.recorded_at)>coalesce(max(x.held),'-infinity')));
+        PERFORM opengeni_insights_internal.insights_usage_root_trees_build(a,w);
       END IF;
       UPDATE opengeni_private.insights_usage_day_rollup_scopes s SET backfilled_from=lo,ready=(lo='-infinity')
         WHERE s.account_id=a AND s.workspace_id IS NOT DISTINCT FROM w AND NOT s.ready;
@@ -862,7 +1094,11 @@ CREATE OR REPLACE FUNCTION opengeni_insights_internal.insights_usage_day_moves(a
             WHERE c.account_id=a AND c.workspace_id=w AND c.root_session_id=p.id OFFSET 0) c),
         taus AS MATERIALIZED(SELECT s.root,s.dim_id,d.attrs_key AS old_key,t.t,
             opengeni_insights_internal.insights_usage_dim_key(t.t) AS key,
-            NOT @HIDEABLE(d)@ AND @TAUHIDE(d)@ AS unsafe
+            -- A set moves one chat at a time when its chats may now be
+            -- hidden while they could not before, or its tree keeps no
+            -- root rollups.
+            (NOT @HIDEABLE(d)@ AND @TAUHIDE(d)@) OR NOT EXISTS(SELECT 1 FROM opengeni_private.insights_usage_root_trees b
+              WHERE b.workspace_id=w AND b.account_id=a AND b.root_session_id=s.root AND b.built) AS unsafe
           FROM root_sets s JOIN opengeni_private.insights_usage_dims d ON d.id=s.dim_id JOIN parts p ON p.id=s.root
           CROSS JOIN LATERAL(SELECT @TAU(d)@ AS t) t),
         candidates AS MATERIALIZED(SELECT o.session_id,o.root_session_id,o.dim_id FROM own o
@@ -911,6 +1147,8 @@ CREATE OR REPLACE FUNCTION opengeni_insights_internal.insights_usage_day_moves(a
         UPDATE opengeni_private.insights_usage_chat_dims c SET dim_id=d.id,root_session_id=m.to_root
         FROM unnest(chats) m JOIN opengeni_private.insights_usage_dims d ON d.account_id=a AND d.workspace_id=w AND d.attrs_key=m.attrs_key
         WHERE c.account_id=a AND c.workspace_id=w AND c.session_id=m.session_id;
+        PERFORM opengeni_insights_internal.insights_usage_root_trees_grow(a,w,ARRAY(
+          SELECT m.to_root FROM unnest(chats) m WHERE m.to_root IS DISTINCT FROM m.from_root));
       END IF;
       IF cardinality(sets)>0 THEN
         -- A root's set moves whole: its root rollups, then its chats.
@@ -961,12 +1199,21 @@ CREATE FUNCTION opengeni_insights_internal.insights_usage_day_extra(a uuid, w uu
     SET plan_cache_mode TO 'force_custom_plan'
     AS $fn$
     DECLARE
-      -- The ragged edges [lo,first_day) and [last_day,hi) read their whole
-      -- hours [h1,h1e) and [last_day,h2e) from the hourly rollups, the rest
-      -- ([lo,h1), [h1e,first_day) and [h2e,hi)) from the calls and debits.
-      h1 timestamp with time zone:=least(CASE WHEN lo=@HOUR(lo)@ THEN lo ELSE @HOUR(lo)@+interval '1 hour' END,first_day);
-      h1e timestamp with time zone:=greatest(@HOUR(first_day)@,h1);
-      h2e timestamp with time zone:=CASE WHEN last_day<hi THEN @HOUR(hi)@ ELSE last_day END;
+      -- The ragged edges [x1,y1) (between lo and first_day) and [x2,y2)
+      -- (between last_day and hi), added when inside [lo,hi) and subtracted
+      -- when the caller reads a whole edge day from the rollups. Their whole
+      -- hours [h1,h1e) and [h2,h2e) come from the hourly rollups, the rest
+      -- ([x1,h1), [h1e,y1), [x2,h2) and [h2e,y2)) from the calls and debits.
+      x1 timestamp with time zone:=least(lo,first_day);
+      y1 timestamp with time zone:=greatest(lo,first_day);
+      s1 bigint:=CASE WHEN lo<first_day THEN 1 ELSE -1 END;
+      x2 timestamp with time zone:=least(hi,last_day);
+      y2 timestamp with time zone:=greatest(hi,last_day);
+      s2 bigint:=CASE WHEN last_day<hi THEN 1 ELSE -1 END;
+      h1 timestamp with time zone:=least(CASE WHEN x1=@HOUR(x1)@ THEN x1 ELSE @HOUR(x1)@+interval '1 hour' END,y1);
+      h1e timestamp with time zone:=greatest(@HOUR(y1)@,h1);
+      h2 timestamp with time zone:=least(CASE WHEN x2=@HOUR(x2)@ THEN x2 ELSE @HOUR(x2)@+interval '1 hour' END,y2);
+      h2e timestamp with time zone:=greatest(@HOUR(y2)@,h2);
     BEGIN
       @OWNER_CHECK@
       RETURN QUERY WITH queued AS MATERIALIZED(
@@ -992,6 +1239,12 @@ CREATE FUNCTION opengeni_insights_internal.insights_usage_day_extra(a uuid, w uu
             SELECT c.session_id,c.root_session_id,c.dim_id FROM opengeni_private.insights_usage_chat_dims c
             WHERE c.account_id=a AND c.workspace_id=w AND c.root_session_id=s.root AND c.dim_id=s.dim_id OFFSET 0) c
           WHERE s.unsafe
+          -- A queued root without root rollups (a small tree): its chats.
+          UNION SELECT c.session_id,c.root_session_id,c.dim_id FROM parts p CROSS JOIN LATERAL(
+            SELECT c.session_id,c.root_session_id,c.dim_id FROM opengeni_private.insights_usage_chat_dims c
+            WHERE c.account_id=a AND c.workspace_id=w AND c.root_session_id=p.id OFFSET 0) c
+          WHERE NOT EXISTS(SELECT 1 FROM opengeni_private.insights_usage_root_trees b
+            WHERE b.workspace_id=w AND b.account_id=a AND b.root_session_id=p.id AND b.built)
         ), cur AS MATERIALIZED(
           SELECT t AS attrs,opengeni_insights_internal.insights_usage_dim_key(t) AS key
           FROM opengeni_insights_internal.insights_usage_chat_attrs_of(a,w,ARRAY(SELECT c.session_id FROM candidates c)) t
@@ -1016,33 +1269,37 @@ CREATE FUNCTION opengeni_insights_internal.insights_usage_day_extra(a uuid, w uu
           UNION ALL SELECT u.session_id,@DAY(u.hour)@,u.provider,u.model,'opengeni_credits'::text,u.scheduled_task_id,NULL::timestamptz,
             @MZERO()@,u.charged_micros,u.debits
           FROM opengeni_insights_internal.insights_usage_charge_unfolded(a,w,@MAXID@,@MAXID@,first_day,last_day) u WHERE first_day<last_day
-          -- The ragged edges: their whole hours from the hourly call and
-          -- charge rollups and the charges not folded yet, the rest of an
+          -- The ragged edges, signed: their whole hours from the hourly call
+          -- and charge rollups and the charges not folded yet, the rest of an
           -- hour from the calls and debits.
-          UNION ALL SELECT r.session_id,@DAY(r.hour)@,r.provider,r.model,r.payer,r.scheduled_task_id,r.recorded_at,@MCOLS(r)@,
-            0::bigint,0::bigint
-          FROM opengeni_private.insights_usage_hourly_rollups r WHERE r.account_id=a AND r.workspace_id=w
-            AND(r.hour>=h1 AND r.hour<h1e OR r.hour>=last_day AND r.hour<h2e)
-          UNION ALL SELECT r.session_id,@DAY(r.hour)@,r.provider,r.model,r.payer,r.scheduled_task_id,r.recorded_at,@MCOLS(r)@,
-            0::bigint,0::bigint
-          FROM(SELECT x.* FROM opengeni_insights_internal.insights_usage_hourly_scan(a,w,lo,h1) x WHERE lo<h1
-            UNION ALL SELECT x.* FROM opengeni_insights_internal.insights_usage_hourly_scan(a,w,h1e,first_day) x WHERE h1e<first_day
-            UNION ALL SELECT x.* FROM opengeni_insights_internal.insights_usage_hourly_scan(a,w,h2e,hi) x WHERE h2e<hi) r
+          UNION ALL SELECT r.session_id,@DAY(r.hour)@,r.provider,r.model,r.payer,r.scheduled_task_id,
+            CASE WHEN v.sign>0 THEN r.recorded_at END,@MSIGNROW(r)@,0::bigint,0::bigint
+          FROM(SELECT r.session_id,r.hour,r.provider,r.model,r.payer,r.scheduled_task_id,r.recorded_at,@MCOLS(r)@,
+                CASE WHEN r.hour<y1 THEN s1 ELSE s2 END AS sg
+              FROM opengeni_private.insights_usage_hourly_rollups r WHERE r.account_id=a AND r.workspace_id=w
+                AND(r.hour>=h1 AND r.hour<h1e OR r.hour>=h2 AND r.hour<h2e)
+            UNION ALL SELECT x.session_id,x.hour,x.provider,x.model,x.payer,x.scheduled_task_id,x.recorded_at,@MCOLS(x)@,s1 FROM opengeni_insights_internal.insights_usage_hourly_scan(a,w,x1,h1) x WHERE x1<h1
+            UNION ALL SELECT x.session_id,x.hour,x.provider,x.model,x.payer,x.scheduled_task_id,x.recorded_at,@MCOLS(x)@,s1 FROM opengeni_insights_internal.insights_usage_hourly_scan(a,w,h1e,y1) x WHERE h1e<y1
+            UNION ALL SELECT x.session_id,x.hour,x.provider,x.model,x.payer,x.scheduled_task_id,x.recorded_at,@MCOLS(x)@,s2 FROM opengeni_insights_internal.insights_usage_hourly_scan(a,w,x2,h2) x WHERE x2<h2
+            UNION ALL SELECT x.session_id,x.hour,x.provider,x.model,x.payer,x.scheduled_task_id,x.recorded_at,@MCOLS(x)@,s2 FROM opengeni_insights_internal.insights_usage_hourly_scan(a,w,h2e,y2) x WHERE h2e<y2) r
+          CROSS JOIN LATERAL(SELECT r.sg AS sign) v
           -- A day's charges of a call identity, as Spend's amounts sum them
           -- (none when its debits net to nothing).
           UNION ALL SELECT c.session_id,c.day,c.provider,c.model,'opengeni_credits'::text,c.scheduled_task_id,
-            NULL::timestamptz,@MZERO()@,sum(c.charged_micros)::bigint,sum(c.debits)::bigint
-          FROM(SELECT c.session_id,@DAY(c.hour)@ AS day,c.provider,c.model,c.scheduled_task_id,c.charged_micros,c.debits
-          FROM opengeni_private.insights_usage_charge_rollups c WHERE c.account_id=a AND c.workspace_id=w
-            AND(c.hour>=h1 AND c.hour<h1e OR c.hour>=last_day AND c.hour<h2e)
-          UNION ALL SELECT c.session_id,@DAY(c.hour)@,c.provider,c.model,c.scheduled_task_id,c.charged_micros,c.debits
-          FROM(SELECT x.* FROM opengeni_insights_internal.insights_usage_charge_unfolded(a,w,@MAXID@,@MAXID@,h1,h1e) x WHERE h1<h1e
-            UNION ALL SELECT x.* FROM opengeni_insights_internal.insights_usage_charge_unfolded(a,w,@MAXID@,@MAXID@,last_day,h2e) x
-              WHERE last_day<h2e
-            UNION ALL SELECT x.* FROM opengeni_insights_internal.insights_usage_charge_scan(a,w,lo,h1) x WHERE lo<h1
-            UNION ALL SELECT x.* FROM opengeni_insights_internal.insights_usage_charge_scan(a,w,h1e,first_day) x WHERE h1e<first_day
-            UNION ALL SELECT x.* FROM opengeni_insights_internal.insights_usage_charge_scan(a,w,h2e,hi) x WHERE h2e<hi) c) c
-          GROUP BY c.session_id,c.day,c.provider,c.model,c.scheduled_task_id HAVING sum(c.debits)<>0
+            NULL::timestamptz,@MZERO()@,c.sg*sum(c.charged_micros)::bigint,c.sg*sum(c.debits)::bigint
+          FROM(SELECT c.session_id,@DAY(c.hour)@ AS day,c.provider,c.model,c.scheduled_task_id,c.charged_micros,c.debits,
+              CASE WHEN c.hour<y1 THEN s1 ELSE s2 END AS sg
+            FROM opengeni_private.insights_usage_charge_rollups c WHERE c.account_id=a AND c.workspace_id=w
+              AND(c.hour>=h1 AND c.hour<h1e OR c.hour>=h2 AND c.hour<h2e)
+            UNION ALL SELECT x.session_id,@DAY(x.hour)@,x.provider,x.model,x.scheduled_task_id,x.charged_micros,x.debits,s1 FROM opengeni_insights_internal.insights_usage_charge_unfolded(a,w,@MAXID@,@MAXID@,h1,h1e) x
+              WHERE h1<h1e
+            UNION ALL SELECT x.session_id,@DAY(x.hour)@,x.provider,x.model,x.scheduled_task_id,x.charged_micros,x.debits,s2 FROM opengeni_insights_internal.insights_usage_charge_unfolded(a,w,@MAXID@,@MAXID@,h2,h2e) x
+              WHERE h2<h2e
+            UNION ALL SELECT x.session_id,@DAY(x.hour)@,x.provider,x.model,x.scheduled_task_id,x.charged_micros,x.debits,s1 FROM opengeni_insights_internal.insights_usage_charge_scan(a,w,x1,h1) x WHERE x1<h1
+            UNION ALL SELECT x.session_id,@DAY(x.hour)@,x.provider,x.model,x.scheduled_task_id,x.charged_micros,x.debits,s1 FROM opengeni_insights_internal.insights_usage_charge_scan(a,w,h1e,y1) x WHERE h1e<y1
+            UNION ALL SELECT x.session_id,@DAY(x.hour)@,x.provider,x.model,x.scheduled_task_id,x.charged_micros,x.debits,s2 FROM opengeni_insights_internal.insights_usage_charge_scan(a,w,x2,h2) x WHERE x2<h2
+            UNION ALL SELECT x.session_id,@DAY(x.hour)@,x.provider,x.model,x.scheduled_task_id,x.charged_micros,x.debits,s2 FROM opengeni_insights_internal.insights_usage_charge_scan(a,w,h2e,y2) x WHERE h2e<y2) c
+          GROUP BY c.session_id,c.day,c.provider,c.model,c.scheduled_task_id,c.sg HAVING sum(c.debits)<>0
         ), stale AS MATERIALIZED(
           -- Every queued chat (whatever the window): its recorded set may
           -- no longer be its attributes, nor its tree's.
@@ -1196,6 +1453,21 @@ CREATE FUNCTION opengeni_insights_internal.insights_usage_day_payloads_v2(a uuid
       first_day:=CASE WHEN lo=@DAY(lo)@ THEN lo ELSE @DAY(lo)@+interval '1 day' END;
       last_day:=@DAY(hi)@;
       IF last_day<=first_day THEN first_day:=hi;last_day:=hi; END IF;
+      -- A first ragged edge longer than its day's complement: the whole day
+      -- from the rollups, minus the complement (insights_usage_day_extra
+      -- signs it).
+      IF first_day<last_day THEN
+        IF lo<>@DAY(lo)@ AND lo-@DAY(lo)@<first_day-lo THEN first_day:=@DAY(lo)@; END IF;
+        -- A window ending at the latest usage (now, usually): no calls in
+        -- the whole hours after it, so its whole last day and the (near
+        -- empty) complement cost less than the day so far, and the day's
+        -- latest recorded call is the window's.
+        IF hi<>last_day AND NOT EXISTS(SELECT 1 FROM opengeni_private.insights_usage_hourly_rollups r
+            WHERE r.account_id=a AND r.workspace_id=w AND r.hour>=@HOUR(hi)@+interval '1 hour'
+              AND r.hour<last_day+interval '1 day') THEN
+          last_day:=last_day+interval '1 day';
+        END IF;
+      END IF;
       m_lo:=CASE WHEN first_day=@MONTH(first_day)@ THEN first_day ELSE @MONTH(first_day)@+interval '1 month' END;
       m_hi:=@MONTH(last_day)@;
       IF m_hi<=m_lo THEN m_lo:=first_day;m_hi:=first_day; END IF;
@@ -1278,30 +1550,30 @@ CREATE FUNCTION opengeni_insights_internal.insights_usage_day_payloads_v2(a uuid
       ELSIF roots IS NULL AND NOT fine AND NOT org THEN
         -- By root chat: items per root chat, everything else per kind.
         axis_n:=0;
-        RETURN QUERY WITH cls AS MATERIALIZED(@DIMS(d.class_id=d.id)@), @EX()@, @CELLS()@, @NAMED(cells)@, @KEYED(cells)@,
+        RETURN QUERY WITH cls AS MATERIALIZED(@DIMS(true)@), @EX()@, @CELLS()@, @NAMED(cells)@, @KEYED(cells)@,
           @FACETS()@, @THROUGH()@,
           ranks AS MATERIALIZED(
             SELECT x.root,sum(x.amount) AS amount,sum(x.calls) AS calls
             FROM(SELECT r.root_session_id AS root,r.charged_micros+r."listMicros" AS amount,r.calls,r.debits
                 FROM opengeni_private.insights_usage_root_ranks r JOIN cls k ON k.id=r.class_id
-                WHERE r.account_id=a AND r.workspace_id=w AND r.day>=first_day AND r.day<last_day
+                WHERE r.workspace_id=w AND r.account_id=a AND r.day>=first_day AND r.day<last_day
                   AND CASE WHEN r.priced THEN k.kind ELSE k.kind_unpriced END='item' AND(payers IS NULL OR r.payer=ANY(payers))
               UNION ALL SELECT e.root_session_id,e.charged_micros+e."listMicros",e.calls,e.debits FROM ex e
                 WHERE e.kind='item' AND(payers IS NULL OR e.payer=ANY(payers))) x
             GROUP BY x.root HAVING sum(x.calls)<>0 OR sum(x.debits)<>0),
           topk AS MATERIALIZED(
             SELECT r.root,r.amount,r.calls FROM ranks r ORDER BY r.amount DESC,r.calls DESC,'item:'||r.root::text LIMIT greatest(lim,6)),
+          -- The largest root chats' visible items per day, from their root
+          -- rollups or chats, and the extra rows.
           kd AS MATERIALIZED(
             SELECT x.root,x.day,x.payer,max(x.recorded_at) AS recorded_at,@MSUMAS(x)@,sum(x.charged_micros)::bigint AS charged_micros,
               sum(x.debits)::bigint AS debits
-            FROM(SELECT r.root_session_id AS root,r.day,r.payer,r.recorded_at,@MCOLS(r)@,r.charged_micros,r.debits
-                FROM topk t JOIN opengeni_private.insights_usage_root_ranks r ON r.account_id=a AND r.workspace_id=w
-                  AND r.root_session_id=t.root AND r.day>=first_day AND r.day<last_day
-                JOIN cls k ON k.id=r.class_id
-                WHERE CASE WHEN r.priced THEN k.kind ELSE k.kind_unpriced END='item' AND(payers IS NULL OR r.payer=ANY(payers))
+            FROM(SELECT r.root,r.day,r.payer,r.recorded_at,@MCOLS(r)@,r.charged_micros,r.debits
+                FROM(@ROOTROWS(topk)@) r JOIN cls k ON k.id=r.dim_id
+                WHERE CASE WHEN r.provider IS NULL THEN k.kind_unpriced ELSE k.kind END='item' AND(payers IS NULL OR r.payer=ANY(payers))
               UNION ALL SELECT e.root_session_id,e.day,e.payer,e.recorded_at,@MCOLS(e)@,e.charged_micros,e.debits FROM ex e
                 WHERE e.kind='item' AND e.root_session_id IN(SELECT t.root FROM topk t) AND(payers IS NULL OR e.payer=ANY(payers))) x
-            GROUP BY x.root,x.day,x.payer),
+            GROUP BY x.root,x.day,x.payer HAVING sum(x.calls)<>0 OR sum(x.debits)<>0),
           rwin AS MATERIALIZED(
             SELECT d.root,d.payer,max(d.recorded_at) AS recorded_at,@MSUMAS(d)@,sum(d.charged_micros)::bigint AS charged_micros
             FROM kd d GROUP BY d.root,d.payer HAVING sum(d.calls)<>0 OR sum(d.debits)<>0),
@@ -1362,6 +1634,12 @@ CREATE FUNCTION opengeni_insights_internal.insights_usage_day_payloads_v2(a uuid
         RETURN QUERY WITH sets AS MATERIALIZED(@DIMS(true)@), cls AS MATERIALIZED(SELECT s.* FROM sets s
             JOIN opengeni_private.insights_usage_dims d ON d.id=s.id AND d.class_id=d.id),
           @EX()@, @FACETS()@, @THROUGH()@,
+          -- The root chats read per root: those filtered, or by root chat
+          -- every large tree (the small ones are read per chat).
+          wanted AS MATERIALIZED(
+            SELECT DISTINCT u.id AS root FROM unnest(roots) u(id) WHERE u.id IS NOT NULL
+            UNION SELECT b.root_session_id FROM opengeni_private.insights_usage_root_trees b
+            WHERE use_roots AND roots IS NULL AND b.workspace_id=w AND b.account_id=a AND b.built),
           combined AS MATERIALIZED(
             SELECT x.kind,x.day,x.root,x.provider,x.model,x.payer,x.scheduled_task_id,x.root_channel_id,x.root_agent_id,
               x.leaf_owner_subject,x.leaf_owner_membership,max(x.recorded_at) AS recorded_at,@MSUMAS(x)@,
@@ -1379,19 +1657,19 @@ CREATE FUNCTION opengeni_insights_internal.insights_usage_day_payloads_v2(a uuid
                   r.provider,r.model,r.payer,r.scheduled_task_id,k.root_channel_id,k.root_agent_id,k.leaf_owner_subject,
                   k.leaf_owner_membership,r.recorded_at,@MCOLS(r)@,r.charged_micros,r.debits
                 FROM opengeni_private.insights_usage_day_rollups r JOIN sets k ON k.id=r.dim_id
-                WHERE NOT use_roots AND r.account_id=a AND r.workspace_id=w AND r.day>=first_day AND r.day<last_day
+                WHERE(NOT use_roots OR roots IS NULL) AND r.account_id=a AND r.workspace_id=w AND r.day>=first_day AND r.day<last_day
+                  -- By root chat, the items come per root chat below.
+                  AND(NOT use_roots OR CASE WHEN r.provider IS NULL THEN k.kind_unpriced ELSE k.kind END<>'item')
                 UNION ALL
-                SELECT CASE WHEN r.provider IS NULL THEN k.kind_unpriced ELSE k.kind END,r.day,r.root_session_id,
+                -- Per root chat: the root rollups of the large trees and the
+                -- chats of the small ones.
+                SELECT CASE WHEN r.provider IS NULL THEN k.kind_unpriced ELSE k.kind END,r.day,r.root,
                   r.provider,r.model,r.payer,r.scheduled_task_id,k.root_channel_id,k.root_agent_id,k.leaf_owner_subject,
                   k.leaf_owner_membership,r.recorded_at,@MCOLS(r)@,r.charged_micros,r.debits
-                FROM opengeni_private.insights_usage_root_rollups r JOIN sets k ON k.id=r.dim_id
-                WHERE use_roots AND roots IS NULL AND r.account_id=a AND r.workspace_id=w AND r.day>=first_day AND r.day<last_day
-                UNION ALL
-                SELECT CASE WHEN r.provider IS NULL THEN k.kind_unpriced ELSE k.kind END,r.day,r.root_session_id,
-                  r.provider,r.model,r.payer,r.scheduled_task_id,k.root_channel_id,k.root_agent_id,k.leaf_owner_subject,
-                  k.leaf_owner_membership,r.recorded_at,@MCOLS(r)@,r.charged_micros,r.debits
-                FROM opengeni_private.insights_usage_root_rollups r JOIN sets k ON k.id=r.dim_id
-                WHERE r.account_id=a AND r.workspace_id=w AND r.root_session_id=ANY(roots) AND r.day>=first_day AND r.day<last_day
+                FROM(@ROOTROWS(wanted)@
+                  UNION ALL SELECT s.* FROM(@SMALLROWS()@) s WHERE use_roots AND roots IS NULL) r
+                JOIN sets k ON k.id=r.dim_id
+                WHERE CASE WHEN r.provider IS NULL THEN k.kind_unpriced ELSE k.kind END='item'
                 UNION ALL
                 SELECT e.kind,e.day,e.root_session_id,e.provider,e.model,e.payer,e.scheduled_task_id,e.root_channel_id,
                   e.root_agent_id,e.leaf_owner_subject,e.leaf_owner_membership,e.recorded_at,@MCOLS(e)@,e.charged_micros,e.debits
@@ -1471,6 +1749,7 @@ CREATE OR REPLACE FUNCTION opengeni_insights_internal.insights_usage_charge_trun
         DELETE FROM opengeni_private.insights_usage_attr_changes;
         DELETE FROM opengeni_private.insights_usage_day_rollups;
         DELETE FROM opengeni_private.insights_usage_root_rollups;
+        DELETE FROM opengeni_private.insights_usage_root_trees;
         DELETE FROM opengeni_private.insights_usage_axis_rollups;
         DELETE FROM opengeni_private.insights_usage_root_ranks;
         DELETE FROM opengeni_private.insights_usage_chat_dims;
@@ -1686,8 +1965,8 @@ $create$::text);
       END LOOP;
     END LOOP;
     IF body ~ '@[A-Z]+\([^()@]*\)@' THEN RAISE EXCEPTION 'insights spend scale: fragments nest too deep'; END IF;
-    body := replace(replace(replace(replace(body, '@SCHEMA@', quote_ident(data_schema)), '@OWNER_CHECK@', owner_check),
-      '@NIL@', $sql$'00000000-0000-0000-0000-000000000000'::uuid$sql$), '@MAXID@', '9223372036854775807');
+    body := replace(replace(replace(replace(replace(body, '@SCHEMA@', quote_ident(data_schema)), '@OWNER_CHECK@', owner_check),
+      '@NIL@', $sql$'00000000-0000-0000-0000-000000000000'::uuid$sql$), '@MAXID@', '9223372036854775807'), '@TREE@', '64');
     IF body ~ '@[A-Z_]+@' THEN RAISE EXCEPTION 'insights spend scale: unexpanded token in %', left(body, 200); END IF;
     EXECUTE body;
   END LOOP;
@@ -1696,6 +1975,11 @@ $install$;
 
 REVOKE ALL ON FUNCTION opengeni_insights_internal.insights_usage_classify(uuid, uuid, bigint[]) FROM PUBLIC;
 REVOKE ALL ON FUNCTION opengeni_insights_internal.insights_usage_root_parts(uuid, uuid, uuid[]) FROM PUBLIC;
+REVOKE ALL ON FUNCTION opengeni_insights_internal.insights_usage_day_apply_levels(uuid, uuid, opengeni_private.insights_usage_day_rollups[]) FROM PUBLIC;
+REVOKE ALL ON FUNCTION opengeni_insights_internal.insights_usage_rank_apply(uuid, uuid, opengeni_private.insights_usage_root_ranks[]) FROM PUBLIC;
+REVOKE ALL ON FUNCTION opengeni_insights_internal.insights_usage_root_apply(uuid, uuid, opengeni_private.insights_usage_root_rollups[]) FROM PUBLIC;
+REVOKE ALL ON FUNCTION opengeni_insights_internal.insights_usage_root_trees_grow(uuid, uuid, uuid[]) FROM PUBLIC;
+REVOKE ALL ON FUNCTION opengeni_insights_internal.insights_usage_root_trees_build(uuid, uuid) FROM PUBLIC;
 REVOKE ALL ON FUNCTION opengeni_insights_internal.insights_usage_day_apply_rooted(uuid, uuid, opengeni_private.insights_usage_root_rollups[]) FROM PUBLIC;
 REVOKE ALL ON FUNCTION opengeni_insights_internal.insights_usage_day_extra(uuid, uuid, timestamp with time zone, timestamp with time zone, timestamp with time zone, timestamp with time zone) FROM PUBLIC;
 REVOKE ALL ON FUNCTION opengeni_insights_internal.insights_usage_group_key(jsonb, text) FROM PUBLIC;
