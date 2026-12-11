@@ -4881,6 +4881,10 @@ function SessionChatPane(props: {
   const modelRecovery = props.hasNewer
     ? null
     : currentModelRecovery({ ...props.session, effectiveControl: admissionControl }, props.events);
+  // Above the status row, or inside it on a phone (under the floating chips).
+  const modelRecoveryNotice = modelRecovery ? (
+    <ModelRecoveryNotice recovery={modelRecovery} inRow={phoneTouch} />
+  ) : null;
 
   const reviewDetailPane = reviewDetails ? (
     <div className="min-h-0 flex-1 overflow-y-auto" data-workspace-scroll-owner="self-managed">
@@ -5193,7 +5197,7 @@ function SessionChatPane(props: {
 
           {repositories.removalDialog}
 
-          {modelRecovery && !phoneTouch ? <ModelRecoveryNotice recovery={modelRecovery} /> : null}
+          {phoneTouch ? null : modelRecoveryNotice}
 
           {/* One slim status row above the composer: the agent's wait, queue,
           goal and activity. Hides entirely when there are no signals. */}
@@ -5201,9 +5205,7 @@ function SessionChatPane(props: {
             {/* Positioned: on a phone the floating chips sit just above this row. */}
             <div className={cn("mx-auto w-full max-w-3xl", phoneTouch && "relative")}>
               {/* On a phone the retry notice joins the row, so the chips float above it. */}
-              {modelRecovery && phoneTouch ? (
-                <ModelRecoveryNotice recovery={modelRecovery} inRow />
-              ) : null}
+              {phoneTouch ? modelRecoveryNotice : null}
               <SessionAdmissionNotice
                 key={`${props.session.workspaceId}:${props.session.id}`}
                 session={props.session}

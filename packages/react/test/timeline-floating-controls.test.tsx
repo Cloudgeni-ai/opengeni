@@ -62,13 +62,13 @@ function box(top: number, height: number): DOMRect {
 }
 
 /** Scroll back up, with the latest question above the view: both buttons apply. */
-async function readAboveTheTip(container: HTMLElement) {
+async function readAboveTheTip(container: HTMLElement, height = 400) {
   const scroller = container.querySelector<HTMLElement>("[data-og-timeline-scroller]")!;
   Object.defineProperties(scroller, {
-    clientHeight: { value: 400 },
+    clientHeight: { value: height },
     scrollHeight: { value: 2400 },
   });
-  scroller.getBoundingClientRect = () => box(0, 400);
+  scroller.getBoundingClientRect = () => box(0, height);
   for (const prompt of container.querySelectorAll<HTMLElement>("[data-og-prompt]")) {
     prompt.getBoundingClientRect = () => box(-600, 40);
   }
@@ -164,6 +164,33 @@ test("off by default: the buttons keep their centred places and the list adds no
     expect(view.container.querySelector("[data-og-timeline-floating-room]")).toBeNull();
     expect(nav(view.container, "top")!.querySelector("[data-og-question-nav]")).not.toBeNull();
     expect(nav(view.container, "bottom")!.querySelector("[data-og-jump-to-latest]")).not.toBeNull();
+  } finally {
+    await view.unmount();
+  }
+});
+
+test("in a timeline too short for the stack, ↑ hides and ↓ stays", async () => {
+  const view = await renderComponent(
+    <MessageTimeline items={history()} turnSummary={{ rolling: true }} floatingControls />,
+  );
+  try {
+    // A landscape phone with the keyboard and a panel open.
+    await readAboveTheTip(view.container, 120);
+    const stack = nav(view.container, "stack")!;
+    expect(stack.querySelector("[data-og-question-nav]")).toBeNull();
+    expect(stack.querySelector("[data-og-jump-to-latest]")).not.toBeNull();
+  } finally {
+    await view.unmount();
+  }
+});
+
+test("off a phone a short timeline keeps ↑, as before", async () => {
+  const view = await renderComponent(
+    <MessageTimeline items={history()} turnSummary={{ rolling: true }} />,
+  );
+  try {
+    await readAboveTheTip(view.container, 120);
+    expect(nav(view.container, "top")!.querySelector("[data-og-question-nav]")).not.toBeNull();
   } finally {
     await view.unmount();
   }
