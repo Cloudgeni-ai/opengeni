@@ -4320,7 +4320,9 @@ export function buildOpenGeniAgent(
       ]
     : [];
   if (mediaTools.hosted.includes("image_generation")) {
-    hostedTools.push(imageGenerationTool({ model: "gpt-image-2" }));
+    // GPT-Image-2.6 is Image API only; 2.5 Sunburst is the newest model the
+    // Responses image_generation tool accepts.
+    hostedTools.push(imageGenerationTool({ model: "gpt-image-2.5-sunburst" }));
   }
   const providerImageGenerationTool = mediaTools.runtime.includes("generate_image")
     ? agentTool({

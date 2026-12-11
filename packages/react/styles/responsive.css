@@ -185,7 +185,8 @@
 
   [data-og-responsive-basis="container"]
     .og-composer-footer[data-footer-transcription-capturing]
-    .og-composer-actions {
+    .og-composer-actions
+    > :not([data-transcription-capturing]) {
     display: none;
   }
 
@@ -199,7 +200,7 @@
   [data-og-responsive-basis="container"]
     .og-composer-footer[data-footer-transcription-attention]
     .og-composer-actions
-    > :not([data-analytics-action]) {
+    > :not([data-analytics-action], [data-transcription-attention]) {
     display: none;
   }
 

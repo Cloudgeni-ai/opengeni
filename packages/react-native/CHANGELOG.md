@@ -1,5 +1,36 @@
 # @opengeni/react-native
 
+## 6.49.0
+
+### Minor Changes
+
+- f809da2: Inbox badge numbers count only what waits on you: questions, approvals, paused goals and connection cards, read or not, so opening the Inbox no longer lowers them. This applies to the web rail, the desktop Dock, the phone's tab bar and its app icon. Unread notes, replies and notices show as a dot on the Inbox in the web rail and the phone's tab bar, with no number. A hidden Inbox entry in the web rail comes back only when something waits on you. `inboxBadgeCount` now returns the needs-you count. The SDK adds `inboxHasUpdates`, `@opengeni/react` replaces `inboxAttentionCount` with `inboxRailBadge` (`{ count, updates }`), and `@opengeni/react-native` adds `nativeInboxHasUpdates`. Which items send a notification is unchanged.
+- 9b64628: The inbox counts the same everywhere and follows changes live. `GET /v1/inbox` adds `attention: { needsYou, updates }` (over items and notices; billing notices are not counted), items add `needsYou` and, for a schedule's current note, `thread` (how many earlier notes it replaced and the newest of them). The SDK exports `inboxAttention`, `inboxResponseAttention`, `inboxBadgeCount` and `inboxEntryNeedsYou` (also as `@opengeni/sdk/inbox-attention`), and the workspace live stream adds `workspace.inbox.changed`, sent to the inbox's owner whenever it changes and after a lost connection; the web app, the desktop app and the mobile app (while in front) re-read on it (`useNativeInbox` takes `liveWorkspaceId`, and its data carries `readStartedAt`, so the phone only clears notifications that reached it before the read). The web rail, the desktop Dock and the phone's badge count from the same shared rule (connection cards now count as needing you), and a timed or manual schedule's repeated notes collapse into one current note, and an unchanged repeat of the last unread alert sends no phone notification (a read or time-sensitive repeat still alerts). On iPhone a schedule keeps one notification; on Android the app clears a schedule's older notifications when it next reads the inbox. A late note from an older, overlapping run is kept under the newer one, silently; event-triggered runs stay separate alerts. Existing fields keep their meaning.
+
+### Patch Changes
+
+- 3450de5: Show each connection's real logo wherever connections are listed. The "personal connections in this chat" list, tool steps, sign-in requests, an agent's Can use list and event sources now find the logo the same way as the Connectors picker: the connector's own logo, then its service's logo, then its site icon. Gmail, Google Calendar, Google Drive and workspace-added MCP servers no longer show initials.
+
+  The mobile app's in-chat connect requests and sign-in rows now show the connector's logo instead of initials: its catalog logo, a bundled service mark (Gmail, Google Calendar, Google Drive, Outlook, Teams and others), or, through the API's image proxy, its upstream logo or site icon. `useNativeImageProxy` keeps the signed-in account's short-lived image proxy ticket current; the ticket is only put into image proxy addresses.
+
+- 89fff0f: The in-chat Connected Machine card is calmer. Its status is said once, in the line above the card, instead of again inside it. There is no rule under the card's header, and every row (machines, screen control, Chrome and Another computer) is split by the same quiet inset divider. Every row's action has the same button style. The Chrome and GitHub cards drop the same rule under their header, and the native machine request card no longer draws a divider above its first machine.
+- Updated dependencies [528b6e7]
+- Updated dependencies [f006cd7]
+- Updated dependencies [b628998]
+- Updated dependencies [2e865cf]
+- Updated dependencies [3450de5]
+- Updated dependencies [566b2c2]
+- Updated dependencies [f809da2]
+- Updated dependencies [9b64628]
+- Updated dependencies [89fff0f]
+- Updated dependencies [3e8a2c7]
+- Updated dependencies [a13aec1]
+- Updated dependencies [290c776]
+- Updated dependencies [90ac6e1]
+  - @opengeni/react@6.49.0
+  - @opengeni/contracts@6.49.0
+  - @opengeni/sdk@6.49.0
+
 ## 6.48.0
 
 ### Minor Changes

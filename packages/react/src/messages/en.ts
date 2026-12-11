@@ -1319,7 +1319,7 @@ export const englishMessages = {
     "Steer: the agent reads it as soon as it can, usually within seconds. Running tools aren't cut off.",
   "composerMessages.stillPausedByDisplayname": "Still paused by {displayName}",
   "composerMessages.stop": "Stop",
-  "composerMessages.stopTheResponse": "Stop the response",
+  "composerMessages.stopEsc": "Stop (Esc)",
   "composerMessages.thatSASlashCommand":
     "That's a slash command — press Enter in the command list to run it, or edit the line to send a message.",
   "composerMessages.thisDraftChangedInAnother":
@@ -3852,6 +3852,7 @@ export const englishMessages = {
   "native.presentation.noQueuedPrompts": "No queued prompts",
   "native.presentation.other": "Other",
   "native.presentation.pause": "Pause",
+  "native.presentation.stop": "Stop",
   "native.presentation.preparing": "Preparing…",
   "native.presentation.queue": "Queue",
   "native.presentation.queued": "Queued",
@@ -4740,6 +4741,8 @@ export const englishMessages = {
     "The voice listens and replies in this language.",
   "realtime.realtimeControl.voiceModel": "Voice model",
   "realtime.realtimeControl.voiceModelLabel": "Voice model: {label}",
+  "realtime.realtimeControl.voiceSettingsHint": "Right-click for voice settings",
+  "realtime.realtimeControl.otherVoices": "Other voices",
   "realtime.realtimeControl.voiceModelUnavailable": "Voice model unavailable",
   "realtime.realtimeControl.voiceReady": "Voice ready",
   "realtime.realtimeControl.voiceSettings": "Voice settings",
@@ -6250,6 +6253,7 @@ export const englishMessages = {
   "timeline.projection.filesCouldNotBeSaved":
     "This chat's files couldn't be saved before its workspace machine shut down.",
   "timeline.projection.interrupted": "Interrupted.",
+  "timeline.projection.stopped": "Stopped.",
   "timeline.projection.messageAnsweredWhenThereIsRoom":
     "Your message will be answered as soon as there is room. To continue sooner, switch to another model.",
   "timeline.projection.needsYou": "Needs you",
@@ -6825,6 +6829,9 @@ export const englishMessages = {
   "timeline.turnSummary.copyTurn": "Copy turn",
   "timeline.turnSummary.interrupted": "· interrupted",
   "timeline.turnSummary.interruptedAlone": "Interrupted",
+  "timeline.turnSummary.stopped": "· stopped",
+  "timeline.turnSummary.stoppedAlone": "Stopped",
+  "timeline.turnSummary.stopping": "Stopping",
   "timeline.turnSummary.failed": "Failed",
   "timeline.turnSummary.paused": "Paused",
   "timeline.turnSummary.preparation": "Preparation",

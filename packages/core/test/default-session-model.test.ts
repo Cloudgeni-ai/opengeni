@@ -178,6 +178,86 @@ function decide(
   });
 }
 
+describe("lists that include newer versions keep their derived default", () => {
+  // A catalog whose newer Codex versions supersede older ones, in either order:
+  // a newer version listed first must not become the derived default.
+  function newerCatalog(order: "newer-first" | "older-first") {
+    const base = hostedSettings();
+    const capabilities = configuredModels(withCodexCatalogProvider(base))[0]!.capabilities;
+    const codexModel = (slug: string, supersedes?: string) => ({
+      id: `codex/${slug}`,
+      upstreamModelId: slug,
+      label: slug,
+      capabilities,
+      ...(supersedes ? { supersedes: `codex/${supersedes}` } : {}),
+    });
+    const models = [
+      codexModel("gpt-6.2-astra", "gpt-6-astra"),
+      codexModel("gpt-6.1-sol"),
+      codexModel("gpt-6-astra"),
+    ];
+    return applyModelCatalogDocument(base, {
+      schemaVersion: 1,
+      builtInModels: ["gpt-6-sol"],
+      codexModels: order === "newer-first" ? models : models.toReversed(),
+    });
+  }
+  const astraOnly = (includeNewerModels: boolean): WorkspaceModelPolicyContract => ({
+    allowedProviders: null,
+    allowedModels: ["codex/gpt-6-astra"],
+    includeNewerModels,
+  });
+
+  for (const order of ["newer-first", "older-first"] as const) {
+    test(`the listed model stays the default (${order})`, () => {
+      const settings = newerCatalog(order);
+      const exact = decide(settings, { codex: true, policy: astraOnly(false) });
+      const newer = decide(settings, { codex: true, policy: astraOnly(true) });
+      expect(exact).toMatchObject({ model: "codex/gpt-6-astra", source: "subscription" });
+      expect(newer).toEqual(exact);
+      // The newer version is allowed and marked, so pickers still offer it.
+      const astra62 = selections(settings, { codex: true, policy: astraOnly(true) }).find(
+        (selection) => selection.model.id === "codex/gpt-6.2-astra",
+      );
+      expect(astra62).toMatchObject({
+        policyAllowed: true,
+        allowedOnlyAsNewerVersion: true,
+        newerVersionOf: ["codex/gpt-6-astra"],
+      });
+    });
+  }
+
+  test("a newer version becomes the default only when nothing listed can run", () => {
+    const settings = newerCatalog("newer-first");
+    const catalog = selections(settings, { codex: true, policy: astraOnly(true) }).map(
+      (selection) =>
+        selection.model.id === "codex/gpt-6-astra"
+          ? {
+              ...selection,
+              credentialReadiness: {
+                ...selection.credentialReadiness,
+                status: "not_ready" as const,
+              },
+              availability: {
+                status: "unavailable" as const,
+                selectable: false as const,
+                reason: "credential_not_ready" as const,
+                checkedAt: null,
+              },
+            }
+          : selection,
+    );
+    expect(
+      selectDefaultSessionModel({
+        settings,
+        selections: catalog,
+        workspaceDefaults: null,
+        creditsAvailable: false,
+      }),
+    ).toMatchObject({ model: "codex/gpt-6.2-astra", source: "subscription" });
+  });
+});
+
 describe("an agent's own model", () => {
   const settings = testSettings({});
   const choose = (agent: { model: string | null; reasoningEffort: string | null } | null) =>

@@ -5247,6 +5247,9 @@ export const workspaceModelPolicies = pgTable(
       .references(() => workspaces.id, { onDelete: "cascade" }),
     allowedProviders: text("allowed_providers").array(),
     allowedModels: text("allowed_models").array(),
+    // 1972: a listed model also allows its catalog-declared newer versions on
+    // the same route. Null reads as false (exact ids only).
+    includeNewerModels: boolean("include_newer_models"),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },
@@ -5269,6 +5272,8 @@ export const organizationModelDefaults = pgTable("organization_model_defaults", 
   } | null>(),
   allowedProviders: text("allowed_providers").array(),
   allowedModels: text("allowed_models").array(),
+  // 1972: see workspace_model_policies.include_newer_models.
+  includeNewerModels: boolean("include_newer_models"),
   modelCompactionThresholds: jsonb("model_compaction_thresholds")
     .$type<Record<string, number>>()
     .notNull()

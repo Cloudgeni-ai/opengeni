@@ -68,6 +68,7 @@ export {
   shouldSubmitOnKey,
   FILE_ONLY_MESSAGE_TEXT,
 } from "./hooks/use-composer";
+export { STOP_SETTLE_TIMEOUT_MS, useSettlingStop } from "./hooks/use-settling-stop";
 export type {
   ComposerBusySend,
   ComposerControllerState,

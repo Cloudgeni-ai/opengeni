@@ -94,7 +94,7 @@ describe("composer connector account controls (local fixture)", () => {
     { width: 1280, height: 900 },
     { width: 390, height: 844 },
   ]) {
-    test(`Customize removes a disconnected connector without reconnecting at ${viewport.width}px`, async () => {
+    test(`turning off a disconnected connector doesn't reconnect it at ${viewport.width}px`, async () => {
       const page = await browser.newPage({ viewport });
       page.setDefaultTimeout(10_000);
       page.setDefaultNavigationTimeout(15_000);
@@ -102,16 +102,28 @@ describe("composer connector account controls (local fixture)", () => {
         await page.goto(`${baseUrl}/test/connector-menu.html`);
         await page.getByRole("button", { name: "More composer actions" }).click();
         await page.getByRole("menuitem", { name: /Connectors/ }).click();
-        await page.getByRole("menuitemcheckbox", { name: "Customize connectors" }).click();
+        // Every row is a switch; there is no separate Customize switch.
+        expect(
+          await page.getByRole("menuitemcheckbox", { name: "Customize connectors" }).count(),
+        ).toBe(0);
         const connector = page.getByRole("menuitemcheckbox", { name: "Linear", exact: true });
         const slack = page.getByRole("menuitemcheckbox", { name: "Slack", exact: true });
         const settings = page.getByRole("menuitem", { name: "Slack account settings" });
         const settingsBefore = await settings.boundingBox();
         const toggleBefore = await slack.boundingBox();
-        expect(settingsBefore!.x + settingsBefore!.width).toBeLessThanOrEqual(toggleBefore!.x);
+        // The account settings gear sits after the row's switch.
+        expect(toggleBefore!.x + toggleBefore!.width).toBeLessThanOrEqual(settingsBefore!.x);
         await slack.click();
-        expect(await settings.boundingBox()).toEqual(settingsBefore);
-        expect(await slack.boundingBox()).toEqual(toggleBefore);
+        // Turning a connector off adds "Use workspace defaults" below the
+        // list, and the menu opens upward, so the whole list may shift; the
+        // row and its gear keep their size and place relative to each other.
+        const settingsAfter = await settings.boundingBox();
+        const toggleAfter = await slack.boundingBox();
+        expect(settingsAfter!.x).toBe(settingsBefore!.x);
+        expect(toggleAfter!.x).toBe(toggleBefore!.x);
+        expect(toggleAfter!.width).toBe(toggleBefore!.width);
+        expect(settingsAfter!.y - toggleAfter!.y).toBe(settingsBefore!.y - toggleBefore!.y);
+        await page.getByRole("menuitem", { name: "Use workspace defaults" }).waitFor();
         await slack.click();
         expect(await connector.getAttribute("aria-checked")).toBe("true");
         if (process.env.CONNECTOR_SCREENSHOT_DIR) {
@@ -122,8 +134,9 @@ describe("composer connector account controls (local fixture)", () => {
         }
         await connector.focus();
         await page.keyboard.press("Space");
-        await page.getByRole("menuitem", { name: "Reconnect Linear" }).waitFor();
-        expect(await connector.count()).toBe(0);
+        await connector.waitFor({ state: "detached" });
+        // Off, the row itself offers Reconnect; nothing reconnected.
+        expect(await page.getByRole("menuitem", { name: "Reconnect Linear" }).count()).toBe(1);
         expect(await page.getByRole("status", { includeHidden: true }).textContent()).toBe(
           "Preview connections use sample data.",
         );

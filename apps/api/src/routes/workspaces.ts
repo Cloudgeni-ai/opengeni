@@ -1058,12 +1058,14 @@ export function registerWorkspaceRoutes(app: Hono, deps: ApiRouteDeps): void {
           {
             allowedProviders: organizationDefaults.allowedProviders,
             allowedModels: organizationDefaults.allowedModels,
+            includeNewerModels: organizationDefaults.includeNewerModels === true,
             allowCreditModels: true,
           },
           {
             providerId: providerByModel.get(model.id) ?? model.provider,
             modelId: model.id,
             chargesCredits: false,
+            predecessorModelIds: model.newerVersionOf ?? [],
           },
         ).allowed;
       }
@@ -1729,11 +1731,16 @@ export function registerWorkspaceRoutes(app: Hono, deps: ApiRouteDeps): void {
       accountId: grant.accountId,
       workspaceId,
     });
+    const allowedModels = canonicalWorkspacePolicyModelIds(catalog.settings, payload.allowedModels);
     await upsertWorkspaceModelPolicy(deps.db, {
       accountId: grant.accountId,
       workspaceId,
       allowedProviders: payload.allowedProviders ?? null,
-      allowedModels: canonicalWorkspacePolicyModelIds(catalog.settings, payload.allowedModels),
+      allowedModels,
+      // Allowing every model clears the choice, so a later list saved by a
+      // client that predates it starts exact. Otherwise an omitted choice
+      // keeps the saved one: such a client never turns it off.
+      includeNewerModels: allowedModels === null ? false : payload.includeNewerModels,
     });
     return c.json(await workspaceModelPolicyResponse(deps, workspaceId));
   });
@@ -2089,6 +2096,7 @@ async function workspaceModelPolicyResponse(
   return WorkspaceModelPolicyResponse.parse({
     allowedProviders: effective?.allowedProviders ?? null,
     allowedModels: effective?.allowedModels ?? null,
+    includeNewerModels: effective?.includeNewerModels === true,
     source: layers.workspace ? "workspace" : layers.organization ? "organization" : "none",
     organization: layers.organization,
     allowCreditModels: layers.allowCreditModels,

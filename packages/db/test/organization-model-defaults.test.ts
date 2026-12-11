@@ -13,6 +13,7 @@ import {
   upsertWorkspaceModelPolicy,
   type DbClient,
 } from "../src";
+import { evaluateWorkspaceModelPolicy } from "@opengeni/contracts";
 
 // Organization model defaults: every workspace follows them until it saves
 // its own value, field by field.
@@ -82,8 +83,12 @@ describe("organization model defaults", () => {
       allowedModels: null,
     });
     expect(await getWorkspaceModelPolicyLayers(db, org.workspaceId)).toEqual({
-      workspace: { allowedProviders: null, allowedModels: null },
-      organization: { allowedProviders: null, allowedModels: ["model-a"] },
+      workspace: { allowedProviders: null, allowedModels: null, includeNewerModels: false },
+      organization: {
+        allowedProviders: null,
+        allowedModels: ["model-a"],
+        includeNewerModels: false,
+      },
       allowCreditModels: true,
     });
     expect(await getWorkspaceModelPolicy(db, org.workspaceId)).toEqual({
@@ -167,7 +172,11 @@ describe("organization model defaults", () => {
     await updateWorkspaceSettings(db, org.workspaceId, { allowCreditModels: false });
     expect(await getWorkspaceModelPolicyLayers(db, org.workspaceId)).toEqual({
       workspace: null,
-      organization: { allowedProviders: null, allowedModels: ["model-a"] },
+      organization: {
+        allowedProviders: null,
+        allowedModels: ["model-a"],
+        includeNewerModels: false,
+      },
       allowCreditModels: false,
     });
     expect(await getWorkspaceModelPolicy(db, org.workspaceId)).toEqual({
@@ -213,6 +222,227 @@ describe("organization model defaults", () => {
     await updateWorkspaceSettings(db, org.workspaceId, { allowCreditModels: true });
     expect(await getWorkspaceModelPolicy(db, org.workspaceId)).toBeNull();
   });
+
+  test("newer versions are allowed only where a list's owner turns them on", async () => {
+    if (!client) return;
+    const db = client.db;
+    const org = await organization("org-defaults-newer-models");
+    const newer = { providerId: "codex-subscription", chargesCredits: false };
+    const allows = async (modelId: string, predecessorModelIds: readonly string[]) => {
+      const policy = await getWorkspaceModelPolicy(db, org.workspaceId);
+      return evaluateWorkspaceModelPolicy(policy, { ...newer, modelId, predecessorModelIds })
+        .allowed;
+    };
+    // A saved exact list keeps its exact meaning.
+    await updateOrganizationModelDefaults(db, {
+      organizationId: org.accountId,
+      actorSubjectId: org.owner,
+      patch: { modelPolicy: { allowedProviders: null, allowedModels: ["codex/gpt-6.1-sol"] } },
+    });
+    expect((await getOrganizationModelDefaults(db, org.accountId)).includeNewerModels).toBe(false);
+    expect(await getWorkspaceModelPolicy(db, org.workspaceId)).toEqual({
+      allowedProviders: null,
+      allowedModels: ["codex/gpt-6.1-sol"],
+      allowCreditModels: true,
+    });
+    expect(await allows("codex/gpt-6.2-sol", ["codex/gpt-6.1-sol"])).toBe(false);
+
+    // The organization opts in: a newer version of a listed model passes.
+    await updateOrganizationModelDefaults(db, {
+      organizationId: org.accountId,
+      actorSubjectId: org.owner,
+      patch: {
+        modelPolicy: {
+          allowedProviders: null,
+          allowedModels: ["codex/gpt-6.1-sol"],
+          includeNewerModels: true,
+        },
+      },
+    });
+    expect(await getWorkspaceModelPolicy(db, org.workspaceId)).toEqual({
+      allowedProviders: null,
+      allowedModels: ["codex/gpt-6.1-sol"],
+      allowCreditModels: true,
+      modelAllowlists: [{ allowedModels: ["codex/gpt-6.1-sol"], includeNewerModels: true }],
+    });
+    expect(await allows("codex/gpt-6.2-sol", ["codex/gpt-6.1-sol"])).toBe(true);
+    expect(await allows("codex/gpt-6.2-astra", ["codex/gpt-6-astra"])).toBe(false);
+    expect(await allows("codex/gpt-6.2-sol", [])).toBe(false);
+
+    // A later patch that doesn't name the choice keeps it.
+    await updateOrganizationModelDefaults(db, {
+      organizationId: org.accountId,
+      actorSubjectId: org.owner,
+      patch: { modelPolicy: { allowedProviders: null, allowedModels: ["codex/gpt-6.1-sol"] } },
+    });
+    expect((await getOrganizationModelDefaults(db, org.accountId)).includeNewerModels).toBe(true);
+
+    // A workspace's own exact list stays exact under an opted-in organization.
+    await upsertWorkspaceModelPolicy(db, {
+      accountId: org.accountId,
+      workspaceId: org.workspaceId,
+      allowedProviders: null,
+      allowedModels: ["codex/gpt-6.1-sol"],
+    });
+    expect(await allows("codex/gpt-6.1-sol", [])).toBe(true);
+    expect(await allows("codex/gpt-6.2-sol", ["codex/gpt-6.1-sol"])).toBe(false);
+    // Its own opt-in lets it through both lists.
+    await upsertWorkspaceModelPolicy(db, {
+      accountId: org.accountId,
+      workspaceId: org.workspaceId,
+      allowedProviders: null,
+      allowedModels: ["codex/gpt-6.1-sol"],
+      includeNewerModels: true,
+    });
+    expect(await allows("codex/gpt-6.2-sol", ["codex/gpt-6.1-sol"])).toBe(true);
+    // An older client's PUT, which never names the choice, keeps it.
+    await upsertWorkspaceModelPolicy(db, {
+      accountId: org.accountId,
+      workspaceId: org.workspaceId,
+      allowedProviders: null,
+      allowedModels: ["codex/gpt-6.1-sol"],
+    });
+    expect((await getWorkspaceModelPolicyLayers(db, org.workspaceId)).workspace).toEqual({
+      allowedProviders: null,
+      allowedModels: ["codex/gpt-6.1-sol"],
+      includeNewerModels: true,
+    });
+    // "Allow every model" in the workspace leaves the organization's list deciding.
+    await upsertWorkspaceModelPolicy(db, {
+      accountId: org.accountId,
+      workspaceId: org.workspaceId,
+      allowedProviders: null,
+      allowedModels: null,
+      includeNewerModels: false,
+    });
+    expect(await allows("codex/gpt-6.2-sol", ["codex/gpt-6.1-sol"])).toBe(true);
+    expect(await allows("codex/gpt-6-luna", [])).toBe(false);
+
+    // Allowing every model in the organization clears its choice.
+    await updateOrganizationModelDefaults(db, {
+      organizationId: org.accountId,
+      actorSubjectId: org.owner,
+      patch: { modelPolicy: null },
+    });
+    expect((await getOrganizationModelDefaults(db, org.accountId)).includeNewerModels).toBe(false);
+  });
+
+  test("the first organization list can include newer versions, and clearing the list clears it", async () => {
+    if (!client) return;
+    const db = client.db;
+    const org = await organization("org-defaults-first-newer");
+    const read = () =>
+      getOrganizationModelDefaultsForAdministrator(db, {
+        organizationId: org.accountId,
+        actorSubjectId: org.owner,
+      });
+    const update = (patch: Parameters<typeof updateOrganizationModelDefaults>[1]["patch"]) =>
+      updateOrganizationModelDefaults(db, {
+        organizationId: org.accountId,
+        actorSubjectId: org.owner,
+        patch,
+      });
+    // No row yet: the switch is still reported, so the first list can turn it on.
+    expect((await read()).includeNewerModels).toBe(false);
+    expect((await getOrganizationModelDefaults(db, org.accountId)).includeNewerModels).toBe(false);
+    const created = await update({
+      modelPolicy: {
+        allowedProviders: null,
+        allowedModels: ["codex/gpt-6.1-sol"],
+        includeNewerModels: true,
+      },
+    });
+    expect(created).toMatchObject({
+      allowedModels: ["codex/gpt-6.1-sol"],
+      includeNewerModels: true,
+    });
+
+    // Allowing every model clears it, whether the policy is null or has no list.
+    expect(await update({ modelPolicy: null })).toMatchObject({
+      allowedModels: null,
+      includeNewerModels: false,
+    });
+    await update({
+      modelPolicy: {
+        allowedProviders: null,
+        allowedModels: ["codex/gpt-6.1-sol"],
+        includeNewerModels: true,
+      },
+    });
+    expect(
+      await update({ modelPolicy: { allowedProviders: ["codex"], allowedModels: null } }),
+    ).toMatchObject({ allowedModels: null, includeNewerModels: false });
+    // A list saved later without the field starts exact.
+    expect(
+      await update({
+        modelPolicy: { allowedProviders: null, allowedModels: ["codex/gpt-6.1-sol"] },
+      }),
+    ).toMatchObject({ includeNewerModels: false });
+  }, 60_000);
+
+  test("a list cleared by an older release never brings its newer-versions choice back", async () => {
+    if (!client) return;
+    const db = client.db;
+    const org = await organization("org-defaults-old-clear");
+    const list = ["codex/gpt-6.1-sol"];
+    // Opt in on both lists.
+    await updateOrganizationModelDefaults(db, {
+      organizationId: org.accountId,
+      actorSubjectId: org.owner,
+      patch: {
+        modelPolicy: { allowedProviders: null, allowedModels: list, includeNewerModels: true },
+      },
+    });
+    await upsertWorkspaceModelPolicy(db, {
+      accountId: org.accountId,
+      workspaceId: org.workspaceId,
+      allowedProviders: null,
+      allowedModels: list,
+      includeNewerModels: true,
+    });
+    // The previous release clears each list without naming the flag.
+    await shared!.admin`
+      update organization_model_defaults set allowed_models = null, updated_at = now()
+      where account_id = ${org.accountId}::uuid`;
+    await shared!.admin`
+      update workspace_model_policies set allowed_models = null, updated_at = now()
+      where workspace_id = ${org.workspaceId}::uuid`;
+    const stored = await shared!.admin<{ table: string; include_newer_models: boolean | null }[]>`
+      select 'organization' as table, include_newer_models from organization_model_defaults
+        where account_id = ${org.accountId}::uuid
+      union all
+      select 'workspace', include_newer_models from workspace_model_policies
+        where workspace_id = ${org.workspaceId}::uuid`;
+    expect(stored.map((row) => row.include_newer_models)).toEqual([false, false]);
+    // Even a write that names the flag can't keep it on a row without a list.
+    await shared!.admin`
+      update workspace_model_policies set include_newer_models = true
+      where workspace_id = ${org.workspaceId}::uuid`;
+    const [forced] = await shared!.admin<{ include_newer_models: boolean | null }[]>`
+      select include_newer_models from workspace_model_policies
+      where workspace_id = ${org.workspaceId}::uuid`;
+    expect(forced!.include_newer_models).toBe(false);
+
+    // A client that omits the field recreates each list: it starts exact.
+    expect(
+      await updateOrganizationModelDefaults(db, {
+        organizationId: org.accountId,
+        actorSubjectId: org.owner,
+        patch: { modelPolicy: { allowedProviders: null, allowedModels: list } },
+      }),
+    ).toMatchObject({ allowedModels: list, includeNewerModels: false });
+    expect(
+      await upsertWorkspaceModelPolicy(db, {
+        accountId: org.accountId,
+        workspaceId: org.workspaceId,
+        allowedProviders: null,
+        allowedModels: list,
+      }),
+    ).toMatchObject({ allowedModels: list, includeNewerModels: false });
+    expect((await getWorkspaceModelPolicyLayers(db, org.workspaceId)).workspace).toMatchObject({
+      includeNewerModels: false,
+    });
+  }, 60_000);
 
   test("updates field by field and merges compaction limits by model", async () => {
     if (!client) return;

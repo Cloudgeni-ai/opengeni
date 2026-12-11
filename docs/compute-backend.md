@@ -464,7 +464,7 @@ does not ship Docker.
 | `OPENGENI_COMPUTE_DISK_MIB` | How long each new sandbox's disk is (its image's length when unset). Its host books the whole length while the sandbox runs; at rest the disk holds only what its files use. Sandboxes made before a change keep their length |
 | `OPENGENI_COMPUTE_LARGE_MEMORY_MIB` | Offers the large size (below) with this much memory. Unset: no large size, and nothing else changes |
 | `OPENGENI_COMPUTE_LARGE_VCPUS`, `..._LARGE_MEMORY_REQUEST_MIB`, `..._LARGE_CPU_REQUEST_MILLIS`, `..._LARGE_DISK_MIB` | The rest of the large shape: unset processors and disk keep their standard values, unset requests scale with the box |
-| `OPENGENI_COMPUTE_LARGE_MAX_PER_ORGANIZATION` | How many new large boxes one organization can start while it runs that many (default 3; 0 for none); waking a sleeping large box is never limited |
+| `OPENGENI_COMPUTE_LARGE_MAX_PER_ORGANIZATION` | How many new large boxes one organization can start while it runs that many (default 3; 0 for none). Wakes are not capped; the plan's running-box limit bounds them, where a large box counts as its factor (2 for twice the memory) |
 | `OPENGENI_COMPUTE_DISK_GROWTH_MAX_MIB` | The longest a running sandbox's disk grows to on demand (default `32768`; `0` turns growth off). See "Disks grow on demand" below |
 | `OPENGENI_COMPUTE_AGENT_READY_TIMEOUT_MS` | How long create and wake wait for the agent |
 
@@ -503,11 +503,13 @@ large one and pay for it.
   like the running-box limits, not a sleeping one no turn holds) under the
   same organization lock as the running-box limits, for turns and for opening
   a desktop, terminal or file editor alike. A box past the cap, or one whose
-  count cannot be read, is made at the standard size. A sleeping large box
-  holds no slot, and it wakes at its own size even when the organization is
-  at the cap: a wake is never refused, delayed or resized for it (resizing
-  would end the programs it keeps in memory), so an organization can briefly
-  run more large boxes than the cap until some sleep again. The count runs
+  count cannot be read, is made at the standard size. The cap limits new
+  large boxes only. A sleeping large box holds no slot, and it wakes at its
+  own size even when the organization is at the cap (resizing would end the
+  programs it keeps in memory), so an organization can briefly run more large
+  boxes than the cap until some sleep again. Wakes are bounded by the plan's
+  running-box limit instead, where a large box counts as its factor (below).
+  The count runs
   workspace by workspace until the organization-wide count (migration 1982,
   created without runtime EXECUTE) is granted by a later migration.
 - **Never refused.** A session asking where the large size is not offered is
@@ -542,8 +544,14 @@ large one and pay for it.
   report that sums them (the daily box-time budgets, the card-trial budget,
   the workspace monthly warm cap and Insights warm time, captioned as
   standard-sandbox hours where the large size is offered) therefore weighs
-  a large box by its factor. The running-box limits count boxes, so a large
-  box counts once there; the cap above bounds how many of them are large. A
+  a large box by its factor. So does the organization's running-box limit
+  (`runningBoxesPerOrganization`) where the large size is offered: a large
+  box counts as its factor in standard boxes (2 for twice the memory), so
+  waking sleeping large boxes cannot take an organization past its plan's
+  limit. A wake that would pass it waits (a turn) or is refused (a viewer or
+  other holder), as at that limit before, and a new large box that would pass
+  it is made standard. A count that cannot be read counts each box once, as
+  before. The per-person and young-organization limits still count boxes. A
   large request that fell back is metered and billed as standard. Nothing
   changes for sessions that do not ask.
 - **Known limits.** A large box that slept and was evicted wakes at its own
