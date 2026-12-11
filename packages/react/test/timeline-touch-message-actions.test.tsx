@@ -193,3 +193,27 @@ test("on touch a tap inside a dialog opened from an older reply's row keeps the 
     await view.unmount();
   }
 });
+
+test("on touch a progress note mid-turn doesn't take the latest reply's row", async () => {
+  pointer("coarse");
+  sequence = 200;
+  const events = [
+    ...exchange("turn-p1", "First question", "Earlier answer"),
+    event("user.message", { text: "Next question" }, null),
+    event("turn.started", {}, "turn-p2"),
+    event(
+      "agent.message.completed",
+      { text: "Checking the logs", messageId: "turn-p2-note", phase: "commentary" },
+      "turn-p2",
+    ),
+  ];
+  const view = await renderComponent(<MessageTimeline events={events} />);
+  try {
+    await flush(50);
+    // The reply stays the latest one: a note arriving mid-turn must not fold
+    // its row and move what the reader is looking at.
+    expect(foldedOnTouch(footerOf(view.container, "Earlier answer"))).toBe(false);
+  } finally {
+    await view.unmount();
+  }
+});

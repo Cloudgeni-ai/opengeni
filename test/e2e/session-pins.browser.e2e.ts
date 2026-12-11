@@ -663,6 +663,15 @@ describe("session pins browser e2e (real API + non-superuser PostgreSQL)", () =>
       viewport: { width: 1280, height: 900 },
       extraHTTPHeaders: ownerHeaders,
     });
+    // Idle page warming fetches Agents and Capabilities ahead of time, and
+    // they draw settings rows. A browser asking to save data skips warming,
+    // so this checks only what a page load itself fetches.
+    await context.addInitScript(() => {
+      Object.defineProperty(Navigator.prototype, "connection", {
+        configurable: true,
+        get: () => ({ saveData: true }),
+      });
+    });
     const page = await context.newPage();
     const errors: string[] = [];
     const managementRequests: string[] = [];

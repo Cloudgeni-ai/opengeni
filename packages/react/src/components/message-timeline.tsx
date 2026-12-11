@@ -779,7 +779,9 @@ export function MessageTimeline({
   const latestAgentMessageId = useMemo(() => {
     for (let index = resolvedItems.length - 1; index >= 0; index -= 1) {
       const item = resolvedItems[index];
-      if (item?.kind === "agent-message") {
+      // Progress notes aren't the reply: each new one would fold the last
+      // one's row and move what the reader is looking at mid-turn.
+      if (item?.kind === "agent-message" && item.phase !== "commentary") {
         return item.id;
       }
     }
