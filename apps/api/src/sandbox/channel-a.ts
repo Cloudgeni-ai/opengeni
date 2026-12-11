@@ -917,6 +917,7 @@ async function withChannelAOperation<T>(
         : {}),
       emit,
       abandonSignal: budget.signal,
+      extendDeadline: budget.extendDeadline,
     });
     const result = await fn({
       service,

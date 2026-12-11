@@ -11,7 +11,10 @@
  * - repeated provider failures: after a failed provider call, the next one
  *   backs off exponentially, and after {@link DIRECT_OPERATION_MAX_CONSECUTIVE_PROVIDER_FAILURES}
  *   consecutive failures the operation is abandoned;
- * - a hard deadline from the moment the request holds the sandbox.
+ * - a hard deadline from the moment the request holds the sandbox. A step
+ *   with its own longer bound (a large file transfer) extends the deadline to
+ *   cover that bound with {@link DirectSandboxOperationBudget.extendDeadline},
+ *   so the deadline stays finite without cutting off bounded work.
  *
  * Once abandoned, every further provider call through the request's routed
  * session is refused before it reaches the provider, and {@link signal} is
@@ -24,7 +27,7 @@
 /** Consecutive failed provider calls after which a direct operation stops. */
 export const DIRECT_OPERATION_MAX_CONSECUTIVE_PROVIDER_FAILURES = 10;
 /** Used when a deployment gives no valid deadline (the configured default). */
-export const DIRECT_OPERATION_DEFAULT_DEADLINE_MS = 900_000;
+export const DIRECT_OPERATION_DEFAULT_DEADLINE_MS = 1_800_000;
 /** Backoff after the first failure; it doubles per further consecutive failure. */
 export const DIRECT_OPERATION_FAILURE_BACKOFF_BASE_MS = 100;
 export const DIRECT_OPERATION_FAILURE_BACKOFF_MAX_MS = 5_000;
@@ -82,13 +85,14 @@ export type DirectOperationBudgetOptions = {
 export class DirectSandboxOperationBudget {
   private readonly controller = new AbortController();
   private readonly startedAt = performance.now();
-  private readonly deadlineMs: number;
+  /** When the deadline fires, on the performance.now() clock. */
+  private deadlineAt: number;
   private readonly maxConsecutiveFailures: number;
   private readonly backoffBaseMs: number;
   private readonly backoffMaxMs: number;
   private readonly settleGraceMs: number;
   private readonly onAbandon: DirectOperationBudgetOptions["onAbandon"];
-  private readonly deadlineTimer: ReturnType<typeof setTimeout>;
+  private deadlineTimer: ReturnType<typeof setTimeout>;
   private consecutiveFailures = 0;
   /** Advances with every counted outcome. A failure counts only when its call
    * started at the current generation: calls that ran concurrently with an
@@ -98,10 +102,11 @@ export class DirectSandboxOperationBudget {
 
   constructor(options: DirectOperationBudgetOptions) {
     // Never throws: the caller creates it while already holding the sandbox.
-    this.deadlineMs =
+    const deadlineMs =
       Number.isFinite(options.deadlineMs) && options.deadlineMs > 0
         ? options.deadlineMs
         : DIRECT_OPERATION_DEFAULT_DEADLINE_MS;
+    this.deadlineAt = this.startedAt + deadlineMs;
     this.maxConsecutiveFailures = Math.max(
       1,
       options.maxConsecutiveFailures ?? DIRECT_OPERATION_MAX_CONSECUTIVE_PROVIDER_FAILURES,
@@ -110,8 +115,7 @@ export class DirectSandboxOperationBudget {
     this.backoffMaxMs = options.backoffMaxMs ?? DIRECT_OPERATION_FAILURE_BACKOFF_MAX_MS;
     this.settleGraceMs = options.settleGraceMs ?? DIRECT_OPERATION_ABANDON_SETTLE_GRACE_MS;
     this.onAbandon = options.onAbandon;
-    this.deadlineTimer = setTimeout(() => this.abandon("deadline", null), this.deadlineMs);
-    (this.deadlineTimer as { unref?: () => void }).unref?.();
+    this.deadlineTimer = this.armDeadline(deadlineMs);
   }
 
   /** Aborted, with a {@link SandboxDirectOperationAbandonedError}, once the
@@ -125,6 +129,21 @@ export class DirectSandboxOperationBudget {
       ? (this.controller.signal.reason as SandboxDirectOperationAbandonedError)
       : null;
   }
+
+  /**
+   * Make sure at least `minimumRemainingMs` remain before the deadline. A step
+   * whose own bound is longer than the time left (a large file transfer with a
+   * transfer time limit) calls this before it starts. It never shortens the
+   * deadline and has no effect once the operation is abandoned.
+   */
+  extendDeadline = (minimumRemainingMs: number): void => {
+    if (this.controller.signal.aborted || !Number.isFinite(minimumRemainingMs)) return;
+    const deadlineAt = performance.now() + minimumRemainingMs;
+    if (deadlineAt <= this.deadlineAt) return;
+    clearTimeout(this.deadlineTimer);
+    this.deadlineAt = deadlineAt;
+    this.deadlineTimer = this.armDeadline(minimumRemainingMs);
+  };
 
   /**
    * Admit one physical provider call. Refuses it once the operation is
@@ -214,6 +233,12 @@ export class DirectSandboxOperationBudget {
     if (abandoned) throw abandoned;
   }
 
+  private armDeadline(milliseconds: number): ReturnType<typeof setTimeout> {
+    const timer = setTimeout(() => this.abandon("deadline", null), milliseconds);
+    (timer as { unref?: () => void }).unref?.();
+    return timer;
+  }
+
   private recordOutcome(
     op: string,
     outcome: DirectOperationProviderOutcome,
@@ -240,7 +265,7 @@ export class DirectSandboxOperationBudget {
       lastFailedOperation,
       consecutiveFailures: this.consecutiveFailures,
       elapsedMs: Math.round(performance.now() - this.startedAt),
-      deadlineMs: this.deadlineMs,
+      deadlineMs: Math.round(this.deadlineAt - this.startedAt),
     });
     this.controller.abort(error);
     try {

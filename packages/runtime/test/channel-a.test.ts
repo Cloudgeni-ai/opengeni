@@ -1813,6 +1813,7 @@ describe("Workspace file export (real local box)", () => {
     bytes.write("signed bundle", 0);
     writeFileSync(join(root, "build/app.aab"), bytes);
     const sha256 = createHash("sha256").update(bytes).digest("hex");
+    const extensions: number[] = [];
     const received: Array<{ method: string; type: string | null; body: Buffer }> = [];
     const server = Bun.serve({
       port: 0,
@@ -1828,6 +1829,7 @@ describe("Workspace file export (real local box)", () => {
     const service = new SandboxChannelAService({
       session: placement.session,
       workspaceRoot: root,
+      extendDeadline: (minimumRemainingMs) => extensions.push(minimumRemainingMs),
     });
     try {
       const digest = await service.digestWorkspaceFile("build/app.aab");
@@ -1842,6 +1844,10 @@ describe("Workspace file export (real local box)", () => {
         },
       });
       expect(exported).toEqual(digest);
+      // A direct request's deadline is extended to cover the upload's own
+      // limit (at least 15 minutes for curl, plus slack).
+      expect(extensions.length).toBeGreaterThan(0);
+      expect(Math.min(...extensions)).toBeGreaterThanOrEqual((900 + 60) * 1_000);
       expect(received).toHaveLength(1);
       expect(received[0]!.method).toBe("PUT");
       expect(received[0]!.type).toBe("application/octet-stream");

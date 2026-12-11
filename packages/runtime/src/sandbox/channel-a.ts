@@ -410,6 +410,10 @@ export type SandboxChannelAServiceOptions = {
    * budget or deadline). Terminal cleanup loops stop retrying instead of
    * waiting for exit proof, and leave the command to durable reconciliation. */
   abandonSignal?: AbortSignal;
+  /** Ask the owning direct request for at least this much more time before
+   * its hard deadline. Called before a step whose own bound is longer, such
+   * as a large file transfer. */
+  extendDeadline?: (minimumRemainingMs: number) => void;
   // Canonical filesystem root advertised by the selected target. Relative paths
   // resolve beneath it; already-canonical absolute paths stay byte-for-byte paths
   // after validation against the operation's path scope.
@@ -455,6 +459,11 @@ export const CODE_SEARCH_RG_MAX_BYTES = 64 * 1024 * 1024;
 // Providers retain about 1 MiB per output stream. Like Git capture, compressed
 // ripgrep output travels as 512 KiB chunks (~683 KiB base64) with room to spare.
 const CODE_SEARCH_RG_CHUNK_BYTES = 512 * 1024;
+/** The in-box command bound of one workspace file import. */
+const WORKSPACE_IMPORT_YIELD_MS = 20 * 60_000;
+/** Time a direct request keeps after a file transfer's own limit, for its
+ * verification and cleanup. */
+const WORKSPACE_TRANSFER_DEADLINE_MARGIN_MS = 2 * 60_000;
 const CODE_SEARCH_RG_FRAME_CHARS = 768 * 1024;
 /** Compressed bytes fetched per call at most; the rest is reported as a cut. */
 const CODE_SEARCH_RG_MAX_TRANSFER_BYTES = 8 * 1024 * 1024;
@@ -801,6 +810,7 @@ export class SandboxChannelAService {
   private readonly commandRunner: SynchronousCommandRunner | undefined;
   private readonly signal: AbortSignal | undefined;
   private readonly abandonSignal: AbortSignal | undefined;
+  private readonly extendDeadline: ((minimumRemainingMs: number) => void) | undefined;
   private readonly workspaceRoot: string;
   private readonly providerPathMode: "canonical" | "workspace-relative";
   private readonly fileReadScope: "workspace" | "machine";
@@ -814,6 +824,7 @@ export class SandboxChannelAService {
     this.commandRunner = opts.commandRunner;
     this.signal = opts.signal;
     this.abandonSignal = opts.abandonSignal;
+    this.extendDeadline = opts.extendDeadline;
     const workspaceRoot = opts.workspaceRoot ?? "";
     this.workspaceRoot = isConnectedMachineAbsolutePath(workspaceRoot)
       ? resolveConnectedMachinePath(workspaceRoot, undefined)
@@ -2034,6 +2045,10 @@ export class SandboxChannelAService {
     let result: SynchronousCommandResult;
     let unsettled = false;
     try {
+      // The upload's own limit can exceed a direct request's deadline.
+      this.extendDeadline?.(
+        (config.maxTimeSeconds + 60) * 1_000 + WORKSPACE_TRANSFER_DEADLINE_MARGIN_MS,
+      );
       await this.writePlacementPrivate(configPath, config.content);
       result = await this.runSynchronous({
         cmd: internalBashCommand(script),
@@ -2083,6 +2098,8 @@ export class SandboxChannelAService {
    * or the public receipt. Exactly one routed exec crosses the workspace
    * mutation boundary; target hashing makes response-loss retries safe. */
   async importWorkspaceFile(req: WorkspaceFileImportRequest): Promise<WorkspaceFileImportReceipt> {
+    // The download's own limit can exceed a direct request's deadline.
+    this.extendDeadline?.(WORKSPACE_IMPORT_YIELD_MS + WORKSPACE_TRANSFER_DEADLINE_MARGIN_MS);
     const routedImport = this.session.importWorkspaceFileOnResolvedBackend?.bind(this.session);
     // The routed composite currently returns the existing public receipt, which
     // distinguishes replay from mutation but not create from replace. Use it
@@ -2208,7 +2225,7 @@ export class SandboxChannelAService {
       await this.writePlacementPrivate(configPath, config);
       result = await this.runSynchronous({
         cmd: internalBashCommand(script),
-        yieldTimeMs: 20 * 60_000,
+        yieldTimeMs: WORKSPACE_IMPORT_YIELD_MS,
         maxOutputTokens: 2_048,
       });
     } catch (error) {

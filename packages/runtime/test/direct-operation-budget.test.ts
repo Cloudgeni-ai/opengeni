@@ -116,6 +116,26 @@ describe("DirectSandboxOperationBudget", () => {
     }
   });
 
+  test("a long bounded step extends the deadline to cover it; a shorter one never shortens it", async () => {
+    const abandoned: SandboxDirectOperationAbandonedError[] = [];
+    const budget = new DirectSandboxOperationBudget({
+      deadlineMs: 100,
+      ...fast,
+      onAbandon: (error) => abandoned.push(error),
+    });
+    budget.extendDeadline(300);
+    budget.extendDeadline(10);
+    await Bun.sleep(200);
+    expect(budget.abandoned).toBeNull();
+    await Bun.sleep(250);
+    expect(abandoned).toHaveLength(1);
+    expect(abandoned[0]!.reason).toBe("deadline");
+    // The reported limit is the extended one.
+    expect(abandoned[0]!.deadlineMs).toBeGreaterThanOrEqual(295);
+    budget.extendDeadline(60_000);
+    expect(budget.abandoned).toBe(abandoned[0]!);
+  });
+
   test("run returns the result and waits for an abandoned operation to unwind within the grace", async () => {
     const ok = new DirectSandboxOperationBudget({ deadlineMs: 60_000, ...fast });
     expect(await ok.run(async () => "done")).toBe("done");

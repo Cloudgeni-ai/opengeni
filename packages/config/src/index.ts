@@ -2566,9 +2566,11 @@ const SettingsSchema = z.object({
   // Hard limit on one API-direct sandbox operation (Files, Git, Terminal,
   // Browser, Computer) once it holds the sandbox. Past it the request answers
   // 503 and releases its lease holder, so a provider that stops answering can
-  // never hold a sandbox indefinitely. Far above the slowest legitimate
-  // operation (a 120 s terminal command plus cleanup).
-  sandboxDirectOperationDeadlineMs: z.coerce.number().int().positive().default(900_000),
+  // never hold a sandbox indefinitely. Above every bounded step a direct
+  // operation runs (terminal exec at most 120 s; Browser and Computer actions
+  // and browser state transfers at most 20 minutes). A large file export
+  // extends it to its own transfer limit.
+  sandboxDirectOperationDeadlineMs: z.coerce.number().int().positive().default(1_800_000),
   // Request-scoped workspace control-prefix budget: how long one HTTP-originated
   // session/workspace mutation (Send, Steer, Pause/Resume/Cancel, queue
   // move/edit/delete, composer draft, settings narrowing, quiescent tree
