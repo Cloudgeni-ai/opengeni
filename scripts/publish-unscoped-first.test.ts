@@ -16,7 +16,6 @@ type Recorder = UnscopedPublisher & {
   publishes: { directory: string; tag: string }[];
   excluded: string[];
   warnings: string[];
-  settled: string[];
   integrityReads: number;
 };
 
@@ -31,7 +30,6 @@ function publisher(
     publishes: [],
     excluded: [],
     warnings: [],
-    settled: [],
     integrityReads: 0,
     packages: () => packages,
     published: () => published,
@@ -43,9 +41,6 @@ function publisher(
     registryIntegrity: async () => {
       recorder.integrityReads += 1;
       return null;
-    },
-    settle: async (name, version) => {
-      recorder.settled.push(`${name}@${version}`);
     },
     exclude: (directory) => {
       recorder.excluded.push(directory);
@@ -78,21 +73,6 @@ describe("best-effort unscoped CLI publication", () => {
     // would fail with E409 even though the version is already on npm.
     expect(target.excluded).toEqual([cliDirectory]);
     expect(target.warnings).toEqual([]);
-    // The latest write has settled before the shared npm-stable-latest group is released.
-    expect(target.settled).toEqual(["opengeni@6.30.2"]);
-  });
-
-  test("a latest tag that does not settle is a warning; the CLI stays published", async () => {
-    const target = publisher([sdk, cli], false);
-    target.settle = async () => {
-      throw new Error("npm latest has not settled for opengeni@6.30.2 (npm latest 6.30.1)");
-    };
-    expect(await publishUnscopedFirst(target)).toBe("published");
-    expect(target.warnings).toEqual([
-      "npm accepted opengeni@6.30.2, but its latest tag has not settled: " +
-        "npm latest has not settled for opengeni@6.30.2 (npm latest 6.30.1)",
-    ]);
-    expect(target.excluded).toEqual([cliDirectory]);
   });
 
   test("skips a published version and a set without the CLI", async () => {
@@ -110,8 +90,6 @@ describe("best-effort unscoped CLI publication", () => {
     const target = publisher([cli], false, "6.31.0");
     expect(await publishUnscopedFirst(target)).toBe("published");
     expect(target.publishes).toEqual([{ directory: cliDirectory, tag: "backfill" }]);
-    // A backfill write never moves latest, so there is nothing to settle.
-    expect(target.settled).toEqual([]);
     const newer = publisher([cli], false, "6.30.1");
     expect(await publishUnscopedFirst(newer)).toBe("published");
     expect(newer.publishes).toEqual([{ directory: cliDirectory, tag: "latest" }]);

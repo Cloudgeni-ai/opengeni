@@ -631,6 +631,14 @@ jobs:
           bun .release/controller/scripts/npm-latest-guard.ts check \
             --root "$GITHUB_WORKSPACE" --plan evidence/release-packages-plan.json
 
+      # npm can acknowledge a write minutes before it moves latest. Wait until
+      # no earlier write to these packages is still settling.
+      - name: Wait for earlier npm writes to settle
+        if: steps.package-plan.outputs.needs_publish == 'true'
+        run: |
+          bun .release/controller/scripts/npm-latest-guard.ts settle \
+            --root "$GITHUB_WORKSPACE" --plan evidence/release-packages-plan.json
+
       - name: Set up source Bun for package publication
         if: steps.package-plan.outputs.needs_publish == 'true'
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
@@ -649,6 +657,26 @@ jobs:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
           NPM_CONFIG_PROVENANCE: "true"
           OPENGENI_EXPECTED_PACKAGES: ${{ steps.acceptance-bundle.outputs.expected_packages }}
+
+      # A fresh controller copy, so the wait below also runs when the
+      # publication failed part way.
+      - name: Check out the controller's npm settle check
+        if: always() && contains(fromJSON('["success","failure","cancelled"]'), steps.changesets.outcome)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.controller_sha }}
+          path: .release/latest-settle
+          sparse-checkout: scripts
+          fetch-depth: 1
+          persist-credentials: false
+
+      # Still holding npm-stable-latest, wait until this run's writes have
+      # settled, also when the publish failed part way.
+      - name: Wait for this publication to settle on npm
+        if: always() && contains(fromJSON('["success","failure","cancelled"]'), steps.changesets.outcome)
+        run: |
+          bun .release/latest-settle/scripts/npm-latest-guard.ts settle --after-publish \
+            --root "$GITHUB_WORKSPACE" --plan evidence/release-packages-plan.json
 
       - name: Restore the controller after source publication
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

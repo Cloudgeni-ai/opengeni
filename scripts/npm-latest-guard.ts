@@ -17,12 +17,10 @@
  *
  * Every stable publishing job holds the shared `npm-stable-latest`
  * concurrency group, so no other stable publication writes between this read
- * and the writes that follow it. npm can acknowledge a write before its tag
- * settles, so a writer also waits, still holding the group, until npm serves
- * what it wrote (`settle`).
+ * and the writes that follow it.
  *
  * The stable publication workflows also run it from their own commit, so it
- * holds even for a source that predates this guard:
+ * holds even for a source that predates this guard (or the CLI-only path):
  *
  *   check --root <source> [--plan <receipt>]
  *     Before publishing a source without its own guard: fail when publishing
@@ -30,6 +28,18 @@
  *     entries of the package plan receipt; without it, every release-contract
  *     package of the source counts. The source's CLI counts while npm does
  *     not have its version.
+ *
+ *   settle --root <source> [--plan <receipt> | --cli-only] [--after-publish]
+ *     npm can acknowledge a write minutes before it serves the version or
+ *     moves `latest`. While npm shows a stable version of a package above its
+ *     `latest` that was published in the last hour, a write may still be
+ *     settling. Every stable writer runs this, still holding the group, right
+ *     before publishing (so an earlier writer's late write cannot land after
+ *     its own) and always after publishing, even when the publish failed part
+ *     way. `--after-publish` also waits for npm to show each planned version
+ *     (a version npm never shows was not published). It fails when npm has not
+ *     settled within 10 minutes. The packages are those `check` uses, plus
+ *     the source's CLI (with `--cli-only`, only the CLI).
  */
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -89,64 +99,6 @@ export async function releaseDistTag(
       `${behind.length} of ${packages.length} packages would move it back.`,
   );
   return BACKFILL_DIST_TAG;
-}
-
-export type SettleOptions = {
-  log: (message: string) => void;
-  sleep?: (milliseconds: number) => Promise<void>;
-  now?: () => number;
-  timeoutMs?: number;
-};
-
-/**
- * Waits until npm's `latest` for every package is at least its version, so a
- * write npm acknowledged but has not settled yet cannot land after the next
- * stable writer reads `latest`. Under the shared group nothing else writes a
- * higher stable version meanwhile, so a package this run did not write is
- * settled at once. Throws when npm has not settled by the deadline.
- */
-export async function awaitLatest(
-  packages: readonly PackageVersion[],
-  readLatest: LatestReader,
-  options: SettleOptions,
-): Promise<void> {
-  const sleep = options.sleep ?? ((milliseconds: number) => Bun.sleep(milliseconds));
-  const now = options.now ?? (() => performance.now());
-  const deadline = now() + (options.timeoutMs ?? 10 * 60_000);
-  for (const pkg of packages) assertVersion(pkg.version, `${pkg.name} version`);
-  let pending = [...packages];
-  let reported = false;
-  for (;;) {
-    // An unreadable tag is retried until the deadline.
-    const current = await Promise.all(
-      pending.map((pkg) => readLatest(pkg.name).catch(() => undefined)),
-    );
-    const unsettled = pending.flatMap((pkg, index) => {
-      const latest = current[index];
-      return typeof latest === "string" &&
-        VERSION_PATTERN.test(latest) &&
-        Bun.semver.order(latest, pkg.version) >= 0
-        ? []
-        : [{ ...pkg, latest }];
-    });
-    if (unsettled.length === 0) return;
-    const lines = unsettled.map(
-      ({ name, version, latest }) =>
-        `${name}@${version} (npm latest ${latest === undefined ? "unreadable" : (latest ?? "none")})`,
-    );
-    if (now() >= deadline) {
-      throw new Error(
-        `npm latest has not settled for ${lines.join(", ")}; check npm before ` +
-          "approving another stable npm publication",
-      );
-    }
-    if (!reported) {
-      options.log(`Waiting for npm latest to settle for ${lines.join(", ")}`);
-      reported = true;
-    }
-    pending = unsettled.map(({ name, version }) => ({ name, version }));
-    await sleep(10_000);
-  }
 }
 
 type RegistryRequest = (url: string, init: RequestInit) => Promise<Response>;
@@ -253,6 +205,153 @@ export async function registryHasVersion(
   );
 }
 
+/** A package's `latest` and the publish time of each version npm shows. */
+export type PackageState = { latest: string | null; published: Record<string, string> };
+/** The package's state, or null when npm has no such package. */
+export type PackageStateReader = (name: string) => Promise<PackageState | null>;
+
+/** Reads the full package document uncached (`?write=true`); a missing package is null. */
+export async function registryPackageState(
+  name: string,
+  request: RegistryRequest = fetch,
+  sleep: (milliseconds: number) => Promise<void> = (milliseconds) => Bun.sleep(milliseconds),
+): Promise<PackageState | null> {
+  let lastError: unknown;
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    try {
+      const document = await getJson(
+        request,
+        `${REGISTRY}/${encodeURIComponent(name)}?write=true`,
+        "application/json",
+      );
+      if (document.status === 404) return null;
+      if (document.status !== 200) {
+        throw new Error(`npm registry returned ${document.status} for ${name}`);
+      }
+      const body = (document.body ?? {}) as {
+        "dist-tags"?: unknown;
+        versions?: unknown;
+        time?: unknown;
+      };
+      const time = (body.time && typeof body.time === "object" ? body.time : {}) as Record<
+        string,
+        unknown
+      >;
+      const versions =
+        body.versions && typeof body.versions === "object" ? Object.keys(body.versions) : [];
+      return {
+        latest: latestOf(body["dist-tags"], name),
+        published: Object.fromEntries(
+          versions.map((version) => [
+            version,
+            typeof time[version] === "string" ? time[version] : "",
+          ]),
+        ),
+      };
+    } catch (error) {
+      lastError = error;
+      if (attempt < 3) await sleep(attempt * 2_000);
+    }
+  }
+  throw new Error(
+    `Could not read npm package ${name}: ${lastError instanceof Error ? lastError.message : String(lastError)}`,
+  );
+}
+
+/** How long after its publication a stable version above `latest` counts as still settling. */
+export const SETTLING_WINDOW_MS = 60 * 60_000;
+const STABLE_VERSION_PATTERN = /^\d+\.\d+\.\d+(?:\+[0-9A-Za-z.-]+)?$/u;
+
+/**
+ * Stable versions npm shows above `latest` (any, when there is no `latest`)
+ * that were published within the settling window: a write that may not have
+ * moved `latest` yet. Older ones are a deliberate rollback and are ignored.
+ */
+export function settlingVersions(
+  state: PackageState,
+  nowMs: number,
+  windowMs = SETTLING_WINDOW_MS,
+): string[] {
+  if (state.latest !== null) assertVersion(state.latest, "npm latest");
+  return Object.entries(state.published)
+    .filter(([version, time]) => {
+      if (!STABLE_VERSION_PATTERN.test(version)) return false;
+      if (state.latest !== null && Bun.semver.order(version, state.latest) <= 0) return false;
+      const publishedAt = Date.parse(time);
+      return !Number.isFinite(publishedAt) || nowMs - publishedAt < windowMs;
+    })
+    .map(([version]) => version)
+    .sort((a, b) => Bun.semver.order(a, b));
+}
+
+/** A package to settle; `mustAppear` also waits for npm to show its version. */
+export type SettleTarget = PackageVersion & { mustAppear: boolean };
+
+export type SettleOptions = {
+  log: (message: string) => void;
+  sleep?: (milliseconds: number) => Promise<void>;
+  now?: () => number;
+  timeoutMs?: number;
+};
+
+/**
+ * Waits until no package has a version still settling, and every `mustAppear`
+ * version is on npm. At the deadline a version npm still does not show was
+ * not published and is only logged; anything still settling or unreadable
+ * throws.
+ */
+export async function awaitSettled(
+  targets: readonly SettleTarget[],
+  readState: PackageStateReader,
+  options: SettleOptions,
+): Promise<void> {
+  const sleep = options.sleep ?? ((milliseconds: number) => Bun.sleep(milliseconds));
+  const now = options.now ?? (() => Date.now());
+  const deadline = now() + (options.timeoutMs ?? 10 * 60_000);
+  for (const target of targets) assertVersion(target.version, `${target.name} version`);
+  let pending = [...targets];
+  let reported = false;
+  for (;;) {
+    const states = await Promise.all(
+      pending.map((target) => readState(target.name).catch((error: unknown) => error as Error)),
+    );
+    const waiting = pending.flatMap((target, index) => {
+      const state = states[index];
+      const label = `${target.name}@${target.version}`;
+      if (state instanceof Error) {
+        return [{ target, absent: false, line: `${label}: ${state.message}` }];
+      }
+      const settling = state ? settlingVersions(state, now()) : [];
+      if (settling.length > 0) {
+        const line = `${target.name}: npm latest ${state?.latest ?? "none"} is below ${settling.join(", ")}, published in the last hour`;
+        return [{ target, absent: false, line }];
+      }
+      if (target.mustAppear && !(state && target.version in state.published)) {
+        return [{ target, absent: true, line: `${label}: npm does not show it yet` }];
+      }
+      return [];
+    });
+    if (waiting.length === 0) return;
+    if (now() >= deadline) {
+      for (const { line } of waiting.filter((entry) => entry.absent)) {
+        options.log(`${line}; this run did not publish it`);
+      }
+      const blocking = waiting.filter((entry) => !entry.absent);
+      if (blocking.length === 0) return;
+      throw new Error(
+        `npm latest has not settled: ${blocking.map((entry) => entry.line).join("; ")}. ` +
+          "Check npm before approving another stable npm publication",
+      );
+    }
+    if (!reported) {
+      options.log(`Waiting for npm to settle: ${waiting.map((entry) => entry.line).join("; ")}`);
+      reported = true;
+    }
+    pending = waiting.map((entry) => entry.target);
+    await sleep(10_000);
+  }
+}
+
 /** Pending entries of a package plan receipt (`verify-release-packages.ts`, phase plan). */
 export function pendingPlanPackages(receiptJson: string): PackageVersion[] {
   const receipt = JSON.parse(receiptJson) as { phase?: unknown; packages?: unknown };
@@ -287,6 +386,7 @@ export function sourceCliPackage(root: string): PackageVersion | null {
 export type CliDeps = {
   readLatest: LatestReader;
   hasVersion: (name: string, version: string) => Promise<boolean>;
+  readState: PackageStateReader;
   stdout: (message: string) => void;
   stderr: (message: string) => void;
   settle?: Omit<SettleOptions, "log">;
@@ -295,44 +395,36 @@ export type CliDeps = {
 const defaultCliDeps: CliDeps = {
   readLatest: (name) => registryLatest(name),
   hasVersion: (name, version) => registryHasVersion(name, version),
+  readState: (name) => registryPackageState(name),
   stdout: (message) => process.stdout.write(`${message}\n`),
   stderr: (message) => process.stderr.write(`${message}\n`),
 };
 
-/**
- * Runs one mode; returns the process exit code.
- *
- *   (none)  Print the dist-tag for this checkout's publication.
- *   settle  After publishing as `latest`: wait until npm serves it.
- *   check   See above.
- */
+/** Runs one mode (see the file header); returns the process exit code. */
 export async function runCli(
   args: readonly string[],
   deps: CliDeps = defaultCliDeps,
 ): Promise<number> {
   const [mode, ...rest] = args;
-  // Exactly the packages `changeset publish` considers in this checkout: the
-  // CLI has already been handled and marked private by publish-unscoped-first.
-  const changesetPackages = () =>
-    publishableWorkspacePackages().map(({ name, version }) => ({ name, version }));
   if (mode === undefined) {
-    const packages = changesetPackages();
+    // Exactly the packages `changeset publish` considers in this checkout: the
+    // CLI has already been handled and marked private by publish-unscoped-first.
+    const packages = publishableWorkspacePackages().map(({ name, version }) => ({ name, version }));
     deps.stdout(await releaseDistTag(packages, deps.readLatest, deps.stderr));
     return 0;
   }
-  if (mode === "settle") {
-    const packages = changesetPackages();
-    await awaitLatest(packages, deps.readLatest, { ...deps.settle, log: deps.stderr });
-    deps.stdout(`npm serves latest for all ${packages.length} packages`);
-    return 0;
-  }
-  if (mode !== "check") {
+  if (mode !== "check" && mode !== "settle") {
     deps.stderr(`Unknown mode ${mode}; expected settle or check`);
     return 2;
   }
   const { values } = parseArgs({
     args: [...rest],
-    options: { root: { type: "string" }, plan: { type: "string" } },
+    options: {
+      root: { type: "string" },
+      plan: { type: "string" },
+      "cli-only": { type: "boolean" },
+      "after-publish": { type: "boolean" },
+    },
     strict: true,
     allowPositionals: false,
   });
@@ -340,9 +432,35 @@ export async function runCli(
     deps.stderr("--root <source checkout> is required");
     return 2;
   }
-  const planned = values.plan
-    ? pendingPlanPackages(readFileSync(values.plan, "utf8"))
-    : releaseContractPackages(values.root).map(({ name, version }) => ({ name, version }));
+  if (mode === "check" && (values["cli-only"] || values["after-publish"])) {
+    deps.stderr("check takes only --root and --plan");
+    return 2;
+  }
+  if (values["cli-only"] && values.plan) {
+    deps.stderr("--cli-only and --plan exclude each other");
+    return 2;
+  }
+  const planned = values["cli-only"]
+    ? []
+    : values.plan
+      ? pendingPlanPackages(readFileSync(values.plan, "utf8"))
+      : releaseContractPackages(values.root).map(({ name, version }) => ({ name, version }));
+  if (mode === "settle") {
+    const cli = sourceCliPackage(values.root);
+    if (values["cli-only"] && cli === null) {
+      deps.stderr(`${values.root} has no ${OPENGENI_CLI_PACKAGE_NAME} package`);
+      return 2;
+    }
+    const afterPublish = values["after-publish"] === true;
+    const targets: SettleTarget[] = [
+      ...planned.map((pkg) => ({ ...pkg, mustAppear: afterPublish })),
+      // Elsewhere the CLI is best-effort, so it may never appear.
+      ...(cli ? [{ ...cli, mustAppear: afterPublish && values["cli-only"] === true }] : []),
+    ];
+    await awaitSettled(targets, deps.readState, { ...deps.settle, log: deps.stderr });
+    deps.stdout(`npm has settled for ${targets.length} packages`);
+    return 0;
+  }
   // An already-published CLI is never retagged: npm refuses it with E409.
   const cli = sourceCliPackage(values.root);
   const cliPending = cli !== null && !(await deps.hasVersion(cli.name, cli.version));

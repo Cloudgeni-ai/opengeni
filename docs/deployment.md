@@ -2871,9 +2871,12 @@ Stable publication never moves npm `latest` back. A source with
 (`queue: max`, never cancelling), so reading `latest` and writing tags never
 interleave between them, and refuses before publishing an older source without
 the guard that would move `latest` back (`publish-cli.yml` refuses a CLI that is
-not newer). npm can acknowledge a write before `latest` moves, so after a
-`latest` publication each writer waits, still holding the group, until npm
-serves it. GitHub takes the group before environment approval, so a writer
+not newer). npm can acknowledge a write minutes before it moves `latest`, so
+each writer runs `npm-latest-guard.ts settle` from its own commit, still
+holding the group, right before publishing and always after publishing (also
+when the publish failed part way): it waits while npm shows a stable version
+above `latest` published in the last hour, and fails after 10 minutes. GitHub
+takes the group before environment approval, so a writer
 waiting for approval holds back the other stable writers until it is approved
 or rejected, or a newer `publish-packages.yml` run supersedes it. Canary
 publishing uses its own group. The best-effort unscoped `opengeni` CLI is

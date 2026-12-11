@@ -429,7 +429,16 @@ jobs:
           bun .release/latest-guard/scripts/npm-latest-guard.ts check \
             --root "$GITHUB_WORKSPACE" --plan evidence/release-packages-plan.json
 
+      # npm can acknowledge a write minutes before it moves latest. Wait until
+      # no earlier write to these packages is still settling.
+      - name: Wait for earlier npm writes to settle
+        if: steps.package-plan.outputs.needs_publish == 'true' && steps.supersession.outputs.superseded != 'true'
+        run: |
+          bun .release/latest-guard/scripts/npm-latest-guard.ts settle \
+            --root "$GITHUB_WORKSPACE" --plan evidence/release-packages-plan.json
+
       - name: Publish unpublished package versions
+        id: publish
         if: steps.package-plan.outputs.needs_publish == 'true' && steps.supersession.outputs.superseded != 'true'
         uses: changesets/action@a45c4d594aa4e2c509dc14a9f2b3b67ba3780d0d
         with:
@@ -439,6 +448,14 @@ jobs:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
           NPM_CONFIG_PROVENANCE: "true"
           OPENGENI_EXPECTED_PACKAGES: ${{ inputs.expected_packages }}
+
+      # Still holding npm-stable-latest, wait until this run's writes have
+      # settled, also when the publish failed part way.
+      - name: Wait for this publication to settle on npm
+        if: always() && contains(fromJSON('["success","failure","cancelled"]'), steps.publish.outcome)
+        run: |
+          bun .release/latest-guard/scripts/npm-latest-guard.ts settle --after-publish \
+            --root "$GITHUB_WORKSPACE" --plan evidence/release-packages-plan.json
 
       - name: Reconcile exact registry package identity
         if: steps.supersession.outputs.superseded != 'true'

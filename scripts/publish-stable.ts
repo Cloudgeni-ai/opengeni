@@ -8,7 +8,7 @@
  */
 import { spawnSync } from "node:child_process";
 
-import { LATEST_DIST_TAG, awaitLatest, registryLatest, releaseDistTag } from "./npm-latest-guard";
+import { LATEST_DIST_TAG, registryLatest, releaseDistTag } from "./npm-latest-guard";
 import { releaseContractPackages, topologicallySortedPackages } from "./publishable-workspaces";
 import { publishUnscopedFirst } from "./publish-unscoped-first";
 import { sharedLockstepVersion } from "./release/lockstep-version";
@@ -54,13 +54,6 @@ export async function main(): Promise<void> {
       continue;
     }
     run("npm", ["publish", "--tag", tag, "--access", "public"], pkg.dir);
-  }
-  // npm can acknowledge a write before `latest` moves. Hold the shared
-  // npm-stable-latest group until it has, so the next stable writer reads it.
-  if (tag === LATEST_DIST_TAG) {
-    await awaitLatest(packages, (name) => registryLatest(name), {
-      log: (message) => process.stdout.write(`${message}\n`),
-    });
   }
 }
 

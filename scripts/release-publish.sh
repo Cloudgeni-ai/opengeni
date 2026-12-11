@@ -69,9 +69,6 @@ release_dist_tag="$(bun scripts/npm-latest-guard.ts)"
 # only as the provenance-capable registry transport; Bun owns CLI execution.
 if [[ "$release_dist_tag" == latest ]]; then
   bun node_modules/@changesets/cli/bin.js publish
-  # npm can acknowledge a publish before `latest` moves. Hold the shared
-  # npm-stable-latest group until it has, so the next stable writer reads it.
-  bun scripts/npm-latest-guard.ts settle
 elif [[ "$release_dist_tag" == backfill ]]; then
   bun node_modules/@changesets/cli/bin.js publish --tag backfill
 else

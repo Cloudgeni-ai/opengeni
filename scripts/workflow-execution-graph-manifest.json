@@ -114,7 +114,7 @@
     },
     {
       "path": ".github/workflows/publish-cli.yml",
-      "sha256": "87275a5df19a12509b77b09ece80112a4c3e8242f67bbf0a709ce460ec0b6a81"
+      "sha256": "fab22b2dd2876defa6d51bd0853baf1e69195fcdd6608b96cb653b90cb9e2367"
     },
     {
       "path": ".github/workflows/publish-desktop-image.yml",
@@ -122,7 +122,7 @@
     },
     {
       "path": ".github/workflows/publish-packages.yml",
-      "sha256": "e5a1c7ed03a00d89245e6c1b0350c06a5e09c4bd34883f51a97246bdf950b3c4"
+      "sha256": "9058a0599e7893aec52a3a171266cf216877236449b4b1e36af780f0548b6d79"
     },
     {
       "path": ".github/workflows/publish-speaker-models.yml",
@@ -130,7 +130,7 @@
     },
     {
       "path": ".github/workflows/publish-stable.yml",
-      "sha256": "7cdceb35bc69dcaa924587df5a7cad856a974dc9ed6f5fe6e668349617ee8a18"
+      "sha256": "fb7e56911e1ed31eb7e4bc1a9c9f6cfb1f2b2fb8b8eaf8cc4be0389dd84ad82b"
     },
     {
       "path": ".github/workflows/reconcile-canary-publication.yml",
@@ -154,7 +154,7 @@
     },
     {
       "path": ".github/workflows/release-embedded.yml",
-      "sha256": "479dd99f2a62b748de90925e335246421bdfc72c3d0fb0c02b4aede50348a71c"
+      "sha256": "1d59edbf4c01a794ee95e3c822fa70c144dfb2b7c5d9b45b090e6349d364f821"
     },
     {
       "path": ".github/workflows/release-publication-admission.yml",
@@ -166,7 +166,7 @@
     },
     {
       "path": ".github/workflows/release.yml",
-      "sha256": "508721c37f301d84edc47811a53e566ca0682fefb1d2d5a1d29fb65503c70ebb"
+      "sha256": "3ba14e5bef4575d7d77c5396bca1866099e4c7227e69d89bb53a7856eb0fa678"
     },
     {
       "path": ".github/workflows/retain-release-controller.yml",
@@ -1837,7 +1837,7 @@
       "workflow": ".github/workflows/publish-cli.yml",
       "job": "publish",
       "step": "Publish the CLI",
-      "sha256": "9032e98ba04ebe5d2c9bb46e23234fc17308715597f64cabffb15b70de58e70e"
+      "sha256": "82c430141f9d835292dd21b21cc1bcd165c0b1ab70d1d10d79528e314f98dcda"
     },
     {
       "workflow": ".github/workflows/publish-cli.yml",
@@ -1862,6 +1862,18 @@
       "job": "publish",
       "step": "Verify exact main source",
       "sha256": "764748ff8de5a4c69424f5f67f115b9df0a1512e9bd2a325490aeb5a149f31f5"
+    },
+    {
+      "workflow": ".github/workflows/publish-cli.yml",
+      "job": "publish",
+      "step": "Wait for earlier npm writes to settle",
+      "sha256": "ecffe0d08e50db0778795483ce9f2bf80603d8555be8edcb6d36e688af89000b"
+    },
+    {
+      "workflow": ".github/workflows/publish-cli.yml",
+      "job": "publish",
+      "step": "Wait for this publication to settle on npm",
+      "sha256": "036e6bbdd5ce5c37b5cc1f4ca1b54c242df621b0fe04f61bd683dd8adf32621c"
     },
     {
       "workflow": ".github/workflows/publish-desktop-image.yml",
@@ -1955,6 +1967,18 @@
     },
     {
       "workflow": ".github/workflows/publish-packages.yml",
+      "job": "publish",
+      "step": "Wait for earlier npm writes to settle",
+      "sha256": "1f1c7038853e3fbc6c10b9acfbe31c828c44b1662ee36cd9bfcb5c649baa07f8"
+    },
+    {
+      "workflow": ".github/workflows/publish-packages.yml",
+      "job": "publish",
+      "step": "Wait for this publication to settle on npm",
+      "sha256": "7b3f097b8332890fbf5085bb40bb95e6600781ada9922c8e36fc792fd1289a00"
+    },
+    {
+      "workflow": ".github/workflows/publish-packages.yml",
       "job": "supersede",
       "step": "Cancel older publications still waiting for approval",
       "sha256": "55fa457741aae2db0699e34740a5a5b208d768c18ad39740b49da0afa61c04e4"
@@ -2041,13 +2065,25 @@
       "workflow": ".github/workflows/publish-stable.yml",
       "job": "publish",
       "step": "Publish stable versions",
-      "sha256": "30fefdb25cbf18ba00a9e7c5cc497de9e137cb590de3132aebba534dab6e2d47"
+      "sha256": "2723afc8fcd8890af588b5d2ce7120fe62f6d9cd2ddc51fb417730d4ef9136ad"
     },
     {
       "workflow": ".github/workflows/publish-stable.yml",
       "job": "publish",
       "step": "Verify exact source",
       "sha256": "d7a6ea98d18789bfa7cefb07dc532bd7d386b9a11c4f6ccf9e38c9c2d814c78a"
+    },
+    {
+      "workflow": ".github/workflows/publish-stable.yml",
+      "job": "publish",
+      "step": "Wait for earlier npm writes to settle",
+      "sha256": "8c65caed542df9f4f1479553459775ff8f4a1b26d1c590ac7131eccee66eed28"
+    },
+    {
+      "workflow": ".github/workflows/publish-stable.yml",
+      "job": "publish",
+      "step": "Wait for this publication to settle on npm",
+      "sha256": "55c4f7cf4731cba533d98e3d37fa97edd5f77b772eb5da0e7cc2ab2c3dbcceb0"
     },
     {
       "workflow": ".github/workflows/reconcile-canary-publication.yml",
@@ -2436,6 +2472,18 @@
     {
       "workflow": ".github/workflows/release-embedded.yml",
       "job": "release",
+      "step": "Wait for earlier npm writes to settle",
+      "sha256": "e21e081d4e54256f0e64cf284f5b8d7146be47fab7169895a7b1778813a9b042"
+    },
+    {
+      "workflow": ".github/workflows/release-embedded.yml",
+      "job": "release",
+      "step": "Wait for this publication to settle on npm",
+      "sha256": "c1316f7e65e2c93b7fd2d061524e51d60fe8256b18d79cce88f94504b3d8a60d"
+    },
+    {
+      "workflow": ".github/workflows/release-embedded.yml",
+      "job": "release",
       "step": "Write complete source-bound BOM",
       "sha256": "7a81f29fa28868f56925bdcca5c2193b5e8e09b518a79b19a24e835eaaf58439"
     },
@@ -2606,6 +2654,18 @@
       "job": "publish",
       "step": "Verify registry dependency exports from packed and published packages",
       "sha256": "cfec609fd7e86448a7df37dc3feab8ca8b037dfdb17ca5d0b23ee04cf0f4e8cd"
+    },
+    {
+      "workflow": ".github/workflows/release.yml",
+      "job": "publish",
+      "step": "Wait for earlier npm writes to settle",
+      "sha256": "ca74711062831512064bbe4da33df43c1c1ff3ed02e655609dcc8f6b8cd331a9"
+    },
+    {
+      "workflow": ".github/workflows/release.yml",
+      "job": "publish",
+      "step": "Wait for this publication to settle on npm",
+      "sha256": "e361ed483184eb02e6f7111aa0750416108ef0ae410644074020b5fe680cbcc6"
     },
     {
       "workflow": ".github/workflows/release.yml",

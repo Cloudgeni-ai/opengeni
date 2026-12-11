@@ -6,12 +6,15 @@ import { join } from "node:path";
 import {
   BACKFILL_DIST_TAG,
   type CliDeps,
-  awaitLatest,
+  awaitSettled,
+  type PackageState,
   pendingPlanPackages,
   registryHasVersion,
+  registryPackageState,
   registryLatest,
   releaseDistTag,
   runCli,
+  settlingVersions,
   wouldMoveLatestBack,
 } from "./npm-latest-guard";
 import { repoRoot } from "./publishable-workspaces";
@@ -80,66 +83,6 @@ describe("npm latest never moves back", () => {
     ).rejects.toThrow("registry unreachable");
   });
 
-  test("a writer waits until npm serves the latest it wrote before releasing the lock", async () => {
-    // npm acknowledged @opengeni/sdk@6.49.0 but still serves 6.48.0 for two
-    // reads; @opengeni/contracts was not written by this run and is settled.
-    const served: Record<string, (string | null)[]> = {
-      "@opengeni/sdk": ["6.48.0", "6.48.0", "6.49.0"],
-      "@opengeni/contracts": ["6.49.0"],
-      "@opengeni/new-package": [null, "6.49.0"],
-    };
-    const reads: string[] = [];
-    const sleeps: number[] = [];
-    const logs: string[] = [];
-    await awaitLatest(
-      [
-        { name: "@opengeni/sdk", version: "6.49.0" },
-        { name: "@opengeni/contracts", version: "6.49.0" },
-        { name: "@opengeni/new-package", version: "6.49.0" },
-      ],
-      async (name) => {
-        reads.push(name);
-        const queue = served[name]!;
-        return queue.length > 1 ? queue.shift()! : queue[0]!;
-      },
-      { log: (message) => logs.push(message), sleep: async (ms) => void sleeps.push(ms) },
-    );
-    expect(sleeps).toEqual([10_000, 10_000]);
-    expect(reads.filter((name) => name === "@opengeni/contracts")).toHaveLength(1);
-    expect(logs).toEqual([
-      "Waiting for npm latest to settle for @opengeni/sdk@6.49.0 (npm latest 6.48.0), " +
-        "@opengeni/new-package@6.49.0 (npm latest none)",
-    ]);
-  });
-
-  test("an unsettled or unreadable latest fails at the deadline", async () => {
-    let clock = 0;
-    const options = {
-      log: () => {},
-      sleep: async (ms: number) => {
-        clock += ms;
-      },
-      now: () => clock,
-      timeoutMs: 30_000,
-    };
-    await expect(
-      awaitLatest([{ name: "opengeni", version: "6.49.0" }], async () => "6.48.0", options),
-    ).rejects.toThrow(
-      "npm latest has not settled for opengeni@6.49.0 (npm latest 6.48.0); check npm before " +
-        "approving another stable npm publication",
-    );
-    clock = 0;
-    await expect(
-      awaitLatest(
-        [{ name: "opengeni", version: "6.49.0" }],
-        async () => {
-          throw new Error("registry unreachable");
-        },
-        options,
-      ),
-    ).rejects.toThrow("opengeni@6.49.0 (npm latest unreadable)");
-  });
-
   test("reads latest uncached, and a missing scoped package has none", async () => {
     const urls: string[] = [];
     const request = async (url: string) => {
@@ -181,14 +124,6 @@ describe("npm latest never moves back", () => {
     expect(guard).toBeGreaterThan(script.indexOf("bun scripts/publish-unscoped-first.ts"));
     expect(guard).toBeLessThan(script.indexOf("bun node_modules/@changesets/cli/bin.js publish"));
     expect(script).toContain("bun node_modules/@changesets/cli/bin.js publish --tag backfill");
-    // A latest publication waits for npm to settle before the job releases the lock.
-    expect(script).toContain(
-      "  bun node_modules/@changesets/cli/bin.js publish\n" +
-        "  # npm can acknowledge a publish before `latest` moves. Hold the shared\n" +
-        "  # npm-stable-latest group until it has, so the next stable writer reads it.\n" +
-        "  bun scripts/npm-latest-guard.ts settle\n" +
-        "elif",
-    );
     const stable = readFileSync(join(repoRoot, "scripts/publish-stable.ts"), "utf8");
     expect(stable).toContain("await releaseDistTag(");
     expect(stable).toContain(
@@ -199,9 +134,6 @@ describe("npm latest never moves back", () => {
     expect(stable.indexOf("await releaseDistTag(")).toBeGreaterThan(
       stable.indexOf('run("bun", ["run", "build:packages"]);'),
     );
-    expect(stable.indexOf("await awaitLatest(packages,")).toBeGreaterThan(
-      stable.indexOf('run("npm", ["publish", "--tag", tag, "--access", "public"], pkg.dir);'),
-    );
   });
 });
 
@@ -209,14 +141,20 @@ function plan(entries: { name: string; version: string; state: string }[]): stri
   return JSON.stringify({ schemaVersion: 1, phase: "plan", packages: entries });
 }
 
-function cliDeps(latest: Record<string, string | null>, published: readonly string[] = []) {
+function cliDeps(
+  latest: Record<string, string | null>,
+  published: readonly string[] = [],
+  states: Record<string, PackageState | null> = {},
+) {
   const out: string[] = [];
   const err: string[] = [];
   const deps: CliDeps = {
     readLatest: async (name) => latest[name] ?? null,
     hasVersion: async (name, version) => published.includes(`${name}@${version}`),
+    readState: async (name) => states[name] ?? null,
     stdout: (message) => out.push(message),
     stderr: (message) => err.push(message),
+    settle: { sleep: async () => {}, timeoutMs: 0 },
   };
   return { deps, out, err };
 }
@@ -342,7 +280,7 @@ describe("every stable npm writer", () => {
     expect(result.stderr).toContain("Unknown mode bogus");
   });
 
-  test("holds the shared lock and checks npm latest from its own commit before publishing", () => {
+  test("holds the shared lock, checks and settles npm from its own commit around publishing", () => {
     type Step = { name?: string; id?: string; if?: string; run?: string };
     type Job = { steps: Step[]; concurrency?: unknown };
     const writers = [
@@ -353,7 +291,7 @@ describe("every stable npm writer", () => {
         ".release/latest-guard",
       ],
       ["publish-stable.yml", "publish", "Publish stable versions", ".release/latest-guard"],
-      ["publish-cli.yml", "publish", "Publish the CLI", null],
+      ["publish-cli.yml", "publish", "Publish the CLI", ".release/latest-guard"],
       ["release.yml", "publish", "Publish evidence-bound packages", ".release/controller"],
       ["release-embedded.yml", "release", "Publish source-bound packages", ".release/controller"],
     ] as const;
@@ -372,14 +310,222 @@ describe("every stable npm writer", () => {
       const publish = steps.findIndex((step) => step.name === publishName);
       expect(publish, file).toBeGreaterThan(0);
       expect(source, file).not.toContain("npm-latest-guard.ts restore");
+      const publishId = steps[publish]!.id!;
+      expect(publishId, file).toBeTruthy();
+      // Before publishing: no earlier write to these packages is still settling.
+      const before = steps.findIndex(
+        (step) => step.name === "Wait for earlier npm writes to settle",
+      );
+      expect(before, file).toBe(publish - (file.startsWith("release") ? 2 : 1));
+      expect(steps[before]!.run, file).toContain(
+        `bun ${controller}/scripts/npm-latest-guard.ts settle`,
+      );
+      expect(steps[before]!.run, file).not.toContain("--after-publish");
+      // After publishing, even a failed or cancelled one: this run's writes settled.
+      const after = steps.findIndex(
+        (step) => step.name === "Wait for this publication to settle on npm",
+      );
+      expect(after, file).toBeGreaterThan(publish);
+      expect(steps[after]!.if, file).toBe(
+        `always() && contains(fromJSON('["success","failure","cancelled"]'), steps.${publishId}.outcome)`,
+      );
+      expect(steps[after]!.run, file).toContain("npm-latest-guard.ts settle --after-publish");
+      expect(steps[after]!.run, file).toContain(
+        file === "publish-cli.yml" ? "--cli-only" : '--root "$GITHUB_WORKSPACE"',
+      );
       // publish-cli-only refuses a CLI that is not newer than npm latest itself.
-      if (controller === null) continue;
+      if (file === "publish-cli.yml") continue;
       const check = steps.findIndex((step) => step.id === "latest-check");
       expect(check, file).toBeGreaterThanOrEqual(0);
-      expect(check, file).toBeLessThan(publish);
+      expect(check, file).toBeLessThan(before);
       expect(steps[check]!.run, file).toContain(
         `bun ${controller}/scripts/npm-latest-guard.ts check`,
       );
     }
+  });
+});
+
+const hour = 60 * 60_000;
+const now = Date.parse("2026-12-11T10:00:00Z");
+const ago = (milliseconds: number) => new Date(now - milliseconds).toISOString();
+const state = (latest: string | null, published: Record<string, string>): PackageState => ({
+  latest,
+  published,
+});
+
+describe("npm writes settle around every stable publication", () => {
+  test("a recent stable version above latest is still settling; a rollback is not", () => {
+    const published = {
+      "6.47.0": ago(30 * hour),
+      "6.48.0": ago(20 * hour),
+      "6.49.0": ago(2 * 60_000),
+      "6.50.0-canary.1": ago(60_000),
+    };
+    expect(settlingVersions(state("6.48.0", published), now)).toEqual(["6.49.0"]);
+    // Latest moved deliberately back from a version published long ago.
+    expect(
+      settlingVersions(state("6.47.0", { ...published, "6.49.0": ago(2 * hour) }), now),
+    ).toEqual([]);
+    expect(settlingVersions(state("6.49.0", published), now)).toEqual([]);
+    // A new package whose first write has not set latest yet.
+    expect(settlingVersions(state(null, { "6.49.0": ago(60_000) }), now)).toEqual(["6.49.0"]);
+    // An unknown publish time counts as settling.
+    expect(settlingVersions(state("6.48.0", { "6.49.0": "" }), now)).toEqual(["6.49.0"]);
+  });
+
+  test("waits for an earlier writer's late write before this one reads latest", async () => {
+    const sdk: PackageState[] = [
+      state("6.48.0", { "6.48.0": ago(hour * 20), "6.49.0": ago(60_000) }),
+      state("6.49.0", { "6.48.0": ago(hour * 20), "6.49.0": ago(70_000) }),
+    ];
+    const logs: string[] = [];
+    const sleeps: number[] = [];
+    await awaitSettled(
+      [{ name: "@opengeni/sdk", version: "6.50.0", mustAppear: false }],
+      async () => (sdk.length > 1 ? sdk.shift()! : sdk[0]!),
+      {
+        log: (message) => logs.push(message),
+        sleep: async (ms) => void sleeps.push(ms),
+        now: () => now,
+      },
+    );
+    expect(sleeps).toEqual([10_000]);
+    expect(logs).toEqual([
+      "Waiting for npm to settle: @opengeni/sdk: npm latest 6.48.0 is below 6.49.0, published in the last hour",
+    ]);
+  });
+
+  test("after a partial publish, waits for written versions and skips ones never written", async () => {
+    let clock = now;
+    const states: Record<string, PackageState[]> = {
+      // Accepted, then shown and moved latest a poll later.
+      "@opengeni/sdk": [
+        state("6.48.0", { "6.48.0": ago(hour) }),
+        state("6.49.0", { "6.48.0": ago(hour), "6.49.0": ago(0) }),
+      ],
+      // The publish failed before this one.
+      "@opengeni/contracts": [state("6.48.0", { "6.48.0": ago(hour) })],
+    };
+    const logs: string[] = [];
+    await awaitSettled(
+      [
+        { name: "@opengeni/sdk", version: "6.49.0", mustAppear: true },
+        { name: "@opengeni/contracts", version: "6.49.0", mustAppear: true },
+      ],
+      async (name) => {
+        const queue = states[name]!;
+        return queue.length > 1 ? queue.shift()! : queue[0]!;
+      },
+      {
+        log: (message) => logs.push(message),
+        sleep: async (ms) => {
+          clock += ms;
+        },
+        now: () => clock,
+        timeoutMs: 30_000,
+      },
+    );
+    expect(logs.at(-1)).toBe(
+      "@opengeni/contracts@6.49.0: npm does not show it yet; this run did not publish it",
+    );
+  });
+
+  test("a write still settling or an unreadable package fails at the deadline", async () => {
+    let clock = now;
+    const options = {
+      log: () => {},
+      sleep: async (ms: number) => {
+        clock += ms;
+      },
+      now: () => clock,
+      timeoutMs: 30_000,
+    };
+    await expect(
+      awaitSettled(
+        [{ name: "opengeni", version: "6.49.0", mustAppear: true }],
+        async () => state("6.48.0", { "6.48.0": ago(hour * 9), "6.49.0": ago(0) }),
+        options,
+      ),
+    ).rejects.toThrow(
+      "npm latest has not settled: opengeni: npm latest 6.48.0 is below 6.49.0, published in the " +
+        "last hour. Check npm before approving another stable npm publication",
+    );
+    clock = now;
+    await expect(
+      awaitSettled(
+        [{ name: "opengeni", version: "6.49.0", mustAppear: false }],
+        async () => {
+          throw new Error("registry unreachable");
+        },
+        options,
+      ),
+    ).rejects.toThrow("npm latest has not settled: opengeni@6.49.0: registry unreachable");
+  });
+
+  test("settle checks the planned packages and the CLI; only --cli-only requires the CLI", async () => {
+    const root = sourceTree("6.49.0");
+    const receipt = join(root, "plan.json");
+    writeFileSync(receipt, plan([{ name: "@opengeni/sdk", version: "6.49.0", state: "pending" }]));
+    const fresh = new Date().toISOString();
+    try {
+      // The CLI write is still settling: the scoped run waits for it too.
+      const settling = cliDeps({}, [], {
+        "@opengeni/sdk": state("6.49.0", { "6.49.0": fresh }),
+        opengeni: state("6.48.0", { "6.48.0": ago(hour), "6.49.0": fresh }),
+      });
+      await expect(
+        runCli(["settle", "--after-publish", "--root", root, "--plan", receipt], settling.deps),
+      ).rejects.toThrow("opengeni: npm latest 6.48.0 is below 6.49.0");
+      // A best-effort CLI npm never shows does not hold up the scoped run.
+      const skippedCli = cliDeps({}, [], {
+        "@opengeni/sdk": state("6.49.0", { "6.49.0": fresh }),
+        opengeni: state("6.48.0", { "6.48.0": ago(hour) }),
+      });
+      expect(
+        await runCli(
+          ["settle", "--after-publish", "--root", root, "--plan", receipt],
+          skippedCli.deps,
+        ),
+      ).toBe(0);
+      expect(skippedCli.out).toEqual(["npm has settled for 2 packages"]);
+      expect(
+        await runCli(["settle", "--after-publish", "--root", root, "--cli-only"], skippedCli.deps),
+      ).toBe(0);
+      expect(skippedCli.err.at(-1)).toBe(
+        "opengeni@6.49.0: npm does not show it yet; this run did not publish it",
+      );
+      expect(
+        await runCli(["settle", "--root", root, "--cli-only", "--plan", receipt], skippedCli.deps),
+      ).toBe(2);
+      expect(await runCli(["check", "--root", root, "--after-publish"], skippedCli.deps)).toBe(2);
+      const noCli = sourceTree(null);
+      try {
+        expect(await runCli(["settle", "--root", noCli, "--cli-only"], skippedCli.deps)).toBe(2);
+      } finally {
+        rmSync(noCli, { recursive: true, force: true });
+      }
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("reads the full package document uncached; a missing package is null", async () => {
+    const urls: string[] = [];
+    const request = async (url: string) => {
+      urls.push(url);
+      return url.includes("%40opengeni%2Fsdk")
+        ? Response.json({
+            "dist-tags": { latest: "6.48.0", canary: "6.49.1-canary.1" },
+            versions: { "6.48.0": {}, "6.49.1-canary.1": {} },
+            time: { created: ago(hour), "6.48.0": ago(hour), "6.49.1-canary.1": ago(0) },
+          })
+        : Response.json({ error: "Not found" }, { status: 404 });
+    };
+    expect(await registryPackageState("@opengeni/sdk", request)).toEqual({
+      latest: "6.48.0",
+      published: { "6.48.0": ago(hour), "6.49.1-canary.1": ago(0) },
+    });
+    expect(await registryPackageState("@opengeni/new-package", request)).toBeNull();
+    expect(urls[0]).toBe("https://registry.npmjs.org/%40opengeni%2Fsdk?write=true");
   });
 });
