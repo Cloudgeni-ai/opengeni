@@ -1,5 +1,9 @@
 # @opengeni/agent-proto
 
+## 6.52.0
+
+## 6.51.1
+
 ## 6.51.0
 
 ### Minor Changes

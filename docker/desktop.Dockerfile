@@ -411,7 +411,9 @@ ENV LC_ALL=C.UTF-8
 # The base image's own packages (libc, OpenSSL, util-linux, ...) are upgraded
 # first to the current Debian security releases, so every rebuild of this
 # layer ships the base system's fixes too, not only those of the packages
-# installed below.
+# installed below. apt-get update succeeds even when an index fails to
+# download, so each attempt also requires the freshly fetched trixie-security
+# index; the layer is never built, and cached, without those fixes.
 RUN set -eux; \
     export DEBIAN_FRONTEND=noninteractive TZ=Etc/UTC; \
     printf '%s\n' \
@@ -426,6 +428,7 @@ RUN set -eux; \
     for attempt in 1 2 3; do \
         rm -rf /var/lib/apt/lists/* /var/cache/apt/archives/partial/*; \
         apt-get update \
+        && test -n "$(find /var/lib/apt/lists -maxdepth 1 -type f -name 'deb.debian.org_debian-security_dists_trixie-security_main_binary-*_Packages*' -print -quit)" \
         && apt-get upgrade -y --with-new-pkgs \
         && apt-get install -y --no-install-recommends $base_packages \
         && break; \

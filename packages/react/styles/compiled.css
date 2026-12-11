@@ -1102,6 +1102,9 @@
 :where(.og-root).bottom-1,:where(.og-root) .bottom-1 {
     bottom: calc(var(--spacing) * 1);
   }
+:where(.og-root).bottom-1\.75,:where(.og-root) .bottom-1\.75 {
+    bottom: calc(var(--spacing) * 1.75);
+  }
 :where(.og-root).bottom-2,:where(.og-root) .bottom-2 {
     bottom: calc(var(--spacing) * 2);
   }
@@ -1113,6 +1116,9 @@
   }
 :where(.og-root).bottom-6,:where(.og-root) .bottom-6 {
     bottom: calc(var(--spacing) * 6);
+  }
+:where(.og-root).bottom-12\.75,:where(.og-root) .bottom-12\.75 {
+    bottom: calc(var(--spacing) * 12.75);
   }
 :where(.og-root).bottom-\[calc\(-1\*var\(--og-form-footer-scroll-padding\,0px\)\)\],:where(.og-root) .bottom-\[calc\(-1\*var\(--og-form-footer-scroll-padding\,0px\)\)\] {
     bottom: calc(-1 * var(--og-form-footer-scroll-padding,0px));
@@ -1459,6 +1465,9 @@
 :where(.og-root).mb-1\.5,:where(.og-root) .mb-1\.5 {
     margin-bottom: calc(var(--spacing) * 1.5);
   }
+:where(.og-root).mb-1\.75,:where(.og-root) .mb-1\.75 {
+    margin-bottom: calc(var(--spacing) * 1.75);
+  }
 :where(.og-root).mb-2,:where(.og-root) .mb-2 {
     margin-bottom: calc(var(--spacing) * 2);
   }
@@ -1744,6 +1753,9 @@
 :where(.og-root).h-6\.5,:where(.og-root) .h-6\.5 {
     height: calc(var(--spacing) * 6.5);
   }
+:where(.og-root).h-6\.75,:where(.og-root) .h-6\.75 {
+    height: calc(var(--spacing) * 6.75);
+  }
 :where(.og-root).h-7,:where(.og-root) .h-7 {
     height: calc(var(--spacing) * 7);
   }
@@ -1770,6 +1782,9 @@
   }
 :where(.og-root).h-16,:where(.og-root) .h-16 {
     height: calc(var(--spacing) * 16);
+  }
+:where(.og-root).h-19,:where(.og-root) .h-19 {
+    height: calc(var(--spacing) * 19);
   }
 :where(.og-root).h-36,:where(.og-root) .h-36 {
     height: calc(var(--spacing) * 36);
@@ -1986,6 +2001,9 @@
   }
 :where(.og-root).min-h-7,:where(.og-root) .min-h-7 {
     min-height: calc(var(--spacing) * 7);
+  }
+:where(.og-root).min-h-7\.5,:where(.og-root) .min-h-7\.5 {
+    min-height: calc(var(--spacing) * 7.5);
   }
 :where(.og-root).min-h-8,:where(.og-root) .min-h-8 {
     min-height: calc(var(--spacing) * 8);
@@ -2481,6 +2499,9 @@
   }
 :where(.og-root).max-w-\[calc\(100\%-2rem\)\],:where(.og-root) .max-w-\[calc\(100\%-2rem\)\] {
     max-width: calc(100% - 2rem);
+  }
+:where(.og-root).max-w-\[calc\(100\%-3\.5rem\)\],:where(.og-root) .max-w-\[calc\(100\%-3\.5rem\)\] {
+    max-width: calc(100% - 3.5rem);
   }
 :where(.og-root).max-w-\[calc\(100vw-2rem\)\],:where(.og-root) .max-w-\[calc\(100vw-2rem\)\] {
     max-width: calc(100vw - 2rem);
@@ -12551,6 +12572,14 @@
       }
     }
   }
+:where(.og-root).pointer-coarse\:before\:-inset-\[7px\],:where(.og-root) .pointer-coarse\:before\:-inset-\[7px\] {
+    @media (pointer: coarse) {
+      &::before {
+        content: var(--tw-content);
+        inset: calc(7px * -1);
+      }
+    }
+  }
 :where(.og-root).pointer-coarse\:before\:inset-x-0,:where(.og-root) .pointer-coarse\:before\:inset-x-0 {
     @media (pointer: coarse) {
       &::before {
@@ -12572,6 +12601,14 @@
       &::before {
         content: var(--tw-content);
         inset-block: calc(var(--spacing) * -2.5);
+      }
+    }
+  }
+:where(.og-root).pointer-coarse\:before\:-inset-y-\[7px\],:where(.og-root) .pointer-coarse\:before\:-inset-y-\[7px\] {
+    @media (pointer: coarse) {
+      &::before {
+        content: var(--tw-content);
+        inset-block: calc(7px * -1);
       }
     }
   }

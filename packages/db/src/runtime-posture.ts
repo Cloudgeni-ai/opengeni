@@ -4393,7 +4393,7 @@ async function inspectRuntimeCatalogPosture(
       ) column_acls on column_acls.attrelid = c.oid
       where n.nspname in (${targetSchema}, 'opengeni_private')
         and c.relkind in ('r', 'p')
-      order by c.relname
+      order by c.relname, n.nspname
     `),
   );
   const tables = tableRows
@@ -4443,6 +4443,8 @@ async function inspectRuntimeCatalogPosture(
   // A lateral ACL probe lets PostgreSQL memoize equal (ACL, owner) pairs
   // within this statement. Read the catalog tuple, not a privilege helper:
   // those helpers can observe newer grants than our repeatable-read snapshot.
+  // Both schemas can hold one signature, so the order ends on a unique key;
+  // without it, ties come back in plan order.
   const routineRows = resultRows<{
     private_schema: boolean;
     name: string;
@@ -4478,7 +4480,7 @@ async function inspectRuntimeCatalogPosture(
       ) public_acl on true
       where n.nspname in (${targetSchema}, 'opengeni_private')
         and p.prokind in ('f', 'p')
-      order by p.proname, pg_catalog.oidvectortypes(p.proargtypes)
+      order by p.proname, pg_catalog.oidvectortypes(p.proargtypes), n.nspname, p.oid
     `),
   );
   const targetRoutines = routineRows
@@ -4527,6 +4529,7 @@ async function inspectRuntimeCatalogPosture(
         limit 1
       ) public_acl on true
       where n.nspname = 'opengeni_subscription_internal' and p.prokind = 'f'
+      order by p.proname, pg_catalog.oidvectortypes(p.proargtypes), p.oid
     `),
   );
   return {
@@ -4966,10 +4969,14 @@ function evaluateRuntimeDatabaseContract(
     }
   }
   for (const ownerOnly of SUBSCRIPTION_M3_OWNER_ONLY_PRIVATE_ROUTINES) {
-    const routine = [...posture.privateRoutines, ...(posture.subscriptionOwnerRoutines ?? [])].find(
-      (candidate) => candidate.name === ownerOnly,
+    // Check the signature in both schemas, not only the first one found.
+    const executable = [
+      ...posture.privateRoutines,
+      ...(posture.subscriptionOwnerRoutines ?? []),
+    ].some(
+      (candidate) => candidate.name === ownerOnly && (candidate.execute || candidate.publicExecute),
     );
-    if (routine && (routine.execute || routine.publicExecute)) {
+    if (executable) {
       violations.push(`subscription M3 owner-only private routine ${ownerOnly} is executable`);
     }
   }
