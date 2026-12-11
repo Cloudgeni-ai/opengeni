@@ -1,5 +1,35 @@
 # @opengeni/core
 
+## 6.50.0
+
+### Minor Changes
+
+- dc3542d: Allowed models can include newer versions. An organization's or workspace's model list gains an optional `includeNewerModels` switch, off by default, so every saved list keeps its exact meaning. When its owner turns it on, a listed model also allows the newer models the deployment catalog declares as replacing it (the new optional `supersedes` field on catalog models), only on the same provider route, credential source, billing, cost class and residency. The organization and workspace lists are each checked with their own switch. Workspace catalog models report `newerVersionOf`, and Allowed models shows the newer versions a list allows as checked and locked.
+
+### Patch Changes
+
+- Updated dependencies [44f6a85]
+- Updated dependencies [3b0dccb]
+- Updated dependencies [b5cf9bd]
+- Updated dependencies [7fa96e1]
+- Updated dependencies [c94d160]
+- Updated dependencies [dc3542d]
+- Updated dependencies [dc3542d]
+  - @opengeni/contracts@6.50.0
+  - @opengeni/runtime@6.50.0
+  - @opengeni/config@6.50.0
+  - @opengeni/db@6.50.0
+  - @opengeni/capabilities@6.50.0
+  - @opengeni/codex@6.50.0
+  - @opengeni/documents@6.50.0
+  - @opengeni/events@6.50.0
+  - @opengeni/observability@6.50.0
+  - @opengeni/storage@6.50.0
+  - @opengeni/tool-gateway@6.50.0
+  - @opengeni/vaults@6.50.0
+  - @opengeni/network@6.50.0
+  - @opengeni/xai-subscription@6.50.0
+
 ## 6.49.0
 
 ### Minor Changes
