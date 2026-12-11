@@ -81,6 +81,10 @@
       "sha256": "ccf67b8f6bcedacf010900f04da6add275adacc38db197da587e490a204d475c"
     },
     {
+      "path": ".github/workflows/mobile-release-check.yml",
+      "sha256": "7a361efbdba6d4fd62eb1c3c4b850ff2798a4c2aa568ad70b352f843763c5fb9"
+    },
+    {
       "path": ".github/workflows/open-version-pr.yml",
       "sha256": "ec011c2b75f39230a2c0b3b3378a8c675a76a59f82fa5ec872ff8b534f1d6f51"
     },
@@ -1574,6 +1578,60 @@
       "job": "content",
       "step": "Recompute landed merge content",
       "sha256": "58808325ef978e67fac85965381b0808323d1adb509b66a3bba9530e37523799"
+    },
+    {
+      "workflow": ".github/workflows/mobile-release-check.yml",
+      "job": "android",
+      "step": "Build Release APK",
+      "sha256": "febe1ba1e3a9f0fc5b0b61608e1fc4062fb69ae7c6973887b16ad53922cc0c3e"
+    },
+    {
+      "workflow": ".github/workflows/mobile-release-check.yml",
+      "job": "android",
+      "step": "Enable KVM",
+      "sha256": "5fca4a2c6f3c545be4810fd02e781f7ea270fce42e93649c748e5a10ad1c1954"
+    },
+    {
+      "workflow": ".github/workflows/mobile-release-check.yml",
+      "job": "android",
+      "step": "Generate the Android project",
+      "sha256": "93278342735583359df5e675865e201241a9bfe315587f12f4c11c5814636a96"
+    },
+    {
+      "workflow": ".github/workflows/mobile-release-check.yml",
+      "job": "android",
+      "step": "Install",
+      "sha256": "b839e9cc70e4ab9016ca61e1f4e14e6966e1974f36cf829a4ce0cfe0d25784c5"
+    },
+    {
+      "workflow": ".github/workflows/mobile-release-check.yml",
+      "job": "android",
+      "step": "Name the APK for what it is",
+      "sha256": "3a76ea683dff286444b597e3f101f820c8ce5bfb859539798bad98ae3bc9e55c"
+    },
+    {
+      "workflow": ".github/workflows/mobile-release-check.yml",
+      "job": "ios",
+      "step": "Build Release for the simulator",
+      "sha256": "3a5c38cd058474da2c9075dc5534405e4e78ad5c98d7d02110b96a8376dd2ab2"
+    },
+    {
+      "workflow": ".github/workflows/mobile-release-check.yml",
+      "job": "ios",
+      "step": "Generate the App Store project",
+      "sha256": "62b1c8d51b31fd6b1cdabe3b7c9ef09d75457810a103628993e4cf260d534f4d"
+    },
+    {
+      "workflow": ".github/workflows/mobile-release-check.yml",
+      "job": "ios",
+      "step": "Install",
+      "sha256": "a73fc390a79c6bf4e4fae075e7977abbbf7b8f694aa64607ac3694bb3826080d"
+    },
+    {
+      "workflow": ".github/workflows/mobile-release-check.yml",
+      "job": "ios",
+      "step": "Start it on a simulator",
+      "sha256": "4e27a72f7f7eb80c64f202d01d0f1a3782ec706ac319d6955827533274a5b20d"
     },
     {
       "workflow": ".github/workflows/open-version-pr.yml",
