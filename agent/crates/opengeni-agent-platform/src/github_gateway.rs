@@ -2672,9 +2672,13 @@ mod tests {
         // Windows that end can reach the peer late; see `read_answer`.)
         if cfg!(unix) {
             for mut stream in held {
-                stream
-                    .set_read_timeout(Some(Duration::from_secs(5)))
-                    .expect("timeout");
+                // macOS refuses a socket option on a socket whose peer has
+                // already shut it down (EINVAL), which is the end this checks.
+                match stream.set_read_timeout(Some(Duration::from_secs(5))) {
+                    Ok(()) => {}
+                    Err(error) if error.kind() == std::io::ErrorKind::InvalidInput => continue,
+                    Err(error) => panic!("timeout: {error}"),
+                }
                 let mut rest = Vec::new();
                 stream.read_to_end(&mut rest).expect("closed by teardown");
             }
