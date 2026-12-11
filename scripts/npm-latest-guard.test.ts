@@ -366,7 +366,8 @@ const state = (
   latest: string | null,
   published: Record<string, string>,
   otherTagged: string[] = [],
-): PackageState => ({ latest, otherTagged, published });
+  backfill: string | null = null,
+): PackageState => ({ latest, otherTagged, backfill, published });
 
 describe("npm writes settle around every stable publication", () => {
   test("a recent stable version above latest is still settling; a rollback is not", () => {
@@ -392,39 +393,62 @@ describe("npm writes settle around every stable publication", () => {
   });
 
   test("an earlier backfill stays settled after the backfill tag moves on", async () => {
-    // @opengeni/a is at 4.0.0, so the 2.0.0 and then the 3.0.0 trains both
-    // backfill @opengeni/b (latest 1.0.0); its backfill tag moved to 3.0.0,
-    // leaving 2.0.0 untagged above latest.
-    const b = state(
-      "1.0.0",
-      { "1.0.0": ago(hour * 20), "2.0.0": ago(5 * 60_000), "3.0.0": ago(60_000) },
-      ["3.0.0"],
-    );
-    expect(settlingVersions(b, now)).toEqual([]);
-    const sleeps: number[] = [];
-    await awaitSettled(
-      [{ name: "@opengeni/b", version: "3.0.0", mustAppear: true }],
-      async () => b,
-      { log: () => {}, sleep: async (ms) => void sleeps.push(ms), now: () => now, timeoutMs: 0 },
-    );
-    expect(sleeps).toEqual([]);
-    // A tag covers only versions it is not below and that were not published after it.
+    // @opengeni/a is at 4.0.0, so two trains in a row backfill @opengeni/b
+    // (latest 1.0.0), in either order; its backfill tag moved to the second,
+    // leaving the first untagged above latest.
+    for (const [first, second] of [
+      ["2.0.0", "3.0.0"],
+      ["3.0.0", "2.0.0"],
+    ] as const) {
+      const b = state(
+        "1.0.0",
+        { "1.0.0": ago(hour * 20), [first]: ago(5 * 60_000), [second]: ago(60_000) },
+        [second],
+        second,
+      );
+      expect(settlingVersions(b, now)).toEqual([]);
+      const sleeps: number[] = [];
+      await awaitSettled(
+        [{ name: "@opengeni/b", version: second, mustAppear: true }],
+        async () => b,
+        { log: () => {}, sleep: async (ms) => void sleeps.push(ms), now: () => now, timeoutMs: 0 },
+      );
+      expect(sleeps).toEqual([]);
+    }
+    // A stable version published after the backfill is still settling.
     expect(
       settlingVersions(
-        state("1.0.0", { "1.0.0": ago(hour), "2.0.0": ago(60_000), "3.0.0": ago(5 * 60_000) }, [
-          "3.0.0",
-        ]),
-        now,
-      ),
-    ).toEqual(["2.0.0"]);
-    expect(
-      settlingVersions(
-        state("1.0.0", { "1.0.0": ago(hour), "2.0.0": ago(5 * 60_000), "3.0.0": ago(60_000) }, [
+        state(
+          "1.0.0",
+          { "1.0.0": ago(hour), "2.0.0": ago(5 * 60_000), "3.0.0": ago(60_000) },
+          ["2.0.0"],
           "2.0.0",
-        ]),
+        ),
         now,
       ),
     ).toEqual(["3.0.0"]);
+  });
+
+  test("a newer canary tag does not hide a stable write still settling", async () => {
+    // Canary publishing does not hold the stable lock, so its tag vouches for nothing.
+    const sdk = state(
+      "1.0.0",
+      { "1.0.0": ago(hour * 20), "3.0.0": ago(5 * 60_000), "4.0.0-canary.1": ago(60_000) },
+      ["4.0.0-canary.1"],
+    );
+    expect(settlingVersions(sdk, now)).toEqual(["3.0.0"]);
+    await expect(
+      awaitSettled(
+        [{ name: "@opengeni/sdk", version: "2.0.0", mustAppear: false }],
+        async () => sdk,
+        {
+          log: () => {},
+          sleep: async () => {},
+          now: () => now,
+          timeoutMs: 0,
+        },
+      ),
+    ).rejects.toThrow("@opengeni/sdk: npm latest 1.0.0 is below 3.0.0");
   });
 
   test("a successful backfill above a package's latest is settled", async () => {
@@ -626,16 +650,22 @@ describe("npm writes settle around every stable publication", () => {
       urls.push(url);
       return url.includes("%40opengeni%2Fsdk")
         ? Response.json({
-            "dist-tags": { latest: "6.48.0", canary: "6.49.1-canary.1" },
-            versions: { "6.48.0": {}, "6.49.1-canary.1": {} },
-            time: { created: ago(hour), "6.48.0": ago(hour), "6.49.1-canary.1": ago(0) },
+            "dist-tags": { latest: "6.48.0", canary: "6.49.1-canary.1", backfill: "6.47.1" },
+            versions: { "6.47.1": {}, "6.48.0": {}, "6.49.1-canary.1": {} },
+            time: {
+              created: ago(hour),
+              "6.47.1": ago(hour),
+              "6.48.0": ago(hour),
+              "6.49.1-canary.1": ago(0),
+            },
           })
         : Response.json({ error: "Not found" }, { status: 404 });
     };
     expect(await registryPackageState("@opengeni/sdk", request)).toEqual({
       latest: "6.48.0",
-      otherTagged: ["6.49.1-canary.1"],
-      published: { "6.48.0": ago(hour), "6.49.1-canary.1": ago(0) },
+      otherTagged: ["6.49.1-canary.1", "6.47.1"],
+      backfill: "6.47.1",
+      published: { "6.47.1": ago(hour), "6.48.0": ago(hour), "6.49.1-canary.1": ago(0) },
     });
     expect(await registryPackageState("@opengeni/new-package", request)).toBeNull();
     expect(urls[0]).toBe("https://registry.npmjs.org/%40opengeni%2Fsdk?write=true");

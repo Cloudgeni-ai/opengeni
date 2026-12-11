@@ -33,8 +33,9 @@
  *          [--after-publish [--cli-receipt <file>]]
  *     npm can acknowledge a write minutes before it serves the version or
  *     moves `latest`. While npm shows a stable version of a package above its
- *     `latest` that was published in the last hour and that no other dist-tag
- *     (such as `backfill`) covers, a write may still be settling. Every
+ *     `latest` that was published in the last hour, that no other dist-tag
+ *     points at and that was published after the version `backfill` points
+ *     at, a write may still be settling. Every
  *     stable writer runs this, still holding the group, right before
  *     publishing (so an earlier writer's late write cannot land after its
  *     own) and always after publishing, even when the publish failed part
@@ -210,12 +211,13 @@ export async function registryHasVersion(
 }
 
 /**
- * A package's `latest`, the versions other dist-tags point at, and the
- * publish time of each version npm shows.
+ * A package's `latest`, the versions other dist-tags point at, the version
+ * `backfill` points at, and the publish time of each version npm shows.
  */
 export type PackageState = {
   latest: string | null;
   otherTagged: string[];
+  backfill: string | null;
   published: Record<string, string>;
 };
 /** The package's state, or null when npm has no such package. */
@@ -257,6 +259,12 @@ export async function registryPackageState(
         otherTagged: Object.entries(tags as Record<string, unknown>).flatMap(([tag, version]) =>
           tag !== LATEST_DIST_TAG && typeof version === "string" ? [version] : [],
         ),
+        backfill:
+          tags &&
+          typeof tags === "object" &&
+          typeof (tags as Record<string, unknown>)[BACKFILL_DIST_TAG] === "string"
+            ? ((tags as Record<string, unknown>)[BACKFILL_DIST_TAG] as string)
+            : null,
         published: Object.fromEntries(
           versions.map((version) => [
             version,
@@ -281,13 +289,14 @@ const STABLE_VERSION_PATTERN = /^\d+\.\d+\.\d+(?:\+[0-9A-Za-z.-]+)?$/u;
 /**
  * Stable versions npm shows above `latest` (any, when there is no `latest`)
  * that were published within the settling window and that no other dist-tag
- * covers: a write that may not have moved `latest` yet. A version another tag
- * points at was written under that tag (a `backfill` publication, or a
+ * points at: a write that may not have moved `latest` yet. A version another
+ * tag points at was written under that tag (a `backfill` publication, or a
  * rolled-back version an operator tagged), and older ones are a deliberate
- * rollback; both are ignored. A tag also covers every lower version published
- * no later than the version it points at: the rolling `backfill` tag moves on
- * to the next backfill, and that later writer settled before publishing, so
- * a lower version it found still settling would have failed it.
+ * rollback; both are ignored. So is every stable version published no later
+ * than the version `backfill` points at: that tag rolls on to the latest
+ * backfill, whose writer held the stable lock and settled before publishing,
+ * so a version still settling then would have failed it. Other tags, such as
+ * `canary`, are written without the stable lock and vouch for nothing else.
  */
 export function settlingVersions(
   state: PackageState,
@@ -295,12 +304,10 @@ export function settlingVersions(
   windowMs = SETTLING_WINDOW_MS,
 ): string[] {
   if (state.latest !== null) assertVersion(state.latest, "npm latest");
-  const tagged = state.otherTagged.flatMap((version) => {
-    const publishedAt = Date.parse(state.published[version] ?? "");
-    return VERSION_PATTERN.test(version) && Number.isFinite(publishedAt)
-      ? [{ version, publishedAt }]
-      : [];
-  });
+  const backfillAt =
+    state.backfill !== null && STABLE_VERSION_PATTERN.test(state.backfill)
+      ? Date.parse(state.published[state.backfill] ?? "")
+      : Number.NaN;
   const otherTagged = new Set(state.otherTagged);
   return Object.entries(state.published)
     .filter(([version, time]) => {
@@ -309,10 +316,8 @@ export function settlingVersions(
       if (otherTagged.has(version)) return false;
       const publishedAt = Date.parse(time);
       if (!Number.isFinite(publishedAt)) return true;
-      const covered = tagged.some(
-        (tag) => Bun.semver.order(tag.version, version) >= 0 && tag.publishedAt >= publishedAt,
-      );
-      return !covered && nowMs - publishedAt < windowMs;
+      if (Number.isFinite(backfillAt) && publishedAt <= backfillAt) return false;
+      return nowMs - publishedAt < windowMs;
     })
     .map(([version]) => version)
     .sort((a, b) => Bun.semver.order(a, b));
