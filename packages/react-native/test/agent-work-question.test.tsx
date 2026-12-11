@@ -1131,6 +1131,35 @@ test("on a phone a progress note mid-turn doesn't take the latest reply's copy a
   }
 });
 
+test("on a phone the last reply keeps copy and time while the next one streams", async () => {
+  sequence = 0;
+  const events = [
+    event("user.message", { text: "First question" }, null),
+    event("turn.started", {}, "turn-1"),
+    event(
+      "agent.message.completed",
+      { text: "Earlier answer", messageId: "turn-1-answer" },
+      "turn-1",
+    ),
+    event("turn.completed", { output: "Earlier answer" }, "turn-1"),
+    event("user.message", { text: "Next question" }, null),
+    event("turn.started", {}, "turn-2"),
+    event(
+      "agent.message.delta",
+      { text: "Here is the start", messageId: "turn-2-answer", phase: "final_answer" },
+      "turn-2",
+    ),
+  ];
+  const view = await renderComponent(<MessageTimeline events={events} onCopy={() => {}} />);
+  try {
+    await flush(20);
+    // The streaming reply draws no row yet; the finished one keeps its row.
+    expect(view.container.querySelectorAll('[aria-label="Copy message"]')).toHaveLength(1);
+  } finally {
+    await view.unmount();
+  }
+});
+
 test("with VoiceOver on every message shows copy and time, and taps don't hide them", async () => {
   sequence = 0;
   screenReaderOn = true;

@@ -299,7 +299,13 @@ export function MessageTimeline(props: NativeMessageTimelineProps) {
   // The latest reply keeps its actions row (copy, feedback, time) once it has
   // finished; every other message shows it when tapped, so the reading column
   // stays quiet. The web timeline does the same on touch screens.
-  const latestReply = useMemo(() => latestReplyId(items) ?? undefined, [items]);
+  // A reply still streaming draws no row yet, so the last finished one keeps it.
+  const latestReply = useMemo(
+    () =>
+      latestReplyId(items.filter((item) => item.kind !== "agent-message" || !item.streaming)) ??
+      undefined,
+    [items],
+  );
   const unloadedStepTurns = useMemo(() => timelineTurnsWithUnloadedSteps(items), [items]);
   const sources = useMemo(() => annotationSources(items), [items]);
   useNativeTextAnnotation(sources, props.onAnnotate);
