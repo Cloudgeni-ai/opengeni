@@ -49,7 +49,8 @@ export function SessionAgentChip({
       title={`Open ${agent.name}`}
       className={cn(
         chipClass,
-        "outline-hidden transition-colors hover:bg-hover hover:text-fg focus-visible:ring-2 focus-visible:ring-ring/40 pointer-coarse:h-11",
+        // A 44px touch target without a 44px-tall pill.
+        "outline-hidden transition-colors hover:bg-hover hover:text-fg focus-visible:ring-2 focus-visible:ring-ring/40 relative pointer-coarse:after:absolute pointer-coarse:after:-inset-y-2.5 pointer-coarse:after:inset-x-0",
       )}
     >
       {content}

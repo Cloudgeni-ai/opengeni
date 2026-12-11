@@ -8,14 +8,7 @@ import type {
   SessionVisibilityWork,
 } from "@opengeni/sdk";
 import { useNavigate } from "../../lib/navigation";
-import {
-  ChevronDownIcon,
-  CircleAlertIcon,
-  CopyPlusIcon,
-  Loader2Icon,
-  LockKeyholeIcon,
-  UsersIcon,
-} from "lucide-react";
+import { CircleAlertIcon, CopyPlusIcon, LockKeyholeIcon, UsersIcon } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "../../lib/toast";
 
@@ -31,6 +24,7 @@ import {
 import { Notice } from "../../../ui/notice";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "../../../ui/tooltip";
 import { ProblemPanel } from "../common";
+import { SessionVisibilityFace, sessionVisibilityLabel } from "./private-session-indicator";
 import { useAppContext } from "../../app-context";
 import { isApiErrorStatus } from "../../lib/app-api";
 import { isPersonalWorkspace } from "../../lib/managed-self-context";
@@ -729,31 +723,25 @@ export function SessionTenancyControl({
       : retryingVisibility
         ? "Retry limit to me"
         : "Limit to me";
-  const stateLabel = privateSession ? "Private" : "Workspace";
+  const stateLabel = sessionVisibilityLabel(privateSession ? "private" : "workspace");
   const stateDescription = privateSession
     ? "Only you can open this session."
     : `Visible to people in ${scopeLabel}.`;
   const retryingFork = pendingFork !== null;
+  // The same quiet face as the read-only mark: a lock and "Only me" or
+  // people and "Workspace" beside the title, icon-only on phones and in a
+  // narrow title bar.
   const stateChip = (
-    // Phones show just the icon (a 44px target, no chip chrome); the labelled
-    // chip with its chevron returns from sm. A narrow title bar (a small app
-    // window beside the sidebar) also gets just the icon, so the title keeps
-    // its room.
-    <span className="inline-flex min-h-8 min-w-0 items-center gap-1.5 rounded-full text-xs font-medium text-fg pointer-coarse:min-h-11 max-sm:min-w-8 max-sm:justify-center max-sm:pointer-coarse:min-w-11 sm:border sm:border-border sm:bg-surface/55 sm:px-2.5 @max-[34rem]/titlebar:min-w-8! @max-[34rem]/titlebar:pointer-coarse:min-w-11! @max-[34rem]/titlebar:justify-center @max-[34rem]/titlebar:border-0! @max-[34rem]/titlebar:bg-transparent! @max-[34rem]/titlebar:px-0!">
-      {privateSession ? (
-        <LockKeyholeIcon className="size-3.5 shrink-0 text-brand" aria-hidden="true" />
-      ) : (
-        <UsersIcon className="size-3.5 shrink-0 text-fg-muted" aria-hidden="true" />
-      )}
-      <span className="hidden sm:inline @max-[34rem]/titlebar:hidden!">{stateLabel}</span>
-      {failure ? <CircleAlertIcon className="size-3.5 text-status-waiting" aria-hidden /> : null}
-      {mayFork ? (
-        <ChevronDownIcon
-          className="hidden size-3.5 text-fg-muted sm:block @max-[34rem]/titlebar:hidden!"
-          aria-hidden
-        />
-      ) : null}
-    </span>
+    <SessionVisibilityFace
+      visibility={privateSession ? "private" : "workspace"}
+      busy={busy}
+      interactive={mayFork}
+      alert={
+        failure ? (
+          <CircleAlertIcon className="size-3.5 shrink-0 text-status-waiting" aria-hidden />
+        ) : null
+      }
+    />
   );
 
   return (
@@ -770,25 +758,18 @@ export function SessionTenancyControl({
                 type="button"
                 aria-label={
                   mayManage
-                    ? `${stateLabel} session access. Manage session access`
-                    : `${stateLabel} session access. Session actions`
+                    ? `Who can see it: ${stateLabel}. Manage session access`
+                    : `Who can see it: ${stateLabel}. Session actions`
                 }
                 aria-busy={busy}
-                className="rounded-full focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring"
+                className="flex min-w-0 rounded-full focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring"
               >
-                {busy ? (
-                  <span className="inline-flex min-h-8 items-center justify-center gap-1.5 rounded-full border border-border bg-surface/55 px-2.5 text-xs font-medium pointer-coarse:min-h-11 pointer-coarse:min-w-11">
-                    <Loader2Icon className="size-3.5 animate-spin motion-reduce:animate-none" />
-                    <span className="hidden sm:inline">Updating</span>
-                  </span>
-                ) : (
-                  stateChip
-                )}
+                {stateChip}
               </button>
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end" className="w-72">
               <div className="px-2.5 py-1.5">
-                <p className="text-sm font-medium text-fg">{stateLabel} session</p>
+                <p className="text-sm font-medium text-fg">{stateLabel}</p>
                 <p className="mt-0.5 text-xs leading-4.5 text-fg-muted">{stateDescription}</p>
               </div>
               {mayManage ? (
@@ -832,7 +813,7 @@ export function SessionTenancyControl({
               <span
                 role="img"
                 tabIndex={0}
-                aria-label={`${stateLabel} session access. ${stateDescription}`}
+                aria-label={`Who can see it: ${stateLabel}. ${stateDescription}`}
               >
                 {stateChip}
               </span>
@@ -932,7 +913,7 @@ export function SessionTenancyControl({
                 aria-checked={confirmation.visibility === "private"}
                 onClick={() => setConfirmation({ kind: "fork", visibility: "private" })}
               >
-                <LockKeyholeIcon /> Private
+                <LockKeyholeIcon /> Only me
               </Button>
             ) : null}
             <Button

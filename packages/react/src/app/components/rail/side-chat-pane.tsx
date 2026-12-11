@@ -1,5 +1,5 @@
 // The chat beside the page's chat (lib/workbench.tsx). Its header is as lean
-// as the page's: the chat's name, "…" and close. It is the regular chat route
+// as the page's: the chat's name, who can see it, "…" and close. It is the regular chat route
 // in its panel placement, without the session panel there's no room for, and
 // it keeps its own requests (Find, the composer's focus) to itself.
 import {
@@ -38,6 +38,7 @@ import { SessionUiFeaturesOff } from "../../lib/session-ui-features";
 import { PaneUiEvents } from "../../lib/pane-ui-events";
 import { useUiEventTarget } from "../../lib/ui-events";
 import { cn } from "../../lib/utils";
+import { SessionAccessSlot } from "./session-access-slot";
 import type { Session } from "../../types";
 import { SessionTitleEditor } from "./session-header";
 import {
@@ -161,7 +162,7 @@ export function useCloseSide(workbench: Workbench): () => void {
   };
 }
 
-/** The side chat's header: its name, "…" and close. */
+/** The side chat's header: its name, who can see it, "…" and close. */
 function SidePaneHeader({
   chat,
   workbench,
@@ -192,24 +193,32 @@ function SidePaneHeader({
       data-side-pane-header=""
       className="flex min-h-14 shrink-0 items-center gap-1 border-b border-border bg-canvas/80 px-[clamp(0.5rem,2.5vw,1.25rem)] pt-1.5 pb-1"
     >
-      <h2 className="flex min-w-0 flex-1 items-center" data-side-pane-title="">
-        {live && app ? (
-          <SidePaneTitle
-            session={live}
-            onRename={app.updateSessionTitle}
-            onCopyLink={() =>
-              void chatOps.copyLink({ id: chat.sessionId, workspaceId: chat.workspaceId })
-            }
-          />
-        ) : (
-          <span
-            className="min-w-0 truncate text-[15px] leading-6 font-semibold tracking-[-0.01em] text-fg transition-opacity group-data-[pane-unfocused]/pane:opacity-55"
-            title={title ?? undefined}
-          >
-            {title ?? <Skeleton className="h-3.5 w-40" aria-label="Loading chat" />}
+      <div className="flex min-w-0 flex-1 items-center gap-1">
+        <h2 className="flex min-w-0 shrink-[100] items-center" data-side-pane-title="">
+          {live && app ? (
+            <SidePaneTitle
+              session={live}
+              onRename={app.updateSessionTitle}
+              onCopyLink={() =>
+                void chatOps.copyLink({ id: chat.sessionId, workspaceId: chat.workspaceId })
+              }
+            />
+          ) : (
+            <span
+              className="min-w-0 truncate text-[15px] leading-6 font-semibold tracking-[-0.01em] text-fg transition-opacity group-data-[pane-unfocused]/pane:opacity-55"
+              title={title ?? undefined}
+            >
+              {title ?? <Skeleton className="h-3.5 w-40" aria-label="Loading chat" />}
+            </span>
+          )}
+        </h2>
+        {/* Who can see it, as in the page's chat header. */}
+        {live ? (
+          <span className="flex shrink-0 items-center" data-side-pane-access="">
+            <SessionAccessSlot session={live} />
           </span>
-        )}
-      </h2>
+        ) : null}
+      </div>
       <DropdownMenu>
         <DropdownMenuTrigger asChild>
           <Button

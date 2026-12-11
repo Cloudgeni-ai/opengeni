@@ -732,18 +732,106 @@ describe("the calm workbench header", () => {
     }
   });
 
-  test("its right side is Share, the panel and More; access, model and Find are not in the row", async () => {
+  test("beside the title: who can see it and the model; the right side is Share, the panel and More", async () => {
     const container = document.createElement("div");
     document.body.append(container);
     const root = createRoot(container, { calm: true });
     try {
       await act(async () => root.render(render(session, "idle")));
+      const row = container.querySelector("[data-session-title-row]");
+      // Who can see it and what runs it stay visible next to the title.
+      expect(row?.querySelector('[data-testid="session-access-slot"]')).not.toBeNull();
+      const models = container.querySelectorAll("[data-session-header-model]");
+      expect(models).toHaveLength(1);
+      expect(models[0]!.closest("[data-session-title-row]")).toBe(row);
+      expect(models[0]!.textContent).toContain("High");
+      // The title comes first, then who can see it, then the model.
+      const order = [
+        row!.querySelector('button[title$="· click to rename"]'),
+        row!.querySelector('[data-testid="session-access-slot"]'),
+        models[0]!,
+      ];
+      for (let index = 1; index < order.length; index++) {
+        expect(
+          order[index - 1]!.compareDocumentPosition(order[index]!) &
+            Node.DOCUMENT_POSITION_FOLLOWING,
+        ).toBeTruthy();
+      }
       expect(container.querySelector("[data-session-share-trigger]")).not.toBeNull();
       expect(container.querySelector('[aria-label="Open workspace"]')).not.toBeNull();
       expect(container.querySelector('[aria-label="More session actions"]')).not.toBeNull();
-      // Who can see it is under Share, not beside the title.
-      expect(container.querySelector('[data-testid="session-access-slot"]')).toBeNull();
       expect(container.querySelector("[data-conversation-find-trigger]")).toBeNull();
+    } finally {
+      await act(async () => root.unmount());
+      container.remove();
+    }
+  });
+
+  test("the model chip opens the composer's model picker, the one control that changes it", async () => {
+    const { useAnnounceComposerModelPicker } =
+      await import("../../lib/actions/composer-model-picker");
+    let toggles = 0;
+    function Composer() {
+      useAnnounceComposerModelPicker(document, () => void toggles++);
+      return null;
+    }
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container, { calm: true });
+    try {
+      // No composer on screen: the chip is a plain label.
+      await act(async () => root.render(render(session, "idle")));
+      expect(container.querySelector("[data-session-choose-model]")).toBeNull();
+      await act(async () =>
+        root.render(
+          <>
+            {render(session, "idle")}
+            <Composer />
+          </>,
+        ),
+      );
+      const choose = container.querySelector<HTMLButtonElement>("[data-session-choose-model]");
+      expect(choose).not.toBeNull();
+      expect(choose!.getAttribute("aria-label")).toEndWith("Choose model");
+      await act(async () => choose!.click());
+      expect(toggles).toBe(1);
+    } finally {
+      await act(async () => root.unmount());
+      container.remove();
+    }
+  });
+
+  test("a chat with an agent shows the agent instead of the model", async () => {
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createReactRoot(container);
+    const agentId = "22222222-2222-4222-8222-222222222222";
+    try {
+      await act(async () =>
+        root.render(
+          <MemoryHost>
+            <AppContext.Provider value={agentContext}>
+              <SessionUiFeaturesProvider preset="app" features={{ workbench: true }}>
+                <SessionHeader
+                  session={{ ...session, agentId } as Session}
+                  ancestors={[]}
+                  connectionState="live"
+                  status="idle"
+                  keyAuthRequired={false}
+                  onForgetAccessKey={() => undefined}
+                  inspectorOpen={false}
+                  onRename={async () => null}
+                  onPin={async () => null}
+                  accessSlot={<span data-testid="session-access-slot">Workspace</span>}
+                />
+              </SessionUiFeaturesProvider>
+            </AppContext.Provider>
+          </MemoryHost>,
+        ),
+      );
+      const row = container.querySelector("[data-session-title-row]");
+      expect(row?.querySelector("[data-session-agent]")?.textContent).toBe("Data desk");
+      expect(row?.querySelector('[data-testid="session-access-slot"]')).not.toBeNull();
       expect(container.querySelector("[data-session-header-model]")).toBeNull();
     } finally {
       await act(async () => root.unmount());

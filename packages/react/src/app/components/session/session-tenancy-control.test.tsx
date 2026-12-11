@@ -242,7 +242,7 @@ describe("SessionTenancyControl", () => {
       );
     });
     expect(container.textContent).toContain("Workspace");
-    expect(container.querySelector('[aria-label^="Workspace session access"]')).not.toBeNull();
+    expect(container.querySelector('[aria-label^="Who can see it: Workspace."]')).not.toBeNull();
     expect(container.querySelector('[aria-label$="Manage session access"]')).toBeNull();
     const memberActions = container.querySelector<HTMLButtonElement>(
       'button[aria-label$="Session actions"]',
@@ -256,7 +256,7 @@ describe("SessionTenancyControl", () => {
     container.remove();
   });
 
-  test("keeps the access trigger a 44px touch target in a narrow title bar", async () => {
+  test("shows who can see it as a small quiet item that is still a 44px-tall touch target", async () => {
     const container = document.createElement("div");
     document.body.append(container);
     const root = createRoot(container);
@@ -280,12 +280,16 @@ describe("SessionTenancyControl", () => {
       'button[aria-label$="Manage session access"]',
     );
     expect(trigger).not.toBeNull();
-    const chip = trigger!.firstElementChild as HTMLElement;
-    // A phone title bar is always narrow, so the narrow-title-bar icon width
-    // must not undercut the 44px coarse-pointer target.
-    expect(chip.className).toContain("pointer-coarse:min-h-11");
-    expect(chip.className).toContain("@max-[34rem]/titlebar:min-w-8!");
-    expect(chip.className).toContain("@max-[34rem]/titlebar:pointer-coarse:min-w-11!");
+    const face = trigger!.querySelector<HTMLElement>("[data-session-visibility]");
+    expect(face?.getAttribute("data-session-visibility")).toBe("workspace");
+    expect(face?.textContent).toBe("Workspace");
+    expect(face?.querySelector("svg.lucide-users")).not.toBeNull();
+    // Small to the eye (no border or fill), 44px tall to a finger.
+    expect(face!.className).toContain("h-6");
+    expect(face!.className).not.toContain("border");
+    expect(face!.className).toContain("pointer-coarse:after:-inset-y-2.5");
+    // A narrow title bar (a phone, a pane beside another) keeps just the icon.
+    expect(face!.querySelector("span")!.className).toContain("@max-[34rem]/titlebar:hidden!");
 
     await act(async () => root.unmount());
     container.remove();
@@ -313,7 +317,7 @@ describe("SessionTenancyControl", () => {
     });
     // Without a managed session there is nothing to change or fork: a focusable mark only.
     expect(container.querySelector('button[aria-label*="session access"]')).toBeNull();
-    const mark = container.querySelector<HTMLElement>('[aria-label^="Workspace session access."]');
+    const mark = container.querySelector<HTMLElement>('[aria-label^="Who can see it: Workspace."]');
     expect(mark).not.toBeNull();
     expect(mark!.tabIndex).toBe(0);
     // ARIA prohibits aria-label on a role-less span, so assistive technology may skip it.
@@ -395,7 +399,10 @@ describe("SessionTenancyControl", () => {
     expect(keys).toHaveLength(2);
     expect(keys[1]).toBe(keys[0]);
     expect(getSession).toHaveBeenCalledTimes(2);
-    expect(container.textContent).toContain("Private");
+    expect(container.textContent).toContain("Only me");
+    expect(
+      container.querySelector('[data-session-visibility="private"] svg.lucide-lock'),
+    ).not.toBeNull();
 
     await act(async () => root.unmount());
     container.remove();
