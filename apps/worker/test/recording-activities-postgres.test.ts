@@ -1317,6 +1317,35 @@ describe.skipIf(!hasFfmpeg)("recording transcription activity", () => {
     expect(storage.objects.has(scanKey)).toBe(false);
   });
 
+  test("a meeting whose transcript fails keeps no speaker scan", async () => {
+    if (!client) return;
+    const storage = memoryStorage();
+    const { recording, scanKey, provider } = await scannedMeeting(storage);
+    storage.objects.set(scanKey, {
+      bytes: new Uint8Array(40),
+      contentType: "application/octet-stream",
+    });
+    await recording.finalize();
+    const ours: RecordingDiarizer = {
+      id: "test",
+      diarize: async () => ({ turns: [], voices: [], voiceModel: "test-voices" }),
+    };
+    // No key for the model: the version fails at once.
+    const { activities: run } = activities(storage, provider, null, ours);
+    expect(await run.transcribeRecordingVersion(recording.input)).toMatchObject({
+      outcome: "failed",
+    });
+    expect(storage.objects.has(scanKey)).toBe(false);
+
+    // Retries that run out fail it the same way.
+    storage.objects.set(scanKey, {
+      bytes: new Uint8Array(40),
+      contentType: "application/octet-stream",
+    });
+    await run.failRecordingTranscript({ ...recording.input, errorCode: "provider_unavailable" });
+    expect(storage.objects.has(scanKey)).toBe(false);
+  });
+
   test("a speaker scan is due after a minute of new audio, or a tenth of a long meeting's", () => {
     const minutes = (value: number) => value * 60_000;
     expect(speakerScanDue({ audioMilliseconds: minutes(0.9), scannedMilliseconds: 0 })).toBe(false);

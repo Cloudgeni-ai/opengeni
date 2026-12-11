@@ -906,6 +906,39 @@ export function createRecordingActivities(
       : activityContext()?.cancellationSignal;
 
   /**
+   * Delete a meeting's speaker scans once its transcript is settled, made or
+   * failed: the scans have served their purpose, and kept they would only
+   * store voice features beside the audio. A later re-run goes through the
+   * audio afresh.
+   */
+  async function dropSpeakerScans(
+    storage: ObjectStorage | null | undefined,
+    recording: {
+      workspaceId: string;
+      recordingId: string;
+      purpose: string;
+      tracks: ReadonlyArray<{ trackNumber: number; kind: string }>;
+    },
+  ): Promise<void> {
+    if (!storage || recording.purpose !== "meeting") return;
+    await Promise.all(
+      recording.tracks
+        .filter((track) => track.kind !== "video")
+        .map((track) =>
+          storage
+            .deleteObject(
+              recordingSpeakerScanObjectKey({
+                workspaceId: recording.workspaceId,
+                recordingId: recording.recordingId,
+                trackNumber: track.trackNumber,
+              }),
+            )
+            .catch(() => undefined),
+        ),
+    );
+  }
+
+  /**
    * Make one transcript version: prepare each track's audio once (later
    * versions reuse it), transcribe each track, then build and store the
    * segments. Permanent failures fail the version here; retryable ones throw
@@ -1002,6 +1035,12 @@ export function createRecordingActivities(
         versionId: input.versionId,
         processingOwner: input.processingOwner,
         errorCode,
+      });
+      await dropSpeakerScans(objectStorage, {
+        workspaceId: input.workspaceId,
+        recordingId: input.recordingId,
+        purpose: job.recording.purpose,
+        tracks: job.recording.tracks,
       });
       observability.warn("recording transcript failed", {
         workspaceId: input.workspaceId,
@@ -1814,21 +1853,12 @@ export function createRecordingActivities(
           return await finish();
         });
         if (stage.outcome === "complete") {
-          // The scan made while recording has served its purpose; kept, it
-          // would only store voice features beside the audio.
-          await Promise.all(
-            plans.map((plan) =>
-              objectStorage
-                .deleteObject(
-                  recordingSpeakerScanObjectKey({
-                    workspaceId: input.workspaceId,
-                    recordingId: input.recordingId,
-                    trackNumber: plan.trackNumber,
-                  }),
-                )
-                .catch(() => undefined),
-            ),
-          );
+          await dropSpeakerScans(objectStorage, {
+            workspaceId: input.workspaceId,
+            recordingId: input.recordingId,
+            purpose: job.recording.purpose,
+            tracks: job.recording.tracks,
+          });
           await summarize();
         }
         return stage;
@@ -2647,7 +2677,7 @@ export function createRecordingActivities(
   async function failRecordingTranscript(
     input: RecordingTranscriptInput & { errorCode: string; errorMessage?: string },
   ): Promise<{ expireAfterMilliseconds?: number }> {
-    const { db, observability } = await services();
+    const { db, objectStorage, observability } = await services();
     observability.warn("recording transcript failed after retries", {
       workspaceId: input.workspaceId,
       recordingId: input.recordingId,
@@ -2669,6 +2699,14 @@ export function createRecordingActivities(
       subjectId: input.ownerSubjectId,
       recordingId: input.recordingId,
     }).catch(() => null);
+    if (recording) {
+      await dropSpeakerScans(objectStorage, {
+        workspaceId: input.workspaceId,
+        recordingId: input.recordingId,
+        purpose: recording.purpose,
+        tracks: recording.tracks,
+      });
+    }
     return recording?.purpose === "dictation"
       ? { expireAfterMilliseconds: DICTATION_RETENTION_MILLISECONDS }
       : {};

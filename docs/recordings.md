@@ -898,7 +898,9 @@ When the meeting ends mid-scan, the scan stops and keeps nothing: the final
 transcript goes through what is left itself, and a scan finishing beside it
 would only compete for the CPU. A scan that ends just as the meeting does
 deletes what it wrote, since the transcript may already have used and
-deleted the scan, and voice features are not kept beside the audio.
+deleted the scan, and voice features are not kept beside the audio. A
+transcript drops the scans once it is settled, made or failed; a re-run
+goes through the audio afresh.
 
 The worker logs where each meeting track's time went. The scan line
 ("scanned a meeting's speakers while it records") and the transcript's
