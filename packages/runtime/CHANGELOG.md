@@ -1,5 +1,119 @@
 # @opengeni/runtime
 
+## 6.52.0
+
+### Patch Changes
+
+- d6d9046: Browser readings now say which page requests failed, and only report what is new since the agent's last reading of the tab.
+
+  - An agent's browser action and observation results name the requests that failed since its last reading of the tab, up to three, with method, URL (without query, fragment or credentials) and error, for example `- failed request: POST https://upload.example/status: net::ERR_NETWORK_CHANGED`, and say how many more `browser_debug` lists. Before, they only repeated a count kept since the tab opened.
+  - The console error, page error, failed request and download counts in those results cover what happened since the agent's last reading of the same tab ("Since your last reading, the page reported …"). The first reading of a tab still reports its totals. Code Mode results and structured output are unchanged.
+  - A full-page screenshot no longer records a failed request (`net::ERR_CACHE_MISS`, no URL) on pages served `no-store`. Chrome's inspector re-reads the document from its cache during the capture; browserd now ignores failures of requests the tab never saw start.
+
+- 2eb6fba: A BrowserIdentity now says where its default saved browser opens, in a new `opensOn` field (`{ platform, architecture }`, or null before anything is saved). Chromium encrypts a profile's sign-ins for the operating system that saved it, so a profile saved on Linux x64 cannot open on a macOS arm64 machine. Agents see `opensOn` in `browser_identity` and in workspace-scope `interaction_discover`, so they can pick a matching placement before they try to open the identity.
+- 8a9ab2a: A browser page read (an observation, a tab's state, a DOM read) now ends within the time the API waits for it. On a page that keeps its main thread busy for seconds at a time, such as one rendering WebGL in software, each of a read's page commands answered within its own timeout, but together they ran past the API's 60 seconds. The API then reported the workspace as temporarily unavailable and tried the read once more, so the caller waited two minutes for a misleading error. The read now stops 10 seconds before the API gives up and reports `tab_not_responding`, the same as for a tab that stops answering entirely. Reads made as part of an action keep the action's own budget.
+- a0f5d3c: computer_open tells an agent how to reach another machine's screen without sandbox_swap: its description names the `connected_machine` placement and says the sandboxId comes from the machines interaction_discover lists in its default scope. A computer_open with an `attached_device` placement whose Chrome profile can't be reached now names the person's online computers with their placements, when there are any, instead of only showing the Chrome reconnect card. With none online the refusal and its card are unchanged. The API's refusal on a headless machine names the same `connected_machine` route instead of sandbox_swap.
+- 96d2089: A tool search no longer fails the turn when the tool set is replaced while it waits for meaning ranking or the decision model. On a first turn, MCP servers finishing preparation replaced the tool set mid-search, which cleared the keyword index the search was about to use and ended the turn with "undefined is not an object (evaluating 'this.searchIndex.rank')". The runtime's tool catalog (tools, searchable names and its indexes) is now one immutable snapshot that a refresh replaces whole, and a search ranks against the snapshot it started on. Chosen tools are still checked against the current catalog before they are disclosed.
+- Updated dependencies [79ae8ba]
+- Updated dependencies [2eb6fba]
+- Updated dependencies [8a9ab2a]
+- Updated dependencies [626b967]
+  - @opengeni/contracts@6.52.0
+  - @opengeni/sdk@6.52.0
+  - @opengeni/capabilities@6.52.0
+  - @opengeni/codemode@6.52.0
+  - @opengeni/codex@6.52.0
+  - @opengeni/config@6.52.0
+  - @opengeni/decisions@6.52.0
+  - @opengeni/interaction@6.52.0
+  - @opengeni/observability@6.52.0
+  - @opengeni/tool-gateway@6.52.0
+  - @opengeni/vaults@6.52.0
+  - @opengeni/jev@6.52.0
+  - @opengeni/agent-proto@6.52.0
+  - @opengeni/network@6.52.0
+  - @opengeni/xai-subscription@6.52.0
+
+## 6.51.1
+
+### Patch Changes
+
+- @opengeni/agent-proto@6.51.1
+- @opengeni/capabilities@6.51.1
+- @opengeni/codemode@6.51.1
+- @opengeni/codex@6.51.1
+- @opengeni/config@6.51.1
+- @opengeni/contracts@6.51.1
+- @opengeni/decisions@6.51.1
+- @opengeni/interaction@6.51.1
+- @opengeni/jev@6.51.1
+- @opengeni/network@6.51.1
+- @opengeni/observability@6.51.1
+- @opengeni/sdk@6.51.1
+- @opengeni/tool-gateway@6.51.1
+- @opengeni/vaults@6.51.1
+- @opengeni/xai-subscription@6.51.1
+
+## 6.51.0
+
+### Minor Changes
+
+- 732ed75: gh on a Connected Machine now acts as the person for a chat with repositories attached through Your GitHub, as it does in a managed sandbox, when the machine's agent supports it. Such an agent advertises `Capabilities.github_gateway_proxy`; each of the chat's commands then carries `ExecRequest.github_gateway`, and the agent runs a GitHub gateway proxy private to that command, so gh reaches GitHub only through the Opengeni personal gateway with the command's short-lived pass, never the machine's own login. No Node.js or Bun is needed on the machine. When the person's identity can't be used, gh fails with the same reason and reconnect link as Git. Older agents keep the machine's own gh login, and the workspace layout says which applies. `run_on` exec from an exact agent attempt now carries the same Your GitHub Git (and gh) environment as that attempt's commands.
+
+  - `@opengeni/agent-proto`: `Capabilities.github_gateway_proxy` and `ExecRequest.github_gateway` (`GitHubGatewayProxy`).
+  - `@opengeni/runtime`: `takeGitHubGatewayRequest`, `githubGatewayRequestEnvironment` and `GITHUB_GATEWAY_REQUEST_ENV`; Connected Machine sessions take `githubGatewayProxySupported`; `workspaceFilesystemLayout` takes `connectedMachineGitHubGateway`.
+  - `@opengeni/core`: `@opengeni/core/git-credentials` holds the run Git credential minter and the Connected Machine Your GitHub environment, and adds `personalGitExecEnvironmentForAttempt` for `run_on`.
+
+### Patch Changes
+
+- Updated dependencies [68d6d49]
+- Updated dependencies [21a4479]
+- Updated dependencies [732ed75]
+  - @opengeni/contracts@6.51.0
+  - @opengeni/sdk@6.51.0
+  - @opengeni/agent-proto@6.51.0
+  - @opengeni/capabilities@6.51.0
+  - @opengeni/codemode@6.51.0
+  - @opengeni/codex@6.51.0
+  - @opengeni/config@6.51.0
+  - @opengeni/decisions@6.51.0
+  - @opengeni/interaction@6.51.0
+  - @opengeni/observability@6.51.0
+  - @opengeni/tool-gateway@6.51.0
+  - @opengeni/vaults@6.51.0
+  - @opengeni/jev@6.51.0
+  - @opengeni/network@6.51.0
+  - @opengeni/xai-subscription@6.51.0
+
+## 6.50.0
+
+### Patch Changes
+
+- 44f6a85: A shared app data sync can run its own app's server code on the sync's schedule, with no chat. Set the sync's tool to `opengeni/app_server_run` with the request's `path` and `method` as arguments; each run is recorded as an app server run with trigger `sync`.
+- 3b0dccb: A provider-deadline or idle browser save whose controller no longer has the browser (404 "browser session not found" or "browser session is not active") now ends the browser as `lost` (`controller_resource_missing`), as a person's suspend already did, instead of returning it to `active`. The reaper then releases its interaction holder on its next sweep, so the box is no longer pinned until the provider deadline and the mandatory deadline save can run. The missing-controller check moved to `@opengeni/runtime` so both paths share it.
+- dc3542d: Image generation uses newer OpenAI image models. The Vercel AI Gateway image route defaults to `openai/gpt-image-2.6-sunburst` at the same Opengeni credit price as `openai/gpt-image-2`, which stays priced for deployments that set `OPENGENI_IMAGE_GENERATION_MODEL` to it. The native hosted `image_generation` tool on direct OpenAI uses `gpt-image-2.5-sunburst`, the newest model the Responses API image tool accepts. An image tool call retried on a worker with a different image model at the same price no longer fails: before the provider is called it switches to that model, and afterwards the reserved operation is recovered without a second provider call. A switch to a model with a different price or credit usage model is still refused.
+- Updated dependencies [44f6a85]
+- Updated dependencies [b5cf9bd]
+- Updated dependencies [7fa96e1]
+- Updated dependencies [c94d160]
+- Updated dependencies [dc3542d]
+- Updated dependencies [dc3542d]
+  - @opengeni/contracts@6.50.0
+  - @opengeni/sdk@6.50.0
+  - @opengeni/config@6.50.0
+  - @opengeni/capabilities@6.50.0
+  - @opengeni/codemode@6.50.0
+  - @opengeni/codex@6.50.0
+  - @opengeni/decisions@6.50.0
+  - @opengeni/interaction@6.50.0
+  - @opengeni/observability@6.50.0
+  - @opengeni/tool-gateway@6.50.0
+  - @opengeni/vaults@6.50.0
+  - @opengeni/jev@6.50.0
+  - @opengeni/agent-proto@6.50.0
+  - @opengeni/network@6.50.0
+  - @opengeni/xai-subscription@6.50.0
+
 ## 6.49.0
 
 ### Minor Changes

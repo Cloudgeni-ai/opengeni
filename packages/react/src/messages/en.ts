@@ -1319,7 +1319,7 @@ export const englishMessages = {
     "Steer: the agent reads it as soon as it can, usually within seconds. Running tools aren't cut off.",
   "composerMessages.stillPausedByDisplayname": "Still paused by {displayName}",
   "composerMessages.stop": "Stop",
-  "composerMessages.stopTheResponse": "Stop the response",
+  "composerMessages.stopEsc": "Stop (Esc)",
   "composerMessages.thatSASlashCommand":
     "That's a slash command — press Enter in the command list to run it, or edit the line to send a message.",
   "composerMessages.thisDraftChangedInAnother":
@@ -1995,18 +1995,16 @@ export const englishMessages = {
     "Delivery was interrupted; retry to reconcile this message.",
   "hooks.useComposer.draftSyncTimedOutRetrying": "Draft sync timed out. Retrying…",
   "hooks.useComposer.messageReferenceCorrelationid": "{message} Reference: {correlationId}.",
-  "hooks.useComposer.notConfirmedCheckStatus":
-    "The request could not be confirmed. Check its status before retrying.",
+  "hooks.useComposer.notConfirmedCheckStatus": "Couldn't confirm it was sent.",
   "hooks.useComposer.notConfirmedCheckStatusWithReference":
-    "The request could not be confirmed. Check its status before retrying. Reference: {reference}.",
+    "Couldn't confirm it was sent. Reference: {reference}.",
   "hooks.useComposer.notConfirmedRetry": "Not confirmed. Retry.",
   "hooks.useComposer.notConfirmedRetryToCheck":
     "Not confirmed. Retry to check the same direction change.",
   "hooks.useComposer.seeAttachedContext": "(see attached context)",
   "hooks.useComposer.theDurableComposerDraftIs":
     "The durable composer draft is not ready for delivery.",
-  "hooks.useComposer.theRequestCouldNotBe":
-    "The request could not be confirmed. Check its status before retrying.",
+  "hooks.useComposer.theRequestCouldNotBe": "Couldn't confirm it was sent.",
   "hooks.useComputerFrameStream.desktopViewLostConnection": "Desktop view lost connection.",
   "hooks.useComputerInputPosture.desktopInputAvailabilityCouldNot":
     "Desktop input availability could not be verified.",
@@ -3650,8 +3648,12 @@ export const englishMessages = {
   "messageTimeline.voiceContextSent": "Context sent to agent",
   "messageTimeline.voiceHandoff": "Voice handoff",
   "messageTimeline.voiceRequest": "Voice request",
+  /** A message written without a connection, held on the device until it is back. */
+  "messageTimeline.waitingForConnection": "Waiting for connection",
   /** A step-up card's button while the consent page of {consent} ("Google") is open. */
   "messageTimeline.waitingForConsent": "Waiting for {consent}…",
+  /** A message held on the device behind an earlier one that is not sent yet. */
+  "messageTimeline.waitingToSend": "Waiting to send",
   "messageTimeline.workerCompleted": "Worker completed",
   "messageTimeline.workerFailed": "Worker failed",
   "messageTimeline.workerPaused": "Worker paused",
@@ -3852,6 +3854,7 @@ export const englishMessages = {
   "native.presentation.noQueuedPrompts": "No queued prompts",
   "native.presentation.other": "Other",
   "native.presentation.pause": "Pause",
+  "native.presentation.stop": "Stop",
   "native.presentation.preparing": "Preparing…",
   "native.presentation.queue": "Queue",
   "native.presentation.queued": "Queued",
@@ -4740,6 +4743,8 @@ export const englishMessages = {
     "The voice listens and replies in this language.",
   "realtime.realtimeControl.voiceModel": "Voice model",
   "realtime.realtimeControl.voiceModelLabel": "Voice model: {label}",
+  "realtime.realtimeControl.voiceSettingsHint": "Right-click for voice settings",
+  "realtime.realtimeControl.otherVoices": "Other voices",
   "realtime.realtimeControl.voiceModelUnavailable": "Voice model unavailable",
   "realtime.realtimeControl.voiceReady": "Voice ready",
   "realtime.realtimeControl.voiceSettings": "Voice settings",
@@ -6250,6 +6255,7 @@ export const englishMessages = {
   "timeline.projection.filesCouldNotBeSaved":
     "This chat's files couldn't be saved before its workspace machine shut down.",
   "timeline.projection.interrupted": "Interrupted.",
+  "timeline.projection.stopped": "Stopped.",
   "timeline.projection.messageAnsweredWhenThereIsRoom":
     "Your message will be answered as soon as there is room. To continue sooner, switch to another model.",
   "timeline.projection.needsYou": "Needs you",
@@ -6825,6 +6831,9 @@ export const englishMessages = {
   "timeline.turnSummary.copyTurn": "Copy turn",
   "timeline.turnSummary.interrupted": "· interrupted",
   "timeline.turnSummary.interruptedAlone": "Interrupted",
+  "timeline.turnSummary.stopped": "· stopped",
+  "timeline.turnSummary.stoppedAlone": "Stopped",
+  "timeline.turnSummary.stopping": "Stopping",
   "timeline.turnSummary.failed": "Failed",
   "timeline.turnSummary.paused": "Paused",
   "timeline.turnSummary.preparation": "Preparation",

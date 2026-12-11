@@ -1,5 +1,178 @@
 # @opengeni/worker-bundle
 
+## 6.52.0
+
+### Patch Changes
+
+- 79ae8ba: An agent's repositories can be turned off without removing them. On the agent page, every row under When it works and Repositories now has the same ⋯ and switch in the same place, removing an entry for good is in the row's ⋯ menu instead of a trash button beside it, and Repositories adds with the same + on its title as When it works. `SelectMenu` takes `trigger="icon"` to open a combobox from a small + icon button.
+
+  - `enabled` on an agent's repositories (`AgentRepository`, `AgentRepositoryInput`). Absent means on, so existing agents need no migration. A repository that is off stays on the agent, but new chats don't open it and its GitHub triggers don't start for events about it; with every one off they start for none. Like removing one, turning it off doesn't take it out of a chat that already has it. Turning one back on restores it.
+  - `PATCH /agents/:id` with `repositories` takes `enabled` per repository; an item that omits it keeps the state the agent has (a new one is on), so older clients don't turn repositories back on. Turning one on or off is not adding one and needs no GitHub access.
+  - A GitHub trigger that names its own repositories doesn't start for an event about one of the agent's repositories that is off.
+  - Turning on a schedule of a ready-made agent that needs a repository is refused with "Its repositories are all off" when the agent has repositories but none is on; the Enable page and the Add automation dialog say so before.
+
+- Updated dependencies [79ae8ba]
+- Updated dependencies [d6d9046]
+- Updated dependencies [2eb6fba]
+- Updated dependencies [8a9ab2a]
+- Updated dependencies [a0f5d3c]
+- Updated dependencies [bbf7e3c]
+- Updated dependencies [626b967]
+- Updated dependencies [42cc004]
+- Updated dependencies [4c50164]
+- Updated dependencies [989f5d2]
+- Updated dependencies [96d2089]
+- Updated dependencies [289fba6]
+  - @opengeni/contracts@6.52.0
+  - @opengeni/core@6.52.0
+  - @opengeni/db@6.52.0
+  - @opengeni/sdk@6.52.0
+  - @opengeni/runtime@6.52.0
+  - @opengeni/capabilities@6.52.0
+  - @opengeni/codemode@6.52.0
+  - @opengeni/codex@6.52.0
+  - @opengeni/config@6.52.0
+  - @opengeni/decisions@6.52.0
+  - @opengeni/documents@6.52.0
+  - @opengeni/events@6.52.0
+  - @opengeni/github@6.52.0
+  - @opengeni/interaction@6.52.0
+  - @opengeni/observability@6.52.0
+  - @opengeni/storage@6.52.0
+  - @opengeni/tool-gateway@6.52.0
+  - @opengeni/vaults@6.52.0
+  - @opengeni/vaults-bitwarden@6.52.0
+  - @opengeni/vaults-keeper@6.52.0
+  - @opengeni/vaults-onepassword@6.52.0
+  - @opengeni/vaults-protonpass@6.52.0
+  - @opengeni/jev@6.52.0
+  - @opengeni/agent-proto@6.52.0
+  - @opengeni/network@6.52.0
+  - @opengeni/subscriptions@6.52.0
+  - @opengeni/xai-subscription@6.52.0
+
+## 6.51.1
+
+### Patch Changes
+
+- Updated dependencies [0509f23]
+  - @opengeni/db@6.51.1
+  - @opengeni/core@6.51.1
+  - @opengeni/documents@6.51.1
+  - @opengeni/events@6.51.1
+  - @opengeni/agent-proto@6.51.1
+  - @opengeni/capabilities@6.51.1
+  - @opengeni/codemode@6.51.1
+  - @opengeni/codex@6.51.1
+  - @opengeni/config@6.51.1
+  - @opengeni/contracts@6.51.1
+  - @opengeni/decisions@6.51.1
+  - @opengeni/github@6.51.1
+  - @opengeni/interaction@6.51.1
+  - @opengeni/jev@6.51.1
+  - @opengeni/network@6.51.1
+  - @opengeni/observability@6.51.1
+  - @opengeni/runtime@6.51.1
+  - @opengeni/sdk@6.51.1
+  - @opengeni/storage@6.51.1
+  - @opengeni/subscriptions@6.51.1
+  - @opengeni/tool-gateway@6.51.1
+  - @opengeni/vaults@6.51.1
+  - @opengeni/vaults-bitwarden@6.51.1
+  - @opengeni/vaults-keeper@6.51.1
+  - @opengeni/vaults-onepassword@6.51.1
+  - @opengeni/vaults-protonpass@6.51.1
+  - @opengeni/xai-subscription@6.51.1
+
+## 6.51.0
+
+### Patch Changes
+
+- 68d6d49: Agents can now work in several GitHub repositories. Choose them once on the agent, in its form, on its page's Repositories section, or in a ready-made agent's setup, and every chat and run of the agent opens all of them: chats people start with it, scheduled and event runs, Slack chats and delegated chats. A job that spans several repositories needs one trigger, not one per repository.
+
+  - `repositories` on agents (at most 10). Create, template add and `PATCH /agents/:id` take `{ githubRepositoryId, githubInstallationId }`; a new one must be in the workspace's GitHub connection and is stored with GitHub's name and default branch. Migration 1986 adds the column (empty for existing agents).
+  - A schedule no longer asks for a repository. A GitHub trigger of an agent with repositories starts only for events about them unless the trigger names its own; the event's repository is still checked out.
+  - A ready-made agent whose template needs a repository needs at least one, and Enable's step is now Repositories with a multi-select. Turning one of its automations on (create, edit, resume, an admin's resume) is refused with `agent_setup_incomplete` while neither the agent nor the automation has a repository (an automation that starts only on GitHub events opens each event's repository, and one that posts into an existing chat uses that chat's, so both count). An edit of an active automation is refused when it takes away the repository its runs had.
+  - The agent page's per-repository trigger matrix is replaced by the agent's own list. Triggers saved with a repository condition, and schedules saved with a repository, keep working as before.
+
+- 732ed75: gh on a Connected Machine now acts as the person for a chat with repositories attached through Your GitHub, as it does in a managed sandbox, when the machine's agent supports it. Such an agent advertises `Capabilities.github_gateway_proxy`; each of the chat's commands then carries `ExecRequest.github_gateway`, and the agent runs a GitHub gateway proxy private to that command, so gh reaches GitHub only through the Opengeni personal gateway with the command's short-lived pass, never the machine's own login. No Node.js or Bun is needed on the machine. When the person's identity can't be used, gh fails with the same reason and reconnect link as Git. Older agents keep the machine's own gh login, and the workspace layout says which applies. `run_on` exec from an exact agent attempt now carries the same Your GitHub Git (and gh) environment as that attempt's commands.
+
+  - `@opengeni/agent-proto`: `Capabilities.github_gateway_proxy` and `ExecRequest.github_gateway` (`GitHubGatewayProxy`).
+  - `@opengeni/runtime`: `takeGitHubGatewayRequest`, `githubGatewayRequestEnvironment` and `GITHUB_GATEWAY_REQUEST_ENV`; Connected Machine sessions take `githubGatewayProxySupported`; `workspaceFilesystemLayout` takes `connectedMachineGitHubGateway`.
+  - `@opengeni/core`: `@opengeni/core/git-credentials` holds the run Git credential minter and the Connected Machine Your GitHub environment, and adds `personalGitExecEnvironmentForAttempt` for `run_on`.
+
+- Updated dependencies [68d6d49]
+- Updated dependencies [21a4479]
+- Updated dependencies [21a4479]
+- Updated dependencies [732ed75]
+  - @opengeni/contracts@6.51.0
+  - @opengeni/core@6.51.0
+  - @opengeni/db@6.51.0
+  - @opengeni/sdk@6.51.0
+  - @opengeni/agent-proto@6.51.0
+  - @opengeni/runtime@6.51.0
+  - @opengeni/capabilities@6.51.0
+  - @opengeni/codemode@6.51.0
+  - @opengeni/codex@6.51.0
+  - @opengeni/config@6.51.0
+  - @opengeni/decisions@6.51.0
+  - @opengeni/documents@6.51.0
+  - @opengeni/events@6.51.0
+  - @opengeni/github@6.51.0
+  - @opengeni/interaction@6.51.0
+  - @opengeni/observability@6.51.0
+  - @opengeni/storage@6.51.0
+  - @opengeni/tool-gateway@6.51.0
+  - @opengeni/vaults@6.51.0
+  - @opengeni/vaults-bitwarden@6.51.0
+  - @opengeni/vaults-keeper@6.51.0
+  - @opengeni/vaults-onepassword@6.51.0
+  - @opengeni/vaults-protonpass@6.51.0
+  - @opengeni/jev@6.51.0
+  - @opengeni/network@6.51.0
+  - @opengeni/subscriptions@6.51.0
+  - @opengeni/xai-subscription@6.51.0
+
+## 6.50.0
+
+### Patch Changes
+
+- 3b0dccb: A provider-deadline or idle browser save whose controller no longer has the browser (404 "browser session not found" or "browser session is not active") now ends the browser as `lost` (`controller_resource_missing`), as a person's suspend already did, instead of returning it to `active`. The reaper then releases its interaction holder on its next sweep, so the box is no longer pinned until the provider deadline and the mandatory deadline save can run. The missing-controller check moved to `@opengeni/runtime` so both paths share it.
+- Updated dependencies [44f6a85]
+- Updated dependencies [3b0dccb]
+- Updated dependencies [b5cf9bd]
+- Updated dependencies [7fa96e1]
+- Updated dependencies [c94d160]
+- Updated dependencies [dc3542d]
+- Updated dependencies [dc3542d]
+  - @opengeni/contracts@6.50.0
+  - @opengeni/runtime@6.50.0
+  - @opengeni/sdk@6.50.0
+  - @opengeni/config@6.50.0
+  - @opengeni/db@6.50.0
+  - @opengeni/core@6.50.0
+  - @opengeni/capabilities@6.50.0
+  - @opengeni/codemode@6.50.0
+  - @opengeni/codex@6.50.0
+  - @opengeni/decisions@6.50.0
+  - @opengeni/documents@6.50.0
+  - @opengeni/events@6.50.0
+  - @opengeni/github@6.50.0
+  - @opengeni/interaction@6.50.0
+  - @opengeni/observability@6.50.0
+  - @opengeni/storage@6.50.0
+  - @opengeni/tool-gateway@6.50.0
+  - @opengeni/vaults@6.50.0
+  - @opengeni/vaults-bitwarden@6.50.0
+  - @opengeni/vaults-keeper@6.50.0
+  - @opengeni/vaults-onepassword@6.50.0
+  - @opengeni/vaults-protonpass@6.50.0
+  - @opengeni/jev@6.50.0
+  - @opengeni/agent-proto@6.50.0
+  - @opengeni/network@6.50.0
+  - @opengeni/subscriptions@6.50.0
+  - @opengeni/xai-subscription@6.50.0
+
 ## 6.49.0
 
 ### Patch Changes

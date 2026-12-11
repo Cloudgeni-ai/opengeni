@@ -63,8 +63,6 @@ export function SessionWorkspace(props: {
   openTabRequest?: { tab: string; requestId: number } | null | undefined;
   /** One tool at a time from a list (the calm workbench); see `SandboxWorkspace`. */
   launcher?: boolean | undefined;
-  toolShortcut?: ((toolId: string) => string | undefined) | undefined;
-  toolRequest?: { toolId: string; requestId: number } | null | undefined;
   collapsed: boolean;
   onCollapsedChange: (collapsed: boolean) => void;
   mobileLeadingControl?: ReactNode | undefined;
@@ -156,9 +154,7 @@ export function SessionWorkspace(props: {
       onActiveTabChange={rememberActiveTab}
       onStripEmptied={forgetActiveTab}
       openTabRequest={props.openTabRequest}
-      {...(props.launcher
-        ? { launcher: true, toolShortcut: props.toolShortcut, toolRequest: props.toolRequest }
-        : {})}
+      {...(props.launcher ? { launcher: true } : {})}
       {...(props.pullRequest ? { pullRequest: props.pullRequest } : {})}
       {...(props.onOpenPullRequest ? { onOpenPullRequest: props.onOpenPullRequest } : {})}
       initialFilePath={navigation.filePath}

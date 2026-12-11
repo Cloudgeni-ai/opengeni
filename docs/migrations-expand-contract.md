@@ -273,9 +273,15 @@ degraded. It is logged as `Runtime database posture is degraded`, counted
 in `opengeni_runtime_database_degraded_findings`, and alerted as
 `OpenGeniRuntimeDatabaseGrantMissing`. Startup and readiness still pass,
 and only the calls to those routines fail. Every other finding stays fatal
-for startup and readiness. So a migration that revokes a grant the previous
-binary still requires no longer takes the fleet out, but the release gates
-still catch it. Withhold and defer grants as described below.
+for startup and readiness, except runtime or PUBLIC EXECUTE on an owner
+trigger function, which is degraded too: the owner check every owner
+SECURITY DEFINER trigger function starts with (1968) means it lends no owner
+rights, and a new trigger function holds PUBLIC's default grant from its
+migration until role provisioning revokes it. Still revoke that grant in
+the migration that creates the function. So a migration that revokes a
+grant the previous binary still requires no longer takes the fleet out, but
+the release gates still catch it. Withhold and defer grants as described
+below.
 
 **A new definer the runtime must call takes two releases.** Create it without
 runtime EXECUTE, and register it in `RUNTIME_DEFINER_ROUTINES` and

@@ -18,7 +18,7 @@ export type ChatComposerMessages = {
   attachFiles: string;
   pauseAriaLabel: string;
   pauseTitle: string;
-  /** Stop control shown while a response runs (`runControl="stop"`). */
+  /** Stop control shown while the conversation works (`runControl="stop"`). */
   stopAriaLabel?: string | undefined;
   stopTitle?: string | undefined;
   sendMessageAriaLabel: string;
@@ -109,7 +109,7 @@ export const defaultChatComposerMessages = (t: OpenGeniText): ChatComposerMessag
   pauseAriaLabel: t("composerMessages.pauseThisWorkstream"),
   pauseTitle: t("composerMessages.pauseThisWorkstreamQueuedPrompts"),
   stopAriaLabel: t("composerMessages.stop"),
-  stopTitle: t("composerMessages.stopTheResponse"),
+  stopTitle: t("composerMessages.stopEsc"),
   sendMessageAriaLabel: t("composerMessages.sendMessage"),
   sendAndResumeAriaLabel: t("composerMessages.addMessageToQueue"),
   sendTitle: t("composerMessages.queueMessageEnterSteerWith"),

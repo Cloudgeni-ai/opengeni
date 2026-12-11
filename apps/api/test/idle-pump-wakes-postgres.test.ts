@@ -121,6 +121,7 @@ test("every hint trigger of migration 1714 is installed and the runtime role see
     "app_sync",
     "event_subscription",
     "event_trigger",
+    "native_push",
     "scheduled_task_lifecycle",
     "usage_maintenance",
     "workspace_webhook",

@@ -53,6 +53,7 @@ import {
   CheckIcon,
   ChevronDownIcon,
   ChevronRightIcon,
+  ClockIcon,
   CornerDownRightIcon,
   PauseCircleIcon,
   PauseIcon,
@@ -86,6 +87,7 @@ import {
 } from "react";
 import { cn } from "../lib/cn";
 import { inertProps } from "../lib/inert";
+import { FLOATING_CONTROLS_MIN_VIEWPORT_PX } from "../lib/phone-touch";
 import {
   MessageSenderContext,
   MessageSenderSlot,
@@ -401,6 +403,13 @@ export type MessageTimelineProps = {
    * Defaults to 0 (always available).
    */
   questionNavMinViewportHeight?: number | undefined;
+  /**
+   * Phone layout: "Back to your message" and "Jump to latest" stack at the
+   * right edge (↑ above ↓) just above the bottom, and the end of the list
+   * leaves room for controls the host floats over the timeline's bottom edge
+   * (see SessionChrome `floatingSignals`). Off by default.
+   */
+  floatingControls?: boolean | undefined;
   /** Composer draft quotes currently attached to the next send. */
   draftAnnotations?: readonly DraftTimelineAnnotation[] | undefined;
   /** Open the composer review list for one numbered draft badge. */
@@ -517,6 +526,13 @@ const LOADING_CHIP_CLASS =
 const LIVE_NOTE_FOLD_MS = 220;
 /** The timeline list's `gap-5`; a folded note gives it back with `-mt-5`. */
 const LIVE_NOTE_GAP_PX = 20;
+/** The scroller's `pb-6`: the room below the last row at the true end. */
+const END_ROOM_PX = 24;
+/**
+ * The `h-6.75` end spacer kept under controls floating over the bottom edge:
+ * with `pb-6`, 51px, so the last row clears the 32px controls 7px up by 12px.
+ */
+const FLOATING_ROOM_PX = 27;
 /** Longest a bottom-space loan waits for an opening work list to grow into it. */
 const LIVE_NOTE_RESERVE_MS = 700;
 /** Lets a live work disclosure report whether it is open (see `reportLiveFold`). */
@@ -742,6 +758,7 @@ export function MessageTimeline({
   followOwnSend = true,
   onAnnotate,
   questionNavMinViewportHeight = 0,
+  floatingControls = false,
   draftAnnotations,
   onDraftAnnotationSelect,
   hasOlder = false,
@@ -958,7 +975,9 @@ export function MessageTimeline({
   const questionNavFrameRef = useRef<number | null>(null);
   const [questionNav, setQuestionNav] = useState<QuestionNav | null>(null);
   const questionNavMinViewportRef = useRef(questionNavMinViewportHeight);
-  questionNavMinViewportRef.current = questionNavMinViewportHeight;
+  questionNavMinViewportRef.current = floatingControls
+    ? Math.max(questionNavMinViewportHeight, FLOATING_CONTROLS_MIN_VIEWPORT_PX)
+    : questionNavMinViewportHeight;
   const scheduleQuestionNavRef = useRef<() => void>(() => {});
   // Unpinned is not the same as away from the tip: selecting text or opening a
   // disclosure hands the view to the reader while they are still at the
@@ -1052,6 +1071,9 @@ export function MessageTimeline({
   const liveFoldReserveRef = useRef<object | null>(null);
   // writeScrollTop is declared further down; the fold reaches it through this.
   const writeScrollTopRef = useRef<(node: HTMLElement, top: number) => void>(() => {});
+  // Room below the last row at the true end, read by the stable fold callback.
+  const endRoomRef = useRef(END_ROOM_PX);
+  endRoomRef.current = END_ROOM_PX + (floatingControls ? FLOATING_ROOM_PX : 0);
   const reportLiveFold = useCallback((workId: string, open: boolean) => {
     const current = openLiveFoldsRef.current;
     if (current.has(workId) === open) return;
@@ -1094,9 +1116,12 @@ export function MessageTimeline({
           const box = row.getBoundingClientRect();
           const top = scroller.getBoundingClientRect().top;
           const bottom = top + scroller.clientHeight;
-          // + the scroller's pb-6, as at the true end.
+          // + the room below the last row, as at the true end.
           if (box.bottom > bottom || box.top < top)
-            writeScrollTopRef.current(scroller, scroller.scrollTop + box.bottom - bottom + 24);
+            writeScrollTopRef.current(
+              scroller,
+              scroller.scrollTop + box.bottom - bottom + endRoomRef.current,
+            );
           scheduleQuestionNavRef.current();
         }),
       );
@@ -1208,7 +1233,7 @@ export function MessageTimeline({
           // The closed row is its header plus one preview line (its list is
           // still collapsing now, so the row's own height is not final yet).
           const closedRow = 2 * (header?.getBoundingClientRect().height ?? 0);
-          const lowest = viewBottom - closedRow - 24;
+          const lowest = viewBottom - closedRow - endRoomRef.current;
           landing = Math.min(rowStart + returning, Math.max(lowest, rowStart));
         }
       }
@@ -2810,6 +2835,36 @@ export function MessageTimeline({
     return () => node.removeEventListener("scrollend", onScrollEnd);
   });
 
+  const questionNavButton = questionNav ? (
+    <motion.button
+      key="question-nav"
+      {...NAV_FADE}
+      type="button"
+      data-og-question-nav=""
+      data-og-jump-to-question=""
+      title={t("messageTimeline.backToYourMessage")}
+      onClick={() => jumpToQuestion(questionNav.key)}
+      className={NAV_BUTTON_CLASS}
+    >
+      <ArrowUpIcon aria-hidden className="size-4" />
+      <span className="sr-only">{t("messageTimeline.backToYourMessage")}</span>
+    </motion.button>
+  ) : null;
+  const jumpToLatestButton = jumpPillShown ? (
+    <motion.button
+      key="jump-to-latest"
+      {...NAV_FADE}
+      type="button"
+      data-og-jump-to-latest=""
+      title={t("messageTimeline.jumpToLatest")}
+      onClick={returnToTip}
+      className={NAV_BUTTON_CLASS}
+    >
+      <ArrowDownIcon aria-hidden className="size-4" />
+      <span className="sr-only">{t("messageTimeline.jumpToLatest")}</span>
+    </motion.button>
+  ) : null;
+
   const timeline = (
     <AllowancePresentationProvider
       render={renderAllowanceExhausted}
@@ -3152,6 +3207,17 @@ export function MessageTimeline({
                               ) : null}
                             </div>
                           </TimelineBeforeLayout>
+                          {floatingControls ? (
+                            // Room at the end so the last row scrolls clear of the
+                            // controls floating over the bottom edge. Constant, so
+                            // nothing moves when they come and go.
+                            <div
+                              data-og-timeline-floating-room=""
+                              data-og-timeline-chrome=""
+                              aria-hidden="true"
+                              className="h-6.75 w-full"
+                            />
+                          ) : null}
                         </div>
                         {draftAnnotations && draftAnnotations.length > 0 ? (
                           <LazyPart onLoadFailure="hide">
@@ -3171,28 +3237,16 @@ export function MessageTimeline({
                           )}
                         >
                           <AnimatePresence>
-                            {questionNav ? (
-                              <motion.button
-                                key="question-nav"
-                                {...NAV_FADE}
-                                type="button"
-                                data-og-question-nav=""
-                                data-og-jump-to-question=""
-                                title={t("messageTimeline.backToYourMessage")}
-                                onClick={() => jumpToQuestion(questionNav.key)}
-                                className={NAV_BUTTON_CLASS}
-                              >
-                                <ArrowUpIcon aria-hidden className="size-4" />
-                                <span className="sr-only">
-                                  {t("messageTimeline.backToYourMessage")}
-                                </span>
-                              </motion.button>
-                            ) : null}
+                            {floatingControls ? null : questionNavButton}
                           </AnimatePresence>
                         </div>
                         <div
                           data-og-timeline-nav="bottom"
-                          className="pointer-events-none absolute inset-x-0 bottom-3 z-10 flex flex-col items-center gap-2"
+                          className={cn(
+                            "pointer-events-none absolute inset-x-0 z-10 flex flex-col items-center gap-2",
+                            // Above the floating lane, which holds the jump buttons.
+                            floatingControls ? "bottom-12.75" : "bottom-3",
+                          )}
                         >
                           <AnimatePresence>
                             {loadingNewer ? (
@@ -3210,22 +3264,24 @@ export function MessageTimeline({
                                 </span>
                               </motion.div>
                             ) : null}
-                            {jumpPillShown ? (
-                              <motion.button
-                                key="jump-to-latest"
-                                {...NAV_FADE}
-                                type="button"
-                                data-og-jump-to-latest=""
-                                title={t("messageTimeline.jumpToLatest")}
-                                onClick={returnToTip}
-                                className={NAV_BUTTON_CLASS}
-                              >
-                                <ArrowDownIcon aria-hidden className="size-4" />
-                                <span className="sr-only">{t("messageTimeline.jumpToLatest")}</span>
-                              </motion.button>
-                            ) : null}
+                            {floatingControls ? null : jumpToLatestButton}
                           </AnimatePresence>
                         </div>
+                        {floatingControls ? (
+                          <div
+                            // Room for both, filled from the bottom: ↓ keeps its
+                            // place when ↑ comes or goes, and empty room lets
+                            // touches through to the conversation. 7px up, level
+                            // with the floating chips.
+                            data-og-timeline-nav="stack"
+                            className="pointer-events-none absolute right-3 bottom-1.75 z-10 flex h-19 w-8 flex-col items-center justify-end gap-3"
+                          >
+                            <AnimatePresence>
+                              {questionNavButton}
+                              {jumpToLatestButton}
+                            </AnimatePresence>
+                          </div>
+                        ) : null}
                       </div>
                     </TimelineAnnotationSourceRootContext.Provider>
                   </TooltipProvider>
@@ -3890,6 +3946,7 @@ const TimelineGroupView = memo(function TimelineGroupView({
                 { startupDetails },
               )}
               outcome={group.outcome}
+              stopped={group.stopped === true}
               failureText={group.failureText}
               failureDetail={group.failureDetail}
               foldKey={group.id}
@@ -4019,6 +4076,7 @@ const TimelineGroupView = memo(function TimelineGroupView({
             key={settleChrome ? "settle" : "rest"}
             items={group.items}
             outcome={group.outcome}
+            stopped={group.stopped === true}
             failureText={undefined}
             bare
             defaultOpen={settleChrome ? true : undefined}
@@ -4048,6 +4106,7 @@ const TimelineGroupView = memo(function TimelineGroupView({
           key={containsPresentedImage ? "primary-image" : "activity"}
           items={group.items}
           outcome={group.outcome}
+          stopped={group.stopped === true}
           failureText={group.failureText}
           failureDetail={group.failureDetail}
           defaultOpen={
@@ -4125,6 +4184,7 @@ const TimelineGroupView = memo(function TimelineGroupView({
         <TurnSummary
           items={activityItems}
           outcome={group.outcome}
+          stopped={group.stopped === true}
           failureText={insideTurn ? undefined : group.failureText}
           failureDetail={insideTurn ? undefined : group.failureDetail}
           durationMs={durationMs}
@@ -4715,6 +4775,8 @@ function UserMessageRow({
   const t = useOpenGeniText();
   const enter = useEntranceAnimation();
   const deliveryFailed = item.delivery?.state === "failed";
+  // Under the composer's offline queue: why a message is not sent yet.
+  const waiting = item.delivery?.state === "sending" ? item.delivery.waiting : undefined;
   const resources = item.resources ?? [];
   // A send with only attachments carries a stand-in for the agent; show none.
   const text = displayedUserMessageText(t, item);
@@ -4776,7 +4838,7 @@ function UserMessageRow({
         {deliveryFailed ? (
           <div
             role="status"
-            className="flex max-w-full flex-col items-start gap-1 px-1 text-og-xs text-og-status-failed"
+            className="flex max-w-full flex-col items-end gap-1 px-1 text-og-xs text-og-status-failed"
           >
             <span className="flex min-w-0 items-start gap-1">
               <TriangleAlertIcon className="size-3.5 shrink-0" aria-hidden="true" />
@@ -4784,7 +4846,7 @@ function UserMessageRow({
                 {item.delivery?.error || t("messageTimeline.messageNotSent")}
               </span>
             </span>
-            <div className="flex flex-wrap items-center gap-2">
+            <div className="flex flex-wrap items-center justify-end gap-2">
               {item.delivery?.onEdit ? (
                 <button
                   type="button"
@@ -4813,6 +4875,29 @@ function UserMessageRow({
                 </button>
               ) : null}
             </div>
+          </div>
+        ) : waiting ? (
+          <div
+            role="status"
+            className="flex max-w-full flex-wrap items-center justify-end gap-x-2 gap-y-1 px-1 text-og-xs text-og-fg-subtle"
+          >
+            <span className="flex min-w-0 items-center gap-1">
+              <ClockIcon className="size-3.5 shrink-0" aria-hidden="true" />
+              <span className="min-w-0 break-words">
+                {waiting === "connection"
+                  ? t("messageTimeline.waitingForConnection")
+                  : t("messageTimeline.waitingToSend")}
+              </span>
+            </span>
+            {item.delivery?.onRemove ? (
+              <button
+                type="button"
+                className="font-medium text-og-fg-subtle underline decoration-og-border underline-offset-2 hover:text-og-fg"
+                onClick={item.delivery.onRemove}
+              >
+                {t("messageTimeline.remove")}
+              </button>
+            ) : null}
           </div>
         ) : null}
       </div>

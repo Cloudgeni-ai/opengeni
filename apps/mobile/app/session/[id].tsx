@@ -66,7 +66,8 @@ import {
   useOutsideCallPreferences,
 } from "@/call-preferences";
 import { copyText } from "@/clipboard";
-import { markSessionInboxRead, useSessionRepliesMute } from "@/notifications";
+import { markSessionInboxRead, noteChatShown, useSessionRepliesMute } from "@/notifications";
+import { useChatShown } from "@/chat-shown";
 import { useSessionComputeLabel } from "@/compute-label";
 import { useWorkspaceModelCatalog } from "@/model-catalog";
 import { readPendingPrompt, forgetPendingPrompt } from "@/pending-prompt";
@@ -178,6 +179,7 @@ export default function SessionScreen() {
         models={models}
         baseUrl={account?.baseUrl ?? null}
         sessionId={id}
+        subjectId={account?.subjectId ?? null}
         workspaceId={workspaceId}
         focusSequence={focusSequence}
       />
@@ -254,6 +256,8 @@ function LiveSession(props: {
   models: ReturnType<typeof useAccount>["models"];
   baseUrl: string | null;
   sessionId: string;
+  /** The account the chat is open as; the screen remounts when it changes. */
+  subjectId: string | null;
   workspaceId: string;
 }) {
   const t = useOpenGeniText();
@@ -263,24 +267,69 @@ function LiveSession(props: {
     () => inChatConnectOptions(props.baseUrl, props.workspaceId, props.sessionId),
     [props.baseUrl, props.workspaceId, props.sessionId],
   );
-  // Reading the session reads its replies in the inbox, on arrival and on leaving.
-  const { client: inboxClient, sessionId: readSessionId } = props;
+  // Reading the session reads, in the inbox, the replies it has shown: once
+  // its history shows, when it comes back into focus, and on leaving.
+  const { client: inboxClient, sessionId: readSessionId, subjectId: readSubjectId } = props;
+  const [focused, setFocused] = useState(false);
   useFocusEffect(
     useCallback(() => {
-      void markSessionInboxRead(inboxClient, readSessionId);
-      return () => void markSessionInboxRead(inboxClient, readSessionId);
-    }, [inboxClient, readSessionId]),
+      setFocused(true);
+      return () => {
+        setFocused(false);
+        void markSessionInboxRead(inboxClient, readSessionId, readSubjectId);
+      };
+    }, [inboxClient, readSessionId, readSubjectId]),
   );
   useEffect(() => {
     rememberOpenedSession({ workspaceId: props.workspaceId, sessionId: props.sessionId });
   }, [props.workspaceId, props.sessionId]);
+  // How far this chat has been shown: the newest event of a layout the
+  // timeline measured with its newest messages in view, while the person
+  // could see it. Reply and failure notices, inbox replies and the read
+  // marker go only that far; what arrives while the reader looks at older
+  // messages, or the phone is locked, stays unread.
+  const { shownThrough, onNewestInView } = useChatShown(props.sessionId, focused);
   const native = useOpenGeniNativeSession({
     client: props.client,
     sessionId: props.sessionId,
     workspaceId: props.workspaceId,
+    // Messages written without a connection wait here and go out when it is
+    // back; `PendingSends` in the root layout sends those of closed chats.
+    offlineSendQueue: true,
+    // A reply that arrives while the reader is scrolled up, or this screen is
+    // covered, stays unread, so its push still goes out.
+    readThrough: focused && shownThrough > 0 ? shownThrough : null,
   });
   // Send, Steer and answers to the agent wait for the person's AI provider permission.
   const controller = useAiConsentGatedSession(native);
+  const newestEvent = useMemo(
+    () =>
+      native.events.reduce(
+        (newest, event) =>
+          event.sessionId === props.sessionId ? Math.max(newest, event.sequence) : newest,
+        0,
+      ),
+    [native.events, props.sessionId],
+  );
+  const shownKey = useRef({}).current;
+  useEffect(() => {
+    noteChatShown(
+      shownKey,
+      props.sessionId,
+      props.subjectId,
+      shownThrough > 0 ? shownThrough : null,
+    );
+  }, [props.sessionId, props.subjectId, shownKey, shownThrough]);
+  useEffect(
+    () => () => noteChatShown(shownKey, props.sessionId, props.subjectId, null),
+    [props.sessionId, props.subjectId, shownKey],
+  );
+  const historyShown = shownThrough > 0;
+  useEffect(() => {
+    if (focused && historyShown) {
+      void markSessionInboxRead(inboxClient, readSessionId, readSubjectId);
+    }
+  }, [focused, historyShown, inboxClient, readSessionId, readSubjectId]);
   const session = controller.session.session;
   // The lists underneath follow this chat's row while it is open, so going back
   // shows them already in order rather than reordering under the next tap.
@@ -711,6 +760,8 @@ function LiveSession(props: {
         followOwnSend={false}
         pendingPrompt={pendingPrompt}
         focusSequence={props.focusSequence}
+        throughSequence={newestEvent}
+        onNewestInView={onNewestInView}
         client={props.client}
         models={props.models}
         renderMarkdown={renderMarkdown}

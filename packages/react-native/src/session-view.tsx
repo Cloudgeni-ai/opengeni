@@ -1898,7 +1898,10 @@ function Composer({
 }) {
   const paused = controller.queue.effectiveControl?.state === "paused";
   const busy =
-    controller.composer.sending || controller.composer.pausing || controller.composer.resuming;
+    controller.composer.sending ||
+    controller.composer.pausing ||
+    controller.composer.resuming ||
+    controller.composer.stopping === true;
   const actionContext: NativeComposerActionContext = {
     accessory,
     labels,
@@ -1919,7 +1922,11 @@ function Composer({
             : null,
     onAttachDocument: () => void controller.attachments.pickDocuments(),
     onAttachImage: () => void controller.attachments.pickImages(),
-    onTogglePause: () => void (paused ? controller.composer.resume() : controller.composer.pause()),
+    // Paused elsewhere: Resume. Otherwise Stop, which leaves the chat idle.
+    onTogglePause: () =>
+      void (paused
+        ? controller.composer.resume()
+        : (controller.composer.stop ?? controller.composer.pause)()),
     onSubmit: () => void controller.composer.send(),
     onAlternateSubmit: () => void controller.composer.sendAlternate?.(),
   };
@@ -2021,7 +2028,9 @@ function DefaultComposerActions(context: NativeComposerActionContext) {
       </View>
       <View style={styles.buttonWrap}>
         <ActionButton
-          label={context.paused ? context.labels.resume : context.labels.pause}
+          label={
+            context.paused ? context.labels.resume : (context.labels.stop ?? context.labels.pause)
+          }
           onPress={() => context.onTogglePause()}
           theme={context.theme}
           variant="quiet"

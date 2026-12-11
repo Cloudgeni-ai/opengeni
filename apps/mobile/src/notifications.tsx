@@ -12,7 +12,7 @@ import Constants from "expo-constants";
 import * as Notifications from "expo-notifications";
 import { router, usePathname } from "expo-router";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Linking, Platform } from "react-native";
+import { AppState, Linking, Platform } from "react-native";
 import { useAccount } from "@/account";
 import { appSessionPath } from "@/app-links";
 import {
@@ -47,7 +47,16 @@ export const NOTIFICATION_RULES: Array<{ rule: NativePushRule; title: string; su
     { rule: "agent", title: "From the agent", subtitle: "The agent chose to notify you" },
   ];
 
-const DEFAULT_RULES: NativePushRule[] = ["needs_input", "failed", "agent"];
+/**
+ * What "Turn on notifications" turns on. A phone that already saved its rules
+ * keeps them; Settings changes each one.
+ */
+export const DEFAULT_RULES: readonly NativePushRule[] = [
+  "needs_input",
+  "reply_ready",
+  "failed",
+  "agent",
+];
 
 /** Agents ringing this phone: off until the person turns it on here. */
 const CALL_RULES: readonly NativePushRule[] = ["call", "call_members"];
@@ -79,6 +88,8 @@ export interface PushData {
    * account that needs signing in again): the web address a tap opens.
    */
   url?: string;
+  /** This phone's own notice that a message written offline was not sent. */
+  unsent?: boolean;
 }
 
 function sessionPath(data: PushData): string {
@@ -89,6 +100,91 @@ function sessionPath(data: PushData): string {
   return data.sequence
     ? `/session/${data.sessionId}?at=${data.sequence}`
     : `/session/${data.sessionId}`;
+}
+
+/**
+ * Notices that are about a chat's latest answer (a reply, a failed run, a
+ * message this phone could not send): the chat on screen reads them, so they
+ * leave Notification Center then. A reply or failure counts only once the
+ * chat has shown its event (`shownThrough`, the newest sequence it shows; null
+ * while its history has not loaded); a message not sent shows from the
+ * device at once. A notice for another account signed in on this phone is
+ * not about the chat on screen, even when both can open that chat.
+ */
+function readOnScreen(
+  data: PushData | undefined,
+  sessionId: string,
+  shownThrough: number | null,
+  subjectId: string | null,
+): boolean {
+  if (!aboutChatOnScreen(data, sessionId, subjectId)) return false;
+  if (data!.unsent === true) return true;
+  if (data!.rule !== "reply_ready" && data!.rule !== "failed") return false;
+  return shownThrough !== null && (data!.sequence === undefined || data!.sequence <= shownThrough);
+}
+
+/** The notice is about `sessionId` as the account on screen (`subjectId`) sees it. */
+function aboutChatOnScreen(
+  data: PushData | undefined,
+  sessionId: string | null,
+  subjectId: string | null,
+): boolean {
+  if (sessionId === null || data === undefined || data.sessionId !== sessionId) return false;
+  return data.subjectId === undefined || data.subjectId === subjectId;
+}
+
+/**
+ * Dismiss the notices `sessionId`, open as `subjectId`, already shows. Both
+ * are taken when the chat shows them: if another account comes on screen
+ * meanwhile, what this one has read says nothing about its notices.
+ */
+async function dismissChatNotifications(
+  sessionId: string,
+  shownThrough: number | null,
+  subjectId: string | null,
+): Promise<void> {
+  const presented = await Notifications.getPresentedNotificationsAsync().catch(() => []);
+  for (const notification of presented) {
+    if (visibleSubjectId !== subjectId) return;
+    const data = notification.request.content.data as PushData | undefined;
+    if (!readOnScreen(data, sessionId, shownThrough, subjectId)) {
+      continue;
+    }
+    await Notifications.dismissNotificationAsync(notification.request.identifier).catch(
+      () => undefined,
+    );
+  }
+}
+
+/**
+ * Tell the person that a message written without a connection was refused
+ * when this phone sent it later, with its chat closed: the messages behind it
+ * wait until it is retried or removed there. Only when notifications are on.
+ */
+export async function notifyUnsentMessage(target: {
+  workspaceId: string;
+  sessionId: string;
+  subjectId: string;
+  /** The chat's title, so the person knows which chat it is. */
+  chatTitle?: string | null | undefined;
+}): Promise<void> {
+  const permission = await Notifications.getPermissionsAsync().catch(() => null);
+  if (!permission?.granted) return;
+  const data: PushData = {
+    sessionId: target.sessionId,
+    workspaceId: target.workspaceId,
+    subjectId: target.subjectId,
+    unsent: true,
+  };
+  await Notifications.scheduleNotificationAsync({
+    content: {
+      // Titled like a reply push: the chat, then what happened in it.
+      title: target.chatTitle?.trim() || "Message not sent",
+      body: target.chatTitle?.trim() ? "Message not sent" : "",
+      data: { ...data },
+    },
+    trigger: null,
+  }).catch(() => undefined);
 }
 
 /*
@@ -208,11 +304,14 @@ export async function syncInboxBadge(
       date: deliveredAtMs(notification.date),
       data: notification.request.content.data as PushData | undefined,
     }));
-  const closed = closedNotifications(
-    await delivered(),
-    inbox.items,
-    activeSubjectId,
-    readStartedAt,
+  const presented = await delivered();
+  const closed = closedNotifications(presented, inbox.items, activeSubjectId, readStartedAt).filter(
+    (identifier) =>
+      !keptForChatOnScreen(
+        presented.find((each) => each.identifier === identifier)?.data,
+        visibleSessionId,
+        visibleSubjectId,
+      ),
   );
   if (closed.length === 0) return;
   for (const identifier of closed) {
@@ -506,6 +605,113 @@ function agentCallSection(input: {
 
 /** The session the person is looking at, so its own pushes stay quiet. */
 let visibleSessionId: string | null = null;
+/** The account it is open as: another account's pushes are not about it. */
+let visibleSubjectId: string | null = null;
+/**
+ * How far each mounted chat screen shows its history (its newest event).
+ * Chat screens stack (a sub-agent opened from its parent), so each keeps
+ * its own entry, under the account it is open as: what one account's screen
+ * shows says nothing about another account's notices for the same chat.
+ */
+const shownChats = new Map<
+  object,
+  { sessionId: string; subjectId: string | null; sequence: number }
+>();
+
+/** The newest event any mounted screen of the chat, as `subjectId`, shows; null if none. */
+export function shownThroughFor(sessionId: string | null, subjectId: string | null): number | null {
+  let newest: number | null = null;
+  for (const shown of shownChats.values()) {
+    if (shown.sessionId === sessionId && shown.subjectId === subjectId) {
+      newest = Math.max(newest ?? 0, shown.sequence);
+    }
+  }
+  return newest;
+}
+
+/**
+ * Opening a chat marks its reply read in the inbox before the chat shows it
+ * (it may still be loading, or the reader may be looking at older messages).
+ * For the chat on screen, its reply notices go only once it shows them.
+ */
+export function keptForChatOnScreen(
+  data: PushData | undefined,
+  onScreenSessionId: string | null,
+  onScreenSubjectId: string | null = null,
+): boolean {
+  return (
+    data?.rule === "reply_ready" &&
+    onScreenSessionId !== null &&
+    aboutChatOnScreen(data, onScreenSessionId, onScreenSubjectId) &&
+    !readOnScreen(
+      data,
+      onScreenSessionId,
+      shownThroughFor(onScreenSessionId, onScreenSubjectId),
+      onScreenSubjectId,
+    )
+  );
+}
+
+/**
+ * A chat screen (`screen`, one key per mounted screen), open as `subjectId`,
+ * reports the newest event it shows, and null when it closes, so its reply
+ * and failure notices are read only once their answer is on screen, not
+ * while it is still loading or failed to load.
+ */
+export function noteChatShown(
+  screen: object,
+  sessionId: string,
+  subjectId: string | null,
+  sequence: number | null,
+): void {
+  if (sequence === null) {
+    shownChats.delete(screen);
+    return;
+  }
+  shownChats.set(screen, { sessionId, subjectId, sequence });
+  if (visibleSessionId === sessionId && visibleSubjectId === subjectId) {
+    void dismissChatNotifications(sessionId, shownThroughFor(sessionId, subjectId), subjectId);
+  }
+}
+
+/** The chat on screen (null when none) and the account it is open as. */
+export function noteChatOnScreen(sessionId: string | null, subjectId: string | null): void {
+  visibleSessionId = sessionId;
+  visibleSubjectId = subjectId;
+}
+
+/**
+ * How a push shows while the app runs. One for the chat on screen is quiet;
+ * it leaves the notification list only when the chat on screen, with the app
+ * in front, already shows what it is about (a reply or failure the chat has
+ * loaded, or a message not sent). A question or an agent asking for the
+ * person stays listed until it is answered.
+ */
+export function pushPresentation(
+  data: PushData | undefined,
+  onScreenSessionId: string | null,
+  appActive: boolean,
+  shownThrough: number | null,
+  onScreenSubjectId: string | null = null,
+): {
+  shouldShowBanner: boolean;
+  shouldShowList: boolean;
+  shouldPlaySound: boolean;
+  shouldSetBadge: boolean;
+} {
+  const quiet = aboutChatOnScreen(data, onScreenSessionId, onScreenSubjectId);
+  const read =
+    quiet &&
+    appActive &&
+    onScreenSessionId !== null &&
+    readOnScreen(data, onScreenSessionId, shownThrough, onScreenSubjectId);
+  return {
+    shouldShowBanner: !quiet,
+    shouldShowList: !read,
+    shouldPlaySound: !quiet,
+    shouldSetBadge: false,
+  };
+}
 
 // Tapped notifications are handled once for the app's life. Switching account
 // remounts everything under the account's environment, this router included,
@@ -532,13 +738,13 @@ Notifications.setNotificationHandler({
     }
     // Shown only after a dismissal under its identifier is done.
     await deliveries.received(notification.request.identifier);
-    const quiet = Boolean(data?.sessionId && data.sessionId === visibleSessionId);
-    return {
-      shouldShowBanner: !quiet,
-      shouldShowList: true,
-      shouldPlaySound: !quiet,
-      shouldSetBadge: false,
-    };
+    return pushPresentation(
+      data,
+      visibleSessionId,
+      AppState.currentState === "active",
+      shownThroughFor(visibleSessionId, visibleSubjectId),
+      visibleSubjectId,
+    );
   },
 });
 
@@ -550,7 +756,23 @@ Notifications.setNotificationHandler({
 export function NotificationRouting() {
   const { accounts, account, status, switchAccount, setWorkspaceId, client } = useAccount();
   const pathname = usePathname();
-  visibleSessionId = pathname.startsWith("/session/") ? pathname.slice("/session/".length) : null;
+  const openSessionId = pathname.startsWith("/session/")
+    ? pathname.slice("/session/".length)
+    : null;
+  const openSubjectId = account?.subjectId ?? null;
+  noteChatOnScreen(openSessionId, openSubjectId);
+  // Opening a chat reads its notices about what it already shows; the rest
+  // go once it shows them (`noteChatShown`). Again when another account
+  // opens it.
+  useEffect(() => {
+    if (openSessionId) {
+      void dismissChatNotifications(
+        openSessionId,
+        shownThroughFor(openSessionId, openSubjectId),
+        openSubjectId,
+      );
+    }
+  }, [openSessionId, openSubjectId]);
 
   const open = useCallback(
     (data: PushData) => {
@@ -810,10 +1032,20 @@ export function inboxSettingsSections({
  * stay there until cleared). Needs-you items are untouched: those leave only
  * when answered.
  */
+/**
+ * Mark the chat's replies and notifications read in the inbox of `client`'s
+ * account (`subjectId`), but only those its screens have shown
+ * (`shownThrough`, by default how far they show now): one that arrived while
+ * the reader looked at older messages, or before the history loaded, stays
+ * unread, and so does its notice.
+ */
 export async function markSessionInboxRead(
   client: ChatClient<OpenGeniClient>,
   sessionId: string,
+  subjectId: string | null,
+  shownThrough: number | null = shownThroughFor(sessionId, subjectId),
 ): Promise<void> {
+  if (shownThrough === null) return;
   const readStartedAt = Date.now();
   const inbox = await client.listInbox().catch(() => null);
   if (!inbox) return;
@@ -821,7 +1053,8 @@ export async function markSessionInboxRead(
     (item) =>
       item.sessionId === sessionId &&
       item.unread &&
-      (item.kind === "reply" || item.kind === "notification"),
+      (item.kind === "reply" || item.kind === "notification") &&
+      (item.eventSequence === null || item.eventSequence <= shownThrough),
   );
   if (unread.length === 0) return;
   await Promise.all(

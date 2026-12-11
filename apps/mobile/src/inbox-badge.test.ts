@@ -55,6 +55,24 @@ test("only the active account's notifications whose item closed leave Notificati
   ]);
 });
 
+test("a reply read on another device leaves the tray; an unread one, or one without its item, stays", () => {
+  const reply = (identifier: string, sessionId: string) => ({
+    identifier,
+    date: 1_000,
+    data: { sessionId, subjectId: "user:a", rule: "reply_ready" },
+  });
+  const replyItem = (sessionId: string, unread: boolean) =>
+    ({ ...item(sessionId, "reply"), unread }) as InboxEntry;
+  expect(
+    closedNotifications(
+      [reply("read-elsewhere", "s1"), reply("still-unread", "s2"), reply("no-item", "s3")],
+      [replyItem("s1", false), replyItem("s2", true)],
+      "user:a",
+      2_000,
+    ),
+  ).toEqual(["read-elsewhere"]);
+});
+
 test("an alert that arrived after the inbox read was sent stays until a later read", () => {
   // The read went out at 2 000, before the run posted its first note; the
   // note's push reached the phone at 2 500, so the read can't list it.

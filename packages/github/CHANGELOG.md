@@ -1,5 +1,48 @@
 # @opengeni/github
 
+## 6.52.0
+
+### Patch Changes
+
+- Updated dependencies [79ae8ba]
+- Updated dependencies [2eb6fba]
+- Updated dependencies [8a9ab2a]
+- Updated dependencies [626b967]
+  - @opengeni/contracts@6.52.0
+  - @opengeni/config@6.52.0
+  - @opengeni/network@6.52.0
+
+## 6.51.1
+
+### Patch Changes
+
+- @opengeni/config@6.51.1
+- @opengeni/contracts@6.51.1
+- @opengeni/network@6.51.1
+
+## 6.51.0
+
+### Patch Changes
+
+- Updated dependencies [68d6d49]
+  - @opengeni/contracts@6.51.0
+  - @opengeni/config@6.51.0
+  - @opengeni/network@6.51.0
+
+## 6.50.0
+
+### Patch Changes
+
+- Updated dependencies [44f6a85]
+- Updated dependencies [b5cf9bd]
+- Updated dependencies [7fa96e1]
+- Updated dependencies [c94d160]
+- Updated dependencies [dc3542d]
+- Updated dependencies [dc3542d]
+  - @opengeni/contracts@6.50.0
+  - @opengeni/config@6.50.0
+  - @opengeni/network@6.50.0
+
 ## 6.49.0
 
 ### Patch Changes

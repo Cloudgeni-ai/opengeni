@@ -423,7 +423,8 @@ sandboxes reach the store only as they sleep. With `--gcp-group` the
 leader grows a Google Cloud managed instance group before spare memory runs
 out (`--scale-spare-per-mille`, `--scale-spare-largest`), and shrinks it by
 removing a drained host once it has long had more spare than it needs,
-without costing any sandbox its programs (`--scale-shrink-after-s`,
+without costing any sandbox its programs (`--scale-shrink-after-s`;
+`--scale-shrink-to-target` lets it shrink down to one host;
 [ADR 45](docs/adr/0045-the-leader-removes-a-spare-host-keeping-programs.md)).
 
 ## The E2B front door

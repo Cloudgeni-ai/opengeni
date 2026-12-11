@@ -250,4 +250,28 @@ describe("tool search with meaning ranking", () => {
         await searchResult(runtime(), query),
       );
   });
+
+  test("a tool set replaced while the search waits for meaning ranking does not break it", async () => {
+    // On a first turn, MCP servers finishing preparation replace the tool set
+    // while a search is still waiting for its rankings.
+    const meaning = createEmbeddingToolRanker(conceptEmbedder());
+    await meaning.warm(TOOLS);
+    let lazy: LazyToolRuntime;
+    const replacing = Object.assign(
+      async (input: Parameters<typeof meaning>[0]) => {
+        lazy.refresh([...TOOLS, candidate("mcp_late__calendar_list", "List calendar events.")]);
+        return await meaning(input);
+      },
+      { warm: meaning.warm },
+    );
+    lazy = runtime(replacing);
+    // Before, the search lost its keyword index and failed the whole turn.
+    expect(await searchResult(lazy, "zeige lagerbestand")).toEqual(
+      await searchResult(runtime(meaning), "zeige lagerbestand"),
+    );
+    // The next search ranks the replaced set.
+    expect((await searchResult(lazy, "list calendar events")).loaded).toContain(
+      "mcp_late__calendar_list",
+    );
+  });
 });

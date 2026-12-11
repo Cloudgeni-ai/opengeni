@@ -54,6 +54,8 @@ export function SessionSetupStrip({
   project,
   runsOn,
   visibility,
+  trailing,
+  placement = "inside",
 }: {
   disabled: boolean;
   /** Who answers: the agent chip, first in the strip. */
@@ -68,6 +70,13 @@ export function SessionSetupStrip({
   } | null;
   runsOn: SessionSetupSetting | null;
   visibility: SessionSetupSetting | null;
+  /** After the chips: who can see the chat, as its icon. */
+  trailing?: ReactNode | undefined;
+  /**
+   * `inside`: a strip at the top of the composer. `above`: a quiet row just
+   * above it, outside the box, so the composer holds only the message.
+   */
+  placement?: "inside" | "above" | undefined;
 }) {
   return (
     <div
@@ -75,7 +84,11 @@ export function SessionSetupStrip({
       aria-label="New chat setup"
       // On a narrow composer the chips wrap rather than truncating each other
       // to a letter; one chip longer than the row still truncates.
-      className="flex min-w-0 flex-wrap items-center gap-1.5 border-b border-border/70 px-3 py-2 sm:px-4"
+      className={
+        placement === "above"
+          ? "flex min-w-0 flex-wrap items-center gap-0.5 px-1.5 pb-1.5"
+          : "flex min-w-0 flex-wrap items-center gap-1.5 border-b border-border/70 px-3 py-2 sm:px-4"
+      }
     >
       {agent}
       {project ? (
@@ -89,6 +102,7 @@ export function SessionSetupStrip({
       ) : null}
       {runsOn ? <SessionSetupChip setting={runsOn} /> : null}
       {visibility ? <SessionSetupChip setting={visibility} /> : null}
+      {trailing}
       {agentError ? (
         <p
           role="alert"
@@ -103,7 +117,7 @@ export function SessionSetupStrip({
 }
 
 const SESSION_SETUP_CHIP_CLASS =
-  "h-8 min-w-0 max-w-[12rem] shrink gap-1.5 overflow-hidden rounded-full border border-transparent px-2.5 text-xs text-fg-muted hover:border-border hover:bg-surface-2 hover:text-fg data-[state=open]:border-border data-[state=open]:bg-surface-2 data-[state=open]:text-fg";
+  "h-8 min-w-0 max-w-[12rem] shrink gap-1.5 overflow-hidden rounded-full border border-transparent bg-transparent px-2.5 text-xs shadow-none text-fg-muted hover:border-border hover:bg-surface-2 hover:text-fg data-[state=open]:border-border data-[state=open]:bg-surface-2 data-[state=open]:text-fg";
 
 /** The Runs on chip's icon: a connected machine, a managed sandbox, or no computer. */
 export function runsOnSetupIcon(choices: RunsOnChoices): ReactNode {

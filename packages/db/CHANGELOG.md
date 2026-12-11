@@ -1,5 +1,118 @@
 # @opengeni/db
 
+## 6.52.0
+
+### Minor Changes
+
+- 79ae8ba: An agent's repositories can be turned off without removing them. On the agent page, every row under When it works and Repositories now has the same ⋯ and switch in the same place, removing an entry for good is in the row's ⋯ menu instead of a trash button beside it, and Repositories adds with the same + on its title as When it works. `SelectMenu` takes `trigger="icon"` to open a combobox from a small + icon button.
+
+  - `enabled` on an agent's repositories (`AgentRepository`, `AgentRepositoryInput`). Absent means on, so existing agents need no migration. A repository that is off stays on the agent, but new chats don't open it and its GitHub triggers don't start for events about it; with every one off they start for none. Like removing one, turning it off doesn't take it out of a chat that already has it. Turning one back on restores it.
+  - `PATCH /agents/:id` with `repositories` takes `enabled` per repository; an item that omits it keeps the state the agent has (a new one is on), so older clients don't turn repositories back on. Turning one on or off is not adding one and needs no GitHub access.
+  - A GitHub trigger that names its own repositories doesn't start for an event about one of the agent's repositories that is off.
+  - Turning on a schedule of a ready-made agent that needs a repository is refused with "Its repositories are all off" when the agent has repositories but none is on; the Enable page and the Add automation dialog say so before.
+
+### Patch Changes
+
+- 2eb6fba: A BrowserIdentity now says where its default saved browser opens, in a new `opensOn` field (`{ platform, architecture }`, or null before anything is saved). Chromium encrypts a profile's sign-ins for the operating system that saved it, so a profile saved on Linux x64 cannot open on a macOS arm64 machine. Agents see `opensOn` in `browser_identity` and in workspace-scope `interaction_discover`, so they can pick a matching placement before they try to open the identity.
+- bbf7e3c: Reads and writes of a session's live history name `active` as a bare column, never as a bound `active = $n`, so every plan can use the partial `session_history_items_active_idx`. Once a prepared statement switched to its generic plan, the bound form could not use that index and read every history row the session ever had. A turn start's context channel lookups, which hold the session's write fence, then took seconds to tens of seconds on long-lived sessions, and every write to that session waited for them. A plan test and a source guard keep the predicate in this form.
+- 626b967: Prompt-cache diagnostics have a new warm-miss class, `shared_prefix_only`. It takes misses out of `unexplained` that read part of the prompt from cache, but no more than the session's first call of the same model read. That first call could only read cache other requests wrote, so such a miss reached a cache that held the prefix the session shares with them (tools, system prompt and any common leading items) but none of its own history. This is what happens when many sessions share one cache-routing key and the provider spreads them over its cache. The miss records `sharedPrefixTokens`, and the warm-miss metrics count it under the new class. Requests and their cache keys are unchanged.
+- 42cc004: Readiness reads routines and tables in one fixed order. A routine signature can exist in both the data schema and `opengeni_private`, and the routines query ordered only by name and argument types, so the two rows came back in whichever order the plan produced. The query now also orders by schema and routine id, the `opengeni_subscription_internal` routine query has an order, and the owner-only M3 check looks at a signature in both schemas instead of only the first one it finds. A PostgreSQL test runs the queries under several plans and requires one order.
+- 4c50164: Migration 1989 (rolling) revokes the EXECUTE grants migration 1968 kept for PUBLIC and the application roles on owner trigger functions, and on `opengeni_private.ensure_workspace_session_activity_revision`. Role provisioning no longer grants them. The strict runtime posture check rejects runtime or PUBLIC EXECUTE on an owner trigger function, and running processes report it as degraded. Readiness no longer accepts a plain `search_path=pg_catalog` for owner routines (only `pg_catalog, pg_temp`), and the maintenance-probe routines must pin `pg_catalog, <data schema>, pg_temp`. `RUNTIME_TRIGGER_EXECUTE_PENDING_REVOKE` is removed.
+- 989f5d2: The session content collector no longer holds a session's content lock while it reads the session's references. Migration 1988 splits `collect_session_content_garbage_v1` (same signature and grants) into two steps. First, without the lock and in one statement, it lists the unreferenced blobs older than ten minutes (up to the batch) and the row version of every model-context snapshot and tool catalog row it judged them by. Then, only when there are candidates, it takes the lock exclusively (only if it is free, as before) and deletes the candidates that no row changed since then names. A writer that referred to a candidate in between keeps it. On a long session, reading the references took seconds under the lock, and every blob writer and snapshot reader of the session waited for it. Now the lock is held for about as long as one batch's delete, and a session with nothing to collect never takes it and is recorded as collected.
+- 289fba6: Usage-allowance maintenance no longer deadlocks. A maintenance pass handles several due workspaces in one transaction and used to wait for each workspace's allowance lock while holding the earlier ones. Passes run on every API replica and can order the same workspaces differently, so two passes could each hold one workspace and wait for the other's. PostgreSQL then cancelled one of them, and could also cancel an allowance read or change of those workspaces queued behind them, failing a live request. A pass now takes each workspace only if it is free (`pg_try_advisory_xact_lock`, and `FOR KEY SHARE SKIP LOCKED` on the workspace row) and leaves a busy one due for a later pass, so it never waits while holding another workspace. `maintainWorkspaceAllowances` now also counts the workspaces it skipped as busy, so the pump comes back after its short interval. Migration 1990 replaces `maintain_usage_allowances` (rolling, same signature).
+- Updated dependencies [79ae8ba]
+- Updated dependencies [2eb6fba]
+- Updated dependencies [8a9ab2a]
+- Updated dependencies [626b967]
+  - @opengeni/contracts@6.52.0
+  - @opengeni/codemode@6.52.0
+  - @opengeni/codex@6.52.0
+  - @opengeni/config@6.52.0
+  - @opengeni/observability@6.52.0
+  - @opengeni/vaults@6.52.0
+  - @opengeni/network@6.52.0
+  - @opengeni/subscriptions@6.52.0
+  - @opengeni/xai-subscription@6.52.0
+
+## 6.51.1
+
+### Patch Changes
+
+- 0509f23: Stop follow-ups. A second Stop now holds new intent that arrived after the first one (for example another agent's message) when no turn had started in between: it waits for the next turn, as everything else the stopped work leaves behind does. Before, it could start a turn after the second Stop. New intent sent after a Stop but before the stopped response settles still runs. A compaction asked for before a Stop (`/compact`, the idle checkpoint or a model switch's rebuild) no longer starts a compaction turn once the stopped response settles; a `/compact` sent after the Stop runs as usual, and the next turn on another model than Codex asks for the rebuild again.
+
+  In `@opengeni/react`, `Composer.StopButton` works again in custom composers that use their own send control: under `runControl="stop"` it shows the standalone Stop while the conversation works. Beside `Composer.SendButton`, which turns into Stop, it still renders nothing, so a layout never shows two Stops. It is no longer deprecated.
+
+  - @opengeni/codemode@6.51.1
+  - @opengeni/codex@6.51.1
+  - @opengeni/config@6.51.1
+  - @opengeni/contracts@6.51.1
+  - @opengeni/network@6.51.1
+  - @opengeni/observability@6.51.1
+  - @opengeni/subscriptions@6.51.1
+  - @opengeni/vaults@6.51.1
+  - @opengeni/xai-subscription@6.51.1
+
+## 6.51.0
+
+### Minor Changes
+
+- 68d6d49: Agents can now work in several GitHub repositories. Choose them once on the agent, in its form, on its page's Repositories section, or in a ready-made agent's setup, and every chat and run of the agent opens all of them: chats people start with it, scheduled and event runs, Slack chats and delegated chats. A job that spans several repositories needs one trigger, not one per repository.
+
+  - `repositories` on agents (at most 10). Create, template add and `PATCH /agents/:id` take `{ githubRepositoryId, githubInstallationId }`; a new one must be in the workspace's GitHub connection and is stored with GitHub's name and default branch. Migration 1986 adds the column (empty for existing agents).
+  - A schedule no longer asks for a repository. A GitHub trigger of an agent with repositories starts only for events about them unless the trigger names its own; the event's repository is still checked out.
+  - A ready-made agent whose template needs a repository needs at least one, and Enable's step is now Repositories with a multi-select. Turning one of its automations on (create, edit, resume, an admin's resume) is refused with `agent_setup_incomplete` while neither the agent nor the automation has a repository (an automation that starts only on GitHub events opens each event's repository, and one that posts into an existing chat uses that chat's, so both count). An edit of an active automation is refused when it takes away the repository its runs had.
+  - The agent page's per-repository trigger matrix is replaced by the agent's own list. Triggers saved with a repository condition, and schedules saved with a repository, keep working as before.
+
+### Patch Changes
+
+- 21a4479: A phone push for a finished reply now waits about 10 seconds and points at the answer itself, so a reply someone is already reading on any device sends no push (`nativePushReplyRead`). The held push wakes the dispatcher when it comes due.
+- Updated dependencies [68d6d49]
+  - @opengeni/contracts@6.51.0
+  - @opengeni/codemode@6.51.0
+  - @opengeni/codex@6.51.0
+  - @opengeni/config@6.51.0
+  - @opengeni/observability@6.51.0
+  - @opengeni/vaults@6.51.0
+  - @opengeni/network@6.51.0
+  - @opengeni/subscriptions@6.51.0
+  - @opengeni/xai-subscription@6.51.0
+
+## 6.50.0
+
+### Minor Changes
+
+- dc3542d: Allowed models can include newer versions. An organization's or workspace's model list gains an optional `includeNewerModels` switch, off by default, so every saved list keeps its exact meaning. When its owner turns it on, a listed model also allows the newer models the deployment catalog declares as replacing it (the new optional `supersedes` field on catalog models), only on the same provider route, credential source, billing, cost class and residency. The organization and workspace lists are each checked with their own switch. Workspace catalog models report `newerVersionOf`, and Allowed models shows the newer versions a list allows as checked and locked.
+
+### Patch Changes
+
+- 7fa96e1: A large compute box now counts as its factor (2 for twice the memory) in an organization's running-box limit where the large size is offered, so waking sleeping large boxes cannot take an organization past its plan's limit. The large cap still limits only how many new large boxes an organization starts; wakes are bounded by the running-box limit. Going over behaves as that limit always has: a turn waits, other holders are refused, and a new large box that would pass it is made standard. Organizations with only standard boxes, and deployments without the large size, are unchanged.
+- c94d160: Searching messages across a workspace (`searchSessionMessages` without `sessionId`) stays fast in large workspaces. Before, a short or common query read every matching message in the workspace before the first result, so it could take seconds or hit the statement timeout. A rare literal is now ranked from the trigram index in one statement; a common one walks chats in bounded chunks and stops when the page is full. Chats are found in key ranges sized from measured time, so a workspace where the searcher can see few chats still answers each page within the budget. Results stay exact and pagination still reaches all history; with `order: "newest"`, chats that become active while the search pages are visited at the end.
+
+  `groupBy: "session"` now accepts `order: "newest"` (it returned HTTP 400), which returns the most recently active matching chats first. "Search messages for …" in ⌘K uses it, and falls back to the previous order against a server that rejects it. Existing requests keep their order: the default `oldest` and ungrouped `newest` stay in session id order.
+
+  The optional `recentSessions` field (1–500, with `order: "newest"` and no `sessionId`) searches only that many of the searcher's most recently active chats. From three characters, ⌘K uses it to list a few matching messages from the 500 most recent chats as you type; choosing one opens the chat at that message. A server that doesn't accept the field lists none.
+
+  Workspace cursors from older servers still finish in their original order. A workspace cursor from a new server sent to an older one during a rolling deploy is rejected as an invalid cursor (HTTP 400), so that search starts again.
+
+  The agent tool `session_events` takes an optional `query`: it finds the chat's user and assistant messages containing that literal text, newest first, and returns each one's sequence and a snippet.
+
+- dc3542d: Image generation uses newer OpenAI image models. The Vercel AI Gateway image route defaults to `openai/gpt-image-2.6-sunburst` at the same Opengeni credit price as `openai/gpt-image-2`, which stays priced for deployments that set `OPENGENI_IMAGE_GENERATION_MODEL` to it. The native hosted `image_generation` tool on direct OpenAI uses `gpt-image-2.5-sunburst`, the newest model the Responses API image tool accepts. An image tool call retried on a worker with a different image model at the same price no longer fails: before the provider is called it switches to that model, and afterwards the reserved operation is recovered without a second provider call. A switch to a model with a different price or credit usage model is still refused.
+- Updated dependencies [44f6a85]
+- Updated dependencies [b5cf9bd]
+- Updated dependencies [7fa96e1]
+- Updated dependencies [c94d160]
+- Updated dependencies [dc3542d]
+- Updated dependencies [dc3542d]
+  - @opengeni/contracts@6.50.0
+  - @opengeni/config@6.50.0
+  - @opengeni/codemode@6.50.0
+  - @opengeni/codex@6.50.0
+  - @opengeni/observability@6.50.0
+  - @opengeni/vaults@6.50.0
+  - @opengeni/network@6.50.0
+  - @opengeni/subscriptions@6.50.0
+  - @opengeni/xai-subscription@6.50.0
+
 ## 6.49.0
 
 ### Minor Changes

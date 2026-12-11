@@ -30,6 +30,7 @@ const {
   useRealtimeModelSelection,
   useSessionRealtime,
 } = await import("../src/realtime/realtime-control");
+const { TooltipProvider } = await import("../src/ui/tooltip");
 
 afterAll(() => {
   GlobalRegistrator.unregister();
@@ -252,6 +253,43 @@ describe("ordinary session Codex realtime control", () => {
     expect(option("Swedish")?.getAttribute("aria-checked")).toBe("true");
     await act(async () => option("Automatic")?.click());
     expect(localStorage.getItem("opengeni:realtime-language")).toBeNull();
+  });
+
+  test("the context voice menu opens from the keyboard too, with no back arrow at its root", async () => {
+    await act(async () =>
+      root.render(
+        <OpenGeniMessagesProvider locale="en-US">
+          <TooltipProvider>
+            <RealtimeVoiceControl
+              modelMenu="context"
+              snapshot={idle}
+              canStart
+              modelAvailable
+              selectedModel={settingsModel}
+              onStart={async () => undefined}
+              onStop={async () => undefined}
+              onRetry={async () => undefined}
+              onRetryAudibleOutput={async () => undefined}
+              onSetInputMuted={() => undefined}
+              onSetOutputMuted={() => undefined}
+            />
+          </TooltipProvider>
+        </OpenGeniMessagesProvider>,
+      ),
+    );
+    const button = container.querySelector<HTMLElement>('[data-testid="realtime-primary-action"]')!;
+    // No caret beside it; the button itself says it has a menu.
+    expect(container.querySelector('[aria-label="Choose voice model and options"]')).toBeNull();
+    expect(button.getAttribute("aria-haspopup")).toBe("menu");
+    expect(button.getAttribute("aria-expanded")).toBe("false");
+    await act(async () => {
+      button.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "F10", shiftKey: true, bubbles: true }),
+      );
+    });
+    expect(button.getAttribute("aria-expanded")).toBe("true");
+    expect(document.body.querySelector('[role="menu"]')).not.toBeNull();
+    expect(document.body.querySelector('[role="menu"] [aria-label="Back"]')).toBeNull();
   });
 
   test("keeps the shipped control independent of Vite runtime globals", async () => {

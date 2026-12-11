@@ -3383,6 +3383,8 @@ type SessionEventListCommonOptions = {
    * option ignore it and return exact outputs.
    */
   toolOutputs?: "preview";
+  /** Stop this read when the caller stops waiting for it. */
+  signal?: AbortSignal | undefined;
 };
 
 /**
@@ -5265,6 +5267,13 @@ export type WorkspaceModelCatalogModel = ClientModel & {
    * every model, and from older servers. Ignores the credit switch.
    */
   organizationAllowed?: boolean | undefined;
+  /**
+   * The older models on the same route this model is a newer version of,
+   * nearest first, as the catalog declares them. A model list that includes
+   * newer models and lists one of them allows this model too. Absent when
+   * none, and from older servers.
+   */
+  newerVersionOf?: string[] | undefined;
   availability: ModelAvailabilityV1;
 };
 
@@ -5698,6 +5707,12 @@ export type WorkspaceModelAccessPolicy = {
   allowedProviders: string[] | null;
   allowedModels: string[] | null;
   /**
+   * Whether a listed model also allows its newer versions on the same route
+   * (`newerVersionOf` on catalog models). Absent from older servers; treat as
+   * false.
+   */
+  includeNewerModels?: boolean | undefined;
+  /**
    * Where the policy comes from: the workspace's own, the organization's
    * default it follows, or no restriction. Absent from older servers.
    */
@@ -5709,6 +5724,7 @@ export type WorkspaceModelAccessPolicy = {
   organization?: {
     allowedProviders: string[] | null;
     allowedModels: string[] | null;
+    includeNewerModels?: boolean | undefined;
   } | null;
   /**
    * The workspace's credit switch (its `allowCreditModels` setting). False
@@ -5733,6 +5749,11 @@ export type OrganizationModelDefaults = {
   sessionDefaults: { model: string; reasoningEffort: ReasoningEffort } | null;
   allowedProviders: string[] | null;
   allowedModels: string[] | null;
+  /**
+   * Whether a listed model also allows its newer versions on the same route.
+   * Absent from older servers; treat as false.
+   */
+  includeNewerModels?: boolean | undefined;
   modelCompactionThresholds: Record<string, number>;
   /** Voice settings by realtime model id, for workspaces without their own. */
   realtimeVoice: Record<string, RealtimeVoiceSettings>;
@@ -5755,6 +5776,8 @@ export type UpdateOrganizationModelDefaultsRequest = {
     | {
         allowedProviders?: string[] | null | undefined;
         allowedModels?: string[] | null;
+        /** Omitted keeps the saved choice. */
+        includeNewerModels?: boolean | undefined;
       }
     | null
     | undefined;
@@ -6151,6 +6174,11 @@ export type GrantSessionAdminAccessRequest = {
 export type UpdateWorkspaceModelAccessPolicyRequest = {
   allowedProviders?: string[] | null | undefined;
   allowedModels?: string[] | null | undefined;
+  /**
+   * True: a listed model also allows its newer versions on the same route.
+   * Omitted keeps the saved choice.
+   */
+  includeNewerModels?: boolean | undefined;
 };
 
 /**

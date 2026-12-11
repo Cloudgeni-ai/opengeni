@@ -44,6 +44,23 @@ const test = quarantineTest(bunTest, import.meta.path);
 
 const repoRoot = new URL("../..", import.meta.url).pathname;
 const ownerHeaders = { "x-opengeni-subject": "sessionpin-owner" };
+
+/**
+ * Pause a chat as its owner. The composer has no Pause button (Stop is the
+ * send button and cancels); Pause stays an API and header action, and a paused
+ * chat's composer still offers Resume.
+ */
+async function pauseWorkstream(apiBaseUrl: string, workspaceId: string, sessionId: string) {
+  const response = await fetch(
+    `${apiBaseUrl}/v1/workspaces/${workspaceId}/sessions/${sessionId}/control`,
+    {
+      method: "POST",
+      headers: { ...ownerHeaders, "content-type": "application/json" },
+      body: JSON.stringify({ action: "pause", clientEventId: crypto.randomUUID() }),
+    },
+  );
+  if (!response.ok) throw new Error(`Pause failed: ${response.status} ${await response.text()}`);
+}
 const otherMemberHeaders = { "x-opengeni-subject": "sessionpin-other-member" };
 const ACKNOWLEDGEMENT_TIMEOUT_MS = 30_000;
 const workflowClient: SessionWorkflowClient = {
@@ -3580,15 +3597,14 @@ describe("session pins browser e2e (real API + non-superuser PostgreSQL)", () =>
       );
       await queueChip.getByText("2 queued", { exact: true }).waitFor();
 
-      // Pause's mutation receipt updates the toolbar before the independent
-      // queue read necessarily catches up. Hold that old read deliberately:
-      // Steer must reject its stale control fence, not silently resume Pause.
+      // Hold an old queue read deliberately while the chat is paused, so the
+      // page still carries the pre-pause control fence: Steer must reject that
+      // stale fence, not silently resume Pause.
       const queueUrl = `${apiBaseUrl}/v1/workspaces/${workspaceId}/sessions/${manager.id}/queue`;
       const staleQueue = await (await desktopPage.request.get(queueUrl)).json();
       expect(staleQueue.effectiveControl.state).toBe("active");
       await desktopPage.route(queueUrl, (route) => route.fulfill({ json: staleQueue }));
-      await desktopPage.getByRole("button", { name: "Pause this workstream" }).click();
-      await desktopPage.getByRole("button", { name: "Resume this workstream" }).waitFor();
+      await pauseWorkstream(apiBaseUrl, workspaceId, manager.id);
       const staleSteerResponsePromise = desktopPage.waitForResponse(
         (response) => response.request().method() === "POST" && response.url().endsWith("/steer"),
       );
@@ -3639,7 +3655,9 @@ describe("session pins browser e2e (real API + non-superuser PostgreSQL)", () =>
         status: 200,
         receipt: { snapshot: { effectiveControl: { state: "active" } } },
       });
-      await desktopPage.getByRole("button", { name: "Pause this workstream" }).waitFor();
+      await desktopPage.getByRole("button", { name: "Resume this workstream" }).waitFor({
+        state: "detached",
+      });
       try {
         await timeline
           .getByText("A second prompt queued from the composer (edited)", { exact: true })
@@ -3697,8 +3715,7 @@ describe("session pins browser e2e (real API + non-superuser PostgreSQL)", () =>
       // header breadcrumb remains bounded and exposes every ancestor: the
       // earlier ones share one explicit menu, and the parent stays a visible
       // link even with the paused control and a long title on the same row.
-      await desktopPage.getByRole("button", { name: "Pause this workstream" }).click();
-      await desktopPage.getByRole("button", { name: "Resume this workstream" }).waitFor();
+      await pauseWorkstream(apiBaseUrl, workspaceId, manager.id);
       const deepChildUrl = `${webBaseUrl}/workspaces/${workspaceId}/sessions/${deepChild.id}`;
       await desktopPage.goto(deepChildUrl);
       const ancestry = desktopPage.getByRole("navigation", {
@@ -3737,7 +3754,9 @@ describe("session pins browser e2e (real API + non-superuser PostgreSQL)", () =>
       await desktopPage.goto(managerUrl);
       await desktopPage.getByRole("button", { name: "Resume this workstream" }).waitFor();
       await desktopPage.getByRole("button", { name: "Resume this workstream" }).click();
-      await desktopPage.getByRole("button", { name: "Pause this workstream" }).waitFor();
+      await desktopPage.getByRole("button", { name: "Resume this workstream" }).waitFor({
+        state: "detached",
+      });
       // The session record and lineage tree are independent reads. Navigation
       // must not require one to block the other, so await both independently
       // owned chips before asserting the settled control stack.

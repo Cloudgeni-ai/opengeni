@@ -740,6 +740,7 @@ fn bring(seen: &mut GroupView, host: &GroupHost, policy: &ScalePolicy) {
     } else {
         seen.hosts += 1;
         seen.memory_mib += host.memory_mib;
+        seen.most_memory_mib = seen.most_memory_mib.max(host.memory_mib);
         seen.free_memory_mib += host.free_memory_mib;
         seen.memory_rooms = seen
             .memory_rooms
@@ -747,6 +748,9 @@ fn bring(seen: &mut GroupView, host: &GroupHost, policy: &ScalePolicy) {
         seen.cpu_millis += host.cpu_millis;
         seen.free_cpu_millis += host.free_cpu_millis;
         seen.most_cpu_millis = seen.most_cpu_millis.max(host.cpu_millis);
+        seen.most_rooms = seen
+            .most_rooms
+            .max(policy.rooms(host.memory_mib, Some(host.cpu_millis)));
         seen.host_cpu_millis = seen.host_cpu_millis.max(host.registered_cpu_millis);
         seen.rooms = seen
             .rooms

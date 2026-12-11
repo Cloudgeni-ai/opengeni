@@ -35,6 +35,7 @@ async function engine(mode: "serve" | "crash" = "serve"): Promise<string> {
       `pwd > ${join(dir, "engine-cwd")}\n` +
       `ls -l /proc/$$/fd > ${join(dir, "engine-fds")}\n` +
       `echo started >> ${join(dir, "engine-starts")}\n` +
+      `cp ${join(dir, "firewall")} ${join(dir, "firewall-at-start")} 2>/dev/null\n` +
       (mode === "crash"
         ? `echo "failed to start daemon: no iptables" >&2\nexit 1\n`
         : `sleep 0.3\nexec ${BUN} ${server} "$@"\n`),
@@ -89,7 +90,8 @@ async function cli(): Promise<string> {
 
 function environment(dockerd: string, cliPath: string, env: Record<string, string> = {}) {
   return {
-    PATH: process.env.PATH ?? "/usr/bin:/bin",
+    // The stand-in firewall comes first, so a test never changes the real one.
+    PATH: `${join(dir, "bin")}:${process.env.PATH ?? "/usr/bin:/bin"}`,
     HOME: dir,
     OPENGENI_DOCKER_CLI: cliPath,
     OPENGENI_DOCKERD: dockerd,
@@ -138,6 +140,30 @@ beforeEach(async () => {
   runDir = join(dir, "run");
   await mkdir(runDir);
   handStarted = [];
+  // A stand-in iptables and ip6tables: `-C` finds a rule `-I` recorded; a
+  // tool named in FIREWALL_REFUSES fails every `-I`, as compute's ip6tables
+  // and gVisor's iptables do; FIREWALL_REFUSES_PORT fails that port's rules.
+  await mkdir(join(dir, "bin"));
+  for (const tables of ["iptables", "ip6tables"]) {
+    const path = join(dir, "bin", tables);
+    await writeFile(
+      path,
+      `#!${SH}\n` +
+        `op="$2"; shift 2\n` +
+        `rule="${tables} $*"\n` +
+        `case "$op" in\n` +
+        `  -C) grep -qxF -- "$rule" ${join(dir, "firewall")} 2>/dev/null ;;\n` +
+        `  -I) case " \${FIREWALL_REFUSES:-} " in *" ${tables} "*)\n` +
+        `        echo "Warning: something first" >&2; echo "${tables}: Operation not supported" >&2; exit 4 ;;\n` +
+        `      esac\n` +
+        `      case "$* " in *"--dport \${FIREWALL_REFUSES_PORT:-none} "*)\n` +
+        `        echo "${tables}: Bad rule" >&2; exit 1 ;;\n` +
+        `      esac\n` +
+        `      echo "$rule" >> ${join(dir, "firewall")} ;;\n` +
+        `esac\n`,
+    );
+    await chmod(path, 0o755);
+  }
 });
 
 afterEach(async () => {
@@ -341,26 +367,154 @@ describe("docker on the headless sandbox image", () => {
   });
 });
 
-test("the headless image installs Docker Engine with this file in front of its CLI", async () => {
-  const dockerfile = await readFile(resolve(root, "docker/sandbox.Dockerfile"), "utf8");
-  expect(dockerfile).toContain(
-    'packages="docker.io docker-cli docker-compose docker-buildx"; \\\n',
-  );
-  expect(dockerfile).toContain("COPY --chmod=0755 docker/opengeni-docker /usr/local/bin/docker\n");
-  expect(dockerfile).toContain('test "$(command -v docker)" = /usr/local/bin/docker; \\\n');
-  // The source file is copied with the image's other source files, after the
-  // toolchain layers, so editing it rebuilds none of them.
-  expect(dockerfile.indexOf("COPY --chmod=0755 docker/opengeni-docker")).toBeGreaterThan(
-    dockerfile.indexOf("COPY docker/opengeni-git-askpass"),
-  );
-  expect(dockerfile.indexOf("COPY --chmod=0755 docker/opengeni-docker")).toBeGreaterThan(
-    dockerfile.indexOf("COPY --from=checkov-runtime"),
-  );
-  expect(dockerfile).toContain(
-    `printf '#!/bin/sh\\nexec /usr/local/bin/docker compose "$@"\\n' >/usr/local/bin/docker-compose; \\\n`,
-  );
-  // The image's last step still proves every default command after Docker's layer.
-  expect(dockerfile.lastIndexOf("check-default-commands.sh")).toBeGreaterThan(
-    dockerfile.indexOf("docker/opengeni-docker"),
-  );
+describe("containers and the desktop's services", () => {
+  const fence = (tools: string[], ports = [5900, 6080, 7681]) =>
+    tools.flatMap((tables) =>
+      ["docker0", "br-+"].flatMap((bridge) =>
+        ports.map(
+          (port) =>
+            `${tables} INPUT -i ${bridge} -p tcp --dport ${port} -j REJECT --reject-with tcp-reset`,
+        ),
+      ),
+    );
+  const rules = fence(["iptables", "ip6tables"]);
+  const logLines = async () =>
+    (await readFile(join(dir, "dockerd.log"), "utf8")).split("\n").filter(Boolean);
+
+  test("Docker's bridges are refused the desktop's ports before the engine starts, once", async () => {
+    const dockerd = await engine();
+    expect(await docker(["ps"], dockerd)).toEqual({ code: 0, stderr: "" });
+    expect(await lines("firewall-at-start")).toEqual(rules);
+    // A restarted engine finds the rules in place and adds none.
+    process.kill(await enginePid(), "SIGKILL");
+    await Bun.sleep(100);
+    expect((await docker(["ps"], dockerd)).code).toBe(0);
+    expect(await lines("engine-starts")).toEqual(["started", "started"]);
+    expect(await lines("firewall")).toEqual(rules);
+  });
+
+  test("a firewall tool that cannot set rules gets one log line, and the engine still starts", async () => {
+    // Compute: IPv4 works, ip6tables has no filter table.
+    const dockerd = await engine();
+    expect(await docker(["ps"], dockerd, { FIREWALL_REFUSES: "ip6tables" })).toEqual({
+      code: 0,
+      stderr: "",
+    });
+    expect(await lines("engine-starts")).toEqual(["started"]);
+    expect(await lines("firewall")).toEqual(fence(["iptables"]));
+    expect(await logLines()).toEqual([
+      "opengeni-docker: ip6tables could not fence the desktop's ports: ip6tables: Operation not supported",
+    ]);
+  });
+
+  test("where neither tool works, the engine's own failure stays in the lines a command shows", async () => {
+    // gVisor: no firewall, and no engine either.
+    const result = await docker(["ps"], await engine("crash"), {
+      FIREWALL_REFUSES: "iptables ip6tables",
+    });
+    expect(result.code).not.toBe(0);
+    expect(result.stderr).toContain("failed to start daemon: no iptables");
+    expect((await logLines()).filter((line) => line.startsWith("opengeni-docker:"))).toEqual([
+      "opengeni-docker: iptables could not fence the desktop's ports: iptables: Operation not supported",
+      "opengeni-docker: ip6tables could not fence the desktop's ports: ip6tables: Operation not supported",
+    ]);
+  });
+
+  test("the start scripts' own port variables in the shell change nothing", async () => {
+    // The runtime sets them only for the start scripts, on 6080 and 7681.
+    for (const env of [
+      { STREAM_PORT: "8080" },
+      { TERMINAL_PORT: "3000" },
+      { STREAM_PORT: "abc" },
+    ]) {
+      const dockerd = await engine();
+      expect((await docker(["ps"], dockerd, env)).code, JSON.stringify(env)).toBe(0);
+      expect(await lines("firewall"), JSON.stringify(env)).toEqual(rules);
+      expect(await logLines(), JSON.stringify(env)).toEqual([]);
+      process.kill(await enginePid(), "SIGKILL");
+      await rm(join(dir, "firewall"), { force: true });
+      await rm(join(dir, "dockerd.log"), { force: true });
+    }
+  });
+
+  test("the image's port settings add a fenced port, never replace one", async () => {
+    const dockerd = await engine();
+    const env = { OPENGENI_DESKTOP_STREAM_PORT: "8080", OPENGENI_TERMINAL_STREAM_PORT: "7681" };
+    expect((await docker(["ps"], dockerd, env)).code).toBe(0);
+    expect(await lines("firewall")).toEqual(
+      fence(["iptables", "ip6tables"], [5900, 6080, 7681, 8080]),
+    );
+    expect(await logLines()).toEqual([]);
+  });
+
+  test("an image port setting that is not a port number is ignored, with one log line", async () => {
+    const dockerd = await engine();
+    const env = { OPENGENI_DESKTOP_STREAM_PORT: "abc", OPENGENI_TERMINAL_STREAM_PORT: "70000" };
+    expect((await docker(["ps"], dockerd, env)).code).toBe(0);
+    expect(await lines("firewall")).toEqual(rules);
+    expect(await logLines()).toEqual([
+      'opengeni-docker: ignored the desktop port setting "abc", not a port number',
+      'opengeni-docker: ignored the desktop port setting "70000", not a port number',
+    ]);
+  });
+
+  test("a rule that fails leaves every other rule set, with one log line per tool", async () => {
+    const dockerd = await engine();
+    expect((await docker(["ps"], dockerd, { FIREWALL_REFUSES_PORT: "5900" })).code).toBe(0);
+    expect(await lines("firewall")).toEqual(fence(["iptables", "ip6tables"], [6080, 7681]));
+    expect(await logLines()).toEqual([
+      "opengeni-docker: iptables could not fence the desktop's ports: iptables: Bad rule",
+      "opengeni-docker: ip6tables could not fence the desktop's ports: ip6tables: Bad rule",
+    ]);
+  });
+
+  test("the desktop's passwordless VNC server listens on loopback only", async () => {
+    const up = await readFile(resolve(root, "docker/desktop/opengeni-desktop-up.sh"), "utf8");
+    const x11vnc = up.match(/^start x11vnc x11vnc .*-nopw.*$/m)?.[0] ?? "";
+    expect(x11vnc.split(/\s+/)).toContain("-localhost");
+    // noVNC reaches it through loopback.
+    expect(up).toContain("--vnc localhost:5900");
+  });
+
+  test("noVNC and ttyd listen on IPv4 only, where the fence applies", async () => {
+    // Compute has no IPv6 firewall, so an IPv6 listener would be open to
+    // containers on an IPv6 bridge.
+    const up = await readFile(resolve(root, "docker/desktop/opengeni-desktop-up.sh"), "utf8");
+    const terminal = await readFile(
+      resolve(root, "docker/desktop/opengeni-terminal-up.sh"),
+      "utf8",
+    );
+    expect(up).toMatch(/^start novnc \S+novnc_proxy .*--listen "0\.0\.0\.0:\$PORT"/m);
+    expect(terminal).toMatch(/^setsid env HOME=\/workspace ttyd .*--interface 0\.0\.0\.0 /m);
+  });
 });
+
+// Both images ship it: a deployment with the desktop boots the desktop image
+// for every compute chat (computeSourceImage), the headless image otherwise.
+for (const [image, file, afterToolchain] of [
+  ["headless", "docker/sandbox.Dockerfile", "COPY --from=checkov-runtime"],
+  ["desktop", "docker/desktop.Dockerfile", "COPY --from=artifact-runtime-builder"],
+] as const) {
+  test(`the ${image} image installs Docker Engine with this file in front of its CLI`, async () => {
+    const dockerfile = await readFile(resolve(root, file), "utf8");
+    const copy = /^COPY --chmod=0755 docker\/opengeni-docker +\/usr\/local\/bin\/docker$/m;
+    expect(dockerfile).toContain(
+      'packages="docker.io docker-cli docker-compose docker-buildx"; \\\n',
+    );
+    expect(dockerfile).toMatch(copy);
+    expect(dockerfile).toContain('test "$(command -v docker)" = /usr/local/bin/docker; \\\n');
+    // The source file is copied with the image's other source files, after the
+    // toolchain layers, so editing it rebuilds none of them.
+    const copyAt = dockerfile.search(copy);
+    expect(copyAt).toBeGreaterThan(dockerfile.indexOf("COPY docker/opengeni-git-askpass"));
+    expect(copyAt).toBeGreaterThan(dockerfile.indexOf(afterToolchain));
+    expect(dockerfile.indexOf(afterToolchain)).toBeGreaterThan(-1);
+    expect(dockerfile).toContain(
+      `printf '#!/bin/sh\\nexec /usr/local/bin/docker compose "$@"\\n' >/usr/local/bin/docker-compose; \\\n`,
+    );
+    // Nothing starts the engine at boot: the image's command stays as it was.
+    expect(dockerfile).not.toMatch(/^(CMD|ENTRYPOINT)\b.*dockerd/m);
+    // The image's last step still proves every default command after Docker's layer.
+    expect(dockerfile.lastIndexOf("check-default-commands.sh")).toBeGreaterThan(copyAt);
+  });
+}
