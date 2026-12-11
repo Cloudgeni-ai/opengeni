@@ -33,8 +33,12 @@ jobs:
     timeout-minutes: 15
     outputs:
       docs_only: ${{ steps.identity.outputs.docs_only }}
+      agent: ${{ steps.identity.outputs.agent }}
       head: ${{ steps.identity.outputs.head }}
       unit_count: ${{ steps.plan.outputs.unit_count }}
+      shared_count: ${{ steps.plan.outputs.shared_count }}
+      shared_matrix: ${{ steps.plan.outputs.shared_matrix }}
+      react_clean: ${{ steps.plan.outputs.react_clean }}
       web_bundle: ${{ steps.plan.outputs.web_bundle }}
       e2e_count: ${{ steps.plan.outputs.e2e_count }}
       e2e_matrix: ${{ steps.plan.outputs.e2e_matrix }}
@@ -50,7 +54,7 @@ jobs:
         with:
           bun-version-file: .bun-version
       - id: identity
-        name: Bind current exact PR head and docs-only paths
+        name: Bind current exact PR head, docs-only and agent paths
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: bun scripts/ci/github-pr-ci.ts identity
@@ -64,6 +68,14 @@ jobs:
           bun scripts/ci/impact.ts --base "$BASE_SHA" --head "$HEAD_SHA" --output "$RUNNER_TEMP/pr-impact.json"
           bun scripts/ci/pr-fast-plan.ts --plan "$RUNNER_TEMP/pr-impact.json" --output "$RUNNER_TEMP/pr-plan.json"
           echo "unit_count=$(jq '.unitTests | length' "$RUNNER_TEMP/pr-plan.json")" >> "$GITHUB_OUTPUT"
+          # A head older than the shared-module selection selects none.
+          echo "shared_count=$(jq '.prSharedUnitTests // [] | length' "$RUNNER_TEMP/pr-plan.json")" >> "$GITHUB_OUTPUT"
+          echo "shared_matrix=$(jq -c 'if (.prSharedMatrix // [] | length) == 0 then [{index:0,number:1,total:1}] else .prSharedMatrix end' "$RUNNER_TEMP/pr-plan.json")" >> "$GITHUB_OUTPUT"
+          # Batch's whole React warning-free gate runs when the full impacted
+          # set (not the capped unit sample) holds a React test, or a React
+          # test imports a changed file or changed workspace manifest through
+          # a package React does not declare.
+          echo "react_clean=$(jq -n --slurpfile impact "$RUNNER_TEMP/pr-impact.json" --slurpfile pr "$RUNNER_TEMP/pr-plan.json" 'any($impact[0].unitTests[]?; startswith("packages/react/")) or $pr[0].prReactTestReachesChange == true')" >> "$GITHUB_OUTPUT"
           echo "web_bundle=$(jq '.prWebBundle == true' "$RUNNER_TEMP/pr-plan.json")" >> "$GITHUB_OUTPUT"
           # The plan runs the PR head's pr-fast-plan.ts. A head older than the PR
           # browser selection passes Batch's whole impacted set through with no
@@ -83,6 +95,12 @@ jobs:
             echo
             echo '```json'
             jq '.prBrowserE2e' "$RUNNER_TEMP/pr-plan.json"
+            echo '```'
+            echo
+            echo '### PR shared-module tests (deferred files still run in Batch)'
+            echo
+            echo '```json'
+            jq '.prSharedUnits // null' "$RUNNER_TEMP/pr-plan.json"
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -141,14 +159,19 @@ jobs:
       - name: Check affected types
         run: bun scripts/ci/run-typecheck-plan.ts --plan "$RUNNER_TEMP/pr-plan/pr-plan.json"
       # Batch source contracts' "Production web bundle" step, whenever the web
-      # app or anything it builds from is affected: its chunk guards otherwise
-      # fail a whole batch.
+      # app or anything it builds from is affected: its chunk guards and the
+      # page byte budgets otherwise fail a whole batch.
       - name: Production web bundle
         if: ${{ needs.plan.outputs.web_bundle == 'true' }}
         env:
           NODE_ENV: production
         run: >-
-          bash -euo pipefail -c 'bun run --cwd apps/web build && bun build apps/web/src/server.ts --target=bun --outfile="$RUNNER_TEMP/web-server/server.ts"'
+          bash -euo pipefail -c 'bun run --cwd apps/web build && bun run check:web-bundle-budget && bun build apps/web/src/server.ts --target=bun --outfile="$RUNNER_TEMP/web-server/server.ts"'
+      - name: Install pinned test tools
+        if: ${{ needs.plan.outputs.docs_only != 'true' && needs.plan.outputs.unit_count != '0' }}
+        uses: ./.github/actions/test-tools
+        with:
+          tools: promtool-3.5.0
       - name: Test every selected unit file
         if: ${{ needs.plan.outputs.docs_only != 'true' && needs.plan.outputs.unit_count != '0' }}
         env:
@@ -157,6 +180,82 @@ jobs:
           set -euo pipefail
           bun scripts/ci/batch-setup.ts postgres
           bun scripts/ci/run-unit-shard.ts --plan "$RUNNER_TEMP/pr-plan/pr-plan.json" --shard 0 --shards 1
+
+  # Every direct unit test of a changed shared module (more than a handful,
+  # at most PR_SHARED_TEST_FAN_IN, of direct tests) that the fast checks do
+  # not run, in shards beside them (pr-fast-plan.ts selectPrSharedTests). In
+  # the fast checks' sample they tie with the module's hundreds of indirect
+  # dependents, so a broken one otherwise fails a whole batch (#8591).
+  shared:
+    name: PR shared-module tests (shard ${{ matrix.number }}/${{ matrix.total }})
+    needs: plan
+    if: ${{ needs.plan.outputs.docs_only != 'true' && needs.plan.outputs.shared_count != '0' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    # Batch's unit shards' concurrency (resource-budget.ts's default on this
+    # runner), as the React job: these files already pass in Batch at it.
+    env:
+      OPENGENI_TEST_MAX_CONCURRENCY: "4"
+    strategy:
+      # Finish independent shards so one failure cannot hide another.
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.shared_matrix) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.plan.outputs.head }}
+          # As the fast checks: some unit files read origin/main.
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version-file: .bun-version
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+      - name: Install pinned test tools
+        uses: ./.github/actions/test-tools
+        with:
+          tools: promtool-3.5.0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: pr-impact-plan
+          path: ${{ runner.temp }}/pr-plan
+      - name: Test the shared modules' direct unit files
+        env:
+          OPENGENI_REQUIRE_REAL_DB: "1"
+          SHARD_INDEX: ${{ matrix.index }}
+          SHARD_TOTAL: ${{ matrix.total }}
+        run: |
+          set -euo pipefail
+          jq '{schemaVersion, unitTests: .prSharedUnitTests}' "$RUNNER_TEMP/pr-plan/pr-plan.json" > "$RUNNER_TEMP/pr-shared-plan.json"
+          bun scripts/ci/batch-setup.ts postgres
+          bun scripts/ci/run-unit-shard.ts --plan "$RUNNER_TEMP/pr-shared-plan.json" --shard "$SHARD_INDEX" --shards "$SHARD_TOTAL"
+
+  # Batch's "React warning-free test gate" (ci.yml test-suite): the same
+  # command over every React unit file, at Batch's test concurrency, whenever
+  # the change impacts a React test. A React warning such as an update not
+  # wrapped in act otherwise fails a whole batch. It runs beside the fast checks.
+  react:
+    name: PR React warning-free tests
+    needs: plan
+    if: ${{ needs.plan.outputs.docs_only != 'true' && needs.plan.outputs.react_clean == 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      OPENGENI_TEST_MAX_CONCURRENCY: "4"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.plan.outputs.head }}
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version-file: .bun-version
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+      - name: React warning-free test gate
+        run: bun run test:react:clean
 
   # Batch CI's own E2E and browser jobs, for the impacted subset that
   # pr-fast-plan.ts selects, so a PR's deterministic browser failure is found
@@ -180,9 +279,20 @@ jobs:
       ref: ${{ needs.plan.outputs.head }}
       matrix: ${{ needs.plan.outputs.browser_lane_matrix }}
 
+  # Agent CI's PR subset (fmt + clippy, Rust 1.82, Linux and Windows test +
+  # build) whenever the PR changes a path that triggers Agent CI on main.
+  agent:
+    name: PR Agent CI
+    needs: plan
+    if: ${{ needs.plan.outputs.agent == 'true' }}
+    uses: ./.github/workflows/agent-ci.yml
+    with:
+      ref: ${{ needs.plan.outputs.head }}
+      pr: true
+
   ready:
     name: PR CI
-    needs: [plan, fast, e2e, browser]
+    needs: [plan, fast, shared, react, e2e, browser, agent]
     if: ${{ always() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -191,13 +301,22 @@ jobs:
         env:
           PLAN: ${{ needs.plan.result }}
           FAST: ${{ needs.fast.result }}
+          SHARED: ${{ needs.shared.result }}
+          SHARED_SELECTED: ${{ needs.plan.outputs.docs_only != 'true' && needs.plan.outputs.shared_count != '0' }}
+          REACT: ${{ needs.react.result }}
+          REACT_SELECTED: ${{ needs.plan.outputs.docs_only != 'true' && needs.plan.outputs.react_clean == 'true' }}
           E2E: ${{ needs.e2e.result }}
           E2E_COUNT: ${{ needs.plan.outputs.e2e_count }}
           BROWSER: ${{ needs.browser.result }}
           BROWSER_LANE_COUNT: ${{ needs.plan.outputs.browser_lane_count }}
+          AGENT: ${{ needs.agent.result }}
+          AGENT_SELECTED: ${{ needs.plan.outputs.agent }}
         run: |
           set -euo pipefail
           test "$PLAN" = success
           test "$FAST" = success
+          if [ "$SHARED_SELECTED" = true ]; then test "$SHARED" = success; else test "$SHARED" = skipped; fi
+          if [ "$REACT_SELECTED" = true ]; then test "$REACT" = success; else test "$REACT" = skipped; fi
           if [ "$E2E_COUNT" = 0 ]; then test "$E2E" = skipped; else test "$E2E" = success; fi
           if [ "$BROWSER_LANE_COUNT" = 0 ]; then test "$BROWSER" = skipped; else test "$BROWSER" = success; fi
+          if [ "$AGENT_SELECTED" = true ]; then test "$AGENT" = success; else test "$AGENT" = skipped; fi

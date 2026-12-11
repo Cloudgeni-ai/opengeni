@@ -99,7 +99,7 @@ const readsStoredSkills = (statement: string) =>
 
 test("the sessions row model has no Skill folders; only their own table object reads them", () => {
   expect(Object.keys(getTableColumns(schema.sessions))).not.toContain("skills");
-  expect(getTableColumns(schema.sessionSkillSets).skills.name).toBe("skills");
+  expect(getTableColumns(schema.sessionSkillColumns).skills.name).toBe("skills");
 });
 
 test("creation stores the Skill folders and complete readers return them", async () => {

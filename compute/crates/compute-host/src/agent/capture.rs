@@ -106,7 +106,9 @@ impl<E: Engine, S: Store> HostAgent<E, S> {
         }
         self.check(id, generation)?;
         self.not_handing_off(id)?;
-        if self.settling(id) || self.destroying.contains_key(&id.0) {
+        // A disk being lengthened (ADR 49) is copied once it is long.
+        if self.settling(id) || self.destroying.contains_key(&id.0) || self.growing.contains(&id.0)
+        {
             return Err(HostError::Busy(id));
         }
         let slot = self

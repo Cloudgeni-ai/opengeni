@@ -71,18 +71,24 @@ describe("API contract admission", () => {
     ).toBe("admit");
   });
 
-  test("signed machine renewal is outside the browser fence without exempting adjacent paths", () => {
+  test("signed machine renewal and removal are outside the browser fence without exempting adjacent paths", () => {
     for (const claimedRevision of [undefined, stale]) {
-      expect(
-        apiContractAdmission({
-          method: "POST",
-          pathname: "/v1/enrollments/renew",
-          authorization: undefined,
-          claimedRevision,
-        }),
-      ).toBe("admit");
+      for (const pathname of ["/v1/enrollments/renew", "/v1/enrollments/remove"]) {
+        expect(
+          apiContractAdmission({
+            method: "POST",
+            pathname,
+            authorization: undefined,
+            claimedRevision,
+          }),
+        ).toBe("admit");
+      }
     }
-    for (const pathname of ["/v1/enrollments/renew/other", mutation.pathname]) {
+    for (const pathname of [
+      "/v1/enrollments/renew/other",
+      "/v1/enrollments/remove/other",
+      mutation.pathname,
+    ]) {
       expect(
         apiContractAdmission({
           method: "POST",

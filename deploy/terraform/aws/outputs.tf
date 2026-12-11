@@ -28,6 +28,11 @@ output "runtime_role_arn" {
   value       = aws_iam_role.runtime.arn
 }
 
+output "compute_control_role_arn" {
+  description = "IAM role for compute-control's IRSA (computeControl.serviceAccount.annotations.eks.amazonaws.com/role-arn), when compute_control is set."
+  value       = var.compute_control == null ? null : aws_iam_role.compute_control[0].arn
+}
+
 output "postgres_host" {
   description = "Postgres host to use for OPENGENI_DATABASE_URL."
   value       = var.postgres.mode == "managed" ? aws_db_instance.postgres[0].address : var.postgres.existing_host

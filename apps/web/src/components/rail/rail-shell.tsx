@@ -10,10 +10,7 @@ import { PrimaryNavExtras, WorkspaceShortcutLinks } from "@/components/rail/prim
 import { RailFooter } from "@/components/rail/rail-footer";
 import { SwitcherBlock } from "@/components/rail/switcher-block";
 import { WorkspacePausedBanner } from "@/components/rail/workspace-paused-banner";
-import {
-  appsArchivedFromSidebar,
-  SidebarLayoutSection,
-} from "@/components/sidebar-layout/sidebar-layout-section";
+import { appsArchivedFromSidebar } from "@/components/sidebar-layout/sidebar-layout-section";
 import { appsPlacementChange } from "@/components/sidebar-layout/apps-placement-change";
 import { useSidebarLayout } from "@/components/sidebar-layout/use-sidebar-layout";
 import { userErrorText } from "@opengeni/react/ui/api-error";
@@ -92,7 +89,7 @@ function useWebShellSlots(): SessionShellSlots {
       switcher: <SwitcherBlock />,
       primaryNav: <PrimaryNavExtras />,
       primaryNavPlacesNewSession: true,
-      layout: <SidebarLayoutSection />,
+      // The sidebar's own items share the primary list (PrimaryNavExtras), in the person's order.
       mobileWorkspacePanel: (
         <>
           <WorkspaceShortcutLinks className="px-2" />

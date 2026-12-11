@@ -6,6 +6,8 @@ export type TeamsManifestOptions = {
   appId: string;
   botId: string;
   publicBaseUrl: string;
+  /** The web app's origin when it isn't `publicBaseUrl`, as `OPENGENI_WEB_BASE_URL`. */
+  webBaseUrl?: string | undefined;
   websiteUrl: string;
   privacyUrl: string;
   termsOfUseUrl: string;
@@ -34,11 +36,24 @@ export type TeamsManifestOptions = {
    * Undefined uses Opengeni's; null leaves it out.
    */
   mpnId?: string | null | undefined;
+  /**
+   * The Teams guide: the manifest's `publisherDocsUrl` and the description's
+   * help link, with its #connect-your-organization and #support sections as
+   * the get-started and contact links. Defaults to Opengeni's guide.
+   */
+  docsUrl?: string | undefined;
+  /** Where people sign up. Defaults to the web app's origin with `?mode=signup`. */
+  signupUrl?: string | undefined;
+  /** The support address in the description. Undefined uses Opengeni's; null leaves it out. */
+  supportEmail?: string | null | undefined;
 };
 
 /** Opengeni's publisher name and Microsoft partner ID, the package defaults. */
 const DEFAULT_DEVELOPER_NAME = "Opengeni";
 const DEFAULT_MPN_ID = "7181379";
+/** Opengeni's Teams guide and support address, the package defaults. */
+const DEFAULT_DOCS_URL = "https://docs.opengeni.ai/guides/microsoft-teams";
+const DEFAULT_SUPPORT_EMAIL = "support@opengeni.ai";
 
 /**
  * Personal-scope commands: account and help commands, then a few prompt
@@ -74,6 +89,15 @@ function httpsUrl(value: string, name: string): URL {
   return url;
 }
 
+/** A public link shown to people: HTTPS, no credentials or fragment; a query is allowed. */
+function linkUrl(value: string, name: string): URL {
+  const url = new URL(value);
+  if (url.protocol !== "https:" || url.username || url.password || url.hash) {
+    throw new Error(`${name} must be an HTTPS URL without credentials or fragment`);
+  }
+  return url;
+}
+
 /** Packaging metadata only: never enables the bot or grants workspace access. */
 export function buildTeamsAppManifest(options: TeamsManifestOptions) {
   // Trimmed, as the API trims the same OPENGENI_TEAMS_APP_NAME for the bot.
@@ -97,6 +121,15 @@ export function buildTeamsAppManifest(options: TeamsManifestOptions) {
   const mpnId = options.mpnId === undefined ? DEFAULT_MPN_ID : options.mpnId;
   if (mpnId !== null && !/^\d{1,10}$/.test(mpnId))
     throw new Error("mpnId must be a numeric Microsoft partner ID");
+  const docsUrl = httpsUrl(options.docsUrl ?? DEFAULT_DOCS_URL, "docsUrl").href;
+  // The web app's origin is read only when it makes the default sign-up link.
+  const webOrigin = () =>
+    options.webBaseUrl ? httpsUrl(options.webBaseUrl, "webBaseUrl").origin : publicUrl.origin;
+  const signupUrl = linkUrl(options.signupUrl ?? `${webOrigin()}/?mode=signup`, "signupUrl").href;
+  const supportEmail =
+    options.supportEmail === undefined ? DEFAULT_SUPPORT_EMAIL : options.supportEmail;
+  if (supportEmail !== null && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(supportEmail))
+    throw new Error("supportEmail must be an email address");
   const botId = guid(options.botId, "botId");
   const sharedScopes = [
     ...(options.channels ? ["team"] : []),
@@ -123,27 +156,37 @@ export function buildTeamsAppManifest(options: TeamsManifestOptions) {
     // One sentence that says what it is, without the app name or the word "app".
     short: "An AI agent for Microsoft Teams that researches, writes and plans work.",
     // The app name is the bot; "Opengeni" is the service, accounts and workspace.
-    full: [
-      `${appName} is an AI agent that works with Microsoft Teams.`,
-      shared
-        ? `Chat with ${appName} one-on-one, or mention ${appName} in ${shared} where it is enabled for your organization, to ask questions, research topics, draft and improve writing, plan work and use the tools your organization has connected to Opengeni.`
-        : `Chat with ${appName} one-on-one to ask questions, research topics, draft and improve writing, plan work and use the tools your organization has connected to Opengeni.`,
-      shared
-        ? `${appName} replies in the same conversation when a task is done. Send "help" (in ${shared}, mention ${appName} with it) to see its commands.`
-        : `${appName} replies in the same conversation when a task is done. Send "help" at any time to see its commands.`,
-      `Requirements: an administrator must first connect your organization's Microsoft Teams to Opengeni, and you need an Opengeni account in that organization. Visit ${websiteUrl.replace(/\/$/, "")} to sign up or get access. The first time you message ${appName}, it asks you to link your Teams account to your Opengeni account.`,
-      ...(options.groupChats
-        ? [
-            "In a group chat, every participant must have linked an Opengeni account in that organization.",
-          ]
-        : []),
-      ...(contextPermissions.length
-        ? [
-            `In ${shared}, ${appName} also reads recent messages, only to answer the next mention there.`,
-          ]
-        : []),
-      `Limitations: replies are generated by AI and can be wrong, so check important details. ${appName} reads text messages only; files and images sent in Teams aren't supported. Approvals and requests for private information open Opengeni in your web browser. Use thumbs down on a reply to report a problem.`,
-    ].join(" "),
+    full:
+      [
+        `${appName} is an AI agent that works with Microsoft Teams.`,
+        shared
+          ? `Chat with ${appName} one-on-one, or mention ${appName} in ${shared} where it is enabled for your organization, to ask questions, research topics, draft and improve writing, plan work and use the tools your organization has connected to Opengeni.`
+          : `Chat with ${appName} one-on-one to ask questions, research topics, draft and improve writing, plan work and use the tools your organization has connected to Opengeni.`,
+        shared
+          ? `${appName} replies in the same conversation when a task is done. Send "help" (in ${shared}, mention ${appName} with it) to see its commands.`
+          : `${appName} replies in the same conversation when a task is done. Send "help" at any time to see its commands.`,
+        `Requirements: an administrator must first connect your organization's Microsoft Teams to Opengeni, and you need an Opengeni account in that organization. The first time you message ${appName}, it asks you to link your Teams account to your Opengeni account.`,
+        ...(options.groupChats
+          ? [
+              "In a group chat, every participant must have linked an Opengeni account in that organization.",
+            ]
+          : []),
+        ...(contextPermissions.length
+          ? [
+              `In ${shared}, ${appName} also reads recent messages, only to answer the next mention there.`,
+            ]
+          : []),
+        `Limitations: replies are generated by AI and can be wrong, so check important details. ${appName} ${sharedScopes.length ? "" : "works in one-on-one chats and "}reads text messages only; files and images sent in Teams aren't supported. Approvals and requests for private information open Opengeni in your web browser. Use thumbs down on a reply to report a problem.`,
+      ].join(" ") +
+      // Then one link per line, so each is easy to find and open.
+      [
+        "",
+        "",
+        `Sign up for Opengeni: ${signupUrl}`,
+        `Get started (connect your organization and link your account): ${docsUrl}#connect-your-organization`,
+        `Help and commands: ${docsUrl}`,
+        `Contact support: ${supportEmail ?? `${docsUrl}#support`}`,
+      ].join("\n"),
   };
   const commandLists = [
     { scopes: ["personal"], commands: personalCommands(appName) },
@@ -188,6 +231,7 @@ export function buildTeamsAppManifest(options: TeamsManifestOptions) {
       },
     ],
     validDomains: [publicUrl.hostname],
+    publisherDocsUrl: docsUrl,
     // RSC is the only permission claim, and only with conversationContext: no
     // Graph, tabs or SSO. The resource value is unused by RSC but required.
     ...(contextPermissions.length
@@ -218,6 +262,7 @@ export function teamsManifestOptionsFromEnv(
     appId: required("OPENGENI_TEAMS_APP_ID"),
     botId: required("OPENGENI_TEAMS_BOT_CLIENT_ID"),
     publicBaseUrl: required("OPENGENI_PUBLIC_BASE_URL"),
+    webBaseUrl: env.OPENGENI_WEB_BASE_URL?.trim() || undefined,
     websiteUrl: required("OPENGENI_TEAMS_WEBSITE_URL"),
     privacyUrl: required("OPENGENI_TEAMS_PRIVACY_URL"),
     termsOfUseUrl: required("OPENGENI_TEAMS_TERMS_URL"),
@@ -229,6 +274,14 @@ export function teamsManifestOptionsFromEnv(
     // Unset or empty uses Opengeni's partner ID; only "none" leaves it out.
     mpnId: (() => {
       const value = env.OPENGENI_TEAMS_MPN_ID?.trim();
+      if (!value) return undefined;
+      return value.toLowerCase() === "none" ? null : value;
+    })(),
+    docsUrl: env.OPENGENI_TEAMS_DOCS_URL?.trim() || undefined,
+    signupUrl: env.OPENGENI_TEAMS_SIGNUP_URL?.trim() || undefined,
+    // Unset or empty uses Opengeni's support address; only "none" leaves it out.
+    supportEmail: (() => {
+      const value = env.OPENGENI_TEAMS_SUPPORT_EMAIL?.trim();
       if (!value) return undefined;
       return value.toLowerCase() === "none" ? null : value;
     })(),

@@ -1,7 +1,74 @@
 import { expect, test } from "bun:test";
-import { candidatePackages, deployedSource, reconcile } from "./reconcile-production-packages";
+import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import {
+  candidatePackages,
+  deployedSource,
+  reconcile,
+  runGhCommand,
+} from "./reconcile-production-packages";
 
 const sha = "a".repeat(40);
+
+/** A stand-in `gh` that runs `body` as a shell script. */
+function fakeGh(body: string): { command: string; dir: string } {
+  const dir = mkdtempSync(join(tmpdir(), "reconcile-gh-"));
+  const command = join(dir, "gh");
+  writeFileSync(command, `#!/bin/sh\n${body}\n`);
+  chmodSync(command, 0o755);
+  return { command, dir };
+}
+
+test("a gh listing over 1 MB is read whole", () => {
+  const { command, dir } = fakeGh(`head -c 1200000 /dev/zero | tr '\\0' a`);
+  try {
+    expect(runGhCommand(["api", "x"], { command })).toHaveLength(1_200_000);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("a gh failure names its cause, even without a message", () => {
+  const silent = fakeGh("exit 4");
+  const loud = fakeGh("echo 'release not found' >&2; exit 1");
+  try {
+    expect(() => runGhCommand(["api", "x"], { command: silent.command })).toThrow(
+      "gh api x exited with 4 and no message",
+    );
+    expect(() => runGhCommand(["release", "download"], { command: loud.command })).toThrow(
+      "release not found",
+    );
+    expect(() => runGhCommand(["api", "x"], { command: join(silent.dir, "missing") })).toThrow(
+      /gh api x failed: .*ENOENT/,
+    );
+  } finally {
+    rmSync(silent.dir, { recursive: true, force: true });
+    rmSync(loud.dir, { recursive: true, force: true });
+  }
+});
+
+test("a gh api read answered with a 5xx is retried, a 4xx is not", () => {
+  const flaky = fakeGh(
+    `count=$(cat "$0.count" 2>/dev/null || echo 0); echo $((count + 1)) > "$0.count"\n` +
+      `if [ "$count" -lt 2 ]; then echo 'gh: Server Error (HTTP 502)' >&2; exit 1; fi\necho ok`,
+  );
+  const missing = fakeGh("echo 'gh: Not Found (HTTP 404)' >&2; exit 1");
+  try {
+    const waits: number[] = [];
+    const sleep = (ms: number) => void waits.push(ms);
+    expect(runGhCommand(["api", "x"], { command: flaky.command, sleep }).trim()).toBe("ok");
+    expect(waits).toEqual([1_000, 2_000]);
+    expect(() => runGhCommand(["api", "x"], { command: missing.command, sleep })).toThrow(
+      "HTTP 404",
+    );
+    expect(waits).toHaveLength(2);
+  } finally {
+    rmSync(flaky.dir, { recursive: true, force: true });
+    rmSync(missing.dir, { recursive: true, force: true });
+  }
+});
+
 test("registry outages fail visibly rather than dispatching or declaring success", async () => {
   const request = (async (url: string) =>
     url.endsWith("/healthz")

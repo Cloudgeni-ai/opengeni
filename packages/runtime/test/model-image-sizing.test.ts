@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { randomInt } from "node:crypto";
 import sharp from "sharp";
 import { createModelImageSizer } from "../src/model-image-sizing";
 import { AnthropicMessagesModel } from "../src/anthropic-messages";
@@ -306,3 +307,95 @@ test("URL sources remain unchanged without application-side fetching", async () 
     url: "https://example.test/image.png",
   });
 });
+
+/** A phone-sized JPEG with real detail, so sizing it costs real decode and encode time. */
+async function photo(width = 4032, height = 3024): Promise<string> {
+  const pixels = Buffer.alloc(width * height * 3);
+  let state = randomInt(1, 2 ** 31);
+  for (let i = 0; i < pixels.length; i++) {
+    state ^= state << 13;
+    state ^= state >>> 17;
+    state ^= state << 5;
+    pixels[i] = ((Math.floor(i / 3) % width) >> 4) + (state & 15);
+  }
+  const jpeg = await sharp(pixels, { raw: { width, height, channels: 3 } })
+    .jpeg({ quality: 90 })
+    .toBuffer();
+  return jpeg.toString("base64");
+}
+
+test("every sizer shares one projection of an image, computed once", async () => {
+  const image = await photo(3072, 2304);
+  const sizer = () => createModelImageSizer(2000, ANTHROPIC_IMAGE_MAX_ENCODED_BYTES);
+  const [first, concurrent] = await Promise.all([
+    sizer()(image, "image/jpeg"),
+    sizer()(image, "image/jpeg"),
+  ]);
+  expect(concurrent).toBe(first);
+  expect(await sizer()(image, "image/jpeg")).toBe(first);
+  expect(first).toMatchObject({ width: 2000, height: 1500 });
+  // Other settings are another projection, never a cache hit of this one.
+  const smaller = await createModelImageSizer(1000, ANTHROPIC_IMAGE_MAX_ENCODED_BYTES)(
+    image,
+    "image/jpeg",
+  );
+  expect(smaller).toMatchObject({ width: 1000, height: 750 });
+});
+
+test("a new model object sends a long photo chat's request byte-identically without re-encoding the photos", async () => {
+  const photos = await Promise.all([photo(), photo(), photo()]);
+  const text = "lorem ipsum dolor sit amet consectetur adipiscing elit ".repeat(100);
+  // About 270k tokens: the photos, then a long tool loop with signed thinking.
+  const input: any[] = [
+    {
+      role: "user",
+      content: [
+        { type: "input_text", text: "Here are the photos." },
+        ...photos.map((data) => ({ type: "input_image", image: `data:image/jpeg;base64,${data}` })),
+      ],
+    },
+  ];
+  for (let round = 0; round < 200; round++) {
+    input.push(
+      {
+        type: "reasoning",
+        providerData: {
+          anthropic: {
+            block: { type: "thinking", thinking: text.slice(0, 600), signature: `sig-${round}` },
+          },
+        },
+      },
+      {
+        type: "function_call",
+        name: "inspect",
+        callId: `call_${round}`,
+        arguments: JSON.stringify({ round }),
+      },
+      { type: "function_call_result", callId: `call_${round}`, output: `${round} ${text}` },
+    );
+  }
+  input.push({ role: "user", content: [{ type: "input_text", text: "Go on." }] });
+  const sent: Array<{ body: string; buildMs: number }> = [];
+  let started = 0;
+  const transport = (async (_url, init) => {
+    sent.push({ body: String(init?.body), buildMs: performance.now() - started });
+    return response();
+  }) as typeof fetch;
+  // Every turn attempt builds a new model object for the same history.
+  for (let attempt = 0; attempt < 3; attempt++) {
+    started = performance.now();
+    await new AnthropicMessagesModel(provider, "claude-opus-5-5", transport).getResponse(
+      request(input),
+    );
+  }
+  const [cold, ...later] = sent;
+  expect(
+    JSON.parse(cold!.body).messages[0].content.filter((b: any) => b.type === "image"),
+  ).toHaveLength(3);
+  for (const attempt of later) {
+    expect(attempt.body).toBe(cold!.body);
+    // Only the first attempt decodes and re-encodes the photos; later attempts
+    // pay for the history alone, not again for every image in it.
+    expect(attempt.buildMs * 4).toBeLessThan(cold!.buildMs);
+  }
+}, 60_000);

@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { configuredProviders, withDirectModelProviders } from "@opengeni/config";
-import { directModelConnectionSpec } from "@opengeni/contracts";
+import { COMPATIBLE_MODEL_NO_API_KEY, directModelConnectionSpec } from "@opengeni/contracts";
 import { testSettings } from "@opengeni/testing";
 
 import { buildProviderClient } from "../src/model-provider";
@@ -158,5 +158,78 @@ describe("a workspace's own OpenAI-compatible endpoint", () => {
       testSettings({ openaiApiKey: "sk-deployment-fallback" }),
     );
     expect(() => buildProviderClient(provider, settings)).toThrow("key is unavailable");
+  });
+
+  test("an endpoint connected without a key is called over local http with no Authorization on self-host", async () => {
+    const seen: Array<{ authorization: string | null; path: string }> = [];
+    const server = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      async fetch(request) {
+        const body = await request.json();
+        seen.push({
+          authorization: request.headers.get("authorization"),
+          path: new URL(request.url).pathname,
+        });
+        return Response.json({
+          id: "chatcmpl-local",
+          object: "chat.completion",
+          created: 0,
+          model: body.model,
+          choices: [
+            { index: 0, message: { role: "assistant", content: "Hi" }, finish_reason: "stop" },
+          ],
+        });
+      },
+    });
+    try {
+      const { settings, provider } = compatibleProvider(
+        testSettings({ openaiApiKey: "sk-deployment-must-not-leak" }),
+        COMPATIBLE_MODEL_NO_API_KEY,
+      );
+      // A self-hosted production deployment that allows private network targets.
+      const client = buildProviderClient(
+        { ...provider, baseUrl: `http://127.0.0.1:${server.port}/v1` },
+        { ...settings, environment: "production", integrationsAllowPrivateNetworkTargets: true },
+      );
+      const completion = await client.chat.completions.create({
+        model: "org/model:tag",
+        messages: [{ role: "user", content: "Hi" }],
+      });
+      expect(completion.choices[0]?.message.content).toBe("Hi");
+      expect(seen).toEqual([{ authorization: null, path: "/v1/chat/completions" }]);
+    } finally {
+      server.stop(true);
+    }
+  });
+
+  test("hosted deployments refuse plain http before any request", async () => {
+    let requests = 0;
+    const server = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch() {
+        requests++;
+        return new Response("{}");
+      },
+    });
+    try {
+      const { settings, provider } = compatibleProvider(testSettings(), "workspace-compatible-key");
+      const cloud = {
+        ...settings,
+        environment: "production",
+        integrationsAllowPrivateNetworkTargets: false,
+      };
+      for (const baseUrl of [`http://127.0.0.1:${server.port}/v1`, "http://api.example.com/v1"]) {
+        const client = buildProviderClient({ ...provider, baseUrl }, cloud);
+        const error = await client.chat.completions
+          .create({ model: "org/model:tag", messages: [{ role: "user", content: "Hi" }] })
+          .catch((caught: unknown) => caught as Error & { cause?: Error });
+        expect(String(error?.cause?.message ?? error?.message)).toContain("must use https");
+      }
+      expect(requests).toBe(0);
+    } finally {
+      server.stop(true);
+    }
   });
 });

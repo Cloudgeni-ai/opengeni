@@ -1,9 +1,73 @@
 import { describe, expect, test } from "bun:test";
 import { testSettings } from "@opengeni/testing/settings";
 import {
+  acceptedRequestedRepositories,
   buildPersonalGitHubGitCredentials,
   personalGitBrokerOrigin,
 } from "../src/personal-github-git-credentials";
+
+const BINDING = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1";
+const accepted = ["web", "api"].map((name, index) => ({
+  repositoryId: String(101 + index),
+  fullName: `acme/${name}`,
+  canonicalUrl: `https://github.com/acme/${name}`,
+  ref: "main",
+  access: "write" as const,
+  selectionGeneration: 1,
+}));
+const requested = (repository: (typeof accepted)[number]) => ({
+  uri: repository.canonicalUrl,
+  ref: repository.ref,
+  access: repository.access,
+  provider: "github" as const,
+  credentialBindingId: BINDING,
+  repositoryId: repository.repositoryId,
+});
+
+describe("the repositories a personal Git mint may name", () => {
+  test("a repository removed from the chat leaves the others minting", () => {
+    expect(acceptedRequestedRepositories([requested(accepted[1]!)], BINDING, accepted)).toEqual([
+      accepted[1]!,
+    ]);
+    expect(acceptedRequestedRepositories(accepted.map(requested), BINDING, accepted)).toEqual(
+      accepted,
+    );
+  });
+
+  test("never more, other or repeated repositories than the turn accepted", () => {
+    expect(() => acceptedRequestedRepositories([], BINDING, accepted)).toThrow(
+      "does not match the accepted repository set",
+    );
+    expect(() =>
+      acceptedRequestedRepositories(
+        [requested(accepted[0]!), requested(accepted[0]!)],
+        BINDING,
+        accepted,
+      ),
+    ).toThrow("exceeds the accepted repository authority");
+    expect(() =>
+      acceptedRequestedRepositories(
+        [{ ...requested(accepted[0]!), uri: "https://github.com/acme/other" }],
+        BINDING,
+        accepted,
+      ),
+    ).toThrow("exceeds the accepted repository authority");
+    expect(() =>
+      acceptedRequestedRepositories(
+        [{ ...requested(accepted[0]!), access: "read" as const }],
+        BINDING,
+        accepted,
+      ),
+    ).toThrow("exceeds the accepted repository authority");
+    expect(() =>
+      acceptedRequestedRepositories(
+        [...accepted.map(requested), requested(accepted[0]!)],
+        BINDING,
+        accepted,
+      ),
+    ).toThrow("does not match the accepted repository set");
+  });
+});
 
 describe("personal GitHub Git credential consumer", () => {
   test("is absent by default and cannot affect the GitHub App lane", () => {

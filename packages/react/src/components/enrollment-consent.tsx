@@ -279,7 +279,7 @@ export function EnrollmentConsent({
           data-approve
           disabled={busy}
           onClick={() => onApprove?.(allowScreenControl, scope)}
-          className="flex-1 rounded-og-sm bg-og-status-failed px-3 py-2 text-og-sm font-semibold text-og-accent-fg transition-colors hover:opacity-90 disabled:opacity-50 pointer-coarse:min-h-11"
+          className="flex-1 rounded-og-sm bg-og-danger-fill px-3 py-2 text-og-sm font-semibold text-og-danger-fg transition-colors hover:opacity-90 disabled:opacity-50 pointer-coarse:min-h-11"
         >
           {busy ? t("enrollmentConsent.connecting") : t("enrollmentConsent.grantFullAccess")}
         </button>

@@ -82,6 +82,8 @@ function bridgeOptions(input: {
   pendingDelegations?: Map<string, SessionRealtimeInboundEntry>;
   onDelegationReplayStateChange?: CodexRealtimeV3BridgeOptions["onDelegationReplayStateChange"];
   onFatal?: (fatal: CodexRealtimeV3BridgeFatal) => void;
+  now?: () => number;
+  deliveryHealthy?: () => boolean;
 }) {
   return {
     events: input.events ?? dataChannel(),
@@ -97,7 +99,61 @@ function bridgeOptions(input: {
     pendingDelegations: input.pendingDelegations,
     onDelegationReplayStateChange: input.onDelegationReplayStateChange,
     onFatal: input.onFatal,
+    now: input.now,
+    deliveryHealthy: input.deliveryHealthy,
   };
+}
+
+/**
+ * A stand-in for the durable ledger's sync: it records browser receipt and
+ * provider delivery exactly as the server does, and returns every outbound
+ * row no connection has delivered yet.
+ */
+function ledgerFixture(rows: SessionRealtimeLedgerEntry[]) {
+  const requests: SyncSessionRealtimeLedgerRequest[] = [];
+  let failNext = false;
+  return {
+    requests,
+    rows,
+    failNextSync() {
+      failNext = true;
+    },
+    sync: async (request: SyncSessionRealtimeLedgerRequest) => {
+      requests.push(request);
+      if (failNext) {
+        failNext = false;
+        throw new Error("ledger unavailable");
+      }
+      const at = "2026-01-01T00:00:10.000Z";
+      const clientAck = request.clientAckThroughSequence;
+      if (clientAck !== undefined && clientAck !== null) {
+        for (const row of rows) {
+          if (row.clientAckedAt === null && row.sequence <= clientAck) row.clientAckedAt = at;
+        }
+      }
+      for (const sequence of request.providerAckSequences ?? []) {
+        const row = rows.find((candidate) => candidate.sequence === sequence);
+        if (!row || row.clientAckedAt === null) throw new Error("REALTIME_ACK_INVALID");
+        row.providerAckedAt ??= at;
+      }
+      return {
+        accepted: [],
+        outbound: rows.filter((row) => row.providerAckedAt === null).map((row) => ({ ...row })),
+      };
+    },
+  };
+}
+
+function sessionUpdate(sequence: number, text: string): SessionRealtimeLedgerEntry {
+  return outbound({
+    id: `11111111-1111-4111-8111-${String(sequence).padStart(12, "0")}`,
+    operationId: `33333333-3333-4333-8333-${String(sequence).padStart(12, "0")}`,
+    sequence,
+    kind: "session_update",
+    delegationItemId: null,
+    text,
+    payload: { channel: "speakable" },
+  });
 }
 
 describe("Codex realtime V3 wire parity", () => {
@@ -816,7 +872,7 @@ describe("Codex realtime V3 bridge", () => {
     bridge.close();
   });
 
-  test("durably reports startup, client-ACKs receipt, and never fabricates a provider ACK", async () => {
+  test("durably reports startup, client-ACKs receipt, and records no provider delivery before confirmation", async () => {
     const sent: string[] = [];
     const requests: SyncSessionRealtimeLedgerRequest[] = [];
     const bridge = createCodexRealtimeV3Bridge(
@@ -1117,7 +1173,7 @@ describe("Codex realtime V3 bridge", () => {
     byteBridge.close();
   });
 
-  test("replays un-provider-ACKed outbound rows on reconnect without looping on one bridge", async () => {
+  test("sends a row again to the next connection when the first ended before confirming delivery", async () => {
     const firstSent: string[] = [];
     const firstRequests: SyncSessionRealtimeLedgerRequest[] = [];
     const first = createCodexRealtimeV3Bridge(
@@ -1193,6 +1249,184 @@ describe("Codex realtime V3 bridge", () => {
     expect(requests.some((request) => request.clientAckThroughSequence === 7)).toBe(true);
     expect(requests.every((request) => request.providerAckSequences === undefined)).toBe(true);
     expect(sent.length).toBeGreaterThan(2);
+    bridge.close();
+  });
+
+  test("a later connection is sent only what no earlier connection delivered", async () => {
+    let clock = 1_000_000;
+    const ledger = ledgerFixture([
+      sessionUpdate(1, "first update of the call"),
+      sessionUpdate(2, "second update of the call"),
+    ]);
+    const firstSent: string[] = [];
+    const first = createCodexRealtimeV3Bridge(
+      bridgeOptions({
+        events: dataChannel((value) => firstSent.push(value)),
+        sync: ledger.sync,
+        now: () => clock,
+      }),
+    );
+    await first.flush();
+    expect(firstSent.join("\n")).toContain("first update of the call");
+    expect(firstSent.join("\n")).toContain("second update of the call");
+    expect(ledger.requests.every((request) => request.providerAckSequences === undefined)).toBe(
+      true,
+    );
+
+    // Still unconfirmed just before the window ends.
+    clock += 4_999;
+    await first.flush();
+    expect(ledger.rows.every((row) => row.providerAckedAt === null)).toBe(true);
+
+    clock += 1;
+    await first.flush();
+    expect(ledger.requests.at(-1)?.providerAckSequences).toEqual([1, 2]);
+    expect(ledger.rows.every((row) => row.providerAckedAt !== null)).toBe(true);
+    expect(first.snapshot().providerAckSequences).toEqual([]);
+    expect(firstSent).toHaveLength(2);
+    first.close();
+
+    ledger.rows.push(sessionUpdate(3, "update after the rotation"));
+    const secondSent: string[] = [];
+    const second = createCodexRealtimeV3Bridge(
+      bridgeOptions({
+        events: dataChannel((value) => secondSent.push(value)),
+        sync: ledger.sync,
+        now: () => clock,
+      }),
+    );
+    await second.flush();
+    expect(secondSent).toHaveLength(1);
+    expect(secondSent[0]).toContain("update after the rotation");
+    expect(secondSent.join("\n")).not.toContain("first update of the call");
+    second.close();
+  });
+
+  test("never confirms delivery while the transport is unhealthy, so the next connection gets it once", async () => {
+    let clock = 1_000_000;
+    const ledger = ledgerFixture([sessionUpdate(1, "result the voice never heard")]);
+    const firstSent: string[] = [];
+    const first = createCodexRealtimeV3Bridge(
+      bridgeOptions({
+        events: dataChannel((value) => firstSent.push(value)),
+        sync: ledger.sync,
+        now: () => clock,
+        deliveryHealthy: () => false,
+      }),
+    );
+    await first.flush();
+    clock += 60_000;
+    await first.flush();
+    expect(firstSent).toHaveLength(1);
+    expect(ledger.rows[0]?.providerAckedAt).toBeNull();
+    expect(first.quietForMs()).toBeNull();
+    first.close();
+
+    const secondSent: string[] = [];
+    const second = createCodexRealtimeV3Bridge(
+      bridgeOptions({
+        events: dataChannel((value) => secondSent.push(value)),
+        sync: ledger.sync,
+        now: () => clock,
+      }),
+    );
+    await second.flush();
+    clock += 5_000;
+    await second.flush();
+    await second.flush();
+    expect(secondSent).toHaveLength(1);
+    expect(secondSent[0]).toContain("result the voice never heard");
+    expect(ledger.rows[0]?.providerAckedAt).not.toBeNull();
+    second.close();
+  });
+
+  test("keeps a confirmed delivery queued until a sync records it", async () => {
+    let clock = 1_000_000;
+    const ledger = ledgerFixture([sessionUpdate(1, "delivered update")]);
+    const bridge = createCodexRealtimeV3Bridge(
+      bridgeOptions({ sync: ledger.sync, now: () => clock }),
+    );
+    await bridge.flush();
+    clock += 5_000;
+    ledger.failNextSync();
+    await expect(bridge.flush()).rejects.toThrow("ledger unavailable");
+    expect(bridge.snapshot().providerAckSequences).toEqual([1]);
+    expect(ledger.rows[0]?.providerAckedAt).toBeNull();
+
+    await bridge.flush();
+    expect(ledger.rows[0]?.providerAckedAt).not.toBeNull();
+    expect(bridge.snapshot().providerAckSequences).toEqual([]);
+    bridge.close();
+  });
+
+  test("drops a delivery record the ledger refuses so transcripts keep syncing", async () => {
+    let clock = 1_000_000;
+    const ledger = ledgerFixture([sessionUpdate(1, "delivered update")]);
+    let refuse = true;
+    const requests: SyncSessionRealtimeLedgerRequest[] = [];
+    const bridge = createCodexRealtimeV3Bridge(
+      bridgeOptions({
+        now: () => clock,
+        sync: async (request) => {
+          requests.push(request);
+          if (refuse && request.providerAckSequences) {
+            refuse = false;
+            throw Object.assign(new Error("conflict"), {
+              details: { reason: "realtime_ack_invalid" },
+            });
+          }
+          return await ledger.sync(request);
+        },
+      }),
+    );
+    await bridge.flush();
+    clock += 5_000;
+    await expect(bridge.flush()).rejects.toThrow("conflict");
+    expect(bridge.snapshot().providerAckSequences).toEqual([]);
+
+    await bridge.ingest(transcript(1, "still persisted"));
+    expect(requests.at(-1)?.entries?.[0]).toMatchObject({ text: "still persisted" });
+    expect(requests.at(-1)?.providerAckSequences).toBeUndefined();
+    bridge.close();
+  });
+
+  test("reports a quiet moment only after speech and unconfirmed sends have settled", async () => {
+    let clock = 1_000_000;
+    const ledger = ledgerFixture([]);
+    const bridge = createCodexRealtimeV3Bridge(
+      bridgeOptions({ sync: ledger.sync, now: () => clock }),
+    );
+    expect(bridge.quietForMs()).toBe(Number.POSITIVE_INFINITY);
+
+    await bridge.ingest(JSON.stringify({ type: "output_audio.delta", audio: "AAAA" }));
+    clock += 10_000;
+    expect(bridge.quietForMs()).toBeNull();
+
+    await bridge.ingest(
+      JSON.stringify({
+        type: "turn.done",
+        event_id: "provider-reply",
+        turn: { id: "turn-reply", role: "assistant", transcript: "a reply" },
+      }),
+    );
+    expect(bridge.quietForMs()).toBe(0);
+    clock += 3_000;
+    expect(bridge.quietForMs()).toBe(3_000);
+
+    await bridge.ingest(
+      JSON.stringify({
+        type: "input_transcript.added",
+        item: { id: "user-1", text: "the person" },
+      }),
+    );
+    expect(bridge.quietForMs()).toBe(0);
+
+    ledger.rows.push(sessionUpdate(1, "fresh update"));
+    await bridge.flush();
+    clock += 4_000;
+    expect(bridge.quietForMs()).toBeNull();
+    clock += 1_000;
+    expect(bridge.quietForMs()).toBe(5_000);
     bridge.close();
   });
 });

@@ -5,11 +5,18 @@ import {
   cancelClosedOrganizationWorkspaceSession,
   completeOrganizationRetentionDeletion,
   listOrganizationRetentionDeletionObjects,
+  QUEUE_DUE_WAKE_TRIGGERS,
+  queueEarliestDueInMs,
   recordOrganizationRetentionObjectDeleted,
   safeDatabaseErrorFacts,
+  sessionListChangesFor,
 } from "@opengeni/db";
 import { OrganizationRetentionDeletionClaim } from "@opengeni/contracts";
-import type { ApiRouteDeps } from "@opengeni/core";
+import type {
+  ApiRouteDeps,
+  ManagedEmailDeliveryResult,
+  ManagedEmailTransport,
+} from "@opengeni/core";
 import { HTTPException } from "hono/http-exception";
 import { z } from "zod";
 import { revokeManagedAppleTokens } from "./auth/apple-sign-in";
@@ -19,6 +26,16 @@ import {
 } from "./billing-stripe-customer";
 import { deleteWorkspaceForRequest } from "./workspace-deletion";
 import { dropSiteSqlDatabases } from "./site-sql/service";
+import { queueWakeTriggersReady, startWakeablePump } from "./queue-wake-pump";
+
+const ACCOUNT_DELETION_DISPATCH_INTERVAL_MS = 15_000;
+/**
+ * Every dispatch check time hints (migration 1714), so an idle dispatcher
+ * needs to look only this often, which also refreshes the gauges.
+ */
+const ACCOUNT_DELETION_IDLE_MAX_MS = 5 * 60_000;
+/** How often the gauges are refreshed; their thresholds are days. */
+const ACCOUNT_DELETION_GAUGES_EVERY_MS = 60_000;
 
 const retentionInventory = z.array(
   z.object({
@@ -57,6 +74,25 @@ class DeletionBlocked extends Error {
   }
 }
 
+/**
+ * Whether the confirmation email step is finished. A failed step is retried,
+ * and the retry sends again under the same delivery key. A provider that keeps
+ * the key collapses those sends into one message. Plain SMTP keeps none, so an
+ * ambiguous send, which the relay may already have queued, ends the step
+ * instead of being repeated: deletion must not wait on a notice that may have
+ * been delivered, and does not knowingly resend it. A crash between a sent
+ * message and the step's progress record can still send it twice; the stable
+ * Message-ID lets many receiving systems drop the copy. A send the relay
+ * definitely refused is retried.
+ */
+export function accountDeletionConfirmationSettled(
+  result: ManagedEmailDeliveryResult,
+  idempotency: ManagedEmailTransport["idempotency"],
+): boolean {
+  if (result.status === "sent") return true;
+  return result.status === "outcome_unknown" && idempotency.unkeyed === true;
+}
+
 export async function dispatchAccountDeletion(deps: ApiRouteDeps, id: string) {
   if (!deps.workflowClient.startAccountDeletion) return;
   await deps.workflowClient.startAccountDeletion(id);
@@ -64,44 +100,59 @@ export async function dispatchAccountDeletion(deps: ApiRouteDeps, id: string) {
 }
 
 /** The accepted DB request is its own outbox. Neither a crashed API nor an
- * ambiguous Temporal start can lose it. All replicas use the same workflow ID. */
+ * ambiguous Temporal start can lose it. All replicas use the same workflow ID.
+ * Each dispatch check time hints when written (migration 1714), so an idle
+ * replica sleeps until the next one; it looks every 15 s while it can't hear
+ * hints. */
 export function startAccountDeletionDispatch(deps: ApiRouteDeps) {
-  let pass: Promise<void> | null = null;
+  if (!deps.workflowClient.startAccountDeletion) return async () => {};
   let stopped = false;
-  const pump = () => {
-    if (stopped || pass || !deps.workflowClient.startAccountDeletion) return;
-    pass = (async () => {
-      if (!(await accountDeletionAvailable(deps.db))) return;
-      const counts = await accountDeletionWork(deps.db, "metrics", {}, deletionGauges);
-      for (const [state, value] of Object.entries(counts)) {
-        deps.observability?.setGauge({
-          name: "opengeni_account_deletion_requests",
-          help: "Durable account deletions requiring attention.",
-          labels: { state },
-          value,
-        });
-      }
-      for (const id of await accountDeletionWork(deps.db, "due", {}, z.array(z.uuid()))) {
-        if (stopped) break;
-        await dispatchAccountDeletion(deps, id).catch(() => {
-          deps.observability?.warn("Account deletion dispatch is pending", { requestId: id });
-        });
-      }
-    })()
-      .catch(() => {
+  let available = false;
+  let gaugesAt = Number.NEGATIVE_INFINITY;
+  const stop = startWakeablePump({
+    name: "account_deletion",
+    queues: ["account_deletion"],
+    source: sessionListChangesFor(deps.db),
+    intervalMs: ACCOUNT_DELETION_DISPATCH_INTERVAL_MS,
+    idleMaxMs: ACCOUNT_DELETION_IDLE_MAX_MS,
+    hintsReady: queueWakeTriggersReady(deps.db, QUEUE_DUE_WAKE_TRIGGERS.account_deletion),
+    earliestDueInMs: () => queueEarliestDueInMs(deps.db, "account_deletion"),
+    observability: deps.observability,
+    pass: async () => {
+      try {
+        // Once available it stays so; the routes refuse requests until then.
+        available ||= await accountDeletionAvailable(deps.db);
+        if (!available) return false;
+        if (Date.now() - gaugesAt >= ACCOUNT_DELETION_GAUGES_EVERY_MS) {
+          gaugesAt = Date.now();
+          const counts = await accountDeletionWork(deps.db, "metrics", {}, deletionGauges);
+          for (const [state, value] of Object.entries(counts)) {
+            deps.observability?.setGauge({
+              name: "opengeni_account_deletion_requests",
+              help: "Durable account deletions requiring attention.",
+              labels: { state },
+              value,
+            });
+          }
+        }
+        const due = await accountDeletionWork(deps.db, "due", {}, z.array(z.uuid()));
+        for (const id of due) {
+          if (stopped) break;
+          await dispatchAccountDeletion(deps, id).catch(() => {
+            deps.observability?.warn("Account deletion dispatch is pending", { requestId: id });
+          });
+        }
+        // A full page (50) means more are due now.
+        return due.length >= 50;
+      } catch {
         deps.observability?.warn("Account deletion dispatch inventory will retry");
-      })
-      .finally(() => {
-        pass = null;
-      });
-  };
-  const timer = setInterval(pump, 15_000);
-  timer.unref?.();
-  pump();
+        return "failed";
+      }
+    },
+  });
   return async () => {
     stopped = true;
-    clearInterval(timer);
-    await pass;
+    await stop();
   };
 }
 
@@ -326,7 +377,9 @@ export async function runAccountDeletionStep(
           html: `<p>${text}</p>`,
           idempotencyKey: `account-deletion-confirmation:${row.id}`,
         });
-        if (result.status !== "sent") throw new Error("Confirmation email was not sent");
+        if (!accountDeletionConfirmationSettled(result, deps.managedEmailTransport.idempotency)) {
+          throw new Error("Confirmation email was not sent");
+        }
       }
       await progress(step);
       return { done: false, waitMs: 0 };

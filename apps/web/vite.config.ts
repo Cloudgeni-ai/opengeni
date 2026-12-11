@@ -21,7 +21,18 @@ const browserExtensionArchive = path.resolve(
 const allowedHosts = process.env.OPENGENI_WEB_ALLOWED_HOSTS?.split(",")
   .map((host) => host.trim())
   .filter(Boolean);
-export default defineConfig({
+const lucideIconFile = /lucide-react[\\/]dist[\\/]esm[\\/]icons[\\/]/;
+// Icons the sign-in page draws that a chat group also names: in that group
+// they would make sign-in load the chat's code, so they stay in the icon leaf.
+const signInIconFile = /lucide-react[\\/]dist[\\/]esm[\\/]icons[\\/]message-square-text\.mjs$/;
+// The patterns of the other code-splitting groups, filled in below the config.
+const explicitGroupTests: RegExp[] = [];
+/** An icon no other group names (those stay where their group pins them), or a sign-in icon. */
+function unpinnedIcon(id: string): boolean {
+  if (!lucideIconFile.test(id)) return false;
+  return signInIconFile.test(id) || !explicitGroupTests.some((test) => test.test(id));
+}
+const config = defineConfig({
   build: {
     // The canonical post-build budget below computes gzip sizes for the exact
     // initial/session graphs and every chunk. Avoid Vite recomputing compressed
@@ -36,6 +47,21 @@ export default defineConfig({
       output: {
         codeSplitting: {
           groups: [
+            {
+              // Icons are tiny and nearly every page draws some. Left to the
+              // entry-aware groups below, each icon follows its importers, so
+              // the sign-in page's icons land in subgroups the session group
+              // merges into chat-only chunks, and signing out loaded the whole
+              // chat. One icon leaf keeps the other icons out of those merges
+              // and removes dozens of tiny requests. It takes only icons no
+              // other group names, so explicit pins keep theirs at any
+              // priority (payment-identity-glyphs keeps billing glyphs off a
+              // direct chat; session-shared-primitives keeps the composer's).
+              name: "lucide-icons",
+              test: unpinnedIcon,
+              includeDependenciesRecursively: false,
+              priority: 21,
+            },
             {
               // Pure contract tables startup reads at module load: Site sign-in
               // parses hostnames, and the contracts index builds tool-name and
@@ -201,8 +227,10 @@ export default defineConfig({
               // Questions and command controls mount only when their session
               // surface is active. Keep their implementations behind those
               // lazy imports instead of recursively merging them into chat.
+              // The question form's choice rows and secret field go with it:
+              // left to grouping they land in a chunk every new chat loads.
               name: "session-conditional-panels",
-              test: /(?:packages[\\/]react[\\/]src[\\/](?:components[\\/](?:human-input-(?:form|surface)|session-commands(?:-panel)?)\.tsx|hooks[\\/]use-session-background-commands\.tsx?)$|packages[\\/]react[\\/]src[\\/]app[\\/]components[\\/]session[\\/]commands\.tsx$)/,
+              test: /(?:packages[\\/]react[\\/]src[\\/](?:components[\\/](?:human-input-(?:form|surface)|choice-row|secret-question-field|session-commands(?:-panel)?)\.tsx|hooks[\\/]use-session-background-commands\.tsx?)$|packages[\\/]react[\\/]src[\\/]app[\\/]components[\\/]session[\\/]commands\.tsx$)/,
               includeDependenciesRecursively: false,
               priority: 21,
             },
@@ -364,9 +392,15 @@ export default defineConfig({
               // error helpers or a toast was enough to add a startup file).
               // The icons are the ones the load-error state and toasts draw.
               // Session creation resolves the agent's capabilities, so their
-              // helpers are startup code too.
+              // helpers are startup code too. The appearance engine and its
+              // settings shape apply the person's look before anything renders.
+              // App sets how app links open at startup while the chats and
+              // apps that read it load lazily, so that small store is startup
+              // code too, not part of the session workbench. The insights search
+              // keys are read by the app's routes at startup and by the lazy
+              // settings rail; left to grouping they land beside the settings tabs.
               name: "startup-context",
-              test: /(?:packages[\\/]react[\\/]src[\\/](?:ui[\\/](?:api-error\.tsx|error-reference\.ts|error-text\.tsx)|hooks[\\/]shared-query\.ts)$|(?:apps[\\/]web[\\/]src|packages[\\/]react[\\/]src[\\/]app)[\\/](?:app-context\.tsx|components[\\/](?:common|secure-context-warning|sign-in-callback-notice|ui[\\/]sonner)\.tsx|lib[\\/](?:agent-capabilities|app-host|app-surfaces|console-text|navigation|analytics-consent|analytics-login|api-error|appearance|bootstrap-error|bootstrap-read|github-installation-unlink|managed-auth-form|managed-auth-transition|managed-self-context|model-access|org|organization-invitation-continuation|permissions|personal-github-authority|personal-security-context|session-context|session-create|session-creation-handoff|session-pins|shared-query|single-flight|toast|ui-events|use-capability-tool-defaults|workspace-deletion|workspace-navigation-preference|workspace-scope-context|workspace-transition|workspaces)\.tsx?)|(?:node_modules|\.bun)[\\/]sonner(?:@|[\\/]).*|lucide-react[\\/]dist[\\/]esm[\\/]icons[\\/](?:copy|info|lock|octagon-x|refresh-cw)\.mjs)$/,
+              test: /(?:packages[\\/]react[\\/]src[\\/](?:ui[\\/](?:api-error\.tsx|error-reference\.ts|error-text\.tsx)|hooks[\\/]shared-query\.ts|appearance-theme\.ts|lib[\\/](?:stock-color-tokens|app-links)\.ts)$|packages[\\/]contracts[\\/]src[\\/]appearance-settings\.ts$|(?:apps[\\/]web[\\/]src|packages[\\/]react[\\/]src[\\/]app)[\\/](?:app-context\.tsx|components[\\/](?:common|secure-context-warning|sign-in-callback-notice|ui[\\/]sonner)\.tsx|lib[\\/](?:agent-capabilities|app-host|app-surfaces|console-text|navigation|analytics-consent|analytics-login|api-error|appearance|bootstrap-error|bootstrap-read|github-installation-unlink|insights-search-keys|managed-auth-form|managed-auth-transition|managed-self-context|model-access|org|organization-invitation-continuation|permissions|personal-github-authority|personal-security-context|session-context|session-create|session-creation-handoff|session-pins|shared-query|single-flight|toast|ui-events|use-capability-tool-defaults|workspace-deletion|workspace-navigation-preference|workspace-scope-context|workspace-transition|workspaces)\.tsx?)|(?:node_modules|\.bun)[\\/]sonner(?:@|[\\/]).*|lucide-react[\\/]dist[\\/]esm[\\/]icons[\\/](?:copy|info|lock|octagon-x|refresh-cw)\.mjs)$/,
               includeDependenciesRecursively: false,
               priority: 5,
             },
@@ -516,6 +550,93 @@ export default defineConfig({
               priority: 16,
             },
             {
+              // Skill frontmatter parsing and the app-package reader it serves
+              // pull in the YAML parser (about 100 KB). Only Skill and app
+              // pages call them, but the contracts index reaches both, so
+              // entry-aware grouping put them (and YAML) beside always-loaded
+              // list helpers and every first load downloaded the parser.
+              // The Console agent file helpers (YAML export) load on demand
+              // and join the parser here.
+              name: "skill-frontmatter",
+              test: /(?:(?:node_modules|\.bun)[\\/]yaml(?:@|[\\/])|packages[\\/]contracts[\\/]src[\\/](?:skill-metadata|app-package)\.tsx?$|apps[\\/]web[\\/]src[\\/]lib[\\/]organization-agent-files\.ts$)/,
+              includeDependenciesRecursively: false,
+              priority: 23,
+            },
+            {
+              // The API-key status label: the Console's API keys page reads it
+              // and nothing else of the settings pages. Inside settings-pages
+              // it made that page download every Models and settings page.
+              name: "api-key-status",
+              test: /apps[\\/]web[\\/]src[\\/]lib[\\/]api-key-status\.ts$/,
+              includeDependenciesRecursively: false,
+              priority: 21,
+            },
+            {
+              // Small modules Console pages share with the chat and the
+              // settings pages: the Members page lays out with ModelsFormPage
+              // and the agent editor names payers with payerShortLabel (both
+              // in models-ui), and the Usage page listens for credit balance
+              // changes. Inside settings-pages, or in the chat chunks
+              // entry-aware merging put them in, each made its Console page
+              // download that code (up to 3 MB).
+              name: "console-shared-leaves",
+              test: /packages[\\/]react[\\/]src[\\/]app[\\/]components[\\/]models[\\/](?:models-ui|model-settings-placeholder)\.tsx$/,
+              includeDependenciesRecursively: false,
+              priority: 21,
+            },
+            {
+              // Credit balance events: the chat and the Usage page both listen.
+              // Kept apart from the models UI so the chat doesn't load it.
+              name: "credit-balance-events",
+              test: /packages[\\/]react[\\/]src[\\/]app[\\/]lib[\\/]credit-balance-events\.tsx$/,
+              includeDependenciesRecursively: false,
+              priority: 21,
+            },
+            {
+              // Model marks: the chat's composer and timeline draw them, and so
+              // does the Console's Usage page (which models credits cover).
+              // Left to the session group they sat in a chat chunk, and the
+              // Usage and Members pages downloaded the chat (about 1.5 MB).
+              name: "model-marks",
+              test: /packages[\\/]react[\\/]src[\\/](?:app[\\/]components[\\/]model-identity\.tsx|components[\\/](?:model-mark|claude-mark|grok-mark)\.tsx|model-mark-paths\.ts)$/,
+              includeDependenciesRecursively: false,
+              priority: 21,
+            },
+            {
+              // The rail surface: the Console shell and the chat rail draw it.
+              // Left to entry-aware merging it shared a chunk with the command
+              // menu's keycaps, which pulled the shortcut chords and chat
+              // directory onto every Console page.
+              name: "rail-surface",
+              test: /packages[\\/]react[\\/]src[\\/]app[\\/]components[\\/]rail[\\/]rail-surface\.tsx$/,
+              includeDependenciesRecursively: false,
+              priority: 21,
+            },
+            {
+              // The embedded conversation's hooks and the new-chat model level
+              // picker: new chats, embedded chats and Console tests use them,
+              // a chat opened directly does not. Entry-aware merging folds
+              // them into the direct chat's chunk whenever an unrelated lazy
+              // import shifts its subgroups (GK round 21: the Console's
+              // on-demand YAML helpers added 72 KB to every direct chat), so
+              // they keep a leaf of their own.
+              name: "conversation-hooks",
+              test: /packages[\\/]react[\\/]src[\\/](?:hooks[\\/]use-(?:session-control|available-models|client-config-flags|session-conversation|foreground-visibility|session-read-acknowledgement|realtime-voice-models|new-conversation)\.ts|model-levels\.ts|components[\\/](?:model-level-picker\.tsx|conversation-render-boundary\.tsx|saved-tool-reviews\.ts|conversation-capability-connect\.tsx|this-computer[\\/](?:browser-device\.ts|this-computer-card\.tsx)))$/,
+              includeDependenciesRecursively: false,
+              priority: 21,
+            },
+            {
+              // Small SDK and contract helpers that the package barrels reach.
+              // The Console imports the barrels but none of the chat; left to
+              // the session group's entry-aware merging these leaves join the
+              // chat's chunks, and a Console page then downloads the whole chat
+              // (3.6 MB of code it never imports).
+              name: "barrel-shared-helpers",
+              test: /(?:packages[\\/]sdk[\\/]src[\\/](?:terminal|desktop|message-links|connected-machine-output|prepared-mcp-setup|tool-display-metadata|mcp-output)|packages[\\/]contracts[\\/]src[\\/](?:tool-review-presentation|mcp-elicitation-model)|packages[\\/]react[\\/]src[\\/](?:session-agents-model|session-admission-model|machine-swap-copy))\.tsx?$|(?:node_modules|\.bun)[\\/]entities(?:@|[\\/])/,
+              includeDependenciesRecursively: false,
+              priority: 16,
+            },
+            {
               // The recording client: the chat's dictation (eager on a direct
               // chat) and the lazy meeting recorder both use it, and the app's
               // Start recording action reaches it too. Left to entry-aware
@@ -647,7 +768,7 @@ export default defineConfig({
               // so the lazy agent consent route cannot read uninitialized data
               // across a settings-pages/organization-access-fields chunk cycle.
               name: "settings-pages",
-              test: /(?:(?:apps[\\/]web[\\/]src|packages[\\/]react[\\/]src[\\/]app)[\\/](?:components[\\/](?:connection-access-settings|meetings[\\/]meeting-defaults-section|organization-api-keys-section|organization-codex-subscriptions|organization-model-provider-connection|organization-access[\\/]organization-access-fields|models[\\/][\w-]+|settings[\\/](?:agent-activity|default-sandbox-environment-row|row-select|settings-frame))\.tsx|routes[\\/](?:workspace-api-keys|workspace-managed-access)\.tsx|lib[\\/](?:api-key-(?:presets|status)|organization-access)\.tsx?)|packages[\\/]react[\\/]src[\\/]meetings[\\/]meeting-settings\.tsx)$/,
+              test: /(?:(?:apps[\\/]web[\\/]src|packages[\\/]react[\\/]src[\\/]app)[\\/](?:components[\\/](?:connection-access-settings|meetings[\\/]meeting-defaults-section|organization-api-keys-section|organization-codex-subscriptions|organization-model-provider-connection|organization-access[\\/]organization-access-fields|models[\\/][\w-]+|settings[\\/](?:agent-activity|default-sandbox-environment-row|row-select|settings-frame))\.tsx|routes[\\/](?:workspace-api-keys|workspace-managed-access)\.tsx|lib[\\/](?:api-key-presets|organization-access)\.tsx?)|packages[\\/]react[\\/]src[\\/]meetings[\\/]meeting-settings\.tsx)$/,
               includeDependenciesRecursively: false,
               priority: 20,
             },
@@ -674,6 +795,16 @@ export default defineConfig({
               // session load imports, so pin it to its own lazy unit.
               name: "agent-learning-settings",
               test: /packages[\\/]react[\\/]src[\\/]app[\\/]components[\\/]knowledge[\\/]agent-learning-settings\.tsx$/,
+              includeDependenciesRecursively: false,
+              priority: 20,
+            },
+            {
+              // The list toolbar (search and filters) is used by lazy list
+              // pages only. Entry-aware merging can fold it into the small
+              // in-app-click chunk that Console confirm dialogs load, so a
+              // Console page opened directly downloads it for nothing.
+              name: "list-toolbar",
+              test: /packages[\\/]react[\\/]src[\\/]ui[\\/]toolbar\.tsx$/,
               includeDependenciesRecursively: false,
               priority: 20,
             },
@@ -707,10 +838,12 @@ export default defineConfig({
               // The session workbench is the primary interactive route. Keep
               // its static graph route-aware, but coalesce tiny shared groups
               // so a cold navigation does not fan out into dozens of requests.
-              // Coalesce the small shared chunks left after explicitly isolating
-              // workspace administration and the on-demand model menu. The
-              // 512 KiB merge threshold reduces duplicate wrappers and request
-              // fan-out; the unchanged post-build graph/chunk budgets still gate it.
+              // Merging subgroups pulls the chat's code into chunks the
+              // new-chat page needs, so that page downloads the chat early.
+              // An 8 KiB threshold avoided that but split a direct chat into
+              // ~40 requests and made it slower on slow links; at 512 KiB the
+              // early chat code also makes opening a chat from the list
+              // faster. The eager graph check below gates the first loads.
               name: "session",
               test: /packages[\\/]react[\\/]src[\\/]app[\\/]routes[\\/]session\.tsx$/,
               includeDependenciesRecursively: true,
@@ -861,7 +994,79 @@ export default defineConfig({
     chunkEvaluationOrderPlugin(),
     // Chats are opened directly from links and reloads. Allow a little
     // coalesced shell code, but fail when lazy-only code rides along.
-    eagerGraphPlugin({ directRoutes: ["src/routes/session-route.tsx"], allowanceBytes: 32 * 1024 }),
+    // The first loads people land on: a chat, the new-chat page in a
+    // workspace, and the sign-in page. Measured on 1 Dec 2026 (rendered
+    // bytes loaded but never imported): sign-in 36,152 (3.37 MB before the
+    // icon leaf); new chat 113,728, counting the chat route it loads early on
+    // purpose (see the session group) as used; a chat opened directly
+    // 115,578. Both are mostly management-ui-primitives the shell loads.
+    // The Console (console.* hosts open it on every path) loaded 3.6 MB of
+    // chat code it never imports until the barrel-shared-helpers leaf; its
+    // overview now loads about 293 KB unused, mostly the management form
+    // primitives its other pages use. On 2 Dec 2026 (GK round 21) a session,
+    // an agent and the Members and Usage pages opened directly loaded 1.28,
+    // 2.93 and 2.63 MB unused (the chat, through small shared modules); they
+    // now load about 234, 164 and 158 KB.
+    // On 7 Dec 2026 the Billing page stopped rendering UsageMeter (plan credit
+    // moved into the balance rows). The meter still ships in the
+    // management-ui-primitives chunk those pages already load, so its ~17.5 KB
+    // turned from used into unused without any new download; that allowance
+    // grew by 16 KB to match.
+    // On 10 Dec 2026 (#8729) the shared management primitives gained the
+    // quiet icon button and the detail header's inline actions, which the
+    // Members and Usage pages load but don't render: about 3.6 KB over, so
+    // that allowance grew by 8 KB.
+    // Main alone then measured 194,934 unused bytes for those pages, over
+    // its own 176 KB; this branch measured 193,338, so it grew to 192 KB.
+    eagerGraphPlugin({
+      directRoutes: [
+        {
+          name: "chat opened directly",
+          routes: ["src/routes/workspace.tsx", "src/routes/session-route.tsx"],
+          allowanceBytes: 128 * 1024,
+        },
+        {
+          name: "new chat in a workspace",
+          routes: [
+            "src/routes/workspace.tsx",
+            "packages/react/src/app/routes/sessions-index.tsx",
+            "src/routes/session-route.tsx",
+          ],
+          allowanceBytes: 128 * 1024,
+        },
+        {
+          name: "sign-in page",
+          routes: ["src/components/signed-out-page.tsx"],
+          allowanceBytes: 48 * 1024,
+        },
+        {
+          name: "Console opened directly",
+          routes: ["src/routes/console/shell.tsx", "src/routes/console/overview.tsx"],
+          allowanceBytes: 296 * 1024,
+        },
+        {
+          name: "Console API keys opened directly",
+          routes: ["src/routes/console/shell.tsx", "src/routes/console/api-keys.tsx"],
+          allowanceBytes: 240 * 1024,
+        },
+        {
+          name: "Console session opened directly",
+          routes: ["src/routes/console/shell.tsx", "src/routes/console/session-detail.tsx"],
+          allowanceBytes: 232 * 1024,
+        },
+        {
+          name: "Console agent opened directly",
+          routes: ["src/routes/console/shell.tsx", "src/routes/console/agent-detail.tsx"],
+          allowanceBytes: 164 * 1024,
+        },
+        {
+          name: "Console members or usage opened directly",
+          routes: ["src/routes/console/shell.tsx", "src/routes/console/organization-pages.tsx"],
+          allowanceBytes: 192 * 1024,
+        },
+      ],
+      allowanceBytes: 32 * 1024,
+    }),
     {
       name: "opengeni-browser-extension-archive",
       configureServer(server) {
@@ -907,3 +1112,15 @@ export default defineConfig({
     },
   ],
 });
+
+type SplitGroup = { name?: unknown; test?: unknown };
+const splitOutput = config.build?.rolldownOptions?.output as
+  | { codeSplitting?: { groups?: SplitGroup[] } }
+  | undefined;
+for (const group of splitOutput?.codeSplitting?.groups ?? []) {
+  if (group.name !== "lucide-icons" && group.test instanceof RegExp) {
+    explicitGroupTests.push(group.test);
+  }
+}
+
+export default config;

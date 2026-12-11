@@ -1,5 +1,177 @@
 # @opengeni/capabilities
 
+## 6.51.1
+
+### Patch Changes
+
+- @opengeni/contracts@6.51.1
+- @opengeni/network@6.51.1
+
+## 6.51.0
+
+### Patch Changes
+
+- Updated dependencies [68d6d49]
+  - @opengeni/contracts@6.51.0
+  - @opengeni/network@6.51.0
+
+## 6.50.0
+
+### Patch Changes
+
+- Updated dependencies [44f6a85]
+- Updated dependencies [b5cf9bd]
+- Updated dependencies [c94d160]
+- Updated dependencies [dc3542d]
+  - @opengeni/contracts@6.50.0
+  - @opengeni/network@6.50.0
+
+## 6.49.0
+
+### Patch Changes
+
+- Updated dependencies [af6bda6]
+- Updated dependencies [b628998]
+- Updated dependencies [2e865cf]
+- Updated dependencies [566b2c2]
+- Updated dependencies [f809da2]
+- Updated dependencies [9b64628]
+- Updated dependencies [290c776]
+- Updated dependencies [30c013a]
+  - @opengeni/network@6.49.0
+  - @opengeni/contracts@6.49.0
+
+## 6.48.0
+
+### Patch Changes
+
+- Updated dependencies [0c0b9a0]
+- Updated dependencies [5c2a4cc]
+- Updated dependencies [424ac05]
+- Updated dependencies [c5a00a6]
+- Updated dependencies [de9c5ad]
+- Updated dependencies [35cec06]
+- Updated dependencies [e04f06b]
+- Updated dependencies [2d4bdd5]
+- Updated dependencies [b0080ef]
+- Updated dependencies [92930e6]
+- Updated dependencies [66a28db]
+- Updated dependencies [5d37061]
+- Updated dependencies [17e669e]
+- Updated dependencies [845d1f0]
+- Updated dependencies [57b4c48]
+- Updated dependencies [3bff237]
+- Updated dependencies [7a982a4]
+- Updated dependencies [01ca9c3]
+- Updated dependencies [b5244bb]
+- Updated dependencies [9c839d3]
+- Updated dependencies [580f8b7]
+- Updated dependencies [8a877ea]
+- Updated dependencies [634f78c]
+- Updated dependencies [9737669]
+- Updated dependencies [8397eb4]
+- Updated dependencies [3b66823]
+- Updated dependencies [b68265e]
+- Updated dependencies [6d14672]
+- Updated dependencies [cca5130]
+- Updated dependencies [b623a30]
+- Updated dependencies [3d4986c]
+- Updated dependencies [062843d]
+  - @opengeni/contracts@6.48.0
+  - @opengeni/network@6.48.0
+
+## 6.47.0
+
+### Patch Changes
+
+- Updated dependencies [bb9580e]
+  - @opengeni/contracts@6.47.0
+  - @opengeni/network@6.47.0
+
+## 6.46.1
+
+### Patch Changes
+
+- Updated dependencies [a33cfa9]
+  - @opengeni/contracts@6.46.1
+  - @opengeni/network@6.46.1
+
+## 6.46.0
+
+### Patch Changes
+
+- 8e9173a: Tool search no longer reads two ordinary words that join into something close to a one-word integration name ("full history") as that integration, so it stops showing a Connect card nobody asked for. Words that keep the name's breaks and misspell only one of them ("whisper flow" for Whisprflow) still name it.
+- Updated dependencies [6e8b232]
+- Updated dependencies [9b610ba]
+- Updated dependencies [3b5a4e9]
+- Updated dependencies [6bd83aa]
+- Updated dependencies [d3122ae]
+- Updated dependencies [163a701]
+- Updated dependencies [03f8484]
+- Updated dependencies [1ebd49e]
+- Updated dependencies [ab466be]
+- Updated dependencies [12bfd00]
+- Updated dependencies [641c896]
+- Updated dependencies [92a123a]
+- Updated dependencies [133c183]
+- Updated dependencies [92118df]
+- Updated dependencies [61ee612]
+- Updated dependencies [fe60567]
+- Updated dependencies [140d90c]
+- Updated dependencies [8d971d0]
+- Updated dependencies [1cb7489]
+- Updated dependencies [d6727ef]
+- Updated dependencies [8ba3032]
+- Updated dependencies [11788d3]
+- Updated dependencies [e18c080]
+- Updated dependencies [9b610ba]
+  - @opengeni/contracts@6.46.0
+  - @opengeni/network@6.46.0
+
+## 6.45.1
+
+### Patch Changes
+
+- Updated dependencies [56810e5]
+  - @opengeni/contracts@6.45.1
+  - @opengeni/network@6.45.1
+
+## 6.45.0
+
+### Patch Changes
+
+- Updated dependencies [1809c7c]
+- Updated dependencies [f62bc67]
+  - @opengeni/network@6.45.0
+  - @opengeni/contracts@6.45.0
+
+## 6.44.0
+
+### Patch Changes
+
+- c0355db: Connection logos (chat cards, the Capabilities list and the composer) show the service's own site icon when the catalog has no mark, for example for an MCP server someone added by hand such as ElevenLabs: `https://<registrable domain>/favicon.ico`, loaded without a referrer and only where the page loads remote images through its image proxy (the Opengeni web app does); elsewhere the monogram stays. A reviewed row (built in, operator-configured or registry; `isReviewedCatalogSource` in `@opengeni/contracts/personal-integration-setup`) is known by its provider domain first, any other row only by its server's real address, so a hand-added server never takes a logo from a domain it only claims. Country registries (co.il, com.ar), path-based MCP gateways and platforms that tell tenants apart by path (Apps Script, Cloud Storage, S3, raw GitHub files) never lend their own icon. Shared hosting uses the tenant's own host, private, IP or reserved names never get a remote icon, a curated `logoSourceUrl: null` row stays a monogram, and the composer still prefers a catalog logo filed under the same provider domain. `capabilityLogoFallback` accepts the row's `source`, `endpointUrl`, `providerDomain` and `logoAssetPath`. Connection logos and logo tiles load without a referrer.
+
+  The shared-hosting list and registrable-domain helper now live in `@opengeni/contracts/service-domains` (`registrableHostDomain`, `sharedHostingDomain`, `SHARED_HOSTING_DOMAINS`), used by both the integration catalog and the UI; `@opengeni/capabilities` still re-exports `registrableHostDomain`. The added hosting domains also stop `integrationVendorWord` (vendor matching in tool search) from reading a shared host's word as a vendor. The list gains on.aws, azure-api.net, azurecontainerapps.io, cloudapp.azure.com, cloudfront.net, core.windows.net, githubusercontent.com, hf.space, modal.run, ngrok-free.app, ngrok-free.dev, trafficmanager.net, trycloudflare.com, app.github.dev (Codespaces ports) and devtunnels.ms.
+
+  A finished card says one status, "Connected" (or "Installed" for skills and plugins), with its check on that line instead of beside the header, on web and React Native. The "MCP server" label is no longer a pill in the corner: before connecting it shares the quiet line under the name, and a connected card drops it. The note under a sign-in card no longer repeats "You choose what to authorize". New message keys `sessionCapabilityFrame.connected`, `sessionCapabilityFrame.installed`, `sessionMcpCapabilityCard.returnToThisConversationAfterSigningIn` and `sessionMcpCapabilityCard.returnHereAfterSigningIn` replace, in the card, `sessionCapabilityFrame.connectedAvailableInThisConversation`, `sessionCapabilityFrame.installedWorkspace`, `sessionMcpCapabilityCard.reviewAccessBeforeSigningIn` and `sessionMcpCapabilityCard.reviewAccessBeforeSigningIn2`; those four keys are removed, so hosts that translate them should rename their entries (overrides of the old keys no longer apply). Removed CSS class: `.og-session-capability-type`.
+
+  A connected MCP card never flashes Connect or Reconnect when a chat opens. The cards in a chat share one catalog read, one read of the viewer's accounts and one session read, and a card whose state is not yet known shows a neutral "Checking connection…" line ("Checking…" for other kinds) with no button and an empty logo tile, so a checking card never shows initials that then swap for the logo (new keys `sessionMcpCapabilityCard.checkingConnection` and `sessionCapabilityFrame.checking`). A settled card follows those shared reads, so another card connecting or an account that stops working updates it in place; a card's own action refreshes them. Where the host retains reads across mounts (console, mobile), a card drawn again shows its finished state at first paint from reads under a minute old; a reconnect card always checks first. Session changes made outside the cards (the composer, the agent) reach them on their next read. A card whose first check fails says so with a Retry instead of Connect or Reconnect (and no "You choose what to authorize" line), and recovers on Retry, or when the chat or another card reads them again. `useMcpCapabilityConnect` returns new `settled`, `checkFailed` and `recheck` fields.
+
+- Updated dependencies [639ec54]
+- Updated dependencies [eb6c41f]
+- Updated dependencies [c0355db]
+- Updated dependencies [bf58405]
+- Updated dependencies [b2df3ed]
+- Updated dependencies [72cb5cf]
+- Updated dependencies [da4e39d]
+- Updated dependencies [0a255a8]
+- Updated dependencies [8d995e6]
+- Updated dependencies [8cefd06]
+- Updated dependencies [09f96c5]
+- Updated dependencies [e2ede0b]
+  - @opengeni/contracts@6.44.0
+  - @opengeni/network@6.44.0
+
 ## 6.43.0
 
 ### Patch Changes

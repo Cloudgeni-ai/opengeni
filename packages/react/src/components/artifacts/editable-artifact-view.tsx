@@ -1,4 +1,7 @@
-import type { EditableArtifactResource } from "@opengeni/sdk/artifacts";
+import type {
+  EditableArtifactMaterializationFormat,
+  EditableArtifactResource,
+} from "@opengeni/sdk/artifacts";
 import {
   createBrowserEditableArtifactSession,
   type CreateBrowserEditableArtifactSessionOptions,
@@ -59,15 +62,33 @@ export type EditableArtifactViewProps = Readonly<{
   loadingLabel?: string | undefined;
   /**
    * Host-authenticated Office export (DOCX, XLSX, or PPTX by modality); omitted
-   * for hosts without export support. Every editor shows Download when set.
+   * for hosts without export support. An editor shows Download when set,
+   * unless the server reports `exportFormats` without its Office format.
    */
   downloadArtifact?:
     | ((opened: OpenedEditableArtifact, signal: AbortSignal) => Promise<Blob>)
+    | undefined;
+  /**
+   * Host-authenticated export in a chosen format. When set it replaces
+   * `downloadArtifact`, and the editor also offers PDF wherever the server's
+   * `exportFormats` lists it.
+   */
+  exportArtifact?:
+    | ((
+        opened: OpenedEditableArtifact,
+        format: EditableArtifactMaterializationFormat,
+        signal: AbortSignal,
+      ) => Promise<Blob>)
     | undefined;
   /** Spreadsheet-only XLSX export; `downloadArtifact` takes precedence when both are set. */
   downloadSpreadsheet?:
     | ((opened: OpenedEditableArtifact, signal: AbortSignal) => Promise<Blob>)
     | undefined;
+  /**
+   * How a presentation shows: `editor` (default), or `slides` to look through
+   * one slide at a time with a swipe, read-only (the phone app's viewer).
+   */
+  presentationDisplay?: "editor" | "slides" | undefined;
 }>;
 
 type LoadState =
@@ -92,7 +113,9 @@ export function EditableArtifactView({
   onTitle,
   loadingLabel,
   downloadArtifact,
+  exportArtifact,
   downloadSpreadsheet,
+  presentationDisplay,
 }: EditableArtifactViewProps) {
   const t = useOpenGeniText();
   const [loadEpoch, setLoadEpoch] = useState(0);
@@ -177,18 +200,49 @@ export function EditableArtifactView({
   const opened = current.value;
   const exportFor = (
     host: ((opened: OpenedEditableArtifact, signal: AbortSignal) => Promise<Blob>) | undefined,
-  ) => (host ? (signal: AbortSignal) => host(opened, signal) : undefined);
+  ) => {
+    if (!serverExports(artifact)) return undefined;
+    if (exportArtifact) {
+      const format = OFFICE_EXPORT_FORMAT[artifact.modality];
+      return (signal: AbortSignal) => exportArtifact(opened, format, signal);
+    }
+    return host ? (signal: AbortSignal) => host(opened, signal) : undefined;
+  };
+  // PDF only where the server says it makes one; older servers never list it.
+  const downloadPdf =
+    exportArtifact && artifact.exportFormats?.includes("pdf")
+      ? (signal: AbortSignal) => exportArtifact(opened, "pdf", signal)
+      : undefined;
+  const pdf = downloadPdf ? { downloadPdf } : {};
   return (
     <div className="h-full min-h-0 bg-og-bg text-og-fg">
       <EditableArtifactWorkbenchHost
         sessionKey={sessionKey}
         createSession={createSession}
-        document={{ ...surface, download: exportFor(downloadArtifact) }}
+        document={{ ...surface, download: exportFor(downloadArtifact), ...pdf }}
         spreadsheet={{ ...surface, download: exportFor(downloadArtifact ?? downloadSpreadsheet) }}
-        presentation={{ ...surface, download: exportFor(downloadArtifact) }}
+        presentation={{
+          ...surface,
+          download: exportFor(downloadArtifact),
+          ...pdf,
+          ...(presentationDisplay ? { display: presentationDisplay } : {}),
+        }}
       />
     </div>
   );
+}
+
+const OFFICE_EXPORT_FORMAT = {
+  document: "docx",
+  spreadsheet: "xlsx",
+  presentation: "pptx",
+} as const satisfies Record<EditableArtifactModality, string>;
+
+/** Servers that report export formats are believed; older ones leave it to the host. */
+function serverExports(artifact: EditableArtifactResource): boolean {
+  return artifact.exportFormats
+    ? artifact.exportFormats.includes(OFFICE_EXPORT_FORMAT[artifact.modality])
+    : true;
 }
 
 function runtimeFor(

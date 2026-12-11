@@ -41,10 +41,11 @@ export type OrganizationSettingsAccess = {
   administeredWorkspaceIds: readonly string[];
   canReadBilling: boolean;
   canManageBilling: boolean;
+  /** The unusual-spend alert switch: billing managers, and the owner or an admin. */
+  canManageUnusualSpendAlerts: boolean;
   /** Recurring card charges require the directly signed-in organization owner. */
   canManageAutomaticTopUp: boolean;
   canManageOrganizationKnowledge: boolean;
-  canManageCompanyProfileAgentPolicy: boolean;
   /**
    * Organization API keys and service accounts: a literal `api_keys:manage`
    * (the owner), or an organization admin who manages only member-level ones.
@@ -74,13 +75,11 @@ export function organizationSettingsAccess(input: {
   const canManageBilling = hasAccountPermission(accessContext, accountId, "billing:manage");
   const canReadBilling =
     canManageBilling || hasAccountPermission(accessContext, accountId, "billing:read");
-  // Organization Knowledge and the company profile: the owner or an admin.
+  // Organization Knowledge: the owner or an admin.
   const canManageOrganizationKnowledge = canAdministerOrganization(input);
+  const canManageUnusualSpendAlerts = canManageBilling || canManageOrganizationKnowledge;
   const accountGrant =
     accessContext.accountGrants.find((grant) => grant.accountId === accountId) ?? null;
-  const canManageCompanyProfileAgentPolicy =
-    canManageOrganizationKnowledge &&
-    (accountGrant?.role === "owner" || accountGrant?.role === "admin");
   const canManageOwnerLevelApiKeys = hasAccountPermission(
     accessContext,
     accountId,
@@ -122,6 +121,7 @@ export function organizationSettingsAccess(input: {
     )
     .map((grant) => grant.workspaceId);
 
+  // General is where owners and admins rename the organization.
   const visible = new Set<OrganizationAdminSection>();
   if (administrator) {
     visible.add("general");
@@ -152,7 +152,6 @@ export function organizationSettingsAccess(input: {
   ) {
     visible.add("models");
   }
-  visible.add("identity");
   if (canReadBilling) {
     visible.add("insights");
     visible.add("billing");
@@ -182,9 +181,9 @@ export function organizationSettingsAccess(input: {
     administeredWorkspaceIds,
     canReadBilling,
     canManageBilling,
+    canManageUnusualSpendAlerts,
     canManageAutomaticTopUp,
     canManageOrganizationKnowledge,
-    canManageCompanyProfileAgentPolicy,
     canManageOrganizationApiKeys,
     canManageOwnerLevelApiKeys,
     canManageOrganizationIntegrations,
@@ -193,12 +192,17 @@ export function organizationSettingsAccess(input: {
   };
 }
 
-/** The page a request lands on: the one asked for when visible, else the first visible page. */
+/**
+ * The page a request lands on: the one asked for when visible, else the first
+ * visible page. The retired organization identity page's older address opens
+ * General.
+ */
 export function resolveOrganizationSettingsSection(
   requested: OrganizationAdminSection | null | undefined,
   visibleSections: ReadonlySet<OrganizationAdminSection>,
 ): OrganizationAdminSection {
-  return requested && visibleSections.has(requested)
-    ? requested
-    : (ORGANIZATION_ADMIN_SECTIONS.find((each) => visibleSections.has(each)) ?? "identity");
+  const asked = requested === "identity" ? "general" : requested;
+  return asked && visibleSections.has(asked)
+    ? asked
+    : (ORGANIZATION_ADMIN_SECTIONS.find((each) => visibleSections.has(each)) ?? "general");
 }

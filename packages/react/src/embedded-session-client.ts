@@ -44,6 +44,7 @@ const optionalMethods = [
   "setWorkspaceInferenceState",
   "updateSessionAttention",
   "listEventPage",
+  "stopSession",
 ] as const satisfies readonly (keyof EmbeddedSessionClientLike<ChatClient>)[];
 
 /**

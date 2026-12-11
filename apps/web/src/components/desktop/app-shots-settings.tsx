@@ -8,8 +8,7 @@ import type {
   DesktopAppShotStatus,
   DesktopPlatform,
 } from "@opengeni/sdk/desktop-bridge";
-import { CheckIcon } from "lucide-react";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useState, type ReactNode } from "react";
 
 import { acceleratorFromKey, desktopShortcutLabel } from "@opengeni/react/desktop-dictation";
 import { Button } from "@opengeni/react/ui/button";
@@ -45,8 +44,23 @@ const PERMISSION_ROWS: Record<
 
 const CUSTOM = "custom";
 
-/** Inside the desktop app, where app-shots work on this computer. */
-export function AppShotsSettings({ className }: { className?: string }) {
+/**
+ * Inside the desktop app, where app-shots work on this computer. This
+ * computer's Shortcuts section: `title` and `description` name it, and
+ * `extraRows` (Dictation) follow the App-shot rows, shown even where app-shots
+ * don't work.
+ */
+export function AppShotsSettings({
+  className,
+  title = "App-shots",
+  description = "Press a shortcut in any app to attach its window to your chat: a screenshot and the text it shows. Nothing is sent until you send it.",
+  extraRows,
+}: {
+  className?: string;
+  title?: string;
+  description?: string;
+  extraRows?: ReactNode;
+}) {
   const bridge = desktopCapability("appShots");
   const appShots = bridge?.appShots ?? null;
   const platform = bridge?.platform ?? "macos";
@@ -110,7 +124,13 @@ export function AppShotsSettings({ className }: { className?: string }) {
     return () => window.removeEventListener("keydown", onKey, true);
   }, [platform, recording, update]);
 
-  if (!appShots || !status?.supported) return null;
+  if (!appShots || !status?.supported) {
+    return extraRows ? (
+      <Section variant="group" title={title} className={className}>
+        {extraRows}
+      </Section>
+    ) : null;
+  }
   const { settings } = status;
   const shortcut = settings.shortcut;
   const options: SelectOption[] = [
@@ -128,12 +148,7 @@ export function AppShotsSettings({ className }: { className?: string }) {
   const selected = shortcut.kind === "modifierPair" ? shortcut.modifier : CUSTOM;
 
   return (
-    <Section
-      variant="group"
-      title="App-shots"
-      description="Press a shortcut in any app to attach its window to your chat: a screenshot and the text it shows. Nothing is sent until you send it."
-      className={className}
-    >
+    <Section variant="group" title={title} description={description} className={className}>
       <SettingRow
         label="App-shot shortcut"
         description={
@@ -199,20 +214,17 @@ export function AppShotsSettings({ className }: { className?: string }) {
                 )
               }
             />
-            {status.permissions.map((permission) => {
-              const row = PERMISSION_ROWS[permission.id];
-              return (
-                <SettingRow
-                  key={permission.id}
-                  label={row.label}
-                  description={row.description}
-                  control={
-                    permission.granted ? (
-                      <span className="inline-flex items-center gap-1.5 text-sm text-fg-muted">
-                        <CheckIcon className="size-4 text-status-success" aria-hidden />
-                        Allowed
-                      </span>
-                    ) : (
+            {/* Only what is missing; This computer's permissions list shows what is allowed. */}
+            {status.permissions
+              .filter((permission) => !permission.granted)
+              .map((permission) => {
+                const row = PERMISSION_ROWS[permission.id];
+                return (
+                  <SettingRow
+                    key={permission.id}
+                    label={row.label}
+                    description={row.description}
+                    control={
                       <Button
                         size="sm"
                         variant={row.needed ? "default" : "outline"}
@@ -222,14 +234,14 @@ export function AppShotsSettings({ className }: { className?: string }) {
                       >
                         Allow
                       </Button>
-                    )
-                  }
-                />
-              );
-            })}
+                    }
+                  />
+                );
+              })}
           </>
         ) : null}
       </SettingRow>
+      {extraRows}
     </Section>
   );
 }

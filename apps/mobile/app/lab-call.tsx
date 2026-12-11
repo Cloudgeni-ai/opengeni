@@ -1,5 +1,6 @@
 // Call lab: the call screen in each phase without a live call, for rendered
 // review. Deep link: opengeni://lab-call?phase=active&scheme=dark&muted=0&speaker=1
+// A failed call: opengeni://lab-call?phase=failed&microphone=permission_denied&error=…
 import { OpenGeniNativeCallView, type NativeRealtimeCall } from "@opengeni/react-native";
 import { useNativeTimelineTheme } from "@opengeni/react-native/timeline";
 import { Stack, useLocalSearchParams } from "expo-router";
@@ -14,6 +15,7 @@ type Params = {
   muted?: string;
   speaker?: string;
   error?: string;
+  microphone?: NonNullable<NativeRealtimeCall["microphoneFailure"]>;
 };
 
 export default function CallLab() {
@@ -40,6 +42,7 @@ function CallLabBody({ params }: { params: Params }) {
     speaker,
     route: speaker ? "speaker" : "receiver",
     error: params.error ?? null,
+    microphoneFailure: params.microphone ?? null,
     connectedAt,
     systemCall: true,
     canStart: false,

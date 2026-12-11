@@ -15,9 +15,11 @@ import {
   type Settings,
 } from "@opengeni/config";
 import {
+  CAPABILITY_DESCRIPTORS,
   FirstPartyMcpToolName,
   TurnExecutionPolicyV1,
   type ResourceRef,
+  type SandboxBackend,
 } from "@opengeni/contracts";
 import { z } from "zod";
 import { createObservability } from "@opengeni/observability";
@@ -170,9 +172,9 @@ import {
 import { preemptSandboxTurnForDeadlineRotation } from "../src/activities/agent-turn/sandbox-runtime";
 import {
   connectedMcpConnectors,
-  mcpAccountsNeedingReconnect,
   unavailableMcpConnectorsForPolicy,
 } from "../src/activities/agent-turn/tool-environment";
+import { mcpAccountsNeedingReconnect } from "@opengeni/core";
 import {
   SandboxExecReadinessTimeoutError,
   SandboxProvisionStageError,
@@ -5522,15 +5524,28 @@ describe("sandbox file materialization note", () => {
     ]);
   });
 
-  test("uses the active backend when deciding whether attachments need signed delivery", () => {
+  test("every box receives attachments as signed downloads", () => {
     const modalHome = testSettings({
       sandboxBackend: "modal",
       objectStorageBackend: "s3-compatible",
     });
-    expect(requiresSignedFileResourceDownloads(modalHome, "modal")).toBe(false);
+    // A Modal box with S3-compatible storage used to get a cloud bucket mount,
+    // which Modal applies only at create: a later message's file never appeared.
+    expect(requiresSignedFileResourceDownloads(modalHome, "modal")).toBe(true);
     expect(requiresSignedFileResourceDownloads(modalHome, "selfhosted")).toBe(true);
     expect(requiresSignedFileResourceDownloads(modalHome, "docker")).toBe(true);
     expect(requiresSignedFileResourceDownloads(modalHome, "none")).toBe(false);
+    for (const backend of Object.keys(CAPABILITY_DESCRIPTORS) as SandboxBackend[]) {
+      for (const objectStorageBackend of [
+        "s3-compatible",
+        "azure-blob",
+        "aws-s3",
+        "gcs",
+      ] as const) {
+        const home = testSettings({ sandboxBackend: backend, objectStorageBackend });
+        expect(requiresSignedFileResourceDownloads(home)).toBe(backend !== "none");
+      }
+    }
   });
 
   test("a backend that cannot mount object storage always gets signed downloads", () => {
@@ -5947,7 +5962,11 @@ describe("Codex response timeout fail-closed settlement", () => {
     const legacy = Object.assign(new Error("Request timed out."), {
       name: "APIConnectionTimeoutError",
     });
-    expect(agentRunFailurePayload(legacy).retryable).toBeUndefined();
+    // Outside a Codex turn it is an ordinary provider transport timeout.
+    expect(agentRunFailurePayload(legacy)).toMatchObject({
+      code: "provider_unavailable",
+      timeoutClass: "transport",
+    });
     expect(agentRunFailurePayload(legacy, { isCodexTurn: true })).toMatchObject({
       code: "codex_response_timeout",
       retryable: false,
@@ -6975,6 +6994,14 @@ describe("transient provider error classifier", () => {
         detail: wrapped.message,
       });
     }
+    // A Codex turn's checkpoint keeps the same replay-safe recovery.
+    expect(
+      agentRunFailurePayload(wrap(new APIConnectionTimeoutError()), { isCodexTurn: true }),
+    ).toMatchObject({
+      error: "The context checkpoint request did not finish. The same turn will retry it.",
+      code: "provider_unavailable",
+      retryable: true,
+    });
     // An answered refusal stays terminal.
     const rejected = wrap(
       Object.assign(new Error("Invalid request"), { status: 400, code: "invalid_request_error" }),

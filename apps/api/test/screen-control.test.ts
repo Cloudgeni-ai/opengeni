@@ -122,3 +122,12 @@ test("Hello capabilities record renew support, held consent and Mac permissions"
   expect(older).toMatchObject({ credentialRenew: false, screenControl: false });
   expect("macScreenRecording" in older).toBe(false);
 });
+
+test("Hello records whether the agent runs a GitHub gateway proxy for gh", () => {
+  expect(helloRuntimeCapabilities(hello({ exec: true, githubGatewayProxy: true }))).toMatchObject({
+    githubGatewayProxy: true,
+  });
+  expect(helloRuntimeCapabilities(hello({ exec: true }))).toMatchObject({
+    githubGatewayProxy: false,
+  });
+});

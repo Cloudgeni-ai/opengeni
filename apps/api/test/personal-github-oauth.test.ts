@@ -26,6 +26,7 @@ import {
 } from "@opengeni/db";
 import { migrate } from "@opengeni/db/migrate";
 import { createSignedState, readSignedState } from "@opengeni/github";
+import { resolveOAuthStateReference } from "../src/integrations/oauth-state-reference";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
 import { testSettings } from "@opengeni/testing/settings";
 import postgres from "postgres";
@@ -219,9 +220,9 @@ function githubFixture() {
   };
 }
 
-function testApp(fixture: ReturnType<typeof githubFixture>) {
+function testApp(fixture: ReturnType<typeof githubFixture>, overrides: Partial<Settings> = {}) {
   return createApp({
-    settings,
+    settings: { ...settings, ...overrides },
     db: client.db,
     bus: {} as never,
     workflowClient: {} as never,
@@ -235,11 +236,12 @@ async function start(
   workspace: Awaited<ReturnType<typeof freshWorkspace>>,
   connectionId?: string,
   principalKind: "human_session" | "service" = "human_session",
+  options: { body?: Record<string, unknown>; settings?: Partial<Settings> } = {},
 ) {
   const path = connectionId
     ? `/v1/workspaces/${workspace.workspaceId}/connections/${connectionId}/github/reconnect`
     : `/v1/workspaces/${workspace.workspaceId}/connections/github/oauth/start`;
-  const response = await testApp(fixture).request(path, {
+  const response = await testApp(fixture, options.settings).request(path, {
     method: "POST",
     headers: {
       authorization: await bearer(workspace, principalKind),
@@ -247,16 +249,30 @@ async function start(
       "x-opengeni-access-key": EDGE_ACCESS_KEY,
       [OPENGENI_API_CONTRACT_HEADER]: OPENGENI_API_CONTRACT_REVISION,
     },
-    body: "{}",
+    body: JSON.stringify(options.body ?? {}),
   });
   const body = (await response.json()) as { authorizationUrl?: string; error?: unknown };
   return { response, authorizationUrl: body.authorizationUrl ?? "", body };
 }
 
-async function callback(fixture: ReturnType<typeof githubFixture>, state: string) {
+async function callback(
+  fixture: ReturnType<typeof githubFixture>,
+  state: string,
+  options: { error?: string } = {},
+) {
+  const outcome = options.error
+    ? `error=${encodeURIComponent(options.error)}`
+    : "code=fixture-code";
   return await testApp(fixture).request(
-    `/v1/integrations/github-personal/oauth/callback?code=fixture-code&state=${encodeURIComponent(state)}`,
+    `/v1/integrations/github-personal/oauth/callback?${outcome}&state=${encodeURIComponent(state)}`,
   );
+}
+
+/** The full signed state a sign-in's short `state` reference stands for. */
+async function fullStateOf(reference: string): Promise<string> {
+  const full = await resolveOAuthStateReference(client.db, settings, reference);
+  expect(full).not.toBe(reference);
+  return full!;
 }
 
 describe("personal GitHub OAuth", () => {
@@ -600,7 +616,7 @@ describe("personal GitHub OAuth", () => {
     expect(started.response.status).toBe(200);
     const authorizationUrl = new URL(started.authorizationUrl);
     expect(authorizationUrl.origin).toBe("https://github.com");
-    expect(authorizationUrl.searchParams.get("scope")).toBe("repo");
+    expect(authorizationUrl.searchParams.get("scope")).toBe("repo workflow");
     expect(authorizationUrl.searchParams.get("code_challenge_method")).toBe("S256");
     expect(authorizationUrl.searchParams.get("redirect_uri")).toBe(
       "http://127.0.0.1:8000/v1/integrations/github-personal/oauth/callback",
@@ -659,7 +675,7 @@ describe("personal GitHub OAuth", () => {
 
     const expiredState = createSignedState(
       STATE_SECRET,
-      readSignedState(state, STATE_SECRET) as Record<string, unknown>,
+      readSignedState(await fullStateOf(state), STATE_SECRET) as Record<string, unknown>,
       Math.floor(Date.now() / 1_000) - 601,
     );
     const expired = await callback(fixture, expiredState);
@@ -677,7 +693,10 @@ describe("personal GitHub OAuth", () => {
     const started = await start(fixture, workspace);
     expect(started.response.status).toBe(200);
     const originalState = new URL(started.authorizationUrl).searchParams.get("state")!;
-    const decoded = readSignedState(originalState, STATE_SECRET) as Record<string, unknown>;
+    const decoded = readSignedState(await fullStateOf(originalState), STATE_SECRET) as Record<
+      string,
+      unknown
+    >;
     const canonicalState = createSignedState(STATE_SECRET, {
       ...decoded,
       canonicalManagedHumanSession: true,
@@ -825,6 +844,214 @@ describe("personal GitHub OAuth", () => {
       await listConnectionsMetadata(client.db, workspace.workspaceId, workspace.subjectId)
     )[0]!;
     expect(unchanged.version).toBe(connection.version);
+  }, 60_000);
+
+  test("asks for the deployment's scopes and records every granted scope beside the repo authority", async () => {
+    if (!available) return;
+    const workspace = await freshWorkspace();
+    const fixture = githubFixture();
+    // A deployment that keeps repo only asks for repo only.
+    const repoOnly = await start(fixture, workspace, undefined, "human_session", {
+      settings: { githubPersonalOauthScopes: "repo" },
+    });
+    expect(new URL(repoOnly.authorizationUrl).searchParams.get("scope")).toBe("repo");
+
+    // The default asks for repo and workflow; GitHub answers with both.
+    fixture.setScopes("repo,workflow");
+    const started = await start(fixture, workspace);
+    expect(new URL(started.authorizationUrl).searchParams.get("scope")).toBe("repo workflow");
+    const connected = await callback(
+      fixture,
+      new URL(started.authorizationUrl).searchParams.get("state")!,
+    );
+    expect(
+      new URL(connected.headers.get("location")!).searchParams.get("github_personal_oauth"),
+    ).toBe("success");
+    const [connection] = await listConnectionsMetadata(
+      client.db,
+      workspace.workspaceId,
+      workspace.subjectId,
+    );
+    // The authority every check (and every older release) relies on stays repo.
+    expect(connection!.grantedScopes).toEqual(["repo"]);
+    expect(connection!.metadata.oauthScopes).toEqual(["repo", "workflow"]);
+    const credential = await loadConnectionCredentialForBroker(client.db, settings, {
+      workspaceId: workspace.workspaceId,
+      connectionId: connection!.id,
+      providerDomain: "github.com",
+      kind: "oauth2",
+      subjectId: workspace.subjectId,
+      allowSubjectOwned: true,
+    });
+    expect(credential?.credential.scope).toBe("repo workflow");
+
+    // The connection keeps working: repository discovery runs as the person.
+    const listed = await testApp(fixture).request(
+      `/v1/workspaces/${workspace.workspaceId}/connections/${connection!.id}/github/repositories`,
+      {
+        headers: {
+          authorization: await bearer(workspace),
+          "x-opengeni-access-key": EDGE_ACCESS_KEY,
+          [OPENGENI_API_CONTRACT_HEADER]: OPENGENI_API_CONTRACT_REVISION,
+        },
+      },
+    );
+    expect(listed.status).toBe(200);
+
+    // Anything broader than the allowlist is still refused.
+    fixture.setScopes("repo,workflow,admin:org");
+    const broader = await start(fixture, workspace, connection!.id);
+    const refused = await callback(
+      fixture,
+      new URL(broader.authorizationUrl).searchParams.get("state")!,
+    );
+    expect(new URL(refused.headers.get("location")!).searchParams.get("reason")).toBe(
+      "scope_not_granted",
+    );
+  }, 60_000);
+
+  test("a repo-only connection gets workflow access with one plain reconnect, and keeps its grant if the person declines", async () => {
+    if (!available) return;
+    const workspace = await freshWorkspace();
+    const fixture = githubFixture();
+    const first = await start(fixture, workspace, undefined, "human_session", {
+      settings: { githubPersonalOauthScopes: "repo" },
+    });
+    await callback(fixture, new URL(first.authorizationUrl).searchParams.get("state")!);
+    const [connection] = await listConnectionsMetadata(
+      client.db,
+      workspace.workspaceId,
+      workspace.subjectId,
+    );
+    expect(connection!.metadata.oauthScopes).toEqual(["repo"]);
+
+    // The person declines on GitHub: the existing connection is untouched.
+    const declinedStart = await start(fixture, workspace, connection!.id);
+    expect(new URL(declinedStart.authorizationUrl).searchParams.get("scope")).toBe("repo workflow");
+    const declined = await callback(
+      fixture,
+      new URL(declinedStart.authorizationUrl).searchParams.get("state")!,
+      { error: "access_denied" },
+    );
+    expect(
+      new URL(declined.headers.get("location")!).searchParams.get("github_personal_oauth"),
+    ).toBe("error");
+    const [unchanged] = await listConnectionsMetadata(
+      client.db,
+      workspace.workspaceId,
+      workspace.subjectId,
+    );
+    expect(unchanged!.version).toBe(connection!.version);
+    expect(unchanged!.metadata.oauthScopes).toEqual(["repo"]);
+
+    fixture.setScopes("repo,workflow");
+    const again = await start(fixture, workspace, connection!.id);
+    await callback(fixture, new URL(again.authorizationUrl).searchParams.get("state")!);
+    const [upgraded] = await listConnectionsMetadata(
+      client.db,
+      workspace.workspaceId,
+      workspace.subjectId,
+    );
+    expect(upgraded!.id).toBe(connection!.id);
+    expect(upgraded!.status).toBe("active");
+    expect(upgraded!.grantedScopes).toEqual(["repo"]);
+    expect(upgraded!.metadata.oauthScopes).toEqual(["repo", "workflow"]);
+    expect(upgraded!.metadata.credentialBindingId).toBe(connection!.metadata.credentialBindingId);
+  }, 60_000);
+
+  test("GitHub returns every scope ever granted: a repo-only deployment accepts and records workflow", async () => {
+    if (!available) return;
+    const workspace = await freshWorkspace();
+    const fixture = githubFixture();
+    const repoOnly = { githubPersonalOauthScopes: "repo" };
+    fixture.setScopes("repo,workflow");
+    const started = await start(fixture, workspace, undefined, "human_session", {
+      settings: repoOnly,
+    });
+    expect(new URL(started.authorizationUrl).searchParams.get("scope")).toBe("repo");
+    const connected = await callback(
+      fixture,
+      new URL(started.authorizationUrl).searchParams.get("state")!,
+    );
+    expect(
+      new URL(connected.headers.get("location")!).searchParams.get("github_personal_oauth"),
+    ).toBe("success");
+    const [connection] = await listConnectionsMetadata(
+      client.db,
+      workspace.workspaceId,
+      workspace.subjectId,
+    );
+    expect(connection!.grantedScopes).toEqual(["repo"]);
+    expect(connection!.metadata.oauthScopes).toEqual(["repo", "workflow"]);
+  }, 60_000);
+
+  test("the web reconnect runs through a connect attempt that ends complete, or failed with the reason", async () => {
+    if (!available) return;
+    const workspace = await freshWorkspace();
+    const fixture = githubFixture();
+    const first = await start(fixture, workspace, undefined, "human_session", {
+      settings: { githubPersonalOauthScopes: "repo" },
+    });
+    await callback(fixture, new URL(first.authorizationUrl).searchParams.get("state")!);
+    const [connection] = await listConnectionsMetadata(
+      client.db,
+      workspace.workspaceId,
+      workspace.subjectId,
+    );
+    const headers = {
+      authorization: await bearer(workspace),
+      "content-type": "application/json",
+      "x-opengeni-access-key": EDGE_ACCESS_KEY,
+      [OPENGENI_API_CONTRACT_HEADER]: OPENGENI_API_CONTRACT_REVISION,
+    };
+    const server = testApp(fixture);
+    const returnUrl = `http://127.0.0.1:3000/workspaces/${workspace.workspaceId}/plugins`;
+    const attemptFor = async () => {
+      const begin = await server.request(
+        `/v1/workspaces/${workspace.workspaceId}/connect/attempts`,
+        {
+          method: "POST",
+          headers,
+          body: JSON.stringify({
+            providerId: "github-personal",
+            ownership: "personal",
+            returnUrl,
+            idempotencyKey: randomUUID(),
+            reconnectAccountId: connection!.id,
+          }),
+        },
+      );
+      expect(begin.status).toBe(200);
+      const attempt = (await begin.json()) as { id: string; nextAction: { url: string } };
+      expect(new URL(attempt.nextAction.url).searchParams.get("scope")).toBe("repo workflow");
+      const finished = await callback(
+        fixture,
+        new URL(attempt.nextAction.url).searchParams.get("state")!,
+      );
+      expect(finished.headers.get("location")).toBe(returnUrl);
+      const read = await server.request(
+        `/v1/workspaces/${workspace.workspaceId}/connect/attempts/${attempt.id}`,
+        { headers },
+      );
+      return (await read.json()) as { state: string; error?: { code: string } };
+    };
+
+    // GitHub grants less than Opengeni accepts: the attempt fails with the reason.
+    fixture.setScopes("read:user");
+    expect(await attemptFor()).toMatchObject({
+      state: "failed",
+      error: { code: "scope_not_granted" },
+    });
+
+    fixture.setScopes("repo,workflow");
+    expect((await attemptFor()).state).toBe("complete");
+    const [upgraded] = await listConnectionsMetadata(
+      client.db,
+      workspace.workspaceId,
+      workspace.subjectId,
+    );
+    expect(upgraded!.id).toBe(connection!.id);
+    expect(upgraded!.metadata.oauthScopes).toEqual(["repo", "workflow"]);
   }, 60_000);
 
   test("disconnect is generation-fenced and idempotent", async () => {

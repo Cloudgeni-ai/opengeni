@@ -39,7 +39,9 @@
     "db:migrate-plan": "set -a; [ -f .env ] && . ./.env; [ -f .env.runtime ] && . ./.env.runtime; set +a; cd packages/db && bun run migrate:plan",
     "db:provision-roles": "set -a; [ -f .env ] && . ./.env; [ -f .env.runtime ] && . ./.env.runtime; set +a; cd packages/db && bun run provision-roles",
     "db:backfill-lifecycle-facts": "set -a; [ -f .env ] && . ./.env; [ -f .env.runtime ] && . ./.env.runtime; set +a; cd packages/db && bun run backfill-lifecycle-facts",
+    "db:backfill-connection-oauth-clients": "set -a; [ -f .env ] && . ./.env; [ -f .env.runtime ] && . ./.env.runtime; set +a; cd packages/db && bun run backfill-connection-oauth-clients",
     "model-catalog:upsert": "bun scripts/upsert-model-catalog.ts",
+    "auth:reencrypt-tokens": "bun apps/api/src/reencrypt-managed-auth-tokens.ts",
     "db:assert-runtime-posture": "set -a; [ -f .env ] && . ./.env; [ -f .env.runtime ] && . ./.env.runtime; set +a; cd packages/db && bun run assert-runtime-posture",
     "db:inventory-tenancy": "set -a; [ -f .env ] && . ./.env; [ -f .env.runtime ] && . ./.env.runtime; set +a; bun scripts/inventory-tenancy.ts",
     "db:check-tenancy-parity": "set -a; [ -f .env ] && . ./.env; [ -f .env.runtime ] && . ./.env.runtime; set +a; bun scripts/check-tenancy-parity.ts",
@@ -49,7 +51,7 @@
     "db:backfill-turn-timing-profiles": "set -a; [ -f .env ] && . ./.env; [ -f .env.runtime ] && . ./.env.runtime; set +a; bun scripts/backfill-turn-timing-profiles.ts",
     "db:repair-invalid-tool-names": "set -a; [ -f .env ] && . ./.env; [ -f .env.runtime ] && . ./.env.runtime; set +a; bun scripts/operator/repair-invalid-tool-names.ts",
     "db:verify-resource-classification": "set -a; [ -f .env ] && . ./.env; [ -f .env.runtime ] && . ./.env.runtime; set +a; bun scripts/verify-resource-classification.ts",
-    "db:sweep-organization-retention": "set -a; [ -f .env ] && . ./.env; [ -f .env.runtime ] && . ./.env.runtime; set +a; bun scripts/sweep-organization-retention.ts",
+    "db:sweep-organization-retention": "set -a; [ -f .env ] && . ./.env; [ -f .env.runtime ] && . ./.env.runtime; set +a; bun apps/api/src/sweep-organization-retention.ts",
     "catalog:refresh": "bun scripts/refresh-integrations-catalog.ts",
     "catalog:vendor-logos": "bun scripts/vendor-catalog-logos.ts",
     "catalog:screen-logos": "bun scripts/screen-catalog-logos.ts",
@@ -119,7 +121,7 @@
     "bench:work-discovery": "bun scripts/bench-work-discovery.ts",
     "eval:behavior": "bun --no-env-file scripts/agent-behavior-eval/run.ts",
     "eval:integrations": "bun --no-env-file scripts/integration-eval/run.ts",
-    "check:web-bundle-budget": "bun scripts/check-web-bundle-budget.ts",
+    "check:web-bundle-budget": "bun scripts/web-bundle-budget.ts",
     "check:generated-fonts": "bun scripts/generate-noto-jp-loader.ts --check && bun scripts/generate-github-page-fonts.ts --check",
     "check:observability-render": "bun scripts/check-observability-render.ts",
     "image:build:api": "docker build --platform ${OPENGENI_IMAGE_PLATFORM:-linux/amd64} -f docker/opengeni.Dockerfile --target api -t opengeni-api:local .",
@@ -179,7 +181,6 @@
     "@codemirror/lang-python": "^6.2.1",
     "@codemirror/view": "^6.43.6",
     "@opengeni/artifact-tool": "workspace:*",
-    "@pierre/trees": "1.0.0-beta.4",
     "@uiw/react-codemirror": "^4.25.11"
   },
   "devDependencies": {
@@ -254,12 +255,14 @@
     "body-parser": "2.4.0",
     "brace-expansion@^1": "1.1.21",
     "brace-expansion@^2": "2.1.7",
-    "dompurify": "3.4.17",
+    "cross-spawn": "7.1.1",
+    "dompurify": "3.5.0",
     "e2b": {
-      "glob": "14.0.4"
+      "glob": "14.0.6"
     },
     "esbuild": "0.25.0",
     "fast-uri": "3.1.9",
+    "fast-xml-parser": "5.12.1",
     "follow-redirects": "1.16.2",
     "form-data": "4.0.6",
     "hono": "4.13.17",
@@ -274,7 +277,7 @@
       "undici": "7.30.2"
     },
     "modal": "0.9.0",
-    "node-forge": "1.4.3",
+    "node-forge": "1.4.4",
     "pptxgenjs": {
       "image-size": "2.1.0"
     },
@@ -285,7 +288,7 @@
     "tinypool": "2.1.2",
     "uuid": "11.1.1",
     "vite": "8.1.6",
-    "ws": "8.21.1"
+    "ws": "8.23.0"
   },
   "packageManager": "bun@1.4.5",
   "patchedDependencies": {

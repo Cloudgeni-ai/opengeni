@@ -42,12 +42,28 @@ export type ArtifactThumbnailClient = Pick<
 /* A Site's page, an image's address and a document's picture, shared across cards and remounts. */
 const siteHtml = new Map<string, Promise<string>>();
 const imageUrls = new Map<string, Promise<string>>();
+/* When each kept image address stops working (signed links expire). */
+const imageUrlExpiry = new Map<string, number>();
+/* A signed link is asked for again this long before it expires. */
+const LINK_EXPIRY_MARGIN_MS = 60_000;
 const editablePictures = new Map<string, Promise<string>>();
 const CACHE_LIMIT = 48;
+/* Each signed-in account's client gets its own keys, so nothing loaded for one shows for another. */
+const clientKeys = new WeakMap<object, number>();
+let nextClientKey = 0;
+function clientKey(client: object): number {
+  let key = clientKeys.get(client);
+  if (key === undefined) {
+    key = ++nextClientKey;
+    clientKeys.set(client, key);
+  }
+  return key;
+}
 // Nothing of a signed-out account stays in memory either.
 onForgetArtifactPreviews(() => {
   siteHtml.clear();
   imageUrls.clear();
+  imageUrlExpiry.clear();
   editablePictures.clear();
   failedPictures.clear();
 });
@@ -91,6 +107,22 @@ function cached<T>(cache: Map<string, Promise<T>>, key: string, load: () => Prom
     );
   }
   return request;
+}
+
+/** A signed image link, kept until shortly before it expires, then asked for again. */
+function cachedLink(key: string, load: () => Promise<{ url: string; expiresAt: string }>) {
+  const expiry = imageUrlExpiry.get(key);
+  if (expiry !== undefined && Date.now() >= expiry) {
+    imageUrls.delete(key);
+    imageUrlExpiry.delete(key);
+  }
+  return cached(imageUrls, key, () =>
+    load().then((link) => {
+      const expires = Date.parse(link.expiresAt);
+      if (Number.isFinite(expires)) imageUrlExpiry.set(key, expires - LINK_EXPIRY_MARGIN_MS);
+      return link.url;
+    }),
+  );
 }
 
 function useLoaded<T>(key: string | null, load: () => Promise<T>): T | null {
@@ -337,7 +369,7 @@ export const ArtifactThumbnail = memo(function ArtifactThumbnail({
   const siteKey =
     // A capture that failed keeps its live page, so its page stays loaded.
     previewName && !capturedUri && !blank && (!siteState || siteState.live)
-      ? `${workspaceId}:${item.id}:${item.versionId}`
+      ? `${clientKey(client)}:${workspaceId}:${item.id}:${item.versionId}`
       : null;
   const html = useLoaded(siteKey, () =>
     cached(siteHtml, siteKey!, () =>
@@ -345,14 +377,13 @@ export const ArtifactThumbnail = memo(function ArtifactThumbnail({
     ),
   );
   const file: RetainedArtifactReference | undefined = item.file;
-  const imageKey = item.kind === "image" && file ? `${workspaceId}:${file.artifactId}` : null;
+  const imageKey =
+    item.kind === "image" && file ? `${clientKey(client)}:${workspaceId}:${file.artifactId}` : null;
   const imageUrl = useLoaded(imageKey, () =>
-    cached(imageUrls, imageKey!, () =>
-      client.createRetainedArtifactDownloadUrl(workspaceId, file!).then((link) => link.url),
-    ),
+    cachedLink(imageKey!, () => client.createRetainedArtifactDownloadUrl(workspaceId, file!)),
   );
   const pictureKey = isEditableKind(item.kind)
-    ? `${workspaceId}:${item.id}:${item.updatedAt}`
+    ? `${clientKey(client)}:${workspaceId}:${item.id}:${item.updatedAt}`
     : null;
   const picture = useLoaded(pictureKey, () =>
     cached(editablePictures, pictureKey!, () =>

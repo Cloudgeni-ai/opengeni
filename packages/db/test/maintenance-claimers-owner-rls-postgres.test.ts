@@ -1,5 +1,4 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
-import { readdir, readFile } from "node:fs/promises";
 import {
   OPENGENI_SLACK_BOT_CREDENTIAL_LABEL,
   OPENGENI_SLACK_BOT_CREDENTIAL_ROLE,
@@ -20,6 +19,7 @@ import {
   enqueueMemorySlackPublication,
   enqueueSlackAppHomeRefresh,
   enqueueSlackInteractionInbox,
+  initializeSessionStartAtomically,
   prepareBrowserSessionCreate,
   prepareBrowserSessionSuspend,
   type DbClient,
@@ -79,6 +79,7 @@ const WAKE_TABLES = [
   "session_attempt_interruptions",
   "session_events",
   "workspace_inference_controls",
+  "subscription_capacity_waiters",
 ];
 const ROUTINES = [
   "claim_browser_state_artifact_cleanup",
@@ -676,88 +677,79 @@ test("no claim outlives a failed call, and the transaction can claim again", asy
   }
 }, 60_000);
 
-test("the claim policies bind only the owner and the migrations replay without change", async () => {
-  const catalog = async () => ({
-    policies: [
-      ...(await shared.admin<{ table: string; policy: string; command: string; roles: string[] }[]>`
-        select c.relname as table, p.polname as policy, p.polcmd::text as command,
-          array(select pg_get_userbyid(role) from unnest(p.polroles) role order by 1) as roles
-        from pg_policy p join pg_class c on c.oid = p.polrelid
-        where c.relnamespace = ${shared.schema}::regnamespace
-          and p.polname = any(${POLICIES.map(([, policy]) => policy)})
-        order by 1, 2`),
-    ],
-    check: (
-      await shared.admin<{ definition: string }[]>`
-        select pg_get_constraintdef(oid) as definition from pg_constraint
-        where conname = 'maintenance_claim_capabilities_operation_check'`
-    )[0]!.definition,
-    routines: [
-      ...(await shared.admin<{ name: string; owner: string; body: string }[]>`
-        select proname as name, pg_get_userbyid(proowner) as owner, prosrc as body
-        from pg_proc where pronamespace = 'opengeni_private'::regnamespace
-          and proname = any(${ROUTINES})
-        order by 1`),
-    ],
-    // row_security_active is true for the owner exactly when it lacks
-    // BYPASSRLS only if every table it checks is forced and owner-owned.
-    tables: [
-      ...(await shared.admin<{ table: string; forced: boolean; owner: string }[]>`
-        select relname as table, relforcerowsecurity as forced,
-          pg_get_userbyid(relowner) as owner
-        from pg_class where relnamespace = ${shared.schema}::regnamespace
-          and relname = any(${[...TABLES, ...WAKE_TABLES]})
-        order by 1`),
-    ],
+test("each claim's grants and the owner-only policies that test them are in place", async () => {
+  // The maintenance_claim_* migrations replaced the per-operation policies (1681-1693) with a grant per
+  // operation, table and command, tested by one owner-only policy per table and
+  // command (packages/db/test/owner-rls-maintenance-definers-postgres.test.ts
+  // checks the mechanism itself and replays it).
+  const needed = POLICIES.map(([table, policy]) => {
+    const command = policy.slice(policy.lastIndexOf("_") + 1);
+    const operation = policy.slice("maintenance_".length, policy.lastIndexOf("_"));
+    return { operation, capability: `${command}:${shared.schema}.${table}`, table, command };
   });
-  const before = await catalog();
-  expect(before.policies.map(({ table, policy }) => [table, policy])).toEqual(
-    POLICIES.map(([table, policy]) => [table, policy]).sort((a, b) =>
-      a.join(".").localeCompare(b.join(".")),
-    ),
-  );
-  for (const policy of before.policies) {
+  const operations = [...OPERATIONS, "wakes"];
+  const grants = await shared.admin<{ operation: string; capability: string }[]>`
+    select operation, capability from opengeni_private.maintenance_claim_grants
+    where operation = any(${operations})`;
+  const policies = await shared.admin<
+    { table: string; policy: string; command: string; roles: string[]; permissive: boolean }[]
+  >`
+    select c.relname as table, p.polname as policy, p.polcmd::text as command,
+      array(select pg_get_userbyid(role) from unnest(p.polroles) role order by 1) as roles,
+      p.polpermissive as permissive
+    from pg_policy p join pg_class c on c.oid = p.polrelid
+    where c.relnamespace = ${shared.schema}::regnamespace
+      and c.relname = any(${[...TABLES, ...WAKE_TABLES]})
+      and (starts_with(p.polname, 'zz_maintenance_claim_')
+        or p.polname = any(${POLICIES.map(([, policy]) => policy)}))`;
+  const commands: Record<string, string> = { select: "r", update: "w", insert: "a" };
+  for (const { operation, capability, table, command } of needed) {
+    expect(grants).toContainEqual({ operation, capability });
+    expect(policies).toContainEqual({
+      table,
+      policy: `zz_maintenance_claim_${command}`,
+      command: commands[command]!,
+      roles: [shared.ownerRole],
+      permissive: true,
+    });
+  }
+  // The wake repair inventories read every wake table under their claim.
+  for (const table of WAKE_TABLES) {
+    expect(grants).toContainEqual({
+      operation: "wakes",
+      capability: `select:${shared.schema}.${table}`,
+    });
+  }
+  // No per-operation policy is left, and every claim policy binds the owner alone.
+  for (const policy of policies) {
+    expect(policy.policy).toStartWith("zz_maintenance_claim_");
     expect(policy.roles).toEqual([shared.ownerRole]);
-    const command = policy.policy.slice(policy.policy.lastIndexOf("_") + 1);
-    const commands: Record<string, string> = { select: "r", update: "w", insert: "a" };
-    expect(policy.command).toBe(commands[command]!);
   }
-  for (const operation of OPERATIONS) expect(before.check).toContain(`'${operation}'::text`);
-  // The operations already allowed stay allowed.
-  for (const operation of ["wakes", "titles", "schedule_cleanup"]) {
-    expect(before.check).toContain(`'${operation}'::text`);
-  }
-  expect(before.routines).toHaveLength(8);
-  for (const routine of before.routines) expect(routine.owner).toBe(shared.ownerRole);
-  expect(before.tables).toHaveLength(TABLES.length + WAKE_TABLES.length);
-  for (const table of before.tables) {
+  const routines = await shared.admin<{ name: string; owner: string }[]>`
+    select proname as name, pg_get_userbyid(proowner) as owner
+    from pg_proc where pronamespace = 'opengeni_private'::regnamespace
+      and proname = any(${ROUTINES})`;
+  expect(routines).toHaveLength(8);
+  for (const routine of routines) expect(routine.owner).toBe(shared.ownerRole);
+  // row_security_active is true for the owner exactly when it lacks
+  // BYPASSRLS only if every table it checks is forced and owner-owned.
+  const tables = await shared.admin<{ table: string; forced: boolean; owner: string }[]>`
+    select relname as table, relforcerowsecurity as forced,
+      pg_get_userbyid(relowner) as owner
+    from pg_class where relnamespace = ${shared.schema}::regnamespace
+      and relname = any(${[...TABLES, ...WAKE_TABLES]})`;
+  expect(tables).toHaveLength(TABLES.length + WAKE_TABLES.length);
+  for (const table of tables) {
     expect(table).toEqual({ table: table.table, forced: true, owner: shared.ownerRole });
   }
-  // The runtime role cannot open a claim itself.
-  const [runtime] = await shared.admin<{ insert: boolean }[]>`
-    select has_table_privilege('opengeni_app',
-      'opengeni_private.maintenance_claim_capabilities', 'insert') as insert`;
-  expect(runtime?.insert).toBe(false);
-
-  const directory = new URL("../drizzle/", import.meta.url);
-  const files = (await readdir(directory))
-    .filter((name) => /^(168[1-9]|169[0-3])_.*\.sql$/.test(name))
-    .sort();
-  expect(files).toHaveLength(13);
-  const owner = postgres(shared.ownerUrl, {
-    max: 1,
-    onnotice: () => undefined,
-    connection: { search_path: shared.schema },
-  });
-  try {
-    for (let replay = 0; replay < 2; replay++) {
-      for (const file of files)
-        await owner.unsafe(await readFile(new URL(file, directory), "utf8"));
-    }
-  } finally {
-    await owner.end();
-  }
-  expect(await catalog()).toEqual(before);
+  // The runtime role can neither open a claim nor grant one.
+  const [runtime] = await shared.admin<{ claims: boolean; grants: boolean }[]>`
+    select
+      has_table_privilege('opengeni_app',
+        'opengeni_private.maintenance_claim_capabilities', 'insert') as claims,
+      has_table_privilege('opengeni_app',
+        'opengeni_private.maintenance_claim_grants', 'insert') as grants`;
+  expect(runtime).toEqual({ claims: false, grants: false });
 }, 60_000);
 
 test("a held claim admits only the transaction that opened it", async () => {
@@ -800,4 +792,83 @@ test("a held claim admits only the transaction that opened it", async () => {
     await shared.admin`
       delete from opengeni_private.maintenance_claim_capabilities where operation = 'slack_app_home'`;
   }
+}, 60_000);
+
+test("the cutover settlement leaves a live capacity waiter's turn to it under either owner posture", async () => {
+  const suffix = crypto.randomUUID();
+  const access = await bootstrapWorkspace(client.db, {
+    accountExternalSource: "test",
+    accountExternalId: `account-${suffix}`,
+    accountName: "Cutover capacity",
+    workspaceExternalSource: "test",
+    workspaceExternalId: `workspace-${suffix}`,
+    workspaceName: "Cutover capacity",
+    subjectId: `subject-${suffix}`,
+  });
+  const grant = access.workspaceGrants[0]!;
+  const workspaceId = grant.workspaceId!;
+  /** A chat parked waiting for capacity weeks before the session-work cutover. */
+  async function parked(waiter: boolean) {
+    const session = await createSession(client.db, {
+      accountId: grant.accountId,
+      workspaceId,
+      resources: [],
+      metadata: {},
+      model: "test-model",
+      reasoningEffort: "medium",
+      latencyMode: "standard",
+      sandboxBackend: "none",
+      initialMessage: "wait for capacity",
+    });
+    await initializeSessionStartAtomically(client.db, {
+      accountId: grant.accountId,
+      workspaceId,
+      sessionId: session.id,
+      reasoningEffortFallback: "low",
+      createdEventPayload: {},
+    });
+    await shared.admin.begin(async (tx) => {
+      await tx`set local session_replication_role = replica`;
+      await tx`update session_turns set status = 'waiting_capacity',
+          created_at = opengeni_private.session_work_cutover_v1() - interval '30 days'
+        where session_id = ${session.id}`;
+      await tx`update sessions session set status = 'waiting_capacity',
+          created_at = opengeni_private.session_work_cutover_v1() - interval '30 days',
+          active_turn_id = (select turn.id from session_turns turn where turn.session_id = session.id)
+        where session.id = ${session.id}`;
+      await tx`update session_workflow_wake_outbox set delivered_revision = wake_revision,
+          updated_at = opengeni_private.session_work_cutover_v1() - interval '29 days'
+        where session_id = ${session.id}`;
+      if (waiter) {
+        await tx`insert into subscription_capacity_waiters (
+            account_id, workspace_id, session_id, turn_id, provider, wait_reason,
+            blocked_turn_generation, updated_at)
+          select session.account_id, session.workspace_id, session.id, turn.id, 'codex',
+            'no_eligible_capacity', turn.execution_generation, now()
+          from sessions session join session_turns turn on turn.id = session.active_turn_id
+          where session.id = ${session.id}`;
+      }
+    });
+    return session.id;
+  }
+  const waiting = await parked(true);
+  const orphaned = await parked(false);
+  const selected: Record<string, string[]> = {};
+  try {
+    for (const posture of ["nobypassrls", "bypassrls"] as const) {
+      await shared.admin.unsafe(`alter role "${shared.ownerRole}" ${posture}`);
+      selected[posture] = await rolledBack(async (tx) => {
+        await tx`select set_config('opengeni.session_work_cutover_settlement', 'on', true)`;
+        const rows = await tx<{ session_id: string }[]>`
+          select session_id::text
+          from opengeni_private.list_quiescence_receipt_wake_repairs_v1(100, null, null)`;
+        return rows.map((row) => row.session_id).filter((id) => id === waiting || id === orphaned);
+      });
+    }
+  } finally {
+    await shared.admin.unsafe(`alter role "${shared.ownerRole}" nobypassrls`);
+  }
+  // A turn left waiting with no waiter is settled; one whose waiter will
+  // resume it is not selected, also when FORCE RLS binds the owner.
+  expect(selected).toEqual({ nobypassrls: [orphaned], bypassrls: [orphaned] });
 }, 60_000);

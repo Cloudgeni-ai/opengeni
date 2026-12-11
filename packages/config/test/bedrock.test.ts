@@ -86,6 +86,24 @@ describe("Bedrock pricing", () => {
     ]);
     expect(bedrockModelPricing(APP)?.default.inputMicrosPerMillionTokens).toBe(4_000_000);
   });
+
+  test("Amazon Ergo costs its model card price; the US profile 10% more", () => {
+    expect(bedrockModelPricing("global.amazon.ergo-1.0")?.default).toMatchObject({
+      inputMicrosPerMillionTokens: 1_000_000,
+      cachedInputMicrosPerMillionTokens: 30_000,
+      cacheWriteMicrosPerMillionTokens: 1_250_000,
+      outputMicrosPerMillionTokens: 3_000_000,
+    });
+    expect(bedrockModelPricing("us.amazon.ergo-1.0")?.default).toMatchObject({
+      inputMicrosPerMillionTokens: 1_100_000,
+      cachedInputMicrosPerMillionTokens: 33_000,
+      cacheWriteMicrosPerMillionTokens: 1_375_000,
+      outputMicrosPerMillionTokens: 3_300_000,
+    });
+    // Bedrock offers Ergo only on the global and US profiles.
+    expect(bedrockModelPricing("eu.amazon.ergo-1.0")).toBeUndefined();
+    expect(bedrockModelPricing("amazon.ergo-1.0")).toBeUndefined();
+  });
 });
 
 describe("Bedrock provider", () => {
@@ -156,6 +174,18 @@ describe("Bedrock provider", () => {
     ).toBe(4_400_000 + 2_200_000);
   });
 
+  test("a system inference-profile ARN keeps its profile's EU residency", () => {
+    const arn =
+      "arn:aws:bedrock:eu-west-1:123456789012:inference-profile/eu.anthropic.claude-opus-5-5";
+    const model = configuredModels(
+      testSettings({ bedrockRegion: "eu-west-1", bedrockModels: arn }),
+    ).find((candidate) => candidate.upstreamModelId === arn);
+    expect(model).toMatchObject({
+      id: "bedrock/inference-profile/eu.anthropic.claude-opus-5-5",
+      residency: { geography: "eu", deploymentType: "bedrock_geo_profile" },
+    });
+  });
+
   test("discovered models join the list, and application profiles carry their name and base", () => {
     setBedrockDiscoveredModels([
       { upstreamModelId: "global.anthropic.claude-opus-5-5" },
@@ -171,6 +201,47 @@ describe("Bedrock provider", () => {
     expect(bedrockModels().some((m) => m.id === "bedrock/global.anthropic.claude-opus-5-5")).toBe(
       true,
     );
+  });
+
+  test("an allowed list naming Bedrock models bounds what discovery offers", () => {
+    setBedrockDiscoveredModels([
+      { upstreamModelId: "eu.anthropic.claude-opus-5-5" },
+      { upstreamModelId: "eu.anthropic.claude-sonnet-5-5" },
+      { upstreamModelId: "global.anthropic.claude-opus-5-5" },
+      { upstreamModelId: "global.amazon.ergo-1.0" },
+      { upstreamModelId: APP, baseUpstreamModelId: "eu.anthropic.claude-opus-5-5", name: "team-a" },
+      {
+        upstreamModelId: `${APP}x`,
+        baseUpstreamModelId: "eu.anthropic.claude-opus-5-5",
+        name: "team-b",
+      },
+    ]);
+    const value = testSettings({
+      bedrockRegion: "eu-west-1",
+      openaiApiKey: undefined,
+      openaiModel: "bedrock/eu.anthropic.claude-opus-5-5",
+      openaiAllowedModels:
+        "bedrock/eu.anthropic.claude-opus-5-5,bedrock/application-inference-profile/a1b2c3",
+    });
+    const offered = configuredModels(value)
+      .filter((model) => model.providerId.startsWith("bedrock"))
+      .map((model) => [model.id, model.label]);
+    expect(offered).toEqual([
+      ["bedrock/eu.anthropic.claude-opus-5-5", "Claude Opus 5.5 (EU)"],
+      ["bedrock/application-inference-profile/a1b2c3", "team-a (Claude Opus 5.5)"],
+    ]);
+    // OPENGENI_BEDROCK_MODELS is the operator's own list, so it is still offered.
+    expect(
+      configuredModels({ ...value, bedrockModels: "eu.anthropic.claude-sonnet-5-5" })
+        .filter((model) => model.providerId === "bedrock")
+        .map((model) => model.id),
+    ).toContain("bedrock/eu.anthropic.claude-sonnet-5-5");
+    // Without Bedrock models in the allowed list, discovery offers everything.
+    expect(
+      configuredModels(testSettings({ bedrockRegion: "eu-west-1" })).filter((model) =>
+        model.providerId.startsWith("bedrock"),
+      ),
+    ).toHaveLength(6);
   });
 
   test("a bedrock/ default model works without listing it", () => {
@@ -264,6 +335,57 @@ describe("Bedrock provider", () => {
         {},
       ),
     ).not.toThrow();
+  });
+
+  test("Amazon Ergo is served on Chat Completions, priced with its cache reads and writes", () => {
+    const value = testSettings({
+      bedrockRegion: "us-east-1",
+      bedrockModels: "global.amazon.ergo-1.0,us.amazon.ergo-1.0,eu.amazon.ergo-1.0,amazon.ergo-1.0",
+    });
+    const ergo = configuredModels(value).filter((model) => model.providerId === "bedrock-chat");
+    expect(ergo.map((model) => [model.id, model.api])).toEqual([
+      ["bedrock/global.amazon.ergo-1.0", "chat"],
+      ["bedrock/us.amazon.ergo-1.0", "chat"],
+    ]);
+    expect(configuredModels(value).some((model) => model.providerId === "bedrock")).toBe(false);
+    const [global, us] = ergo;
+    expect(global!.capabilities.reasoning).toMatchObject({
+      required: true,
+      defaultEffort: "medium",
+      efforts: ["low", "medium", "high", "xhigh", "max"],
+    });
+    expect(global!.capabilities.inputModalities).toEqual(["text"]);
+    expect(global!.residency).toMatchObject({
+      geography: "global",
+      deploymentType: "bedrock_global_profile",
+    });
+    expect(us!.residency).toMatchObject({ geography: "us" });
+    // 1M uncached input, 1M cache reads, 1M cache writes, 100k output on the US profile.
+    expect(
+      calculateModelUsageCostBreakdown(value, "bedrock/us.amazon.ergo-1.0", {
+        inputTokens: 3_000_000,
+        outputTokens: 100_000,
+        inputTokensDetails: { cached_tokens: 1_000_000, cache_write_tokens: 1_000_000 },
+      }).providerCostMicros,
+    ).toBe(1_100_000 + 33_000 + 1_375_000 + 330_000);
+  });
+
+  test("the Chat Completions provider id is reserved while Bedrock is on", () => {
+    const json = JSON.stringify([
+      {
+        id: "bedrock-chat",
+        api: "chat",
+        baseUrl: "https://example.com/v1",
+        apiKey: "k",
+        models: [{ id: "m" }],
+      },
+    ]);
+    expect(() =>
+      validateModelCatalogSettings(
+        testSettings({ bedrockRegion: "eu-west-1", modelProvidersJson: json }),
+        {},
+      ),
+    ).toThrow("bedrock-chat");
   });
 
   test("settings reject a malformed region or attribution role", () => {

@@ -1,6 +1,6 @@
 {
   "name": "@opengeni/example-northstar-support",
-  "version": "0.0.255",
+  "version": "0.0.266",
   "private": true,
   "type": "module",
   "scripts": {

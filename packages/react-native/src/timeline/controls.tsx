@@ -64,6 +64,9 @@ export function Button({
           borderWidth: variant === "destructive" ? 0 : 1,
           borderColor: palette.border,
           backgroundColor: palette.bg,
+          // A label too long for the line wraps inside the button, never past it.
+          maxWidth: "100%",
+          paddingVertical: label ? 4 : 0,
           flexDirection: "row",
           alignItems: "center",
           justifyContent: "center",
@@ -85,6 +88,8 @@ export function Button({
             fontSize: theme.size.sm,
             lineHeight: 18,
             color: palette.fg,
+            flexShrink: 1,
+            textAlign: "center",
           }}
         >
           {label}

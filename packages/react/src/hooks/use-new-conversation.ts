@@ -251,8 +251,17 @@ export function useNewConversation(options: UseNewConversationOptions = {}) {
       latencyMode: "standard",
     });
     const first = view && view.index < 0 ? modelLevelChoice(view, 0, false) : null;
+    if (first)
+      return {
+        model: first.model,
+        reasoningEffort: first.effort,
+        ...(first.latencyMode === "ultrafast" ? { latencyMode: first.latencyMode } : {}),
+      };
+    // On a level already, a level that always runs Ultrafast still sets it.
+    const onLevel = view && view.index >= 0 ? view.levels[view.index]! : null;
+    if (onLevel?.latencyMode === "ultrafast") return { ...selected, latencyMode: "ultrafast" };
     // Otherwise omit the model from the request and let the server default it.
-    return first ? { model: first.model, reasoningEffort: first.effort } : selected;
+    return selected;
   };
   const create: Attempt["create"] =
     options.createSession ??

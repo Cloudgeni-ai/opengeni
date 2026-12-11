@@ -1,0 +1,84 @@
+# Small-install profile: one replica of every Opengeni process, sized for a
+# small team's cluster with light use (to try Opengeni on one machine, use
+# values.single-node.example.yaml instead). Pass it first; your own values
+# override it (values that set replicas, disruption budgets or autoscaling
+# bring those back):
+#
+#   helm upgrade --install opengeni <chart> -f values.small.yaml -f my-values.yaml
+#
+# The chart defaults stay highly available (two or more replicas, disruption
+# budgets, spreading) and remain the recommendation for production clusters.
+# This profile trades that for footprint: a pod restart or node drain briefly
+# interrupts the API and console, and queued turns wait in Temporal until the
+# turn worker is back. Requests follow measured idle use (API about 350 MB, a
+# worker about 315 MB resident). Limits stay at the chart defaults: a pod can
+# burst to the same ceiling when the node has spare capacity, and above its
+# request it is among the first evicted under memory pressure. The totals cover
+# the Opengeni processes only, not Postgres, Temporal, NATS or object storage.
+
+api:
+  replicaCount: 1
+  resources:
+    requests:
+      cpu: 100m
+      memory: 512Mi
+  topologySpreadConstraints:
+    enabled: false
+  podDisruptionBudget:
+    enabled: false
+  autoscaling:
+    enabled: false
+
+worker:
+  topologySpreadConstraints:
+    enabled: false
+  control:
+    replicaCount: 1
+    resources:
+      requests:
+        cpu: 100m
+        memory: 384Mi
+    podDisruptionBudget:
+      enabled: false
+    autoscaling:
+      enabled: false
+  turns:
+    replicaCount: 1
+    resources:
+      requests:
+        cpu: 250m
+        memory: 768Mi
+    podDisruptionBudget:
+      enabled: false
+    autoscaling:
+      enabled: false
+
+web:
+  replicaCount: 1
+  resources:
+    requests:
+      cpu: 50m
+      memory: 128Mi
+  topologySpreadConstraints:
+    enabled: false
+  podDisruptionBudget:
+    enabled: false
+  autoscaling:
+    enabled: false
+
+# Off by default; when enabled, one small replica.
+relay:
+  replicaCount: 1
+  resources:
+    requests:
+      cpu: 25m
+      memory: 64Mi
+  topologySpreadConstraints:
+    enabled: false
+  podDisruptionBudget:
+    enabled: false
+  autoscaling:
+    enabled: false
+
+computeControl:
+  replicaCount: 1

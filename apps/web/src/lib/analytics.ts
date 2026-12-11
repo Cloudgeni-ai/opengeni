@@ -41,6 +41,7 @@ import {
   isChunkLoadError,
 } from "./client-error-reporting";
 import { installCaughtExceptionAnalytics } from "./caught-exception-analytics";
+import { iosAppContext } from "./ios-app-context-boot";
 import {
   leadingException,
   scrubPosthogExceptionProperties,
@@ -83,6 +84,10 @@ let latestSearch = "";
  * the ambient URL.
  */
 const PRIVATE_ADDRESS_PATH = /^\/share(?:\/|$)/u;
+/**
+ * The Opengeni phone apps' own pages: their sign-in and in-app viewers.
+ */
+const NATIVE_APP_PATH = /^\/native-(?:sign-in|view)(?:\/|$)/u;
 let lastPageViewKey: string | null = null;
 let identityGeneration = 0;
 let activeIdentity: AnalyticsIdentity | null = null;
@@ -115,15 +120,27 @@ function ambientAddressPrivate(): boolean {
   return Boolean(latestSearch) || PRIVATE_ADDRESS_PATH.test(latestPathname ?? "");
 }
 
+/**
+ * Whether GA4 and Reo, the third-party providers, must stay off: on a private
+ * address, on the phone apps' own pages, and for the whole tab once it was
+ * entered from the iOS app (the marker purchase prompts follow too), whose
+ * privacy declaration says it does no tracking. Read at boot, before anything
+ * loads, so later queryless pages and reloads in that tab stay covered.
+ * PostHog keeps running as it does on private addresses.
+ */
+function thirdPartyTrackingExcluded(): boolean {
+  return iosAppContext || NATIVE_APP_PATH.test(latestPathname ?? "") || ambientAddressPrivate();
+}
+
 export function syncAnalytics(config: AnalyticsConfig, pathname: string, search = ""): void {
   suspended = false;
   activeConfig = config;
   latestPathname = pathname;
   latestSearch = search;
-  // Reo observes the ambient URL itself. Keep it off query-bearing routes and
-  // private addresses; PostHog and GA4 below receive only our explicit
-  // content-free projection.
-  if (ambientAddressPrivate()) {
+  // Reo observes the ambient URL itself. Keep it off query-bearing routes,
+  // private addresses and the phone apps; PostHog and GA4 below receive only
+  // our explicit content-free projection.
+  if (thirdPartyTrackingExcluded()) {
     try {
       window.Reo?.unload?.();
     } catch {
@@ -138,7 +155,7 @@ export function syncAnalytics(config: AnalyticsConfig, pathname: string, search 
   }
   if (initialization) {
     if (providersReady) {
-      if (!ambientAddressPrivate()) {
+      if (!thirdPartyTrackingExcluded()) {
         if (config.providers.reo && !reoActive)
           void initializeReo(config.providers.reo.clientId).catch(() => {});
         if (config.providers.ga4 && !ga4Active)
@@ -202,7 +219,7 @@ export function captureAnalyticsEvent(
       return;
     const facts = { ...context, ...properties };
     posthogClient?.capture(name, facts);
-    if (ga4Active && !ambientAddressPrivate())
+    if (ga4Active && !thirdPartyTrackingExcluded())
       window.gtag?.("event", name, {
         ...facts,
         page_location: window.location.origin,
@@ -278,7 +295,7 @@ function dispatchPageView(pathname: string): void {
     $current_url: `${window.location.origin}${pathname}`,
     ...facts,
   });
-  if (ga4MeasurementId && ga4Active && !ambientAddressPrivate()) {
+  if (ga4MeasurementId && ga4Active && !thirdPartyTrackingExcluded()) {
     window.gtag?.("event", "page_view", {
       page_location: `${window.location.origin}${pathname}`,
       page_referrer: "",
@@ -289,7 +306,7 @@ function dispatchPageView(pathname: string): void {
 }
 
 async function initializeReo(clientId: string): Promise<void> {
-  if (!analyticsCollectionAllowed() || ambientAddressPrivate()) {
+  if (!analyticsCollectionAllowed() || thirdPartyTrackingExcluded()) {
     return;
   }
   if (!window.Reo) {
@@ -300,7 +317,7 @@ async function initializeReo(clientId: string): Promise<void> {
     script.src = `https://static.reo.dev/${encodeURIComponent(clientId)}/reo.js`;
     await appendExternalScript(script);
   }
-  if (!analyticsCollectionAllowed() || ambientAddressPrivate() || !window.Reo) {
+  if (!analyticsCollectionAllowed() || thirdPartyTrackingExcluded() || !window.Reo) {
     return;
   }
   reoActive = true;
@@ -498,7 +515,7 @@ function captureAuthReturn(marker: AuthReturnEvent | null): void {
     return;
   }
   const [method, outcome] = marker.split("_") as [
-    "google" | "github" | "apple",
+    "google" | "github" | "apple" | "microsoft",
     "signup" | "signin",
   ];
   captureAnalyticsEvent("signup_completed", { method, is_new_user: outcome === "signup" });
@@ -628,7 +645,7 @@ function resetProviderIdentity(force = false): void {
 }
 
 async function initializeGa4(measurementId: string): Promise<void> {
-  if (!analyticsCollectionAllowed() || ambientAddressPrivate()) {
+  if (!analyticsCollectionAllowed() || thirdPartyTrackingExcluded()) {
     return;
   }
   window.dataLayer ??= [];

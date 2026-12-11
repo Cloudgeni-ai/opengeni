@@ -16,6 +16,7 @@ import {
   SPEECH_PCM_FORMAT,
   startsAdtsFrame,
   startsContainer,
+  transcodeRecordingAudio,
 } from "../src/activities/recording-audio";
 import { readPcmWav } from "../src/activities/dictation-pieces";
 import {
@@ -36,6 +37,21 @@ import {
   loudnessAt,
   opusWebm,
 } from "./recording-audio-fixtures";
+
+/**
+ * A WebM/Opus fixture as the worker hands a meeting track to sound detection:
+ * decoded to speech PCM first. Opus in WebM starts after its encoder delay,
+ * so ffmpeg places its first sample a few milliseconds in, and the PCM the
+ * worker decodes starts at zero.
+ */
+async function speechPcm(bytes: Uint8Array): Promise<{ bytes: Uint8Array; extension: string }> {
+  const pcm = await transcodeRecordingAudio({
+    audio: { bytes, extension: "webm" },
+    format: SPEECH_PCM_FORMAT,
+    ffmpegPath,
+  });
+  return { bytes: pcm.bytes, extension: pcm.extension };
+}
 
 function split(bytes: Uint8Array, parts: number): Uint8Array[] {
   const size = Math.ceil(bytes.length / parts);
@@ -709,59 +725,70 @@ describe("recording audio", () => {
   });
 
   test.skipIf(!hasFfmpeg)("finds the sound in a track, and none in a silent one", async () => {
+    const soundOf = async (bytes: Uint8Array, durationMilliseconds: number) =>
+      (
+        await detectRecordingSound({
+          audio: await speechPcm(bytes),
+          durationMilliseconds,
+          ffmpegPath,
+        })
+      ).sound;
     // However short a silent track is, it has no sound; a short tone is all sound.
-    expect(
-      await detectRecordingSound({
-        audio: { bytes: gatedOpusWebm(2, []), extension: "webm" },
-        durationMilliseconds: 2_000,
-        ffmpegPath,
-      }),
-    ).toEqual([]);
-    expect(
-      await detectRecordingSound({
-        audio: { bytes: opusWebm(2), extension: "webm" },
-        durationMilliseconds: 2_000,
-        ffmpegPath,
-      }),
-    ).toEqual([{ startMilliseconds: 0, endMilliseconds: 2_000 }]);
+    expect(await soundOf(gatedOpusWebm(2, []), 2_000)).toEqual([]);
+    expect(await soundOf(opusWebm(2), 2_000)).toEqual([
+      { startMilliseconds: 0, endMilliseconds: 2_000 },
+    ]);
     const near = (actual: number, expected: number) =>
       expect(Math.abs(actual - expected)).toBeLessThan(300);
-    const sound = await detectRecordingSound({
-      audio: {
-        bytes: gatedOpusWebm(80, [
-          [0, 5],
-          [40, 45],
-        ]),
-        extension: "webm",
-      },
-      durationMilliseconds: 80_000,
-      ffmpegPath,
-    });
+    const sound = await soundOf(
+      gatedOpusWebm(80, [
+        [0, 5],
+        [40, 45],
+      ]),
+      80_000,
+    );
     expect(sound).toHaveLength(2);
     near(sound[0]!.startMilliseconds, 0);
     near(sound[0]!.endMilliseconds, 6_000);
     near(sound[1]!.startMilliseconds, 39_000);
     near(sound[1]!.endMilliseconds, 46_000);
-    expect(
-      await detectRecordingSound({
-        audio: { bytes: gatedOpusWebm(30, []), extension: "webm" },
-        durationMilliseconds: 30_000,
-        ffmpegPath,
-      }),
-    ).toEqual([]);
+    expect(await soundOf(gatedOpusWebm(30, []), 30_000)).toEqual([]);
     // A short pause stays in.
     expect(
-      await detectRecordingSound({
-        audio: {
-          bytes: gatedOpusWebm(30, [
-            [0, 10],
-            [20, 30],
-          ]),
-          extension: "webm",
-        },
-        durationMilliseconds: 30_000,
-        ffmpegPath,
-      }),
+      await soundOf(
+        gatedOpusWebm(30, [
+          [0, 10],
+          [20, 30],
+        ]),
+        30_000,
+      ),
     ).toEqual([{ startMilliseconds: 0, endMilliseconds: 30_000 }]);
   });
+
+  test.skipIf(!hasFfmpeg)(
+    "reports the pauses within the sound, where a long track may be cut",
+    async () => {
+      const near = (actual: number, expected: number) =>
+        expect(Math.abs(actual - expected)).toBeLessThan(300);
+      // Talk with a 2 s and a 1 s pause, and a 0.2 s gap too short to cut in.
+      const detected = await detectRecordingSound({
+        audio: await speechPcm(
+          gatedOpusWebm(30, [
+            [0, 8],
+            [10, 15],
+            [16, 20],
+            [20.2, 30],
+          ]),
+        ),
+        durationMilliseconds: 30_000,
+        ffmpegPath,
+      });
+      expect(detected.sound).toEqual([{ startMilliseconds: 0, endMilliseconds: 30_000 }]);
+      expect(detected.pauses).toHaveLength(2);
+      near(detected.pauses[0]!.startMilliseconds, 8_000);
+      near(detected.pauses[0]!.endMilliseconds, 10_000);
+      near(detected.pauses[1]!.startMilliseconds, 15_000);
+      near(detected.pauses[1]!.endMilliseconds, 16_000);
+    },
+  );
 });

@@ -787,7 +787,7 @@ describe("embedded worker lifecycle contract", () => {
             can_execute: true,
             public_execute: false,
             security_definer: true,
-            configuration: ["search_path=pg_catalog"],
+            configuration: ["search_path=pg_catalog, pg_temp"],
           },
           // Migration 0988: the queued-turn hold summary, created without
           // runtime EXECUTE; 1274 granted it.
@@ -823,6 +823,19 @@ describe("embedded worker lifecycle contract", () => {
           // created without runtime EXECUTE until a later migration grants it.
           {
             name: "end_agent_call_rings_v1(uuid)",
+            owner: "opengeni_migrator",
+            can_execute: false,
+            public_execute: false,
+            security_definer: true,
+            trigger_callable: false,
+            has_dependents: false,
+            configuration: ["search_path=pg_catalog, public, pg_temp"],
+          },
+          // Migration 1917: one keyset page of an organization's shared
+          // workspaces, created without runtime EXECUTE until a later
+          // migration grants it.
+          {
+            name: "list_organization_workspace_page_v1(uuid, timestamp with time zone, uuid, uuid[], integer)",
             owner: "opengeni_migrator",
             can_execute: false,
             public_execute: false,

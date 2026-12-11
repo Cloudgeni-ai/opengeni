@@ -434,3 +434,63 @@ test("a 404 is attributed to the provider account only from the provider's own r
     configureRuntimeMetricsHooks(null);
   }
 });
+
+test("a customer's Claude account out of credits is attributed to that account, not counted as an invalid request", async () => {
+  const calls: Array<{ httpStatus?: number; providerAccountRefusal?: string }> = [];
+  const invalid: Array<{ path: string; code: string }> = [];
+  let resolveAll!: () => void;
+  const done = new Promise<void>((resolve) => (resolveAll = resolve));
+  const settle = () => {
+    if (calls.length === 2 && invalid.length === 1) resolveAll();
+  };
+  configureRuntimeMetricsHooks({
+    onModelCall: ({ httpStatus, providerAccountRefusal }) => {
+      calls.push({
+        ...(httpStatus !== undefined ? { httpStatus } : {}),
+        ...(providerAccountRefusal ? { providerAccountRefusal } : {}),
+      });
+      settle();
+    },
+    onModelInvalidRequest: ({ path, code }) => {
+      invalid.push({ path, code });
+      settle();
+    },
+  });
+  const creditBody = JSON.stringify({
+    type: "error",
+    error: {
+      type: "invalid_request_error",
+      message:
+        "Your credit balance is too low to access the Anthropic API. Please go to Plans & Billing to upgrade or purchase credits.",
+    },
+  });
+  const malformedBody = JSON.stringify({
+    type: "error",
+    error: { type: "invalid_request_error", message: "max_tokens: Field required" },
+  });
+  try {
+    for (const body of [creditBody, malformedBody]) {
+      const fetcher = instrumentedModelFetch(
+        "organization-anthropic",
+        (async () => new Response(body, { status: 400 })) as typeof fetch,
+      );
+      const response = await fetcher("https://api.anthropic.com/v1/messages", {
+        method: "POST",
+        body: "{}",
+      });
+      expect(await response.text()).toBe(body);
+    }
+    await done;
+    // Let any stray late emission land before asserting none happened.
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(calls).toHaveLength(2);
+    expect(calls.filter((value) => value.providerAccountRefusal)).toEqual([
+      { httpStatus: 400, providerAccountRefusal: "credits_exhausted" },
+    ]);
+    expect(calls.filter((value) => !value.providerAccountRefusal)).toEqual([{ httpStatus: 400 }]);
+    // Only the malformed request is an invalid request.
+    expect(invalid.map((value) => value.code)).toEqual(["invalid_request_error"]);
+  } finally {
+    configureRuntimeMetricsHooks(null);
+  }
+});

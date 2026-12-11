@@ -20,6 +20,7 @@ import { synchronizeCanonicalHumanLoginBindings } from "@opengeni/db/canonical-h
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
 import { testSettings } from "@opengeni/testing/settings";
 import { Hono } from "hono";
+import { deriveOrganizationUserSetupToken } from "../src/auth/organization-user-setup";
 import { registerManagedOnboardingRoutes } from "../src/routes/managed-onboarding";
 import { registerCodexRoutes } from "../src/routes/codex";
 import { ApiHttpError } from "../src/http/api-error";
@@ -845,6 +846,25 @@ describe("organization membership routes", () => {
         organizationRole: "admin",
         sharedWorkspaceAccess: [],
       });
+
+      // An admin sees the invitation and delivery ids. With the Better Auth
+      // secret as well, they could compute a keyless link; it opens nothing.
+      expect(JSON.stringify(invitation)).not.toContain("setupTokenKey");
+      const computed = await deriveOrganizationUserSetupToken(managedSettings, {
+        invitationId: invitation.id,
+        deliveryId: invitation.delivery.id,
+      });
+      expect(computed.token).not.toBe(token);
+      const computedPreview = await previewApp.request(
+        "http://x/v1/auth/organization-setup/preview",
+        {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ token: computed.token }),
+        },
+      );
+      expect(computedPreview.status).toBe(200);
+      expect(await computedPreview.json()).toEqual({ state: "unavailable" });
 
       managedEmailOutcome = { status: "sent", providerMessageId: "retry-message" };
       const retryOperationId = crypto.randomUUID();

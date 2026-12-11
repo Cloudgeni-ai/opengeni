@@ -18,6 +18,7 @@ import {
   readSiteDataPath,
   SiteDataError,
   SITE_DATA_MAX_BATCH,
+  type SiteDataBadgeRule,
   type SiteDataFile,
   type SiteDataRecord,
   type SiteDataTouchedRecord,
@@ -262,6 +263,9 @@ export async function defineSiteDataCollection(
       ...(definition.jsonSchema === undefined ? {} : { jsonSchema: definition.jsonSchema }),
       ...(definition.indexedFields ? { indexedFields: definition.indexedFields } : {}),
       ...(definition.uniqueFields ? { uniqueFields: definition.uniqueFields } : {}),
+      ...(definition.badge === undefined
+        ? {}
+        : { badge: definition.badge as SiteDataBadgeRule | null }),
     },
     access.limits,
   );

@@ -33,7 +33,9 @@ describe("BrowserDownloadStore", () => {
       },
     };
     const failed = Promise.withResolvers<void>();
+    const uploading = Promise.withResolvers<void>();
     const upload = async () => {
+      uploading.resolve();
       await failed.promise;
     };
     try {
@@ -49,6 +51,10 @@ describe("BrowserDownloadStore", () => {
         ),
       ).rejects.toThrow();
       const joined = store.export(request, upload);
+      // Fail the transfer only once the export is in it: rejecting earlier
+      // leaves the failure unhandled until the export reaches the upload,
+      // which a loaded runner reports as an error of its own.
+      await uploading.promise;
       failed.reject(new Error("synthetic upload failure"));
       await expect(joined).rejects.toThrow("synthetic upload failure");
       let retries = 0;

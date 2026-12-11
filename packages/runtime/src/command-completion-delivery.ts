@@ -19,6 +19,7 @@
  * in flight or the turn is cancelled): those results stay pending and arrive
  * as ordinary input instead.
  */
+import { registerAgentToolDecorator } from "./agent-tool-view";
 import type { CallModelInputFilter, Tool } from "@openai/agents";
 import { modelToolTextBudgetBytes } from "./model-tool-result-store";
 
@@ -349,6 +350,7 @@ export function installCommandCompletionDelivery(
 ): void {
   if (agentDeliveries.has(agent)) return;
   agentDeliveries.set(agent, delivery);
+  registerAgentToolDecorator(agent, (tool) => commandCompletionDeliveringTool(tool, delivery));
   const getAllTools = agent.getAllTools.bind(agent);
   agent.getAllTools = async (runContext: unknown) =>
     (await getAllTools(runContext)).map((tool) => commandCompletionDeliveringTool(tool, delivery));
@@ -360,19 +362,6 @@ export function installCommandCompletionDelivery(
       return cloned;
     };
   }
-}
-
-/** Tools the runner binds by name outside `getAllTools` deliver results too. */
-export function commandCompletionToolResolver<
-  R extends ((input: any) => Promise<Tool<any> | null | undefined>) | undefined,
->(agent: object, resolve: R): R {
-  const delivery = agentDeliveries.get(agent);
-  if (!delivery || !resolve) return resolve;
-  const wrapped = async (input: unknown) => {
-    const tool = await resolve(input);
-    return tool ? commandCompletionDeliveringTool(tool, delivery) : tool;
-  };
-  return wrapped as R;
 }
 
 /**

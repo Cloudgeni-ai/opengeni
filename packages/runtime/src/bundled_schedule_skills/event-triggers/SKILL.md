@@ -1,6 +1,6 @@
 ---
 name: event-triggers
-description: Run work when something happens in another app, such as a new pull request, a Slack message, an email, a Linear issue or an MCP event. Read this before setting up "wake me when…", "whenever X happens…" or other work that should react to events.
+description: Run work when something happens in this workspace (meetings, chats) or another app, such as a pull request, a Slack message, an email or an MCP event. Read this before setting up "wake me when…", "whenever X happens…" or other work that should react to events.
 ---
 
 # React to events
@@ -27,8 +27,9 @@ after its instructions.
 ## Add a webhook source
 
 `event_sources_create_webhook` adds any app that sends JSON webhooks. Pass
-`preset` for `linear`, `sentry` or `tailscale`. For any other app, read its
-webhook docs and write `format`:
+`preset` for `linear`, `sentry`, `tailscale` or `azure-monitor` (Azure Monitor
+alerts; see below). For any other app, read its webhook docs and write
+`format`:
 
 - `signature`, how the app proves a delivery is its own:
   - `{ "scheme": "standard_webhooks" }`: `webhook-id`, `webhook-timestamp` and
@@ -74,6 +75,20 @@ seen. Fix the format with `event_sources_update` until deliveries are
 accepted. Apps that send form bodies, or that need a challenge answered when
 the URL is registered, can't be added this way.
 
+The `azure-monitor` preset reads Azure Monitor alerts in the common alert
+schema. An action group can't sign, so it is a `url_token` source: save a
+secret as above, then `registerUrl`, with `<secret>` replaced the same way,
+goes into the alert rule's action group as a Webhook action (not Secure
+webhook) with **Enable the common alert schema** turned on. Without Azure
+access, ask the user to add it and say which saved secret belongs in the URL.
+Event types are `Fired` and `Resolved`; trigger on `Fired` unless the user
+also wants resolutions. The whole alert is the event's data, so conditions
+read it under `data.data`, such as `data.data.essentials.severity` (`Sev0`
+most severe to `Sev4`), and `data.data.essentials.alertTargetIDs` holds the
+affected resources' Azure IDs. Azure doesn't retry a refused call and then
+stops calling the URL for 15 minutes, so check the source's delivery log
+after the action group's Test.
+
 ## Wake this chat
 
 For "wake me when X", "tell me when X happens" or "continue once X", call
@@ -106,6 +121,15 @@ user asks.
 - A burst of events becomes one run. At most `maxRunsPerHour` event runs start
   in an hour (default 30); further events wait and arrive together. Raise it
   only for a real need.
+- `runPerSubject: true` starts one run per subject (a pull request, an issue,
+  a thread) instead of one for every pending event, and a subject's next run
+  waits while its previous run's chat is still working. Use it when each
+  subject needs its own run, such as reviewing every pull request again after
+  new commits.
+- `quietSeconds` waits until no new event about a run arrived for that many
+  seconds (0 to 900, and at most three times that after the first event), so a
+  series of pushes becomes one run. Leave it out to run a few seconds after
+  the first event.
 
 ## When a run starts
 

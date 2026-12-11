@@ -34,7 +34,6 @@ import {
   Root,
   SendButton,
   Status,
-  StopButton,
   Surface,
   useChatComposerController,
   type ChatComposerMessages,
@@ -84,6 +83,14 @@ export type ChatComposerProps = {
   controlsStart?: ReactNode | undefined;
   /** App actions beside Pause/Send, ordered before the built-in actions. */
   actionsStart?: ReactNode | undefined;
+  /**
+   * Takes Send's place while there is nothing to send and nothing runs, so the
+   * composer ends in one round primary button (for example voice). `null`
+   * hides Send then, for a host that puts voice in `actionsEnd`.
+   */
+  idleAction?: ReactNode | undefined;
+  /** After dictation, right before Stop and Send (a voice control that must stay mounted). */
+  actionsEnd?: ReactNode | undefined;
   /** Extra classes for the built-in attach control (e.g. `max-sm:hidden`). */
   attachButtonClassName?: string | undefined;
   /** Provider-neutral speech capability. Provider configuration stays in workspace settings. */
@@ -109,10 +116,10 @@ export type ChatComposerProps = {
   /** Partial overrides for all composer-owned visible and accessible copy. */
   messages?: Partial<ChatComposerMessages> | undefined;
   /**
-   * Run control: `pause` (default) shows the workstream Pause control while
-   * the agent works (or `running`) and the paused strip; `stop` shows Stop
-   * only while `running`, and the next message continues a stopped
-   * conversation; `none` shows neither.
+   * Run control: `stop` (default) turns Send into Stop while the agent works
+   * and the box is empty, and Escape stops; the next message continues a
+   * stopped conversation. `pause` shows the workstream Pause control and the
+   * paused strip instead; `none` shows neither.
    */
   runControl?: ComposerRunControl | undefined;
   /**
@@ -151,6 +158,8 @@ export function ChatComposer({
   controlsLeading,
   controlsStart,
   actionsStart,
+  idleAction,
+  actionsEnd,
   attachButtonClassName,
   transcription,
   transcriptionClassName,
@@ -246,15 +255,6 @@ export function ChatComposer({
                     >
                       {controlsLeading}
                       <AttachButton className={attachButtonClassName} />
-                      {transcription ? (
-                        <ComposerTranscriptionControl
-                          {...transcription}
-                          suppressed={transcriptionSuppressed}
-                          className={[transcription.className, transcriptionClassName]
-                            .filter(Boolean)
-                            .join(" ")}
-                        />
-                      ) : null}
                       {models ? (
                         <motion.span
                           layout
@@ -289,10 +289,21 @@ export function ChatComposer({
                     }
                   >
                     {actionsStart}
+                    {/* Dictation sits with the trailing actions, beside the primary button. */}
+                    {transcription ? (
+                      <ComposerTranscriptionControl
+                        {...transcription}
+                        suppressed={transcriptionSuppressed}
+                        className={[transcription.className, transcriptionClassName]
+                          .filter(Boolean)
+                          .join(" ")}
+                      />
+                    ) : null}
+                    {actionsEnd}
                     <PauseButton />
-                    <StopButton />
                     <AlternateSendButton />
-                    <SendButton />
+                    {/* Send turns into Stop while it runs with nothing to send. */}
+                    <SendButton idleAction={idleAction} />
                   </Actions>
                 </LayoutGroup>
               </Footer>

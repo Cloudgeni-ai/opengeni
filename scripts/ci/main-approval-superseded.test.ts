@@ -1,6 +1,8 @@
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
 import {
   cadenceApi,
+  inspectParkedRun,
+  inspectQueuedRun,
   supersededParkedRuns,
   isVersionMerge,
   startedJobCount,
@@ -216,4 +218,99 @@ test("a read survives one gateway error; a mutation is sent once", async () => {
     "GET /repos/o/r/commits/main",
     "POST /repos/o/r/actions/runs/1/cancel",
   ]);
+});
+
+/** Answers each request with the next reply: a status, or a 200 or 502 whose body resets. */
+const scriptedFetcher = (replies: (number | "reset" | "502 reset")[], calls: string[]) =>
+  (async (url: string, init?: RequestInit) => {
+    calls.push(`${init?.method ?? "GET"} ${new URL(url).pathname}`);
+    const reply = replies.shift() ?? 200;
+    const body = new ReadableStream({
+      start(controller) {
+        if (typeof reply === "string")
+          return controller.error(new Error("ECONNRESET socket hang up"));
+        controller.enqueue(new TextEncoder().encode(JSON.stringify({ total_count: 0 })));
+        controller.close();
+      },
+    });
+    const status = reply === "reset" ? 200 : reply === "502 reset" ? 502 : reply;
+    return new Response(body, { status });
+  }) as typeof fetch;
+
+test("a read whose body resets mid-download is retried; a mutation's is not re-sent", async () => {
+  // A heavy re-run's 67-job list reset while downloading on every pass.
+  const calls: string[] = [];
+  const fetcher = scriptedFetcher(["reset", 200, "reset"], calls);
+  const api = cadenceApi("o/r", "t", fetcher, { delaysMs: [0, 0], sleep: async () => {} });
+
+  expect(await api("actions/runs/1/jobs")).toEqual({ total_count: 0 });
+  await expect(api("actions/runs/1/rerun", { method: "POST" })).rejects.toThrow("ECONNRESET");
+  expect(calls).toEqual([
+    "GET /repos/o/r/actions/runs/1/jobs",
+    "GET /repos/o/r/actions/runs/1/jobs",
+    "POST /repos/o/r/actions/runs/1/rerun",
+  ]);
+});
+
+test("gateway errors and body resets share one retry budget", async () => {
+  const calls: string[] = [];
+  const slept: number[] = [];
+  // A gateway error whose body also reset must still get its retry.
+  const fetcher = scriptedFetcher(["502 reset", "reset", 502, "reset", 200], calls);
+  const api = cadenceApi("o/r", "t", fetcher, {
+    delaysMs: [1, 2, 3],
+    sleep: async (ms) => void slept.push(ms),
+  });
+
+  await expect(api("actions/runs/1/jobs")).rejects.toThrow("ECONNRESET");
+  expect(calls).toHaveLength(4);
+  expect(slept).toEqual([1, 2, 3]);
+});
+
+test("a run whose state stays unreadable is kept, and the pass goes on", async () => {
+  // Passes 47659657428 and 47687888577 ended on exactly this: a heavy re-run's
+  // job list returned 502 (or reset) on every retry.
+  const listed = (id: number) => ({
+    id,
+    head_sha: `${id}`.padStart(40, "a"),
+    created_at: hoursAgo(10),
+    run_attempt: 1,
+    run_started_at: hoursAgo(10),
+    head_commit: { message: "fix: x" },
+  });
+  // Run 1's deployments read works but its job list fails: a partial read must
+  // not mix fresh deployments with a default job count.
+  const api = async (path: string) => {
+    if (path.startsWith("actions/runs/1/jobs")) throw new Error(`GET ${path}: 502`);
+    if (path.endsWith("/pending_deployments")) return [{ environment: { name: "public-release" } }];
+    return { total_count: 1, jobs: [{ status: "waiting", conclusion: null }] };
+  };
+  const log = spyOn(console, "log").mockImplementation(() => {});
+
+  const unreadableParked = await inspectParkedRun(api, listed(1));
+  const readableParked = await inspectParkedRun(api, listed(2));
+  const unreadableQueued = await inspectQueuedRun(api, listed(1));
+  const readableQueued = await inspectQueuedRun(api, listed(2));
+  const lines = log.mock.calls.map((c) => c.join(" "));
+  log.mockRestore();
+
+  expect(lines).toEqual([
+    "::warning::parked run 1 unreadable, kept: GET actions/runs/1/jobs?filter=latest&per_page=100: 502",
+    "::warning::queued run 1 unreadable, kept: GET actions/runs/1/jobs?filter=latest&per_page=100: 502",
+  ]);
+  expect(unreadableParked).toMatchObject({
+    activeJobs: 1,
+    pendingEnvironments: [],
+    unreadable: true,
+  });
+  expect(readableParked).toMatchObject({ activeJobs: 0, pendingEnvironments: ["public-release"] });
+  expect(readableParked.unreadable).toBeUndefined();
+  const parked = [unreadableParked, readableParked, ...[3, 4, 5, 6, 7].map((id) => run(id, 9))];
+  expect(supersededParkedRuns(parked, "f".repeat(40), now)).toEqual([2]);
+
+  expect(unreadableQueued).toMatchObject({ startedJobs: Infinity, unreadable: true });
+  expect(readableQueued.startedJobs).toBe(0);
+  expect(
+    supersededQueuedRuns([unreadableQueued, readableQueued], hoursAgo(0), "f".repeat(40), now),
+  ).toEqual([2]);
 });

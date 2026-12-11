@@ -22,18 +22,6 @@ const getCompanyProfileAgentPolicy = mock(async (_workspace: string) => ({
   version: 3,
   updatedAt: "2026-10-01T00:00:00.000Z",
 }));
-const updateCompanyProfileAgentPolicy = mock(
-  async (
-    _workspace: string,
-    request: { mode: "off" | "suggest" | "automatic"; expectedVersion: number },
-  ) => ({
-    organizationId: "account-1",
-    mode: request.mode,
-    version: request.expectedVersion + 1,
-    updatedAt: "2026-10-01T00:00:00.000Z",
-    changed: true,
-  }),
-);
 const context = {
   client: {
     getAgentLearningSettings: mock(async (_workspace: string, scope: string) => ({
@@ -43,7 +31,6 @@ const context = {
     })),
     saveAgentLearningSettings,
     getCompanyProfileAgentPolicy,
-    updateCompanyProfileAgentPolicy,
   },
   captureWorkspaceInvocation: () => ({}),
   ownsWorkspaceInvocation: () => true,
@@ -52,9 +39,9 @@ mock.module("@opengeni/react/app/app-context", () => ({ useAppContext: () => con
 mock.module("sonner", () => ({ toast: Object.assign(() => 0, { error: () => 0 }) }));
 const {
   LearningSettings,
+  PrivateChatLearningSection,
   learningSummary,
   reviewEmptyLine,
-  useIdentityLearningPolicy,
   useLearningDefaults,
 } = await import("./knowledge-learning");
 
@@ -71,31 +58,29 @@ const openReview = mock(() => undefined);
 
 function Harness({
   canManageWorkspace,
-  ownsOrganization = false,
   waiting = null,
   failed = false,
   personal = false,
 }: {
   canManageWorkspace: boolean;
-  ownsOrganization?: boolean;
   waiting?: number | null;
   failed?: boolean;
   personal?: boolean;
 }) {
   const shared = useLearningDefaults(workspaceId, "workspace");
   const mine = useLearningDefaults(workspaceId, "personal");
-  const identity = useIdentityLearningPolicy(workspaceId, ownsOrganization);
+  // The Agent learning page, then Preferences' private chats, which use the same rows.
   return (
-    <LearningSettings
-      workspaceName="Design preview"
-      organizationName="Acme Robotics"
-      personal={personal}
-      canManageWorkspace={canManageWorkspace}
-      shared={shared}
-      mine={mine}
-      identity={identity}
-      review={{ count: waiting, partial: false, failed, onOpen: openReview }}
-    />
+    <>
+      <LearningSettings
+        workspaceName="Design preview"
+        personal={personal}
+        canManageWorkspace={canManageWorkspace}
+        shared={shared}
+        review={{ count: waiting, partial: false, failed, onOpen: openReview }}
+      />
+      <PrivateChatLearningSection defaults={mine} organizationName="Acme Robotics" />
+    </>
   );
 }
 
@@ -134,10 +119,11 @@ test("shared and private chats are two labelled groups; a change saves at once",
     await act(async () => root.render(<Harness canManageWorkspace />));
     await settle();
     expect(container.textContent).toContain("Shared chats in Design preview");
-    expect(container.textContent).toContain("Your private chats (all workspaces)");
+    expect(container.textContent).toContain("Agent learning in your private chats");
     const groups = [...container.querySelectorAll("section")];
     // A private chat's own Instructions mode governs the workspace instructions it saves.
-    const privateRows = [...groups[1]!.querySelectorAll("[data-slot=setting-row]")];
+    const privateGroup = groups.find((group) => group.textContent?.includes("your private chats"))!;
+    const privateRows = [...privateGroup.querySelectorAll("[data-slot=setting-row]")];
     expect(privateRows.map((row) => row.textContent?.startsWith("Instructions"))).toContain(true);
     expect(privateRows).toHaveLength(3);
     expect(container.textContent).not.toContain("Allow updates");
@@ -173,10 +159,14 @@ test("a Personal workspace shows its own Workspace layer beside your private cha
     await settle();
     expect(container.textContent).toContain("Chats in Design preview");
     expect(container.textContent).toContain("Only you are in this workspace.");
-    expect(container.textContent).toContain("Your private chats (all workspaces)");
+    expect(container.textContent).toContain("Agent learning in your private chats");
     const groups = [...container.querySelectorAll("section")];
     expect(groups[0]!.querySelectorAll("[data-slot=setting-row]")).toHaveLength(3);
-    expect(groups[1]!.querySelectorAll("[data-slot=setting-row]")).toHaveLength(3);
+    expect(
+      groups
+        .find((group) => group.textContent?.includes("your private chats"))!
+        .querySelectorAll("[data-slot=setting-row]"),
+    ).toHaveLength(3);
     const workspaceReview = [...groups[0]!.querySelectorAll<HTMLElement>("[role=radio]")].find(
       (radio) =>
         radio.textContent === "Review first" &&
@@ -235,52 +225,45 @@ test("points per-chat changes at the chat's Agent tab and opens Review from the 
   }
 });
 
-test("organization owners and admins get an Organization identity row in the same words", async () => {
-  getCompanyProfileAgentPolicy.mockClear();
-  updateCompanyProfileAgentPolicy.mockClear();
+test("the Agent learning page is this workspace's chats and Review, with a way to your private chats", async () => {
   const container = document.createElement("div");
   document.body.append(container);
   const root = createRoot(container);
+  const openPrivateChats = mock(() => undefined);
+  function PageOnly() {
+    const shared = useLearningDefaults(workspaceId, "workspace");
+    return (
+      <LearningSettings
+        workspaceName="Design preview"
+        personal={false}
+        canManageWorkspace
+        shared={shared}
+        review={{ count: 0, partial: false, failed: false, onOpen: openReview }}
+        onOpenPrivateChats={openPrivateChats}
+      />
+    );
+  }
   try {
-    await act(async () => root.render(<Harness canManageWorkspace ownsOrganization />));
+    await act(async () => root.render(<PageOnly />));
     await settle();
-    expect(getCompanyProfileAgentPolicy).toHaveBeenCalledWith(workspaceId);
-    expect(container.textContent).toContain("All of Acme Robotics");
-    const identityRow = () =>
-      [...container.querySelectorAll<HTMLElement>("[data-slot=setting-row]")].find((row) =>
-        row.textContent?.startsWith("Organization identity"),
-      );
-    if (!identityRow()) throw new Error("Missing Organization identity row");
-    // `suggest` is Review first here: no "Require approval" anywhere.
-    const radios = () => [...identityRow()!.querySelectorAll<HTMLButtonElement>("[role=radio]")];
-    expect(radios().map((radio) => radio.textContent)).toEqual([
-      "Automatic",
-      "Review first",
-      "Off",
-    ]);
-    expect(
-      radios().find((radio) => radio.getAttribute("aria-checked") === "true")?.textContent,
-    ).toBe("Review first");
-    expect(container.textContent).not.toContain("Require approval");
-    expect(identityRow()!.textContent).toContain("that person confirms them in the chat");
-    await act(async () =>
-      radios()
-        .find((radio) => radio.textContent === "Automatic")!
-        .click(),
-    );
-    await settle();
-    expect(updateCompanyProfileAgentPolicy).toHaveBeenCalledWith(
-      workspaceId,
-      expect.objectContaining({ mode: "automatic", expectedVersion: 3 }),
-    );
-    expect(identityRow()!.textContent).toContain("right away");
+    expect(container.textContent).toContain("Shared chats in Design preview");
+    // The private chats' modes moved to Preferences; the organization identity is retired.
+    // Links about a refused change still land here, so one row points there.
+    expect(container.textContent).not.toContain("Organization identity");
+    expect(container.querySelectorAll("section")).toHaveLength(3);
+    const row = [
+      ...container.querySelectorAll<HTMLElement>("[data-slot=setting-nav-row] > *"),
+    ].find((element) => element.textContent?.includes("Agent learning in your private chats"));
+    if (!row) throw new Error("Missing the private chats row");
+    await act(async () => row.click());
+    expect(openPrivateChats).toHaveBeenCalledTimes(1);
   } finally {
     await act(async () => root.unmount());
     container.remove();
   }
 });
 
-test("people who don't administer the organization get no identity row and no policy read", async () => {
+test("the retired organization identity gets no row and no policy read", async () => {
   getCompanyProfileAgentPolicy.mockClear();
   const container = document.createElement("div");
   document.body.append(container);

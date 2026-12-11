@@ -156,17 +156,26 @@ describe("persistent stock conversation controller", () => {
   const goalPill = (page: Page) => page.locator('[data-og-session-chrome-signal="goal"]');
   const queueChip = (page: Page) => page.locator('[data-og-session-chrome-signal="queue"]');
 
-  test("a legacy server can still render the old secure-question save picker", async () => {
+  test("a legacy server offers all three save choices, the agent's request preselected", async () => {
     await open(1440, "controller=1&scenario=secure-question&legacy=1", async (page) => {
       const card = page.locator("[data-human-input-request]");
       await card.waitFor();
-      const destination = card.getByLabel("Save to", { exact: true });
-      expect(await destination.locator("option").allTextContents()).toEqual([
-        "Only me",
-        "This task",
-        "This workspace",
-      ]);
-      expect(await destination.inputValue()).toBe("workspace");
+      const destination = card.getByRole("radiogroup", { name: "Save to", exact: true });
+      expect(
+        await destination
+          .getByRole("radio")
+          .evaluateAll((items) => items.map((item) => item.textContent?.trim())),
+      ).toEqual(["Only me", "This chat", "Workspace"]);
+      expect(await destination.getByRole("radio", { name: "Only me", exact: true }).count()).toBe(
+        1,
+      );
+      expect(
+        await destination
+          .getByRole("radio", { name: "Workspace", exact: true })
+          .getAttribute("aria-checked"),
+      ).toBe("true");
+      expect(await card.locator("[data-secret-save-to-requested]").textContent()).toBe("Suggested");
+      expect(await card.locator("select").count()).toBe(0);
       const evidence = process.env.OPENGENI_CONVERSATION_EVIDENCE_DIR;
       if (evidence) {
         mkdirSync(evidence, { recursive: true });
@@ -176,14 +185,24 @@ describe("persistent stock conversation controller", () => {
   }, 60_000);
 
   for (const width of [1440, 390]) {
-    test(`secure question offers and submits only This task at ${width}px`, async () => {
+    test(`secure question offers and submits only This chat at ${width}px`, async () => {
       await open(width, "controller=1&scenario=secure-question", async (page) => {
         const card = page.locator("[data-human-input-request]");
         await card.waitFor();
-        expect(await card.getByText("Save to: This task", { exact: true }).isVisible()).toBe(true);
+        const saveTo = card.locator("[data-secret-save-to-description]");
+        expect(await saveTo.isVisible()).toBe(true);
+        expect(await saveTo.textContent()).toStartWith("Save to: This chat · ");
         expect(await card.locator("select").count()).toBe(0);
+        expect(
+          await card.getByText("Your login for example.com", { exact: true }).isVisible(),
+        ).toBe(true);
+        // The card never asks the browser for the app's own saved login.
+        const username = card.getByLabel("Username", { exact: true });
+        expect(await username.getAttribute("autocomplete")).toBe("off");
+        expect(await username.getAttribute("data-1p-ignore")).toBe("true");
         const password = card.getByLabel("Password", { exact: true });
         expect(await password.getAttribute("type")).toBe("password");
+        expect(await password.getAttribute("autocomplete")).toBe("new-password");
         const evidence = process.env.OPENGENI_CONVERSATION_EVIDENCE_DIR;
         if (evidence) {
           mkdirSync(evidence, { recursive: true });

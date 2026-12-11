@@ -9,6 +9,8 @@ import {
   RevokeOrganizationModelProviderConnectionRequest,
   SetOrganizationCompatibleEndpointModelReasoningRequest,
   SetOrganizationCustomModelListPriceRequest,
+  COMPATIBLE_MODEL_NO_API_KEY,
+  compatibleModelStoredApiKey,
   type CompatibleModelApi,
   type CompatibleModelReasoning,
 } from "@opengeni/contracts";
@@ -18,6 +20,8 @@ import {
   type Settings,
 } from "@opengeni/config";
 import {
+  assertCompatibleModelBaseUrlAllowed,
+  assertCompatibleModelCredentialAllowed,
   discoverCompatibleModelReasoning,
   requireEnvironmentEncryption,
   verifyDirectModelAccess,
@@ -41,7 +45,7 @@ import {
   type OrganizationCompatibleEndpoint as StoredEndpoint,
   type OrganizationCompatibleEndpointModel as StoredModel,
 } from "@opengeni/db";
-import { pinnedFetch } from "@opengeni/network";
+import { modelEndpointFetch } from "@opengeni/network";
 import type { Context, Hono } from "hono";
 import { HTTPException } from "hono/http-exception";
 import { z } from "zod";
@@ -56,9 +60,12 @@ import { parseRequestBody } from "../http/request-body";
 // access policy through the model-connections access routes), except that an
 // organization can connect several: each is addressed by its connection id.
 // Every model and key is checked with a short request to the endpoint before
-// it is saved; that request, like every later model call, is DNS-pinned to
-// public addresses and refuses redirects. A model's reasoning levels are read
-// from the endpoint's model listing unless the administrator sets them.
+// it is saved; that request, like every later model call, is DNS-pinned and
+// refuses redirects. Base URLs and their requests must be public HTTPS unless
+// the operator allows private network targets (self-host). An endpoint can be
+// connected without a key; its requests then carry no Authorization header.
+// A model's reasoning levels are read from the endpoint's model listing
+// unless the administrator sets them.
 
 const BASE = "/v1/organizations/:organizationId/model-providers/openai_compatible/endpoints";
 
@@ -85,10 +92,16 @@ function modelJson(settings: Settings, model: StoredModel) {
   });
 }
 
+/** Whether a key about to be stored is a real key rather than the no-key marker. */
+function hasKey(apiKey: string): boolean {
+  return apiKey !== COMPATIBLE_MODEL_NO_API_KEY;
+}
+
 function endpointJson(
   settings: Settings,
   endpoint: StoredEndpoint,
   models: readonly StoredModel[],
+  keyed: boolean,
 ) {
   return OrganizationCompatibleEndpoint.parse({
     id: endpoint.id,
@@ -97,6 +110,7 @@ function endpointJson(
     baseUrl: endpoint.baseUrl,
     api: endpoint.api,
     label: endpoint.label,
+    hasKey: keyed,
     models: models.map((model) => modelJson(settings, model)),
     createdAt: endpoint.createdAt.toISOString(),
     updatedAt: endpoint.updatedAt.toISOString(),
@@ -117,14 +131,8 @@ export function registerOrganizationCompatibleModelEndpointRoutes(
   app: Hono,
   deps: ApiRouteDeps,
 ): void {
-  /** DNS-pinned like every call to the endpoint, refusing redirects. */
-  const endpointFetch =
-    deps.directModelFetch ??
-    (((input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) =>
-      pinnedFetch(input as string | URL | Request, init, deps.settings, {
-        label: "Model endpoint",
-        requireHttpsOutsideLocalTest: true,
-      })) as typeof fetch);
+  /** The same transport as every call to the endpoint (see modelEndpointFetch). */
+  const endpointFetch = deps.directModelFetch ?? modelEndpointFetch(deps.settings);
 
   /** Send one short test request to the endpoint. */
   async function verify(
@@ -177,11 +185,13 @@ export function registerOrganizationCompatibleModelEndpointRoutes(
 
   app.get(BASE, async (c) => {
     const actor = await administrator(c, false);
-    const endpoints = await listOrganizationCompatibleEndpoints(deps.db, actor);
+    const endpoints = await listOrganizationCompatibleEndpoints(deps.db, actor, {
+      keyState: deps.settings,
+    });
     return c.json(
       OrganizationCompatibleEndpointsResponse.parse({
-        endpoints: endpoints.map(({ endpoint, models }) =>
-          endpointJson(deps.settings, endpoint, models),
+        endpoints: endpoints.map(({ endpoint, models, hasKey: keyed }) =>
+          endpointJson(deps.settings, endpoint, models, keyed ?? true),
         ),
         priceBasisModelIds: connectedModelPriceBasisModelIds(deps.settings),
       }),
@@ -193,16 +203,20 @@ export function registerOrganizationCompatibleModelEndpointRoutes(
     const payload = await jsonBody(
       c,
       CreateOrganizationCompatibleEndpointRequest,
-      "Enter the endpoint’s public HTTPS base URL, an API key and a model ID",
+      "Enter the endpoint’s base URL and a model ID",
     );
+    assertCompatibleModelBaseUrlAllowed(payload.baseUrl, deps.settings);
     const key = requireEnvironmentEncryption(deps.settings);
-    await verify(payload, payload.model, payload.apiKey);
-    const reasoning = await reasoningFor(payload.reasoning, payload, payload.model, payload.apiKey);
+    const apiKey = compatibleModelStoredApiKey(payload.apiKey);
+    // Vertex AI signs in as a Google service account; nothing else does.
+    assertCompatibleModelCredentialAllowed(payload.baseUrl, apiKey);
+    await verify(payload, payload.model, apiKey);
+    const reasoning = await reasoningFor(payload.reasoning, payload, payload.model, apiKey);
     try {
       const { endpoint, model } = await createOrganizationCompatibleEndpoint(deps.db, {
         ...actor,
-        credentialEncrypted: encryptEnvironmentValue(key, payload.apiKey),
-        credentialDigest: organizationModelProviderCredentialDigest(payload.apiKey),
+        credentialEncrypted: encryptEnvironmentValue(key, apiKey),
+        credentialDigest: organizationModelProviderCredentialDigest(apiKey),
         baseUrl: payload.baseUrl,
         api: payload.api,
         label: payload.label ?? null,
@@ -210,7 +224,7 @@ export function registerOrganizationCompatibleModelEndpointRoutes(
         reasoning,
         operationId: payload.operationId,
       });
-      return c.json(endpointJson(deps.settings, endpoint, [model]), 201);
+      return c.json(endpointJson(deps.settings, endpoint, [model], hasKey(apiKey)), 201);
     } catch (error) {
       conflict(error, "This organization has connected the most endpoints it can.");
     }
@@ -226,18 +240,21 @@ export function registerOrganizationCompatibleModelEndpointRoutes(
     );
     const key = requireEnvironmentEncryption(deps.settings);
     const { endpoint } = await activeEndpoint(actor, connectionId);
+    // An empty key makes the endpoint keyless: its requests then carry no Authorization.
+    const apiKey = compatibleModelStoredApiKey(payload.apiKey);
+    assertCompatibleModelCredentialAllowed(endpoint.baseUrl, apiKey);
     // Check the new key with one of the endpoint's models.
     const [model] = await listOrganizationCompatibleEndpointModels(deps.db, {
       ...actor,
       connectionId,
     });
-    if (model) await verify(endpoint, model.upstreamModelId, payload.apiKey);
+    if (model) await verify(endpoint, model.upstreamModelId, apiKey);
     try {
       const updated = await replaceOrganizationCompatibleEndpointKey(deps.db, {
         ...actor,
         connectionId,
-        credentialEncrypted: encryptEnvironmentValue(key, payload.apiKey),
-        credentialDigest: organizationModelProviderCredentialDigest(payload.apiKey),
+        credentialEncrypted: encryptEnvironmentValue(key, apiKey),
+        credentialDigest: organizationModelProviderCredentialDigest(apiKey),
         operationId: payload.operationId,
         expectedVersion: payload.expectedVersion,
       });
@@ -245,7 +262,7 @@ export function registerOrganizationCompatibleModelEndpointRoutes(
         ...actor,
         connectionId,
       });
-      return c.json(endpointJson(deps.settings, updated, models));
+      return c.json(endpointJson(deps.settings, updated, models, hasKey(apiKey)));
     } catch (error) {
       conflict(error, "This endpoint can’t take another change right now.");
     }
@@ -265,7 +282,7 @@ export function registerOrganizationCompatibleModelEndpointRoutes(
         connectionId,
         ...payload,
       });
-      return c.json(endpointJson(deps.settings, revoked, []));
+      return c.json(endpointJson(deps.settings, revoked, [], false));
     } catch (error) {
       conflict(error, "This endpoint can’t take another change right now.");
     }
@@ -350,7 +367,7 @@ export function registerOrganizationCompatibleModelEndpointRoutes(
       SetOrganizationCustomModelListPriceRequest,
       "Choose a model to price it like, or enter a price",
     );
-    const price = acceptedListPrice(deps.settings, payload.listPrice);
+    const price = acceptedListPrice(deps.settings, payload.listPrice, { azure: false });
     try {
       const model = await setOrganizationCompatibleEndpointModelListPrice(deps.db, {
         ...actor,

@@ -15,11 +15,13 @@ import {
   WEBHOOK_FORMAT_PRESETS,
   webhookPresetOf,
   type EventStatusReasonCode,
+  type EventTypeNameSource,
   type WebhookFormatPreset,
 } from "@opengeni/contracts/event-triggers";
 
 import type { OpenGeniText } from "../../messages/runtime";
 import type { ProductStatus } from "../../ui/status-badge";
+import { inSentence } from "../../ui/time-format";
 import { eventTypeLabel } from "./event-trigger-model";
 
 /** What a person picks when adding a source. One per kind and webhook adapter. */
@@ -28,6 +30,7 @@ export type EventSourceChoice =
   | "linear"
   | "sentry"
   | "tailscale"
+  | "azure-monitor"
   | "github"
   | "slack"
   | "gmail"
@@ -60,6 +63,12 @@ const CHOICE_FACTS: readonly EventSourceChoiceFacts[] = [
   { choice: "linear", providerDomain: "linear.app", setup: "paste", audience: "choice" },
   { choice: "sentry", providerDomain: "sentry.io", setup: "paste", audience: "choice" },
   { choice: "tailscale", providerDomain: "tailscale.com", setup: "paste", audience: "choice" },
+  {
+    choice: "azure-monitor",
+    providerDomain: "azure.microsoft.com",
+    setup: "paste",
+    audience: "choice",
+  },
   { choice: "mcp", providerDomain: null, setup: "automatic", audience: "personal" },
   { choice: "webhook", providerDomain: null, setup: "paste", audience: "choice" },
 ];
@@ -104,6 +113,8 @@ export function eventSourceChoiceName(t: OpenGeniText, choice: EventSourceChoice
       return "Sentry";
     case "tailscale":
       return "Tailscale";
+    case "azure-monitor":
+      return "Azure Monitor";
     case "mcp":
       return t("automations.source.mcp.name");
     case "webhook":
@@ -131,6 +142,8 @@ function choiceDescription(t: OpenGeniText, choice: EventSourceChoice): string {
       return t("automations.source.sentry.description");
     case "tailscale":
       return t("automations.source.tailscale.description");
+    case "azure-monitor":
+      return t("automations.source.azureMonitor.description");
     case "mcp":
       return t("automations.source.mcp.description");
     case "webhook":
@@ -169,7 +182,7 @@ export function isEventSourceChoice(value: unknown): value is EventSourceChoice 
  * Apps whose own webhook a person pastes a URL into: each is a custom webhook
  * made with the app's preset.
  */
-const APP_WEBHOOK_CHOICES = ["linear", "sentry", "tailscale"] as const;
+const APP_WEBHOOK_CHOICES = ["linear", "sentry", "tailscale", "azure-monitor"] as const;
 type AppWebhookChoice = (typeof APP_WEBHOOK_CHOICES)[number];
 
 export function isAppWebhookChoice(value: unknown): value is AppWebhookChoice {
@@ -181,7 +194,20 @@ const PRESET_OF: Record<AppWebhookChoice, WebhookFormatPreset> = {
   linear: "linear",
   sentry: "sentry",
   tailscale: "tailscale",
+  "azure-monitor": "azure-monitor",
 };
+
+/**
+ * Whether the choice's app can't sign its deliveries (Azure Monitor), so the
+ * person makes up a secret and adds it to the URL they give the app, instead
+ * of pasting one the app shows.
+ */
+export function eventSourceChoiceSecretIsOwn(choice: EventSourceChoice): boolean {
+  return (
+    isAppWebhookChoice(choice) &&
+    WEBHOOK_FORMAT_PRESETS[PRESET_OF[choice]].signature.scheme === "url_token"
+  );
+}
 
 /** The facts about a source that say which choice it is. */
 export type EventSourceChoiceSubject = Pick<EventSource, "kind" | "adapter"> & {
@@ -210,6 +236,7 @@ export const WEBHOOK_ADAPTER_OF: Partial<Record<EventSourceChoice, WebhookEventA
   linear: "custom",
   sentry: "custom",
   tailscale: "custom",
+  "azure-monitor": "custom",
 };
 
 /** A stand-in source of the chosen kind, for its tile before one exists. */
@@ -241,8 +268,8 @@ export function eventSourceAddLabel(t: OpenGeniText, choice: EventSourceChoice):
 }
 
 /**
- * "GitHub", "Linear webhook", "Webhook", "MCP server", "Workspace events": the
- * kind, not the name.
+ * "GitHub", "Linear webhook", "Webhook", "MCP server", "Chats, meetings, apps
+ * and usage": the kind, not the name.
  */
 export function eventSourceKindLabel(t: OpenGeniText, source: EventSourceChoiceSubject): string {
   const choice = eventSourceChoiceOf(source);
@@ -388,6 +415,31 @@ export interface PastedWebhookSetup {
   urlStep: string;
   /** Where the app shows the secret, in one sentence. */
   secretStep: string;
+  /**
+   * The app can't sign and shows no secret: the person makes one up and adds
+   * it to the URL they give the app. Absent when the app shows its secret.
+   */
+  ownSecret?: true | undefined;
+}
+
+/**
+ * The shortest secret the server keeps for a URL secret the person makes up
+ * (core's REDACTABLE_SECRET_MIN_LENGTH): long enough to redact from logged URLs.
+ */
+export const OWN_URL_SECRET_MIN_LENGTH = 24;
+
+/** Why a pasted webhook secret can't be saved, or undefined when it can. */
+export function pastedWebhookSecretIssue(
+  value: string,
+  setup: Pick<PastedWebhookSetup, "app" | "secretName" | "ownSecret">,
+): string | undefined {
+  const length = value.trim().length;
+  if (setup.ownSecret) {
+    return length >= OWN_URL_SECRET_MIN_LENGTH
+      ? undefined
+      : `Paste the ${setup.secretName} you added to the URL, at least ${OWN_URL_SECRET_MIN_LENGTH} letters and digits.`;
+  }
+  return length >= 8 ? undefined : `Paste the ${setup.secretName} ${setup.app} shows.`;
 }
 
 export function pastedWebhookSetup(
@@ -410,6 +462,7 @@ export function pastedWebhookSetup(
           parameter: signature?.parameter ?? "token",
         }),
         secretStep: t("automations.paste.urlToken.secretStep"),
+        ownSecret: true,
       };
     }
     if (scheme === "ed25519") {
@@ -427,13 +480,17 @@ export function pastedWebhookSetup(
       secretStep: t("automations.paste.custom.secretStep"),
     };
   }
-  return { app: eventSourceChoiceName(t, app), ...APP_PASTE_STEPS[app](t) };
+  return {
+    app: eventSourceChoiceName(t, app),
+    ...APP_PASTE_STEPS[app](t, source),
+    ...(eventSourceChoiceSecretIsOwn(app) ? { ownSecret: true as const } : {}),
+  };
 }
 
 /** Each app's paste wording, with literal catalog keys so key usage stays checkable. */
 const APP_PASTE_STEPS: Record<
   AppWebhookChoice,
-  (t: OpenGeniText) => Omit<PastedWebhookSetup, "app">
+  (t: OpenGeniText, source: EventSourceChoiceSubject) => Omit<PastedWebhookSetup, "app">
 > = {
   linear: (t) => ({
     secretName: t("automations.paste.linear.secretName"),
@@ -449,6 +506,15 @@ const APP_PASTE_STEPS: Record<
     secretName: t("automations.paste.tailscale.secretName"),
     urlStep: t("automations.paste.tailscale.urlStep"),
     secretStep: t("automations.paste.tailscale.secretStep"),
+  }),
+  "azure-monitor": (t, source) => ({
+    secretName: t("automations.paste.azureMonitor.secretName"),
+    // The query parameter the saved format checks, which a source made
+    // through the API may have renamed.
+    urlStep: t("automations.paste.azureMonitor.urlStep", {
+      parameter: source.format?.signature?.parameter ?? "token",
+    }),
+    secretStep: t("automations.paste.azureMonitor.secretStep"),
   }),
 };
 
@@ -533,25 +599,26 @@ export function deliveryEventsLabel(
 }
 
 /**
- * What a delivery became, as its row's title: "pull_request.opened",
- * "issues.opened and issue_comment.created", "push and 2 more", or the count
- * when the server does not say which types.
+ * What a delivery became, as its row's title: "Pull request opened",
+ * "Issue opened and comment on an issue or pull request", "Commits pushed and
+ * 2 more", or the count when the server does not say which types.
  */
 export function deliveryTitle(
   t: OpenGeniText,
   delivery: Pick<EventDelivery, "eventIds"> & { eventTypes?: readonly string[] | undefined },
+  source?: EventTypeNameSource | null,
 ): string {
   const types = delivery.eventTypes ?? [];
   if (types.length === 0) return deliveryEventsLabel(t, delivery);
   const [first, second] = types as [string, ...string[]];
-  if (types.length === 1) return eventTypeLabel(t, first);
+  if (types.length === 1) return eventTypeLabel(t, first, source);
   if (types.length === 2)
     return t("automations.delivery.titleTwo", {
-      first: eventTypeLabel(t, first),
-      second: eventTypeLabel(t, second!),
+      first: eventTypeLabel(t, first, source),
+      second: inSentence(eventTypeLabel(t, second!, source), t),
     });
   return t("automations.eventTypes.firstAndMore", {
-    first: eventTypeLabel(t, first),
+    first: eventTypeLabel(t, first, source),
     count: types.length - 1,
   });
 }

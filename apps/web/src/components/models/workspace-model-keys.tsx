@@ -2,6 +2,7 @@ import {
   DirectModelProviderMetadata,
   directModelBaseUrl,
   directModelConnectionSpec,
+  vertexAiEndpointOf,
   type DirectModelProvider,
 } from "@opengeni/contracts";
 import type { ChatClient } from "@opengeni/sdk";
@@ -69,7 +70,11 @@ function modelKeyTitle(connection: ConnectionMetadata): string {
   return typeof label === "string" && label ? label : connection.providerDomain;
 }
 
-/** Save a workspace key after the API's short test request; returns the connection. */
+/**
+ * Save a workspace key after the API's short test request; returns the
+ * connection. An OpenAI-compatible endpoint's key can be empty: the API then
+ * saves it as an endpoint that needs none.
+ */
 async function createWorkspaceModelKey(
   client: ChatClient<OpenGeniBrowserClient>,
   workspaceId: string,
@@ -181,7 +186,7 @@ export function workspaceEndpointConnect(
       client,
       workspaceId,
       config,
-      request.apiKey,
+      request.apiKey ?? "",
       operationId,
     );
     return { id: connection.id, title: modelKeyTitle(connection) };
@@ -220,7 +225,16 @@ export function WorkspaceModelKeyRows({
         return (
           <ListRow
             key={connection.id}
-            leading={<ProviderTile provider={spec.provider} size="lg" />}
+            leading={
+              <ProviderTile
+                provider={
+                  spec.provider === "openai_compatible" && vertexAiEndpointOf(spec.baseUrl)
+                    ? "google_vertex"
+                    : spec.provider
+                }
+                size="lg"
+              />
+            }
             title={modelKeyTitle(connection)}
             meta={[scope, "API key", spec.model]}
             {...(price ? { description: price } : {})}
@@ -242,6 +256,7 @@ export function WorkspaceModelKeyRows({
                             ? "Choose the model it serves."
                             : "Choose the model it serves, if it’s one of these."
                       }
+                      azureDeployment={spec.provider === "azure_openai"}
                       scope={client}
                       cacheKey={["model-settings", "workspace-model-keys", workspaceId]}
                       loadPriceBasisModelIds={async () =>

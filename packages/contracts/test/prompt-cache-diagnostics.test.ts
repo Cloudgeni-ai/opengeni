@@ -173,6 +173,57 @@ describe("prompt-cache warm-miss classification", () => {
     ).toMatchObject({ class: "unexplained" });
   });
 
+  test("a miss that stops at the prefix the session shares with others says so", () => {
+    const unchanged = (cachedTokens: number) =>
+      sample({
+        sourceKey: "current",
+        inputTokens: 201_000,
+        cachedTokens,
+        occurredAt: at(10),
+        observation: { request: fingerprint(104) },
+      });
+    const shared = { firstCallCachedTokens: 43_520 };
+    for (const cachedTokens of [43_520, 43_392])
+      expect(classifyPromptCacheWarmMiss(previous, unchanged(cachedTokens), shared)).toMatchObject({
+        class: "shared_prefix_only",
+        sharedPrefixTokens: 43_520,
+        expectedCachedTokens: 200_000,
+      });
+    // Past the shared prefix, nothing read, or no baseline: still unexplained.
+    for (const [cachedTokens, baseline] of [
+      [43_648, shared],
+      [0, shared],
+      [43_520, { firstCallCachedTokens: 0 }],
+      [43_520, { firstCallCachedTokens: null }],
+      [43_520, null],
+    ] as const)
+      expect(classifyPromptCacheWarmMiss(previous, unchanged(cachedTokens), baseline)).toEqual({
+        class: "unexplained",
+        expectedCachedTokens: 200_000,
+        previousSourceKey: "previous",
+        gapMs: 10_000,
+      });
+    // A cause the requests prove still wins, and a hit stays a hit.
+    expect(
+      classifyPromptCacheWarmMiss(
+        previous,
+        {
+          ...unchanged(43_520),
+          observation: { request: fingerprint(104, { tools: digest("d") }) },
+        },
+        shared,
+      ),
+    ).toMatchObject({ class: "tools_changed" });
+    expect(
+      classifyPromptCacheWarmMiss(
+        { ...previous, connectionId: "a" },
+        { ...unchanged(43_520), connectionId: "b" },
+        shared,
+      ),
+    ).toMatchObject({ class: "account_changed" });
+    expect(classifyPromptCacheWarmMiss(previous, unchanged(199_000), shared)).toBeNull();
+  });
+
   test("past the cache lifetime no request change is blamed", () => {
     const late = (request: PromptCacheRequestFingerprint, minutes: number) =>
       sample({
@@ -294,6 +345,39 @@ describe("prompt-cache warm-miss classification", () => {
     ).toMatchObject({ class: "system_changed" });
   });
 
+  test("a compaction summary that appears or changes is a replaced history", () => {
+    // A new attempt after compaction keeps the restored context items ahead of
+    // the summary and most of the length, so neither the first item nor the
+    // ratios show the compaction; the summary does.
+    const compacted = (summary: string | undefined, rewrittenFrom = 8) => ({
+      request: {
+        ...fingerprint(90, { rewrittenFrom }),
+        ...(summary ? { summary: digest(summary) } : {}),
+      },
+    });
+    const after = (observation: ReturnType<typeof compacted>) =>
+      sample({ inputTokens: 150_000, cachedTokens: 30_000, occurredAt: at(20), observation });
+    const before = (summary?: string) =>
+      sample({ sourceKey: "previous", observation: compacted(summary, 1_000) });
+    // The summary appeared.
+    expect(classifyPromptCacheWarmMiss(before(), after(compacted("1")))).toMatchObject({
+      class: "context_replaced",
+    });
+    // Another compaction replaced the summary.
+    expect(classifyPromptCacheWarmMiss(before("1"), after(compacted("2")))).toMatchObject({
+      class: "context_replaced",
+    });
+    // The same summary with an item rewritten after it is still a rewrite.
+    expect(classifyPromptCacheWarmMiss(before("1"), after(compacted("1")))).toMatchObject({
+      class: "history_rewritten",
+      divergedWithinItems: 8,
+    });
+    // Without any summary, too.
+    expect(classifyPromptCacheWarmMiss(before(), after(compacted(undefined)))).toMatchObject({
+      class: "history_rewritten",
+    });
+  });
+
   test("a steady thinking drop does not hide the real cause", () => {
     const dropping = (count: number, extra: Record<string, number> = {}) => ({
       request: fingerprint(100),
@@ -367,5 +451,11 @@ describe("prompt-cache observation parsing", () => {
       parsePromptCacheObservation({ request: { ...fingerprint(5), history: [[8, digest("a")]] } }),
     ).toBeNull();
     expect(parsePromptCacheObservation("nope")).toBeNull();
+    // A summary digest is kept; anything else in its place is dropped.
+    const summarized = { ...fingerprint(5), summary: digest("9") };
+    expect(parsePromptCacheObservation({ request: summarized })).toEqual({ request: summarized });
+    expect(
+      parsePromptCacheObservation({ request: { ...fingerprint(5), summary: "summary text" } }),
+    ).toEqual({ request: fingerprint(5) });
   });
 });

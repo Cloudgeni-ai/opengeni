@@ -15,6 +15,7 @@ import { CopyButton } from "../components/copy-button";
 import { cn } from "../lib/cn";
 import { MOTION_INSPECT_SCALE } from "../lib/motion-inspect";
 import { useForcedDefaultOpen } from "./disclosure-context";
+import { useTimelineStopping } from "./stopping";
 import { useTimelineSearchReveal } from "../components/timeline-search";
 import { useEntranceAnimation } from "./entrance";
 import { useFoldMemory, type FoldRestingState } from "./fold-memory";
@@ -85,6 +86,8 @@ export type TurnSummaryProps = {
    * animates; the parent turn may still be composing a response elsewhere.
    */
   outcome?: TurnOutcome | undefined;
+  /** A cancelled turn the person stopped reads "stopped" rather than "interrupted". */
+  stopped?: boolean | undefined;
   /** A short failure reason shown inline on a failed chip (never hidden). */
   failureText?: string | undefined;
   /** The recorded diagnostic text `failureText` replaced; the chip's hover title. */
@@ -159,6 +162,7 @@ const DISCLOSE_MS = 120 * MOTION_INSPECT_SCALE;
 export function TurnSummary({
   items,
   outcome,
+  stopped = false,
   failureText,
   failureDetail,
   durationMs,
@@ -410,7 +414,20 @@ export function TurnSummary({
   // Nested chips stay force-open for this window (stable height).
   const settleChrome = settling || settlePhase || nestSuppressLatch;
 
-  const statusLine = status ? turnSummaryStatusLine(t, status) : null;
+  const stopping = useTimelineStopping();
+  const statusLine = status
+    ? turnSummaryStatusLine(
+        t,
+        stopping && status.kind === "working" && status.label === undefined
+          ? { ...status, label: t("timeline.turnSummary.stopping") }
+          : status,
+      )
+    : null;
+  // A separator only joins words; a failure or interruption that opens the
+  // row reads on its own, without a stray leading dot.
+  const outcomeFollowsText = Boolean(
+    statusLine || (liveHeader && !open && !status) || facets.length > 0,
+  );
   const liveMarkState = renderLiveMark ? turnSummaryLiveMarkState(status) : null;
 
   // Copy only on the collapsed chip — when open, per-message copy is enough
@@ -531,8 +548,8 @@ export function TurnSummary({
               ))}
         {failure ? (
           <span className="text-og-status-failed" title={failureDetail}>
-            {" "}
-            · {failure}
+            {outcomeFollowsText ? " · " : null}
+            {failure}
           </span>
         ) : null}
         {failedQuietly ? (
@@ -542,7 +559,13 @@ export function TurnSummary({
           </span>
         ) : null}
         {outcome === "cancelled" ? (
-          <span className="text-og-fg-subtle"> {t("timeline.turnSummary.interrupted")}</span>
+          <span className="text-og-fg-subtle">
+            {outcomeFollowsText
+              ? ` ${stopped ? t("timeline.turnSummary.stopped") : t("timeline.turnSummary.interrupted")}`
+              : stopped
+                ? t("timeline.turnSummary.stoppedAlone")
+                : t("timeline.turnSummary.interruptedAlone")}
+          </span>
         ) : null}
       </span>
       {/* A settled exchange reads as a separator above its answer. */}

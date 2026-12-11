@@ -279,38 +279,15 @@ Consumers must preserve that meaning. A useful UI may offer a user-driven link
 to an already-authorized session, but it must not present a claim as “owned,”
 “locked,” “assigned,” or “safe to control.”
 
-## Rollout and rollback
+## Availability
 
-Four independent settings govern the rollout:
-
-| Setting | Default | Effect |
-| --- | --- | --- |
-| `OPENGENI_WORK_DISCOVERY_ENABLED` | `true` | Enables query/exact-subject discovery and claim evidence in compact projections. When false, relevance requests fail explicitly while ordinary browsing remains available without claim reads. |
-| `OPENGENI_WORK_CLAIM_MUTATIONS_ENABLED` | `true` | Registers the exact-attempt claim mutation tools. When false, existing evidence stays readable and lifecycle settlement remains active. |
-| `OPENGENI_WORK_DISCOVERY_HUMAN_ADVISORIES_ENABLED` | `true` | Controls the topology response's human-presentation decision. It does not change API authority or stored evidence. |
-| `OPENGENI_WORK_DISCOVERY_AUTOMATIC_NUDGES_ENABLED` | `false` | Reserved rollout marker. No automatic nudge producer is shipped; setting this alone must not create mandatory searches or cross-session actions. |
-
-A conservative deployment can stage the feature as follows:
-
-1. Apply the additive rolling migrations and deploy the new API/web code with
-   all four settings explicitly false.
-2. Enable claim mutations to collect real evidence while discovery remains
-   hidden.
-3. Enable work discovery for selected API/MCP consumers and inspect latency,
-   result counts, response sizes, and match-class distribution.
-4. Enable human advisories after reviewing the presentation in the target UI.
-5. Keep automatic nudges false until a separately reviewed implementation,
-   labeled precision evaluation, operator runbook, and user-control design
-   exist.
-
-Rollback is flag-only and forward-compatible:
-
-- disable human advisories first to hide the UI without affecting reads;
-- disable discovery to reject relevance requests and skip advisory claim reads
-  on ordinary lists;
-- disable claim mutations to stop new agent-authored evidence; and
-- leave the additive tables, immutable revisions, lifecycle triggers, and
-  indexes in place.
+Work discovery, the exact-attempt claim mutation tools and the topology
+response's human advisories are always on. Their former rollout settings
+(`OPENGENI_WORK_DISCOVERY_ENABLED`, `OPENGENI_WORK_CLAIM_MUTATIONS_ENABLED`,
+`OPENGENI_WORK_DISCOVERY_HUMAN_ADVISORIES_ENABLED` and the never-consumed
+`OPENGENI_WORK_DISCOVERY_AUTOMATIC_NUDGES_ENABLED`) are ignored when set.
+No automatic overlap-nudge producer is shipped; one would need its own reviewed
+implementation, precision evaluation, operator runbook and user controls.
 
 Do not delete claim evidence, roll back the migration ledger, or mutate claim
 heads directly as a feature rollback.
@@ -337,7 +314,7 @@ Observability failure is isolated from product behavior.
 
 Recommended initial alerts are operational, not semantic:
 
-- sustained non-disabled error ratio above the deployment's API baseline;
+- sustained error ratio above the deployment's API baseline;
 - p95 duration approaching the 2-second benchmark gate;
 - response bytes approaching the 128,000-byte MCP envelope;
 - repeated work-discovery observer errors; and

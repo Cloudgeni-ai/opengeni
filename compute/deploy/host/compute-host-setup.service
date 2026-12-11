@@ -1,7 +1,9 @@
 # What a compute host's kernel must be set to before the guard and the
 # agent start, applied at every boot: huge pages for the nested profile,
-# zswap and its swap file on bare metal, no transparent huge pages, the software watchdog where the machine has
-# no hardware one, and no suspend. Installed by install.sh.
+# zswap and its swap file on bare metal, no transparent huge pages, the
+# kernel's free-memory reserve and kswapd's band, the software watchdog
+# where the machine has no hardware one, the journal on the serial console
+# (compute-console-log), and no suspend. Installed by install.sh.
 [Unit]
 Description=Opengeni compute host kernel settings
 Documentation=https://github.com/Cloudgeni-ai/opengeni/blob/main/compute/docs/operations.md

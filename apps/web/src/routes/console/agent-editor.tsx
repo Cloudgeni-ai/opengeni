@@ -16,11 +16,12 @@ import {
   type ReasoningEffort,
 } from "@opengeni/contracts";
 import { PlugIcon, XIcon } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 
 import { useAppContext } from "@opengeni/react/app/app-context";
 import { AgentCapabilityPicker } from "@opengeni/react/app/components/agent/agent-capability-picker";
+import { agentModelChange } from "@opengeni/react/app/components/agents/agent-model";
 import { payerShortLabel } from "@opengeni/react/app/components/models/models-ui";
 import { ModelPicker } from "@opengeni/react/app/components/pickers";
 import { WorkspaceChecklist } from "@opengeni/react/app/components/workspace-reach";
@@ -59,7 +60,7 @@ import {
   withToolOn,
   type OrgAgentsApi,
 } from "@/lib/organization-agents";
-import { useConsole, useConsoleCan, useConsoleQuery, type ConsoleQuery } from "./console-shared";
+import { useConsole, useConsoleCan, useConsoleRead, type ConsoleQuery } from "./console-shared";
 
 /** The newest version (draft or published): what the editor starts from. */
 export function newestVersion(agent: OrgAgent) {
@@ -174,14 +175,12 @@ export function AgentEditor({
           : requestFromDraft(draft, availability),
     });
 
-  const compute = useConsoleQuery((signal) => api.listCompute(signal), [api]);
+  const compute = useConsoleRead("compute", [], (signal) => api.listCompute(signal));
 
-  const teamWorkspaces = useConsoleQuery(
-    (signal) =>
-      client
-        .listConsoleWorkspaces(organizationId, { kind: "team", signal })
-        .then((response) => response.workspaces.map(({ id, name }) => ({ id, name }))),
-    [client, organizationId],
+  const teamWorkspaces = useConsoleRead("team-workspace-names", [], (signal) =>
+    client
+      .listConsoleWorkspaces(organizationId, { kind: "team", signal })
+      .then((response) => response.workspaces.map(({ id, name }) => ({ id, name }))),
   );
 
   const definitionChanged = !sameDefinition(definition, base);
@@ -508,38 +507,63 @@ function AgentModelField({
   onChange: (model: string | null, effort: ReasoningEffort | null) => void;
 }) {
   const catalog = useWorkspaceModelCatalog(workspaceId);
+  // The picker reports a model choice and then its fitted level: one change.
+  const chosenModel = useRef<string | null>(null);
   const fallback = catalog.defaultSelection?.model ?? catalog.rows[0]?.id ?? "";
   const shown = model ?? fallback;
   const selected = catalog.rows.find((row) => row.id === shown);
   return (
-    <Field label="Model" hint={model === null ? "Uses the workspace default." : undefined}>
-      <div className="flex flex-wrap items-center gap-2">
-        <ModelPicker
-          rows={catalog.rows}
-          model={shown}
-          effort={effort ?? catalog.defaultSelection?.reasoningEffort ?? "medium"}
-          latencyMode="standard"
-          allowLatencyMode={false}
-          loading={catalog.loading}
-          error={catalog.error}
-          disabled={disabled}
-          messages={{ label: "Agent model" }}
-          triggerStyle="field"
-          triggerMeta={selected ? payerShortLabel(selected) : model ? null : "Default"}
-          className={cn(
-            buttonVariants({ variant: "outline", size: "sm" }),
-            "max-w-full min-w-[180px] justify-start gap-2 self-start rounded-[10px] px-2.5 pointer-coarse:h-11",
-          )}
-          onModelChange={(next) => onChange(next, effort)}
-          onEffortChange={(next) => onChange(model ?? (fallback || null), next)}
-          onLatencyModeChange={() => {}}
-        />
-        {model !== null && !disabled ? (
-          <Button variant="ghost" size="sm" onClick={() => onChange(null, null)}>
-            Use workspace default
-          </Button>
-        ) : null}
-      </div>
+    <Field label="Model">
+      <ModelPicker
+        rows={catalog.rows}
+        model={shown}
+        effort={effort ?? catalog.defaultSelection?.reasoningEffort ?? "medium"}
+        latencyMode="standard"
+        allowLatencyMode={false}
+        loading={catalog.loading}
+        error={catalog.error}
+        disabled={disabled}
+        messages={{ label: "Agent model" }}
+        triggerStyle="field"
+        triggerMeta={model !== null && selected ? payerShortLabel(selected) : null}
+        inheritOption={{
+          label: "Workspace default",
+          model: catalog.defaultSelection?.model ?? null,
+          selected: model === null,
+          onSelect: () => onChange(null, null),
+          // The level alone back to the default's, keeping the model.
+          effort: {
+            label: "Default",
+            selected: effort === null,
+            onSelect: () => onChange(model, null),
+          },
+        }}
+        className={cn(
+          buttonVariants({ variant: "outline", size: "sm" }),
+          "max-w-full min-w-[180px] justify-start gap-2 self-start rounded-[10px] px-2.5 pointer-coarse:h-11",
+        )}
+        onModelChange={(next) => {
+          chosenModel.current = next;
+        }}
+        onEffortChange={(next) => {
+          const chosen = chosenModel.current;
+          chosenModel.current = null;
+          // The same rule as agent Settings; a level alone keeps the model,
+          // including following the workspace default's.
+          const change = agentModelChange(
+            catalog.rows,
+            { model, reasoningEffort: effort },
+            chosen,
+            next,
+          );
+          if (!change) return;
+          onChange(
+            change.model ?? model,
+            change.reasoningEffort === undefined ? effort : change.reasoningEffort,
+          );
+        }}
+        onLatencyModeChange={() => {}}
+      />
     </Field>
   );
 }

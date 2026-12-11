@@ -1,3 +1,39 @@
+diff --git a/dist/index.d.ts b/dist/index.d.ts
+index 732a5987660c0f2a0865d83772df2b241c698c27..aa1d61726bbc49f953bb7456f827de7674c849a9 100644
+--- a/dist/index.d.ts
++++ b/dist/index.d.ts
+@@ -6,6 +6,7 @@ export { OpenAIChatCompletionsModel, type OpenAIChatCompletionsModelOptions, } f
+ export { isOpenAIResponsesRawModelStreamEvent, isOpenAIChatCompletionsRawModelStreamEvent, OPENAI_RESPONSES_RAW_MODEL_EVENT_SOURCE, OPENAI_CHAT_COMPLETIONS_RAW_MODEL_EVENT_SOURCE, } from './rawModelEvents';
+ export type { OpenAIRawModelEventSource, OpenAIResponsesRawModelStreamEvent, OpenAIChatCompletionsRawModelStreamEvent, } from './rawModelEvents';
+ export { getDefaultOpenAIClient, setDefaultOpenAIClient, setOpenAIAPI, setOpenAIResponsesTransport, setDefaultOpenAIKey, setTracingExportApiKey, } from './defaults';
++export { HEADERS as OPENAI_AGENTS_REQUEST_HEADERS } from './defaults';
+ export { setDefaultOpenAITracingExporter, OpenAITracingExporter, OpenAITracingExporterOptions, } from './openaiTracingExporter';
+ export { webSearchTool, fileSearchTool, codeInterpreterTool, programmaticToolCallingTool, toolSearchTool, imageGenerationTool, } from './tools';
+ export type { ProgrammaticToolCallingTool, ToolSearchTool } from './tools';
+diff --git a/dist/index.js b/dist/index.js
+index 91be17295dc8b6d6f4f86e10302231a3ec7511cf..516be4b27a28856a6b56339459c45b6bbd255832 100644
+--- a/dist/index.js
++++ b/dist/index.js
+@@ -22,6 +22,7 @@ Object.defineProperty(exports, "setOpenAIAPI", { enumerable: true, get: function
+ Object.defineProperty(exports, "setOpenAIResponsesTransport", { enumerable: true, get: function () { return defaults_1.setOpenAIResponsesTransport; } });
+ Object.defineProperty(exports, "setDefaultOpenAIKey", { enumerable: true, get: function () { return defaults_1.setDefaultOpenAIKey; } });
+ Object.defineProperty(exports, "setTracingExportApiKey", { enumerable: true, get: function () { return defaults_1.setTracingExportApiKey; } });
++Object.defineProperty(exports, "OPENAI_AGENTS_REQUEST_HEADERS", { enumerable: true, get: function () { return defaults_1.HEADERS; } });
+ var openaiTracingExporter_1 = require("./openaiTracingExporter.js");
+ Object.defineProperty(exports, "setDefaultOpenAITracingExporter", { enumerable: true, get: function () { return openaiTracingExporter_1.setDefaultOpenAITracingExporter; } });
+ Object.defineProperty(exports, "OpenAITracingExporter", { enumerable: true, get: function () { return openaiTracingExporter_1.OpenAITracingExporter; } });
+diff --git a/dist/index.mjs b/dist/index.mjs
+index 33b24b8e0dce87c2336ede2cb3fbe3580e871b78..76e97ecd5213c06a983da0dbc25380e474996502 100644
+--- a/dist/index.mjs
++++ b/dist/index.mjs
+@@ -4,6 +4,7 @@ export { OpenAIResponsesModel, OpenAIResponsesWSModel, } from "./openaiResponses
+ export { OpenAIChatCompletionsModel, } from "./openaiChatCompletionsModel.mjs";
+ export { isOpenAIResponsesRawModelStreamEvent, isOpenAIChatCompletionsRawModelStreamEvent, OPENAI_RESPONSES_RAW_MODEL_EVENT_SOURCE, OPENAI_CHAT_COMPLETIONS_RAW_MODEL_EVENT_SOURCE, } from "./rawModelEvents.mjs";
+ export { getDefaultOpenAIClient, setDefaultOpenAIClient, setOpenAIAPI, setOpenAIResponsesTransport, setDefaultOpenAIKey, setTracingExportApiKey, } from "./defaults.mjs";
++export { HEADERS as OPENAI_AGENTS_REQUEST_HEADERS } from "./defaults.mjs";
+ export { setDefaultOpenAITracingExporter, OpenAITracingExporter, } from "./openaiTracingExporter.mjs";
+ export { webSearchTool, fileSearchTool, codeInterpreterTool, programmaticToolCallingTool, toolSearchTool, imageGenerationTool, } from "./tools.mjs";
+ export { OpenAIConversationsSession, startOpenAIConversationsSession, } from "./memory/openaiConversationsSession.mjs";
 diff --git a/dist/openaiChatCompletionsStreaming.js b/dist/openaiChatCompletionsStreaming.js
 index cec565f3cc5a04aa58f4c988e1acb400ceb619a1..4116a1a31ab39af067ce6f05b1caa677bddbf64a 100644
 --- a/dist/openaiChatCompletionsStreaming.js
@@ -159,7 +195,7 @@ index a09ff7c37dae74f2a50ba577269a36942ac900df..587c5b9f5beedaf0d8a0df50fcb73329
      const toolCalls = Object.entries(state.function_calls)
          .sort(([left], [right]) => Number(left) - Number(right))
 diff --git a/dist/openaiResponsesModel.d.ts b/dist/openaiResponsesModel.d.ts
-index 8b7a523..4409b13 100644
+index 8b7a52373fc2c7347ae695677110618559735aa3..4409b137299f15ddb459a5201eb1ec879894d31c 100644
 --- a/dist/openaiResponsesModel.d.ts
 +++ b/dist/openaiResponsesModel.d.ts
 @@ -49,6 +49,7 @@ export declare class OpenAIResponsesModel implements Model {
@@ -171,7 +207,7 @@ index 8b7a523..4409b13 100644
      /**
       * Get a response from the OpenAI model using the Responses API.
 diff --git a/dist/openaiResponsesModel.js b/dist/openaiResponsesModel.js
-index 07012f1..b629b19 100644
+index 07012f1f42b1e29b0daf915ac965e7e79142ffb7..b629b19d114cab1dfa904276e15d331be505c68a 100644
 --- a/dist/openaiResponsesModel.js
 +++ b/dist/openaiResponsesModel.js
 @@ -2262,14 +2262,52 @@ function convertToOutputItem(items) {
@@ -378,7 +414,7 @@ index 07012f1..b629b19 100644
                  span.spanData.response_id = finalResponse.id;
                  span.spanData._response = finalResponse;
 diff --git a/dist/openaiResponsesModel.mjs b/dist/openaiResponsesModel.mjs
-index 3bc6e0a..58bd669 100644
+index 3bc6e0a9335690a97120570c4d6355ac4447caf3..58bd669d30a12fcf62a48eae1dbe288cfb57c378 100644
 --- a/dist/openaiResponsesModel.mjs
 +++ b/dist/openaiResponsesModel.mjs
 @@ -1,4 +1,4 @@
@@ -600,7 +636,7 @@ index 3bc6e0a..58bd669 100644
                  span.spanData.response_id = finalResponse.id;
                  span.spanData._response = finalResponse;
 diff --git a/dist/responsesUtils.d.ts b/dist/responsesUtils.d.ts
-index e8da005..ba9dd07 100644
+index e8da0055a478d1abdb8308044912c9b7f2647b1e..ba9dd07f05c06baacc09d182323b8c026d8dba01 100644
 --- a/dist/responsesUtils.d.ts
 +++ b/dist/responsesUtils.d.ts
 @@ -3,3 +3,4 @@ import OpenAI from 'openai';
@@ -609,7 +645,7 @@ index e8da005..ba9dd07 100644
  export declare function toRequestUsageEntry(usage: OpenAI.Responses.ResponseUsage | undefined, endpoint: string): RequestUsage;
 +export declare function numericUsageDetails(details: unknown): Record<string, number>;
 diff --git a/dist/responsesUtils.js b/dist/responsesUtils.js
-index df713d4..9a4d24d 100644
+index df713d4dc50bb9f3f0ae80a19a75a25c13bc9019..9a4d24d684906ef8b8d8281c973b627913eafc8a 100644
 --- a/dist/responsesUtils.js
 +++ b/dist/responsesUtils.js
 @@ -3,6 +3,7 @@ Object.defineProperty(exports, "__esModule", { value: true });
@@ -660,7 +696,7 @@ index df713d4..9a4d24d 100644
  //# sourceMappingURL=responsesUtils.js.map
 \ No newline at end of file
 diff --git a/dist/responsesUtils.mjs b/dist/responsesUtils.mjs
-index be1ab5d..d11dfb8 100644
+index be1ab5debc4b8e87ceb8afdc077bed55f72e50fe..d11dfb8c993a415822a1c817d7a5a670fe889d6e 100644
 --- a/dist/responsesUtils.mjs
 +++ b/dist/responsesUtils.mjs
 @@ -28,9 +28,35 @@ export function toRequestUsageEntry(usage, endpoint) {

@@ -6,7 +6,7 @@ export type TimelineSettlement = { element: HTMLElement; top: number };
 /** Capture only a retained answer at a real live→settled boundary, never history load. */
 export function captureTimelineSettlement(
   scroller: HTMLElement,
-  groups: readonly { key: string; group: TimelineGroup }[],
+  groups: readonly { key: string; group: TimelineGroup; previousKey?: string }[],
 ): TimelineSettlement | null {
   // Selectionchange can arrive after this commit. Inspect ownership directly
   // as well as the caller's pin latch so that race cannot move selected text
@@ -21,7 +21,11 @@ export function captureTimelineSettlement(
   // waiting/incomplete row must not mask it, including batched settlements.
   for (const status of live.reverse()) {
     const row = status.closest<HTMLElement>("[data-og-group-key]");
-    const index = groups.findIndex(({ key }) => key === row?.dataset.ogGroupKey);
+    // A work row that moves above its answer is remounted under a new key.
+    const rowKey = row?.dataset.ogGroupKey;
+    const index = groups.findIndex(
+      ({ key, previousKey }) => key === rowKey || (rowKey !== undefined && previousKey === rowKey),
+    );
     const work = groups[index]?.group;
     const answer = groups[index + 1];
     if (

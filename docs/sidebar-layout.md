@@ -42,7 +42,7 @@ default sets them for everyone and a person's own value wins:
 | `sessionsShowApps` | The older form of `appsPlacement`, kept for existing layouts and callers: `false` is `hidden`, `true` is `sessions`. Setting either one sets the other (`section` stores `sessionsShowApps: true`, so clients from before `appsPlacement` show those apps in the Sessions list), and an `appsPlacement` that disagrees with `sessionsShowApps` (a version from before it changed only `sessionsShowApps`) is ignored, as is an `appsPlacement` stored without `sessionsShowApps` (what such a version's clear leaves). Clients write In Sessions and Hidden as `sessionsShowApps`, which every server takes; during a rollout, an older server refuses or ignores Own section. Answers carry both; resolved `sessionsShowApps` is `false` only when apps are hidden. |
 | `hiddenNavEntries` | Built-in rail entries left out: any of `inbox`, `capabilities`, `knowledge`, `automations`, `agents`, `meetings`, `artifacts`, `apps`, `get_started`. Hiding `artifacts` hides Apps too, as when Apps was its tab. An entry still shows while it is the current page or has something waiting (a Knowledge review, an Inbox item, a recording). Default none. |
 | `settingsMore`     | Ignored. Earlier versions folded the listed settings rail entries under a personal **More**; the settings rail now has a fixed **Advanced** section for everyone. Still accepted and returned so older clients keep working. |
-| `navOrder`         | The built-in rail entries at the top, in the person's order: `new_session`, `inbox`, `agents`, `apps`, ... and `setup` for the folded More (or Advanced) group. Entries it leaves out keep their place after the entry before them in the rail's own order. Set by dragging an entry, or Alt+ArrowUp and Alt+ArrowDown on it. A person's own order replaces the default's (with `navSetup`). Default unset: the rail's own order. |
+| `navOrder`         | The built-in rail entries at the top, in the person's order: `new_session`, `inbox`, `agents`, `apps`, ... and `setup` for the folded More (or Advanced) group. Top-level sidebar items (apps, links, groups, lists) share this order as `item:<id>`, so an app can sit above Inbox; each such key puts that item just after the entry before it, and items it doesn't name follow the entries in the layout's order (where they always were, so an order saved before items could move looks the same). The layout's item order and `navOrder` stay in step: a change that sets a `navOrder` naming items lists those items first, in its order, and `move`s (or placed `add`s) at the top level re-anchor against the final order: the items up to the last one `navOrder` names (with a moved item that lands just after one) keep or take a place among the entries, in the layout's order, and the rest follow the entries. A person without their own order who moves an item gets the default's, re-anchored, as their own. Keys of hidden items stay; keys of items that are gone are dropped. Items never go inside the folded group. Entries it leaves out keep their place after the entry before them in the rail's own order. Set by dragging an entry or item, or Alt+ArrowUp and Alt+ArrowDown on it; moving an item also moves it in the layout's own order, in the same request. A person's own order replaces the default's (with `navSetup`). Default unset: the rail's own order, items after it. |
 | `navSetup`         | The built-in rail entries inside the folded group, in order; an entry dragged onto the group's name moves there. Default unset. |
 
 Item ids are 1 to 64 letters, digits, `-` or `_`; the server makes one when a
@@ -175,6 +175,10 @@ linked in the caller's sidebar: its `/favicon.ico`, fetched by the server
 under the outbound network policy (https only, at most 2 redirects and
 100 KB, raster images only, kept a day). A site that isn't in the caller's
 sidebar, or has no such icon, is a 404.
+A deployment that set `OPENGENI_REMOTE_IMAGE_FETCH_ENABLED=false` asks no
+site: the route answers 404, `/v1/config/client` reports
+`remoteImageFetch: false`, and the web app shows the default link icon without
+calling it ([Outbound lookups](deployment.md#outbound-lookups)).
 
 An app package installer (or any integration) adds an app to the default with
 one call:
@@ -199,11 +203,22 @@ Both are in the workspace-admin tool family and need `workspace:read`.
 
 ## Clients
 
-- **Web and the desktop app**: under the primary navigation, above the
-  chats. The sidebar is edited in place: drag a row to reorder it (an app
-  row from the Sessions list can be dropped in too), a group's **+** adds an
-  app to it, and each row's menu has Rename, Icon, Show (how many apps a
-  list shows), Hide or Remove, and Customize sidebar. A project app's menu in
+- **Web and the desktop app**: in one list with the primary navigation,
+  above the chats; items follow the rail's entries until the person moves
+  them (`navOrder`). The sidebar is edited in place: drag a row among the
+  entries and items to reorder it (an app row from the Sessions list can be
+  dropped in too), a group's **+** adds an app to it, and each row's menu has
+  Rename, Icon, Show (how many apps a list shows), Remove from sidebar, and
+  Customize sidebar. Right-click, control-click, Shift+F10 or a long press on
+  any entry or item (inside More too) opens the sidebar's own menu in place
+  of the browser's or desktop app's link menu: Open in new tab (in a
+  browser with a mouse), Move up and Move down (on touch screens, where rows
+  don't drag), Remove from sidebar (not on New session) and Customize
+  sidebar. Removing hides an entry (`hiddenNavEntries`) or a workspace item,
+  or deletes the person's own item, at once, with Undo that brings it back
+  as it was, in its place among the entries (a group with its links; no Undo
+  for a group holding items the person can't open now, which wouldn't come
+  back whole); Customize shows hidden entries and workspace items again. A project app's menu in
   the Sessions list has **Add to sidebar**. A quiet Customize row under the
   section shows while the pointer is over it (always on touch screens). Both, the account menu's
   Customize sidebar and settings search ("sidebar") open the Sidebar page
@@ -229,7 +244,8 @@ Both are in the workspace-admin tool family and need `workspace:read`.
   another tab or device) show when the window regains focus, on return to
   the tab, or within two minutes.
 - **Phone browsers**: groups are flattened into one list and live lists show
-  at most 3 apps.
+  at most 3 apps. The Sessions tab shows New session, Inbox and the items in
+  the person's order; the Workspace tab the other entries.
 - **The Opengeni phone app**: in the side menu, under Automations and above
   the pinned chats. Groups show as a heading over their items, like the
   menu's projects (they don't collapse), a live list as a heading over at
@@ -246,6 +262,11 @@ Both are in the workspace-admin tool family and need `workspace:read`.
   phone has no Capabilities, Knowledge or Agents entries.
   It refreshes each time the menu opens and on pull to refresh, and shows the
   last layout at once.
+- **App badges** (all clients): an app row shows its badge, a count of
+  things that need you or a dot for changes since you opened it, in the
+  Inbox count's style (see [Site data](site-data.md#sidebar-badges)). On the
+  web the row's menu has Mute badge or Unmute badge, for you only; the phone
+  app honors it.
 
 ## Apps as pages
 

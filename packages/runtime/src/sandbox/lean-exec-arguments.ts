@@ -1,8 +1,7 @@
 /**
  * Lean model-facing `exec_command` arguments.
  *
- * Gated by settings.experimentOutputCost (on by default; kill switch
- * `OPENGENI_EXPERIMENT_OUTPUT_COST=false` in the worker environment).
+ * Always applied by the runtime (adopted after an A/B evaluation).
  *
  * The SDK shell capability declares `exec_command` through `tool()`, which
  * defaults to strict mode. Strict mode turns every optional field into a
@@ -37,7 +36,7 @@
  * depend only on whether `write_stdin` is in the list, which is stable for a
  * session's placement, so the tool block changes only when the placement does.
  *
- * With the turn-cancellation finish floor (cut polling, see
+ * With the turn-cancellation finish floor (see
  * COMMAND_FINISH_FLOOR_MS), the `yield_time_ms` description states that a
  * command without a TTY waits at least 60 s for its exit, and an optional
  * `background` flag keeps the requested short wait for servers, watchers and
@@ -114,7 +113,7 @@ export const LEAN_EXEC_COMMAND_PARAMETERS_WITHOUT_WRITE_STDIN = leanExecCommandP
   true,
 );
 
-/** The two lean schemas when the finish floor is off (cut polling disabled). */
+/** The two lean schemas when no turn-cancellation controller is installed. */
 export const LEAN_EXEC_COMMAND_PARAMETERS_WITHOUT_FINISH_FLOOR = leanExecCommandParameters(
   TTY_WITH_WRITE_STDIN_DESCRIPTION,
   false,

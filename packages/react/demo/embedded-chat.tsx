@@ -17,7 +17,8 @@
    earlier setup update say. `&explicit=1` pins the legacy `data-og-theme` wrapper;
    `&hostile=1` adds global host element CSS. `&send=one` mounts the chat with
    one Send (`busySend: "steer"`); `waiting` is a paused workstream with two
-   messages waiting. `&goal=paused` gives the chat a goal the agent paused, and
+   messages waiting. `&draft=local` makes the draft local and leaves only Steer
+   on queued prompts. `&goal=paused` gives the chat a goal the agent paused, and
    `&signals=off` mounts it with `agentSignals: false`, as a product for end
    users would; `&signals=no-goal` hides only the goal (`{ goal: false }`).
    `&agents=1` makes the host pass two helper agents in `chromeProps`.
@@ -55,6 +56,7 @@ const host = params.get("host") === "navy" ? "navy" : "plain";
 const scenario = params.get("scenario") ?? "approval";
 const explicit = params.get("explicit") === "1";
 const oneSend = params.get("send") === "one";
+const localDraft = params.get("draft") === "local";
 const pausedGoal = params.get("goal") === "paused";
 const signalsParam = params.get("signals");
 const agentSignals =
@@ -481,7 +483,12 @@ if (scenario === "approval") {
         options: [],
         required: true,
         allowOther: false,
-        secret: { item: "Example service", saveTo: "workspace" },
+        secret: {
+          item: "Example service",
+          saveTo: "workspace",
+          website: "https://www.example.com/login",
+          username: { prompt: "Username" },
+        },
       },
     ],
   });
@@ -603,7 +610,7 @@ const control: SessionQueueSnapshot["effectiveControl"] = {
   override: null,
   settlement: null,
 };
-const waitingItems =
+let waitingItems =
   scenario === "waiting"
     ? [
         fakeTurn({
@@ -621,6 +628,17 @@ const waitingItems =
     : [];
 
 const base = fakeClient({});
+let queueVersion = 1;
+const queueSnapshot = (): SessionQueueSnapshot =>
+  ({
+    version: queueVersion,
+    effectiveControl: control,
+    activePersonalConnections: [],
+    stoppingPreviousAttempt: false,
+    items: waitingItems,
+    pendingInputs: [],
+    pendingInputAttachment: null,
+  }) as SessionQueueSnapshot;
 const controllerFixture = {
   streams: 0,
   sent: [] as SendMessageInput[],
@@ -645,17 +663,26 @@ const client = fakeClient({
       effectiveControl: control,
     } as never;
   },
-  getQueue: async () =>
-    ({
-      version: 1,
-      effectiveControl: control,
-      activePersonalConnections: [],
-      stoppingPreviousAttempt: false,
-      // The queue snapshot never lists a prompt accepted for steering.
-      items: waitingItems,
-      pendingInputs: [],
-      pendingInputAttachment: null,
-    }) as never,
+  getQueue: async () => queueSnapshot(),
+  steerQueueItem: async (_workspace, sessionId, turnId, request) => {
+    waitingItems = waitingItems.filter((turn) => turn.id !== turnId);
+    queueVersion += 1;
+    return {
+      snapshot: queueSnapshot(),
+      receipt: {
+        id: crypto.randomUUID(),
+        action: "queue.steer",
+        operationKey: request.clientEventId,
+        targetSessionId: sessionId,
+        targetTurnId: turnId,
+        appliedQueueVersion: queueVersion,
+        appliedControlRevision: null,
+        appliedTurnVersion: null,
+        appliedDraftRevision: null,
+        createdAt: minutesAgo(0),
+      },
+    };
+  },
   getWorkspaceModelCatalog: async () => ({ models: [] }) as never,
   ...(scenario === "attachments" && params.get("draft") === "1"
     ? {
@@ -970,6 +997,10 @@ function HostApp() {
               conversationProps={{
                 agentSignals,
                 ...hostAgents,
+                chromeProps: {
+                  ...hostAgents.chromeProps,
+                  ...(localDraft ? { queueReadOnly: true } : {}),
+                },
                 ...(liveMark
                   ? {
                       timelineProps: {
@@ -980,7 +1011,10 @@ function HostApp() {
                       },
                     }
                   : {}),
-                ...(oneSend ? { composerOptions: { busySend: "steer" as const } } : {}),
+                composerOptions: {
+                  ...(oneSend ? { busySend: "steer" as const } : {}),
+                  ...(localDraft ? { draftPersistence: "local" as const } : {}),
+                },
               }}
             />
           )}

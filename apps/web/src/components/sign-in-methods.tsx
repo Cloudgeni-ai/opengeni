@@ -104,7 +104,7 @@ export function providerLabel(provider: ManagedSocialProvider): string {
  */
 export function SecurityPageHeader({ headingRef }: { headingRef?: Ref<HTMLHeadingElement> }) {
   // In the macOS app the window bar shows the title.
-  const titleInWindowBar = useWindowBarTitle("Security");
+  const titleInWindowBar = useWindowBarTitle("Account");
   return (
     <header data-slot="page-header" className="min-w-0 pb-4">
       <h1
@@ -115,10 +115,10 @@ export function SecurityPageHeader({ headingRef }: { headingRef?: Ref<HTMLHeadin
           titleInWindowBar && "sr-only",
         )}
       >
-        Security
+        Account
       </h1>
       <p className="mt-1 text-sm leading-5 text-fg-muted">
-        Manage how you sign in to your personal Opengeni account.
+        How you sign in to your personal Opengeni account, and your privacy choices.
       </p>
     </header>
   );

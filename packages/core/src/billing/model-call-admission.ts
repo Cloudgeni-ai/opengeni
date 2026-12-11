@@ -14,6 +14,7 @@ import {
   sumUsageQuantity,
   type Database,
 } from "@opengeni/db";
+import { ACCOUNT_DENIED_MESSAGE, isAccountDenied } from "@opengeni/db/account-denial";
 import {
   byokPaidCreditRefusalMessage,
   byokPlatformFeeActive,
@@ -22,6 +23,7 @@ import {
 } from "./byok-platform-fee";
 
 export type ModelCallAdmissionDenial =
+  | "account_denied"
   | "subscription_api_unavailable"
   | "insufficient_credits"
   | "allowance_exhausted"
@@ -71,6 +73,10 @@ export async function admitModelCall(
   },
 ): Promise<ModelCallAdmission> {
   const { settings, db } = services;
+  // A denied organization runs no model work, whoever pays for it.
+  if (await isAccountDenied(db, input.accountId)) {
+    return { allowed: false, denial: "account_denied", message: ACCOUNT_DENIED_MESSAGE };
+  }
   const metered = settings.billingMode === "stripe" || settings.usageLimitsMode === "managed";
   let creditPolicyRevision: number | undefined;
   if (

@@ -62,6 +62,9 @@ export interface NativeTimelineMessages {
   previewUnavailable: (name: string) => string;
   loadFailedTitle: string;
   connectionFailed: string;
+  /** A conversation with nothing in it yet, unless the host draws its own empty state. */
+  emptyTitle: string;
+  emptyBody: string;
   /** A session whose next step the runtime could not start (an admission block). */
   stuckTitle: string;
   stuckBody: string;
@@ -160,6 +163,8 @@ export const defaultNativeTimelineMessages = (t: OpenGeniText): NativeTimelineMe
   previewUnavailable: (name) => t("native.timeline.messages.namePreviewUnavailable", { name }),
   loadFailedTitle: t("native.timeline.messages.couldnTLoadThisSession"),
   connectionFailed: t("native.timeline.messages.connectionFailed"),
+  emptyTitle: t("native.presentation.startAConversation"),
+  emptyBody: t("native.presentation.askTheAgentToHelp"),
   stuckTitle: t("native.timeline.messages.stuck"),
   stuckBody: t("native.timeline.messages.thisChatCouldnTStart"),
   stuckAccessBody: t("native.timeline.messages.stuckAccessBody"),

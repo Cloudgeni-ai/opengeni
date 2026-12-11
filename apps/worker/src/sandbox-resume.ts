@@ -25,13 +25,14 @@ import { publishDurableSessionEvents } from "./session-event-fanout";
 import { backgroundCommandWakeSender } from "@opengeni/core";
 import type { WakeSessionWorkflowSignal } from "./activities/types";
 import {
+  sandboxComputePolicy,
   effectiveSandboxLifecycle,
   sandboxProviderMaxRemainingLifetimeMs,
   sandboxArchiveCaptureTimeoutMs,
   sandboxLifecycleTransitionWaitMs,
-  sandboxFleetLimits,
-  sandboxPlanLimits,
   settingsForSandboxPlanTier,
+  settingsForSandboxSize,
+  largeSandboxRequest,
   sandboxWarmRateMicrosPerSecond,
   type Settings,
 } from "@opengeni/config";
@@ -73,6 +74,7 @@ import {
   ComputeSandboxSession,
   type ComputeTurnDeps,
   disposeWorkspaceArchive,
+  establishedSandboxSizeBilling,
   type VerifiedWorkspaceArchivePayload,
   describeLegacyNativeSnapshotArchive,
   inlineWorkspaceArchiveForRestore,
@@ -228,14 +230,16 @@ export type ResumeBoxIds = {
   backend: Settings["sandboxBackend"];
   /** The OS axis (sessions.sandbox_os); default 'linux'. */
   os?: string;
+  /** The size the session asked for (sessions.sandbox_size). A new box is
+   *  created at it where the backend has it; a live box keeps its own. */
+  sandboxSize?: "large";
   /**
    * The FULL environment the agent will declare for this run (the SAME object
    * passed to runtime.buildAgent's `sandboxEnvironment`). The box's manifest is
-   * created with this environment so that when the SDK applies the agent's
-   * manifest to this NON-OWNED provided session, the environments match exactly
-   * and `validateNoEnvironmentDelta` finds an empty delta (otherwise it throws
-   * "Live sandbox sessions cannot change manifest environment variables" and the
-   * turn dies). Omitted → the leaf falls back to collectSandboxEnvironment(settings)
+   * created with this environment so the agent's manifest describes this
+   * NON-OWNED provided session (lazy directory recording needs them equal). The
+   * SDK no longer refuses a run over an environment difference; a live box keeps
+   * its own. Omitted → the leaf falls back to collectSandboxEnvironment(settings)
    * (the legacy default; only the resume/spawn-without-an-agent callers rely on it).
    */
   environment?: Record<string, string>;
@@ -1448,9 +1452,7 @@ async function resumeBoxForTurnOnce(
     captureWaitMs: sandboxLifecycleTransitionWaitMs(settings),
     // A new box counts against the organization's running-box limit for its
     // plan; at the limit the turn parks (organization_sandbox_capacity).
-    sandboxPlanLimits: sandboxPlanLimits(settings),
-    subscriptionPlansEnabled: settings.subscriptionPlansEnabled,
-    sandboxFleetLimits: sandboxFleetLimits(settings),
+    computePolicy: sandboxComputePolicy(settings),
     // The person who started the turn: their other organizations count
     // toward the per-person bounds.
     ...(ids.actingSubjectId ? { actingSubjectId: ids.actingSubjectId } : {}),
@@ -1461,6 +1463,9 @@ async function resumeBoxForTurnOnce(
         error: errorMessage(error),
       }),
     ...(cancellationSignal ? { waitSignal: cancellationSignal } : {}),
+    // A new box is large only where offered and below the organization's
+    // large-box cap, decided under the organization lock.
+    ...largeSandboxRequest(settings, { sandboxBackend: ids.backend, sandboxSize: ids.sandboxSize }),
   });
 
   if (cancellationSignal) {
@@ -1810,10 +1815,15 @@ async function resumeBoxForTurnOnce(
         hydrateEnvelopeRaw && typeof hydrateEnvelopeRaw === "object"
           ? (hydrateEnvelopeRaw as Record<string, unknown>)
           : null;
-      // A Free or unpaid organization's box gets the unpaid resource ceilings.
-      const boxSettings = settingsForSandboxPlanTier(settings, acquired.sandboxPlanTier, {
-        paidHistory: acquired.sandboxPaidHistory,
-      });
+      // A Free or unpaid organization's box gets the unpaid resource ceilings;
+      // a session that asked for the large size gets it when its admission
+      // granted it (offered, and below the organization's large-box cap).
+      const boxSettings = settingsForSandboxSize(
+        settingsForSandboxPlanTier(settings, acquired.sandboxPlanTier, {
+          paidHistory: acquired.sandboxPaidHistory,
+        }),
+        acquired.sandboxSize,
+      );
       const established = await establishSandboxSessionFromEnvelope(boxSettings, hydrateEnvelope, {
         sessionId: ids.sessionId,
         recovery: "create-or-restore",
@@ -1840,11 +1850,7 @@ async function resumeBoxForTurnOnce(
             }
           : {}),
         backendOverride: ids.backend as never,
-        createIdentity: {
-          accountId: ids.accountId,
-          workspaceId: ids.workspaceId,
-          sandboxGroupId: ids.sandboxGroupId,
-        },
+        admission: acquired.createAdmission,
         ...(ids.environment ? { environment: ids.environment } : {}),
         ...(services.sandboxMetrics ? { metrics: services.sandboxMetrics } : {}),
         ...(services.logicalFallbackSettings
@@ -2089,6 +2095,8 @@ async function resumeBoxForTurnOnce(
         dataPlaneUrl: null,
         resumeBackendId: established.backendId,
         resumeState: resumeEnvelope,
+        // Prices the box's warm time for the size it actually has.
+        sandboxSize: establishedSandboxSizeBilling(boxSettings, established),
         ...(freshWorkspaceRecoveryId
           ? { freshWorkspace: { operationId: freshWorkspaceRecoveryId } }
           : established.providerContinuity

@@ -18,6 +18,7 @@ import { OpenGeniContext } from "./session-context";
 import { ErrorMessageContext, type ErrorMessageFormatter } from "./lib/error-message";
 import { joinClientConfigRead } from "./lib/client-config-read";
 import { MOUNT_READ_REUSE_MS } from "./lib/mount-read-reuse";
+import { createLiveReconnectTracker, LIVE_RECONNECT_REREAD_JITTER_MS } from "./live-reconnect";
 import {
   OpenGeniMessagesProvider,
   useOpenGeniText,
@@ -121,6 +122,10 @@ export function OpenGeniProvider({
     useState<WorkspaceInteractionRevisionEvent | null>(null);
   const [workspaceSessionListEvent, setWorkspaceSessionListEvent] =
     useState<WorkspaceSessionListEvent | null>(null);
+  // Counts "an app badge you see may have changed" hints; readers re-read on change.
+  const [workspaceAppBadgesRevision, setWorkspaceAppBadgesRevision] = useState(0);
+  // Counts "your inbox changed" hints; the inbox re-reads on change.
+  const [inboxRevision, setInboxRevision] = useState(0);
   const [workspaceDraftsEvent, setWorkspaceDraftsEvent] =
     useState<WorkspaceDraftsChangedEvent | null>(null);
   // A hint not yet rendered absorbs the next one, so a burst handled in one
@@ -233,10 +238,20 @@ export function OpenGeniProvider({
       return;
     }
     const controller = new AbortController();
+    const liveAgain = createLiveReconnectTracker();
+    let rereadTimer: ReturnType<typeof setTimeout> | undefined;
     const setConnectionState = (state: StreamConnectionState) => {
       setWorkspaceControlConnectionState(state);
       setWorkspaceInteractionConnectionState(state);
       if (state !== "live") setWorkspaceSessionListEvent(null);
+      // A new stream gets no inbox hint; re-read what changed while it was
+      // down, spread out as every app reconnects at once after a deploy.
+      if (liveAgain(state) && rereadTimer === undefined) {
+        rereadTimer = setTimeout(() => {
+          rereadTimer = undefined;
+          if (!controller.signal.aborted) setInboxRevision((revision) => revision + 1);
+        }, Math.random() * LIVE_RECONNECT_REREAD_JITTER_MS);
+      }
     };
     setConnectionState("connecting");
     void (async () => {
@@ -278,6 +293,12 @@ export function OpenGeniProvider({
               !current || event.sequence > current.sequence ? event : current,
             );
             interactionCallbackRef.current?.(event);
+          } else if (event.type === "workspace.apps.badges.changed") {
+            if (event.workspaceId === workspaceId)
+              setWorkspaceAppBadgesRevision((revision) => revision + 1);
+          } else if (event.type === "workspace.inbox.changed") {
+            // The inbox spans the viewer's workspaces: any stream of theirs counts.
+            setInboxRevision((revision) => revision + 1);
           } else if (event.type === "workspace.drafts.changed") {
             if (event.workspaceId === workspaceId) {
               const pending = pendingDraftsEventRef.current;
@@ -308,7 +329,10 @@ export function OpenGeniProvider({
         }
       }
     })();
-    return () => controller.abort();
+    return () => {
+      controller.abort();
+      clearTimeout(rereadTimer);
+    };
   }, [
     client,
     pageLive,
@@ -429,6 +453,8 @@ export function OpenGeniProvider({
       workspaceInteractionConnectionState,
       workspaceSessionListEvent,
       workspaceDraftsEvent,
+      workspaceAppBadgesRevision,
+      inboxRevision,
       registerSessionReconciler,
       reconcileSession,
     }),
@@ -441,6 +467,8 @@ export function OpenGeniProvider({
       workspaceInteractionConnectionState,
       workspaceSessionListEvent,
       workspaceDraftsEvent,
+      workspaceAppBadgesRevision,
+      inboxRevision,
       registerSessionReconciler,
       reconcileSession,
     ],

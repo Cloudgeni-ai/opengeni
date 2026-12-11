@@ -338,7 +338,7 @@ async function listWorkspaceSessionPage(
     return { sessions: withStatus(rows), nextCursor: page.nextCursor, nextPinnedOffset };
   } catch (error) {
     if (error instanceof SessionListAccessError) {
-      throw new HTTPException(403, { message: error.message });
+      throw new HTTPException(403, { message: error.message, cause: error });
     }
     if (error instanceof SessionListCursorExpiredError) {
       throw new HTTPException(410, { message: error.message });

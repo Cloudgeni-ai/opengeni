@@ -4,6 +4,7 @@ export type {
   NativeFileAdapter,
   NativeLifecycleAdapter,
   NativeLinkAdapter,
+  NativeNetworkAdapter,
   NativeLifecycleState,
   NativePersistenceAdapter,
   NativePickedFile,
@@ -18,6 +19,7 @@ export {
   type OpenGeniReactNativeProviderProps,
 } from "./environment";
 export { useOpenNativeLink } from "./links";
+export { useNativeImageProxy } from "./image-proxy";
 export {
   NATIVE_ATTACHMENT_PREPARATION_TIMEOUT_MS,
   prepareNativeAttachmentUpload,
@@ -27,10 +29,20 @@ export {
   type NativeFileAttachmentsResult,
 } from "./attachments";
 export {
+  OpenGeniNativePendingSends,
+  useNativeOpenChat,
+  type OpenGeniNativePendingSendsProps,
+} from "./pending-sends";
+export {
   useOpenGeniNativeSession,
   type OpenGeniNativeSessionClient,
   type OpenGeniNativeSessionController,
 } from "./use-native-session";
+export {
+  useUnavailableModelReplacement,
+  type UnavailableModelComposer,
+  type UnavailableModelReplacement,
+} from "./unavailable-model";
 export {
   appendDictation,
   isRetryableTranscriptionError,

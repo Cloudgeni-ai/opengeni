@@ -43,6 +43,11 @@ export type TeamsExperienceState = {
    * chat uses now, or null when they choose on their first message.
    */
   routing?: { workspaceLabel: string | null; agentName: string | null };
+  /**
+   * Whether workspace routing is on, so the welcome lists its commands in
+   * every state, before the person is linked.
+   */
+  workspaceRouting?: boolean;
 };
 
 /** The app name when none is configured. */
@@ -132,7 +137,10 @@ function nextStep(state: TeamsExperienceState, reply: "welcome" | "help"): NextS
     if (!state.personal) return { text: TEAMS_SHARED_CONNECT_TEXT };
     if (state.setup === "connect")
       return reply === "welcome"
-        ? { text: TEAMS_CONNECT_REMINDER_TEXT }
+        ? {
+            text: `Your organization hasn't connected Opengeni yet. If you're an admin, select **Connect your organization**. Otherwise, ask your admin to message ${state.appName ?? TEAMS_DEFAULT_APP_NAME} and connect it.`,
+            action: { kind: "link", title: "Connect your organization" },
+          }
         : {
             text: teamsConnectText(state.appName),
             action: { kind: "link", title: "Connect your organization" },
@@ -178,21 +186,131 @@ function withNextStep(
   return { text: `${text}\n\n${step.text}`, ...(step.action ? { action: step.action } : {}) };
 }
 
-/** Sent once when someone adds the bot for themselves. */
-export function teamsWelcome(state: TeamsExperienceState): TeamsExperienceReply {
+/** Opengeni's Teams guide, which the welcome links to. */
+export const TEAMS_GUIDE_URL = "https://docs.opengeni.ai/guides/microsoft-teams";
+
+/** The links in the welcome card. */
+export type TeamsWelcomeLinks = {
+  signup: string;
+  getStarted: string;
+  help: string;
+  support: string;
+};
+
+/** The welcome's links: sign-up on this deployment's web app, the rest in the guide. */
+export function teamsWelcomeLinks(webBaseUrl: string): TeamsWelcomeLinks {
+  const signup = new URL("/", webBaseUrl);
+  signup.searchParams.set("mode", "signup");
+  return {
+    signup: signup.href,
+    getStarted: `${TEAMS_GUIDE_URL}#connect-your-organization`,
+    help: TEAMS_GUIDE_URL,
+    support: `${TEAMS_GUIDE_URL}#support`,
+  };
+}
+
+/**
+ * The welcome card, sent when someone adds the bot for themselves, in every
+ * state: what the bot does, how to get started, its commands and limits, the
+ * person's next step as a button, and links to get started, help, sign up and
+ * support. `connectUrl` opens the organization's connection; without it, an
+ * organization that isn't connected is told how to get the button instead.
+ */
+export function teamsWelcomeCard(
+  state: TeamsExperienceState,
+  links: TeamsWelcomeLinks,
+  connectUrl?: () => string,
+) {
   const appName = state.appName ?? TEAMS_DEFAULT_APP_NAME;
-  return withNextStep(
-    teamsMarkdown(
-      [
-        `**Welcome to ${appName}**`,
-        about(appName),
-        LIMITS.map((line) => `- ${line}`).join("\n"),
-        "Send **help** at any time for tips and commands, or **unlink** to disconnect your account.",
-      ].join("\n\n"),
+  // A personal Microsoft account can't connect or link, so skip the setup steps.
+  const canSetUp = state.setup !== "work_account";
+  let step = nextStep({ ...state, personal: true }, "welcome");
+  const connect = step?.action?.kind === "link" && connectUrl ? connectUrl() : null;
+  if (step?.action?.kind === "link" && !connect) step = { text: TEAMS_CONNECT_REMINDER_TEXT };
+  const action = step?.action;
+  const commands: Array<[string, string]> = [
+    ["help", "Show commands and tips"],
+    ...(state.workspaceRouting
+      ? ([
+          ["switch", "Choose the workspace or agent this chat uses"],
+          ["in Workspace: …", "Send one message to another workspace"],
+          ["Agent name: …", "Ask one of your agents"],
+        ] as Array<[string, string]>)
+      : []),
+    ["link", "Link your Opengeni account"],
+    ["unlink", "Disconnect your Teams account from Opengeni"],
+  ];
+  const limits = [
+    state.sharedConversations
+      ? `Works in 1:1 chats, and in group chats or channels where ${appName} is enabled.`
+      : "Works in 1:1 chats only.",
+    "Reads text messages only, not files or other attachments.",
+    "Replies are AI-generated and can be wrong, so check important details.",
+    `Needs an Opengeni account. [Sign up](${links.signup}) if you don't have one.`,
+  ];
+  const text = (value: string, style: Record<string, string> = {}) => ({
+    type: "TextBlock" as const,
+    text: value,
+    wrap: true,
+    ...style,
+  });
+  const section = (value: string) => text(value, { weight: "Bolder", spacing: "Medium" });
+  const body = [
+    text(`Welcome to ${appName}`, { size: "Large", weight: "Bolder" }),
+    text(
+      `${appName} is an AI agent that works on tasks for you: it answers questions, researches, writes and plans, using the tools your organization connects to Opengeni.`,
     ),
-    state,
-    "welcome",
-  );
+    ...(canSetUp
+      ? [
+          section("Get started"),
+          text(
+            [
+              "1. A Microsoft 365 Global Administrator or Teams Administrator connects your organization once.",
+              "2. Each person links their Opengeni account.",
+            ].join("\r"),
+          ),
+        ]
+      : []),
+    ...(step ? [text(step.text)] : []),
+    section("Commands"),
+    {
+      type: "FactSet" as const,
+      facts: commands.map(([title, value]) => ({ title, value })),
+    },
+    section("Good to know"),
+    text(limits.map((line) => `- ${line}`).join("\r")),
+    text(`Questions? [Contact support](${links.support}).`),
+  ];
+  const actions = [
+    ...(connect && action?.kind === "link"
+      ? [{ type: "Action.OpenUrl" as const, title: action.title, url: connect }]
+      : []),
+    ...(action?.kind === "command"
+      ? [
+          {
+            type: "Action.Submit" as const,
+            title: action.title,
+            data: { msteams: { type: "imBack" as const, value: action.command } },
+          },
+        ]
+      : []),
+    ...(canSetUp
+      ? [{ type: "Action.OpenUrl" as const, title: "Get started", url: links.getStarted }]
+      : []),
+    { type: "Action.OpenUrl" as const, title: "Help", url: links.help },
+  ];
+  const summary = teamsPlainPreview(`Welcome to ${appName}. ${step?.text ?? ""}`);
+  return {
+    summary,
+    card: {
+      $schema: "http://adaptivecards.io/schemas/adaptive-card.json" as const,
+      type: "AdaptiveCard" as const,
+      version: "1.2" as const,
+      fallbackText: summary,
+      body,
+      actions,
+    },
+  };
 }
 
 /** The reply to "help": the same in every state, plus the person's next step. */

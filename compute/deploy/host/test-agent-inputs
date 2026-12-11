@@ -95,6 +95,15 @@ if current; then bad "current after ca.pem went"; else ok "ca.pem gone is a chan
 start
 if current; then ok "a host without ca.pem records and is current"; else bad "not current without ca.pem"; fi
 
+# A new host's agent starts before install.sh builds its base image.
+rm "$COMPUTE_VAR/base.ref"
+if current; then bad "current after base.ref went"; else ok "base.ref gone is a change"; fi
+start
+if current; then ok "a host without base.ref records and is current"; else bad "not current without base.ref"; fi
+echo "image guest-sha256:2" >"$COMPUTE_VAR/base.ref"
+if current; then bad "current after the base image was built"; else ok "a base image built since the start is a change"; fi
+start
+
 rm "$COMPUTE_RUN/compute-host.inputs"
 if current; then bad "current with nothing recorded"; else ok "a start that recorded nothing is not current"; fi
 start

@@ -9,6 +9,7 @@ import { testTool } from "./queue-demand-tooling";
 type Input = { series: string; values: string };
 const scope = { namespace: "fixture", release: "fixture", environment: "production" };
 const catalog = "/v1/workspaces/:workspaceId/codemode/catalog";
+const emailSignIn = "/v1/auth/sign-in/email";
 
 test("route refusal alert ignores ended attempts but preserves genuine auth failures", async () => {
   const [helm, promtool] = await Promise.all([testTool("helm"), testTool("promtool")]);
@@ -40,17 +41,30 @@ test("route refusal alert ignores ended attempts but preserves genuine auth fail
     values: string,
     route = catalog,
     reason?: string,
+    method = "GET",
   ): Input => ({
-    series: `${metric}{namespace="fixture",release="fixture",environment="production",component="api",method="GET",route="${route}",status="${status}"${reason === undefined ? "" : `,reason="${reason}",code="forbidden"`}}`,
+    series: `${metric}{namespace="fixture",release="fixture",environment="production",component="api",method="${method}",route="${route}",status="${status}"${reason === undefined ? "" : `,reason="${reason}",code="forbidden"`}}`,
     values,
   });
-  const requests = (status: number, values: string, route = catalog) =>
-    series("opengeni_http_requests_total", status, values, route);
-  const rejections = (reason: string | undefined, values: string, status = 403, route = catalog) =>
-    series("opengeni_http_request_rejections_total", status, values, route, reason);
+  const requests = (status: number, values: string, route = catalog, method = "GET") =>
+    series("opengeni_http_requests_total", status, values, route, undefined, method);
+  const rejections = (
+    reason: string | undefined,
+    values: string,
+    status = 403,
+    route = catalog,
+    method = "GET",
+  ) => series("opengeni_http_request_rejections_total", status, values, route, reason, method);
   const cases: any[] = [];
-  function scenario(name: string, inputs: Input[], fires: boolean, status = 403, route = catalog) {
-    const labels = { method: "GET", route, status: String(status) };
+  function scenario(
+    name: string,
+    inputs: Input[],
+    fires: boolean,
+    status = 403,
+    route = catalog,
+    method = "GET",
+  ) {
+    const labels = { method, route, status: String(status) };
     cases.push({
       name,
       interval: "1m",
@@ -172,6 +186,69 @@ test("route refusal alert ignores ended attempts but preserves genuine auth fail
     false,
     401,
     organizationDiscovery,
+  );
+  // Email sign-in refusals are wrong passwords and blocked sign-in bots, which
+  // abuse protection handles; neither arm alerts on them. Sibling auth routes
+  // and look-alike paths keep alerting exactly as before.
+  for (const [reason, status] of [
+    ["INVALID_EMAIL_OR_PASSWORD", 401],
+    ["unclassified", 403],
+    [undefined, 403],
+  ] as const) {
+    scenario(
+      `email sign-in ${status} ${reason ?? "unlabelled"} spike is abuse protection, not an alert`,
+      [
+        requests(200, "0+100x1560", emailSignIn, "POST"),
+        requests(status, spike, emailSignIn, "POST"),
+        rejections(reason, spike, status, emailSignIn, "POST"),
+      ],
+      false,
+      status,
+      emailSignIn,
+      "POST",
+    );
+  }
+  scenario(
+    "a blocked sign-in bot dominating email sign-in traffic does not trigger the ratio arm",
+    [
+      requests(200, "0+0.05x1560", emailSignIn, "POST"),
+      requests(403, "0+2x1560", emailSignIn, "POST"),
+      rejections("unclassified", "0+2x1560", 403, emailSignIn, "POST"),
+    ],
+    false,
+    403,
+    emailSignIn,
+    "POST",
+  );
+  for (const route of [
+    "/v1/auth/sign-up/email",
+    "/v1/auth/sign-in/social",
+    "/v1/auth/sign-in/email/extra",
+  ]) {
+    scenario(
+      `other auth route ${route} still alerts on a refusal spike`,
+      [
+        requests(200, "0+100x1560", route, "POST"),
+        requests(403, spike, route, "POST"),
+        rejections("unclassified", spike, 403, route, "POST"),
+      ],
+      true,
+      403,
+      route,
+      "POST",
+    );
+  }
+  scenario(
+    "another route refusing at the same time as email sign-in still alerts",
+    [
+      requests(200, "0+100x1560", emailSignIn, "POST"),
+      requests(403, spike, emailSignIn, "POST"),
+      rejections("unclassified", spike, 403, emailSignIn, "POST"),
+      requests(200, "0+100x1560"),
+      requests(403, spike),
+      rejections("permission:stream:view", spike),
+    ],
+    true,
   );
   scenario("no observations do not fabricate an alert", [], false);
   const directory = mkdtempSync(join(tmpdir(), "codemode-rejection-alert-"));

@@ -93,6 +93,8 @@ export interface SettingsRailItem {
   link: ReactElement;
   /** A purple dot for "needs you". */
   attention?: boolean;
+  /** Settings search topics this page doesn't show the person (by label). */
+  withoutTopics?: readonly string[];
 }
 
 export interface SettingsRailGroup {
@@ -117,7 +119,11 @@ export interface SettingsRailSection {
    * Pages outside settings that settings search also finds ("Sidebar"), with
    * the words people type for them. The rail doesn't list them.
    */
-  searchOnly?: (SettingsRailItem & { keywords?: readonly string[] })[];
+  searchOnly?: (SettingsRailItem & {
+    keywords?: readonly string[];
+    /** Where search says it lives, when not the section itself: "Workspace · Usage". */
+    location?: string;
+  })[];
   /** Folded under its label until opened (the Advanced section); open while it holds the current page. */
   collapsible?: boolean;
   /** Every page went under Advanced: kept for search only, not shown in the rail. */
@@ -127,6 +133,8 @@ export interface SettingsRailSection {
 export interface SettingsShellPage {
   title: string;
   description?: ReactNode;
+  /** The tabs of the place the page belongs to (`settings-places.tsx`). */
+  tabs?: ReactNode;
   /** The page's one primary action. Pages can also portal it in with SettingsHeaderActions. */
   actions?: ReactNode;
 }
@@ -527,7 +535,7 @@ export function SettingsShell({
   const canvasRef = useRef<HTMLElement | null>(null);
   const titleInWindowBar = windowBarRowActive({ platform: desktopPlatform, mobile: narrow });
   const windowBarRow = useWindowBarRow(canvasRef, titleInWindowBar);
-  // "Organization settings › People": which settings the page belongs to, by
+  // "Organization settings › Members": which settings the page belongs to, by
   // the scope's kind (its name is in the rail's picker).
   // The crumb opens that settings' first page.
   const navigate = useNavigate();
@@ -561,21 +569,26 @@ export function SettingsShell({
       >
         <ArrowLeftIcon aria-hidden="true" className="size-4" />
       </LinkShell>
+      {/* Which settings, once; the page's own title says which page. A page
+          that brings no title keeps its name here. */}
       <div className="min-w-0 flex-1">
-        <p className="truncate text-xs leading-4.5 text-fg-muted">{currentScope ?? label}</p>
-        <p className="truncate text-sm font-medium text-fg">{currentPage}</p>
+        <p className="truncate text-sm font-medium text-fg">
+          {page ? (currentScope ?? label) : currentPage}
+        </p>
+        {page ? null : (
+          <p className="truncate text-xs leading-4.5 text-fg-muted">{currentScope ?? label}</p>
+        )}
       </div>
       <Sheet open={menuOpen} onOpenChange={setMenuOpen}>
         <SheetTrigger asChild>
           <Button
             type="button"
-            variant="outline"
-            size="sm"
-            className="shrink-0 pointer-coarse:h-11"
+            variant="ghost"
+            size="icon"
+            className="shrink-0 pointer-coarse:size-11"
             aria-label={`Open ${label.toLowerCase()} menu`}
           >
             <MenuIcon aria-hidden="true" />
-            Menu
           </Button>
         </SheetTrigger>
         <SheetContent
@@ -597,7 +610,8 @@ export function SettingsShell({
   // With the title in the window bar, a page with nothing else in its header
   // starts with its content; actions a page sends to the header's slot still
   // get a row.
-  const titleOnly = titleInWindowBar && page != null && !page.description && !page.actions;
+  const titleOnly =
+    titleInWindowBar && page != null && !page.description && !page.actions && !page.tabs;
   const body = (
     <>
       {page && titleOnly ? (
@@ -611,6 +625,7 @@ export function SettingsShell({
         <PageHeader
           title={page.title}
           description={page.description}
+          tabs={page.tabs}
           actions={
             <>
               {page.actions}

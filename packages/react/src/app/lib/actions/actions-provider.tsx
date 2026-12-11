@@ -19,15 +19,17 @@ import type { SessionListRow } from "../../../session-list-model";
 import { OpenGeniRecordingsClient } from "@opengeni/sdk/recordings";
 import { useMeetingRecorderControls } from "../../../meetings/recorder-context";
 import { useMeetingOnScreen } from "../../../meetings/meeting-on-screen";
+import { CHOOSE_MODEL_ACTION_ID, useComposerModelPicker } from "./composer-model-picker";
 import { useAppContext } from "../../app-context";
 import { useRail } from "../../components/rail/rail-context";
 import { requestConversationFind } from "../conversation-find-event";
 import { desktopBridge, desktopCapability } from "../desktop";
-import { useNavigate, usePage, useRouterState } from "../navigation";
+import { useNavigate, usePage, useRouterState, useStringifySearch } from "../navigation";
 import { requestSessionSearch } from "../session-search-route";
 import { requestSessionComposerFocus } from "../session-focus";
 import { useSessionUiFeature } from "../session-ui-features";
 import { useUiEventTarget } from "../ui-events";
+import { useWorkbench } from "../workbench";
 import { t } from "../console-text";
 import { isPersonalWorkspace, navigableWorkspaces } from "../managed-self-context";
 import { workspacesByOrganization } from "../org";
@@ -45,7 +47,6 @@ import {
 } from "./chat-switcher";
 import {
   applicableChords,
-  chordAccelerator,
   chordAriaKeys,
   chordLabel,
   currentPlatform,
@@ -53,7 +54,6 @@ import {
   matchesChord,
   type ActionSurface,
   type Chord,
-  type ChordPlatform,
 } from "./chords";
 import { copyLink } from "../copy-link";
 import { useChatOperations } from "./chat-operations";
@@ -66,6 +66,8 @@ import {
   appActions,
   actionTitle,
   findAction,
+  menuChord,
+  menuOwnedChord,
   type ActionEnv,
   type AppAction,
   type WorkspaceChoice,
@@ -127,22 +129,12 @@ function insideOtherOverlay(target: EventTarget | null): boolean {
   return Boolean(overlay && !overlay.closest("[data-og-command-menu],[data-og-shortcut-sheet]"));
 }
 
-/** The chord the desktop menu bar shows and owns for an action. */
-function menuOwnedChord(action: AppAction, platform: ChordPlatform): Chord | undefined {
-  // ⌥ chords stay with the page: a menu would take ⌥↑ from the composer's caret.
-  // Formatting keys stay with the page too, so ⌘B can still bold rich text.
-  return applicableChords(action.chords, "desktop", platform).find(
-    (chord) => (!chord.alt || chord.mod) && !chord.formatting,
-  );
-}
-
-function menuChord(action: AppAction, platform: ChordPlatform): string | null {
-  const chord = menuOwnedChord(action, platform);
-  return chord ? chordAccelerator(chord) : null;
-}
-
 function insideCommandMenu(target: EventTarget | null): boolean {
   return target instanceof Element && Boolean(target.closest("[data-og-command-menu]"));
+}
+
+function insideModelPicker(target: EventTarget | null): boolean {
+  return target instanceof Element && Boolean(target.closest("[data-og-model-picker]"));
 }
 
 function textEntryIsEmpty(target: EventTarget | null): boolean {
@@ -155,10 +147,38 @@ function textEntryIsEmpty(target: EventTarget | null): boolean {
   return true;
 }
 
+/**
+ * @internal Whether a key that matches an action's chord is that action's,
+ * given where focus is: open overlays, the ⌘K menu and text fields keep keys
+ * that belong to them.
+ */
+export function chordAppliesAt(
+  action: AppAction,
+  chord: Chord,
+  target: EventTarget | null,
+): boolean {
+  // Inside the ⌘K menu, chat chords act on the highlighted chat; the menu handles them.
+  if (action.forChat && insideCommandMenu(target)) return false;
+  // ⌘K closes its own menu, and the model picker's key closes the picker.
+  const ownsOverlay =
+    action.id === "commandMenu.open" ||
+    (action.id === CHOOSE_MODEL_ACTION_ID && insideModelPicker(target));
+  if (!ownsOverlay && insideOtherOverlay(target)) return false;
+  // Rich-text editors keep their formatting keys.
+  if (chord.formatting && isRichTextEditor(target)) return false;
+  // Chords without ⌘/Ctrl (or Control on Mac) leave text editing alone unless
+  // the field is empty: a Control chord types nothing.
+  if (!chord.mod && !chord.control && isTextEntry(target) && !textEntryIsEmpty(target)) {
+    return false;
+  }
+  return true;
+}
+
 export function ActionsProvider(props: { children: ReactNode }) {
   const app = useAppContext();
   const rail = useRail();
   const navigate = useNavigate();
+  const stringifySearch = useStringifySearch();
   const page = usePage();
   const ops = useChatOperations();
   const uiEvents = useUiEventTarget("document");
@@ -176,10 +196,23 @@ export function ActionsProvider(props: { children: ReactNode }) {
   const routeSiteId = /\/sites\/([^/]+)/.exec(pathname)?.[1] ?? null;
   const routeMeetingId = /\/meetings\/([^/]+)/.exec(pathname)?.[1] ?? null;
   const meetingOnScreen = useMeetingOnScreen(uiEvents);
-  const currentChat =
+  const toggleModelPicker = useComposerModelPicker(uiEvents);
+  // With two chats side by side, chat actions act on the one the person
+  // works in (lib/workbench.tsx).
+  const workbench = useWorkbench();
+  const sideChat =
+    workbench?.sideShown &&
+    workbench.focused === "side" &&
+    workbench.sideSession &&
+    workbench.sideSession.id === workbench.layout.side?.sessionId &&
+    workbench.sideSession.workspaceId === workspaceId
+      ? workbench.sideSession
+      : null;
+  const pageChat =
     app.session && app.session.id === routeChatId && app.session.workspaceId === workspaceId
       ? app.session
       : null;
+  const currentChat = sideChat ?? pageChat;
 
   // Every workspace open to the person, in the workspace picker's order (so
   // not a Personal one the organization turned off, unless the person is in it).
@@ -204,7 +237,7 @@ export function ActionsProvider(props: { children: ReactNode }) {
     currentChat !== null &&
     app.clientConfig.auth.mode === "managedSession" &&
     app.authSession !== null &&
-    Boolean(app.session?.tenancy) &&
+    Boolean(currentChat?.tenancy) &&
     hasWorkspacePermission(app.accessContext, workspaceId, "sessions:create");
 
   // Meetings record where a host mounts the recorder, in a browser that can;
@@ -375,12 +408,14 @@ export function ActionsProvider(props: { children: ReactNode }) {
       surface,
       platform,
       currentChat,
+      pageChat,
       currentSiteId: routeSiteId,
       ops,
       chatList,
       workspacePanel,
       workspaces,
       canForkCurrentChat,
+      toggleModelPicker,
       meetings,
       meetingPages,
       newChat: () => rail.startNewSession(),
@@ -407,6 +442,28 @@ export function ActionsProvider(props: { children: ReactNode }) {
       },
       findInChat: () => requestConversationFind(uiEvents),
       searchMessages: (query) => requestSessionSearch(windowEvents, workspaceId, undefined, query),
+      openMessage: (match, query, options) => {
+        const search = {
+          find: query,
+          matchSequence: match.sequence,
+          matchOffset: match.messageMatchOffset,
+          searchOrigin: "session-search" as const,
+        };
+        if (options?.newTab) {
+          window.open(
+            `${ops.linkTo({ id: match.sessionId, workspaceId })}${stringifySearch(search)}`,
+            "_blank",
+            "noopener",
+          );
+          return;
+        }
+        rail.setDrawerOpen(false);
+        void navigate({
+          to: "/workspaces/$workspaceId/sessions/$sessionId",
+          params: { workspaceId, sessionId: match.sessionId },
+          search,
+        });
+      },
       renameCurrentChat: () => uiEvents.dispatchEvent(new Event(RENAME_CURRENT_CHAT_EVENT)),
       forkCurrentChat: () => uiEvents.dispatchEvent(new Event(FORK_CURRENT_CHAT_EVENT)),
       openCommandMenu: () => openCommandMenu(),
@@ -425,6 +482,7 @@ export function ActionsProvider(props: { children: ReactNode }) {
       subjectId,
       platform,
       currentChat,
+      pageChat,
       routeSiteId,
       routeChatId,
       ops,
@@ -432,6 +490,7 @@ export function ActionsProvider(props: { children: ReactNode }) {
       workspacePanel,
       workspaces,
       canForkCurrentChat,
+      toggleModelPicker,
       reachable,
       meetings,
       meetingPages,
@@ -440,6 +499,7 @@ export function ActionsProvider(props: { children: ReactNode }) {
       rail,
       openChatForTyping,
       navigate,
+      stringifySearch,
       page,
       uiEvents,
       windowEvents,
@@ -527,14 +587,7 @@ export function ActionsProvider(props: { children: ReactNode }) {
         // The menu bar delivers the key it shows; the page keeps the others.
         if (menuOwnsKeys && action.desktopMenu && chord === menuOwnedChord(action, platform))
           return;
-        const toggleMenu = action.id === "commandMenu.open";
-        // Inside the ⌘K menu, chat chords act on the highlighted chat; the menu handles them.
-        if (action.forChat && insideCommandMenu(event.target)) return;
-        if (!toggleMenu && insideOtherOverlay(event.target)) return;
-        // Rich-text editors keep their formatting keys.
-        if (chord.formatting && isRichTextEditor(event.target)) return;
-        // Chords without ⌘/Ctrl leave text editing alone unless the field is empty.
-        if (!chord.mod && isTextEntry(event.target) && !textEntryIsEmpty(event.target)) return;
+        if (!chordAppliesAt(action, chord, event.target)) return;
         if (!action.available(current, action.forChat ? current.currentChat : null)) return;
         event.preventDefault();
         event.stopPropagation();

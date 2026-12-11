@@ -9,16 +9,28 @@ import type {
   HumanInputSecretSpec,
 } from "@opengeni/sdk";
 import { type OpenGeniText } from "@opengeni/react/messages";
+import {
+  resolveSecretSaveTo,
+  secretSaveToChangeText,
+  type SecretSaveToChange,
+} from "@opengeni/react/timeline-model";
 
 /* ----------------------------------------------------------------------------
    Pure rules for the native secret question: which keyboard and autofill
    traits the field gets, what a submission sends, and how a saved answer
    reads. No React Native imports, so the rules are unit-tested under bun.
+
+   The card belongs to the app that shows it, not to the site the secret is
+   for, so the OS password manager would offer (and later save) the app's own
+   login there. An existing password and the username therefore never ask for
+   autofill; the card names the site instead.
    -------------------------------------------------------------------------- */
 
 /**
- * - `current-password` / `new-password`: the OS password manager fills or
- *   suggests a password.
+ * - `current-password`: an existing password for another site; typed or
+ *   pasted, never filled from the app's own saved logins.
+ * - `new-password`: the OS may suggest a strong password (the agent allowed
+ *   generating one).
  * - `one-time-code`: a code the person just received (number pad, SMS autofill).
  * - `setup-key`: a TOTP seed (`fieldKind: "totp"` stores the seed, not a code).
  * - `off`: an API key, token or note; no autofill.
@@ -91,9 +103,9 @@ export function secretInputTraits(
     case "current-password":
       return {
         ...base,
-        textContentType: "password",
-        autoComplete: "password",
-        importantForAutofill: "yes",
+        textContentType: "none",
+        autoComplete: "off",
+        importantForAutofill: "no",
         keyboardType: "default",
       };
     case "new-password": {
@@ -127,11 +139,11 @@ export function secretInputTraits(
   }
 }
 
-/** The username field paired with the password, so the OS saves them together. */
+/** The username field: typed or pasted, never filled with the app's own login. */
 export const secretUsernameTraits = {
-  textContentType: "username",
-  autoComplete: "username",
-  importantForAutofill: "yes",
+  textContentType: "none",
+  autoComplete: "off",
+  importantForAutofill: "no",
   autoCorrect: false,
   autoCapitalize: "none",
   spellCheck: false,
@@ -177,11 +189,28 @@ export const SECRET_SAVE_TO_OPTIONS: readonly HumanInputSecretSaveTo[] = [
   "workspace",
 ];
 
-export function initialSecretDraft(spec: HumanInputSecretSpec | null | undefined): SecretDraft {
+/**
+ * Save to choices this person may write (the server's `secretSaveTargets`),
+ * with the agent's request preselected when it is one of them.
+ */
+export function secretSaveToChoice(
+  spec: HumanInputSecretSpec | null | undefined,
+  allowed?: readonly HumanInputSecretSaveTo[] | undefined,
+) {
+  return resolveSecretSaveTo(
+    spec ?? { item: "" },
+    allowed && allowed.length > 0 ? allowed : SECRET_SAVE_TO_OPTIONS,
+  );
+}
+
+export function initialSecretDraft(
+  spec: HumanInputSecretSpec | null | undefined,
+  allowed?: readonly HumanInputSecretSaveTo[] | undefined,
+): SecretDraft {
   return {
     generate: false,
     username: spec?.username?.value ?? "",
-    saveTo: spec?.saveTo ?? "user",
+    saveTo: secretSaveToChoice(spec, allowed).initial,
   };
 }
 
@@ -247,6 +276,14 @@ export function secretPatternMismatch(pattern: string | null | undefined, value:
 export type SecretFieldMessages = {
   saveTo: string;
   saveToOption: Record<HumanInputSecretSaveTo, string>;
+  /** One line under each Save to choice: who can use the value. */
+  saveToDescription: Record<HumanInputSecretSaveTo, string>;
+  /** Tag on the choice the agent asked for. */
+  saveToRequested: string;
+  /** Saving anywhere but where the agent asked: it isn't allowed here, or the person picked another. */
+  saveToChanged: (change: SecretSaveToChange) => string;
+  /** The site line: "Your login for example.com" (`login`) or "For example.com". */
+  forSite: (site: string, login: boolean) => string;
   vaultHint: (vault: string) => string;
   show: string;
   hide: string;
@@ -266,6 +303,17 @@ export const defaultSecretFieldMessages = (t: OpenGeniText): SecretFieldMessages
     task: t("native.timeline.secretFieldModel.thisTask"),
     workspace: t("native.timeline.secretFieldModel.workspace"),
   },
+  saveToDescription: {
+    user: t("native.timeline.secretFieldModel.onlyMeDescription"),
+    task: t("native.timeline.secretFieldModel.thisTaskDescription"),
+    workspace: t("native.timeline.secretFieldModel.workspaceDescription"),
+  },
+  saveToRequested: t("native.timeline.secretFieldModel.suggested"),
+  saveToChanged: (change) => secretSaveToChangeText(t, change),
+  forSite: (site, login) =>
+    login
+      ? t("native.timeline.secretFieldModel.yourLoginForSite", { site })
+      : t("native.timeline.secretFieldModel.forSite", { site }),
   vaultHint: (vault) => t("native.timeline.secretFieldModel.savesToTheVaultVault", { vault }),
   show: t("native.timeline.secretFieldModel.showSecret"),
   hide: t("native.timeline.secretFieldModel.hideSecret"),

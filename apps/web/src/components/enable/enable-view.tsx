@@ -48,8 +48,13 @@ export interface EnableViewProps {
   loading: boolean;
   loadError?: string | null | undefined;
   onRetry?: (() => void) | undefined;
-  /** A repository its trigger needs: "required" adds a row to Connect. */
+  /**
+   * Whether it works on repositories of its own (the agent's Repositories):
+   * either adds a row to Connect, "required" needs at least one.
+   */
   repository?: "required" | "optional" | null | undefined;
+  /** That row's choice, and one line under its label. */
+  repositories?: { picker: ReactNode | null; note: string } | undefined;
   /** What gets set up, as label and line. */
   facts: readonly EnableFact[];
   wontDoWithoutAsking: readonly SetupGuardrail[];
@@ -199,6 +204,7 @@ export function EnableView(props: EnableViewProps) {
     loadError,
     onRetry,
     repository,
+    repositories,
     facts,
     wontDoWithoutAsking,
     preview,
@@ -285,7 +291,7 @@ export function EnableView(props: EnableViewProps) {
                 </button>
               ) : null}
             </Notice>
-          ) : connections.length === 0 && repository !== "required" ? (
+          ) : connections.length === 0 && !repository ? (
             <p className="text-sm text-fg-muted">Nothing to connect.</p>
           ) : (
             <>
@@ -298,16 +304,20 @@ export function EnableView(props: EnableViewProps) {
                   onAskAdmin={onAskAdmin ? () => onAskAdmin(connection) : undefined}
                 />
               ))}
-              {repository === "required" ? (
+              {repository ? (
                 <SettingRow
                   data-enable-repository=""
+                  variant="stacked"
                   label={
                     <span className="inline-flex flex-wrap items-center gap-2">
-                      Repository
-                      <MetaChip variant="outline">Required</MetaChip>
+                      Repositories
+                      <MetaChip variant="outline">
+                        {repository === "required" ? "Required" : "Optional"}
+                      </MetaChip>
                     </span>
                   }
-                  description="You choose it when you turn it on."
+                  description={repositories?.note ?? "Every new chat and run opens them."}
+                  control={repositories?.picker ?? undefined}
                 />
               ) : null}
             </>

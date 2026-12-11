@@ -16,7 +16,10 @@ export type CardVerificationClient = Pick<
   | "confirmBillingCardVerification"
 >;
 
-/** Raised (on `window`) when a surface is refused for a missing card. */
+/**
+ * Raised (on `window`) when a surface is refused for a missing card; the
+ * session's box attach (hooks/use-session-capabilities.ts) raises it.
+ */
 export const CARD_REQUIRED_EVENT = "opengeni:card-required";
 /** Raised (on `window`) once a card is verified on return from checkout. */
 export const CARD_VERIFIED_EVENT = "opengeni:card-verified";
@@ -30,23 +33,6 @@ export const CARD_RETURN_QUERY = {
 
 const VERIFIED_KEY = "opengeni:card-verified-at";
 const VERIFIED_FRESH_MS = 10 * 60_000;
-
-/** Whether an API error or turn failure is the missing-card refusal. */
-export function isCardRequiredRefusal(value: unknown): boolean {
-  if (value === SANDBOX_CARD_REQUIRED_CODE) return true;
-  if (typeof value !== "object" || value === null) return false;
-  const details = (value as { details?: unknown }).details;
-  return (
-    typeof details === "object" &&
-    details !== null &&
-    (details as { code?: unknown }).code === SANDBOX_CARD_REQUIRED_CODE
-  );
-}
-
-export function announceCardRequired(detail: CardRequiredDetail): void {
-  if (typeof window === "undefined") return;
-  window.dispatchEvent(new CustomEvent<CardRequiredDetail>(CARD_REQUIRED_EVENT, { detail }));
-}
 
 export function cardVerificationReturnUrl(
   href: string,

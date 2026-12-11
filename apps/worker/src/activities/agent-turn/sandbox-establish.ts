@@ -167,7 +167,9 @@ export type EstablishTurnSandboxDeps = SandboxRouteOk & {
   machineOpObserver: ReturnType<typeof makeMachineOpObserver>;
   sandboxOperationObserver: ReturnType<typeof sandboxOperationMetricObserver>;
   sandboxRuntime: SandboxTurnRuntime;
-  transientCodemodeEnvironment: (() => Readonly<Record<string, string>>) | undefined;
+  transientExecEnvironment:
+    | (() => Readonly<Record<string, string>> | Promise<Readonly<Record<string, string>>>)
+    | undefined;
   rigVersion: GovernanceModelOk["rigVersion"];
   turnResources: ReturnType<typeof mergeResourceRefs>;
 };
@@ -425,7 +427,7 @@ export async function establishTurnSandbox(deps: EstablishTurnSandboxDeps): Prom
     machineOpObserver,
     sandboxOperationObserver,
     sandboxRuntime,
-    transientCodemodeEnvironment,
+    transientExecEnvironment,
     activeSandboxPointer,
     activeSandboxRecord,
     activeSandboxBackend,
@@ -453,10 +455,10 @@ export async function establishTurnSandbox(deps: EstablishTurnSandboxDeps): Prom
   // backend is "none" -> never resolve (no box to touch).
   //
   // Established AFTER sandboxEnvironment is computed (not before) so the box's
-  // manifest is created with the SAME environment the agent declares — the SDK
-  // applies the agent's manifest to this provided session and throws on ANY
-  // environment delta (validateNoEnvironmentDelta). Passing sandboxEnvironment
-  // here makes current==target so the delta is empty.
+  // manifest is created with the SAME environment the agent declares, so the
+  // agent's manifest describes this provided session (lazy directory recording
+  // needs them equal; the SDK no longer refuses a run over an environment
+  // difference, it keeps the live box's).
   recordTurnStartupPhase(observability, {
     phase: "runtime_preparation",
     provider: turnExecutionPolicy.providerId,
@@ -615,8 +617,7 @@ export async function establishTurnSandbox(deps: EstablishTurnSandboxDeps): Prom
           machineEnrollment.workspaceRoot,
           activeSandboxPointer!.workingDir,
         );
-        const machineOpStream =
-          settings.agentOpStreamEnabled === true && liveMachineEnrollment?.opStream === true;
+        const machineOpStream = liveMachineEnrollment?.opStream === true;
         const established = await establishSelfhostedTurnSession(
           {
             db,
@@ -665,6 +666,8 @@ export async function establishTurnSandbox(deps: EstablishTurnSandboxDeps): Prom
             browserControlHttpSupported:
               liveMachineEnrollment?.agentCapabilities.browserControlHttp === true,
             runAsSupported: liveMachineEnrollment?.agentCapabilities.runAs === true,
+            githubGatewayProxySupported:
+              liveMachineEnrollment?.agentCapabilities.githubGatewayProxy === true,
             // Carried for shared machines too: the audience can narrow to Only me
             // mid-turn, and each operation then rechecks this authority.
             personalMachineAttempt: {
@@ -677,9 +680,7 @@ export async function establishTurnSandbox(deps: EstablishTurnSandboxDeps): Prom
             },
             epoch: activeSandboxPointer!.activeEpoch,
             environment: sandboxEnvironment,
-            ...(transientCodemodeEnvironment
-              ? { transientExecEnvironment: transientCodemodeEnvironment }
-              : {}),
+            ...(transientExecEnvironment ? { transientExecEnvironment } : {}),
             workingDir: activeSandboxPointer!.workingDir,
           },
         );
@@ -720,9 +721,7 @@ export async function establishTurnSandbox(deps: EstablishTurnSandboxDeps): Prom
                 executionGeneration: attempt.executionGeneration,
               },
               environment: sandboxEnvironment,
-              ...(transientCodemodeEnvironment
-                ? { transientExecEnvironment: transientCodemodeEnvironment }
-                : {}),
+              ...(transientExecEnvironment ? { transientExecEnvironment } : {}),
               workspaceMutationFence: {
                 accountId: input.accountId,
                 turnId: turn.id,
@@ -781,6 +780,7 @@ export async function establishTurnSandbox(deps: EstablishTurnSandboxDeps): Prom
                   sessionId: input.sessionId,
                   backend: groupBoxBackend,
                   os: groupBoxOs,
+                  ...(session.sandboxSize === "large" ? { sandboxSize: "large" as const } : {}),
                   environment: sandboxEnvironment,
                   ...(groupBoxImage
                     ? {
@@ -871,6 +871,7 @@ export async function establishTurnSandbox(deps: EstablishTurnSandboxDeps): Prom
                   // for lack of a bound agentId).
                   backend: groupBoxBackend,
                   os: groupBoxOs,
+                  ...(session.sandboxSize === "large" ? { sandboxSize: "large" as const } : {}),
                   environment: sandboxEnvironment,
                   // Deployment/workspace pins select NEW creates only. The lease
                   // retains a live group's image through between-turn repins, even
@@ -968,8 +969,7 @@ export async function establishTurnSandbox(deps: EstablishTurnSandboxDeps): Prom
             },
             // Thread the SAME declared environment the group box was created with
             // (resumeBoxForTurn, above) so a selfhosted swap target's manifest
-            // carries it too — the SDK's per-turn manifest-env delta stays empty
-            // (no "cannot change manifest environment variables" throw).
+            // carries it too and the agent's manifest describes the routed machine.
             {
               workspaceId: input.workspaceId,
               sessionId: input.sessionId,
@@ -983,9 +983,7 @@ export async function establishTurnSandbox(deps: EstablishTurnSandboxDeps): Prom
                 executionGeneration: attempt.executionGeneration,
               },
               environment: sandboxEnvironment,
-              ...(transientCodemodeEnvironment
-                ? { transientExecEnvironment: transientCodemodeEnvironment }
-                : {}),
+              ...(transientExecEnvironment ? { transientExecEnvironment } : {}),
               workspaceMutationFence: {
                 accountId: input.accountId,
                 turnId: turn.id,
@@ -1050,7 +1048,7 @@ export async function bindLazySandboxProvisioner(
     machineOpObserver,
     sandboxOperationObserver,
     sandboxRuntime,
-    transientCodemodeEnvironment,
+    transientExecEnvironment,
     agent,
     attachRunCredentialRenewal,
     attachGitCredentialRenewal,
@@ -1287,6 +1285,7 @@ export async function bindLazySandboxProvisioner(
                             : {}),
                         }
                       : {}),
+                    runRigSetupScript: setupReplayGuard.runRigSetupScript,
                     ...(setupCommandFence
                       ? {
                           commandRunner:
@@ -1295,22 +1294,20 @@ export async function bindLazySandboxProvisioner(
                       : {}),
                     ...(sandboxState.sandboxGroupId && sandboxState.sandboxHolderId
                       ? {
-                          coordinateSharedRigSetup: setupReplayGuard.trackRigSetup(
-                            createSharedRigSetupCoordinator({
-                              db,
-                              accountId: input.accountId,
-                              workspaceId: input.workspaceId,
-                              sandboxGroupId: sandboxState.sandboxGroupId,
-                              attemptId: input.attemptId,
-                              holderId: sandboxState.sandboxHolderId,
-                              sandbox: provisioned,
-                              ...(runtimeCancellationSignal
-                                ? { signal: runtimeCancellationSignal }
-                                : {}),
-                              observe: (measurement) =>
-                                recordSandboxSharedPreparation(observability, measurement),
-                            }),
-                          ),
+                          coordinateSharedRigSetup: createSharedRigSetupCoordinator({
+                            db,
+                            accountId: input.accountId,
+                            workspaceId: input.workspaceId,
+                            sandboxGroupId: sandboxState.sandboxGroupId,
+                            attemptId: input.attemptId,
+                            holderId: sandboxState.sandboxHolderId,
+                            sandbox: provisioned,
+                            ...(runtimeCancellationSignal
+                              ? { signal: runtimeCancellationSignal }
+                              : {}),
+                            observe: (measurement) =>
+                              recordSandboxSharedPreparation(observability, measurement),
+                          }),
                         }
                       : {}),
                   },
@@ -1443,9 +1440,7 @@ export async function bindLazySandboxProvisioner(
           executionGeneration: attempt.executionGeneration,
         },
         environment: sandboxEnvironment,
-        ...(transientCodemodeEnvironment
-          ? { transientExecEnvironment: transientCodemodeEnvironment }
-          : {}),
+        ...(transientExecEnvironment ? { transientExecEnvironment } : {}),
         workspaceMutationFence: {
           accountId: input.accountId,
           turnId: turn.id,

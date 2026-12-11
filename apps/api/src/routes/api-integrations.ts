@@ -298,11 +298,12 @@ export function registerApiIntegrationRoutes(
             providerDomain: integration.providerDomain,
             baseUrl: integration.baseUrl,
             sourceUrl: integration.sourceUrl,
-            // Signed in now; an expired or revoked account keeps its
-            // connectionId and ownership so it can be reconnected.
+            // Keep the existing reference for explicit account repair. An
+            // implicit Connect should not select a revoked account for repair.
             connected: apiIntegrationConnected(integration),
             requiresConnection: apiIntegrationRequiresConnection(integration.authScheme),
             connectionId: integration.connectionRef?.connectionId ?? null,
+            ...(integration.connectionStatus === "revoked" ? { connectionRevoked: true } : {}),
             connectionLastUsedAt: integration.connectionLastUsedAt,
             ownership:
               integration.connectionRef?.subjectScope === "subject"

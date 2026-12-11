@@ -1,5 +1,80 @@
 # @opengeni/xai-subscription
 
+## 6.51.1
+
+### Patch Changes
+
+- @opengeni/network@6.51.1
+
+## 6.51.0
+
+### Patch Changes
+
+- @opengeni/network@6.51.0
+
+## 6.50.0
+
+### Patch Changes
+
+- @opengeni/network@6.50.0
+
+## 6.49.0
+
+### Patch Changes
+
+- Updated dependencies [af6bda6]
+- Updated dependencies [566b2c2]
+- Updated dependencies [30c013a]
+  - @opengeni/network@6.49.0
+
+## 6.48.0
+
+### Patch Changes
+
+- Updated dependencies [01ca9c3]
+- Updated dependencies [062843d]
+  - @opengeni/network@6.48.0
+
+## 6.47.0
+
+### Patch Changes
+
+- @opengeni/network@6.47.0
+
+## 6.46.1
+
+### Patch Changes
+
+- @opengeni/network@6.46.1
+
+## 6.46.0
+
+### Patch Changes
+
+- @opengeni/network@6.46.0
+
+## 6.45.1
+
+### Patch Changes
+
+- @opengeni/network@6.45.1
+
+## 6.45.0
+
+### Patch Changes
+
+- Updated dependencies [1809c7c]
+  - @opengeni/network@6.45.0
+
+## 6.44.0
+
+### Patch Changes
+
+- a390ce0: SuperGrok requests present the current Grok CLI stable release (1.0.97), so xAI does not refuse them as an outdated client.
+- Updated dependencies [bf58405]
+- Updated dependencies [b2df3ed]
+  - @opengeni/network@6.44.0
+
 ## 6.43.0
 
 ### Patch Changes

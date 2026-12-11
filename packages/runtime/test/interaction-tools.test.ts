@@ -429,6 +429,26 @@ describe("interaction attempt tools", () => {
     expect(schema).not.toContain('"fit"');
   });
 
+  test("computer_observe and browser_screenshot both say how to save the screenshot to a file", () => {
+    const definitions = createInteractionAttemptToolDefinitions({
+      workspaceId,
+      sessionId,
+      selectedTools: ["computer_observe", "browser_screenshot"],
+      permissions: ["sessions:read", "sessions:control"],
+      transport: partialTransport({}),
+    });
+    const description = (name: string) =>
+      definitions.find((definition) => definition.modelName === `interaction__${name}`)!
+        .description;
+    expect(description("browser_screenshot")).toContain("tab.screenshot({saveTo})");
+    expect(description("computer_observe")).toContain(
+      "computer.targets.use(targetId).screenshot({saveTo})",
+    );
+    for (const name of ["computer_observe", "browser_screenshot"]) {
+      expect(description(name)).toContain("--save-image <path>");
+    }
+  });
+
   test("browser and computer entry tools tell the model to solve CAPTCHAs itself", () => {
     const definitions = createInteractionAttemptToolDefinitions({
       workspaceId,
@@ -2434,6 +2454,80 @@ describe("interaction attempt tools", () => {
     },
   );
 
+  test("browser_open naming a session in the person's Chrome that still read as active when Chrome had reconnected continues in that profile", async () => {
+    // The server ends such a session only when it is next used (here, by the
+    // tab read), so the open first sees it active.
+    const deviceId = randomUUID();
+    const replacementId = randomUUID();
+    const stale = discoveredBrowserSession(browserSessionId, sessionId);
+    stale.lifecycle = "active";
+    stale.placement = { kind: "attached_device", deviceId };
+    stale.controller = {
+      controllerId: "opengeni-browserd",
+      controllerGeneration: "controller-1",
+      placementInstanceId: "chrome-generation-1",
+    };
+    const replacement = discoveredBrowserSession(replacementId, sessionId);
+    replacement.lifecycle = "active";
+    replacement.placement = { kind: "attached_device", deviceId };
+    replacement.controller = {
+      controllerId: "opengeni-browserd",
+      controllerGeneration: "controller-2",
+      placementInstanceId: "chrome-generation-2",
+    };
+    const target = { ...browserTarget(), browserSessionId: replacementId };
+    let ended = false;
+    const creates: Array<Record<string, unknown>> = [];
+    const definitions = createInteractionAttemptToolDefinitions({
+      transport: partialTransport({
+        getBrowserSession: async (_workspaceId, id) =>
+          id === browserSessionId
+            ? ended
+              ? reconnectedAttachedBrowser(deviceId)
+              : stale
+            : replacement,
+        listBrowserSessions: async () => ({ revision: 1, sessions: [] }),
+        createBrowserSession: async (_workspaceId, request) => {
+          creates.push(request as unknown as Record<string, unknown>);
+          return { session: replacement } as never;
+        },
+        listBrowserTargets: async (_workspaceId, id) => {
+          if (id === browserSessionId) {
+            ended = true;
+            throw new OpenGeniApiError(409, "BrowserSession controller authority changed");
+          }
+          return {
+            browserSessionId: replacementId,
+            controllerGeneration: "controller-2",
+            targets: [target],
+          };
+        },
+        observeBrowserTarget: async () => browserObservation(target),
+      }),
+      workspaceId,
+      sessionId,
+      selectedTools: ["browser_open"],
+      permissions: ["sessions:read", "sessions:control"],
+    });
+    const result = await definitions[0]!.execute(
+      { browserSessionId },
+      { operationId: randomUUID(), caller: { kind: "model", subjectId: "model:test" } },
+    );
+    expect(result.isError).toBeFalsy();
+    expect(result.structuredContent).toMatchObject({
+      session: { id: replacementId, lifecycle: "active" },
+    });
+    expect(creates).toEqual([
+      expect.objectContaining({ placement: { kind: "attached_device", deviceId } }),
+    ]);
+    const text = result.content
+      .flatMap((part) => (part.type === "text" ? [part.text] : []))
+      .join("\n");
+    expect(text).toContain(
+      `BrowserSession ${browserSessionId} ended when the person's Chrome reconnected; this continues in the same Chrome profile as BrowserSession ${replacementId}. Use the new ID from now on.`,
+    );
+  });
+
   test.each([
     ["browser_observe", { targetId: "tab-1" }],
     ["browser_act", { targetId: "tab-1", action: { type: "scroll", deltaX: 0, deltaY: 400 } }],
@@ -3571,6 +3665,8 @@ describe("interaction attempt tools", () => {
         sessions?: BrowserSession[];
         /** The agent also has the Connect card tool. */
         cardTool?: boolean;
+        /** The deployment's own browser extension. */
+        browserExtension?: { name: string; installUrl: string };
       } = {},
     ) => {
       let createRequest: Record<string, unknown> | null = null;
@@ -3613,6 +3709,7 @@ describe("interaction attempt tools", () => {
           : ["browser_open"],
         permissions: ["sessions:control"],
         ...(postSetupCard ? { postSetupCard } : {}),
+        ...(machines.browserExtension ? { browserExtension: machines.browserExtension } : {}),
       });
       const result = await definitions[0]!.execute(
         { placement: { kind: "attached_device" } },
@@ -3672,7 +3769,9 @@ describe("interaction attempt tools", () => {
       const { result, createRequest } = await open([gone], undefined, { sessions: [stale] });
       expect(createRequest).toBeNull();
       expect(result.isError).toBe(true);
-      expect(JSON.stringify(result.structuredContent)).toContain("No Chrome profile is connected");
+      expect(JSON.stringify(result.structuredContent)).toContain(
+        "Their own Chrome isn't connected right now",
+      );
       expect(JSON.stringify(result.structuredContent)).not.toContain(stale.id);
     });
 
@@ -3761,7 +3860,9 @@ describe("interaction attempt tools", () => {
       );
       expect(createRequest).toBeNull();
       expect(result.isError).toBe(true);
-      expect(JSON.stringify(result.structuredContent)).toContain("No Chrome profile is connected");
+      expect(JSON.stringify(result.structuredContent)).toContain(
+        "Their own Chrome isn't connected right now",
+      );
       expect(JSON.stringify(result.structuredContent)).toContain("attached_browser_unavailable");
       // Without a card poster, the model is told to post the card itself.
       expect(JSON.stringify(result.structuredContent)).toContain(
@@ -3774,7 +3875,7 @@ describe("interaction attempt tools", () => {
       const chatUrl = "https://app.example.test/workspaces/w/sessions/s";
       const { result, createRequest } = await open([], async (blocker, toolName) => {
         posted.push({ code: blocker.code, purpose: blocker.purpose, toolName });
-        return { chatUrl };
+        return { reader: "elsewhere", chatUrl };
       });
       expect(posted).toEqual([
         { code: "attached_browser_unavailable", purpose: "chrome", toolName: "browser_open" },
@@ -3783,11 +3884,38 @@ describe("interaction attempt tools", () => {
       expect(result.isError).toBe(true);
       const text = JSON.stringify(result.structuredContent);
       expect(text).toContain("attached_browser_unavailable");
-      expect(text).toContain("No Chrome profile is connected");
+      expect(text).toContain("Their own Chrome isn't connected right now");
       expect(text).toContain("A card that fixes this is now posted in this chat");
       expect(text).toContain("do not post another card");
       expect(text).toContain(chatUrl);
       expect(text).not.toContain("capability_authorization_request");
+    });
+
+    test("in a host app, points to the card without a product name, link or jargon", async () => {
+      const { result } = await open([], async () => ({ reader: "here", chatUrl: null }), {
+        browserExtension: { name: "Host Browser", installUrl: "https://host.example.test/ext" },
+      });
+      expect(result.isError).toBe(true);
+      const text = JSON.stringify(result.structuredContent);
+      expect(text).toContain("attached_browser_unavailable");
+      expect(text).toContain("A card that fixes this is now posted in this chat");
+      expect(text).toContain("tell them in one short, plain sentence to use it");
+      expect(text).not.toContain("Opengeni");
+      expect(text).not.toContain("http");
+      expect(text).not.toContain("Chrome profile");
+      expect(text).not.toContain("somewhere else");
+    });
+
+    test("without a card, a host app's own extension is the next step", async () => {
+      const { result } = await open([], async () => null, {
+        cardTool: true,
+        browserExtension: { name: "Host Browser", installUrl: "https://host.example.test/ext" },
+      });
+      const text = JSON.stringify(result.structuredContent);
+      expect(text).toContain("Offer the fix in this reply");
+      expect(text).toContain("https://host.example.test/ext");
+      expect(text).not.toContain("chromewebstore.google.com");
+      expect(text).not.toContain("Opengeni");
     });
 
     test("asks the model to offer the fix when the card can't be posted", async () => {
@@ -3819,7 +3947,7 @@ describe("interaction attempt tools", () => {
       let posts = 0;
       const { result } = await open([profile("Personal", "2026-10-15T10:00:00.000Z")], async () => {
         posts += 1;
-        return { chatUrl: null };
+        return { reader: "here", chatUrl: null };
       });
       expect(result.isError).toBeFalsy();
       expect(posts).toBe(0);
@@ -3896,7 +4024,7 @@ describe("interaction attempt tools", () => {
         permissions: ["sessions:read", "sessions:control"],
         postSetupCard: async (blocker, toolName) => {
           posted.push({ code: blocker.code, toolName });
-          return { chatUrl: null };
+          return { reader: "here", chatUrl: null };
         },
       })[0]!.execute(
         { mode: "new" },
@@ -7669,6 +7797,60 @@ describe("interaction attempt tools", () => {
     ).rejects.toThrow("window capture is not available");
   });
 
+  test("observes a window from its tree, saying why, when its picture is refused", async () => {
+    const target = computerTarget();
+    const observation = { ...computerObservation(target), frameId: null };
+    const message = `${target.id} is still open, but no usable picture of it could be taken, even when tried again a moment later, for example while a dialog sticks out past it. Its elements can still be read and used with semantic actions; observe it again for pixels once the dialog is closed.`;
+    let capture: () => never = () => {
+      throw new OpenGeniApiError(
+        422,
+        JSON.stringify({
+          error: { code: "validation_failed", message, retryable: false, outcomeUnknown: false },
+        }),
+      );
+    };
+    const definitions = createInteractionAttemptToolDefinitions({
+      transport: partialTransport({
+        observeComputerTarget: async () => observation,
+        captureComputerTarget: async () => capture(),
+      }),
+      workspaceId,
+      sessionId,
+      selectedTools: ["computer_observe"],
+      permissions: ["sessions:read"],
+    });
+    const observe = () =>
+      definitions[0]!.execute(
+        { computerSessionId, targetId: target.id },
+        { operationId: randomUUID(), caller: { kind: "model", subjectId: "model:test" } },
+      );
+    const result = await observe();
+    expect(result.isError).not.toBe(true);
+    expect(result.structuredContent).not.toHaveProperty("capturedFrame");
+    expect(result.content).toEqual([
+      { type: "text", text: computerObservationText(observation) },
+      { type: "text", text: `No screenshot: ${message}` },
+    ]);
+
+    // An outage is not a refused picture: the observation still fails.
+    capture = () => {
+      throw new OpenGeniApiError(
+        503,
+        JSON.stringify({
+          error: {
+            code: "upstream_unavailable",
+            message: "The workspace is temporarily unavailable — retry.",
+            retryable: true,
+            outcomeUnknown: false,
+          },
+        }),
+      );
+    };
+    const outage = await observe();
+    expect(outage.isError).toBe(true);
+    expect(outage.structuredContent).toMatchObject({ error: { code: "upstream_unavailable" } });
+  });
+
   test("returns browser pixels only when a still image is requested", async () => {
     const target = browserTarget();
     const observation = browserObservation(target);
@@ -9925,7 +10107,7 @@ describe("open reuses only a session on the chat's current machine", () => {
       permissions: ["sessions:read", "sessions:control"],
       postSetupCard: async (blocker, toolName, options) => {
         posted.push({ code: blocker.code, toolName, ...options });
-        return { chatUrl: null };
+        return { reader: "here", chatUrl: null };
       },
     });
     const result = await definitions[0]!.execute(

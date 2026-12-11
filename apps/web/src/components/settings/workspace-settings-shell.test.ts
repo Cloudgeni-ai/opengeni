@@ -17,6 +17,9 @@ const navigate = mock((_options: unknown) => undefined);
 const resetSessionView = mock(() => undefined);
 let workspacePermissions: string[] = [];
 let acmeRole: "owner" | "admin" | "member" = "owner";
+let routerSearch: Record<string, unknown> = {};
+/** The search on screen when a link with a search function is followed. */
+let linkCurrentSearch: Record<string, unknown> = {};
 
 function workspace(id: string, accountId: string, name: string, kind = "shared") {
   return { id, accountId, name, kind, inferenceControl: { state: "active" } };
@@ -78,7 +81,7 @@ mock.module("@tanstack/react-router", () => ({
     children,
     to,
     params,
-    search: _search,
+    search,
     state,
     ...props
   }: {
@@ -96,13 +99,17 @@ mock.module("@tanstack/react-router", () => ({
           .replace("$workspaceId", params?.workspaceId ?? "")
           .replace("$sessionId", params?.sessionId ?? ""),
         "data-restored-session": state?.restoredSessionId,
+        "data-search":
+          typeof search === "function"
+            ? JSON.stringify((search as (current: unknown) => unknown)(linkCurrentSearch))
+            : undefined,
       },
       children,
     ),
   useNavigate: () => navigate,
   useRouter: () => ({ state: { location: { pathname: "/", search: {} } } }),
   useRouterState: ({ select }: { select: (state: unknown) => unknown }) =>
-    select({ location: { search: {} } }),
+    select({ location: { search: routerSearch } }),
 }));
 
 mock.module("@/components/rail/workspace-paused-banner", () => ({
@@ -114,9 +121,11 @@ globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 
 const {
   WorkspaceManagementShell,
+  settingsPageId,
   workspaceManagementLocation,
   workspaceSettingsSectionFromSearch,
 } = await import("./workspace-settings-shell");
+const { useSettingsPlaceLabel, useSettingsPlaceTabs } = await import("./settings-places");
 const { forgetLastSessionId, lastSessionMemoryId } =
   await import("@opengeni/react/app/lib/last-session-memory");
 
@@ -132,13 +141,25 @@ beforeEach(() => {
   resetSessionView.mockClear();
   workspacePermissions = [];
   acmeRole = "owner";
+  routerSearch = {};
+  linkCurrentSearch = {};
   document.body.replaceChildren();
   window.sessionStorage.clear();
 });
 
+/** A page that draws its own header, as Insights and Machines do, showing its place's tabs. */
+function PlaceTabsProbe() {
+  return createElement(
+    "div",
+    { "data-probe": "", "data-place": useSettingsPlaceLabel() ?? "" },
+    useSettingsPlaceTabs() ?? "no tabs",
+  );
+}
+
 async function renderShell(
   location: WorkspaceManagementLocation,
   overrides: Partial<ComponentProps<typeof WorkspaceManagementShell>> = {},
+  child: ReactNode = createElement("p", null, "Settings content"),
 ) {
   const container = document.createElement("div");
   document.body.append(container);
@@ -157,7 +178,7 @@ async function renderShell(
             location,
             ...overrides,
           } as ComponentProps<typeof WorkspaceManagementShell>,
-          createElement("p", null, "Settings content"),
+          child,
         ),
       ),
     );
@@ -204,16 +225,21 @@ describe("settings rail", () => {
       const workspaceSection = view.section("workspace");
       expect(workspaceSection?.firstElementChild?.textContent).toBe("Workspace");
       expect(workspaceSection?.textContent).not.toContain("Design preview");
+      // Usage holds Spend, Activity and Your usage; Machines holds Sandbox
+      // environments: each is one row whose pages open as tabs.
       expect(linkLabels(workspaceSection)).toEqual([
         "General",
-        "Access",
-        "Available here",
+        "Who has access",
         "Usage",
-        "Insights",
         "Secrets",
-        "Sandbox environments",
         "Machines",
       ]);
+      // The Usage row opens Spend.
+      const usageRow = Array.from(workspaceSection?.querySelectorAll("a") ?? []).find(
+        (link) => link.textContent === "Usage",
+      );
+      expect(usageRow?.getAttribute("href")).toBe(`${base}/insights`);
+      expect(JSON.parse(usageRow?.getAttribute("data-search") ?? "null")).toEqual({});
       // The scope header is the only heading in a section: two unlabeled groups,
       // the workspace's settings and dashboards, then its runtime.
       for (const retired of ["Activity", "Runtime", "Workspace activity"]) {
@@ -222,24 +248,23 @@ describe("settings rail", () => {
       expect(workspaceSection?.getAttribute("aria-label")).toBe("Workspace");
       expect(
         Array.from(workspaceSection!.querySelectorAll("ul")).map((list) => list.children.length),
-      ).toEqual([5, 3]);
+      ).toEqual([3, 2]);
 
       const organizationSection = view.section("organization");
       expect(organizationSection?.firstElementChild?.textContent).toBe("Organization");
       expect(linkLabels(organizationSection)).toEqual([
         "General",
-        "People",
+        "Members",
         "Workspaces",
         // Every model setting, each workspace's included, lives on Organization > Models.
         "Models",
-        "Connected tools",
-        "Connected agents",
-        "Insights",
+        "Connectors",
+        // Billing holds the organization's usage as a tab.
         "Billing",
       ]);
       expect(
         Array.from(organizationSection!.querySelectorAll("ul")).map((list) => list.children.length),
-      ).toEqual([3, 5]);
+      ).toEqual([3, 3]);
       for (const link of Array.from(organizationSection!.querySelectorAll("a"))) {
         expect(link.getAttribute("href")).toBe(`${base}/organization`);
         expect(link.getAttribute("aria-label")).toContain("Acme Robotics organization settings");
@@ -256,6 +281,14 @@ describe("settings rail", () => {
       const workspaceIcon = iconOf(workspaceSection, "General");
       expect(workspaceIcon).toBeDefined();
       expect(iconOf(organizationSection, "General")).toBe(workspaceIcon);
+      // Who can use this workspace and everyone in the organization are
+      // different lists: never the same name or icon in one rail.
+      expect(iconOf(workspaceSection, "Who has access")).toBeDefined();
+      expect(iconOf(organizationSection, "Members")).toBeDefined();
+      expect(iconOf(workspaceSection, "Who has access")).not.toBe(
+        iconOf(organizationSection, "Members"),
+      );
+      expect(view.rail().textContent).not.toContain("People");
 
       // Advanced is folded until opened, then lists its pages under their scope.
       const advanced = view.section("advanced")!;
@@ -265,29 +298,49 @@ describe("settings rail", () => {
       expect(linkLabels(advanced)).toEqual([]);
       await act(async () => toggle.click());
       expect(linkLabels(advanced)).toEqual([
+        "What agents can use",
         "Agent learning",
-        "API keys",
+        "Cloud identities",
         "Developer",
-        "Shared",
-        "Organization identity",
+        "Outside agents",
         "Security & data",
         "Developer",
+        "Your logins and plans",
       ]);
       expect(advanced.textContent).toContain("Workspace");
       expect(advanced.textContent).toContain("Organization");
-      expect(iconOf(advanced, "Security & data")).toBe(iconOf(view.section("account"), "Security"));
+      expect(advanced.textContent).toContain("You");
 
-      // My things opens through this workspace; Security opens outside it.
-      expect(linkLabels(view.section("account"))).toEqual(["My things", "Security"]);
-      const accountLinks = Array.from(view.section("account")?.querySelectorAll("a") ?? []);
+      // You: Account opens outside any workspace; Preferences through this one.
+      const you = view.section("account");
+      expect(you?.firstElementChild?.textContent).toBe("You");
+      expect(linkLabels(you)).toEqual(["Account", "Preferences"]);
+      const accountLinks = Array.from(you?.querySelectorAll("a") ?? []);
+      expect(accountLinks[0]?.getAttribute("href")).toBe("/settings/security");
       // The mocked Link drops search params; the route is this workspace's settings.
-      expect(accountLinks[0]?.getAttribute("href")).toBe(`${base}/settings`);
-      expect(accountLinks[1]?.getAttribute("href")).toBe("/settings/security");
+      expect(accountLinks[1]?.getAttribute("href")).toBe(`${base}/settings`);
+      // This computer is only in the desktop app.
+      expect(view.rail().textContent).not.toContain("This computer");
+      // Retired names don't come back.
+      for (const retired of [
+        "Access",
+        "Available here",
+        "My things",
+        "Insights",
+        "Connected tools",
+        "Connected agents",
+        "Organization identity",
+        "Sandbox environments",
+      ]) {
+        expect(view.rail().textContent).not.toContain(retired);
+      }
       // No separate jump out to an organization shell any more.
       expect(view.rail().textContent).not.toContain("Organization settings for");
-      for (const label of ["Members", "Memory", "Danger zone", "Capabilities"]) {
+      for (const label of ["Memory", "Danger zone", "Capabilities"]) {
         expect(view.rail().textContent).not.toContain(label);
       }
+      // Members is the organization's page only.
+      expect(workspaceSection?.textContent).not.toContain("Members");
     } finally {
       await view.unmount();
     }
@@ -300,22 +353,27 @@ describe("settings rail", () => {
     try {
       // Models shows a member their own Personal workspace's model settings.
       expect(linkLabels(view.section("organization"))).toEqual([
-        // People lists everyone by name only.
-        "People",
+        // Members lists everyone by name only; General (renaming) is for admins.
+        "Members",
         "Models",
-        // Every member connects their own coding agents.
-        "Connected agents",
       ]);
-      // The organization and its people, then what it provides and protects.
-      expect(view.section("organization")!.querySelectorAll("ul")).toHaveLength(2);
-      // Organization identity and Security & data sit under Advanced.
+      // A member's two pages stay one group.
+      expect(view.section("organization")!.querySelectorAll("ul")).toHaveLength(1);
+      // Every member connects their own coding agents; those and Security & data sit under Advanced.
       await act(async () => view.section("advanced")!.querySelector("button")!.click());
       expect(linkLabels(view.section("advanced"))).toEqual(
-        expect.arrayContaining(["Organization identity", "Security & data"]),
+        expect.arrayContaining(["Outside agents", "Security & data"]),
       );
-      // Insights needs workspace admin.
-      expect(linkLabels(view.section("workspace"))).toContain("General");
-      expect(linkLabels(view.section("workspace"))).not.toContain("Insights");
+      // Cloud identities are for workspace admins.
+      expect(linkLabels(view.section("advanced"))).not.toContain("Cloud identities");
+      // Usage is open to a member: their own usage. Spend and Activity need workspace admin.
+      expect(linkLabels(view.section("workspace"))).toContain("Usage");
+      expect(view.rail().textContent).not.toContain("Spend");
+      // So the Usage row opens Your usage.
+      const usageRow = Array.from(view.section("workspace")?.querySelectorAll("a") ?? []).find(
+        (link) => link.textContent === "Usage",
+      );
+      expect(usageRow?.getAttribute("href")).toBe(`${base}/settings`);
     } finally {
       await view.unmount();
     }
@@ -325,9 +383,9 @@ describe("settings rail", () => {
     const view = await renderShell({ kind: "organization", section: "people" });
     try {
       const current = view.rail().querySelector('a[aria-current="page"]');
-      expect(current?.textContent).toBe("People");
+      expect(current?.textContent).toBe("Members");
       expect(view.section("organization")?.contains(current)).toBe(true);
-      const content = view.container.querySelector('section[aria-label="People"]');
+      const content = view.container.querySelector('section[aria-label="Members"]');
       expect(content).not.toBeNull();
       expect(content?.querySelector("h1")).toBeNull();
       expect(content?.textContent).toContain("Settings content");
@@ -412,6 +470,7 @@ describe("settings rail", () => {
       const labels = linkLabels(view.section("advanced"));
       expect(labels).toContain("Agent learning");
       expect(labels).not.toContain("API keys");
+      expect(labels).not.toContain("Cloud identities");
       expect(view.rail().querySelector('a[aria-current="page"]')?.textContent).toBe(
         "Agent learning",
       );
@@ -424,7 +483,7 @@ describe("settings rail", () => {
     acmeRole = "member";
     const view = await renderShell({ kind: "organization", section: "workspaces" });
     try {
-      expect(view.rail().querySelector('a[aria-current="page"]')?.textContent).toBe("People");
+      expect(view.rail().querySelector('a[aria-current="page"]')?.textContent).toBe("Members");
     } finally {
       await view.unmount();
     }
@@ -600,7 +659,7 @@ describe("settings rail", () => {
       expect(rendered.rail().querySelector('button[aria-haspopup="menu"]')).toBeNull();
       const workspaceSection = rendered.section("workspace");
       expect(workspaceSection?.textContent).toContain("Managed without content access");
-      expect(linkLabels(workspaceSection)).toEqual(["General", "Access"]);
+      expect(linkLabels(workspaceSection)).toEqual(["General", "Who has access"]);
       for (const link of Array.from(workspaceSection!.querySelectorAll("a"))) {
         expect(link.getAttribute("href")).toBe(`/workspaces/${managed}/settings`);
       }
@@ -612,24 +671,26 @@ describe("settings rail", () => {
       );
       expect(rendered.rail().textContent).not.toContain("API keys");
       expect(rendered.rail().textContent).not.toContain("Secrets");
+      // Without the workspace's What agents can use, the organization's Shared keeps its own row.
+      expect(linkLabels(organizationSection)).toContain("What agents can use");
     } finally {
       await rendered.unmount();
     }
   });
 
-  test("Insights keeps the settings rail, with Insights current and a way back to sessions", async () => {
+  test("Insights keeps the settings rail, with Usage current and a way back to sessions", async () => {
     workspacePermissions = ["workspace:admin"];
     const view = await renderShell({ kind: "page", target: "/workspaces/$workspaceId/insights" });
     try {
       const rail = view.rail();
       expect(rail).not.toBeNull();
-      expect(rail.querySelector('a[aria-current="page"]')?.textContent).toBe("Insights");
+      expect(rail.querySelector('a[aria-current="page"]')?.textContent).toBe("Usage");
       const back = Array.from(rail.querySelectorAll("a")).find(
         (link) => link.textContent === "Back to sessions",
       );
       expect(back?.getAttribute("href")).toBe(`${base}/sessions`);
       // The dashboard brings its own page; the shell adds no settings header.
-      const content = view.container.querySelector('section[aria-label="Insights"]');
+      const content = view.container.querySelector('section[aria-label="Usage"]');
       expect(content).not.toBeNull();
       expect(content?.querySelector("h1")).toBeNull();
       expect(content?.textContent).toContain("Settings content");
@@ -638,6 +699,181 @@ describe("settings rail", () => {
       expect(view.container.querySelectorAll('main, [role="main"]').length).toBe(1);
     } finally {
       await view.unmount();
+    }
+  });
+  test("a place's tabs: the rail marks the place, the page shows its tabs with the open one current", async () => {
+    workspacePermissions = ["workspace:admin"];
+    routerSearch = { view: "activity" };
+    const view = await renderShell(
+      { kind: "page", target: "/workspaces/$workspaceId/insights" },
+      {},
+      createElement(PlaceTabsProbe),
+    );
+    try {
+      expect(view.rail().querySelector('a[aria-current="page"]')?.textContent).toBe("Usage");
+      const tabs = view.container.querySelector<HTMLElement>(
+        '[data-probe] nav[aria-label="Usage"]',
+      );
+      expect(linkLabels(tabs)).toEqual(["Spend", "Activity", "Your usage"]);
+      expect(tabs?.querySelector('[aria-current="page"]')?.textContent).toBe("Activity");
+    } finally {
+      await view.unmount();
+    }
+  });
+
+  test("every moved page opens under its new place, with a tab for it", async () => {
+    workspacePermissions = ["workspace:admin"];
+    const cases: [WorkspaceManagementLocation, string, string][] = [
+      [{ kind: "page", target: "/workspaces/$workspaceId/insights" }, "Usage", "Spend"],
+      // An explicit link to Your usage still opens it, under Usage.
+      [{ kind: "settings", section: "usage" }, "Usage", "Your usage"],
+      [
+        { kind: "page", target: "/workspaces/$workspaceId/rigs" },
+        "Machines",
+        "Sandbox environments",
+      ],
+      [{ kind: "settings", section: "api-keys" }, "Developer", "API keys"],
+      [{ kind: "organization", section: "insights" }, "Billing", "Usage"],
+      [{ kind: "organization", section: "shared" }, "What agents can use", "Organization"],
+    ];
+    for (const [location, row, tab] of cases) {
+      const view = await renderShell(location, {}, createElement(PlaceTabsProbe));
+      try {
+        expect(view.rail().querySelector('a[aria-current="page"]')?.textContent).toBe(row);
+        // Settings pages get the tabs in the shell's header; the others from the provider.
+        const current = view.container.querySelector(
+          `nav[aria-label="${row}"] [aria-current="page"]`,
+        );
+        expect(current?.textContent).toBe(tab);
+        // Pages that draw their own header are headed by the place on every tab.
+        expect(view.container.querySelector("[data-probe]")?.getAttribute("data-place")).toBe(row);
+      } finally {
+        await view.unmount();
+      }
+    }
+  });
+
+  test("the identity, Preferences and Your logins and plans are current where they live now", async () => {
+    const cases: [WorkspaceManagementLocation, string][] = [
+      [{ kind: "organization", section: "identity" }, "General"],
+      [{ kind: "settings", section: "preferences" }, "Preferences"],
+      [{ kind: "settings", section: "mine" }, "Your logins and plans"],
+    ];
+    for (const [location, label] of cases) {
+      const view = await renderShell(location);
+      try {
+        expect(view.rail().querySelector('a[aria-current="page"]')?.textContent).toBe(label);
+      } finally {
+        await view.unmount();
+      }
+    }
+  });
+
+  test("Activity is its own page id; This computer replaces Computer use", () => {
+    const insights = { kind: "page", target: "/workspaces/$workspaceId/insights" } as const;
+    expect(settingsPageId(insights, { view: "activity" })).toBe(
+      "workspace:/workspaces/$workspaceId/insights?view=activity",
+    );
+    expect(settingsPageId(insights, {})).toBe("workspace:/workspaces/$workspaceId/insights");
+    expect(workspaceManagementLocation(`${base}/this-computer`, workspaceId)).toEqual({
+      kind: "page",
+      target: "/workspaces/$workspaceId/this-computer",
+    });
+    // The old URL is still recognized (hosts may route it) and is This computer in the rail.
+    const old = workspaceManagementLocation(`${base}/computer-use`, workspaceId);
+    expect(old).toEqual({ kind: "page", target: "/workspaces/$workspaceId/computer-use" });
+    expect(settingsPageId(old!, {})).toBe("account:this-computer");
+  });
+  test("Spend and Activity keep Insights' own selection, and nothing from other pages", async () => {
+    workspacePermissions = ["workspace:admin"];
+    const tabSearch = (view: Awaited<ReturnType<typeof renderShell>>, label: string) =>
+      JSON.parse(
+        Array.from(view.container.querySelectorAll('nav[aria-label="Usage"] a'))
+          .find((link) => link.textContent === label)
+          ?.getAttribute("data-search") ?? "null",
+      );
+    linkCurrentSearch = { range: "month", agent: "a1", from: "/x", fromLabel: "Billing" };
+    const insights = await renderShell(
+      { kind: "page", target: "/workspaces/$workspaceId/insights" },
+      {},
+      createElement(PlaceTabsProbe),
+    );
+    try {
+      expect(tabSearch(insights, "Activity")).toEqual({ ...linkCurrentSearch, view: "activity" });
+    } finally {
+      await insights.unmount();
+    }
+    // Organization › Agents uses `agent` and `from` too; Spend must not pick them up.
+    linkCurrentSearch = { section: "usage", agent: "a1", from: "/x", fromLabel: "Agents" };
+    const usage = await renderShell({ kind: "settings", section: "usage" });
+    try {
+      expect(tabSearch(usage, "Spend")).toEqual({});
+      expect(tabSearch(usage, "Activity")).toEqual({ view: "activity" });
+    } finally {
+      await usage.unmount();
+    }
+  });
+
+  test("settings search finds Usage (it opens Spend) and Your usage, each by its own name", async () => {
+    workspacePermissions = ["workspace:admin"];
+    const search = async (view: Awaited<ReturnType<typeof renderShell>>, value: string) => {
+      await act(async () => {
+        const input = view.container.querySelector<HTMLInputElement>(
+          'input[placeholder="Search settings"]',
+        )!;
+        Object.getOwnPropertyDescriptor(Object.getPrototypeOf(input), "value")?.set?.call(
+          input,
+          value,
+        );
+        // React's change handler, as the sidebar tests drive it in this DOM.
+        const propsKey = Object.keys(input).find((name) => name.startsWith("__reactProps$"));
+        const props = propsKey
+          ? (input as unknown as Record<string, { onChange?: (event: unknown) => void }>)[propsKey]
+          : undefined;
+        props?.onChange?.({ target: input });
+        await Promise.resolve();
+      });
+      return Array.from(
+        view.container.querySelectorAll<HTMLAnchorElement>("[data-settings-search-result]"),
+      )
+        .filter((result) => result.textContent?.includes("Workspace"))
+        .map((result) => ({
+          label: result.querySelector("span.truncate")?.textContent,
+          href: result.getAttribute("href"),
+        }));
+    };
+    const view = await renderShell({ kind: "settings", section: "general" });
+    try {
+      expect(await search(view, "your usage")).toEqual([
+        { label: "Your usage", href: `${base}/settings` },
+      ]);
+      // Spend is the Usage row; the budget words find Your usage.
+      expect((await search(view, "spend"))[0]).toEqual({
+        label: "Usage",
+        href: `${base}/insights`,
+      });
+      expect((await search(view, "spend")).map((result) => result.label)).not.toContain(
+        "Your usage",
+      );
+      expect(await search(view, "budget")).toContainEqual({
+        label: "Your usage",
+        href: `${base}/settings`,
+      });
+    } finally {
+      await view.unmount();
+    }
+    // A member has no Spend: their Usage row is Your usage, found by the same words.
+    workspacePermissions = ["sessions:create"];
+    const member = await renderShell({ kind: "settings", section: "general" });
+    try {
+      for (const word of ["spend", "cost", "budget"]) {
+        expect(await search(member, word)).toContainEqual({
+          label: "Usage",
+          href: `${base}/settings`,
+        });
+      }
+    } finally {
+      await member.unmount();
     }
   });
 });

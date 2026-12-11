@@ -100,7 +100,7 @@ function Scenario({ scenario }: { scenario: (typeof scenarios)[number] }) {
             ? "Skill content is reviewed separately from permission to use any integration."
             : scenario.id === "api-key"
               ? "Add credentials in the protected form, not in a chat message."
-              : "Review access before signing in. You'll return to this conversation after authorization."
+              : "You'll return to this conversation after signing in."
         }
         onOpen={() => setExpanded(true)}
         onClose={close}

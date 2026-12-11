@@ -23,15 +23,19 @@ registerDom();
 const { HumanInputForm, MessageTimeline, SecretsUiProvider } = await import("../src");
 const { SessionConversation } = await import("../src/components/session-conversation");
 const {
+  humanizeSecretField,
   resolveSecretSaveTo,
   secretAnswerFromReading,
   secretAutocomplete,
   secretCanGenerate,
   secretFieldLabel,
   secretInputMode,
+  secretLabelRepeatsTitle,
   secretPatternMismatch,
+  secretSaveToChange,
   secretUsernameLabel,
   secretVaultForTarget,
+  secretWebsiteHost,
 } = await import("../src/human-input-model");
 
 const SECRET = "hunter2-Correct-Horse";
@@ -77,6 +81,7 @@ type FormOptions = {
   provider?: boolean;
   messages?: OpenGeniMessages;
   allowedSaveTo?: Array<"user" | "task" | "workspace">;
+  allowSkip?: boolean;
   onSubmit?: (response: SubmitHumanInputResponseRequest) => void | Promise<void>;
 };
 
@@ -84,7 +89,7 @@ async function renderForm(questions: HumanInputQuestion[], options: FormOptions 
   const submissions: SubmitHumanInputResponseRequest[] = [];
   const form = (
     <HumanInputForm
-      request={requestWith(questions)}
+      request={requestWith(questions, options.allowSkip)}
       autoFocus={false}
       allowedSaveTo={options.allowedSaveTo}
       onSubmit={
@@ -114,6 +119,21 @@ function secretInput(container: HTMLElement): HTMLInputElement {
   const input = container.querySelector<HTMLInputElement>('input[name^="secret-"]');
   if (!input) throw new Error("secret input not rendered");
   return input;
+}
+
+function usernameInput(container: HTMLElement): HTMLInputElement {
+  const input = container.querySelector<HTMLInputElement>('input[name^="ask-"][name$="-ident"]');
+  if (!input) throw new Error("username input not rendered");
+  return input;
+}
+
+/** Every password-manager extension is told to leave the field alone. */
+function expectAutofillOptOut(element: HTMLElement) {
+  expect(element.getAttribute("data-1p-ignore")).toBe("true");
+  expect(element.getAttribute("data-lpignore")).toBe("true");
+  expect(element.getAttribute("data-bwignore")).toBe("true");
+  expect(element.getAttribute("data-form-type")).toBe("other");
+  expect(element.getAttribute("data-protonpass-ignore")).toBe("true");
 }
 
 function button(container: HTMLElement, text: string): HTMLButtonElement {
@@ -304,9 +324,9 @@ describe("secret ask card: browser and password-manager attributes", () => {
     generate: boolean;
   }> = [
     {
-      name: "plain password",
+      name: "plain password: never offers a stored password (the card is the host's page)",
       spec: { item: "GitHub" },
-      autocomplete: "current-password",
+      autocomplete: "new-password",
       inputMode: null,
       type: "password",
       label: "Password",
@@ -331,13 +351,22 @@ describe("secret ask card: browser and password-manager attributes", () => {
       generate: true,
     },
     {
-      name: "explicit autocomplete wins",
+      name: "explicit off wins",
       spec: { item: "GitHub", allowGenerate: true, autocomplete: "off" },
       autocomplete: "off",
       inputMode: null,
       type: "password",
       label: "Password",
       generate: true,
+    },
+    {
+      name: "an explicit current-password is still never filled",
+      spec: { item: "GitHub", autocomplete: "current-password" },
+      autocomplete: "new-password",
+      inputMode: null,
+      type: "password",
+      label: "Password",
+      generate: false,
     },
     {
       name: "one-time code",
@@ -351,7 +380,7 @@ describe("secret ask card: browser and password-manager attributes", () => {
     {
       name: "API key",
       spec: { item: "OpenAI", itemType: "api_key", looksLike: "sk-…" },
-      autocomplete: "current-password",
+      autocomplete: "new-password",
       inputMode: null,
       type: "password",
       label: "API key",
@@ -360,10 +389,11 @@ describe("secret ask card: browser and password-manager attributes", () => {
     {
       name: "plain text field",
       spec: { item: "Server", field: "host_name", fieldKind: "text" },
-      autocomplete: "current-password",
+      autocomplete: "off",
       inputMode: null,
       type: "text",
-      label: "host_name",
+      // A field named like code reads as words.
+      label: "Host name",
       generate: false,
     },
   ];
@@ -377,6 +407,7 @@ describe("secret ask card: browser and password-manager attributes", () => {
       expect(input.type).toBe(variant.type);
       expect(input.name).toBe("secret-github");
       expect(input.hasAttribute("value")).toBe(false);
+      expectAutofillOptOut(input);
       const label = container.querySelector<HTMLLabelElement>(`label[for="${input.id}"]`);
       expect(label?.textContent).toBe(variant.label);
       const hasGenerate = [...container.querySelectorAll("button")].some(
@@ -390,10 +421,12 @@ describe("secret ask card: browser and password-manager attributes", () => {
   }
 
   test("the model agrees with the rendered attributes", () => {
-    expect(secretAutocomplete({ item: "a" })).toBe("current-password");
+    expect(secretAutocomplete({ item: "a" })).toBe("new-password");
     expect(
       secretAutocomplete({ item: "a", autocomplete: "current-password", allowGenerate: true }),
     ).toBe("new-password");
+    expect(secretAutocomplete({ item: "a", itemType: "card" })).toBe("off");
+    expect(secretAutocomplete({ item: "a", autocomplete: "one-time-code" })).toBe("one-time-code");
     expect(secretAutocomplete({ item: "a", fieldKind: "totp" })).toBe("one-time-code");
     expect(secretInputMode({ item: "a", fieldKind: "totp" })).toBe("numeric");
     expect(secretInputMode({ item: "a", autocomplete: "one-time-code" })).toBe("numeric");
@@ -404,7 +437,7 @@ describe("secret ask card: browser and password-manager attributes", () => {
     expect(secretFieldLabel(englishText, { item: "a", itemType: "note" })).toBe("Note");
   });
 
-  test("common field names use messages and custom names remain verbatim", () => {
+  test("common field names use messages and custom names read as words", () => {
     const text = createOpenGeniText({
       messages: {
         "humanInputModel.username": "Brukernavn",
@@ -419,10 +452,23 @@ describe("secret ask card: browser and password-manager attributes", () => {
       ["otp", "Engangskode"],
       ["one-time code", "Engangskode"],
       ["client-secret", "Klienthemmelighet"],
-      ["regional_signing_key", "regional_signing_key"],
+      ["regional_signing_key", "Regional signing key"],
+      ["access_key_id", "Access key ID"],
+      ["awsSessionToken", "AWS session token"],
+      ["Signing key for EU", "Signing key for EU"],
     ] as const) {
       expect(secretFieldLabel(text, { item: "Example", field })).toBe(label);
     }
+    expect(humanizeSecretField("ssh-key")).toBe("SSH key");
+    expect(humanizeSecretField("pin")).toBe("pin");
+    // Names of Object's prototype members are plain words, not lookups.
+    expect(humanizeSecretField("constructor_id")).toBe("Constructor ID");
+    expect(humanizeSecretField("api_constructor")).toBe("API constructor");
+    expect(humanizeSecretField("toString_key")).toBe("To string key");
+    expect(secretLabelRepeatsTitle("Access key ID", "AWS **access key ID**")).toBe(true);
+    expect(secretLabelRepeatsTitle("Password", "Your GitHub password")).toBe(true);
+    expect(secretLabelRepeatsTitle("One-time code", "The 6-digit code from your app")).toBe(false);
+    expect(secretLabelRepeatsTitle("Key", "Your OpenAI API keyring")).toBe(false);
     expect(secretUsernameLabel(text, "Account name on this device")).toBe(
       "Account name on this device",
     );
@@ -440,7 +486,7 @@ describe("secret ask card: browser and password-manager attributes", () => {
         "humanInputModel.password": "Passord",
       },
     });
-    const username = container.querySelector<HTMLInputElement>('input[name="username"]')!;
+    const username = usernameInput(container);
     const password = secretInput(container);
     expect(container.querySelector(`label[for="${username.id}"]`)?.textContent).toBe("Brukernavn");
     expect(container.querySelector(`label[for="${password.id}"]`)?.textContent).toBe("Passord");
@@ -452,16 +498,19 @@ describe("secret ask card: browser and password-manager attributes", () => {
     expect(spec.field).toBe("password");
   });
 
-  test("username comes first, prefilled, paired for password managers inside the form", async () => {
+  test("username comes first and prefilled, but never asks for the host's saved login", async () => {
     const { container, submissions } = await renderForm([
       secretQuestion({
         item: "GitHub",
         username: { prompt: "Username", value: "octocat" },
       }),
     ]);
-    const username = container.querySelector<HTMLInputElement>('input[name="username"]')!;
+    const username = usernameInput(container);
     const password = secretInput(container);
-    expect(username.getAttribute("autocomplete")).toBe("username");
+    expect(username.getAttribute("autocomplete")).toBe("off");
+    expect(username.name).not.toMatch(/user|email|login/iu);
+    expect(username.id).not.toMatch(/user|email|login/iu);
+    expectAutofillOptOut(username);
     expect(username.value).toBe("octocat");
     expect(username.form).toBe(password.form);
     expect(username.form).not.toBeNull();
@@ -482,7 +531,7 @@ describe("secret ask card: browser and password-manager attributes", () => {
     const toggle = container.querySelector<HTMLButtonElement>("button[aria-pressed]")!;
     expect(toggle.getAttribute("aria-pressed")).toBe("false");
     expect(toggle.getAttribute("aria-label")).toBe("Show");
-    expect(toggle.className).toContain("w-10");
+    expect(toggle.className).toContain("w-9");
     expect(toggle.className).toContain("pointer-coarse:w-11");
     await click(toggle);
     expect(toggle.getAttribute("aria-pressed")).toBe("true");
@@ -549,6 +598,45 @@ describe("secret ask card: Generate", () => {
 });
 
 describe("secret ask card: hints and soft pattern warning", () => {
+  test("names the site the login is for, from the question's website", async () => {
+    const { container } = await renderForm([
+      secretQuestion({
+        item: "Example",
+        website: "https://www.example.com/en/login?next=/",
+        username: { prompt: "Username" },
+      }),
+    ]);
+    const site = container.querySelector<HTMLElement>("[data-secret-site]");
+    expect(site?.textContent).toBe("Your login for example.com");
+    // The site line precedes the fields and describes them.
+    expect(site!.compareDocumentPosition(usernameInput(container)) & 4).toBeTruthy();
+    expect(usernameInput(container).getAttribute("aria-describedby")).toBe(site!.id);
+    expect(secretInput(container).getAttribute("aria-describedby")).toContain(site!.id);
+  });
+
+  test("a key for a site reads 'For <site>'; no usable website shows no line", async () => {
+    const key = await renderForm([
+      secretQuestion({ item: "Example API", itemType: "api_key", website: "api.example.com" }),
+    ]);
+    expect(key.container.querySelector("[data-secret-site]")?.textContent).toBe(
+      "For api.example.com",
+    );
+    await mounted!.unmount();
+    mounted = null;
+    const none = await renderForm([secretQuestion({ item: "Example", website: "not a site" })]);
+    expect(none.container.querySelector("[data-secret-site]")).toBeNull();
+  });
+
+  test("secretWebsiteHost", () => {
+    expect(secretWebsiteHost({ website: "https://www.example.com/login" })).toBe("example.com");
+    expect(secretWebsiteHost({ website: "my.example.co.uk" })).toBe("my.example.co.uk");
+    expect(secretWebsiteHost({ website: "http://localhost:3000" })).toBe("localhost");
+    expect(secretWebsiteHost({ website: "javascript:alert(1)" })).toBeNull();
+    expect(secretWebsiteHost({ website: "ftp://files.example.com" })).toBeNull();
+    expect(secretWebsiteHost({ website: "  " })).toBeNull();
+    expect(secretWebsiteHost({})).toBeNull();
+  });
+
   test("looksLike is a hint and a pattern mismatch never blocks submit", async () => {
     const { container, submissions } = await renderForm([
       secretQuestion({
@@ -558,7 +646,9 @@ describe("secret ask card: hints and soft pattern warning", () => {
         pattern: "^sk-[A-Za-z0-9]+$",
       }),
     ]);
-    expect(container.textContent).toContain("Looks like sk-…");
+    // The hint is the placeholder, not a line of its own.
+    expect(secretInput(container).placeholder).toBe("Looks like sk-…");
+    expect(container.textContent).not.toContain("Looks like");
     const input = secretInput(container);
     await typeSecret(input, "not-a-key");
     // The warning waits for blur, so it never flickers while typing.
@@ -592,40 +682,112 @@ describe("secret ask card: hints and soft pattern warning", () => {
 });
 
 describe("secret ask card: Save to", () => {
-  function select(container: HTMLElement): HTMLSelectElement {
-    return container.querySelector<HTMLSelectElement>("select")!;
+  const TARGETS: Record<string, string> = {
+    "Only me": "user",
+    "This chat": "task",
+    Workspace: "workspace",
+  };
+  /** Save to is one segmented control: a group of radio buttons, not form inputs. */
+  function options(container: HTMLElement): HTMLButtonElement[] {
+    return [...container.querySelectorAll<HTMLButtonElement>("[data-secret-save-to] [role=radio]")];
+  }
+  function targets(container: HTMLElement): string[] {
+    return options(container).map((option) => TARGETS[option.textContent?.trim() ?? ""] ?? "?");
+  }
+  function checkedTarget(container: HTMLElement): string | undefined {
+    const checked = options(container).find(
+      (option) => option.getAttribute("aria-checked") === "true",
+    );
+    return checked ? TARGETS[checked.textContent?.trim() ?? ""] : undefined;
+  }
+  function description(container: HTMLElement): string {
+    return container.querySelector("[data-secret-save-to-description]")?.textContent?.trim() ?? "";
+  }
+  async function choose(container: HTMLElement, target: string) {
+    const option = options(container).find(
+      (candidate) => TARGETS[candidate.textContent?.trim() ?? ""] === target,
+    )!;
+    await act(async () => {
+      option.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
+      option.click();
+    });
   }
 
-  test("defaults to Only me with all three choices and the private-vault hint", async () => {
+  test("defaults to Only me with all three choices; the chosen one says who can use it", async () => {
     const { container } = await renderForm([secretQuestion({ item: "GitHub" })]);
-    expect(select(container).value).toBe("user");
-    expect([...select(container).options].map((option) => option.textContent)).toEqual([
-      "Only me",
-      "This task",
-      "This workspace",
-    ]);
-    expect(container.textContent).toContain("Saves to your private vault");
-    expect(container.querySelector(`label[for="${select(container).id}"]`)?.textContent).toBe(
-      "Save to",
+    expect(container.querySelector("select")).toBeNull();
+    // No extra form inputs a password manager could mistake for login fields.
+    expect(container.querySelectorAll("input")).toHaveLength(1);
+    expect(checkedTarget(container)).toBe("user");
+    expect(targets(container)).toEqual(["user", "task", "workspace"]);
+    const group = container.querySelector<HTMLElement>("[data-secret-save-to]")!;
+    expect(group.getAttribute("role")).toBe("radiogroup");
+    const name = container.querySelector(`#${CSS.escape(group.getAttribute("aria-labelledby")!)}`);
+    expect(name?.textContent).toBe("Save to");
+    expect(description(container)).toBe(
+      "Suggested · Your private vault. Your agents can reuse it in other chats.",
     );
+    const describedBy = group.getAttribute("aria-describedby")!;
+    expect(container.querySelector(`#${CSS.escape(describedBy)}`)?.textContent).toBe(
+      description(container),
+    );
+    await choose(container, "task");
+    expect(checkedTarget(container)).toBe("task");
+    expect(description(container)).toBe("Only this chat and the agents it starts can use it.");
+    await choose(container, "workspace");
+    expect(description(container)).toBe("Everyone in this workspace and their agents can use it.");
   });
 
-  test("uses the agent's target and the named vault for that target only", async () => {
+  test("preselects the agent's target, marks it, and keeps the named vault to that target", async () => {
     const { container, submissions } = await renderForm([
       secretQuestion({ item: "Deploy key", saveTo: "task", vault: "Release" }),
     ]);
-    expect(select(container).value).toBe("task");
-    expect(container.textContent).toContain("Saves to the Release vault");
-    await act(async () => {
-      select(container).value = "workspace";
-      select(container).dispatchEvent(new Event("change", { bubbles: true }));
-    });
-    expect(container.textContent).toContain("Saves to the workspace vault");
+    expect(checkedTarget(container)).toBe("task");
+    expect(container.querySelectorAll("[data-secret-save-to-requested]")).toHaveLength(1);
+    // One quiet line: suggested, who can use it, and the named vault.
+    expect(description(container)).toBe(
+      "Suggested · Only this chat and the agents it starts can use it. Saves to the Release vault.",
+    );
+    expect(container.querySelector("[data-secret-save-to-changed]")).toBeNull();
+    await choose(container, "workspace");
+    expect(checkedTarget(container)).toBe("workspace");
     expect(container.textContent).not.toContain("Saves to the Release vault");
+    expect(container.querySelector("[data-secret-save-to-requested]")).toBeNull();
+    const note = container.querySelector('[data-secret-save-to-changed="chosen"]');
+    expect(note?.textContent).toBe(
+      "The agent suggested this chat. This will be saved to this workspace instead.",
+    );
+    expect(
+      container.querySelector("[data-secret-save-to]")?.getAttribute("aria-describedby"),
+    ).toContain(note!.id);
+    await choose(container, "task");
+    expect(container.querySelector("[data-secret-save-to-changed]")).toBeNull();
+    await choose(container, "workspace");
     await typeSecret(secretInput(container), SECRET);
     await submit(container);
     expect(secretAnswersOf(submissions[0])).toEqual([
       { questionId: "github", value: SECRET, saveTo: "workspace" },
+    ]);
+  });
+
+  test("the answer saves exactly where the agent asked unless the person picks another", async () => {
+    const { container, submissions } = await renderForm([
+      secretQuestion({
+        item: "Example",
+        saveTo: "task",
+        username: { prompt: "Username" },
+        website: "https://www.example.com/login",
+      }),
+    ]);
+    // Typing, revealing and filling the username leave Save to alone.
+    await act(async () => {
+      usernameInput(container).value = "someone";
+      usernameInput(container).dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await typeSecret(secretInput(container), SECRET);
+    await submit(container);
+    expect(secretAnswersOf(submissions[0])).toEqual([
+      { questionId: "github", value: SECRET, username: "someone", saveTo: "task" },
     ]);
   });
 
@@ -634,14 +796,58 @@ describe("secret ask card: Save to", () => {
       [secretQuestion({ item: "Shared token", saveTo: "workspace" })],
       { allowedSaveTo: ["user", "task"] },
     );
-    expect(select(container).value).toBe("user");
-    expect([...select(container).options].map((option) => option.value)).toEqual(["user", "task"]);
+    expect(checkedTarget(container)).toBe("user");
+    expect(targets(container)).toEqual(["user", "task"]);
+    expect(container.querySelector("[data-secret-save-to-requested]")).toBeNull();
+    expect(
+      container.querySelector('[data-secret-save-to-changed="unavailable"]')?.textContent,
+    ).toBe("You can't save to this workspace, so it will be saved to Only me.");
+    // The note follows the person's pick, not only the first fallback.
+    await choose(container, "task");
     expect(container.textContent).toContain(
-      "You can't save to this workspace, so it will be saved to Only me.",
+      "You can't save to this workspace, so it will be saved to this chat.",
     );
+    await choose(container, "user");
     await typeSecret(secretInput(container), SECRET);
     await submit(container);
     expect(secretAnswersOf(submissions[0])?.[0]?.saveTo).toBe("user");
+  });
+
+  test("a single allowed target is a plain line, and says when it isn't the agent's", async () => {
+    const { container, submissions } = await renderForm(
+      [secretQuestion({ item: "Example", saveTo: "user" })],
+      { allowedSaveTo: ["workspace"] },
+    );
+    expect(options(container)).toHaveLength(0);
+    expect(description(container)).toBe(
+      "Save to: Workspace · Everyone in this workspace and their agents can use it.",
+    );
+    expect(
+      container.querySelector('[data-secret-save-to-changed="unavailable"]')?.textContent,
+    ).toBe("You can't save to Only me, so it will be saved to this workspace.");
+    await typeSecret(secretInput(container), SECRET);
+    await submit(container);
+    expect(secretAnswersOf(submissions[0])?.[0]?.saveTo).toBe("workspace");
+  });
+
+  test("Save to is disabled while the answer is sending", async () => {
+    let release: () => void = () => {};
+    const { container } = await renderForm([secretQuestion({ item: "GitHub", saveTo: "task" })], {
+      onSubmit: () =>
+        new Promise<void>((resolve) => {
+          release = resolve;
+        }),
+    });
+    await typeSecret(secretInput(container), SECRET);
+    await submit(container);
+    // Inside the disabled fieldset, the buttons can't change the target mid-send.
+    expect(container.querySelector("fieldset")?.disabled).toBe(true);
+    expect(options(container).every((option) => option.disabled)).toBe(true);
+    await choose(container, "workspace");
+    expect(checkedTarget(container)).toBe("task");
+    await act(async () => {
+      release();
+    });
   });
 
   test("resolveSecretSaveTo and secretVaultForTarget", () => {
@@ -661,6 +867,15 @@ describe("secret ask card: Save to", () => {
       initial: "task",
       downgraded: false,
     });
+    const asked = resolveSecretSaveTo({ item: "a", saveTo: "user" });
+    expect(secretSaveToChange(asked, "user")).toBeNull();
+    expect(secretSaveToChange(asked, "workspace")).toEqual({
+      requested: "user",
+      actual: "workspace",
+      reason: "chosen",
+    });
+    const unavailable = resolveSecretSaveTo({ item: "a", saveTo: "user" }, ["task", "workspace"]);
+    expect(secretSaveToChange(unavailable, "task")).toMatchObject({ reason: "unavailable" });
     expect(secretVaultForTarget({ item: "a", vault: "Ops" }, "user")).toBe("Ops");
     expect(secretVaultForTarget({ item: "a", vault: "Ops" }, "task")).toBeNull();
   });
@@ -686,6 +901,227 @@ describe("secret ask card: Save to", () => {
         saveTo: "user",
       }),
     ).toEqual({ error: "This question is required." });
+  });
+});
+
+describe("secret ask card: compact layout", () => {
+  const AWS: HumanInputSecretSpec = {
+    item: "AWS",
+    itemType: "api_key",
+    website: "https://console.aws.amazon.com",
+    looksLike: "AKIA…",
+    saveTo: "workspace",
+    vault: "cloud-auth",
+  };
+  const LONG_PROMPT =
+    "The pilot test needs a working AWS access key. The saved one is rejected as invalid. Add a key for a test account with rights to EC2, VPC, IAM, S3 and Secrets Manager. Enter the access key ID here.";
+  const questions = [
+    secretQuestion(
+      { ...AWS, field: "access_key_id" },
+      {
+        id: "access_key_id",
+        label: "AWS access key ID",
+        prompt: LONG_PROMPT,
+        helpText: "Saved to the workspace vault.",
+      },
+    ),
+    secretQuestion(
+      { ...AWS, field: "secret_access_key", looksLike: null },
+      { id: "secret_access_key", label: "AWS secret access key", prompt: "The matching secret." },
+    ),
+  ];
+
+  test("the prompt and help text are one clamped paragraph under the title, with the site and step beside", async () => {
+    const { container } = await renderForm(questions, { allowSkip: true });
+    const header = container.querySelector("header")!;
+    expect(header.querySelector("h2")?.textContent).toBe("AWS access key ID");
+    const clamped = header.querySelector<HTMLElement>("[data-og-clamped]")!;
+    expect(clamped.textContent).toBe(`${LONG_PROMPT} Saved to the workspace vault.`);
+    expect(clamped.getAttribute("data-og-clamped")).toBe("2");
+    // Each part keeps its own element, so the prompt can be found on its own.
+    expect(clamped.querySelector('[data-human-input-description-part="prompt"]')?.textContent).toBe(
+      LONG_PROMPT,
+    );
+    // The help text is said once, not again in the body.
+    expect(container.textContent?.split("Saved to the workspace vault.").length).toBe(2);
+    const site = header.querySelector<HTMLElement>("[data-secret-site]")!;
+    expect(site.parentElement?.textContent?.replace(/\s/gu, " ")).toBe(
+      "For console.aws.amazon.com · Question 1 of 2",
+    );
+    // The input is described by the site in the heading.
+    expect(secretInput(container).getAttribute("aria-describedby")).toContain(site.id);
+    // The label only repeats the title: kept for assistive tech, hidden on screen.
+    const label = container.querySelector<HTMLLabelElement>(
+      `label[for="${secretInput(container).id}"]`,
+    )!;
+    expect(label.textContent).toBe("Access key ID");
+    expect(label.className).toBe("sr-only");
+    expect(secretInput(container).placeholder).toBe("Looks like AKIA…");
+  });
+
+  test("more opens the whole prompt and less closes it", async () => {
+    // Clamped text reports more content than it shows.
+    Object.defineProperty(HTMLElement.prototype, "scrollHeight", {
+      configurable: true,
+      get(this: HTMLElement) {
+        return this.hasAttribute("data-og-clamped") ? 120 : 20;
+      },
+    });
+    Object.defineProperty(HTMLElement.prototype, "clientHeight", {
+      configurable: true,
+      get: () => 40,
+    });
+    try {
+      const { container } = await renderForm(questions);
+      const header = container.querySelector("header")!;
+      const more = header.querySelector<HTMLButtonElement>("[data-og-clamp-toggle]")!;
+      expect(more.textContent).toBe("more");
+      expect(more.getAttribute("aria-expanded")).toBe("false");
+      // Over the end of the last line, not on a line of its own.
+      expect(more.closest("[data-og-clamped]")).toBeNull();
+      await click(more);
+      expect(header.querySelector("[data-og-clamped]")).toBeNull();
+      const less = header.querySelector<HTMLButtonElement>("[data-og-clamp-toggle]")!;
+      expect(less.textContent).toBe("less");
+      expect(less.getAttribute("aria-expanded")).toBe("true");
+      // The toggle moves to the end of the text; focus moves with it.
+      expect(document.activeElement).toBe(less);
+      await click(less);
+      expect(header.querySelector("[data-og-clamped]")).not.toBeNull();
+      expect(document.activeElement).toBe(header.querySelector("[data-og-clamp-toggle]"));
+    } finally {
+      delete (HTMLElement.prototype as { scrollHeight?: number }).scrollHeight;
+      delete (HTMLElement.prototype as { clientHeight?: number }).clientHeight;
+    }
+  });
+
+  test("two keys step through with Next and Back, keep both values and save both to the agent's target", async () => {
+    const { container, submissions } = await renderForm(questions, { allowSkip: true });
+    const [first, second] = [
+      ...container.querySelectorAll<HTMLInputElement>('input[name^="secret-"]'),
+    ];
+    expect(container.querySelector("form")?.dataset.humanInputStep).toBe("1");
+    await typeSecret(first!, "AKIAEXAMPLE");
+    await click(button(container, "Next"));
+    expect(container.querySelector("form")?.dataset.humanInputStep).toBe("2");
+    // Back returns to the first key with its value kept.
+    expect(container.querySelector("header h2")?.textContent).toBe("AWS secret access key");
+    expect(container.querySelector("header")?.textContent?.replace(/\s/gu, " ")).toContain(
+      "Question 2 of 2",
+    );
+    await click(button(container, "Back"));
+    expect(container.querySelector("form")?.dataset.humanInputStep).toBe("1");
+    expect(first!.value).toBe("AKIAEXAMPLE");
+    await click(button(container, "Next"));
+    await typeSecret(second!, SECRET);
+    await submit(container);
+    expect(secretAnswersOf(submissions[0])).toEqual([
+      { questionId: "access_key_id", value: "AKIAEXAMPLE", saveTo: "workspace" },
+      { questionId: "secret_access_key", value: SECRET, saveTo: "workspace" },
+    ]);
+  });
+
+  test("Skip settles the request without any secret", async () => {
+    const { container, submissions } = await renderForm(questions, { allowSkip: true });
+    await typeSecret(secretInput(container), "AKIAEXAMPLE");
+    await click(button(container, "Skip"));
+    expect(submissions).toEqual([{ outcome: "skipped" }]);
+  });
+
+  test("a username beside the value keeps the value's label visible", async () => {
+    const { container } = await renderForm([
+      secretQuestion(
+        { item: "GitHub", username: { prompt: "Username" } },
+        { label: "GitHub password" },
+      ),
+    ]);
+    const label = container.querySelector<HTMLLabelElement>(
+      `label[for="${secretInput(container).id}"]`,
+    )!;
+    expect(label.textContent).toBe("Password");
+    expect(label.className).not.toContain("sr-only");
+  });
+
+  test("a host-provided description keeps the question's help text in the body", async () => {
+    mounted = await renderComponent(
+      <HumanInputForm
+        request={requestWith([questions[0]!])}
+        description="Your admin asked for this key."
+        autoFocus={false}
+        onSubmit={() => {}}
+      />,
+    );
+    const header = mounted.container.querySelector("header")!;
+    expect(header.textContent).toContain("Your admin asked for this key.");
+    expect(header.textContent).not.toContain("Saved to the workspace vault.");
+    const help = [...mounted.container.querySelectorAll("p")].find(
+      (node) => node.textContent === "Saved to the workspace vault.",
+    )!;
+    expect(help).toBeDefined();
+    expect(secretInput(mounted.container).getAttribute("aria-describedby")).toContain(help.id);
+  });
+
+  test("tabbing to a link past the cut opens the prompt instead of scrolling it", async () => {
+    const linked = secretQuestion(
+      { ...AWS, field: "access_key_id" },
+      {
+        id: "access_key_id",
+        label: "AWS access key ID",
+        prompt: `${LONG_PROMPT} Create one at https://console.aws.amazon.com/iam.`,
+      },
+    );
+    const { container } = await renderForm([linked]);
+    const clamped = container.querySelector<HTMLElement>("header [data-og-clamped]")!;
+    const link = clamped.querySelector("a")!;
+    // The link sits below the clamped box.
+    clamped.getBoundingClientRect = () => ({ bottom: 40 }) as DOMRect;
+    link.getBoundingClientRect = () => ({ bottom: 120 }) as DOMRect;
+    await act(async () => {
+      link.focus();
+    });
+    expect(container.querySelector("header [data-og-clamped]")).toBeNull();
+    expect(document.activeElement).toBe(link);
+  });
+
+  test("tabbing to a link under the inline more opens the prompt", async () => {
+    Object.defineProperty(HTMLElement.prototype, "scrollHeight", {
+      configurable: true,
+      get(this: HTMLElement) {
+        return this.hasAttribute("data-og-clamped") ? 120 : 20;
+      },
+    });
+    Object.defineProperty(HTMLElement.prototype, "clientHeight", {
+      configurable: true,
+      get: () => 40,
+    });
+    try {
+      const linked = secretQuestion(
+        { ...AWS, field: "access_key_id" },
+        {
+          id: "access_key_id",
+          label: "AWS access key ID",
+          prompt: `${LONG_PROMPT} Create one at https://console.aws.amazon.com/iam.`,
+        },
+      );
+      const { container } = await renderForm([linked]);
+      const clamped = container.querySelector<HTMLElement>("header [data-og-clamped]")!;
+      const link = clamped.querySelector("a")!;
+      const cover = container.querySelector("header [data-og-clamp-toggle]")!.parentElement!;
+      // On the last visible line, under the "more" overlay.
+      const rect = (left: number, right: number, top: number, bottom: number) =>
+        ({ left, right, top, bottom }) as DOMRect;
+      clamped.getBoundingClientRect = () => rect(0, 400, 0, 40);
+      cover.getBoundingClientRect = () => rect(340, 400, 20, 40);
+      link.getBoundingClientRect = () => rect(300, 380, 20, 40);
+      await act(async () => {
+        link.focus();
+      });
+      expect(container.querySelector("header [data-og-clamped]")).toBeNull();
+      expect(document.activeElement).toBe(link);
+    } finally {
+      delete (HTMLElement.prototype as { scrollHeight?: number }).scrollHeight;
+      delete (HTMLElement.prototype as { clientHeight?: number }).clientHeight;
+    }
   });
 });
 
@@ -845,7 +1281,7 @@ describe("secret ask card in SessionConversation", () => {
     }
     const input = secretInput(mounted.container);
     expect(input.form!.querySelector("select")).toBeNull();
-    expect(input.form!.textContent).toContain("Save to: This task");
+    expect(input.form!.textContent).toContain("Save to: This chat");
     await typeSecret(input, SECRET);
     const form = input.form!;
     const send = async () => {

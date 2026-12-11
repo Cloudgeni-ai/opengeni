@@ -10,7 +10,7 @@ import { PlanSeats, SeatLimitNotice } from "@/components/organization/plan-seats
 import { OrganizationCreditBalance } from "@/components/organization-credit-balance";
 import { CreditTopupRow } from "@/components/credits/credit-topup-row";
 import { Section, SectionStack, SectionVariantProvider } from "@opengeni/react/ui/section";
-import { SettingRow, SettingRowGroup } from "@opengeni/react/ui/setting-row";
+import { SettingRow } from "@opengeni/react/ui/setting-row";
 import { RowButton } from "@opengeni/react/ui/page-actions";
 import { ArrowUpRightIcon } from "lucide-react";
 import type { BillingSummary } from "@opengeni/react/app/types";
@@ -207,6 +207,42 @@ export function SubscriptionPlansPreview() {
       plan,
     },
   };
+  // The Credits section, as Billing lays it out: balances and actions are rows of one card.
+  const credits = (
+    <Section title="Credits">
+      <OrganizationCreditBalance
+        billing={billing}
+        canReadBilling
+        hasAccount
+        loading={false}
+        hasError={false}
+        showPlanCredit
+      />
+      <CreditTopupRow
+        amount={amount}
+        onAmountChange={setAmount}
+        onCheckout={() => setMessage("Preview only. A live top-up opens Stripe.")}
+        busy={false}
+        hasPlan
+      />
+      <SettingRow
+        label="Payment details"
+        description="Your card and billing details, in Stripe."
+        controlWidth="auto"
+        control={
+          <RowButton onClick={() => setMessage("Preview only. Payment details open in Stripe.")}>
+            Open Stripe
+            <ArrowUpRightIcon aria-hidden="true" />
+          </RowButton>
+        }
+      />
+      {message ? (
+        <p role="status" className="py-4 text-sm text-fg-muted">
+          {message}
+        </p>
+      ) : null}
+    </Section>
+  );
   return (
     <main data-canvas className="h-dvh overflow-y-auto bg-canvas p-6 text-fg sm:p-10">
       <div className="mx-auto max-w-[960px]">
@@ -310,49 +346,11 @@ export function SubscriptionPlansPreview() {
                     canManage
                     supportEmail="support@opengeni.ai"
                     onChanged={() => undefined}
+                    afterSummary={credits}
                   />
-                ) : null}
-                <Section title="Credit balance and top-ups">
-                  <div className="space-y-4">
-                    <OrganizationCreditBalance
-                      billing={billing}
-                      canReadBilling
-                      hasAccount
-                      loading={false}
-                      hasError={false}
-                      showPlanCredit
-                    />
-                    <SettingRowGroup>
-                      <CreditTopupRow
-                        amount={amount}
-                        onAmountChange={setAmount}
-                        onCheckout={() => setMessage("Preview only. A live top-up opens Stripe.")}
-                        busy={false}
-                        hasPlan
-                      />
-                      <SettingRow
-                        label="Payment details"
-                        description="Your card and billing details, in Stripe."
-                        controlWidth="auto"
-                        control={
-                          <RowButton
-                            onClick={() =>
-                              setMessage("Preview only. Payment details open in Stripe.")
-                            }
-                          >
-                            Open Stripe
-                            <ArrowUpRightIcon aria-hidden="true" />
-                          </RowButton>
-                        }
-                      />
-                    </SettingRowGroup>
-                    {message ? (
-                      <p role="status" className="text-sm text-fg-muted">
-                        {message}
-                      </p>
-                    ) : null}
-                  </div>
-                </Section>
+                ) : (
+                  credits
+                )}
                 {view === "protection" ? <CreditProtectionPreview /> : null}
                 <BillingReceiptsList
                   receipts={receipts}

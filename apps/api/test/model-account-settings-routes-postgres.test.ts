@@ -15,6 +15,7 @@ import {
   registerModelAccountSettingsRoutes,
   subscriptionSettingsLockedHttpError,
 } from "../src/routes/model-account-settings";
+import { registerOrganizationModelDefaultsRoutes } from "../src/routes/organization-model-defaults";
 
 // Model-account settings routes (SUB-SET-01..05) over real PostgreSQL as the
 // application role, signed in through managed browser sessions: the
@@ -66,9 +67,15 @@ async function human(label: string): Promise<Human> {
     const details = error instanceof ApiHttpError ? error.details : undefined;
     return c.json({ message: error.message, details }, status as 403);
   });
-  registerModelAccountSettingsRoutes(app, {
+  const deps = {
     db: client!.db,
     settings,
+    resolveCatalogSettings: async () => ({
+      settings,
+      source: "code" as const,
+      version: null,
+      modelNotes: {},
+    }),
     managedAuth: {
       api: {
         getSession: async () => ({
@@ -80,7 +87,9 @@ async function human(label: string): Promise<Human> {
         }),
       },
     } as never,
-  } as ApiRouteDeps);
+  } as unknown as ApiRouteDeps;
+  registerModelAccountSettingsRoutes(app, deps);
+  registerOrganizationModelDefaultsRoutes(app, deps);
   const grant = access.accessContext.workspaceGrants[0]!;
   return {
     userId,
@@ -368,6 +377,29 @@ describe.skipIf(!realDb)("model-account settings routes", () => {
       subscriptionSettingsLockedHttpError(Object.assign(new Error("rls"), { code: "42501" })),
     ).toBeNull();
     expect(subscriptionSettingsLockedHttpError(new Error("other"))).toBeNull();
+  });
+
+  test("organization model defaults: the first list includes newer versions, and a reset clears it", async () => {
+    const path = `/v1/organizations/${owner.accountId}/model-defaults`;
+    const first = await call(owner, "GET", path);
+    expect(first.status).toBe(200);
+    expect(first.json.includeNewerModels).toBe(false);
+    const list = { allowedProviders: null, allowedModels: ["codex/gpt-6.1-sol"] };
+    const created = await call(owner, "PATCH", path, {
+      modelPolicy: { ...list, includeNewerModels: true },
+    });
+    expect(created.status).toBe(200);
+    expect(created.json).toMatchObject({ ...list, includeNewerModels: true });
+    // An omitted choice keeps it.
+    expect((await call(owner, "PATCH", path, { modelPolicy: list })).json.includeNewerModels).toBe(
+      true,
+    );
+    // Reset to every model, then a list saved without the field starts exact.
+    const reset = await call(owner, "PATCH", path, { modelPolicy: null });
+    expect(reset.status).toBe(200);
+    expect(reset.json).toMatchObject({ allowedModels: null, includeNewerModels: false });
+    const recreated = await call(owner, "PATCH", path, { modelPolicy: list });
+    expect(recreated.json).toMatchObject({ ...list, includeNewerModels: false });
   });
 
   test("strict bodies and unknown ids", async () => {

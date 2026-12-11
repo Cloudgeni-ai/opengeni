@@ -146,7 +146,9 @@ describe("approval card room", () => {
       try {
         expect(metrics.pager).not.toBeNull();
         expect(metrics.pager!.top).toBeGreaterThanOrEqual(metrics.header.bottom);
-        expect(metrics.pager!.bottom).toBeLessThanOrEqual(metrics.card.top);
+        // It sits in the card's status line, above the heading.
+        expect(metrics.pager!.top).toBeGreaterThanOrEqual(metrics.card.top);
+        expect(metrics.pager!.bottom).toBeLessThanOrEqual(metrics.title.top + 0.5);
         expectInView(metrics);
       } finally {
         await page.close();

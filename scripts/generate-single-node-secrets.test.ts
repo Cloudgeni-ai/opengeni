@@ -1,9 +1,20 @@
 import { describe, expect, test } from "bun:test";
+import { createPrivateKey } from "node:crypto";
+import { existsSync } from "node:fs";
 import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { nkeys } from "@opengeni/events";
-import { generateSingleNodeSecretFiles } from "./generate-single-node-secrets";
+import {
+  generateSingleNodeSecretFiles,
+  writeSingleNodeKustomization,
+} from "./generate-single-node-secrets";
+
+type Kustomization = {
+  generatorOptions?: { disableNameSuffixHash?: boolean };
+  namespace?: string;
+  secretGenerator?: Array<{ name: string; envs?: string[]; files?: string[] }>;
+};
 
 function parseEnv(source: string): Record<string, string> {
   return Object.fromEntries(
@@ -55,6 +66,29 @@ describe("single-node secret bootstrap", () => {
       expect(nkeys.fromSeed(Buffer.from(accountSeed ?? "")).getPublicKey()).toBe(
         runtime.OPENGENI_SELFHOSTED_NATS_CALLOUT_PUBLIC_KEY,
       );
+      expect(
+        nkeys
+          .fromCurveSeed(Buffer.from(runtime.OPENGENI_SELFHOSTED_NATS_CALLOUT_XKEY_SEED ?? ""))
+          .getPublicKey(),
+      ).toBe(runtime.OPENGENI_SELFHOSTED_NATS_CALLOUT_XKEY_PUBLIC_KEY);
+      const componentPasswords = [
+        runtime.OPENGENI_NATS_API_PASSWORD,
+        runtime.OPENGENI_NATS_WORKER_PASSWORD,
+        runtime.OPENGENI_NATS_ARTIFACT_OUTBOX_PASSWORD,
+        runtime.OPENGENI_SELFHOSTED_NATS_CALLOUT_PASSWORD,
+      ];
+      expect(new Set(componentPasswords).size).toBe(4);
+      for (const password of componentPasswords) {
+        expect(password?.length).toBeGreaterThanOrEqual(32);
+      }
+      expect(runtime.OPENGENI_SELFHOSTED_NATS_CONTROL_PASSWORD).toBeUndefined();
+      expect(
+        createPrivateKey({
+          key: Buffer.from(runtime.OPENGENI_SELFHOSTED_CONTROL_SIGNING_KEY ?? "", "base64"),
+          format: "der",
+          type: "pkcs8",
+        }).asymmetricKeyType,
+      ).toBe("ed25519");
 
       expect((await stat(files.directory)).mode & 0o777).toBe(0o700);
       for (const path of [
@@ -64,6 +98,7 @@ describe("single-node secret bootstrap", () => {
         files.garageToml,
         files.runtime,
         files.migrations,
+        files.kustomization,
       ]) {
         expect((await stat(path)).mode & 0o777).toBe(0o600);
       }
@@ -72,5 +107,56 @@ describe("single-node secret bootstrap", () => {
     } finally {
       await rm(root, { recursive: true, force: true });
     }
+  });
+
+  test("writes a kustomization that builds every Secret the chart reads, Garage's config included", async () => {
+    const root = await mkdtemp(join(tmpdir(), "opengeni-single-node-test-"));
+    try {
+      const files = await generateSingleNodeSecretFiles({ outDir: join(root, "secrets") });
+      const parsed = Bun.YAML.parse(await readFile(files.kustomization, "utf8")) as Kustomization;
+      // The release namespace comes from `kubectl -n`, and the chart reads
+      // these exact names, so no namespace and no name hash.
+      expect(parsed.namespace).toBeUndefined();
+      expect(parsed.generatorOptions?.disableNameSuffixHash).toBe(true);
+      expect(parsed.secretGenerator).toEqual([
+        { name: "opengeni-postgres", envs: ["postgres.env"] },
+        { name: "opengeni-garage", envs: ["garage.env"], files: ["garage.toml"] },
+        { name: "opengeni-runtime", envs: ["runtime.env"] },
+        { name: "opengeni-migrations", envs: ["migrations.env"] },
+      ]);
+      for (const generator of parsed.secretGenerator ?? []) {
+        for (const file of [...(generator.envs ?? []), ...(generator.files ?? [])]) {
+          expect(existsSync(join(files.directory, file))).toBe(true);
+        }
+      }
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  test("adds the kustomization to a folder generated before it, keeping its credentials", async () => {
+    const root = await mkdtemp(join(tmpdir(), "opengeni-single-node-test-"));
+    try {
+      const files = await generateSingleNodeSecretFiles({ outDir: join(root, "secrets") });
+      await rm(files.kustomization);
+      const runtime = await readFile(files.runtime, "utf8");
+      expect(await writeSingleNodeKustomization(files.directory)).toBe(files.kustomization);
+      expect((await stat(files.kustomization)).mode & 0o777).toBe(0o600);
+      expect(await readFile(files.runtime, "utf8")).toBe(runtime);
+      await expect(writeSingleNodeKustomization(files.directory)).rejects.toThrow();
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  test("the deployment guide's bootstrap never mixes --from-env-file with --from-file", async () => {
+    // kubectl rejects that combination ("from-env-file cannot be combined
+    // with from-file or from-literal"), which left Garage without its Secret.
+    const guide = await readFile(resolve(import.meta.dir, "../docs/deployment.md"), "utf8");
+    const commands = guide.replaceAll("\\\n", " ").split("\n");
+    for (const command of commands.filter((line) => line.includes("--from-env-file"))) {
+      expect(command).not.toMatch(/--from-file|--from-literal/);
+    }
+    expect(guide).toContain("kubectl -n opengeni apply -k .agent/generated/single-node/secrets");
   });
 });

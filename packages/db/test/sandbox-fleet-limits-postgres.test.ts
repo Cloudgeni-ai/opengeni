@@ -129,11 +129,13 @@ function acquire(
     holderId: options.holderId ?? `${kind}-${crypto.randomUUID()}`,
     backend: options.backend ?? "modal",
     leaseTtlMs: 90_000,
-    sandboxPlanLimits: withoutPlans
-      ? parseSandboxPlanLimitsJson("", { subscriptionPlansEnabled: false })
-      : DEFAULT_SANDBOX_PLAN_LIMITS,
-    ...(withoutPlans ? { subscriptionPlansEnabled: false } : {}),
-    sandboxFleetLimits: fleet,
+    computePolicy: {
+      planLimits: withoutPlans
+        ? parseSandboxPlanLimitsJson("", { subscriptionPlansEnabled: false })
+        : DEFAULT_SANDBOX_PLAN_LIMITS,
+      subscriptionPlansEnabled: !withoutPlans,
+      fleetLimits: fleet,
+    },
   });
 }
 

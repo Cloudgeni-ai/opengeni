@@ -119,6 +119,7 @@ import {
   organizationEndpointConnect,
   useOrganizationCompatibleEndpoints,
 } from "@/components/models/organization-compatible-endpoints";
+import { VERTEX_AI_CHOICE, VertexAiConnectPage } from "@/components/models/vertex-ai-connect";
 import { OrganizationAnthropicApiKeys } from "@/components/models/organization-anthropic-api-keys";
 import {
   WorkspaceModelKeyRows,
@@ -1048,8 +1049,11 @@ export function WorkspaceModelsPageBody({
       }
     };
     if (provider === "openai_compatible") {
+      const EndpointConnectPage = step.vertexAi
+        ? VertexAiConnectPage
+        : CompatibleEndpointConnectPage;
       page = (
-        <CompatibleEndpointConnectPage
+        <EndpointConnectPage
           connect={organizationEndpointConnect(orgCompatible)}
           onClose={backToList}
           onConnected={(id) => nav.openAccount(accountKey("compatible", id, true))}
@@ -1123,6 +1127,12 @@ export function WorkspaceModelsPageBody({
           onClose={back}
           onConnected={(id) => (id ? orgClaudePlaces.openAccount(id) : backToList())}
         />
+      ) : provider === "openai_compatible" && step.vertexAi ? (
+        <VertexAiConnectPage
+          connect={organizationEndpointConnect(orgCompatible)}
+          onClose={back}
+          onConnected={(id) => nav.openAccount(accountKey("compatible", id, true))}
+        />
       ) : provider === "openai_compatible" ? (
         <CompatibleEndpointConnectPage
           connect={organizationEndpointConnect(orgCompatible)}
@@ -1185,6 +1195,13 @@ export function WorkspaceModelsPageBody({
             {`Ask an admin of ${workspaceName} or of ${organizationName} to connect it.`}
           </p>
         </DetailPage>
+      ) : provider === "openai_compatible" && step.vertexAi ? (
+        <VertexAiConnectPage
+          connect={workspaceEndpointConnect(client, workspaceId)}
+          onClose={backToList}
+          onConnected={keyConnected}
+          fields={note}
+        />
       ) : provider === "openai_compatible" ? (
         <CompatibleEndpointConnectPage
           connect={workspaceEndpointConnect(client, workspaceId)}
@@ -1711,8 +1728,8 @@ export function WorkspaceModelsPageBody({
                     title="Voice"
                     description={
                       personal
-                        ? "Connect ElevenLabs for Eleven Realtime voices, and choose how each voice model sounds and listens."
-                        : `How each voice model sounds and listens in this workspace. Anything not set here follows ${possessive(organizationName)} defaults.`
+                        ? "Voice models are only used in voice chat. Connect ElevenLabs for Eleven Realtime voices, and choose how each voice model sounds and listens."
+                        : `Voice models are only used in voice chat. Choose how each one sounds and listens in this workspace. Anything not set here follows ${possessive(organizationName)} defaults.`
                     }
                   >
                     <ElevenLabsVoiceConnection
@@ -2152,6 +2169,7 @@ type ConnectChoice =
   | "opper"
   | "openai"
   | "azure_openai"
+  | "google_vertex"
   | "openai_compatible";
 
 /** Providers people connect with their own subscription, which needs a paid plan to use. */
@@ -2190,6 +2208,8 @@ function connectChoices({
     const state = gateway(id);
     if (state) choices[id] = state;
   }
+  // Vertex AI is a compatible endpoint, so it is offered exactly when one is.
+  if (compatible) choices.google_vertex = compatible;
   if (compatible) choices.openai_compatible = compatible;
   return choices;
 }
@@ -2232,6 +2252,7 @@ const CONNECT_CHOICES: readonly {
       return { id, title, summary: providerPaymentSummary(id, title) };
     },
   ),
+  { id: "google_vertex", title: VERTEX_AI_CHOICE.title, summary: VERTEX_AI_CHOICE.summary },
   {
     id: "openai_compatible",
     title: COMPATIBLE_ENDPOINT_CHOICE.title,
@@ -2288,6 +2309,7 @@ export function ConnectPickerPage({
         ...choice,
         ...(choice.id === "codex" && codexNote ? { note: codexNote } : {}),
         ...(choice.id === "openai_compatible" ? { note: COMPATIBLE_ENDPOINT_CHOICE.note } : {}),
+        ...(choice.id === "google_vertex" ? { note: VERTEX_AI_CHOICE.note } : {}),
         connected: state === "connected",
         unavailable: typeof state === "object" ? state.unavailable : undefined,
       },

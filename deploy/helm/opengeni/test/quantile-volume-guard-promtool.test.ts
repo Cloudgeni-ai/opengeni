@@ -36,6 +36,11 @@ const once = (seconds: number, after: number): Observations => ({
   seconds,
   count: (minute) => (minute > after ? 1 : 0),
 });
+/** `perMinute` observations from minute `from` for `length` minutes. */
+const burst = (seconds: number, perMinute: number, from: number, length: number): Observations => ({
+  seconds,
+  count: (minute) => perMinute * Math.min(Math.max(minute - from, 0), length),
+});
 
 function histogram(
   metric: string,
@@ -126,12 +131,19 @@ test("streaming p99 alerts stay silent on low volume and fire on sustained slow 
   // volume guard (not an unremarkable p99) is what keeps it silent.
   const rawP99AboveThreshold = (alert: string) => {
     const metric = alert === publishHigh ? "publish" : "append";
-    const window = alert === appendCritical ? "5m" : "10m";
+    const window = alert === appendCritical ? "15m" : "10m";
     const threshold = { [appendHigh]: 1, [appendCritical]: 2, [publishHigh]: 0.5 }[alert];
     return `histogram_quantile(0.99, sum by (le) (rate(opengeni_session_event_${metric}_seconds_bucket{${scopeLabels}}[${window}]))) > bool ${threshold}`;
   };
+  // The page is a sustained breach, and one breach pages once.
+  expect(byName.get(appendCritical).for).toBe("10m");
+  expect(byName.get(appendCritical).keep_firing_for).toBe("10m");
 
   const cases: any[] = [];
+  const expected = (alertname: string, value: number) => ({
+    exp_labels: { ...scope, ...byName.get(alertname).labels },
+    exp_annotations: expandAlertAnnotations(byName.get(alertname).annotations, { value }),
+  });
   function scenario(
     name: string,
     evalTime: string,
@@ -147,16 +159,7 @@ test("streaming p99 alerts stay silent on low volume and fire on sustained slow 
         eval_time: evalTime,
         alertname,
         exp_alerts:
-          firing[alertname] === undefined
-            ? []
-            : [
-                {
-                  exp_labels: { ...scope, ...byName.get(alertname).labels },
-                  exp_annotations: expandAlertAnnotations(byName.get(alertname).annotations, {
-                    value: firing[alertname]!,
-                  }),
-                },
-              ],
+          firing[alertname] === undefined ? [] : [expected(alertname, firing[alertname]!)],
       })),
       promql_expr_test: slowButQuiet.flatMap((alertname) => [
         // The p99 really is above the threshold...
@@ -186,10 +189,10 @@ test("streaming p99 alerts stay silent on low volume and fire on sustained slow 
     [appendHigh, appendCritical],
   );
   scenario(
-    "sustained slow traffic just under 100 per window stays silent",
+    "sustained slow traffic just under 100 per window stays silent: 90 publishes in 10 minutes, 99 appends in 15",
     "30m",
     [
-      ...append([steady(0.04, 8.1), steady(4, 0.9)]),
+      ...append([steady(0.04, 5.94), steady(4, 0.66)]),
       ...publish([steady(0.004, 8.1), steady(0.8, 0.9)]),
     ],
     {},
@@ -201,13 +204,39 @@ test("streaming p99 alerts stay silent on low volume and fire on sustained slow 
     [...append([steady(0.04, 27), steady(4, 3)]), ...publish([steady(0.004, 30)])],
     { [appendHigh]: 4.75, [appendCritical]: 4.75 },
   );
+  // Appends that already warn: 2% take 1.5s, so p99 is 1.75s.
+  const warning = [steady(0.04, 29.4), steady(1.5, 0.6)];
   scenario(
-    "sustained slow appends at 120 per 10 minutes warn, but 60 in 5 minutes cannot page",
+    "slow appends held for 20 minutes on top of the warning page",
     "30m",
-    append([steady(0.04, 10.8), steady(4, 1.2)]),
-    { [appendHigh]: 4.75 },
-    [appendCritical],
+    append([...warning, burst(4, 1, 10, Infinity)]),
+    { [appendHigh]: 4.225, [appendCritical]: 4.225 },
   );
+  // A 4s append about every 5 minutes for 7 minutes lifts the 5-minute p99
+  // past 2s (2.08s at 18m, after 5 minutes above it: a 5-minute window would
+  // page), but the 15-minute p99 stays at 1.97s: a short burst never pages.
+  cases.push({
+    name: "a 7-minute burst past 2s on top of the warning does not page",
+    interval: "1m",
+    input_series: append([...warning, burst(4, 0.18, 10, 7)]),
+    alert_rule_test: [
+      { eval_time: "18m", alertname: appendCritical, exp_alerts: [] },
+      { eval_time: "30m", alertname: appendCritical, exp_alerts: [] },
+      { eval_time: "30m", alertname: appendHigh, exp_alerts: [expected(appendHigh, 1.75)] },
+    ],
+    promql_expr_test: [
+      {
+        expr: `histogram_quantile(0.99, sum by (le) (rate(opengeni_session_event_append_seconds_bucket{${scopeLabels}}[5m]))) > bool 2`,
+        eval_time: "18m",
+        exp_samples: [{ labels: "{}", value: 1 }],
+      },
+      {
+        expr: rawP99AboveThreshold(appendCritical),
+        eval_time: "18m",
+        exp_samples: [{ labels: "{}", value: 0 }],
+      },
+    ],
+  });
   scenario(
     "sustained slow publishes at 300 per 10 minutes fire",
     "30m",

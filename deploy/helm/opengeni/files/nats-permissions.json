@@ -1,0 +1,71 @@
+{
+  "api": {
+    "publish": [
+      "workspaces.*.sessions.*.events",
+      "workspaces.*.control",
+      "agent.>",
+      "codemode.*.*.dispatch",
+      "office.>",
+      "_INBOX.>"
+    ],
+    "subscribe": [
+      "workspaces.*.sessions.*.events",
+      "workspaces.*.control",
+      "agent.>",
+      "office.>",
+      "editable_artifacts.v1.>",
+      "_INBOX.>"
+    ]
+  },
+  "worker": {
+    "publish": [
+      "workspaces.*.sessions.*.events",
+      "workspaces.*.control",
+      "agent.*.*.connection.*.rpc",
+      "agent.*.*.connection.*.rpc.>",
+      "agent.*.*.connection.*.ack",
+      "_INBOX.>"
+    ],
+    "subscribe": [
+      "workspaces.*.sessions.*.events",
+      "agent.*.*.connection.*.hello",
+      "agent.*.*.connection.*.op.>",
+      "codemode.*.*.dispatch",
+      "_INBOX.>"
+    ]
+  },
+  "artifactOutbox": {
+    "publish": ["editable_artifacts.v1.>"],
+    "subscribe": []
+  },
+  "callout": {
+    "publish": [],
+    "subscribe": ["$SYS.REQ.USER.AUTH"],
+    "allowResponses": true
+  },
+  "legacyControl": {
+    "publish": [
+      "workspaces.*.sessions.*.events",
+      "workspaces.*.control",
+      "agent.>",
+      "codemode.*.*.dispatch",
+      "office.>",
+      "_INBOX.>",
+      "agent.*.*.connection.*.rpc",
+      "agent.*.*.connection.*.rpc.>",
+      "agent.*.*.connection.*.ack",
+      "editable_artifacts.v1.>"
+    ],
+    "subscribe": [
+      "workspaces.*.sessions.*.events",
+      "workspaces.*.control",
+      "agent.>",
+      "office.>",
+      "editable_artifacts.v1.>",
+      "_INBOX.>",
+      "agent.*.*.connection.*.hello",
+      "agent.*.*.connection.*.op.>",
+      "codemode.*.*.dispatch"
+    ]
+  }
+}

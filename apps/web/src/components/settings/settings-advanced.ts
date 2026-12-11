@@ -9,21 +9,17 @@ export const SETTINGS_ADVANCED_SECTION_ID = "advanced";
 
 /** Rail entry ids under Advanced, in the order they show there. */
 export const SETTINGS_ADVANCED_ENTRIES: readonly string[] = [
+  "workspace:available",
   "workspace:learning",
-  "workspace:api-keys",
+  "workspace:cloud",
   "workspace:developer",
-  "organization:shared",
-  "organization:identity",
+  "organization:agents",
   "organization:security",
   "organization:developer",
+  "account:mine",
 ];
 
 const ADVANCED = new Set(SETTINGS_ADVANCED_ENTRIES);
-
-/** Whether a rail entry id lives under Advanced. */
-export function isAdvancedSettingsEntry(id: string): boolean {
-  return ADVANCED.has(id);
-}
 
 /**
  * The rail with the Advanced entries moved into one collapsed section at the

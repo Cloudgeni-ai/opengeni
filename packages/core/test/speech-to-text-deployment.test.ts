@@ -386,6 +386,61 @@ describe("the model a workspace's meetings run", () => {
     expect(await meetingModelWithoutCreditsFor(pinned, scope)).toBe(null);
   });
 
+  test("a usable model that times its own words comes before a text-only one paid the same way", async () => {
+    // Placing a text-only model's words runs on the worker's CPU at about half
+    // the audio's length, so an hour-long meeting took over half an hour.
+    const billed = { ...azure, usageLimitsMode: "managed" as const };
+    const timedProvider = (
+      id: string,
+      funding: RecordingTranscriptionProvider["funding"],
+    ): RecordingTranscriptionProvider => {
+      const base = fakeTextProvider(id, funding, async () => {
+        throw new Error("not called");
+      });
+      return {
+        ...base,
+        available: async () => true,
+        models: base.models.map((spec) => ({
+          ...spec,
+          creditPricing: { microsPerMinute: 100 },
+          capabilities: { ...spec.capabilities, wordTimestamps: true },
+        })),
+      };
+    };
+    // Another subscription the workspace has that times its words comes
+    // before its text-only one, when the default can't run.
+    const keyed = deploymentWith({
+      signedIn: ["w"],
+      settings: billed,
+      providers: [timedProvider("own", "workspace_subscription")],
+    });
+    expect(keyed.order.indexOf("subscription")).toBeLessThan(keyed.order.indexOf("own"));
+    expect(await meetingModelFor(keyed, null, scope)).toEqual({
+      providerId: "own",
+      model: "own-model",
+    });
+    expect(await meetingModelWithoutCreditsFor(keyed, scope)).toEqual({
+      providerId: "own",
+      model: "own-model",
+    });
+    // A timed model paid in credits never takes over from the subscription
+    // the workspace already pays for.
+    const credits = deploymentWith({
+      signedIn: ["w"],
+      settings: billed,
+      providers: [timedProvider("timed", "deployment")],
+    });
+    expect(credits.order.indexOf("subscription")).toBeLessThan(credits.order.indexOf("timed"));
+    expect(await meetingModelFor(credits, null, scope)).toEqual({
+      providerId: "subscription",
+      model: "subscription-model",
+    });
+    // A text-only subscription still runs when nothing timed can.
+    expect(
+      await meetingModelFor(deploymentWith({ signedIn: ["w"], settings: billed }), null, scope),
+    ).toEqual({ providerId: "subscription", model: "subscription-model" });
+  });
+
   test("while credits are billed an unpriced deployment model isn't chosen, except for a legacy billing account", async () => {
     // The deployment's Azure Speech account is the default and has no credit price.
     const billed = { ...azure, usageLimitsMode: "managed" as const };

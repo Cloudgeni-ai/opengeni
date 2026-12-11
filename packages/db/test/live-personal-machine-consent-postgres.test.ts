@@ -1386,6 +1386,34 @@ describe("the owner's own machine runs their turns wherever they have it on", ()
     const message = await submitAs(f, session.id, f.member, "Member: please check the logs");
     expect(message).toMatchObject({ waitsForMachineOwner: true });
   }, 120_000);
+
+  test("a message waiting for the owner leaves a cap-paused goal paused; the owner's resumes it", async () => {
+    const f = await fixture();
+    const session = await chatOnOwnersMachine(f);
+    await shared.admin`insert into session_goals (
+        account_id, workspace_id, session_id, status, paused_reason, text, version
+      ) values (${f.accountId}, ${f.workspaceId}, ${session.id}, 'paused',
+        'max_auto_continuations', 'Ship the build fix', 1)`;
+    const goalState = async (turnId: string) => {
+      const [row] = await shared.admin<Array<{ snapshot: string; goal: string; resumed: number }>>`
+        select t.goal_snapshot ->> 'state' as snapshot,
+          (select status from session_goals where session_id = t.session_id) as goal,
+          (select count(*)::int from session_events
+            where session_id = t.session_id and type = 'goal.resumed') as resumed
+        from session_turns t where t.id = ${turnId}`;
+      return row;
+    };
+    const waiting = await submitAs(f, session.id, f.member, "Member: is it done?");
+    expect(waiting).toMatchObject({ waitsForMachineOwner: true });
+    expect(await goalState(waiting.turnId)).toEqual({
+      snapshot: "paused",
+      goal: "paused",
+      resumed: 0,
+    });
+    const own = await submitAs(f, session.id, f.owner, "Owner: carry on");
+    expect(own).toMatchObject({ waitsForMachineOwner: false });
+    expect(await goalState(own.turnId)).toEqual({ snapshot: "active", goal: "active", resumed: 1 });
+  }, 120_000);
 });
 
 describe("messages from other people on a personal machine", () => {

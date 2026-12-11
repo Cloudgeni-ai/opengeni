@@ -1,5 +1,6 @@
 import { SIDEBAR_ITEM_ICONS } from "@opengeni/contracts/sidebar-layout";
 import {
+  BAR_MAX_FONT_SCALE,
   fontStyle,
   Icon,
   type NativeIconName,
@@ -10,6 +11,7 @@ import {
 import { useEffect, useState } from "react";
 import { Image, Linking, Pressable, Text, View } from "react-native";
 import {
+  appRowBadge,
   loadSidebarLinkIcon,
   type SidebarLinkIconClient,
   type SidebarMenuRow,
@@ -31,6 +33,8 @@ export function SidebarLayoutSection(props: {
   sections: readonly SidebarMenuSection[];
   workspaceId: string;
   client?: SectionClient | null;
+  /** The person's app badges by app id. */
+  appBadges?: ReadonlyMap<string, { count: number; dot: boolean; muted: boolean }> | undefined;
   onOpenApp: (row: Extract<SidebarMenuRow, { kind: "app" }>) => void;
   onOpenAgent: (row: Extract<SidebarMenuRow, { kind: "agent" }>) => void;
 }) {
@@ -46,6 +50,7 @@ export function SidebarLayoutSection(props: {
               row={row}
               workspaceId={props.workspaceId}
               client={props.client}
+              badge={row.kind === "app" ? props.appBadges?.get(row.appId) : undefined}
               onPress={() => {
                 if (row.kind === "app") props.onOpenApp(row);
                 else if (row.kind === "agent") props.onOpenAgent(row);
@@ -90,20 +95,29 @@ function Row({
   row,
   workspaceId,
   client,
+  badge,
   onPress,
 }: {
   row: SidebarMenuRow;
   workspaceId: string;
   client?: SectionClient | null | undefined;
+  badge?: { count: number; dot: boolean; muted: boolean } | undefined;
   onPress: () => void;
 }) {
   const theme = useNativeTimelineTheme();
   const c = theme.colors;
   const external = row.kind === "link" || row.kind === "agent";
+  const shown = appRowBadge(badge);
   return (
     <Pressable
       accessibilityRole={external ? "link" : "button"}
-      accessibilityLabel={row.label}
+      accessibilityLabel={
+        shown.count
+          ? `${row.label}, ${shown.count} waiting`
+          : shown.dot
+            ? `${row.label}, new changes`
+            : row.label
+      }
       accessibilityHint={external ? "Opens in the browser" : undefined}
       onPress={onPress}
       style={({ pressed }) => ({
@@ -141,6 +155,31 @@ function Row({
       >
         {row.label}
       </Text>
+      {shown.count ? (
+        // The tab bar's Inbox badge, beside the row's name.
+        <View
+          style={{
+            minWidth: 20,
+            height: 20,
+            paddingHorizontal: 6,
+            borderRadius: 10,
+            alignItems: "center",
+            justifyContent: "center",
+            backgroundColor: c["status-waiting"],
+          }}
+        >
+          <Text
+            maxFontSizeMultiplier={BAR_MAX_FONT_SCALE}
+            style={{ ...fontStyle(theme, 600), fontSize: 12, lineHeight: 14, color: "#fff" }}
+          >
+            {shown.count}
+          </Text>
+        </View>
+      ) : shown.dot ? (
+        <View
+          style={{ width: 8, height: 8, borderRadius: 4, backgroundColor: c["status-waiting"] }}
+        />
+      ) : null}
     </Pressable>
   );
 }

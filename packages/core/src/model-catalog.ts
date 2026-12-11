@@ -10,6 +10,8 @@ import {
   configuredGatewayOrganizationProductModelIds,
   configuredModels,
   isModelAvailableForNewSelection,
+  modelSpendsCredits,
+  policyPredecessorIdsForModel,
   configuredModelNotes,
   configuredOpenRouterWorkspaceProductModelIds,
   configuredOpenRouterOrganizationProductModelIds,
@@ -323,6 +325,61 @@ export async function resolveCatalogSettings(
     version: row.version,
     modelNotes: configuredModelNotes(settings),
   };
+}
+
+const POLICY_PREDECESSOR_CATALOG_TTL_MS = 30_000;
+
+/**
+ * Catalog predecessors for the model-policy checks inside the database layer
+ * (subscription placement and funding), read from the deployment catalog with
+ * the subscription overlays. The catalog is re-read at most every 30 seconds,
+ * so a catalog update reaches these checks as it reaches the rest of the
+ * process. Install it with `configurePolicyPredecessorResolver`; a catalog
+ * that can't be read gives no predecessors, so those checks match exact ids.
+ *
+ * A caller holding a transaction passes it: on a miss the catalog is read
+ * through that transaction (in a savepoint, so a failed read can't abort
+ * it), never through another pool connection and never by waiting on a read
+ * another caller started. A full pool can't deadlock on the catalog.
+ */
+export function deploymentPolicyPredecessorResolver(
+  db: Database,
+  envSettings: Settings,
+): (modelId: string, readDb?: Database) => Promise<readonly string[]> {
+  let cached: { expiresAt: number; settings: Promise<Settings>; resolved?: Settings } | null = null;
+  const read = async (from: Database) => {
+    const resolved = await resolveCatalogSettings(from, envSettings);
+    let overlay = resolved.settings;
+    if (overlay.codexSubscriptionEnabled) overlay = withCodexCatalogProvider(overlay);
+    if (overlay.supergrokSubscriptionEnabled) overlay = withXaiSubscriptionCatalogProvider(overlay);
+    return overlay;
+  };
+  const remember = (expiresAt: number, settings: Promise<Settings>) => {
+    const entry: NonNullable<typeof cached> = { expiresAt, settings };
+    settings.then(
+      (value) => {
+        entry.resolved = value;
+      },
+      () => {
+        if (cached === entry) cached = null;
+      },
+    );
+    cached = entry;
+    return settings;
+  };
+  const catalog = async (readDb: Database | undefined) => {
+    const now = Date.now();
+    const fresh = cached && cached.expiresAt > now ? cached : null;
+    if (!readDb) {
+      return await (fresh?.settings ?? remember(now + POLICY_PREDECESSOR_CATALOG_TTL_MS, read(db)));
+    }
+    if (fresh?.resolved) return fresh.resolved;
+    return await remember(
+      now + POLICY_PREDECESSOR_CATALOG_TTL_MS,
+      readDb.transaction(async (savepoint) => await read(savepoint as Database)),
+    );
+  };
+  return async (modelId, readDb) => policyPredecessorIdsForModel(await catalog(readDb), modelId);
 }
 
 /**
@@ -683,16 +740,8 @@ export type ModelAvailabilityObservation = {
   unavailableLatencyModes?: readonly LatencyMode[];
 };
 
-export type ModelCredentialReadinessObservation =
-  | { status: "ready"; checkedAt: string }
-  | {
-      status: "not_ready";
-      reason: "prerequisites_missing" | "needs_reauth";
-      checkedAt: string;
-    }
-  | { status: "error"; reason: "resolver_error"; checkedAt: string };
-
-export const MODEL_CREDENTIAL_READINESS_OBSERVATION_MAX_AGE_MS = 5 * 60_000;
+/** How long a typed provider-health observation stays current. */
+export const MODEL_AVAILABILITY_OBSERVATION_MAX_AGE_MS = 5 * 60_000;
 
 export type WorkspaceModelSelectionInput = {
   connectionModelRestrictions?: ConnectionModelRestrictions;
@@ -754,12 +803,9 @@ export type WorkspaceModelSelectionInput = {
    * already carry them.
    */
   organizationCompatibleEndpoints?: readonly OrganizationCompatibleEndpointOverlay[];
-  credentialReadinessObservations?:
-    | Readonly<Record<string, ModelCredentialReadinessObservation>>
-    | undefined;
   observations?: Readonly<Record<string, ModelAvailabilityObservation>> | undefined;
   now?: Date | undefined;
-  credentialReadinessMaxAgeMs?: number | undefined;
+  observationMaxAgeMs?: number | undefined;
 };
 
 export type WorkspaceModelSelection = {
@@ -767,6 +813,17 @@ export type WorkspaceModelSelection = {
   credentialReadiness: ModelCredentialReadinessV1;
   policyAllowed: boolean;
   availability: ModelAvailabilityV1;
+  /**
+   * The older models on the same route this model is a newer version of,
+   * nearest first (`policyPredecessorIdsForModel`). Omitted when none.
+   */
+  newerVersionOf?: readonly string[];
+  /**
+   * True when the policy allows this model only because a list that includes
+   * newer versions names an older one. Derived defaults prefer models a list
+   * names itself, so turning that switch on never changes a default.
+   */
+  allowedOnlyAsNewerVersion?: true;
   /** Declared speeds no account serving this workspace offers; see the observation. */
   unavailableLatencyModes?: readonly LatencyMode[];
 };
@@ -780,72 +837,14 @@ function modelDefinitionRunnable(model: ConfiguredModel): boolean {
 }
 
 /**
- * Stable fresh-selection admission, independent of transient observations.
- * Missing catalog membership is handled by the caller's lookup. Resolver-based
- * deployment credentials (Azure AD/managed identity) are resolved at execution;
- * absent, stale or failed observations cannot make their definition uncreatable.
+ * Stable fresh-selection admission, independent of transient provider-health
+ * observations. Missing catalog membership is handled by the caller's lookup.
+ * Uses the same credential readiness the catalog and pickers show, so a model
+ * is admitted exactly when its credential is ready and policy allows it.
  */
 export function isWorkspaceModelAdmissible(selection: WorkspaceModelSelection): boolean {
   if (!modelDefinitionRunnable(selection.model) || !selection.policyAllowed) return false;
-  const source = selection.model.credentialSource;
-  if (source.kind === "deployment") {
-    return source.mechanism !== "api_key" || selection.credentialReadiness.status === "ready";
-  }
-  // Connected subscriptions and workspace/organization connections have a
-  // durable active/reauth prerequisite, unlike deployment credential resolvers.
   return selection.credentialReadiness.status === "ready";
-}
-
-function observedCredentialReadiness(input: {
-  observation: ModelCredentialReadinessObservation | undefined;
-  basis: "connection" | "resolver";
-  nowMs: number;
-  maxAgeMs: number;
-}): ModelCredentialReadinessV1 {
-  if (!input.observation) {
-    return {
-      status: "not_ready",
-      reason: "prerequisites_missing",
-      basis: input.basis,
-      checkedAt: null,
-    };
-  }
-  const checkedAtMs = Date.parse(input.observation.checkedAt);
-  if (!Number.isFinite(checkedAtMs)) {
-    return {
-      status: "error",
-      reason: "resolver_error",
-      basis: input.basis,
-      checkedAt: null,
-    };
-  }
-  const checkedAt = new Date(checkedAtMs).toISOString();
-  if (Math.abs(input.nowMs - checkedAtMs) > input.maxAgeMs) {
-    return {
-      status: "not_ready",
-      reason: "observation_stale",
-      basis: input.basis,
-      checkedAt,
-    };
-  }
-  if (input.observation.status === "ready") {
-    return { status: "ready", reason: null, basis: input.basis, checkedAt };
-  }
-  if (input.observation.status === "not_ready") {
-    return {
-      status: "not_ready",
-      reason:
-        input.observation.reason === "needs_reauth" ? "needs_reauth" : "prerequisites_missing",
-      basis: input.basis,
-      checkedAt,
-    };
-  }
-  return {
-    status: "error",
-    reason: "resolver_error",
-    basis: input.basis,
-    checkedAt,
-  };
 }
 
 function credentialReadinessFor(input: {
@@ -862,9 +861,6 @@ function credentialReadinessFor(input: {
   organizationOpenRouterConnectionActive: boolean;
   organizationOpperConnectionActive: boolean;
   organizationDirectConnectionActive: Partial<Record<OrganizationDirectModelProvider, boolean>>;
-  observation: ModelCredentialReadinessObservation | undefined;
-  nowMs: number;
-  maxAgeMs: number;
 }): ModelCredentialReadinessV1 {
   const source = input.model.credentialSource;
   if (source.kind === "connected_subscription") {
@@ -939,25 +935,31 @@ function credentialReadinessFor(input: {
           checkedAt: null,
         };
   }
-  if (source.kind === "deployment" && source.mechanism === "none") {
-    return { status: "ready", reason: null, basis: "configuration", checkedAt: null };
+  const mechanism = source.mechanism;
+  switch (mechanism) {
+    case "api_key":
+      return input.provider?.apiKey
+        ? { status: "ready", reason: null, basis: "configuration", checkedAt: null }
+        : {
+            status: "not_ready",
+            reason: "missing_credential",
+            basis: "configuration",
+            checkedAt: null,
+          };
+    case "none":
+    // Deployment identities (Amazon Bedrock IAM, Azure AD/managed identity):
+    // settings validation requires their configuration at startup and the
+    // runtime acquires the credential per request, so a broken identity fails
+    // that turn with the provider's error instead of hiding the model.
+    case "aws_iam":
+    case "azure_ad_bearer":
+      return { status: "ready", reason: null, basis: "configuration", checkedAt: null };
+    default: {
+      // A new mechanism must choose its readiness here.
+      const unhandled: never = mechanism;
+      throw new Error(`Unhandled deployment credential mechanism: ${String(unhandled)}`);
+    }
   }
-  if (source.kind === "deployment" && source.mechanism === "api_key") {
-    return input.provider?.apiKey
-      ? { status: "ready", reason: null, basis: "configuration", checkedAt: null }
-      : {
-          status: "not_ready",
-          reason: "missing_credential",
-          basis: "configuration",
-          checkedAt: null,
-        };
-  }
-  return observedCredentialReadiness({
-    observation: input.observation,
-    basis: "resolver",
-    nowMs: input.nowMs,
-    maxAgeMs: input.maxAgeMs,
-  });
 }
 
 function isXaiGrokModel(model: ConfiguredModel): boolean {
@@ -1133,26 +1135,36 @@ export function resolveWorkspaceModelSelection(
       ? requestedNowMs
       : Date.now();
   const maxAgeMs =
-    typeof input.credentialReadinessMaxAgeMs === "number" &&
-    Number.isFinite(input.credentialReadinessMaxAgeMs) &&
-    input.credentialReadinessMaxAgeMs >= 0
-      ? input.credentialReadinessMaxAgeMs
-      : MODEL_CREDENTIAL_READINESS_OBSERVATION_MAX_AGE_MS;
+    typeof input.observationMaxAgeMs === "number" &&
+    Number.isFinite(input.observationMaxAgeMs) &&
+    input.observationMaxAgeMs >= 0
+      ? input.observationMaxAgeMs
+      : MODEL_AVAILABILITY_OBSERVATION_MAX_AGE_MS;
 
   return configuredModels(catalogSettings)
     .filter((model) => isModelAvailableForNewSelection(catalogSettings, model.id))
     .map((model) => {
       const provider = providers.get(model.providerId);
+      const predecessorModelIds = () => policyPredecessorIdsForModel(catalogSettings, model.id);
       const verdict = evaluateWorkspaceModelPolicy(input.policy, {
         providerId: model.providerId,
         modelId: model.id,
-        chargesCredits: model.cost === "credits",
+        chargesCredits: modelSpendsCredits(catalogSettings, model),
+        predecessorModelIds,
       });
       const allowedByConnections = modelAllowedByConnections(
         input.connectionModelRestrictions ?? {},
         model.id,
       );
       const policyAllowed = verdict.allowed && allowedByConnections;
+      const allowedOnlyAsNewerVersion =
+        policyAllowed &&
+        input.policy != null &&
+        !evaluateWorkspaceModelPolicy(input.policy, {
+          providerId: model.providerId,
+          modelId: model.id,
+          chargesCredits: modelSpendsCredits(catalogSettings, model),
+        }).allowed;
       // Name the credit switch only when it is the sole reason; an allowlist
       // or connection restriction keeps the generic policy reason.
       const creditsDisabled =
@@ -1162,7 +1174,12 @@ export function resolveWorkspaceModelSelection(
         input.policy != null &&
         evaluateWorkspaceModelPolicy(
           { ...input.policy, allowCreditModels: true },
-          { providerId: model.providerId, modelId: model.id, chargesCredits: true },
+          {
+            providerId: model.providerId,
+            modelId: model.id,
+            chargesCredits: true,
+            predecessorModelIds,
+          },
         ).allowed;
       const credentialReadiness = credentialReadinessFor({
         model,
@@ -1182,16 +1199,16 @@ export function resolveWorkspaceModelSelection(
           openai: input.organizationDirect?.openai?.active === true,
           azure_openai: input.organizationDirect?.azure_openai?.active === true,
         },
-        observation: input.credentialReadinessObservations?.[model.definitionVersion],
-        nowMs,
-        maxAgeMs,
       });
       const unavailableLatencyModes =
         input.observations?.[model.definitionVersion]?.unavailableLatencyModes;
+      const newerVersionOf = predecessorModelIds();
       return {
         model,
         credentialReadiness,
         policyAllowed,
+        ...(newerVersionOf.length ? { newerVersionOf } : {}),
+        ...(allowedOnlyAsNewerVersion ? { allowedOnlyAsNewerVersion: true as const } : {}),
         ...(unavailableLatencyModes?.length ? { unavailableLatencyModes } : {}),
         availability: availabilityFor({
           model,

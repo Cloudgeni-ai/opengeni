@@ -1,5 +1,5 @@
 import { CalendarIcon } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 
 import { Button } from "@opengeni/react/ui/button";
 import { DropdownMenuItem } from "@opengeni/react/ui/dropdown-menu";
@@ -38,6 +38,7 @@ import {
   type UsageGroupBy,
   type UsageMeasures,
   type UsagePayerId,
+  type UsageRange,
   type UsageResponse,
   type UsageScope,
 } from "./usage-contract";
@@ -76,7 +77,12 @@ import {
   tokenTotal,
   type TokenClassId,
 } from "./usage-format";
-import { loadUsage, loadUsageCalls, type UsageLoad } from "./usage-source";
+import {
+  loadAutomationInventoryPage,
+  loadUsage,
+  loadUsageCalls,
+  type UsageLoad,
+} from "./usage-source";
 import { SitesUsageSection } from "./sites-usage-section";
 import { PartlyUnpricedMark, Quiet, Unpriced } from "./usage-values";
 import { UsageAgentAvatar, useUsageAgentAvatars } from "./usage-agent-avatars";
@@ -106,6 +112,37 @@ export interface UsageDashboardProps {
 }
 
 const PANEL = "min-w-0 rounded-lg border border-border";
+
+/** Short labels for the periods in the Period control. */
+const PRESET_LABELS: Partial<Record<UsageRange, string>> = {
+  "24h": "24 hours",
+  week: "7 days",
+  "30d": "30 days",
+  "90d": "90 days",
+  today: "Today",
+  month: "Month",
+  ytd: "Year",
+};
+/** The periods one click away when there are many; the others sit in "More". */
+const PRESET_RANGES: ReadonlySet<UsageRange> = new Set(["24h", "week", "30d", "90d"]);
+/** Up to this many periods all fit in the Period control, with no "More" menu. */
+const MAX_SEGMENTED_PERIODS = 5;
+/** Order of a short Period control, shortest first, as in Insights activity. */
+const SHORT_ORDER: readonly UsageRange[] = [
+  "1h",
+  "3h",
+  "today",
+  "24h",
+  "week",
+  "30d",
+  "month",
+  "90d",
+  "ytd",
+];
+const shortRank = (range: UsageRange) => {
+  const index = SHORT_ORDER.indexOf(range);
+  return index === -1 ? SHORT_ORDER.length : index;
+};
 const PANEL_TITLE = "text-sm leading-5 font-semibold text-fg";
 
 /**
@@ -252,7 +289,7 @@ export function UsageDashboard(props: UsageDashboardProps) {
       >
         {usage.totals.calls === 0 && activeFilterCount(query.filters) === 0 ? (
           <EmptyState
-            variant="page"
+            variant={usage.automations?.length ? "inline" : "page"}
             icon={<CalendarIcon />}
             title={emptyTitle(usage.range)}
             description="Usage shows here as soon as an agent calls a model."
@@ -321,6 +358,18 @@ export function UsageDashboard(props: UsageDashboardProps) {
           estimates.
         </p>
       </div>
+      {props.scope.kind === "organization" && usage.automations !== undefined ? (
+        <AutomationInventory
+          key={`${scopeKey}:${current?.key}`}
+          automations={usage.automations}
+          next={usage.automationNextCursor ?? null}
+          stale={stale}
+          loadPage={(cursor, signal) => {
+            if (props.scope.kind !== "organization") throw new Error("Expected organization scope");
+            return loadAutomationInventoryPage(client, props.scope, query, cursor, signal);
+          }}
+        />
+      ) : null}
       {props.scope.kind === "workspace" ? (
         <SitesUsageSection
           client={client}
@@ -476,6 +525,27 @@ function FilterBar(props: {
     });
   const ranges = RANGES.filter((range) => capabilities.ranges.includes(range.id));
   const custom = props.query.range === "custom";
+  // A few periods are all one click away. Otherwise the common ones are, and
+  // the rest (hours, calendar, custom) sit in "More".
+  const fewRanges = ranges.length <= MAX_SEGMENTED_PERIODS;
+  const presetRanges = fewRanges
+    ? [...ranges].sort((a, b) => shortRank(a.id) - shortRank(b.id))
+    : ranges.filter((range) => PRESET_RANGES.has(range.id));
+  const moreRanges = fewRanges ? [] : ranges.filter((range) => !PRESET_RANGES.has(range.id));
+  // The period just picked shows at once; the loaded one only if the server swapped it.
+  const selectedRange: UsageRange = ranges.some((range) => range.id === props.query.range)
+    ? props.query.range
+    : props.usage.range;
+  const presetSelected = presetRanges.some((range) => range.id === selectedRange);
+  const choosePeriod = (range: UsageRange) =>
+    range === "custom"
+      ? props.onChange({
+          range,
+          // Start from the window on screen, its end rounded up to the next minute.
+          from: minuteInstant(Date.parse(props.usage.windowStart)),
+          to: minuteInstant(Math.ceil(Date.parse(props.usage.windowEnd) / 60_000) * 60_000),
+        })
+      : props.onChange({ range });
   // Custom bounds as milliseconds, whether the link holds instants or older UTC days.
   const customStart = custom && props.query.from ? customBoundMs(props.query.from, "start") : null;
   const customEnd = custom && props.query.to ? customBoundMs(props.query.to, "end") : null;
@@ -496,27 +566,31 @@ function FilterBar(props: {
   return (
     <div className="flex min-w-0 flex-col gap-2">
       <div role="group" aria-label="Filters" className="flex min-w-0 flex-wrap items-center gap-2">
-        <SelectMenu
+        <SegmentedControl<UsageRange>
           aria-label="Period"
           size="sm"
-          value={custom ? "custom" : props.usage.range}
-          onValueChange={(range) =>
-            range === "custom"
-              ? props.onChange({
-                  range,
-                  // Start from the window on screen, its end rounded up to the next minute.
-                  from: minuteInstant(Date.parse(props.usage.windowStart)),
-                  to: minuteInstant(Math.ceil(Date.parse(props.usage.windowEnd) / 60_000) * 60_000),
-                })
-              : props.onChange({ range })
-          }
-          options={ranges.map((range) => ({
+          value={presetSelected ? selectedRange : null}
+          onValueChange={choosePeriod}
+          options={presetRanges.map((range) => ({
             value: range.id,
-            label: range.label,
-            ...(range.group ? { group: range.group } : {}),
+            label: PRESET_LABELS[range.id] ?? range.label,
           }))}
-          className="w-40"
         />
+        {moreRanges.length > 0 ? (
+          <SelectMenu
+            aria-label="More periods"
+            size="sm"
+            placeholder="More"
+            value={presetSelected ? null : selectedRange}
+            onValueChange={choosePeriod}
+            options={moreRanges.map((range) => ({
+              value: range.id,
+              label: range.label,
+              ...(range.group ? { group: range.group } : {}),
+            }))}
+            className="w-36"
+          />
+        ) : null}
         {custom && customStart !== null && customEnd !== null ? (
           <span className="flex w-full min-w-0 flex-col gap-2 text-sm text-fg-muted sm:inline-flex sm:w-auto sm:flex-row sm:items-center sm:gap-1.5">
             <DateTimeField
@@ -1053,6 +1127,105 @@ function ShareBar(props: {
 
 type SortColumn = "name" | "calls" | TokenClassId | "cost";
 
+const AUTOMATION_COLUMNS: RowListColumn[] = [
+  { id: "runs", label: "Runs", width: 88, align: "end", leadsWhenFolded: true },
+];
+
+function AutomationInventory({
+  automations,
+  next,
+  stale,
+  loadPage,
+}: {
+  automations: NonNullable<UsageResponse["automations"]>;
+  next: string | null;
+  stale: boolean;
+  loadPage: (cursor: string, signal: AbortSignal) => ReturnType<typeof loadAutomationInventoryPage>;
+}) {
+  const [history, setHistory] = useState<Awaited<ReturnType<typeof loadPage>>[]>([]);
+  const [busy, setBusy] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const request = useRef<AbortController | null>(null);
+  useEffect(() => () => request.current?.abort(), []);
+  const page = history.at(-1) ?? { automations, next };
+
+  async function more(cursor: string) {
+    const controller = new AbortController();
+    request.current = controller;
+    setBusy(true);
+    setFailed(false);
+    try {
+      const response = await loadPage(cursor, controller.signal);
+      if (!controller.signal.aborted) setHistory((prior) => [...prior, response]);
+    } catch {
+      if (!controller.signal.aborted) setFailed(true);
+    } finally {
+      if (!controller.signal.aborted) setBusy(false);
+    }
+  }
+
+  return (
+    <section aria-label="Automations" className="flex min-w-0 flex-col gap-3">
+      <div>
+        <h2 className={SECTION_TITLE_CLASS}>Automations</h2>
+        <p className="text-sm text-fg-muted">
+          Runs in the selected time range, including runs without model usage.
+        </p>
+      </div>
+      {page.automations.length === 0 ? (
+        <p className="text-sm text-fg-muted">No automations visible in these workspaces.</p>
+      ) : (
+        <RowList
+          variant="table"
+          label="Automation runs"
+          nameLabel="Automation"
+          columns={AUTOMATION_COLUMNS}
+        >
+          {[...page.automations]
+            .sort((a, b) => b.fires - a.fires)
+            .map((task) => (
+              <ListRow
+                key={task.id}
+                title={task.name}
+                meta={[task.workspaceName]}
+                cells={{ runs: <Quiet>{formatCount(task.fires)}</Quiet> }}
+              />
+            ))}
+        </RowList>
+      )}
+      {history.length > 0 || page.next ? (
+        <nav className="flex flex-wrap items-center gap-2" aria-label="Automation pages">
+          <Button
+            size="sm"
+            variant="outline"
+            disabled={busy || stale || history.length === 0}
+            onClick={() => {
+              setFailed(false);
+              setHistory((prior) => prior.slice(0, -1));
+            }}
+          >
+            Previous
+          </Button>
+          <span className="text-sm text-fg-muted" role="status">
+            {busy ? "Loading…" : `Page ${history.length + 1}`}
+          </span>
+          <Button
+            size="sm"
+            variant="outline"
+            disabled={busy || stale || !page.next}
+            onClick={() => {
+              if (page.next) void more(page.next);
+            }}
+          >
+            Next
+          </Button>
+        </nav>
+      ) : null}
+      {failed ? <p role="alert">Could not load the next page. Try again.</p> : null}
+    </section>
+  );
+}
+
 const BREAKDOWN_COLUMNS: RowListColumn[] = [
   { id: "calls", label: "Calls", width: 76, align: "end", sortable: true },
   { id: "uncachedInput", label: "Input", width: 76, align: "end", sortable: true },
@@ -1301,7 +1474,7 @@ function canDrillHint(groupBy: UsageGroupBy, allowed: boolean): string {
   return `Select ${/^[aeiou]/u.test(noun) ? "an" : "a"} ${noun} to filter everything to it.`;
 }
 
-function ShareCell(props: { share: number | null }) {
+export function ShareCell(props: { share: number | null }) {
   if (props.share === null) return <span className="text-fg-subtle">—</span>;
   return (
     <span className="inline-flex w-full items-center justify-end gap-2">
@@ -1472,8 +1645,8 @@ function DashboardSkeleton() {
         Loading Insights
       </span>
       <div className="flex gap-2">
-        <span className="h-8 w-40 rounded-[8px] bg-surface-2 motion-safe:animate-pulse" />
-        <span className="h-8 w-24 rounded-[8px] bg-surface-2 motion-safe:animate-pulse" />
+        <span className="h-8 w-40 rounded-[8px] bg-surface-2 animate-og-skeleton" />
+        <span className="h-8 w-24 rounded-[8px] bg-surface-2 animate-og-skeleton" />
       </div>
       <StatGroup columns={4}>
         <StatTile label="Spend" loading />
@@ -1482,8 +1655,8 @@ function DashboardSkeleton() {
         <StatTile label="Cache hit rate" loading />
       </StatGroup>
       <div className="grid gap-6 lg:grid-cols-[minmax(0,1.55fr)_minmax(0,1fr)]">
-        <div className={cn(PANEL, "h-72 motion-safe:animate-pulse")} />
-        <div className={cn(PANEL, "h-72 motion-safe:animate-pulse")} />
+        <div className={cn(PANEL, "h-72 animate-og-skeleton")} />
+        <div className={cn(PANEL, "h-72 animate-og-skeleton")} />
       </div>
       <div className="flex flex-col">
         {[0, 1, 2, 3, 4].map((index) => (

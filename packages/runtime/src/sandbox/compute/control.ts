@@ -254,12 +254,18 @@ export class ComputeControlClient {
   }
 
   /** Make the sandbox run, placing and adopting it when no host owns it (a
-   * no-op when it already runs). */
-  async wake(sandboxId: string): Promise<ComputeWokenView> {
+   * no-op when it already runs). `options` bound this one call: its
+   * per-attempt deadline and how many attempts it makes. */
+  async wake(
+    sandboxId: string,
+    options: { timeoutMs?: number; maxAttempts?: number } = {},
+  ): Promise<ComputeWokenView> {
     return await this.request<ComputeWokenView>(
       "POST",
       `/v1/sandboxes/${encodeURIComponent(sandboxId)}/wake`,
       {},
+      options.timeoutMs,
+      options.maxAttempts,
     );
   }
 
@@ -272,12 +278,35 @@ export class ComputeControlClient {
 
   /** Boot the sandbox afresh from its disk, keeping its files and shape. Its
    * running programs end; the next request wakes it on a new agent
-   * connection. */
+   * connection. Never retried: after an unclear failure the box may already
+   * have restarted, and a second restart would end the agent it came back
+   * with and anything started on it. */
   async restart(sandboxId: string): Promise<ComputeSandboxView> {
     return await this.request<ComputeSandboxView>(
       "POST",
       `/v1/sandboxes/${encodeURIComponent(sandboxId)}/restart`,
       {},
+      undefined,
+      1,
+    );
+  }
+
+  /** Make the sandbox's disk at least `diskMib` MiB long where it is, keeping
+   * everything in it running: its guest grows its file system as it runs
+   * (compute ADR 49). A disk already that long is left as it is. Asked once:
+   * `busy`, `no_capacity` and `unavailable` mean its host cannot now, and
+   * nothing was moved; ask again later. */
+  async growDisk(
+    sandboxId: string,
+    diskMib: number,
+    options: { timeoutMs?: number } = {},
+  ): Promise<ComputeSandboxView> {
+    return await this.request<ComputeSandboxView>(
+      "POST",
+      `/v1/sandboxes/${encodeURIComponent(sandboxId)}/grow-disk`,
+      { disk_mib: diskMib },
+      options.timeoutMs,
+      1,
     );
   }
 

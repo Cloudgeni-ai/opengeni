@@ -12,6 +12,7 @@ import {
   createSandboxEnrollment,
   createSession,
   recordAbandonedDirectConnectedMachineCommand,
+  releaseLeaseHolder,
   sandboxMaintenanceDue,
   settleConnectedMachineSessionBackgroundCommand,
 } from "@opengeni/db";
@@ -47,6 +48,7 @@ import {
 } from "@opengeni/runtime/sandbox";
 import {
   CONNECTED_OUTPUT_CAPTURE_EXPIRY,
+  CONNECTED_COMMAND_STOP_WAKE_WINDOW_MS,
   connectedOutputRetryMs,
   reconcileConnectedMachineBackgroundCommands as reconcile,
   reconcileConnectedCommandOutputReleases as releaseOutput,
@@ -94,7 +96,7 @@ async function seed(count = 25, kind: "machine" | "sandbox" = "machine") {
   if (kind === "sandbox") {
     const group = { accountId, workspaceId: workspaceId!, sandboxGroupId: session.sandboxGroupId };
     await acquireLease(client.db, {
-      sandboxPlanLimits: "unbounded_test_fixture",
+      computePolicy: "unbounded_test_fixture",
       ...group,
       kind: "turn",
       holderId: `turn-${id}`,
@@ -1091,6 +1093,225 @@ test("a command abandoned while its runner was unreachable is stopped when that 
   expect(settled.state).not.toBe("running");
   expect(settled.state).not.toBe("stopping");
   await parkSession(fixture.session.id);
+});
+
+/** The compute host a sandbox's agent link runs through, as the reconciler's
+ * transport meets it (compute/docs/agent-link.md, section 5). A request that
+ * may wake wakes the sandbox; its agent answers only while `answering`, and a
+ * dead agent's request is held until the requester times out. A no-wake
+ * request reaches the agent only while the sandbox runs; otherwise the host
+ * answers it unanswered at once. */
+function computeHost(runner?: FakeOpRunner) {
+  const state = { running: false, answering: false };
+  const wakes: string[] = [];
+  const noWakes: string[] = [];
+  const opIdOf = (payload: Uint8Array) => {
+    const op = ControlRequest.decode(payload).op;
+    return op?.$case === "opCancel"
+      ? op.opCancel.opId
+      : op?.$case === "opQuery"
+        ? op.opQuery.opId
+        : (op?.$case ?? "none");
+  };
+  const answer = async (subject: string, payload: Uint8Array) => {
+    if (!runner || !state.answering) throw Object.assign(new Error("TIMEOUT"), { code: "TIMEOUT" });
+    const response = await runner.request(subject, ControlRequest.decode(payload), {
+      timeoutMs: 1000,
+    });
+    return { data: ControlResponse.encode(response).finish() };
+  };
+  const connection: NatsRequestConnection = {
+    supportsHeaders: true,
+    async request(subject, payload, options) {
+      if (options.headers?.[NO_WAKE_HEADER]) {
+        noWakes.push(opIdOf(payload));
+        if (!state.running)
+          return {
+            data: new Uint8Array(0),
+            headers: {
+              get: (name: string) => (name === AGENT_UNANSWERED_HEADER ? "asleep" : ""),
+            },
+          };
+        return await answer(subject, payload);
+      }
+      wakes.push(opIdOf(payload));
+      return await answer(subject, payload);
+    },
+  };
+  const rpc = new NatsControlRpc(async () => connection, { recoveryMs: 1_000 });
+  return { state, wakes, noWakes, rpc };
+}
+
+const stopRequested = (commandId: string, agoMs: number) =>
+  shared.admin`update session_background_commands set cancel_requested_at=now()-make_interval(secs => ${agoMs / 1000}) where id=${commandId}`;
+
+test("a stop its compute agent never answers wakes the sandbox only while it is fresh", async () => {
+  // Staging, Nov-Dec 2026: a test killed a sandbox's agent with two commands
+  // stopping on it, and no agent ever started there again. The host keeps a
+  // sleeping sandbox's link session, so the dead connection stayed current
+  // and its commands never retired: every pass re-sent their stops as waking
+  // requests, waking the sandbox every five minutes for thirty days.
+  const fixture = await abandonedCommandFixture("sandbox");
+  const host = computeHost();
+  warnings.length = 0;
+  try {
+    // Fresh: the stop may wake the sandbox, as before (its first probe of the
+    // connection is the waking request the dead agent never answers).
+    await fixture.due();
+    await reconcile(client.db, settings, observability, bus, host.rpc);
+    expect(host.wakes.length).toBeGreaterThan(0);
+    expect(host.noWakes).toEqual([]);
+    expect((await fixture.stored()).state).toBe("stopping");
+
+    // Past the window: every later pass sends it without waking, and the
+    // sandbox is never woken for it again.
+    await stopRequested(fixture.commandId, CONNECTED_COMMAND_STOP_WAKE_WINDOW_MS + 60_000);
+    const woken = host.wakes.length;
+    for (let pass = 0; pass < 3; pass++) {
+      await fixture.due();
+      await reconcile(client.db, settings, observability, bus, host.rpc);
+    }
+    expect(host.wakes.length).toBe(woken);
+    expect(host.noWakes).toEqual([fixture.opId, fixture.opId, fixture.opId]);
+    const stored = await fixture.stored();
+    // Still owed: stopping, backed off as offline, nothing settled or warned.
+    expect(stored.state).toBe("stopping");
+    expect(stored.last_reconcile_outcome).toBe("provider_offline");
+    expect(stored.reconcile_after.getTime()).toBeGreaterThan(Date.now());
+    expect(warnings).toEqual([]);
+  } finally {
+    await parkSession(fixture.session.id);
+  }
+});
+
+test("a stale stop reaches its compute agent once the sandbox runs again, and settles", async () => {
+  const fixture = await abandonedCommandFixture("sandbox");
+  const transport = new InMemoryOpStreamTransport();
+  const runner = new FakeOpRunner({
+    workspaceId: fixture.workspaceId,
+    agentId: fixture.enrollment.id,
+    connectionInstanceId: "launch",
+    transport,
+  });
+  runner.script(fixture.opId, { frames: [], live: true, holdUntilCancel: true });
+  const subject = subjectFor(fixture.workspaceId, fixture.enrollment.id, "launch");
+  await runner.request(
+    subject,
+    {
+      requestId: fixture.opId,
+      epoch: 0,
+      op: {
+        $case: "opStart",
+        opStart: {
+          op: { $case: "exec", exec: ExecRequest.fromPartial({ command: ["sleep", "900"] }) },
+          windowBytes: "65536",
+          deadlineMs: "0",
+          originId: fixture.session.id,
+        },
+      },
+    },
+    { timeoutMs: 1000 },
+  );
+  const host = computeHost(runner);
+  host.state.answering = true;
+  const stopBus = {
+    ...bus,
+    getOpStreamConnection: () => opStreamConnectionFor(transport),
+  } as Parameters<typeof reconcile>[3];
+  try {
+    await stopRequested(fixture.commandId, CONNECTED_COMMAND_STOP_WAKE_WINDOW_MS + 60_000);
+    // Asleep: the stale stop is answered by the host and wakes nothing.
+    await fixture.due();
+    await reconcile(client.db, settings, observability, stopBus, host.rpc);
+    expect(host.wakes).toEqual([]);
+    expect((await fixture.stored()).state).toBe("stopping");
+    // Something else woke the sandbox: the next pass's stop reaches the agent.
+    host.state.running = true;
+    await fixture.due();
+    await reconcile(client.db, settings, observability, stopBus, host.rpc);
+    expect(host.wakes).toEqual([]);
+    // The asleep pass's stop, then this pass's, which the agent answers.
+    expect(host.noWakes.slice(0, 2)).toEqual([fixture.opId, fixture.opId]);
+    const settled = await fixture.stored();
+    expect(settled.state).not.toBe("running");
+    expect(settled.state).not.toBe("stopping");
+  } finally {
+    await parkSession(fixture.session.id);
+  }
+});
+
+test("a stale stop to a dead agent does not wake its sandbox even while the sandbox has a holder", async () => {
+  // A held compute sandbox may still nap (a parked turn, an idle viewer), so
+  // a holder is no licence to wake it: the stale stop goes without waking.
+  const fixture = await abandonedCommandFixture("sandbox");
+  const host = computeHost();
+  const group = {
+    accountId: fixture.accountId,
+    workspaceId: fixture.workspaceId,
+    sandboxGroupId: fixture.session.sandboxGroupId,
+  };
+  try {
+    await stopRequested(fixture.commandId, CONNECTED_COMMAND_STOP_WAKE_WINDOW_MS + 60_000);
+    const acquired = await acquireLease(client.db, {
+      computePolicy: "unbounded_test_fixture",
+      ...group,
+      kind: "turn",
+      holderId: `turn-${fixture.commandId}`,
+      backend: "compute",
+      leaseTtlMs: 45_000,
+    });
+    expect(acquired.role).toBe("spawner");
+    for (let pass = 0; pass < 2; pass++) {
+      await fixture.due();
+      await reconcile(client.db, settings, observability, bus, host.rpc);
+    }
+    expect(host.wakes).toEqual([]);
+    expect(host.noWakes).toEqual([fixture.opId, fixture.opId]);
+    const stored = await fixture.stored();
+    expect(stored.state).toBe("stopping");
+    expect(stored.last_reconcile_outcome).toBe("provider_offline");
+  } finally {
+    await releaseLeaseHolder(client.db, {
+      ...group,
+      kind: "turn",
+      holderId: `turn-${fixture.commandId}`,
+      idleGraceMs: 0,
+    }).catch(() => undefined);
+    await parkSession(fixture.session.id);
+  }
+});
+
+test("a stale stop answered asleep does not hold back a fresh stop on the same connection", async () => {
+  const fixture = await abandonedCommandFixture("sandbox");
+  const freshId = crypto.randomUUID();
+  const freshOp = `op-${freshId}`;
+  await recordAbandonedDirectConnectedMachineCommand(client.db, {
+    accountId: fixture.accountId,
+    workspaceId: fixture.workspaceId,
+    sessionId: fixture.session.id,
+    commandId: freshId,
+    controlWorkspaceId: fixture.workspaceId,
+    enrollmentId: fixture.enrollment.id,
+    connectionInstanceId: "launch",
+    opId: freshOp,
+    command: "sleep 900",
+  });
+  const host = computeHost();
+  try {
+    await stopRequested(fixture.commandId, CONNECTED_COMMAND_STOP_WAKE_WINDOW_MS + 60_000);
+    await shared.admin`update session_background_commands set reconcile_after='2000-01-01T00:00:00Z'::timestamptz,reconcile_claim_id=null,reconcile_claimed_at=null where session_id=${fixture.session.id}`;
+    await reconcile(client.db, settings, observability, bus, host.rpc);
+    // The stale stop went without waking; the fresh one still woke the
+    // sandbox, in the same pass (only the fresh stop's requests wake).
+    expect(host.noWakes).toEqual([fixture.opId]);
+    expect(host.wakes.length).toBeGreaterThan(0);
+    const stored = await shared.admin<
+      { id: string; state: string }[]
+    >`select id, state from session_background_commands where session_id=${fixture.session.id}`;
+    expect(stored.every((row) => row.state === "stopping")).toBe(true);
+  } finally {
+    await parkSession(fixture.session.id);
+  }
 });
 
 test("a request to a replaced connection ends without a wake when another process records the new one", async () => {

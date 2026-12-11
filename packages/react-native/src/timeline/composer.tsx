@@ -3,7 +3,7 @@ import {
   type ChatComposerMessages,
 } from "@opengeni/react/composer-messages";
 import { useOpenGeniText } from "@opengeni/react/messages";
-import { GlassView, isLiquidGlassAvailable } from "expo-glass-effect";
+import { GlassView } from "expo-glass-effect";
 import {
   useCallback,
   useEffect,
@@ -16,7 +16,6 @@ import {
   type Ref,
 } from "react";
 import {
-  AccessibilityInfo,
   ActivityIndicator,
   Keyboard,
   Platform,
@@ -47,6 +46,7 @@ import {
   useTextFieldSelectionColors,
 } from "./theme";
 import type { NativeVoiceInput } from "../voice-input";
+import { textScale } from "../text-scale";
 import type { NativePickedFile } from "../adapters";
 import { useNativeTimelineMessages, type NativeTimelineMessages } from "./messages";
 import { useComposerImagePaste } from "./paste";
@@ -57,12 +57,15 @@ import {
   useNativeKeyboardFrame,
   type NativeKeyboardFrame,
 } from "./keyboard-frame";
+import { platformTouchGap, platformTouchTarget, touchTargetSlop } from "./touch-target";
+import { SCROLL_EDGE_PX, ScrollEdgeBand, useLiquidGlass } from "./scroll-edge";
 
 /* ----------------------------------------------------------------------------
    The session composer, designed for each platform rather than copied from
    the web card. It keeps the web composer's behaviour and copy (the shared
    message catalog): one field, leading actions, the model pill, and a single
-   trailing action that sends, pauses a running workstream, or resumes it.
+   trailing action that sends, stops a running workstream, or resumes one
+   paused elsewhere.
 
    iOS 26+: a floating Liquid Glass surface the conversation scrolls under.
    Older iOS or Reduce Transparency: the same shape on a solid raised surface.
@@ -76,7 +79,7 @@ export interface SessionComposerProps {
   canSend: boolean;
   sending?: boolean | undefined;
   placeholder?: string | undefined;
-  /** Run state drives the trailing action: pause while running, resume when paused. */
+  /** Run state drives the trailing action: stop while running, resume when paused. */
   running?: boolean | undefined;
   /**
    * The other way to send while the agent works, shown beside Send once there
@@ -88,7 +91,13 @@ export interface SessionComposerProps {
   onAlternateSend?: (() => void) | undefined;
   paused?: boolean | undefined;
   onPause?: (() => void) | undefined;
+  /**
+   * Stop the run: the chat is left idle, not paused, and nothing starts again
+   * until the next message. Offered instead of `onPause` when set.
+   */
+  onStop?: (() => void) | undefined;
   onResume?: (() => void) | undefined;
+  /** Stop, Pause or Resume is in flight. */
   pauseBusy?: boolean | undefined;
   /** Leading toolbar content; defaults to an attach button when `onAttach` is set. */
   renderLeading?: (() => ReactNode) | undefined;
@@ -119,6 +128,13 @@ export interface SessionComposerProps {
    */
   floating?: boolean | undefined;
   onHeightChange?: ((height: number) => void) | undefined;
+  /**
+   * Draw the scroll-edge fade above a floating glass composer (default true).
+   * A host that draws it itself, under controls floating over its content
+   * (the session screen's chips and jump buttons), turns this off so the fade
+   * never dims them.
+   */
+  scrollEdge?: boolean | undefined;
   /** Rendered inside the surface under the header (draft conflict, notices). */
   below?: ReactNode;
   /** The message field, for hosts that focus it (queue Edit, replies). */
@@ -148,26 +164,6 @@ export interface ComposerCall {
   /** Starting the call (creating its conversation, connecting). */
   busy?: boolean | undefined;
   disabled?: boolean | undefined;
-}
-
-/** Whether to draw Liquid Glass: iOS 26+, the native module present, transparency allowed. */
-export function useLiquidGlass(): boolean {
-  const [reduceTransparency, setReduceTransparency] = useState(false);
-  useEffect(() => {
-    if (Platform.OS !== "ios") return;
-    void AccessibilityInfo.isReduceTransparencyEnabled().then(setReduceTransparency);
-    const subscription = AccessibilityInfo.addEventListener(
-      "reduceTransparencyChanged",
-      setReduceTransparency,
-    );
-    return () => subscription.remove();
-  }, []);
-  if (Platform.OS !== "ios" || reduceTransparency) return false;
-  try {
-    return isLiquidGlassAvailable();
-  } catch {
-    return false;
-  }
 }
 
 /**
@@ -240,7 +236,8 @@ export function SessionComposer(props: SessionComposerProps) {
   const { fontScale, height: windowHeight } = useWindowDimensions();
   const line = Math.ceil(22 * fontScale);
   const keyboard = useKeyboardMetrics();
-  // Lines the placeholder wraps to (iOS pins an empty field to them).
+  // Lines the placeholder wraps to at the field's width and text size. An empty
+  // field stays one line, so a prompt that wraps shows on one line, cut short.
   const [placeholderLines, setPlaceholderLines] = useState(1);
   const floating = props.floating ?? false;
   // Only Liquid Glass lets the conversation scroll beneath the composer, and
@@ -275,13 +272,17 @@ export function SessionComposer(props: SessionComposerProps) {
         ) : null}
       </>
     ) : null;
+  // On Android every control's hit frame is a whole 48 dp box, 8 dp from its
+  // neighbours (Material); iOS keeps 44 pt targets packed edge to edge.
+  const touchGap = platformTouchGap();
+  const spaced = touchGap > 0;
   const fieldBounds = (inline: boolean) => {
     const { height, minHeight, maxHeight } = composerFieldSize({
       line,
       padding: inline ? 14 : 16,
-      minHeight: inline ? 36 : 40,
+      // The field is a touch target too: a whole one on Android.
+      minHeight: Math.max(inline ? 36 : 40, spaced ? platformTouchTarget() : 0),
       hasText: Boolean(props.value),
-      placeholderLines,
       windowHeight,
       keyboardHeight: keyboard?.height ?? 0,
     });
@@ -290,6 +291,10 @@ export function SessionComposer(props: SessionComposerProps) {
   const placeholder =
     props.placeholder ?? (props.paused ? messages.pausedPlaceholder : m.followUpPlaceholder);
   const fieldText = { ...fontStyle(theme), fontSize: fieldSize, lineHeight: 22 };
+  // A prompt longer than the one-line idle field (at accessibility text sizes,
+  // or a long host prompt): a text field's own placeholder can only wrap or be
+  // clipped, so the composer draws it on one line with an ellipsis instead.
+  const promptCut = !props.value && Boolean(placeholder) && placeholderLines > 1;
   const field = (inline: boolean) => (
     <View>
       <TextInput
@@ -297,9 +302,10 @@ export function SessionComposer(props: SessionComposerProps) {
         ref={props.inputRef}
         testID={pasteInputId}
         accessibilityLabel={messages.inputLabel}
+        {...(promptCut ? { accessibilityHint: placeholder } : {})}
         value={props.value}
         onChangeText={props.onChangeText}
-        placeholder={placeholder}
+        placeholder={promptCut ? undefined : placeholder}
         placeholderTextColor={c["fg-subtle"]}
         multiline
         autoFocus={props.autoFocus}
@@ -310,16 +316,37 @@ export function SessionComposer(props: SessionComposerProps) {
             ? { paddingTop: 7, paddingBottom: 7, paddingHorizontal: 6 }
             : { paddingTop: 14, paddingBottom: 2, paddingHorizontal: 16 }),
           // The field grows with its text up to several lines, then scrolls.
-          // On iOS an empty field is pinned to its placeholder's lines; Android
-          // sizes it itself.
+          // On iOS an empty field is pinned to one line; Android sizes it
+          // itself, and without a wrapping placeholder that is one line too.
           ...fieldBounds(inline),
           textAlignVertical: inline ? "center" : "top",
         }}
       />
-      {ios && !props.value && placeholder ? (
+      {promptCut ? (
+        <Text
+          testID="composer-prompt"
+          aria-hidden
+          accessibilityElementsHidden
+          importantForAccessibility="no-hide-descendants"
+          pointerEvents="none"
+          numberOfLines={1}
+          ellipsizeMode="tail"
+          style={{
+            ...fieldText,
+            color: c["fg-subtle"],
+            position: "absolute",
+            top: inline ? 7 : 14,
+            left: inline ? 6 : 16,
+            right: inline ? 6 : 16,
+          }}
+        >
+          {placeholder}
+        </Text>
+      ) : null}
+      {!props.value && placeholder ? (
         // An invisible copy of the placeholder at the field's width and text
-        // size: iOS can't size a field to its placeholder, so this counts the
-        // lines it wraps to (more than one at accessibility text sizes).
+        // size: it counts the lines the prompt wraps to (more than one at
+        // accessibility text sizes), which a text field can't report.
         <View
           aria-hidden
           accessibilityElementsHidden
@@ -367,7 +394,7 @@ export function SessionComposer(props: SessionComposerProps) {
         floating ? { position: "absolute", left: 0, right: 0, bottom: 0, maxHeight: "100%" } : null,
       ]}
     >
-      {seeThrough ? <ScrollEdgeFade color={c.bg} /> : null}
+      {seeThrough ? <ScrollEdgeFade color={c.bg} band={props.scrollEdge ?? true} /> : null}
       {props.above ? (
         <View pointerEvents="box-none" style={{ flexShrink: 1, minHeight: 0 }}>
           {props.above}
@@ -416,12 +443,19 @@ export function SessionComposer(props: SessionComposerProps) {
               alignItems: "flex-end",
               paddingHorizontal: 5,
               paddingVertical: 5,
-              gap: 2,
+              gap: spaced ? touchGap : 2,
             }}
           >
             {leading ? <ToolbarRow>{leading}</ToolbarRow> : null}
             <View style={{ flex: 1, minWidth: 0 }}>{field(true)}</View>
-            <View style={{ paddingBottom: 0, flexDirection: "row", alignItems: "center", gap: 6 }}>
+            <View
+              style={{
+                paddingBottom: 0,
+                flexDirection: "row",
+                alignItems: "center",
+                gap: Math.max(6, touchGap),
+              }}
+            >
               <AlternateSendAction {...props} messages={messages} />
               <TrailingAction {...props} messages={messages} />
             </View>
@@ -446,9 +480,12 @@ export function SessionComposer(props: SessionComposerProps) {
                 alignItems: "center",
                 paddingLeft: 6,
                 paddingRight: 8,
-                paddingBottom: 8,
+                // On Android the buttons' 48 dp frames keep 8 dp from the
+                // field's frame above and reach the surface's bottom edge.
+                paddingTop: spaced ? touchGap : 0,
+                paddingBottom: spaced ? 0 : 8,
                 minHeight: 44,
-                gap: 2,
+                gap: spaced ? touchGap : 2,
               }}
             >
               {leading ? <ToolbarRow>{leading}</ToolbarRow> : null}
@@ -601,31 +638,24 @@ function androidKeyboardCoordinateOffset(): number {
   return StatusBar.currentHeight ?? 0;
 }
 
-/** How far the scroll-edge fade reaches above the floating composer. */
-const SCROLL_EDGE_PX = 24;
-/** Page-color opacity of each band in the fade, top to bottom. */
-const SCROLL_EDGE_STEPS = [0.1, 0.28, 0.48, 0.68, 0.84, 0.95] as const;
-
 /**
  * The scroll-edge effect under a floating glass composer: the conversation
  * fades into the page color just above the composer and is fully covered
  * behind and below it, down to the screen edge (or the keyboard).
- *
- * Plain views, not an SVG gradient: a percentage-sized SVG inside this
- * absolutely positioned layer painted nothing on device, which left the
- * conversation legible under and below the glass.
  */
-function ScrollEdgeFade({ color }: { color: string }) {
+function ScrollEdgeFade({ color, band }: { color: string; band: boolean }) {
   return (
     <View
       pointerEvents="none"
-      style={{ position: "absolute", top: -SCROLL_EDGE_PX, left: 0, right: 0, bottom: 0 }}
+      style={{
+        position: "absolute",
+        top: band ? -SCROLL_EDGE_PX : 0,
+        left: 0,
+        right: 0,
+        bottom: 0,
+      }}
     >
-      <View style={{ height: SCROLL_EDGE_PX }}>
-        {SCROLL_EDGE_STEPS.map((alpha) => (
-          <View key={alpha} style={{ flex: 1, backgroundColor: withAlpha(color, alpha) }} />
-        ))}
-      </View>
+      {band ? <ScrollEdgeBand color={color} /> : null}
       <View style={{ flex: 1, backgroundColor: color }} />
     </View>
   );
@@ -639,18 +669,39 @@ const TOOLBAR_CIRCLE = 36;
 const TOOLBAR_REACH = (TOOLBAR_TOUCH_TARGET - TOOLBAR_CIRCLE) / 2;
 
 /**
- * The composer's leading toolbar buttons. Each button takes only its circle's
- * room in the row, so they sit far enough apart (and clear of the field) for
- * every 44 pt target to be whole rather than shared with a neighbour.
+ * The pressable around a round control smaller than the platform's touch
+ * target: a whole target and accessibility frame, centred on the circle people
+ * see. On iOS (44 pt) negative margins give it only the circle's room in its
+ * row, so the layout is the same as the bare circle's. On Android (48 dp) the
+ * whole frame is the control's room, so the row's gaps keep neighbouring
+ * frames apart.
+ */
+function touchTarget(size: number): ViewStyle {
+  const reach = Math.max(0, (platformTouchTarget() - size) / 2);
+  return {
+    width: size + 2 * reach,
+    height: size + 2 * reach,
+    ...(platformTouchGap() > 0 ? null : { margin: -reach }),
+    alignItems: "center",
+    justifyContent: "center",
+  };
+}
+
+/**
+ * The composer's leading toolbar buttons. On iOS each button takes only its
+ * circle's room in the row, so they sit far enough apart (and clear of the
+ * field) for every 44 pt target to be whole rather than shared with a
+ * neighbour. On Android each takes its whole 48 dp frame, 8 dp apart.
  */
 function ToolbarRow({ children }: { children: ReactNode }) {
+  const touchGap = platformTouchGap();
   return (
     <View
       style={{
         flexDirection: "row",
         alignItems: "center",
-        gap: 2 * TOOLBAR_REACH,
-        marginRight: TOOLBAR_REACH - 2,
+        gap: touchGap > 0 ? touchGap : 2 * TOOLBAR_REACH,
+        marginRight: touchGap > 0 ? 0 : TOOLBAR_REACH - 2,
       }}
     >
       {children}
@@ -659,10 +710,20 @@ function ToolbarRow({ children }: { children: ReactNode }) {
 }
 
 /**
- * A quiet round toolbar button (the web composer's leading actions). The
- * pressable itself is a 44 pt square, the touch target and accessibility frame,
- * around the 36 pt circle people see; negative margins give it the circle's
- * room in the row.
+ * How far a toolbar button grows with the system text size. Its glyph sits
+ * beside the field's text, so at accessibility sizes it grows like a label's
+ * icon does, but only so far: a round button the size of the text would crowd
+ * out the field.
+ */
+const TOOLBAR_MAX_TEXT_SCALE = 1.5;
+
+/**
+ * A quiet round toolbar button (the web composer's leading actions), exported
+ * as `ComposerToolbarButton` so a host's own leading buttons (`renderLeading`)
+ * look and grow the same. The pressable itself is a 44 pt square, the touch
+ * target and accessibility frame, around the 36 pt circle people see; negative
+ * margins give it the circle's room in the row. At larger text sizes the glyph
+ * and its circle grow with the text, up to 1.5×, and the touch target with them.
  */
 export function ToolbarButton({
   icon,
@@ -674,31 +735,39 @@ export function ToolbarButton({
   onPress: () => void;
 }) {
   const theme = useNativeTimelineTheme();
+  const { fontScale } = useWindowDimensions();
+  const scale = Math.max(1, textScale(fontScale, TOOLBAR_MAX_TEXT_SCALE));
+  const circle = Math.round(TOOLBAR_CIRCLE * scale);
+  const target = Math.max(platformTouchTarget(), circle);
+  // On iOS the row spaces buttons for the default circle; a grown one keeps
+  // that room. On Android the whole frame is the button's room.
+  const reach = (target - circle) / 2;
   return (
     <Pressable
       accessibilityRole="button"
       accessibilityLabel={accessibilityLabel}
       onPress={onPress}
       style={{
-        width: TOOLBAR_TOUCH_TARGET,
-        height: TOOLBAR_TOUCH_TARGET,
-        margin: -TOOLBAR_REACH,
+        width: target,
+        height: target,
+        margin: platformTouchGap() > 0 ? 0 : -reach,
         alignItems: "center",
         justifyContent: "center",
       }}
     >
       {({ pressed }) => (
         <View
+          testID="composer-toolbar-circle"
           style={{
-            width: TOOLBAR_CIRCLE,
-            height: TOOLBAR_CIRCLE,
-            borderRadius: TOOLBAR_CIRCLE / 2,
+            width: circle,
+            height: circle,
+            borderRadius: circle / 2,
             alignItems: "center",
             justifyContent: "center",
             backgroundColor: pressed ? theme.colors.hover : "transparent",
           }}
         >
-          <Icon name={icon} size={20} color={theme.colors["fg-muted"]} />
+          <Icon name={icon} size={Math.round(20 * scale)} color={theme.colors["fg-muted"]} />
         </View>
       )}
     </Pressable>
@@ -788,18 +857,23 @@ function VoiceStrip({ voice }: { voice: NativeVoiceInput }) {
         accessibilityLabel={m.cancelDictation}
         onPress={voice.cancel}
         disabled={transcribing}
-        hitSlop={4}
-        style={({ pressed }) => ({
-          width: 36,
-          height: 36,
-          borderRadius: 18,
-          alignItems: "center",
-          justifyContent: "center",
-          backgroundColor: pressed ? c.hover : "transparent",
-          opacity: transcribing ? 0.4 : 1,
-        })}
+        style={touchTarget(36)}
       >
-        <Icon name="x" size={18} color={c["fg-muted"]} />
+        {({ pressed }) => (
+          <View
+            style={{
+              width: 36,
+              height: 36,
+              borderRadius: 18,
+              alignItems: "center",
+              justifyContent: "center",
+              backgroundColor: pressed ? c.hover : "transparent",
+              opacity: transcribing ? 0.4 : 1,
+            }}
+          >
+            <Icon name="x" size={18} color={c["fg-muted"]} />
+          </View>
+        )}
       </Pressable>
       <View
         accessible
@@ -861,24 +935,29 @@ function VoiceStrip({ voice }: { voice: NativeVoiceInput }) {
         accessibilityLabel={t("native.timeline.composer.stopAndTranscribe")}
         onPress={voice.stop}
         disabled={!recording}
-        hitSlop={6}
-        style={({ pressed }) => ({
-          width: 34,
-          height: 34,
-          borderRadius: 17,
-          alignItems: "center",
-          justifyContent: "center",
-          backgroundColor: recording ? c.accent : withAlpha(c.fg, 0.08),
-          opacity: pressed ? 0.8 : 1,
-          transform: [{ scale: pressed ? 0.94 : 1 }],
-        })}
+        style={touchTarget(34)}
       >
-        <Icon
-          name="check"
-          size={18}
-          strokeWidth={2.5}
-          color={recording ? c["accent-fg"] : c["fg-subtle"]}
-        />
+        {({ pressed }) => (
+          <View
+            style={{
+              width: 34,
+              height: 34,
+              borderRadius: 17,
+              alignItems: "center",
+              justifyContent: "center",
+              backgroundColor: recording ? c.accent : withAlpha(c.fg, 0.08),
+              opacity: pressed ? 0.8 : 1,
+              transform: [{ scale: pressed ? 0.94 : 1 }],
+            }}
+          >
+            <Icon
+              name="check"
+              size={18}
+              strokeWidth={2.5}
+              color={recording ? c["accent-fg"] : c["fg-subtle"]}
+            />
+          </View>
+        )}
       </Pressable>
     </View>
   );
@@ -900,6 +979,7 @@ function AlternateSendAction(props: SessionComposerProps & { messages: ChatCompo
       running: props.running,
       canResume: Boolean(props.onResume),
       canPause: Boolean(props.onPause),
+      canStop: Boolean(props.onStop),
       canCall: Boolean(props.call),
     }),
     alternateSend: props.alternateSend,
@@ -923,7 +1003,12 @@ function AlternateSendAction(props: SessionComposerProps & { messages: ChatCompo
       accessibilityHint={hint}
       accessibilityState={{ disabled }}
       disabled={disabled}
-      hitSlop={6}
+      // A whole target: 48 dp tall on Android, centred on the chip.
+      hitSlop={
+        platformTouchGap() > 0
+          ? touchTargetSlop(platformTouchTarget(), 34, platformTouchTarget())
+          : 6
+      }
       onPress={() => {
         props.onActionFeedback?.();
         onAlternateSend();
@@ -949,9 +1034,9 @@ function AlternateSendAction(props: SessionComposerProps & { messages: ChatCompo
 
 /**
  * One trailing control, as native chat apps do: send when there is something
- * to send (a message to a running agent joins the queue), otherwise pause a
- * running workstream or resume a paused one; an idle empty composer offers a
- * call when the host supplies one, else a quiet, disabled send.
+ * to send (a message to a running agent joins the queue), otherwise stop a
+ * running workstream or resume one paused elsewhere; an idle empty composer
+ * offers a call when the host supplies one, else a quiet, disabled send.
  */
 function TrailingAction(props: SessionComposerProps & { messages: ChatComposerMessages }) {
   const theme = useNativeTimelineTheme();
@@ -964,6 +1049,7 @@ function TrailingAction(props: SessionComposerProps & { messages: ChatComposerMe
     running: props.running,
     canResume: Boolean(props.onResume),
     canPause: Boolean(props.onPause),
+    canStop: Boolean(props.onStop),
     canCall: Boolean(props.call),
   });
   if (mode === "call" && props.call) return <CallAction call={props.call} messages={m} />;
@@ -972,13 +1058,22 @@ function TrailingAction(props: SessionComposerProps & { messages: ChatComposerMe
   const disabled = mode === "send" ? !props.canSend : !active;
   // A disabled send (text typed, but the host cannot send yet) looks disabled too.
   const lit = active && !disabled;
-  const icon: NativeIconName = mode === "pause" ? "pause" : mode === "resume" ? "play" : "arrow-up";
+  const icon: NativeIconName =
+    mode === "stop"
+      ? "square"
+      : mode === "pause"
+        ? "pause"
+        : mode === "resume"
+          ? "play"
+          : "arrow-up";
   const label =
-    mode === "pause"
-      ? props.messages.pauseAriaLabel
-      : mode === "resume"
-        ? props.messages.resumeThisWorkstream
-        : props.messages.sendMessageAriaLabel;
+    mode === "stop"
+      ? (props.messages.stopAriaLabel ?? props.messages.pauseAriaLabel)
+      : mode === "pause"
+        ? props.messages.pauseAriaLabel
+        : mode === "resume"
+          ? props.messages.resumeThisWorkstream
+          : props.messages.sendMessageAriaLabel;
   const fg = lit ? c["accent-fg"] : c["fg-subtle"];
   return (
     <Pressable
@@ -986,34 +1081,40 @@ function TrailingAction(props: SessionComposerProps & { messages: ChatComposerMe
       accessibilityLabel={label}
       accessibilityState={{ disabled, busy: Boolean(busy) }}
       disabled={disabled || busy}
-      hitSlop={6}
       onPress={() => {
         props.onActionFeedback?.();
         if (mode === "send") props.onSend();
+        else if (mode === "stop") props.onStop?.();
         else if (mode === "pause") props.onPause?.();
         else if (mode === "resume") props.onResume?.();
       }}
-      style={({ pressed }) => ({
-        width: 34,
-        height: 34,
-        borderRadius: 17,
-        alignItems: "center",
-        justifyContent: "center",
-        backgroundColor: lit ? c.accent : withAlpha(c.fg, 0.08),
-        opacity: pressed ? 0.8 : 1,
-        transform: [{ scale: pressed ? 0.94 : 1 }],
-      })}
+      style={touchTarget(34)}
     >
-      {busy ? (
-        <ActivityIndicator size="small" color={fg} />
-      ) : (
-        <Icon
-          name={icon}
-          size={icon === "arrow-up" ? 18 : 14}
-          strokeWidth={icon === "arrow-up" ? 2.5 : 2}
-          color={fg}
-          fill={icon === "arrow-up" ? undefined : fg}
-        />
+      {({ pressed }) => (
+        <View
+          style={{
+            width: 34,
+            height: 34,
+            borderRadius: 17,
+            alignItems: "center",
+            justifyContent: "center",
+            backgroundColor: lit ? c.accent : withAlpha(c.fg, 0.08),
+            opacity: pressed ? 0.8 : 1,
+            transform: [{ scale: pressed ? 0.94 : 1 }],
+          }}
+        >
+          {busy ? (
+            <ActivityIndicator size="small" color={fg} />
+          ) : (
+            <Icon
+              name={icon}
+              size={icon === "arrow-up" ? 18 : 14}
+              strokeWidth={icon === "arrow-up" ? 2.5 : 2}
+              color={fg}
+              fill={icon === "arrow-up" ? undefined : fg}
+            />
+          )}
+        </View>
       )}
     </Pressable>
   );
@@ -1069,7 +1170,7 @@ export function ComposerPill({
         gap: 4,
         flexShrink: 1,
         maxWidth: wraps ? undefined : 260,
-        minHeight: 44,
+        minHeight: platformTouchTarget(),
         paddingHorizontal: 8,
         borderRadius: 999,
         backgroundColor: pressed ? theme.colors["surface-2"] : "transparent",
@@ -1139,23 +1240,28 @@ function CallAction({ call, messages }: { call: ComposerCall; messages: NativeTi
       accessibilityLabel={active ? messages.returnToCall : messages.startCall}
       accessibilityState={{ disabled, busy }}
       disabled={disabled || busy}
-      hitSlop={6}
       onPress={call.onPress}
-      style={({ pressed }) => ({
-        width: 34,
-        height: 34,
-        borderRadius: 17,
-        alignItems: "center",
-        justifyContent: "center",
-        backgroundColor: background,
-        opacity: pressed ? 0.8 : 1,
-        transform: [{ scale: pressed ? 0.94 : 1 }],
-      })}
+      style={touchTarget(34)}
     >
-      {busy ? (
-        <ActivityIndicator size="small" color={fg} />
-      ) : (
-        <Icon name="audio-lines" size={18} strokeWidth={2.25} color={fg} />
+      {({ pressed }) => (
+        <View
+          style={{
+            width: 34,
+            height: 34,
+            borderRadius: 17,
+            alignItems: "center",
+            justifyContent: "center",
+            backgroundColor: background,
+            opacity: pressed ? 0.8 : 1,
+            transform: [{ scale: pressed ? 0.94 : 1 }],
+          }}
+        >
+          {busy ? (
+            <ActivityIndicator size="small" color={fg} />
+          ) : (
+            <Icon name="audio-lines" size={18} strokeWidth={2.25} color={fg} />
+          )}
+        </View>
       )}
     </Pressable>
   );

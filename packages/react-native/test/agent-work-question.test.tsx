@@ -175,6 +175,8 @@ mock.module("react-native", () => {
     useWindowDimensions: () => ({ width: 390, height: 844, fontScale }),
   };
 });
+// Connection marks draw SVG logos through react-native-svg's CSS-aware renderer.
+mock.module("react-native-svg/css", () => ({ SvgCss: () => null, SvgCssUri: () => null }));
 mock.module("react-native-svg", () => {
   const nothing = () => null;
   return {
@@ -675,13 +677,95 @@ test("layout and programmatic momentum keep the answer start; a reader's scroll 
     expect(scrollOffsets).toHaveLength(count);
     // Sending resumes answer-start following rather than tail following.
     await view.rerender(<MessageTimeline events={events} followLatestSignal={1} />);
+    expect(scrollOffsets).toHaveLength(count + 1);
     expect(scrollOffsets.at(-1)).toBe(24);
   } finally {
     await view.unmount();
   }
 });
 
+test("opting out of own-send follow keeps the native reading position and manual jump", async () => {
+  sequence = 0;
+  scrollOffsets.length = 0;
+  const events = [event("user.message", { text: "Plan a garden afternoon." })];
+  const view = await renderComponent(<MessageTimeline events={events} followOwnSend={false} />);
+  try {
+    const readerScroll: Scroll = {
+      nativeEvent: {
+        contentOffset: { y: 400 },
+        contentSize: { height: 2000 },
+        layoutMeasurement: { height: 500 },
+      },
+    };
+    await act(async () => {
+      scrollProps.onLayout({ nativeEvent: { layout: { y: 0, height: 500 } } });
+      promptLayout!({ nativeEvent: { layout: { y: 36, height: 124 } } });
+      scrollProps.onContentSizeChange(390, 2000);
+      scrollProps.onScrollBeginDrag();
+      scrollProps.onScroll(readerScroll);
+      scrollProps.onScrollEndDrag(readerScroll);
+    });
+    const count = scrollOffsets.length;
+    await view.rerender(
+      <MessageTimeline events={events} followLatestSignal={1} followOwnSend={false} />,
+    );
+    await act(async () => scrollProps.onContentSizeChange(390, 2100));
+    expect(scrollOffsets).toHaveLength(count);
+
+    // Re-enabling the option does not replay the send that already happened.
+    await view.rerender(<MessageTimeline events={events} followLatestSignal={1} />);
+    expect(scrollOffsets).toHaveLength(count);
+
+    const jump = view.container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Jump to latest"]',
+    );
+    expect(jump).not.toBeNull();
+    await act(async () => jump!.click());
+    expect(scrollOffsets.at(-1)).toBe(1600);
+
+    await view.rerender(
+      <MessageTimeline events={events} followLatestSignal={2} followOwnSend={false} />,
+    );
+    expect(scrollOffsets.at(-1)).toBe(1600);
+    await act(async () => scrollProps.onContentSizeChange(390, 2200));
+    expect(scrollOffsets.at(-1)).toBe(1700);
+  } finally {
+    await view.unmount();
+  }
+});
+
 const INSTRUCTIONS = "Continue this conversation when a ticket is assigned to the signed-in user.";
+
+// An empty chat at the largest text size (1 Dec 2026): a host's tall empty
+// state opened scrolled to its end, with Jump to latest showing.
+test("an empty timeline opens at its top, with no jump to latest", async () => {
+  scrollOffsets.length = 0;
+  fontScale = 3.12;
+  const view = await renderComponent(
+    <MessageTimeline events={[]} emptyState={<div aria-label="empty-state" />} />,
+  );
+  const atTop: Scroll = {
+    nativeEvent: {
+      contentOffset: { y: 0 },
+      contentSize: { height: 1600 },
+      layoutMeasurement: { height: 420 },
+    },
+  };
+  try {
+    await act(async () => {
+      scrollProps.onLayout({ nativeEvent: { layout: { y: 0, height: 420 } } });
+      scrollProps.onContentSizeChange(375, 1600);
+      scrollProps.onScroll(atTop);
+    });
+    expect(view.container.querySelector('[aria-label="empty-state"]')).not.toBeNull();
+    expect(scrollOffsets.length).toBeGreaterThan(0);
+    expect(scrollOffsets.every((offset) => offset === 0)).toBe(true);
+    expect(view.container.querySelector('[aria-label="Jump to latest"]')).toBeNull();
+  } finally {
+    await view.unmount();
+    fontScale = 1;
+  }
+});
 
 function automationRun(member: Record<string, unknown>, answer: string): SessionEvent[] {
   sequence = 0;
@@ -885,6 +969,74 @@ test("the voice marker reads in the host's language", async () => {
       "Taleoverlevering",
     ]);
     expect(view.container.textContent).toContain("Kontekst sendt til agenten");
+  } finally {
+    await view.unmount();
+  }
+});
+
+function failedCommandTurn(): SessionEvent[] {
+  sequence = 0;
+  return [
+    event("user.message", { text: "Find the estimate." }, null),
+    event("turn.started", {}),
+    event("agent.toolCall.created", {
+      id: "c1",
+      name: "exec_command",
+      arguments: { cmd: "rg -n estimate .opengeni/skills" },
+    }),
+    event("agent.toolCall.output", {
+      id: "c1",
+      output:
+        "Process exited with code 2\nOutput:\nrg: .opengeni/skills: No such file or directory",
+    }),
+    event("agent.message.completed", { messageId: "m1", phase: "final_answer", text: "Found it." }),
+    event("turn.completed", {}),
+  ];
+}
+
+test("a host's plain tool details reach the timeline's rows", async () => {
+  // The host asks for plain details; a failed command then reads as failed,
+  // without its command, its output or its exit code.
+  const plain = await renderComponent(
+    <MessageTimeline events={failedCommandTurn()} toolDetails="plain" />,
+  );
+  const full = await renderComponent(<MessageTimeline events={failedCommandTurn()} />);
+  try {
+    await pressLabelled(plain.container, /Worked for|Running a command|Ran a command/);
+    const text = plain.container.textContent ?? "";
+    expect(text).toContain("Running a command");
+    expect(text).toContain("failed");
+    expect(text).not.toContain(".opengeni");
+    expect(text).not.toContain("exit 2");
+    await pressLabelled(full.container, /Worked for|Running|Searching|Ran/);
+    expect(full.container.textContent).toContain("exit 2");
+  } finally {
+    await plain.unmount();
+    await full.unmount();
+  }
+});
+
+test("a message sent with only attachments shows them, not the stand-in text", async () => {
+  sequence = 0;
+  const events = [
+    event(
+      "user.message",
+      {
+        text: "(see attached context)",
+        resources: [{ kind: "file", fileId: "f1", name: "capture.m4a", mimeType: "audio/mp4" }],
+      },
+      null,
+    ),
+    event("user.message", { text: "(see attached context)" }, null),
+  ];
+  const view = await renderComponent(
+    <MessageTimeline events={events} renderUserAttachments={() => <p>attachment</p>} />,
+  );
+  try {
+    const text = view.container.textContent ?? "";
+    expect(text).toContain("attachment");
+    // The message without attachments keeps its words.
+    expect(text.split("(see attached context)").length - 1).toBe(1);
   } finally {
     await view.unmount();
   }

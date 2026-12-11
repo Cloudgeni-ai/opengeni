@@ -149,6 +149,28 @@ describe("compiled CSS contract", () => {
     });
     expect(hidden).toBe(true);
   });
+  test("phone dictation never hides its own controls in the trailing actions", () => {
+    // Dictation sits with the trailing actions beside Send. While it records
+    // or needs attention on a phone, the rules that clear that group for it
+    // must spare the dictation control itself.
+    const hidingRules: string[] = [];
+    parsed.walkRules((rule) => {
+      if (!/data-footer-transcription-(capturing|attention)/.test(rule.selector)) return;
+      if (!rule.selector.includes(".og-composer-actions")) return;
+      rule.walkDecls("display", (decl) => {
+        if (decl.value === "none") hidingRules.push(rule.selector);
+      });
+    });
+    expect(hidingRules.length).toBeGreaterThan(0);
+    for (const selector of hidingRules) {
+      for (const part of selector.split(/,(?![^(]*\))/)) {
+        const spared = part.includes("capturing]")
+          ? "[data-transcription-capturing]"
+          : "[data-transcription-attention]";
+        expect(part, part).toContain(spared);
+      }
+    }
+  });
   test("resets embedded controls before utilities without resetting host controls", () => {
     const reset = compiled.indexOf(".og-root :where(button, input, textarea, select)");
     expect(reset).toBeGreaterThan(-1);
@@ -232,8 +254,11 @@ describe("compiled CSS contract", () => {
     // src/app with its token bridge: ~475 KB; the plain connect, This computer
     // and capability-card stylesheets its components import: ~573 KB; ordinary
     // feature growth since then, with main within a few hundred bytes of the
-    // old limit so any styled fix tripped it: ~600 KB).
-    expect(Buffer.byteLength(compiled)).toBeLessThan(680_000);
+    // old limit so any styled fix tripped it: ~600 KB; the shared Inbox count
+    // pill for app sidebar badges, with main ~100 bytes under 680 KB: ~680 KB;
+    // calm management pages' list header, borderless lists and status lines,
+    // with a batch 10 bytes over 690 KB: ~690 KB).
+    expect(Buffer.byteLength(compiled)).toBeLessThan(700_000);
   });
 
   test("never treats a root named inside :not() as scoping a host-page rule", () => {

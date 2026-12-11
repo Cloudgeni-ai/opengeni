@@ -227,6 +227,8 @@ export class RecordingAudioError extends Error {
     message: string,
     /** `interrupted`: ffmpeg was stopped from outside, so the step is retried. */
     readonly code: "invalid_audio" | "missing_chunk" | "ffmpeg_failed" | "interrupted",
+    /** For audio refused for its length: how long it was found to be against what its chunks declared. */
+    readonly length?: { measuredMilliseconds: number; declaredMilliseconds: number },
   ) {
     super(message);
   }
@@ -412,7 +414,10 @@ async function scanRunTimeline(
     decoded += length;
     placed += length;
     if (placed > limit || decoded > limit) {
-      throw new RecordingAudioError("The audio runs past its declared length", "invalid_audio");
+      throw new RecordingAudioError("The audio runs past its declared length", "invalid_audio", {
+        measuredMilliseconds: Math.round(Math.max(placed, decoded)),
+        declaredMilliseconds: Math.round(declaredMilliseconds),
+      });
     }
   };
   await runFfmpeg(
@@ -858,7 +863,10 @@ export async function prepareRecordingTrackAudio(input: {
     // Audio that came out materially longer than its chunks declared is not kept
     // (the second allows for frame rounding).
     if (reported !== null && reported > recordingDurationLimitMilliseconds(declared) + 1_000) {
-      throw new RecordingAudioError("The audio runs past its declared length", "invalid_audio");
+      throw new RecordingAudioError("The audio runs past its declared length", "invalid_audio", {
+        measuredMilliseconds: Math.round(reported),
+        declaredMilliseconds: Math.round(declared),
+      });
     }
     return {
       bytes: new Uint8Array(await readFile(output)),
@@ -1007,6 +1015,14 @@ export const RECORDING_QUIET_DECIBELS = -55;
 export const RECORDING_QUIET_MIN_MILLISECONDS = 20_000;
 /** Sound kept on each side of a quiet stretch that is left out, so no word's edge is lost. */
 export const RECORDING_QUIET_MARGIN_MILLISECONDS = 1_000;
+/** Quiet this long between words is a pause a long track may be cut in. */
+export const RECORDING_PAUSE_MIN_MILLISECONDS = 500;
+/**
+ * The most of ffmpeg's report kept while finding quiet: two lines for each
+ * pause, a few thousand pauses in hours of talk. Only the end of a longer
+ * report would be kept, losing the first pauses.
+ */
+const SILENCE_REPORT_BYTES = 16 * 1024 * 1024;
 
 /** The quiet stretches ffmpeg's `silencedetect` reported, a trailing one ending with the audio. */
 export function parseSilences(
@@ -1070,9 +1086,15 @@ export function soundBetweenSilences(
 }
 
 /**
- * The stretches of a prepared track with sound in them, leaving out quiet
- * that lasts at least `RECORDING_QUIET_MIN_MILLISECONDS`. A track with no
- * sound at all has none, however short it is.
+ * The stretches of a prepared track with sound in them (`sound`), leaving
+ * out quiet that lasts at least `RECORDING_QUIET_MIN_MILLISECONDS`, and the
+ * shorter quiet within them (`pauses`), where a long stretch may be cut. A
+ * track with no sound at all has none, however short it is. One pass over
+ * the audio finds both.
+ *
+ * The track must start at zero, as the speech PCM (`SPEECH_PCM_FORMAT`) it is
+ * given does. Opus in WebM starts a few milliseconds late, and that lead-in
+ * would read as sound at the start.
  */
 export async function detectRecordingSound(input: {
   audio: { bytes: Uint8Array; extension: string };
@@ -1080,12 +1102,16 @@ export async function detectRecordingSound(input: {
   ffmpegPath: string;
   tempRoot?: string | undefined;
   signal?: AbortSignal | undefined;
-}): Promise<Array<{ startMilliseconds: number; endMilliseconds: number }>> {
+}): Promise<{
+  sound: Array<{ startMilliseconds: number; endMilliseconds: number }>;
+  pauses: Array<{ startMilliseconds: number; endMilliseconds: number }>;
+}> {
   // A track shorter than the minimum is quiet only when (nearly) all of it is.
   const minQuietSeconds = Math.max(
     0.1,
     Math.min(RECORDING_QUIET_MIN_MILLISECONDS, input.durationMilliseconds - 500) / 1_000,
   );
+  const reportSeconds = Math.min(minQuietSeconds, RECORDING_PAUSE_MIN_MILLISECONDS / 1_000);
   const directory = await mkdtemp(join(input.tempRoot ?? tmpdir(), "opengeni-recording-sound-"));
   try {
     const source = join(directory, `source.${input.audio.extension}`);
@@ -1111,18 +1137,23 @@ export async function detectRecordingSound(input: {
         "-ac",
         "1",
         "-af",
-        `silencedetect=noise=${RECORDING_QUIET_DECIBELS}dB:d=${minQuietSeconds}`,
+        `silencedetect=noise=${RECORDING_QUIET_DECIBELS}dB:d=${reportSeconds}`,
         "-f",
         "null",
         "-",
       ],
       input.signal,
-      1_048_576,
+      SILENCE_REPORT_BYTES,
     );
-    return soundBetweenSilences(
-      parseSilences(stderr, input.durationMilliseconds),
-      input.durationMilliseconds,
-    );
+    // ffmpeg reports every quiet stretch at least the pause long; the long
+    // ones are the same stretches it reports when asked for long ones only.
+    const silences = parseSilences(stderr, input.durationMilliseconds);
+    const long = (silence: { startMilliseconds: number; endMilliseconds: number }) =>
+      silence.endMilliseconds - silence.startMilliseconds >= minQuietSeconds * 1_000 - 10;
+    return {
+      sound: soundBetweenSilences(silences.filter(long), input.durationMilliseconds),
+      pauses: silences.filter((silence) => !long(silence)),
+    };
   } finally {
     await rm(directory, { recursive: true, force: true });
   }

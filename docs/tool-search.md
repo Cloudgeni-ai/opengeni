@@ -64,7 +64,7 @@ and then what the tool does.
 | --- | --- | --- |
 | Selection | The decision-model category (`OPENGENI_DECISION_MODEL_*`), see [decision models](decision-models.md). | The strongest few candidates per request are loaded and the others are listed. |
 | Load threshold | `OPENGENI_TOOL_SEARCH_LOAD_THRESHOLD`, a probability between 0 and 1 (exclusive). Decision models are calibrated differently, so measure your model with the harness below before changing it. | 0.5. |
-| Meaning ranking | The document embedding model Knowledge uses (`OPENGENI_DOCUMENT_EMBEDDING_*`, see [embedding](embedding.md)). There is no separate tool-search setting. | Keywords alone. |
+| Meaning ranking | The document embedding model Knowledge uses (`OPENGENI_DOCUMENT_EMBEDDING_*`, see [document embeddings](deployment.md#document-embeddings)). There is no separate tool-search setting. | Keywords alone. |
 
 Meaning ranking is off when the embedding provider is the local `deterministic`
 stand-in, which carries no meaning, when it has no credential, and under

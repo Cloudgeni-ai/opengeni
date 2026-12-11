@@ -6,6 +6,7 @@ import { createRoot as createReactRoot } from "react-dom/client";
 import { AppContext, type AppContextValue } from "../../app-context";
 import { AppHostProvider, type AppHost } from "../../lib/app-host";
 import { useMemoryNavigation } from "../../embed/memory-navigation";
+import { SessionUiFeaturesProvider } from "../../lib/session-ui-features";
 import type { Session } from "../../types";
 
 import { SessionHeader } from "./session-header";
@@ -21,11 +22,19 @@ const appContext = new Proxy({} as AppContextValue, {
   },
 });
 
-function createRoot(container: Element) {
+// Most of these tests cover the full header embeds keep (`workbench` off);
+// the calm workbench header has its own tests at the end.
+function createRoot(container: Element, options?: { calm?: boolean }) {
   const root = createReactRoot(container);
   return {
     render: (node: ReactNode) =>
-      root.render(<AppContext.Provider value={appContext}>{node}</AppContext.Provider>),
+      root.render(
+        <AppContext.Provider value={appContext}>
+          <SessionUiFeaturesProvider preset="app" features={{ workbench: options?.calm ?? false }}>
+            {node}
+          </SessionUiFeaturesProvider>
+        </AppContext.Provider>,
+      ),
     unmount: () => root.unmount(),
   };
 }
@@ -268,7 +277,7 @@ test("reuses the compact Schedule button without requiring creation metadata", a
       'button[data-automation-wait="event"]',
     );
     expect(detailed?.getAttribute("aria-label")).toBe(
-      "Waiting for check_suite.completed from GitHub. Open this chat's automations.",
+      "Waiting for “All checks finished” from GitHub. Open this chat's automations.",
     );
     expect(detailed?.textContent?.trim()).toBe("Waiting on GitHub");
     // Two automations on two apps: the pill names both, not only the first.
@@ -309,7 +318,7 @@ test("reuses the compact Schedule button without requiring creation metadata", a
     );
     const both = container.querySelector<HTMLButtonElement>('button[data-automation-wait="event"]');
     expect(both?.getAttribute("aria-label")).toBe(
-      "Waiting for check_suite.completed from GitHub or message.received from Gmail. Open this chat's automations.",
+      "Waiting for “All checks finished” from GitHub or “Email received” from Gmail. Open this chat's automations.",
     );
     expect(both?.textContent?.trim()).toBe("Waiting on GitHub and Gmail");
   } finally {
@@ -666,4 +675,79 @@ test("a chat with an agent names it beside its title, says where it started, and
     await act(async () => root.unmount());
     container.remove();
   }
+});
+
+describe("the calm workbench header", () => {
+  const render = (value: Session, status: Session["status"], connection = "live" as const) => (
+    <SessionHeader
+      session={value}
+      ancestors={[]}
+      connectionState={connection}
+      status={status}
+      keyAuthRequired={false}
+      onForgetAccessKey={() => undefined}
+      inspectorOpen={false}
+      onToggleInspector={() => undefined}
+      onRename={async () => null}
+      onPin={async () => null}
+      accessSlot={<span data-testid="session-access-slot">Private</span>}
+    />
+  );
+
+  test("shows no status, dot or connection state, whatever the chat is doing", async () => {
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container, { calm: true });
+    try {
+      const paused = {
+        ...session,
+        effectiveControl: { ...session.effectiveControl, state: "paused", directState: "paused" },
+      } as Session;
+      const waiting = {
+        ...session,
+        inputWait: { deadlineAt: "2026-09-25T12:00:00.000Z", reason: "Waiting for CI" },
+      } as Session;
+      for (const [value, status] of [
+        [session, "running"],
+        [session, "idle"],
+        [session, "failed"],
+        [session, "requires_action"],
+        [session, "waiting_capacity"],
+        [paused, "idle"],
+        [waiting, "idle"],
+      ] as const) {
+        await act(async () => root.render(render(value, status)));
+        const header = container.querySelector("header");
+        expect(header).not.toBeNull();
+        expect(container.querySelector("[data-compact-session-status]")).toBeNull();
+        expect(container.querySelector("[data-session-wait-badge]")).toBeNull();
+        expect(container.querySelector("[data-session-waiting-on]")).toBeNull();
+        for (const word of ["Done", "Working", "Waiting", "Paused", "Failed", "Connection"]) {
+          expect(header?.textContent).not.toContain(word);
+        }
+      }
+    } finally {
+      await act(async () => root.unmount());
+      container.remove();
+    }
+  });
+
+  test("its right side is Share, the panel and More; access, model and Find are not in the row", async () => {
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container, { calm: true });
+    try {
+      await act(async () => root.render(render(session, "idle")));
+      expect(container.querySelector("[data-session-share-trigger]")).not.toBeNull();
+      expect(container.querySelector('[aria-label="Open workspace"]')).not.toBeNull();
+      expect(container.querySelector('[aria-label="More session actions"]')).not.toBeNull();
+      // Who can see it is under Share, not beside the title.
+      expect(container.querySelector('[data-testid="session-access-slot"]')).toBeNull();
+      expect(container.querySelector("[data-conversation-find-trigger]")).toBeNull();
+      expect(container.querySelector("[data-session-header-model]")).toBeNull();
+    } finally {
+      await act(async () => root.unmount());
+      container.remove();
+    }
+  });
 });

@@ -60,6 +60,10 @@ export interface AutomationTemplate {
   triggers: readonly AutomationTemplateTrigger[];
   /** The storm guard for event runs; omitted or null takes the default. */
   maxRunsPerHour?: number | null | undefined;
+  /** One run per subject (a pull request, an issue, a thread). */
+  runPerSubject?: boolean | undefined;
+  /** Seconds without a new event before a run starts; omitted is the default settle delay. */
+  quietSeconds?: number | null | undefined;
   /** When it runs, for its card: "When a pull request opens". Default: said from its schedule and triggers. */
   when?: string | undefined;
   /**
@@ -253,7 +257,7 @@ export function automationTemplateWhenWords(
   const [first] = template.triggers;
   if (!first) return t("automations.when.manual");
   const words = t("automations.trigger.short", {
-    events: eventTypesLabel(t, first.eventTypes),
+    events: eventTypesLabel(t, first.eventTypes, first.source),
     source: eventSourceChoiceName(t, automationTemplateSourceChoice(first.source)),
   });
   return template.triggers.length === 1
@@ -327,7 +331,9 @@ export function automationTemplateSourceId(
   sources: readonly EventSource[],
 ): string {
   const usable = sources.filter(
-    (source) => source.status === "active" && eventSourceFitsTemplate(wanted, source),
+    (source) =>
+      (source.status === "active" || source.triggersBlocked === true) &&
+      eventSourceFitsTemplate(wanted, source),
   );
   return usable.find((source) => source.id === wanted.sourceId)?.id ?? usable[0]?.id ?? "";
 }
@@ -370,6 +376,8 @@ export function automationDraftFromTemplate(
   const events: EventTriggersDraft = {
     ...emptyEventTriggersDraft(),
     maxRunsPerHour: template.maxRunsPerHour ?? DEFAULT_EVENT_RUNS_PER_HOUR,
+    ...(template.runPerSubject !== undefined ? { runPerSubject: template.runPerSubject } : {}),
+    ...(template.quietSeconds !== undefined ? { quietSeconds: template.quietSeconds } : {}),
     triggers: template.triggers.map(
       (trigger): EventTriggerDraft => ({
         ...eventTriggerDraftFrom({

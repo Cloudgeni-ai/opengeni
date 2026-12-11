@@ -26,6 +26,7 @@ import {
   assertGitCredentialRenewalTransportUnchanged,
   gitCredentialAuthorityForTurn,
   mintSandboxCodemodeToken,
+  mintPersonalGitHubRunGitCredentials,
   mintRunGitCredentials,
   mintRunGitCredentialBinding,
   sandboxEnvironmentForRun,
@@ -33,6 +34,15 @@ import {
   type MintedRunGitCredentials,
   type MintedSandboxCodemodeToken,
 } from "../environment";
+import {
+  composeTransientExecEnvironments,
+  connectedMachinePersonalGitBrokerOrigin,
+  createPersonalGitExecEnvironment,
+  personalGitHubSetupUrl,
+  personalRepositoryUrisForMachine,
+} from "./connected-machine-personal-git";
+
+export { connectedMachinePersonalGitBrokerOrigin };
 import type { mergeResourceRefs } from "../common";
 import type { withFirstPartyTools } from "../goals";
 import { expandMcpAccountRoutes } from "../mcp-account-routes";
@@ -350,9 +360,9 @@ async function prepareRunCredentialsObserved(
   // (resumeBoxForTurn -> establishSandboxSessionFromEnvelope, below) AND the
   // agent (runtime.buildAgent, below). sandboxEnvironmentForRun mints a FRESH
   // run-scoped git provider tokens on every call, so a second call would
-  // yield DIFFERENT token values and re-introduce the manifest-env delta the
-  // SDK's provided-session guard throws on — the box and the agent MUST share
-  // this same object. A machine-primary turn skips the (inert) token mint entirely
+  // yield DIFFERENT token values and the agent's manifest would no longer
+  // describe the box — the box and the agent MUST share this same object.
+  // A machine-primary turn skips the (inert) token mint entirely
   // (the machine uses its own git creds); the SAME base env still feeds the box +
   // the agent, so env-parity holds.
   // TOKEN-BROKER (B1): sandboxEnvironmentForRun now returns the STABLE manifest
@@ -454,9 +464,60 @@ async function prepareRunCredentialsObserved(
           : {}),
       })
     : undefined;
+  // Git for the chat's Your GitHub repositories on a Connected Machine acts as
+  // the person: each command carries this attempt's own short-lived broker
+  // pass and routes in its process environment, never on the machine's disk
+  // or shared Git config (connected-machine-personal-git.ts). Minted on the
+  // first command that runs there, so managed sandboxes never mint it.
+  const initialPersonalRepositoryUris = personalRepositoryUrisForMachine(platformGitResources);
+  const machineGitBrokerOrigin = connectedMachinePersonalGitBrokerOrigin(runSettings);
+  const transientPersonalGitEnvironment =
+    initialPersonalRepositoryUris.length > 0
+      ? createPersonalGitExecEnvironment({
+          mint: async () =>
+            await mintPersonalGitHubRunGitCredentials(
+              runSettings,
+              await attachedRepositoryResources(liveSession, platformGitResources),
+              {
+                scope: connectionScope,
+                ...(gitCredentialAuthority ? { authority: gitCredentialAuthority } : {}),
+                gitCredentials: connectionCredentials?.gitCredentials,
+                personalGitHubCredentials: personalGitHubCredentials ?? undefined,
+                authorizeGitHubTokenMint,
+                ...(machineGitBrokerOrigin
+                  ? { personalGitBrokerOrigin: machineGitBrokerOrigin }
+                  : {}),
+              },
+            ),
+          repositoryUris: initialPersonalRepositoryUris,
+          brokerOrigin: machineGitBrokerOrigin,
+          setupUrl: personalGitHubSetupUrl(settings, input.workspaceId),
+          // gh acts as the person too, on agents that support it.
+          githubGateway: true,
+          onError: (error) => {
+            observability.warn("Your GitHub is unavailable for Git on a Connected Machine", {
+              sessionId: input.sessionId,
+              turnId: attempt.turnId,
+              errorClass: error instanceof Error ? error.name : typeof error,
+            });
+          },
+        })
+      : undefined;
+  const transientExecEnvironment = transientPersonalGitEnvironment
+    ? composeTransientExecEnvironments(
+        transientCodemodeEnvironment,
+        transientPersonalGitEnvironment,
+      )
+    : transientCodemodeEnvironment;
 
+  // This attempt's own file: it seeds and renews only this one, so a process
+  // an earlier attempt started keeps that attempt's (now refused) bearer and
+  // never reads this attempt's bearer.
   const sandboxCodemodeTokenFile = sandboxCodemodeToken
-    ? codemodeTokenFileFromEnvironment(sandboxEnvironment, input.sessionId)
+    ? codemodeTokenFileFromEnvironment(sandboxEnvironment, {
+        sessionId: input.sessionId,
+        attemptId: input.attemptId,
+      })
     : undefined;
 
   const initialGitCredentials: MintedRunGitCredentials | undefined = sandboxGitCredentialBindings
@@ -869,10 +930,11 @@ async function prepareRunCredentialsObserved(
     if (renewals.runCredentialRenewalClosed) return softFailure;
     const controller = startRunCredentialRenewalLoop({
       initialExpiresAt: runCredentialRenewalExpiry(initialMaterial),
-      resolve: async () =>
+      resolve: async ({ scheduled }) =>
         await runCredentialResolver.resolve({
           purpose: "renewal",
           forceRefresh: true,
+          scheduled,
         }),
       write: async (material) => await write(material),
       onSuccess: ({ authNeeded }) => {
@@ -936,7 +998,7 @@ async function prepareRunCredentialsObserved(
     sandboxCodemodeToken,
     sandboxCodemodeTokenExpiresAt,
     sandboxCodemodeTokenFile,
-    transientCodemodeEnvironment,
+    transientExecEnvironment,
     initialGitCredentials,
     startRunGitCredentialsMint,
     attachGitCredentialRenewal,

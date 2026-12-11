@@ -37,9 +37,9 @@ export function DesktopDictationRoot() {
     const target = home?.workspaceId ?? shown ?? workspaces.choices[0]?.id;
     if (!target) return;
     void navigate({
-      to: "/workspaces/$workspaceId/computer-use",
+      to: "/workspaces/$workspaceId/this-computer",
       params: { workspaceId: target },
-      hash: "dictation",
+      search: { view: "dictation" },
     });
   }, [home?.workspaceId, navigate, shown, workspaces.choices]);
 

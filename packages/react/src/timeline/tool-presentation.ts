@@ -393,7 +393,9 @@ export function execPresentation(
   if (item.status === "running") {
     const streamed =
       typeof out === "string" ? redactSignedUrls(stripExecBanner(out), undefined, "text") : "";
-    const runningPreview = streamed ? `${streamed.split("\n").length} lines` : "running…";
+    const runningPreview = streamed
+      ? t("timeline.toolPresentation.outputLines", { count: streamed.split("\n").length })
+      : t("timeline.toolPresentation.running");
     return {
       ...base,
       iconTone: "running",
@@ -422,7 +424,7 @@ export function execPresentation(
   if (bgSession != null) {
     chip = { tone: "muted", text: `session ${bgSession}` };
   } else if (exitCode != null && exitCode !== 0) {
-    chip = { tone: "bad", text: `exit ${exitCode}` };
+    chip = { tone: "bad", text: t("timeline.chip.exitCode", { code: exitCode }) };
     iconTone = "failed";
   }
 
@@ -487,7 +489,7 @@ export function writeStdinPresentation(t: OpenGeniText, item: ToolCallItem): Too
       ...base,
       iconTone: "running",
       running: true,
-      preview: textPreview("sending…", true),
+      preview: textPreview(t("timeline.toolPresentation.sendingInput"), true),
       body: {
         kind: "note",
         text: t("timeline.toolPresentation.sendingInputToSessionSessionid", { sessionId }),
@@ -499,7 +501,7 @@ export function writeStdinPresentation(t: OpenGeniText, item: ToolCallItem): Too
   if (lost) {
     chip = { tone: "bad", text: t("timeline.chip.lost") };
   } else if (exitCode != null && exitCode !== 0) {
-    chip = { tone: "bad", text: `exit ${exitCode}` };
+    chip = { tone: "bad", text: t("timeline.chip.exitCode", { code: exitCode }) };
   }
 
   return {
@@ -511,7 +513,7 @@ export function writeStdinPresentation(t: OpenGeniText, item: ToolCallItem): Too
     preview: textPreview(
       lost
         ? t("timeline.toolPresentation.sessionSessionidPtyVanished", { sessionId })
-        : tailPeek(stripped) || "sent",
+        : tailPeek(stripped) || t("timeline.toolPresentation.inputSent"),
     ),
     body: lost
       ? { kind: "note", tone: "error", text: stripped || text }
@@ -1469,7 +1471,7 @@ function genericToolRow(
       };
     }
     // An interrupted approved action may have run. Never invite a blind retry.
-    if (isError && UNCERTAIN_OUTPUT.test(outText)) {
+    if ((isError || item.status !== "complete") && UNCERTAIN_OUTPUT.test(outText)) {
       return {
         ...base,
         iconTone: "failed",
@@ -1527,8 +1529,12 @@ export function callUserPreview(t: OpenGeniText, item: ToolCallItem): string | n
   if (outcome && reason) return `${outcome} · ${reason}`;
   return outcome ?? reason;
 }
-/** The runtime's refusal to guess whether an approved action ran. */
-const UNCERTAIN_OUTPUT = /Connector action outcome is uncertain\b/;
+/**
+ * The runtime's refusal to guess whether an approved action ran, and its
+ * record of a call it lost track of mid-run (a restart or cancelled turn).
+ */
+const UNCERTAIN_OUTPUT =
+  /Connector action outcome is uncertain\b|\bTool execution was interrupted by\b/;
 
 /* ---- tool_search (progressive MCP disclosure) ------------------------------ */
 
@@ -1687,6 +1693,8 @@ export function toolSearchPresentation(t: OpenGeniText, item: ToolCallItem): Too
       iconTone: "failed",
       title: t("timeline.toolPresentation.toolLookupFailed"),
       failed: true,
+      // The error is the runtime's own words: plain rows keep only the title.
+      detailPreview: true,
       preview: textPreview(
         truncatePreview(outText, 80) || queryPreview || t("timeline.toolPresentation.lookupFailed"),
       ),

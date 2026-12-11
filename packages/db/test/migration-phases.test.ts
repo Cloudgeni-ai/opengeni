@@ -123,6 +123,18 @@ describe("post-release eligibility", () => {
       );
     }
   });
+  test("a bounded INSERT SELECT can backfill a new relation", () => {
+    const source = `-- deployment-mode: rolling
+-- opengeni:batched-backfill batch-size=100 lock-timeout=1s statement-timeout=10s
+-- opengeni:post-release
+WITH batch AS (SELECT id FROM source LIMIT 100)
+INSERT INTO target SELECT id FROM batch ON CONFLICT DO NOTHING RETURNING id;`;
+    expect(parseBatchedBackfillMigration(file, source)?.batchSize).toBe(100);
+    expect(isPostReleaseEligible(file, source)).toBe(true);
+    expect(() =>
+      parseBatchedBackfillMigration(file, source.replace("LIMIT 100", "LIMIT 101")),
+    ).toThrow();
+  });
   test("never defers maintenance, unclassified, ordinary DDL or malformed special files", () => {
     for (const source of [
       index().replace("rolling", "maintenance"),

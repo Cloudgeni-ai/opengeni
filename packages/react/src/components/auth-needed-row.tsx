@@ -13,6 +13,7 @@ import {
   decisionCardPad,
 } from "./decision-card";
 import { displayImageSrc } from "../lib/content-hosting";
+import { useLogoInk } from "../use-logo-ink";
 
 /**
  * What a recovery the app ran from the card itself ended with. `done`: the
@@ -287,11 +288,11 @@ export function AuthNeededRow({
 }
 
 /**
- * The provider's logo in a rounded tile, from a URL the HOST serves itself
- * (resolved via `resolveProviderLogo` → the app's catalog assets). A missing or
- * failed image falls back to a calm letter monogram — same as the rest of the
- * app — so the card never shows a broken-image glyph and never reaches off-origin
- * for a favicon (CSP + privacy).
+ * The provider's logo in a rounded tile, as the host resolves it (via
+ * `resolveProviderLogo`: a catalog asset, a bundled mark, or a site icon loaded
+ * through the image proxy). A missing or failed image falls back to a calm
+ * letter monogram, same as the rest of the app, so the card never shows a
+ * broken-image glyph.
  */
 function AuthProviderLogo({ src, label }: { src: string | null; label: string }) {
   const [failed, setFailed] = useState(false);
@@ -299,6 +300,7 @@ function AuthProviderLogo({ src, label }: { src: string | null; label: string })
   // can arrive on a later render; reset the error latch so it gets its attempt.
   useEffect(() => setFailed(false), [src]);
   const showImage = src && !failed;
+  const { ink, measure } = useLogoInk(src);
   return (
     <span
       className="relative flex size-9 shrink-0 items-center justify-center overflow-hidden rounded-og-md border border-og-border bg-og-surface-1 text-og-sm font-semibold text-og-fg-muted"
@@ -306,11 +308,14 @@ function AuthProviderLogo({ src, label }: { src: string | null; label: string })
     >
       {showImage ? (
         <img
+          ref={measure}
           src={displayImageSrc(src)}
           alt=""
           loading="lazy"
           decoding="async"
           className="size-full object-contain p-1.5"
+          data-og-logo-ink={ink}
+          onLoad={(event) => measure(event.currentTarget)}
           onError={() => setFailed(true)}
         />
       ) : (

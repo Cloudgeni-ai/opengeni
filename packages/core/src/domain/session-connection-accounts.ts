@@ -13,6 +13,7 @@ import { type Settings } from "@opengeni/config";
 import {
   requireSession,
   requireWorkspace,
+  stagedRealtimeConnectionAccountIntent,
   type Database,
   type ClaimSessionWorkForAttemptInput,
 } from "@opengeni/db";
@@ -32,7 +33,12 @@ import { workspaceSessionToolPolicyDefaultServerIdsFor } from "./session-tool-po
 
 /** Freeze the authenticated request's eligible accounts before starting voice.
  * The resulting lease snapshot, not a later participant or ambient connection,
- * supplies authority to both live delegations and automatic transcript handoff. */
+ * supplies authority to both live delegations and automatic transcript handoff.
+ * A voice-first chat's creator keeps the account picks of their create request
+ * until the chat has a turn; they are checked again here exactly as a
+ * follow-up turn's are, against that person's own current accounts. A pick
+ * that can no longer be used is left out with its connector, as on that turn,
+ * and never stops the call. */
 export async function freezeSessionRealtimeConnectionAccounts(input: {
   db: Database;
   settings: Settings;
@@ -63,16 +69,46 @@ export async function freezeSessionRealtimeConnectionAccounts(input: {
       workspace.settings,
     ),
   });
-  return await freezeConnectionAccounts({
+  const source = personalConnectionDelegationSourceForGrant(grant);
+  const staged =
+    source.kind === "subject"
+      ? await stagedRealtimeConnectionAccountIntent(db, {
+          workspaceId,
+          sessionId,
+          subjectId: source.subjectId,
+        })
+      : null;
+  const freeze = async () =>
+    await freezeConnectionAccounts({
+      db,
+      settings: runtimeSettings,
+      accountId: grant.accountId,
+      workspaceId,
+      tools,
+      resources: session.resources,
+      source,
+      targetSessionId: sessionId,
+    });
+  if (!staged) return await freeze();
+  // The picks resolve exactly as on the creator's follow-up turn: a pick for a
+  // connector the chat no longer uses doesn't apply, and a pick that can no
+  // longer be used is left out with its connector, never replaced by another
+  // account, while every other pick still applies.
+  const resolved = await resolveContinuedConnectionAccounts({
     db,
-    settings: runtimeSettings,
+    settings,
     accountId: grant.accountId,
     workspaceId,
-    tools,
-    resources: session.resources,
-    source: personalConnectionDelegationSourceForGrant(grant),
-    targetSessionId: sessionId,
+    sessionId,
+    intent: staged,
   });
+  return {
+    mcpAccountBindings: resolved.mcpAccountBindings,
+    personalConnectionDelegations: resolved.personalConnectionDelegations,
+    // Every pick, including any left out: the call's turns re-resolve it and
+    // narrow to the same accounts, never widen to the connector's defaults.
+    connectionAccountIntent: staged,
+  };
 }
 
 /** One connector a continued turn runs without, and why. */

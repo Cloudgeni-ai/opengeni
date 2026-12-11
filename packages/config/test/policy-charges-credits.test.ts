@@ -3,13 +3,21 @@ import { describe, expect, test } from "bun:test";
 import {
   configuredModels,
   getSettings,
+  modelSpendsCredits,
   policyChargesCreditsForModel,
   withClaudeConnectionCatalog,
   withWorkspaceOpperCatalogProvider,
+  workspaceCreditSwitchAllows,
 } from "../src";
 
 function base(env: Record<string, string> = {}) {
-  return getSettings({ OPENGENI_ENV: "test", OPENGENI_OPENAI_API_KEY: "sk-test", ...env });
+  return getSettings({
+    OPENGENI_ENV: "test",
+    OPENGENI_OPENAI_API_KEY: "sk-test",
+    // Credit balances are kept, so deployment-paid models spend credits.
+    OPENGENI_USAGE_LIMITS_MODE: "managed",
+    ...env,
+  });
 }
 
 describe("policyChargesCreditsForModel", () => {
@@ -19,6 +27,7 @@ describe("policyChargesCreditsForModel", () => {
     expect(models.some((model) => model.cost === "credits")).toBe(true);
     for (const model of models) {
       expect(policyChargesCreditsForModel(settings, model.id)).toBe(model.cost === "credits");
+      expect(modelSpendsCredits(settings, model)).toBe(model.cost === "credits");
     }
   });
 
@@ -67,5 +76,35 @@ describe("policyChargesCreditsForModel", () => {
 
   test("an unknown id fails closed: the built-in fallback the deployment pays bills credits", () => {
     expect(policyChargesCreditsForModel(base(), "invented-model")).toBe(true);
+  });
+
+  test("nothing spends credits where the deployment bills none", () => {
+    const settings = base({
+      OPENGENI_USAGE_LIMITS_MODE: "none",
+      OPENGENI_BILLING_MODE: "disabled",
+      OPENGENI_BEDROCK_REGION: "eu-west-1",
+      OPENGENI_OPENAI_ALLOWED_MODELS: "gpt-6-sol,bedrock/eu.anthropic.claude-opus-5-5",
+    });
+    const bedrock = configuredModels(settings).find(
+      (model) => model.id === "bedrock/eu.anthropic.claude-opus-5-5",
+    )!;
+    // The deployment still pays for it: its cost class is unchanged.
+    expect(bedrock.cost).toBe("credits");
+    expect(modelSpendsCredits(settings, bedrock)).toBe(false);
+    for (const modelId of [bedrock.id, "gpt-6-sol", "invented-model"])
+      expect(policyChargesCreditsForModel(settings, modelId)).toBe(false);
+  });
+});
+
+describe("workspaceCreditSwitchAllows", () => {
+  test("a saved credits-off switch blocks only where credits are billed", () => {
+    const unbilled = { billingMode: "disabled", usageLimitsMode: "none" } as const;
+    expect(workspaceCreditSwitchAllows(unbilled, false)).toBe(true);
+    expect(workspaceCreditSwitchAllows({ ...unbilled, billingMode: "stripe" }, false)).toBe(false);
+    expect(workspaceCreditSwitchAllows({ ...unbilled, usageLimitsMode: "managed" }, false)).toBe(
+      false,
+    );
+    for (const allow of [true, undefined, null])
+      expect(workspaceCreditSwitchAllows({ ...unbilled, billingMode: "stripe" }, allow)).toBe(true);
   });
 });

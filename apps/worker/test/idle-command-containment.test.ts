@@ -509,7 +509,7 @@ describe("idle command containment", () => {
     await admin`delete from session_background_commands where id=${fixture.processId}`;
     const viewer = `viewer-${crypto.randomUUID()}`;
     await acquireLease(db, {
-      sandboxPlanLimits: "unbounded_test_fixture",
+      computePolicy: "unbounded_test_fixture",
       ...scope(fixture),
       kind: "viewer",
       holderId: viewer,
@@ -544,8 +544,10 @@ describe("idle command containment", () => {
       workspaceWritersQuiesced: true,
     });
     await finishTurn(sibling);
+    // The finished turn's closing write already settled or marked its own
+    // requests; reopening one here is only valid as a marked leftover.
     await admin`update sandbox_workspace_mutation_admissions set provider_outcome=null,
-      settled_at=null where id=${admission.id}`;
+      settled_at=null, orphaned_at=coalesce(orphaned_at, now()) where id=${admission.id}`;
     expect(await enroll()).toBeNull(); // a separate unsettled admission
     await admin`update sandbox_workspace_mutation_admissions set provider_outcome='resolved',
       settled_at=now() where id=${admission.id}`;
@@ -965,7 +967,7 @@ describe("idle command containment", () => {
       await idleFor(fixture, 31);
       const viewerId = `viewer-${crypto.randomUUID()}`;
       const viewer = await acquireLease(db, {
-        sandboxPlanLimits: "unbounded_test_fixture",
+        computePolicy: "unbounded_test_fixture",
         accountId: fixture.accountId,
         workspaceId: fixture.workspaceId,
         sandboxGroupId: fixture.sandboxGroupId,
@@ -1119,7 +1121,7 @@ describe("idle command containment", () => {
       await idleFor(fixture, 31);
       expect((await enrollRetainedCommandContainment(db, scope(fixture)))?.mode).toBe("idle");
       const arrival = await acquireLease(db, {
-        sandboxPlanLimits: "unbounded_test_fixture",
+        computePolicy: "unbounded_test_fixture",
         accountId: fixture.accountId,
         workspaceId: fixture.workspaceId,
         sandboxGroupId: fixture.sandboxGroupId,
@@ -1154,7 +1156,7 @@ describe("idle command containment", () => {
       const [enrolled, arrival] = await Promise.all([
         enrollRetainedCommandContainment(db, scope(fixture)),
         acquireLease(db, {
-          sandboxPlanLimits: "unbounded_test_fixture",
+          computePolicy: "unbounded_test_fixture",
           accountId: fixture.accountId,
           workspaceId: fixture.workspaceId,
           sandboxGroupId: fixture.sandboxGroupId,

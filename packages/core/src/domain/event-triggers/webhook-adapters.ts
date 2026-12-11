@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import {
   currentWebhookAdapter,
   EventTypeName,
@@ -398,6 +399,35 @@ function eventIdAt(rule: WebhookFormat["eventId"], item: unknown, headers: Heade
   return parts.join(rule.separator);
 }
 
+/**
+ * Presets whose long event ids become a readable start and a hash of the whole
+ * id, so two events whose ids differ only past the cut never share one.
+ * Every other format cuts its id at 200 characters, as it always has, so the
+ * ids it stored before still match a resend.
+ */
+const HASHED_EVENT_ID_PRESETS: ReadonlySet<string> = new Set(["azure-monitor"]);
+const EVENT_ID_MAX_LENGTH = 200;
+const HASHED_EVENT_ID_PREFIX_BYTES = 120;
+const eventIdEncoder = new TextEncoder();
+
+function boundedEventId(format: WebhookFormat, id: string | null): string | null {
+  if (id === null) return null;
+  if (!format.preset || !HASHED_EVENT_ID_PRESETS.has(format.preset)) {
+    return id.slice(0, EVENT_ID_MAX_LENGTH);
+  }
+  if (eventIdEncoder.encode(id).byteLength <= EVENT_ID_MAX_LENGTH) return id;
+  // A readable start (whole characters within its byte budget) and the hash
+  // of the whole id: at most 120 + 71 bytes, well within what an event stores.
+  let prefix = "";
+  let bytes = 0;
+  for (const character of id) {
+    bytes += eventIdEncoder.encode(character).byteLength;
+    if (bytes > HASHED_EVENT_ID_PREFIX_BYTES) break;
+    prefix += character;
+  }
+  return `${prefix}#sha256:${createHash("sha256").update(id).digest("hex")}`;
+}
+
 /** One piece of an event's type, from a header, a path or a fixed value. */
 function typePart(
   source: WebhookFormat["type"] | WebhookValueSource,
@@ -437,7 +467,7 @@ function customEvent(
       : typePart(format.type, item, headers),
   );
   return {
-    externalId: eventIdAt(format.eventId, item, headers)?.slice(0, 200) ?? null,
+    externalId: boundedEventId(format, eventIdAt(format.eventId, item, headers)),
     type,
     occurredAt: timeAt(item, format.occurredAt) ?? receivedAt,
     subject: textAt(item, format.subject),

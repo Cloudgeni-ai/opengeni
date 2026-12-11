@@ -288,6 +288,55 @@ describe("image proxy", () => {
     expect((await off.get("https://images.example.com/a.png")).status).toBe(200);
   });
 
+  test("turned off, it answers 404 and fetches nothing", async () => {
+    const fetched: string[] = [];
+    const record = async (input: Parameters<typeof fetch>[0]) => {
+      fetched.push(String(input instanceof Request ? input.url : input));
+      return new Response(PNG);
+    };
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = record as unknown as typeof fetch;
+    try {
+      // With the injected transport every request would be recorded. Without
+      // it the transport is undici (the global recorder would not see it), so
+      // the 404 there must come before any transport is reached.
+      for (const injected of [true, false]) {
+        const app = new Hono();
+        registerImageProxyRoutes(
+          app,
+          { settings: testSettings({ remoteImageFetchEnabled: false }) } as never,
+          {
+            subject: async () => "person-1",
+            ticketSecret: "s3cret",
+            dnsLookup: async () => [{ address: "93.184.216.34", family: 4 }],
+            agentFactory: () => ({ close() {}, destroy() {} }) as never,
+            ...(injected ? { fetchImpl: record } : {}),
+          },
+        );
+        const target = encodeURIComponent("https://images.example.com/a.png");
+        const response = await app.request(`http://console.test/v1/image-proxy?url=${target}`, {
+          headers: { cookie: "session=secret" },
+        });
+        expect(response.status).toBe(404);
+        expect(await response.text()).toContain("turned off on this deployment");
+        // A ticket changes nothing, and neither does a malformed address.
+        const issued = await app.request("http://console.test/v1/image-proxy/ticket");
+        const { ticket } = (await issued.json()) as { ticket: string };
+        expect(
+          (
+            await app.request(
+              `http://console.test/v1/image-proxy?url=${target}&ticket=${encodeURIComponent(ticket)}`,
+            )
+          ).status,
+        ).toBe(404);
+        expect((await app.request("http://console.test/v1/image-proxy?url=x")).status).toBe(404);
+      }
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+    expect(fetched).toEqual([]);
+  });
+
   test("requires a signed-in session in the real app", async () => {
     const app = createApp({
       settings: testSettings({ productAccessMode: "managed" }),

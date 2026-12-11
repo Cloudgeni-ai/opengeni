@@ -119,9 +119,13 @@ timeout plus a two-minute recovery allowance, preserving the delivery identity
 and bytes. It subscribes to the exact process's existing `.hello` subject before
 sending a journaled delivery (or its safe negotiation ping). A hello, or recovery
 of the requester's own NATS connection, immediately resends that same delivery to
-the same reply inbox, without waiting for the operation timeout or resetting its
-deadline. The supervisor sends hello only after both transport lanes and its
-subscriptions are established. Resend observers and reply subscriptions are
+the same listener, without waiting for the operation timeout or resetting its
+deadline. Each copy carries its own reply subject under that listener: the agent
+answers each delivery once, and NATS counts every delivery of a reply subject
+against that one answer, so two copies sharing a subject on the same agent
+connection would leave neither answer allowed. The first answer to any copy
+settles the request. The supervisor sends hello only after both transport lanes
+and its subscriptions are established. Resend observers and reply subscriptions are
 removed when the request settles. This continuity requires the runtime deployment
 and agent readiness ordering; older agents remain wire-compatible, and mutations
 without negotiated journal support remain one-shot.
@@ -234,7 +238,8 @@ does not report keeps the earlier behaviour.
 
 Requests Opengeni sends on its own behalf rather than for a call (the release
 of stored output, the collection of output an inventory answer kept, and the
-reconciler's recovery query for a running command, to any runner) carry the
+reconciler's recovery query for a running command, to any runner, and its
+delivery of a stop requested more than 15 minutes earlier) carry the
 `Opengeni-No-Wake` header. A compute host delivers such a request only while
 the sandbox runs and its agent holds the link, and otherwise answers it itself
 with `Opengeni-Agent-Unanswered` (`asleep`, `away` or `busy`) without waking
@@ -343,8 +348,14 @@ agent reaches NATS through its host's link to the API's agent gateway.
 See [compute backend](compute-backend.md).
 
 The model that follows from this: a machine-bound session has **no phantom Modal
-"home box"**, **no Opengeni Git token is distributed to the machine** (it uses
-its own SSH / `gh` / credential helper), repos are **not cloned onto it**, and
+"home box"**, **no Opengeni Git token is stored on the machine** (it uses
+its own SSH / `gh` / credential helper; only a chat's repositories attached as
+the person get that person's short-lived Git broker values in each command's
+environment, see [personal-github.md](personal-github.md#git-on-connected-machines),
+and on agents with `github_gateway_proxy` `gh` reaches GitHub as the person
+through a proxy the agent runs for that command, see
+[gh on Connected Machines](personal-github.md#gh-on-connected-machines)),
+repos are **not cloned onto it**, and
 the agent runs under a **per-session working directory** (making its own
 worktrees under that path as it needs them). The authoritative runner Hello
 already reports its absolute launch root; Opengeni persists it and resolves an
@@ -1246,7 +1257,12 @@ move adopted commands to `stopping`, after which the global reconciler issues
 `DELETE .../background-commands/:commandId` also sends that `OpCancel` from
 the API at once, best effort, so the process ends without waiting for the next
 maintenance pass; the reconciler still delivers it when that attempt fails,
-and the pushed exit settles the command. Switching the session's selected machine
+and the pushed exit settles the command. On a compute sandbox the reconciler
+wakes the sandbox for a stop only during the first 15 minutes after it was
+requested, sends it without waking after that, and delivers it again as soon
+as the sandbox wakes (see
+[compute-backend.md](compute-backend.md)); a Connected Machine's agent gets
+it either way. Switching the session's selected machine
 affects future operations only. A connection blip detaches the stream without
 killing the command; replay or exact-instance reconciliation collects its
 terminal result after reconnect.
@@ -1395,8 +1411,7 @@ When the agent uses a fallback shell, it passes the shell's path to commands as
 ### Streaming exec (op-stream)
 
 Connected Machine exec requires a runner that advertises the `op_stream`
-capability and serves the op-stream protocol with
-`OPENGENI_AGENT_OP_STREAM_ENABLED=true` (default on). Opengeni refuses before
+capability and serves the op-stream protocol. Opengeni refuses before
 starting a command when op-stream is unavailable or unsupported; it never
 downgrades exec to request/reply. Output streams as sequenced, credit-flowed
 frames the runner retains
@@ -1800,9 +1815,10 @@ control through its own request below; neither needs a reconnect. Updated
 credentials load into the existing process. Renewal of the same credential family
 updates login/relay tokens without replacing its live NATS connections; changes
 to authority or other connection settings still reconcile through link replacement.
-The signed `/v1/enrollments/renew` machine protocol is outside the browser API
-contract-revision fence, like device polling and token exchange. Its install-key,
-enrollment-generation and revocation checks still apply in production.
+The signed `/v1/enrollments/renew` and `/v1/enrollments/remove` machine protocol
+is outside the browser API contract-revision fence, like device polling and token
+exchange. Its install-key, enrollment-generation and revocation checks still apply
+in production.
 
 A NATS authentication refusal suspends dialing for that exact saved connection;
 it is not treated as an ordinary network outage. The existing renewal loop checks
@@ -2241,6 +2257,10 @@ It returns the same one-hour token and deployment-specific Unix/PowerShell insta
 commands. `allowScreenControl` defaults to false. No additional approval flow is
 introduced. The workspace/account come from the caller's grant, not tool input.
 The tool always mints workspace-shared tokens.
+The commands point at `OPENGENI_PUBLIC_BASE_URL`. Without that setting the tool
+refuses before minting a token, naming the setting, and never returns a command
+for another deployment or the hosted service (see
+[the deployment's own address](deployment.md#the-deployments-own-address)).
 Run the command on the intended machine through an already-authorized execution
 path, then verify readiness with `sandboxes_list`. A token cannot execute the
 installer on a machine for which no access path exists.
@@ -2490,6 +2510,51 @@ agent's privileges.
 - **Permanently un-enroll** a machine (so it can never be attached again) is a
   workspace administration action; it is not wrapped as a typed method on the
   `@opengeni/sdk` client as of 0.5.0.
+- **From the machine itself**, `opengeni-agent uninstall --purge` (or
+  `uninstall.sh --purge`) stops a running agent, removes the machine from every
+  deployment it is connected to, then deletes its credentials. An agent run by
+  systemd or launchd is stopped and removed through the service manager; one
+  started by hand gets `SIGTERM`. A system service is removed only when it runs
+  the agent of the folder purged; any other installed system service is named
+  with the command that removes it. When the Opengeni app runs the agent, purge
+  changes nothing and exits non-zero, asking to quit the app first. Each
+  connection is removed only at the server it was connected with, so its
+  credentials are never sent elsewhere; a `--api-url` typed on the command line
+  limits removal to that server (others print `skipped <server>`), and
+  `$OPENGENI_API_URL` changes nothing. The
+  agent signs `POST /v1/enrollments/remove` with its install key (proof
+  `opengeni:enrollment-remove:v1\n<signedAt>\n<bearer>`, the same key and clock
+  window as renewal). The API revokes the enrollment like the Machines page
+  does, records `actor: "machine"` in the audit metadata and keeps the history.
+  The machine gets back only `outcome`, `code`, `message` and `action`. An
+  already-removed machine gets `already_removed` and nothing is written. When
+  active work blocks removal, the agent prints the server's message and asks to
+  stop or detach the work, then remove the machine on the Machines page.
+  If a deployment can't be reached or refuses, the local uninstall still
+  finishes and prints that the machine must be removed on the Machines page.
+
+### Re-install restarts a running agent
+
+Re-running `install.sh` without a token or workspace id replaces the binary
+and, when the new binary differs, runs `opengeni-agent restart` so a running
+agent moves onto it. The agent is found through the instance lock in its config
+directory. On Linux it is read from the kernel's lock table without taking the
+lock, matched by inode (btrfs reports another device there than `stat` does)
+and confirmed by the process having that lock file open; when the table can't
+confirm it, a shared-lock probe finds it, as on macOS.
+Before anything is sent to it, the process must be a live `opengeni-agent` of
+the same user; run as root, the lock file must be root's. When systemd (user or
+system scope) or launchd runs it, `systemctl restart` or `launchctl kickstart -k`
+restarts the service. A hand-started agent (`opengeni-agent run`) advertises
+`restart=SIGUSR2` and its `version=` in its lock file; on that signal it goes
+offline cleanly and re-execs the installed binary in the same process, as a
+verified self-update does. A stop that arrives before the agent hands its
+running commands over wins over a restart; a verified self-update is never
+turned into a stop, and a stop that arrives after the handover is logged as
+ignored. An agent run by the Opengeni app is left to the app. An
+agent that isn't running is not started, `restart` exits with status 3 and
+prints nothing through `install.sh`, and a fresh install prints the usual next
+steps.
 
 ## React components
 

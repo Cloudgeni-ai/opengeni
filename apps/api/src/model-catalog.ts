@@ -24,9 +24,8 @@ import {
 } from "@opengeni/core";
 
 export {
-  MODEL_CREDENTIAL_READINESS_OBSERVATION_MAX_AGE_MS,
+  MODEL_AVAILABILITY_OBSERVATION_MAX_AGE_MS,
   type ModelAvailabilityObservation,
-  type ModelCredentialReadinessObservation,
 } from "@opengeni/core";
 
 /** Static, client-safe definition projection. No provider secret is reachable. */
@@ -108,9 +107,10 @@ export function projectClientModel(model: ConfiguredModel): ClientModel {
  * Authenticated workspace catalog. Codex definitions are included only when
  * the deployment enables that connection type; concrete readiness is supplied
  * by the existing metadata-only DB seam. API-key presence establishes only
- * local configuration readiness. Federated/token credentials require a fresh,
- * successful typed resolver observation; credential health and provider health
- * are separate inputs and neither is fabricated.
+ * local configuration readiness. Deployment identities (Amazon Bedrock IAM,
+ * Azure AD/managed identity) are ready from validated configuration and
+ * acquired per request, so a failing identity surfaces as that turn's error.
+ * Credential readiness and provider health are separate inputs.
  */
 export function buildWorkspaceModelCatalog(
   input: WorkspaceModelSelectionInput,
@@ -173,6 +173,7 @@ export function projectWorkspaceModelCatalog(
     ...projectClientModel(withoutUnavailableLatencyModes(selection)),
     credentialReadiness: selection.credentialReadiness,
     policyAllowed: selection.policyAllowed,
+    ...(selection.newerVersionOf?.length ? { newerVersionOf: [...selection.newerVersionOf] } : {}),
     availability: selection.availability,
   }));
   return WorkspaceModelCatalogResponse.parse({

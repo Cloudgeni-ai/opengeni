@@ -32,11 +32,33 @@ export type WorkspaceDraftsChangedEvent = {
   newSession: boolean;
 };
 
+/**
+ * An app the viewer sees may show a different sidebar badge: read the
+ * viewer's app badges again. It names no app and carries no count.
+ */
+export type WorkspaceAppBadgesChangedEvent = {
+  type: "workspace.apps.badges.changed";
+  workspaceId: string;
+};
+
+/**
+ * The viewer's own inbox changed, in this or another of their workspaces
+ * (an item opened, closed, was read or snoozed), or the stream reconnected:
+ * read the inbox again. It names no item and carries no count; only the
+ * inbox's owner receives it.
+ */
+export type WorkspaceInboxChangedEvent = {
+  type: "workspace.inbox.changed";
+  workspaceId: string;
+};
+
 export type WorkspaceLiveEvent =
   | WorkspaceControlEvent
   | WorkspaceInteractionRevisionEvent
   | WorkspaceSessionListEvent
-  | WorkspaceDraftsChangedEvent;
+  | WorkspaceDraftsChangedEvent
+  | WorkspaceAppBadgesChangedEvent
+  | WorkspaceInboxChangedEvent;
 
 export type WorkspaceLiveStreamOptions = Omit<StreamSessionEventsOptions, "after"> & {
   controlAfter?: number;
@@ -116,6 +138,12 @@ export function parseWorkspaceLiveEvent(data: string): WorkspaceLiveEvent | null
       sessionIds: value.sessionIds as string[],
       newSession: value.newSession,
     };
+  }
+  if (value.type === "workspace.apps.badges.changed" && typeof value.workspaceId === "string") {
+    return { type: "workspace.apps.badges.changed", workspaceId: value.workspaceId };
+  }
+  if (value.type === "workspace.inbox.changed" && typeof value.workspaceId === "string") {
+    return { type: "workspace.inbox.changed", workspaceId: value.workspaceId };
   }
   if (typeof value.sequence !== "number") return null;
   if (

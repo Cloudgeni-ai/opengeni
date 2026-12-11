@@ -1,4 +1,5 @@
 import type { ChatClient } from "@opengeni/sdk";
+import { isConnectionCardNoticeKey } from "@opengeni/contracts/connection-card-notice";
 import type {
   ChatSession as Session,
   Session as FullSession,
@@ -21,8 +22,12 @@ export type UseSessionOptions<Client extends ChatClient = OpenGeniClient> =
     SessionEventFeedOptions & {
       /** Re-fetch on an interval (ms). Off by default — pair with `useSessionEvents` for live status. */
       pollIntervalMs?: number | undefined;
-      /** Optional shared causal clock invoked when each network read starts. */
-      beginRead?: (() => number) | undefined;
+      /**
+       * Optional shared causal clock invoked when each network read starts.
+       * `startedAt` is the client's own shared-read stamp for that start, when
+       * it has one (a read started ahead of the open reports its real start).
+       */
+      beginRead?: ((startedAt?: number) => number) | undefined;
     };
 
 export type UseSessionResult<S extends Session = FullSession> = {
@@ -47,13 +52,32 @@ export function isTitleEvent(event: Pick<SessionEvent, "type">): boolean {
   return event.type === "session.title_set";
 }
 
-function isSessionDetailEvent(event: Pick<SessionEvent, "type">): boolean {
+/**
+ * A connection card's notice was posted or withdrawn: the server sets or
+ * clears the chat's `awaitingConnectionSince` in the same commit, and only a
+ * fresh read shows that (a turn starting clears it too, but its status change
+ * already reads the chat again). Other notices leave the wait alone; one
+ * without a key is read to be safe.
+ */
+function isConnectionCardNoticeEvent(event: Pick<SessionEvent, "type" | "payload">): boolean {
+  if (
+    event.type !== "session.notification.posted" &&
+    event.type !== "session.notification.withdrawn"
+  )
+    return false;
+  const key = (event.payload as { key?: unknown } | null | undefined)?.key;
+  return typeof key !== "string" || isConnectionCardNoticeKey(key);
+}
+
+function isSessionDetailEvent(event: Pick<SessionEvent, "type" | "payload">): boolean {
   return (
     isTitleEvent(event) ||
     // Description or avatar edits (by a person or the agent) refresh the header.
     event.type === "session.profile_set" ||
     // The agent said it waits on a person, or stopped waiting.
     event.type === "session.waiting_on.changed" ||
+    // The chat started or stopped waiting on a connection card.
+    isConnectionCardNoticeEvent(event) ||
     // The chat's model, effort or speed changed (for example by the agent).
     event.type === "session.model_settings.updated" ||
     event.type.startsWith("session.command.") ||
@@ -82,6 +106,9 @@ export function useSession(
   const [override, setOverride] = useState<Session | null>(null);
   const nextReadRevision = useRef(0);
   const nextReadGeneration = useRef(0);
+  // The conversation whose first read has started: only that read may take
+  // one started ahead of the open.
+  const openedSessionRef = useRef<string | null>(null);
   const beginRead = options.beginRead;
   const { run, mutating, mutationError, clearMutationError } = useMutationRunner();
   const load = useCallback(
@@ -90,11 +117,14 @@ export function useSession(
         return null;
       }
       let readGeneration = 0;
+      const opening = openedSessionRef.current !== sessionId;
+      openedSessionRef.current = sessionId;
       // The live stream's head read joins this read (see session-detail-read).
       const fetched = await readFreshSessionDetail(client, workspaceId, sessionId, {
         signal,
-        onRequestStart: () => {
-          readGeneration = beginRead?.() ?? ++nextReadGeneration.current;
+        opening,
+        onRequestStart: (startedAt) => {
+          readGeneration = beginRead?.(startedAt) ?? ++nextReadGeneration.current;
         },
       });
       // A fresh server read supersedes any optimistic/event-driven override.

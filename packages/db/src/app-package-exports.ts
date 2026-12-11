@@ -154,17 +154,3 @@ export async function settleAppPackageExport(
       where workspace_id = ${input.workspaceId}::uuid and id = ${input.id}::uuid`);
   });
 }
-
-/** A workspace's stored export keys, read before the workspace is deleted. */
-export async function listAppPackageExportKeys(
-  db: Database,
-  workspaceId: string,
-): Promise<string[]> {
-  return await withWorkspaceRls(db, workspaceId, async (tx) => {
-    const rows = await rawRows<{ object_key: string }>(
-      tx,
-      sql`select object_key from app_package_exports where workspace_id = ${workspaceId}::uuid`,
-    );
-    return rows.map((row) => row.object_key);
-  });
-}

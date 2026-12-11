@@ -308,6 +308,27 @@ export function hasResponsesTurn(): boolean {
 }
 const continuationAdmission = new AsyncLocalStorage<(signal: AbortSignal) => Promise<void>>();
 const dispatchObservation = new AsyncLocalStorage<(transport: ModelRequestTransport) => void>();
+const warmupOnly = new AsyncLocalStorage<true>();
+
+/**
+ * Run `fn` so that a Responses request it makes only opens (warms) the current
+ * conversation's connection with that request's exact URL and headers, and
+ * resolves to an empty 204 response. Nothing is sent to the provider, over a
+ * socket or HTTP: the provider client builds the headers exactly as for a real
+ * request, so the first real request finds this connection.
+ */
+export function withResponsesWarmup<T>(fn: () => T): T {
+  return warmupOnly.run(true, fn);
+}
+
+export function isResponsesWarmup(): boolean {
+  return warmupOnly.getStore() === true;
+}
+
+/** The response a warm-up request resolves to; never a provider response. */
+export function responsesWarmupResponse(): Response {
+  return new Response(null, { status: 204 });
+}
 
 export function withModelTransportObservation<T>(
   observe: (transport: ModelRequestTransport) => void,
@@ -702,9 +723,11 @@ export function responsesTransport(
     options.createSocket === undefined ? nodeWebSocketFactory() : options.createSocket;
   if (!createSocket) {
     return Object.assign(
-      (input: string | URL | Request, init?: RequestInit) => {
+      async (input: string | URL | Request, init?: RequestInit) => {
+        // No socket to open: a warm-up has nothing to do and sends nothing.
+        if (isResponsesWarmup()) return responsesWarmupResponse();
         dispatchObservation.getStore()?.({ kind: "http", reason: "unavailable" });
-        return http(input, init);
+        return await http(input, init);
       },
       {
         warm: () => undefined,
@@ -1028,6 +1051,10 @@ export function responsesTransport(
     const url = requestUrl(input);
     const method = (init?.method ?? "GET").toUpperCase();
     const body = init?.body;
+    if (isResponsesWarmup()) {
+      if (url && method === "POST") warm(url, init?.headers ?? {});
+      return responsesWarmupResponse();
+    }
     if (!url || method !== "POST" || !endpoint.url.test(url)) {
       dispatchObservation.getStore()?.({ kind: "http", reason: "not_eligible" });
       return await http(input, init);

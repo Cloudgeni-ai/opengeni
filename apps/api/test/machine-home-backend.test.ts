@@ -63,9 +63,8 @@ const settings = testSettings({
   sandboxBackend: "modal",
   sandboxOwnershipEnabled: true,
   sandboxSelfhostedEnabled: true,
-  // This fixture deliberately has no op-stream connection. Terminal exec must
+  // The bus below deliberately has no op-stream connection. Terminal exec must
   // therefore fail before dispatch instead of downgrading to request/reply.
-  agentOpStreamEnabled: false,
   sandboxSelfhostedExecTimeoutMs: 30_000,
   selfhostedRelayUrl: "wss://relay.example",
   publicBaseUrl: "https://app.example",

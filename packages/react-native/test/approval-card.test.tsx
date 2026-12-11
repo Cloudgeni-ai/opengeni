@@ -1,0 +1,426 @@
+import { afterEach, describe, expect, mock, test } from "bun:test";
+import { act, createElement, useEffect, type ReactNode } from "react";
+import type { ToolActionReview } from "@opengeni/sdk";
+import type { PendingApproval } from "@opengeni/react/session";
+import {
+  flush,
+  registerDom,
+  renderComponent,
+  type RenderedComponent,
+} from "../../react/test/render-hook";
+
+/*
+ * The standard approval card on React Native, as on the web: a quiet status
+ * line, the action as the heading, up to three named records, one calm
+ * consequence line, then the details label over value; Decline and Approve
+ * side by side, Approve on the trailing side; several waiting read as one
+ * stack with a pager.
+ *
+ * Bun cannot parse react-native's Flow sources, so host components are DOM
+ * stand-ins. A Text lays itself out as one line per 40 characters and reports
+ * it through onTextLayout, so clamping can be read off `data-lines`.
+ */
+type HostProps = {
+  children?: ReactNode;
+  accessibilityLabel?: string;
+  accessibilityRole?: string;
+  accessibilityElementsHidden?: boolean;
+  numberOfLines?: number;
+  onTextLayout?: (event: { nativeEvent: { lines: unknown[] } }) => void;
+};
+function textOf(children: ReactNode): string {
+  if (children === null || children === undefined || typeof children === "boolean") return "";
+  if (Array.isArray(children)) return children.map(textOf).join("");
+  if (typeof children === "object") return "";
+  return String(children);
+}
+function hostElement(tag: string) {
+  return function Host(props: HostProps) {
+    return createElement(
+      tag,
+      {
+        "aria-label": props.accessibilityLabel,
+        "data-role": props.accessibilityRole,
+      },
+      props.children,
+    );
+  };
+}
+function HostText(props: HostProps) {
+  const { onTextLayout, children } = props;
+  useEffect(() => {
+    if (!onTextLayout) return;
+    const length = Math.max(1, Math.ceil(textOf(children).length / 40));
+    onTextLayout({ nativeEvent: { lines: Array.from({ length }) } });
+  });
+  return createElement(
+    "span",
+    {
+      "aria-label": props.accessibilityLabel,
+      "data-role": props.accessibilityRole,
+      "aria-hidden": props.accessibilityElementsHidden ? "true" : undefined,
+      "data-lines": props.numberOfLines,
+    },
+    children,
+  );
+}
+
+mock.module("react-native", () => {
+  function Pressable(props: {
+    children?: ReactNode | ((state: { pressed: boolean }) => ReactNode);
+    onPress?: () => void;
+    disabled?: boolean;
+    accessibilityLabel?: string;
+    accessibilityRole?: string;
+    accessibilityState?: { busy?: boolean };
+  }) {
+    return createElement(
+      "button",
+      {
+        type: "button",
+        disabled: props.disabled,
+        onClick: () => props.onPress?.(),
+        "aria-label": props.accessibilityLabel,
+        "aria-busy": props.accessibilityState?.busy ? "true" : undefined,
+        "data-role": props.accessibilityRole,
+      },
+      typeof props.children === "function" ? props.children({ pressed: false }) : props.children,
+    );
+  }
+  return {
+    View: hostElement("div"),
+    Text: HostText,
+    ScrollView: hostElement("div"),
+    ActivityIndicator: () => createElement("i", { "data-spinner": "" }),
+    Pressable,
+    TextInput: hostElement("input"),
+    Platform: { OS: "ios", select: (options: Record<string, unknown>) => options.ios },
+    StyleSheet: { create: (styles: unknown) => styles, hairlineWidth: 1 },
+    Modal: hostElement("div"),
+    KeyboardAvoidingView: hostElement("div"),
+    Animated: {
+      View: hostElement("div"),
+      Value: function AnimatedValue() {},
+      timing: () => ({ start: () => {} }),
+    },
+    Easing: { out: () => (value: number) => value, cubic: (value: number) => value },
+    PanResponder: { create: () => ({ panHandlers: {} }) },
+    ActionSheetIOS: { showActionSheetWithOptions: () => {} },
+    Alert: { alert: () => {} },
+    AppState: { addEventListener: () => ({ remove: () => {} }), currentState: "active" },
+    FlatList: hostElement("div"),
+    Image: hostElement("img"),
+    Linking: { openURL: async () => {} },
+    Share: { share: async () => ({}) },
+    AccessibilityInfo: { isReduceMotionEnabled: async () => false },
+    useWindowDimensions: () => ({ width: 390, height: 844 }),
+  };
+});
+mock.module("react-native-svg", () => {
+  const nothing = () => null;
+  return {
+    default: nothing,
+    Circle: nothing,
+    Defs: nothing,
+    Line: nothing,
+    LinearGradient: nothing,
+    Path: nothing,
+    Polyline: nothing,
+    Rect: nothing,
+    Stop: nothing,
+  };
+});
+const layoutAnimation = { duration: () => layoutAnimation, delay: () => layoutAnimation };
+mock.module("react-native-reanimated", () => ({
+  default: { View: hostElement("div"), Text: HostText, ScrollView: hostElement("div") },
+  cancelAnimation: () => undefined,
+  Easing: { linear: (value: number) => value, inOut: () => (value: number) => value },
+  FadeIn: layoutAnimation,
+  FadeInDown: layoutAnimation,
+  FadeOut: layoutAnimation,
+  FadeOutDown: layoutAnimation,
+  FadeOutUp: layoutAnimation,
+  LinearTransition: layoutAnimation,
+  interpolateColor: () => "#000",
+  KeyboardState: { UNKNOWN: 0, OPENING: 1, OPEN: 2, CLOSING: 3, CLOSED: 4 },
+  useAnimatedKeyboard: () => ({ state: { value: 2 }, height: { value: 0 } }),
+  useAnimatedStyle: () => ({}),
+  useReducedMotion: () => true,
+  useSharedValue: (value: unknown) => ({ value }),
+  withRepeat: (value: unknown) => value,
+  withTiming: (value: unknown) => value,
+}));
+
+registerDom();
+
+const { ApprovalStrip } = await import("../src/timeline/decisions");
+
+let mounted: RenderedComponent | null = null;
+afterEach(async () => {
+  const current = mounted;
+  mounted = null;
+  await current?.unmount();
+});
+
+const item = (id: string): PendingApproval =>
+  ({
+    id,
+    name: "mail__archive_messages",
+    arguments: { query: "label:newsletters" },
+    display: { toolName: "archive_messages", title: "Archive Messages" },
+  }) as PendingApproval;
+
+function review(id: string, overrides: Partial<ToolActionReview> = {}): ToolActionReview {
+  return {
+    version: 1,
+    id,
+    actionDigest: "",
+    revision: "host",
+    status: "pending",
+    title: `Archive 5 newsletters (${id})`,
+    consequence: "They leave the inbox for every person on the shared mailbox.",
+    consequenceKind: "external",
+    selectionCount: 5,
+    selectionKind: "messages",
+    samples: [
+      { id: "m1", title: "Weekly digest", provenance: "host" },
+      { id: "m2", title: "Product news", provenance: "host" },
+      { id: "m3", title: "Release notes", provenance: "host" },
+    ],
+    effects: [],
+    fields: [
+      { path: "folder", key: "folder", label: "Folder", preview: "Newsletters", truncated: false },
+    ],
+    moreFields: 0,
+    reason: "",
+    createdAt: "",
+    updatedAt: "",
+    approveLabel: "Archive",
+    availableActions: ["approve", "reject"],
+    detailsAvailable: true,
+    ...overrides,
+  } as ToolActionReview;
+}
+
+const text = () => mounted!.container.textContent ?? "";
+const buttons = () => [...mounted!.container.querySelectorAll("button")];
+const button = (label: string) => buttons().find((entry) => entry.textContent?.trim() === label);
+const strip = (
+  approvals: PendingApproval[],
+  options: {
+    overrides?: Partial<ToolActionReview>;
+    allowApproveAll?: boolean;
+    onDecide?: (id: string, decision: "approve" | "reject") => Promise<void>;
+  } = {},
+) =>
+  createElement(ApprovalStrip, {
+    approvals,
+    allowApproveAll: options.allowApproveAll,
+    loadReview: async (approval: PendingApproval) => review(approval.id, options.overrides),
+    onDecide: options.onDecide ?? (async () => {}),
+  });
+
+describe("the standard approval card on React Native", () => {
+  test("reads top to bottom: status, heading, records, consequence, values", async () => {
+    mounted = await renderComponent(strip([item("a")]));
+    await flush();
+    const all = text();
+    const order = [
+      "Approval needed",
+      "Archive 5 newsletters (a)",
+      "Weekly digest",
+      "Product news",
+      "Release notes",
+      "and 2 more",
+      "They leave the inbox",
+      "Folder",
+      "Newsletters",
+    ].map((part) => all.indexOf(part));
+    for (const position of order) expect(position).toBeGreaterThanOrEqual(0);
+    expect([...order].sort((left, right) => left - right)).toEqual(order);
+    // No warning colour on the buttons: Approve keeps the host's own label.
+    expect(button("Archive")).toBeDefined();
+  });
+
+  test("Decline and Approve sit side by side, Approve on the trailing side", async () => {
+    mounted = await renderComponent(strip([item("a")]));
+    await flush();
+    const labels = buttons().map((entry) => entry.textContent?.trim());
+    expect(labels.indexOf("Decline")).toBeGreaterThanOrEqual(0);
+    expect(labels.indexOf("Archive")).toBeGreaterThan(labels.indexOf("Decline"));
+  });
+
+  test("long text shows six lines with Show all, and opens whole", async () => {
+    const long = "A sentence that keeps going on and on. ".repeat(12).trim();
+    mounted = await renderComponent(strip([item("a")], { overrides: { consequence: long } }));
+    await flush();
+    const consequence = () =>
+      [...mounted!.container.querySelectorAll("span:not([aria-hidden])")].find(
+        (entry) => entry.textContent === long,
+      )!;
+    expect(consequence().getAttribute("data-lines")).toBe("6");
+    await act(async () => button("Show all")!.click());
+    expect(consequence().getAttribute("data-lines")).toBeNull();
+    expect(button("Show less")).toBeDefined();
+  });
+
+  test("short text is never clamped and offers no toggle", async () => {
+    mounted = await renderComponent(strip([item("a")]));
+    await flush();
+    expect(button("Show all")).toBeUndefined();
+  });
+
+  test("several waiting read as one stack: N waiting, a pager, and the bulk decisions", async () => {
+    mounted = await renderComponent(
+      strip([item("a"), item("b"), item("c")], { overrides: { consequenceKind: undefined } }),
+    );
+    await flush();
+    expect(text()).toMatch(/3\swaiting/u);
+    expect(text()).toMatch(/1\sof\s3/u);
+    // One card at a time.
+    expect(text()).toContain("Archive 5 newsletters (a)");
+    expect(text()).not.toContain("Archive 5 newsletters (b)");
+    const previous = mounted.container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Previous action"]',
+    )!;
+    const next = mounted.container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Next action"]',
+    )!;
+    expect(previous.disabled).toBe(true);
+    await act(async () => next.click());
+    await flush();
+    expect(text()).toMatch(/2\sof\s3/u);
+    expect(text()).toContain("Archive 5 newsletters (b)");
+    expect(button("Approve all 3")).toBeDefined();
+    expect(button("Decline all")).toBeDefined();
+  });
+
+  test("Approve all hides itself while any waiting action can't be undone or reaches outside", async () => {
+    for (const kind of ["irreversible", "external"] as const) {
+      mounted = await renderComponent(
+        createElement(ApprovalStrip, {
+          approvals: [item("a"), item("b"), item("c")],
+          loadReview: async (approval: PendingApproval) =>
+            review(approval.id, { consequenceKind: approval.id === "b" ? kind : undefined }),
+          onDecide: async () => {},
+        }),
+      );
+      await flush();
+      expect(buttons().some((entry) => entry.textContent?.startsWith("Approve all"))).toBe(false);
+      expect(button("Decline all")).toBeDefined();
+      await mounted.unmount();
+      mounted = null;
+    }
+  });
+
+  test("the host can turn off Approve all; Decline all stays", async () => {
+    mounted = await renderComponent(
+      strip([item("a"), item("b")], {
+        allowApproveAll: false,
+        overrides: { consequenceKind: undefined },
+      }),
+    );
+    await flush();
+    expect(buttons().some((entry) => entry.textContent?.startsWith("Approve all"))).toBe(false);
+    expect(button("Decline all")).toBeDefined();
+  });
+
+  test("a bulk run skips an action that changed after Approve all was pressed", async () => {
+    const sent: string[] = [];
+    let release: (() => void) | null = null;
+    const onDecide = (id: string, decision: "approve" | "reject") => {
+      sent.push(`${id}:${decision}`);
+      return id === "a"
+        ? new Promise<void>((resolve) => {
+            release = resolve;
+          })
+        : Promise.resolve();
+    };
+    const options = { overrides: { consequenceKind: undefined }, onDecide };
+    mounted = await renderComponent(strip([item("a"), item("b"), item("c")], options));
+    await flush();
+    await act(async () => button("Approve all 3")!.click());
+    expect(sent).toEqual(["a:approve"]);
+    // B now acts on something else; nobody has seen that.
+    const changed = { ...item("b"), arguments: { query: "label:receipts" } } as PendingApproval;
+    await mounted.rerender(strip([item("a"), changed, item("c")], options));
+    await act(async () => release!());
+    await flush();
+    expect(sent).toEqual(["a:approve", "c:approve"]);
+  });
+
+  test("a bulk run starts no new decision once the strip has gone", async () => {
+    const sent: string[] = [];
+    let release: (() => void) | null = null;
+    mounted = await renderComponent(
+      strip([item("a"), item("b"), item("c")], {
+        overrides: { consequenceKind: undefined },
+        onDecide: (id, decision) => {
+          sent.push(`${id}:${decision}`);
+          return new Promise<void>((resolve) => {
+            release = resolve;
+          });
+        },
+      }),
+    );
+    await flush();
+    await act(async () => button("Decline all")!.click());
+    expect(sent).toEqual(["a:reject"]);
+    await mounted.unmount();
+    mounted = null;
+    // The request already sent may finish; nothing more is sent.
+    await act(async () => release!());
+    await flush();
+    expect(sent).toEqual(["a:reject"]);
+  });
+
+  test("a decided card leaves at once and the next waiting action takes its place", async () => {
+    const decided: string[] = [];
+    mounted = await renderComponent(
+      strip([item("a"), item("b")], {
+        onDecide: async (id, decision) => {
+          decided.push(`${id}:${decision}`);
+        },
+      }),
+    );
+    await flush();
+    await act(async () => button("Archive")!.click());
+    await flush();
+    expect(decided).toEqual(["a:approve"]);
+    expect(text()).toContain("Archive 5 newsletters (b)");
+    expect(button("Archive")?.disabled).toBe(false);
+  });
+
+  test("approving shows a spinner in the button; a failed send offers the same decision again", async () => {
+    const sent: string[] = [];
+    let gate: { resolve: () => void; reject: (error: unknown) => void } | null = null;
+    mounted = await renderComponent(
+      strip([item("a")], {
+        onDecide: (id, decision) => {
+          sent.push(`${id}:${decision}`);
+          return new Promise<void>((resolve, reject) => {
+            gate = { resolve, reject };
+          });
+        },
+      }),
+    );
+    await flush();
+    await act(async () => button("Archive")!.click());
+    const approving = button("Archive")!;
+    expect(approving.getAttribute("aria-busy")).toBe("true");
+    expect(approving.querySelector("[data-spinner]")).not.toBeNull();
+    await act(async () => {
+      gate!.reject(new Error("The network is offline"));
+    });
+    await flush();
+    const alert = mounted.container.querySelector('[data-role="alert"]');
+    expect(alert?.textContent).toContain("Couldn't approve: The network is offline");
+    await act(async () => button("Try again")!.click());
+    expect(sent).toEqual(["a:approve", "a:approve"]);
+    await act(async () => {
+      gate!.resolve();
+    });
+    await flush();
+    expect(mounted.container.querySelector('[data-role="alert"]')).toBeNull();
+  });
+});

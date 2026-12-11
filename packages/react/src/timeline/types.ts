@@ -75,6 +75,8 @@ export type UserMessageItem = {
   delivery?:
     | {
         state: "sending" | "queued" | "failed";
+        /** Why a message still sending waits on this device (see `ComposerOptimisticMessage.waiting`). */
+        waiting?: "connection" | "earlier" | undefined;
         error?: string | undefined;
         onRetry?: (() => void) | undefined;
         onEdit?: (() => void) | undefined;
@@ -497,6 +499,11 @@ export type NoticeItem = {
    * was answered, by the person or automatically. Presentation only.
    */
   unmatchedDecision?: "person" | "automatic";
+  /**
+   * The turn an approval wait paused, so it groups with that turn even when it
+   * asks before the turn's first step. Presentation only.
+   */
+  approvalTurnId?: string;
   /** Presentation-only evidence that a historical approval wait resumed. */
   resolvedAt?: string;
   /**
@@ -717,6 +724,8 @@ export type TurnOutcome = "complete" | "failed" | "cancelled";
 
 export type TurnEndItem = {
   kind: "turn-end";
+  /** The person stopped this turn (Stop or Escape); it reads "stopped", not "interrupted". */
+  stopped?: true;
   /** A durable Retry reopened this failed logical turn; its failure is history. */
   resumedAt?: string;
   /** Keep an existing answer visible when a recorded input wait ends without final output. */
@@ -818,6 +827,8 @@ export type TimelineGroup =
       id: string;
       items: ActivityItem[];
       outcome?: TurnOutcome;
+      /** The person stopped this turn (Stop or Escape); it reads "stopped", not "interrupted". */
+      stopped?: true;
       failureText?: string;
       /** The recorded diagnostic text `failureText` replaced, for a Details disclosure. */
       failureDetail?: string;
@@ -873,6 +884,8 @@ export type TimelineGroup =
       kind: "turn";
       id: string;
       outcome: TurnOutcome;
+      /** The person stopped this turn (Stop or Escape). */
+      stopped?: true;
       failureText?: string;
       /** The recorded diagnostic text `failureText` replaced, for a Details disclosure. */
       failureDetail?: string;

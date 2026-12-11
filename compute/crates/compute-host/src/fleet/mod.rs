@@ -59,8 +59,8 @@ pub use fence::{
 pub use gate::Admission;
 pub use gate::{LeaseGate, boot_now, slept};
 pub use guard::{
-    Fence, Freezes, GuardConfig, STEP as GUARD_STEP, Said, guard_ready, hold_lock, keep_resident,
-    ready_lock, run_guard,
+    Fence, Freezes, GOING_DOWN_WITHIN, GuardConfig, STEP as GUARD_STEP, Said, Stop, guard_ready,
+    hold_lock, keep_resident, machine_going_down, ready_lock, run_guard,
 };
 pub use lease::{terms_of, wire_terms};
 pub use leased::Leased;

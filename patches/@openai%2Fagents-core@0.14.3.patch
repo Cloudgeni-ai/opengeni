@@ -2774,6 +2774,168 @@ index 16e5f2880c65589ad4dc3e2455a333a42e35b073..64add9395504cf3bb53411ec83c5bcbd
              return segments.join('\n\n');
          },
      });
+diff --git a/dist/sandbox/runtime/providedSessionManifest.js b/dist/sandbox/runtime/providedSessionManifest.js
+index 74f83af00a08979800b32e8203b4161a4407105f..af945904eda3a45e7438d9b6a62b192ff8f9bc0d 100644
+--- a/dist/sandbox/runtime/providedSessionManifest.js
++++ b/dist/sandbox/runtime/providedSessionManifest.js
+@@ -5,7 +5,6 @@ const errors_1 = require("../../errors.js");
+ const entries_1 = require("../entries/index.js");
+ const manifest_1 = require("../manifest.js");
+ const compare_1 = require("../shared/compare.js");
+-const environment_1 = require("../shared/environment.js");
+ const manifestCollections_1 = require("../shared/manifestCollections.js");
+ const remoteMountCommandAllowlist_1 = require("../shared/remoteMountCommandAllowlist.js");
+ const manifestPersistence_1 = require("../sandboxes/shared/manifestPersistence.js");
+@@ -40,24 +39,25 @@ async function applyManifestToProvidedSession(session, manifest, runAs) {
+ }
+ function validateProvidedSessionManifestUpdate(current, target) {
+     if (current.root !== target.root) {
+-        throw new errors_1.UserError('Live sandbox sessions cannot change manifest.root. Create or resume a session with the desired root instead.');
++        throw providedSessionManifestRefusal('Live sandbox sessions cannot change manifest.root. Create or resume a session with the desired root instead.');
+     }
+-    validateNoEnvironmentDelta(current, target);
++    // Opengeni: a live provided session keeps the environment it was started
++    // with. The delta below never carries environment, so a different declared
++    // environment was never applied; refusing it only ended the whole run.
+     validateNoAddedOrChangedNamedObjects('users', current.users, target.users);
+     validateNoAddedOrChangedNamedObjects('groups', current.groups, target.groups);
+     validateProvidedEntryUpdates(current, target);
+ }
+-function validateNoEnvironmentDelta(current, target) {
+-    const currentEnvironment = (0, environment_1.serializeManifestEnvironment)(current);
+-    const targetEnvironment = (0, environment_1.serializeManifestEnvironment)(target);
+-    const hasDelta = Object.entries(targetEnvironment).some(([key, value]) => !(0, compare_1.jsonEqual)(currentEnvironment[key], value));
+-    if (hasDelta) {
+-        throw new errors_1.UserError('Live sandbox sessions cannot change manifest environment variables. Create or resume a session with the desired environment instead.');
+-    }
++// Opengeni: marks the run-start refusals of a live provided session so a host
++// can recognize them by type and code, never by message text.
++function providedSessionManifestRefusal(message) {
++    const error = new errors_1.UserError(message);
++    error.code = 'provided_session_manifest_refused';
++    return error;
+ }
+ function validateNoAddedOrChangedNamedObjects(label, current, target) {
+     if ((0, manifestCollections_1.addedOrChangedNamedObjects)(current, target).length > 0) {
+-        throw new errors_1.UserError(`Live sandbox sessions cannot change manifest ${label}. Create or resume a session with the desired ${label} instead.`);
++        throw providedSessionManifestRefusal(`Live sandbox sessions cannot change manifest ${label}. Create or resume a session with the desired ${label} instead.`);
+     }
+ }
+ function validateProvidedEntryUpdates(current, target) {
+@@ -69,27 +69,27 @@ function validateProvidedEntryUpdates(current, target) {
+         const existingEntry = currentEntriesByPath.get(logicalPath);
+         if (!existingEntry) {
+             if ((0, entries_1.isMount)(entry)) {
+-                throw new errors_1.UserError(`Live sandbox sessions cannot add mount entries: ${logicalPath || '.'}`);
++                throw providedSessionManifestRefusal(`Live sandbox sessions cannot add mount entries: ${logicalPath || '.'}`);
+             }
+             continue;
+         }
+         if (existingEntry.type !== entry.type) {
+-            throw new errors_1.UserError(`Live sandbox sessions cannot replace manifest entry types: ${logicalPath || '.'}`);
++            throw providedSessionManifestRefusal(`Live sandbox sessions cannot replace manifest entry types: ${logicalPath || '.'}`);
+         }
+         if ((0, entries_1.isMount)(existingEntry) || (0, entries_1.isMount)(entry)) {
+             if (!(0, compare_1.jsonEqual)(existingEntry, entry)) {
+-                throw new errors_1.UserError(`Live sandbox sessions cannot change mount entries: ${logicalPath || '.'}`);
++                throw providedSessionManifestRefusal(`Live sandbox sessions cannot change mount entries: ${logicalPath || '.'}`);
+             }
+             continue;
+         }
+         if ((0, entries_1.isDir)(existingEntry) && (0, entries_1.isDir)(entry)) {
+             if (!(0, compare_1.jsonEqual)(manifestEntryWithoutDirChildren(existingEntry), manifestEntryWithoutDirChildren(entry))) {
+-                throw new errors_1.UserError(`Live sandbox sessions cannot change manifest entries: ${logicalPath || '.'}`);
++                throw providedSessionManifestRefusal(`Live sandbox sessions cannot change manifest entries: ${logicalPath || '.'}`);
+             }
+             continue;
+         }
+         if (!(0, compare_1.jsonEqual)(existingEntry, entry)) {
+-            throw new errors_1.UserError(`Live sandbox sessions cannot change manifest entries: ${logicalPath || '.'}`);
++            throw providedSessionManifestRefusal(`Live sandbox sessions cannot change manifest entries: ${logicalPath || '.'}`);
+         }
+     }
+ }
+diff --git a/dist/sandbox/runtime/providedSessionManifest.mjs b/dist/sandbox/runtime/providedSessionManifest.mjs
+index a04ec50ce808987932f14eac6d0d412e8dfbb840..037e05c8e14931f465986a099d3264606ddb8c39 100644
+--- a/dist/sandbox/runtime/providedSessionManifest.mjs
++++ b/dist/sandbox/runtime/providedSessionManifest.mjs
+@@ -2,7 +2,6 @@ import { UserError } from "../../errors.mjs";
+ import { isDir, isMount } from "../entries/index.mjs";
+ import { normalizeRelativePath, Manifest } from "../manifest.mjs";
+ import { arraysEqual, jsonEqual } from "../shared/compare.mjs";
+-import { serializeManifestEnvironment } from "../shared/environment.mjs";
+ import { addedOrChangedNamedObjects, addedOrChangedPathKeyedObjects, } from "../shared/manifestCollections.mjs";
+ import { isDefaultRemoteMountCommandAllowlist } from "../shared/remoteMountCommandAllowlist.mjs";
+ import { mergeManifestDelta } from "../sandboxes/shared/manifestPersistence.mjs";
+@@ -37,24 +36,25 @@ export async function applyManifestToProvidedSession(session, manifest, runAs) {
+ }
+ function validateProvidedSessionManifestUpdate(current, target) {
+     if (current.root !== target.root) {
+-        throw new UserError('Live sandbox sessions cannot change manifest.root. Create or resume a session with the desired root instead.');
++        throw providedSessionManifestRefusal('Live sandbox sessions cannot change manifest.root. Create or resume a session with the desired root instead.');
+     }
+-    validateNoEnvironmentDelta(current, target);
++    // Opengeni: a live provided session keeps the environment it was started
++    // with. The delta below never carries environment, so a different declared
++    // environment was never applied; refusing it only ended the whole run.
+     validateNoAddedOrChangedNamedObjects('users', current.users, target.users);
+     validateNoAddedOrChangedNamedObjects('groups', current.groups, target.groups);
+     validateProvidedEntryUpdates(current, target);
+ }
+-function validateNoEnvironmentDelta(current, target) {
+-    const currentEnvironment = serializeManifestEnvironment(current);
+-    const targetEnvironment = serializeManifestEnvironment(target);
+-    const hasDelta = Object.entries(targetEnvironment).some(([key, value]) => !jsonEqual(currentEnvironment[key], value));
+-    if (hasDelta) {
+-        throw new UserError('Live sandbox sessions cannot change manifest environment variables. Create or resume a session with the desired environment instead.');
+-    }
++// Opengeni: marks the run-start refusals of a live provided session so a host
++// can recognize them by type and code, never by message text.
++function providedSessionManifestRefusal(message) {
++    const error = new UserError(message);
++    error.code = 'provided_session_manifest_refused';
++    return error;
+ }
+ function validateNoAddedOrChangedNamedObjects(label, current, target) {
+     if (addedOrChangedNamedObjects(current, target).length > 0) {
+-        throw new UserError(`Live sandbox sessions cannot change manifest ${label}. Create or resume a session with the desired ${label} instead.`);
++        throw providedSessionManifestRefusal(`Live sandbox sessions cannot change manifest ${label}. Create or resume a session with the desired ${label} instead.`);
+     }
+ }
+ function validateProvidedEntryUpdates(current, target) {
+@@ -66,27 +66,27 @@ function validateProvidedEntryUpdates(current, target) {
+         const existingEntry = currentEntriesByPath.get(logicalPath);
+         if (!existingEntry) {
+             if (isMount(entry)) {
+-                throw new UserError(`Live sandbox sessions cannot add mount entries: ${logicalPath || '.'}`);
++                throw providedSessionManifestRefusal(`Live sandbox sessions cannot add mount entries: ${logicalPath || '.'}`);
+             }
+             continue;
+         }
+         if (existingEntry.type !== entry.type) {
+-            throw new UserError(`Live sandbox sessions cannot replace manifest entry types: ${logicalPath || '.'}`);
++            throw providedSessionManifestRefusal(`Live sandbox sessions cannot replace manifest entry types: ${logicalPath || '.'}`);
+         }
+         if (isMount(existingEntry) || isMount(entry)) {
+             if (!jsonEqual(existingEntry, entry)) {
+-                throw new UserError(`Live sandbox sessions cannot change mount entries: ${logicalPath || '.'}`);
++                throw providedSessionManifestRefusal(`Live sandbox sessions cannot change mount entries: ${logicalPath || '.'}`);
+             }
+             continue;
+         }
+         if (isDir(existingEntry) && isDir(entry)) {
+             if (!jsonEqual(manifestEntryWithoutDirChildren(existingEntry), manifestEntryWithoutDirChildren(entry))) {
+-                throw new UserError(`Live sandbox sessions cannot change manifest entries: ${logicalPath || '.'}`);
++                throw providedSessionManifestRefusal(`Live sandbox sessions cannot change manifest entries: ${logicalPath || '.'}`);
+             }
+             continue;
+         }
+         if (!jsonEqual(existingEntry, entry)) {
+-            throw new UserError(`Live sandbox sessions cannot change manifest entries: ${logicalPath || '.'}`);
++            throw providedSessionManifestRefusal(`Live sandbox sessions cannot change manifest entries: ${logicalPath || '.'}`);
+         }
+     }
+ }
 diff --git a/dist/sandbox/workspacePaths.js b/dist/sandbox/workspacePaths.js
 index 30fb71f0d5b40c0361d1bbbf0caa80bf3b3e2a34..711435ff36469ea29f71ccae93ab309b2989c680 100644
 --- a/dist/sandbox/workspacePaths.js

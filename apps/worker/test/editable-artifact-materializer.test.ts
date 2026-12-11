@@ -214,6 +214,116 @@ describe("editable artifact materializer", () => {
     expect(fixture.store.failed[0]).toMatchObject({ errorCode: "retry_exhausted" });
   });
 
+  test("materializes document and presentation sources, which carry no CRDT versions", async () => {
+    for (const [modality, format, codecId] of [
+      ["document", "docx", "opengeni.docx"],
+      ["presentation", "pptx", "opengeni.pptx"],
+    ] as const) {
+      const fixture = createFixture({
+        job: makeJob({
+          modality,
+          format,
+          codecId,
+          modelSchemaVersion: 1,
+          operationProtocolVersion: null,
+          snapshotProtocolVersion: null,
+        }),
+        identity: CURRENT_MODALITY_IDENTITY,
+      });
+
+      const summary = await fixture.service().dispatchOnce();
+
+      expect(summary).toMatchObject({ claimed: 1, succeeded: 1, deadLettered: 0 });
+      expect(fixture.store.succeeded[0]).toMatchObject({ mimeType: mimeTypeForFormat(format) });
+    }
+  });
+
+  test("a kernel without per-type versions only materializes spreadsheets", async () => {
+    const fixture = createFixture({
+      job: makeJob({
+        modality: "document",
+        format: "docx",
+        codecId: "opengeni.docx",
+        modelSchemaVersion: 1,
+        operationProtocolVersion: null,
+        snapshotProtocolVersion: null,
+      }),
+      identity: { codecVersions: CURRENT_MODALITY_IDENTITY.codecVersions },
+    });
+
+    const summary = await fixture.service().dispatchOnce();
+
+    expect(summary.deadLettered).toBe(1);
+    expect(fixture.computeCount).toBe(0);
+    // Claim validation checks kernel compatibility, so it settles as a manifest it can't run.
+    expect(fixture.store.failed[0]).toMatchObject({ errorCode: "invalid_job_manifest" });
+  });
+
+  test("a document manifest with CRDT versions is rejected before any work", async () => {
+    const fixture = createFixture({
+      job: makeJob({
+        modality: "document",
+        format: "docx",
+        codecId: "opengeni.docx",
+        modelSchemaVersion: 1,
+      }),
+      identity: CURRENT_MODALITY_IDENTITY,
+    });
+
+    const summary = await fixture.service().dispatchOnce();
+
+    expect(summary.deadLettered).toBe(1);
+    expect(fixture.computeCount).toBe(0);
+    expect(fixture.store.failed[0]).toMatchObject({ errorCode: "invalid_job_manifest" });
+  });
+
+  test("a kernel with other document versions still serves spreadsheets, not documents", async () => {
+    const identity = {
+      ...CURRENT_MODALITY_IDENTITY,
+      modalityVersions: {
+        ...CURRENT_MODALITY_IDENTITY.modalityVersions,
+        document: {
+          modelSchemaVersion: 2,
+          operationProtocolVersion: null,
+          snapshotProtocolVersion: null,
+        },
+      },
+    };
+    const spreadsheet = createFixture({ identity });
+    expect(await spreadsheet.service().dispatchOnce()).toMatchObject({ succeeded: 1 });
+
+    const document = createFixture({
+      job: makeJob({
+        modality: "document",
+        format: "docx",
+        codecId: "opengeni.docx",
+        modelSchemaVersion: 1,
+        operationProtocolVersion: null,
+        snapshotProtocolVersion: null,
+      }),
+      identity,
+    });
+    expect(await document.service().dispatchOnce()).toMatchObject({ deadLettered: 1 });
+    expect(document.computeCount).toBe(0);
+  });
+
+  test("rejects a kernel whose spreadsheet versions are not current", () => {
+    const fixture = createFixture({
+      identity: {
+        modalityVersions: {
+          ...CURRENT_MODALITY_IDENTITY.modalityVersions,
+          spreadsheet: {
+            modelSchemaVersion: 1,
+            operationProtocolVersion: 1,
+            snapshotProtocolVersion: 1,
+          },
+        },
+      },
+    });
+
+    expect(() => fixture.service()).toThrow("spreadsheet versions are not current-only");
+  });
+
   test("production composition defaults disabled and fails closed", () => {
     const fixture = createFixture();
     const dependencies = fixture.dependencies();
@@ -294,9 +404,31 @@ type FixtureOptions = {
   batches?: ClaimedEditableArtifactMaterialization[][];
   batchSize?: number;
   maxAttempts?: number;
+  identity?: Partial<NativeEditableArtifactMaterializerPort["identity"]>;
   materialize?: NativeEditableArtifactMaterializerPort["materialize"];
   verify?: EditableArtifactMaterializationVerifierPort["verify"];
 };
+
+const CURRENT_MODALITY_IDENTITY = Object.freeze({
+  codecVersions: Object.freeze({
+    "opengeni.docx": "codec-1",
+    "opengeni.pptx": "codec-1",
+    "opengeni.xlsx": "codec-1",
+  }),
+  modalityVersions: Object.freeze({
+    spreadsheet: { modelSchemaVersion: 2, operationProtocolVersion: 2, snapshotProtocolVersion: 2 },
+    document: {
+      modelSchemaVersion: 1,
+      operationProtocolVersion: null,
+      snapshotProtocolVersion: null,
+    },
+    presentation: {
+      modelSchemaVersion: 1,
+      operationProtocolVersion: null,
+      snapshotProtocolVersion: null,
+    },
+  }),
+});
 
 function createFixture(options: FixtureOptions = {}) {
   const job = options.job ?? makeJob();
@@ -330,6 +462,7 @@ function createFixture(options: FixtureOptions = {}) {
       supportedModelSchemaVersions: Object.freeze([2]),
       supportedOperationProtocolVersions: Object.freeze([2]),
       supportedSnapshotProtocolVersions: Object.freeze([2]),
+      ...options.identity,
     }),
     async materialize(input) {
       computeCount += 1;

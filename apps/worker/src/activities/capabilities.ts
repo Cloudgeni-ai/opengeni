@@ -111,6 +111,8 @@ export function settingsWithSessionMcpServers(
           : {}),
         ...(server.connectionRef ? { connectionRef: server.connectionRef } : {}),
         headers: server.headers,
+        // A session's own API server: the customer's (attribution only).
+        origin: "customer" as const,
       })),
     ],
   };

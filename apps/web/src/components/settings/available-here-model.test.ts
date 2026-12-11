@@ -221,9 +221,9 @@ describe("loadAvailableHere", () => {
     );
     expect(things.some((thing) => thing.kind === "machine")).toBe(false);
     expect(failed).toEqual(["rig"]);
-    expect(failedSentence(failed)).toBe("Couldn't load rigs.");
+    expect(failedSentence(failed)).toBe("Couldn't load sandbox environments.");
     expect(failedSentence(["machine", "vault", "skills"])).toBe(
-      "Couldn't load machines, vaults and Skills.",
+      "Couldn't load machines, secrets and Skills.",
     );
   });
 

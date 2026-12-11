@@ -341,7 +341,9 @@ describe("UsageMemberList", () => {
     expect(saved).toEqual([{ subject: "ada", rule: { share: 0.3 } }]);
 
     await act(async () => open("grace").click());
-    const defaultOption = r.container.querySelector('input[value="default"]') as HTMLInputElement;
+    const defaultOption = [...r.container.querySelectorAll<HTMLElement>('[role="radio"]')].find(
+      (option) => option.textContent === "Default",
+    )!;
     await act(async () => defaultOption.click());
     await act(async () => save().click());
     await flush();

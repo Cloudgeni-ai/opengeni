@@ -1,0 +1,292 @@
+#!/usr/bin/env bash
+# Tests host-setup's memory headroom and serial-console logging, and
+# console-log, against a stand-in host (a directory for /, and shims for
+# systemctl, systemd-run, modprobe and journalctl), on Linux:
+#
+#   compute/deploy/host/test-host-setup
+#
+# - a dedicated machine raises the kernel's free-memory reserve to 1/256 of
+#   its memory (at most 1 GiB, never below the kernel's own) and kswapd's
+#   band to 150, after turning transparent huge pages off; the settings
+#   override both;
+# - a shared machine keeps its own unless the settings say otherwise;
+# - a dedicated machine with a serial port starts compute-console-log once,
+#   writing to the port, and sets the GCE rsyslog console rule aside so it
+#   does not repeat it, leaving every other rsyslog rule be and restarting
+#   rsyslog only when that changes; `off` undoes both, and a shared machine
+#   does neither by default;
+# - settings that are not numbers or priorities are refused;
+# - console-log copies the journal from its place, or from this boot
+#   without one, leaving out kernel messages the kernel prints itself; a
+#   port that fails under it (as one hung up does) ends it without moving
+#   its place past what it could not write, so that started again it
+#   repeats and skips nothing.
+set -euo pipefail
+
+here=$(cd "$(dirname "$0")" && pwd)
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+failures=0
+ok() { echo "ok: $*"; }
+bad() { echo "FAIL: $*" >&2; failures=$((failures + 1)); }
+expect() { # expect WHAT WANTED GOT
+  if [ "$2" = "$3" ]; then ok "$1"; else bad "$1: wanted [$2], got [$3]"; fi
+}
+
+mkdir -p "$work/bin"
+# systemctl and systemd-run record what they are asked; is-active answers
+# from $work/active, which systemd-run fills, unless $work/run-fails
+# makes it fail.
+cat >"$work/bin/systemctl" <<EOF
+#!/bin/sh
+echo "systemctl \$*" >>"$work/calls"
+case "\$1" in
+  is-active) [ -e "$work/active" ] ;;
+  stop) rm -f "$work/active" ;;
+esac
+EOF
+cat >"$work/bin/systemd-run" <<EOF
+#!/bin/sh
+echo "systemd-run \$*" >>"$work/calls"
+[ ! -e "$work/run-fails" ] || exit 1
+touch "$work/active"
+EOF
+cat >"$work/bin/modprobe" <<EOF
+#!/bin/sh
+echo "modprobe \$*" >>"$work/calls"
+EOF
+chmod 755 "$work/bin/"*
+export PATH=$work/bin:$PATH
+
+# A stand-in host of MEMORY_KIB, whose kernel keeps KERNEL_MIN_FREE, with
+# a serial port and rsyslog unless NO_TTY or NO_RSYSLOG. rsyslog has the
+# GCE guest environment's console rule and, read after it, a rule of the
+# machine's own that sends daemon and kern messages elsewhere.
+host() {
+  rm -rf "$work/root" "$work/calls" "$work/active"
+  local root=$work/root
+  mkdir -p "$root/proc/sys/vm" "$root/sys/kernel/mm/transparent_hugepage" "$root/dev" "$root/etc/rsyslog.d"
+  echo "MemTotal: $1 kB" >"$root/proc/meminfo"
+  echo "$2" >"$root/proc/sys/vm/min_free_kbytes"
+  echo 10 >"$root/proc/sys/vm/watermark_scale_factor"
+  echo 'always [madvise] never' >"$root/sys/kernel/mm/transparent_hugepage/enabled"
+  touch "$root/dev/watchdog0" "$root/calls"
+  : >"$work/calls"
+  # A character device for the port: /dev/null's numbers.
+  [ -n "${NO_TTY:-}" ] || mknod "$root/dev/ttyS0" c 1 3 2>/dev/null || ln -s /dev/null "$root/dev/ttyS0"
+  printf '%s\n' '# Google Compute Engine default console logging.' 'daemon,kern.* /dev/console' >"$root/etc/rsyslog.d/90-google.conf"
+  printf '%s\n' 'daemon,kern.* @@logs.example:514' >"$root/etc/rsyslog.d/95-remote.conf"
+  [ -z "${NO_RSYSLOG:-}" ] || rm -r "$root/etc/rsyslog.d"
+}
+try_setup() {
+  # The huge-page path, which needs no swap file.
+  env COMPUTE_ROOT="$work/root" COMPUTE_HUGE_PAGES=1 "$@" "$here/host-setup" 2>"$work/err"
+}
+setup() {
+  try_setup "$@" || bad "host-setup $*: $(cat "$work/err")"
+}
+vm() { cat "$work/root/proc/sys/vm/$1"; }
+calls() { grep -c -- "$1" "$work/calls" || true; }
+
+# Dedicated, 32 GiB: 1/256 of memory, well above the kernel's 22 MiB.
+host 32874672 22884
+setup
+expect "dedicated: reserve is 1/256 of memory" 128416 "$(vm min_free_kbytes)"
+expect "dedicated: kswapd's band is 150" 150 "$(vm watermark_scale_factor)"
+expect "dedicated: transparent huge pages off" never "$(cat "$work/root/sys/kernel/mm/transparent_hugepage/enabled")"
+# The kernel's own reserve, when larger, stays; a large machine's is capped.
+host 32874672 200000
+setup
+expect "dedicated: a larger kernel reserve stays" 200000 "$(vm min_free_kbytes)"
+host 1056000000 90112
+setup
+expect "dedicated: the reserve is at most 1 GiB" 1048576 "$(vm min_free_kbytes)"
+# The settings win.
+host 32874672 22884
+setup COMPUTE_MIN_FREE_KBYTES=65536 COMPUTE_WATERMARK_SCALE_FACTOR=40
+expect "dedicated: the reserve as set" 65536 "$(vm min_free_kbytes)"
+expect "dedicated: the band as set" 40 "$(vm watermark_scale_factor)"
+
+# Shared: its own, unless set.
+host 32874672 22884
+setup COMPUTE_MACHINE=shared COMPUTE_MEMORY_TOTAL_MIB=16000
+expect "shared: its own reserve" 22884 "$(vm min_free_kbytes)"
+expect "shared: its own band" 10 "$(vm watermark_scale_factor)"
+expect "shared: no console log" 0 "$(calls systemd-run)"
+google=$work/root/etc/rsyslog.d/90-google.conf
+[ -e "$google" ] && [ ! -e "$google.compute-off" ] && ok "shared: rsyslog left alone" || bad "shared: rsyslog's console rule set aside"
+host 32874672 22884
+setup COMPUTE_MACHINE=shared COMPUTE_MEMORY_TOTAL_MIB=16000 COMPUTE_WATERMARK_SCALE_FACTOR=100 COMPUTE_CONSOLE_LOG=warning
+expect "shared: the band as set" 100 "$(vm watermark_scale_factor)"
+expect "shared: its own reserve, unless set" 22884 "$(vm min_free_kbytes)"
+expect "shared: console log when set" 1 "$(calls "systemd-run.*console-log warning")"
+
+# Refused settings change nothing.
+for bad_setting in COMPUTE_MIN_FREE_KBYTES=64M COMPUTE_WATERMARK_SCALE_FACTOR=0 \
+  COMPUTE_WATERMARK_SCALE_FACTOR=5000 COMPUTE_CONSOLE_LOG=loud; do
+  host 32874672 22884
+  if try_setup "$bad_setting"; then
+    bad "$bad_setting was taken"
+  else
+    expect "$bad_setting is refused before anything changes" 22884 "$(vm min_free_kbytes)"
+  fi
+done
+
+# Dedicated with a serial port: the console log, once.
+host 32874672 22884
+setup
+run=$(grep '^systemd-run' "$work/calls" || true)
+expect "console log: started once" 1 "$(calls '^systemd-run')"
+case "$run" in
+  *--unit=compute-console-log*"--property=StandardOutput=file:$work/root/dev/ttyS0"*"$here/console-log info") ok "console log: follows at info onto the port" ;;
+  *) bad "console log: started as [$run]" ;;
+esac
+case "$run" in
+  *--property=DynamicUser=yes*--property=SupplementaryGroups=systemd-journal*) ok "console log: as a user of its own that reads the journal" ;;
+  *) bad "console log: runs as root: [$run]" ;;
+esac
+case "$run" in
+  *--property=Type=exec*) ok "console log: systemd-run fails if its program cannot start" ;;
+  *) bad "console log: started without Type=exec: [$run]" ;;
+esac
+[ ! -e "$google" ] && ok "console log: rsyslog's console rule set aside" || bad "console log: rsyslog's console rule left in place"
+expect "console log: the rule kept, to come back" 'daemon,kern.* /dev/console' "$(tail -n 1 "$google.compute-off" 2>/dev/null)"
+expect "console log: rsyslog's other rules as they were" 'daemon,kern.* @@logs.example:514' "$(cat "$work/root/etc/rsyslog.d/95-remote.conf")"
+expect "console log: nothing stops rsyslog's later rules" 0 "$(cat "$work/root/etc/rsyslog.d/"*.conf | grep -c 'stop' || true)"
+expect "console log: rsyslog restarted for it" 1 "$(calls 'try-restart rsyslog')"
+# Again, as when host-setup is restarted: nothing more.
+setup
+expect "console log: not started twice" 1 "$(calls '^systemd-run')"
+expect "console log: rsyslog not restarted again" 1 "$(calls 'try-restart rsyslog')"
+# Off: stopped, and rsyslog's rule back.
+setup COMPUTE_CONSOLE_LOG=off
+expect "console log off: stopped" 1 "$(calls 'stop compute-console-log')"
+[ -e "$google" ] && [ ! -e "$google.compute-off" ] && ok "console log off: rsyslog's rule back" || bad "console log off: rsyslog's rule still set aside"
+expect "console log off: rsyslog restarted for it" 2 "$(calls 'try-restart rsyslog')"
+# No serial port, or no rsyslog.
+NO_TTY=1 host 32874672 22884
+setup
+expect "no serial port: no console log" 0 "$(calls '^systemd-run')"
+NO_RSYSLOG=1 host 32874672 22884
+setup
+expect "no rsyslog: console log all the same" 1 "$(calls '^systemd-run')"
+expect "no rsyslog: nothing restarted" 0 "$(calls 'try-restart rsyslog')"
+# The console log cannot start: rsyslog's rule stays, and one a boot
+# before set aside comes back, so the journal still reaches the port.
+host 32874672 22884
+touch "$work/run-fails"
+setup
+expect "console log failing: tried" 1 "$(calls '^systemd-run')"
+[ -e "$google" ] && [ ! -e "$google.compute-off" ] && ok "console log failing: rsyslog's rule left alone" || bad "console log failing: rsyslog's rule set aside"
+expect "console log failing: rsyslog not restarted" 0 "$(calls 'try-restart rsyslog')"
+host 32874672 22884
+mv "$google" "$google.compute-off"
+touch "$work/run-fails"
+setup
+[ -e "$google" ] && [ ! -e "$google.compute-off" ] && ok "console log failing: a rule set aside before comes back" || bad "console log failing: rule from before still set aside"
+expect "console log failing: rsyslog restarted for it" 1 "$(calls 'try-restart rsyslog')"
+rm -f "$work/run-fails"
+# A package wrote the rule anew: set aside again.
+host 32874672 22884
+cp "$google" "$google.compute-off"
+setup
+[ ! -e "$google" ] && [ -e "$google.compute-off" ] && ok "console log: a rule written anew set aside again" || bad "console log: a rule written anew left in place"
+# A console rule file with another rule in it is left be.
+host 32874672 22884
+printf '%s\n' 'auth.* /var/log/auth-copy' >>"$google"
+setup
+[ -e "$google" ] && [ ! -e "$google.compute-off" ] && ok "console log: a console rule file with other rules left be" || bad "console log: other rules set aside with the console rule"
+expect "console log: nothing restarted for a file left be" 0 "$(calls 'try-restart rsyslog')"
+# Nor one whose other rule only mentions the console.
+host 32874672 22884
+printf '%s\n' 'if $msg contains "/dev/console" then action(type="omfile" file="/var/log/console-errors.log")' >>"$google"
+setup
+[ -e "$google" ] && [ ! -e "$google.compute-off" ] && ok "console log: a rule mentioning the console left be" || bad "console log: a rule mentioning the console set aside"
+# Plain console lines of any selector, sync or not, are the console rule.
+host 32874672 22884
+printf '%s\n' '  kern.warning;daemon.!=debug   -/dev/console' '*.emerg /dev/console' >>"$google"
+setup
+[ ! -e "$google" ] && ok "console log: plain console lines set aside" || bad "console log: plain console lines left in place"
+
+# console-log, against a stand-in journal: $JOURNAL, one entry a line,
+# each entry's place its line number. Like journalctl, the stand-in shows
+# the entries after --cursor-file's place (all of them with --boot), at
+# most --lines=+N, and writes the place of the last one shown; with
+# --lines=1 it moves the place to the journal's end; a place that is not
+# one fails.
+cat >"$work/bin/journalctl" <<'EOF'
+#!/bin/sh
+echo "$*" >>"$JOURNAL.args"
+file= after=0 most=
+for arg in "$@"; do
+  case "$arg" in
+    --cursor-file=*) file=${arg#--cursor-file=} ;;
+    --lines=+*) most=${arg#--lines=+} ;;
+    --lines=1) most=end ;;
+  esac
+done
+total=$(wc -l <"$JOURNAL")
+if [ "$most" = end ]; then
+  echo "$total" >"$file"
+  exit 0
+fi
+[ ! -s "$file" ] || after=$(cat "$file")
+case "$after" in *[!0-9]*) echo "Failed to seek to cursor" >&2; exit 1 ;; esac
+last=$((after + ${most:-$total}))
+[ "$last" -le "$total" ] || last=$total
+[ "$last" -gt "$after" ] || exit 0
+sed -n "$((after + 1)),${last}p" "$JOURNAL"
+echo "$last" >"$file"
+EOF
+chmod 755 "$work/bin/journalctl"
+export JOURNAL=$work/journal
+state=$work/state
+mkdir -p "$state"
+for n in 1 2 3 4 5; do echo "entry $n" >>"$JOURNAL"; done
+# Runs console-log at priority $2 (default info) for a moment, writing to
+# $1; answers its exit status, 124 if it was still running.
+console_log() {
+  local status=0
+  STATE_DIRECTORY=$state CONSOLE_LOG_BATCH=2 CONSOLE_LOG_IDLE=0.1 \
+    timeout 2 "$here/console-log" ${2:+"$2"} >"$1" 2>/dev/null || status=$?
+  echo "$status"
+}
+written() { tr '\n' ' ' <"$work/out" | sed 's/ $//'; }
+expect "console-log: runs until stopped" 124 "$(console_log "$work/out")"
+expect "console-log: without a place, the whole boot, once" "entry 1 entry 2 entry 3 entry 4 entry 5" "$(written)"
+expect "console-log: from this boot at info, leaving out kernel messages the kernel prints itself" \
+  "--no-pager --quiet --output=short-iso-precise --priority=info --cursor-file=$state/cursor.next --boot --lines=+2 _TRANSPORT=journal _TRANSPORT=stdout _TRANSPORT=syslog _TRANSPORT=driver + _TRANSPORT=kernel PRIORITY=4 PRIORITY=5 PRIORITY=6 PRIORITY=7" \
+  "$(head -n 1 "$JOURNAL.args")"
+expect "console-log: its place, the last entry written" 5 "$(cat "$state/cursor")"
+for n in 6 7 8; do echo "entry $n" >>"$JOURNAL"; done
+# The port fails under it, as a hung-up one does: it ends, its place
+# still before the batch it could not write.
+expect "console-log: ends when the port fails" 1 "$(console_log /dev/full)"
+expect "console-log: does not pass what it could not write" 5 "$(cat "$state/cursor")"
+# Started again, as systemd does, opening the port again: on from there,
+# nothing repeated or skipped.
+: >"$JOURNAL.args"
+console_log "$work/out" notice >/dev/null
+expect "console-log: started again, goes on from the last entry written" "entry 6 entry 7 entry 8" "$(written)"
+case "$(head -n 1 "$JOURNAL.args")" in
+  *"--priority=notice --cursor-file=$state/cursor.next --lines=+2 _TRANSPORT"*) ok "console-log: with a place, from there, at the priority asked" ;;
+  *) bad "console-log: with a place, asked [$(head -n 1 "$JOURNAL.args")]" ;;
+esac
+# A place the journal cannot read from: on from the journal's end, not
+# the whole boot again.
+echo 'not-a-place' >"$state/cursor"
+echo "entry 9" >>"$JOURNAL"
+console_log "$work/out" >/dev/null
+expect "console-log: a place it cannot read from, on from the journal's end" "" "$(written)"
+expect "console-log: that end is its place" 9 "$(cat "$state/cursor")"
+if (unset STATE_DIRECTORY; "$here/console-log") >/dev/null 2>&1; then
+  bad "console-log ran without a state directory"
+else
+  ok "console-log needs a state directory"
+fi
+
+if [ "$failures" -gt 0 ]; then
+  echo "test-host-setup: $failures failed" >&2
+  exit 1
+fi
+echo "test-host-setup: all passed"

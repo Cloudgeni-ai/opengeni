@@ -56,8 +56,12 @@ export type ClaimedEditableArtifactMaterialization = Readonly<{
   sourceContentHash: string;
   sourceMimeType: string;
   modelSchemaVersion: number;
-  operationProtocolVersion: number;
-  snapshotProtocolVersion: number;
+  /**
+   * Spreadsheet snapshots carry their CRDT operation and state versions.
+   * Document and presentation snapshots have neither, so both are null.
+   */
+  operationProtocolVersion: number | null;
+  snapshotProtocolVersion: number | null;
   format: EditableArtifactMaterializationFormat;
   codecId: string;
   normalizedOptions: string;
@@ -78,6 +82,62 @@ export type ClaimEditableArtifactMaterializationsRequest = Readonly<{
   owner: string;
   leaseDurationMs: number;
   limit: number;
+  /**
+   * Called for a claimed job this code cannot read (for example a newer
+   * artifact type during a rolling deploy). The job is left out of the batch
+   * and its lease expires, so a worker that can read it claims it later; the
+   * rest of the batch is unaffected.
+   */
+  onUnreadableJob?: (error: unknown) => void;
+}>;
+
+/**
+ * A PDF job claimed with the facts of the DOCX/PPTX job it converts. The
+ * source is looked up only within the same artifact; the converter checks that
+ * both jobs describe the same artifact state before reading anything.
+ */
+export type ClaimedEditableArtifactConversion = Readonly<{
+  scope: EditableArtifactMaterializationScope;
+  artifactId: string;
+  jobId: string;
+  modality: EditableArtifactMaterializationModality;
+  inputSnapshotId: string;
+  stateHash: string;
+  format: EditableArtifactMaterializationFormat;
+  codecId: string;
+  normalizedOptions: string;
+  optionsHash: string;
+  codecVersion: string;
+  kernelVersion: string;
+  fontRegistryHash: string;
+  policyHash: string;
+  attemptCount: number;
+  leaseOwner: string;
+  leaseExpiresAt: string;
+  sourceJobId: string;
+  /** Null when no job with sourceJobId exists in the same artifact. */
+  source: EditableArtifactConversionSource | null;
+}>;
+
+export type EditableArtifactConversionSource = Readonly<{
+  format: EditableArtifactMaterializationFormat;
+  state: "succeeded" | "failed";
+  errorCode: string | null;
+  inputSnapshotId: string;
+  stateHash: string;
+  codecId: string;
+  codecVersion: string;
+  optionsHash: string;
+  kernelVersion: string;
+  fontRegistryHash: string;
+  policyHash: string;
+  /** The verified output of a succeeded source; null when it failed or is missing. */
+  result: Readonly<{
+    objectReference: string;
+    byteSize: number;
+    contentHash: string;
+    mimeType: EditableArtifactMaterializationMimeType;
+  }> | null;
 }>;
 
 export type EditableArtifactMaterializationLease = Readonly<{
@@ -141,6 +201,16 @@ export interface EditableArtifactMaterializationRepository {
   fail(
     request: FailEditableArtifactMaterializationRequest,
   ): Promise<FailEditableArtifactMaterializationResult>;
+}
+
+/** The control worker's PDF conversion claim; settlement reuses renew/succeed/fail. */
+export interface EditableArtifactConversionRepository extends Pick<
+  EditableArtifactMaterializationRepository,
+  "renew" | "succeed" | "fail"
+> {
+  claimConversions(
+    request: ClaimEditableArtifactMaterializationsRequest,
+  ): Promise<readonly ClaimedEditableArtifactConversion[]>;
 }
 
 export class EditableArtifactMaterializationPersistenceError extends Error {
@@ -230,7 +300,47 @@ type FailureRow = Record<string, unknown> & {
   error_code: unknown;
 };
 
-export class PostgresEditableArtifactMaterializationRepository implements EditableArtifactMaterializationRepository {
+type ConversionClaimRow = Record<string, unknown> & {
+  account_id: unknown;
+  workspace_id: unknown;
+  artifact_id: unknown;
+  job_id: unknown;
+  modality: unknown;
+  input_snapshot_id: unknown;
+  state_hash: unknown;
+  format: unknown;
+  codec_id: unknown;
+  normalized_options: unknown;
+  options_hash: unknown;
+  codec_version: unknown;
+  kernel_version: unknown;
+  font_registry_hash: unknown;
+  policy_hash: unknown;
+  attempt_count: unknown;
+  lease_owner: unknown;
+  lease_expires_at: unknown;
+  source_job_id: unknown;
+  source_found: unknown;
+  source_format: unknown;
+  source_state: unknown;
+  source_error_code: unknown;
+  source_input_snapshot_id: unknown;
+  source_state_hash: unknown;
+  source_codec_id: unknown;
+  source_codec_version: unknown;
+  source_options_hash: unknown;
+  source_kernel_version: unknown;
+  source_font_registry_hash: unknown;
+  source_policy_hash: unknown;
+  source_object_reference: unknown;
+  source_byte_size: unknown;
+  source_content_hash: unknown;
+  source_mime_type: unknown;
+};
+
+export class PostgresEditableArtifactMaterializationRepository
+  implements EditableArtifactMaterializationRepository, EditableArtifactConversionRepository
+{
   private readonly dataSchema: string | null;
 
   constructor(
@@ -266,7 +376,23 @@ export class PostgresEditableArtifactMaterializationRepository implements Editab
     if (rows.length > limit) {
       throw contractViolation("Materialization claim returned more rows than requested");
     }
-    const jobs = rows.map((row) => claimedJobFromRow(row, owner));
+    const jobs: ClaimedEditableArtifactMaterializationJob[] = [];
+    for (const row of rows) {
+      // A lease that isn't ours is a database contract violation, never skipped.
+      if (validateDatabaseOwner(row.lease_owner) !== owner) {
+        throw contractViolation("Claimed materialization lease owner differs from the claimant");
+      }
+      try {
+        jobs.push(claimedJobFromRow(row, owner));
+      } catch (error) {
+        if (!(error instanceof EditableArtifactMaterializationPersistenceError)) throw error;
+        try {
+          request.onUnreadableJob?.(error);
+        } catch {
+          // Observability is never part of the correctness boundary.
+        }
+      }
+    }
     const identities = new Set<string>();
     for (const job of jobs) {
       const identity = `${job.scope.accountId}\0${job.scope.workspaceId}\0${job.artifactId}\0${job.jobId}`;
@@ -274,6 +400,60 @@ export class PostgresEditableArtifactMaterializationRepository implements Editab
         throw contractViolation("Materialization claim returned a duplicate job identity");
       }
       identities.add(identity);
+    }
+    return Object.freeze(jobs);
+  }
+
+  /** Claims PDF jobs whose DOCX/PPTX source job has finished. */
+  async claimConversions(
+    request: ClaimEditableArtifactMaterializationsRequest,
+  ): Promise<readonly ClaimedEditableArtifactConversion[]> {
+    const owner = validateOwner(request.owner);
+    const leaseDurationMs = validateInteger(
+      request.leaseDurationMs,
+      "conversion lease duration",
+      1,
+      EDITABLE_ARTIFACT_MATERIALIZATION_MAX_LEASE_MS,
+    );
+    const limit = validateInteger(
+      request.limit,
+      "conversion claim limit",
+      1,
+      EDITABLE_ARTIFACT_MATERIALIZATION_MAX_CLAIM,
+    );
+    const rows = await rawRows<ConversionClaimRow>(
+      this.db,
+      sql`select * from opengeni_private.claim_editable_artifact_conversions(
+        ${owner}, ${leaseDurationMs}, ${limit}, ${this.schemaArgument()}
+      )`,
+    );
+    if (rows.length > limit) {
+      throw contractViolation("Conversion claim returned more rows than requested");
+    }
+    const jobs: ClaimedEditableArtifactConversion[] = [];
+    const identities = new Set<string>();
+    for (const row of rows) {
+      if (validateDatabaseOwner(row.lease_owner) !== owner) {
+        throw contractViolation("Claimed conversion lease owner differs from the claimant");
+      }
+      let job: ClaimedEditableArtifactConversion;
+      try {
+        job = claimedConversionFromRow(row, owner);
+      } catch (error) {
+        if (!(error instanceof EditableArtifactMaterializationPersistenceError)) throw error;
+        try {
+          request.onUnreadableJob?.(error);
+        } catch {
+          // Observability is never part of the correctness boundary.
+        }
+        continue;
+      }
+      const identity = `${job.scope.accountId}\0${job.scope.workspaceId}\0${job.artifactId}\0${job.jobId}`;
+      if (identities.has(identity)) {
+        throw contractViolation("Conversion claim returned a duplicate job identity");
+      }
+      identities.add(identity);
+      jobs.push(job);
     }
     return Object.freeze(jobs);
   }
@@ -468,17 +648,15 @@ function claimedJobFromRow(
       1,
       2_147_483_647,
     ),
-    operationProtocolVersion: databaseInteger(
+    operationProtocolVersion: spreadsheetOnlyVersion(
+      modality,
       row.operation_protocol_version,
       "materialization source operation protocol version",
-      1,
-      2_147_483_647,
     ),
-    snapshotProtocolVersion: databaseInteger(
+    snapshotProtocolVersion: spreadsheetOnlyVersion(
+      modality,
       row.snapshot_protocol_version,
       "materialization source snapshot protocol version",
-      1,
-      2_147_483_647,
     ),
     format,
     codecId: validateDatabaseText(row.codec_id, "codec id", 128),
@@ -501,6 +679,118 @@ function claimedJobFromRow(
     leaseOwner,
     leaseExpiresAt,
   });
+}
+
+function claimedConversionFromRow(
+  row: ConversionClaimRow,
+  expectedOwner: string,
+): ClaimedEditableArtifactConversion {
+  const leaseOwner = validateDatabaseOwner(row.lease_owner);
+  if (leaseOwner !== expectedOwner) {
+    throw contractViolation("Claimed conversion lease owner differs from the claimant");
+  }
+  const modality = validateDatabaseModality(row.modality);
+  const format = validateDatabaseFormat(row.format);
+  validateFormatForModality(modality, format);
+  const optionsHash = validateDatabaseHash(row.options_hash, "conversion options hash");
+  let source: EditableArtifactConversionSource | null = null;
+  if (row.source_found === true) {
+    const sourceFormat = validateDatabaseFormat(row.source_format);
+    const state = row.source_state;
+    if (state !== "succeeded" && state !== "failed") {
+      throw contractViolation("Conversion source job has not finished");
+    }
+    const resultPresent = row.source_object_reference !== null;
+    source = Object.freeze({
+      format: sourceFormat,
+      state,
+      // Codes outside the machine-code shape are dropped, never fatal: the
+      // converter then reports a generic source failure.
+      errorCode: conversionSourceErrorCode(row.source_error_code),
+      inputSnapshotId: validateDatabaseStableId(
+        row.source_input_snapshot_id,
+        "conversion source snapshot id",
+      ),
+      stateHash: validateDatabaseHash(row.source_state_hash, "conversion source state hash"),
+      codecId: validateDatabaseText(row.source_codec_id, "conversion source codec id", 128),
+      codecVersion: validateDatabaseText(
+        row.source_codec_version,
+        "conversion source codec version",
+        128,
+      ),
+      optionsHash: validateDatabaseHash(row.source_options_hash, "conversion source options hash"),
+      kernelVersion: validateDatabaseText(
+        row.source_kernel_version,
+        "conversion source kernel version",
+        EDITABLE_ARTIFACT_KERNEL_VERSION_MAX_BYTES,
+      ),
+      fontRegistryHash: validateDatabaseHash(
+        row.source_font_registry_hash,
+        "conversion source font registry hash",
+      ),
+      policyHash: validateDatabaseHash(row.source_policy_hash, "conversion source policy hash"),
+      result: resultPresent
+        ? Object.freeze({
+            objectReference: validateDatabaseText(
+              row.source_object_reference,
+              "conversion source object reference",
+              1_024,
+            ),
+            byteSize: databaseInteger(
+              row.source_byte_size,
+              "conversion source byte size",
+              1,
+              Number.MAX_SAFE_INTEGER,
+            ),
+            contentHash: validateDatabaseHash(
+              row.source_content_hash,
+              "conversion source content hash",
+            ),
+            mimeType: validateDatabaseMimeType(row.source_mime_type),
+          })
+        : null,
+    });
+  } else if (row.source_found !== false) {
+    throw contractViolation("Conversion claim returned an invalid source flag");
+  }
+  return Object.freeze({
+    scope: validateDatabaseScope(row.account_id, row.workspace_id),
+    artifactId: validateDatabaseStableId(row.artifact_id, "artifact id"),
+    jobId: validateDatabaseStableId(row.job_id, "conversion job id"),
+    modality,
+    inputSnapshotId: validateDatabaseStableId(row.input_snapshot_id, "conversion snapshot id"),
+    stateHash: validateDatabaseHash(row.state_hash, "conversion state hash"),
+    format,
+    codecId: validateDatabaseText(row.codec_id, "codec id", 128),
+    normalizedOptions: validateDatabaseNormalizedOptions(row.normalized_options, optionsHash),
+    optionsHash,
+    codecVersion: validateDatabaseText(row.codec_version, "codec version", 128),
+    kernelVersion: validateDatabaseText(
+      row.kernel_version,
+      "kernel version",
+      EDITABLE_ARTIFACT_KERNEL_VERSION_MAX_BYTES,
+    ),
+    fontRegistryHash: validateDatabaseHash(row.font_registry_hash, "font registry hash"),
+    policyHash: validateDatabaseHash(row.policy_hash, "conversion policy hash"),
+    attemptCount: databaseInteger(
+      row.attempt_count,
+      "conversion attempt count",
+      1,
+      EDITABLE_ARTIFACT_MATERIALIZATION_MAX_ATTEMPTS,
+    ),
+    leaseOwner,
+    leaseExpiresAt: databaseTimestamp(row.lease_expires_at, "conversion lease expiration"),
+    sourceJobId: validateDatabaseStableId(row.source_job_id, "conversion source job id"),
+    source,
+  });
+}
+
+function conversionSourceErrorCode(value: unknown): string | null {
+  try {
+    return value === null ? null : validateErrorCode(value);
+  } catch {
+    return null;
+  }
 }
 
 function resultFromRow(
@@ -707,6 +997,19 @@ function validateInteger(value: unknown, label: string, minimum: number, maximum
     throw new TypeError(`${label} must be an integer between ${minimum} and ${maximum}`);
   }
   return value as number;
+}
+
+/** Present for spreadsheet snapshots only, matching the snapshot table's check. */
+function spreadsheetOnlyVersion(
+  modality: EditableArtifactMaterializationModality,
+  value: unknown,
+  label: string,
+): number | null {
+  if (modality === "spreadsheet") return databaseInteger(value, label, 1, 2_147_483_647);
+  if (value !== null) {
+    throw contractViolation(`Materialization row contains an invalid ${label}`);
+  }
+  return null;
 }
 
 function databaseInteger(value: unknown, label: string, minimum: number, maximum: number): number {

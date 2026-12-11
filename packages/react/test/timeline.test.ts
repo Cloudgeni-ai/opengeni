@@ -352,18 +352,44 @@ describe("buildTimeline", () => {
     });
   });
 
-  test("a wait that needs a person keeps its recorded, actionable reason", () => {
+  test("a wait that needs a person shows its actionable reason in the host's words", () => {
     reset();
     const error =
       "The Codex account chosen for this session can no longer serve this work. This turn continues once another account is chosen or the session is switched back to automatic.";
+    const worded =
+      "The account chosen for this session can no longer serve this work. This turn continues once another account is chosen or the session is switched back to automatic.";
     const [item] = buildTimeline(englishText, [
       event("codex.capacity.waiting", { waitReason: "pinned_account_ineligible", error }),
     ]);
     expect(item).toMatchObject({
       kind: "notice",
-      text: error,
-      capacityWait: { label: "Waiting", detail: error },
+      text: worded,
+      capacityWait: { label: "Waiting", detail: worded },
     });
+    const norwegian = createOpenGeniText({
+      locale: "nb",
+      messages: {
+        "lib.subscriptionFailure.waitPinnedAccountIneligible": "Kontoen kan ikke brukes lenger.",
+      },
+    });
+    const [translated] = buildTimeline(norwegian, [
+      event("codex.capacity.waiting", { waitReason: "pinned_account_ineligible", error }),
+    ]);
+    expect(translated).toMatchObject({ text: "Kontoen kan ikke brukes lenger." });
+  });
+
+  test("a wait reason this client does not know keeps the recorded reason", () => {
+    reset();
+    const error = "A newer server explains this wait in its own words.";
+    const [item] = buildTimeline(englishText, [
+      event("codex.capacity.waiting", {
+        waitReason: "some_future_reason",
+        actionRequired: true,
+        code: "codex_relogin_required",
+        error,
+      }),
+    ]);
+    expect(item).toMatchObject({ text: error, capacityWait: { detail: error } });
   });
 
   test.each([
@@ -411,10 +437,27 @@ describe("buildTimeline", () => {
     });
   });
 
+  test("an API-key credit wait names why the chat cannot run", () => {
+    reset();
+    const error =
+      "The model provider is out of API credits. This chat will continue automatically when credits are available again or when you change its model.";
+    const [item] = buildTimeline(englishText, [
+      event("turn.capacity_waiting", { waitReason: "api_key_credits_exhausted", error }),
+    ]);
+    expect(item).toMatchObject({
+      kind: "notice",
+      tone: "waiting",
+      text: error,
+      capacityWait: { label: "Waiting", detail: error },
+    });
+  });
+
   test("a disabled explicit pin is actionable rather than a healthy quota wait", () => {
     reset();
     const error =
       "The account pinned to this chat is turned off. Turn it back on or choose another account.";
+    const worded =
+      "The account pinned to this chat is turned off. Turn it back on, choose another account, or switch the chat to automatic. Waiting alone won’t fix this.";
     const [item] = buildTimeline(englishText, [
       event("codex.capacity.waiting", {
         waitReason: "pinned_account_disabled",
@@ -423,8 +466,8 @@ describe("buildTimeline", () => {
       }),
     ]);
     expect(item).toMatchObject({
-      text: error,
-      capacityWait: { label: "Needs you", detail: error },
+      text: worded,
+      capacityWait: { label: "Needs you", detail: worded },
     });
     expect(JSON.stringify(item)).not.toMatch(/limit reached|automatically/i);
   });
@@ -433,21 +476,24 @@ describe("buildTimeline", () => {
     [
       "codex_relogin_required",
       "The Codex account “Primary” needs a new sign-in. An admin must reconnect it.",
+      "The Codex account needs a new sign-in. It must be reconnected.",
     ],
     [
       "codex_plan_no_capacity",
       "The ChatGPT plans available to this chat don’t provide Codex capacity for this model.",
+      "The ChatGPT plans available to this chat don’t provide Codex capacity for this model. Connect an account with access or switch to another model.",
     ],
     [
       "codex_rate_limited",
       "Codex is rate-limited. This turn continues automatically when an account has capacity again.",
+      "Codex is rate-limited. This turn continues automatically when an account has capacity again.",
     ],
-  ])("a %s wait keeps the recorded reason in the timeline", (waitReason, error) => {
+  ])("a %s wait reads its reason in the host's words", (waitReason, error, worded) => {
     reset();
     const [item] = buildTimeline(englishText, [
       event("codex.capacity.waiting", { waitReason, error }),
     ]);
-    expect(item).toMatchObject({ text: error, capacityWait: { detail: error } });
+    expect(item).toMatchObject({ text: worded, capacityWait: { detail: worded } });
   });
 
   test.each([
@@ -469,10 +515,12 @@ describe("buildTimeline", () => {
     },
   );
 
-  test("a wait on the chat's pinned account keeps its explanation, not the model-switch line", () => {
+  test("a wait on the chat's pinned account explains the pin, not the model-switch line", () => {
     reset();
     const explanation =
       "This chat is pinned to the Claude account “Team”, which has no capacity right now. It continues by itself when that account has room again, or sooner on another account once the chat is switched back to automatic account choice.";
+    const worded =
+      "This chat is pinned to an account that has no capacity right now. It continues by itself when that account has room again, or sooner on another account once the chat is switched back to automatic account choice.";
     const [claude] = buildTimeline(englishText, [
       event("turn.capacity_waiting", {
         provider: "claude-subscription",
@@ -482,8 +530,8 @@ describe("buildTimeline", () => {
       }),
     ]);
     expect(claude).toMatchObject({
-      text: explanation,
-      capacityWait: { label: "Waiting", detail: explanation },
+      text: worded,
+      capacityWait: { label: "Waiting", detail: worded },
     });
     expect(JSON.stringify(claude)).not.toContain("another model");
     // Codex records its readable sentence as `detail`.
@@ -493,7 +541,7 @@ describe("buildTimeline", () => {
         detail: explanation,
       }),
     ]);
-    expect(codex).toMatchObject({ text: explanation });
+    expect(codex).toMatchObject({ text: worded });
   });
 
   test("a capacity wait row has no clock; approval and agent waits keep theirs", () => {

@@ -154,6 +154,57 @@ export function connectionReconnectDay(since: string): string {
   return Number.isNaN(parsed.getTime()) ? since : parsed.toISOString().slice(0, 10);
 }
 
+/**
+ * A connector's account that was connected but stopped working: its provider
+ * rejected the saved sign-in, so nothing can use it until it is reconnected.
+ */
+export type McpConnectorAccountNeedingReconnect = {
+  /** The connector it belongs to, as configured for this chat. */
+  connector: { id: string; name?: string | undefined };
+  account: string;
+  ownership: "personal" | "workspace";
+  /** The day it stopped working, YYYY-MM-DD. */
+  stoppedWorkingOn: string;
+  /** Added in this workspace, so a card in this chat can reconnect it. */
+  reconnectHere: boolean;
+};
+
+/**
+ * Pair a chat's connection-backed connectors with the accounts of theirs that
+ * stopped working. Matched by provider: a connector's address can be a bridge
+ * to the same provider rather than the endpoint it was connected for. The one
+ * meaning of "this chat's connector needs reconnecting", shared by the turn's
+ * notice and the chat's details.
+ */
+export function mcpAccountsNeedingReconnect(
+  servers: readonly {
+    id: string;
+    name?: string | undefined;
+    connectionRef?: { providerDomain: string } | undefined;
+  }[],
+  inventory: readonly ConnectionNeedingReconnect[],
+): McpConnectorAccountNeedingReconnect[] {
+  const accounts: McpConnectorAccountNeedingReconnect[] = [];
+  const seen = new Set<string>();
+  for (const server of servers) {
+    if (!server.connectionRef) continue;
+    for (const connection of connectionsNeedingReconnectFor(inventory, {
+      providerDomain: server.connectionRef.providerDomain,
+    })) {
+      if (seen.has(connection.connectionId)) continue;
+      seen.add(connection.connectionId);
+      accounts.push({
+        connector: { id: server.id, name: server.name },
+        account: connection.account,
+        ownership: connection.ownership,
+        stoppedWorkingOn: connectionReconnectDay(connection.since),
+        reconnectHere: connection.addedHere,
+      });
+    }
+  }
+  return accounts;
+}
+
 /** A calm service name for a provider domain the person would not recognize. */
 const PROVIDER_NAMES: Record<string, string> = {
   "gmailmcp.googleapis.com": "Gmail",

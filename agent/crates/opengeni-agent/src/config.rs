@@ -244,6 +244,10 @@ pub struct StoredCredentials {
     pub relay_token: String,
     /// The minisign public key pinned for self-update verification (M11).
     pub update_pubkey: String,
+    /// Ed25519 keys control requests must be signed with (base64url). Empty
+    /// while the deployment does not enforce control signatures.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub control_verification_keys: Vec<String>,
     /// Whether the user consented to whole-machine access.
     pub consented_whole_machine: bool,
     /// Whether the user consented to screen capture + synthetic input.
@@ -283,6 +287,7 @@ impl StoredCredentials {
             // freshly-enrolled agent presents it on its first channel registration.
             relay_token: proto.relay_token,
             update_pubkey: proto.update_pubkey,
+            control_verification_keys: proto.control_verification_keys,
             consented_whole_machine: proto.consented_whole_machine,
             consented_screen_control: proto.consented_screen_control,
             update_channel: update_channel.into(),
@@ -610,6 +615,7 @@ pub(crate) mod tests {
             relay_url: "https://relay.example".to_string(),
             relay_token: "agent-relay-token".to_string(),
             update_pubkey: "RWQ...".to_string(),
+            control_verification_keys: Vec::new(),
             consented_whole_machine: true,
             consented_screen_control: false,
             update_channel: "stable".to_string(),
@@ -720,6 +726,7 @@ pub(crate) mod tests {
             nats_urls: vec!["tls://x:4222".to_string()],
             relay_url: "https://r".to_string(),
             relay_token: "ogr_producer".to_string(),
+            control_verification_keys: Vec::new(),
             update_pubkey: "k".to_string(),
             consented_whole_machine: true,
             consented_screen_control: true,

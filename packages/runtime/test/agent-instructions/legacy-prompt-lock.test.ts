@@ -16,52 +16,55 @@ import { LEGACY_PROMPT_CASES } from "./legacy-cases";
  * directive and its background-process credential lifetime, and the search
  * rule that no longer assumes `rg`, and the wait rules
  * that the `wait_for_input` description now states once, and the delegation
- * follow-up naming `session_queue_message`, and calling Sites apps; `unattended` pins the
+ * follow-up naming `session_queue_message`, and calling Sites apps, and saving
+ * a person's lasting preferences to their personal instructions; `unattended` pins the
  * unattended-session CORE paragraph, which no other case carries. Reviewed
  * instruction changes update their locks; Modular composition must never
- * change legacy bytes as a side effect.
+ * change legacy bytes as a side effect. The Knowledge retrieval guidance
+ * locks record the bytes production already sent before its setting was
+ * retired.
  */
 const LOCKED: Record<string, { chars: number; sha256: string; layers: string }> = {
   default: {
-    chars: 33668,
-    sha256: "e15a829d2badb7536aa652c07cc8957210a74e6b3813fc84beb495b49732e758",
+    chars: 34226,
+    sha256: "95b1e30bf0046fdebafea8b67318e9c9f37150400110e119c21dba229a788f9f",
     layers: "operational_contract,persona_and_core",
   },
   environment_and_rig: {
-    chars: 34542,
-    sha256: "3324389129b539cbf9cb1bc273bf2d4b7e988c0f64a44cb14ae68b485746c1cf",
+    chars: 35100,
+    sha256: "1afcf13f934ea0971014958a8570507411dd2b1bbe51d83d1ec9b40410aba75b",
     layers: "operational_contract,persona_and_core",
   },
   custom_template_with_marker: {
-    chars: 32258,
-    sha256: "e9d40a6bc9aa39fec6271e60cb252f67dfc7ca06d02f009c55fc81cd07bedb27",
+    chars: 32816,
+    sha256: "87abfb4e497686c43f0f2dcdc337fcfa1d2f9e3951283af792799fbae6cf708f",
     layers: "operational_contract,persona_and_core",
   },
   custom_template_without_marker: {
-    chars: 32258,
-    sha256: "e9d40a6bc9aa39fec6271e60cb252f67dfc7ca06d02f009c55fc81cd07bedb27",
+    chars: 32816,
+    sha256: "87abfb4e497686c43f0f2dcdc337fcfa1d2f9e3951283af792799fbae6cf708f",
     layers: "operational_contract,persona_and_core",
   },
   extras_without_governance: {
-    chars: 38108,
-    sha256: "1bf84009c98e05e1ba777cc9fb47ca27a6c317d117eb5a4ab9fe6b48982cc359",
+    chars: 38666,
+    sha256: "5755c6bf4239d5b42945e34fbad73b0afd03b44807f8da4b66074a426e987227",
     layers:
       "operational_contract,persona_and_core,codemode,code_search,git_bindings,workspace_memory,skill_catalog,session_instructions",
   },
   extras_with_governance: {
-    chars: 37122,
-    sha256: "c78b27bf66562951d4cf84608d2ff3fc4d641833be45847d6c2437e8674ef1bf",
+    chars: 37680,
+    sha256: "dc2e0bff66e33bff34bdc106a2bd97efbf17fcebb54cd9eb595fdb5673a32093",
     layers:
       "operational_contract,persona_and_core,workspace_governance,session_instructions,codemode,code_search,workspace_memory",
   },
   selfhosted_with_bindings: {
-    chars: 33668,
-    sha256: "e15a829d2badb7536aa652c07cc8957210a74e6b3813fc84beb495b49732e758",
+    chars: 34226,
+    sha256: "95b1e30bf0046fdebafea8b67318e9c9f37150400110e119c21dba229a788f9f",
     layers: "operational_contract,persona_and_core",
   },
   unattended: {
-    chars: 34206,
-    sha256: "1b3c5a24f3ce6606426971cf8c27da7ea89d7343597331b5c47cd354a2bb84ef",
+    chars: 34764,
+    sha256: "74df8dc98f63b6f3730fe2860dc3bd50e37ebfdfb18ee9315a63076ae7db6530",
     layers: "operational_contract,persona_and_core",
   },
 };

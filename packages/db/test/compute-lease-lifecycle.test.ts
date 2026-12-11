@@ -101,7 +101,7 @@ async function fixture(backend: "compute" | "modal") {
     sandboxGroupId: session.sandboxGroupId,
   };
   await acquireLease(db, {
-    sandboxPlanLimits: "unbounded_test_fixture",
+    computePolicy: "unbounded_test_fixture",
     ...ids,
     kind: "turn",
     holderId: "turn-1",
@@ -464,7 +464,7 @@ describe("compute leases and idle drain", () => {
         || jsonb_build_object('opengeniProviderInstanceId', instance_id)
       where workspace_id = ${ids.workspaceId} and sandbox_group_id = ${ids.sandboxGroupId}`;
     const arrival = await acquireLease(db, {
-      sandboxPlanLimits: "unbounded_test_fixture",
+      computePolicy: "unbounded_test_fixture",
       ...ids,
       kind: "turn",
       holderId: "turn-2",
@@ -621,7 +621,7 @@ describe("the compute sandbox of archived chats", () => {
         || jsonb_build_object('opengeniProviderInstanceId', instance_id)
       where workspace_id = ${ids.workspaceId} and sandbox_group_id = ${ids.sandboxGroupId}`;
     const arrival = await acquireLease(db, {
-      sandboxPlanLimits: "unbounded_test_fixture",
+      computePolicy: "unbounded_test_fixture",
       ...ids,
       kind: "turn",
       holderId: "turn-2",
@@ -764,7 +764,7 @@ describe("the stopped sandbox of archived chats on other backends", () => {
     await admin`update sessions set archived_at = null
       where workspace_id = ${ids.workspaceId} and id = ${session.id}`;
     const arrival = await acquireLease(db, {
-      sandboxPlanLimits: "unbounded_test_fixture",
+      computePolicy: "unbounded_test_fixture",
       ...ids,
       kind: "turn",
       holderId: "turn-2",
@@ -945,7 +945,7 @@ describe("the stopped sandbox of archived chats on other backends", () => {
 
 describe("compute warm time follows the sandbox's sleep", () => {
   async function sleepingFixture() {
-    const { ids } = await fixture("compute");
+    const { ids, session } = await fixture("compute");
     const agentId = crypto.randomUUID();
     await createSandboxEnrollment(db, {
       ...ids,
@@ -986,7 +986,7 @@ describe("compute warm time follows the sandbox's sleep", () => {
     const backdateSleep = (seconds: number) => admin`
       update sandbox_leases set compute_asleep_since = now() - make_interval(secs => ${seconds})
       where workspace_id = ${ids.workspaceId} and sandbox_group_id = ${ids.sandboxGroupId}`;
-    return { ids, agentId, claim, power, accrue, backdateSleep };
+    return { ids, session, agentId, claim, power, accrue, backdateSleep };
   }
 
   test("no warm time accrues while asleep; the awake time before it still does", async () => {
@@ -1013,6 +1013,51 @@ describe("compute warm time follows the sandbox's sleep", () => {
     const tick = await accrue();
     expect(tick.seconds).toBeGreaterThanOrEqual(99);
     expect(tick.seconds).toBeLessThanOrEqual(101);
+  }, 60_000);
+
+  test("waking makes the stops pending on its agent connection due, and nothing else", async () => {
+    if (!available) return;
+    const { ids, session, agentId, claim, power } = await sleepingFixture();
+    const stop = async (connectionInstanceId: string) => {
+      const commandId = crypto.randomUUID();
+      await recordAbandonedDirectConnectedMachineCommand(db, {
+        accountId: ids.accountId,
+        workspaceId: ids.workspaceId,
+        sessionId: session.id,
+        commandId,
+        controlWorkspaceId: ids.workspaceId,
+        enrollmentId: agentId,
+        connectionInstanceId,
+        opId: `op-${commandId}`,
+        command: "sleep 900",
+      });
+      return commandId;
+    };
+    const pending = await stop(claim.connectionInstanceId);
+    const claimed = await stop(claim.connectionInstanceId);
+    const otherConnection = await stop(crypto.randomUUID());
+    // All backed off; one is under a live reconciler claim.
+    await admin`
+      update session_background_commands set reconcile_after = now() + interval '5 minutes'
+      where session_id = ${session.id}`;
+    await admin`
+      update session_background_commands set reconcile_claim_id = gen_random_uuid(),
+        reconcile_claimed_at = now()
+      where id = ${claimed}`;
+    const due = async () =>
+      Object.fromEntries(
+        (
+          await admin<{ id: string; due: boolean }[]>`
+            select id, reconcile_after <= now() as due from session_background_commands
+            where session_id = ${session.id}`
+        ).map((row) => [row.id, row.due]),
+      );
+    // Falling asleep changes nothing.
+    expect(await power(true)).toEqual({ accepted: true, changed: true });
+    expect(await due()).toEqual({ [pending]: false, [claimed]: false, [otherConnection]: false });
+    // Waking makes only this connection's unclaimed stop due.
+    expect(await power(false)).toEqual({ accepted: true, changed: true });
+    expect(await due()).toEqual({ [pending]: true, [claimed]: false, [otherConnection]: false });
   }, 60_000);
 
   test("a host handing the sandbox off is recorded on its lease until it says it no longer is", async () => {

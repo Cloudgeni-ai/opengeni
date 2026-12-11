@@ -135,3 +135,13 @@ jobs:
         # npm verifies GITHUB_SHA against the signed workflow identity.
         # Verify exact source above and the source-named receipt bind the checkout.
         run: bun scripts/publish-stable.ts
+
+  speaker-models:
+    name: Publish speaker models artifact
+    needs: publish
+    permissions:
+      contents: read
+      packages: write # push the speaker models OCI artifact by digest; this job only
+    uses: ./.github/workflows/publish-speaker-models.yml
+    with:
+      source_sha: ${{ inputs.source_sha }}

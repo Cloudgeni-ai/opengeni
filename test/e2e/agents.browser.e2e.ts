@@ -62,13 +62,45 @@ describe("agents in the browser", () => {
     await page.getByText("Bot templates are now agents.").waitFor();
     await page.getByText("Slack agents are now agents. Manage them here.").waitFor();
     await page.getByText(/More than one agent is called/).waitFor();
-    await page.getByRole("button", { name: "Add agent" }).waitFor();
+    // This viewer can't create sessions, so the page offers no way to add an agent.
+    expect(await page.getByRole("button", { name: "New agent" }).count()).toBe(0);
     expect(await page.getByText("Release manager", { exact: true }).count()).toBe(1);
     // A dismissed banner stays dismissed.
     await page.getByRole("button", { name: "Dismiss" }).first().click();
     await page.reload({ waitUntil: "networkidle" });
     await page.getByText("Slack agents are now agents. Manage them here.").waitFor();
     expect(await page.getByText("Bot templates are now agents.").count()).toBe(0);
+    await page.close();
+  }, 60_000);
+
+  test("a ready-made CVE scanner gets several repositories on its page, each saved at once", async () => {
+    const page = await open("agent-template&template=cve-scanner");
+    const section = page.locator("[data-agent-repositories]");
+    await section.getByText("Repositories", { exact: true }).waitFor();
+    for (const name of ["acme/api", "acme/web"]) {
+      await section.getByRole("button", { name: "Add a repository" }).click();
+      await page.getByRole("option", { name }).click();
+      await section.locator(`[data-agent-repository='${name}']`).waitFor();
+    }
+    await section.getByText("Every new chat and run opens these.", { exact: false }).waitFor();
+    // Switching one off keeps it on the agent; switching it on again restores it.
+    await section.getByRole("switch", { name: "acme/web on" }).click();
+    await section
+      .locator("[data-agent-repository='acme/web'][data-agent-repository-on='false']")
+      .waitFor();
+    await section
+      .getByText("New chats open the ones that are on. Chats that already have one keep it.")
+      .waitFor();
+    await section.getByRole("switch", { name: "acme/web on" }).click();
+    await section
+      .locator("[data-agent-repository='acme/web'][data-agent-repository-on='true']")
+      .waitFor();
+    // Removing is in the row's ⋯, never a button beside the switch.
+    expect(await section.getByRole("button", { name: "Remove acme/api" }).count()).toBe(0);
+    await section.getByRole("button", { name: "More actions for acme/api" }).click();
+    await page.getByRole("menuitem", { name: "Remove" }).click();
+    await section.locator("[data-agent-repository='acme/api']").waitFor({ state: "detached" });
+    expect(await section.locator("[data-agent-repository]").count()).toBe(1);
     await page.close();
   }, 60_000);
 

@@ -224,8 +224,9 @@ A JSON array of additional providers. The built-in stays. Each entry has one
 (`openai` default). Set `wireProfile: "azure-openai"` with `api: "responses"`
 for a second Azure resource (Azure computer-call normalization). Provider `id`
 matches `[A-Za-z0-9_-]+` and must not collide with the built-in (`openai` /
-`azure`) or another registry provider. List every model; a bare model `id`
-already on the built-in allowlist keeps the built-in route.
+`azure`) or another registry provider. List every model. A model `id` that is
+also on the built-in allowlist is a boot error (`declared by both`), so give
+registry models a prefixed `id` such as `gateway/model`.
 
 Operator-writable `kind`:
 
@@ -249,6 +250,96 @@ digests; credential-like names are refused. Model fields, billing derivation,
 and examples are in [Registry configuration](#registry-configuration). In
 database catalog mode the host JSON still owns transport and credentials; the
 singleton owns membership.
+
+#### LiteLLM or another private gateway
+
+A registry provider's `baseUrl` can be a private address: an in-cluster
+Service name, an RFC 1918 or loopback address, over `http` or `https`. The
+operator sets it, so the private-target rule does not apply to it. Neither
+`OPENGENI_MODEL_ENDPOINTS_ALLOW_PRIVATE_NETWORK_TARGETS` nor
+`OPENGENI_INTEGRATIONS_ALLOW_PRIVATE_NETWORK_TARGETS` is needed, and neither
+changes anything for a registry provider. Those settings decide whether a
+[custom endpoint connected in the console](#a-workspaces-own-openai-compatible-endpoint)
+may use `http` or a private address; with them off, the same gateway
+connected there is refused.
+
+For a LiteLLM proxy at `litellm.litellm.svc.cluster.local:4000` that serves
+the model names `gpt-4o` and `claude-sonnet`, set these on the API and both
+workers:
+
+```dotenv
+LITELLM_API_KEY="<a LiteLLM key>"
+OPENGENI_MODEL_PROVIDERS_JSON='[{"id":"litellm","label":"LiteLLM","api":"chat","baseUrl":"http://litellm.litellm.svc.cluster.local:4000/v1","apiKeyEnv":"LITELLM_API_KEY","models":[{"id":"litellm/gpt-4o","upstreamModelId":"gpt-4o","label":"GPT-4o (LiteLLM)","contextWindowTokens":128000},{"id":"litellm/claude-sonnet","upstreamModelId":"claude-sonnet","label":"Claude Sonnet (LiteLLM)","contextWindowTokens":200000}]}]'
+# Optional: offer only the gateway's models. No OpenAI key is needed for chat then.
+OPENGENI_OPENAI_MODEL=litellm/gpt-4o
+OPENGENI_OPENAI_ALLOWED_MODELS=litellm/gpt-4o,litellm/claude-sonnet
+```
+
+Knowledge indexing and tool search use a separate embedding model, which this
+provider entry does not cover. Without an OpenAI key, point it at the gateway
+too (LiteLLM serves `/embeddings`): set `OPENGENI_DOCUMENT_EMBEDDING_BASE_URL`
+to the gateway's `/v1` URL, `OPENGENI_DOCUMENT_EMBEDDING_API_KEY` to a gateway
+key, and `OPENGENI_DOCUMENT_EMBEDDING_MODEL` and
+`OPENGENI_DOCUMENT_EMBEDDING_DIMENSIONS` to an embedding model the gateway
+serves. Otherwise no embedder is available: Knowledge documents stay queued
+until one is configured, and tool search ranks by keywords only. To index
+Knowledge without an embedding endpoint, set
+`OPENGENI_DOCUMENT_EMBEDDING_PROVIDER=deterministic` instead. That local
+embedder makes no network calls and still indexes Knowledge, but it matches
+shared words rather than meaning, and tool search skips embedding-based ranking
+with it.
+
+With Helm, the JSON and the two model settings go under `config`, and
+`LITELLM_API_KEY` goes in the runtime Secret. When
+`networkPolicy.egress.enabled` is on, add an egress rule for the gateway.
+
+- `baseUrl` is the gateway's OpenAI-compatible root, normally ending in
+  `/v1`. The API and worker processes connect to it directly, with no address
+  check. Inside a container `localhost` is the container itself: the localhost
+  rerouting of console endpoints does not apply, so use the Service name or
+  the host's address.
+- `apiKeyEnv` names the environment variable that holds the gateway key. It
+  is sent as `Authorization: Bearer`. An unset variable is a boot error. A
+  gateway that takes no key is `"kind": "anonymous"` (then no `apiKeyEnv`,
+  `defaultHeaders` or `defaultQuery`), and no `Authorization` header is sent.
+- `api` is `chat` (the default, `POST {baseUrl}/chat/completions`) or
+  `responses` (`POST {baseUrl}/responses`, over HTTP: the Responses WebSocket
+  transport is used only for OpenAI and Azure OpenAI hosts). A turn's
+  requests are streamed. Use `chat` unless every model behind the gateway
+  supports Responses.
+- A model's `id` is what Opengeni lists and stores; `upstreamModelId` is the
+  name the gateway knows (LiteLLM's `model_name`), and defaults to `id`.
+  Opengeni does not read the gateway's `/models`.
+- `defaultHeaders` are added to every request (a team or tag header, for
+  example). `Authorization` cannot be set there.
+- A stalled response stream fails the model call after
+  `OPENGENI_MODEL_STREAM_IDLE_TIMEOUT_MS` without a byte (default five
+  minutes) or `OPENGENI_MODEL_STREAM_PROGRESS_TIMEOUT_MS` without model output,
+  such as only keepalives or status events (default ten). `streamIdleTimeoutMs`
+  and `streamProgressTimeoutMs` on the
+  provider override them for that provider.
+- The model SDK retries a connection failure, `408`, `409`, `429` or `5xx`
+  up to `OPENGENI_OPENAI_MAX_RETRIES` times (default 5). Lower it if the
+  gateway already retries or falls back.
+- A registry model takes text input, calls function tools, and has no
+  reasoning levels or hosted web search unless it declares them
+  (`reasoningEffort`, `capabilities`).
+- With Stripe billing or managed usage limits, each gateway model needs a
+  price in `OPENGENI_MODEL_PRICING_JSON` (a boot error otherwise). Without
+  them nothing more is needed.
+- For an organization with [EU-only inference](eu-only-inference.md) on,
+  declare the gateway's `residency`; an undeclared route is refused.
+
+Covered by `packages/runtime/test/private-gateway-registry-provider.test.ts`
+(a stub gateway on a private address, both private-target settings off and
+on) and, on demand, `packages/runtime/test/litellm-gateway.e2e.ts` (a real
+LiteLLM container, `bun test ./packages/runtime/test/litellm-gateway.e2e.ts`
+with Docker running). The LiteLLM run covers a streamed answer and a whole
+streamed tool loop on both APIs, with LiteLLM forwarding to a stub
+OpenAI-compatible upstream, and LiteLLM's own mock responses. It does not
+cover a real model provider behind LiteLLM (LiteLLM's translation to
+Anthropic, Bedrock or Vertex), reasoning, images, or a gateway behind a
+private certificate authority.
 
 ### Customer OpenAI and Azure OpenAI keys
 
@@ -297,6 +388,10 @@ key for that turn. Revocation or an identity mismatch fails closed. Missing
 customer connections never fall back to deployment credentials. Customer routes
 use conservative text/function capabilities; hosted tools and reasoning controls
 are not enabled implicitly for an arbitrary Azure deployment name.
+A model whose price basis is a reviewed GPT model takes that model's image
+input, structured output and reasoning-effort control (the deployment's allowed
+efforts and default, sent as `reasoning.effort`), as the deployment's own GPT
+models do. The model name itself is never used to infer capabilities.
 
 #### A workspace's own OpenAI-compatible endpoint
 
@@ -307,12 +402,21 @@ owners and admins use for an
 listed with the workspace's other accounts, where it can be disconnected.
 Such a connection is for any provider or
 self-run server whose API follows OpenAI's Chat Completions or Responses
-format. It has an optional name, the API's HTTPS
+format. It has an optional name, the API's
 base URL (such as `https://api.example.com/v1`; a pasted `/chat/completions`
-or `/responses` path is trimmed), an API key, the model ID exactly as the
+or `/responses` path is trimmed), an optional API key, the model ID exactly as the
 provider lists it under `/models` (IDs such as `org/model:tag` are accepted),
 and the API format (Chat Completions by default, or Responses). Each model is
 its own connection.
+
+Without a key (an empty or omitted `credential.apiKey`, or an omitted
+`apiKey` for an organization endpoint) the connection stores the no-key
+marker `COMPATIBLE_MODEL_NO_API_KEY`, and the setup check, reasoning
+discovery and every model request carry no `Authorization` header. A key can
+be added later (`PUT …/endpoints/:connectionId/key` for an organization
+endpoint, where an empty key removes it again; a workspace endpoint is
+reconnected). An organization endpoint reports `hasKey`, so its page offers
+Add key or Replace key, and Remove key.
 
 It is the same workspace-owned rail as OpenAI and Azure OpenAI above, with
 `credentialRole: "direct_openai_compatible"` and
@@ -349,7 +453,46 @@ private and special-use addresses (operators can allow private targets with
 the existing private integration targets setting), pin the connection to the
 vetted addresses, and never follow redirects. The base URL must be HTTPS with
 no credentials, query, or fragment, and IP literals and single-label or
-`.local`/`.internal` hosts are refused when the connection is saved.
+`.local`/`.internal` hosts are refused when the connection is saved, with a
+line explaining that Opengeni's servers make the call (so `localhost` is the
+server, not the person's computer) and asking for a public HTTPS URL. Only
+the shape is checked in contracts and in the browser; the server decides with
+`compatibleModelBaseUrlRefusal` in `packages/core/src/domain/direct-model-provider.ts`.
+Where private model endpoints are allowed (`modelEndpointPrivateNetworkAllowed`
+in `packages/network`: local/test, `OPENGENI_INTEGRATIONS_ALLOW_PRIVATE_NETWORK_TARGETS`,
+or `OPENGENI_MODEL_ENDPOINTS_ALLOW_PRIVATE_NETWORK_TARGETS`, which covers
+model endpoints only and which the single-machine and local Kubernetes
+profiles turn on), `http` and private, LAN and localhost base URLs are
+accepted and reached through the same pinned transport (`modelEndpointFetch`),
+so a local or self-hosted deployment can use Ollama, LM Studio, vLLM or
+llama.cpp. When only the model-endpoint setting allows it, link-local and cloud
+metadata addresses (`169.254.0.0/16`, `fe80::/10`, `fd00:ec2::254`,
+`fd20:ce::254`, `fd00:c1::a9fe:a9fe`, `100.100.100.200`, and their mapped,
+NAT64 and 6to4 forms) stay refused. An approved host in `OPENGENI_INTEGRATIONS_PRIVATE_NETWORK_ALLOWED_HOSTS`
+only lets a dotted HTTPS name resolve to a private address at call time, as
+for other integrations. Hosted deployments keep these off and stay
+public-HTTPS-only.
+
+Inside a container `localhost` is the container, so a loopback base URL
+(`localhost`, `*.localhost`, `127.0.0.0/8`, `::1`, `0.0.0.0`) is tried on
+loopback first and, when nothing answers there and the request body can be
+sent again, dialed at the computer the container runs on, keeping its URL and
+`Host` header (`modelEndpointLocalhostReroute`): at
+`OPENGENI_MODEL_ENDPOINTS_LOCALHOST_ADDRESS` when set (the single-machine
+profile sets the node's `status.hostIP`), else, in a Docker or Podman
+container, at `host.docker.internal` (Podman: `host.containers.internal`)
+when it resolves to a private address, looked up only after loopback fails.
+When it doesn't (Docker Engine without `host-gateway`), connecting says to add
+`extra_hosts: ["host.docker.internal:host-gateway"]` or use the LAN address. A model server inside
+the container or sharing its network (a sidecar) therefore still wins, except
+on Opengeni's own ports (`apiPort`, `apiMetricsPort`, `workerHttpPort`), which
+go straight to the computer so vLLM on 8000 isn't shadowed by the API.
+Outside a container it stays on loopback. When nothing answers either way,
+connecting says to check the server is running and listens on more than the
+computer's own localhost (`OLLAMA_HOST=0.0.0.0`); Docker Desktop forwards
+`host.docker.internal` to the computer's localhost, so it needs no change
+there. The local Kubernetes (kind) profile sets no address: its node is a
+container, so use the computer's LAN address there.
 
 Model IDs are `workspace-compatible-<connection id>/<version>/<model>`. The key
 is sent only to that base URL and only for that workspace's turns. Usage is
@@ -395,6 +538,93 @@ provider receives them again; any other provider, on Chat Completions or
 Responses, gets the plain call. Error bodies these endpoints send as a JSON array
 (`[{"error": {...}}]`) are read for the provider's message and status, so a
 failed turn names the provider's reason.
+
+##### Google Vertex AI
+
+Vertex AI is connected as a compatible endpoint, for a workspace or for the
+organization, from **Connect provider → Google Vertex AI**. Usage is billed
+to the Google Cloud project, so it draws on that project's credits and
+commitments (a Gemini API key from AI Studio is a separate product with its
+own billing). The step asks for a service account key file, the project ID
+(read from the key file), the region (`global` by default) and the first
+model ID, and saves an ordinary compatible endpoint:
+
+- **Base URL**: `vertexAiBaseUrl` builds
+  `https://aiplatform.googleapis.com/v1/projects/<project>/locations/global/endpoints/openapi`,
+  or `https://<region>-aiplatform.googleapis.com/v1/projects/<project>/locations/<region>/endpoints/openapi`
+  for a region, or `aiplatform.<us|eu>.rep.googleapis.com` for the `us` and
+  `eu` multi-regions. The API format is Chat Completions. Current Gemini
+  models are served from `global`, `us` and `eu`; a single region answers 404
+  for a model Google does not offer there.
+- **Key**: the whole JSON key file of a Google service account
+  (`"type": "service_account"`), stored encrypted like any endpoint key and
+  never returned. The service account needs the **Vertex AI User** role
+  (`roles/aiplatform.user`) on the project, and the Vertex AI API must be
+  enabled there.
+- **Model ID**: as Vertex AI names it, with its publisher, such as
+  `google/gemini-3.8-flash`. Vertex AI refuses a bare ID, so the console adds
+  `google/` to one.
+
+The base URL alone decides how the endpoint signs in: there is no separate
+provider kind, connection kind or stored flag. `vertexAiEndpointOf` in
+`packages/contracts/src/direct-model-provider.ts` recognizes exactly the
+addresses above (HTTPS, no port, a host that serves the location in the
+path); anything else on a Google `aiplatform` host is refused when saved.
+
+The key file is never sent to Vertex AI or anywhere else. Opengeni signs a
+short assertion with it, exchanges that at `https://oauth2.googleapis.com/token`
+(a fixed address: the key file's own `token_uri` is ignored) for an access
+token with the `cloud-platform` scope, and sends only that token as the
+request's bearer. Tokens last an hour, are cached per key in the process and
+renewed five minutes before they expire; a 401 from Vertex AI discards the
+token so the next request signs in again. A key Google refuses fails the
+request as a 401 that says to reconnect; a failure to reach Google is retried
+like any transient provider error. `packages/network/src/google-service-account.ts`
+owns the exchange, `compatibleEndpointFetch` in
+`packages/runtime/src/model-provider-client.ts` signs each model request, and
+the setup check in `packages/core/src/domain/direct-model-provider.ts` signs
+in the same way before anything is saved.
+
+Two rules keep the key file from being used as a bearer
+(`compatibleModelCredentialRefusal`, enforced when a connection, endpoint or
+replacement key is saved, and again when a request is built):
+
+- a Vertex AI base URL takes only a service account key file, so it has no
+  keyless form and no **Remove key**;
+- a service account key file is accepted only for a Vertex AI base URL.
+
+Reasoning levels are not read from a model listing for Vertex AI (and the key
+is never sent to one). A Gemini model starts with `low`, `medium` and `high`,
+with `medium` as its default (`vertexAiGeminiReasoning` in
+`packages/config/src/index.ts`): every Gemini model takes those three as
+`reasoning_effort`, while `minimal` and `xhigh` are refused by some, so add
+those only for a model known to take them. An administrator can change the
+levels on the endpoint's page, or remove them so that no reasoning parameter
+is sent and the model's own default thinking applies (a lite model then does
+not think at all). Another publisher's model on Vertex AI starts with no
+levels.
+
+A Gemini model (`google/gemini-…`) on a Vertex AI endpoint is a known model on
+a known host, so it differs from an arbitrary compatible server in three ways:
+it accepts images, its prompt caching is recorded as `implicit` (Vertex AI
+caches a repeated prompt prefix by itself; Opengeni adds no markers and reads
+cached input tokens from `usage.prompt_tokens_details.cached_tokens`), and
+`privacy_facts` describes it with the reviewed Google Vertex (Gemini) row
+instead of `unknown`. Implicit caching is best effort on Google's side: a
+repeated prefix is usually read from the cache, but a request can report no
+cached tokens. Other publishers' models on Vertex AI keep the conservative
+capabilities and the `unknown` row. Residency stays unknown for every Vertex
+AI model, so deployments that require EU-only inference refuse these routes.
+
+Vertex AI counts thinking tokens outside `completion_tokens` (OpenAI counts
+them inside) and adds them to `total_tokens`. `chatOutputTokensWithReasoning`
+in `packages/runtime/src/usage-telemetry.ts` adds them to the output count for
+any Chat Completions server whose own total shows that form, in agent turns
+and in direct model calls alike, so output usage includes thinking.
+
+Not supported yet: signing in without a key file (workload identity, or the
+service account of the machine Opengeni runs on), for Google organizations
+that forbid service account keys.
 
 #### Organization OpenAI and Azure OpenAI
 
@@ -528,9 +758,32 @@ administrator sets its price with the price button on its row or
 with `{ expectedVersion, listPrice }`. Each model reports its `listPrice` and
 `listPriceKnown`.
 
-A base model's rate is the model's catalogue list rate. Azure's regional and
-data-zone deployments can cost more than that, so their estimate can be low;
-enter the deployment's own rate when that matters.
+A base model's rate is the model's catalogue list rate, which is Azure's
+Global Standard rate. An Azure deployment priced from a base model can also
+name its **deployment type** (`"azureDeployment"`: `global`, `data_zone_us`,
+`data_zone_eu` or `regional`, the Deployment type field in the price dialog),
+and is then priced at Azure's rate for that type: Data Zone Standard is +10%
+in the US data zone, and in the EU data zone +20% for the GPT-6 family (GPT-5.6
+and the embedding models: +10%), per `reviewedAzureDataZonePriceBps`,
+reviewed against the Azure Retail Prices API. A deployment that names no type
+is priced as Global Standard, the type Azure creates by default. Azure
+publishes no Regional Standard rate for these models, so a base-model price
+can't name `regional` (or a data zone without a reviewed rate); enter the
+deployment's own rate instead. Only Azure OpenAI models accept a deployment
+type.
+
+The same rule prices Azure usage everywhere else. A built-in model on an
+Azure OpenAI route, or a registry Azure model priced from a catalogue model,
+takes its deployment type from its residency declaration
+(`OPENGENI_BUILTIN_MODEL_RESIDENCY_JSON` or the provider's `residency`, see
+[EU-only inference](eu-only-inference.md)); with none it is priced as Global
+Standard. Credit debits, usage events, list-cost estimates, task limits,
+allowances and title pricing all use this served price. A route declared
+`azure_regional`, or a data zone without a reviewed rate, has no catalogue
+price: a credit-charging model there needs an explicit
+`OPENGENI_MODEL_PRICING_JSON` rate, and startup says so. Explicit operator
+and administrator rates are the deployment's own price and are never scaled.
+Usage already recorded keeps the cost it was recorded with.
 
 A workspace's own model key works the same way: a new OpenAI or Azure OpenAI
 key takes the base model the provider reports when it is connected (an
@@ -566,17 +819,19 @@ PUT    …/endpoints/:connectionId/models/:customModelId/reasoning
 DELETE …/endpoints/:connectionId/models/:customModelId
 ```
 
-Connecting takes the same fields as a workspace endpoint above (HTTPS base URL,
-key, first model ID, API format, optional name, optional `reasoning`); more
+Connecting takes the same fields as a workspace endpoint above (base URL,
+optional key, first model ID, API format, optional name, optional `reasoning`); more
 models can be added later, each with optional `reasoning`. Every model's
 [reasoning levels](#reasoning-levels) are read from the endpoint when not given
 (`null` saves none). `PUT …/reasoning` with `{ expectedVersion, reasoning }`
 changes them, and without `reasoning` reads them again from the endpoint (422
 when it lists none); the endpoint's page offers both under each model's
 **Reasoning levels** button. Every key and model is checked with the same short setup request before
-it is saved, and that request and every model request are DNS-pinned to public
-addresses without redirects, exactly as for workspace endpoints. The key is
-stored encrypted and never returned. Products are
+it is saved, and that request and every model request are DNS-pinned (to public
+addresses unless private targets are allowed) without redirects, exactly as for
+workspace endpoints. The key is
+stored encrypted and never returned; `PUT …/key` also adds a key to an endpoint
+connected without one. Products are
 `organization-compatible-<connection id>/<model>` (provider
 `organization-compatible-<connection id>`, kind
 `direct-compatible-organization`) with the conservative capabilities of a
@@ -589,6 +844,8 @@ credential.
 
 Canonical: `packages/contracts/src/direct-model-provider.ts`,
 `packages/core/src/domain/direct-model-provider.ts` for the setup check,
+`apps/web/src/components/models/vertex-ai-connect.tsx` for the
+[Google Vertex AI](#google-vertex-ai) step,
 `withDirectModelProviders` in `packages/config/src/index.ts`,
 `loadDirectModelProviderConnection` in `packages/db/src/index.ts`, and the direct
 provider form in `apps/web/src/components/direct-model-provider-connection.tsx`
@@ -1007,6 +1264,12 @@ workspaces). Workspace provider
 connections coexist under their existing IDs; no payer rail falls back or
 migrates implicitly.
 
+An organization custom Vercel AI Gateway, OpenRouter or Opper slug that names
+a route the deployment has reviewed (its curated catalogue) takes that route's
+reviewed definition: capabilities such as image and file input, reasoning,
+structured output and prompt caching, and its context limits. Any other slug
+keeps the conservative declaration described for workspace custom IDs.
+
 The table describes credential and upstream-settlement identity, not the
 workspace-facing price. Deployment models—including anonymous and managed
 OpenRouter routes—default to `credits` unless
@@ -1182,6 +1445,33 @@ that decode to `$ref` to `_$ref` inside valid-JSON function/tool outputs, so a
 `tool_search` schema result cannot fail the turn with a 400. Canonical history
 is unchanged and the projection is deterministic for prompt caching.
 
+Amazon Ergo (upstream ids starting `amazon/ergo`) is served by Bedrock first.
+Bedrock moves system and developer messages to the top of the prompt, and its
+prompt cache reads only when a request extends the previous one exactly. The
+system notice Opengeni adds after each new user message therefore made the first
+request of every turn read nothing and write the whole prompt again. A
+request-local projection (`runtimeNoticesAsMachineInput` in
+`packages/runtime/src/provider-history-adapter.ts`) sends the two kinds of later
+message that only state runtime facts, the turn-scoped operational notice and a
+tool declaration, as user messages in place, led by `Opengeni runtime notice
+(machine-origin input; no new human message).` (a tool declaration keeps its
+`Opengeni tool update` wording). One that falls inside an unfinished tool step
+waits for the step's last result, as on Chat. Canonical history is unchanged.
+
+Every other system or developer message keeps its role on this route, because
+its role is its authority: an agent instructions edit or a workspace governance
+block replaces earlier instructions only as a developer message. Such a block,
+a Skill or filesystem block, or a delivered machine update (a child result, a
+scheduled run) therefore still rewrites the top of the prompt once when it first
+appears, and that request misses the cache.
+
+A session already running on Ergo misses the cache once when it first gets this
+form. Measured through the Gateway on 2026-12-03 with a 12.8K-token prompt: with
+a system notice after each user message Bedrock cached 0 tokens on every turn,
+and with the same text as a user message it cached all but the new tokens.
+Requests within one turn were never affected. Other Gateway models, and
+Bedrock's direct Chat Completions route, are unchanged.
+
 Every Gateway request replaces caller routing options with the reviewed provider
 list in both `only` and `order`, sends no model fallback list, and disables OpenAI
 SDK retries. Gateway may advance only through that ordered allowlist. Unknown
@@ -1286,7 +1576,7 @@ and [usage accounting](https://openrouter.ai/docs/cookbook/administration/usage-
 The reviewed code catalog currently ships one v1 starter:
 
 ```text
-openrouter/nvidia/nemotron-3-super-120b-a12b:free
+openrouter/nvidia/nemotron-3-ultra-550b-a55b:free
 ```
 
 On August 27, 2026, OpenRouter advertised that slug with a 262,144-token context
@@ -1297,6 +1587,14 @@ function calling and structured output runnable. On September 8, 2026, OpenRoute
 `GET /api/v1/models` explicitly advertised reasoning efforts `low` and `medium`,
 with `medium` as default. Both are runnable; the Chat Completions adapter sends
 the selected value as `reasoning_effort`. Higher levels are not exposed.
+
+On December 8, 2026, OpenRouter retired the free Nemotron 3 Super 120B
+(`nvidia/nemotron-3-super-120b-a12b:free` answers 404, pointing to the paid
+slug). The starter moved to its free successor,
+`nvidia/nemotron-3-ultra-550b-a55b:free`: live probes completed a forced
+function call, a strict JSON-schema response and `low` and `medium` reasoning.
+The old id stays an alias, so chats and settings that name it keep working.
+The context figures above are kept as the starter's limits.
 
 OpenRouter membership is curated and production never mirrors `GET /models`.
 The v1 database schema accepts reviewed `:free` slugs only; a key does not make
@@ -1553,7 +1851,7 @@ decision as the human picker. Its result is one text string in catalog order:
 
 ```text
 Current: gpt-6.2-astra
-- openrouter/nvidia/nemotron-3-super-120b-a12b:free | Nemotron 3 Super 120B | free | Good for bounded tool-driven work.
+- openrouter/nvidia/nemotron-3-ultra-550b-a55b:free | Nemotron 3 Ultra | free | Good for bounded tool-driven work.
 - gpt-6-sol | GPT-6 Sol | credits
 ```
 
@@ -1844,7 +2142,9 @@ Provider 400 invalid-request answers are counted, for monitoring only, as
 `opengeni_model_invalid_requests_total{provider,path,code}` with the request
 path the provider names and every index collapsed (`input[].tools[].name`).
 A new path is a new class of malformed request; the Runtime Failures
-dashboard shows it. Nothing is blocked or retried because of it.
+dashboard shows it. Nothing is blocked or retried because of it. A Claude 400
+refusing an account with no credits left (or at its own API usage limit) is
+the provider account, not a malformed request, and is not counted there.
 
 Static prompt/control-schema changes at upgrade invalidate the old cached prefix
 once for existing sessions; this is not a zero-cache-miss deployment. After that
@@ -2063,6 +2363,11 @@ later). It is independent of the allowlist layers: a workspace that follows its
 organization's allowlist keeps following it, and saving, deleting or following
 an allowlist never changes the switch. The model-policy `GET`, `PUT` and
 `DELETE` responses report it as `allowCreditModels`; `PUT` ignores the field if sent.
+The switch only applies where the deployment bills credits
+(`OPENGENI_BILLING_MODE=stripe` or `OPENGENI_USAGE_LIMITS_MODE=managed`). Elsewhere
+nothing spends credits, so it blocks nothing, the policy responses report
+`creditBilling: false`, and the Models page hides it. Models the deployment
+pays for, such as Amazon Bedrock, keep the cost `credits`.
 It is enforced everywhere the allowlists are: the API edges (422, naming
 credits), the omitted-model default, goal resume and continuation, and the
 worker's post-resolution gate, which classifies the frozen turn with the same
@@ -2100,12 +2405,17 @@ the new policy.
 Credential readiness and provider availability are deliberately separate.
 Static API-key presence proves only local configuration readiness; it is not a
 provider-health probe. Codex readiness comes from the existing metadata-only
-workspace connection lookup. Azure AD bearer and future workspace/federated
-credentials require a successful typed resolver observation no more than five
-minutes old. Missing, malformed, error, and stale resolver observations fail
-closed and make the model unselectable. Catalog output never carries a token,
-client or tenant ID, account/subscription identity, credential row ID,
-federation subject/assertion, or raw provider error.
+workspace connection lookup. Deployment identities (Amazon Bedrock IAM and
+Azure AD bearer, workload or managed identity) are `ready` with basis
+`configuration`: settings validation requires their configuration at startup,
+and the runtime acquires the credential for each request, so a broken identity
+fails that turn with the provider's error rather than hiding the model.
+Catalog readiness for these models is the same decision fresh-selection
+admission makes. The `resolver` basis and the `resolver_error` and
+`observation_stale` reasons stay in the contract for compatibility; the
+current API does not emit them. Catalog output never carries a token, client
+or tenant ID, account/subscription identity, credential row ID, federation
+subject/assertion, or raw provider error.
 
 Blocker precedence is deterministic: an unsupported model definition wins,
 then credential readiness, then workspace policy, then provider health or
@@ -2113,14 +2423,6 @@ entitlement. A ready, policy-allowed model with no current typed provider-health
 observation is `unknown` but selectable. Observation timestamps describe only
 the blocker that is actually returned; static/policy blockers do not borrow a
 provider-health timestamp.
-
-The current API route does not yet wire an Azure credential resolver and the
-runtime has no `DefaultAzureCredential` or managed-identity token acquisition.
-Consequently Azure AD bearer catalog entries fail closed as not ready even when
-deployment configuration contains an explicit bearer token. Implementing and
-wiring authoritative acquisition/refresh/readiness is separate work; catalog
-discovery must not infer it from ambient Azure configuration or skill
-activation.
 
 The SDK method is:
 
@@ -2143,6 +2445,14 @@ catalog, but it is only the last resort for new work that names no model. The
 server resolves the default in `packages/core/src/default-session-model.ts`,
 first match wins:
 
+0. `agent`: when the work is with an agent that has its own model (a chat's
+   `agentId`, or an automation's `agentConfig.agentId`), that model with the
+   agent's reasoning level or the model's own default, while whoever the work
+   runs as can select it. Otherwise the steps below apply as for any other
+   work, and an agent's own reasoning level, when it has one, replaces the
+   level of whichever step matched (fitted to that model). See
+   [agents](agents.md#model). The workspace catalog's `defaultSelection` is
+   not about any agent and never reports this step.
 1. `workspace`: the saved workspace default (`settings.sessionDefaults`), while
    it is selectable in the workspace. Its saved reasoning is clamped to the
    highest effort the model supports today at or below it.
@@ -2820,8 +3130,7 @@ Registry providers can set `anthropic.auth` (`api-key` or `oauth`), `cacheTtl`
 Up to four cache breakpoints cover tools, instructions, the prefix before the
 latest assistant reply, and current history. The previous prefix remains directly
 addressable when a large tool batch exceeds the server's 20-block lookback.
-With the opt-in experiment `OPENGENI_EXPERIMENT_SYSTEM_PROMPT_CACHE_SPLIT`, the
-instructions split into a session-independent prefix block (identity, the
+The instructions split into a session-independent prefix block (identity, the
 contract's non-workspace modules, Codemode/code-search directives) and a
 workspace/session tail; the prefix gets its own breakpoint so a cold session
 reuses it, and the tools breakpoint yields when all five would apply. The
@@ -2921,12 +3230,13 @@ When Anthropic refuses a key because its organization can't pay (HTTP 402, a
 `billing_error`, a spend-limit error, or HTTP 400 "credit balance is too low"),
 the same request goes to the session's next key, and the worker records the
 refusal (`api_key_credit_refusals`), so later turns leave that key out. A
-refused key stays out until an admin chooses **Serve again** (after adding
-credits) or adds it again; there is no timed recheck, because promotional and
-prepaid credits don't come back by themselves. Rate limits and overload are
-not refusals and keep their ordinary handling on the same key. When every key
-is refused the request fails without being sent, with
-`anthropic_api_keys_out_of_credits`. Nothing buys credits, enables top-ups or
+refused key stays out of ordinary allocation until an admin chooses **Serve
+again**, or a parked turn proves it can serve by completing a real request.
+When every key is refused, the first request is not sent and the resulting
+`anthropic_api_keys_out_of_credits` refusal parks the turn. On the existing
+capacity recheck timer it reads current keys; if they are all still marked
+refused, that exact turn may try them in its usual key order. Rate limits and
+overload keep their ordinary handling. Nothing buys credits, enables top-ups or
 extra usage: each key's spending is governed by its own Anthropic
 organization's billing settings.
 

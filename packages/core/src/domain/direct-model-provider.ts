@@ -1,20 +1,180 @@
 import {
   azureOpenAIDeploymentIdentityAvailable,
   deploymentAzureEntraCredential,
+  isVertexAiGeminiRoute,
+  vertexAiGeminiReasoning,
   type AzureEntraProviderCredential,
   type Settings,
 } from "@opengeni/config";
 import {
+  compatibleModelAuthorizationHeaders,
   compatibleModelReasoningFromListing,
+  COMPATIBLE_MODEL_NO_API_KEY,
   DirectModelProviderMetadata,
   directModelBaseUrl,
+  googleServiceAccountKeyOf,
+  isVertexAiHost,
+  vertexAiEndpointOf,
   type CompatibleModelReasoning,
 } from "@opengeni/contracts";
+import {
+  DestinationPolicyError,
+  isNonPublicAddress,
+  LocalhostRerouteUnreachableError,
+  modelEndpointPrivateNetworkAllowed,
+  type OutboundNetworkSettings,
+} from "@opengeni/network";
 import {
   AzureEntraTokenError,
   createAzureEntraAccessTokenSource,
 } from "@opengeni/network/azure-entra";
+import {
+  createGoogleServiceAccountAccessTokenSource,
+  GoogleServiceAccountTokenError,
+} from "@opengeni/network/google-service-account";
 import { HTTPException } from "hono/http-exception";
+import { isIP } from "node:net";
+
+/**
+ * Shown when a cloud deployment refuses a localhost or private base URL:
+ * Opengeni's servers make the call, so such an address can't reach the
+ * person's own computer.
+ */
+export const COMPATIBLE_MODEL_PRIVATE_URL_REFUSAL =
+  "Opengeni’s servers call this URL, so localhost and private addresses mean our network, not yours. Use a public HTTPS URL, for example through a tunnel.";
+const COMPATIBLE_MODEL_PUBLIC_HTTPS_REFUSAL =
+  "Enter your API’s public HTTPS base URL, like https://api.example.com/v1.";
+
+/**
+ * Why this deployment refuses an OpenAI-compatible endpoint's base URL, or
+ * null when it accepts it. Where private model endpoints are allowed (the
+ * local deployment profiles, or the operator's setting on a self-hosted
+ * deployment; see modelEndpointPrivateNetworkAllowed), http and private, LAN
+ * and localhost addresses are accepted;
+ * everywhere else only a public HTTPS hostname is (an operator-approved
+ * private host only relaxes the DNS-answer check at call time).
+ * Requests are still DNS-pinned by the same setting at call time, so a
+ * public name that resolves to a private address is refused there.
+ */
+export function compatibleModelBaseUrlRefusal(
+  baseUrl: string,
+  settings: OutboundNetworkSettings,
+): string | null {
+  let url: URL;
+  try {
+    url = new URL(baseUrl);
+  } catch {
+    return COMPATIBLE_MODEL_PUBLIC_HTTPS_REFUSAL;
+  }
+  if (modelEndpointPrivateNetworkAllowed(settings)) return null;
+  const hostname = url.hostname
+    .replace(/^\[|\]$/g, "")
+    .replace(/\.$/, "")
+    .toLowerCase();
+  // An IP address is never accepted here: a public one is asked for by name.
+  if (isIP(hostname) !== 0)
+    return isNonPublicAddress(hostname)
+      ? COMPATIBLE_MODEL_PRIVATE_URL_REFUSAL
+      : COMPATIBLE_MODEL_PUBLIC_HTTPS_REFUSAL;
+  if (!hostname.includes(".") || /\.(?:localhost|local|internal)$/.test(hostname))
+    return COMPATIBLE_MODEL_PRIVATE_URL_REFUSAL;
+  if (url.protocol !== "https:" || /^[\d.]+$/.test(hostname))
+    return COMPATIBLE_MODEL_PUBLIC_HTTPS_REFUSAL;
+  return null;
+}
+
+/**
+ * Shown when Opengeni runs in a container and nothing answered a localhost
+ * URL, neither in the container nor on the computer it runs on: the model
+ * server isn't running, or listens only on that computer's own localhost.
+ */
+function compatibleModelLocalhostUnreachable(error: LocalhostRerouteUnreachableError): string {
+  if (!error.hostFound)
+    return `Opengeni runs in a container, where localhost is the container itself, and it can’t find your computer at ${error.host}. Add extra_hosts: ["${error.host}:host-gateway"] to Opengeni’s containers, or use your computer’s LAN address, then try again.`;
+  return `Opengeni runs in a container and reaches localhost on your computer at ${error.host}, but nothing answered on port ${error.port}. Check that the model server is running and listens on all addresses, not only localhost (for Ollama, set OLLAMA_HOST=0.0.0.0), then try again.`;
+}
+
+/** Refuse, with a 422 the person can act on, a base URL this deployment doesn't accept. */
+export function assertCompatibleModelBaseUrlAllowed(
+  baseUrl: string,
+  settings: OutboundNetworkSettings,
+): void {
+  const refusal = compatibleModelBaseUrlRefusal(baseUrl, settings);
+  if (refusal) throw new HTTPException(422, { message: refusal });
+}
+
+const VERTEX_AI_BASE_URL_REFUSAL =
+  "Enter the Vertex AI base URL as https://aiplatform.googleapis.com/v1/projects/PROJECT/locations/global/endpoints/openapi, or with your region in the host and path.";
+const VERTEX_AI_KEY_REFUSAL =
+  "Vertex AI signs in as a Google service account. Paste the whole JSON key file Google Cloud downloaded for it.";
+
+/**
+ * Why an OpenAI-compatible endpoint's credential doesn't fit its base URL, or
+ * null when it does. Vertex AI takes no long-lived key: its endpoint is
+ * signed in to as a Google service account, whose key file is stored as the
+ * endpoint's key and only ever exchanged with Google for access tokens. So a
+ * Vertex AI base URL needs a service account key, and a service account key
+ * is accepted for nothing else (it would be sent to that server as a bearer).
+ */
+export function compatibleModelCredentialRefusal(baseUrl: string, apiKey: string): string | null {
+  const serviceAccount = googleServiceAccountKeyOf(apiKey) !== null;
+  if (vertexAiEndpointOf(baseUrl)) return serviceAccount ? null : VERTEX_AI_KEY_REFUSAL;
+  if (isVertexAiHost(baseUrl)) return VERTEX_AI_BASE_URL_REFUSAL;
+  return serviceAccount
+    ? "A Google service account key only signs in to Vertex AI. Use a Vertex AI base URL, or this endpoint’s own API key."
+    : null;
+}
+
+/** Refuse, with a 422 the person can act on, a credential that doesn't fit the base URL. */
+export function assertCompatibleModelCredentialAllowed(baseUrl: string, apiKey: string): void {
+  const refusal = compatibleModelCredentialRefusal(baseUrl, apiKey);
+  if (refusal) throw new HTTPException(422, { message: refusal });
+}
+
+/**
+ * Sign in to Google once with a Vertex AI endpoint's service account key, for
+ * a setup check. Errors are safe to show; Google's own description is never
+ * reflected.
+ */
+async function vertexAiSetupToken(apiKey: string, fetchImpl: typeof fetch): Promise<string> {
+  const key = googleServiceAccountKeyOf(apiKey);
+  if (!key) throw new HTTPException(422, { message: VERTEX_AI_KEY_REFUSAL });
+  try {
+    return await createGoogleServiceAccountAccessTokenSource(key, {
+      fetch: (url, init) => fetchImpl(url, init),
+    })();
+  } catch (error) {
+    if (error instanceof GoogleServiceAccountTokenError && error.reason === "invalid_key")
+      throw new HTTPException(422, {
+        message:
+          "We couldn’t read this service account key. Paste the whole JSON key file, unchanged.",
+      });
+    if (error instanceof GoogleServiceAccountTokenError && error.reason === "rejected")
+      throw new HTTPException(422, {
+        message:
+          "Google didn’t accept this service account key. It may have been deleted or disabled. Create a new key for the service account and try again.",
+      });
+    throw new HTTPException(502, {
+      message: "We couldn’t reach Google’s sign-in service. Try again shortly.",
+    });
+  }
+}
+
+/**
+ * The Authorization header a request to an OpenAI-compatible endpoint
+ * carries during setup: a Google access token for Vertex AI, the endpoint's
+ * key for any other server, or none for an endpoint connected without a key.
+ */
+async function compatibleModelSetupAuthorization(
+  baseUrl: string,
+  apiKey: string,
+  fetchImpl: typeof fetch,
+): Promise<Record<string, string>> {
+  if (!vertexAiEndpointOf(baseUrl)) return compatibleModelAuthorizationHeaders(apiKey);
+  return {
+    authorization: `Bearer ${await vertexAiSetupToken(apiKey, fetchImpl)}`,
+  };
+}
 
 /**
  * How a setup check signs in: a provider key, or (Azure OpenAI only) a
@@ -57,20 +217,29 @@ async function boundedJson(response: Response): Promise<unknown> {
  * model: its `/models/{id}` entry, or else that entry in its `/models`
  * listing (see compatibleModelReasoningFromListing). Best effort: null when
  * the endpoint publishes none or cannot be read, never an error. Use the same
- * DNS-pinned, redirect-refusing fetch as every other request to it.
+ * DNS-pinned, redirect-refusing fetch as every other request to it. An
+ * endpoint without a key (`COMPATIBLE_MODEL_NO_API_KEY`) is read without an
+ * Authorization header.
  */
 export async function discoverCompatibleModelReasoning(
   input: { baseUrl: string; model: string },
   apiKey: string,
   fetchImpl: typeof fetch = fetch,
 ): Promise<CompatibleModelReasoning | null> {
+  // Vertex AI publishes no reasoning levels in a model listing, and its
+  // service account key is never sent as a bearer. Its Gemini models start
+  // with the levels all of them take.
+  if (isVertexAiHost(input.baseUrl))
+    return isVertexAiGeminiRoute({ baseUrl: input.baseUrl, upstreamModelId: input.model })
+      ? vertexAiGeminiReasoning()
+      : null;
   const read = async (path: string): Promise<unknown> => {
     try {
       const response = await fetchImpl(`${input.baseUrl}${path}`, {
         method: "GET",
         redirect: "error",
         signal: AbortSignal.timeout(10_000),
-        headers: { accept: "application/json", authorization: `Bearer ${apiKey}` },
+        headers: { accept: "application/json", ...compatibleModelAuthorizationHeaders(apiKey) },
       });
       return await boundedJson(response);
     } catch {
@@ -96,7 +265,9 @@ export async function discoverCompatibleModelReasoning(
  * response. Returns only the model id the provider reported serving (Azure
  * OpenAI reports a deployment's base model), never the rest of its answer.
  * An OpenAI or Azure OpenAI `embedding` model is checked with a one-word
- * embeddings request instead of a Responses call.
+ * embeddings request instead of a Responses call. An OpenAI-compatible
+ * endpoint without a key (`COMPATIBLE_MODEL_NO_API_KEY`) is checked without
+ * an Authorization header.
  */
 export async function verifyDirectModelAccess(
   input: DirectModelProviderMetadata,
@@ -114,6 +285,11 @@ export async function verifyDirectModelAccess(
     throw new Error("only OpenAI and Azure OpenAI models are checked as embedding models");
   const embedding = kind === "embedding";
   const chat = compatible && (config.api ?? "chat") === "chat";
+  const vertex = compatible && vertexAiEndpointOf(baseUrl) !== null;
+  if (compatible) assertCompatibleModelCredentialAllowed(baseUrl, credential as string);
+  const compatibleAuthorization = compatible
+    ? await compatibleModelSetupAuthorization(baseUrl, credential as string, fetchImpl)
+    : {};
   let response: Response;
   try {
     response = await fetchImpl(
@@ -128,7 +304,9 @@ export async function verifyDirectModelAccess(
             ? { authorization: `Bearer ${bearer}` }
             : config.provider === "azure_openai"
               ? { "api-key": credential as string }
-              : { authorization: `Bearer ${credential as string}` }),
+              : compatible
+                ? compatibleAuthorization
+                : { authorization: `Bearer ${credential as string}` }),
         },
         body: JSON.stringify(
           embedding
@@ -146,12 +324,18 @@ export async function verifyDirectModelAccess(
         ),
       },
     );
-  } catch {
+  } catch (error) {
     // 422, not 502: the API shows every 502 as a generic outage, and this is
     // about the person's own endpoint or key, which they can act on.
     throw new HTTPException(422, {
       message: compatible
-        ? "We couldn’t reach your endpoint. Check that the base URL is a public HTTPS address and try again."
+        ? error instanceof LocalhostRerouteUnreachableError
+          ? compatibleModelLocalhostUnreachable(error)
+          : error instanceof DestinationPolicyError && error.reason === "private_or_special_use"
+            ? COMPATIBLE_MODEL_PRIVATE_URL_REFUSAL
+            : error instanceof DestinationPolicyError && error.reason === "https_required"
+              ? COMPATIBLE_MODEL_PUBLIC_HTTPS_REFUSAL
+              : "We couldn’t reach your endpoint. Check the base URL and that the server is running, then try again."
         : "We couldn’t reach your model provider. Check the endpoint and try again.",
     });
   }
@@ -161,7 +345,11 @@ export async function verifyDirectModelAccess(
       message:
         bearer !== null
           ? "Azure didn’t let this identity use the resource. Give it the Cognitive Services OpenAI User role on the Azure OpenAI resource, then try again."
-          : "Your provider didn’t accept this API key. Check the key and its permissions.",
+          : vertex
+            ? "Google didn’t let this service account use Vertex AI. Give it the Vertex AI User role on the project and check that the Vertex AI API is enabled there, then try again."
+            : compatible && credential === COMPATIBLE_MODEL_NO_API_KEY
+              ? "Your endpoint asks for an API key. Enter the key it gave you."
+              : "Your provider didn’t accept this API key. Check the key and its permissions.",
     });
   }
   if (response.status === 404 || response.status === 400) {
@@ -169,9 +357,11 @@ export async function verifyDirectModelAccess(
       message:
         config.provider === "azure_openai"
           ? "Azure couldn’t use this deployment. Check the endpoint and deployment name."
-          : compatible
-            ? "Your endpoint couldn’t use this model. Check the base URL (it often ends in /v1) and use a model ID exactly as your provider lists it."
-            : "OpenAI couldn’t use this model. Check the model name and your account’s access.",
+          : vertex
+            ? "Vertex AI couldn’t use this model. Check the project, the region and the model ID. Google’s models are named with their publisher, like google/gemini-3.8-flash."
+            : compatible
+              ? "Your endpoint couldn’t use this model. Check the base URL (it often ends in /v1) and use a model ID exactly as your provider lists it."
+              : "OpenAI couldn’t use this model. Check the model name and your account’s access.",
     });
   }
   if (response.status === 429) {

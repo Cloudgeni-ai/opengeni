@@ -2,51 +2,40 @@ import type { ChatSession as Session, UpdateSessionToolPolicyRequest } from "@op
 import type { CapabilityCatalogItem, ConnectionMetadata } from "../types";
 import type { McpServerOption } from "./session-tools";
 import { connectionHealth, connectionRepair } from "./capabilities";
-import { capabilityLogoSource } from "../components/capabilities/capability-logo-source";
-import { connectorLogo, connectorLogoIndex } from "../../timeline/connector-logo-index";
+import { connectionLogos } from "./connection-logos";
 
 /**
- * A connection's logo, the one the Connectors picker shows: its catalog
- * entry's own logo, else any entry filed under its provider's domain. Null
- * when there is none, so callers fall back to a monogram.
+ * A connection's logo, the one the Connectors picker shows (see
+ * `connectionLogos`). Null when there is none, so callers fall back to a
+ * monogram.
  */
 export function connectionLogoResolver(
   items: readonly CapabilityCatalogItem[],
   assetUrl: (path: string | null) => string | null,
 ): (item: CapabilityCatalogItem | undefined, domain?: string | null) => string | null {
-  let domains: ReadonlyMap<string, string> | null = null;
-  return (item, domain) => {
-    const own = item ? capabilityLogoSource(item, assetUrl) : null;
-    if (own || !domain) return own;
-    domains ??= connectorLogoIndex(items, (path) => assetUrl(path ?? null));
-    return connectorLogo(domains, domain);
-  };
+  return connectionLogos(items, assetUrl).forItem;
 }
 
 /**
  * Each server's real logo from the workspace catalog: its own logo, else the
- * catalog entry it comes from (by capability id, then by MCP server id), else
- * any entry filed under its provider's domain. Servers with none are left out,
- * so callers fall back to a monogram or glyph.
+ * catalog entry it comes from (by capability id, then by MCP server id; see
+ * `connectionLogos`). Servers with none are left out, so callers fall back to
+ * a monogram or glyph.
  */
 export function connectorLogoSources(
   servers: readonly McpServerOption[],
   items: readonly CapabilityCatalogItem[],
   assetUrl: (path: string | null) => string | null,
 ): Map<string, string> {
-  const byId = new Map(items.map((item) => [item.id, item]));
-  const byServerId = new Map<string, CapabilityCatalogItem>();
-  for (const item of items) {
-    const id = item.runtime?.mcpServerId;
-    if (id && !byServerId.has(id)) byServerId.set(id, item);
-  }
-  const resolve = connectionLogoResolver(items, assetUrl);
+  const resolve = connectionLogos(items, assetUrl);
+  const ids = new Set(items.map((item) => item.id));
   const logos = new Map<string, string>();
   for (const server of servers) {
-    const item =
-      (server.capabilityId ? byId.get(server.capabilityId) : undefined) ??
-      byServerId.get(server.id);
-    const logo = server.logoSrc || resolve(item, server.providerDomain);
+    // By capability id, else by server id, else by domain.
+    const known = server.capabilityId && ids.has(server.capabilityId);
+    const logo =
+      server.logoSrc ||
+      resolve.forServer(known ? server.capabilityId : server.id, server.providerDomain);
     if (logo) logos.set(server.id, logo);
   }
   return logos;
@@ -60,6 +49,7 @@ export function composerConnectorOptions(
   assetUrl: (path: string | null) => string | null,
 ): McpServerOption[] {
   const byId = new Map(servers.map((server) => [server.id, server]));
+  const logo = connectionLogoResolver(items, assetUrl);
   for (const item of items) {
     const id = item.runtime.mcpServerId;
     if (item.kind !== "mcp" || !item.enabled || !id) continue;
@@ -84,7 +74,7 @@ export function composerConnectorOptions(
     byId.set(id, {
       id,
       name: item.name,
-      logoSrc: capabilityLogoSource(item, assetUrl),
+      logoSrc: logo(item, item.providerDomain),
       connectionStatus: state,
       ...(connection
         ? { detail: connection.subjectId ? "Personal account" : "Workspace connection" }

@@ -7,6 +7,7 @@ import {
   type AccessGrant,
   type GitHubInstallationBindingCandidate,
 } from "@opengeni/contracts";
+import { githubAppManifestSetupOpen } from "@opengeni/config";
 import { withHtmlPageSecurity } from "../http/html-page-security";
 import { PersonalGitHubConnectionMetadata } from "@opengeni/contracts/personal-github";
 import { withOrganizationIntegrationAcquisition } from "@opengeni/db/organization-integration-policy";
@@ -28,6 +29,7 @@ import {
   createSignedState,
   discoverGitHubInstallationBindingCandidates,
   envLinesFromGitHubManifestConversion,
+  githubAppSettingsFromManifestConversion,
   GitHubAppApiError,
   GitHubAppConfigurationError,
   GitHubInstallationAuthorityError,
@@ -52,9 +54,11 @@ import {
   githubAppActionPolicyActor,
   githubActionPolicyGroupApplies,
   hasPermission,
+  holdsOrganizationAdministration,
   listGitHubActionPolicyActors,
   personalGitHubActionPolicyActor,
   requireAccessGrant,
+  requireAccessContext,
   requireAccessGrantAuthorization,
   externalActorContinuationForAuthorization,
   updateGitHubActionPolicyGroup,
@@ -71,7 +75,7 @@ import {
 import {
   githubBindingStatus,
   GitHubRepositoryBranchAuthorityError,
-  isTransientGitHubRepositoryListFailure,
+  githubRepositoryListRouteError,
   listWorkspaceGitHubInstallationBindings,
   listWorkspaceGitHubRepositoryBranches,
   listWorkspaceGitHubRepositories,
@@ -106,7 +110,6 @@ import {
 import { parseRequestJson, parseRequestQuery } from "../http/request-body";
 import { disconnectAuditActor } from "../http/disconnect-audit-actor";
 import { requestGitHubInstallationRepositorySync } from "../github-installation-sync";
-import { errorMessage } from "@opengeni/contracts/values";
 
 const githubStateCookie = "opengeni_github_state";
 /** Where the browser pages' form submissions redirect (GitHub's own pages). */
@@ -197,10 +200,19 @@ export function registerGitHubRoutes(app: Hono, deps: ApiRouteDeps): void {
         ? await listWorkspaceGitHubInstallationBindings(deps, grant.workspaceId)
         : [];
     const status = githubBindingStatus(missing.length === 0, installations);
-    const setupMode = settings.productAccessMode === "managed" ? "platform" : "operator";
     const canManage =
       !externalActorContinuationForAuthorization(access) &&
       hasPermission(grant.permissions, "github:manage");
+    // A managed deployment's own App is the platform's, except while a
+    // self-hosted install that opted in has none yet: then its organization
+    // admins see the operator setup that creates one.
+    const setupMode =
+      settings.productAccessMode !== "managed" ||
+      (canManage &&
+        githubAppManifestSetupOpen(settings) &&
+        holdsOrganizationAdministration(await requireAccessContext(c, deps), grant.accountId))
+        ? "operator"
+        : "platform";
     const returnPath = githubSessionReturnPath(c.req.query("returnPath"), grant.workspaceId);
     const connectState =
       missing.length === 0 && slug && canManage
@@ -228,6 +240,9 @@ export function registerGitHubRoutes(app: Hono, deps: ApiRouteDeps): void {
       appId: setupMode === "operator" ? (settings.githubAppId ?? null) : null,
       clientId: setupMode === "operator" ? (settings.githubClientId ?? null) : null,
       appSlug: setupMode === "operator" ? slug : null,
+      // The handle a comment mentions the App by. It is public (the App's page
+      // and its comments show it), so platform deployments return it too.
+      mentionHandle: missing.length === 0 && slug ? `@${slug}` : null,
       installUrl: connectUrl,
       linkUrl: connectUrl,
       installations: installationViews,
@@ -524,14 +539,24 @@ export function registerGitHubRoutes(app: Hono, deps: ApiRouteDeps): void {
     const access = await requireAccessGrantAuthorization(c, deps, workspaceId, "github:manage");
     requireLegacyOAuthActor(access);
     const grant = access.grant;
+    if (
+      settings.productAccessMode === "managed" &&
+      !holdsOrganizationAdministration(await requireAccessContext(c, deps), grant.accountId)
+    ) {
+      throw new MissingPermissionRefusal("account:admin");
+    }
     const payload = await parseRequestJson(c, GitHubAppManifestCreate);
-    const baseUrl = (settings.githubAppManifestBaseUrl ?? new URL(c.req.url).origin).replace(
-      /\/+$/,
-      "",
-    );
+    // A managed deployment sits behind a TLS proxy, so the request's own
+    // origin may be the internal http one: GitHub is sent the public address.
+    const baseUrl = (
+      settings.githubAppManifestBaseUrl ??
+      (settings.productAccessMode === "managed" ? settings.publicBaseUrl : undefined) ??
+      new URL(c.req.url).origin
+    ).replace(/\/+$/, "");
     const state = createSignedState(githubStateSecret, {
       accountId: grant.accountId,
       workspaceId: grant.workspaceId,
+      intent: "app_manifest",
     });
     setGitHubStateCookie(c, deps, state);
     const appName = payload.appName?.trim() || "Opengeni";
@@ -563,11 +588,28 @@ export function registerGitHubRoutes(app: Hono, deps: ApiRouteDeps): void {
     if (!state || !verifySignedState(state, githubStateSecret)) {
       throw new HTTPException(400, { message: "invalid or expired GitHub manifest state" });
     }
+    if (
+      settings.productAccessMode === "managed" &&
+      readSignedState(state, githubStateSecret)?.intent !== "app_manifest"
+    ) {
+      throw new HTTPException(400, { message: "invalid or expired GitHub manifest state" });
+    }
+    // A managed install's callback is public: only the browser that started
+    // the flow (and holds its state cookie) may see the new App's settings, so
+    // nobody can hand an operator a link to an App they created themselves.
+    if (settings.productAccessMode === "managed") requireGitHubStateCookie(c, state);
     try {
       const conversion = await convertGitHubAppManifest(code);
       const envLines = envLinesFromGitHubManifestConversion(conversion);
-      setGitHubStateCookie(c, deps, state);
-      return c.html(githubSuccessHtml(envLines));
+      if (settings.productAccessMode !== "managed") setGitHubStateCookie(c, deps, state);
+      return c.html(
+        githubSuccessHtml(
+          envLines,
+          settings.productAccessMode === "managed"
+            ? githubAppSettingsFromManifestConversion(conversion)
+            : undefined,
+        ),
+      );
     } catch (error) {
       const message = error instanceof GitHubAppApiError ? error.message : String(error);
       throw new HTTPException(502, { message });
@@ -922,7 +964,7 @@ export function registerGitHubRoutes(app: Hono, deps: ApiRouteDeps): void {
 }
 
 function assertOperatorGitHubAppSetup(settings: ApiRouteDeps["settings"]): void {
-  if (settings.productAccessMode === "managed") {
+  if (settings.productAccessMode === "managed" && !githubAppManifestSetupOpen(settings)) {
     throw new HTTPException(404, {
       message: "GitHub App creation is unavailable in platform-managed deployments",
     });
@@ -1113,25 +1155,6 @@ function githubAuthorityHttpError(error: unknown): HTTPException {
     return new HTTPException(502, { message: error.message });
   }
   return new HTTPException(502, { message: "GitHub authority verification failed" });
-}
-
-/**
- * A GitHub outage (5xx, rate limit, timeout, network) stays a 502 that clients
- * may retry. GitHub refusing the installation (401, 403, 404) is not an outage:
- * it is a 409 that asks for a reconnect, so background reads stop retrying it.
- */
-function githubRepositoryListRouteError(error: unknown): HTTPException {
-  if (error instanceof GitHubAppConfigurationError) {
-    return new HTTPException(409, {
-      message: JSON.stringify({ message: error.message, missing: error.missing }),
-    });
-  }
-  if (error instanceof GitHubAppApiError && !isTransientGitHubRepositoryListFailure(error)) {
-    return new HTTPException(409, {
-      message: "GitHub no longer grants access to this installation; reconnect GitHub",
-    });
-  }
-  return new HTTPException(502, { message: errorMessage(error) });
 }
 
 function githubRepositoryBranchesRouteError(error: unknown): Error {

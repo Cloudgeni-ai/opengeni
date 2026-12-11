@@ -1,7 +1,10 @@
-import { spawnSync } from "node:child_process";
+import { spawnSync, type SpawnSyncReturns } from "node:child_process";
+import { ghServerError, GITHUB_READ_ATTEMPTS, githubReadDelayMs } from "./github-read-retry";
 import { isPublishedPackageName } from "./publishable-workspaces";
 
 const repository = "Cloudgeni-ai/opengeni";
+// spawnSync's default 1 MiB would cut a large listing off with no message.
+const GH_MAX_BUFFER = 64 * 1024 * 1024;
 
 export function deployedSource(value: unknown): string {
   const health = value as { ok?: unknown; service?: unknown; deploymentRevision?: unknown };
@@ -43,10 +46,42 @@ export function candidatePackages(value: unknown, sourceSha: string): string[] {
   });
 }
 
+/**
+ * Runs `gh` and returns its output. A `gh api` read that GitHub answered with
+ * a 5xx is retried a few times with growing waits. A failure names what went
+ * wrong: gh's own message, or why gh could not run or finish.
+ */
+export function runGhCommand(
+  args: string[],
+  options: { command?: string; sleep?: (milliseconds: number) => void } = {},
+): string {
+  const sleep = options.sleep ?? ((milliseconds: number) => Bun.sleepSync(milliseconds));
+  for (let attempt = 1; ; attempt++) {
+    const result = spawnSync(options.command ?? "gh", args, {
+      encoding: "utf8",
+      maxBuffer: GH_MAX_BUFFER,
+    });
+    if (!result.error && result.status === 0) return result.stdout;
+    const retry =
+      args[0] === "api" &&
+      !result.error &&
+      ghServerError(result.stderr ?? "") &&
+      attempt < GITHUB_READ_ATTEMPTS;
+    if (!retry) throw new Error(ghFailure(args, result));
+    sleep(githubReadDelayMs(attempt - 1));
+  }
+}
+
+function ghFailure(args: string[], result: SpawnSyncReturns<string>): string {
+  const command = `gh ${args.slice(0, 2).join(" ")}`;
+  if (result.error) return `${command} failed: ${result.error.message}`;
+  const stderr = result.stderr?.trim();
+  if (stderr) return stderr;
+  return `${command} exited with ${result.status ?? `signal ${result.signal}`} and no message`;
+}
+
 function gh(...args: string[]): string {
-  const result = spawnSync("gh", args, { encoding: "utf8" });
-  if (result.status !== 0) throw new Error(result.stderr || "GitHub request failed");
-  return result.stdout;
+  return runGhCommand(args);
 }
 
 async function json(url: string, request: typeof fetch): Promise<unknown> {
@@ -100,7 +135,13 @@ export async function reconcile(runGh = gh, request: typeof fetch = fetch): Prom
     return;
   }
   const runs = JSON.parse(
-    runGh("api", `repos/${repository}/actions/workflows/publish-packages.yml/runs?per_page=100`),
+    runGh(
+      "api",
+      `repos/${repository}/actions/workflows/publish-packages.yml/runs?per_page=100`,
+      // The full listing is over 1 MB; only these two fields are read.
+      "--jq",
+      "{workflow_runs: [.workflow_runs[] | {display_title, status}]}",
+    ),
   );
   if (
     runs.workflow_runs.some(

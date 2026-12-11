@@ -14,7 +14,6 @@ import {
   createDb,
   createSession,
   encryptEnvironmentValue,
-  enqueueSessionTurn,
   ensureManagedAccessForUser,
   evaluateSubscriptionCoreCodexPlacement,
   readSubscriptionCoreTurnIdentity,
@@ -22,6 +21,7 @@ import {
   type DbClient,
   type SubscriptionCoreTurnIdentity,
 } from "@opengeni/db";
+import { enqueueSessionTurnForTest } from "@opengeni/db/session-turn-fixtures";
 import { reconcileCoreCodexCapacityWait } from "../src/activities/subscription-core-codex-waits";
 import { resetCodexCoreUsageProbeAttempts } from "../src/activities/subscription-core-codex-quota";
 
@@ -141,7 +141,7 @@ async function runningTurn(org: Org) {
     }),
   );
   const turn = await withSessionRlsActorContext({ subjectId: org.ownerSubjectId }, () =>
-    enqueueSessionTurn(client!.db, {
+    enqueueSessionTurnForTest(client!.db, {
       accountId: org.accountId,
       workspaceId: org.workspaceId,
       sessionId: session.id,

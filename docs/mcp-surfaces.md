@@ -33,6 +33,15 @@ authorization still run first; unsupported protocol-version headers return 400.
 POST initialization, notifications, tool calls and client-abort handling are
 unchanged. No MCP session ID is issued or required by this stateless endpoint.
 
+A rolling deploy runs newer turn workers beside older API pods, so an older API
+may verify a first-party delegated token signed by a newer worker. After the
+signature check the verifier drops only the tool names and permissions its own
+build doesn't know (they grant or list nothing there) instead of refusing the
+whole token with `401 credential_invalid`. A signed tool list stays a list, even
+if it ends up empty. A token left with no known permission is still refused, and
+every other claim is checked strictly. Minting, session create and the shared
+schema still reject unknown names.
+
 Unexpected API 5xx responses emit a content-free error log with the method,
 route pattern and response correlation ID. Thrown failures also retain a closed
 cause kind and diagnostic ID; the existing opt-in protected diagnostics sink
@@ -226,7 +235,9 @@ connection's access setting; none adds authority.
   limit (about 60 an hour) is per server address and shared by everyone on
   it, so folders past that are listed as skipped (sync a folder URL, or
   upload). Private repositories are synced with `upload` from a local
-  checkout; self-hosted servers need outbound access to `api.github.com`.
+  checkout; self-hosted servers need outbound access to `api.github.com`,
+  and one that set `OPENGENI_PUBLIC_SKILL_SOURCES_ENABLED=false` refuses
+  `direction: "repository"` and says to upload instead.
 - **Rate limits.** Each connection (or personal key) may make 120 calls in a
   burst refilling at 2 per second, and 20 `delegate` calls refilling at one
   per 30 seconds (chats started through the generic action tools count only
@@ -964,8 +975,9 @@ relationship. Downstream provider and storage exceptions are separate failures.
 
 #### Reporting rejected arguments from an MCP server
 
-If a `tools/call` reaches your server but it refuses the caller's arguments
-before doing any work, return an MCP tool result with `isError: true` and
+If a `tools/call` reaches your server but it refuses the call as designed and
+does nothing, because the caller's arguments are invalid or the current state
+does not allow the call, return an MCP tool result with `isError: true` and
 the boolean `true` at `_meta["opengeni/argumentRejected"]`. This works for any
 MCP server; it needs no deployment configuration. Keep the explanation in
 the normal `content` field so the caller knows what to correct:
@@ -985,6 +997,19 @@ metrics: it does not change the result, protocol error, or retry behavior.
 The failure-ratio alert excludes rejections from both the failure count and
 the total. An unmarked `isError` result remains `provider_declared_error`.
 Do not use the mark for downstream failures or when the outcome is unknown.
+
+Opengeni's own tools follow the same rule from one place, the shared
+first-party MCP server (`FirstPartyMcpServer` in
+`apps/api/src/mcp/database-tool-failure.ts`). A tool that refuses a call
+throws `ToolRefusal`, or `ToolArgumentError` for its arguments
+(`apps/api/src/mcp/tool-refusal.ts`); typed refusals from the shared session
+code (a reused operation key, a changed goal revision or control state, a
+stale or unauthorized caller, a session the caller cannot see) and API
+400/404/410/422 errors count too. A 409 is not a refusal by itself, because
+a conflict can also report an unknown outcome. Missing configuration, an
+unavailable dependency, a missing grant and any other unexpected error stay
+failures. The result text and `isError` are exactly what the tool would
+otherwise return.
 
 #### Failure diagnostics and Codemode receipts
 
@@ -1063,9 +1088,9 @@ programmatic callers receive the complete result shape. See
 [model-visible discovery results](knowledge.md#model-visible-discovery-results).
 The retired Memory and reviewed-claim tools are not registered for new work.
 
-First-party Opengeni MCP company-profile tools (separate organization policy):
-
-- `company_profile_propose` / `company_profile_confirm` - explicit organization-identity administration for an exact agent attempt whose live turn was initiated by an organization owner or admin. The separate owner/admin-managed organization policy (set on Settings > Agent learning) defaults to Review first (`suggest`): Off creates nothing, Review first stages one inactive immutable identity/mission revision and returns the exact `request_human_input` payload for `confirm`, and Automatic activates the proposal immediately through the existing compare-and-swap lifecycle and returns `status=activated`. Every mode retains exact live owner/admin admission and immutable receipts; this policy is independent of workspace Learning mode (see [`company-profile.md`](company-profile.md)).
+The retired company-profile tools (`company_profile_propose`,
+`company_profile_confirm`) are not registered; the organization identity no
+longer reaches prompts (see [`company-profile.md`](company-profile.md)).
 
 First-party Opengeni MCP session monitoring tools (`sessions:read`):
 

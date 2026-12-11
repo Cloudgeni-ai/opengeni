@@ -9,14 +9,12 @@ import {
   UsersIcon,
   XIcon,
 } from "lucide-react";
-import { Popover as PopoverPrimitive } from "radix-ui";
 import { createContext, useContext, useEffect, useId, useMemo, useState } from "react";
 import { toast } from "sonner";
 
 import { FLUSH_DETAIL_PAGE_CLASS } from "@opengeni/react/ui/flush-form-page";
 import { ModelsFormPage } from "@opengeni/react/app/components/models/models-ui";
 import { MoreMenu, RowButton } from "@opengeni/react/ui/page-actions";
-import { Avatar, AvatarFallback } from "@opengeni/react/ui/avatar";
 import { Button } from "@opengeni/react/ui/button";
 import { ChoiceCard, ChoiceCards } from "@opengeni/react/ui/choice-cards";
 import { DestructiveConfirm } from "@opengeni/react/app/components/ui/destructive-confirm";
@@ -34,6 +32,12 @@ import { EmptyState, EmptyStateLink } from "@opengeni/react/ui/empty-state";
 import { ErrorMessage } from "@opengeni/react/ui/error-message";
 import { CheckboxField, Field, FieldStack } from "@opengeni/react/ui/field";
 import { InlineHelp } from "@opengeni/react/ui/inline-help";
+import {
+  LineTabs,
+  LineTabsContent,
+  LineTabsList,
+  LineTabsTrigger,
+} from "@opengeni/react/ui/line-tabs";
 import { ListRow, ListRowSkeleton, RowList, type RowListColumn } from "@opengeni/react/ui/list-row";
 import { LogoTile } from "@opengeni/react/ui/logo-tile";
 import { MetaChip } from "@opengeni/react/ui/meta-chip";
@@ -53,7 +57,6 @@ import {
   userErrorText,
   userErrorTextWithoutReference,
 } from "@opengeni/react/ui/api-error";
-import { cn } from "@opengeni/react/app/lib/utils";
 import { listSearchKey, useListSearch } from "@opengeni/react/app/lib/list-search";
 import { useShowPurchasePrompts } from "@opengeni/react/app/lib/purchase-presentation";
 import {
@@ -64,6 +67,8 @@ import {
   type SeatUpgrade,
 } from "@opengeni/react/app/lib/subscription-plans";
 import { PlanSeats, SeatLimitNotice } from "./plan-seats";
+import { PersonAvatar, WorkspaceChips } from "./people-parts";
+import { ProductUsersList, useProductUserCount } from "./product-users";
 import { useWorkspacePages } from "./workspace-pages";
 import type {
   OrganizationInvitation,
@@ -82,7 +87,6 @@ import {
   canResendInvitation,
   expiresLabel,
   firstName,
-  initialsOf,
   invitationDeliveryOutcome,
   invitationState,
   invitationStatusLabel,
@@ -100,7 +104,7 @@ import {
 } from "./organization-people-model";
 
 /* ----------------------------------------------------------------------------
-   Organization settings > People: one list for everyone in the organization,
+   Organization settings > Members: one list for everyone in the organization,
    invitations included. A person's page changes their organization role and
    their access to each shared workspace; Invite people is its own page.
    -------------------------------------------------------------------------- */
@@ -226,7 +230,6 @@ export function OrganizationPeoplePage({
   invitation,
   view,
   canManageBilling,
-  hideEndUsers = false,
   consoleRoles,
 }: {
   workspaceId: string;
@@ -235,16 +238,11 @@ export function OrganizationPeoplePage({
   view?: "invite";
   /** Whether the signed-in person can change the plan; defaults to owners. */
   canManageBilling?: boolean;
-  /**
-   * Leave out a product's end users (`external_user:` subjects): they can
-   * hold an organization membership but aren't people on the team.
-   */
-  hideEndUsers?: boolean;
   /** Members' Console roles: Console's column and pickers, or the app's label. */
   consoleRoles?: ConsoleRolesView | undefined;
 }) {
   const directory = useOrganizationDirectory();
-  // Every way back to the list (a page's "← People", after removing someone)
+  // Every way back to the list (a page's "← Members", after removing someone)
   // finds the search it was opened from.
   const nav = useListReturnNavigation(
     workspaceId,
@@ -264,7 +262,7 @@ export function OrganizationPeoplePage({
   } else if (person) page = <PersonPage key={person} id={person} nav={nav} actions={actions} />;
   else if (invitation) {
     page = <InvitationPage key={invitation} id={invitation} nav={nav} actions={actions} />;
-  } else page = <PeopleList nav={nav} actions={actions} hideEndUsers={hideEndUsers} />;
+  } else page = <PeopleTabs nav={nav} actions={actions} />;
 
   return (
     <ConsoleRolesContext.Provider value={consoleRoles ?? null}>
@@ -465,111 +463,6 @@ function hasInvitationActions(
   );
 }
 
-/* ------------------------------------------------------------ small parts */
-
-function PersonAvatar({
-  name,
-  pending = false,
-  size = "default",
-}: {
-  name: string;
-  pending?: boolean;
-  size?: "default" | "lg";
-}) {
-  return (
-    <Avatar size={size} aria-hidden="true">
-      <AvatarFallback
-        className={cn(
-          "font-semibold",
-          size === "lg" ? "text-sm" : "text-xs",
-          pending
-            ? "border border-dashed border-border-strong bg-transparent text-fg-subtle"
-            : "bg-surface-2 text-fg-muted",
-        )}
-      >
-        {initialsOf(name)}
-      </AvatarFallback>
-    </Avatar>
-  );
-}
-
-/** "Design preview · Workspace admin" and a "+2" button that lists the rest. */
-function WorkspaceChips({
-  name,
-  grants,
-  total = grants.length,
-}: {
-  name: string;
-  /** The grants to name; may be the first of them only. */
-  grants: readonly { workspaceId: string; workspaceName: string; role: string }[];
-  /** Every grant, when `grants` is a preview. */
-  total?: number;
-}) {
-  const directory = useOrganizationDirectory();
-  const roles = workspaceRoleOptions(directory.overview.value);
-  const rank: Record<string, number> = { admin: 0, member: 1, custom: 2, viewer: 3 };
-  const sorted = [...grants].sort((a, b) => (rank[a.role] ?? 4) - (rank[b.role] ?? 4));
-  const [first] = sorted;
-  const label = (role: string) => workspaceRoleLabel(roles, role as WorkspaceRoleId | "custom");
-  if (!first) return <span className="text-fg-subtle">No workspaces</span>;
-  const count = Math.max(total, sorted.length);
-  const unnamed = count - sorted.length;
-  return (
-    <span className="relative z-10 flex min-w-0 items-center gap-1.5">
-      <span className="min-w-0 truncate">
-        <span className="text-fg">{first.workspaceName}</span>
-        <span className="text-fg-subtle"> · {label(first.role)}</span>
-      </span>
-      {count > 1 ? (
-        <PopoverPrimitive.Root>
-          <PopoverPrimitive.Trigger asChild>
-            <button
-              type="button"
-              aria-label={`Show all ${count} workspaces for ${name}`}
-              // 22px on the row's 18px line without making it taller; touch
-              // gets a larger invisible target instead of a taller chip.
-              className="relative -my-0.5 inline-flex h-5.5 shrink-0 items-center rounded-full border border-border bg-surface px-1.5 text-2xs font-medium text-fg-muted tabular-nums transition-colors duration-[120ms] after:absolute after:-inset-x-1 after:-inset-y-2.5 after:content-[''] hover:border-border-strong hover:text-fg data-[state=open]:border-border-strong data-[state=open]:text-fg"
-            >
-              +{count - 1}
-            </button>
-          </PopoverPrimitive.Trigger>
-          <PopoverPrimitive.Portal>
-            <PopoverPrimitive.Content
-              align="start"
-              sideOffset={6}
-              collisionPadding={12}
-              className="z-50 w-72 rounded-[16px] border border-border bg-surface p-1.5 text-fg shadow-og-md outline-none"
-            >
-              <p className="px-2.5 pt-1.5 pb-1 text-xs leading-4.5 font-medium text-fg-subtle">
-                {firstName(name)}'s workspaces
-              </p>
-              <ul className="flex flex-col">
-                {sorted.map((grant) => (
-                  <li
-                    key={grant.workspaceId}
-                    className="flex min-w-0 items-center gap-2.5 rounded-[10px] px-2.5 py-2"
-                  >
-                    <LogoTile size="sm" name={grant.workspaceName} />
-                    <span className="min-w-0 flex-1 truncate text-sm text-fg">
-                      {grant.workspaceName}
-                    </span>
-                    <span className="shrink-0 text-xs text-fg-muted">{label(grant.role)}</span>
-                  </li>
-                ))}
-              </ul>
-              {unnamed > 0 ? (
-                <p className="px-2.5 pt-1 pb-1.5 text-xs leading-4.5 text-fg-subtle">
-                  And {unnamed} more. Open their page to see every workspace.
-                </p>
-              ) : null}
-            </PopoverPrimitive.Content>
-          </PopoverPrimitive.Portal>
-        </PopoverPrimitive.Root>
-      ) : null}
-    </span>
-  );
-}
-
 function RoleCell({
   role,
   soleOwner,
@@ -636,10 +529,60 @@ function useInvitationWorkspaceNames(
 type PeopleFilter = "all" | "invited" | "suspended";
 
 /** The people list's search and filter, kept in the address. */
-const PEOPLE_LIST_PARAMS = ["q", "show"] as const;
+const PEOPLE_LIST_PARAMS = ["q", "show", "tab", "pq"] as const;
 
 function peopleListKey(organizationId: string): string {
   return listSearchKey("people", organizationId);
+}
+
+/**
+ * Members, and Product users once the organization has any: the end users a
+ * product manages through the API, which never count as members.
+ */
+function PeopleTabs({ nav, actions }: { nav: OrganizationNavigation; actions: PeopleActions }) {
+  const directory = useOrganizationDirectory();
+  const list = useListSearch(peopleListKey(directory.identity.organizationId), PEOPLE_LIST_PARAMS);
+  const [productUsers, setProductUsers] = useProductUserCount();
+  const tab =
+    directory.canAdminister && list.values.tab === "product-users" ? "product-users" : "members";
+  // One tree whether or not the tabs show, so the Members list never remounts
+  // when the count arrives.
+  const showTabs = tab === "product-users" || Boolean(productUsers);
+  // Without tabs the Members list is the page, not a tab panel.
+  const plain = showTabs
+    ? {}
+    : { role: undefined, "aria-labelledby": undefined, tabIndex: undefined };
+  return (
+    <LineTabs
+      value={tab}
+      onValueChange={(value) => list.set({ tab: value === "product-users" ? value : "" })}
+      className="flex min-w-0 flex-col gap-4"
+    >
+      {showTabs ? (
+        <LineTabsList aria-label="Members">
+          <LineTabsTrigger value="members">Team</LineTabsTrigger>
+          <LineTabsTrigger value="product-users" count={productUsers ?? undefined}>
+            Product users
+          </LineTabsTrigger>
+        </LineTabsList>
+      ) : null}
+      <LineTabsContent value="members" {...plain}>
+        <PeopleList nav={nav} actions={actions} list={list} />
+      </LineTabsContent>
+      {showTabs ? (
+        <LineTabsContent value="product-users">
+          <ProductUsersList
+            query={list.values.pq}
+            onQueryChange={(pq) => list.set({ pq })}
+            onTotal={setProductUsers}
+            onRemoved={() => {
+              if (productUsers) setProductUsers(productUsers - 1);
+            }}
+          />
+        </LineTabsContent>
+      ) : null}
+    </LineTabs>
+  );
 }
 
 const COLUMNS: RowListColumn[] = [
@@ -653,14 +596,17 @@ const CONSOLE_COLUMNS: RowListColumn[] = [
   { id: "workspaces", label: "Workspaces", width: 224, hideLabel: true },
 ];
 
+type PeopleListSearch = ReturnType<typeof useListSearch<(typeof PEOPLE_LIST_PARAMS)[number]>>;
+
 function PeopleList({
   nav,
   actions,
-  hideEndUsers,
+  list,
 }: {
   nav: OrganizationNavigation;
   actions: PeopleActions;
-  hideEndUsers: boolean;
+  /** The list's search, filter and tab, kept in the address. */
+  list: PeopleListSearch;
 }) {
   const directory = useOrganizationDirectory();
   const consoleRoles = useContext(ConsoleRolesContext);
@@ -668,16 +614,14 @@ function PeopleList({
   const columns = inConsole ? CONSOLE_COLUMNS : COLUMNS;
   const appConsoleRole = (member: OrganizationMember) =>
     consoleRoles?.mode === "app" ? memberConsoleRole(consoleRoles.roles, member) : undefined;
-  const list = useListSearch(peopleListKey(directory.identity.organizationId), PEOPLE_LIST_PARAMS);
   const query = list.values.q;
   const setQuery = (q: string) => list.set({ q });
   const filter: PeopleFilter =
     list.values.show === "invited" || list.values.show === "suspended" ? list.values.show : "all";
   const setFilter = (show: PeopleFilter) => list.set({ show: show === "all" ? "" : show });
+  // The server leaves product users out; never show one as a member.
   const members = directory.members.value.filter(
-    (member) =>
-      member.status !== "revoked" &&
-      !(hideEndUsers && member.subjectId.startsWith("external_user:")),
+    (member) => member.status !== "revoked" && !member.subjectId.startsWith("external_user:"),
   );
   const invitations = directory.invitations.value.invitations.filter(
     (invitation) => invitation.status === "pending",
@@ -1179,7 +1123,7 @@ function PersonPage({
 }) {
   const directory = useOrganizationDirectory();
   const roleHeadingId = useId();
-  const back = { label: "People", onClick: () => nav.openSection("people") };
+  const back = { label: "Members", onClick: () => nav.openSection("people") };
   const member = directory.members.value.find((candidate) => candidate.id === id) ?? null;
 
   if (!member) {
@@ -1230,7 +1174,7 @@ function PersonPage({
           : !capability.canChangeRole
             ? "Only owners can change an owner's or admin's role."
             : undefined;
-  const roles = organizationRoleOptions(capability.allowedRoles);
+  const roles = organizationRoleOptions(capability.allowedRoles, directory.actorRole);
   const accessLocked = suspended
     ? "Restore their access first."
     : removed
@@ -1370,7 +1314,7 @@ function InvitationPage({
   actions: PeopleActions;
 }) {
   const directory = useOrganizationDirectory();
-  const back = { label: "People", onClick: () => nav.openSection("people") };
+  const back = { label: "Members", onClick: () => nav.openSection("people") };
   const invitation =
     directory.invitations.value.invitations.find((candidate) => candidate.id === id) ?? null;
   useInvitationWorkspaceNames(directory, invitation ? [invitation] : []);
@@ -1582,7 +1526,7 @@ function InvitePage({
     <ModelsFormPage
       title="Invite people"
       description={`They'll get an email with a link to join ${organizationName}.`}
-      backLabel="People"
+      backLabel="Members"
       onClose={() => nav.openSection("people")}
       submitLabel={count > 1 ? `Send ${count} invitations` : "Send invitation"}
       submitAnalyticsAction="invite_member"
@@ -1593,7 +1537,7 @@ function InvitePage({
         setShowErrors(true);
         if (emails.length === 0 || problems.length > 0) return false;
         if (!canInviteOrganizationRole(directory.actorRole, role)) {
-          throw new Error("Only owners can invite owners and admins.");
+          throw new Error("Only owners can invite owners.");
         }
         const result = await directory.invite({
           emails,
@@ -1674,7 +1618,7 @@ function InvitePage({
                 disabledReason={
                   canInviteOrganizationRole(directory.actorRole, option.id)
                     ? undefined
-                    : "Only owners can invite owners and admins."
+                    : "Only owners can invite owners."
                 }
               />
             ))}

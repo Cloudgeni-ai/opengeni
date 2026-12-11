@@ -481,5 +481,24 @@
     ],
     "approval": "https://github.com/Cloudgeni-ai/opengeni/pull/7395#issuecomment-6741026523",
     "reason": "A shared agent is available in every Slack workspace linked to its workspace, so turning it off in one Slack workspace now answers 409 agent_slack_always_available instead of removing it. Approved by Bendik on 2026-11-09 at 12:39 UTC; the route never shipped in a production release or a published SDK call path. Not a security exception."
+  },
+  {
+    "ids": [
+      "semantic:POST /v1/organizations/{organizationId}/api-keys:creator-ceiling",
+      "semantic:PATCH /v1/organizations/{organizationId}/api-keys/{apiKeyId}:creator-ceiling",
+      "semantic:POST /v1/workspaces/{workspaceId}/sessions:agent-organization-permissions",
+      "semantic:PUT /v1/workspaces/{workspaceId}/sessions/{sessionId}/tool-policy:agent-organization-permissions",
+      "semantic:POST /v1/workspaces/{workspaceId}/scheduled-tasks:agent-organization-permissions"
+    ],
+    "securityException": true,
+    "reason": "Privilege-escalation fix (PR8581): an organization admin who isn't the owner, or an agent or personal key acting as a person, could create an organization API key or widen one with permissions they don't hold themselves (for example secrets:read). Creating or changing a key's access now answers 403 naming what they can't give wherever the key reaches; a key for every workspace gets only what they can give in any workspace, since it also reaches workspaces created later. A Workspace admin who isn't the owner could also give a chat's agent account:admin, which its token carried to organization routes; organization powers in a chat's, tool policy's or schedule's agent permissions now need the caller to hold each in their own organization grant (403 otherwise). Callers newly refused: non-owner admins asking for secrets:read or members:manage beyond their own workspaces; chat agent tokens asking for keys reaching every workspace, or for keys holding api_keys:manage or usage_allowances:manage without account:admin; chats, tool policies and schedules given organization powers the caller doesn't hold. A PATCH checked against a stale read of the key answers 409. Anything holding the owner's account:admin (the owner signed in, and agents given it) and organization keys are unchanged, the owner's agent without it stays within its access setting, and existing keys and chats are not narrowed. Read-only production measurement on 2026-12-07: 84 active organization keys, none on admin-created service accounts; no session, schedule or trusted issuer with organization powers in its agent permissions; every active personal key holding api_keys:manage belongs to an owner and holds account:admin. Recorded in docs/design/api-compatibility-policy.md."
+  },
+  {
+    "ids": [
+      "semantic:organization-routes:agent-token-organization-powers-follow-turn-initiator",
+      "semantic:POST /v1/workspaces/{workspaceId}/sessions:child-organization-powers-need-literal-token-hold"
+    ],
+    "securityException": true,
+    "reason": "Privilege-escalation fix (PR8591): an agent's token exercised whatever organization powers its chat carried (account:read, account:admin, workspace:create, billing:read, billing:manage, api_keys:manage, members:manage, usage_allowances:manage), even when the person who started its turn holds none of them; a Workspace admin who isn't the owner could give a chat api_keys:manage, and chats made before PR8581 could carry more, so its agent could list, revoke or mint the organization's keys, change billing or manage members. Each power now counts at the organization only if the live turn's initiator holds it literally or holds account:admin; organization routes answer 403 otherwise, and a token whose turn has ended, or was started by a key, for an external user, or under a service name a key caller asserted, holds none (key-started turns are recorded like asserted names, so neither is read as an identity). A child chat keeps a power from its parent only while the creating token still carries it literally (403 for an explicit list; an omitted list inherits without it). The owner's agents, workspace-level api_keys:manage and members:manage, and local and configured access are unchanged. Read-only production measurement on 2026-12-07: of 33,530 sessions (15,413 with an explicit permission list), none carries any organization power; no turn in the last 30 days (23,134) ran on such a session; none of the 41 active schedules carries one. No caller is affected. Recorded in docs/design/api-compatibility-policy.md."
   }
 ]

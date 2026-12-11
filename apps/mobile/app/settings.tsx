@@ -19,6 +19,11 @@ import {
 } from "@/notifications";
 import { SettingsList } from "@/settings-list";
 import type { SettingsSection } from "@/settings-model";
+import {
+  ACCOUNT_ROW_TITLE,
+  callsSettingsSection,
+  ORGANIZATION_SETTINGS_SUBTITLE,
+} from "@/settings-calls";
 import { dismissToHome } from "@/navigation";
 import { startFeedback } from "@/feedback/draft";
 import { setShakeToSendFeedback, useShakeToSendFeedback } from "@/feedback/preference";
@@ -123,7 +128,7 @@ function Settings() {
                 kind: "external" as const,
                 id: "organization-settings",
                 title: "Organization settings",
-                subtitle: "Members, models and plugins",
+                subtitle: ORGANIZATION_SETTINGS_SUBTITLE,
                 symbol: "building.2" as const,
                 onPress: () =>
                   openOnWeb(account.baseUrl, webPaths.organizationSettings(workspace.id)),
@@ -167,44 +172,24 @@ function Settings() {
         : "Choose one with “Take calls here” in a session's menu",
     },
   ];
-  sections.push({
-    id: "calls",
-    title: "Calls from outside the app",
-    footer:
-      "Applies to calls from the Phone app's recents, Siri, the home-screen action and Shortcuts (opengeni://call). Calling from a session always talks to that session.",
-    rows: callTargets.map((each) => ({
-      kind: "choice" as const,
-      id: `calls-${each.id}`,
-      title: each.title,
-      subtitle: each.subtitle,
-      selected: outsideCallTarget === each.id,
-      onPress: () => {
-        if (each.id === "pinned" && !pinnedCallSession) {
+  sections.push(
+    callsSettingsSection({
+      targets: callTargets,
+      selected: outsideCallTarget,
+      onChoose: (id) => {
+        if (id === "pinned" && !pinnedCallSession) {
           Alert.alert(
             "Choose a session first",
             "Open the session you want to call, tap its ⋯ menu and choose “Take calls here”.",
           );
           return;
         }
-        setOutsideCallTarget(each.id);
+        setOutsideCallTarget(id);
       },
-    })),
-  });
-  if (offerWakePhraseSetup()) {
-    sections.push({
-      id: "wake-phrase",
-      footer: `Say a phrase of your own, like “Hey ${callAssistantName()}”, and a call starts without touching the phone.`,
-      rows: [
-        {
-          kind: "action",
-          id: "wake-phrase",
-          title: `Set up “Hey ${callAssistantName()}”`,
-          symbol: "waveform",
-          onPress: () => router.push("/wake-phrase"),
-        },
-      ],
-    });
-  }
+      wakePhraseName: offerWakePhraseSetup() ? callAssistantName() : null,
+      onSetUpWakePhrase: () => router.push("/wake-phrase"),
+    }),
+  );
   if (account) {
     const ios = Platform.OS === "ios";
     sections.push({
@@ -275,7 +260,7 @@ function Settings() {
         {
           kind: "external",
           id: "security",
-          title: "Security and sign-in",
+          title: ACCOUNT_ROW_TITLE,
           symbol: "key",
           onPress: () => openOnWeb(account.baseUrl, webPaths.security()),
         },

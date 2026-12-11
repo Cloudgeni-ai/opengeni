@@ -222,4 +222,27 @@ describe("ComposerModelPicker", () => {
     );
     expect(view.slider()?.getAttribute("aria-description")).toBeNull();
   });
+
+  test('an "always" level runs Ultrafast with no hold, hint or mark', async () => {
+    const view = await render(
+      { model: "codex/everyday", effort: "high", latencyMode: "standard" },
+      [LEVELS[0]!, { ...LEVELS[1]!, ultrafast: "always" }],
+    );
+    await view.key("Enter");
+    expect(view.last()).toEqual({ model: "codex/deep", effort: "high", latencyMode: "ultrafast" });
+    expect(view.slider()?.getAttribute("aria-valuetext")).toBe("Thorough");
+    expect(view.slider()?.getAttribute("aria-description")).toBeNull();
+    expect(view.container.querySelector('[role="status"]')?.textContent ?? "").not.toContain(
+      "Ultrafast",
+    );
+    expect(view.container.querySelector('[data-testid="model-level-ultrafast"]')).toBeNull();
+    expect(view.container.querySelector("[data-ultrafast]")).toBeNull();
+    // Back to the plain level runs standard again.
+    await view.key("Enter");
+    expect(view.last()).toEqual({
+      model: "codex/everyday",
+      effort: "high",
+      latencyMode: "standard",
+    });
+  });
 });

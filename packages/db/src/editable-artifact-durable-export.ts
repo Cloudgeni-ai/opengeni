@@ -46,7 +46,18 @@ export type PersistedEditableArtifactExportProfile = Readonly<{
   fontRegistryHash: string;
   policyHash: string;
   normalizedOptions: string;
+  /**
+   * Set on a PDF profile: the DOCX/PPTX export it converts. Its job is
+   * enqueued (or reused from the cache) in the same transaction and the PDF job
+   * names it in source_job_id.
+   */
+  source?: PersistedEditableArtifactExportSourceProfile;
 }>;
+
+export type PersistedEditableArtifactExportSourceProfile = Omit<
+  PersistedEditableArtifactExportProfile,
+  "source"
+>;
 
 export type PersistedEditableArtifactPinnedVersion = Readonly<{
   scope: PersistedEditableArtifactExportScope;
@@ -131,6 +142,8 @@ export type EnqueuePersistedEditableArtifactMaterializationRequest = ExportConte
     requestHash: string;
     versionId: string;
     profile: PersistedEditableArtifactExportProfile;
+    /** The id for the source job when profile.source is set and none is cached. */
+    sourceJobId?: string;
   }>;
 
 export type PersistedEditableArtifactAuthorizationResult<T> =
@@ -348,49 +361,38 @@ export class PostgresEditableArtifactDurableExportStore {
         }
         const version = await loadVersion(tx, request.scope, request.artifactId, request.versionId);
         if (!version || version.modality !== artifact.modality) throw notFound();
-        const optionsHash = sha256(request.profile.normalizedOptions);
-        const inserted = await rawRows<Record<string, unknown> & { id: unknown }>(
-          tx,
-          sql`insert into editable_artifact_materialization_jobs (
-            account_id, workspace_id, artifact_id, id, version_id, input_snapshot_id,
-            target_head_sequence, state_hash, format, normalized_options, codec_id,
-            codec_version, kernel_version, font_registry_hash, policy_hash
-          ) values (
-            ${request.scope.accountId}::uuid, ${request.scope.workspaceId}::uuid,
-            ${request.artifactId}, ${request.jobId}, ${version.id}, ${version.snapshotId},
-            ${version.headSequence}, ${version.stateHash}, ${request.profile.format},
-            ${request.profile.normalizedOptions}, ${request.profile.codecId},
-            ${request.profile.codecVersion}, ${request.profile.kernelVersion},
-            ${request.profile.fontRegistryHash}, ${request.profile.policyHash}
-          ) on conflict (
-            account_id, workspace_id, artifact_id, input_snapshot_id, state_hash, format,
-            options_hash, codec_id, codec_version, kernel_version, font_registry_hash, policy_hash
-          ) do nothing returning id`,
-        );
-        let selectedJobId: string;
-        if (inserted.length === 1) {
-          selectedJobId = text(inserted[0]!.id, "inserted materialization job id");
-        } else if (inserted.length === 0) {
-          const cached = await rawRows<Record<string, unknown> & { id: unknown }>(
-            tx,
-            sql`select id from editable_artifact_materialization_jobs
-              where account_id = ${request.scope.accountId}::uuid
-                and workspace_id = ${request.scope.workspaceId}::uuid
-                and artifact_id = ${request.artifactId}
-                and input_snapshot_id = ${version.snapshotId}
-                and state_hash = ${version.stateHash}
-                and format = ${request.profile.format}
-                and options_hash = ${optionsHash}
-                and codec_id = ${request.profile.codecId}
-                and codec_version = ${request.profile.codecVersion}
-                and kernel_version = ${request.profile.kernelVersion}
-                and font_registry_hash = ${request.profile.fontRegistryHash}
-                and policy_hash = ${request.profile.policyHash}`,
-          );
-          selectedJobId = text(exactRow(cached, "Materialization cache read").id, "job id");
-        } else {
-          throw contractViolation("Materialization insert returned multiple rows");
+        let sourceJobId: string | null = null;
+        if (request.profile.source) {
+          const source = await insertOrSelectMaterializationJob(tx, request, version, {
+            jobId: request.sourceJobId!,
+            profile: request.profile.source,
+            sourceJobId: null,
+          });
+          sourceJobId = source.id;
+          // Every job carries a materialize receipt. A new source job gets its
+          // own, under a key no client can send (client keys never contain
+          // "/"), so it can never be replayed as a request.
+          if (source.inserted) {
+            await insertReceipt(tx, {
+              ...request,
+              receiptId: derivedId("source receipt", source.id),
+              idempotencyKey: `source/${source.id}`,
+              operationKind: "materialize",
+              resourceType: "materialization_job",
+              resourceId: source.id,
+              result: {
+                schemaVersion: 1,
+                artifactId: request.artifactId,
+                materializationJobId: source.id,
+              },
+            });
+          }
         }
+        const { id: selectedJobId } = await insertOrSelectMaterializationJob(tx, request, version, {
+          jobId: request.jobId,
+          profile: request.profile,
+          sourceJobId,
+        });
         await insertReceipt(tx, {
           ...request,
           operationKind: "materialize",
@@ -668,6 +670,69 @@ async function loadVersion(
   return versionFromRow(exactRow(rows, "Editable artifact version read"));
 }
 
+async function insertOrSelectMaterializationJob(
+  tx: Database,
+  request: ExportContext,
+  version: PersistedEditableArtifactPinnedVersion,
+  job: Readonly<{
+    jobId: string;
+    profile: PersistedEditableArtifactExportSourceProfile;
+    sourceJobId: string | null;
+  }>,
+): Promise<Readonly<{ id: string; inserted: boolean }>> {
+  const { profile } = job;
+  const optionsHash = sha256(profile.normalizedOptions);
+  const inserted = await rawRows<Record<string, unknown> & { id: unknown }>(
+    tx,
+    sql`insert into editable_artifact_materialization_jobs (
+      account_id, workspace_id, artifact_id, id, version_id, input_snapshot_id,
+      target_head_sequence, state_hash, format, normalized_options, codec_id,
+      codec_version, kernel_version, font_registry_hash, policy_hash
+      ${job.sourceJobId === null ? sql`` : sql`, source_job_id`}
+    ) values (
+      ${request.scope.accountId}::uuid, ${request.scope.workspaceId}::uuid,
+      ${request.artifactId}, ${job.jobId}, ${version.id}, ${version.snapshotId},
+      ${version.headSequence}, ${version.stateHash}, ${profile.format},
+      ${profile.normalizedOptions}, ${profile.codecId},
+      ${profile.codecVersion}, ${profile.kernelVersion},
+      ${profile.fontRegistryHash}, ${profile.policyHash}
+      ${job.sourceJobId === null ? sql`` : sql`, ${job.sourceJobId}`}
+    ) on conflict (
+      account_id, workspace_id, artifact_id, input_snapshot_id, state_hash, format,
+      options_hash, codec_id, codec_version, kernel_version, font_registry_hash, policy_hash
+    ) do nothing returning id`,
+  );
+  if (inserted.length === 1) {
+    return { id: text(inserted[0]!.id, "inserted materialization job id"), inserted: true };
+  }
+  if (inserted.length !== 0) {
+    throw contractViolation("Materialization insert returned multiple rows");
+  }
+  const cached = await rawRows<Record<string, unknown> & { id: unknown; source_job_id: unknown }>(
+    tx,
+    sql`select id, source_job_id from editable_artifact_materialization_jobs
+      where account_id = ${request.scope.accountId}::uuid
+        and workspace_id = ${request.scope.workspaceId}::uuid
+        and artifact_id = ${request.artifactId}
+        and input_snapshot_id = ${version.snapshotId}
+        and state_hash = ${version.stateHash}
+        and format = ${profile.format}
+        and options_hash = ${optionsHash}
+        and codec_id = ${profile.codecId}
+        and codec_version = ${profile.codecVersion}
+        and kernel_version = ${profile.kernelVersion}
+        and font_registry_hash = ${profile.fontRegistryHash}
+        and policy_hash = ${profile.policyHash}`,
+  );
+  const row = exactRow(cached, "Materialization cache read");
+  // A cached PDF job converts the same cached source: the source's identity is
+  // part of the PDF job's options and so of its cache key.
+  if (nullableText(row.source_job_id, "cached materialization source job id") !== job.sourceJobId) {
+    throw contractViolation("Cached materialization job has a different source");
+  }
+  return { id: text(row.id, "job id"), inserted: false };
+}
+
 async function loadJob(
   tx: Database,
   scope: PersistedEditableArtifactExportScope,
@@ -859,7 +924,11 @@ function validateEnqueueRequest(
     requestHash: hash(input.requestHash, "request hash"),
     versionId: stableId(input.versionId, "version id"),
     profile: validateProfile(input.profile),
+    ...(input.profile.source ? { sourceJobId: stableId(input.sourceJobId, "source job id") } : {}),
   });
+  if (request.sourceJobId !== undefined && request.sourceJobId === request.jobId) {
+    throw new TypeError("Materialization source job id must differ from its job id");
+  }
   validateAuthorityKey(request.actor, request.authorityKey);
   return request;
 }
@@ -962,6 +1031,33 @@ function validateSnapshot(
 function validateProfile(
   profile: PersistedEditableArtifactExportProfile,
 ): PersistedEditableArtifactExportProfile {
+  if (!plainRecord(profile)) throw new TypeError("Materialization profile is invalid");
+  const validated = validateSingleProfile(profile);
+  if (profile.source === undefined) return validated;
+  // A conversion: a PDF of the same artifact type's DOCX/PPTX export.
+  const source = validateSingleProfile(profile.source);
+  if (
+    validated.format !== "pdf" ||
+    source.modality !== validated.modality ||
+    source.format !== officeFormat(source.modality) ||
+    source.kernelVersion !== validated.kernelVersion ||
+    source.fontRegistryHash !== validated.fontRegistryHash ||
+    source.policyHash !== validated.policyHash
+  ) {
+    throw unsupportedFormat();
+  }
+  return Object.freeze({ ...validated, source });
+}
+
+function officeFormat(
+  value: PersistedEditableArtifactExportModality,
+): PersistedEditableArtifactExportFormat {
+  return value === "spreadsheet" ? "xlsx" : value === "document" ? "docx" : "pptx";
+}
+
+function validateSingleProfile(
+  profile: PersistedEditableArtifactExportSourceProfile,
+): PersistedEditableArtifactExportSourceProfile {
   if (!plainRecord(profile)) throw new TypeError("Materialization profile is invalid");
   const profileModality = modality(profile.modality);
   const format = exportFormat(profile.format);
@@ -1180,6 +1276,15 @@ function causalFrontierFromRow(
 
 function sha256(value: string): string {
   return `sha256:${createHash("sha256").update(value, "utf8").digest("hex")}`;
+}
+
+/** A stable, non-zero 32-hex id derived from another id. */
+function derivedId(kind: string, value: string): string {
+  const hex = createHash("sha256")
+    .update(`OpenGeni editable artifact ${kind}\0v1\0${value}`, "utf8")
+    .digest("hex")
+    .slice(0, 32);
+  return /^0+$/u.test(hex) ? `1${hex.slice(1)}` : hex;
 }
 
 function sortRecord(value: Record<string, unknown>): Record<string, unknown> {

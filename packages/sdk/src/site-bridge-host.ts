@@ -514,6 +514,7 @@ export class SiteBridgeRequestRegistry {
 
 export class SiteBridgeDocumentLease {
   private loaded = false;
+  private frameWindow: Pick<Window, "postMessage"> | null = null;
   private bootstrapPort: MessagePort | null = null;
 
   constructor(
@@ -525,9 +526,13 @@ export class SiteBridgeDocumentLease {
   load(frameWindow: Pick<Window, "postMessage">): boolean {
     if (this.loaded) {
       this.close();
-      return false;
+      // The same window loading again is its document navigating: revoked
+      // for good. A new window is the browser re-creating the frame (the
+      // iframe moved in the DOM), whose first document is the host's own.
+      if (frameWindow === this.frameWindow) return false;
     }
     this.loaded = true;
+    this.frameWindow = frameWindow;
     const channel = this.createMessageChannel();
     this.bootstrapPort = channel.port1;
     channel.port1.addEventListener("message", (event: MessageEvent<unknown>) => {

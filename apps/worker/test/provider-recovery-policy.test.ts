@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { createObservability } from "@opengeni/observability";
 import { testSettings } from "@opengeni/testing/settings";
+import { APIConnectionTimeoutError } from "openai";
 import {
   buildOpenAIClientFromSettings,
   ModelStreamIdleTimeoutError,
@@ -210,4 +211,35 @@ test("a fetch-layer TimeoutError recovers the same turn; explicit cancellation d
   // A real HTTP refusal stays authoritative even when its text mentions a timeout.
   const refused = Object.assign(new Error("The operation timed out."), { status: 400 });
   expect(agentRunFailurePayload(refused).retryable).not.toBe(true);
+});
+
+test("the OpenAI SDK's request timeout recovers the same turn like the fetch timeout it replaces", () => {
+  // The SDK turns Bun's five-minute fetch TimeoutError into this statusless
+  // error and drops the original as `cause`; a rate-limited Gemini request that
+  // hung before headers ended the whole turn this way.
+  const sdkTimeout = new APIConnectionTimeoutError();
+  expect(sdkTimeout.message).toBe("Request timed out.");
+  for (const error of [sdkTimeout, new Error("model call failed", { cause: sdkTimeout })]) {
+    expect(agentRunFailurePayload(error)).toMatchObject({
+      code: "provider_unavailable",
+      retryable: true,
+      timeoutClass: "transport",
+    });
+  }
+  // The bare text alone has no provider provenance and stays non-retryable.
+  expect(agentRunFailurePayload(new Error("Request timed out.")).retryable).not.toBe(true);
+  // A confirmed Codex turn keeps its own fail-closed timeout policy.
+  expect(agentRunFailurePayload(sdkTimeout, { isCodexTurn: true })).toMatchObject({
+    code: "codex_response_timeout",
+    retryable: false,
+  });
+  // ...however the SDK error is wrapped.
+  const wrapped = new Error("model call failed", { cause: sdkTimeout });
+  expect(agentRunFailurePayload(wrapped, { isCodexTurn: true }).retryable).not.toBe(true);
+  // A Codex turn's fetch-layer timeout keeps its existing transport recovery.
+  const fetchTimeout = new DOMException("The operation timed out.", "TimeoutError");
+  expect(agentRunFailurePayload(fetchTimeout, { isCodexTurn: true })).toMatchObject({
+    code: "provider_unavailable",
+    timeoutClass: "transport",
+  });
 });

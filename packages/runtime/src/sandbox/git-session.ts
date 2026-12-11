@@ -2,6 +2,8 @@ import { createHash } from "node:crypto";
 
 import type { ExecCommandArgs, SandboxClient, SandboxSessionLike } from "@openai/agents/sandbox";
 
+import { platformCredentialSelectionLine } from "./platform-credentials";
+
 /**
  * Per-chat Git credential state on a shared sandbox.
  *
@@ -11,7 +13,8 @@ import type { ExecCommandArgs, SandboxClient, SandboxSessionLike } from "@openai
  * redirected to, the credential helper that answers with the pass, and the
  * provider CLI (`gh`) logic that reads it. They live in one directory per
  * chat, `$OPENGENI_GIT_CREDENTIALS_DIR/sessions/<key>`, so the chat that ran
- * last never overwrites another chat's pass.
+ * last never overwrites another chat's pass. On a managed box that directory
+ * is outside the workspace (sandbox/platform-credentials.ts).
  *
  * Every command Opengeni runs for a chat exports the chat's directory as
  * OPENGENI_GIT_SESSION_DIR, and adds the chat's broker routes to Git through
@@ -37,9 +40,17 @@ function assertGitSessionKey(key: string): string {
   return key;
 }
 
-/** Names one chat's Git credential directory (setup and renewal need only this). */
+/**
+ * Names one chat's Git credential directory (setup and renewal need only this).
+ * It first selects the credential directory outside the workspace when the
+ * box's environment still names the old one in the workspace
+ * (sandbox/platform-credentials.ts), so the chat's directory is the new one.
+ */
 export function gitSessionDirectoryExport(key: string): string {
-  return `export OPENGENI_GIT_SESSION_DIR="\${OPENGENI_GIT_CREDENTIALS_DIR:-\${HOME:-/workspace}/.opengeni/git-credentials}/sessions/${assertGitSessionKey(key)}"`;
+  return [
+    platformCredentialSelectionLine(),
+    `export OPENGENI_GIT_SESSION_DIR="\${OPENGENI_GIT_CREDENTIALS_DIR:-\${HOME:-/workspace}/.opengeni/git-credentials}/sessions/${assertGitSessionKey(key)}"`,
+  ].join("\n");
 }
 
 /** Shell lines that select one chat's Git credentials for the rest of a command. */

@@ -11,6 +11,7 @@ let React: typeof import("react");
 let createReactRoot: typeof import("react-dom/client").createRoot;
 let AppContext: typeof import("../../app-context").AppContext;
 let SessionHeader: typeof import("./session-header").SessionHeader;
+let SessionUiFeaturesProvider: typeof import("../../lib/session-ui-features").SessionUiFeaturesProvider;
 let ownsDom = false;
 let copied: string[] = [];
 let clipboard: PropertyDescriptor | undefined;
@@ -23,6 +24,7 @@ beforeAll(async () => {
   ({ createRoot: createReactRoot } = await import("react-dom/client"));
   ({ AppContext } = await import("../../app-context"));
   ({ SessionHeader } = await import("./session-header"));
+  ({ SessionUiFeaturesProvider } = await import("../../lib/session-ui-features"));
   clipboard = Object.getOwnPropertyDescriptor(navigator, "clipboard");
   Object.defineProperty(navigator, "clipboard", {
     configurable: true,
@@ -80,24 +82,27 @@ async function waitForElement<T extends Element>(find: () => T | null): Promise<
   return find();
 }
 
-async function renderHeader() {
+async function renderHeader(options?: { calm?: boolean; accessSlot?: ReactNode }) {
   const container = document.createElement("div");
   document.body.append(container);
   const root = createReactRoot(container);
   const node: ReactNode = (
     <AppContext.Provider value={appContext}>
-      <SessionHeader
-        session={session}
-        ancestors={[]}
-        connectionState="live"
-        status="idle"
-        keyAuthRequired={false}
-        onForgetAccessKey={() => undefined}
-        inspectorOpen={false}
-        onToggleInspector={() => undefined}
-        onRename={async () => null}
-        onPin={async () => null}
-      />
+      <SessionUiFeaturesProvider preset="app" features={{ workbench: options?.calm ?? false }}>
+        <SessionHeader
+          session={session}
+          ancestors={[]}
+          connectionState="live"
+          status="idle"
+          keyAuthRequired={false}
+          onForgetAccessKey={() => undefined}
+          inspectorOpen={false}
+          onToggleInspector={() => undefined}
+          onRename={async () => null}
+          onPin={async () => null}
+          accessSlot={options?.accessSlot}
+        />
+      </SessionUiFeaturesProvider>
     </AppContext.Provider>
   );
   await React.act(async () => root.render(node));
@@ -166,6 +171,212 @@ test("the header's menu copies the chat's title, after its link", async () => {
     expect(labels[copyTitle - 1]).toStartWith("Copy link");
     await click(items[copyTitle]!);
     expect(copied).toEqual(["Quarterly usage review"]);
+  } finally {
+    await unmount();
+  }
+});
+
+test("the calm header's Share is a panel Tab moves through, visibility control included", async () => {
+  const { container, unmount } = await renderHeader({
+    calm: true,
+    accessSlot: (
+      <button type="button" data-testid="session-access-control">
+        Private
+      </button>
+    ),
+  });
+  try {
+    await click(container.querySelector<HTMLElement>("[data-session-share-trigger]")!);
+    const panel = document.querySelector<HTMLElement>("[data-session-share-panel]");
+    expect(panel).not.toBeNull();
+    // Not a menu: a Radix menu traps Tab and reaches only its own items, so a
+    // visibility dropdown inside it could not be reached from the keyboard.
+    expect(panel!.getAttribute("role")).not.toBe("menu");
+    expect(panel!.querySelector("[role='menuitem']")).toBeNull();
+    const tabbable = [...panel!.querySelectorAll<HTMLElement>("button")].filter(
+      (button) => button.tabIndex >= 0 && !button.hasAttribute("disabled"),
+    );
+    const names = tabbable.map((button) => button.textContent?.trim() ?? "");
+    expect(names[0]).toBe("Private");
+    expect(names[1]).toStartWith("Copy link");
+    await click(tabbable[1]!);
+    expect(copied.length).toBe(1);
+    expect(document.querySelector("[data-session-share-panel]")).toBeNull();
+  } finally {
+    await unmount();
+  }
+});
+
+test("in … on a phone, the access row is a menu item whose choice opens its own control", async () => {
+  let opened = 0;
+  const { container, unmount } = await renderHeader({
+    calm: true,
+    accessSlot: (
+      <button
+        type="button"
+        data-testid="session-access-control"
+        onKeyDown={(event) => {
+          if (event.key === "ArrowDown") opened++;
+        }}
+      >
+        Private
+      </button>
+    ),
+  });
+  try {
+    await React.act(async () => {
+      container
+        .querySelector('[aria-label="More session actions"]')!
+        .dispatchEvent(
+          new PointerEvent("pointerdown", { bubbles: true, button: 0, pointerType: "mouse" }),
+        );
+      await settle();
+    });
+    // Arrow keys move among menu items only, so the row must be one.
+    const row = document.querySelector<HTMLElement>("[role='menu'] [data-session-menu-access]");
+    expect(row?.getAttribute("role")).toBe("menuitem");
+    await click(row!);
+    expect(opened).toBe(1);
+    // The menu stays open under the control's own.
+    expect(document.querySelector("[role='menu']")).not.toBeNull();
+    // When the control's menu closes it gives focus back to its trigger; the
+    // row takes it, so the arrow keys keep moving through "…".
+    await React.act(async () => {
+      document.querySelector<HTMLElement>("[data-testid='session-access-control']")!.focus();
+      await settle();
+    });
+    expect(document.activeElement).toBe(row);
+  } finally {
+    await unmount();
+  }
+});
+
+test("in …, the access control's own menu keeps its clicks and focus", async () => {
+  const { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } =
+    await import("../../../ui/dropdown-menu");
+  let opened = 0;
+  let chosen = 0;
+  const { container, unmount } = await renderHeader({
+    calm: true,
+    accessSlot: (
+      <DropdownMenu onOpenChange={(open) => void (open && opened++)}>
+        <DropdownMenuTrigger asChild>
+          <button type="button" data-testid="session-access-control">
+            Private
+          </button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent>
+          <DropdownMenuItem data-testid="access-share">Share with workspace</DropdownMenuItem>
+          <DropdownMenuItem data-testid="access-fork" onSelect={() => chosen++}>
+            Fork session
+          </DropdownMenuItem>
+        </DropdownMenuContent>
+      </DropdownMenu>
+    ),
+  });
+  try {
+    await React.act(async () => {
+      container
+        .querySelector('[aria-label="More session actions"]')!
+        .dispatchEvent(
+          new PointerEvent("pointerdown", { bubbles: true, button: 0, pointerType: "mouse" }),
+        );
+      await settle();
+    });
+    const row = document.querySelector<HTMLElement>("[role='menu'] [data-session-menu-access]");
+    await click(row!);
+    const fork = await waitForElement(() =>
+      document.querySelector<HTMLElement>("[data-testid='access-fork']"),
+    );
+    expect(opened).toBe(1);
+    // Focus moving inside the control's open menu stays there.
+    await React.act(async () => {
+      fork!.focus();
+      await settle();
+    });
+    expect(document.activeElement).toBe(fork);
+    // Choosing in that menu doesn't choose the row again (reopening the control).
+    await React.act(async () => {
+      fork!.dispatchEvent(
+        new PointerEvent("pointerdown", { bubbles: true, button: 0, pointerType: "mouse" }),
+      );
+      fork!.click();
+      await settle();
+    });
+    expect(chosen).toBe(1);
+    expect(opened).toBe(1);
+    // And one tap outside still closes ⋯.
+    await React.act(async () => {
+      document.body.dispatchEvent(
+        new PointerEvent("pointerdown", { bubbles: true, button: 0, pointerType: "mouse" }),
+      );
+      await settle();
+    });
+    expect(document.querySelector("[role='menu']")).toBeNull();
+  } finally {
+    await unmount();
+  }
+});
+
+test("in …, a read-only access label is an inert row the arrow keys skip", async () => {
+  const { container, unmount } = await renderHeader({
+    calm: true,
+    accessSlot: <span data-testid="session-access-control">Private</span>,
+  });
+  try {
+    await React.act(async () => {
+      container
+        .querySelector('[aria-label="More session actions"]')!
+        .dispatchEvent(
+          new PointerEvent("pointerdown", { bubbles: true, button: 0, pointerType: "mouse" }),
+        );
+      await settle();
+    });
+    const row = document.querySelector<HTMLElement>("[role='menu'] [data-session-menu-access]");
+    expect(row?.textContent).toContain("Private");
+    // Nothing to open: inert, so the arrow keys skip it.
+    expect(row?.getAttribute("aria-disabled")).toBe("true");
+  } finally {
+    await unmount();
+  }
+});
+
+test("in …, an access control busy with its own work stays mounted", async () => {
+  let mounts = 0;
+  function BusyAccess() {
+    const [busy, setBusy] = React.useState(false);
+    React.useEffect(() => {
+      mounts++;
+    }, []);
+    return (
+      <button
+        type="button"
+        data-testid="session-access-control"
+        disabled={busy}
+        onKeyDown={(event) => {
+          if (event.key === "ArrowDown") setBusy(true);
+        }}
+      >
+        Private
+      </button>
+    );
+  }
+  const { container, unmount } = await renderHeader({ calm: true, accessSlot: <BusyAccess /> });
+  try {
+    await React.act(async () => {
+      container
+        .querySelector('[aria-label="More session actions"]')!
+        .dispatchEvent(
+          new PointerEvent("pointerdown", { bubbles: true, button: 0, pointerType: "mouse" }),
+        );
+      await settle();
+    });
+    const row = document.querySelector<HTMLElement>("[role='menu'] [data-session-menu-access]");
+    await click(row!);
+    await React.act(settle);
+    // The control went busy (disabled); the row turns inert around it, no remount.
+    expect(row?.getAttribute("aria-disabled")).toBe("true");
+    expect(mounts).toBe(1);
   } finally {
     await unmount();
   }

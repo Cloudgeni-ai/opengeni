@@ -1,6 +1,7 @@
 import { describe, expect, setSystemTime, test } from "bun:test";
 import {
   CUA_DESKTOP_TOOLS,
+  CUA_LINUX_DESKTOP_TOOLS,
   CUA_WINDOWS_DESKTOP_TOOLS,
   parseSecretReference,
   referenceKey,
@@ -957,6 +958,139 @@ describe("CUA desktop boundary", () => {
     }
   });
 
+  test("native pixels read before a pointer action on the window wait for a new native read", async () => {
+    const fixture = new Fixture();
+    fixture.listToolsJson = async () => JSON.stringify({ tools: CUA_DESKTOP_TOOLS });
+    const original = fixture.callTool.bind(fixture);
+    // Native results carry their MCP content; CUA keeps each session's own
+    // frame of a window, so it accepts the old pixels itself.
+    fixture.callTool = async (name, json) => {
+      const response = await original(name, json);
+      return {
+        ...response,
+        rawJson: JSON.stringify({
+          content: [],
+          structuredContent: JSON.parse(response.structuredJson ?? "{}"),
+        }),
+      };
+    };
+    const backend = await CuaComputerBackend.open(fixture, "macos");
+    const native = (tool: string, args: Record<string, unknown>) => ({
+      operationId: crypto.randomUUID(),
+      tool,
+      arguments: { pid: 42, window_id: 1, ...args },
+    });
+    const clicks = () => fixture.calls.filter((call) => call.name === "click").length;
+    try {
+      const target = (await backend.targets())[0]!;
+      const read = native("get_window_state", { include_screenshot: true });
+      expect((await backend.callNative(read)).outcome).toBe("completed");
+      expect((await backend.callNative(native("click", { x: 10, y: 10 }))).outcome).toBe(
+        "completed",
+      );
+      expect(clicks()).toBe(1);
+
+      const observation = await backend.observe(target.id);
+      const frame = await backend.capture(target.id);
+      await backend.dispatch({
+        targetId: target.id,
+        expectedTargetGeneration: observation.target.targetGeneration,
+        expectedObservationId: observation.observationId,
+        expectedFrameId: frame.frameId,
+        action: { type: "pointer", action: "click", frameId: frame.frameId, x: 20, y: 20 },
+      });
+      expect(clicks()).toBe(2);
+
+      for (const stale of [
+        native("click", { x: 10, y: 10 }),
+        native("zoom", { x1: 0, y1: 0, x2: 40, y2: 30 }),
+        native("click", { from_zoom: true, x: 5, y: 5 }),
+        native("run_steps", { steps: [{ tool: "click", args: { x: 10, y: 10 } }] }),
+        {
+          ...native("drag", { from_x: 1, from_y: 1, to_x: 9, to_y: 9 }),
+          arguments: { pid: 42, from_x: 1, from_y: 1, to_x: 9, to_y: 9 },
+        },
+      ])
+        await expect(backend.callNative(stale)).rejects.toMatchObject({
+          code: "frame_stale",
+          dispatched: false,
+          message: expect.stringContaining("get_window_state(pid:42"),
+        });
+      expect(clicks()).toBe(2);
+      expect(fixture.calls.some((call) => ["zoom", "drag", "run_steps"].includes(call.name))).toBe(
+        false,
+      );
+      // Desktop pixels and element tokens do not use the window's screenshot.
+      expect(
+        (await backend.callNative(native("click", { x: 10, y: 10, scope: "desktop" }))).outcome,
+      ).toBe("completed");
+      expect((await backend.callNative(native("click", { element_token: "s1:0" }))).outcome).toBe(
+        "completed",
+      );
+      // A read without a screenshot does not renew the pixels; one with does.
+      await backend.callNative(native("get_window_state", { include_screenshot: false }));
+      await expect(backend.callNative(native("click", { x: 10, y: 10 }))).rejects.toMatchObject({
+        code: "frame_stale",
+      });
+      expect((await backend.callNative(native("get_window_state", {}))).outcome).toBe("completed");
+      expect((await backend.callNative(native("click", { x: 10, y: 10 }))).outcome).toBe(
+        "completed",
+      );
+    } finally {
+      await backend.close();
+    }
+  });
+
+  test("on Linux a read of the pid alone renews its windows' pixels; a display-only read does not", async () => {
+    const fixture = new Fixture();
+    fixture.listToolsJson = async () => JSON.stringify({ tools: CUA_LINUX_DESKTOP_TOOLS });
+    const original = fixture.callTool.bind(fixture);
+    fixture.callTool = async (name, json) => {
+      const response = await original(name, json);
+      return {
+        ...response,
+        rawJson: JSON.stringify({
+          content: [],
+          structuredContent: JSON.parse(response.structuredJson ?? "{}"),
+        }),
+      };
+    };
+    const backend = await CuaComputerBackend.open(fixture, "linux");
+    const native = (tool: string, args: Record<string, unknown>) => ({
+      operationId: crypto.randomUUID(),
+      tool,
+      arguments: { pid: 42, ...args },
+    });
+    try {
+      const target = (await backend.targets())[0]!;
+      const observation = await backend.observe(target.id);
+      const frame = await backend.capture(target.id);
+      await backend.dispatch({
+        targetId: target.id,
+        expectedTargetGeneration: observation.target.targetGeneration,
+        expectedObservationId: observation.observationId,
+        expectedFrameId: frame.frameId,
+        action: { type: "pointer", action: "click", frameId: frame.frameId, x: 20, y: 20 },
+      });
+      const click = native("click", { x: 10, y: 10 });
+      await expect(backend.callNative(click)).rejects.toMatchObject({
+        code: "frame_stale",
+        message: expect.stringContaining("get_window_state(pid:42)"),
+      });
+      await backend.callNative(native("get_window_state", { display_only: true }));
+      await expect(backend.callNative(native("click", { x: 10, y: 10 }))).rejects.toMatchObject({
+        code: "frame_stale",
+      });
+      // The read the refusal asks for, by pid alone, renews the pixels.
+      expect((await backend.callNative(native("get_window_state", {}))).outcome).toBe("completed");
+      expect((await backend.callNative(native("click", { x: 10, y: 10 }))).outcome).toBe(
+        "completed",
+      );
+    } finally {
+      await backend.close();
+    }
+  });
+
   test("rejects one-pair continuation before any CUA discovery or input delivery", async () => {
     const fixture = new Fixture();
     const backend = await CuaComputerBackend.open(fixture, "macos");
@@ -1176,6 +1310,60 @@ describe("CUA desktop boundary", () => {
       await click("confirmed click");
       await invoke("confirmed invoke");
       expect(reported).toEqual(["click", "key", "invoke"]);
+    } finally {
+      await backend.close();
+    }
+  });
+
+  test("a click's receipt names the frame last shown, not the capture the click took", async () => {
+    // A viewer is shown the window scaled down, while a click captures it at
+    // full size to send its input, and shows no image of that capture. A
+    // second click on the frame the receipt names, with the pixels of the
+    // screenshot last shown, lands where the same pixels did the first time.
+    class ScaledFixture extends Fixture {
+      async callTool(name: string, argumentsJson: string): Promise<ToolResult> {
+        const response = await super.callTool(name, argumentsJson);
+        const longEdge = (JSON.parse(argumentsJson) as { max_image_dimension?: number })
+          .max_image_dimension;
+        if (name !== "get_window_state" || !response.images?.length || !longEdge || longEdge >= 200)
+          return response;
+        const state = JSON.parse(response.structuredJson!);
+        Object.assign(state, { screenshot_width: longEdge, screenshot_height: longEdge / 2 });
+        const png = Buffer.alloc(24);
+        png.writeUInt32BE(0x89504e47, 0);
+        png.writeUInt32BE(longEdge, 16);
+        png.writeUInt32BE(longEdge / 2, 20);
+        response.images = [{ mimeType: "image/png", dataBase64: png.toString("base64") }];
+        response.structuredJson = JSON.stringify(state);
+        return response;
+      }
+    }
+    const fixture = new ScaledFixture();
+    const backend = await CuaComputerBackend.open(fixture, "macos");
+    try {
+      const target = (await backend.targets())[0]!;
+      const shown = await backend.capture(target.id, {
+        format: "png",
+        quality: 80,
+        maxWidth: 100,
+        maxHeight: 100,
+      });
+      expect([shown.width, shown.height]).toEqual([100, 50]);
+      const click = async (frameId: string) =>
+        await backend.dispatch({
+          ...command(await backend.observe(target.id)),
+          expectedFrameId: frameId,
+          action: { type: "pointer", action: "click", frameId, x: 10, y: 10 },
+        });
+      const receipt = await click(shown.frameId);
+      expect(receipt?.frameId).toBe(shown.frameId);
+      expect((await backend.observe(target.id)).frameId).toBe(shown.frameId);
+      await click(receipt!.frameId!);
+      const clicks = fixture.calls.filter((call) => call.name === "click");
+      expect(clicks.map((call) => [call.args.x, call.args.y])).toEqual([
+        [20, 20],
+        [20, 20],
+      ]);
     } finally {
       await backend.close();
     }
@@ -1669,8 +1857,9 @@ describe("CUA desktop boundary", () => {
       try {
         const target = (await backend.targets())[0]!;
         await expect(backend.capture(target.id)).rejects.toMatchObject({
-          code: "unavailable",
+          code: "unsupported",
           dispatched: false,
+          message: expect.stringContaining("no usable picture"),
         });
         expect(
           fixture.calls.some((call) => call.name === "click" || call.name === "set_value"),
@@ -1678,6 +1867,39 @@ describe("CUA desktop boundary", () => {
       } finally {
         await backend.close();
       }
+    }
+  });
+
+  test("a window whose picture cannot be verified is still observed through its elements", async () => {
+    // A window with a sheet sticking out past it: CUA reads its tree, but the
+    // picture it takes does not match the window's size.
+    const fixture = new Fixture();
+    const original = fixture.callTool.bind(fixture);
+    fixture.callTool = async (name, argumentsJson) => {
+      const response = await original(name, argumentsJson);
+      const args = JSON.parse(argumentsJson) as Record<string, unknown>;
+      if (name === "get_window_state" && args.include_screenshot)
+        response.structuredJson = JSON.stringify({
+          ...JSON.parse(response.structuredJson!),
+          screenshot_frame_valid: false,
+        });
+      return response;
+    };
+    const backend = await CuaComputerBackend.open(fixture);
+    try {
+      const target = (await backend.targets())[0]!;
+      const observation = await backend.observe(target.id);
+      expect(observation.nodeCount).toBeGreaterThan(0);
+      expect(observation.frameId).toBeNull();
+      // The picture alone is refused, saying what still works.
+      await expect(backend.capture(target.id)).rejects.toMatchObject({
+        code: "unsupported",
+        retryable: false,
+        dispatched: false,
+        message: expect.stringContaining("Its elements can still be read"),
+      });
+    } finally {
+      await backend.close();
     }
   });
 
@@ -2806,6 +3028,74 @@ describe("CUA desktop boundary", () => {
     }
   });
 
+  test("the first reading of a Chromium app waits until its page accessibility settles", async () => {
+    // Chrome builds its page accessibility once something first reads it:
+    // the first reading lacks the heading's level, and a press on a page
+    // element sent before the tree settles is dropped, though CUA reports
+    // it delivered.
+    class ChromiumFixture extends Fixture {
+      chromium = true;
+      /** Tree readings served so far. */
+      reads = 0;
+      pressed = false;
+      override async callTool(name: string, argumentsJson: string): Promise<ToolResult> {
+        const args = JSON.parse(argumentsJson) as Record<string, unknown>;
+        // Chrome acts on the press only once its tree has stopped changing,
+        // which a reading sees from the third on.
+        if (name === "click" && this.reads >= 3) this.pressed = true;
+        const response = await super.callTool(name, argumentsJson);
+        if (name !== "get_window_state" || !args.include_accessibility_tree) return response;
+        this.reads++;
+        const state = JSON.parse(response.structuredJson!);
+        state.elements.push({
+          element_index: 2,
+          element_token: `${state.snapshot_id}:2`,
+          role: "AXHeading",
+          label: "Before you continue",
+          ...(this.reads > 1 || !this.chromium ? { value: "1" } : {}),
+          actions: [],
+        });
+        if (this.chromium) state.web_content_takes_press = true;
+        response.structuredJson = JSON.stringify(state);
+        return response;
+      }
+    }
+    const treeReads = (fixture: Fixture) =>
+      fixture.calls.filter(
+        (call) => call.name === "get_window_state" && call.args.include_accessibility_tree,
+      ).length;
+
+    const fixture = new ChromiumFixture();
+    const backend = await CuaComputerBackend.open(fixture, "macos");
+    try {
+      const target = (await backend.targets())[0]!;
+      const first = await backend.observe(target.id);
+      // Read until two readings agreed: the first, a changed one, the same.
+      expect(treeReads(fixture)).toBe(3);
+      expect(first.roots.find((node) => node.name === "Before you continue")?.value).toBe("1");
+      await backend.dispatch(command(first));
+      expect(fixture.pressed).toBe(true);
+      // The app's later readings are read once.
+      const before = treeReads(fixture);
+      await backend.observe(target.id);
+      expect(treeReads(fixture)).toBe(before + 1);
+    } finally {
+      await backend.close();
+    }
+
+    // Another app reads once.
+    const native = new ChromiumFixture();
+    native.chromium = false;
+    const nativeBackend = await CuaComputerBackend.open(native, "macos");
+    try {
+      const target = (await nativeBackend.targets())[0]!;
+      await nativeBackend.observe(target.id);
+      expect(treeReads(native)).toBe(1);
+    } finally {
+      await nativeBackend.close();
+    }
+  });
+
   test("the reading after an action waits for the work it started, such as a save", async () => {
     // Pressing Apply disables it as "Saving..." and shows "Loading…" text for
     // two readings; the third shows the result.
@@ -3593,6 +3883,88 @@ describe("CUA desktop boundary", () => {
     }
   });
 
+  test("a shortcut macOS did not confirm observes the one window its app opened late", async () => {
+    // CUA runs cmd+n as the menu command behind it: the press comes back
+    // unconfirmed, the window it acted on reads as before, and the new
+    // window is listed only from the second listing after the press, with
+    // no report of it from CUA.
+    type Opened = { pid: number; window_id: number; title: string; bounds: Record<string, number> };
+    class ShortcutFixture extends Fixture {
+      pressed = false;
+      listingsAfter = 0;
+      opens: Opened[] = [];
+      relabels = false;
+      async callTool(name: string, argumentsJson: string): Promise<ToolResult> {
+        const args = JSON.parse(argumentsJson) as Record<string, unknown>;
+        if (name === "hotkey") {
+          this.pressed = true;
+          if (this.relabels) this.applyLabel = "Applied";
+        }
+        const response = await super.callTool(name, argumentsJson);
+        if (name === "list_windows" && this.pressed && ++this.listingsAfter > 1) {
+          const data = JSON.parse(response.structuredJson!);
+          for (const window of this.opens) data.windows.push({ ...window, app_name: "Fixture" });
+          response.structuredJson = JSON.stringify(data);
+        }
+        if (name === "get_window_state" && args.window_id !== 1) {
+          const data = JSON.parse(response.structuredJson!);
+          Object.assign(data, { pid: args.pid, window_id: args.window_id });
+          response.structuredJson = JSON.stringify(data);
+        }
+        return response;
+      }
+    }
+    const beside = { x: 300, y: 50, width: 200, height: 100 };
+    const document = { pid: 42, window_id: 2, title: "Start Page", bounds: beside };
+    const unconfirmed = result({ effect: "unverifiable", route: "accessibility" });
+    for (const { opens, mutation, relabels, observed } of [
+      // The one new window of the app is where the shortcut went.
+      { opens: [document], mutation: unconfirmed, relabels: false, observed: 2 },
+      // A confirmed press needs no other window to show where it went.
+      {
+        opens: [document],
+        mutation: result({ effect: "confirmed", route: "accessibility" }),
+        relabels: false,
+        observed: 1,
+      },
+      // The press changed its own window, so that window shows its effect.
+      { opens: [document], mutation: unconfirmed, relabels: true, observed: 1 },
+      // Two candidates are never guessed between.
+      {
+        opens: [document, { ...document, window_id: 3 }],
+        mutation: unconfirmed,
+        relabels: false,
+        observed: 1,
+      },
+      // Another app's window is not this press's.
+      { opens: [{ ...document, pid: 43 }], mutation: unconfirmed, relabels: false, observed: 1 },
+      // Nor is a sheet, which is read through the window it is attached to.
+      {
+        opens: [{ ...document, bounds: { x: 60, y: 60, width: 100, height: 50 } }],
+        mutation: unconfirmed,
+        relabels: false,
+        observed: 1,
+      },
+    ]) {
+      const fixture = new ShortcutFixture();
+      fixture.opens = opens;
+      fixture.mutation = mutation;
+      fixture.relabels = relabels;
+      const backend = await CuaComputerBackend.open(fixture, "macos");
+      try {
+        const target = (await backend.targets())[0]!;
+        const observation = await backend.observe(target.id);
+        const after = await backend.dispatch({
+          ...command(observation),
+          action: { type: "keyboard", action: "press", value: "Meta+n" },
+        });
+        expect(after?.target.id).toBe(`cua:window:42:${observed}`);
+      } finally {
+        await backend.close();
+      }
+    }
+  });
+
   test("apps launch in the background by each platform's own app name", async () => {
     const fixture = new Fixture();
     const original = fixture.callTool.bind(fixture);
@@ -3831,15 +4203,28 @@ describe("CUA desktop boundary", () => {
         failed += 1;
         return { ...result({}, true), structuredJson: null, text: "No content" } as never;
       };
-      for (const read of [() => backend.observe(target.id), () => backend.capture(target.id)]) {
+      // It is the window's state, not an outage: refused as unsupported, so
+      // callers are shown the message.
+      for (const [read, message, calls] of [
+        [
+          () => backend.observe(target.id),
+          `${target.id} is still open, but it could not be read, even when tried again a moment later. Its app may be busy or changing the window: observe it once more in a few seconds, and if it still cannot be read, use another way the app offers or ask the person to finish it at the computer.`,
+          2,
+        ],
+        [
+          () => backend.capture(target.id),
+          `${target.id} is still open, but no usable picture of it could be taken, even when tried again a moment later, for example while a dialog sticks out past it. Its elements can still be read and used with semantic actions; observe it again for pixels once the dialog is closed.`,
+          2,
+        ],
+      ] as const) {
         const tries = failed;
         await expect(read()).rejects.toMatchObject({
-          code: "unavailable",
+          code: "unsupported",
           retryable: false,
           dispatched: false,
-          message: `${target.id} is still open, but it could not be read, even when tried again a moment later. Its app may be busy or changing the window: observe it once more in a few seconds, and if it still cannot be read, use another way the app offers or ask the person to finish it at the computer.`,
+          message,
         });
-        expect(failed - tries).toBe(2);
+        expect(failed - tries).toBe(calls);
       }
       // A window that closed meanwhile is gone, not unreadable.
       fixture.callTool = async (name, argumentsJson) => {
@@ -3968,6 +4353,78 @@ describe("CUA desktop boundary", () => {
         ["cua:window:42:1", true],
         ["cua:window:62:4", true],
       ]);
+    } finally {
+      await backend.close();
+    }
+  });
+
+  test("a Mac window on screen that accessibility does not show is read from its screenshot, and input to it says why none was sent", async () => {
+    class AxlessFixture extends Fixture {
+      axless = true;
+      async callTool(name: string, argumentsJson: string): Promise<ToolResult> {
+        const args = JSON.parse(argumentsJson) as Record<string, unknown>;
+        if (name === "get_window_state" && args.include_accessibility_tree && this.axless) {
+          this.calls.push({ name, args });
+          return result({
+            pid: 42,
+            window_id: args.window_id,
+            degraded_reason:
+              "ax_window_unresolved: window_id 1 exists and is owned by pid 42, but none of the 0 AXWindow element(s) under that pid reports this CGWindowID",
+          });
+        }
+        if (name === "click" && this.axless) {
+          this.calls.push({ name, args });
+          return result(
+            {
+              effect: "refused",
+              refusal: {
+                code: "off_space_or_ax_unresolved",
+                message:
+                  "Background input refused (off_space_or_ax_unresolved): window 1 is not among the process's current AXWindows (another Space, or its AX surface is unresolved); background input is refused so a sibling window cannot receive it. Observation (capture/list_windows) remains available",
+              },
+            },
+            true,
+          );
+        }
+        return await super.callTool(name, argumentsJson);
+      }
+    }
+    const fixture = new AxlessFixture();
+    const backend = await CuaComputerBackend.open(fixture, "macos");
+    try {
+      const [target] = await backend.targets();
+      const frame = await backend.capture(target!.id);
+      // The reading is the window's screenshot with no elements, not a refusal.
+      const observation = await backend.observe(target!.id);
+      expect(observation).toMatchObject({
+        target: { id: target!.id },
+        frameId: frame.frameId,
+        roots: [],
+        nodeCount: 0,
+        focusedRef: null,
+      });
+      // CUA sends nothing that could reach another of the app's windows; the
+      // refusal says the window is on screen and what to do instead.
+      await expect(
+        backend.dispatch({
+          targetId: target!.id,
+          expectedTargetGeneration: observation.target.targetGeneration,
+          expectedObservationId: observation.observationId,
+          expectedFrameId: frame.frameId,
+          action: { type: "pointer", action: "click", frameId: frame.frameId, x: 20, y: 20 },
+        }),
+      ).rejects.toMatchObject({
+        code: "invalid_action",
+        dispatched: false,
+        message:
+          "This window is on screen but shows no accessibility elements, so input sent to it in the background could reach another window of its app, and none was sent: use the app or menu bar control that opened it, or ask the person to click it at the computer",
+      });
+      // The click took its own capture, which nobody was shown: the next
+      // reading still names the screenshot the agent has.
+      expect((await backend.observe(target!.id)).frameId).toBe(frame.frameId);
+      // Once accessibility shows it, it reads with its elements again.
+      fixture.axless = false;
+      expect((await backend.observe(target!.id)).roots.length).toBeGreaterThan(0);
     } finally {
       await backend.close();
     }
@@ -5340,6 +5797,97 @@ describe("CUA desktop boundary", () => {
       }
     });
 
+    test("a batch that types first right after a click types at the click's point when no field shows focused", async () => {
+      // A virtual machine's screen (or a Simulator device) is drawn outside
+      // the window's accessibility tree: the field a click focused is not
+      // seen as focused, and CUA refuses typing at the window without a
+      // point. A batch types there as one typing action does.
+      class OpaqueBatchFixture extends BatchFixture {
+        override async callTool(name: string, argumentsJson: string): Promise<ToolResult> {
+          if (name === "run_steps") {
+            const args = JSON.parse(argumentsJson) as {
+              steps: { tool: string; args: Record<string, unknown> }[];
+            };
+            const first = args.steps[0];
+            this.reply =
+              first?.tool === "type_text" && first.args.x === undefined
+                ? {
+                    ok: false,
+                    total: args.steps.length,
+                    executed: 0,
+                    failed_step: 0,
+                    steps: [
+                      {
+                        index: 0,
+                        ok: false,
+                        phase: "action",
+                        code: "no_focused_text_input",
+                        message: "CUA's own reason",
+                      },
+                    ],
+                  }
+                : null;
+          }
+          return await super.callTool(name, argumentsJson);
+        }
+      }
+      const fixture = new OpaqueBatchFixture();
+      fixture.mutation = result({ effect: "unverifiable", route: "synthetic_events" });
+      const backend = await CuaComputerBackend.open(fixture, "macos");
+      try {
+        const target = (await backend.targets())[0]!;
+        const click = async () => {
+          const frame = await backend.capture(target.id);
+          await backend.dispatch({
+            ...command(await backend.observe(target.id)),
+            expectedFrameId: frame.frameId,
+            action: { type: "pointer", action: "click", frameId: frame.frameId, x: 30, y: 40 },
+          });
+        };
+        const typeAndEnter = async () =>
+          await backend.dispatch({
+            ...command(await backend.observe(target.id)),
+            action: {
+              type: "batch",
+              actions: [
+                { type: "keyboard", action: "type", value: "ls -l" },
+                { type: "keyboard", action: "press", value: "Return" },
+              ],
+            },
+          });
+        const runs = () =>
+          fixture.calls
+            .filter((call) => call.name === "run_steps")
+            .map(
+              (call) =>
+                (call.args as { steps: { tool: string; args: Record<string, unknown> }[] }).steps,
+            );
+
+        await click();
+        await typeAndEnter();
+        expect(runs().map(([typed]) => [typed!.args.text, typed!.args.x, typed!.args.y])).toEqual([
+          ["ls -l", undefined, undefined],
+          ["ls -l", 30, 40],
+        ]);
+        const [typed, enter] = runs().at(-1)!;
+        expect(typed!.args).not.toHaveProperty("element_token");
+        expect(typed!.args).toMatchObject({ window_id: 1, delivery_mode: "background" });
+        expect(enter).toMatchObject({ tool: "press_key", args: { key: "return" } });
+
+        // The click is used once: the next batch has no point to type at.
+        const before = runs().length;
+        await expect(typeAndEnter()).rejects.toMatchObject({
+          code: "invalid_action",
+          message: expect.stringContaining(
+            "click it with a pointer action and then type as the next action in this window",
+          ),
+        });
+        expect(runs().length).toBe(before + 1);
+      } finally {
+        await backend.close();
+      }
+    });
+
     test("a dropdown refusal offers the window's focus only while focus would bring it forward", async () => {
       const fixture = new BatchFixture();
       fixture.reply = {
@@ -5710,7 +6258,7 @@ describe("CUA desktop boundary", () => {
         }
       });
 
-      test("a batch whose actions all ran reports only its last as unknown when a field is wrong", async () => {
+      test("a field that reads wrong stops the batch before the key after it", async () => {
         const fixture = new DateFixture();
         fixture.afterRun = "0012-03-07T14:05";
         const { backend, observation } = await open(fixture);
@@ -5728,9 +6276,16 @@ describe("CUA desktop boundary", () => {
           expect(failure).toMatchObject({
             code: "driver_failed",
             dispatched: true,
-            message: `All 2 actions of the batch ran, but the date field ${field(observation).ref} reads "0012-03-07T14:05" instead of the value it was given; observe it and set its value again`,
-            details: { batchActionsCompleted: 1, batchStoppedActionState: "outcome_unknown" },
+            message: `Action 1 of the batch ran, but the date field ${field(observation).ref} reads "0012-03-07T14:05" instead of the value it was given; observe it and set its value again. The batch stopped there`,
+            details: { batchActionsCompleted: 0, batchStoppedActionState: "outcome_unknown" },
           });
+          // The key was never sent.
+          const sent = fixture.calls.filter((call) => call.name === "run_steps") as unknown as {
+            args: { steps: { tool: string }[] };
+          }[];
+          expect(sent.flatMap((call) => call.args.steps.map((step) => step.tool))).not.toContain(
+            "press_key",
+          );
         } finally {
           await backend.close();
         }
@@ -5799,6 +6354,8 @@ describe("CUA desktop boundary", () => {
         /** Readings that still show the value from before the last write. */
         lateReads = 0;
         previous = "";
+        /** Whether the window also shows a Pay button after the field. */
+        button = false;
         async callTool(name: string, argumentsJson: string): Promise<ToolResult> {
           const args = JSON.parse(argumentsJson) as Record<string, unknown>;
           const steps =
@@ -5827,6 +6384,17 @@ describe("CUA desktop boundary", () => {
               value: shown,
               actions: ["AXConfirm"],
             },
+            ...(this.button
+              ? [
+                  {
+                    element_index: 1,
+                    element_token: `${s}:1`,
+                    role: "AXButton",
+                    label: "Pay",
+                    actions: ["AXPress"],
+                  },
+                ]
+              : []),
           ];
           response.structuredJson = JSON.stringify(data);
           return response;
@@ -5894,7 +6462,67 @@ describe("CUA desktop boundary", () => {
         }
       });
 
-      test("in a batch, a field a later step may submit or clear is not judged", async () => {
+      test("in a batch, a field is judged before a later press that may submit it", async () => {
+        const fixture = new TextFixture();
+        fixture.button = true;
+        const { backend, observation } = await open(fixture);
+        try {
+          const field = observation.roots.find((node) => node.role === "textbox")!;
+          const pay = observation.roots.find((node) => node.name === "Pay")!;
+          const fillAndPay = (current: ComputerBackendObservation, value: string) => ({
+            ...command(current),
+            action: {
+              type: "batch" as const,
+              actions: [
+                { ...setText(current, value), locator: { kind: "ref" as const, ref: field.ref } },
+                {
+                  type: "semantic" as const,
+                  locator: { kind: "ref" as const, ref: pay.ref },
+                  action: "invoke" as const,
+                },
+              ] as never,
+            },
+          });
+          const runs = () =>
+            fixture.calls.filter((call) => call.name === "run_steps") as unknown as {
+              args: { steps: { tool: string; args: Record<string, unknown> }[] };
+            }[];
+          // The field does not take the value: the window is read before the
+          // press, and the press is never sent.
+          const failure = await backend
+            .dispatch(fillAndPay(observation, "312"))
+            .catch((error: unknown) => error);
+          expect(failure).toMatchObject({
+            code: "driver_failed",
+            dispatched: true,
+            details: { batchActionsCompleted: 0, batchStoppedActionState: "outcome_unknown" },
+          });
+          expect(String((failure as Error).message)).toBe(
+            `Action 1 of the batch ran, but the text field ${field.ref} still reads empty: the app did not take the value; invoke the field and type the text instead. The batch stopped there`,
+          );
+          expect(String((failure as Error).message)).not.toContain("312");
+          expect(runs()).toHaveLength(1);
+          expect(runs()[0]!.args.steps.map((step) => step.tool)).toEqual(["set_value"]);
+          // It takes the value: the press runs in a call of its own, on the
+          // button's token from the reading taken midway.
+          fixture.takes = true;
+          const fresh = await backend.observe(observation.target.id);
+          const before = runs().length;
+          const after = await backend.dispatch(fillAndPay(fresh, "312"));
+          expect(after!.roots.find((node) => node.ref === field.ref)!.value).toBe("312");
+          const [fill, press] = runs().slice(before);
+          expect(fill!.args.steps.map((step) => step.tool)).toEqual(["set_value"]);
+          expect(press!.args.steps.map((step) => step.tool)).toEqual(["click"]);
+          const pressed = String(press!.args.steps[0]!.args.element_token);
+          const filled = String(fill!.args.steps[0]!.args.element_token);
+          expect(pressed.endsWith(":1")).toBe(true);
+          expect(pressed.split(":")[0]).not.toBe(filled.split(":")[0]);
+        } finally {
+          await backend.close();
+        }
+      });
+
+      test("in a batch, a field a later step may submit or clear is not judged after it", async () => {
         const fixture = new TextFixture();
         fixture.takes = true;
         const { backend, observation } = await open(fixture);

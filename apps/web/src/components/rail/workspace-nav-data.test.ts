@@ -178,6 +178,12 @@ describe("simplified interface navigation", () => {
     expect(
       organizationSections.filter((section) => interfaceListsOrganizationSection(true, section)),
     ).toEqual(["general", "people", "billing"]);
+    // An organization offered single sign-on also lists the page that holds it.
+    expect(
+      organizationSections.filter((section) =>
+        interfaceListsOrganizationSection(true, section, { singleSignOn: true }),
+      ),
+    ).toEqual(["general", "people", "billing", "security"]);
   });
 
   test("an unlisted page keeps its route", () => {

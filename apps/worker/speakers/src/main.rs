@@ -6,18 +6,20 @@
 //! failures are a JSON `{"error": ...}` line on stderr and exit code 1.
 //!
 //! ```text
-//! opengeni-speakers diarize --models DIR [--threads N] [--min-speakers N]
-//!     [--max-speakers N] [--threshold D] [--merge-threshold D] [--step S]
-//!     < audio.f32
+//! opengeni-speakers diarize --models DIR [--threads N] [--max-speakers N]
+//!     [--speakers N] [--merge-similarity S] [--voice-seconds S]
+//!     [--cache-in FILE] [--scan-only true --cache-out FILE] < audio.f32
 //! opengeni-speakers embed --models DIR --segments FILE < audio.f32
 //! opengeni-speakers align --models DIR --words FILE [--threads N] < audio.f32
 //! opengeni-speakers align-serve --models DIR [--threads N] [--sessions N]
 //! opengeni-speakers describe MODEL.onnx
 //! ```
 //!
-//! `--models DIR` holds `segmentation.onnx` (pyannote segmentation 3.0) and
-//! `embedding.onnx` (a speaker-embedding model exported for sherpa-onnx);
-//! `--segmentation` and `--embedding` name the files directly instead.
+//! `--models DIR` holds `sortformer.onnx` with `sortformer-mel-filterbank.f32`
+//! and `sortformer-silence.f32` (NVIDIA's Nemotron 3 Diarization, which tells
+//! up to eight speakers apart) and `embedding.onnx` (a speaker-embedding model
+//! exported for sherpa-onnx, for voice vectors); `--embedding` names that
+//! file directly instead.
 //! `align` reads `alignment.onnx` (Omnilingual ASR CTC) and
 //! `alignment-tokens.txt` from the same directory, and a JSON array of the
 //! transcript's words from `--words`.
@@ -29,13 +31,15 @@
 #![allow(clippy::needless_range_loop, clippy::too_many_arguments)]
 
 mod align;
-mod cluster;
+mod audio;
 mod diarize;
 mod fbank;
 mod models;
+mod sortformer;
 
+use audio::Audio;
 use diarize::{Options, SAMPLE_RATE};
-use models::{Embedder, Result, Segmentation, normalized};
+use models::{Embedder, Result, normalized};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::io::{BufRead, Read, Write};
@@ -100,14 +104,12 @@ impl Args {
     }
 }
 
-/// Speaker detection's threads when `--threads` is not given. More threads
-/// finish a meeting little sooner but cost much more CPU and memory: on a
-/// 30 minute meeting, 4 threads take 47 s and 128 CPU-seconds, all 32 threads
-/// 21 s and 304 CPU-seconds. It runs alongside a transcription provider that
-/// takes about as long, so the extra speed rarely shows.
+/// Speaker detection's threads when `--threads` is not given. It runs
+/// alongside a transcription provider, and mostly while the meeting is still
+/// being recorded, so more threads would rarely show.
 const SPEAKER_THREADS: usize = 4;
 
-fn read_audio(args: &Args) -> Result<Vec<f32>> {
+fn read_audio(args: &Args) -> Result<Audio> {
     match args.values.get("input") {
         Some(path) => {
             let file =
@@ -120,8 +122,8 @@ fn read_audio(args: &Args) -> Result<Vec<f32>> {
 
 /// Decode 32-bit float PCM as it arrives, so the raw bytes are never held
 /// next to the samples.
-fn decode_pcm(mut input: impl Read) -> Result<Vec<f32>> {
-    let mut samples = Vec::new();
+fn decode_pcm(mut input: impl Read) -> Result<Audio> {
+    let mut samples = Audio::from_f32([]);
     let mut buffer = vec![0u8; 1 << 16];
     let mut held = 0;
     loop {
@@ -150,12 +152,22 @@ fn decode_pcm(mut input: impl Read) -> Result<Vec<f32>> {
 fn embedders(
     env: &ort::environment::Environment,
     args: &Args,
+    name: &str,
     threads: usize,
 ) -> Result<Vec<Embedder>> {
-    let path = args.model("embedding")?;
+    let path = args.model(name)?;
     (0..threads)
         .map(|_| Embedder::load(env, &path, 1))
         .collect()
+}
+
+fn models_dir(args: &Args) -> Result<PathBuf> {
+    args.values
+        .get("models")
+        .cloned()
+        .or_else(|| std::env::var("OPENGENI_SPEAKER_MODELS").ok())
+        .map(PathBuf::from)
+        .ok_or_else(|| "give --models DIR".to_string())
 }
 
 #[derive(Serialize)]
@@ -164,9 +176,21 @@ struct DiarizeOutput<'a> {
     result: &'a diarize::Diarization,
     #[serde(rename = "audioMs")]
     audio_ms: u64,
-    windows: usize,
-    #[serde(rename = "reusedWindows")]
-    reused_windows: usize,
+    /// Chunks of the model run now, and those a scan already ran.
+    chunks: usize,
+    #[serde(rename = "reusedMs")]
+    reused_ms: u64,
+    #[serde(rename = "elapsedMs")]
+    elapsed_ms: u64,
+}
+
+#[derive(Serialize)]
+struct ScanOutput {
+    #[serde(rename = "audioMs")]
+    audio_ms: u64,
+    chunks: usize,
+    #[serde(rename = "reusedMs")]
+    reused_ms: u64,
     #[serde(rename = "elapsedMs")]
     elapsed_ms: u64,
 }
@@ -178,85 +202,64 @@ fn run_diarize(args: &Args) -> Result<String> {
         .with_name("opengeni-speakers")
         .build()
         .map_err(|e| e.to_string())?;
-    let mut segmentation = Segmentation::load(&env, &args.model("segmentation")?, threads)?;
-    let mut embedders = embedders(&env, args, threads)?;
+    let dir = models_dir(args)?;
+    let mut model = sortformer::Sortformer::load(&env, &dir, threads)?;
     let audio = read_audio(args)?;
     let defaults = Options::default();
     let options = Options {
-        step_seconds: args.get("step")?.unwrap_or(defaults.step_seconds),
-        threshold: args.get("threshold")?.unwrap_or(defaults.threshold),
-        merge_threshold: args
-            .get("merge-threshold")?
-            .unwrap_or(defaults.merge_threshold),
-        min_speakers: args.get("min-speakers")?.unwrap_or(defaults.min_speakers),
+        merge_similarity: args
+            .get("merge-similarity")?
+            .unwrap_or(defaults.merge_similarity),
         max_speakers: args.get("max-speakers")?.unwrap_or(defaults.max_speakers),
-        min_cluster_size: args
-            .get("min-cluster-size")?
-            .unwrap_or(defaults.min_cluster_size),
-        min_clean_seconds: args.get("min-clean")?.unwrap_or(defaults.min_clean_seconds),
-        min_turn_seconds: args.get("min-turn")?.unwrap_or(defaults.min_turn_seconds),
-        min_gap_seconds: args.get("min-gap")?.unwrap_or(defaults.min_gap_seconds),
+        speakers: args.get("speakers")?,
+        voice_seconds: args.get("voice-seconds")?.unwrap_or(defaults.voice_seconds),
     };
-    // A growing recording is scanned as it arrives (`--scan-only`), keeping
-    // its windows in `--cache-out`; a later run takes them from `--cache-in`
-    // and only scans what is new.
-    let fingerprint = cache_fingerprint(args, &segmentation, &options)?;
-    let cache = match args.values.get("cache-in") {
+    // A growing recording is gone through as it arrives (`--scan-only`),
+    // keeping where it got to in `--cache-out`; a later run takes that from
+    // `--cache-in` and only goes through what is new.
+    let fingerprint = cache_fingerprint(&dir)?;
+    let mut stream = match args.values.get("cache-in") {
         Some(path) => match std::fs::read(path) {
-            Ok(bytes) => diarize::WindowCache::read(&bytes, fingerprint),
+            Ok(bytes) => sortformer::Stream::read(&bytes, fingerprint),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
             Err(error) => return Err(format!("reading {path}: {error}")),
         },
         None => None,
-    };
-    let scanned = diarize::scan(
-        &mut segmentation,
-        &mut embedders,
-        &audio,
-        &options,
-        cache.as_ref(),
-    )?;
-    let (windows, reused) = (scanned.windows(), scanned.reused);
-    if let Some(path) = args.values.get("cache-out") {
-        let kept = diarize::WindowCache::of(&scanned, segmentation.window, audio.len());
-        std::fs::write(path, kept.write(fingerprint, audio.len() as u64))
-            .map_err(|error| format!("writing {path}: {error}"))?;
     }
+    .unwrap_or_default();
+    let reused_ms = (stream.frames() * sortformer::HOP * 1000 / SAMPLE_RATE) as u64;
+    let scan_only = args.values.get("scan-only").map(String::as_str) == Some("true");
+    let chunks = model.advance(&mut stream, &audio, !scan_only)?;
+    drop(model);
     let audio_ms = (audio.len() * 1000 / SAMPLE_RATE) as u64;
-    if args.values.get("scan-only").map(String::as_str) == Some("true") {
+    if scan_only {
+        if let Some(path) = args.values.get("cache-out") {
+            std::fs::write(path, stream.write(fingerprint, audio.len() as u64))
+                .map_err(|error| format!("writing {path}: {error}"))?;
+        }
         return serde_json::to_string(&ScanOutput {
             audio_ms,
-            windows,
-            reused_windows: reused,
+            chunks,
+            reused_ms,
             elapsed_ms: started.elapsed().as_millis() as u64,
         })
         .map_err(|e| e.to_string());
     }
-    let result = diarize::diarize_scanned(&segmentation, &audio, &options, scanned)?;
+    let mut voices = embedders(&env, args, "embedding", threads)?;
+    let result = diarize::diarize(stream.probabilities(), &mut voices, &audio, &options)?;
     let output = DiarizeOutput {
         result: &result,
         audio_ms,
-        windows,
-        reused_windows: reused,
+        chunks,
+        reused_ms,
         elapsed_ms: started.elapsed().as_millis() as u64,
     };
     serde_json::to_string(&output).map_err(|e| e.to_string())
 }
 
-#[derive(Serialize)]
-struct ScanOutput {
-    #[serde(rename = "audioMs")]
-    audio_ms: u64,
-    windows: usize,
-    #[serde(rename = "reusedWindows")]
-    reused_windows: usize,
-    #[serde(rename = "elapsedMs")]
-    elapsed_ms: u64,
-}
-
-/// What a window's scan depends on: both models and the settings that shape
-/// windows and embeddings. A cache made under anything else is not reused.
-fn cache_fingerprint(args: &Args, segmentation: &Segmentation, options: &Options) -> Result<u64> {
+/// What a scan depends on: the model's files. A stream made by any other
+/// model is not reused.
+fn cache_fingerprint(dir: &std::path::Path) -> Result<u64> {
     const VERSION: u64 = 1;
     let mut hash = 0xcbf2_9ce4_8422_2325u64;
     let mut add = |bytes: &[u8]| {
@@ -266,26 +269,33 @@ fn cache_fingerprint(args: &Args, segmentation: &Segmentation, options: &Options
         }
     };
     add(&VERSION.to_le_bytes());
-    for name in ["segmentation", "embedding"] {
-        let path = args.model(name)?;
-        let bytes =
-            std::fs::read(&path).map_err(|error| format!("reading {}: {error}", path.display()))?;
-        add(&(bytes.len() as u64).to_le_bytes());
-        // The ends of a model file tell versions apart without hashing it whole.
-        let edge = bytes.len().min(1 << 20);
-        add(&bytes[..edge]);
-        add(&bytes[bytes.len() - edge..]);
-    }
-    for value in [
-        segmentation.window,
-        segmentation.frame_shift,
-        segmentation.speakers,
-        models::MIN_EMBEDDING_SAMPLES,
+    for name in [
+        sortformer::MODEL,
+        sortformer::FILTERBANK,
+        sortformer::SILENCE,
     ] {
-        add(&(value as u64).to_le_bytes());
+        let path = dir.join(name);
+        let mut file = std::fs::File::open(&path)
+            .map_err(|error| format!("reading {}: {error}", path.display()))?;
+        let size = file
+            .metadata()
+            .map_err(|error| format!("reading {}: {error}", path.display()))?
+            .len();
+        add(&size.to_le_bytes());
+        // The ends of a model file tell versions apart without reading it whole.
+        let edge = size.min(1 << 20);
+        let mut buffer = vec![0u8; edge as usize];
+        use std::io::Seek;
+        for from in [
+            std::io::SeekFrom::Start(0),
+            std::io::SeekFrom::End(-(edge as i64)),
+        ] {
+            file.seek(from)
+                .and_then(|_| file.read_exact(&mut buffer))
+                .map_err(|error| format!("reading {}: {error}", path.display()))?;
+            add(&buffer);
+        }
     }
-    add(&options.step_seconds.to_le_bytes());
-    add(&options.min_clean_seconds.to_le_bytes());
     Ok(hash)
 }
 
@@ -322,7 +332,7 @@ fn run_embed(args: &Args) -> Result<String> {
         .with_name("opengeni-speakers")
         .build()
         .map_err(|e| e.to_string())?;
-    let mut embedders = embedders(&env, args, threads)?;
+    let mut embedders = embedders(&env, args, "embedding", threads)?;
     let audio = read_audio(args)?;
     let to_sample = |ms: u64| ((ms as usize) * SAMPLE_RATE / 1000).min(audio.len());
     let mut labels: Vec<String> = Vec::new();
@@ -338,7 +348,8 @@ fn run_embed(args: &Args) -> Result<String> {
         }
         *speech.entry(segment.label.clone()).or_default() += segment.end_ms - segment.start_ms;
         let list = pieces.entry(segment.label.clone()).or_default();
-        for chunk in audio[from..to].chunks(10 * SAMPLE_RATE) {
+        let span: Vec<f32> = audio.range(from..to).collect();
+        for chunk in span.chunks(10 * SAMPLE_RATE) {
             match list.last_mut() {
                 Some(last) if last.len() + chunk.len() <= 10 * SAMPLE_RATE => {
                     last.extend_from_slice(chunk)
@@ -360,6 +371,7 @@ fn run_embed(args: &Args) -> Result<String> {
         }
         let weights: Vec<f32> = jobs.iter().map(|piece| piece.len() as f32).collect();
         let vectors = diarize::embed_all(&mut embedders, jobs.len(), |index| &jobs[index])?;
+        let vectors: Vec<Vec<f32>> = vectors.into_iter().map(normalized).collect();
         let mut sum = vec![0f32; vectors[0].len()];
         for (vector, weight) in vectors.iter().zip(&weights) {
             for (total, value) in sum.iter_mut().zip(vector) {

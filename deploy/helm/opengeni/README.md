@@ -173,6 +173,15 @@ restores the earlier revision's chain. Test both with
 
 ## Replicas and autoscaling
 
+The defaults are highly available (two or more replicas, disruption budgets,
+spreading) and are meant for production clusters. To try Opengeni on one
+machine, use `values.single-node.example.yaml`, which sets no per-pod caps. For
+a small team's cluster, pass `values.small.yaml` first, before your own values
+(which override it): one
+replica of each Opengeni process with right-sized requests, about 0.5 CPU and
+1.75 GiB requested for those processes against 3.2 CPU and 7.5 GiB, limits
+unchanged. `test/small-profile.test.ts` renders both profiles.
+
 When a workload's `autoscaling.enabled` is true (API, web, relay, control
 worker, turn worker), its HPA owns the replica count. The Deployment then keeps
 its live replica count on `helm upgrade` (via `lookup`) and omits `replicas`
@@ -215,8 +224,43 @@ bun scripts/check-worker-queue-demand.ts
 ```
 
 The focused suite requires real binaries: `OPENGENI_HELM` and
-`OPENGENI_PROMTOOL` (or `PATH`) override the test tools. On Linux x64 it downloads
-official Helm 3.19.0 and Prometheus 3.5.0 into a temporary cache, verifies their
-official archive checksums and checks cached binary hashes. It fails rather
-than silently skipping when tooling is unavailable. Application dependencies
-and the lockfile are untouched.
+`OPENGENI_PROMTOOL` (or `PATH`) override the test tools. The pinned versions and
+their official archive digests are in `test/test-tools.json`. CI installs them
+up front with `.github/actions/test-tools` and tests never download on a CI
+runner; locally on Linux x64 the suite downloads the same pinned archives into a
+temporary cache, verifies the pinned digests and reuses a verified install. It
+fails rather than silently skipping when tooling is unavailable. Application
+dependencies and the lockfile are untouched.
+
+## Upgrade guard
+
+The in-cluster Postgres, Temporal, NATS, Garage and MinIO are off in
+`values.yaml` and turned on by a profile file such as
+`values.single-node.example.yaml`. A `helm upgrade` that leaves that file out
+renders without them, and Helm would delete the running workloads. Instead the
+render fails: `templates/_upgrade-guard.tpl` looks up the release's live
+Deployments and StatefulSets (those Helm manages for this release, by their
+`app.kubernetes.io/component` label) and refuses when the render disables or
+renames one of those five. The error names each workload and the value that
+would allow it. Pass the same values files as at install, or `--reuse-values`.
+
+To remove one on purpose, for example after moving to managed PostgreSQL, list
+it: `--set upgradeGuard.allowRemoval='{postgres}'`. `upgradeGuard.enabled=false`
+turns the check off. The StatefulSets' PersistentVolumeClaims come from
+`volumeClaimTemplates`, which Helm does not own, so Kubernetes keeps them when a
+StatefulSet is deleted and a StatefulSet of the same name binds them again.
+
+Two limits:
+
+- The deployer needs `list` on Deployments and StatefulSets in the release
+  namespace. Without it Helm's lookup fails and so does every upgrade; grant it
+  or set `upgradeGuard.enabled=false`.
+- `helm rollback` doesn't render templates, so rolling back to a revision that
+  didn't run a dependency removes it without this check.
+
+The API, workers, web and relay are not guarded: they hold no durable state,
+and maintenance drains disable them on purpose. Fresh installs see no live
+workloads, and offline renders (`helm template`, client dry runs, Argo CD) cannot
+look up, so both render exactly as before; `--dry-run=server` runs the check.
+`test/upgrade-guard.test.ts` covers fresh install, upgrade with and without the
+profile, intentional removal and offline rendering.

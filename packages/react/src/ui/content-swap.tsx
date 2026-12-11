@@ -4,10 +4,108 @@
  * the new one is ready, then the new one fades in. No blank skeleton flash
  * between two lists, and nothing moves with prefers-reduced-motion.
  */
-import { useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 
 import { cn } from "../lib/cn";
 import { inertProps } from "../lib/inert";
+
+/**
+ * How long a load may take before it shows anything (a skeleton, or dimmed
+ * old content). Most reads finish sooner, so they never blink.
+ */
+export const LOADING_SHOW_DELAY_MS = 250;
+
+/**
+ * True once `active` has stayed true for `delayMs`; false again as soon as it
+ * ends. For loading indicators that should not flash on fast loads.
+ */
+export function useDelayedFlag(active: boolean, delayMs = LOADING_SHOW_DELAY_MS): boolean {
+  const [shown, setShown] = useState(false);
+  useEffect(() => {
+    if (!active) return;
+    const timer = setTimeout(() => setShown(true), delayMs);
+    return () => {
+      clearTimeout(timer);
+      setShown(false);
+    };
+  }, [active, delayMs]);
+  return active && shown;
+}
+
+/**
+ * Renders `children` (a skeleton) only once it has been needed for `delayMs`.
+ * Placeholders inside (`animate-og-skeleton`) then show at once, so the delay
+ * applies once, not twice. The children sit in a `display: contents` div:
+ * lay them out with flex or grid gaps rather than `space-*`/`divide-*` on
+ * the parent, and don't render it directly inside a list element.
+ */
+export function DelayedSkeleton({
+  delayMs = LOADING_SHOW_DELAY_MS,
+  children,
+}: {
+  delayMs?: number | undefined;
+  children: ReactNode;
+}) {
+  const shown = useDelayedFlag(true, delayMs);
+  return shown ? (
+    <div data-og-delayed-skeleton="" className="contents">
+      {children}
+    </div>
+  ) : null;
+}
+
+/**
+ * The body of a list or panel whose data loads, for every view a filter, tab,
+ * period or scope selects:
+ *
+ * - `error` (when set) wins.
+ * - Nothing known yet (`pending`): nothing at first, then `skeleton` after a
+ *   short delay, so a fast load never blinks.
+ * - `stale` (an earlier view's data stands in while this view's loads): the
+ *   old content stays in place, inert, and dims only if the load is slow. An
+ *   empty earlier view is never shown as this view's empty state: it waits
+ *   like a first load.
+ * - `empty` (set only when the data is known and empty) renders as is.
+ */
+export function LoadState({
+  error,
+  pending,
+  stale = false,
+  empty,
+  skeleton,
+  className,
+  children,
+}: {
+  error?: ReactNode;
+  pending: boolean;
+  stale?: boolean | undefined;
+  empty?: ReactNode;
+  skeleton: ReactNode;
+  className?: string | undefined;
+  children?: ReactNode;
+}) {
+  const dim = useDelayedFlag(stale);
+  if (error) return <>{error}</>;
+  const isEmpty = empty !== undefined && empty !== null && empty !== false;
+  if (pending || (stale && isEmpty)) return <DelayedSkeleton>{skeleton}</DelayedSkeleton>;
+  if (isEmpty) return <>{empty}</>;
+  return (
+    <div
+      data-load-state=""
+      data-stale={stale ? "" : undefined}
+      aria-busy={stale || undefined}
+      {...inertProps(stale)}
+      className={cn(
+        "min-w-0 transition-opacity duration-150 motion-reduce:transition-none",
+        stale && "pointer-events-none",
+        dim && "opacity-60",
+        className,
+      )}
+    >
+      {children}
+    </div>
+  );
+}
 
 export type HeldValue<T> = {
   /** The value to show: the current one, or while it loads the last one shown. */

@@ -30,6 +30,7 @@ use object_store::{ClientOptions, ObjectStore, PutMode, PutOptions, path::Path};
 
 use crate::{
     Error, Result,
+    builders::{build_gcs_with_credentials, configured, gcs_builder},
     chunk::{ChunkRef, EncodedChunk, MAX_PACK, decode},
     fresh::{Clock, period_of},
     manifest::{DiskManifest, MAX_MANIFEST_BYTES},
@@ -364,7 +365,7 @@ impl ChunkStore {
     /// `az://container/prefix` with the provider's usual credential chain;
     /// `None` when `url` is not a store URL.
     pub fn from_url(url: &str) -> Result<Option<Self>> {
-        Self::open(url, None)
+        Self::open(url, None, None)
     }
 
     /// Opens a store as [`Self::from_url`] does, configured by `settings`
@@ -379,15 +380,35 @@ impl ChunkStore {
     ///
     /// When a setting of the store's provider is not one it takes.
     pub fn from_url_with(url: &str, settings: &[(String, String)]) -> Result<Option<Self>> {
-        Self::open(url, Some(settings))
+        Self::open(url, Some(settings), None)
     }
 
-    fn open(url: &str, settings: Option<&[(String, String)]>) -> Result<Option<Self>> {
+    /// Opens a store as [`Self::from_url`] does, a Cloud Storage one
+    /// (`gs://`) with access tokens from `tokens` alone, configured by the
+    /// URL and not the environment: for credentials the provider's own
+    /// chain cannot read, such as workload identity federation's, whose
+    /// `GOOGLE_APPLICATION_CREDENTIALS` file it refuses. Other stores open
+    /// as [`Self::from_url`] opens them.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::from_url`].
+    pub fn from_url_with_gcp_tokens(
+        url: &str,
+        tokens: Arc<dyn crate::gcp_tokens::GcpTokens>,
+    ) -> Result<Option<Self>> {
+        Self::open(url, None, Some(tokens))
+    }
+
+    fn open(
+        url: &str,
+        settings: Option<&[(String, String)]>,
+        tokens: Option<Arc<dyn crate::gcp_tokens::GcpTokens>>,
+    ) -> Result<Option<Self>> {
         use object_store::ClientConfigKey;
         use object_store::aws::{AmazonS3Builder, AmazonS3ConfigKey, Checksum};
         use object_store::azure::{AzureConfigKey, MicrosoftAzureBuilder};
         use object_store::client::{HttpConnector as _, ReqwestConnector};
-        use object_store::gcp::GoogleCloudStorageBuilder;
 
         let Some((scheme, rest)) = url.split_once("://") else {
             return Ok(None);
@@ -401,16 +422,13 @@ impl ChunkStore {
         let (backend, uploads, uploader): (Arc<dyn ObjectStore>, Arc<dyn ObjectStore>, _) =
             match scheme {
                 "gs" => {
-                    let builder = match settings {
-                        None => GoogleCloudStorageBuilder::from_env(),
-                        Some(settings) => configured(
-                            GoogleCloudStorageBuilder::new(),
-                            settings,
-                            "GOOGLE_",
-                            GoogleCloudStorageBuilder::with_config,
-                        )?,
+                    let given = tokens.is_some();
+                    let builder = gcs_builder(settings, tokens)?.with_bucket_name(bucket);
+                    let store = if given {
+                        build_gcs_with_credentials(builder, std::env::var_os("HOME").as_deref())?
+                    } else {
+                        builder.build()?
                     };
-                    let store = builder.with_bucket_name(bucket).build()?;
                     let client = ReqwestConnector::default()
                         .connect(&ClientOptions::new().with_timeout(UPLOAD_TIMEOUT))?;
                     let gcs = Gcs::new(
@@ -1250,27 +1268,6 @@ pub enum Written {
     /// In the old layout, named by its content alone: its listing tells
     /// when it was last stored.
     Legacy,
-}
-
-/// `builder` given `settings` as its `from_env` takes the environment:
-/// each named with `prefix`, the provider's, by its lowercase name. Others
-/// are another provider's, and left out.
-fn configured<B, K: std::str::FromStr>(
-    builder: B,
-    settings: &[(String, String)],
-    prefix: &str,
-    with: impl Fn(B, K, String) -> B,
-) -> Result<B> {
-    settings
-        .iter()
-        .filter(|(name, _)| name.starts_with(prefix))
-        .try_fold(builder, |builder, (name, value)| {
-            let key = name
-                .to_ascii_lowercase()
-                .parse()
-                .map_err(|_| Error::Invalid("a store setting its provider does not take"))?;
-            Ok(with(builder, key, value.clone()))
-        })
 }
 
 /// The settings `text` holds, one `NAME=value` a line, as an environment

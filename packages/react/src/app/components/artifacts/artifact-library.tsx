@@ -902,8 +902,16 @@ function SiteStillFrame({
   // Loads of the frame: a srcdoc page loads once, so a second load is it
   // navigating away; a frame host frame counts only loads after its page's
   // own (the first of those may be the page itself, so leaving is a second).
+  // A new window is the browser re-creating the frame (the card moved in the
+  // DOM): its page loads again, so counting starts over.
   const loadsRef = useRef(0);
+  const loadsWindowRef = useRef<Window | null>(null);
   const onFrameLoad = (afterPage: boolean) => {
+    const frameWindow = frameRef.current?.contentWindow ?? null;
+    if (frameWindow !== loadsWindowRef.current) {
+      loadsWindowRef.current = frameWindow;
+      loadsRef.current = 0;
+    }
     if (afterPage && ++loadsRef.current > 1) onLeftRef.current();
   };
   const settle = useCallback(
@@ -1307,6 +1315,7 @@ export function ArtifactLibrary({
   compact = false,
   emptyAction,
   onEmptyChange,
+  baseKind = "all",
   artifactKindsHidden = false,
   browseSearch,
   viewer = false,
@@ -1338,6 +1347,12 @@ export function ArtifactLibrary({
   emptyAction?: ReactNode | undefined;
   /** Nothing at all yet: the page hides its header action, the empty state has it. */
   onEmptyChange?: ((empty: boolean) => void) | undefined;
+  /**
+   * The kind a page always lists (the Apps page's "site"). It is the page's
+   * unfiltered view, so with nothing of that kind yet the page shows its
+   * first-run empty state rather than a filtered "none match".
+   */
+  baseKind?: ArtifactKind | "all" | undefined;
   /**
    * The viewer can't read Sites and editable artifacts here (no
    * `artifacts:read`), so the catalog omits them: say so instead of "none yet".
@@ -1388,7 +1403,7 @@ export function ArtifactLibrary({
   const searching = filters.q.trim().length > 0;
   const narrowed =
     searching ||
-    filters.kind !== "all" ||
+    filters.kind !== baseKind ||
     filters.status !== "active" ||
     filters.sort !== "updated";
   const nothingAtAll = !loading && !error && items.length === 0 && !narrowed;

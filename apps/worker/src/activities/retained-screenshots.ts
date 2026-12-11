@@ -3,6 +3,7 @@ import {
   COMPUTER_SCREENSHOT_MAX_DIMENSION,
   COMPUTER_SCREENSHOT_MAX_PIXELS,
   COMPUTER_SCREENSHOT_RETENTION_MS,
+  PROMPT_CACHE_IDLE_GAP_MS,
   RetainedArtifactMetadataSchema,
   retainedScreenshotReferenceFromFile,
   retainedSessionScreenshotKindFromObjectKey,
@@ -988,6 +989,12 @@ export const HISTORY_IMAGES_KEPT = 3;
  * omitted image once, so a larger batch spreads that cost over more images.
  */
 export const HISTORY_IMAGE_OMISSION_BATCH = 5;
+/**
+ * Most older tool-result images a history keeps inline while turns follow each
+ * other closely. Past it the omission catches up even though the cached prefix
+ * is still warm, so a long run of quick turns cannot grow without bound.
+ */
+export const HISTORY_IMAGES_INLINE_MAX = 20;
 
 /** How many of `total` tool-result images, oldest first, a history omits. */
 export function historyImagesToOmit(
@@ -1001,39 +1008,105 @@ export function historyImagesToOmit(
   return Math.floor((total - keep) / step) * step;
 }
 
+const isOmittableHistoryItem = (item: Record<string, unknown>) =>
+  item.type !== "computer_call_result" && item.type !== "computer_call_output";
+const isDirectHistoryImage = (output: unknown) =>
+  isRetainedImageMarker(output) || (typeof output === "string" && output.startsWith("data:image/"));
+const isHistoryEntryImage = (entry: unknown) =>
+  isRetainedImageMarker(historyEntryImage(entry)) || isInlineImageContent(entry);
+
+/** Tool-result images in one history item that {@link omitOlderHistoryImages} can omit. */
+export function countOmittableHistoryImages(item: Record<string, unknown>): number {
+  if (!isOmittableHistoryItem(item)) return 0;
+  if (isDirectHistoryImage(item.output)) return 1;
+  let count = 0;
+  for (const entry of historyOutputEntries(item) ?? []) if (isHistoryEntryImage(entry)) count += 1;
+  return count;
+}
+
+export type HistoryImageRow = {
+  turnId: string | null;
+  createdAt?: Date | null;
+  item: Record<string, unknown>;
+};
+
+/**
+ * How many of the oldest tool-result images a turn's model history omits,
+ * decided from the stored rows so every request of every later turn
+ * reproduces the same answer.
+ *
+ * Omitting another batch rewrites the history from the first newly omitted
+ * image, so the provider re-reads everything after it. Doing that at the
+ * start of a turn that follows the previous one closely throws away a warm
+ * cache, so the omission only grows at a turn that starts after the cache may
+ * have expired (PROMPT_CACHE_IDLE_GAP_MS since the previous row), or once more
+ * than HISTORY_IMAGES_INLINE_MAX images would stay inline. Rows without a
+ * timestamp never start a cold turn.
+ */
+export function historyImagesToOmitForTurn(
+  rows: readonly HistoryImageRow[],
+  idleGapMs: number = PROMPT_CACHE_IDLE_GAP_MS,
+): number {
+  // A turn starts when its earliest row was written: rows stored later in the
+  // turn may sit before its first message.
+  const turnStart = new Map<string, number>();
+  for (const row of rows) {
+    const at = row.createdAt?.getTime();
+    if (!row.turnId || at === undefined || !Number.isFinite(at)) continue;
+    const known = turnStart.get(row.turnId);
+    if (known === undefined || at < known) turnStart.set(row.turnId, at);
+  }
+  const seen = new Set<string>();
+  let omit = 0;
+  let images = 0;
+  let lastAt: number | undefined;
+  for (const row of rows) {
+    if (row.turnId && !seen.has(row.turnId)) {
+      seen.add(row.turnId);
+      const start = turnStart.get(row.turnId);
+      if (start !== undefined && lastAt !== undefined && start - lastAt >= idleGapMs) {
+        omit = Math.max(omit, historyImagesToOmit(images));
+      }
+      if (images - omit > HISTORY_IMAGES_INLINE_MAX) omit = historyImagesToOmit(images);
+    }
+    images += countOmittableHistoryImages(row.item);
+    const at = row.createdAt?.getTime();
+    if (at !== undefined && Number.isFinite(at) && (lastAt === undefined || at > lastAt)) {
+      lastAt = at;
+    }
+  }
+  return Math.min(omit, images);
+}
+
 /**
  * The model's copy of a history with older tool-result images replaced by a
- * short note saying how to see them again. When it omits any, it keeps the
- * newest images (between HISTORY_IMAGES_KEPT and HISTORY_IMAGES_KEPT +
- * HISTORY_IMAGE_OMISSION_BATCH - 1 of them) and omits the rest in whole batches. Prepared once at the start of
- * each turn attempt from the stored history, so every model call of a turn sees
- * the same prefix, and the omitted set only grows, which keeps the provider's
- * prompt cache valid between omission batches. Retained markers and inline
- * images are both counted; user attachments and native `computer_call_result`
+ * short note saying how to see them again. `omit` is how many of the oldest
+ * images go (see {@link historyImagesToOmitForTurn}), never leaving fewer than
+ * `kept`; without it the history keeps between `kept` and `kept + batch - 1`
+ * of its newest images and omits the rest in whole batches. Prepared once at
+ * the start of each turn attempt, so every model call of a turn sees the same
+ * prefix, and the omitted set only grows, which keeps the provider's prompt
+ * cache valid between omission batches. Retained markers and inline images are
+ * both counted; user attachments and native `computer_call_result`
  * screenshots are not touched (Opengeni's own browser and computer tool
- * screenshots are function results and are omitted like any other). Stored history is never rewritten; omitted images are not read
- * from storage.
+ * screenshots are function results and are omitted like any other). Stored
+ * history is never rewritten; omitted images are not read from storage.
  */
 export function omitOlderHistoryImages(
   history: Array<Record<string, unknown>>,
-  kept: number = HISTORY_IMAGES_KEPT,
-  batch: number = HISTORY_IMAGE_OMISSION_BATCH,
+  options: { omit?: number | undefined; kept?: number; batch?: number } = {},
 ): Array<Record<string, unknown>> {
-  const isOmittable = (item: Record<string, unknown>) =>
-    item.type !== "computer_call_result" && item.type !== "computer_call_output";
-  const directImage = (output: unknown) =>
-    isRetainedImageMarker(output) ||
-    (typeof output === "string" && output.startsWith("data:image/"));
-  const entryImage = (entry: unknown) =>
-    isRetainedImageMarker(historyEntryImage(entry)) || isInlineImageContent(entry);
+  const kept = options.kept ?? HISTORY_IMAGES_KEPT;
+  const isOmittable = isOmittableHistoryItem;
+  const directImage = isDirectHistoryImage;
+  const entryImage = isHistoryEntryImage;
   let total = 0;
-  for (const item of history) {
-    if (!isOmittable(item)) continue;
-    if (directImage(item.output)) total += 1;
-    else for (const entry of historyOutputEntries(item) ?? []) if (entryImage(entry)) total += 1;
-  }
-  let remaining = historyImagesToOmit(total, kept, batch);
-  if (remaining === 0) return history;
+  for (const item of history) total += countOmittableHistoryImages(item);
+  let remaining =
+    options.omit === undefined
+      ? historyImagesToOmit(total, kept, options.batch ?? HISTORY_IMAGE_OMISSION_BATCH)
+      : Math.min(Math.max(0, Math.floor(options.omit)), Math.max(0, total - Math.max(0, kept)));
+  if (!(remaining > 0)) return history;
   const calls = new Map<string, { name: string; args: unknown }>();
   const parseArgs = (args: unknown) => {
     if (typeof args !== "string") return args;

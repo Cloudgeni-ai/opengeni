@@ -51,7 +51,10 @@
 #     UUID, which the agent checks at every start, on the boot disk and on
 #     the volume itself
 #   - builds the base image from COMPUTE_BASE_IMAGE_REF into
-#     /var/lib/compute/base.ext4
+#     /var/lib/compute/base.ext4; on a host with none yet, as a new one,
+#     only once its agent is up, so the host joins its fleet first and
+#     creates sandboxes of stored images meanwhile (the agent sends a
+#     create that names no image elsewhere until the file is there)
 #   - installs the systemd units and the certificate's daily timer, gets
 #     the host its certificate from the control service if it has none
 #     current (compute-host-certificate), then starts the setup and the
@@ -162,7 +165,7 @@ fi
 
 log "release $version"
 release=$opt/releases/$version
-release_programs="compute-host check-host host-setup compute-host-certificate agent-inputs"
+release_programs="compute-host check-host host-setup console-log compute-host-certificate agent-inputs"
 release_data="pins.env VERSION SHA256SUMS"
 # Whether the release holds each of the bundle's files it is made of, as
 # they are in the bundle.
@@ -273,9 +276,7 @@ log "base image ${COMPUTE_BASE_IMAGE_REF:?COMPUTE_BASE_IMAGE_REF is not set}"
 guest_digest=$(cd "$opt/current/guest" && find . -type f -print0 | LC_ALL=C sort -z |
   xargs -0 sha256sum | sha256sum | cut -d' ' -f1)
 base_id="$COMPUTE_BASE_IMAGE_REF guest-sha256:$guest_digest"
-# base.ref names the image only once the image is on the disk, so a
-# matching base.ref vouches for it.
-if [ "$(cat "$var/base.ref" 2>/dev/null)" != "$base_id" ] || [ ! -s "$var/base.ext4" ]; then
+build_base() {
   rm -f "$var/base.ext4.part" "$var/base.ref.part"
   "$opt/current/compute-host" build-image "$COMPUTE_BASE_IMAGE_REF" \
     --guest "$opt/current/guest" --output "$var/base.ext4.part"
@@ -284,6 +285,21 @@ if [ "$(cat "$var/base.ref" 2>/dev/null)" != "$base_id" ] || [ ! -s "$var/base.e
   put "$var/base.ext4.part" "$var/base.ext4"
   echo "$base_id" >"$var/base.ref.part"
   put "$var/base.ref.part" "$var/base.ref"
+}
+# base.ref names the image only once the image is on the disk, so a
+# matching base.ref vouches for it.
+base_later=
+if [ "$(cat "$var/base.ref" 2>/dev/null)" != "$base_id" ] || [ ! -s "$var/base.ext4" ]; then
+  # Building it takes most of a new host's install (pulling and unpacking
+  # the OCI image), and sandboxes of stored images do without it: a host
+  # with none yet starts its agent first. One with an earlier image keeps
+  # it until the new one is whole, as before.
+  if [ -n "$start" ] && [ ! -s "$var/base.ext4" ]; then
+    base_later=1
+    log "base image: built once the agent is up"
+  else
+    build_base
+  fi
 fi
 
 units="compute-host-setup.service compute-guard.service compute-host.service
@@ -383,11 +399,13 @@ if [ -n "$start" ]; then
   fi
   # An agent left running that does not answer is restarted once, as an
   # install always did before.
+  up=
   for _ in 1 2; do
     for _ in $(seq 60); do
       if "$opt/current/compute-host" status >/dev/null 2>&1; then
         log "the agent of release $version is up"
-        exit 0
+        up=1
+        break 2
       fi
       sleep 1
     done
@@ -396,7 +414,18 @@ if [ -n "$start" ]; then
     systemctl restart compute-host.service
     restarted=yes
   done
-  journalctl -u compute-host.service -n 50 --no-pager >&2 || true
-  fail "the agent did not answer within a minute"
+  if [ -z "$up" ]; then
+    journalctl -u compute-host.service -n 50 --no-pager >&2 || true
+    fail "the agent did not answer within a minute"
+  fi
+  if [ -n "$base_later" ]; then
+    # The agent takes the file up once it has its name; a failed build
+    # fails the install, which runs again (host-startup.sh), and the agent
+    # sends creates of it elsewhere meanwhile.
+    log "base image, now that the agent is up"
+    build_base
+    log "base image built"
+  fi
+  exit 0
 fi
 log "installed release $version; not started (--no-start)"

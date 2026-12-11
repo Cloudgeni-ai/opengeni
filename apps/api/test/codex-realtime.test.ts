@@ -477,6 +477,14 @@ describe("session Codex realtime broker", () => {
     expect(OPENGENI_REALTIME_BASE_INSTRUCTIONS).not.toContain("cannot reasonably be inferred");
   });
 
+  test("acknowledges neutrally and never states its own reading of a request before the backend answers", () => {
+    // A one-word request was answered aloud with "I'll pull in everything"
+    // while the backend asked a clarifying question and did nothing.
+    expect(OPENGENI_REALTIME_BASE_INSTRUCTIONS).toContain(
+      'Use at most one short spoken acknowledgement before work that may take noticeable time. Keep it neutral, such as "One moment" or "Checking". Until the backend reports back, you do not know how it will read the request or what it will do: it may do something else or ask the user a question instead. So the acknowledgement never says what you understood, what the work will cover, or what will happen, such as "I\'ll pull in everything". Describe what is being done only as the backend reports it.',
+    );
+  });
+
   test("forces one refresh after a provider 401, then retries exactly once", async () => {
     let getTokenCalls = 0;
     let refreshCalls = 0;

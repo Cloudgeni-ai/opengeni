@@ -275,6 +275,31 @@ describe("SDK-backed editable presentation", () => {
     await rendered.unmount();
   });
 
+  test("the slides display shows the deck to swipe through, without the editor, and hides it when access goes", async () => {
+    const fake = new FakePresentationSession();
+    const rendered = await renderComponent(
+      <EditablePresentationArtifactSurface
+        session={fake as unknown as EditableArtifactSession}
+        title="Deck"
+        showHeader={false}
+        display="slides"
+      />,
+    );
+    await flush(30);
+    expect(rendered.container.querySelector("[data-og-presentation-slides]")).not.toBeNull();
+    expect(
+      rendered.container.querySelectorAll('[aria-roledescription="slide"]').length,
+    ).toBeGreaterThan(0);
+    expect(rendered.container.querySelector('[role="application"]')).toBeNull();
+    expect(rendered.container.querySelector('button[aria-label="Add slide"]')).toBeNull();
+
+    await actRun(() => fake.revokeReadAccess());
+    await flush();
+    expect(rendered.container.querySelector("[data-og-presentation-slides]")).toBeNull();
+    expect(rendered.container.textContent).toContain("You no longer have access");
+    await rendered.unmount();
+  });
+
   test("a replaced session never waits on the previous session's pending load", async () => {
     const stalled = new FakePresentationSession();
     // The first session's Worker never answers its projection query.

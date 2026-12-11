@@ -81,6 +81,10 @@ export const LEARNING_REFUSAL_MESSAGES: ReadonlyMap<string, LearningRefusalClass
   ["Skill lifecycle actor is not authorized", NOT_PERMITTED],
   ["Skill confirming human no longer has workspace authority", NOT_PERMITTED],
   ["Permanent removal does not manage organization Skills", NOT_PERMITTED],
+  // The organization's own API-key backend; agents never take this path.
+  ["Organization Skill key is not authorized", NOT_PERMITTED],
+  ["Initial reach requires an organization Skill save", NOT_PERMITTED],
+  ["organization workspace inventory authority required", NOT_PERMITTED],
   ["Skill has another distribution owner; release it before permanent removal", NOT_PERMITTED],
   ["Removal requires explicit exact deletion approval", NOT_PERMITTED],
   ["governed-learning Task-note authority was revoked", NOT_PERMITTED],

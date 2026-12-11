@@ -15,6 +15,9 @@ import {
   AppSyncCreateRequest,
   AppSyncDefinition,
   AppSyncUpdateRequest,
+  AppServerFetchRequest,
+  FIRST_PARTY_TOOL_AUTHORIZATION,
+  isAppSyncServerCodeTool,
   ScheduledTaskAgentConfig,
   type AccessGrant,
   type AppSync,
@@ -33,6 +36,7 @@ import {
 } from "@opengeni/contracts";
 import {
   deleteScheduledTaskLifecycle,
+  hasPermission,
   scheduledTaskTemporalScheduleId,
   syncCreatedScheduledTask,
   syncUpdatedScheduledTask,
@@ -69,7 +73,9 @@ import {
   listAppSyncSubscriptions,
   listAppSyncTaskIds,
   listDueAppSyncRuns,
+  QUEUE_DUE_WAKE_TRIGGERS,
   recordAppSyncSubscriptionRun,
+  sessionListChangesFor,
   setAppSyncSubscription,
   SiteDataError,
   subjectHasLiveWorkspaceAuthorityInScope,
@@ -98,6 +104,7 @@ import {
   upsertSiteSqlRowsForSync,
 } from "../site-sql/service";
 import { processTemporalScheduleCleanupClaims } from "../temporal-schedule-cleanup";
+import { queueWakeTriggersReady, startWakeablePump } from "../queue-wake-pump";
 import {
   callWorkspaceToolGateway,
   prepareWorkspaceToolGatewayForGrant,
@@ -824,6 +831,78 @@ function argumentsWith(
   return next;
 }
 
+/**
+ * A sync that runs its app's server code is shared (the code runs as the app,
+ * not as each person), runs only its own app's code, reads one answer per run
+ * (no paging) and takes `app_server_run`'s request as its arguments.
+ */
+function requireServerCodeSync(
+  sync: Pick<AppSyncAction, "tool" | "mode" | "siteId" | "paging">,
+  args: Record<string, unknown>,
+): void {
+  if (!isAppSyncServerCodeTool(sync.tool)) return;
+  if (sync.mode !== "shared") throw invalid("Only a shared sync can run the app's server code.");
+  if (sync.paging)
+    throw invalid("A sync of the app's server code reads one answer; leave out paging.");
+  const { siteId, ...request } = args;
+  if (siteId !== undefined && siteId !== sync.siteId)
+    throw invalid("A sync runs only its own app's server code. Leave out siteId.");
+  const parsed = AppServerFetchRequest.safeParse(request);
+  if (!parsed.success)
+    throw invalid(
+      `The arguments are the request for the app's server code: path, and optionally method, headers and body. ${parsed.error.issues
+        .slice(0, 3)
+        .map((issue) => `${issue.path.map(String).join(".") || "arguments"}: ${issue.message}`)
+        .join("; ")}`,
+    );
+}
+
+/** A server-code sync's stored arguments: the request, without its own app's id. */
+function serverCodeSyncArguments(
+  tool: ToolGatewayIdentity,
+  args: Record<string, unknown>,
+): Record<string, unknown> {
+  if (!isAppSyncServerCodeTool(tool)) return args;
+  const { siteId: _siteId, ...request } = args;
+  return request;
+}
+
+// app-server/service imports this module; loading it lazily keeps the two apart.
+const appServer = () => import("../app-server/service");
+
+/**
+ * One call of a sync that names `app_server_run`: its own app's current
+ * server code, run as `app_server_run` runs it for the owner (a manager of
+ * the app who may publish), recorded as a `sync` run whose writes carry the
+ * sync run's chain depth. Its answer is the tool's answer with the whole
+ * body; code that throws, times out or answers 4xx or 5xx fails the run.
+ */
+async function runServerCodeForSync(
+  deps: AppSyncDeps,
+  grant: AccessGrant,
+  action: AppSyncAction,
+  args: Record<string, unknown>,
+  context: AppSyncRunContext,
+): Promise<{ value: unknown; versionId: string | null }> {
+  requireServerCodeSync(action, args);
+  const request = serverCodeSyncArguments(action.tool, args);
+  for (const permission of FIRST_PARTY_TOOL_AUTHORIZATION.app_server_run.allOf)
+    if (!hasPermission(grant.permissions, permission, grant.permissionMode))
+      throw forbidden(
+        "The sync's owner can no longer publish apps here, so the sync can't run the app's server code. Someone who manages the app should save the sync again.",
+      );
+  const { versionId = null, ...answer } = await (
+    await appServer()
+  ).appServerRunAnswer(deps, grant, action.siteId, request, { chainDepth: context.chainDepth });
+  // The code's error and body stay in its server runs, where only managers
+  // who may use its tools read them; the sync's status is seen more widely.
+  if (answer.error || answer.response.status >= 400)
+    throw invalid(
+      `The app's server code failed${answer.response.status >= 400 ? ` (HTTP ${answer.response.status})` : ""}. See run ${answer.response.runId} in the app's server code runs.`,
+    );
+  return { value: answer, versionId };
+}
+
 type PersonRun = { summary: AppSyncRunSummary; error: string | null };
 
 const emptySummary = (): AppSyncRunSummary => ({
@@ -860,19 +939,44 @@ async function runForPerson(
           : "This person is no longer in the workspace.",
       );
     const writer = await syncWriter(deps, grant, task, action, context);
-    const identity = await toolForPerson(deps, grant, action, chosenAccount);
+    // A sync of the app's own server code calls no connected tool.
+    const serverCode = isAppSyncServerCodeTool(action.tool);
+    if (serverCode) requireServerCodeSync(action, action.arguments);
+    const identity = serverCode
+      ? action.tool
+      : await toolForPerson(deps, grant, action, chosenAccount);
+    const target = action.target
+      ? siteToolDataTarget("sql")
+      : siteToolDataTarget("collection", action.collection);
     // A shared sync's target holds this account's data: mark it before each
     // write, so reads need a member who may use the connector. Marking per
     // page keeps it marked if a manager resets the data while this run is
     // still writing (a reset removes earlier marks).
     let markTarget = async () => {};
-    if (action.mode === "shared") {
+    /** The version of the app's server code whose answer is written next. */
+    let ranVersion: string | null = null;
+    if (serverCode) {
+      // Marked as the code's own writes are: with what the version that ran may reach.
+      markTarget = async () => {
+        if (summary.pages === 0) return;
+        // Nothing is stored unmarked.
+        if (!ranVersion) throw invalid("Couldn't read which version of the app's server code ran.");
+        const sources = await (
+          await appServer()
+        ).appServerSyncDataSources(deps, task, action.siteId, ranVersion);
+        if (sources.length > 0)
+          await markToolData(
+            deps,
+            { accountId: task.accountId, workspaceId: task.workspaceId },
+            action.siteId,
+            sources.map((source) => ({ ...source, target })),
+          );
+      };
+    } else if (action.mode === "shared") {
       const inventory = await readInventory(deps, grant).catch(() => null);
       const account = inventory?.accounts.find((item) => item.serverId === identity.serverId);
       const source = {
-        target: action.target
-          ? siteToolDataTarget("sql")
-          : siteToolDataTarget("collection", action.collection),
+        target,
         connector: account?.canonicalServerId ?? connectorToolOf(action).serverId,
         route: identity.serverId,
         shared: account?.shared === true,
@@ -884,8 +988,8 @@ async function runForPerson(
           action.siteId,
           [source],
         );
-      await markTarget();
     }
+    await markTarget();
     const limit = Math.min(action.maxRecords ?? APP_SYNC_MAX_RECORDS, APP_SYNC_MAX_RUN_RECORDS);
     const paging = action.paging ?? null;
     const maxPages = paging ? (paging.maxPages ?? APP_SYNC_DEFAULT_PAGES) : 1;
@@ -908,13 +1012,22 @@ async function runForPerson(
       }
       // A run that lost its lease makes no further tool calls.
       if (summary.pages > 0) await holdLease(context);
-      const result = await callTool({ deps, grant, identity, arguments: args });
-      summary.pages += 1;
-      // The lease renews per call; a lost lease stops before anything is written.
-      await holdLease(context);
-      const toolError = toolErrorOf(result);
-      if (toolError) throw invalid(toolError);
-      const value = toolResultValue(result);
+      let value: unknown;
+      if (serverCode) {
+        const ran = await runServerCodeForSync(deps, grant, action, args, context);
+        value = ran.value;
+        ranVersion = ran.versionId;
+        summary.pages += 1;
+        await holdLease(context);
+      } else {
+        const result = await callTool({ deps, grant, identity, arguments: args });
+        summary.pages += 1;
+        // The lease renews per call; a lost lease stops before anything is written.
+        await holdLease(context);
+        const toolError = toolErrorOf(result);
+        if (toolError) throw invalid(toolError);
+        value = toolResultValue(result);
+      }
       const extracted = appSyncRecords(value, action, { maxRecords: limit - summary.received });
       summary.received += extracted.received;
       summary.skipped += extracted.skipped;
@@ -1165,12 +1278,15 @@ export async function executeQueuedAppSyncRun(
   return await settle(result.status, result.error, result.summary);
 }
 
+/** Due runs one executor pass looks at; a full page means more may be due. */
+const APP_SYNC_DRAIN_PAGE = 8;
+
 /** One executor pass: claim and run due sync runs, one at a time. */
 export async function drainAppSyncRuns(
   deps: AppSyncDeps,
   options: { limit?: number; callTool?: AppSyncToolCaller } = {},
-): Promise<{ claimed: number }> {
-  const due = await listDueAppSyncRuns(deps.db, options.limit ?? 8);
+): Promise<{ claimed: number; due: number }> {
+  const due = await listDueAppSyncRuns(deps.db, options.limit ?? APP_SYNC_DRAIN_PAGE);
   let claimed = 0;
   for (const run of due) {
     try {
@@ -1183,35 +1299,37 @@ export async function drainAppSyncRuns(
       });
     }
   }
-  return { claimed };
+  return { claimed, due: due.length };
 }
 
-/** One non-overlapping executor loop per API replica; queue leases coordinate replicas. */
+/**
+ * One non-overlapping executor loop per API replica; queue leases coordinate
+ * replicas. A queued run hints (migration 1714), so an idle executor waits
+ * for it instead of polling; it looks every `intervalMs` while it finds work
+ * or can't hear hints. A lease left by a crashed replica waits for the idle cap.
+ */
 export function startAppSyncPump(
   deps: AppSyncDeps,
-  options: { intervalMs?: number } = {},
+  options: { intervalMs?: number; idleMaxMs?: number } = {},
 ): () => Promise<void> {
   const intervalMs = Math.max(250, options.intervalMs ?? 5_000);
-  let stopped = false;
-  let running: Promise<void> | undefined;
-  const tick = () => {
-    if (stopped || running) return;
-    running = drainAppSyncRuns(deps)
-      .then(() => undefined)
-      .catch((error: unknown) => {
+  return startWakeablePump({
+    name: "app_sync",
+    queues: ["app_sync"],
+    source: sessionListChangesFor(deps.db),
+    intervalMs,
+    idleMaxMs: options.idleMaxMs ?? 60_000,
+    hintsReady: queueWakeTriggersReady(deps.db, QUEUE_DUE_WAKE_TRIGGERS.app_sync),
+    observability: deps.observability,
+    pass: async () => {
+      try {
+        return (await drainAppSyncRuns(deps)).due >= APP_SYNC_DRAIN_PAGE;
+      } catch (error) {
         deps.observability?.warn?.("App data sync pass failed", { error: errorText(error) });
-      })
-      .finally(() => {
-        running = undefined;
-      });
-  };
-  const timer = setInterval(tick, intervalMs);
-  timer.unref?.();
-  return async () => {
-    stopped = true;
-    clearInterval(timer);
-    await running;
-  };
+        return "failed";
+      }
+    },
+  });
 }
 
 // --- managing syncs ----------------------------------------------------------------
@@ -1584,12 +1702,13 @@ async function insertSync(
     collection: request.target ? request.target.table : request.collection,
     mode: request.mode,
     ...routedFields(routed),
-    arguments: request.arguments,
+    arguments: serverCodeSyncArguments(request.tool, request.arguments),
     recordsPath: request.recordsPath,
     key: request.key,
     fields: request.fields,
     ...syncOptions(request),
   });
+  requireServerCodeSync(action, request.arguments);
   const events =
     request.events && request.events.triggers.length > 0
       ? await validateScheduledTaskEvents({
@@ -1718,7 +1837,7 @@ export async function updateAppSync(
     collection: target ? target.table : collection,
     mode,
     ...routedFields(routed),
-    ...(patch.arguments !== undefined ? { arguments: patch.arguments } : {}),
+    arguments: serverCodeSyncArguments(routed.tool, patch.arguments ?? action.arguments),
     ...(patch.recordsPath !== undefined ? { recordsPath: patch.recordsPath } : {}),
     ...(patch.key !== undefined ? { key: patch.key } : {}),
     ...(patch.fields !== undefined ? { fields: patch.fields } : {}),
@@ -1729,6 +1848,7 @@ export async function updateAppSync(
       removeMissing: patch.removeMissing ?? action.removeMissing,
     }),
   });
+  requireServerCodeSync(nextAction, patch.arguments ?? action.arguments);
   const events = patch.events
     ? await validateScheduledTaskEvents({
         settings: deps.settings,
@@ -1878,7 +1998,11 @@ async function manualRunChainDepth(deps: AppSyncDeps, grant: AccessGrant): Promi
   return cause.chainDepth + 1;
 }
 
-/** Run a sync now and wait for it. Works while it is paused too, to try it out. */
+/**
+ * Run a sync now and wait for it. Works while it is paused too, so its owner
+ * can try it out; a paused sync (an installed one arrives paused until the
+ * installer confirms the account by turning it on) runs only for its owner.
+ */
 export async function runAppSyncNow(
   deps: AppSyncDeps,
   grant: AccessGrant,
@@ -1886,8 +2010,14 @@ export async function runAppSyncNow(
   syncId: string,
   callTool: AppSyncToolCaller = callAppSyncToolThroughGateway,
 ): Promise<{ syncId: string; lastRun: AppSyncLastRun }> {
-  await resolveSiteDataAccess(deps, grant, siteId, { management: true });
-  const { task } = await requireSyncTask(deps, grant, siteId, syncId);
+  const access = await resolveSiteDataAccess(deps, grant, siteId, { management: true });
+  const { task, action } = await requireSyncTask(deps, grant, siteId, syncId);
+  if (task.status !== "active" && access.subjectId !== action.ownerSubjectId)
+    throw new SiteDataError(
+      "conflict",
+      "This sync is paused, so only the person who set it up can run it now. Turn it on to let its schedule run it.",
+      { reason: "paused_sync_owner_only" },
+    );
   const chainDepth = await manualRunChainDepth(deps, grant);
   const run = await createScheduledTaskRun(deps.db, {
     workspaceId: task.workspaceId,
@@ -2150,6 +2280,10 @@ export async function listAppSyncDefinitions(
               })),
               maxRunsPerHour: task.events.maxRunsPerHour,
               once: task.events.once,
+              ...(task.events.runPerSubject ? { runPerSubject: true } : {}),
+              ...(task.events.quietSeconds !== null
+                ? { quietSeconds: task.events.quietSeconds }
+                : {}),
             },
           }
         : {}),

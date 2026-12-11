@@ -23,3 +23,11 @@ export async function sha256Hex(data: string | Uint8Array): Promise<string> {
   const digest = new Uint8Array(await globalThis.crypto.subtle.digest("SHA-256", bytes));
   return Array.from(digest, (byte) => byte.toString(16).padStart(2, "0")).join("");
 }
+
+/**
+ * The longest a scheduled start is ever held back by start pacing
+ * (docs/scheduled-task-access.md, "Start pacing"). The setting
+ * `OPENGENI_SCHEDULED_TASK_START_MAX_DELAY_MS` may not exceed it, and the
+ * scheduled fire workflow clamps every wait to it.
+ */
+export const SCHEDULED_TASK_START_MAX_DELAY_LIMIT_MS = 120_000;

@@ -2,7 +2,7 @@
 // AccessList rows and verbs as every other place access is edited.
 import { t } from "@opengeni/react/app/lib/console-text";
 import { Link } from "@tanstack/react-router";
-import { SearchIcon, UserPlusIcon } from "lucide-react";
+import { UserPlusIcon } from "lucide-react";
 import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { toast } from "sonner";
 
@@ -12,7 +12,8 @@ import { Avatar, AvatarFallback } from "@opengeni/react/ui/avatar";
 import { Button } from "@opengeni/react/ui/button";
 import { DestructiveConfirm } from "@opengeni/react/app/components/ui/destructive-confirm";
 import { TechnicalDetails } from "@opengeni/react/ui/error-message";
-import { CheckboxField, Field, FieldStack, TextInput } from "@opengeni/react/ui/field";
+import { CheckboxField, Field, FieldStack } from "@opengeni/react/ui/field";
+import { Toolbar, ToolbarSearch } from "@opengeni/react/ui/toolbar";
 import { FormDialog, FormPage } from "@opengeni/react/ui/form-dialog";
 import { ListRow, RowList } from "@opengeni/react/ui/list-row";
 import { Notice } from "@opengeni/react/ui/notice";
@@ -327,21 +328,14 @@ export function AddPeoplePage({
         <Field label="People" group error={error}>
           <div className="flex min-w-0 flex-col gap-3">
             {candidates.length > SEARCH_THRESHOLD ? (
-              <div className="relative">
-                <SearchIcon
-                  aria-hidden="true"
-                  className="pointer-events-none absolute top-1/2 left-3 size-3.5 -translate-y-1/2 text-fg-subtle"
-                />
-                <TextInput
-                  type="search"
+              <Toolbar>
+                <ToolbarSearch
                   aria-label="Search people"
                   placeholder="Search by name or email"
                   value={search}
-                  onChange={(event) => setSearch(event.target.value)}
-                  className="h-9 pl-9"
-                  suppressAutofill
+                  onValueChange={setSearch}
                 />
-              </div>
+              </Toolbar>
             ) : null}
             {visible.length === 0 ? (
               <p className="text-sm text-fg-muted">No one matches “{search.trim()}”.</p>
@@ -1015,8 +1009,8 @@ function MembersSectionContent({
               "This is a single-user install, so only you have access."
             ) : (
               <>
-                People come from {organizationName}. To invite someone new, go to{" "}
-                {organizationPeopleLink("Organization > People")}.
+                To invite someone new to {organizationName}, go to{" "}
+                {organizationPeopleLink("Organization > Members")}.
               </>
             )
           }

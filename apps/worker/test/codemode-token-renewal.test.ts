@@ -34,9 +34,9 @@ function fakeScheduler() {
 }
 
 describe("sandbox Codemode token renewal", () => {
-  test("the activity renews only the current session file and clears the legacy pointer", () => {
+  test("the activity renews only the current attempt's file and clears the legacy pointer", () => {
     const deriveAt = agentTurnSource.indexOf(
-      "codemodeTokenFileFromEnvironment(sandboxEnvironment, input.sessionId)",
+      "codemodeTokenFileFromEnvironment(sandboxEnvironment, {\n        sessionId: input.sessionId,\n        attemptId: input.attemptId,\n      })",
     );
     const refreshAt = agentTurnSource.indexOf("refreshCodemodeTokenFile(", deriveAt);
     const refreshCall = agentTurnSource.slice(refreshAt, refreshAt + 1_200);

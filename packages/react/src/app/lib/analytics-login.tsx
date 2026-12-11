@@ -32,7 +32,7 @@ export function observeSocialLoginResult(session: AuthSession | null): void {
     // An old cookie after failed OAuth must never be counted as a fresh login.
     if (
       session &&
-      ["google", "github", "apple"].includes(value.method) &&
+      ["google", "github", "apple", "microsoft"].includes(value.method) &&
       typeof value.startedAt === "number" &&
       Date.now() - value.startedAt < 600_000 &&
       value.startedAt <= Date.now() &&

@@ -212,6 +212,7 @@ describe("configured deployment perimeter authentication", () => {
       "/v1/enrollments/device/start",
       "/v1/enrollments/device/poll",
       "/v1/enrollments/renew",
+      "/v1/enrollments/remove",
     ]) {
       expect((await app.request(path, { method: "POST" })).status).toBe(200);
       expect((await app.request(path)).status).toBe(401);

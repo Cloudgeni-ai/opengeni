@@ -47,6 +47,7 @@ import {
   tryParseJson,
   type CreditRefusalKind,
 } from "../lib/format";
+import { subscriptionCapacityWaitText } from "../lib/subscription-failure-text";
 import { mcpToolLeaf, toolMatchesLeaf } from "./tool-display-name";
 import { invokedTool } from "./invoked-tool";
 import { presentTurnFailureText } from "./compaction-copy";
@@ -1655,6 +1656,7 @@ export function buildTimeline(
           tone: "waiting",
           text: t("timeline.projection.approvalNeededTheTurnIs"),
           approval: true,
+          ...(askedIn ? { approvalTurnId: askedIn } : {}),
           ...(approvalActions.length > 0 ? { approvalActions } : {}),
           occurredAt: event.occurredAt,
         };
@@ -2289,14 +2291,21 @@ export function buildTimeline(
         takeAgentResponse(turnId);
         takePendingWaitOutcome(turnId);
         const hadActivity = hasTurnActivity(items, turnId);
+        // Stop (the button or Escape) says so calmly, where it happened.
+        const stopped = event.type === "turn.cancelled" && payload.reason === "stopped";
         finalizeOpen(turnId, "cancelled", event.occurredAt);
-        items.push(turnEndItem(event, "cancelled", null));
+        items.push({
+          ...turnEndItem(event, "cancelled", null),
+          ...(stopped ? { stopped: true as const } : {}),
+        });
+        // A stopped turn says so in its own header; only a turn stopped
+        // before it did anything needs a line of its own.
         if (!hadActivity) {
           items.push({
             kind: "notice",
             id: event.id,
             tone: "cancelled",
-            text: t("timeline.projection.interrupted"),
+            text: stopped ? t("timeline.projection.stopped") : t("timeline.projection.interrupted"),
             occurredAt: event.occurredAt,
           });
         }
@@ -3439,7 +3448,13 @@ function groupReadableTurns(
   const seenTurns = new Set<string>();
   const settlements = new Map<
     string,
-    { endedAt: string; outcome?: Work["outcome"]; failureText?: string; failureDetail?: string }
+    {
+      endedAt: string;
+      outcome?: Work["outcome"];
+      stopped?: true;
+      failureText?: string;
+      failureDetail?: string;
+    }
   >();
   const compactionTurns = new Map<ContextCompactionItem, string>();
   // Turns that handed over to a Steer instead of finishing.
@@ -3472,14 +3487,16 @@ function groupReadableTurns(
         steeredTurn = currentTurn;
       }
     }
-    // A capacity wait belongs to the turn it blocks, even before that turn's
-    // first step.
+    // A capacity or approval wait belongs to the turn it blocks, even before
+    // that turn's first step.
     const itemTurnId =
       item.kind === "notice" && item.capacityWait
         ? item.capacityWait.turnId
-        : "turnId" in item
-          ? item.turnId
-          : null;
+        : item.kind === "notice" && item.approvalTurnId
+          ? item.approvalTurnId
+          : "turnId" in item
+            ? item.turnId
+            : null;
     const key = itemTurnId || legacyTurn;
     if (
       steeredTurn !== undefined &&
@@ -3528,6 +3545,7 @@ function groupReadableTurns(
         if (settlement) {
           group.work!.endedAt = settlement.endedAt;
           if (settlement.outcome) group.outcome = settlement.outcome;
+          if (settlement.stopped) group.stopped = true;
           if (settlement.failureText) group.failureText = settlement.failureText;
           if (settlement.failureDetail) group.failureDetail = settlement.failureDetail;
         }
@@ -3591,6 +3609,7 @@ function groupReadableTurns(
         settlements.set(key, {
           endedAt: item.occurredAt,
           outcome: item.outcome,
+          ...(item.stopped ? { stopped: true as const } : {}),
           ...(item.failureText ? { failureText: item.failureText } : {}),
           ...(item.failureDetail ? { failureDetail: item.failureDetail } : {}),
         });
@@ -3605,6 +3624,7 @@ function groupReadableTurns(
           continue;
         }
         group.outcome = item.outcome;
+        if (item.stopped) group.stopped = true;
         if (item.failureText) group.failureText = item.failureText;
         if (item.failureDetail) group.failureDetail = item.failureDetail;
         group.work.endedAt = item.occurredAt;
@@ -3641,18 +3661,21 @@ function groupReadableTurns(
       // call: it folds into its turn's work details, never the person's side.
       workForTurn().work!.details.push({ kind: "item", item });
     } else {
-      const current = turns.get(currentTurn)?.work;
       // A live approval wait is carried by the turn header ("Waiting for you")
       // and decided in the host's approval surface; a second in-timeline banner
       // only repeats it. Once resolved it returns as the quiet recorded marker.
-      const liveApprovalWait =
+      const openApproval =
         item.kind === "notice" &&
         item.tone === "waiting" &&
         !item.recordedOutcome &&
         !item.resolvedAt &&
-        item.approval === true &&
-        current !== undefined &&
-        !current.endedAt;
+        item.approval === true;
+      // A turn can pause for approval before its first step (no tool call or
+      // text yet). It still gets its work row, so the wait is carried in the
+      // same place as any other turn's instead of falling back to the banner.
+      if (openApproval && key === currentTurn && !settlements.has(key)) workForTurn();
+      const current = turns.get(currentTurn)?.work;
+      const liveApprovalWait = openApproval && current !== undefined && !current.endedAt;
       // Likewise the live "waiting on you" divider: the open turn's header
       // already reads "Waiting for you · <elapsed>". It returns, resolved, as
       // the "work resumed" divider once the session runs again.
@@ -4263,6 +4286,7 @@ function applyTurnOutcome(
     (item) => "status" in item && item.status === "cancelled",
   );
   group.outcome = hasFailed ? "failed" : hasInterrupted ? "cancelled" : "complete";
+  if (group.outcome === "cancelled" && turnEnd.stopped) group.stopped = true;
   if (turnEnd.failureText && hasFailed) {
     group.failureText = turnEnd.failureText;
     if (turnEnd.failureDetail) group.failureDetail = turnEnd.failureDetail;
@@ -4371,6 +4395,7 @@ function foldSettledTurn(groups: TimelineGroup[], turnEnd: TurnEndItem): void {
     kind: "turn",
     id: `turn-${turnEnd.turnId ?? turnEnd.id}`,
     outcome: turnEnd.outcome,
+    ...(turnEnd.stopped ? { stopped: true as const } : {}),
     startedAt: firstOccurredAt,
     endedAt: turnEnd.occurredAt,
     groups: body,
@@ -5049,8 +5074,10 @@ const ACTION_CAPACITY_WAIT_CODE = /_(?:allocator_disabled|relogin_required|accou
  * stays queued and resumes by itself when an account can serve it), or
  * sooner on another model. It names no time: the timeline cannot keep a
  * time current. Named rate limits and waits that a person must resolve
- * keep their recorded explanation, and so does a wait on the account the chat
- * is pinned to: another model would not help it, automatic account choice does.
+ * keep their explanation, and so does a wait on the account the chat is
+ * pinned to: another model would not help it, automatic account choice does.
+ * A known `waitReason` is worded in the host's language; any other keeps the
+ * recorded text.
  */
 function capacityWaitPresentation(
   t: OpenGeniText,
@@ -5062,6 +5089,7 @@ function capacityWaitPresentation(
     ACTION_CAPACITY_WAIT_REASONS.has(stringValue(payload.waitReason)) ||
     payload.waitReason === "pinned_account_unavailable" ||
     payload.waitReason === "codex_rate_limited" ||
+    payload.waitReason === "api_key_credits_exhausted" ||
     ACTION_CAPACITY_WAIT_CODE.test(stringValue(payload.code))
   ) {
     // Claude/SuperGrok waits record the readable sentence as `error` and an
@@ -5071,7 +5099,10 @@ function capacityWaitPresentation(
         ? [payload.error, payload.detail]
         : [payload.detail, payload.error];
     const detail =
-      stringValue(first) || stringValue(second) || t("timeline.projection.waitingForAnAccount");
+      subscriptionCapacityWaitText(t, payload) ||
+      stringValue(first) ||
+      stringValue(second) ||
+      t("timeline.projection.waitingForAnAccount");
     return {
       turnId,
       label:

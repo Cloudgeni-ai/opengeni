@@ -19,12 +19,6 @@ export const APP_TABS: readonly {
   { tab: "inbox", label: "Inbox", icon: "inbox", path: "/inbox" },
 ];
 
-/** The bar's place for a screen path, or null on screens without the bar. */
-export function tabForPath(pathname: string): AppTab | null {
-  const path = pathname.replace(/\/+$/u, "") || "/";
-  return APP_TABS.find((entry) => entry.path === path)?.tab ?? null;
-}
-
 export type TabNavigation =
   | { kind: "stay" }
   /** Back to Home, closing everything above it. */
@@ -98,4 +92,49 @@ export function tabBarBottomGap(bottomInset: number): number {
  */
 export function tabBarHeight(bottomInset: number): number {
   return TAB_BAR_GAP + TAB_BAR_HEIGHT + tabBarBottomGap(bottomInset);
+}
+
+/**
+ * How tall a keyboard must be for the bar to step aside: half the bar. A
+ * shorter strip leaves it partly faded and still tappable; a taller one, such
+ * as an iPad hardware keyboard's shortcuts strip, hides it like any keyboard.
+ */
+export function tabBarStepAsideHeight(bottomInset: number): number {
+  return tabBarHeight(bottomInset) / 2;
+}
+
+/**
+ * The bar's opacity while a keyboard rises over it (iOS, frame by frame): it
+ * is gone once the keyboard covers half of it, when it also stops taking
+ * taps (`tabBarStepAsideHeight`), and it comes back as a swipe drags the
+ * keyboard away.
+ */
+export function tabBarOpacity(keyboardHeight: number, barHeight: number): number {
+  "worklet";
+  if (keyboardHeight <= 0) return 1;
+  const fadeOver = barHeight / 2;
+  if (fadeOver <= 0 || keyboardHeight >= fadeOver) return 0;
+  return 1 - keyboardHeight / fadeOver;
+}
+
+/**
+ * Whether the bar takes its room under a screen. iOS keeps it (the keyboard
+ * covers it, so nothing jumps); Android leaves it out while the keyboard is
+ * up, so the content and a composer get that room above the keyboard.
+ */
+export function tabBarInLayout(input: { android: boolean; keyboardShown: boolean }): boolean {
+  return !(input.android && input.keyboardShown);
+}
+
+/**
+ * How far the bottom of a place's content sits from the window's bottom: the
+ * bar's strip while it is in the layout, nothing while Android leaves it out.
+ * A composer at the bottom of the content measures the keyboard from there.
+ */
+export function contentBottomOffset(input: {
+  android: boolean;
+  keyboardShown: boolean;
+  bottomInset: number;
+}): number {
+  return tabBarInLayout(input) ? tabBarHeight(input.bottomInset) : 0;
 }

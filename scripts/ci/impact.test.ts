@@ -383,6 +383,7 @@ describe("fail-closed change impact", () => {
     expect(sdk.unitTests).toContain("packages/sdk/test/client.test.ts");
     expect(sdk.e2eTests).toEqual([
       "packages/react/test/timeline-search.browser.e2e.ts",
+      "packages/runtime/test/litellm-gateway.e2e.ts",
       "test/e2e/admin-step-up-page-load.browser.e2e.ts",
       "test/e2e/agents.browser.e2e.ts",
       AI_GATEWAY_CONNECTION_E2E,
@@ -407,6 +408,7 @@ describe("fail-closed change impact", () => {
       "test/e2e/composer-responsive.browser.e2e.ts",
       "test/e2e/connected-machine-removal.browser.e2e.ts",
       CONNECTOR_ACCOUNTS_E2E,
+      "test/e2e/credits-insights.browser.e2e.ts",
       CRYPTO_RANDOM_UUID_E2E,
       "test/e2e/desktop-corner.browser.e2e.ts",
       "test/e2e/desktop-rail.browser.e2e.ts",
@@ -450,6 +452,7 @@ describe("fail-closed change impact", () => {
       SESSION_SKILL_REVIEW_E2E,
       "test/e2e/session-usage-limit.browser.e2e.ts",
       SETUP_ACCOUNT_TOKEN_E2E,
+      "test/e2e/sidebar-context-menu.browser.e2e.ts",
       "test/e2e/signed-out-page.browser.e2e.ts",
       SITE_CONVERSATIONS_E2E,
       "test/e2e/site-navigation.browser.e2e.ts",
@@ -1052,6 +1055,7 @@ describe("fail-closed change impact", () => {
     expect(tests.integration.length).toBeGreaterThan(0);
     expect(tests.e2e).toEqual([
       "packages/react/test/timeline-search.browser.e2e.ts",
+      "packages/runtime/test/litellm-gateway.e2e.ts",
       "test/e2e/admin-step-up-page-load.browser.e2e.ts",
       "test/e2e/agents.browser.e2e.ts",
       AI_GATEWAY_CONNECTION_E2E,
@@ -1076,6 +1080,7 @@ describe("fail-closed change impact", () => {
       "test/e2e/composer-responsive.browser.e2e.ts",
       "test/e2e/connected-machine-removal.browser.e2e.ts",
       CONNECTOR_ACCOUNTS_E2E,
+      "test/e2e/credits-insights.browser.e2e.ts",
       CRYPTO_RANDOM_UUID_E2E,
       "test/e2e/desktop-corner.browser.e2e.ts",
       "test/e2e/desktop-rail.browser.e2e.ts",
@@ -1119,6 +1124,7 @@ describe("fail-closed change impact", () => {
       SESSION_SKILL_REVIEW_E2E,
       "test/e2e/session-usage-limit.browser.e2e.ts",
       SETUP_ACCOUNT_TOKEN_E2E,
+      "test/e2e/sidebar-context-menu.browser.e2e.ts",
       "test/e2e/signed-out-page.browser.e2e.ts",
       SITE_CONVERSATIONS_E2E,
       "test/e2e/site-navigation.browser.e2e.ts",

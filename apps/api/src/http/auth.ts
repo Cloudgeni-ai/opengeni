@@ -1,4 +1,4 @@
-import { resolveFirstPartyDelegationSecret, type Settings } from "@opengeni/config";
+import { resolveFirstPartyDelegationVerificationSecrets, type Settings } from "@opengeni/config";
 import { verifyDelegatedAccessToken } from "@opengeni/contracts";
 import { verifiedDelegatedHumanAuthorizationForRequest } from "@opengeni/core";
 import type { Context, MiddlewareHandler } from "hono";
@@ -25,6 +25,7 @@ const connectedMachineProtocolPaths = new Set([
   "/v1/enrollments/device/start",
   "/v1/enrollments/device/poll",
   "/v1/enrollments/renew",
+  "/v1/enrollments/remove",
 ]);
 const githubInstallationLinkPathPattern = /^\/v1\/workspaces\/[^/]+\/github\/installations$/;
 
@@ -230,12 +231,12 @@ async function isAuthorized(c: Context, settings: Settings): Promise<boolean> {
   // access resolver. Deployment-only surfaces such as /metrics still require
   // the static deployment key. The resolver enforces exact account, workspace,
   // principal, and permissions; attempt-bound surfaces add live-attempt fences.
-  const delegationSecret = resolveFirstPartyDelegationSecret(settings);
+  const delegationSecrets = resolveFirstPartyDelegationVerificationSecrets(settings);
   return Boolean(
     c.req.path.startsWith("/v1/") &&
     bearer &&
-    delegationSecret &&
-    (await verifyDelegatedAccessToken(delegationSecret, bearer)),
+    delegationSecrets.length > 0 &&
+    (await verifyDelegatedAccessToken(delegationSecrets, bearer)),
   );
 }
 

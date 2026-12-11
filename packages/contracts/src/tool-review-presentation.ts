@@ -127,7 +127,8 @@ export function secretFieldName(name: string): boolean {
 // secret is too short to look random.
 const SECRET_PATH_HOSTS =
   /^(hooks\.slack\.com|(\w+\.)?discord(app)?\.com|[\w-]+\.webhook\.office\.com|outlook\.office\.com|chat\.googleapis\.com|hooks\.zapier\.com)$/i;
-const URL_IN_TEXT = /[a-z][a-z0-9+.-]*:\/\/[^\s"'<>]+/gi;
+// A scheme of at most 32 characters, so a long run of letters is scanned once, not once per letter.
+const URL_IN_TEXT = /[a-z][a-z0-9+.-]{0,31}:\/\/[^\s"'<>]+/gi;
 // "Server=db;User Id=app;Password=…" and similar key=value connection strings.
 const CONNECTION_STRING_SECRET =
   /((?:^|;)\s*(?:password|pwd|user ?password|account ?key|shared ?access ?key|shared ?access ?signature|access ?key|secret|token|sig)\s*=)[^;]*/gi;
@@ -182,7 +183,7 @@ function withoutUrlSecret(url: string): string {
  * webhook paths of every URL in it, password-like parts of a connection
  * string, bearer or basic credentials, and bare tokens of a well-known shape.
  */
-function withoutTextSecrets(text: string): string {
+export function withoutTextSecrets(text: string): string {
   return text
     .replace(URL_IN_TEXT, withoutUrlSecret)
     .replace(CONNECTION_STRING_SECRET, "$1[Protected value]")
@@ -345,7 +346,19 @@ export function toolReviewFields(
   // shows each value on the card, so a person sees what they approve
   // without opening Details; anything larger stays one counted row.
   const rows: { key: string; value: unknown; path: string; label: string; nested?: true }[] = [];
+  // An argument naming the record that the title already names ("Update
+  // ENG-123 in Linear") would only repeat it; Details still shows it.
+  // Only the title the runtime words from that argument counts, never one a
+  // server words itself.
+  const title = context?.title;
+  const namedInTitle = (key: string, value: unknown) => {
+    if (title === undefined || typeof value !== "string" || value.length > 128) return false;
+    if (!(context?.after?.replaces ?? []).includes(key)) return false;
+    const named = /\s/.test(value) ? `“${value}”` : value;
+    return title === `Update ${named}` || title.startsWith(`Update ${named} in `);
+  };
   entries.forEach(([key, value], index) => {
+    if (namedInTitle(key, value)) return;
     const path = fieldPointer(key, index);
     const label = labelFor(key);
     const leaves = plainObject(value) ? Object.entries(value) : [];

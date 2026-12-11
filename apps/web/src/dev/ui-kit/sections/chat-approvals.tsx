@@ -260,11 +260,122 @@ const SCENES = [
   OWNER_ONLY,
 ];
 
+/** A host's own review of a call whose arguments are only identifiers. */
+function hostScene(
+  id: string,
+  args: Record<string, unknown>,
+  review: Omit<
+    ToolActionReview,
+    "version" | "id" | "actionDigest" | "revision" | "status" | "createdAt" | "updatedAt"
+  >,
+): Scene {
+  const approval: PendingApproval = {
+    id: `kit-host-${id}`,
+    name: `mcp_tracker__${id.replace(/-/g, "_")}`,
+    arguments: JSON.stringify(args),
+    display: { toolName: id.replace(/-/g, "_"), connector: "Tracker" },
+  };
+  return {
+    approval,
+    review: {
+      version: 1,
+      id: approval.id,
+      actionDigest: `kit-host-${id}`,
+      revision: "host",
+      status: "pending",
+      createdAt: "2026-12-06T09:00:00Z",
+      updatedAt: "2026-12-06T09:00:00Z",
+      ...review,
+    } as ToolActionReview,
+  };
+}
+
+const ARCHIVE_CARDS = hostScene(
+  "archive-cards",
+  { cardIds: ["crd_7Q2x9", "crd_8R3y0", "crd_9S4z1", "crd_0T5a2", "crd_1U6b3"] },
+  {
+    title: "Archive 5 cards on the Launch board",
+    samples: [
+      { id: "crd_7Q2x9", title: "Fix the login page", subtitle: "Done", provenance: "host" },
+      { id: "crd_8R3y0", title: "Update the pricing table", subtitle: "Done", provenance: "host" },
+      { id: "crd_9S4z1", title: "Plan the launch party", subtitle: "Done", provenance: "host" },
+    ],
+    selectionCount: 5,
+    consequence: "Archived cards leave the board for everyone and can't be restored from here.",
+    consequenceKind: "irreversible",
+    effects: [],
+    fields: [
+      { path: "/board", label: "Board", preview: "Launch", truncated: false },
+      { path: "/column", label: "Column", preview: "Done", truncated: false },
+    ],
+    moreFields: 0,
+    reason: "",
+    approveLabel: "Archive",
+    availableActions: ["approve", "reject"],
+    detailsAvailable: true,
+  },
+);
+
+const RELEASE_NOTE_BODY = [
+  "Hi everyone,",
+  "This week's release brings faster search across every board, a cleaner card view on phones,",
+  "and exports that keep your column order. Boards with many archived cards now open in under a second,",
+  "and the activity log shows who moved a card and when. Thanks to everyone who sent feedback:",
+  "most of these changes started as your suggestions. Reply to this email if anything looks off,",
+  "and we'll get back to you within a day.",
+  "Coming next: shared templates for recurring boards, due-date reminders by email, and a calendar view",
+  "that shows every card with a date. We're also rebuilding notifications so you choose which boards",
+  "can reach you, and when. If you'd like to try any of these early, reply and we'll add you to the preview.",
+  "Finally, a reminder that the old export format retires at the end of the month; the new one opens",
+  "in every spreadsheet app and keeps your labels. Thanks again for building with us.",
+].join(" ");
+
+const SEND_RELEASE_NOTE = hostScene(
+  "send-release-note",
+  { audienceId: "aud_4f2", templateId: "tpl_91c" },
+  {
+    title: "Email the release note to 240 customers",
+    consequence: "The email goes out to people outside your team as soon as you approve.",
+    consequenceKind: "external",
+    effects: [],
+    fields: [
+      { path: "/subject", label: "Subject", preview: "What's new this week", truncated: false },
+      { path: "/body", label: "Message", preview: RELEASE_NOTE_BODY, truncated: false },
+    ],
+    moreFields: 0,
+    reason: "",
+    approveLabel: "Send",
+    availableActions: ["approve", "reject"],
+    detailsAvailable: true,
+  },
+);
+
+const MOVE_CARD = hostScene(
+  "move-card",
+  { cardId: "crd_2V7c4", columnId: "col_done" },
+  {
+    title: "Move “Write the launch post” to Done",
+    consequence: "Its assignee is told the card is finished.",
+    effects: [],
+    fields: [{ path: "/column", label: "To", preview: "Done", truncated: false }],
+    moreFields: 0,
+    reason: "",
+    approveLabel: "Move",
+    availableActions: ["approve", "reject"],
+    detailsAvailable: true,
+  },
+);
+
+const HOST_SCENES = [ARCHIVE_CARDS, SEND_RELEASE_NOTE, MOVE_CARD];
+
 const loadReview = async (approval: PendingApproval): Promise<ToolActionReview> => {
-  const found = SCENES.find((entry) => entry.approval.id === approval.id);
+  const found = [...SCENES, ...HOST_SCENES].find((entry) => entry.approval.id === approval.id);
   if (!found?.review) throw new OpenGeniApiError(404, "Review not found");
   return found.review;
 };
+
+/** A review that never arrives: the card shows only what the call says. */
+const neverLoads = () => new Promise<ToolActionReview>(() => {});
 
 const loadDetails = async (review: ToolActionReview, path: string, offset: number) => {
   const found = SCENES.find((entry) => entry.approval.id === review.id)!;
@@ -280,19 +391,24 @@ function Surface({
   scenes,
   error,
   responding,
+  loading,
+  allowApproveAll,
 }: {
   scenes: Scene[];
   error?: string;
   responding?: boolean;
+  loading?: boolean;
+  allowApproveAll?: boolean;
 }) {
   return (
     <ApprovalSurface
       approvals={scenes.map((entry) => entry.approval)}
-      loadReview={loadReview}
+      loadReview={loading ? neverLoads : loadReview}
       loadDetails={loadDetails}
       onViewDetails={() => undefined}
       responding={responding}
       error={error ?? null}
+      allowApproveAll={allowApproveAll}
       onApprove={async () => wait(900)}
       onReject={async () => wait(900)}
     />
@@ -535,6 +651,22 @@ export default function ChatApprovalsSection() {
           </KitBlock>
         ) : null}
 
+        {showPart("standard") ? (
+          <StatesGrid title="The standard card" columns={2}>
+            <StateCell label="Named records, an irreversible action" align="stretch">
+              <Surface scenes={[ARCHIVE_CARDS]} />
+            </StateCell>
+            <StateCell label="Reaches outside, with a long message" align="stretch">
+              <Surface scenes={[SEND_RELEASE_NOTE]} />
+            </StateCell>
+            <StateCell label="Three waiting, one can't be undone: no Approve all" align="stretch">
+              <Surface scenes={HOST_SCENES} />
+            </StateCell>
+            <StateCell label="While its review loads" align="stretch">
+              <Surface scenes={[MOVE_CARD]} loading />
+            </StateCell>
+          </StatesGrid>
+        ) : null}
         {showPart("kinds") ? (
           <StatesGrid title="Kinds" columns={2}>
             <StateCell label="Send an email" align="stretch">

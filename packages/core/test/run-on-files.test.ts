@@ -165,7 +165,7 @@ async function fixture(options: {
     const result = await runOnSandbox(
       {
         db: {} as db.Database,
-        settings: testSettings({ agentOpStreamEnabled: false }),
+        settings: testSettings(),
         bus: { getRequestConnection: async () => connection } as unknown as EventBus,
       },
       {

@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { mcpSetupConnectionError } from "@opengeni/contracts";
 import "@opengeni/react/connect.css";
 import { ConnectionCatalog } from "@opengeni/react/connect";
 import {
@@ -96,6 +97,13 @@ const STATES = {
   useItHere: [ownAccount({})],
   /** Signed out: needs signing in again. */
   signedOut: [ownAccount({ status: "needs_reauth" })],
+  /** Signed in, but its server answered loading its tools with an error. */
+  toolsFailed: [
+    ownAccount({
+      lastError: mcpSetupConnectionError(503),
+      lastUsedAt: new Date(Date.now() - 12 * 60_000).toISOString(),
+    }),
+  ],
 } satisfies Record<string, ConnectionMetadata[]>;
 
 function Connections({ accounts }: { accounts: ConnectionMetadata[] }) {
@@ -185,6 +193,14 @@ export default function PageConnectionHealthSection() {
         </PagePreview>
         <PagePreview label="Gmail page, signed out" height={760}>
           <GmailPage accounts={STATES.signedOut} />
+        </PagePreview>
+      </KitBlock>
+      <KitBlock
+        title="Tools couldn't load"
+        description="Signed in, but the server answered the last tool listing with an error. The account says what it answered and when; nothing to reconnect."
+      >
+        <PagePreview label="Gmail page, tools couldn't load" height={760}>
+          <GmailPage accounts={STATES.toolsFailed} />
         </PagePreview>
       </KitBlock>
     </KitSection>

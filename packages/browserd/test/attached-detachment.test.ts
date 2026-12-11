@@ -1456,6 +1456,165 @@ for (const reached of [true, false])
     }
   });
 
+/** A bridge like the current extension's once Chrome ended a tab's
+ * attachment: the extension has recorded the detach, and refuses every
+ * later command for the tab before sending it. */
+class DetachRecordedBridge extends FencedBridge {
+  override async request<T>(payload: Readonly<Record<string, unknown>>): Promise<T> {
+    const tabId = String(payload.tabId);
+    if (payload.type === "debugger.command" && !this.attached.has(tabId)) {
+      this.commands.push(payload);
+      throw new AttachedBrowserBridgeError(
+        "debugger_unavailable",
+        "Opengeni is not attached to this tab",
+        false,
+      );
+    }
+    return await super.request<T>(payload);
+  }
+}
+
+test("a click whose release the extension refuses after Chrome ended the attachment under its press is finished on the new attachment", async () => {
+  // The press focuses a login field, and a password manager adds its menu
+  // frame. The page reports that the press reached the element, Chrome ends
+  // the attachment, and the extension records both before it refuses the
+  // release. Neither has been polled yet when the refusal arrives.
+  const bridge = new DetachRecordedBridge();
+  const { connection, driver } = await fixture(bridge);
+  const guard = { verdicts: [] as Array<null> };
+  clickableElement(driver, guard);
+  const internals = driver as unknown as Record<string, unknown>;
+  // The guard's report reaches it as an event of the press's session.
+  internals.installHitTargetGuard = async (state: { sessionId: string }) => ({
+    objectId: "guard",
+    reported: true,
+    verdicts: guard.verdicts,
+    stopReports: connection.on(
+      "Runtime.bindingCalled",
+      () => guard.verdicts.push(null),
+      state.sessionId,
+    ),
+  });
+  try {
+    const observation = await driver.observe("7");
+    bridge.beforeCommandReply = async (method) => {
+      if (
+        method !== "Input.dispatchMouseEvent" ||
+        mouseEvents(bridge, "mousePressed").length !== 1 ||
+        mouseEvents(bridge, "mouseReleased").length > 0
+      )
+        return;
+      bridge.event("7", "Runtime.bindingCalled", { name: "verdict", payload: "{}" });
+      bridge.detach("7", "target_closed");
+    };
+    const receipt = await controllerFor(driver, observation).run({
+      protocolVersion: 1,
+      actor: { kind: "agent", subjectId: "agent:test" },
+      operationId: randomUUID(),
+      browserSessionId: observation.browserSessionId,
+      controllerGeneration: observation.target.controllerGeneration,
+      targetId: "7",
+      expectedTargetGeneration: observation.target.targetGeneration,
+      expectedDocumentGeneration: observation.target.documentGeneration!,
+      expectedFrameId: observation.frameId,
+      action: {
+        type: "batch",
+        actions: [
+          { type: "click", locator: { kind: "css", selector: "#email" } },
+          { type: "press", key: "End" },
+        ],
+      },
+    });
+    expect(receipt.error ?? null).toBeNull();
+    expect(receipt.state).toBe("completed");
+    // The press went out once; the refused release went out again on the new
+    // attachment, then the key.
+    expect(mouseEvents(bridge, "mousePressed")).toHaveLength(1);
+    const released = mouseEvents(bridge, "mouseReleased");
+    expect(released).toHaveLength(2);
+    expect(released[1]!.attachment).not.toBe(mouseEvents(bridge, "mousePressed")[0]!.attachment);
+    expect(keyDowns(bridge)).toHaveLength(1);
+  } finally {
+    connection.close();
+  }
+});
+
+test("an observation whose tab's debugging ends between its reads reads again on a new attachment", async () => {
+  // Chrome ends the attachment while the page's protected fields are read,
+  // and its detach is applied before the read's last check.
+  const bridge = new FencedBridge();
+  const { connection, driver } = await fixture(bridge);
+  const held = barrier();
+  try {
+    const first = await driver.observe("7");
+    let heldSnapshot = false;
+    bridge.beforeCommandReply = async (method) => {
+      if (method !== "DOMSnapshot.captureSnapshot" || heldSnapshot) return;
+      heldSnapshot = true;
+      await held.hold();
+    };
+    const observing = driver.observe("7");
+    await held.arrived;
+    bridge.detach("7", "target_closed");
+    await drainDetach(bridge);
+    held.release();
+    const after = await observing;
+    expect(bridge.commands.filter((c) => c.type === "debugger.attach")).toHaveLength(2);
+    expect(after.target.targetGeneration).toBe(first.target.targetGeneration);
+    expect(after.target.documentGeneration).toBe(first.target.documentGeneration);
+  } finally {
+    held.release();
+    connection.close();
+  }
+});
+
+test("a background tab whose first capture answers slowly still draws and takes the click", async () => {
+  // The agent's tab opened in the background and has never been shown. On a
+  // loaded machine Chrome answers the capture that has it draw only after
+  // more than one capture's usual time.
+  const bridge = new DetachmentBridge();
+  bridge.beforeCommandReply = async (method) => {
+    if (method === "Page.captureScreenshot") await Bun.sleep(2_500);
+  };
+  const neverShown = bridge.request.bind(bridge);
+  bridge.request = async <T>(payload: Readonly<Record<string, unknown>>): Promise<T> => {
+    const expression = String((payload.params as Record<string, unknown>)?.expression ?? "");
+    if (payload.method === "Page.createIsolatedWorld") {
+      bridge.commands.push(payload);
+      return { result: { executionContextId: 1 } } as T;
+    }
+    if (payload.method === "Runtime.evaluate" && expression.includes("visibility-state")) {
+      bridge.commands.push(payload);
+      return { result: { result: { value: false } } } as T;
+    }
+    return await neverShown<T>(payload);
+  };
+  const { connection, driver } = await fixture(bridge);
+  try {
+    const observation = await driver.observe("7");
+    const receipt = await controllerFor(driver, observation).run({
+      protocolVersion: 1,
+      actor: { kind: "agent", subjectId: "agent:test" },
+      operationId: randomUUID(),
+      browserSessionId: observation.browserSessionId,
+      controllerGeneration: observation.target.controllerGeneration,
+      targetId: "7",
+      expectedTargetGeneration: observation.target.targetGeneration,
+      expectedDocumentGeneration: observation.target.documentGeneration!,
+      expectedFrameId: observation.frameId,
+      observationMode: "none",
+      action: { type: "pointer", action: "click", x: 10, y: 10 },
+    });
+    expect(receipt.error ?? null).toBeNull();
+    expect(receipt.state).toBe("completed");
+    // One capture, answered late, was enough.
+    expect(bridge.commands.filter((c) => c.method === "Page.captureScreenshot")).toHaveLength(1);
+    expect(mouseEvents(bridge, "mousePressed")).toHaveLength(1);
+  } finally {
+    connection.close();
+  }
+}, 15_000);
+
 test("a batch whose tab's debugging ends before its next action sent input goes on from that action on a new attachment", async () => {
   const bridge = new NotAttachedBridge();
   const { connection, driver } = await fixture(bridge);

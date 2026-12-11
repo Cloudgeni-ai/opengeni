@@ -40,7 +40,7 @@ import {
   getSessionBackgroundCommand,
   listSessionBackgroundCommands,
 } from "../../../packages/db/src/session-background-commands";
-import { getSettings, type Settings } from "@opengeni/config";
+import { getSettings, type Settings, admitSandboxCreate } from "@opengeni/config";
 import {
   acquireLease,
   authorizeAutomaticSandboxCheckpointRecovery,
@@ -118,6 +118,15 @@ import {
   sandboxLeaseHolderIdForAttempt,
 } from "../src/sandbox-resume";
 import type { ActivityServices } from "../src/activities/types";
+
+const TEST_SANDBOX_CREATE_ADMISSION = {
+  accountId: "test-account",
+  workspaceId: "test-workspace",
+  sandboxGroupId: "test-group",
+  leaseId: "test-lease",
+  leaseEpoch: 1,
+  bounded: false,
+};
 
 const MODAL_PROVIDER_BINDING = {
   key: '{"version":1,"serverUrl":"https://modal.test","workspaceName":"opengeni-test","environment":"test"}',
@@ -571,7 +580,7 @@ describe("P1.3 reapSandboxLeases — the one global reaper (real lease + RLS, sp
       sandboxGroupId: ids.groupId,
     };
     const acquired = await acquireLease(db, {
-      sandboxPlanLimits: "unbounded_test_fixture",
+      computePolicy: "unbounded_test_fixture",
       ...identity,
       kind: "turn",
       holderId: "dead-create",
@@ -632,7 +641,7 @@ describe("P1.3 reapSandboxLeases — the one global reaper (real lease + RLS, sp
       sandboxGroupId: ids.groupId,
     };
     const acquired = await acquireLease(db, {
-      sandboxPlanLimits: "unbounded_test_fixture",
+      computePolicy: "unbounded_test_fixture",
       ...identity,
       kind: "turn",
       holderId: "lost-reply",
@@ -1724,7 +1733,7 @@ describe("P1.3 reapSandboxLeases — the one global reaper (real lease + RLS, sp
       let successorCaptureId: string | undefined;
       const assertAdmissionFenced = async () => {
         const arrival = await acquireLease(db, {
-          sandboxPlanLimits: "unbounded_test_fixture",
+          computePolicy: "unbounded_test_fixture",
           accountId: ids.accountId,
           workspaceId: ids.workspaceId,
           sandboxGroupId: ids.groupId,
@@ -2554,7 +2563,7 @@ describe("P1.3 reapSandboxLeases — the one global reaper (real lease + RLS, sp
     expect((immediate as SandboxWorkspaceMutationFencedError).code).toBe("capture_in_progress");
 
     const blockedAcquire = await acquireLease(db, {
-      sandboxPlanLimits: "unbounded_test_fixture",
+      computePolicy: "unbounded_test_fixture",
       accountId: ids.accountId,
       workspaceId: ids.workspaceId,
       sandboxGroupId: ids.groupId,
@@ -2566,7 +2575,7 @@ describe("P1.3 reapSandboxLeases — the one global reaper (real lease + RLS, sp
     expect(blockedAcquire.role).toBe("fenced");
     let acquireWaitSettled = false;
     const waitingAcquire = acquireLease(db, {
-      sandboxPlanLimits: "unbounded_test_fixture",
+      computePolicy: "unbounded_test_fixture",
       accountId: ids.accountId,
       workspaceId: ids.workspaceId,
       sandboxGroupId: ids.groupId,
@@ -2685,7 +2694,7 @@ describe("P1.3 reapSandboxLeases — the one global reaper (real lease + RLS, sp
         holderId: attempt.holderId,
       },
     });
-    expect(captureDuringMutation).toEqual({ status: "mutation_in_progress" });
+    expect(captureDuringMutation).toMatchObject({ status: "mutation_in_progress" });
     await verifyWorkspaceMutationSettlement(db, {
       accountId: ids.accountId,
       workspaceId: ids.workspaceId,
@@ -4024,7 +4033,7 @@ describe("P1.3 reapSandboxLeases — the one global reaper (real lease + RLS, sp
           captureTimeoutMs: 120_000,
           minIntervalMs: 0,
         }),
-      ).toEqual({ status: "mutation_in_progress" });
+      ).toMatchObject({ status: "mutation_in_progress", blocker: "supervised_command" });
       const operationId = crypto.randomUUID();
       const providerRequestId = crypto.randomUUID();
       await oldLeaseWrite(
@@ -6109,7 +6118,7 @@ describe("P1.3 reapSandboxLeases — the one global reaper (real lease + RLS, sp
     });
     expect(cold.wentCold).toBe(true);
     const successor = await acquireLease(db, {
-      sandboxPlanLimits: "unbounded_test_fixture",
+      computePolicy: "unbounded_test_fixture",
       accountId: ids.accountId,
       workspaceId: ids.workspaceId,
       sandboxGroupId: ids.groupId,
@@ -6846,7 +6855,7 @@ describe("P1.3 reapSandboxLeases — the one global reaper (real lease + RLS, sp
         captureTimeoutMs: 120_000,
         operationId: crypto.randomUUID(),
       }),
-    ).toEqual({ status: "skipped" });
+    ).toEqual({ status: "skipped", reason: "lease_changed" });
     expect(await observability.prometheusMetrics()).toMatch(
       /opengeni_sandbox_provider_missing_before_capture_total\{[^}]*backend="modal"[^}]*\} 1\b/,
     );
@@ -6985,7 +6994,7 @@ describe("P1.3 reapSandboxLeases — the one global reaper (real lease + RLS, sp
     ).toBeGreaterThanOrEqual(1);
     // The cold row now elects an archive-free spawner for this decision.
     const elected = await acquireLease(db, {
-      sandboxPlanLimits: "unbounded_test_fixture",
+      computePolicy: "unbounded_test_fixture",
       accountId: ws.accountId,
       workspaceId: ws.workspaceId,
       sandboxGroupId: ws.groupId,
@@ -7052,7 +7061,7 @@ describe("P1.3 reapSandboxLeases — the one global reaper (real lease + RLS, sp
         captureTimeoutMs: 120_000,
         operationId: crypto.randomUUID(),
       }),
-    ).toEqual({ status: "skipped" });
+    ).toEqual({ status: "skipped", reason: "cold_commit_fenced" });
     expect((await readLease(db, ws.workspaceId, ws.groupId))?.liveness).toBe("draining");
     expect(await observability.prometheusMetrics()).not.toContain(
       "opengeni_sandbox_provider_missing_before_capture_total",
@@ -7191,7 +7200,7 @@ describe("P1.3 reapSandboxLeases — the one global reaper (real lease + RLS, sp
       persistArchive,
     ) => {
       const successor = await acquireLease(db, {
-        sandboxPlanLimits: "unbounded_test_fixture",
+        computePolicy: "unbounded_test_fixture",
         accountId: ws.accountId,
         workspaceId: ws.workspaceId,
         sandboxGroupId: ws.groupId,
@@ -7341,6 +7350,7 @@ describe("P1.3 reapSandboxLeases — the one global reaper (real lease + RLS, sp
       established = await establishSandboxSessionFromEnvelope(settings, null, {
         sessionId: ws.groupId,
         recovery: "create-or-restore",
+        admission: admitSandboxCreate(TEST_SANDBOX_CREATE_ADMISSION),
         backendOverride: "modal",
       });
       // Fold the box onto the lease via the SAME serializer production uses
@@ -7834,7 +7844,7 @@ describe("P1.3 reapSandboxLeases — the one global reaper (real lease + RLS, sp
           await admin`update audit_events set target_id = ${crypto.randomUUID()} where id = ${authorization.operationId}`;
         expect(
           await acquireLease(db, {
-            sandboxPlanLimits: "unbounded_test_fixture",
+            computePolicy: "unbounded_test_fixture",
             ...scope,
             kind: "viewer",
             holderId: "recovery-negative",
@@ -7857,7 +7867,7 @@ describe("P1.3 reapSandboxLeases — the one global reaper (real lease + RLS, sp
         authorized: true,
       });
       const elected = await acquireLease(db, {
-        sandboxPlanLimits: "unbounded_test_fixture",
+        computePolicy: "unbounded_test_fixture",
         ...scope,
         kind: "viewer",
         holderId: "recovery-verification",

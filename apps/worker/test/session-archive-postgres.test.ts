@@ -529,6 +529,43 @@ describe("idle-session archive worker", () => {
     }
   }, 120_000);
 
+  test("a pass keeps heartbeating through a slow upload, with its counts as details", async () => {
+    const scope = await idleSession();
+    const beats: Record<string, unknown>[] = [];
+    const heartbeat = mock((details: Record<string, unknown>) => {
+      beats.push(details);
+    });
+    let uploading = false;
+    let beatsDuringUpload = 0;
+    const activities = createSessionArchiveActivities(
+      async () =>
+        ({
+          db: client.db,
+          objectStorage: { deleteObject: async () => undefined } as never,
+          observability: { info: () => undefined, warn: () => undefined } as never,
+          settings: testSettings({ sessionArchiveEnabled: true, sessionArchiveIdleDays: 30 }),
+        }) as unknown as ActivityServices,
+      {
+        upload: async () => {
+          uploading = true;
+          const before = heartbeat.mock.calls.length;
+          await Bun.sleep(60);
+          beatsDuringUpload += heartbeat.mock.calls.length - before;
+          uploading = false;
+        },
+        liveness: { context: { heartbeat } as never, intervalMs: 10 },
+      },
+    );
+    const result = await activities.archiveIdleSessions();
+    expect(uploading).toBe(false);
+    expect(result.failed).toBe(0);
+    expect(beatsDuringUpload).toBeGreaterThanOrEqual(4);
+    const session = await getSession(client.db, scope.workspaceId, scope.sessionId);
+    expect(session?.retention?.archive?.state).toBe("archived");
+    expect(beats.at(-1)).toMatchObject({ failed: 0, purgedRows: expect.any(Number) });
+    expect(result.archived).toBeGreaterThanOrEqual(1);
+  }, 120_000);
+
   test("the purge resumes at the table still in progress instead of starting over each batch", async () => {
     const scope = await idleSession();
     // Two full purge batches and a partial one of deltas in the last table.

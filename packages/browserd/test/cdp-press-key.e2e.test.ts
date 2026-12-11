@@ -247,11 +247,12 @@ e2e(
       const shifted = '!@#$%^&*()_+{}|:"<>?~';
       const codes = ["Digit1","Digit2","Digit3","Digit4","Digit5","Digit6","Digit7","Digit8","Digit9","Digit0","Minus","Equal","BracketLeft","BracketRight","Backslash","Semicolon","Quote","Comma","Period","Slash","Backquote"];
       const screen = document.querySelector("canvas");
-      globalThis.remote = ""; globalThis.downs = [];
+      globalThis.remote = ""; globalThis.downs = []; globalThis.times = [];
       let shift = false;
-      screen.addEventListener("keyup", (e) => { if (e.code.startsWith("Shift")) shift = false; e.preventDefault(); });
+      screen.addEventListener("keyup", (e) => { times.push(performance.now()); if (e.code.startsWith("Shift")) shift = false; e.preventDefault(); });
       screen.addEventListener("keydown", (e) => {
         e.preventDefault();
+        times.push(performance.now());
         downs.push(e.code);
         if (e.code.startsWith("Shift")) { shift = true; return; }
         if (e.code.startsWith("Key")) { const letter = e.code.slice(3); remote += shift ? letter : letter.toLowerCase(); return; }
@@ -300,6 +301,15 @@ e2e(
       const typed = await run({ type: "type", text, mode: "keys" });
       expect(typed.state).toBe("completed");
       expect(await evaluate("remote")).toBe(text);
+      // Every key event, Shift included, comes well after the one before:
+      // a remote desktop forwarding them at once falls behind and drops
+      // events when they come faster than it takes them (QEMU: 10 ms each).
+      const gaps = (await evaluate(
+        "times.slice(1).map((time, index) => time - times[index])",
+      )) as number[];
+      expect(gaps.length).toBeGreaterThan(text.length * 2);
+      expect(Math.min(...gaps)).toBeGreaterThanOrEqual(10);
+      await evaluate("times.length = 0");
 
       // A key combination presses its modifier first.
       await evaluate("downs.length = 0");

@@ -5,6 +5,7 @@ import {
   claimMcpEventSubscription,
   decryptEnvironmentValue,
   deleteMcpEventSubscription,
+  EventFeedLeaseLostError,
   dropMcpEventSubscriptionWebhook,
   encryptEnvironmentValue,
   ensureMcpEventSubscriptionWebhook,
@@ -54,7 +55,7 @@ import {
 import { fundedBillingOrigin } from "../../billing-origin";
 import { eventMatchesTrigger } from "./matching";
 import { boundEvent, firstText, parseEventTime, type NormalizedEventInput } from "./normalize";
-import { postTriggerNotices } from "./trigger-notices";
+import { BLOCKED_RETRY_MIN_MS, blockedRetryAt, postTriggerNotices } from "./trigger-notices";
 import { generateStandardWebhookSecret, verifyStandardWebhook } from "./webhook-signatures";
 import { eventSourceWebhookUrl } from "./webhook-url";
 import { errorMessage } from "@opengeni/contracts/values";
@@ -69,7 +70,9 @@ import { errorMessage } from "@opengeni/contracts/values";
  * When the server refuses a stream for a reason a person has to fix (a
  * sign-in, changed arguments, an event type that went away), the triggers on
  * it are blocked with a plain reason, the automation's owner is told once,
- * and the step retries every 15 minutes. The first success unblocks them.
+ * and the step retries every 15 minutes; while the server isn't answering,
+ * less often the longer it lasts, up to 6 hours. The first success unblocks
+ * them.
  */
 
 export type McpEventSubscriptionPumpDeps = McpEventSourceClientDeps & {
@@ -88,7 +91,6 @@ const POLL_MIN_MS = 15_000;
 const POLL_MAX_MS = 60 * 60_000;
 const WEBHOOK_TTL_MS = 24 * 60 * 60_000;
 const WEBHOOK_MIN_REFRESH_MS = 60_000;
-const BLOCKED_RETRY_MS = 15 * 60_000;
 const TRANSIENT_FIRST_RETRY_MS = 30_000;
 const BLOCK_AFTER_FAILING_MS = 60 * 60_000;
 
@@ -229,6 +231,7 @@ async function pollStep(context: StepContext): Promise<StepOutcome> {
         },
         cursor,
         truncated: result.truncated,
+        claim: { generation: subscription.claimGeneration, leaseMs: LEASE_MS },
         apiSourceBillingOrigin: fundedBillingOrigin(subscription.accountId, "api"),
       });
       if (!recorded) throw new Error("The subscription was removed while it was polled");
@@ -267,6 +270,7 @@ async function webhookStep(context: StepContext, baseUrl: string): Promise<StepO
           subscription.workspaceId,
           subscription.id,
           encryptEnvironmentValue(key, generateStandardWebhookSecret()),
+          subscription.claimGeneration,
         );
   if (!route) throw new Error("The subscription was removed while it was refreshed");
   // Refreshing is how a webhook subscription stays alive and how its cursor
@@ -373,6 +377,8 @@ async function liveStep(context: StepContext): Promise<StepOutcome> {
     try {
       return { ...(await webhookStep(context, baseUrl!)), pollReason: null };
     } catch (error) {
+      // Another step took the subscription over: it decides how events arrive.
+      if (error instanceof EventFeedLeaseLostError) throw error;
       // The server can't reach our address (or won't use webhooks after
       // all): poll instead when the type offers it, and try the webhook
       // again a day later. A polling subscription keeps polling whatever
@@ -395,11 +401,19 @@ async function liveStep(context: StepContext): Promise<StepOutcome> {
         subscription.workspaceId,
         subscription.id,
         failed,
+        subscription.claimGeneration,
       );
       if (!current) {
         throw new Error("The subscription was removed while it was refreshed", { cause: error });
       }
-      return { ...(await pollStep({ ...context, subscription: current })), pollReason: failed };
+      // The step keeps its own claim: a claim taken since makes its writes fail.
+      return {
+        ...(await pollStep({
+          ...context,
+          subscription: { ...current, claimGeneration: subscription.claimGeneration },
+        })),
+        pollReason: failed,
+      };
     }
   }
   // Polling with a webhook on offer means a recent webhook failure; anything
@@ -412,13 +426,16 @@ async function liveStep(context: StepContext): Promise<StepOutcome> {
           since: pollReason?.reason === "not_offered" ? pollReason.since : context.now,
         };
   if (subscription.mode === "webhook") {
-    await unsubscribeQuietly(context, baseUrl);
     await dropMcpEventSubscriptionWebhook(
       deps.db,
       subscription.workspaceId,
       subscription.id,
       reason,
+      subscription.claimGeneration,
     );
+    // After the fenced drop, so a step another one took over leaves the
+    // server's subscription alone too.
+    await unsubscribeQuietly(context, baseUrl);
   }
   return {
     ...(await pollStep({ ...context, subscription: { ...subscription, mode: "poll" } })),
@@ -472,7 +489,7 @@ function blockedReason(
 function transientRetryAt(subscription: McpEventSubscriptionRecord, now: Date): Date {
   const backoff = Math.min(
     TRANSIENT_FIRST_RETRY_MS * 2 ** Math.min(subscription.failures, 10),
-    BLOCKED_RETRY_MS,
+    BLOCKED_RETRY_MIN_MS,
   );
   return new Date(now.getTime() + backoff);
 }
@@ -519,7 +536,12 @@ export async function runMcpEventSubscriptionStep(
         { keepSession: true },
       ).catch(() => undefined);
     }
-    await deleteMcpEventSubscription(deps.db, workspaceId, subscription.id);
+    await deleteMcpEventSubscription(
+      deps.db,
+      workspaceId,
+      subscription.id,
+      subscription.claimGeneration,
+    );
     return;
   }
   let serverName = source.name;
@@ -542,10 +564,13 @@ export async function runMcpEventSubscriptionStep(
       },
       { keepSession: true },
     );
-    await finishMcpEventSubscriptionStep(deps.db, workspaceId, subscription.id, {
+    const finished = await finishMcpEventSubscriptionStep(deps.db, workspaceId, subscription.id, {
       ...outcome,
+      claimGeneration: subscription.claimGeneration,
       outcome: { kind: "success" },
     });
+    // Another step took the subscription over meanwhile; it reports how it goes.
+    if (!finished) return;
     const notices = await setEventStreamTriggerStatus(
       deps.db,
       workspaceId,
@@ -555,6 +580,7 @@ export async function runMcpEventSubscriptionStep(
     );
     await postTriggerNotices(deps, workspaceId, notices, { blocked: false });
   } catch (error) {
+    if (error instanceof EventFeedLeaseLostError) return;
     await handleStepFailure(deps, subscription, serverName, error, now);
   }
 }
@@ -571,6 +597,7 @@ async function handleStepFailure(
   const finish = (nextActionAt: Date, extra: Partial<StepOutcome> = {}) =>
     finishMcpEventSubscriptionStep(deps.db, workspaceId, subscription.id, {
       ...extra,
+      claimGeneration: subscription.claimGeneration,
       nextActionAt,
       outcome: { kind: "failure", error: message },
     });
@@ -616,7 +643,7 @@ async function handleStepFailure(
       reason = eventStatusReason("not_answering", `${serverName} hasn't answered for over an hour`);
     }
   }
-  await finish(new Date(now.getTime() + BLOCKED_RETRY_MS));
+  if (!(await finish(blockedRetryAt(subscription.failingSince, now, reason.code)))) return;
   await block(deps, subscription, reason);
 }
 

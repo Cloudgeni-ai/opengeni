@@ -84,7 +84,7 @@ It is `ready` at once, with each speaker named as given and the same built-in no
 
 ## React from your backend
 
-Recording events go out through your [workspace webhooks](/guides/webhooks-and-credentials): `recording.started`, `recording.finished`, `recording.transcript.ready`, `recording.transcript.failed`, `recording.transcript.current_changed`, `recording.speakers.updated` and `recording.deleted`. They carry ids, states and your `externalRef`, never titles, audio or transcript text, so your backend reads the recording through the API with its own authority.
+Recording events go out through your [workspace webhooks](/guides/webhooks-and-credentials): `recording.started`, `recording.finished`, `recording.transcript.ready`, `recording.transcript.failed`, `recording.transcript.current_changed`, `recording.speakers.updated`, `recording.images.updated` and `recording.deleted`. They carry ids, states and your `externalRef`, never titles, audio, transcript text or images, so your backend reads the recording through the API with its own authority. A `recording.transcript.failed` with `errorCode` `superseded` is a version someone replaced with a newer one before it finished, not a failure to retry.
 
 ## Dictation
 

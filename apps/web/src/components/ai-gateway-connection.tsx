@@ -45,6 +45,7 @@ import {
   ModelsFormPage,
   NOT_IN_USE,
   ProviderTile,
+  type ModelProviderId,
   useModelsListLabel,
 } from "@opengeni/react/app/components/models/models-ui";
 import { MoreMenu, RowButton } from "@opengeni/react/ui/page-actions";
@@ -368,6 +369,8 @@ export type ProviderPresentation = Pick<
 > & {
   /** OpenAI, Azure OpenAI and OpenAI-compatible endpoints use this view at organization scope only. */
   provider: ProviderConnectionConfig["provider"] | "openai" | "azure_openai" | "openai_compatible";
+  /** The logo shown for it when that differs from its provider (Vertex AI is a compatible endpoint). */
+  mark?: ModelProviderId | undefined;
   /** Where the key is billed, for the page's aside. */
   billedTo: string;
   analyticsAction?: AnalyticsAction | undefined;
@@ -505,6 +508,10 @@ export interface ProviderConnectionView {
       reportError?: ((message: string) => void) | undefined;
     },
   ): Promise<boolean>;
+  /** False when the connection works without a key, so the page offers Add key. */
+  hasKey?: boolean | undefined;
+  /** Keeps the connection but stops sending a key; resolves true once saved. */
+  removeKey?: (() => Promise<boolean>) | undefined;
   /** Resolves true once no active key remains; toasts either way. */
   disconnect(): Promise<boolean>;
   addCustomModel(upstreamModelId?: string): Promise<void>;
@@ -1140,7 +1147,7 @@ export function ProviderConnectionRow({
   if (status.status === "loading") return <ListRowSkeleton count={1} />;
   return (
     <ListRow
-      leading={<ProviderTile provider={config.provider} size="lg" />}
+      leading={<ProviderTile provider={config.mark ?? config.provider} size="lg" />}
       title={config.title}
       meta={[
         scope,
@@ -1532,21 +1539,29 @@ export function ReplaceKeyDialog({
       open={open}
       onOpenChange={onOpenChange}
       size="sm"
-      leading={<ProviderTile provider={config.provider} />}
+      leading={<ProviderTile provider={config.mark ?? config.provider} />}
       title={
         config.provider === "claude_subscription"
           ? "Replace Claude setup token"
           : choosing
             ? `Change how ${config.title} signs in`
-            : `Replace the ${config.title} key`
+            : state.hasKey === false
+              ? `Add a key to ${config.title}`
+              : `Replace the ${config.title} key`
       }
-      description="New work uses the new credential right away. Work already running finishes on the old one."
+      description={
+        state.hasKey === false
+          ? "New work uses the key right away."
+          : "New work uses the new credential right away. Work already running finishes on the old one."
+      }
       submitLabel={
         config.provider === "claude_subscription"
           ? "Replace token"
           : choosing
             ? "Save sign-in"
-            : "Replace key"
+            : state.hasKey === false
+              ? "Add key"
+              : "Replace key"
       }
       pendingLabel="Saving…"
       submitDisabled={!credential.ready || endpointBlocked}
@@ -1868,6 +1883,7 @@ export function ProviderConnectionPage({
   const changeSignIn = (state.signInMethods?.length ?? 0) > 1;
   const [replacing, setReplacing] = useState(false);
   const [disconnecting, setDisconnecting] = useState(false);
+  const [removingKey, setRemovingKey] = useState(false);
   const access = useConnectionAccess({
     ...state.accessTarget,
     enabled: state.connected && Boolean(onEditAccess),
@@ -1882,7 +1898,7 @@ export function ProviderConnectionPage({
     );
   const header = (
     <DetailPageHeader
-      leading={<ProviderTile provider={config.provider} />}
+      leading={<ProviderTile provider={config.mark ?? config.provider} />}
       title={config.title}
       chips={
         status.status === "loading" ? null : (
@@ -1905,7 +1921,9 @@ export function ProviderConnectionPage({
           ? "Claude plan"
           : signIn && signIn !== "api_key"
             ? SIGN_IN_CHOICES[signIn].title
-            : "API key",
+            : state.hasKey === false
+              ? "No API key"
+              : "API key",
         scopeName ?? state.scopeLabel,
       ]}
       actions={
@@ -1922,12 +1940,19 @@ export function ProviderConnectionPage({
                   ? "Sign in again"
                   : changeSignIn
                     ? "Change sign-in"
-                    : "Replace key"}
+                    : state.hasKey === false
+                      ? "Add key"
+                      : "Replace key"}
               </RowButton>
               <MoreMenu label={`More actions for ${config.title}`}>
                 {config.provider === "claude_subscription" ? (
                   <DropdownMenuItem onSelect={() => setReplacing(true)}>
                     Replace setup token
+                  </DropdownMenuItem>
+                ) : null}
+                {state.removeKey && state.hasKey !== false ? (
+                  <DropdownMenuItem onSelect={() => setRemovingKey(true)}>
+                    Remove key
                   </DropdownMenuItem>
                 ) : null}
                 <DropdownMenuItem variant="destructive" onSelect={() => setDisconnecting(true)}>
@@ -1975,7 +2000,9 @@ export function ProviderConnectionPage({
                   : status.status === "unavailable"
                     ? "Unavailable"
                     : state.connected
-                      ? "Stored encrypted"
+                      ? state.hasKey === false
+                        ? "None"
+                        : "Stored encrypted"
                       : "Not connected"}
               </DetailAsideItem>
             )}
@@ -2033,6 +2060,17 @@ export function ProviderConnectionPage({
         {footnote ? <DetailSection>{footnote}</DetailSection> : null}
       </DetailPageBody>
       <ReplaceKeyDialog state={state} open={replacing} onOpenChange={setReplacing} />
+      {state.removeKey ? (
+        <ConfirmDialog
+          open={removingKey}
+          onOpenChange={setRemovingKey}
+          title={`Remove the ${config.title} key?`}
+          description="Opengeni stops sending a key to this endpoint. You can add one again at any time."
+          confirmLabel="Remove key"
+          pendingLabel="Removing…"
+          onConfirm={async () => (await state.removeKey?.()) ?? false}
+        />
+      ) : null}
       <ProviderDisconnectDialog
         state={state}
         open={disconnecting}
@@ -2118,7 +2156,7 @@ export function ProviderConnectPage({
     <ModelsFormPage
       connectStep
       backLabel={state.connected ? config.title : listLabel}
-      headerAside={<ProviderTile provider={config.provider} />}
+      headerAside={<ProviderTile provider={config.mark ?? config.provider} />}
       title={
         state.connected
           ? credential.choices.length > 1

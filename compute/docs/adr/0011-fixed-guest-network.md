@@ -17,8 +17,9 @@ Sandboxes run untrusted code next to each other and next to the host.
   address, which the namespace translates the guest to.
 - Each sandbox has its own network namespace and firewall. The internet is
   allowed. The host, private, shared, link-local (including the cloud metadata
-  address), loopback, multicast and reserved ranges, and other sandboxes are
-  not. Spoofed addresses and ARP claims are dropped.
+  address), loopback, multicast and reserved ranges, Azure's WireServer
+  (168.63.129.16, public but reachable from any Azure VM), and other
+  sandboxes are not. Spoofed addresses and ARP claims are dropped.
 - A host may list exact destinations beyond the internet, each a name, an
   address or a range with the TCP ports guests may open there (`--reach`).
   Each opens just those ports, in the same firewalls; nothing always

@@ -26,6 +26,10 @@ interface SettingsTopic {
   keywords?: readonly string[];
   /** Search params that open the setting's own sub-page, when it has one. */
   search?: Record<string, string>;
+  /** Listed only when the rail has no page with this id (the setting lives there instead). */
+  unlessPage?: string;
+  /** The section on its page to scroll to (its id). */
+  hash?: string;
 }
 
 /**
@@ -33,9 +37,11 @@ interface SettingsTopic {
  * when they don't know the page's name.
  */
 const PAGE_KEYWORDS: Record<string, readonly string[]> = {
-  "workspace:general": ["workspace name", "workspace id", "preferences"],
-  "workspace:access": ["people", "members", "invite", "permissions", "roles", "share"],
+  "workspace:general": ["workspace name", "meetings"],
+  // "access", "people" and "available here" are the pages' former names.
+  "workspace:access": ["access", "people", "members", "invite", "permissions", "roles", "share"],
   "workspace:available": [
+    "available here",
     "available",
     "shared",
     "owner",
@@ -47,11 +53,23 @@ const PAGE_KEYWORDS: Record<string, readonly string[]> = {
     "connectors",
   ],
   "workspace:learning": ["knowledge", "skills", "instructions", "memory", "review", "learn"],
-  "workspace:usage": ["budget", "spend", "limit", "monthly", "cost"],
+  "workspace:usage": ["budget", "spend", "limit", "monthly", "cost", "your usage"],
   "workspace:api-keys": ["token", "bearer", "sdk", "key"],
   "workspace:developer": ["webhooks", "credential provider", "events", "sdk", "integration"],
+  "workspace:cloud": [
+    "aws",
+    "azure",
+    "gcp",
+    "google cloud",
+    "iam role",
+    "federated",
+    "workload identity",
+    "oidc",
+  ],
   "account:mine": [
     "my things",
+    "your logins",
+    "plans",
     "my logins",
     "only me",
     "personal",
@@ -59,7 +77,22 @@ const PAGE_KEYWORDS: Record<string, readonly string[]> = {
     "my machines",
     "my subscriptions",
   ],
-  "workspace:/workspaces/$workspaceId/insights": ["usage", "spend", "tokens", "cost", "analytics"],
+  "workspace:/workspaces/$workspaceId/insights": [
+    "insights",
+    "usage",
+    "spend",
+    "tokens",
+    "cost",
+    "analytics",
+  ],
+  "workspace:/workspaces/$workspaceId/insights?view=activity": [
+    "insights",
+    "activity",
+    "blockers",
+    "sessions",
+    "automations",
+    "outcomes",
+  ],
   "workspace:/workspaces/$workspaceId/secrets": [
     "passwords",
     "vault",
@@ -75,6 +108,9 @@ const PAGE_KEYWORDS: Record<string, readonly string[]> = {
     "bitwarden",
     "proton pass",
     "keeper",
+    "aws secrets manager",
+    "azure key vault",
+    "google secret manager",
   ],
   "workspace:/workspaces/$workspaceId/rigs": ["sandbox", "rigs", "docker", "image", "setup script"],
   "workspace:/workspaces/$workspaceId/machines": [
@@ -84,10 +120,15 @@ const PAGE_KEYWORDS: Record<string, readonly string[]> = {
     "server",
     "self-hosted",
   ],
-  "workspace:/workspaces/$workspaceId/computer-use": [
+  "account:this-computer": [
     "permissions",
     "computer use",
     "this computer",
+    "macos permissions",
+    "input monitoring",
+    "voice",
+    "calls",
+    "meetings",
     "screen control",
     "screen recording",
     "accessibility",
@@ -102,15 +143,9 @@ const PAGE_KEYWORDS: Record<string, readonly string[]> = {
     "control the screen",
   ],
   "organization:general": ["organization name", "organization id", "rename organization"],
-  "organization:people": ["members", "invite", "roles", "owner", "admin", "team"],
+  // "people" is the page's former name.
+  "organization:people": ["people", "members", "invite", "roles", "owner", "admin", "team"],
   "organization:workspaces": ["new workspace", "create workspace", "delete workspace"],
-  "organization:identity": [
-    "identity and mission",
-    "mission",
-    "company profile",
-    "about",
-    "documents",
-  ],
   "organization:shared": [
     "shared",
     "available",
@@ -139,6 +174,7 @@ const PAGE_KEYWORDS: Record<string, readonly string[]> = {
     "compaction",
   ],
   "organization:integrations": [
+    "connected tools",
     "allowed connected tools",
     "integrations",
     "connectors",
@@ -146,6 +182,8 @@ const PAGE_KEYWORDS: Record<string, readonly string[]> = {
     "plugins",
   ],
   "organization:agents": [
+    "connected agents",
+    "outside agents",
     "mcp",
     "mcp server",
     "claude code",
@@ -155,7 +193,7 @@ const PAGE_KEYWORDS: Record<string, readonly string[]> = {
     "ide",
     "install",
   ],
-  "organization:insights": ["usage", "spend", "tokens", "cost", "analytics"],
+  "organization:insights": ["insights", "usage", "spend", "tokens", "cost", "analytics"],
   "organization:billing": [
     "credits",
     "payments",
@@ -187,7 +225,24 @@ const PAGE_KEYWORDS: Record<string, readonly string[]> = {
     "admin access",
     "full access",
   ],
+  "account:preferences": [
+    "appearance",
+    "theme",
+    "dark mode",
+    "light mode",
+    "colors",
+    "accent",
+    "font",
+    "text size",
+    "high contrast",
+    "simplified interface",
+    "sidebar",
+    "private chats",
+    "learning",
+  ],
   "account:security": [
+    "account",
+    "security",
     "password",
     "passkeys",
     "sign-in methods",
@@ -202,6 +257,8 @@ const PAGE_KEYWORDS: Record<string, readonly string[]> = {
 /** Settings found by their own name, keyed by the settings rail item id of their page. */
 const PAGE_TOPICS: Record<string, readonly SettingsTopic[]> = {
   "workspace:general": [
+    // Developer holds the workspace ID; without that page, General does.
+    { label: "Workspace ID", keywords: ["id", "sdk"], unlessPage: "workspace:developer" },
     {
       label: "Agent defaults",
       keywords: ["new session defaults", "default agent", "instructions"],
@@ -212,6 +269,11 @@ const PAGE_TOPICS: Record<string, readonly SettingsTopic[]> = {
     { label: "Sandbox environment", keywords: ["default sandbox", "rig"] },
     { label: "Sandbox image", keywords: ["docker", "container"] },
     { label: "Voice input", keywords: ["transcription", "dictation", "microphone", "speech"] },
+    {
+      label: "Meeting defaults",
+      keywords: ["meetings", "recordings", "notes", "retention", "transcripts"],
+      search: { view: "meetings" },
+    },
     { label: "Video generation", keywords: ["video"] },
     {
       label: "Use connected tools automatically",
@@ -226,9 +288,10 @@ const PAGE_TOPICS: Record<string, readonly SettingsTopic[]> = {
     { label: "Create API key", keywords: ["new key", "token"], search: { key: "new" } },
   ],
   // Only in the desktop app, like its page: dictating into any app with a shortcut.
-  "workspace:/workspaces/$workspaceId/computer-use": [
+  "account:this-computer": [
     {
       label: "Dictation",
+      search: { view: "dictation" },
       keywords: [
         "dictate",
         "voice typing",
@@ -245,11 +308,56 @@ const PAGE_TOPICS: Record<string, readonly SettingsTopic[]> = {
     },
   ],
   "workspace:developer": [
+    { label: "Workspace ID", keywords: ["id", "sdk", "api", "tenant"] },
     { label: "Add webhook", keywords: ["events", "callback"], search: { view: "new-webhook" } },
     {
       label: "Credential provider",
       keywords: ["run credentials"],
       search: { view: "credential-provider" },
+    },
+  ],
+  "organization:general": [
+    {
+      label: "Organization identity",
+      keywords: ["identity and mission", "mission", "company profile", "agent changes"],
+    },
+  ],
+  "account:preferences": [
+    {
+      label: "Appearance",
+      keywords: [
+        "theme",
+        "dark mode",
+        "light mode",
+        "system",
+        "colors",
+        "accent",
+        "background",
+        "foreground",
+        "font",
+        "text size",
+      ],
+    },
+    { label: "Simplified interface", keywords: ["geni", "shorter menus", "show all features"] },
+    {
+      label: "Inbox",
+      // Preferences' Inbox settings: section#inbox, as the Inbox page's settings icon opens them.
+      hash: "inbox",
+      keywords: [
+        "inbox settings",
+        "notifications",
+        "paused goals",
+        "replies",
+        "phone alerts",
+        "time-sensitive",
+        "focus",
+        "teammates",
+        "tidy",
+      ],
+    },
+    {
+      label: "Agent learning in your private chats",
+      keywords: ["only me", "private chats", "learning", "knowledge", "skills", "memory"],
     },
   ],
   "organization:people": [
@@ -341,25 +449,39 @@ const PAGE_TOPICS: Record<string, readonly SettingsTopic[]> = {
   ],
 };
 
-/** The same link with extra search params, to open a setting's sub-page. */
-function withSearch(link: ReactElement, extra: Record<string, string> | undefined): ReactElement {
-  if (!extra || !isValidElement(link)) return link;
+/** The same link with extra search params or a section to scroll to. */
+function withTarget(link: ReactElement, topic: SettingsTopic): ReactElement {
+  const { search: extra, hash } = topic;
+  if ((!extra && !hash) || !isValidElement(link)) return link;
   const props = link.props as { search?: unknown };
   const current =
     props.search && typeof props.search === "object"
       ? (props.search as Record<string, unknown>)
       : {};
-  return cloneElement(link as ReactElement<{ search?: unknown }>, {
-    search: { ...current, ...extra },
+  return cloneElement(link as ReactElement<{ search?: unknown; hash?: string }>, {
+    ...(extra ? { search: { ...current, ...extra } } : {}),
+    ...(hash ? { hash } : {}),
   });
 }
 
-/** Every page in the rail and the settings inside them, in rail order. */
+/**
+ * Every page in the rail and the settings inside them, in rail order. A page's
+ * `withoutTopics` (settings it doesn't show the person) aren't offered.
+ */
 export function settingsSearchEntries(
   sections: readonly SettingsRailSection[],
   showPurchasePrompts = true,
 ): SettingsSearchEntry[] {
   const entries: SettingsSearchEntry[] = [];
+  const pages = new Set(
+    sections.flatMap((section) => [
+      ...section.groups.flatMap((group) => group.items.map((item) => item.id)),
+      ...(section.searchOnly ?? []).map((page) => page.id),
+    ]),
+  );
+  const listed = (topic: SettingsTopic) => !topic.unlessPage || !pages.has(topic.unlessPage);
+  const topicsOf = (page: { id: string; withoutTopics?: readonly string[] }) =>
+    (PAGE_TOPICS[page.id] ?? []).filter((topic) => !page.withoutTopics?.includes(topic.label));
   for (const section of sections) {
     for (const group of section.groups) {
       // Under Advanced, a page's place is the scope it belongs to.
@@ -376,27 +498,38 @@ export function settingsSearchEntries(
             ? ["credit balance", "plan", "workspace budgets"]
             : (PAGE_KEYWORDS[item.id] ?? []),
         });
-        for (const topic of limitedBilling ? [] : (PAGE_TOPICS[item.id] ?? [])) {
+        for (const topic of limitedBilling ? [] : topicsOf(item).filter(listed)) {
           entries.push({
             id: `${item.id}#${topic.label}`,
             label: topic.label,
             location: `${location} · ${item.label}`,
             icon: item.icon,
-            link: withSearch(item.link, topic.search),
+            link: withTarget(item.link, topic),
             keywords: topic.keywords ?? [],
           });
         }
       }
     }
     for (const page of section.searchOnly ?? []) {
+      const location = page.location ?? section.label;
       entries.push({
         id: page.id,
         label: page.label,
-        location: section.label,
+        location,
         icon: page.icon,
         link: page.link,
-        keywords: page.keywords ?? [],
+        keywords: page.keywords ?? PAGE_KEYWORDS[page.id] ?? [],
       });
+      for (const topic of topicsOf(page).filter(listed)) {
+        entries.push({
+          id: `${page.id}#${topic.label}`,
+          label: topic.label,
+          location: `${location} · ${page.label}`,
+          icon: page.icon,
+          link: withTarget(page.link, topic),
+          keywords: topic.keywords ?? [],
+        });
+      }
     }
   }
   return entries;

@@ -248,7 +248,7 @@ function parseConnectionIds(raw: string | undefined): string[] | undefined {
 
 function socialHttpException(error: unknown): HTTPException {
   if (error instanceof OrganizationIntegrationDeniedError) {
-    return new HTTPException(403, { message: error.message });
+    return new HTTPException(403, { message: error.message, cause: error });
   }
   const message = errorMessage(error);
   if (message.includes("not found")) {

@@ -4,7 +4,7 @@
 // are provider-neutral (`subscription-account.ts`); only where the data comes
 // from differs. Codex still reads its session endpoint, which alone reports a
 // turn waiting for capacity and offers a live usage check.
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import type {
   CodexAccount,
   CodexUsageMap,
@@ -49,6 +49,56 @@ export function SubscriptionAccountIndicator(props: IndicatorProps) {
   ) : (
     <SharedAccountSource {...props} />
   );
+}
+
+/**
+ * The share of the chat's subscription account still left, from its most
+ * used window (a 5-hour or weekly limit), or null when the account's usage
+ * isn't known. The same readings the account menu shows.
+ */
+export function subscriptionUsageLeft(state: SubscriptionAccountState): number | null {
+  const usage = state.current?.usage;
+  if (!usage) return null;
+  if (usage.exhaustedUntil) return 0;
+  const used = usage.windows
+    .map((window) => window.usedPercent)
+    .filter((value): value is number => typeof value === "number");
+  if (used.length === 0) return null;
+  return Math.max(0, Math.min(100, Math.round(100 - Math.max(...used))));
+}
+
+/** Renders `children` with the chat's subscription usage left (see `subscriptionUsageLeft`). */
+export function SubscriptionUsageLeft(
+  props: IndicatorProps & { children: (left: number | null) => ReactNode },
+) {
+  return props.provider === "codex" ? (
+    <CodexUsageLeft {...props} />
+  ) : (
+    <SharedUsageLeft {...props} />
+  );
+}
+
+function CodexUsageLeft(props: IndicatorProps & { children: (left: number | null) => ReactNode }) {
+  const codex = useCodexAccounts({
+    sessionId: props.sessionId,
+    pollIntervalMs: 60_000,
+    ...(props.events !== undefined ? { events: props.events } : {}),
+  });
+  const state = codexAccountState(codex, { checking: false, checked: false, failed: false });
+  return <>{props.children(subscriptionUsageLeft(state))}</>;
+}
+
+function SharedUsageLeft(props: IndicatorProps & { children: (left: number | null) => ReactNode }) {
+  const account = useSessionModelAccount({
+    workspaceId: props.workspaceId,
+    sessionId: props.sessionId,
+    provider: props.provider,
+    organizationId: props.organizationId,
+    pollIntervalMs: 60_000,
+    ...(props.events !== undefined ? { events: props.events } : {}),
+  });
+  const state = sharedAccountState(props.provider, account, props.servingTurnId);
+  return <>{props.children(subscriptionUsageLeft(state))}</>;
 }
 
 /** Renders the neutral state; identical for every provider. */

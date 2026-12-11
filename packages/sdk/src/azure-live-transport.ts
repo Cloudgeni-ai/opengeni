@@ -1,5 +1,6 @@
 import { startCodexRealtimeWebrtc, type StartCodexRealtimeWebrtcOptions } from "./codex-realtime";
 import type { RealtimeControllerTransportStarter } from "./codex-realtime-controller";
+import { ChannelEventTarget } from "./dom-compat";
 
 type Envelope = Record<string, unknown>;
 const MAX_FRAGMENT_BYTES = 64_000;
@@ -14,7 +15,7 @@ function takeUtf8Tail(text: string, maxBytes = MAX_FRAGMENT_BYTES): string {
 }
 
 /** Azure Live has timed transcript fragments, not provider-finalized turns. */
-export class AzureLiveDataChannel extends EventTarget {
+export class AzureLiveDataChannel extends ChannelEventTarget {
   private pending: {
     role: "user" | "assistant";
     text: string;
@@ -33,14 +34,14 @@ export class AzureLiveDataChannel extends EventTarget {
   private userSinceDelegation = "";
   private draining: Promise<void> | null = null;
   private finishDrain: ((error?: Error) => void) | null = null;
-  private readonly onOpen = () => this.dispatchEvent(new Event("open"));
+  private readonly onOpen = () => this.emit("open");
   private readonly onClose = () => {
     this.providerClosed = true;
     this.flush();
     this.finishDrain?.();
-    this.dispatchEvent(new Event("close"));
+    this.emit("close");
   };
-  private readonly onError = () => this.dispatchEvent(new Event("error"));
+  private readonly onError = () => this.emit("error");
   private readonly onMessage = (event: MessageEvent) => {
     if (typeof event.data !== "string" || event.data.length > 1_048_576) return;
     let value: unknown;
@@ -72,9 +73,8 @@ export class AzureLiveDataChannel extends EventTarget {
   asRtcDataChannel(): RTCDataChannel {
     return this as unknown as RTCDataChannel;
   }
-  private emit(value: Envelope): void {
-    if (!this.closed)
-      this.dispatchEvent(new MessageEvent("message", { data: JSON.stringify(value) }));
+  private message(value: Envelope): void {
+    if (!this.closed) this.emit("message", JSON.stringify(value));
   }
   private flush(): void {
     if (this.timer) clearTimeout(this.timer);
@@ -82,7 +82,7 @@ export class AzureLiveDataChannel extends EventTarget {
     const pending = this.pending;
     this.pending = null;
     if (!pending?.text) return;
-    this.emit({
+    this.message({
       type: "transcript.segment",
       turn: {
         id: `${this.prefix}:${++this.ordinal}`,
@@ -115,7 +115,7 @@ export class AzureLiveDataChannel extends EventTarget {
       )
         this.flush();
       if (new TextEncoder().encode(value.delta).byteLength > MAX_FRAGMENT_BYTES) {
-        this.emit({
+        this.message({
           type: "error",
           error: { message: "Voice transcript fragment exceeded the supported size" },
         });
@@ -138,7 +138,7 @@ export class AzureLiveDataChannel extends EventTarget {
       this.flush();
       const spoken = this.userSinceDelegation.trim();
       this.userSinceDelegation = "";
-      this.emit({
+      this.message({
         type: "delegation.created",
         item: {
           id: delegation.id,
@@ -161,7 +161,7 @@ export class AzureLiveDataChannel extends EventTarget {
       value.type === "session.updated" ||
       value.type === "error"
     )
-      this.emit(value);
+      this.message(value);
   }
   send(payload: string): void {
     if (this.readyState !== "open") throw Error("Hosted voice channel is not open");
@@ -241,7 +241,7 @@ export class AzureLiveDataChannel extends EventTarget {
     this.raw.removeEventListener("close", this.onClose);
     this.raw.removeEventListener("error", this.onError);
     this.raw.removeEventListener("message", this.onMessage);
-    this.dispatchEvent(new Event("close"));
+    this.emit("close");
   }
 }
 

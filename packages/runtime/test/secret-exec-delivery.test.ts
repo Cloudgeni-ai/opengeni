@@ -355,6 +355,7 @@ describe("secret exec delivery on the local backend", () => {
       JSON.stringify({
         cmd: 'IFS= read -r v; printf %s "$v" | sha256sum',
         tty: false,
+        background: true,
         yield_time_ms: 300,
       }),
     )) as string;
@@ -391,7 +392,7 @@ describe("secret exec delivery on the local backend", () => {
     const command = `sleep 2; printf %s "{{secret:Canary}}" > '${out}'`;
     const first = (await h.exec.invoke(
       runContext,
-      JSON.stringify({ cmd: command, tty: false, yield_time_ms: 300 }),
+      JSON.stringify({ cmd: command, tty: false, background: true, yield_time_ms: 300 }),
       { toolCall: { callId: "call_bg" } } as never,
     )) as string;
     expect(first).toContain("session ID");

@@ -35,6 +35,7 @@ const COPIED = [
   "instructions",
   "policy_role",
   "skills",
+  "skill_set_digest",
   "tools",
   "tool_policy",
   "first_party_mcp_tools",
@@ -79,6 +80,10 @@ const COPIED = [
   "agent_version",
   "agent_prompt_version",
   "agent_overrides",
+  // The workspace persona pinned in the system prompt (personal instructions
+  // migration): the fork repeats the source's history, whose change notes are
+  // relative to that pin, so it keeps the same prompt.
+  "prompt_workspace_persona",
 ] as const;
 
 const fresh = (value: unknown) => () => value;
@@ -131,6 +136,8 @@ const OWN: Record<string, { why: string; expected: (context: Context) => unknown
       return rest;
     },
   },
+  // Migration 1924: derived from metadata, which drops the schedule run link.
+  scheduled_task_id: { why: "not a run of the source's automation", expected: fresh(null) },
   resources: {
     why: "the source creator's credential bindings are stripped",
     expected: ({ source }) => source.resources,
@@ -179,6 +186,10 @@ const OWN: Record<string, { why: string; expected: (context: Context) => unknown
   queue_head_position: { why: "its own queue", expected: fresh(0) },
   queue_tail_position: { why: "its own queue", expected: fresh(0) },
   sandbox_group_id: { why: "its own sandbox group", expected: equalsForkId },
+  sandbox_size: {
+    why: "its own sandbox group starts at the standard size",
+    expected: fresh(null),
+  },
   // The source here runs in its own group sandbox. A source on a Connected
   // Machine forks onto that machine through the route fence instead
   // (session-fork-machine-postgres.test.ts).
@@ -408,6 +419,7 @@ async function configuredSource(org: Org) {
     search_records_as_input = true,
     first_request_tools_revision = 1,
     agent_id = ${crypto.randomUUID()}, agent_prompt_revision = 1,
+    prompt_workspace_persona = ${shared.admin.json({ identity: "Release bot", template: null })},
     avatar = ${shared.admin.json({ kind: "emoji", emoji: "🚀", hue: 210 })},
     awaiting_connection_since = now(),
     awaiting_connection_keys = array['connection-card:00000000000000aa']
@@ -532,6 +544,7 @@ describe("a fork is the same agent as its source", () => {
       "first_request_tools_revision",
       "agent_id",
       "agent_prompt_revision",
+      "prompt_workspace_persona",
     ]) {
       expect({ column, value: source[column] }).not.toEqual({ column, value: blank[column] });
     }

@@ -76,12 +76,20 @@ describe("additive workload volume hooks", () => {
 
   test.skipIf(!helm)("empty hooks omit unused keys and preserve the collector config", async () => {
     const pods = await render({ observability: { collector: { enabled: true } } });
-    for (const component of ["api", "worker-control", "worker-turns"]) {
+    for (const component of ["api", "worker-turns"]) {
       const pod = pods.get(component)!;
       expect(pod).toBeDefined();
       expect(pod.volumes).toBeUndefined();
       expect(pod.containers[0]!.volumeMounts).toBeUndefined();
     }
+    // The control worker's only built-in volume is its speaker models cache.
+    const control = pods.get("worker-control")!;
+    expect(control.volumes).toEqual([
+      { name: "speaker-models-cache", emptyDir: { sizeLimit: "2Gi" } },
+    ]);
+    expect(control.containers[0]!.volumeMounts).toEqual([
+      { name: "speaker-models-cache", mountPath: "/var/cache/opengeni/speaker-models" },
+    ]);
     const collector = pods.get("otel-collector")!;
     expect(collector.volumes).toEqual([
       { name: "config", configMap: { name: "mount-test-opengeni-otel-collector" } },
@@ -114,8 +122,16 @@ describe("additive workload volume hooks", () => {
         ] as const) {
           const pod = pods.get(component)!;
           expect(pod).toBeDefined();
+          // Built-in volumes come first: the collector's config, and the control
+          // worker's speaker models cache plus the inventory token when enabled.
           const builtin =
-            component === "otel-collector" || (component === "worker-control" && inventory) ? 1 : 0;
+            component === "otel-collector"
+              ? 1
+              : component === "worker-control"
+                ? inventory
+                  ? 2
+                  : 1
+                : 0;
           expect(pod.volumes!.slice(builtin)).toEqual(expected.extraVolumes);
           expect(pod.containers[0]!.volumeMounts!.slice(builtin)).toEqual(
             expected.extraVolumeMounts,

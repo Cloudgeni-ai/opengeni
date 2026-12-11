@@ -128,6 +128,22 @@ export async function readTurnBillingOrigin(
   });
 }
 
+/** The person who started a turn, or null for service work or a missing turn. */
+export async function readTurnInitiatingHuman(
+  db: Database,
+  input: { accountId: string; workspaceId: string; turnId: string },
+): Promise<string | null> {
+  return await withRlsContext(db, input, async (tx) => {
+    const [turn] = await rawRows<{ initiatingHumanSubjectId: string | null }>(
+      tx,
+      sql`SELECT initiating_human_subject_id AS "initiatingHumanSubjectId" FROM session_turns
+        WHERE account_id=${input.accountId}::uuid AND workspace_id=${input.workspaceId}::uuid
+          AND id=${input.turnId}::uuid`,
+    );
+    return turn?.initiatingHumanSubjectId ?? null;
+  });
+}
+
 export function currentCreditDebitAttribution(): CreditDebitAttribution {
   return creditDebitAttributionContext.getStore() ?? { kind: "unknown" };
 }
@@ -143,22 +159,40 @@ export function withCreditDebitAttribution<T>(
   );
 }
 
+/**
+ * The funding origin and initiating person a turn was admitted with: the live
+ * turn's, else those recorded when its chat was deleted (a call that settles
+ * after the deletion is billed as the live turn would have been).
+ */
+export async function turnBillingFacts(
+  tx: Database,
+  input: { accountId: string; workspaceId: string; turnId: string },
+): Promise<{ initiatingHumanSubjectId: string | null; billingOrigin: string | null } | null> {
+  const [turn] = await rawRows<{
+    initiatingHumanSubjectId: string | null;
+    billingOrigin: string | null;
+  }>(
+    tx,
+    sql`(SELECT initiating_human_subject_id AS "initiatingHumanSubjectId",
+          billing_origin AS "billingOrigin"
+        FROM session_turns WHERE account_id=${input.accountId}::uuid
+          AND workspace_id=${input.workspaceId}::uuid AND id=${input.turnId}::uuid)
+      UNION ALL
+      (SELECT initiating_human_subject_id, billing_origin
+        FROM deleted_session_turns WHERE account_id=${input.accountId}::uuid
+          AND workspace_id=${input.workspaceId}::uuid AND turn_id=${input.turnId}::uuid)
+      LIMIT 1`,
+  );
+  return turn ?? null;
+}
+
 /** Read one immutable turn, rejecting a missing receipt rather than service. */
 export async function creditDebitAttributionForTurn(
   db: Database,
   input: { accountId: string; workspaceId: string; turnId: string },
 ): Promise<CreditDebitAttribution> {
   return withRlsContext(db, input, async (tx) => {
-    const [turn] = await rawRows<{
-      initiatingHumanSubjectId: string | null;
-      billingOrigin: string | null;
-    }>(
-      tx,
-      sql`SELECT initiating_human_subject_id AS "initiatingHumanSubjectId",
-          billing_origin AS "billingOrigin"
-        FROM session_turns WHERE account_id=${input.accountId}::uuid
-          AND workspace_id=${input.workspaceId}::uuid AND id=${input.turnId}::uuid`,
-    );
+    const turn = await turnBillingFacts(tx, input);
     if (!turn) throw new Error("Paid credit debit initiating turn is unavailable");
     return CreditDebitAttribution.parse({
       kind: "turn",

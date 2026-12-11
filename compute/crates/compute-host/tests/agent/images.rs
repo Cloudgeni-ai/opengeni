@@ -3,7 +3,9 @@
 //! for each new disk, an agent after a restart included; an image nowhere
 //! is refused and frees the id. A create waiting for its image keeps its
 //! room. An image the host is asked to keep is fetched ahead of its
-//! creates (ADR 41).
+//! creates (ADR 41). A host without its base image yet, as a new one
+//! that joined before install.sh built it, sends creates of it elsewhere
+//! and creates sandboxes of stored images meanwhile.
 
 use std::future::Future;
 use std::path::{Path, PathBuf};
@@ -12,7 +14,7 @@ use std::time::Duration;
 
 use compute_core::{Admission, HostPolicy};
 use compute_engine::{CancellationToken, EngineError};
-use compute_host::protocol::{Id, ImageId, SandboxConfig};
+use compute_host::protocol::{ErrorCode, Id, ImageId, Reply, Request, SandboxConfig};
 use compute_host::{
     Archive, Claimed, Directory, FetchInto, FetchedMemory, HostAgent, HostError, Owned, OwnerEpoch,
     Receipt, SavedFiles, Stamp, Store,
@@ -100,6 +102,56 @@ async fn creates_fetch_their_image_once_keep_it_and_copy_it() {
     .unwrap();
     handle.create(id(6), sandbox).await.unwrap();
     assert_eq!(std::fs::read(disk(&state, id(6))).unwrap(), b"an image");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_host_without_its_base_image_yet_sends_creates_of_it_elsewhere() {
+    let root = Lab::root();
+    std::fs::remove_file(root.join("base.img")).unwrap();
+    let store = Directory::new(root.join("store"));
+    let file = root.join("image.ext4");
+    std::fs::write(&file, b"an image").unwrap();
+    let image = store.put_rootfs(&file).await.unwrap();
+    let lab = Lab::start_stored(root.clone(), Arc::default(), store).await;
+    let state = root.join("state");
+    let base = SandboxConfig::new(1, 128, NEVER);
+
+    // Refused as a full host refuses, which the control service places
+    // elsewhere, before anything of it is made.
+    let refused = lab
+        .client
+        .call(&Request::Create {
+            id: id(1),
+            config: base.clone(),
+        })
+        .await
+        .unwrap();
+    assert!(
+        matches!(&refused, Reply::Error { code: ErrorCode::HostFull, message } if message.contains("no base image")),
+        "{refused:?}"
+    );
+    assert!(!disk(&state, id(1)).exists());
+    // An empty file, as a reset can leave one, is none either.
+    std::fs::write(root.join("base.img"), b"").unwrap();
+    let refused = lab.handle.create(id(1), base.clone()).await;
+    assert!(
+        matches!(&refused, Err(HostError::NoBaseImage(_))),
+        "{refused:?}"
+    );
+
+    // A stored image's sandbox needs no base image, and takes the id the
+    // refusals left free.
+    lab.handle
+        .create(id(1), base.clone().with_image(image))
+        .await
+        .unwrap();
+    assert_eq!(std::fs::read(disk(&state, id(1))).unwrap(), b"an image");
+
+    // Once install.sh has built it, creates of it go ahead, with the agent
+    // that started without it.
+    std::fs::write(root.join("base.img"), b"base").unwrap();
+    lab.handle.create(id(2), base).await.unwrap();
+    assert_eq!(std::fs::read(disk(&state, id(2))).unwrap(), b"base");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

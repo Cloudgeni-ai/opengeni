@@ -1,7 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type {
   PreferenceRegistrySnapshot,
-  ResolvedCompanyProfileSnapshot,
   ResolvedWorkspaceInstructionPolicySnapshot,
 } from "@opengeni/contracts";
 import {
@@ -43,36 +42,6 @@ function policy(): ResolvedWorkspaceInstructionPolicySnapshot {
         content: "Mandatory rule",
       },
     ],
-    createdAt: "2026-08-13T00:00:00.000Z",
-  };
-}
-
-function profile(): ResolvedCompanyProfileSnapshot {
-  return {
-    id: identity(),
-    accountId: identity(),
-    workspaceId: identity(),
-    sessionId: identity(),
-    turnId: identity(),
-    attemptId: identity(),
-    executionGeneration: 1,
-    profile: {
-      id: identity(),
-      revision: 1,
-      contentHash: "c".repeat(64),
-      activationVersion: 1,
-      activatedAt: "2026-08-13T00:00:00.000Z",
-      provenance: { source: "human", sourceIdHash: null },
-      profile: {
-        identity: "Company identity",
-        mission: null,
-        products: [],
-        customers: [],
-        goals: [],
-        constraints: [],
-      },
-    },
-    snapshotHash: "d".repeat(64),
     createdAt: "2026-08-13T00:00:00.000Z",
   };
 }
@@ -140,8 +109,7 @@ describe("Company Brain model contribution receipts", () => {
       instructionPolicy: policy(),
       workspaceAgentInstructions: null,
       preferences: preferences(),
-      companyProfile: profile(),
-      companyProfileIncluded: false,
+      companyProfileSnapshotId: identity(),
       workspaceMemory: null,
       skillActivations: [],
       skillCatalogText: text,
@@ -163,8 +131,7 @@ describe("Company Brain model contribution receipts", () => {
       instructionPolicy: policy(),
       workspaceAgentInstructions: "Legacy workspace instructions",
       preferences: preferences(),
-      companyProfile: profile(),
-      companyProfileIncluded: false,
+      companyProfileSnapshotId: identity(),
       workspaceMemory: null,
       skillActivations: [
         {
@@ -208,8 +175,7 @@ describe("Company Brain model contribution receipts", () => {
       instructionPolicy: emptyPolicy,
       workspaceAgentInstructions: "Use the workspace release checklist.",
       preferences: null,
-      companyProfile: { ...profile(), profile: null },
-      companyProfileIncluded: true,
+      companyProfileSnapshotId: identity(),
       workspaceMemory: null,
       skillActivations: [],
     });

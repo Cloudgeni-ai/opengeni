@@ -292,6 +292,13 @@ export const EVENT_TRIGGER_TYPES_MAX = 32;
 export const EVENT_TRIGGER_CONDITIONS_MAX = 16;
 export const DEFAULT_EVENT_RUNS_PER_HOUR = 30;
 export const MAX_EVENT_RUNS_PER_HOUR = 1000;
+/** The longest quiet period an automation may wait for before an event run. */
+export const MAX_EVENT_QUIET_SECONDS = 900;
+/**
+ * A quiet period never holds a run back longer than this many times its
+ * length after the first event, so a steady stream of events still runs.
+ */
+export const EVENT_QUIET_MAX_WAIT_FACTOR = 3;
 /** Raw delivery bodies are deleted after this many days; delivery rows stay. */
 export const EVENT_DELIVERY_BODY_RETENTION_DAYS = 7;
 /** Normalized events and delivery rows are deleted after this many days. */
@@ -546,6 +553,38 @@ export const WEBHOOK_FORMAT_PRESETS = {
     url: "data.url",
     actor: "data.actor",
   },
+  /**
+   * Azure Monitor alerts in the common alert schema. An action group can't
+   * sign its requests, so the address carries the secret. The type is the
+   * alert's monitor condition, `Fired` or `Resolved`. The alert's id with
+   * that condition and the time it fired is the event's id: a notification
+   * sent twice runs automations once, an alert's resolution is its own event,
+   * and so is each test alert an action group sends under one mock id. An id
+   * longer than 200 bytes, such as a test alert's rule path with a long rule
+   * name, is kept as its start and a hash of the whole id. An alert happened
+   * when it resolved, else when it fired: Azure sends a resolved time only
+   * for metric alerts, so a resolved log alert reads at the time it fired.
+   */
+  "azure-monitor": {
+    preset: "azure-monitor",
+    signature: { scheme: "url_token" },
+    type: { path: "data.essentials.monitorCondition" },
+    eventId: {
+      parts: [
+        { path: "data.essentials.alertId" },
+        { path: "data.essentials.monitorCondition" },
+        { path: "data.essentials.firedDateTime" },
+      ],
+    },
+    occurredAt: ["data.essentials.resolvedDateTime", "data.essentials.firedDateTime"],
+    summary: ["data.essentials.description", "data.essentials.alertRule"],
+    subject: "data.essentials.alertRule",
+    url: [
+      "data.essentials.investigationLink",
+      "data.alertContext.LinkToFilteredSearchResultsUI",
+      "data.alertContext.LinkToSearchResults",
+    ],
+  },
 } satisfies Record<string, WebhookFormatInput>;
 export type WebhookFormatPreset = keyof typeof WEBHOOK_FORMAT_PRESETS;
 export const WEBHOOK_FORMAT_PRESET_NAMES = Object.keys(
@@ -575,24 +614,6 @@ export function currentWebhookAdapter(source: {
     return { adapter: "custom", format: source.format ?? webhookFormatOfPreset(source.adapter) };
   }
   return { adapter: source.adapter, format: source.format };
-}
-
-/**
- * Which webhook something names, for telling whether a source is the one a
- * template wants: `standard`, or `custom` with its preset (null for a format
- * written out by hand). The older `linear` and `sentry` are custom with that
- * preset.
- */
-export function webhookPresetOf(input: {
-  adapter?: WebhookEventAdapter | null | undefined;
-  preset?: string | null | undefined;
-}): { adapter: "standard" | "custom"; preset: string | null } {
-  if (input.adapter === "linear" || input.adapter === "sentry") {
-    return { adapter: "custom", preset: input.adapter };
-  }
-  return input.adapter === "custom"
-    ? { adapter: "custom", preset: input.preset ?? null }
-    : { adapter: "standard", preset: null };
 }
 
 export const EventSourceMcpBinding = /* @__PURE__ */ defineSchema(() =>
@@ -635,6 +656,13 @@ export const EventSource = /* @__PURE__ */ defineSchema(() =>
     statusReasonCode: z.string().nullable().default(null),
     /** What the app or server said about it, verbatim, when it said something. */
     statusReasonDetail: z.string().nullable().default(null),
+    /**
+     * The source itself is active, but every automation on it is blocked for
+     * a reason about the source (it needs reconnecting, it isn't answering):
+     * `status` then reads `blocked` with that reason. Such a source can still
+     * be picked; fixing it brings its automations back. Absent otherwise.
+     */
+    triggersBlocked: z.literal(true).optional(),
     /** The URL to paste into the sending app. Webhook sources only. */
     webhookUrl: z.string().nullable(),
     /**
@@ -1175,6 +1203,19 @@ export const ScheduledTaskEventsInput = /* @__PURE__ */ defineSchema(() =>
       maxRunsPerHour: z.number().int().min(1).max(MAX_EVENT_RUNS_PER_HOUR).optional(),
       /** Finish the automation after its first run, whichever trigger fires first. */
       once: z.boolean().optional(),
+      /**
+       * One run per subject (a pull request, an issue, a thread): events
+       * about different subjects start separate runs, and a subject's next
+       * run waits while the chat of its previous run is still working.
+       */
+      runPerSubject: z.boolean().optional(),
+      /**
+       * Start a run only once no new event about it has arrived for this many
+       * seconds (and at the latest three times this after the first), so a
+       * burst becomes one run. Null keeps the default: a few seconds after the
+       * first event.
+       */
+      quietSeconds: z.number().int().min(0).max(MAX_EVENT_QUIET_SECONDS).nullable().optional(),
     })
     .strict(),
 );
@@ -1186,6 +1227,10 @@ export const ScheduledTaskEvents = /* @__PURE__ */ defineSchema(() =>
     triggers: z.array(EventTrigger),
     maxRunsPerHour: z.number().int(),
     once: z.boolean(),
+    /** Events about different subjects start separate runs. Absent from older servers. */
+    runPerSubject: z.boolean().default(false),
+    /** The quiet period before a run, in seconds; null is the default settle delay. */
+    quietSeconds: z.number().int().nullable().default(null),
     /** When a once-automation finished. */
     completedAt: Timestamp.nullable(),
     /** When the storm guard last held events back; null when it is not holding any. */
@@ -1257,3 +1302,5 @@ export const ListEventTypesResponse = /* @__PURE__ */ defineSchema(() =>
   z.object({ sourceId: Uuid, eventTypes: z.array(EventTypeDescriptor) }).strict(),
 );
 export type ListEventTypesResponse = z.infer<typeof ListEventTypesResponse>;
+
+export * from "./event-type-names";

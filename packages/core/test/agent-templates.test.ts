@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import {
   AGENT_BUILT_IN_GITHUB_CONNECTOR,
+  BundledSkillId,
   GITHUB_REST_TOOL_NAMES,
   ReadyMadeSetup,
 } from "@opengeni/contracts";
@@ -141,7 +142,7 @@ describe("ready-made agents", () => {
     expect(instructions).not.toContain("Review level");
   });
 
-  test("PR reviewer posts one scannable review: verdict, inline findings with fixes, folded nits", () => {
+  test("PR reviewer posts one scannable review: verdict heading, spaced summary, inline findings with fixes, folded evidence and nits", () => {
     const instructions = agentTemplateByKey("pr-reviewer")?.instructions ?? "";
     const step = (n: number) => {
       const start = instructions.indexOf(`\n${n}. `);
@@ -152,19 +153,43 @@ describe("ready-made agents", () => {
       return instructions.slice(start, end);
     };
     const post = step(6);
-    // One review, verdict first, with a short summary.
+    // One review whose summary is separate short parts, not a block of prose.
     expect(post).toContain("Post one review");
-    expect(post).toContain("starts with a one-line verdict");
-    expect(post).toContain("at most three lines");
+    expect(post).toContain("with a blank line between them");
+    expect(post).toContain("Leave out a part that has nothing to say");
+    expect(post).not.toContain("at most three lines");
+    // The verdict is a heading with the counts that are above zero.
+    expect(post).toContain("### 🔴 Changes needed · 1 Critical, 2 Bug");
+    for (const verdict of [
+      '"✅ Looks good"',
+      '"🟡 Looks good after small fixes"',
+      '"🟡 Needs a decision"',
+      '"🔴 Changes needed"',
+    ]) {
+      expect(post).toContain(verdict);
+    }
+    // A clean diff that waits on a person is not "changes needed".
+    expect(post).toContain(
+      '"🟡 Needs a decision" when no Critical or Bug finding is open but a person must confirm or decide something before merge',
+    );
+    expect(post).toContain("at most two sentences on what the change does and its main risk");
     expect(post).toContain("No praise");
+    // What only a person can do is a checklist, and the evidence is folded away.
+    expect(post).toContain("**Before merge**: a task list (- [ ])");
+    expect(post).toContain("a table with one row per Critical and Bug finding still open");
+    expect(post).toContain("<details><summary>What I checked</summary>");
+    expect(post).toContain("what you did not run");
+    expect(instructions).toContain("say what you need from them in the Before merge list.");
     // Critical and Bug findings sit on the exact line, labelled, with a concrete fix.
-    expect(post).toContain("inline comment on the exact lines");
+    expect(post).toContain(
+      "inline comment on the exact lines, in three parts with a blank line between them",
+    );
     expect(post).toContain("**Bug: retries never stop**");
     // A suggestion replaces the lines its comment covers, so it must match them.
     expect(post).toContain("```suggestion block that replaces exactly the commented lines");
     // Nits never get inline comments: left out or folded away.
     expect(post).toContain("<details><summary>Nits</summary>");
-    expect(post).toContain("Give each finding once.");
+    expect(post).toContain("Give each finding in full once; the table only points to it.");
     // A re-review builds on the earlier one instead of duplicating it.
     const rereview = step(7);
     expect(rereview).toContain("On a re-review");
@@ -181,8 +206,37 @@ describe("ready-made agents", () => {
     for (const template of agentTemplates()) {
       const text = JSON.stringify(template).toLowerCase();
       expect(text).not.toContain("cloudgeni");
-      expect(template.skills).toEqual([]);
+      // Only Skills every chat has: the bundled ones.
+      for (const skill of template.skills) {
+        expect(BundledSkillId.options).toContain(`builtin:${skill.name}` as BundledSkillId);
+      }
     }
+  });
+
+  test("PR reviewer reviews each pull request again after new commits, once per burst", () => {
+    const reviewer = agentTemplateByKey("pr-reviewer");
+    expect(reviewer?.skills).toEqual([{ name: "code-review" }]);
+    expect(reviewer?.instructions).toContain("Read the code-review Skill and follow it");
+    const opens = reviewer?.suggestedTriggers.find(
+      (suggestion) => suggestion.name === "When a pull request opens",
+    );
+    expect(opens?.triggers.flatMap((trigger) => trigger.eventTypes)).toEqual([
+      "pull_request.opened",
+      "pull_request.ready_for_review",
+      "pull_request.reopened",
+      "pull_request.synchronize",
+    ]);
+    // One run per pull request, after pushes settle; drafts still wait.
+    expect(opens?.runPerSubject).toBe(true);
+    expect(opens?.quietSeconds).toBe(120);
+    expect(opens?.triggers[0]?.conditions).toEqual([
+      { field: "data.pull_request.draft", op: "equals", value: false },
+    ]);
+    const mentioned = reviewer?.suggestedTriggers.find(
+      (suggestion) => suggestion.name === "Review when mentioned on a PR",
+    );
+    expect(mentioned?.runPerSubject).toBe(true);
+    expect(mentioned?.quietSeconds).toBeUndefined();
   });
 
   test("CVE scanner runs weekly and on pull requests, skips ones without dependency changes, and hands fixes to PR reviewer", () => {

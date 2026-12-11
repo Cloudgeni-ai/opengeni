@@ -5,8 +5,9 @@ import type { SandboxSetupOperationObservation } from "./sandbox/operation-purpo
 export const MCP_TOOL_CALL_OUTCOMES = [
   "success",
   "provider_declared_error",
-  // A first-party tool refused the caller's arguments before doing any work:
-  // the caller's mistake, not a tool or provider failure.
+  // The tool refused the call as designed and did nothing: the caller's
+  // arguments, or the current state, do not allow it. Not a tool or provider
+  // failure.
   "rejected",
   "auth_needed",
   "outcome_uncertain",
@@ -56,6 +57,22 @@ export function isMcpToolMetricLabel(value: unknown): value is string {
 
 export const MCP_LIFECYCLE_PHASES = ["connect", "close"] as const;
 export const MCP_LIFECYCLE_POLICIES = ["strict", "best_effort"] as const;
+/**
+ * Who runs an MCP server, for operational attribution only (never an
+ * authorization decision). `platform`: Opengeni's own first-party servers,
+ * in-process bridges and local servers, servers reached through our connection
+ * broker, and servers the deployment operator configured. `customer`: a remote
+ * server a customer attached by its URL (a session's API `mcpServers`, a
+ * workspace, organization or plugin connector) without our connection broker
+ * in its path, so its outages are not Opengeni's. Anything unknown counts as
+ * `platform`, so our own alerts never go blind.
+ */
+export const MCP_SERVER_ORIGINS = ["platform", "customer"] as const;
+export type McpServerOrigin = (typeof MCP_SERVER_ORIGINS)[number];
+/** The closed origin label for an untrusted value; anything else is `platform`. */
+export function mcpServerOriginLabel(value: unknown): McpServerOrigin {
+  return value === "customer" ? "customer" : "platform";
+}
 /**
  * `auth_needed`: the connection broker refused setup a credential (sign-in
  * expired or revoked, account not usable for this turn), so the connect never
@@ -184,16 +201,21 @@ export type RuntimeMetricsHooks = {
     outcome: McpToolCallOutcome;
     tool: string;
     durationSeconds: number;
+    /** Who runs the server; absent from older callers, which means `platform`. */
+    origin?: McpServerOrigin;
   }) => void;
   /**
    * One physical MCP connection lifecycle operation. Labels stay structural:
-   * no server, tenant, request, URL, or error-content dimensions are admitted.
+   * no server, tenant, request, URL, or error-content dimensions are admitted;
+   * `origin` is the closed two-value MCP_SERVER_ORIGINS set.
    */
   onMcpLifecycle?: (input: {
     phase: McpLifecyclePhase;
     policy: McpLifecyclePolicy;
     outcome: McpLifecycleOutcome;
     durationSeconds: number;
+    /** Who runs the server; absent from older callers, which means `platform`. */
+    origin?: McpServerOrigin;
   }) => void;
   /**
    * One completed Connected Machine (selfhosted) control op — the out-of-band

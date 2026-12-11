@@ -944,9 +944,7 @@ describe("a command that fails before its operation exists", () => {
 
 describe("a Steer during a Connected Machine command's foreground wait", () => {
   const commandId = "33333333-3333-4333-8333-333333333333";
-  const steerRig = (
-    options: { adopt?: boolean; cutPolling?: boolean; script?: FakeOpScript } = {},
-  ) => {
+  const steerRig = (options: { adopt?: boolean; script?: FakeOpScript } = {}) => {
     const adoptions: SelfhostedBackgroundCommandAdoption[] = [];
     const rig = makeRig({
       defaultScript: () => options.script ?? { frames: [], live: true, holdUntilCancel: true },
@@ -963,11 +961,7 @@ describe("a Steer during a Connected Machine command's foreground wait", () => {
       },
     });
     // The finish floor raises the short requested wait to the full window.
-    const cutPolling = options.cutPolling ?? true;
-    const controller = createTurnToolCancellationController(undefined, {
-      cutPolling,
-      finishFloor: cutPolling,
-    });
+    const controller = createTurnToolCancellationController();
     // The background yield the session hands the op stream, per op.
     const yields = new Map<string, number>();
     const session = rig.session as unknown as {
@@ -987,7 +981,7 @@ describe("a Steer during a Connected Machine command's foreground wait", () => {
     return { rig, controller, invoke, adoptions, yields };
   };
 
-  test("the Connected Machine window is the finish floor, and 30 s with cut polling off", async () => {
+  test("the Connected Machine window is the finish floor", async () => {
     expect(SELFHOSTED_BACKGROUND_MAX_YIELD_MS).toBe(COMMAND_FINISH_FLOOR_MS);
     const done: FakeOpScript = {
       frames: [{ channel: "stdout", bytes: "ok\n" }],
@@ -998,9 +992,6 @@ describe("a Steer during a Connected Machine command's foreground wait", () => {
     expect(await floored.invoke("long_request", 200_000)).toContain("ok");
     expect(floored.yields.get("floored:0")).toBe(COMMAND_FINISH_FLOOR_MS);
     expect(floored.yields.get("long_request:0")).toBe(SELFHOSTED_BACKGROUND_MAX_YIELD_MS);
-    const ordinary = steerRig({ script: done, cutPolling: false });
-    expect(await ordinary.invoke("ordinary", 50_000)).toContain("ok");
-    expect(ordinary.yields.get("ordinary:0")).toBe(30_000);
   });
 
   test("returns the background handle promptly and leaves the command running", async () => {
@@ -1168,10 +1159,7 @@ describe("a worker shutdown during a Connected Machine command's foreground wait
 
   test("hands a model exec_command to the command ledger before its yield window ends", async () => {
     const rig = silentMachineRig();
-    const controller = createTurnToolCancellationController(undefined, {
-      cutPolling: true,
-      finishFloor: true,
-    });
+    const controller = createTurnToolCancellationController();
     try {
       const invocation = sdkExec(controller, rig.session)
         .invoke({} as never, JSON.stringify({ cmd: "npm test", tty: false }), {

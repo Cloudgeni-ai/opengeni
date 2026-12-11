@@ -265,7 +265,7 @@ export function UsageReadout({
         <ValueSkeleton className="w-24" />
         <span
           aria-hidden="true"
-          className="block h-1 w-16 rounded-full bg-surface-3 motion-safe:animate-pulse @max-[639px]/list:hidden"
+          className="block h-1 w-16 rounded-full bg-surface-3 animate-og-skeleton @max-[639px]/list:hidden"
         />
       </span>
     );
@@ -395,7 +395,7 @@ function ValueSkeleton({ className }: { className?: string }) {
     <span
       aria-hidden="true"
       className={cn(
-        "inline-block h-2.5 w-14 rounded-full bg-surface-3 motion-safe:animate-pulse",
+        "inline-block h-2.5 w-14 rounded-full bg-surface-3 animate-og-skeleton",
         className,
       )}
     />
@@ -462,7 +462,7 @@ function BarFull({ label, value, level, fill, resetsLabel, loading }: Parts) {
       {loading ? (
         <span
           aria-hidden="true"
-          className="block h-1 rounded-full bg-surface-3 motion-safe:animate-pulse"
+          className="block h-1 rounded-full bg-surface-3 animate-og-skeleton"
         />
       ) : (
         <UsageTrack level={level} fill={fill} />
@@ -470,7 +470,7 @@ function BarFull({ label, value, level, fill, resetsLabel, loading }: Parts) {
       {loading ? (
         <span
           aria-hidden="true"
-          className="block h-4.5 w-32 rounded bg-surface-2 motion-safe:animate-pulse"
+          className="block h-4.5 w-32 rounded bg-surface-2 animate-og-skeleton"
         />
       ) : resetsLabel ? (
         <p className="text-xs leading-4.5">

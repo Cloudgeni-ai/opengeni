@@ -17,10 +17,12 @@ import {
 import {
   createHydratedPersistenceAdapter,
   type OpenGeniReactNativeAdapters,
+  useNativeImageProxy,
 } from "@opengeni/react-native";
 import { createExpoOpenGeniAdapters, expoStreamingFetch } from "@opengeni/react-native/expo";
 import { forgetAccountRecordings, prepareAccountRecordingsForSignOut } from "@/sign-out-recordings";
 import { forgetArtifactPreviews } from "@/site-preview-store";
+import { forgetAccountUnsentMessages } from "@/sign-out-unsent";
 import {
   createContext,
   type ReactNode,
@@ -47,6 +49,7 @@ import { planAccountPick, wayBackWhenLeaving } from "@/account-switching";
 import { noteAiConsentRefused, watchAiConsentRefusals } from "@/ai-consent-gate";
 import { openLinkFromApp } from "@/app-link-registry";
 import { recordingRequests } from "@/feedback/recent-errors";
+import { expoNetworkAdapter } from "@/network";
 import { forgetVoiceCommands } from "@/voice-commands";
 import { signInThroughWeb, type WebSignInResult } from "@/web-sign-in";
 
@@ -157,9 +160,15 @@ export function AccountProvider({ children }: { children: ReactNode }) {
       }),
       // Tapped Opengeni links open in the app when it can show them.
       links: { openUrl: openLinkFromApp },
+      // Messages waiting for a connection go the moment it is back.
+      network: expoNetworkAdapter,
     }),
     [accountId],
   );
+  // The storage the signed-in account is writing to right now, so signing it
+  // out can stop those writes before deleting what they left.
+  const liveStorageRef = useRef({ accountId, persistence: adapters.persistence });
+  liveStorageRef.current = { accountId, persistence: adapters.persistence };
 
   const persist = useCallback(async (next: AccountsSnapshot) => {
     snapshotRef.current = next;
@@ -288,6 +297,13 @@ export function AccountProvider({ children }: { children: ReactNode }) {
   const [accessContext, setAccessContext] = useState<AccessContext | null>(null);
   const [workspaces, setWorkspaces] = useState<Workspace[]>([]);
   const [config, setConfig] = useState<ClientConfig | null>(null);
+  // Third-party images (connectors' logos, site icons) load through the API's
+  // image proxy with a short-lived ticket, unless the deployment turned it off.
+  useNativeImageProxy({
+    baseUrl,
+    token: activeToken,
+    enabled: config?.remoteImageFetch !== false,
+  });
   const [error, setError] = useState<Error | null>(null);
   const retries = useRef(0);
   const retryTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -484,6 +500,8 @@ export function AccountProvider({ children }: { children: ReactNode }) {
   const signOut = useCallback(
     async (id: string, options: { askAboutRecordings?: boolean } = {}) => {
       if (!snapshotRef.current?.accounts.some((each) => each.id === id)) return true;
+      // Captured now: the account's storage is replaced as soon as it leaves.
+      const live = liveStorageRef.current;
       // Recordings still uploading: wait for them, or discard them first.
       if (!(await prepareAccountRecordingsForSignOut(id, options.askAboutRecordings !== false))) {
         return false;
@@ -516,6 +534,17 @@ export function AccountProvider({ children }: { children: ReactNode }) {
       });
       // Nothing of theirs stays here, not even what a capture half-wrote.
       forgetAccountRecordings(id);
+      // Nor messages they wrote without a connection.
+      // Its open screens may still be saving them: stop that and wait for
+      // writes already started, so none comes back after it is deleted.
+      // Storage that fails to stop still leaves the account, and the rest of
+      // its things are deleted all the same.
+      if (live.accountId === id) {
+        await live.persistence.invalidate().catch((caught: unknown) => {
+          if (__DEV__) console.warn("Native sign-out: account storage did not stop", caught);
+        });
+      }
+      await forgetAccountUnsentMessages(AsyncStorage, id);
       // Nor pictures of its apps.
       forgetArtifactPreviews();
       return true;

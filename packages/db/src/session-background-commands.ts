@@ -13,6 +13,7 @@ import * as schema from "./schema";
 import { lockSessionEventWriteRows } from "./session-control";
 import { fromPostgresLosslessJson, fromPostgresLosslessText } from "./lossless-json";
 import { commandOutputClientEventIdPrefix } from "./session-command-output";
+import { sessionSecretRedactorInTransaction } from "./session-secret-output-redactions";
 
 export type ConnectedMachineBackgroundCommandProof = {
   outcome: "exited" | "lost";
@@ -1113,6 +1114,66 @@ export async function recordConnectedMachineBackgroundCommandProof(
       }
     },
   );
+}
+
+/** Whether delivering the stop of the command this exact claim holds may wake
+ * its sandbox: only while the stop is younger than `freshForMs`, aged by the
+ * database's clock. A holder on the sandbox does not count: a held compute
+ * sandbox may still nap. False when the command is not stopping or the claim
+ * no longer holds it. Read-only. */
+export async function connectedCommandStopMayWake(
+  db: Database,
+  claim: ConnectedMachineBackgroundCommandClaim,
+  freshForMs: number,
+): Promise<boolean> {
+  if (!Number.isSafeInteger(freshForMs) || freshForMs < 0) {
+    throw new Error("Connected command stop wake window is invalid");
+  }
+  const command = schema.sessionBackgroundCommands;
+  return await withRlsContext(
+    db,
+    { accountId: claim.accountId, workspaceId: claim.workspaceId },
+    async (scopedDb) => {
+      const [row] = await scopedDb
+        .select({
+          mayWake: sql<boolean>`clock_timestamp() - session_background_commands.cancel_requested_at
+            < ${freshForMs} * interval '1 millisecond'`,
+        })
+        .from(command)
+        .where(and(connectedClaimIdentityWhere(claim), eq(command.state, "stopping")))
+        .limit(1);
+      return row?.mayWake === true;
+    },
+  );
+}
+
+/** Make the stops still pending on one exact sandbox agent connection due
+ * now, as its compute sandbox wakes: the next reconciliation pass delivers
+ * them while it runs, rather than after a backoff that may outlast the run.
+ * Rows under a live claim, or locked by a claim or deferral right now, are
+ * left to it, so the caller never waits on them. Runs in the caller's
+ * workspace RLS scope. Returns how many were made due. */
+export async function makeConnectedStopsOfConnectionDue(
+  scopedDb: Database,
+  input: { workspaceId: string; enrollmentId: string; connectionInstanceId: string },
+): Promise<number> {
+  const rows = await scopedDb.execute<{ id: string }>(sql`
+    update session_background_commands
+    set reconcile_after = now()
+    where id in (
+      select id from session_background_commands
+      where control_workspace_id = ${input.workspaceId}
+        and enrollment_id = ${input.enrollmentId}
+        and connection_instance_id = ${input.connectionInstanceId}
+        and provider = 'connected_machine'
+        and state = 'stopping'
+        and reconcile_claim_id is null
+        and reconcile_after > now()
+      for update skip locked
+    )
+    returning id
+  `);
+  return (rows as Array<{ id: string }>).length;
 }
 
 export async function deferConnectedMachineBackgroundCommandReconciliation(
@@ -2384,8 +2445,8 @@ export async function backgroundCommandResultOutputInTransaction(
   input: SessionCommandIdentity,
 ): Promise<string | null> {
   try {
-    const text = await tx.transaction(async (savepoint) =>
-      commandOutputWindowText(
+    const text = await tx.transaction(async (savepoint) => {
+      const window = commandOutputWindowText(
         await readCommandOutputWindowInTransaction(
           savepoint,
           {
@@ -2397,8 +2458,12 @@ export async function backgroundCommandResultOutputInTransaction(
           },
           { sequence: 0, offset: 0 },
         ),
-      ),
-    );
+      );
+      // Stored parts hide whole matches; a value split across two stored
+      // chunks is only whole once they are joined here.
+      const redactor = await sessionSecretRedactorInTransaction(savepoint, input);
+      return redactor ? redactor.redactText(window) : window;
+    });
     return Buffer.byteLength(text, "utf8") <= BACKGROUND_COMMAND_RESULT_OUTPUT_MAX_TEXT_BYTES
       ? text
       : null;

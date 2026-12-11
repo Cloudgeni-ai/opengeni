@@ -384,6 +384,7 @@ describe("turn sandbox-tool physical cancellation fence", () => {
           cmd: `trap '' INT TERM; printf 'READY\\n'; sleep 2; printf zombie > '${zombie}'`,
           yield_time_ms: 0,
           tty: false,
+          background: true,
         }),
       );
       expect(output).toContain("Process running with session ID 121");
@@ -789,7 +790,12 @@ describe("turn sandbox-tool physical cancellation fence", () => {
 
     const started = await wrappedExec!.invoke(
       runContext,
-      JSON.stringify({ cmd: "bash --noprofile --norc", tty: false, yield_time_ms: 0 }),
+      JSON.stringify({
+        cmd: "bash --noprofile --norc",
+        tty: false,
+        background: true,
+        yield_time_ms: 0,
+      }),
     );
     expect(started).toContain("Process running with session ID 120");
     expect(started).not.toContain("turn-scoped");
@@ -1124,7 +1130,7 @@ describe("turn sandbox-tool physical cancellation fence", () => {
 
     const output = await wrapped[0]!.invoke(
       runContext,
-      JSON.stringify({ cmd: "sleep 60", tty: false, yield_time_ms: 0 }),
+      JSON.stringify({ cmd: "sleep 60", tty: false, background: true, yield_time_ms: 0 }),
     );
     expect(output).toContain("Process running with session ID 7");
     expect(execInput?.tty).toBe(false);
@@ -1584,7 +1590,7 @@ describe("turn sandbox-tool physical cancellation fence", () => {
     expect(
       await wrappedExec!.invoke(
         runContext,
-        JSON.stringify({ cmd: "sleep 60", tty: false, yield_time_ms: 0 }),
+        JSON.stringify({ cmd: "sleep 60", tty: false, background: true, yield_time_ms: 0 }),
       ),
     ).toContain("Process running with session ID 41");
     expect(resolves).toBe(1);

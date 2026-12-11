@@ -130,6 +130,16 @@ const VIEWER_INTERACTION_EVENTS = [
   "touchstart",
 ] as const;
 
+/** An answered viewer holder offered by one negotiation run to the next. */
+type HeldViewer = {
+  client: unknown;
+  workspaceId: string;
+  sessionId: string;
+  viewerId: string;
+  /** Set when the next run re-attaches it, so the hand-off does not release it. */
+  adopted: boolean;
+};
+
 /**
  * Track when the person last interacted with the page, for the viewer
  * heartbeat (`lastInteractionAgeMs`). Page load, pointer, keyboard, wheel,
@@ -233,6 +243,14 @@ export function useSessionCapabilities(
   const epochRef = useRef(0);
   const viewerIdRef = useRef<string | null>(null);
   const previousIdentityRef = useRef(identityKey);
+  // An answered viewer holder handed from one negotiation run to the next.
+  // A re-negotiation of the same session (a turn or provision edge, a manual
+  // retry) re-attaches this holder by id, refreshing it in place, rather than
+  // releasing it and acquiring a fresh one: no DELETE per re-negotiation, and
+  // the session's viewer count never dips to zero under the people watching.
+  // Released when the next run does not take it over (unmount, switching
+  // session, a hidden page, no plane wanted any more).
+  const heldViewerRef = useRef<HeldViewer | null>(null);
 
   const renegotiate = useCallback(() => {
     setNonce((n) => n + 1);
@@ -298,12 +316,33 @@ export function useSessionCapabilities(
     // re-check) reads capabilities but must not re-attach and re-warm the box.
     // Their next interaction clears it and re-negotiates with an attach.
     const awaitingInteraction = resumeOnInteractionRef.current;
+    // Take over the previous run's answered holder when this run may attach
+    // for the same session. Otherwise the previous cleanup releases it.
+    let heldViewerId: string | null = null;
+    const carried = heldViewerRef.current;
+    if (
+      carried &&
+      !carried.adopted &&
+      carried.client === client &&
+      carried.workspaceId === workspaceId &&
+      carried.sessionId === sessionId &&
+      !awaitingInteraction &&
+      (attachDesktop || attachTerminal || attachFiles)
+    ) {
+      carried.adopted = true;
+      heldViewerId = carried.viewerId;
+    }
     let cancelled = false;
     // The server's viewer idle window from the attach (null: off or unknown).
     let idleDrainMs: number | null = null;
     let pollTimer: ReturnType<typeof setTimeout> | null = null;
     let heartbeatTimer: ReturnType<typeof setTimeout> | null = null;
     let localViewerId: string | null = null;
+    // Named before the attach is sent, so cleanup can release this exact holder
+    // even when the attach is still waiting or its answer is lost.
+    let requestedViewerId: string | null = null;
+    // The held id this run's attach re-attaches, if any.
+    let reusedViewerId: string | null = null;
     const requestAbort = new AbortController();
     const startedAt = Date.now();
 
@@ -456,17 +495,35 @@ export function useSessionCapabilities(
             // un-redacted pixel plane (which carries the consent gate); a
             // terminal-only attach (`desktop:false`) warms the box + mints the
             // pty-ws terminal cell WITHOUT tripping the desktop consent 409.
-            const holder = await client.attachViewer(workspaceId, sessionId, {
-              desktop: wantDesktopAttach,
-              terminal: wantTerminalAttach,
-              files: wantFilesAttach,
-              lastInteractionAgeMs: Math.max(0, Date.now() - lastInteractionRef.current),
-            });
+            // Switching chats or closing the panel aborts the attach, so an
+            // attach still waiting on a starting box frees its viewer at once.
+            // A holder taken over from the previous run is re-attached by its
+            // id: the server refreshes that same holder.
+            reusedViewerId = heldViewerId;
+            heldViewerId = null;
+            requestedViewerId = reusedViewerId ?? crypto.randomUUID();
+            const holder = await client.attachViewer(
+              workspaceId,
+              sessionId,
+              {
+                viewerId: requestedViewerId,
+                desktop: wantDesktopAttach,
+                terminal: wantTerminalAttach,
+                files: wantFilesAttach,
+                lastInteractionAgeMs: Math.max(0, Date.now() - lastInteractionRef.current),
+              },
+              { signal: requestAbort.signal },
+            );
+            // The answered holder is tracked (or released) below from here on.
+            requestedViewerId = null;
             if (cancelled) {
               // The attach crossed an identity/unmount boundary after the server
               // had already minted a holder. It is too late to publish the result,
               // but abandoning it would keep the old sandbox warm until the
               // reaper runs. Release that exact old-session holder immediately.
+              // Cleanup already sent a detach for this id, but that DELETE may
+              // have reached the server before the attach created the row, so
+              // this second (idempotent) detach is kept on purpose.
               void client.detachViewer(workspaceId, sessionId, holder.viewerId).catch(() => {});
               return;
             }
@@ -527,6 +584,17 @@ export function useSessionCapabilities(
                 : prev,
             );
           } catch (cause) {
+            // A refusal (4xx) created no holder; anything else (aborted, lost,
+            // 5xx) may have, so cleanup still releases the requested id.
+            if (cause instanceof OpenGeniApiError && cause.status < 500) {
+              // A refused re-attach leaves the earlier holder of that id
+              // behind: release it now rather than at its expiry.
+              if (reusedViewerId && requestedViewerId === reusedViewerId) {
+                const refusedHeldId = reusedViewerId;
+                void client.detachViewer(workspaceId, sessionId, refusedHeldId).catch(() => {});
+              }
+              requestedViewerId = null;
+            }
             if (cancelled) return;
             if (cause instanceof OpenGeniApiError) {
               if (cause.status === 409) {
@@ -600,6 +668,14 @@ export function useSessionCapabilities(
           }
         }
 
+        // A held holder this run did not re-attach (no plane is feasible now)
+        // is released rather than left to expire.
+        if (heldViewerId && !cancelled) {
+          const unusedHeldId = heldViewerId;
+          heldViewerId = null;
+          void client.detachViewer(workspaceId, sessionId, unusedHeldId).catch(() => {});
+        }
+
         // Whether ANYTHING asked to warm a box this negotiation. Only then is a
         // non-warm lease "warming in flight" — worth polling, and worth surfacing a
         // stall as an error. With no warm-up requested a cold lease is the benign
@@ -645,11 +721,35 @@ export function useSessionCapabilities(
       cancelled = true;
       requestAbort.abort();
       clearTimers();
-      // Fire-and-forget detach (idempotent delete-my-row). Capture the id so a
-      // re-render/unmount race still releases the right holder.
-      const releaseId = localViewerId ?? viewerIdRef.current;
-      if (releaseId) {
-        void client.detachViewer(workspaceId, sessionId, releaseId).catch(() => {});
+      // An attach still in flight is released at once (idempotent
+      // delete-my-row), even if it never answers; the server's release of an
+      // aborted attach is the backstop when this request is lost. Its id is
+      // never handed on: that server release could drop a re-attach of it.
+      const inFlightId = requestedViewerId;
+      if (inFlightId) {
+        void client.detachViewer(workspaceId, sessionId, inFlightId).catch(() => {});
+      }
+      // An answered holder is offered to the next run, which re-attaches it
+      // when it negotiates the same session. React runs the next effect right
+      // after this cleanup, so a holder still unclaimed by the following
+      // microtask is released (unmount, session switch, hidden page, no plane
+      // wanted).
+      const heldId = localViewerId ?? viewerIdRef.current ?? heldViewerId;
+      if (heldId && heldId !== inFlightId) {
+        const handoff: HeldViewer = {
+          client,
+          workspaceId,
+          sessionId,
+          viewerId: heldId,
+          adopted: false,
+        };
+        heldViewerRef.current = handoff;
+        queueMicrotask(() => {
+          if (heldViewerRef.current === handoff) heldViewerRef.current = null;
+          if (!handoff.adopted) {
+            void client.detachViewer(workspaceId, sessionId, heldId).catch(() => {});
+          }
+        });
       }
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps

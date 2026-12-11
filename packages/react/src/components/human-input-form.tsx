@@ -8,7 +8,7 @@ import type {
   SessionHumanInputRequest,
   SubmitHumanInputResponseRequest,
 } from "@opengeni/sdk";
-import { CheckIcon, ChevronDownIcon, ChevronUpIcon, MessageCircleQuestionIcon } from "lucide-react";
+import { ChevronDownIcon, ChevronUpIcon, MessageCircleQuestionIcon } from "lucide-react";
 import {
   Fragment,
   useCallback,
@@ -21,6 +21,7 @@ import {
   type ReactNode,
 } from "react";
 import { cn } from "../lib/cn";
+import { ChoiceIndicator, choiceRowClass } from "./choice-row";
 import { useErrorMessage } from "../lib/error-message";
 import {
   answersFromDrafts,
@@ -31,6 +32,7 @@ import {
   emptyDraft,
   initialDrafts,
   secretAnswerFromReading,
+  secretWebsiteHost,
   type HumanInputAnswerDraft,
   type HumanInputFormMessages,
 } from "../human-input-model";
@@ -42,6 +44,7 @@ import {
 } from "../human-input-draft-store";
 import { SecretQuestionField, type SecretFieldHandle } from "./secret-question-field";
 import {
+  ClampedText,
   DecisionActions,
   DecisionButton,
   DecisionMark,
@@ -170,7 +173,8 @@ function HumanInputRequestForm({
   const multi = request.questions.length > 1;
   const lastStep = request.questions.length - 1;
   const [step, setStep] = useState(0);
-  const stepQuestion = request.questions[Math.min(step, Math.max(0, lastStep))] ?? null;
+  const stepIndex = Math.min(step, Math.max(0, lastStep));
+  const stepQuestion = request.questions[stepIndex] ?? null;
   const headerQuestion = singleQuestion ?? (multi ? stepQuestion : null);
   const decision = binaryDecision(request.questions, { inferFromLabels: decisionButtons });
   const [decisionChoice, setDecisionChoice] = useState<string | null>(null);
@@ -178,14 +182,33 @@ function HumanInputRequestForm({
   // titles and messages render as given.
   const questionTitle =
     title === undefined && headerQuestion ? (headerQuestion.label ?? headerQuestion.prompt) : null;
-  const questionDescription =
-    description === undefined && headerQuestion && questionTitle !== null
-      ? headerQuestion.label
-        ? headerQuestion.prompt
-        : (headerQuestion.helpText ?? null)
-      : null;
   /** The heading asks the current question; the body holds only its answer. */
   const headerCarriesQuestion = questionTitle !== null;
+  // The prompt under a label, then the agent's help text, as one clamped
+  // paragraph: a long ask keeps the card short, "more" shows the rest.
+  const descriptionParts =
+    description === undefined && headerQuestion && headerCarriesQuestion
+      ? (
+          [
+            ["prompt", headerQuestion.label ? headerQuestion.prompt : null],
+            ["help", headerQuestion.helpText ?? null],
+          ] as const
+        ).filter((part): part is readonly ["prompt" | "help", string] => Boolean(part[1]?.trim()))
+      : [];
+  // A link the person must open (a sign-in page) stays in view more often.
+  const descriptionLines = descriptionParts.some(([, text]) => /https?:\/\/|\]\(/u.test(text))
+    ? 4
+    : 2;
+  // The header paragraph already carries the help text; the body doesn't repeat it.
+  const headerShowsHelp = descriptionParts.some(([part]) => part === "help");
+  const questionDescription = descriptionParts.map(([part, text], index) => (
+    <Fragment key={part}>
+      {index > 0 ? " " : null}
+      <span data-human-input-description-part={part} className="[overflow-wrap:anywhere]">
+        <InlineMarkdown>{text}</InlineMarkdown>
+      </span>
+    </Fragment>
+  ));
   const resolvedTitle =
     questionTitle !== null ? (
       <InlineMarkdown>{questionTitle}</InlineMarkdown>
@@ -194,15 +217,29 @@ function HumanInputRequestForm({
     ) : (
       title
     );
-  const resolvedDescription = questionDescription ? (
-    <InlineMarkdown>{questionDescription}</InlineMarkdown>
-  ) : description === undefined ? (
-    headerCarriesQuestion ? null : (
-      messages.description || null
-    )
-  ) : (
-    description
-  );
+  const resolvedDescription =
+    questionDescription.length > 0 ? (
+      <ClampedText
+        inline
+        lines={descriptionLines}
+        className="[overflow-wrap:anywhere]"
+        showAll={t("humanInputForm.more")}
+        showLess={t("humanInputForm.less")}
+      >
+        {questionDescription}
+      </ClampedText>
+    ) : description === undefined ? (
+      headerCarriesQuestion ? null : (
+        messages.description || null
+      )
+    ) : (
+      description
+    );
+  // The site a secret is for, beside the step: the field then needs no row of its own.
+  const headerSecretSite =
+    headerCarriesQuestion && headerQuestion?.kind === "secret" && headerQuestion.secret
+      ? secretWebsiteHost(headerQuestion.secret)
+      : null;
   const resolvedSubmitLabel =
     submitLabel ?? (multi ? messages.submit : (messages.submitOne ?? messages.submit));
   const resolvedSkipLabel = skipLabel ?? messages.skip;
@@ -555,6 +592,19 @@ function HumanInputRequestForm({
     ? t("humanInputForm.questionOfTotal", { current: step + 1, total: request.questions.length })
     : null;
   const metaBits = [
+    headerSecretSite && headerQuestion?.secret ? (
+      <span
+        key="site"
+        id={`${formId}-${singleQuestion ? 0 : stepIndex}-site`}
+        data-secret-site=""
+        className="[overflow-wrap:anywhere]"
+      >
+        {messages.secretForSite(
+          headerSecretSite,
+          (headerQuestion.secret.itemType ?? "login") === "login",
+        )}
+      </span>
+    ) : null,
     progressLabel,
     stepLabel,
     request.expiresAt ? (
@@ -671,8 +721,9 @@ function HumanInputRequestForm({
       aria-labelledby={titleId}
       className={cn(decisionCardClass, "flex flex-col", className)}
     >
-      <header className={cn("flex items-start gap-3 pt-4", decisionCardPad)}>
-        <DecisionMark>
+      <header className={cn("flex items-start gap-3 pt-3.5", decisionCardPad)}>
+        {/* A narrow card gives its text the icon's width. */}
+        <DecisionMark className="hidden @md/decision:inline-flex">
           <MessageCircleQuestionIcon />
         </DecisionMark>
         <div className="min-w-0 flex-1 pt-px">
@@ -683,11 +734,11 @@ function HumanInputRequestForm({
             {resolvedTitle}
           </h2>
           {resolvedDescription ? (
-            <div className="mt-1 text-og-sm leading-relaxed text-og-fg-muted [overflow-wrap:anywhere]">
+            <div className="mt-0.5 text-og-sm leading-relaxed text-og-fg-muted [overflow-wrap:anywhere]">
               {resolvedDescription}
             </div>
           ) : null}
-          {meta ? <p className="m-0 mt-1.5 text-og-xs text-og-fg-subtle">{meta}</p> : null}
+          {meta ? <p className="m-0 mt-1 text-og-xs text-og-fg-subtle">{meta}</p> : null}
         </div>
         <button
           type="button"
@@ -702,7 +753,7 @@ function HumanInputRequestForm({
 
       {decision ? (
         <>
-          {decision.question.helpText ||
+          {(decision.question.helpText && !headerShowsHelp) ||
           decision.accept.description ||
           decision.decline.description ? (
             <div
@@ -711,7 +762,7 @@ function HumanInputRequestForm({
                 decisionCardPad,
               )}
             >
-              {decision.question.label && decision.question.helpText ? (
+              {decision.question.label && decision.question.helpText && !headerShowsHelp ? (
                 <p className="m-0">
                   <InlineMarkdown>{decision.question.helpText}</InlineMarkdown>
                 </p>
@@ -735,7 +786,7 @@ function HumanInputRequestForm({
               {errorText}
             </p>
           ) : null}
-          <footer className={cn("pb-4 pt-4", decisionCardPad)} data-human-input-decision="">
+          <footer className={cn("pb-3.5 pt-3", decisionCardPad)} data-human-input-decision="">
             <DecisionActions lead={skipButton}>
               {[decision.decline, decision.accept].map((option) => {
                 const primary = option === decision.accept;
@@ -795,6 +846,7 @@ function HumanInputRequestForm({
                     autoFocus={autoFocus && index === 0}
                     firstOption={index === 0}
                     showPromptChrome={!headerCarriesQuestion}
+                    helpInHeader={headerShowsHelp && question === headerQuestion}
                     allowSkip={request.allowSkip}
                     busy={busy}
                     allowedSaveTo={secretSaveTargets}
@@ -816,8 +868,8 @@ function HumanInputRequestForm({
             </p>
           ) : null}
 
-          <footer className={cn("pb-4 pt-4", decisionCardPad)}>
-            <DecisionActions lead={skipButton}>
+          <footer className={cn("pb-3.5 pt-3", decisionCardPad)}>
+            <DecisionActions lead={skipButton} inline>
               {multi && step > 0 ? (
                 <DecisionButton kind="secondary" disabled={busy} onClick={() => goToStep(step - 1)}>
                   {t("humanInputForm.back")}
@@ -915,6 +967,7 @@ function QuestionControls({
   autoFocus,
   firstOption,
   showPromptChrome,
+  helpInHeader,
   allowSkip,
   busy,
   allowedSaveTo,
@@ -932,6 +985,8 @@ function QuestionControls({
   autoFocus: boolean;
   firstOption: boolean;
   showPromptChrome: boolean;
+  /** The card's header paragraph already shows this question's help text. */
+  helpInHeader: boolean;
   allowSkip: boolean;
   busy: boolean;
   allowedSaveTo: readonly HumanInputSecretSaveTo[] | undefined;
@@ -949,6 +1004,10 @@ function QuestionControls({
   const otherTextId = `${fieldId}-other-text`;
   const visibleLabel = question.label ?? question.prompt;
   const controlLabelId = showPromptChrome ? labelId : labelledBy;
+  // Without its own prompt chrome, the help text still shows under the heading
+  // when the header paragraph doesn't carry it (a host-provided description).
+  const helpInBody = Boolean(question.helpText) && !showPromptChrome && !helpInHeader;
+  const helpDescribedBy = question.helpText && (showPromptChrome || helpInBody) ? helpId : null;
   const hint =
     question.kind === "multi_select"
       ? messages.selectionHint(
@@ -959,7 +1018,7 @@ function QuestionControls({
   const describedBy =
     [
       question.label && showPromptChrome ? promptId : null,
-      question.helpText && showPromptChrome ? helpId : null,
+      helpDescribedBy,
       hint ? `${fieldId}-hint` : null,
       error ? errorId : null,
     ]
@@ -1017,13 +1076,13 @@ function QuestionControls({
           {!question.required && allowSkip === false ? (
             <p className="text-og-xs text-og-fg-subtle">{messages.optional}</p>
           ) : null}
-          {question.helpText && question.label ? (
-            <p id={helpId} className="mb-1.5 text-og-xs text-og-fg-subtle [overflow-wrap:anywhere]">
+          {helpInBody && question.helpText ? (
+            <p id={helpId} className="mb-1 text-og-xs text-og-fg-subtle [overflow-wrap:anywhere]">
               <InlineMarkdown>{question.helpText}</InlineMarkdown>
             </p>
           ) : null}
           {hint ? (
-            <p id={`${fieldId}-hint`} className="mb-1.5 text-og-xs text-og-fg-subtle">
+            <p id={`${fieldId}-hint`} className="mb-1 text-og-xs text-og-fg-subtle">
               {hint}
             </p>
           ) : null}
@@ -1039,11 +1098,10 @@ function QuestionControls({
             autoFocus={autoFocus}
             allowedSaveTo={allowedSaveTo}
             error={error}
+            inHeader={!showPromptChrome}
+            disabled={busy}
             describedBy={
-              [
-                question.label && showPromptChrome ? promptId : null,
-                question.helpText && showPromptChrome ? helpId : null,
-              ]
+              [question.label && showPromptChrome ? promptId : null, helpDescribedBy]
                 .filter(Boolean)
                 .join(" ") || undefined
             }
@@ -1076,7 +1134,7 @@ function QuestionControls({
           role={question.kind === "single_select" ? "radiogroup" : "group"}
           aria-labelledby={controlLabelId}
           aria-describedby={describedBy}
-          className="flex flex-col gap-2"
+          className="flex flex-col gap-1.5"
         >
           {question.options.map((option, optionIndex) => {
             const checked = draft.values.includes(option.id);
@@ -1204,34 +1262,3 @@ function QuestionControls({
 }
 
 /** One answer row: the whole row is the target, the selected row is outlined. */
-function choiceRowClass(checked: boolean, clickable: boolean): string {
-  return cn(
-    "flex min-w-0 items-start gap-3 rounded-og-md border px-3.5 py-3 text-og-fg transition-[border-color,background-color,box-shadow] duration-150",
-    "has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-og-accent/40",
-    clickable && "cursor-pointer",
-    checked
-      ? "border-og-fg/70 bg-og-fg/[0.035] shadow-[inset_0_0_0_1px_var(--color-og-fg)]"
-      : "border-og-border hover:border-og-border-strong hover:bg-og-hover",
-  );
-}
-
-function ChoiceIndicator({ multiple, checked }: { multiple: boolean; checked: boolean }) {
-  return (
-    <span
-      aria-hidden="true"
-      className={cn(
-        "mt-px grid size-[18px] shrink-0 place-items-center border transition-colors duration-150",
-        multiple ? "rounded-[5px]" : "rounded-full",
-        checked ? "border-og-fg bg-og-fg text-og-bg" : "border-og-border-strong bg-og-surface-1",
-      )}
-    >
-      {checked ? (
-        multiple ? (
-          <CheckIcon className="size-3" strokeWidth={3} />
-        ) : (
-          <span className="size-1.5 rounded-full bg-og-bg" />
-        )
-      ) : null}
-    </span>
-  );
-}

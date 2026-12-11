@@ -174,6 +174,14 @@ export const GITHUB_REST_MCP_TOOLS: GitHubTool[] = [
   tool("pull_requests_list", "List pull requests with bounded pagination.", {
     ...repositoryProperties(),
     state: enumProperty(["open", "closed", "all"]),
+    sort: {
+      description: "Order by created (default) or by last update (updated).",
+      ...enumProperty(["created", "updated"]),
+    },
+    direction: {
+      description: "desc (default) or asc.",
+      ...enumProperty(["desc", "asc"]),
+    },
     limit: integer(1, MAX_PAGE_SIZE),
     page: integer(1, 100),
   }),
@@ -612,6 +620,14 @@ export class GitHubRestMcpServer implements LocalMcpBridgeServer {
           projectPullRequest,
           {
             state: optionalEnum(args.state, "state", ["open", "closed", "all"]) ?? "open",
+            ...optionalQuery("sort", optionalEnum(args.sort, "sort", ["created", "updated"])),
+            // GitHub sorts by `updated` oldest first unless told otherwise;
+            // keep the documented newest-first default for every sort.
+            ...optionalQuery(
+              "direction",
+              optionalEnum(args.direction, "direction", ["desc", "asc"]) ??
+                (args.sort === undefined || args.sort === null ? undefined : "desc"),
+            ),
           },
         );
       case "pull_request_get":
@@ -792,7 +808,7 @@ export class GitHubRestMcpServer implements LocalMcpBridgeServer {
   }
 
   /**
-   * Your GitHub holds only the repo scope, and GitHub's organization list
+   * Your GitHub holds the repo (and workflow) scope, and GitHub's organization list
    * needs read:org, so organizations come from the repositories the person
    * can reach as a member or collaborator.
    */
@@ -1773,6 +1789,9 @@ function objectRecord(value: unknown): Record<string, unknown> {
     ? (value as Record<string, unknown>)
     : {};
 }
+function optionalQuery(name: string, value: string | undefined): Record<string, string> {
+  return value === undefined ? {} : { [name]: value };
+}
 function outputInteger(value: unknown): number | null {
   return typeof value === "number" && Number.isSafeInteger(value) ? value : null;
 }
@@ -1877,6 +1896,7 @@ function projectPullRequest(value: unknown) {
   const row = objectRecord(value);
   const head = objectRecord(row.head);
   const base = objectRecord(row.base);
+  const mergedAt = optionalOutputString(row.merged_at, 64);
   return {
     id: outputInteger(row.id),
     number: outputInteger(row.number),
@@ -1884,7 +1904,8 @@ function projectPullRequest(value: unknown) {
     body: optionalOutputString(row.body, MAX_TEXT),
     state: optionalOutputString(row.state, 64),
     draft: row.draft === true,
-    merged: row.merged === true,
+    // GitHub's pull request list omits `merged`; `merged_at` is set on both.
+    merged: row.merged === true || mergedAt !== null,
     mergeable: typeof row.mergeable === "boolean" ? row.mergeable : null,
     author: projectUser(row.user),
     head: {
@@ -1900,6 +1921,8 @@ function projectPullRequest(value: unknown) {
       : [],
     createdAt: optionalOutputString(row.created_at, 64),
     updatedAt: optionalOutputString(row.updated_at, 64),
+    closedAt: optionalOutputString(row.closed_at, 64),
+    mergedAt,
     htmlUrl: optionalOutputString(row.html_url, 1_024),
   };
 }
@@ -2014,6 +2037,9 @@ function projectWorkflowRun(value: unknown) {
     conclusion: optionalOutputString(row.conclusion, 64),
     headBranch: optionalOutputString(row.head_branch, 512),
     headSha: optionalOutputString(row.head_sha, 40),
+    // The date written into the head commit, which its author can set freely;
+    // createdAt and runStartedAt are GitHub's own times for the run.
+    headCommitAt: optionalOutputString(objectRecord(row.head_commit).timestamp, 64),
     runNumber: outputInteger(row.run_number),
     runAttempt: outputInteger(row.run_attempt),
     createdAt: optionalOutputString(row.created_at, 64),

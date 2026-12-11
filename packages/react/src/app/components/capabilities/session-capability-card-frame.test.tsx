@@ -46,7 +46,7 @@ describe("compact conversation card states", () => {
   test("completed Skill state uses the shared completion shell and removes setup actions and disclaimer", () => {
     const html = renderToStaticMarkup(<SessionCapabilityFrame {...props} complete />);
     expect(html).toContain('role="status"');
-    expect(html).toContain("Installed · Workspace");
+    expect(html).toContain("</svg>Installed</p>");
     expect(html).toContain('data-state="complete"');
     expect(html).toContain("og-session-capability-shell");
     expect(html).not.toContain("<button");
@@ -56,8 +56,35 @@ describe("compact conversation card states", () => {
 
   test("completed connection states describe verified availability without promising agent execution", () => {
     const html = renderToStaticMarkup(<SessionCapabilityFrame {...props} skill={false} complete />);
-    expect(html).toContain("Connected · Available in this conversation");
+    expect(html).toContain("</svg>Connected</p>");
     expect(html).not.toContain("agent continues");
+  });
+
+  test("a connected card says one status, with its check on the status line, not beside a pill", () => {
+    const manual = { ...props, skill: false, subtitle: "", badge: "MCP server" };
+    const connected = renderToStaticMarkup(<SessionCapabilityFrame {...manual} complete />);
+    const header = connected.slice(
+      connected.indexOf("og-session-capability-header"),
+      connected.indexOf('role="status"'),
+    );
+    // The header is the logo and the name: no type pill, no separate check.
+    expect(header).not.toContain("<svg");
+    expect(header).not.toContain("MCP server");
+    expect(connected).not.toContain("og-session-capability-type");
+    const status = connected.slice(connected.indexOf('role="status"'));
+    expect(status).toContain("lucide-check");
+    expect(status).toContain("</svg>Connected</p>");
+    expect(connected).not.toContain("Available in this conversation");
+    expect(connected).not.toContain(" · ");
+
+    // Before connecting, the kind sits in the quiet line under the name.
+    const suggested = renderToStaticMarkup(
+      <SessionCapabilityFrame {...manual} subtitle="mcp.tickets.example.com" />,
+    );
+    expect(suggested).toContain(
+      "<h3>Writing style</h3><span>MCP server · mcp.tickets.example.com</span>",
+    );
+    expect(suggested).not.toContain("og-session-capability-type");
   });
 
   test("provider-specific completion copy and a busy opener stay truthful", () => {

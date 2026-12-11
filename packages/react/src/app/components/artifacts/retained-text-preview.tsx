@@ -53,8 +53,6 @@ export default function RetainedTextPreview({
     client: typeof client;
   } | null>(null);
   const [attempt, setAttempt] = useState(0);
-  const [plain, setPlain] = useState(false);
-  const theme = useAppearance().resolvedTheme;
   useEffect(() => {
     const controller = new AbortController();
     setResult(null);
@@ -105,19 +103,37 @@ export default function RetainedTextPreview({
         This file is empty.
       </p>
     );
+  return <RetainedTextView text={result.text} filename={filename} />;
+}
+
+/**
+ * Read-only, highlighted source of a text file. `leading` replaces the
+ * "Read-only source" label, for example with a way back to a rendered page.
+ */
+export function RetainedTextView({
+  text,
+  filename,
+  leading,
+}: {
+  text: string;
+  filename?: string | undefined;
+  leading?: ReactNode | undefined;
+}) {
+  const [plain, setPlain] = useState(false);
+  const theme = useAppearance().resolvedTheme;
   const source = (
     <pre
       tabIndex={0}
       aria-label="File contents"
       className="max-h-[560px] overflow-auto whitespace-pre-wrap break-words p-3 font-mono text-xs"
     >
-      {result.text}
+      {text}
     </pre>
   );
   return (
     <div className="min-w-0">
       <div className="flex items-center justify-between px-3 pb-2 text-xs text-fg-muted">
-        <span>Read-only source</span>
+        {leading ?? <span>Read-only source</span>}
         <Button variant="ghost" size="sm" onClick={() => setPlain((value) => !value)}>
           {plain ? "Code view" : "Plain text"}
         </Button>
@@ -129,7 +145,7 @@ export default function RetainedTextPreview({
           <HighlightBoundary fallback={source}>
             <PierreFile
               path={filename ?? "file.txt"}
-              contents={result.text}
+              contents={text}
               themeType={theme}
               disableWorkerPool
               fallback={source}

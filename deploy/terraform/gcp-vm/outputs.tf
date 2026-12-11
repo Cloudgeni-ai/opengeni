@@ -1,0 +1,40 @@
+output "url" {
+  description = "Opengeni, once the stack finished installing (about 4 minutes after apply)."
+  value       = "https://opengeni.${local.domain}"
+}
+
+output "stack_public_ip" {
+  value = google_compute_address.stack.address
+}
+
+output "stack_service_account" {
+  description = "The stack machine's service account."
+  value       = google_service_account.stack.email
+}
+
+output "setup_code_command" {
+  description = "Prints the setup code that creating the first account (for admin_email) asks for."
+  value       = "gcloud secrets versions access latest --project ${var.project} --secret ${google_secret_manager_secret.setup_code.secret_id}"
+}
+
+output "host_names" {
+  description = "Every compute host: the separate hosts, then the stack machine's own (<prefix>-vm) when it runs sandboxes."
+  value       = concat(local.host_names, compact([local.vm_host]))
+}
+
+output "shell_commands" {
+  description = "A shell on each machine through Identity-Aware Proxy and OS Login (needs roles/iap.tunnelResourceAccessor, roles/compute.osAdminLogin, and roles/iam.serviceAccountUser on the machines' service accounts); no public SSH port."
+  value = merge(
+    { for h in google_compute_instance.host : h.name => "gcloud compute ssh ${h.name} --project ${var.project} --zone ${local.zone} --tunnel-through-iap" },
+    { stack = "gcloud compute ssh ${google_compute_instance.stack.name} --project ${var.project} --zone ${local.zone} --tunnel-through-iap" },
+  )
+}
+
+output "host_public_ips" {
+  value = google_compute_address.host[*].address
+}
+
+output "progress" {
+  description = "Where each machine logs its install."
+  value       = "sync: /var/log/opengeni-sync.log; Opengeni: /var/log/opengeni-stack-init.log; hosts: /var/log/compute-host-init.log"
+}

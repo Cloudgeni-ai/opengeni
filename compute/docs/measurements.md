@@ -2425,3 +2425,76 @@ The VMs together got 7833 millicores, their group's weight (4500) beating
 the busy threads beside it, which with everything else on the host shared
 the remaining 167 or so. A sixth wake, asking for 10 millicores with none
 free, was refused as host full in under 100 ms.
+
+## Disk flushes (2026-12-08)
+
+`lab/exp-flush.ts` on a GitHub `ubuntu-24.04` runner with KVM (nested, NVMe,
+the lab on XFS in a loop-mounted file), Firecracker 1.17's Sync engine, a
+guest of 2 vCPUs and 2 GiB, two rounds per mode, each boot from a cold
+host page cache. `Unsafe` is Firecracker's default drive cache;
+`Writeback` passes the guest's flushes on as an `fsync` of the drive's file
+([ADR 47](adr/0047-a-sandboxs-disk-passes-its-guests-flushes-on.md)).
+The guest saw its disk as `write through` and `write back` respectively.
+
+| Guest work | Unsafe, ms | Writeback, ms | Flushes (Writeback) |
+| --- | --- | --- | --- |
+| 1000 × write 4 KiB and `fsync` | 256, 312 | 1391, 1538 | 2000 |
+| 500 SQLite commits, rollback journal, `synchronous=FULL` | 289, 308 | 1088, 1138 | 2006 |
+| 500 SQLite commits, WAL, `synchronous=FULL` | 164, 164 | 779, 809 | 1018 |
+| `git clone --no-local` of express (200 commits) | 110, 108 | 110, 108 | 6 |
+| 100 `git commit`s (git's default `core.fsync`) | 672, 643 | 570, 602 | 0 |
+| `git gc` | 57, 59 | 67, 70 | 6 |
+| `npm install --offline` of express | 4672, 4567 | 4651, 4647 | 2 |
+| `cp -a` of express's `node_modules` | 131, 141 | 124, 142 | 0 |
+| 1 GiB `dd` ending in `fsync` | 3326, 3276 | 6675, 6989 | 8 |
+
+Under `Unsafe` the VMM saw no flush at all. Only work that syncs got
+slower: an `fsync` cost about 1.2 ms on this runner instead of 0.3 ms.
+The 1 GiB write's `fsync` under `Unsafe` returned with the data still in
+the host's memory.
+
+**Power cut.** `exp-flush.ts crash` puts the VM's directory on XFS over a
+device-mapper linear target, boots, syncs, then has the guest append 300
+log lines, create 300 files of 8 KiB (each with an `fsync` of the file and
+its directory) and make 300 SQLite commits, and clone a repository and
+commit 21 times, ending in `sync`. Once the guest reported all of it
+done, the target was swapped for an error target without a flush, the VMM
+was killed, and the host's file system was mounted again from what the
+device held, after which the same disk was booted:
+
+| Mode | Log lines | Files | SQLite rows | Repository | Guest kernel errors |
+| --- | --- | --- | --- | --- | --- |
+| Unsafe (2 runs) | 0 of 300 | 0 of 300 | gone | gone | 0 |
+| Writeback (2 runs) | 300 of 300 | 300 of 300 | 300, integrity ok | 221 commits, `git fsck` clean | 0 |
+
+Under `Unsafe` the guest's whole directory was gone: none of its writes had
+left the host's page cache in the seconds before the cut. A cut after the
+host had written some of them back would have lost the rest in whatever
+order, which is how file systems tear ([ADR 43](adr/0043-a-fresh-boot-repairs-a-damaged-file-system.md)). The engine's gate keeps the Writeback
+row true: `what_a_guest_made_durable_survives_its_host_losing_power`.
+
+### Flushes on the hosts (2026-12-08)
+
+200 writes of 4 KiB, each followed by `fsync`, in the state directory of two
+production hosts (XFS in a loop-mounted file on NVMe, as the hosts run it),
+with their sandboxes running, a few hours after `Writeback` went live:
+
+| Host | p50, ms | p90, ms | p99, ms | Max, ms |
+| --- | --- | --- | --- | --- |
+| A | 8.9 | 13.6 | 55 | 76 |
+| B | 2.3 | 3.9 | 996 | 1901 |
+
+A guest's flush costs what the host's `fsync` of its drive file costs, so a
+sandbox on these hosts pays several times the KVM runner's 1.2 ms per sync,
+and on a busy host now and then a second. A CI job building a container
+image, which syncs after each of its layers, saw its 132 small `COPY`
+steps go from 1 to 3 s in all to 94 to 123 s, and the job from 4 to 7
+minutes. Its sandbox is killed at its timeout, so its disk is now scratch
+and takes no flushes ([ADR 48](adr/0048-a-scratch-sandboxs-disk-takes-no-flushes.md)).
+
+As first shipped, that did not reach sandboxes restored from a template
+(2026-12-09): three such runner sandboxes on a host reported `Writeback`
+from their VMMs' `/vm/config`, the guest saw its disk as `write back`, and
+2000 writes of 4 KiB with `O_DSYNC` took 30.3 s, about 15 ms each. A
+restore keeps the drive its template booted with, so a scratch disk is now
+part of a template's shape.

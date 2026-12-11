@@ -1214,6 +1214,7 @@ describe("session realtime lifecycle HTTP routes (real PostgreSQL)", () => {
         code: "ELEVENLABS_REALTIME_VOICE_UNAVAILABLE",
         message: expect.stringContaining("Add it to My Voices in ElevenLabs"),
         retryable: false,
+        details: { reason: "voice_unavailable" },
       },
     });
 

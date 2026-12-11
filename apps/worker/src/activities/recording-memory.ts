@@ -4,7 +4,8 @@
 // whole worker being stopped for running out of memory.
 
 import { readFileSync } from "node:fs";
-import { totalmem } from "node:os";
+import { availableParallelism, totalmem } from "node:os";
+import { posix } from "node:path";
 
 const MIB = 1024 * 1024;
 
@@ -19,34 +20,130 @@ export const ALIGNER_BYTES = 900 * MIB;
 
 /**
  * One run of speaker detection on `audioMilliseconds` of audio: about
- * 380 MB for 8 minutes and 550 MB for 50, measured, so a fixed part and a
- * little more for each minute. An unknown length counts as two hours.
+ * 650 MB for 8 minutes and 890 MB for two hours on 4 threads, measured,
+ * so a fixed part (the model) and a little more for each minute. An
+ * unknown length counts as two hours.
  */
 export function speakerDetectionBytes(audioMilliseconds: number | undefined): number {
   const minutes = (audioMilliseconds ?? 2 * 60 * 60 * 1_000) / 60_000;
-  return Math.ceil((400 + 4 * minutes) * MIB);
+  return Math.ceil((650 + 3 * minutes) * MIB);
 }
 
-/** The memory this worker may use: its container's limit, else the machine's. */
+/**
+ * The memory this worker may use: its container's limit, else the machine's.
+ * This is the tightest limit on its own cgroup and the ones above it, on
+ * cgroup v2 (`memory.max`) or else v1 (`memory.limit_in_bytes`), found the
+ * same way as `workerCpuCount`.
+ */
 export function workerMemoryBytes(read: (path: string) => string = readText): number {
   const machine = totalmem();
-  // cgroup v2, then v1; "max" (v2) or a huge number (v1) means no limit.
-  for (const path of ["/sys/fs/cgroup/memory.max", "/sys/fs/cgroup/memory/memory.limit_in_bytes"]) {
-    let text: string;
-    try {
-      text = read(path).trim();
-    } catch {
-      continue;
-    }
-    const limit = Number(text);
-    if (text !== "max" && Number.isFinite(limit) && limit > 0 && limit < machine) return limit;
-    break;
-  }
-  return machine;
+  // "max" (v2) or a huge number (v1) means no limit.
+  const v2 = tightestCgroupLimit(read, "/sys/fs/cgroup", ownCgroupPath(read, null), (dir) =>
+    wholeNumber(read(posix.join(dir, "memory.max"))),
+  );
+  if (v2.found) return Math.min(machine, v2.limit ?? machine);
+  const v1 = tightestCgroupLimit(
+    read,
+    "/sys/fs/cgroup/memory",
+    ownCgroupPath(read, "memory"),
+    (dir) => wholeNumber(read(posix.join(dir, "memory.limit_in_bytes"))),
+  );
+  return Math.min(machine, v1.limit ?? machine);
 }
 
 function readText(path: string): string {
   return readFileSync(path, "utf8");
+}
+
+/** A positive whole number, else null ("max", "-1", empty or anything else). */
+function wholeNumber(text: string): number | null {
+  const trimmed = text.trim();
+  if (!/^\d+$/u.test(trimmed)) return null;
+  const value = Number(trimmed);
+  return Number.isSafeInteger(value) && value > 0 ? value : null;
+}
+
+/**
+ * This process's cgroup path from /proc/self/cgroup: the cgroup v2 entry
+ * (`0::/path`) when `controller` is null, else the v1 hierarchy listing that
+ * controller (`N:cpu,cpuacct:/path`). It lets a container sharing the host's
+ * cgroup namespace find its own cgroup. A path outside the namespace (with a
+ * `..` segment) or none at all means the root.
+ */
+function ownCgroupPath(read: (path: string) => string, controller: string | null): string {
+  try {
+    for (const entry of read("/proc/self/cgroup").split("\n")) {
+      const [, controllers, ...rest] = entry.split(":");
+      const path = rest.join(":").trim();
+      const matches =
+        controller === null
+          ? entry.startsWith("0::")
+          : controllers !== undefined && controllers.split(",").includes(controller);
+      if (!matches) continue;
+      return path.startsWith("/") && !path.split("/").includes("..") ? posix.normalize(path) : "/";
+    }
+  } catch {}
+  return "/";
+}
+
+/**
+ * The tightest limit `limitAt` reads in this process's cgroup under `mount`
+ * and the ones above it. `found` is false when no cgroup there was readable;
+ * a null `limit` means unlimited.
+ */
+function tightestCgroupLimit(
+  read: (path: string) => string,
+  mount: string,
+  own: string,
+  limitAt: (directory: string) => number | null,
+): { found: boolean; limit: number | null } {
+  let found = false;
+  let limit: number | null = null;
+  for (let path = own; ; path = posix.dirname(path)) {
+    try {
+      const value = limitAt(posix.join(mount, path));
+      found = true;
+      if (value !== null) limit = limit === null ? value : Math.min(limit, value);
+    } catch {}
+    if (path === "/") break;
+  }
+  return { found, limit };
+}
+
+/**
+ * The CPUs this worker may use: its container's CPU limit, rounded down and
+ * at least one, else the machine's. This is the tightest limit on its own
+ * cgroup and the ones above it, on cgroup v2 or else v1, found through
+ * /proc/self/cgroup so a container sharing the host's cgroup namespace still
+ * sees its own.
+ */
+export function workerCpuCount(read: (path: string) => string = readText): number {
+  const machine = availableParallelism();
+  // cgroup v2 writes "max 100000" when unlimited; v1 writes a quota of -1.
+  const quota = (quotaText: string, periodText: string): number | null => {
+    const quotaMicros = wholeNumber(quotaText);
+    const periodMicros = wholeNumber(periodText);
+    if (quotaMicros === null || periodMicros === null) return null;
+    return Math.max(1, Math.floor(quotaMicros / periodMicros));
+  };
+  const v2 = tightestCgroupLimit(read, "/sys/fs/cgroup", ownCgroupPath(read, null), (dir) => {
+    const [quotaText = "", periodText = ""] = read(posix.join(dir, "cpu.max")).trim().split(/\s+/u);
+    return quota(quotaText, periodText);
+  });
+  if (v2.found) return Math.min(machine, v2.limit ?? machine);
+  const v1 = tightestCgroupLimit(read, "/sys/fs/cgroup/cpu", ownCgroupPath(read, "cpu"), (dir) =>
+    quota(read(posix.join(dir, "cpu.cfs_quota_us")), read(posix.join(dir, "cpu.cfs_period_us"))),
+  );
+  return Math.min(machine, v1.limit ?? machine);
+}
+
+/**
+ * The aligner's threads: every CPU the worker may use but one, which stays
+ * free for the worker's own workflow tasks so a long alignment never takes
+ * the whole CPU limit from them.
+ */
+export function alignerThreads(cpus: number = workerCpuCount()): number {
+  return Math.max(1, cpus - 1);
 }
 
 /**

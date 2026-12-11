@@ -44,7 +44,7 @@ function learningError(error: unknown): never {
     error instanceof GovernedLearningEvaluationAuthorityError ||
     error instanceof GovernedLearningActivationAuthorityError
   ) {
-    throw new HTTPException(403, { message: error.message });
+    throw new HTTPException(403, { message: error.message, cause: error });
   }
   if (error instanceof WorkspaceLearningPolicyNotFoundError) {
     throw new HTTPException(404, { message: error.message });

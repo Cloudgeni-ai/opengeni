@@ -285,6 +285,7 @@ async function grantArtifactCapabilityRoleIfSchemaExists(
         ]
       : [
           "claim_editable_artifact_materializations(text,integer,integer,name)",
+          "claim_editable_artifact_conversions(text,integer,integer,name)",
           "renew_editable_artifact_materialization(uuid,uuid,text,text,text,integer,integer,name)",
           "succeed_editable_artifact_materialization(uuid,uuid,text,text,text,integer,text,text,text,bigint,text,text,timestamp with time zone,name)",
           "fail_editable_artifact_materialization(uuid,uuid,text,text,text,integer,text,name)",
@@ -846,6 +847,11 @@ BEGIN
     END IF;
     IF to_regclass('opengeni_private.signup_heedeo_evaluations') IS NOT NULL THEN
       EXECUTE format('GRANT INSERT, DELETE ON TABLE opengeni_private.signup_heedeo_evaluations TO %I', ${literal(role)});
+    END IF;
+    -- Migration 1740's farm signals: a changed schedule or model connection
+    -- clears its own organization's evaluation stamp (account-scoped RLS).
+    IF to_regclass('opengeni_private.farm_signal_evaluations') IS NOT NULL THEN
+      EXECUTE format('GRANT SELECT, DELETE ON TABLE opengeni_private.farm_signal_evaluations TO %I', ${literal(role)});
     END IF;
     -- Migration 0300's tenancy backfill ledger seam has the same shape: its
     -- own conditional GRANT block is skipped whenever opengeni_app does not
@@ -2382,11 +2388,6 @@ BEGIN
       'subscription_person_preference_visible(uuid,uuid,text,text)',
       'subscription_apps_designation_allowed(uuid,uuid,uuid)',
       'subscription_apps_designation_manage_allowed(uuid,uuid,uuid)',
-      'guard_subscription_connection_scope()',
-      'guard_subscription_turn_session_reference()',
-      'guard_subscription_connection_reference()',
-      'reset_subscription_binding_cache_clock()',
-      'guard_subscription_binding_provider()',
       'authorize_subscription_service_session_access(uuid,uuid,uuid,uuid,text)'
     ] LOOP
       IF to_regprocedure('opengeni_private.' || routine_signature) IS NOT NULL THEN
@@ -2762,6 +2763,10 @@ BEGIN
       'evaluate_promotion_abuse(uuid)',
       'set_promotion_detector_mode(text,text)',
       'set_free_credit_signup_cutoff(timestamptz,text,text,bigint)',
+      'set_seat_exempt_email_domains(text[],text,text,bigint)',
+      'seat_exempt_email_domains()',
+      'seat_exempt_subject(text,text[])',
+      'seat_exempt_invitation(text,text,text[])',
       'set_signup_network_velocity(jsonb,text,text,bigint)',
       'evaluate_signup_network_velocity(uuid)',
       'signup_network_velocity_settings(text)',
@@ -2860,12 +2865,6 @@ BEGIN
         ${literal(role)}
       );
     END IF;
-    IF to_regprocedure('opengeni_private.enforce_automatic_session_title_policy_v1()') IS NOT NULL THEN
-      EXECUTE format(
-        'GRANT EXECUTE ON FUNCTION opengeni_private.enforce_automatic_session_title_policy_v1() TO %I',
-        ${literal(role)}
-      );
-    END IF;
     -- Global cross-workspace artifact workers are separate capabilities. Never
     -- let the generic tenant-scoped app role inherit them from the historical
     -- blanket grant of already-installed helpers.
@@ -2910,6 +2909,12 @@ BEGIN
       );
       EXECUTE format(
         'REVOKE EXECUTE ON FUNCTION opengeni_private.fail_editable_artifact_materialization(uuid, uuid, text, text, text, integer, text, name) FROM %I',
+        ${literal(role)}
+      );
+    END IF;
+    IF to_regprocedure('opengeni_private.claim_editable_artifact_conversions(text,integer,integer,name)') IS NOT NULL THEN
+      EXECUTE format(
+        'REVOKE EXECUTE ON FUNCTION opengeni_private.claim_editable_artifact_conversions(text, integer, integer, name) FROM %I',
         ${literal(role)}
       );
     END IF;
@@ -2961,6 +2966,37 @@ BEGIN
       END IF;
     END LOOP;
   END IF;
+  -- A trigger fires its function whatever the writing role holds; EXECUTE
+  -- would only let the runtime role attach it to a table of its own
+  -- (migrations 1968 and 1989). Last, so no grant above restores it, and over
+  -- the same functions as 1989: every trigger function the owner of sessions
+  -- owns in the data schema and the opengeni_ schemas, including one a later
+  -- migration created with PUBLIC's default grant, and
+  -- ensure_workspace_session_activity_revision, which only the activity
+  -- revision trigger calls, as the owner. Extension members are left alone.
+  FOR routine_signature IN
+    SELECT p.oid::pg_catalog.regprocedure::text
+    FROM pg_catalog.pg_proc p
+    JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+    WHERE p.proowner = (
+        SELECT c.relowner FROM pg_catalog.pg_class c
+        WHERE c.relname = 'sessions'
+          AND c.relnamespace = pg_catalog.to_regnamespace(pg_catalog.quote_ident(${literal(schema)}))
+      )
+      AND (n.nspname = ${literal(schema)} OR n.nspname LIKE 'opengeni\\_%')
+      AND (p.prorettype IN ('pg_catalog.trigger'::pg_catalog.regtype,
+          'pg_catalog.event_trigger'::pg_catalog.regtype)
+        OR p.oid = pg_catalog.to_regprocedure(
+          'opengeni_private.ensure_workspace_session_activity_revision(text,uuid,uuid)'))
+      AND NOT EXISTS (
+        SELECT 1 FROM pg_catalog.pg_depend d
+        WHERE d.classid = 'pg_catalog.pg_proc'::pg_catalog.regclass
+          AND d.objid = p.oid AND d.deptype = 'e'
+      )
+  LOOP
+    EXECUTE format('REVOKE EXECUTE ON FUNCTION %s FROM PUBLIC, %I',
+      routine_signature, ${literal(role)});
+  END LOOP;
 END $$;
 `);
 }

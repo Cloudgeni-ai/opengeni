@@ -40,6 +40,7 @@ import {
   fetchLiveGitHubJson,
   handlePersonalGitHubGitBrokerRequest,
   personalGitHubPushPolicyServices,
+  personalGitHubWorkflowScopeHint,
   resolvePersonalGitHubPassTurn,
   BrokerForbiddenError,
   type BrokerAuthority,
@@ -1233,6 +1234,9 @@ function gatewayGitServices(
       authorize(authority, url, "git_repository_verify"),
     ),
     fetch: fetchImpl,
+    workflowScopeHint: (authority) =>
+      // The connection's own workspace, where its GitHub sheet reconnects it.
+      personalGitHubWorkflowScopeHint(deps.settings, authority.claims.originWorkspaceId),
   };
 }
 

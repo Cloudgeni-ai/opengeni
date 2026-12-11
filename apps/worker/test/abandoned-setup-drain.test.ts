@@ -120,6 +120,9 @@ async function unknownSetupOnLiveBox(
     persistence?: "snapshot_directory" | "tar";
     /** Another open request of the same attempt besides its setup. */
     alsoExec?: boolean;
+    /** Without the marker: whether the turn finished (default) or is still
+     * recovering for another reason. */
+    finished?: boolean;
   } = { closedMinutesAgo: 30 },
 ) {
   const [account] = await admin<{ id: string }[]>`
@@ -214,6 +217,12 @@ async function unknownSetupOnLiveBox(
           reason: "sandbox_command_start_outcome_unknown",
         },
       })}
+      where id = ${attempt.turnId}`;
+    await admin`update sessions set status = 'recovering' where id = ${attempt.sessionId}`;
+  } else if (options.finished === false) {
+    // Still recovering for another reason: its request is not an unknown
+    // setup wait, and the turn may still resume on the same box.
+    await admin`update session_turns set status = 'recovering', active_attempt_id = null
       where id = ${attempt.turnId}`;
     await admin`update sessions set status = 'recovering' where id = ${attempt.sessionId}`;
   } else {
@@ -381,12 +390,23 @@ describe("an unknown-outcome setup request on a draining box", () => {
     }
   }, 120_000);
 
-  test("an ordinary unsettled request of a finished turn still waits for the deadline", async () => {
-    const fixture = await unknownSetupOnLiveBox({ closedMinutesAgo: 60, marker: false });
+  test("an ordinary unsettled request of a resumable turn still waits for the deadline", async () => {
+    const fixture = await unknownSetupOnLiveBox({
+      closedMinutesAgo: 60,
+      marker: false,
+      finished: false,
+    });
     const drained = await drain(fixture);
     expect(drained.persisted).toEqual([]);
     expect(drained.result.status).toBe("skipped");
     expect((await setupRow(fixture)).settled_at).toBeNull();
+  }, 60_000);
+
+  test("an ordinary unsettled request of a finished turn is orphaned, captured around and stopped", async () => {
+    // Nothing can settle a finished turn's request any more: it no longer
+    // waits for the provider deadline.
+    const fixture = await unknownSetupOnLiveBox({ closedMinutesAgo: 60, marker: false });
+    await expectSavedAndStopped(fixture, await drain(fixture));
   }, 60_000);
 
   test("a draining box without a stamped rotation is saved inside the mandatory window", async () => {

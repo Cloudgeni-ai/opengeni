@@ -3,9 +3,50 @@ import { access, readlink, realpath, stat } from "node:fs/promises";
 import { basename, dirname, isAbsolute, relative } from "node:path";
 
 import type { VerifiedEditableArtifactProcessLauncher } from "./editable-artifact-materializer-subprocess";
+import { describeChildFailure } from "./editable-artifact-materializer-subprocess";
 
 const MAX_PROBE_BYTES = 16 * 1024;
 const PROBE_TIMEOUT_MS = 5_000;
+
+/**
+ * JavaScriptCore reserves address space for compiled code at startup. Its
+ * default reservation does not fit under the address-space limit, and then it
+ * silently runs everything in the interpreter, tens of times slower. Children
+ * get a fixed 128 MiB reservation instead, and the runtime allowance below
+ * includes it, so the JIT stays on and the memory budget stays usable.
+ */
+const EDITABLE_ARTIFACT_JIT_RESERVATION_BYTES = 128 * 1024 * 1024;
+
+/**
+ * Virtual address space the child's own runtime takes before it does any work.
+ * The materializer is a compiled Bun program: its executable image, its
+ * allocator's arena reservation, JavaScriptCore's reserved regions, the native
+ * kernel and a handful of thread stacks come to roughly 450 MiB of address
+ * space, almost none of it committed memory. `prlimit --as` counts address
+ * space, not memory, so a limit equal to the memory budget left the runtime a
+ * few tens of MiB: whether the kernel's shared object could still be mapped
+ * depended on how many threads happened to exist at that moment, and a busy
+ * node made a fresh child fail to start. The address-space limit is the
+ * memory budget plus this allowance, so the budget is memory the codec can
+ * actually use. The allowance also covers the JIT code reservation.
+ */
+export const EDITABLE_ARTIFACT_RUNTIME_ADDRESS_SPACE_BYTES =
+  1024 * 1024 * 1024 + EDITABLE_ARTIFACT_JIT_RESERVATION_BYTES;
+
+/** The `prlimit --as` value for a child whose memory budget is `memoryLimitBytes`. */
+export function editableArtifactAddressSpaceLimitBytes(memoryLimitBytes: number): number {
+  return memoryLimitBytes + EDITABLE_ARTIFACT_RUNTIME_ADDRESS_SPACE_BYTES;
+}
+
+/** The environment a sandboxed child runs with: the caller's plus the JIT reservation. */
+export function linuxEditableArtifactChildEnvironment(
+  environment: Readonly<Record<string, string>>,
+): Readonly<Record<string, string>> {
+  return Object.freeze({
+    ...environment,
+    BUN_JSC_jitMemoryReservationSize: String(EDITABLE_ARTIFACT_JIT_RESERVATION_BYTES),
+  });
+}
 
 export type LinuxEditableArtifactLauncherOptions = Readonly<{
   materializerExecutable: string;
@@ -135,7 +176,7 @@ export async function createLinuxEditableArtifactProcessLauncher(
       ],
       {
         cwd: "/",
-        env: { ...input.environment },
+        env: { ...linuxEditableArtifactChildEnvironment(input.environment) },
         stdio: ["pipe", "pipe", "pipe"],
         windowsHide: true,
       },
@@ -195,7 +236,9 @@ export async function createLinuxEditableArtifactProcessLauncher(
     terminateChild(probe);
   }
   if (status.code !== 0 || status.signal !== null || stderr.byteLength !== 0) {
-    throw new Error("Artifact materializer sandbox behavioral probe failed");
+    throw new Error(
+      `Artifact materializer sandbox behavioral probe failed: ${describeChildFailure(status, stderr)}`,
+    );
   }
   const parsed = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(stdout)) as unknown;
   if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
@@ -211,7 +254,11 @@ export async function createLinuxEditableArtifactProcessLauncher(
     evidence.net === parentNetworkNamespace ||
     typeof evidence.limits !== "string" ||
     !hasResourceLimit(evidence.limits, "Max cpu time", String(cpuSeconds)) ||
-    !hasResourceLimit(evidence.limits, "Max address space", String(options.memoryLimitBytes)) ||
+    !hasResourceLimit(
+      evidence.limits,
+      "Max address space",
+      String(editableArtifactAddressSpaceLimitBytes(options.memoryLimitBytes)),
+    ) ||
     !hasResourceLimit(evidence.limits, "Max open files", String(options.fileDescriptorLimit)) ||
     !hasResourceLimit(evidence.limits, "Max processes", String(options.processLimit)) ||
     !hasResourceLimit(evidence.limits, "Max file size", String(options.fileSizeLimitBytes)) ||
@@ -321,7 +368,7 @@ export function linuxEditableArtifactPrlimitArguments(
   }>,
 ): readonly string[] {
   return Object.freeze([
-    `--as=${input.memoryLimitBytes}`,
+    `--as=${editableArtifactAddressSpaceLimitBytes(input.memoryLimitBytes)}`,
     `--cpu=${input.cpuSeconds}`,
     `--nofile=${input.fileDescriptorLimit}`,
     `--nproc=${input.processLimit}`,

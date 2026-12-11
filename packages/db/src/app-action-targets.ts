@@ -4,6 +4,8 @@ import {
   type AppActionTargets,
 } from "@opengeni/contracts/app-actions";
 import { connectionAccountLabel } from "@opengeni/contracts/connection-account-label";
+import type { ToolReviewContext } from "@opengeni/contracts";
+import { scheduleSummary, targetDay, targetMoment } from "@opengeni/contracts/target-wording";
 import { CONSOLE_TEST_CHAT_SUBJECT_PREFIX } from "@opengeni/contracts/organization-agents";
 import { and, eq, isNull, or, sql, type AnyColumn } from "drizzle-orm";
 import {
@@ -53,6 +55,13 @@ export async function resolveAppActionTargets(
     onLookupError?: (error: unknown, parameter: string) => void;
     /** How long one lookup may take before the card asks without it. */
     timeoutMs?: number;
+    /**
+     * False reads only whether the target is there for this person, and its
+     * version: not the values an approval compares, some of them large.
+     */
+    values?: boolean;
+    /** Read only this path parameter's target. */
+    only?: string;
   },
   args: unknown,
 ): Promise<AppActionTargets> {
@@ -84,6 +93,7 @@ export async function resolveAppActionTargets(
     Object.entries(call.ids).map(async ([parameter, id]) => {
       // The chat's own workspace reads as "this workspace"; nothing to look up.
       if (parameter === "workspaceId" && id === scope.workspaceId) return null;
+      if (scope.only !== undefined && parameter !== scope.only) return null;
       const lookup = lookupFor(segments, parameter);
       if (!lookup) return null;
       let timer: ReturnType<typeof setTimeout> | undefined;
@@ -100,6 +110,7 @@ export async function resolveAppActionTargets(
             id,
             segments,
             organization: segments[2] === "organizations",
+            values: scope.values !== false,
           }),
           new Promise<never>((_, reject) => {
             timer = setTimeout(
@@ -213,6 +224,8 @@ type LookupContext = {
   segments: readonly string[];
   /** The route lives under /v1/organizations/:organizationId. */
   organization: boolean;
+  /** Whether to read the values an update's approval compares; see `resolveAppActionTargets`. */
+  values: boolean;
 };
 type Lookup = (where: LookupContext) => Promise<AppActionTarget>;
 
@@ -226,23 +239,7 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
 function canonicalUuid(id: string): void {
   if (!UUID.test(id)) unresolved();
 }
-const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-
-/** "14 Oct 2026", in UTC. */
-export function targetDay(value: Date | string | null | undefined): string | undefined {
-  const date = value ? new Date(value) : null;
-  if (!date || Number.isNaN(date.getTime())) return undefined;
-  return `${date.getUTCDate()} ${MONTHS[date.getUTCMonth()]} ${date.getUTCFullYear()}`;
-}
-
-/** "14 Oct 2026, 07:41 UTC". */
-export function targetMoment(value: Date | string | null | undefined): string | undefined {
-  const day = targetDay(value);
-  if (!day) return undefined;
-  const date = new Date(value!);
-  const pad = (n: number) => String(n).padStart(2, "0");
-  return `${day}, ${pad(date.getUTCHours())}:${pad(date.getUTCMinutes())} UTC`;
-}
+export { scheduleSummary, targetDay, targetMoment };
 
 type Fact = { label: string; value: string };
 function facts(...entries: Array<[string, string | null | undefined]>): Fact[] {
@@ -640,63 +637,6 @@ const siteLookup = workspaceRow(
   }),
 );
 
-const DAY_NAMES: Record<string, string> = {
-  MONDAY: "Mondays",
-  TUESDAY: "Tuesdays",
-  WEDNESDAY: "Wednesdays",
-  THURSDAY: "Thursdays",
-  FRIDAY: "Fridays",
-  SATURDAY: "Saturdays",
-  SUNDAY: "Sundays",
-};
-
-/** "Mondays at 08:00 (Europe/Oslo)", "Every 2 hours", "Only when started". */
-export function scheduleSummary(schedule: unknown): string | undefined {
-  if (!schedule || typeof schedule !== "object") return undefined;
-  const spec = schedule as Record<string, unknown>;
-  const pad = (n: unknown) => String(n).padStart(2, "0");
-  switch (spec.type) {
-    case "manual":
-      return "Only when started";
-    case "once": {
-      const at = targetMoment(typeof spec.runAt === "string" ? spec.runAt : undefined);
-      return at ? `Once, ${at}` : undefined;
-    }
-    case "interval": {
-      const seconds = Number(spec.everySeconds);
-      if (!Number.isInteger(seconds) || seconds <= 0) return undefined;
-      const [unit, size] =
-        seconds % 86_400 === 0
-          ? (["day", 86_400] as const)
-          : seconds % 3_600 === 0
-            ? (["hour", 3_600] as const)
-            : seconds % 60 === 0
-              ? (["minute", 60] as const)
-              : (["second", 1] as const);
-      const count = seconds / size;
-      return count === 1 ? `Every ${unit}` : `Every ${count} ${unit}s`;
-    }
-    case "calendar": {
-      if (!Number.isInteger(spec.hour) || !Number.isInteger(spec.minute)) return undefined;
-      const days = Array.isArray(spec.daysOfWeek)
-        ? spec.daysOfWeek.flatMap((day) =>
-            DAY_NAMES[String(day)] ? [DAY_NAMES[String(day)]!] : [],
-          )
-        : [];
-      const when =
-        days.length === 0 || days.length === 7
-          ? "Every day"
-          : days.length === 1
-            ? days[0]!
-            : `${days.slice(0, -1).join(", ")} and ${days.at(-1)}`;
-      const zone = typeof spec.timeZone === "string" ? spec.timeZone : "UTC";
-      return `${when} at ${pad(spec.hour)}:${pad(spec.minute)} (${zone})`;
-    }
-    default:
-      return undefined;
-  }
-}
-
 const scheduledTaskLookup = workspaceRow(
   "scheduled task",
   "scheduled_tasks:run",
@@ -708,6 +648,13 @@ const scheduledTaskLookup = workspaceRow(
           status: schema.scheduledTasks.status,
           schedule: schema.scheduledTasks.schedule,
           createdAt: schema.scheduledTasks.createdAt,
+          visibility: schema.scheduledTasks.visibility,
+          runMode: schema.scheduledTasks.runMode,
+          overlapPolicy: schema.scheduledTasks.overlapPolicy,
+          // Its prompt and model; not read when only presence is asked.
+          agentConfig: where.values
+            ? schema.scheduledTasks.agentConfig
+            : sql<unknown>`null`.as("agent_config"),
         })
         .from(schema.scheduledTasks)
         .where(
@@ -728,8 +675,40 @@ const scheduledTaskLookup = workspaceRow(
       ["Status", row.status === "paused" ? "Paused" : undefined],
       ["Created", targetMoment(row.createdAt)],
     ),
+    // As its update request names them, so an approval shows what changes.
+    current: {
+      values: {
+        name: row.name,
+        schedule: row.schedule,
+        visibility: row.visibility === "private" ? "private" : "workspace",
+        runMode: row.runMode,
+        overlapPolicy: row.overlapPolicy,
+        status: row.status,
+        ...scheduledTaskAgentValues(row.agentConfig),
+      },
+    },
   }),
 );
+
+/**
+ * A schedule's prompt, model and effort, by every path its update request
+ * sets them at: `prompt`, `agentConfig.*` and `agentConfigPatch.*`.
+ */
+function scheduledTaskAgentValues(agentConfig: unknown): Record<string, unknown> {
+  const config =
+    agentConfig && typeof agentConfig === "object" && !Array.isArray(agentConfig)
+      ? (agentConfig as Record<string, unknown>)
+      : {};
+  const values: Record<string, unknown> = {};
+  if (typeof config.prompt === "string") values.prompt = config.prompt;
+  for (const name of ["prompt", "model", "reasoningEffort"]) {
+    const value = typeof config[name] === "string" ? config[name] : null;
+    if (name === "prompt" && value === null) continue;
+    values[`agentConfig.${name}`] = value;
+    values[`agentConfigPatch.${name}`] = value;
+  }
+  return values;
+}
 
 /**
  * Each key route touches one kind of key, as the API's do: an organization's
@@ -1051,7 +1030,12 @@ function named(
           .where(and(eq(table.id, id), eq(table.workspaceId, workspaceId)))
           .limit(1)
       )[0],
-    (row) => ({ kind, name: row.name, facts: facts(["Created", targetDay(row.createdAt)]) }),
+    (row) => ({
+      kind,
+      name: row.name,
+      facts: facts(["Created", targetDay(row.createdAt)]),
+      current: { values: { name: row.name } },
+    }),
   );
 }
 
@@ -1065,20 +1049,73 @@ const agentLookup = (kind: string): Lookup =>
     "sessions:read",
     async (db, workspaceId, id, where) =>
       (
-        await rawRows<{ name: string; created_at: Date | string }>(
+        await rawRows<AgentTargetRow>(
           db,
-          sql`select name, created_at from agents
-            where id = ${id}::uuid and workspace_id = ${workspaceId}::uuid
-              and (visibility = 'workspace' or owner_subject_id = ${where.subjectId})
-            limit 1`,
+          where.values
+            ? sql`select a.name, a.created_at, a.description, a.avatar, a.visibility,
+                a.organization_access, a.edit_access, a.model, a.reasoning_effort,
+                a.memory_enabled, a.tool_permissions, a.skills, a.version, r.instructions
+              from agents a
+              left join agent_revisions r on r.agent_id = a.id and r.revision = a.current_revision
+              where a.id = ${id}::uuid and a.workspace_id = ${workspaceId}::uuid
+                and (a.visibility = 'workspace' or a.owner_subject_id = ${where.subjectId})
+              limit 1`
+            : sql`select a.name, a.created_at, a.version
+              from agents a
+              where a.id = ${id}::uuid and a.workspace_id = ${workspaceId}::uuid
+                and (a.visibility = 'workspace' or a.owner_subject_id = ${where.subjectId})
+              limit 1`,
         )
       )[0],
     (row) => ({
       kind,
       name: row.name,
       facts: facts(["Created", targetDay(row.created_at)]),
+      // As its update request names them, so an approval shows what changes.
+      current: {
+        values:
+          row.visibility === undefined
+            ? {}
+            : {
+                name: row.name,
+                description: row.description ?? "",
+                avatar: row.avatar ?? null,
+                visibility:
+                  row.visibility === "private"
+                    ? "private"
+                    : row.organization_access === true
+                      ? "organization"
+                      : "workspace",
+                editAccess: row.edit_access === "everyone" ? "everyone" : "creator_and_admins",
+                model: row.model || null,
+                reasoningEffort: row.reasoning_effort || null,
+                memoryEnabled: row.memory_enabled === true,
+                toolPermissions: Array.isArray(row.tool_permissions) ? row.tool_permissions : [],
+                skills: Array.isArray(row.skills) ? row.skills : [],
+                ...(typeof row.instructions === "string" ? { instructions: row.instructions } : {}),
+              },
+        revision: String(row.version),
+      },
     }),
   );
+
+/** The rest is absent when only presence and version were read. */
+type AgentTargetRow = {
+  name: string;
+  created_at: Date | string;
+  version: number | string;
+  description?: string | null;
+  avatar?: unknown;
+  visibility?: string;
+  organization_access?: boolean | null;
+  edit_access?: string | null;
+  model?: string | null;
+  reasoning_effort?: string | null;
+  memory_enabled?: boolean | null;
+  tool_permissions?: unknown;
+  skills?: unknown;
+  instructions?: string | null;
+};
 
 /** An organization (Console) agent of the chat's own organization, for its admins. */
 const organizationAgentLookup: Lookup = async (where) => {
@@ -1613,7 +1650,15 @@ export async function savedAppActionApprovalCard(
     turnId: string;
     approvalId: string;
   },
-): Promise<{ title: string; targetFacts: Fact[] } | undefined> {
+): Promise<
+  | {
+      title: string;
+      targetFacts: Fact[];
+      before?: NonNullable<ToolReviewContext["before"]>;
+      after?: NonNullable<ToolReviewContext["after"]>;
+    }
+  | undefined
+> {
   const scope = { accountId: input.accountId, workspaceId: input.workspaceId };
   const row = await withRlsContext(db, scope, async (scoped) => {
     const [found] = await scoped
@@ -1637,5 +1682,10 @@ export async function savedAppActionApprovalCard(
   const context = row?.reviewContext;
   const title = typeof context?.title === "string" ? context.title.trim() : "";
   if (!title) return undefined;
-  return { title, targetFacts: context?.targetFacts ?? [] };
+  return {
+    title,
+    targetFacts: context?.targetFacts ?? [],
+    ...(context?.before ? { before: context.before } : {}),
+    ...(context?.before && context.after ? { after: context.after } : {}),
+  };
 }

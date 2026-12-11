@@ -91,6 +91,8 @@ const signInLostListeners = new Set<(reason: "signed_out" | "forbidden") => void
 let managedActorMutationCount = 0;
 const MANAGED_ACTOR_EPOCH_HEADER = "x-opengeni-actor-epoch";
 const MANAGED_ACTOR_STATE_HEADER = "x-opengeni-actor-state";
+// How long an answered no-content response may hold its stream open.
+const NO_CONTENT_BODY_GRACE_MS = 1_000;
 
 function abortManagedActorRequests(reason: DOMException): void {
   for (const managedRequest of [...managedActorRequests]) {
@@ -397,13 +399,43 @@ export async function managedActorFetch(
     }
     // Native fetch can expose an empty stream even when HTTP forbids a body.
     // Wrapping it would construct an invalid Response for 204/205/304 statuses.
+    // Read that stream to its end rather than cancelling it: Chromium reports
+    // a no-content response whose body was cancelled, or never read, as
+    // net::ERR_ABORTED even though the server answered it.
+    // Over HTTP/2 a server may send the headers and never end the stream, so
+    // bound the read: after a grace period, abort the native fetch (which
+    // rejects the pending read) and keep the answered status.
     if (
       requestMethod(input, init) === "HEAD" ||
       response.status === 204 ||
       response.status === 205 ||
       response.status === 304
     ) {
-      void response.body?.cancel().catch(() => undefined);
+      let emptyBodyTimer: ReturnType<typeof setTimeout> | null = null;
+      try {
+        await Promise.race([
+          response.arrayBuffer().catch(() => undefined),
+          new Promise<void>((resolve) => {
+            emptyBodyTimer = setTimeout(() => {
+              controller.abort(
+                new DOMException(
+                  "The no-content response did not end its stream in time",
+                  "AbortError",
+                ),
+              );
+              resolve();
+            }, NO_CONTENT_BODY_GRACE_MS);
+          }),
+        ]);
+      } finally {
+        if (emptyBodyTimer !== null) clearTimeout(emptyBodyTimer);
+      }
+      if (responseIsStale()) {
+        throw new DOMException(
+          "Ignored a response from the previous browser account",
+          "AbortError",
+        );
+      }
       finishRequest(response.status);
       return new Response(null, {
         status: response.status,
@@ -971,6 +1003,7 @@ export async function fetchAuthSession(): Promise<AuthSession | null> {
 
 export async function signUpEmail(input: {
   signupChallengeToken?: string;
+  setupCode?: string;
   name: string;
   email: string;
   password: string;
@@ -1211,7 +1244,7 @@ function authReturnBase(): string {
 }
 
 export async function startManagedSocialSignIn(
-  provider: "google" | "github" | "apple",
+  provider: "google" | "github" | "apple" | "microsoft",
   signupChallengeToken?: string,
 ): Promise<void> {
   const reauthentication = window.location.pathname === "/settings/security";

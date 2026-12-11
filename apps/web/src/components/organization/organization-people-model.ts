@@ -24,15 +24,19 @@ export const ORGANIZATION_ROLE_LABELS: Record<OrganizationMembershipRole, string
 };
 
 const ORGANIZATION_ROLE_DESCRIPTIONS: Record<OrganizationMembershipRole, string> = {
-  owner: "Everything, including billing, API keys, organization identity and recovery.",
+  owner: "Everything, including billing, API keys and recovery.",
   admin: "Manages people, workspaces, models and integrations. Can't buy credits.",
   member: "No organization settings. Works in the workspaces they're given.",
 };
 
-/** Least to most access, for RoleSelect and the invite choice cards. */
+/**
+ * Least to most access, for RoleSelect and the invite choice cards. An admin
+ * who makes someone an admin can't undo it, so their confirmation says so.
+ */
 export function organizationRoleOptions(
   allowed?: readonly OrganizationMembershipRole[],
-  lockedReason = "Only owners can make someone an owner or admin.",
+  actorRole?: OrganizationMembershipRole | null,
+  lockedReason = "Only owners can make someone an owner.",
 ): RoleOption<OrganizationMembershipRole>[] {
   return (["member", "admin", "owner"] as const).map((role) => ({
     id: role,
@@ -42,7 +46,9 @@ export function organizationRoleOptions(
       role === "owner"
         ? "They'll get full control of the organization, including billing and recovery."
         : role === "admin"
-          ? "They'll be able to manage people, workspaces, models and integrations."
+          ? `They'll be able to manage people, workspaces, models and integrations.${
+              actorRole === "admin" ? " Only an owner can change this back." : ""
+            }`
           : undefined,
     disabledReason: allowed && !allowed.includes(role) ? lockedReason : undefined,
   }));

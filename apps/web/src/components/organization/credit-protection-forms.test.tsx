@@ -323,6 +323,11 @@ test("turn-off is immediate but does not claim completion before the response", 
   await click("Turn off automatic top-up");
   expect(onSave).toHaveBeenCalledTimes(1);
   expect(onSave.mock.calls[0]![0].enabled).toBe(false);
+  // Only the clicked button shows progress; the card button keeps its label.
+  expect(document.body.textContent).toContain("Turning off…");
+  expect(document.body.textContent).toContain("Update card");
+  expect(document.body.textContent).not.toContain("Opening Stripe…");
+  expect(document.body.textContent).not.toContain("Saving…");
   expect(document.body.textContent).not.toContain("Automatic top-up is off.");
   await act(async () => resolve(settings()));
   expect(document.body.textContent).toContain("Automatic top-up is off.");
@@ -503,4 +508,43 @@ test("the cap includes pending charges and tax and cannot be lowered below them"
   expect(document.body.textContent).toContain("including pending charges and tax");
   await click("Turn off automatic top-up");
   expect(onSave.mock.calls[0]![0].enabled).toBe(false);
+});
+
+test("Save appears only once there is a change to save", async () => {
+  const onSave = mock(async (value: number) => value);
+  await mount(<CreditAlertForm thresholdMicros={10_000_000} canManage onSave={onSave} />);
+  const saveButton = () =>
+    [...document.querySelectorAll("button")].find(
+      (candidate) => candidate.textContent?.trim() === "Save alert threshold",
+    );
+  expect(saveButton()).toBeUndefined();
+  await changeInput("Notify below (USD)", "");
+  expect(saveButton()?.disabled).toBe(true);
+  await changeInput("Notify below (USD)", "25");
+  expect(saveButton()?.disabled).toBe(false);
+  await submit();
+  expect(onSave).toHaveBeenCalledTimes(1);
+  expect(saveButton()).toBeUndefined();
+  expect(document.body.textContent).toContain("Alert threshold saved.");
+});
+
+test("an enabled top-up shows Save only for an edit, and opening Stripe doesn't show it", async () => {
+  let finishSetup = () => {};
+  await mount(
+    <AutoTopUpForm
+      settings={settings({ enabled: true, status: "ready" })}
+      canManage
+      onSave={async (value) => settings({ ...value, status: "ready" })}
+      onSetupPaymentMethod={() => new Promise<void>((resolve) => (finishSetup = resolve))}
+    />,
+  );
+  const submitButton = () => document.querySelector<HTMLButtonElement>('button[type="submit"]');
+  expect(submitButton()).toBeNull();
+  await click("Update card");
+  expect(submitButton()).toBeNull();
+  await act(async () => finishSetup());
+  await changeInput("Add each time (USD)", "30");
+  expect(submitButton()?.textContent).toBe("Save automatic top-up");
+  await changeInput("Add each time (USD)", "1");
+  expect(submitButton()?.disabled).toBe(true);
 });

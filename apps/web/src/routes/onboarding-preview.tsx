@@ -7,7 +7,7 @@ import type { WorkspaceModelCatalogModel, ReasoningEffort, LatencyMode } from "@
 import type { OpenGeniBrowserClient } from "@opengeni/sdk/browser";
 import { directModelConnectionSpec, type CreateConnectionRequest } from "@opengeni/contracts";
 import { ChevronsUpDownIcon } from "lucide-react";
-import { useLayoutEffect, useState } from "react";
+import { lazy, Suspense, useLayoutEffect, useState } from "react";
 
 import { Button } from "@opengeni/react/ui/button";
 import { CreditRequiredPromptView } from "@opengeni/react/app/components/credit-required-prompt";
@@ -18,10 +18,17 @@ import { CreateOrganizationDialog } from "@/components/rail/create-organization-
 import { OrganizationSwitcherLine } from "@/components/rail/switcher-block";
 import { SetupAccountRoute } from "@/routes/setup-account";
 import { SignInMethodsPreview } from "@/dev/sign-in-methods-preview";
+import { EntraSsoPreview } from "@/dev/entra-sso-preview";
 import { OrganizationCreditBalance } from "@/components/organization-credit-balance";
 import { CouponRedeem } from "@opengeni/react/app/components/credits/coupon-redeem";
 import type { BillingCheckoutStatus } from "@opengeni/sdk";
 import { CreditsCelebrationDialog } from "@opengeni/react/app/components/credits/checkout-credits-celebration";
+
+// Loaded only when opened, so the settings page stays out of other previews'
+// chunks.
+const CloudIdentitiesPreview = lazy(async () => ({
+  default: (await import("@/dev/cloud-identities-preview")).CloudIdentitiesPreview,
+}));
 
 // Local-only fixtures. No provider credentials or real payments are used.
 let previewModel: Record<string, unknown> | null = null;
@@ -599,6 +606,14 @@ function OnboardingPreviewView() {
   if (new URLSearchParams(window.location.search).get("view") === "security")
     return <SignInMethodsPreview />;
   const view = new URLSearchParams(window.location.search).get("view");
+  if (view === "entra-sso") return <EntraSsoPreview />;
+  if (view === "cloud-identities") {
+    return (
+      <Suspense fallback={null}>
+        <CloudIdentitiesPreview />
+      </Suspense>
+    );
+  }
   if (view === "additional-organization") {
     return <AdditionalOrganizationPreview />;
   }
@@ -615,14 +630,14 @@ function OnboardingPreviewView() {
   const passkeyProps = passkeys
     ? { passkeySignIn: true, passkeySignUp: true, onPasskeySubmit: async () => undefined }
     : {};
-  // `&social=1` adds Google and GitHub with Cloudflare's always-passing test
+  // `&social=1` adds the social providers with Cloudflare's always-passing test
   // site key; `&challenge=interactive` uses its key that forces interaction.
   // A click never leaves the page here.
   const params = new URLSearchParams(window.location.search);
   const socialProps =
     params.get("social") === "1"
       ? {
-          socialProviders: ["google", "github"] as const,
+          socialProviders: ["google", "github", "apple", "microsoft"] as const,
           signupChallengeSiteKey:
             params.get("challenge") === "interactive"
               ? "3x00000000000000000000FF"

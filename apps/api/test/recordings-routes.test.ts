@@ -96,6 +96,9 @@ async function fixture(
       const bytes = objects.get(key);
       return bytes ? { bytes } : null;
     },
+    deleteObject: async (key: string) => {
+      objects.delete(key);
+    },
   };
   const started: Started[] = [];
   const speakerScans: string[] = [];
@@ -555,11 +558,6 @@ describe("recording routes", () => {
       ],
     });
     expect(again.body.transcript.id).toBe(finalized.body.transcript.id);
-    const rerun = await scope.owner.call("POST", `/recordings/${recordingId}/transcripts`, {});
-    expect(rerun).toMatchObject({
-      status: 409,
-      body: { error: { details: { code: "transcript_pending" } } },
-    });
     expect(
       (
         await scope.owner.call("POST", `/recordings/${recordingId}/transcripts`, {
@@ -609,6 +607,40 @@ describe("recording routes", () => {
     expect(issued.length).toBeGreaterThan(0);
     expect(JSON.stringify(issued)).not.toContain("storage.example");
     expect(JSON.stringify(issued)).not.toContain("workspaces/");
+    // Asking again while a version is still being made replaces it: the
+    // pending one fails as superseded and the new one starts.
+    const second = await scope.owner.call("POST", `/recordings/${recordingId}/transcripts`, {});
+    expect(second).toMatchObject({ status: 202, body: { versionNumber: 2, state: "queued" } });
+    const third = await scope.owner.call("POST", `/recordings/${recordingId}/transcripts`, {});
+    expect(third).toMatchObject({ status: 202, body: { versionNumber: 3, state: "queued" } });
+    const replaced = await scope.owner.call("GET", `/recordings/${recordingId}/transcripts`);
+    expect(
+      Object.fromEntries(
+        (replaced.body.versions as Array<{ versionNumber: number; state: string }>).map((entry) => [
+          entry.versionNumber,
+          entry,
+        ]),
+      ),
+    ).toMatchObject({
+      2: { state: "failed", errorCode: "superseded" },
+      3: { state: "queued" },
+    });
+    expect(scope.started.at(-1)).toMatchObject({ kind: "transcript", versionId: third.body.id });
+    // Shared with the workspace, another member sees it but can't replace
+    // the owner's transcript while it is being made.
+    expect(
+      (await scope.owner.call("PATCH", `/recordings/${recordingId}`, { visibility: "workspace" }))
+        .status,
+    ).toBe(200);
+    expect(
+      await scope.other.call("POST", `/recordings/${recordingId}/transcripts`, {}),
+    ).toMatchObject({ status: 409, body: { error: { details: { code: "transcript_pending" } } } });
+    expect(
+      (
+        (await scope.owner.call("GET", `/recordings/${recordingId}/transcripts`)).body
+          .versions as Array<{ versionNumber: number; state: string }>
+      ).find((entry) => entry.versionNumber === 3),
+    ).toMatchObject({ state: "queued" });
   });
 
   test("an app's own user's Only me meetings stay in the workspace that stores them", async () => {
@@ -877,7 +909,11 @@ describe("recording routes", () => {
       tracks: [{ trackNumber: 0, source: "microphone", mimeType: "audio/webm" }],
     });
     const path = `/recordings/${recordingId}/notes`;
-    expect(await scope.owner.call("GET", path)).toEqual({ status: 200, body: { notes: [] } });
+    // With where the automatic notes are: no notes chat has started.
+    expect(await scope.owner.call("GET", path)).toEqual({
+      status: 200,
+      body: { notes: [], summary: { automatic: true, chat: null } },
+    });
     const saved = await scope.owner.call("PUT", `${path}/notes`, {
       body: "## Decisions\n\n- Ship it",
       expectedRevision: 0,
@@ -896,6 +932,79 @@ describe("recording routes", () => {
     // A private meeting's notes are as hidden as the meeting.
     expect((await scope.other.call("GET", path)).status).toBe(404);
     expect((await scope.other.call("PUT", `${path}/notes`, { body: "mine now" })).status).toBe(404);
+  });
+
+  test("images: the recorder uploads one to a moment; everyone who sees the meeting sees it", async () => {
+    const scope = await fixture();
+    const recordingId = crypto.randomUUID();
+    await scope.owner.call("POST", "/recordings", {
+      recordingId,
+      visibility: "workspace",
+      tracks: [{ trackNumber: 0, source: "microphone", mimeType: "audio/webm" }],
+    });
+    const path = `/recordings/${recordingId}/images`;
+    const bytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 1, 2]);
+    const imageId = crypto.randomUUID();
+    const request = {
+      imageId,
+      positionMilliseconds: 95_000,
+      source: "screenshot",
+      mimeType: "image/png",
+      byteLength: bytes.byteLength,
+      sha256: sha(bytes),
+      width: 1440,
+      height: 900,
+      context: { app: "Browser", title: "Sprint board", text: "Ticket 12 is blocked" },
+    };
+    const reserved = await scope.owner.call("POST", path, request);
+    expect(reserved).toMatchObject({
+      status: 200,
+      body: {
+        image: { id: imageId, state: "pending", url: null, positionMilliseconds: 95_000 },
+        upload: { uploaded: false, method: "PUT" },
+      },
+    });
+    const key = new URL(reserved.body.upload.url).pathname.slice(1);
+    expect(key).toBe(
+      `workspaces/${scope.workspaceId}/recordings/${recordingId}/images/${imageId}-${sha(bytes)}.png`,
+    );
+    // Confirming before the bytes are stored is a retryable 409.
+    expect(await scope.owner.call("POST", `${path}/${imageId}/complete`)).toMatchObject({
+      status: 409,
+      body: { error: { details: { code: "image_not_uploaded" } } },
+    });
+    scope.objects.set(key, bytes);
+    const completed = await scope.owner.call("POST", `${path}/${imageId}/complete`);
+    expect(completed).toMatchObject({ status: 200, body: { image: { state: "uploaded" } } });
+    expect(completed.body.image.url).toContain("signed=get");
+    // Reserving again after a lost answer gets the stored image and no new upload.
+    expect(await scope.owner.call("POST", path, request)).toMatchObject({
+      status: 200,
+      body: { image: { id: imageId, state: "uploaded" }, upload: { uploaded: true, url: null } },
+    });
+    expect(
+      (await scope.owner.call("POST", path, { ...request, sha256: sha(new Uint8Array([7])) }))
+        .status,
+    ).toBe(409);
+
+    // A shared meeting's images are seen by the workspace; only the recorder adds or removes them.
+    const listed = await scope.other.call("GET", path);
+    expect(listed.status).toBe(200);
+    expect(listed.body.images.map((image: { id: string }) => image.id)).toEqual([imageId]);
+    expect(listed.body.images[0].context.text).toBe("Ticket 12 is blocked");
+    expect(
+      (await scope.other.call("POST", path, { ...request, imageId: crypto.randomUUID() })).status,
+    ).toBe(403);
+    expect((await scope.other.call("DELETE", `${path}/${imageId}`)).status).toBe(403);
+    expect(
+      (await scope.owner.call("POST", path, { ...request, mimeType: "image/gif" })).status,
+    ).toBe(400);
+
+    expect((await scope.owner.call("DELETE", `${path}/${imageId}`)).status).toBe(204);
+    expect(scope.objects.has(key)).toBe(false);
+    expect((await scope.owner.call("DELETE", `${path}/${imageId}`)).status).toBe(404);
+    expect((await scope.owner.call("GET", path)).body).toEqual({ images: [] });
+    expect((await scope.owner.call("DELETE", `${path}/not-an-id`)).status).toBe(404);
   });
 
   test("a dictation is private, one microphone, heard by voice input and never listed", async () => {
@@ -1011,6 +1120,14 @@ describe("recording routes", () => {
     const [{ credit_attribution: attribution }] = await shared.admin`
       select credit_attribution from recording_transcript_versions where recording_id = ${recordingId}`;
     expect(attribution).toMatchObject({ kind: "human" });
+    // A dictation is charged piece by piece while it is made, so even its
+    // owner can't replace it while it is pending: nothing paid is thrown away.
+    expect(
+      await scope.owner.call("POST", `/recordings/${recordingId}/transcripts`, {}),
+    ).toMatchObject({ status: 409, body: { error: { details: { code: "transcript_pending" } } } });
+    const pendingDictation = await shared.admin`
+      select state, error_code from recording_transcript_versions where recording_id = ${recordingId}`;
+    expect(pendingDictation).toEqual([{ state: "queued", error_code: null }]);
 
     // Voice input turned off: no new dictations.
     await shared.admin`

@@ -9,6 +9,8 @@ import {
 } from "@opengeni/codex";
 import {
   codexUpstreamModelSlugs,
+  creditBillingActive,
+  policyPredecessorIdsForModel,
   organizationDirectModelIdPrefix,
   organizationDirectModelProviderOf,
   resolveModelProvider,
@@ -88,9 +90,11 @@ import {
   SingleModelCallUnsupportedError,
   type SingleModelCallResult,
 } from "@opengeni/runtime/model-call";
+import { withBedrockCaller } from "@opengeni/runtime/bedrock";
 import { XaiSubscriptionReloginRequired } from "@opengeni/xai-subscription";
 import { PendingUsageSettlements } from "./pending-usage-settlements";
 import {
+  bedrockCallerForGrant,
   billingOriginForAccessGrant,
   creditDebitAttributionForGrant,
   withAccessGrantSessionRlsContext,
@@ -264,13 +268,15 @@ export function createModelCallService(deps: ModelCallServiceDeps): ModelCallSer
       if (!admission.allowed) {
         throw new ModelCallError({
           status:
-            admission.denial === "subscription_api_unavailable"
+            admission.denial === "subscription_api_unavailable" ||
+            admission.denial === "account_denied"
               ? 403
               : admission.denial === "insufficient_credits"
                 ? 402
                 : 429,
           type:
-            admission.denial === "subscription_api_unavailable"
+            admission.denial === "subscription_api_unavailable" ||
+            admission.denial === "account_denied"
               ? "invalid_request_error"
               : "insufficient_quota",
           code: admission.apiCreditsRequired
@@ -297,7 +303,10 @@ export function createModelCallService(deps: ModelCallServiceDeps): ModelCallSer
     const { admission, settings } = prepared;
     let dispatched: Awaited<ReturnType<typeof hooks.dispatch>>;
     try {
-      dispatched = await hooks.dispatch(settings);
+      // A call a person started is signed as them on Amazon Bedrock.
+      dispatched = await withBedrockCaller(bedrockCallerForGrant(input.grant), () =>
+        hooks.dispatch(settings),
+      );
     } catch (error) {
       // No response, so no reported usage to record for this call.
       await releaseMarker();
@@ -359,7 +368,16 @@ export function createModelCallService(deps: ModelCallServiceDeps): ModelCallSer
             owedReceipt = held;
             logSettlementFailure(error);
           },
-          debitMetadata: { modelCallId: input.requestId },
+          // The calling agent's chat and turn, so the debit's spend source is
+          // that turn's origin. Their own keys: usage attribution (sessionId)
+          // and allowance attribution (turnId) are unchanged.
+          debitMetadata: {
+            modelCallId: input.requestId,
+            ...(usageLimitSessionId ? { agentSessionId: usageLimitSessionId } : {}),
+            ...(usageLimitSessionId && attemptTurnId(input.grant)
+              ? { agentTurnId: attemptTurnId(input.grant) }
+              : {}),
+          },
           billingOrigin,
           byok,
         }),
@@ -573,7 +591,9 @@ export function createModelCallService(deps: ModelCallServiceDeps): ModelCallSer
         !evaluateWorkspaceModelPolicy(policy, {
           providerId: model.providerId,
           modelId: model.id,
-          chargesCredits: model.billing.metering === "opengeni_credits",
+          chargesCredits:
+            creditBillingActive(settings) && model.billing.metering === "opengeni_credits",
+          predecessorModelIds: () => policyPredecessorIdsForModel(settings, model.id),
         }).allowed
       )
         throw modelNotFound(modelId);
@@ -657,6 +677,13 @@ function sessionUsageUnavailable(): ModelCallError {
     code: "session_usage_limit_unavailable",
     message: "Usage for this task is temporarily unavailable. Try again shortly.",
   });
+}
+
+/** The turn of a verified live agent attempt, when its credential names one. */
+function attemptTurnId(grant: ModelCallInput["grant"]): string | null {
+  if (grant?.principalKind !== "agent_attempt") return null;
+  const turnId = grant.metadata?.turnId;
+  return typeof turnId === "string" && turnId.length > 0 ? turnId : null;
 }
 
 /** The session of a verified live agent attempt, or null for every other caller. */

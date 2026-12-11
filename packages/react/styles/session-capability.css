@@ -5,14 +5,26 @@
 .og-session-capability { width:100%; max-width:540px; color:var(--og-color-fg); font-family:var(--og-font-sans,inherit); }
 .og-session-capability-shell { container:og-capability / inline-size; box-sizing:border-box; border:1px solid var(--og-color-border); border-radius:var(--og-radius-lg,14px); background:var(--og-color-surface-1); overflow:hidden; box-shadow:0 1px 2px rgb(0 0 0 / .04),0 6px 20px -12px rgb(0 0 0 / .18); }
 .og-session-capability-header { display:flex; align-items:center; gap:12px; padding:16px 16px 0; }
+.og-session-capability-header:last-child { padding-bottom:16px; }
 .og-session-capability-logo { display:flex; align-items:center; justify-content:center; width:36px; height:36px; flex-shrink:0; box-sizing:border-box; border:1px solid var(--og-color-border); border-radius:var(--og-radius-md,10px); background:var(--og-color-surface-1); color:var(--og-color-fg-muted); font-size:12px; font-weight:600; overflow:hidden; }
 .og-session-capability-logo img { width:100%; height:100%; object-fit:contain; padding:5px; box-sizing:border-box; }
+/* A one-colour logo (a black or a white mark on a transparent background,
+   measured in logo-fit.ts) takes the theme's ink, so it never disappears into
+   a tile of its own colour: black turns white in dark themes, white turns
+   black in light ones. Coloured logos are never touched. Shared by every logo
+   tile (this card, ConnectionLogo, LogoTile, the timeline's tool icons); the
+   filters come from the theme tokens, so without them nothing changes.
+   "pending" hides a logo for the moment until it is measured. */
+img[data-og-logo-ink="dark"] { filter:var(--og-logo-dark-ink-filter, none); }
+img[data-og-logo-ink="light"] { filter:var(--og-logo-light-ink-filter, none); }
+img[data-og-logo-ink="pending"] { opacity:0; }
 .og-session-capability-identity { flex:1; min-width:0; display:grid; gap:2px; overflow-wrap:anywhere; }
 .og-session-capability-identity h3 { margin:0; font-size:15px; line-height:1.35; font-weight:600; }
 .og-session-capability-identity span { font-size:12px; line-height:1.4; color:var(--og-color-fg-muted); }
-.og-session-capability-header > svg { flex-shrink:0; }
-.og-session-capability-type { flex-shrink:0; align-self:flex-start; padding:3px 7px; border:1px solid var(--og-color-border); border-radius:999px; color:var(--og-color-fg-muted); font-size:11px; line-height:1.3; white-space:nowrap; }
 .og-session-capability-copy { margin:0; padding:12px 16px 0; font-size:13px; line-height:1.55; color:var(--og-color-fg); overflow-wrap:anywhere; }
+/* A finished card says one thing: its status, with the check beside it. */
+.og-session-capability-status { display:flex; align-items:flex-start; gap:6px; }
+.og-session-capability-status > svg { flex-shrink:0; margin-top:3px; }
 .og-session-capability-shell[data-state="complete"] > .og-session-capability-copy:last-child { padding-bottom:16px; }
 .og-session-capability-shell[data-state="pending"] > .og-session-capability-copy:last-child { padding-bottom:16px; color:var(--og-color-fg-muted); }
 /* The agent's reason: at most two lines, so a long rationale never pushes the action away. */
@@ -29,6 +41,7 @@
 .og-session-capability-shell .og-session-capability-setup { padding:16px; }
 @container og-capability (min-width:28rem) {
   .og-session-capability-header { padding:18px 20px 0; }
+  .og-session-capability-header:last-child { padding-bottom:18px; }
   .og-session-capability-copy { padding-left:20px; padding-right:20px; }
   .og-session-capability-actions { flex-direction:row; align-items:center; justify-content:space-between; padding:16px 20px 18px; }
   .og-session-capability-actions > span { justify-content:flex-start; }
@@ -59,7 +72,6 @@
 .og-session-capability-setup [role=alert] { color:var(--og-color-danger); }
 .og-session-capability-setup .og-session-capability-notice { color:var(--og-color-fg-muted); }
 .og-session-capability-shell[data-state="complete"] { box-shadow:none; }
-.og-session-capability-shell[data-state="complete"] .og-session-capability-header > svg,
 .og-session-capability-shell[data-state="complete"] .og-session-capability-copy { color:var(--og-color-status-idle); }
 .og-session-capability-shell[data-state="complete"] .og-session-capability-copy { font-weight:500; }
 .og-session-capability-shell[data-state="complete"] .og-session-capability-copy:focus { outline:none; }

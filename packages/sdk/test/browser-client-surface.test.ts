@@ -31,6 +31,11 @@ const legacyBrowserUnusedMethods = [
   "diffWorkspaceInstructionPolicyRevisions",
   "exportWorkspaceState",
   "getCompanyProfileRevision",
+  // The retired organization identity: the web app no longer reads or edits it.
+  "getCompanyProfileAgentPolicy",
+  "listCompanyProfile",
+  "updateCompanyProfile",
+  "updateCompanyProfileAgentPolicy",
   "getDocumentBase",
   "getDocumentOriginalFile",
   "getLatestEventResult",
@@ -198,6 +203,7 @@ const retiredSettingsMethods = [
   "listPreferenceRegistry",
   "listWorkspaceInstructionPolicyOnboardingProposals",
   "rejectPreferenceRegistryProposal",
+  "removeOrganizationSkill",
   "supersedePreferenceRegistry",
   // The personal-fallback opt-in is retired (a person turns their own
   // subscription on per workspace instead); the read stays for SDK callers.
@@ -247,6 +253,7 @@ const retiredLegacyAgentScreenMethods = [
   "postOpenGeniSlackAgentIntro",
   "updateBotTemplate",
   "updateOpenGeniSlackAgent",
+  "updateOrganizationSkillReach",
 ];
 
 // Chat share links: the public share page reads a link without the SDK (no
@@ -269,7 +276,20 @@ const retiredDeadWebComponentMethods = [
   // dialog; these routes now answer 410 for existing callers.
   "browseGoogleDriveFacetSource",
   "saveGoogleDriveFacetSource",
+  "saveOrganizationSkill",
 ];
+
+// SDK callers read one page of the workspace list; the web reads the whole
+// list through listWorkspaces(). Remove it when a browser consumer lands.
+const workspacePageMethods = ["listWorkspacesPage"];
+
+// The settings rail can show "needs you" counts, but none are placed yet (a
+// product decision). Remove the entry when a browser consumer lands.
+const pendingAttentionCountMethods = ["getWorkspaceAttentionCounts"];
+
+// SDK callers read one agent's usage; the web's agent page no longer shows its
+// cost (Insights > Usage groups by Agent through its own usage source).
+const agentUsageMethods = ["getWorkspaceInsightsUsage"];
 
 function countIdentifier(source: string, identifier: string): number {
   const escaped = identifier.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -356,6 +376,9 @@ describe("browser client runtime surface", () => {
         ...chatShareLinkMethods,
         ...sessionLinkApiMethods,
         ...retiredDeadWebComponentMethods,
+        ...workspacePageMethods,
+        ...pendingAttentionCountMethods,
+        ...agentUsageMethods,
       ].sort(),
     );
   });

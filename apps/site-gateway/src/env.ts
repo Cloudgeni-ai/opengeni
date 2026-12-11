@@ -1,4 +1,4 @@
-import { normalizeSitesDomain } from "@opengeni/contracts";
+import { isClusterLocalServiceHostname, normalizeSitesDomain } from "@opengeni/contracts";
 
 /** The slice of the Workers KV API the gateway uses (host map). */
 export type KVNamespaceLike = {
@@ -9,6 +9,11 @@ export type KVNamespaceLike = {
 /** The Workers rate-limit binding (`[[ratelimits]]`). */
 export type RateLimiterLike = {
   limit(options: { key: string }): Promise<{ success: boolean }>;
+};
+
+/** A service binding (`fetch` only), such as the self-hosted app server runner. */
+export type FetcherLike = {
+  fetch(input: string, init?: RequestInit): Promise<Response>;
 };
 
 /**
@@ -26,7 +31,20 @@ export interface GatewayEnv {
    * signs with GATEWAY_SECRET.
    */
   GATEWAY_SECRET_PREVIOUS?: string;
+  /**
+   * `production`, `staging`, `development`, `test`, or `self-hosted`: the
+   * gateway running on workerd in a customer's Kubernetes cluster (the Helm
+   * chart's `appRuntime`, docs/self-hosted-app-runtime.md). Self-hosted, the
+   * API may reach it over plain HTTP on a cluster-local Service name, and
+   * Site databases use the emulated location names local runs use.
+   */
   ENVIRONMENT?: string;
+  /**
+   * The request header carrying the client's IP address. Default
+   * `cf-connecting-ip` (Cloudflare); a self-hosted gateway behind an ingress
+   * controller reads `x-real-ip`.
+   */
+  CLIENT_IP_HEADER?: string;
   FORCE_NOINDEX?: string;
   LOGIN_ONLY?: string;
   ABUSE_EMAIL?: string;
@@ -60,6 +78,17 @@ export interface GatewayEnv {
    * `src/app-server.ts`.
    */
   LOADER?: unknown;
+  /**
+   * Self-hosted app server code: a service binding to the separate app
+   * server runner (`src/runner.ts`), which loads the code instead of this
+   * Worker. Used only when `LOADER` is absent; see `src/app-server.ts`.
+   */
+  APP_SERVER_RUNNER?: FetcherLike;
+  /**
+   * Self-hosted: the token the runner requires on each run (the `appRuntime`
+   * chart Secret), so nothing else in the cluster can run code there.
+   */
+  APP_SERVER_RUNNER_TOKEN?: string;
 }
 
 export type WaitUntil = { waitUntil(promise: Promise<unknown>): void };
@@ -74,6 +103,10 @@ export type GatewayConfig = {
   environment: string;
   /** Local development: Site origins may be plain HTTP on loopback names. */
   development: boolean;
+  /** Running in a customer's own cluster (`ENVIRONMENT=self-hosted`). */
+  selfHosted: boolean;
+  /** The lower-case request header carrying the client's IP address. */
+  clientIpHeader: string;
   forceNoindex: boolean;
   loginOnly: boolean;
   abuseEmail: string;
@@ -99,6 +132,10 @@ export function gatewayConfig(env: GatewayEnv): GatewayConfig {
   if (cached) return cached;
   const environment = (env.ENVIRONMENT ?? "production").trim() || "production";
   const development = environment === "development" || environment === "test";
+  const selfHosted = environment === "self-hosted";
+  const clientIpHeader = (env.CLIENT_IP_HEADER?.trim() || "cf-connecting-ip").toLowerCase();
+  if (!/^[a-z0-9-]+$/u.test(clientIpHeader))
+    throw new GatewayConfigError("CLIENT_IP_HEADER must be a header name");
   let sitesDomain: string;
   try {
     sitesDomain = normalizeSitesDomain(env.SITES_DOMAIN ?? "");
@@ -122,12 +159,14 @@ export function gatewayConfig(env: GatewayEnv): GatewayConfig {
     );
   const config: GatewayConfig = {
     sitesDomain,
-    apiOrigin: origin(env.API_ORIGIN, "API_ORIGIN"),
-    appOrigin: origin(env.APP_ORIGIN, "APP_ORIGIN"),
+    apiOrigin: origin(env.API_ORIGIN, "API_ORIGIN", selfHosted),
+    appOrigin: origin(env.APP_ORIGIN, "APP_ORIGIN", false),
     secret,
     previousSecret: previousSecret || null,
     environment,
     development,
+    selfHosted,
+    clientIpHeader,
     forceNoindex: flag(env.FORCE_NOINDEX),
     loginOnly: flag(env.LOGIN_ONLY),
     abuseEmail: env.ABUSE_EMAIL?.trim() || `abuse@${sitesDomain}`,
@@ -149,8 +188,12 @@ function flag(value: string | undefined): boolean {
 
 const LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]"]);
 
-/** An origin (scheme, host, port; no path). HTTPS only, except plain HTTP on loopback. */
-function origin(value: string | undefined, name: string): string {
+/**
+ * An origin (scheme, host, port; no path). HTTPS only, except plain HTTP on
+ * loopback, and, when `clusterLocal` is allowed (self-hosted API_ORIGIN), on
+ * a Kubernetes Service name inside the cluster.
+ */
+function origin(value: string | undefined, name: string, clusterLocal: boolean): string {
   let url: URL;
   try {
     url = new URL(value ?? "");
@@ -158,9 +201,22 @@ function origin(value: string | undefined, name: string): string {
     throw new GatewayConfigError(`${name} must be an absolute URL`);
   }
   const loopback = LOOPBACK_HOSTS.has(url.hostname) || url.hostname.endsWith(".localhost");
-  if (url.protocol !== "https:" && !(url.protocol === "http:" && loopback))
+  const plainAllowed = loopback || (clusterLocal && isClusterLocalServiceHostname(url.hostname));
+  if (url.protocol !== "https:" && !(url.protocol === "http:" && plainAllowed))
     throw new GatewayConfigError(`${name} must use https`);
   if (url.username || url.password || (url.pathname !== "/" && url.pathname !== "") || url.search)
     throw new GatewayConfigError(`${name} must be an origin without a path`);
   return url.origin;
+}
+
+/**
+ * Whether the API's signed internal routes may be served on this request's
+ * transport: HTTPS, local development, or self-hosted plain HTTP addressed
+ * to the gateway's cluster-local Service name (never through the ingress).
+ */
+export function internalTransportAllowed(config: GatewayConfig, url: URL): boolean {
+  if (config.development || url.protocol === "https:") return true;
+  return (
+    config.selfHosted && url.protocol === "http:" && isClusterLocalServiceHostname(url.hostname)
+  );
 }

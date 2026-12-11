@@ -7,7 +7,7 @@ const Claim = z.object({
   operationId: z.string().uuid(),
   leaseId: z.string().uuid(),
   email: z.string().email(),
-  provider: z.enum(["password", "google", "github", "apple", "passkey"]),
+  provider: z.enum(["password", "google", "github", "apple", "microsoft", "passkey"]),
   sender: z.string(),
 });
 const started = new WeakSet<object>();
@@ -18,8 +18,17 @@ export async function deliverManagedSignInNotification(
   operationId: string | null = null,
 ): Promise<"sent" | "failed" | "outcome_unknown"> {
   try {
+    // The ledger reads a retry window below one second as "nothing can send"
+    // and leaves the notice unclaimed for a later provider. A transport without
+    // idempotency keys (SMTP) does send, so it gets the smallest window. That
+    // admits exactly one attempt: the two-minute lease and the one-minute
+    // settle delay both outlast one second, so the notice can never be claimed
+    // again and an ambiguous send is never repeated.
+    const retryWindowSeconds = transport.idempotency.unkeyed
+      ? 1
+      : transport.idempotency.retentionSeconds;
     const result = await db.execute(
-      sql`select claim_managed_sign_in_notification(${operationId}::uuid,${transport.sender},${transport.idempotency.scope},${transport.idempotency.retentionSeconds}::integer) as claim`,
+      sql`select claim_managed_sign_in_notification(${operationId}::uuid,${transport.sender},${transport.idempotency.scope},${retryWindowSeconds}::integer) as claim`,
     );
     const row = (Array.isArray(result) ? result : result.rows)[0] as { claim: unknown } | undefined;
     if (!row?.claim) return "outcome_unknown";

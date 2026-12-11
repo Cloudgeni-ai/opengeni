@@ -15,11 +15,11 @@ import {
   type InsightsRange,
 } from "@/components/insights/activity-data";
 import { Button } from "@opengeni/react/ui/button";
+import { useDelayedFlag } from "@opengeni/react/ui/content-swap";
 import { ListRow, ListRowSkeleton, RowList, type RowListColumn } from "@opengeni/react/ui/list-row";
 import { Notice } from "@opengeni/react/ui/notice";
 import { Section, SectionStack } from "@opengeni/react/ui/section";
 import { SegmentedControl } from "@opengeni/react/ui/segmented-control";
-import { SelectMenu } from "@opengeni/react/ui/select-menu";
 import { StatGroup, StatTile, type StatDelta } from "@opengeni/react/ui/stat-tile";
 import { useAppContext } from "@opengeni/react/app/app-context";
 import { apiErrorAdvice } from "@opengeni/react/ui/api-error";
@@ -39,9 +39,9 @@ const PROMPT_SOURCE_LABELS = {
 
 const ACTIVITY_RANGES: ReadonlyArray<{ value: InsightsRange; label: string }> = [
   { value: "today", label: "Today" },
-  { value: "week", label: "Last 7 days" },
-  { value: "month", label: "This month" },
-  { value: "ytd", label: "Year to date" },
+  { value: "week", label: "7 days" },
+  { value: "month", label: "Month" },
+  { value: "ytd", label: "Year" },
 ];
 
 const FLOOR_COLUMNS: RowListColumn[] = [
@@ -85,6 +85,8 @@ export function WorkspaceActivity(props: {
 }) {
   const { client } = useAppContext();
   const [snap, setSnap] = useState<WorkspaceInsightsSnapshot | null>(null);
+  // The period the numbers on screen are for: it lags `props.range` while a switch loads.
+  const [snapRange, setSnapRange] = useState<InsightsRange>(props.range);
   const [error, setError] = useState<unknown>(null);
   const [loading, setLoading] = useState(true);
   const [retry, setRetry] = useState(0);
@@ -92,13 +94,15 @@ export function WorkspaceActivity(props: {
 
   useEffect(() => {
     const controller = new AbortController();
+    const range = props.range;
     setLoading(true);
     setError(null);
     client
-      .getWorkspaceInsights(props.workspaceId, { range: props.range, signal: controller.signal })
+      .getWorkspaceInsights(props.workspaceId, { range, signal: controller.signal })
       .then((response) => {
         if (controller.signal.aborted) return;
         setSnap(response.snapshot);
+        setSnapRange(range);
         setLoading(false);
       })
       .catch((caught: unknown) => {
@@ -110,15 +114,16 @@ export function WorkspaceActivity(props: {
   }, [client, props.workspaceId, props.range, retry]);
 
   const diagnostics = useMemo(() => (snap ? buildInsightsDiagnostics(snap) : null), [snap]);
+  // A period switch keeps the last numbers in place; they dim only on a slow load.
+  const dimmed = useDelayedFlag(loading);
 
   const rangeControl = (
-    <SelectMenu
+    <SegmentedControl<InsightsRange>
       aria-label="Period"
       size="sm"
       value={props.range}
       onValueChange={props.onRangeChange}
       options={ACTIVITY_RANGES}
-      className="w-40"
     />
   );
 
@@ -158,7 +163,7 @@ export function WorkspaceActivity(props: {
     );
   }
 
-  const comparison = `vs ${priorLabel(props.range)}`;
+  const comparison = `vs ${priorLabel(snapRange)}`;
   const floor = snap.floor.filter((row) =>
     floorFilter === "active"
       ? row.state === "running" || row.state === "compacting" || row.state === "waiting"
@@ -174,7 +179,7 @@ export function WorkspaceActivity(props: {
 
   return (
     <div
-      className={cn("flex min-w-0 flex-col gap-6", loading && "opacity-60 transition-opacity")}
+      className={cn("flex min-w-0 flex-col gap-6", dimmed && "opacity-60 transition-opacity")}
       aria-busy={loading || undefined}
     >
       {rangeControl}
@@ -283,7 +288,7 @@ export function WorkspaceActivity(props: {
                     Math.round(contributions.estimatedTokens / contributions.coveredCalls),
                   )
                 : "—"
-            } tokens per call come from instructions, organization identity, memory and skills (estimated from their size). Measured on ${contributions.coveredCalls.toLocaleString()} of ${contributions.totalCalls.toLocaleString()} calls.`}
+            } tokens per call come from instructions, memory and skills (estimated from their size). Measured on ${contributions.coveredCalls.toLocaleString()} of ${contributions.totalCalls.toLocaleString()} calls.`}
           >
             <RowList
               variant="table"
@@ -318,6 +323,7 @@ export function WorkspaceActivity(props: {
               <StatTile
                 label="Warm time"
                 value={formatWarmHours(snap.warmSeconds)}
+                {...(snap.largeSandboxOffered ? { caption: "In standard-sandbox hours" } : {})}
                 {...(delta(snap.warmSeconds, snap.priorWarmSeconds, comparison)
                   ? { delta: delta(snap.warmSeconds, snap.priorWarmSeconds, comparison)! }
                   : {})}

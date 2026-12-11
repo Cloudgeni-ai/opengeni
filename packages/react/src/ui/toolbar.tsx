@@ -154,6 +154,9 @@ export const ToolbarSearch = /* @__PURE__ */ forwardRef<HTMLInputElement, Toolba
           aria-label={ariaLabel ?? placeholder}
           disabled={disabled}
           autoComplete="off"
+          // A search is never a credential: keep password managers off it.
+          data-1p-ignore
+          data-lpignore="true"
           spellCheck={false}
           className={cn(
             "h-full w-full min-w-0 appearance-none border-0 bg-transparent text-sm text-ellipsis text-fg outline-hidden! placeholder:text-fg-subtle disabled:cursor-not-allowed [&::-webkit-search-cancel-button]:appearance-none",

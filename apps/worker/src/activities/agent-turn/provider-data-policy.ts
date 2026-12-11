@@ -93,14 +93,15 @@ export const PROVIDER_DATA_POLICIES: Readonly<
     training:
       "No. Neither AWS nor the model's maker uses prompts or outputs to train models, and the model's maker does not receive them.",
     retention:
-      "Depends on the model. AWS stores prompts and outputs for models on its abuse-detection list, for up to 30 days inside AWS in the region that processed the request, and does not share them with the model's maker. AWS may also keep content for child sexual abuse material detection. When checked, Claude Opus 5.5 and Sonnet 5.5 were not on that list.",
+      "Depends on the model. AWS stores prompts and outputs for models on its abuse-detection list, for up to 30 days inside AWS in the region that processed the request, and does not share them with the model's maker. AWS may also keep content for child sexual abuse material detection. When checked, Claude Opus 5.5 and Sonnet 5.5 were not on that list, and Amazon Ergo 1.0's model card listed zero data retention.",
     location:
-      "A global.* inference profile can process in any commercial AWS region; an eu.* profile processes only in EU AWS regions.",
+      "A global.* inference profile can process in any commercial AWS region; an eu.* or us.* profile processes only in that geography's AWS regions.",
     sources: [
       "https://aws.amazon.com/bedrock/faqs/",
       "https://docs.aws.amazon.com/bedrock/latest/userguide/data-retention.html",
       "https://docs.aws.amazon.com/bedrock/latest/userguide/abuse-detection.html",
       "https://docs.aws.amazon.com/bedrock/latest/userguide/data-protection.html",
+      "https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-amazon-ergo-1-0.html",
     ],
     checkedOn: CHECKED_2026_10_30,
   },

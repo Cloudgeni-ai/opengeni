@@ -9,6 +9,8 @@ mock.module("../src/ui/dropdown-menu", dropdownMenuStub);
 const { act } = await import("react");
 const { PullRequestView, pullRequestLinkFromLinks, safeHref } =
   await import("../src/app/components/session/pull-request-panel");
+const { configureContentHosting, setImageProxyAvailable } =
+  await import("../src/lib/content-hosting");
 
 const LINK = {
   id: "pr-1",
@@ -163,6 +165,72 @@ describe("the PR tab", () => {
     expect(unread.container.textContent).toContain("Files couldn't be read here.");
     expect(unread.container.textContent).not.toContain("No file changes.");
     await unread.unmount();
+  });
+
+  test("participant avatars follow the page's image policy and fall back to the initial or name", async () => {
+    const avatar = "https://avatars.githubusercontent.com/u/1?v=4";
+    const withPeople: SessionPullRequestDetail = {
+      ...detail("open"),
+      author: { login: "ada", avatarUrl: avatar },
+      comments: [
+        {
+          id: "c1",
+          kind: "comment",
+          author: { login: "grace", avatarUrl: avatar },
+          body: "Looks good",
+          reviewState: null,
+          createdAt: null,
+          url: null,
+        },
+      ],
+    };
+    const images = (container: Element) =>
+      Array.from(container.querySelectorAll("img")).map((img) => img.getAttribute("src"));
+    const showDiscussion = async (container: Element) => {
+      await click(container.querySelector('[data-pr-tab="discussion"]'));
+    };
+    try {
+      // Fetching on: the browser loads GitHub's avatars itself.
+      const shown = await renderComponent(
+        <PullRequestView link={LINK} state={{ status: "ready", detail: withPeople }} />,
+      );
+      // The header shows the author and the people in the discussion.
+      expect(images(shown.container)).toEqual([avatar, avatar]);
+      await showDiscussion(shown.container);
+      expect(images(shown.container)).toEqual([avatar, avatar, avatar]);
+      await shown.unmount();
+
+      // Fetching off on a page without a proxy: nothing is requested from GitHub.
+      setImageProxyAvailable(false);
+      const blocked = await renderComponent(
+        <PullRequestView link={LINK} state={{ status: "ready", detail: withPeople }} />,
+      );
+      expect(images(blocked.container)).toEqual([]);
+      expect(blocked.container.textContent).toContain("ada");
+      await showDiscussion(blocked.container);
+      expect(images(blocked.container)).toEqual([]);
+      expect(blocked.container.textContent).toContain("grace");
+      await blocked.unmount();
+
+      // Behind a proxy, avatars go through it.
+      configureContentHosting({
+        imageProxy: { url: "https://app.example.com/v1/image-proxy", directOrigins: [] },
+      });
+      const proxied = await renderComponent(
+        <PullRequestView link={LINK} state={{ status: "ready", detail: withPeople }} />,
+      );
+      const viaProxy = `https://app.example.com/v1/image-proxy?url=${encodeURIComponent(avatar)}`;
+      expect(images(proxied.container)).toEqual([viaProxy, viaProxy]);
+      // An avatar that fails to load gives way to the initial.
+      const img = proxied.container.querySelector("img")!;
+      await act(async () => {
+        img.dispatchEvent(new Event("error"));
+      });
+      expect(images(proxied.container)).toEqual([viaProxy]);
+      await proxied.unmount();
+    } finally {
+      configureContentHosting({});
+    }
   });
 
   test("only http(s) links leave the panel", () => {

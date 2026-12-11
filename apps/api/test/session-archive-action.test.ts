@@ -1,10 +1,13 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { createHash } from "node:crypto";
 import postgres from "postgres";
 import { Hono } from "hono";
+import { HTTPException } from "hono/http-exception";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
 import { MemoryEventBus } from "@opengeni/testing/fakes";
 import { testSettings } from "@opengeni/testing/settings";
 import {
+  createApiKey,
   createDb,
   createEventSource,
   createScheduledTask,
@@ -25,6 +28,10 @@ import {
   type SessionWorkflowClient,
 } from "@opengeni/core";
 import { registerSessionRoutes } from "../src/routes/sessions";
+import {
+  declaredRejectionReason,
+  httpRejectionFactsFromEnvelope,
+} from "../src/http/rejection-telemetry";
 
 const DELEGATION_SECRET = "session-archive-action-test-secret";
 const explicitDatabaseUrl = process.env.OPENGENI_SESSION_CONTROL_TEST_DATABASE_URL;
@@ -152,6 +159,23 @@ async function bearer(
     permissions: permissions as never,
     principalKind: "human_session",
     exp: Math.floor(Date.now() / 1000) + 3_600,
+  });
+  return `Bearer ${token}`;
+}
+
+/** A real workspace API key: a service principal with no workspace membership. */
+async function apiKeyBearer(
+  chat: { accountId: string; workspaceId: string },
+  permissions: string[],
+): Promise<string> {
+  const token = `archive-key-${crypto.randomUUID()}`;
+  await createApiKey(db, {
+    accountId: chat.accountId,
+    workspaceId: chat.workspaceId,
+    name: "archive test key",
+    prefix: "archive-key",
+    keyHash: createHash("sha256").update(token).digest("hex"),
+    permissions: permissions as never,
   });
   return `Bearer ${token}`;
 }
@@ -363,13 +387,78 @@ describe("archiving a chat", () => {
     if (!available) return;
     const chat = await freshChat("idle");
     await admin`update sessions set keep_live = true where id = ${chat.sessionId}`;
-    const response = await archiveRequest(chat, await bearer(chat, OWNER), { archived: true });
+    const request = new Request(
+      `http://x/v1/workspaces/${chat.workspaceId}/sessions/${chat.sessionId}/archive`,
+      {
+        method: "PUT",
+        headers: {
+          authorization: await bearer(chat, OWNER),
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({ archived: true }),
+      },
+    );
+    const response = await app.request(request);
     expect(response.status).toBe(409);
     const body = (await response.json()) as { code: string; message: string; blockers: unknown };
     expect(body.code).toBe("session_archive_blocked");
     expect(body.message).toContain("Keep this chat active");
     expect(body.blockers).toEqual([{ kind: "keep_live", sessionId: chat.sessionId }]);
     expect(await archivedAt(chat.sessionId)).toBeNull();
+    // Refusal telemetry names the rule; the body is unchanged.
+    expect(declaredRejectionReason(request)).toBe("session_archive_blocked");
+  });
+
+  test("a workspace API key with session control archives and restores a chat it did not start, without being a member", async () => {
+    if (!available) return;
+    const chat = await freshChat("idle");
+    // Archive is a session-control action for the whole workspace, so a key
+    // that can message, pause or cancel any chat here can archive it too.
+    const authorization = await apiKeyBearer(chat, ["sessions:read", "sessions:control"]);
+    expect((await archive(chat, authorization)).archived).toBe(true);
+    expect(await archivedAt(chat.sessionId)).not.toBeNull();
+    expect((await archive(chat, authorization, false)).archived).toBe(false);
+    expect(await archivedAt(chat.sessionId)).toBeNull();
+    // After the Undo window too: the chat comes back.
+    expect((await archive(chat, authorization)).archived).toBe(true);
+    await admin`update sessions set archived_at = archived_at - interval '1 minute' where id = ${chat.sessionId}`;
+    expect((await archive(chat, authorization, false)).archived).toBe(false);
+    expect(await archivedAt(chat.sessionId)).toBeNull();
+  });
+
+  test("a key without session control is refused, and the refusal names the missing permission", async () => {
+    if (!available) return;
+    const chat = await freshChat("idle");
+    let thrown: unknown;
+    const probe = new Hono();
+    probe.onError((error, c) => {
+      thrown = error;
+      return error instanceof HTTPException ? error.getResponse() : c.text("failed", 500);
+    });
+    registerSessionRoutes(probe, deps());
+    const response = await probe.request(
+      `http://x/v1/workspaces/${chat.workspaceId}/sessions/${chat.sessionId}/archive`,
+      {
+        method: "PUT",
+        headers: {
+          authorization: await apiKeyBearer(chat, ["sessions:read"]),
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({ archived: true }),
+      },
+    );
+    expect(response.status).toBe(403);
+    expect(await archivedAt(chat.sessionId)).toBeNull();
+    const body = await response.text();
+    let envelope: unknown;
+    try {
+      envelope = JSON.parse(body);
+    } catch {
+      envelope = { error: { code: "forbidden", message: body } };
+    }
+    expect(
+      httpRejectionFactsFromEnvelope(envelope, "forbidden", { status: 403, thrown }).reason,
+    ).toBe("permission:sessions:control");
   });
 
   test("when the window ends, the chat's goal pauses and its work stops", async () => {
@@ -513,6 +602,28 @@ describe("archiving a chat whose sub-chats are in use", () => {
     const chat = await freshChat("idle");
     const worker = await subChat(chat, "Done");
     await finishedTurn(chat, worker, "agent");
+    const archived = await archive(chat, await bearer(chat, OWNER));
+    expect(archived.archived).toBe(true);
+    expect(await archivedAt(worker)).not.toBeNull();
+  });
+
+  test("a failed sub-chat's goal does not hold Archive back: it reads as paused", async () => {
+    if (!available) return;
+    const chat = await freshChat("idle");
+    const worker = await subChat(chat, "Failed worker");
+    await finishedTurn(chat, worker, "agent");
+    await createSessionGoal(db, {
+      accountId: chat.accountId,
+      workspaceId: chat.workspaceId,
+      sessionId: worker,
+      text: "Keep going",
+      createdBy: "api",
+    });
+    // The worker's last turn failed and stopped it; the goal row stays active.
+    await admin.begin(async (sql) => {
+      await sql`set local session_replication_role = replica`;
+      await sql`update sessions set status = 'failed' where id = ${worker}`;
+    });
     const archived = await archive(chat, await bearer(chat, OWNER));
     expect(archived.archived).toBe(true);
     expect(await archivedAt(worker)).not.toBeNull();

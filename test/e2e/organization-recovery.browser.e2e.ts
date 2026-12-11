@@ -525,8 +525,10 @@ async function openWorkspaceAccess(page: Page): Promise<void> {
   await page.goto(`${publicOrigin}/workspaces/${workspaceId}/settings?section=members`, {
     waitUntil: "domcontentloaded",
   });
-  await page.getByText(/^People come from Recovery Acceptance Organization\./u).waitFor();
-  await page.getByRole("link", { name: "Organization > People" }).waitFor();
+  await page
+    .getByText(/^To invite someone new to Recovery Acceptance Organization, go to/u)
+    .waitFor();
+  await page.getByRole("link", { name: "Organization > Members" }).waitFor();
 }
 
 async function axe(page: Page): Promise<void> {

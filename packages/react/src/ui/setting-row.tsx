@@ -561,11 +561,11 @@ export function SettingRowSkeleton({
   description?: boolean | undefined;
   className?: string | undefined;
 }) {
-  const pulse = "animate-pulse rounded-full bg-surface-3 motion-reduce:animate-none";
+  const pulse = "animate-og-skeleton rounded-full bg-surface-3";
   const controlShape = (
     <div
       className={cn(
-        "animate-pulse bg-surface-3 motion-reduce:animate-none",
+        "animate-og-skeleton bg-surface-3",
         controlWidth === "compact" && "h-5 w-9 rounded-full",
         controlWidth === "select" && "h-8 w-full rounded-[10px] @[640px]/setting-row:w-60",
         controlWidth === "auto" && "h-8 w-full rounded-[10px] @[640px]/setting-row:w-48",

@@ -685,6 +685,7 @@ describe("managed organization onboarding", () => {
   });
 
   test("every verification email tells an unsolicited recipient to ignore it", async () => {
+    if (!shared) return;
     // The link signs its clicker in, so a recipient who never signed up must
     // be told not to use it.
     const sent: Array<{ kind: string; to: string; text: string; html?: string }> = [];
@@ -698,12 +699,25 @@ describe("managed organization onboarding", () => {
     })!;
     const user = {
       id: crypto.randomUUID(),
-      email: "unsolicited@example.test",
+      email: `unsolicited-${crypto.randomUUID()}@example.test`,
       emailVerified: false,
       name: "Unsolicited",
       createdAt: new Date(),
       updatedAt: new Date(),
     };
+    await shared.admin`
+      insert into auth_users (id, name, email, email_verified)
+      values (${user.id}, ${user.name}, ${user.email}, false)`;
+    // An account without a password gets no link: none could verify it.
+    await auth.options.emailVerification!.sendVerificationEmail!({
+      user,
+      url: "http://opengeni.test/v1/auth/verify-email?token=signup",
+      token: "signup",
+    });
+    expect(sent).toEqual([]);
+    await shared.admin`
+      insert into auth_identities (id, user_id, provider_id, account_id, password, created_at, updated_at)
+      values (${crypto.randomUUID()}, ${user.id}, 'credential', ${user.id}, 'stored-hash', now(), now())`;
     await auth.options.emailVerification!.sendVerificationEmail!({
       user,
       url: "http://opengeni.test/v1/auth/verify-email?token=signup",

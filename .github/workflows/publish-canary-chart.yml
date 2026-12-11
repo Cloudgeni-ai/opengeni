@@ -55,6 +55,8 @@ jobs:
         with:
           version: v3.16.4
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
+        with:
+          driver-opts: image=moby/buildkit:v0.35.1@sha256:baf6138eb8c37644800c7c913fba051e840ebb9ba13eaf92d92ef9a1712d0b4c
       - name: Install frozen dependencies
         run: bun install --frozen-lockfile
 
@@ -93,7 +95,8 @@ jobs:
           bun scripts/package-release-chart.ts --chart deploy/helm/opengeni \
             --output ".release/opengeni-${version}.tgz" --version "$version" \
             --app-version "canary-sha-${SOURCE_SHA}" \
-            --desktop-image-ref "$DESKTOP_IMAGE_REF"
+            --desktop-image-ref "$DESKTOP_IMAGE_REF" \
+            --deployment-revision "$SOURCE_SHA"
           echo "version=$version" >> "$GITHUB_OUTPUT"
 
       - name: Authenticate publishing authority

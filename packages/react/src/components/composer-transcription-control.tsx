@@ -13,6 +13,7 @@ import {
   ClipboardPasteIcon,
   LoaderCircleIcon,
   MicIcon,
+  MicOffIcon,
   RefreshCwIcon,
   SquareIcon,
   Trash2Icon,
@@ -89,6 +90,12 @@ export type ComposerTranscriptionMessages = {
   errorProviderQuotaExceeded: string;
   errorRetryable: string;
   errorHandoffUncertain: string;
+  /** The microphone sent no sound at all, so nothing could be heard. */
+  errorNoSound: string;
+  /** The microphone worked, but no words were heard in what it recorded. */
+  errorNoSpeech: string;
+  /** While recording: the microphone sends no sound at all. */
+  microphoneSilent: string;
   errorUnknown: string;
 };
 
@@ -126,6 +133,9 @@ const defaultMessages = (t: OpenGeniText): ComposerTranscriptionMessages => ({
   errorProviderQuotaExceeded: t("composerTranscriptionControl.speechServiceOutOfCredit"),
   errorRetryable: t("composerTranscriptionControl.savedTranscriptionFailedRetryWhen"),
   errorHandoffUncertain: t("composerTranscriptionControl.transcriptSavedCheckYourDraft"),
+  errorNoSound: t("composerTranscriptionControl.noSoundFromMicrophone"),
+  errorNoSpeech: t("composerTranscriptionControl.noSpeechHeard"),
+  microphoneSilent: t("composerTranscriptionControl.microphoneSendsNoSound"),
   errorUnknown: t("composerTranscriptionControl.voiceInputCouldNotStart"),
 });
 
@@ -266,7 +276,9 @@ export function ComposerTranscriptionControl({
     status === "requesting-permission"
       ? messages.requestingPermission
       : status === "recording"
-        ? messages.recording
+        ? transcription.microphoneSilent
+          ? messages.microphoneSilent
+          : messages.recording
         : status === "saving"
           ? messages.saving
           : status === "transcribing"
@@ -496,7 +508,7 @@ export function ComposerTranscriptionControl({
                     aria-pressed={false}
                     aria-disabled={unavailableMessage !== null}
                     className={cn(
-                      "inline-flex size-8 shrink-0 items-center justify-center rounded-og-md pointer-coarse:size-11",
+                      "inline-flex size-8 shrink-0 items-center justify-center rounded-full pointer-coarse:size-11",
                       "text-og-fg-muted transition-colors duration-150 motion-reduce:transition-none",
                       unavailableMessage
                         ? "cursor-not-allowed opacity-45"
@@ -525,6 +537,17 @@ export function ComposerTranscriptionControl({
                 </span>
                 <XIcon className="size-3 shrink-0 opacity-70" aria-hidden />
               </button>
+            ) : null}
+            {status === "recording" && transcription.microphoneSilent ? (
+              <span
+                title={messages.microphoneSilent}
+                className="inline-flex min-w-0 items-center gap-1 text-og-status-waiting"
+              >
+                <MicOffIcon className="size-3.5 shrink-0" aria-hidden />
+                <span className="og-transcription-error-label max-w-56 line-clamp-2 text-og-xs leading-tight max-sm:max-w-32">
+                  {messages.microphoneSilent}
+                </span>
+              </span>
             ) : null}
             <span
               className="sr-only"
@@ -706,6 +729,10 @@ function transcriptionErrorMessage(code: string, messages: ComposerTranscription
       return messages.errorRetryable;
     case "handoff_uncertain":
       return messages.errorHandoffUncertain;
+    case "no_sound":
+      return messages.errorNoSound;
+    case "no_speech":
+      return messages.errorNoSpeech;
     case "unknown":
       return messages.errorUnknown;
     default:

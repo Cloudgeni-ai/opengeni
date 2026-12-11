@@ -366,11 +366,11 @@ export function ChoiceCardsSkeleton({
             )}
           >
             {variant === "list" ? (
-              <span className="mt-0.5 size-4 shrink-0 animate-pulse rounded-full bg-surface-2 motion-reduce:animate-none" />
+              <span className="mt-0.5 size-4 shrink-0 animate-og-skeleton rounded-full bg-surface-2" />
             ) : null}
             <span className="flex min-w-0 flex-1 flex-col gap-2 py-1">
-              <span className="h-3 w-2/5 animate-pulse rounded-full bg-surface-2 motion-reduce:animate-none" />
-              <span className="h-2.5 w-4/5 animate-pulse rounded-full bg-surface-2 motion-reduce:animate-none" />
+              <span className="h-3 w-2/5 animate-og-skeleton rounded-full bg-surface-2" />
+              <span className="h-2.5 w-4/5 animate-og-skeleton rounded-full bg-surface-2" />
             </span>
           </div>
         ))}

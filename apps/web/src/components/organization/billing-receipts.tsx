@@ -7,7 +7,6 @@ import { formatMoneyMicros } from "@opengeni/react/app/lib/format";
 import { Button } from "@opengeni/react/ui/button";
 import { EmptyState } from "@opengeni/react/ui/empty-state";
 import { ListRow, ListRowSkeleton, RowList } from "@opengeni/react/ui/list-row";
-import { MetaChip } from "@opengeni/react/ui/meta-chip";
 import { RowButton } from "@opengeni/react/ui/page-actions";
 import { Section } from "@opengeni/react/ui/section";
 import { BillingLoadFailure } from "./billing-load-failure";
@@ -168,23 +167,25 @@ export function BillingReceiptsList(props: {
 function ReceiptRow({ receipt }: { receipt: BillingReceipt }) {
   const href = receipt.invoicePdfUrl ?? receipt.receiptUrl ?? receipt.invoiceUrl;
   const date = formatReceiptDate(receipt.createdAt);
+  const refund =
+    receipt.amountRefunded > 0
+      ? receipt.refunded || receipt.amountRefunded >= receipt.amount
+        ? "Refunded"
+        : `${formatMinorAmount(receipt.amountRefunded, receipt.currency)} refunded`
+      : null;
   return (
     <ListRow
       title={receipt.description}
       meta={[date]}
-      status={
-        receipt.amountRefunded > 0 ? (
-          <MetaChip variant="text">
-            {receipt.refunded || receipt.amountRefunded >= receipt.amount
-              ? "Refunded"
-              : `${formatMinorAmount(receipt.amountRefunded, receipt.currency)} refunded`}
-          </MetaChip>
-        ) : undefined
-      }
       control={
-        <div className="flex items-center gap-4">
-          <span className="min-w-16 text-right text-sm tabular-nums">
-            {formatMinorAmount(receipt.amount, receipt.currency)}
+        <div className="flex items-center gap-3 sm:gap-4">
+          <span className="flex min-w-16 flex-col items-end text-right">
+            <span className="text-sm tabular-nums">
+              {formatMinorAmount(receipt.amount, receipt.currency)}
+            </span>
+            {refund ? (
+              <span className="whitespace-nowrap text-xs text-fg-muted">{refund}</span>
+            ) : null}
           </span>
           {href ? (
             <RowButton asChild>
@@ -194,7 +195,7 @@ function ReceiptRow({ receipt }: { receipt: BillingReceipt }) {
                 rel="noreferrer"
                 aria-label={`Receipt for ${receipt.description} on ${date}`}
               >
-                Receipt
+                <span className="max-sm:sr-only">Receipt</span>
                 <ArrowUpRightIcon aria-hidden="true" />
               </a>
             </RowButton>

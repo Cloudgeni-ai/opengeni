@@ -5,7 +5,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } fro
 
 import { useAppContext } from "../../app-context";
 import { Button } from "../../../ui/button";
-import { Input } from "../../../ui/input";
+import { Toolbar, ToolbarSearch } from "../../../ui/toolbar";
 import { ListRow, ListRowSkeleton, RowList } from "../../../ui/list-row";
 import { LogoTile } from "../../../ui/logo-tile";
 import { Notice } from "../../../ui/notice";
@@ -262,7 +262,8 @@ export function SessionGitHubCapabilityCard({
         chooser.statusLabel ??
         (personal ? "Connected to your Personal workspace" : "Connected to this workspace")
       }
-      actionLabel={busy ? "Opening GitHub…" : `Connect ${catalogItem?.name ?? recommendation.name}`}
+      actionLabel={busy ? "Opening GitHub…" : "Connect"}
+      actionAriaLabel={busy ? undefined : `Connect ${catalogItem?.name ?? recommendation.name}`}
       actionUnavailable={unavailable}
       opensDialog={false}
       note={
@@ -591,10 +592,7 @@ function GitHubRepositoryPanel({
   ) : null;
 
   return (
-    <div
-      data-slot="github-repositories"
-      className="border-t border-border px-[19px] pt-3 pb-4 max-[480px]:px-3.5"
-    >
+    <div data-slot="github-repositories" className="px-[19px] pt-3 pb-4 max-[480px]:px-3.5">
       {chooser.loading ? (
         chooser.loadFailed ? (
           <Notice
@@ -657,17 +655,17 @@ function GitHubRepositoryPanel({
             </span>
           </div>
           {total >= GITHUB_CARD_SEARCH_THRESHOLD ? (
-            <Input
-              type="search"
-              aria-label="Search repositories"
-              placeholder="Search repositories…"
-              value={query}
-              onChange={(event) => {
-                setQuery(event.target.value);
-                setVisible(GITHUB_CARD_PAGE_SIZE);
-              }}
-              className="my-2 h-8 text-xs"
-            />
+            <Toolbar className="my-2">
+              <ToolbarSearch
+                aria-label="Search repositories"
+                placeholder="Search repositories…"
+                value={query}
+                onValueChange={(next) => {
+                  setQuery(next);
+                  setVisible(GITHUB_CARD_PAGE_SIZE);
+                }}
+              />
+            </Toolbar>
           ) : null}
           {chooser.attachError ? (
             <Notice tone="failed" live="assertive" className="my-2 text-xs">
@@ -778,7 +776,7 @@ function GitHubRepositoryPanel({
           >
             {chooser.outcome}
           </p>
-          <div className="mt-3 space-y-1.5 border-t border-border pt-3 text-xs leading-[1.6] text-fg-muted">
+          <div className="mt-3 space-y-1.5 text-xs leading-[1.6] text-fg-muted">
             <p className="m-0">
               {!canMessage
                 ? "Only people who can message this chat can add a repository to it."

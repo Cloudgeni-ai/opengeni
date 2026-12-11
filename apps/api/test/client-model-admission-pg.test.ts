@@ -573,28 +573,162 @@ test("PG: database catalog changes and retired Codex definitions apply to both l
   }
 }, 180_000);
 
+test("PG: a model list allows a declared newer version only where its owner includes newer versions", async () => {
+  if (!client || !shared) return;
+  const capabilities = configuredModels(
+    withCodexCatalogProvider(testSettings({ codexSubscriptionEnabled: true })),
+  ).find((model) => model.id === "codex/gpt-6-sol")!.capabilities;
+  const older = "codex/fixture-sol-1";
+  const newer = "codex/fixture-sol-2";
+  const document = {
+    schemaVersion: 1,
+    defaultModel: "gpt-5.6-sol",
+    builtInModels: ["gpt-5.6-sol"],
+    codexModels: [
+      { id: older, upstreamModelId: "fixture-sol-1", capabilities },
+      { id: newer, upstreamModelId: "fixture-sol-2", capabilities, supersedes: older },
+    ],
+  };
+  // The integration database is an isolated test fixture, never a deployment.
+  const prior = await shared.admin<{ document: unknown; version: number; updated_at: Date }[]>`
+    select document, version, updated_at from deployment_model_catalog where singleton = true`;
+  try {
+    await shared.admin`
+      insert into deployment_model_catalog (singleton, document)
+      values (true, ${shared.admin.json(document)})
+      on conflict (singleton) do update set document = excluded.document, version = deployment_model_catalog.version + 1`;
+    const f = await fixture({ modelCatalogSource: "database" });
+    await connectCoreCodex(f.grant);
+    const policyPath = `/v1/workspaces/${f.grant.workspaceId}/model-policy`;
+    const catalogModel = async (id: string) =>
+      (
+        (await (await f.request(`/v1/workspaces/${f.grant.workspaceId}/model-catalog`)).json()) as {
+          models: { id: string; policyAllowed?: boolean; newerVersionOf?: string[] }[];
+        }
+      ).models.find((model) => model.id === id);
+    const put = async (body: Record<string, unknown>) => {
+      const response = await f.request(
+        policyPath,
+        { allowedProviders: null, ...body },
+        f.grant,
+        "PUT",
+      );
+      expect(response.status).toBe(200);
+      return await response.json();
+    };
+
+    // An exact list keeps its exact meaning: the newer model stays blocked.
+    expect(await put({ allowedModels: [older] })).toMatchObject({
+      allowedModels: [older],
+      includeNewerModels: false,
+    });
+    expect((await f.parity([newer])).allowedModels).toEqual([older]);
+    expect(await catalogModel(newer)).toMatchObject({
+      policyAllowed: false,
+      newerVersionOf: [older],
+    });
+
+    // Its owner includes newer versions: the declared newer model is allowed.
+    expect(await put({ allowedModels: [older], includeNewerModels: true })).toMatchObject({
+      includeNewerModels: true,
+    });
+    expect((await f.parity()).allowedModels.toSorted()).toEqual([older, newer].toSorted());
+    // A client that predates the switch keeps it as saved.
+    expect(await put({ allowedModels: [older] })).toMatchObject({ includeNewerModels: true });
+    expect(await catalogModel(newer)).toMatchObject({ policyAllowed: true });
+    // Allowing every model clears it, so a list saved later by such a client
+    // starts exact rather than bringing the old choice back.
+    expect(await put({ allowedModels: null })).toMatchObject({ includeNewerModels: false });
+    expect(await put({ allowedModels: [older] })).toMatchObject({ includeNewerModels: false });
+    expect((await f.parity([newer])).allowedModels).toEqual([older]);
+
+    // An organization that includes newer versions doesn't widen a workspace
+    // list that doesn't: each list is read with its own switch.
+    await shared.admin`
+      insert into organization_model_defaults (account_id, allowed_models, include_newer_models)
+      values (${f.grant.accountId}::uuid, ${[older]}::text[], true)`;
+    await put({ allowedModels: [older], includeNewerModels: false });
+    expect((await f.parity([newer])).allowedModels).toEqual([older]);
+    expect(await (await f.request(policyPath)).json()).toMatchObject({
+      source: "workspace",
+      includeNewerModels: false,
+      organization: { allowedModels: [older], includeNewerModels: true },
+    });
+    // Following the organization's list follows its switch too.
+    await put({ allowedModels: null, includeNewerModels: false });
+    expect((await f.parity()).allowedModels.toSorted()).toEqual([older, newer].toSorted());
+  } finally {
+    if (prior[0]) {
+      await shared.admin`
+        update deployment_model_catalog set document = ${shared.admin.json(prior[0].document as never)},
+        version = ${prior[0].version}, updated_at = ${prior[0].updated_at} where singleton = true`;
+    } else {
+      await shared.admin`delete from deployment_model_catalog where singleton = true`;
+    }
+  }
+}, 180_000);
+
 test.each([
-  { name: "Azure AD", azureOpenaiAdToken: "fixture-bearer-never-executed" },
-  { name: "managed identity", azureOpenaiAdToken: undefined },
-])(
-  "PG: $name with no resolver observation remains listed and creatable",
-  async (scenario) => {
-    if (!client) return;
-    const f = await fixture({
-      openaiProvider: "azure",
+  {
+    name: "Azure AD",
+    settings: {
+      openaiProvider: "azure" as const,
       azureOpenaiBaseUrl: "https://fixture.openai.azure.com/openai/v1",
       azureOpenaiApiKey: undefined,
-      azureOpenaiAdToken: scenario.azureOpenaiAdToken,
-    });
+      azureOpenaiAdToken: "fixture-bearer-never-executed",
+    },
+  },
+  {
+    name: "managed identity",
+    settings: {
+      openaiProvider: "azure" as const,
+      azureOpenaiBaseUrl: "https://fixture.openai.azure.com/openai/v1",
+      azureOpenaiApiKey: undefined,
+      azureOpenaiAdToken: undefined,
+      azureOpenaiAuthMode: "managed_identity" as const,
+    },
+  },
+  {
+    // #7698: Bedrock as the only provider, AWS identity from the pod.
+    name: "Amazon Bedrock IAM",
+    settings: {
+      openaiApiKey: undefined,
+      bedrockRegion: "eu-west-1",
+      bedrockModelDiscovery: false,
+      bedrockModels: "eu.anthropic.claude-sonnet-5-5,eu.anthropic.claude-opus-5-5",
+      openaiModel: "bedrock/eu.anthropic.claude-sonnet-5-5",
+      openaiAllowedModels:
+        "bedrock/eu.anthropic.claude-sonnet-5-5,bedrock/eu.anthropic.claude-opus-5-5",
+    },
+  },
+])(
+  "PG: $name deployment identity models are listed, selectable and creatable",
+  async (scenario) => {
+    if (!client) return;
+    const f = await fixture(scenario.settings);
     const result = await f.parity(["codex/gpt-6-sol"]);
     expect(result.allowedModels.length).toBeGreaterThan(0);
+    const response = await f.request(`/v1/workspaces/${f.grant.workspaceId}/model-catalog`);
+    expect(response.status).toBe(200);
+    const catalog = (await response.json()) as {
+      models: { id: string; credentialReadiness: unknown; availability: unknown }[];
+    };
     for (const model of result.models) {
-      expect(model.availability).toMatchObject({
-        status: "unavailable",
-        selectable: false,
-        reason: "credential_not_ready",
+      expect(model.availability).toMatchObject({ selectable: true, reason: null });
+      const row = catalog.models.find((entry) => entry.id === model.id)!;
+      expect(row.credentialReadiness).toEqual({
+        status: "ready",
+        reason: null,
+        basis: "configuration",
+        checkedAt: null,
       });
+      expect(row.availability).toMatchObject({ selectable: true, reason: null });
     }
+    if (scenario.name === "Amazon Bedrock IAM")
+      expect(result.models.map((model) => model.id)).toEqual([
+        "bedrock/eu.anthropic.claude-sonnet-5-5",
+        "bedrock/eu.anthropic.claude-opus-5-5",
+      ]);
   },
   180_000,
 );
@@ -623,7 +757,8 @@ test("PG: provider_unhealthy xAI model remains listed and creatable with unavail
 
 test("PG: turning Opengeni credits off blocks every credit model but keeps subscriptions and workspace keys", async () => {
   if (!client || !shared) return;
-  const f = await fixture();
+  // The switch only governs where credits are billed (Stripe or managed usage limits).
+  const f = await fixture({ usageLimitsMode: "managed" });
   await connectCoreCodex(f.grant);
   await createConnection(client.db, {
     accountId: f.grant.accountId,
@@ -660,9 +795,11 @@ test("PG: turning Opengeni credits off blocks every credit model but keeps subsc
   expect(await (await f.request(policyPath)).json()).toEqual({
     allowedProviders: null,
     allowedModels: null,
+    includeNewerModels: false,
     source: "none",
     organization: null,
     allowCreditModels: false,
+    creditBilling: true,
   });
 
   // Every credit model is gone from the list and refused at create (422, with
@@ -727,4 +864,35 @@ test("PG: turning Opengeni credits off blocks every credit model but keeps subsc
   expect(on.status).toBe(200);
   expect((await (await f.request(policyPath)).json()).allowCreditModels).toBe(true);
   expect((await f.config()).allowedModels).toEqual(expect.arrayContaining(creditModels));
+}, 180_000);
+
+test("PG: without credit billing a saved credits-off switch blocks nothing", async () => {
+  if (!client || !shared) return;
+  // OPENGENI_BILLING_MODE=disabled with no managed usage limits: nothing bills
+  // credits, so deployment-identity models stay selectable and creatable.
+  const f = await fixture();
+  const before = await f.config();
+  const creditModels = before.models
+    .filter((model) => model.cost === "credits")
+    .map((model) => model.id);
+  expect(creditModels.length).toBeGreaterThan(0);
+
+  const settingsPath = `/v1/workspaces/${f.grant.workspaceId}/settings`;
+  const off = await f.request(settingsPath, { allowCreditModels: false }, f.grant, "PATCH");
+  expect(off.status).toBe(200);
+  expect((await off.json()).settings.allowCreditModels).toBe(false);
+  // The saved value is kept, and the response tells the settings page to hide the switch.
+  expect(
+    await (await f.request(`/v1/workspaces/${f.grant.workspaceId}/model-policy`)).json(),
+  ).toMatchObject({ allowCreditModels: false, creditBilling: false });
+
+  const after = await f.parity();
+  expect(after.allowedModels).toEqual(expect.arrayContaining(creditModels));
+  const created = await f.request(`/v1/workspaces/${f.grant.workspaceId}/sessions`, {
+    model: creditModels[0],
+    initialMessage: "Use the deployment model",
+    visibility: "workspace",
+    tools: [],
+  });
+  expect(created.status).toBe(202);
 }, 180_000);

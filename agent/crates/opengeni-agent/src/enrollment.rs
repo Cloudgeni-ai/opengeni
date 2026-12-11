@@ -45,6 +45,9 @@ const POLL_PATH: &str = "/v1/enrollments/device/poll";
 /// this exchanges it directly for the SAME credential shape the `poll` authorized
 /// branch returns (spec §A2.3).
 const EXCHANGE_PATH: &str = "/v1/enrollments/token/exchange";
+
+/// `uninstall --purge` removes the machine it runs on from one deployment.
+const REMOVE_PATH: &str = "/v1/enrollments/remove";
 /// The durable machine-identity seed file inside the config dir. This is separate
 /// from the per-workspace connection documents: refreshing one workspace's
 /// credentials must not rotate the machine's ed25519 identity.
@@ -385,6 +388,95 @@ pub(crate) async fn renew_connection(
     renewed.credentials = credentials;
     renewed.authentication_state = None;
     Ok(renewed)
+}
+
+/// What a deployment did when this machine asked to be removed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum OwnRemoval {
+    /// The machine is removed (deactivated) there now.
+    Removed,
+    /// It had been removed before.
+    AlreadyRemoved,
+    /// The deployment kept it, for this reason (for example work still running).
+    Kept(String),
+}
+
+/// Removes this machine's enrollment behind `connection` from the deployment it
+/// was made with (its own `api_url`, never another: the request carries its
+/// credentials). The install key proves the request comes from the machine
+/// itself, as for renewal, under a removal-only proof domain.
+pub(crate) async fn remove_own_enrollment(
+    connection: &crate::config::StoredConnection,
+    identity: &InstallIdentity,
+    now: u64,
+) -> Result<OwnRemoval, EnrollmentError> {
+    let bearer = &connection.credentials.nats_bearer;
+    let proof = format!("opengeni:enrollment-remove:v1\n{now}\n{bearer}");
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(20))
+        .redirect(reqwest::redirect::Policy::none())
+        .build()?;
+    let response = client
+        .post(join_url(&connection.api_url, REMOVE_PATH))
+        .json(&serde_json::json!({
+            "bearer": bearer, "signedAt": now,
+            "signature": identity.sign_base64(proof.as_bytes()),
+        }))
+        .send()
+        .await?;
+    let status = response.status().as_u16();
+    if !response.status().is_success() {
+        let correlation = correlation_id(&response);
+        let refusal = response
+            .json::<wire::RemovalRefusal>()
+            .await
+            .ok()
+            .and_then(|refusal| refusal.code);
+        let body = match (status, refusal.as_deref()) {
+            // An older deployment, or one without Connected Machines.
+            (404, _) => "this deployment can't remove machines from the agent".to_owned(),
+            (401, Some("enrollment_clock_skew")) => {
+                "refused because this machine's clock is wrong; fix the clock".to_owned()
+            }
+            (401, _) => "the deployment did not recognize this machine's connection".to_owned(),
+            _ => match correlation {
+                Some(id) => format!("machine removal unavailable (correlation id {id})"),
+                None => "machine removal unavailable".to_owned(),
+            },
+        };
+        return Err(EnrollmentError::Status {
+            path: REMOVE_PATH.into(),
+            status,
+            body,
+        });
+    }
+    let body = response.json::<wire::RemovalResponse>().await?;
+    Ok(match body.outcome.as_str() {
+        "removed" => OwnRemoval::Removed,
+        "already_removed" => OwnRemoval::AlreadyRemoved,
+        _ => OwnRemoval::Kept(kept_reason(&body.message, &body.action)),
+    })
+}
+
+/// Why a deployment kept the machine and what to do, from its own words when
+/// they are short plain text.
+fn kept_reason(message: &str, action: &str) -> String {
+    const APP: &str = "Remove it on the Machines page in Opengeni.";
+    let message = printable(message).unwrap_or("the deployment kept it.");
+    // The credentials are gone after a purge, so the server's own action
+    // (which may say to retry) no longer applies; only whether it gave one.
+    match printable(action) {
+        Some(_) => format!(
+            "{message} Stop or detach the work, then remove it on the Machines page in Opengeni."
+        ),
+        None => format!("{message} {APP}"),
+    }
+}
+
+/// A server-supplied text, only if it is short plain text.
+fn printable(text: &str) -> Option<&str> {
+    let text = text.trim();
+    (!text.is_empty() && text.len() <= 300 && !text.chars().any(char::is_control)).then_some(text)
 }
 
 fn create_identity_file(
@@ -780,6 +872,24 @@ mod wire {
         pub credentials: Credentials,
     }
 
+    /// Response of `POST /v1/enrollments/remove` (the API's
+    /// `RemoveOwnEnrollmentResponse`).
+    #[derive(Debug, Deserialize)]
+    pub(super) struct RemovalResponse {
+        pub outcome: String,
+        #[serde(default)]
+        pub message: String,
+        #[serde(default)]
+        pub action: String,
+    }
+
+    /// A refused `POST /v1/enrollments/remove`: only its code is read.
+    #[derive(Debug, Deserialize)]
+    pub(super) struct RemovalRefusal {
+        #[serde(default)]
+        pub code: Option<String>,
+    }
+
     /// The credentials sub-object on an authorized poll. Matches the API's
     /// `EnrollmentCredentialsResponse` (camelCase). [`Credentials::into_proto`] is
     /// the single conversion site into the proto the agent consumes.
@@ -806,6 +916,9 @@ mod wire {
         /// `updatePublicKey`).
         #[serde(default, rename = "updatePublicKey")]
         pub update_pubkey: String,
+        /// Keys the agent requires control request signatures from.
+        #[serde(default)]
+        pub control_verification_keys: Vec<String>,
         #[serde(default)]
         pub consented_whole_machine: bool,
         #[serde(default)]
@@ -825,6 +938,7 @@ mod wire {
                 relay_url: self.relay_url,
                 relay_token: self.relay_token,
                 update_pubkey: self.update_pubkey,
+                control_verification_keys: self.control_verification_keys,
                 consented_whole_machine: self.consented_whole_machine,
                 consented_screen_control: self.consented_screen_control,
             }
@@ -949,6 +1063,7 @@ mod tests {
                     relay_url: "https://relay.example".into(),
                     relay_token: "old-relay".into(),
                     update_pubkey: "update-key".into(),
+                    control_verification_keys: Vec::new(),
                     consented_whole_machine: true,
                     consented_screen_control: false,
                 },
@@ -1176,6 +1291,162 @@ mod tests {
             .verifying_key()
             .verify(challenge, &sig)
             .is_ok());
+    }
+
+    /// Serves one HTTP request with `status` and `body`, returning the request's
+    /// first line and JSON body.
+    async fn serve_once(
+        listener: tokio::net::TcpListener,
+        status: &'static str,
+        body: String,
+    ) -> (String, serde_json::Value) {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let mut request = Vec::new();
+        let (line, json) = loop {
+            let mut chunk = [0; 4096];
+            let count = socket.read(&mut chunk).await.unwrap();
+            assert_ne!(count, 0);
+            request.extend_from_slice(&chunk[..count]);
+            if let Some(end) = request.windows(4).position(|part| part == b"\r\n\r\n") {
+                let headers = std::str::from_utf8(&request[..end]).unwrap();
+                let length: usize = headers
+                    .lines()
+                    .find_map(|line| {
+                        line.to_ascii_lowercase()
+                            .strip_prefix("content-length:")
+                            .map(|v| v.trim().parse().unwrap())
+                    })
+                    .unwrap();
+                if request.len() >= end + 4 + length {
+                    break (
+                        headers.lines().next().unwrap().to_owned(),
+                        serde_json::from_slice(&request[end + 4..end + 4 + length]).unwrap(),
+                    );
+                }
+            }
+        };
+        socket
+            .write_all(
+                format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                )
+                .as_bytes(),
+            )
+            .await
+            .unwrap();
+        (line, json)
+    }
+
+    // The uninstalling machine proves itself with its install key under the
+    // removal-only domain, and every server answer maps to what it reports.
+    #[tokio::test]
+    async fn own_removal_signs_a_removal_proof_and_reports_each_outcome() {
+        use ed25519_dalek::{Signature, Verifier as _};
+
+        let identity = InstallIdentity::generate();
+        let key = identity.signing_key.verifying_key();
+        let now = 10_000_000;
+        let removal = |outcome: &str, message: &str, action: &str| {
+            serde_json::json!({ "outcome": outcome, "code": null, "message": message, "action": action })
+                .to_string()
+        };
+        let cases = [
+            (
+                "200 OK",
+                removal("removed", "Machine access was revoked.", ""),
+                Ok(OwnRemoval::Removed),
+            ),
+            (
+                "200 OK",
+                removal("already_removed", "x", ""),
+                Ok(OwnRemoval::AlreadyRemoved),
+            ),
+            // Blocked by work: the server's message, then what to do with no credentials left.
+            (
+                "200 OK",
+                removal("blocked", "Work is still running.", "Stop it, then retry."),
+                Ok(OwnRemoval::Kept(
+                    "Work is still running. Stop or detach the work, then remove it on the Machines page in Opengeni.".into(),
+                )),
+            ),
+            (
+                "200 OK",
+                removal("blocked", "line\nbreak", ""),
+                Ok(OwnRemoval::Kept(
+                    "the deployment kept it. Remove it on the Machines page in Opengeni.".into(),
+                )),
+            ),
+            (
+                "404 Not Found",
+                String::new(),
+                Err((404, "can't remove machines")),
+            ),
+            (
+                "401 Unauthorized",
+                r#"{"code":"enrollment_clock_skew","message":"DO-NOT-ECHO"}"#.into(),
+                Err((401, "fix the clock")),
+            ),
+            (
+                "401 Unauthorized",
+                r#"{"code":"enrollment_not_recognized","message":"DO-NOT-ECHO"}"#.into(),
+                Err((401, "did not recognize")),
+            ),
+            (
+                "503 Service Unavailable",
+                "DO-NOT-ECHO".into(),
+                Err((503, "unavailable")),
+            ),
+        ];
+        for (status, body, expected) in cases {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let url = format!("http://{}/", listener.local_addr().unwrap());
+            let server = tokio::spawn(serve_once(listener, status, body));
+            let connection = crate::config::StoredConnection::new(
+                &url,
+                crate::config::StoredCredentials::from_proto(
+                    EnrollmentCredentials {
+                        agent_id: "agent".into(),
+                        workspace_id: "workspace".into(),
+                        nats_credentials: "the-bearer".into(),
+                        ..Default::default()
+                    },
+                    "stable",
+                ),
+            );
+            let result = remove_own_enrollment(&connection, &identity, now).await;
+            let (line, request) = server.await.unwrap();
+            // Sent to the connection's own deployment.
+            assert_eq!(line, "POST /v1/enrollments/remove HTTP/1.1");
+            assert_eq!(request["bearer"], "the-bearer");
+            assert_eq!(request["signedAt"], now);
+            let signature = base64::engine::general_purpose::STANDARD_NO_PAD
+                .decode(request["signature"].as_str().unwrap())
+                .unwrap();
+            let signature = Signature::from_slice(&signature).unwrap();
+            key.verify(
+                format!("opengeni:enrollment-remove:v1\n{now}\nthe-bearer").as_bytes(),
+                &signature,
+            )
+            .unwrap();
+            // A renewal proof never doubles as a removal proof.
+            assert!(key
+                .verify(
+                    format!("opengeni:enrollment-renew:v1\n{now}\nthe-bearer").as_bytes(),
+                    &signature,
+                )
+                .is_err());
+            match (result, expected) {
+                (Ok(outcome), Ok(expected)) => assert_eq!(outcome, expected),
+                (Err(EnrollmentError::Status { status, body, .. }), Err((code, says))) => {
+                    assert_eq!(status, code);
+                    assert!(body.contains(says), "{body}");
+                    assert!(!body.contains("DO-NOT-ECHO"));
+                }
+                (result, expected) => panic!("{status}: got {result:?}, expected {expected:?}"),
+            }
+        }
     }
 
     #[test]

@@ -1,7 +1,9 @@
 #!/bin/sh
 # Run before every agent start (compute-host.service's ExecStartPre): the
 # state volume is the one set up for this host, and everything the agent
-# is configured with exists.
+# is configured with exists, but for the base image: a new host's agent
+# starts before install.sh builds it, and sends creates of it elsewhere
+# until it is there.
 set -eu
 fail() { echo "check-host: $*" >&2; exit 1; }
 
@@ -12,7 +14,7 @@ mounted=$(findmnt -no UUID /var/lib/compute)
 [ "$recorded" = "$mounted" ] ||
   fail "/var/lib/compute holds filesystem $mounted, not the state volume $recorded set up for this host"
 for file in /etc/compute/host.pem /etc/compute/host.key /etc/compute/ca.pem \
-  "$COMPUTE_FIRECRACKER" "$COMPUTE_JAILER" "$COMPUTE_KERNEL" /var/lib/compute/base.ext4; do
+  "$COMPUTE_FIRECRACKER" "$COMPUTE_JAILER" "$COMPUTE_KERNEL"; do
   [ -r "$file" ] || fail "$file is missing"
 done
 for name in COMPUTE_STORE COMPUTE_CONTROL COMPUTE_NAME COMPUTE_ADDRESS COMPUTE_ZONE; do

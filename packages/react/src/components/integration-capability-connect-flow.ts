@@ -10,7 +10,7 @@ import {
   type ConnectTransport,
 } from "@opengeni/connect";
 import type { ChatClient } from "@opengeni/sdk";
-import { integrationDefinitionIdFromCapabilityId } from "@opengeni/contracts";
+import { integrationDefinitionIdFromCapabilityId } from "@opengeni/contracts/integration-capability-id";
 import { organizationAppApproval, type OrganizationAppApproval } from "@opengeni/contracts/connect";
 import type { OpenGeniBrowserClient as OpenGeniClient } from "@opengeni/sdk/browser";
 import { useEffect, useRef, useState } from "react";
@@ -26,7 +26,12 @@ import {
 import type { OrganizationApproval } from "../connect-setup-model";
 import { useConnect } from "../hooks/use-connect";
 import { useOpenGeniText } from "../messages/runtime";
-import { attachSessionCapability } from "../session-capability-policy";
+import {
+  attachSessionCapability,
+  settleFinishedCapabilityCard,
+} from "../session-capability-policy";
+import { fetchSharedQuery } from "../hooks/shared-query";
+import { connectCardSessionQueryKey } from "./mcp-capability-connect-flow";
 
 export type IntegrationCapabilityConnectInput = {
   client: ChatClient<OpenGeniClient>;
@@ -40,6 +45,12 @@ export type IntegrationCapabilityConnectInput = {
   /** Where the provider's sign-in opens. */
   windows: ConnectWindowHost;
   onConfigured?: (() => void | Promise<void>) | undefined;
+  /**
+   * The chat card this is (its timeline item id): a card that finds setup
+   * already done settles its own wait once, apart from earlier cards for the
+   * same capability in the chat.
+   */
+  cardId?: string | undefined;
 };
 
 export type IntegrationCapabilityAvailability =
@@ -138,13 +149,13 @@ function ownInstances(integrations: readonly ListedIntegration[], definitionId: 
   );
 }
 
-/** The account to reconnect: the most recently used one that lost its sign-in. */
+/** The most recently used account that needs sign-in and was not revoked. */
 export function reconnectCandidate(
   integrations: readonly ListedIntegration[],
   definitionId: string,
 ): ListedIntegration | null {
   const disconnected = ownInstances(integrations, definitionId).filter(
-    (instance) => !instance.connected,
+    (instance) => !instance.connected && !instance.connectionRevoked && !!instance.connectionId,
   );
   const lastUsed = (instance: ListedIntegration) =>
     instance.connectionLastUsedAt ? Date.parse(instance.connectionLastUsedAt) || 0 : 0;
@@ -173,6 +184,7 @@ export function useIntegrationCapabilityConnect({
   returnUrl,
   windows,
   onConfigured,
+  cardId,
 }: IntegrationCapabilityConnectInput): IntegrationCapabilityConnect {
   const t = useOpenGeniText();
   const definitionId = integrationDefinitionIdFromCapabilityId(capabilityId) ?? capabilityId;
@@ -283,6 +295,27 @@ export function useIntegrationCapabilityConnect({
       }
       if (connectedNow) {
         setAvailability({ kind: "connected" });
+        // Connected before this card did anything, yet the chat may still
+        // wait on it: setup finished where no card saw it. Settle that wait,
+        // as finishing here would have; the server checks it is this card's.
+        void fetchSharedQuery(
+          client,
+          connectCardSessionQueryKey(workspaceId, sessionId),
+          async () => await client.getSession(workspaceId, sessionId, { fresh: true }),
+          { fresh: false },
+        )
+          .then((session) => {
+            if (live() && session?.awaitingConnectionSince)
+              settleFinishedCapabilityCard(
+                client,
+                workspaceId,
+                sessionId,
+                { capabilityId },
+                `${cardId ?? ""}\u0000${session.awaitingConnectionSince}`,
+                abort.signal,
+              );
+          })
+          .catch(() => undefined);
         return;
       }
       const provider = providers.find((entry) => entry.id === definitionId);
@@ -507,8 +540,8 @@ export function useIntegrationCapabilityConnect({
     setBusy(true);
     let signingIn = false;
     void (async () => {
-      // Reconnect an account of yours that lost its sign-in (expired or
-      // revoked), the most recently used one, instead of adding another.
+      // Repair a sign-in that lapsed, but don't silently pin a new sign-in
+      // to a revoked account or transfer an old instance to another account.
       const existing = reconnectCandidate(
         (await client.listApiIntegrations(workspaceId)).integrations,
         definitionId,

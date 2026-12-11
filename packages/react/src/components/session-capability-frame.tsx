@@ -18,6 +18,7 @@ import { useRef, useState, type ReactNode, type RefObject } from "react";
 import { usePortalTokenStyle } from "../lib/use-portal-token-style";
 import { useOpenGeniText } from "../messages/runtime";
 import { displayImageSrc } from "../lib/content-hosting";
+import { useLogoInk } from "../use-logo-ink";
 
 const DialogContainedPortal = containedPortal(Dialog.Portal);
 
@@ -33,8 +34,10 @@ export type SessionCapabilityFrameProps = {
   /** A short kind label for the setup dialog's subtitle; the card itself shows none. */
   typeLabel: string;
   /**
-   * A quiet label beside the name, only where it tells a person what they are
-   * trusting (a server someone added by hand). Reviewed services show none.
+   * A quiet kind label in the line under the name ("MCP server"), only where
+   * it tells a person what they are trusting (a server someone added by
+   * hand) before they connect it. Reviewed services show none, and a
+   * connected card drops it: its status is the one thing it says.
    */
   badge?: string | undefined;
   description: string;
@@ -49,7 +52,17 @@ export type SessionCapabilityFrameProps = {
   complete: boolean;
   /** Completion copy must reflect the provider's actual scope of access. */
   completeLabel?: string | undefined;
+  /**
+   * The host already says the completed status beside the card (a summary
+   * line above it), so the card doesn't say it a second time.
+   */
+  statusShownOutside?: boolean | undefined;
   actionLabel: string;
+  /**
+   * The action's full name when its label is only the verb ("Connect"),
+   * because the card's title already names what it connects.
+   */
+  actionAriaLabel?: string | undefined;
   /** Direct navigation actions should not announce a dialog on the card. */
   opensDialog?: boolean;
   note: string;
@@ -75,6 +88,11 @@ export type SessionCapabilityFrameProps = {
    * no action, so the card never offers a step it may not need.
    */
   pending?: boolean | undefined;
+  /**
+   * The card couldn't check its state: the description is the announced
+   * problem and the action only retries, so there is nothing to authorize.
+   */
+  problem?: boolean | undefined;
 };
 
 const MARK_ICONS: Readonly<Record<IntegrationExperienceIcon, LucideIcon>> = {
@@ -97,30 +115,38 @@ function Mark({
   src,
   name,
   icon,
+  blank = false,
 }: {
   src: string | null;
   name: string;
   icon?: IntegrationExperienceIcon | undefined;
+  /** Still checking: an empty tile, so initials never swap for the logo. */
+  blank?: boolean;
 }) {
   const [failed, setFailed] = useState<string | null>(null);
   const Icon = icon ? MARK_ICONS[icon] : null;
+  const { ink, measure } = useLogoInk(src);
   return (
     <span
       className="og-session-capability-logo"
-      data-mark={src && failed !== src ? "image" : Icon ? "icon" : "initials"}
+      data-mark={src && failed !== src ? "image" : Icon ? "icon" : blank ? "blank" : "initials"}
       aria-hidden
     >
       {src && failed !== src ? (
         <img
+          ref={measure}
           src={displayImageSrc(src)}
           alt=""
           loading="lazy"
           decoding="async"
+          referrerPolicy="no-referrer"
+          data-og-logo-ink={ink}
+          onLoad={(event) => measure(event.currentTarget)}
           onError={() => setFailed(src)}
         />
       ) : Icon ? (
         <Icon size={18} strokeWidth={1.75} />
-      ) : (
+      ) : blank ? null : (
         capabilityMarkInitials(name)
       )}
     </span>
@@ -142,7 +168,9 @@ export function SessionCapabilityFrame({
   expanded,
   complete,
   completeLabel,
+  statusShownOutside = false,
   actionLabel,
+  actionAriaLabel,
   opensDialog = true,
   note,
   onOpen,
@@ -156,6 +184,7 @@ export function SessionCapabilityFrame({
   details,
   inlineSetup,
   pending = false,
+  problem = false,
 }: SessionCapabilityFrameProps) {
   const t = useOpenGeniText();
   const localOpener = useRef<HTMLButtonElement>(null);
@@ -165,14 +194,15 @@ export function SessionCapabilityFrame({
   const portalStyle = usePortalTokenStyle(sectionRef.current);
   // A row without a better name is titled by its domain; never say it twice.
   const shownSubtitle = subtitle.trim().toLowerCase() === name.trim().toLowerCase() ? "" : subtitle;
+  // One quiet line under the name; the kind label only before connecting.
+  const meta = [complete ? "" : badge, shownSubtitle].filter(Boolean).join(" · ");
   const identity = (
     <>
-      <Mark src={logo} name={name} icon={icon} />
+      <Mark src={logo} name={name} icon={icon} blank={pending} />
       <div className="og-session-capability-identity">
         <h3>{name}</h3>
-        {shownSubtitle ? <span>{shownSubtitle}</span> : null}
+        {meta ? <span>{meta}</span> : null}
       </div>
-      {badge ? <span className="og-session-capability-type">{badge}</span> : null}
     </>
   );
   return (
@@ -186,21 +216,27 @@ export function SessionCapabilityFrame({
         data-state={complete ? "complete" : pending ? "pending" : expanded ? "setup" : "suggested"}
         className="og-session-capability-shell"
       >
-        <div className="og-session-capability-header">
-          {identity}
-          {complete ? <CheckIcon size={16} aria-hidden /> : null}
-        </div>
+        <div className="og-session-capability-header">{identity}</div>
         {complete ? (
-          // Focusable so a card that just finished can keep keyboard focus.
-          <p role="status" tabIndex={-1} className="og-session-capability-copy">
-            {completeLabel ??
-              (skill
-                ? t("sessionCapabilityFrame.installedWorkspace")
-                : t("sessionCapabilityFrame.connectedAvailableInThisConversation"))}
-          </p>
+          statusShownOutside ? null : (
+            // One status, its check beside it. Focusable so a card that just
+            // finished can keep keyboard focus.
+            <p
+              role="status"
+              tabIndex={-1}
+              className="og-session-capability-copy og-session-capability-status"
+            >
+              <CheckIcon size={14} aria-hidden />
+              {completeLabel ??
+                (skill
+                  ? t("sessionCapabilityFrame.installed")
+                  : t("sessionCapabilityFrame.connected"))}
+            </p>
+          )
         ) : (
           <>
             <p
+              role={problem ? "status" : undefined}
               className="og-session-capability-copy"
               data-clamp={clampDescription ? "" : undefined}
               title={clampDescription ? description : undefined}
@@ -218,17 +254,20 @@ export function SessionCapabilityFrame({
               </div>
             ) : (
               <div className="og-session-capability-actions">
-                <span>
-                  <ShieldCheckIcon size={13} aria-hidden />
-                  {skill
-                    ? t("sessionCapabilityFrame.guidanceOnlyNoAccountAccess")
-                    : t("sessionCapabilityFrame.youChooseWhatToAuthorize")}
-                </span>
+                {problem ? null : (
+                  <span>
+                    <ShieldCheckIcon size={13} aria-hidden />
+                    {skill
+                      ? t("sessionCapabilityFrame.guidanceOnlyNoAccountAccess")
+                      : t("sessionCapabilityFrame.youChooseWhatToAuthorize")}
+                  </span>
+                )}
                 <button
                   ref={buttonRef}
                   type="button"
                   onClick={onOpen}
                   disabled={busy}
+                  aria-label={actionAriaLabel}
                   aria-haspopup={opensDialog ? "dialog" : undefined}
                   aria-expanded={opensDialog ? expanded : undefined}
                 >

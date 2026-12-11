@@ -62,12 +62,14 @@ import { MessageTimeline, type MessageTimelineProps } from "./message-timeline";
 import {
   inChatConnectDecision,
   isAgentCapabilityRequest,
+  isServerAddRequest,
   useInChatConnectSupport,
   type InChatConnectSource,
 } from "./conversation-capability-connect";
 import type { SessionMcpCapabilityCardProps } from "./session-mcp-capability-card";
 import type { SessionIntegrationCapabilityCardProps } from "./session-integration-capability-card";
 import { timelineLivePause, type AuthNeededItem } from "../timeline";
+import { TimelineStoppingProvider, useStoppingLatch } from "../timeline/stopping";
 import { ProviderRecoveryNotice } from "./provider-recovery-notice";
 import { currentProviderRecovery } from "../lib/provider-recovery";
 import {
@@ -141,6 +143,8 @@ export type SessionConversationProps = ClientOverride<ChatClient> &
     computerConnection?: Omit<ThisComputerCardProps, "rationale">;
     /** Host-owned artifact links, previews and other message presentation. */
     renderMessageText?: MessageTimelineProps["renderMessageText"];
+    /** Return to the latest message on the viewer's own send (default true). Set false to keep their reading position while sending. */
+    followOwnSend?: MessageTimelineProps["followOwnSend"];
     /**
      * Open Opengeni object links in agent replies (`artifact:`, `sandbox:`,
      * editable artifacts, Sites). Asked first; by default retained files and
@@ -431,6 +435,7 @@ export function SessionConversationView(props: SessionConversationViewProps) {
 function ConversationView({
   conversation,
   renderMessageText,
+  followOwnSend,
   resolveLink,
   onOpenArtifact,
   onOpenSession,
@@ -496,14 +501,23 @@ function ConversationView({
     feed.connectionState,
     feed.initialLoading,
   );
+  // Stop or Escape shows on the live row at once ("Stopping") until the run ends.
+  const timelineStopping = useStoppingLatch(
+    Boolean(composer.stopping),
+    running,
+    composer.error !== null,
+  );
+  const queueRecallAllowed = !hostChrome.queueReadOnly && composer.draftPersistence !== "local";
   const builtInQueuedRecall = useQueuedPromptRecall({
     queue,
     composer,
     subjectId: viewerSubjectId,
-    enabled: sessionId !== null && !terminal && Boolean(viewerSubjectId),
+    enabled: queueRecallAllowed && sessionId !== null && !terminal && Boolean(viewerSubjectId),
   });
   // One recall drives both the composer key and the queue row's ↑ hint.
-  const queuedRecall = composerProps?.queuedRecall ?? builtInQueuedRecall;
+  const queuedRecall = queueRecallAllowed
+    ? (composerProps?.queuedRecall ?? builtInQueuedRecall)
+    : undefined;
   const formatError = useErrorMessage();
   useLiveSessionEvents(sessionId, feed.events, feed.initialHistoryReady, onEvent);
   const region = useRef<HTMLDivElement>(null);
@@ -604,7 +618,9 @@ function ConversationView({
   const showsCapabilityRequest = useMemo(
     () =>
       conversation.timeline.some(
-        (item) => item.kind === "auth-needed" && isAgentCapabilityRequest(item),
+        (item) =>
+          item.kind === "auth-needed" &&
+          (isAgentCapabilityRequest(item) || isServerAddRequest(item)),
       ),
     [conversation.timeline],
   );
@@ -629,6 +645,7 @@ function ConversationView({
             workspaceId={context.workspaceId}
             sessionId={sessionId}
             capabilityId={decision.capabilityId}
+            cardId={item.id}
             name={decision.name}
             rationale={item.capability?.rationale ?? ""}
             returnUrl={typeof window === "undefined" ? "" : window.location.href}
@@ -647,6 +664,7 @@ function ConversationView({
           name={decision.item.name}
           personalOnly={decision.personalOnly}
           reconnectConnectionId={capabilityReconnectConnectionId(item)}
+          cardId={item.id}
           rationale={item.capability?.rationale ?? ""}
           // OAuth returns to this exact host page; the card follows the
           // attempt's durable state, so the page needs no return handler.
@@ -761,65 +779,68 @@ function ConversationView({
             store={answerStore}
             readOnly={Boolean(importedArchive) || terminal || sessionId === null}
           >
-            <MessageTimeline
-              renderMessageText={renderMessageText}
-              artifactScope={{
-                client: context.client,
-                workspaceId: context.workspaceId,
-                sessionId: sessionId ?? undefined,
-                override: resolveLink,
-              }}
-              resolveLink={links}
-              renderInteractiveBlock={
-                renderInteractiveBlock === false
-                  ? undefined
-                  : (renderInteractiveBlock ?? defaultInteractiveBlock)
-              }
-              userMessageDisclosureLabels={userMessageDisclosureLabels}
-              genieLoading={loadingOptions}
-              renderAllowanceExhausted={renderAllowanceExhausted}
-              allowanceExhaustedLabels={allowanceExhaustedLabels}
-              // Isolated and clipped: floating navigation stays inside the timeline.
-              className="isolate min-h-0 flex-1 overflow-hidden"
-              {...(toolRegistry ? { toolRegistry } : {})}
-              {...retainedLoaders}
-              {...(onOpenSession ? { onOpenSession } : {})}
-              {...(resolveSessionTitle ? { resolveSessionTitle } : {})}
-              events={feed.events}
-              items={conversation.timeline}
-              turnSummary={timelineProps?.turnSummary ?? { rolling: true }}
-              agentSignals={signals.turnDetail}
-              renderAuthNeeded={(item) =>
-                timelineProps?.renderAuthNeeded?.(item) ??
-                (item.capability?.id === "api:connected-machine" && computerConnection ? (
-                  <ThisComputerCard
-                    {...computerConnection}
-                    rationale={item.capability.rationale}
-                    stepKey={item.id}
-                  />
-                ) : (
-                  renderStockAuthNeeded(item)
-                ))
-              }
-              emptyState={timelineProps?.emptyState}
-              renderMessageSender={timelineProps?.renderMessageSender}
-              status={status}
-              pause={timelineLivePause(voiceControl)}
-              hasOlder={feed.hasOlder}
-              loadingOlder={feed.loadingOlder}
-              onLoadOlder={feed.loadOlder}
-              hasNewer={feed.hasNewer}
-              loadingNewer={feed.loadingNewer}
-              onLoadNewer={feed.loadNewer}
-              onJumpToStart={async () => {
-                await feed.loadOldest();
-              }}
-              loadingOldest={feed.loadingOldest}
-              onJumpToLatest={feed.jumpToLatest}
-              onAnnotate={importedArchive ? undefined : composer.addAnnotation}
-              // A narrow embed above a decision card has no room for the pill.
-              questionNavMinViewportHeight={320}
-            />
+            <TimelineStoppingProvider value={timelineStopping}>
+              <MessageTimeline
+                renderMessageText={renderMessageText}
+                followOwnSend={followOwnSend}
+                artifactScope={{
+                  client: context.client,
+                  workspaceId: context.workspaceId,
+                  sessionId: sessionId ?? undefined,
+                  override: resolveLink,
+                }}
+                resolveLink={links}
+                renderInteractiveBlock={
+                  renderInteractiveBlock === false
+                    ? undefined
+                    : (renderInteractiveBlock ?? defaultInteractiveBlock)
+                }
+                userMessageDisclosureLabels={userMessageDisclosureLabels}
+                genieLoading={loadingOptions}
+                renderAllowanceExhausted={renderAllowanceExhausted}
+                allowanceExhaustedLabels={allowanceExhaustedLabels}
+                // Isolated and clipped: floating navigation stays inside the timeline.
+                className="isolate min-h-0 flex-1 overflow-hidden"
+                {...(toolRegistry ? { toolRegistry } : {})}
+                {...retainedLoaders}
+                {...(onOpenSession ? { onOpenSession } : {})}
+                {...(resolveSessionTitle ? { resolveSessionTitle } : {})}
+                events={feed.events}
+                items={conversation.timeline}
+                turnSummary={timelineProps?.turnSummary ?? { rolling: true }}
+                agentSignals={signals.turnDetail}
+                renderAuthNeeded={(item) =>
+                  timelineProps?.renderAuthNeeded?.(item) ??
+                  (item.capability?.id === "api:connected-machine" && computerConnection ? (
+                    <ThisComputerCard
+                      {...computerConnection}
+                      rationale={item.capability.rationale}
+                      stepKey={item.id}
+                    />
+                  ) : (
+                    renderStockAuthNeeded(item)
+                  ))
+                }
+                emptyState={timelineProps?.emptyState}
+                renderMessageSender={timelineProps?.renderMessageSender}
+                status={status}
+                pause={timelineLivePause(voiceControl)}
+                hasOlder={feed.hasOlder}
+                loadingOlder={feed.loadingOlder}
+                onLoadOlder={feed.loadOlder}
+                hasNewer={feed.hasNewer}
+                loadingNewer={feed.loadingNewer}
+                onLoadNewer={feed.loadNewer}
+                onJumpToStart={async () => {
+                  await feed.loadOldest();
+                }}
+                loadingOldest={feed.loadingOldest}
+                onJumpToLatest={feed.jumpToLatest}
+                onAnnotate={importedArchive ? undefined : composer.addAnnotation}
+                // A narrow embed above a decision card has no room for the pill.
+                questionNavMinViewportHeight={320}
+              />
+            </TimelineStoppingProvider>
           </InteractiveAnswerProvider>
         )}
         {importedArchive ? (

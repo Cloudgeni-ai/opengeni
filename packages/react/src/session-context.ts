@@ -38,6 +38,16 @@ export type OpenGeniContextValue<Client extends ChatClient = OpenGeniClient> = {
    * or custom hosts: composers then keep their draft until they reload it.
    */
   workspaceDraftsEvent?: WorkspaceDraftsChangedEvent | null;
+  /**
+   * Bumped by each "an app badge you see may have changed" hint. Absent on
+   * older or custom hosts: badge readers then poll.
+   */
+  workspaceAppBadgesRevision?: number;
+  /**
+   * Bumped by each "your inbox changed" hint, from any of the viewer's
+   * workspaces. Absent on older or custom hosts: the inbox then polls only.
+   */
+  inboxRevision?: number;
   registerSessionReconciler: (
     sessionId: string,
     key: string,

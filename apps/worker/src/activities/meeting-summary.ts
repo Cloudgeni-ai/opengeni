@@ -1,9 +1,11 @@
 // The built-in meeting summary (docs/recordings.md, "Built-in summary"): once a meeting's
 // shown transcript is ready, Opengeni starts one ordinary chat that writes its
 // notes. It is the meeting owner's Only me chat (a workspace chat when the
-// meeting is shared), created like any automation's session, on a model the
-// workspace's shared Codex or Claude subscription accounts serve. With no such
-// model it does not start, so it never spends Opengeni credits or an API key.
+// meeting is shared), created like any automation's session, on a model a
+// subscription account serves: the workspace's shared accounts, and for an
+// Only me meeting also the owner's own accounts, which their own message in
+// that chat could use. With no such model it does not start, so it never
+// spends Opengeni credits or an API key.
 import { resolveTurnExecutionPolicyV1, type Settings } from "@opengeni/config";
 import {
   isEuResidency,
@@ -103,13 +105,16 @@ export async function startMeetingSummary(
     await resolveCatalogSettings(service.db, service.catalogSourceSettings ?? service.settings)
   ).settings;
   const workspaceSettings = (await requireWorkspace(service.db, input.workspaceId)).settings;
-  // The same choice as a new chat, as a service would make it: shared
-  // subscription pools only, never a person's own account.
+  // The same choice as a new chat. An Only me meeting's chat is the owner's
+  // own and its turn runs for them, so it chooses as the owner would, their
+  // own accounts included. A shared meeting's chat is no one person's: it
+  // chooses as a service, on shared accounts only.
   const selections = resolveWorkspaceModelSelection(
     await loadWorkspaceModelSelectionInput(service.db, settings, {
       accountId: input.accountId,
       workspaceId: input.workspaceId,
-      subjectId: MEETING_SUMMARY_SUBJECT_ID,
+      subjectId:
+        recording.visibility === "private" ? recording.ownerSubjectId : MEETING_SUMMARY_SUBJECT_ID,
     }),
   );
   const chatDefault = await resolveDefaultSessionModelForSelections(service.db, {

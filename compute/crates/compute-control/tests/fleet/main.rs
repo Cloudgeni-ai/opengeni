@@ -4,7 +4,9 @@
 
 mod certificates;
 mod e2b;
+mod federation;
 mod group;
+mod grow_disk;
 mod images;
 mod lease;
 mod lifecycle;
@@ -13,6 +15,7 @@ mod moves;
 mod native;
 mod pointers;
 mod reach;
+mod regional;
 mod resize;
 mod restart;
 mod room;

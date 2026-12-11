@@ -130,7 +130,7 @@ export function MeetingDetailRoute({
           void navigate({
             to: "/workspaces/$workspaceId/settings",
             params: { workspaceId },
-            search: { section: "general" },
+            search: { section: "general", view: "meetings" },
           })
         }
         onOpenBilling={

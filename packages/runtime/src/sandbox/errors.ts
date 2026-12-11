@@ -18,6 +18,17 @@ export class SandboxConfigError extends Error {
   }
 }
 
+/** A provider create was asked for without the lease admission that licenses
+ * it (SandboxCreateAdmission). A programming error, never retried. */
+export class SandboxCreateNotAdmittedError extends SandboxConfigError {
+  constructor(backend: SandboxBackend | string) {
+    super(
+      backend,
+      `Creating a "${backend}" sandbox requires the lease admission of the holder that won it`,
+    );
+    this.name = "SandboxCreateNotAdmittedError";
+  }
+}
 export const SANDBOX_BACKEND_NOT_SERVED_CODE = "sandbox_backend_not_served";
 
 /**

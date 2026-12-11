@@ -64,7 +64,11 @@ mock.module("react-native", () => {
     Linking: { openURL: async () => {} },
     Share: { share: async () => ({}) },
     TextInput: host("input"),
-    AccessibilityInfo: { isReduceMotionEnabled: async () => false },
+    AccessibilityInfo: {
+      isReduceMotionEnabled: async () => false,
+      isReduceTransparencyEnabled: async () => false,
+      addEventListener: () => ({ remove: () => {} }),
+    },
     useWindowDimensions: () => ({ width: 390, height: 844 }),
     Platform: { OS: "ios", select: (options: Record<string, unknown>) => options.ios },
     StyleSheet: { create: (styles: unknown) => styles, hairlineWidth: 1 },
@@ -73,6 +77,8 @@ mock.module("react-native", () => {
 mock.module("react-native-safe-area-context", () => ({
   useSafeAreaInsets: () => ({ top: 0, bottom: 0, left: 0, right: 0 }),
 }));
+// Connection marks draw SVG logos through react-native-svg's CSS-aware renderer.
+mock.module("react-native-svg/css", () => ({ SvgCss: () => null, SvgCssUri: () => null }));
 mock.module("react-native-svg", () => {
   const nothing = () => null;
   return {
@@ -222,11 +228,11 @@ test("scrolling the conversation folds a waiting approval into a bar that stays"
     view.container.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`);
   // It arrives unfolded, with its decision in reach.
   expect(button("Hide request")).not.toBeNull();
-  expect(button("Reject")).not.toBeNull();
+  expect(button("Decline")).not.toBeNull();
   await actRun(() => readerScrollStart?.());
   await flush();
   expect(button("Hide request")).toBeNull();
-  expect(button("Reject")).toBeNull();
+  expect(button("Decline")).toBeNull();
   const bar = [...view.container.querySelectorAll<HTMLButtonElement>("button")].find((each) =>
     each.getAttribute("aria-label")?.endsWith(", Approval needed"),
   );
@@ -234,6 +240,6 @@ test("scrolling the conversation folds a waiting approval into a bar that stays"
   // A tap on the bar brings it back.
   await actRun(() => bar!.click());
   await flush();
-  expect(button("Reject")).not.toBeNull();
+  expect(button("Decline")).not.toBeNull();
   await view.unmount();
 });

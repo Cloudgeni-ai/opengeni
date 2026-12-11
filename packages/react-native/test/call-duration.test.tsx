@@ -10,6 +10,8 @@ const platform = { OS: "ios" };
 const host = (props: { children?: ReactNode }) => createElement("div", null, props.children);
 mock.module("react-native", () => ({
   View: host,
+  ScrollView: host,
+  Linking: { openSettings: async () => {} },
   Text: (props: { children?: ReactNode }) => createElement("span", null, props.children),
   Pressable: (props: { accessibilityLabel?: string; onPress?(): void; children?: unknown }) =>
     createElement(
@@ -46,6 +48,8 @@ mock.module("react-native-safe-area-context", () => ({
   useSafeAreaInsets: () => ({ top: 0, bottom: 0 }),
 }));
 mock.module("../src/timeline/theme", () => ({
+  BAR_MAX_FONT_SCALE: 1.2,
+  HEADING_MAX_FONT_SCALE: 2,
   useNativeTimelineTheme: () => ({ colors: {}, scheme: "light" }),
   fontStyle: () => ({}),
   useLabelLines: (lines = 1) => lines,

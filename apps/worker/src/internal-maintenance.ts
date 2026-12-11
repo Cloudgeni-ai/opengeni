@@ -8,8 +8,12 @@ import {
 } from "@opengeni/core";
 import {
   automaticSessionTitleFanoutDue,
+  automationRunCounterCompactionDue,
+  compactAutomationRunCounters,
   evaluateBillingCreditAlerts,
+  insightsUsageChargeRollupMaintenanceAvailable,
   listBillingCreditAlertAccounts,
+  maintainInsightsUsageChargeRollups,
   browserDeadlineCheckpointDue,
   knowledgeIndexDue,
   maintainSubscriptionPlans,
@@ -62,6 +66,10 @@ export const SITE_AUTH_MAINTENANCE_PERIOD_MS = 60 * 1_000;
 export const SANDBOX_REAPER_SCHEDULE_ID = "opengeni-sandbox-lease-reaper";
 /** Small bounded DB-only pass; no Temporal execution for plan maintenance. */
 export const SUBSCRIPTION_PLAN_MAINTENANCE_PERIOD_MS = 60_000;
+/** Spend's charge queues are folded within a few seconds of a charge. */
+export const INSIGHTS_USAGE_CHARGE_FOLD_PERIOD_MS = 5_000;
+/** Each tick folds and backfills for at most this long, so ticks stay short. */
+export const INSIGHTS_USAGE_CHARGE_FOLD_BUDGET_MS = 3_000;
 
 export const INTERNAL_MAINTENANCE_JOBS = [
   "session-workflow-wake-dispatcher",
@@ -74,6 +82,8 @@ export const INTERNAL_MAINTENANCE_JOBS = [
   "subscription-plan-maintenance",
   "subscription-usage-retention",
   "billing-credit-alerts",
+  "automation-run-counter-compaction",
+  "insights-usage-charge-fold",
 ] as const;
 export type InternalMaintenanceJob = (typeof INTERNAL_MAINTENANCE_JOBS)[number];
 
@@ -136,6 +146,24 @@ export async function deleteLegacyMaintenanceSchedules(
 }
 
 /**
+ * What the control worker logs, once, when no credential can sign a document
+ * embedding request: the state is a configuration gap, not a provider failure.
+ */
+export const KNOWLEDGE_EMBEDDING_UNCONFIGURED_MESSAGE =
+  "Knowledge indexing is idle: no document embedding credential is configured. No text is sent to an embedding provider, and Knowledge and tool search match keywords only. Set OPENGENI_DOCUMENT_EMBEDDING_API_KEY (with OPENGENI_DOCUMENT_EMBEDDING_BASE_URL unless the provider is OpenAI's public API), or OPENGENI_DOCUMENT_EMBEDDING_AUTH=deployment_identity with OPENGENI_DOCUMENT_EMBEDDING_BASE_URL for Azure OpenAI.";
+
+/** Where a remote embedder sends text, without credentials or a query string; null for a local one. */
+function embeddingDestination(embedder: { local?: boolean; endpoint?: string }): string | null {
+  if (embedder.local === true || !embedder.endpoint) return null;
+  try {
+    const url = new URL(embedder.endpoint);
+    return `${url.origin}${url.pathname}`;
+  } catch {
+    return null;
+  }
+}
+
+/**
  * Build the work-checked cadences for the deployment-wide dispatchers. Each
  * tick runs one cheap read-only check and touches Temporal only when the check
  * may find work, so an idle deployment writes no workflow history at all.
@@ -152,6 +180,36 @@ export async function internalMaintenanceCadences(input: {
   const jobs = new Set(input.jobs ?? INTERNAL_MAINTENANCE_JOBS);
   const taskQueue = settings.temporalTaskQueue;
   const cadences: MaintenanceCadence[] = [];
+  if (jobs.has("insights-usage-charge-fold")) {
+    // Until a release grants the definer (DEFERRED_RUNTIME_PRIVATE_ROUTINES),
+    // there is nothing this process can do: Spend reads the debits.
+    let available = false;
+    cadences.push({
+      job: "insights-usage-charge-fold",
+      periodMs: INSIGHTS_USAGE_CHARGE_FOLD_PERIOD_MS,
+      hasWork: async () => {
+        available ||= await insightsUsageChargeRollupMaintenanceAvailable(db);
+        return available;
+      },
+      start: async () => {
+        await maintainInsightsUsageChargeRollups(db, {
+          budgetMs: INSIGHTS_USAGE_CHARGE_FOLD_BUDGET_MS,
+        });
+        return "started";
+      },
+    });
+  }
+  if (jobs.has("automation-run-counter-compaction")) {
+    cadences.push({
+      job: "automation-run-counter-compaction",
+      periodMs: 60_000,
+      hasWork: async () => await automationRunCounterCompactionDue(db),
+      start: async () => {
+        await compactAutomationRunCounters(db);
+        return "started";
+      },
+    });
+  }
   if (jobs.has("billing-credit-alerts")) {
     let cursor: string | null = null;
     let accounts: string[] = [];
@@ -235,7 +293,7 @@ export async function internalMaintenanceCadences(input: {
       hasWork: async () => {
         // Discovery may be slow or blocked; it is not on the delivery path.
         // Repaired wakes are picked up by the independent delivery cadence.
-        await repairMissedSessionWorkflowWakes({ db, observability });
+        await repairMissedSessionWorkflowWakes({ db, observability, settings });
         return (await workspacePauseTimerDue(db)) || (await automaticSessionTitleFanoutDue(db));
       },
       start: async () =>
@@ -247,8 +305,15 @@ export async function internalMaintenanceCadences(input: {
     });
   }
   if (jobs.has("knowledge-indexing")) {
-    let embedding: Promise<{ model: string; dimensions: number; available: boolean }> | undefined;
-    let unavailableReported = false;
+    let embedding:
+      | Promise<{
+          model: string;
+          dimensions: number;
+          available: boolean;
+          destination: string | null;
+        }>
+      | undefined;
+    let embeddingReported = false;
     const resolveEmbedding = async () => {
       const services =
         input.documentServices ??
@@ -257,6 +322,7 @@ export async function internalMaintenanceCadences(input: {
         model: services.embedder.model,
         dimensions: services.embedder.dimensions,
         available: services.embedder.available !== false,
+        destination: embeddingDestination(services.embedder),
       };
     };
     cadences.push({
@@ -272,14 +338,24 @@ export async function internalMaintenanceCadences(input: {
         // provider, so queued jobs are not work this process can do. They stay
         // queued and index once the deployment configures a credential.
         if (!current.available) {
-          if (!unavailableReported) {
-            unavailableReported = true;
-            observability.warn(
-              "Knowledge indexing is idle: no document embedding credential is configured",
-              { job: "knowledge-indexing", model: current.model },
-            );
+          if (!embeddingReported) {
+            embeddingReported = true;
+            observability.warn(KNOWLEDGE_EMBEDDING_UNCONFIGURED_MESSAGE, {
+              job: "knowledge-indexing",
+              model: current.model,
+            });
           }
           return false;
+        }
+        // Say once where Knowledge text is sent, so an operator can check it
+        // is the provider they meant (a local embedder sends nothing).
+        if (!embeddingReported && current.destination) {
+          embeddingReported = true;
+          observability.info("Knowledge text is embedded by a remote provider", {
+            job: "knowledge-indexing",
+            model: current.model,
+            endpoint: current.destination,
+          });
         }
         return await knowledgeIndexDue(db, current);
       },

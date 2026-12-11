@@ -1,14 +1,15 @@
 import type { HumanInputQuestion, HumanInputSecretSaveTo } from "@opengeni/sdk";
+import { secretSaveToChange, secretWebsiteHost } from "@opengeni/react/timeline-model";
 import { useEffect, useRef, useState, type ComponentRef, type RefObject } from "react";
 import { Pressable, Text, TextInput, View } from "react-native";
 import { Button } from "./controls";
 import { Icon } from "./icon";
 import { Selector } from "./selector";
 import {
-  SECRET_SAVE_TO_OPTIONS,
   secretCanGenerate,
   secretInputTraits,
   secretPatternMismatch,
+  secretSaveToChoice,
   secretUsernameTraits,
   type SecretDraft,
   type SecretFieldMessages,
@@ -19,10 +20,11 @@ import { fontStyle, useNativeTimelineTheme, useTextFieldSelectionColors } from "
 import { touchTargetSlop } from "./touch-target";
 
 /* ----------------------------------------------------------------------------
-   The secret question's controls: optional username, a secure value field
-   (show / hide, OS autofill traits from the spec), Generate, the soft
-   looksLike / pattern hints, and Save to. The value never enters React
-   state: the input is uncontrolled and each change goes to the form's ref.
+   The secret question's controls: the site it is for, optional username, a
+   secure value field (show / hide, OS keyboard traits from the spec),
+   Generate, the soft looksLike / pattern hints, and Save to (the choices this
+   person may write, the agent's request preselected). The value never enters
+   React state: the input is uncontrolled and each change goes to the form's ref.
    -------------------------------------------------------------------------- */
 
 export interface SecretQuestionFieldProps {
@@ -34,6 +36,8 @@ export interface SecretQuestionFieldProps {
   /** The form calls this to empty the field after a successful submit. */
   registerClear: (clear: (() => void) | null) => void;
   messages: SecretFieldMessages;
+  /** Save to targets this person may write (the request's `secretSaveTargets`). */
+  allowedSaveTo?: readonly HumanInputSecretSaveTo[] | undefined;
   error?: string | undefined;
   disabled: boolean;
 }
@@ -45,6 +49,7 @@ export function SecretQuestionField({
   onValue,
   registerClear,
   messages,
+  allowedSaveTo,
   error,
   disabled,
 }: SecretQuestionFieldProps) {
@@ -56,7 +61,11 @@ export function SecretQuestionField({
   const input = useRef<ComponentRef<typeof TextInput>>(null);
   const [revealed, setRevealed] = useState(false);
   const [mismatch, setMismatch] = useState(false);
+  const saveToChoice = secretSaveToChoice(spec, allowedSaveTo);
+  // Saving anywhere but where the agent asked is always said on the card.
+  const saveToChanged = secretSaveToChange(saveToChoice, draft.saveTo);
   const defaultSaveTo = spec?.saveTo ?? "user";
+  const site = spec ? secretWebsiteHost(spec) : null;
 
   useEffect(() => {
     registerClear(() => {
@@ -95,6 +104,19 @@ export function SecretQuestionField({
 
   return (
     <View style={{ gap: 10 }}>
+      {site ? (
+        <View
+          testID={`secret-site-${question.id}`}
+          style={{ flexDirection: "row", alignItems: "flex-start", gap: 6 }}
+        >
+          <View style={{ paddingTop: 2 }}>
+            <Icon scaleWithText name="globe" size={14} color={c["fg-muted"]} />
+          </View>
+          <Text style={{ ...label, flex: 1 }}>
+            {messages.forSite(site, (spec?.itemType ?? "login") === "login")}
+          </Text>
+        </View>
+      ) : null}
       {spec?.username ? (
         <View style={{ gap: 6 }}>
           <Text style={label}>{spec.username.prompt}</Text>
@@ -187,31 +209,73 @@ export function SecretQuestionField({
 
       <View style={{ gap: 2 }}>
         <Text style={label}>{messages.saveTo}</Text>
-        <View
-          accessibilityRole="radiogroup"
-          accessibilityLabel={messages.saveTo}
-          style={{ flexDirection: "row", flexWrap: "wrap", columnGap: 16 }}
-        >
-          {SECRET_SAVE_TO_OPTIONS.map((option: HumanInputSecretSaveTo) => {
-            const selected = draft.saveTo === option;
-            return (
-              <Pressable
-                key={option}
-                accessibilityRole="radio"
-                accessibilityLabel={messages.saveToOption[option]}
-                accessibilityState={{ checked: selected, disabled }}
-                disabled={disabled}
-                onPress={() => onDraft((current) => ({ ...current, saveTo: option }))}
-                style={{ flexDirection: "row", alignItems: "center", gap: 8, minHeight: 44 }}
-              >
-                <View style={{ marginTop: -2 }}>
-                  <Selector multi={false} selected={selected} />
-                </View>
-                <Text style={label}>{messages.saveToOption[option]}</Text>
-              </Pressable>
-            );
-          })}
-        </View>
+        {saveToChoice.options.length === 1 ? (
+          <Text style={{ ...note, color: c["fg-muted"] }}>
+            {messages.saveToOption[saveToChoice.options[0]!]} ·{" "}
+            {messages.saveToDescription[saveToChoice.options[0]!]}
+          </Text>
+        ) : (
+          <View accessibilityRole="radiogroup" accessibilityLabel={messages.saveTo}>
+            {saveToChoice.options.map((option: HumanInputSecretSaveTo) => {
+              const selected = draft.saveTo === option;
+              const requested = option === saveToChoice.requested && !saveToChoice.downgraded;
+              return (
+                <Pressable
+                  key={option}
+                  testID={`secret-save-to-${option}`}
+                  accessibilityRole="radio"
+                  accessibilityLabel={
+                    requested
+                      ? `${messages.saveToOption[option]}, ${messages.saveToRequested}`
+                      : messages.saveToOption[option]
+                  }
+                  accessibilityHint={messages.saveToDescription[option]}
+                  accessibilityState={{ checked: selected, disabled }}
+                  disabled={disabled}
+                  onPress={() => onDraft((current) => ({ ...current, saveTo: option }))}
+                  style={{
+                    flexDirection: "row",
+                    alignItems: "flex-start",
+                    gap: 10,
+                    minHeight: 44,
+                    paddingVertical: 6,
+                  }}
+                >
+                  <View style={{ paddingTop: 1 }}>
+                    <Selector multi={false} selected={selected} />
+                  </View>
+                  <View style={{ flex: 1, gap: 1 }}>
+                    <Text style={label}>
+                      {messages.saveToOption[option]}
+                      {requested ? (
+                        <Text style={{ ...note, color: c.accent }}>
+                          {"  "}
+                          {messages.saveToRequested}
+                        </Text>
+                      ) : null}
+                    </Text>
+                    <Text style={{ ...note, color: c["fg-subtle"] }}>
+                      {messages.saveToDescription[option]}
+                    </Text>
+                  </View>
+                </Pressable>
+              );
+            })}
+          </View>
+        )}
+        {saveToChanged ? (
+          <View
+            testID="secret-save-to-changed"
+            style={{ flexDirection: "row", alignItems: "flex-start", gap: 6, paddingTop: 2 }}
+          >
+            <View style={{ paddingTop: 1 }}>
+              <Icon scaleWithText name="triangle-alert" size={12} color={c["status-waiting"]} />
+            </View>
+            <Text style={{ ...note, flex: 1, color: c.fg }}>
+              {messages.saveToChanged(saveToChanged)}
+            </Text>
+          </View>
+        ) : null}
         {spec?.vault && draft.saveTo === defaultSaveTo ? (
           <Text style={{ ...note, color: c["fg-subtle"] }}>{messages.vaultHint(spec.vault)}</Text>
         ) : null}

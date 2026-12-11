@@ -288,17 +288,15 @@ async function captureWorkerRequest(options: FixtureOptions = {}) {
             } as Awaited<ReturnType<typeof db.listSkillDescriptors>>[number],
           ];
     }),
-    spyOn(db, "ensureSessionSkillCatalog").mockImplementation(async (_db, input) => {
+    spyOn(db, "ensureSessionTurnContextSnapshots").mockImplementation(async (_db, input) => {
       skillCatalogWrites.push(input.catalog);
-      // A session that never saw an index keeps none when told to omit it.
-      return input.omitWhenEmpty ? "" : input.catalog;
-    }),
-    spyOn(db, "ensureSessionWorkspaceFilesystem").mockImplementation(
-      async (_db, input) => input.layout,
-    ),
-    spyOn(db, "ensureSessionWorkspaceGovernance").mockImplementation(async (_db, input) => {
       governanceWrites.push(input.governance);
-      return input.governance;
+      return {
+        // A session that never saw an index keeps none when told to omit it.
+        skillCatalog: input.omitEmptyCatalog ? "" : input.catalog,
+        governance: input.governance,
+        layout: input.layout,
+      };
     }),
     spyOn(db, "ensureSessionAgentInstructions").mockImplementation(async (_db, input) => {
       agentInstructionChecks.push(input.prompt);

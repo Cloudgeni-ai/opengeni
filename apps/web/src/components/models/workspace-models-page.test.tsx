@@ -104,6 +104,11 @@ function overviewFor(id: string, remaining: number | null): CodexOverviewRespons
   };
 }
 
+/** Live overview reads (the saved-reading reads that show first are not counted). */
+function liveOverviewReads(): number {
+  return client.codexOverview.mock.calls.filter((call) => call[1]?.source !== "stored").length;
+}
+
 let accounts: CodexAccountsResponse = {
   accounts: [codexAccount({ weekly: cachedWindow })],
   activeAccountId: "acct-1",
@@ -113,7 +118,9 @@ let accounts: CodexAccountsResponse = {
 
 const client = {
   listCodexAccounts: mock(async (_workspaceId: string) => accounts),
-  codexOverview: mock(async (_workspaceId: string) => overviewFor("acct-1", 75)),
+  codexOverview: mock(async (_workspaceId: string, _options?: { source?: "stored" | "live" }) =>
+    overviewFor("acct-1", 75),
+  ),
   codexConnectStart: mock(async (_workspaceId: string): Promise<unknown> => {
     throw new Error("Device authorization unavailable in fixture");
   }),
@@ -596,6 +603,7 @@ const ALL_CONNECT_CHOICES = [
   "OpenRouter",
   "Vercel AI Gateway",
   "Opper",
+  "Google Vertex AI",
   "Custom endpoint",
 ];
 
@@ -918,6 +926,34 @@ describe("Codex rows", () => {
     }
   });
 
+  test("a first visit shows the saved reading at once and the live reading when it lands", async () => {
+    let resolve!: (value: CodexOverviewResponse) => void;
+    client.codexOverview.mockImplementation(async (_workspaceId, options) => {
+      if (options?.source !== "stored") {
+        return await new Promise<CodexOverviewResponse>((yes) => {
+          resolve = yes;
+        });
+      }
+      const saved = overviewFor("acct-1", 30);
+      saved.accounts["acct-1"]!.usage.source = "cache";
+      return saved;
+    });
+    const view = await render();
+    try {
+      // The live read is still running: the saved reading shows meanwhile.
+      expect(client.codexOverview.mock.calls.some((call) => call[1]?.source === "stored")).toBe(
+        true,
+      );
+      expect(view.container.textContent).toContain("30% left");
+      await act(async () => resolve(overviewFor("acct-1", 75)));
+      await flush();
+      expect(view.container.textContent).toContain("75% left");
+      expect(view.container.textContent).not.toContain("30% left");
+    } finally {
+      await cleanup(view);
+    }
+  });
+
   test("a fresh revisit renders retained accounts and live usage without reads; Refresh re-reads", async () => {
     // The console retains reads for its client (OpenGeniProvider retainReadsAcrossMounts).
     const { retainSharedQueries } = await import("@opengeni/react/app/lib/shared-query");
@@ -936,7 +972,7 @@ describe("Codex rows", () => {
           resolve = yes;
         }),
     );
-    const overviewReads = client.codexOverview.mock.calls.length;
+    const overviewReads = liveOverviewReads();
     const accountReads = client.listCodexAccounts.mock.calls.length;
     const second = await render();
     try {
@@ -945,11 +981,11 @@ describe("Codex rows", () => {
       expect(second.container.textContent).toContain("Team plan");
       expect(second.container.textContent).toContain("75% left");
       expect(second.container.textContent).not.toContain("10% left");
-      expect(client.codexOverview.mock.calls.length).toBe(overviewReads);
+      expect(liveOverviewReads()).toBe(overviewReads);
       expect(client.listCodexAccounts.mock.calls.length).toBe(accountReads);
       expect(second.container.textContent).toContain("Updated just now");
       await act(async () => button(second.container, "Refresh")!.click());
-      expect(client.codexOverview.mock.calls.length).toBe(overviewReads + 1);
+      expect(liveOverviewReads()).toBe(overviewReads + 1);
       expect(client.listCodexAccounts.mock.calls.length).toBe(accountReads + 1);
       await act(async () => resolve(overviewFor("acct-1", 40)));
       await flush();
@@ -997,7 +1033,7 @@ describe("Codex rows", () => {
       await act(async () => root.render(<Reader />));
       await flush();
       expect(container.textContent).toBe("0");
-      expect(client.codexOverview).toHaveBeenCalledTimes(2);
+      expect(liveOverviewReads()).toBe(2);
     } finally {
       await act(async () => root.unmount());
       release();
@@ -1062,14 +1098,14 @@ describe("Codex rows", () => {
     const release = retainSharedQueries(client);
     const first = await render();
     await cleanup(first);
-    const reads = client.codexOverview.mock.calls.length;
+    const reads = liveOverviewReads();
     const originalNow = Date.now;
     const later = originalNow() + 5 * 60_000 + 1;
     Date.now = () => later;
     let second: Awaited<ReturnType<typeof render>> | undefined;
     try {
       second = await render();
-      expect(client.codexOverview.mock.calls.length).toBe(reads + 1);
+      expect(liveOverviewReads()).toBe(reads + 1);
       expect(second.container.textContent).toContain("75% left");
     } finally {
       Date.now = originalNow;
@@ -1109,6 +1145,29 @@ describe("Codex rows", () => {
 });
 
 describe("Models list", () => {
+  test("the Voice section says voice models are only used in voice chat", async () => {
+    const voiceDescription = (container: HTMLElement) =>
+      [...container.querySelectorAll("h2")].find((h) => h.textContent === "Voice")?.parentElement
+        ?.parentElement?.textContent ?? "";
+    const shared = await render();
+    try {
+      expect(voiceDescription(shared.container)).toContain(
+        "Voice models are only used in voice chat. Choose how each one sounds and listens",
+      );
+    } finally {
+      await cleanup(shared);
+    }
+    personalWorkspace = true;
+    const personal = await render();
+    try {
+      expect(voiceDescription(personal.container)).toContain(
+        "Voice models are only used in voice chat.",
+      );
+    } finally {
+      await cleanup(personal);
+    }
+  });
+
   test("no summary line under the title: the Default model row says who pays, first", async () => {
     const view = await render();
     try {
@@ -2457,7 +2516,7 @@ describe("One Models page for the organization and the workspace", () => {
       const input = page.container.querySelector<HTMLInputElement>(
         'input[aria-label="Azure OpenAI deployment name"]',
       )!;
-      expect(input.placeholder).toBe("gpt-6.1-sol");
+      expect(input.placeholder).toBe("gpt-6.2-sol");
       await typeInto(input, "gpt 6.1 sol");
       expect(button(page.container, "Add deployment")!.disabled).toBe(true);
       expect(page.container.textContent).toContain(
@@ -2863,6 +2922,105 @@ describe("One Models page for the organization and the workspace", () => {
               provider: "openai_compatible",
               baseUrl: "https://models.example.com/v1",
               model: "acme/coder-1",
+            }),
+          }),
+        }),
+      );
+
+      // A key is optional: a local model server often needs none, and the
+      // server decides whether this deployment can reach a local address.
+      await act(async () => navigateTo({ view: "connect:openai_compatible" }));
+      await flush();
+      await typeInto(
+        view.container.querySelector<HTMLInputElement>(
+          'input[placeholder="https://api.example.com/v1"]',
+        )!,
+        "http://localhost:11434/v1",
+      );
+      await typeInto(
+        view.container.querySelector<HTMLInputElement>('input[placeholder="provider/model-name"]')!,
+        "llama3.2",
+      );
+      expect(view.container.textContent).toContain("Leave it empty if your endpoint needs no key.");
+      await act(async () => button(view.container, "Connect endpoint")!.click());
+      await flush();
+      await flush();
+      expect(client.createConnection).toHaveBeenLastCalledWith(
+        "workspace-a",
+        expect.objectContaining({
+          providerDomain: "localhost",
+          credential: { apiKey: "" },
+          metadata: expect.objectContaining({
+            directModelProvider: expect.objectContaining({
+              baseUrl: "http://localhost:11434/v1",
+              model: "llama3.2",
+            }),
+          }),
+        }),
+      );
+
+      // Google Vertex AI is a compatible endpoint: the key file is its key,
+      // and the project and region make its address.
+      await act(async () => navigateTo({ view: "connect:google_vertex" }));
+      await flush();
+      expect(view.container.querySelector("h1")?.textContent).toBe("Connect Google Vertex AI");
+      expect(button(view.container, "Connect Vertex AI")!.disabled).toBe(true);
+      const keyFile = JSON.stringify({
+        type: "service_account",
+        project_id: "acme-models",
+        client_email: "opengeni@acme-models.iam.gserviceaccount.com",
+        // The form only reads the file's shape; the API signs in with it.
+        private_key: "a fixture, not a PRIVATE KEY",
+      });
+      const keyField = view.container.querySelector<HTMLTextAreaElement>(
+        'textarea[aria-label="Service account key file"]',
+      )!;
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(
+          keyField,
+          keyFile,
+        );
+        const propsKey = Object.keys(keyField).find((name) => name.startsWith("__reactProps$"));
+        (
+          keyField as unknown as Record<
+            string,
+            { onChange?: (event: { target: HTMLTextAreaElement }) => void }
+          >
+        )[propsKey ?? ""]?.onChange?.({ target: keyField });
+      });
+      // The project comes from the key file, and the region starts at global.
+      expect(
+        view.container.querySelector<HTMLInputElement>('input[placeholder="my-project-123"]')!
+          .value,
+      ).toBe("acme-models");
+      expect(view.container.textContent).toContain(
+        "Signs in as opengeni@acme-models.iam.gserviceaccount.com.",
+      );
+      // A bare Gemini ID gets Google's publisher prefix.
+      await typeInto(
+        view.container.querySelector<HTMLInputElement>(
+          'input[placeholder="google/gemini-3.8-flash"]',
+        )!,
+        "gemini-3.8-flash",
+      );
+      await act(async () => button(view.container, "Connect Vertex AI")!.click());
+      await flush();
+      await flush();
+      expect(client.createConnection).toHaveBeenLastCalledWith(
+        "workspace-a",
+        expect.objectContaining({
+          providerDomain: "aiplatform.googleapis.com",
+          credential: { apiKey: keyFile },
+          verifyModelAccess: true,
+          metadata: expect.objectContaining({
+            credentialRole: "direct_openai_compatible",
+            credentialLabel: "Vertex AI",
+            directModelProvider: expect.objectContaining({
+              provider: "openai_compatible",
+              baseUrl:
+                "https://aiplatform.googleapis.com/v1/projects/acme-models/locations/global/endpoints/openapi",
+              model: "google/gemini-3.8-flash",
+              api: "chat",
             }),
           }),
         }),

@@ -1,5 +1,388 @@
 # @opengeni/react-native
 
+## 6.51.1
+
+### Patch Changes
+
+- Updated dependencies [0509f23]
+  - @opengeni/react@6.51.1
+  - @opengeni/contracts@6.51.1
+  - @opengeni/sdk@6.51.1
+
+## 6.51.0
+
+### Minor Changes
+
+- 21a4479: Messages sent from the phone without a connection wait on the device and go out once each, in order, when the connection is back, also after the app restarts or while the chat is closed. `useComposer` gains an `offlineSendQueue` option (off by default, so the web composer behaves as before) and pending messages report why they wait in `waiting` (`"connection"` for the first, `"earlier"` for the ones behind it, which can be removed: they have never been tried); `listPendingComposerSendTargets` and `subscribeComposerSends` let a host send for chats no screen has open. Under the option, editing a refused message keeps the ones behind it waiting and sends the edit in its place. `useOpenGeniNativeSession` takes the same option (off unless set), `OpenGeniNativePendingSends` sends for closed chats and reports a refused send (`onSendFailed`), and both timelines show "Waiting for connection" or "Waiting to send" in place of such a message's time. The native timeline reports whether its newest messages are in view after the layout or scroll that measured it, with the `throughSequence` that layout was rendered with (`onNewestInView`), `useOpenGeniNativeSession` takes `readThrough` (the newest sequence the person has seen; omitted, everything loaded counts as read as before) and `useSessionReadAcknowledgement` takes `seenThrough`, so replies that arrive while the reader is scrolled up or the screen is covered stay unread. A `NativePersistenceAdapter` may now list its keys (`keys()`, implemented by `createHydratedPersistenceAdapter`), and an optional `network` adapter turns the system's connection changes into `online` and `offline` events. The environment's `window.sessionStorage` is now its own even where the host window has a storage getter. A send or new chat whose answer never came now reads "Couldn't confirm it was sent." everywhere; under `offlineSendQueue` the chat's line leaves out the reference, which stays on the message as `correlationId`.
+
+### Patch Changes
+
+- Updated dependencies [68d6d49]
+- Updated dependencies [68d6d49]
+- Updated dependencies [68d6d49]
+- Updated dependencies [21a4479]
+- Updated dependencies [68d6d49]
+- Updated dependencies [21a4479]
+  - @opengeni/react@6.51.0
+  - @opengeni/contracts@6.51.0
+  - @opengeni/sdk@6.51.0
+
+## 6.50.0
+
+### Patch Changes
+
+- b5cf9bd: Stop ends what a chat is doing without pausing it. The new session control action `stop` (SDK: `stopSession`) ends the running response as stopped, closes open questions and approvals, pauses an active goal, stops the sub-chats and background commands it started and returns waiting messages to the composer of whoever sent them. The chat stays idle and nothing starts again until a new message.
+
+  In `@opengeni/react` the send button is the Stop control: while the chat works and the box is empty it shows a round Stop, typing brings Send back (Send queues), and Escape stops. `StopButton` is deprecated and renders nothing; remove it from custom composers. The composer is rounder, its + and send buttons are round, and it grows to 9 lines on desktop and 5 on phones before it scrolls (`--og-composer-max-lines`). `realtimeVoiceProps.modelMenu` accepts `"context"`: the voice button has no caret and its settings open on right-click or long-press, upward from the button. In `@opengeni/react-native` the one trailing button is Stop while it runs and Send once you type, and Stop uses the new action.
+
+  Default change in `@opengeni/react`: `ChatComposer` and `useChatComposerController` now default `runControl` to `"stop"` (it was `"pause"`). That adds Stop-in-Send and a window-level Escape listener to composers that did not set it; Escape is left alone while a menu, dialog, popover, autocomplete or IME composition is open, or another text field has focus. Pass `runControl: "pause"` to keep the old behaviour.
+
+  New in `@opengeni/react`: `ChatComposer` `idleAction` (takes Send's place while the box is empty and nothing runs, for example voice) and `actionsEnd` (right before Stop and Send); `primary` on the realtime voice controls (a filled round button like Send); `useSettlingStop` (keeps Stop showing "stopping" until the run is seen to end); and optional `EmbeddedSessionClientLike.stopSession` (without it, Stop pauses the conversation instead).
+
+- bfc92f1: On phones, the chat's jump buttons and status chips float over the conversation instead of taking their own rows. Back to your message and Jump to latest are small round buttons stacked at the right edge, and the Goal, agents and commands chips sit at the bottom-left over the messages with no band behind them. `MessageTimeline` adds `floatingLeading` (controls floating at its bottom-left) and `overlayScrollEdge`, and its content keeps a constant bottom inset that clears them. `SessionComposer` adds `scrollEdge` to leave its scroll-edge fade to the host.
+- Updated dependencies [44f6a85]
+- Updated dependencies [b5cf9bd]
+- Updated dependencies [c94d160]
+- Updated dependencies [dc3542d]
+  - @opengeni/contracts@6.50.0
+  - @opengeni/sdk@6.50.0
+  - @opengeni/react@6.50.0
+
+## 6.49.0
+
+### Minor Changes
+
+- f809da2: Inbox badge numbers count only what waits on you: questions, approvals, paused goals and connection cards, read or not, so opening the Inbox no longer lowers them. This applies to the web rail, the desktop Dock, the phone's tab bar and its app icon. Unread notes, replies and notices show as a dot on the Inbox in the web rail and the phone's tab bar, with no number. A hidden Inbox entry in the web rail comes back only when something waits on you. `inboxBadgeCount` now returns the needs-you count. The SDK adds `inboxHasUpdates`, `@opengeni/react` replaces `inboxAttentionCount` with `inboxRailBadge` (`{ count, updates }`), and `@opengeni/react-native` adds `nativeInboxHasUpdates`. Which items send a notification is unchanged.
+- 9b64628: The inbox counts the same everywhere and follows changes live. `GET /v1/inbox` adds `attention: { needsYou, updates }` (over items and notices; billing notices are not counted), items add `needsYou` and, for a schedule's current note, `thread` (how many earlier notes it replaced and the newest of them). The SDK exports `inboxAttention`, `inboxResponseAttention`, `inboxBadgeCount` and `inboxEntryNeedsYou` (also as `@opengeni/sdk/inbox-attention`), and the workspace live stream adds `workspace.inbox.changed`, sent to the inbox's owner whenever it changes and after a lost connection; the web app, the desktop app and the mobile app (while in front) re-read on it (`useNativeInbox` takes `liveWorkspaceId`, and its data carries `readStartedAt`, so the phone only clears notifications that reached it before the read). The web rail, the desktop Dock and the phone's badge count from the same shared rule (connection cards now count as needing you), and a timed or manual schedule's repeated notes collapse into one current note, and an unchanged repeat of the last unread alert sends no phone notification (a read or time-sensitive repeat still alerts). On iPhone a schedule keeps one notification; on Android the app clears a schedule's older notifications when it next reads the inbox. A late note from an older, overlapping run is kept under the newer one, silently; event-triggered runs stay separate alerts. Existing fields keep their meaning.
+
+### Patch Changes
+
+- 3450de5: Show each connection's real logo wherever connections are listed. The "personal connections in this chat" list, tool steps, sign-in requests, an agent's Can use list and event sources now find the logo the same way as the Connectors picker: the connector's own logo, then its service's logo, then its site icon. Gmail, Google Calendar, Google Drive and workspace-added MCP servers no longer show initials.
+
+  The mobile app's in-chat connect requests and sign-in rows now show the connector's logo instead of initials: its catalog logo, a bundled service mark (Gmail, Google Calendar, Google Drive, Outlook, Teams and others), or, through the API's image proxy, its upstream logo or site icon. `useNativeImageProxy` keeps the signed-in account's short-lived image proxy ticket current; the ticket is only put into image proxy addresses.
+
+- 89fff0f: The in-chat Connected Machine card is calmer. Its status is said once, in the line above the card, instead of again inside it. There is no rule under the card's header, and every row (machines, screen control, Chrome and Another computer) is split by the same quiet inset divider. Every row's action has the same button style. The Chrome and GitHub cards drop the same rule under their header, and the native machine request card no longer draws a divider above its first machine.
+- Updated dependencies [528b6e7]
+- Updated dependencies [f006cd7]
+- Updated dependencies [b628998]
+- Updated dependencies [2e865cf]
+- Updated dependencies [3450de5]
+- Updated dependencies [566b2c2]
+- Updated dependencies [f809da2]
+- Updated dependencies [9b64628]
+- Updated dependencies [89fff0f]
+- Updated dependencies [3e8a2c7]
+- Updated dependencies [a13aec1]
+- Updated dependencies [290c776]
+- Updated dependencies [90ac6e1]
+  - @opengeni/react@6.49.0
+  - @opengeni/contracts@6.49.0
+  - @opengeni/sdk@6.49.0
+
+## 6.48.0
+
+### Minor Changes
+
+- 917d172: Add `followOwnSend` so embedded conversations can keep the reader's scroll position on their own send. The SDKs still return to the latest message by default; Opengeni's own web and mobile apps keep the reader's position. Live following at the bottom and Jump to latest work either way.
+- b68dfb7: Take photos for a meeting on the phone. While a meeting records, the recorder card has a camera button: the photo is pinned to the moment the button was pressed, recording goes on while the camera is open, and the photo is kept on the phone until the meeting has it (sent again after no network or a restart, never twice). The meeting screen now shows the live recorder (time, level, Pause and Stop) while it records, and shows the meeting's images and photos at their moments in the transcript, opening full screen. The SDK's `addRecordingImage` also takes raw bytes with their type and an optional `sha256` function.
+- 2ddafab: `@opengeni/react-native/timeline` now exports `KeyboardLiftColumn` and `composerRestingBottom`, so a host screen can put a list and a floating `SessionComposer` in one column that follows the keyboard frame by frame, as the session screen does. The Opengeni iOS and Android app uses them for its Home, where the new-chat composer now sits at the bottom of the screen, just above the tab bar, with the person's chats above it.
+- 1950900: The phone app's chat search finds sub-agent chats, as ⌘K does on the web: matching sub-agent chats in this workspace list below the chats, each saying which chat it is in ("in Release lead"), and archived chats are found too. Opening a sub-agent chat shows a link back to the chat it belongs to.
+
+  - New `@opengeni/react/chat-search`: the chat search the web command menu and the phone app share. It has the server searches (`chatSearchRequests`, `useServerChatSearch`), the parent read (`chatParentPageOptions`) and the ranking (`scoreChatSearch`, `pickChatSearchResults`, `listsAsTopLevel`).
+  - `SessionRow` in `@opengeni/react-native/timeline` takes `parentTitle`, and `SessionRowList` takes `parentTitleOf`. An archived chat's row says "Archived" instead of when it last changed.
+
+### Patch Changes
+
+- e86a312: Keep the scroll indicator visible on iOS when an approval review does not fit, so the full review can be found without hiding the decision buttons or dismissing the keyboard.
+- 961fe84: A Code Mode call waiting for approval now reaches clients with the call it asks about, like a function call's approval: its `session.requiresAction` entry (and so `projectPendingApprovals`) carries the stored call's `arguments` and the `display` its tool row was created with. A host's `loadReview` can describe the call whichever way the agent made it, and the inbox, notifications and approval cards name the action and its connector instead of the bare tool name. Together the inline arguments of one pause stay within 256 KiB; a call past that keeps `arguments: null` and is described by its saved review, as before.
+- 2d4bdd5: A connection card's button now says only what it does ("Connect", "Reconnect"), since the card's title already names the service; its accessible name keeps the full "Connect <name>".
+
+  Connection cards no longer flash a step that isn't needed, and a chat no longer says it is waiting on you after its connection is done. A card for a server the agent asked to add shows that server's connection card from the first paint when the server is already in the workspace, and a quiet "Checking connection…" while that isn't known yet, instead of "Review server" before turning Connected. A card that finds its setup already finished when it loads (finished in the system browser after the card closed, in another window or on another device) now settles its chat's wait, so the chat stops reading "Waiting on you". The capability continuation request takes an optional `alreadyDone` for this; the server settles only that chat, and only for the person the card asked.
+
+- b0080ef: New `@opengeni/contracts` entry points for code that needs only a few contract values: `account-deletion`, `ai-processing-consent`, `desktop-app`, `integration-capability-id`, `recordings` and `repository-paths`. Importing one of these, or `@opengeni/contracts/connect`, no longer loads the whole package. The native app and the React and React Native kits now use them, so the native app no longer loads every contract schema at startup. The package root exports exactly what it did before.
+- ef2176b: `NativeInboxList` rows read more cleanly: a short time ("9m") sits beside the title so it is never cut off, the meta line drops the "Question", "Reply" and "Approval" words that the icon and section already show (VoiceOver still hears them), a reply titled like its chat no longer repeats the title, and the ⋯ button is gone from view. Long-press, swipe and the VoiceOver actions still open, snooze and remove an item; on Android a keyboard or D-pad reaches the same actions through a button that shows only while it has focus.
+- 5be4627: With the keyboard up on iOS, the chat's composer (field, attach, model, dictate and send) sits right on top of the keyboard again, and the conversation fills the room above it. The screen's column now ends above the keyboard with a bottom margin instead of bottom padding: the composer floats at the column's bottom edge with absolute insets, which padding doesn't move, so it was left behind the keyboard under an empty band.
+- 5c90dd0: Ending a voice call while it is still starting no longer reports the call as failed.
+
+  - The realtime controller's `start()` now resolves, instead of rejecting with the stop's own abort, when `stop()` or `close()` ended the call before it connected. The stop ends the server's call and releases the microphone and connection itself, so there is nothing to report. Real start failures still reject as before.
+  - A microphone wait that a stop cuts short is no longer recorded as a microphone failure, also where the runtime's abort carries no reason (React Native).
+  - A stop while the server is still admitting the call now also abandons the microphone that startup warms up, so a permission grant that arrives after the stop is released instead of leaving the microphone open.
+  - In React Native, ending a call in the app or on the system call screen while it connects ends it quietly, with no "Couldn't start the call" alert, and a call the system was still reporting when it was ended is hung up once the system shows it.
+
+- Updated dependencies [0c0b9a0]
+- Updated dependencies [dd30ab6]
+- Updated dependencies [5c2a4cc]
+- Updated dependencies [66a28db]
+- Updated dependencies [b5f4ff2]
+- Updated dependencies [424ac05]
+- Updated dependencies [c5a00a6]
+- Updated dependencies [de9c5ad]
+- Updated dependencies [77d5478]
+- Updated dependencies [2b7e58f]
+- Updated dependencies [35cec06]
+- Updated dependencies [e04f06b]
+- Updated dependencies [961fe84]
+- Updated dependencies [9ffd844]
+- Updated dependencies [2d4bdd5]
+- Updated dependencies [b0080ef]
+- Updated dependencies [92930e6]
+- Updated dependencies [37d2f26]
+- Updated dependencies [917d172]
+- Updated dependencies [66a28db]
+- Updated dependencies [27a98e7]
+- Updated dependencies [5d37061]
+- Updated dependencies [17e669e]
+- Updated dependencies [b68dfb7]
+- Updated dependencies [5a03283]
+- Updated dependencies [845d1f0]
+- Updated dependencies [57b4c48]
+- Updated dependencies [3bff237]
+- Updated dependencies [7a982a4]
+- Updated dependencies [1950900]
+- Updated dependencies [b5244bb]
+- Updated dependencies [5c90dd0]
+- Updated dependencies [363c9a5]
+- Updated dependencies [8dd0422]
+- Updated dependencies [9c839d3]
+- Updated dependencies [580f8b7]
+- Updated dependencies [8a877ea]
+- Updated dependencies [634f78c]
+- Updated dependencies [9737669]
+- Updated dependencies [8397eb4]
+- Updated dependencies [a1f9d49]
+- Updated dependencies [3b66823]
+- Updated dependencies [002d4ba]
+- Updated dependencies [c55f07f]
+- Updated dependencies [707d092]
+- Updated dependencies [64699fb]
+- Updated dependencies [b68265e]
+- Updated dependencies [1d542d2]
+- Updated dependencies [6d14672]
+- Updated dependencies [cca5130]
+- Updated dependencies [b623a30]
+- Updated dependencies [3d4986c]
+  - @opengeni/contracts@6.48.0
+  - @opengeni/react@6.48.0
+  - @opengeni/sdk@6.48.0
+
+## 6.47.0
+
+### Patch Changes
+
+- Updated dependencies [91a6c38]
+- Updated dependencies [bb9580e]
+  - @opengeni/react@6.47.0
+  - @opengeni/contracts@6.47.0
+  - @opengeni/sdk@6.47.0
+
+## 6.46.1
+
+### Patch Changes
+
+- Updated dependencies [a33cfa9]
+  - @opengeni/contracts@6.46.1
+  - @opengeni/react@6.46.1
+  - @opengeni/sdk@6.46.1
+
+## 6.46.0
+
+### Minor Changes
+
+- e18c080: One standard tool approval card on the web (`ApprovalSurface`) and React Native (`ApprovalStrip`), drawn from the review's existing fields. It reads top to bottom: a quiet status line, the action as its heading, up to three named records in one quiet box, each led by a small icon tile, and "and N more", one calm consequence line with an icon, then the details as label over value. Decline and Approve sit side by side, 44 px tall, with Approve on the trailing side; long consequences and values show six lines with "Show all". Several waiting actions read as one stack: "N waiting" with a ‹ 1 of N › pager in the status line, two card edges peeking out above the card, and Decline all / Approve all under it. Approve all is left out while any waiting action has a `consequenceKind`, so such actions are approved one card at a time. While a review loads, the card shows what the call itself says and holds Approve; approving shows a spinner in the button; a send that fails says so on the card with Try again. On React Native a decided card leaves at once and the next waiting action takes its place, and the English decline label reads "Decline" as on the web.
+
+  For hosts: `ToolActionReview.samples` may now come from the host's own review (`provenance: "host"`), and `ToolActionReview.consequenceKind` (`"irreversible"` or `"external"`) picks the consequence's warning icon. `ApprovalSurface`, `ApprovalStrip` and `NativeSessionScreen` take `allowApproveAll` (default `true`); `false` leaves Approve all out of a stack always, and it can never bring Approve all back where the default rule hides it. `approveAllOffered` (from `@opengeni/react/approval-review-model`) is that rule. `ApprovalStrip`'s `messages.status` words a single action's status line. New message keys: `approvalSurface.countWaiting`, `approvalSurface.couldntSendApproval`, `approvalSurface.couldntSendDecline`, `toolActionReview.showAll` and `toolActionReview.showLess`.
+
+### Patch Changes
+
+- 2d9d20b: A turn that asks for approval before its first step (no tool call or text yet) no longer shows the "Approval needed" notice as a separate warning box above the approval card. Like any other waiting turn, it now opens its work row, which reads "Waiting for you", and the notice returns as the quiet recorded line once someone decides. The rule is in the shared timeline grouping, so web and React Native both follow it; approval notices now carry `approvalTurnId` to group with their turn.
+
+  On React Native, the approval card's six-line clamp with "Show all" now engages on iOS. It used to count lines once and key that count by the width from `onLayout`, which arrives after iOS has already reported the text's lines; iOS reports again only when the text is laid out again, so the count never matched and the text was never clamped. The visible text is now always clamped until opened, and a hidden, unclamped copy at the same width counts the lines on each of its own layout passes, so the clamp also follows rotation, resizing and text size changes.
+
+- ded07da: Question and secret cards in a chat are compact, so the conversation stays visible.
+
+  - A question's prompt and the agent's help text are one paragraph cut to two lines, with a quiet "more" to read the rest.
+  - A secret card names the site in the line under the prompt (beside "Question 1 of 2"), shows the format hint as the input's placeholder, and shows a field label like `access_key_id` as "Access key ID", or hides it when it only repeats the heading.
+  - Save to is one segmented control (Only me, This chat, Workspace) with one quiet line under it: "Suggested" when it is the agent's choice, who can use it, and the vault the agent named. Which target is preselected is unchanged. "Whole workspace" now reads "Workspace" on the web and native cards alike.
+  - The Save to radio inputs and their `data-secret-save-to-option` attribute, and the separate looks-like and vault hint elements, are gone; select the segmented control's `radio` items and `[data-secret-save-to-description]` instead.
+  - Tighter spacing on question cards; Skip, Back and Next stay on one row on phones, and narrow cards drop the question icon.
+  - `ClampedText` takes `inline` and `DecisionActions` takes `inline` for these layouts.
+
+- 96bdf39: Approve all and Decline all on React Native now decide only the actions the person saw, as they saw them: an action whose arguments or question changed during the run is skipped and stays waiting for its own decision, and a run that is still going when the strip unmounts starts no further decisions. The web stack already behaved this way; both now share one rule, `unchangedApproval` from `@opengeni/react/approval-review-model`.
+- Updated dependencies [f7f8bcb]
+- Updated dependencies [6e8b232]
+- Updated dependencies [9b610ba]
+- Updated dependencies [2d9d20b]
+- Updated dependencies [3b5a4e9]
+- Updated dependencies [aa863a7]
+- Updated dependencies [ded07da]
+- Updated dependencies [6bd83aa]
+- Updated dependencies [e3a3ed3]
+- Updated dependencies [d3122ae]
+- Updated dependencies [163a701]
+- Updated dependencies [03f8484]
+- Updated dependencies [1ebd49e]
+- Updated dependencies [ab466be]
+- Updated dependencies [2abbfc8]
+- Updated dependencies [96bdf39]
+- Updated dependencies [12bfd00]
+- Updated dependencies [641c896]
+- Updated dependencies [92a123a]
+- Updated dependencies [133c183]
+- Updated dependencies [92118df]
+- Updated dependencies [61ee612]
+- Updated dependencies [fe60567]
+- Updated dependencies [140d90c]
+- Updated dependencies [8d971d0]
+- Updated dependencies [4ce4d70]
+- Updated dependencies [1cb7489]
+- Updated dependencies [d6727ef]
+- Updated dependencies [8ba3032]
+- Updated dependencies [11788d3]
+- Updated dependencies [4182772]
+- Updated dependencies [ffc2079]
+- Updated dependencies [e18c080]
+- Updated dependencies [9b610ba]
+  - @opengeni/sdk@6.46.0
+  - @opengeni/react@6.46.0
+  - @opengeni/contracts@6.46.0
+
+## 6.45.1
+
+### Patch Changes
+
+- Updated dependencies [56810e5]
+  - @opengeni/contracts@6.45.1
+  - @opengeni/react@6.45.1
+  - @opengeni/sdk@6.45.1
+
+## 6.45.0
+
+### Patch Changes
+
+- dfa26a7: A host-defined model level can now always run Ultrafast: `ModelLevel.ultrafast: "always"`. Such a level runs Ultrafast whenever the catalog says its model can, and runs at standard speed when it can't. It looks like any plain level, with no hold gesture, hint, «Turn on Ultrafast» action, cost or Ultrafast mark. Picking it sets Ultrafast on web and React Native, and so does a new chat that starts on it. A chat on its model and effort shows as that level at either speed. `ultrafast: true` keeps the press-and-hold behaviour. `ModelLevelState` gains `latencyMode`, the speed picking the level runs.
+- fa97b86: Secret ask cards now always say when the answer will be saved somewhere other than where the agent asked. When the person picks another Save to target, the web and native cards show "The agent suggested Only me. This will be saved to this workspace instead." (new message key `humanInputModel.agentSuggestedSaveTo`, web override `secretSaveToChanged`, native `saveToChanged`). The "You can't save to …" note now also shows when only one target is allowed (it was silent there on both cards, and missing entirely on native) and names the target the person actually picked. New `secretSaveToChange` and `secretSaveToChangeText` in `@opengeni/react/timeline-model` give both cards the same rule and wording.
+- Updated dependencies [e2a6007]
+- Updated dependencies [9995fdc]
+- Updated dependencies [dfa26a7]
+- Updated dependencies [f62bc67]
+- Updated dependencies [fa97b86]
+- Updated dependencies [dec699c]
+  - @opengeni/sdk@6.45.0
+  - @opengeni/react@6.45.0
+  - @opengeni/contracts@6.45.0
+
+## 6.44.0
+
+### Minor Changes
+
+- e897bec: The meetings lists take the host's own empty and error states. `MeetingsList` (React Native) and `MeetingsListPage` (web) accept `renderEmpty` and `renderError`: `renderEmpty` gets whether recording is off here (and, on the web, the search), and `renderError` gets the error and a `retry` that loads the list again (on React Native it also calls `onRefresh`, as a pull does). Without them each list shows exactly what it showed before. New types: `MeetingsListEmptyState` and `MeetingsListErrorState` from `@opengeni/react-native/meetings`, and `MeetingsListPageEmptyState` and `MeetingsListPageErrorState` from `@opengeni/react/meetings`.
+- aea1fc7: Native gestures, keyboard tracking and foldable approvals for the native session screen.
+
+  - Every `BottomSheet` now follows a downward drag that starts on its grabber, its header or a list scrolled to the top, and closes on distance or a flick. Tapping the grabber closes it, and screen readers get a Close action and the escape gesture. Lists inside a sheet use the new `BottomSheetScrollView`, so a list that is scrolled down keeps the drag and a list at its top hands it to the sheet.
+    - Migration: a host that renders a plain `ScrollView` (or `FlatList`) inside a `BottomSheet` should switch it to `BottomSheetScrollView`. Otherwise a downward drag on a scrolled list moves the sheet instead of scrolling back up.
+  - A host can pass the keyboard's live frame with `NativeKeyboardFrameProvider` (for example from react-native-keyboard-controller). The conversation and its floating composer then follow the keyboard frame by frame, including while a swipe down the conversation drags it away. Before, on iOS 26, the composer stayed where the keyboard had been until the dismissal finished. Without a provider, the screen keeps its current keyboard handling.
+  - The approval strip pinned above the composer can be folded into a one-line bar (its title, its status and a chevron) with its chevron or a downward drag on its header. A tap or an upward drag unfolds it. The bar stays until every request is answered, and a request not seen before always arrives unfolded. `NativeSessionScreen` folds it when the reader scrolls the conversation. `ApprovalStrip` takes `collapsed` and `onCollapsedChange`, and `useApprovalStripCollapse` holds that state for a host. `MessageTimeline` takes `onReaderScrollStart`.
+  - `useNativeSessionIdentity` accepts a chat summary without its instructions, skills or tools.
+
+### Patch Changes
+
+- 083a8ed: The session composer's empty field is one line at every text size. A prompt that would wrap (at accessibility text sizes, or a long host prompt) shows on one line with an ellipsis and is also given to screen readers as the field's hint, so an idle composer on a small phone is one line plus its toolbar. At the default size the placeholder is unchanged.
+- 5ead673: The session composer's round buttons (Send, Pause or Resume, the call button, and the dictation strip's Cancel and Stop and transcribe) are now each a whole 44 pt touch target and accessibility frame around the unchanged visible circle. Before, they were 34–36 pt with `hitSlop`. The composer's look and layout are unchanged.
+- c0355db: Connection logos (chat cards, the Capabilities list and the composer) show the service's own site icon when the catalog has no mark, for example for an MCP server someone added by hand such as ElevenLabs: `https://<registrable domain>/favicon.ico`, loaded without a referrer and only where the page loads remote images through its image proxy (the Opengeni web app does); elsewhere the monogram stays. A reviewed row (built in, operator-configured or registry; `isReviewedCatalogSource` in `@opengeni/contracts/personal-integration-setup`) is known by its provider domain first, any other row only by its server's real address, so a hand-added server never takes a logo from a domain it only claims. Country registries (co.il, com.ar), path-based MCP gateways and platforms that tell tenants apart by path (Apps Script, Cloud Storage, S3, raw GitHub files) never lend their own icon. Shared hosting uses the tenant's own host, private, IP or reserved names never get a remote icon, a curated `logoSourceUrl: null` row stays a monogram, and the composer still prefers a catalog logo filed under the same provider domain. `capabilityLogoFallback` accepts the row's `source`, `endpointUrl`, `providerDomain` and `logoAssetPath`. Connection logos and logo tiles load without a referrer.
+
+  The shared-hosting list and registrable-domain helper now live in `@opengeni/contracts/service-domains` (`registrableHostDomain`, `sharedHostingDomain`, `SHARED_HOSTING_DOMAINS`), used by both the integration catalog and the UI; `@opengeni/capabilities` still re-exports `registrableHostDomain`. The added hosting domains also stop `integrationVendorWord` (vendor matching in tool search) from reading a shared host's word as a vendor. The list gains on.aws, azure-api.net, azurecontainerapps.io, cloudapp.azure.com, cloudfront.net, core.windows.net, githubusercontent.com, hf.space, modal.run, ngrok-free.app, ngrok-free.dev, trafficmanager.net, trycloudflare.com, app.github.dev (Codespaces ports) and devtunnels.ms.
+
+  A finished card says one status, "Connected" (or "Installed" for skills and plugins), with its check on that line instead of beside the header, on web and React Native. The "MCP server" label is no longer a pill in the corner: before connecting it shares the quiet line under the name, and a connected card drops it. The note under a sign-in card no longer repeats "You choose what to authorize". New message keys `sessionCapabilityFrame.connected`, `sessionCapabilityFrame.installed`, `sessionMcpCapabilityCard.returnToThisConversationAfterSigningIn` and `sessionMcpCapabilityCard.returnHereAfterSigningIn` replace, in the card, `sessionCapabilityFrame.connectedAvailableInThisConversation`, `sessionCapabilityFrame.installedWorkspace`, `sessionMcpCapabilityCard.reviewAccessBeforeSigningIn` and `sessionMcpCapabilityCard.reviewAccessBeforeSigningIn2`; those four keys are removed, so hosts that translate them should rename their entries (overrides of the old keys no longer apply). Removed CSS class: `.og-session-capability-type`.
+
+  A connected MCP card never flashes Connect or Reconnect when a chat opens. The cards in a chat share one catalog read, one read of the viewer's accounts and one session read, and a card whose state is not yet known shows a neutral "Checking connection…" line ("Checking…" for other kinds) with no button and an empty logo tile, so a checking card never shows initials that then swap for the logo (new keys `sessionMcpCapabilityCard.checkingConnection` and `sessionCapabilityFrame.checking`). A settled card follows those shared reads, so another card connecting or an account that stops working updates it in place; a card's own action refreshes them. Where the host retains reads across mounts (console, mobile), a card drawn again shows its finished state at first paint from reads under a minute old; a reconnect card always checks first. Session changes made outside the cards (the composer, the agent) reach them on their next read. A card whose first check fails says so with a Retry instead of Connect or Reconnect (and no "You choose what to authorize" line), and recovers on Retry, or when the chat or another card reads them again. `useMcpCapabilityConnect` returns new `settled`, `checkFailed` and `recheck` fields.
+
+- e572dda: Subscription and provider-capacity turn failures and capacity waits now read in the host's language. The chat words them from their recorded code (`subscription_account_refused`, `subscription_capacity_unavailable`, `subscription_lease_busy`, `subscription_failover_exhausted`, `subscription_core_unsupported`, `codex_usage_limit_reached`, `codex_included_usage_exhausted`) and its existing fields (`refusal`, `waitReason`, `model`, `resetsAt`, `failoverSteps`, `retryable`) through new `lib.subscriptionFailure.*` message keys with English defaults. Unknown codes and sub-reasons keep the server's recorded text. The recorded event, and what the model reads, is unchanged.
+- 1feff84: `MeetingsList` shows its "Recent" heading only over listed meetings, not while the first page loads or over an empty or failed list (its own or the host's `renderEmpty` / `renderError`).
+- 16258de: A meeting whose transcript has no speech no longer starts a meeting summary, so it keeps its default title and gets no notes or notes chat; its "No speech was found" state now offers Delete meeting to the person who recorded it, on the web and on phones. The web recorder now says when no sound reaches the microphone (muted or the wrong one selected) and what to check, like the phone recorder, and both now say it after 2.5 seconds of digital silence instead of 10, through `microphoneSilenceWatch` in `@opengeni/react/recordings`.
+- 02a3f38: A native voice call that fails (for example a microphone the person did not allow) now ends in a `failed` phase instead of reading as idle, which the call screen showed as "Connecting…". The call screen shows "Call failed", the reason, and Close plus Open settings when the microphone was not allowed (`microphoneFailure` on the call, `onClose` and `onOpenSettings` on `OpenGeniNativeCallView`); a call that fails while minimized says so on its pill. At accessibility text sizes the call screen scrolls as one column and its controls become rows with the label beside the button, so text stacks instead of overlapping and labels wrap only between words; the title grows like a heading. New message keys: `native.realtime.callView.failed`, `native.realtime.callView.close`, `native.realtime.callView.openSettings`, `native.realtime.agentCall.callFailed`.
+- 25aa342: The activity row's status chip keeps its monospace face at accessibility text sizes, matching the web chip. The default-size look is unchanged.
+- 32816c6: A failed turn's row shows its whole failure reason when opened, selectable, above the turn's steps. At accessibility text sizes its collapsed header wraps to at most three lines instead of about seven. An interrupted turn's "interrupted" now comes from the host's localized strings. The default-size collapsed row is unchanged.
+- 8c2520c: Chat and meetings read in the host's language and hold together at the largest text sizes:
+
+  - The native timeline now passes a host's `toolDetails="plain"` to its rows. It was dropped before, so plain hosts still saw raw commands, internal paths, exit codes and tool names. A failed command now reads "Running a command · failed".
+  - A failed or interrupted turn whose reason opens its summary row no longer starts with a stray "·" (new key `timeline.turnSummary.interruptedAlone`).
+  - Reasoning efforts (Low, Medium, High, …) come from message keys (`modelPolicy.effortNone` … `modelPolicy.effortMax`), as do a running command's "Running…" and line count, the exit-code chip (`timeline.chip.exitCode`) and the input-sent words.
+  - A call the runtime lost track of ("Tool execution was interrupted by …") reads as an unknown outcome, like an uncertain connector action. A failed tool lookup keeps the runtime's error out of plain rows.
+  - A message sent with only attachments shows its attachments, not the "(see attached context)" stand-in the agent still receives. A queued one reads as "2 attachments" (`queuePresentationModel.attachments`).
+  - Language names fall back to message keys (`recordingsModel.language.<code>`) where the runtime has no `Intl.DisplayNames` (Hermes), so a meeting no longer says "Norwegian Bokmål" in a Norwegian app.
+  - The native meeting re-transcribe dialog no longer promises notes that its screen doesn't show (`native.meetings.meetingView.aNewTranscriptFromTheAudio`).
+  - New `WholeWordText`: when one word is wider than the line at a large text size, the text grows a little less instead of splitting the word. `LabelText` and the meeting title use it, and the default size is unchanged.
+  - At large text sizes the composer's toolbar buttons grow with the text, up to 1.5 times. The button is exported as `ComposerToolbarButton`, so a host's own `renderLeading` buttons can match. Meeting speaker chips grow instead of clipping, the recorder's mic glyph grows, and a `Button` label wraps inside the button instead of overflowing it.
+  - Draft attachments use one remove control on pictures and files.
+  - At accessibility text sizes an approval card's title scrolls with its review, so only Allow and Deny are pinned and they stay above the composer on a small phone. The title grows like a heading and wraps between words. The default size is unchanged.
+  - An empty timeline opens at its top (a host's empty state reads from its start) and never offers Jump to latest.
+  - On Android the composer's controls (attach, dictate, send, call, the dictation buttons, the model pill and a draft's remove ✕) each get a whole 48 dp hit frame centred on what is drawn, with 8 dp between neighbouring frames, and the text field is at least 48 dp tall. The composer is a little taller and more spaced on Android; iOS is unchanged.
+
+- babace5: A native chat whose stored model the workspace no longer offers now shows, and sends with, the model a new turn would actually run on, as the web session page does. New `useUnavailableModelReplacement` in `@opengeni/react-native` moves a session composer's policy off a model missing from the loaded catalog (the API refuses it with `model_unavailable`) to the workspace's default when selectable, else a selectable connected service, else the first selectable model. A label read from `composer.policy` then names that model. Aliases, connection-owned models, a catalog that hasn't loaded or failed, and a loading draft are left alone; `enabled: false` keeps the model (for example for a failed chat whose Retry re-runs it). The web resolvers `sessionModelMissingFromCatalog` and `unavailableModelReplacement` are now exported from `@opengeni/react/model-policy`, so native hosts reuse them instead of a second resolver.
+- e0a40f3: A voice call that can't start for a reason other than the microphone now reads in the host's words instead of the server's raw text (for example "API 422: Connected Codex subscription is not compatible with realtime V3 Reference: …"). The API gives these failures a stable `details.reason` (WebSocket-provider failures and session-state conflicts gained one; status, code, message and retryable are unchanged), the SDK exposes it as `failureCode` on the realtime snapshot and through `codexRealtimeFailureCode(error)` for a rejected start (codes: `insufficient_credits`, `allowance_exhausted`, `monthly_model_cost_limit`, `realtime_voice_unavailable`, `region_restricted`, `incompatible`, `entitlement_denied`, `subscription_disabled`, `reconnect_required`, `credential_unavailable`, `model_unavailable`, `voice_unavailable`, `rate_limited`, `timeout`, `cancelled`, `network_error`, `provider_error`, `invalid_provider_response`, `invalid_request`, `realtime_active`, `control_not_active`, `session_cancelled`), and `realtimeErrorText`, `realtimeStartFailureText` and the new `realtimeFailureText` word them from `realtime.startFailure.*` keys, falling back to `realtime.startFailure.generic` for an uncoded failure; the server's text stays in `error` for logs. The web voice control words refusals the same way. `NativeSessionScreen` now draws a built-in "Start a conversation" empty state when the host passes no `emptyState` (pass `null` for none), so a chat with nothing in it, such as one whose only call ended before anyone spoke, is never blank.
+- 14e743f: The meeting recorder no longer says Offline when the device is online but the upload is refused. `RecordingUploadStatus` gains an optional `retryingWhileOnline`: true when the last retried failure came with an answer (an HTTP error from the API or storage, or storage unreachable right after the API answered, as with a cross-origin refusal), false when nothing answered. `uploadWait` in `@opengeni/react/recordings` combines it with the browser's online state, and the web recorder, the meeting page and the phone recorder now say "Can't upload right now. The audio is kept on this device and keeps retrying." for a refused upload, keeping "Offline" for a device that is offline. Audio is kept and retried in both cases, as before.
+- 87fdd99: Activity rows at accessibility text sizes: the chevron and icon take a line of their own, so the title, preview and status chip get the full row width and break between words instead of mid-word in a narrow column. The status chip uses the regular font there and stays within the row. A failed or interrupted row with no chip, and a failed or interrupted agent row, now show the localized status words instead of English text. The default text size is unchanged.
+- 19a1880: Fix the last layout problems at large text sizes in the native chat.
+
+  - A long sent message is no longer cut mid-word on its last visible line. The collapsed bubble's
+    clip measured its text against the clip's height, so the text was laid out too short and drawn
+    squeezed. The text now keeps its own height inside the clip, and the collapse is re-decided
+    when the text size changes.
+  - A failed row's status dot grows with the text, and the chip's text wraps within the row instead
+    of running past its edge.
+  - The model level marks are hidden when the chat is off the levels or only one level can be
+    picked (native and web), where a lone grey mark read as a stray dot.
+  - A message's time is back where it was at the default size; the footer's wrapping line is
+    centred in its 44 pt row.
+
+- 452b046: The secret ask card no longer invites password managers to fill the app's own saved login: the value is `new-password` on the web (never filled from saved logins) and asks for no autofill on iOS and Android, the username asks for none either, and every field carries the 1Password, LastPass, Bitwarden, Dashlane and Proton Pass opt-outs. The card names the site the login is for ("Your login for example.com"). Save to is now a visible choice of the destinations this person can write, each saying who can use the value, with the agent's request preselected and marked "Suggested"; the native card also keeps to the server's allowed destinations. New strings: `humanInputModel.forSite`, `humanInputModel.yourLoginForSite`, `humanInputModel.saveToRequested`, `humanInputModel.onlyMeDescription`, `humanInputModel.thisTaskDescription`, `humanInputModel.thisWorkspaceDescription` and the matching `native.timeline.secretFieldModel.*` keys; "This task" now reads "This chat" and "This workspace" reads "Whole workspace".
+- c59e09a: A voice call whose microphone can't start now says why in the host's language.
+
+  - **SDK:** a denied microphone permission on React Native is now `permission_denied`. React Native WebRTC rejects with a plain `MediaStreamError` object (`SecurityError`), which was read as `acquisition_failed`.
+  - **SDK:** the controller snapshot keeps the failed capture's code in `microphone` after the call ends, beside its English `error`.
+  - **Clients:** `@opengeni/react` and `@opengeni/react-native` word `permission_denied`, `device_not_found`, `device_unavailable`, `track_ended` and `acquisition_failed` from `realtime.microphoneFailure.*` message keys. The native call's start failure and its call screen use the app wording; the web voice control uses the browser wording.
+  - **Helpers:** `realtimeErrorText`, `realtimeStartFailureText`, `realtimeMicrophoneFailureText` and `realtimeMicrophoneFailureCode` are exported from `@opengeni/react/session-realtime`.
+  - **Fallback:** other failures keep the SDK text.
+
+- Updated dependencies [639ec54]
+- Updated dependencies [ea13790]
+- Updated dependencies [eb6c41f]
+- Updated dependencies [c0355db]
+- Updated dependencies [909aa44]
+- Updated dependencies [c17019a]
+- Updated dependencies [c033fa6]
+- Updated dependencies [af24fd2]
+- Updated dependencies [b2df3ed]
+- Updated dependencies [72cb5cf]
+- Updated dependencies [e572dda]
+- Updated dependencies [e897bec]
+- Updated dependencies [16258de]
+- Updated dependencies [da4e39d]
+- Updated dependencies [aea1fc7]
+- Updated dependencies [02a3f38]
+- Updated dependencies [8c2520c]
+- Updated dependencies [babace5]
+- Updated dependencies [e4ddb8a]
+- Updated dependencies [0a255a8]
+- Updated dependencies [e0a40f3]
+- Updated dependencies [14e743f]
+- Updated dependencies [e2ede0b]
+- Updated dependencies [19a1880]
+- Updated dependencies [4b888c9]
+- Updated dependencies [8d995e6]
+- Updated dependencies [452b046]
+- Updated dependencies [8a1f973]
+- Updated dependencies [8cefd06]
+- Updated dependencies [09f96c5]
+- Updated dependencies [93ab3bf]
+- Updated dependencies [c59e09a]
+- Updated dependencies [e2ede0b]
+- Updated dependencies [3ca7987]
+- Updated dependencies [926b874]
+  - @opengeni/contracts@6.44.0
+  - @opengeni/react@6.44.0
+  - @opengeni/sdk@6.44.0
+
 ## 6.43.0
 
 ### Minor Changes

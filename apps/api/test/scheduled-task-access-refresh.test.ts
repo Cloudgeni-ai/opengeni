@@ -560,6 +560,9 @@ describe("scheduled task access drift and refresh", () => {
           mode: "pinned",
           accounts: [],
           unavailablePins: [{ connectionId: task.agentConfig.pinnedAccounts![0]!.connectionId }],
+          address: "linear.app",
+          state: "pin_unavailable",
+          signedOutAccounts: [],
         },
       ],
     });
@@ -635,6 +638,9 @@ describe("scheduled task access drift and refresh", () => {
           mode: "default",
           accounts: [sharedAccount(workspace.liveConnectionId)],
           unavailablePins: [],
+          address: "linear.app",
+          state: "ready",
+          signedOutAccounts: [],
         },
       ],
     });

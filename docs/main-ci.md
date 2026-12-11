@@ -14,13 +14,53 @@ the PR instead of failing a batch of PRs:
 
 - The jobs are Batch's own: `ci-e2e-shards.yml` and `ci-browser-acceptance.yml`
   are reusable workflows that `ci.yml` and `pr-ci.yml` both call.
+- React warnings: whenever the change impacts any React unit test (the full
+  impacted set, not the capped sample below), or a React unit test imports or
+  names a changed file, or a file a changed workspace `package.json` can
+  change (that workspace's files and every file importing it by name, even
+  when its exports no longer resolve), through the import graph below (React
+  tests also import packages React does not declare, such as
+  `@opengeni/events`), the **PR React warning-free tests** job runs Batch's
+  whole `bun run test:react:clean`
+  gate at Batch's test concurrency, beside the fast checks. A React runtime
+  warning, such as an update not wrapped in `act`, then fails the PR instead
+  of a batch.
+- Unit tests: the PR's own added or changed test files always run (up to 120;
+  more get a warning), whatever the plan's mode, so a workflow, root-file or
+  dependency-patch change that makes Batch run everything no longer defers
+  them. Closure suites that lock an aggregate (the composed system prompt)
+  always run for a prompt edit (any module the prompt composition imports),
+  and otherwise when the change is near them in the dependency graph. A
+  changed file that at most 5 other unit test files import or name directly
+  has those tests run too (up to 40 files and 120 estimated seconds), so a
+  module's own few tests are not lost among a shared module's hundreds. Then
+  a sample of at most 40 files
+  and 60 estimated seconds (30 for a broad-impact PR): tests that mention a
+  symbol or phrase the diff changed, then tests by dependency distance to the
+  change (imports, and files a test names by path outside comments, such as a
+  config it reads or the build output a config shapes; see
+  `scripts/ci/test-dependency-graph.ts`), then the touched packages' tests.
+  Ties go to a touched workspace's tests, then the cheapest.
+  `scripts/ci/pr-ci-escapes.test.ts` replays PRs that escaped PR CI into a
+  failed batch and requires the tests Batch failed on to be selected; add a
+  new escape there.
+- Shared modules: every other unit test file that imports or names a changed
+  file directly, when at most 80 unchanged unit test files do (an access
+  index, a route file, a contract), runs in the **PR shared-module tests**
+  job beside the fast checks: up to 6 shards of about 100 estimated seconds
+  each, at Batch's unit test concurrency, the least shared module's tests
+  first; the rest are deferred to Batch. In the sample those tests tie with
+  the module's hundreds of indirect dependents (#8591). The database client,
+  test settings and other mega-hubs stay with the sample and Batch.
 - `scripts/ci/pr-fast-plan.ts` picks from the impact plan. Authored tests (a
   changed test, or one that imports a changed shared helper or fixture, or a
   fixture under a package's `test/` directory) run in E2E and in their
-  browser acceptance lanes. Authored E2E tests that do not fit the budget get
-  a warning annotation on the PR. E2E tests that depend directly on a
-  touched workspace add a cheapest-first sample of about one shard. A CI or
-  toolchain fence does not hide either.
+  browser acceptance lanes; a lane also runs when one of its tests imports or
+  names a changed file, such as its harness config. Authored E2E tests that do not fit the budget get
+  a warning annotation on the PR. E2E tests of a touched workspace, or that
+  mention the change or import or name a changed file, add a sample of about
+  one shard: mentions first, then the nearest by dependency distance, then
+  the cheapest. A CI or toolchain fence does not hide either.
 - E2E has a budget of estimated profile seconds and at most four shards.
   Whatever does not fit is deferred to Batch, which still runs the complete
   impacted set. The plan step's summary lists the selection and what it
@@ -43,6 +83,10 @@ the PR instead of failing a batch of PRs:
   (`public-release`). Its `release-image-validation` prerequisite checks every
   other lane first, so approval is requested only after tests, contracts and
   deployment artifacts passed, and a red run finishes red without waiting.
+  The canary agent it serves is compiled unsigned beside the lanes in
+  `api-agent-bake` (no secrets, no registry access), so the approval wait
+  overlaps that compile; after approval the API job verifies each bake's
+  digest, signs it, and builds, pushes and attests the image itself.
   `main-approval-superseded.yml` cancels older parked approvals, keeping the
   newest five, anything under three hours old and the current `main` SHA.
 - Scheduled runs do not publish canary images. Release candidates come from

@@ -101,19 +101,6 @@ export function rangeFromOffsets(
   return range.collapsed ? null : range;
 }
 
-export function buildQuoteRange(
-  sourceEl: HTMLElement,
-  quote: string,
-  occurrenceIndex = 0,
-): Range | null {
-  if (!quote) return null;
-  const { text, spans } = annotatableText(sourceEl);
-  const offsets = occurrenceOffsets(text, quote);
-  if (offsets.length === 0) return null;
-  const start = offsets[Math.min(Math.max(0, occurrenceIndex), offsets.length - 1)]!;
-  return rangeFromOffsets(spans, start, start + quote.length);
-}
-
 /** The rendered text of `sourceEl` before and after `range`. */
 export function renderedTextAround(
   sourceEl: HTMLElement,
@@ -130,10 +117,6 @@ export function renderedTextAround(
   } catch {
     return { before: "", after: "" };
   }
-}
-
-export function quoteOccurrenceIndex(sourceEl: HTMLElement, range: Range, quote: string): number {
-  return occurrenceOffsets(renderedTextAround(sourceEl, range).before, quote).length;
 }
 
 function renderedQuoteSpans(text: string, quote: string): TextSpan[] {

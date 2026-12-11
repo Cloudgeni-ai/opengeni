@@ -7,6 +7,7 @@
 //! each write conditional on the row's version. A write that loses to
 //! another replica's decides again from the row as it is then.
 
+mod grow;
 mod holds;
 mod images;
 mod moves;
@@ -139,6 +140,10 @@ pub struct Settings {
     pub disk_mib: u64,
     /// How long a wake or connect may take in all.
     pub wake_within: Duration,
+    /// How long a create waits for the image it names while the release's
+    /// image of that name is built for the first time, as in a new fleet,
+    /// before it is answered unavailable for now (tried again).
+    pub build_within: Duration,
     /// The image a create that names none starts from.
     pub image: String,
     /// How a sandbox whose create says nothing sleeps.
@@ -215,6 +220,7 @@ impl Default for Settings {
             terms: LeaseTerms::RECOMMENDED,
             disk_mib: 1024,
             wake_within: Duration::from_secs(60),
+            build_within: Duration::from_secs(90),
             image: "base".into(),
             sleep: DEFAULT_SLEEP,
             images: crate::images::Images::default(),
@@ -392,6 +398,13 @@ impl<S: Store> Service<S> {
     /// sandbox's row as it is now, and writes the row if they change it.
     /// Returns what follows and the row as written, or `None` if the
     /// sandbox no longer exists.
+    ///
+    /// An adopt its host refused outright leaves the sandbox without an
+    /// owner again, under a new epoch, in the same write that records the
+    /// answer: that host holds nothing of it and never will under that
+    /// epoch, so whatever the caller does next (another host, or giving up
+    /// as a move to a full host does), the row never names an owner that
+    /// never took it.
     async fn settle(
         &self,
         id: Id,
@@ -429,6 +442,9 @@ impl<S: Store> Service<S> {
                     row.sends.send(change.set.epoch, stamp);
                 }
                 Next::Clear(change) => row.ownership = change.set,
+                Next::PlaceElsewhere if asked.op == Op::Adopt => {
+                    row.ownership = row.ownership.clear().set;
+                }
                 // It exists nowhere: its row goes, unless written meanwhile.
                 Next::Forget => {
                     if self.store.delete(id, row.version).await? {
@@ -793,11 +809,14 @@ impl<S: Store> Service<S> {
             .call(&target, Some(epoch), &request, REMOVE_WAIT)
             .await
             .map_err(|error| Failure::Unavailable(error.to_string()))?;
-        let gone = match answered.outcome() {
-            Outcome::Done => true,
+        let (gone, unheld) = match answered.outcome() {
+            Outcome::Done => (true, false),
             // Final only once no create or adopt sent under the epoch can
             // still land there.
-            Outcome::NotFound => row.sends.settled(self.settings.terms, epoch, answered.at()),
+            Outcome::NotFound => (
+                row.sends.settled(self.settings.terms, epoch, answered.at()),
+                true,
+            ),
             Outcome::Refused | Outcome::Other => match answered.code() {
                 Some(ErrorCode::Stale) => return Ok(false),
                 _ => return Err(host_failure(&answered)),
@@ -807,6 +826,19 @@ impl<S: Store> Service<S> {
             return Err(Failure::Unavailable(
                 "its host may still be creating it; try again in a few seconds".into(),
             ));
+        }
+        // A host that no longer holds the sandbox may have handed it off
+        // before the row heard, its copy published under this epoch: a
+        // removal it answers removes nothing stored. Leave a tombstone
+        // under the epoch, as a delete with no owner does, so no copy
+        // outlives its row with nothing to delete it.
+        if unheld && let Some(archive) = &self.archive {
+            match archive.delete_pointer(&row.id.to_string(), epoch).await {
+                Ok(()) => {}
+                // Adopted meanwhile: remove it from its new owner.
+                Err(compute_storage::Error::Fenced { .. }) => return Ok(false),
+                Err(error) => return Err(Failure::Archive(error.to_string())),
+            }
         }
         Ok(self
             .store

@@ -199,16 +199,19 @@ bun test --timeout 30000 ./apps/api/test/native-report-delivery.test.ts \\
         exactCiSource,
       );
       const wait = job?.steps?.find(
-        (step) => step.name === "Wait for exact artifact runtime inputs",
+        (step) => step.name === "Wait for and download exact artifact runtime inputs",
       );
       expect(wait?.env?.SOURCE_SHA).toBe(exactCiSource);
+      // The wait itself downloads the artifact into the directory the image
+      // build reads: the run's listing can show it before a lookup by name,
+      // such as actions/download-artifact's, finds it.
       expect(wait?.run).toBe(
-        `bun scripts/ci/wait-for-run-artifact.ts --name "artifact-runtime-containers-$SOURCE_SHA" --producer "${parsed.jobs["artifact-runtime"]?.name}"`,
+        `bun scripts/ci/wait-for-run-artifact.ts --name "artifact-runtime-containers-$SOURCE_SHA" --producer "${parsed.jobs["artifact-runtime"]?.name}" --path "$RUNNER_TEMP/artifact-runtime"`,
       );
       expect(
-        job?.steps?.find((step) => step.name === "Download exact artifact runtime inputs")?.with
-          ?.name,
-      ).toBe("${{ steps.runtime_inputs.outputs.artifact_name }}");
+        job?.steps?.some((step) => step.uses?.startsWith("actions/download-artifact@")),
+        jobName,
+      ).toBe(false);
     }
 
     const serverBuilds = [

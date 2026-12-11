@@ -7,7 +7,7 @@
 //! recorded no such host is admitted again, and the import sees every one
 //! admitted before.
 
-use compute_fleet::{OwnerEpoch, Stamp};
+use compute_fleet::{HostId, OwnerEpoch, Stamp};
 use deadpool_postgres::{GenericClient, Transaction};
 use tokio_postgres::Row;
 
@@ -51,18 +51,22 @@ pub(super) async fn outdated(tx: &Transaction<'_>, in_service: bool) -> Result<b
 }
 
 impl PostgresStore {
-    pub(super) async fn registered_now(&self, epoch: u64, names: &[String]) -> Result<bool> {
-        let row = self
-            .client()
+    pub(super) async fn registered_now(
+        &self,
+        epoch: u64,
+        names: &[String],
+    ) -> Result<Option<HostId>> {
+        self.client()
             .await?
-            .query_one(
-                "select exists (select 1 from compute_hosts where epoch = $1 \
-                 and state <> 'lost' and name = any($2))",
+            .query_opt(
+                "select id from compute_hosts where epoch = $1 \
+                 and state <> 'lost' and name = any($2) limit 1",
                 &[&big(epoch)?, &names],
             )
             .await
-            .map_err(database)?;
-        Ok(row.get(0))
+            .map_err(database)?
+            .map(|row| small(row.get(0)).map(HostId))
+            .transpose()
     }
 
     pub(super) async fn pointer_now(&self, name: &str) -> Result<Option<PointerRow>> {
@@ -80,37 +84,88 @@ impl PostgresStore {
             .map(pointer_row))
     }
 
+    /// One statement, so one snapshot: the owner is the one the pointer
+    /// was read under.
+    pub(super) async fn sandbox_pointer_now(
+        &self,
+        id: compute_protocol::host::Id,
+    ) -> Result<Option<(Option<HostId>, Option<PointerRow>)>> {
+        let row = self
+            .client()
+            .await?
+            .query_opt(
+                "select s.owner, p.owner_epoch, p.owner_save, p.pointer, p.version \
+                 from compute_sandboxes s left join compute_pointers p on p.name = s.id \
+                 where s.id = $1",
+                &[&id.to_string()],
+            )
+            .await
+            .map_err(database)?;
+        let Some(row) = row else {
+            return Ok(None);
+        };
+        let owner = row
+            .get::<_, Option<i64>>("owner")
+            .map(|owner| small(owner).map(HostId))
+            .transpose()?;
+        let version: Option<i64> = row.get("version");
+        Ok(Some((owner, version.map(|_| pointer_row(&row)))))
+    }
+
     pub(super) async fn write_pointer_now(
         &self,
         name: &str,
+        held: Option<HostId>,
         owner: Stamp,
         pointer: &[u8],
         on: Option<i64>,
     ) -> Result<Option<i64>> {
         let client = self.client().await?;
         let (epoch, save) = (bits(owner.epoch.0), bits(owner.save));
+        let held_epoch = held.map(|_| big(owner.epoch.0)).transpose()?;
+        let held = held.map(|host| big(host.0)).transpose()?;
+        // With a holder, the write lands only while the sandbox the
+        // pointer is named for is that host's under the write's epoch,
+        // checked in the same statement on the sandbox's row, locked: a
+        // change of its owner in flight is waited for and the check made
+        // again on what it wrote, and one that starts after waits for the
+        // write.
+        let holds = |host: usize, epoch: usize| {
+            format!(
+                "(${host}::bigint is null or exists (select 1 from compute_sandboxes s \
+                 where s.id = $1 and s.owner = ${host}::bigint and s.epoch = ${epoch}::bigint \
+                 for share))"
+            )
+        };
         let row = match on {
             None => {
                 client
                     .query_opt(
-                        "insert into compute_pointers \
-                         (name, owner_epoch, owner_save, pointer, version, saved_ms) \
-                         values ($1, $2, $3, $4, nextval('compute_pointer_versions'), \
-                         case when octet_length($4::bytea) > 0 then (extract(epoch from clock_timestamp()) * 1000)::bigint end) \
-                         on conflict (name) do nothing returning version",
-                        &[&name, &epoch, &save, &pointer],
+                        &format!(
+                            "insert into compute_pointers \
+                             (name, owner_epoch, owner_save, pointer, version, saved_ms) \
+                             select $1, $2, $3, $4, nextval('compute_pointer_versions'), \
+                             case when octet_length($4::bytea) > 0 then (extract(epoch from clock_timestamp()) * 1000)::bigint end \
+                             where {} \
+                             on conflict (name) do nothing returning version",
+                            holds(5, 6)
+                        ),
+                        &[&name, &epoch, &save, &pointer, &held, &held_epoch],
                     )
                     .await
             }
             Some(on) => {
                 client
                     .query_opt(
-                        "update compute_pointers set owner_epoch = $2, owner_save = $3, \
-                         pointer = $4, version = nextval('compute_pointer_versions'), \
-                         saved_ms = case when octet_length($4::bytea) > 0 and pointer <> $4::bytea \
-                         then (extract(epoch from clock_timestamp()) * 1000)::bigint else saved_ms end \
-                         where name = $1 and version = $5 returning version",
-                        &[&name, &epoch, &save, &pointer, &on],
+                        &format!(
+                            "update compute_pointers set owner_epoch = $2, owner_save = $3, \
+                             pointer = $4, version = nextval('compute_pointer_versions'), \
+                             saved_ms = case when octet_length($4::bytea) > 0 and pointer <> $4::bytea \
+                             then (extract(epoch from clock_timestamp()) * 1000)::bigint else saved_ms end \
+                             where name = $1 and version = $5 and {} returning version",
+                            holds(6, 7)
+                        ),
+                        &[&name, &epoch, &save, &pointer, &on, &held, &held_epoch],
                     )
                     .await
             }

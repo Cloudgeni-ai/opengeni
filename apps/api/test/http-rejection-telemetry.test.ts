@@ -1,18 +1,33 @@
 import { describe, expect, test } from "bun:test";
+import { HTTPException } from "hono/http-exception";
 import {
   AuthenticationRequiredRefusal,
+  ClassifiedRefusal,
   MissingPermissionRefusal,
   WORKSPACE_SETTINGS_REFUSAL,
 } from "@opengeni/core";
 import { signDelegatedAccessToken } from "@opengeni/contracts";
+import {
+  SessionArchivePersonalWorkspaceError,
+  SessionListAccessError,
+  SessionPinAccessError,
+} from "@opengeni/db";
 import { createObservability, turnExecutionTelemetryKey } from "@opengeni/observability";
 import {
+  declareRejectionReason,
+  declaredRejectionReason,
+  delegatedRequestLogAttributes,
+  delegatedTokenMinter,
   httpRejectionFactsFromEnvelope,
   httpRejectionFactsFromError,
   normalizeRejectionMessage,
   readRejectionEnvelope,
   rejectedCallerLogAttributes,
   rejectedCredentialTelemetryKey,
+  rejectedTargetLogAttributes,
+  rejectedTargetTelemetryKey,
+  rejectedWorkspaceTelemetryKey,
+  rejectionReasonFromThrown,
   rejectionFingerprint,
 } from "../src/http/rejection-telemetry";
 import { sitePublishingError } from "../src/site-publishing/service";
@@ -100,6 +115,86 @@ describe("rejected caller identity", () => {
       ).toEqual({});
     }
     expect(await rejectedCallerLogAttributes(new Headers(), delegationSecret)).toEqual({});
+  });
+});
+
+describe("delegated request facts", () => {
+  const retiredSecret = "rejected-caller-test-retired-delegation-secret";
+
+  test("name the principal kind, the minter and which secret verified the token", async () => {
+    const current = await expiredAttemptBearer();
+    expect(
+      await delegatedRequestLogAttributes(callerHeaders(current), [
+        delegationSecret,
+        retiredSecret,
+      ]),
+    ).toEqual({
+      delegatedPrincipalKind: "agent_attempt",
+      delegatedMintedBy: "sandbox",
+      delegatedEnvelope: "standard",
+      delegatedKey: "current",
+    });
+    const retired = await expiredAttemptBearer(retiredSecret);
+    const attributes = await delegatedRequestLogAttributes(callerHeaders(retired), [
+      delegationSecret,
+      retiredSecret,
+    ]);
+    expect(attributes?.delegatedKey).toBe("previous");
+    const logged = JSON.stringify(attributes);
+    for (const raw of [retired, workspaceId, sessionId, attemptId]) {
+      expect(logged).not.toContain(raw);
+    }
+    // Outside a rotation the retired secret verifies nothing.
+    expect(await delegatedRequestLogAttributes(callerHeaders(retired), delegationSecret)).toEqual({
+      delegatedKey: "none",
+    });
+  });
+
+  test("service and developer-setup envelopes, and subjects from outside Opengeni", async () => {
+    const base = {
+      accountId: "00000000-0000-4000-8000-0000000000d4",
+      workspaceId,
+      permissions: ["workspace:read" as const],
+      exp: Math.floor(Date.now() / 1000) + 60,
+    };
+    const service = await signDelegatedAccessToken(delegationSecret, {
+      ...base,
+      subjectId: `customer-${sentinel}@example.test`,
+      principalKind: "service",
+      serviceInitiator: { kind: "service", subjectId: "host:billing" },
+    });
+    expect(service.startsWith("ogd2_")).toBe(true);
+    const serviceFacts = await delegatedRequestLogAttributes(
+      callerHeaders(service),
+      delegationSecret,
+    );
+    expect(serviceFacts).toEqual({
+      delegatedPrincipalKind: "service",
+      delegatedMintedBy: "other",
+      delegatedEnvelope: "service_initiator",
+      delegatedKey: "current",
+    });
+    expect(JSON.stringify(serviceFacts)).not.toContain(sentinel);
+    const setup = await signDelegatedAccessToken(delegationSecret, {
+      ...base,
+      subjectId: "user:00000000-0000-4000-8000-0000000000f6",
+      principalKind: "human_session",
+      credentialRestriction: "developer_setup",
+    });
+    expect(
+      (await delegatedRequestLogAttributes(callerHeaders(setup), delegationSecret))
+        ?.delegatedEnvelope,
+    ).toBe("developer_setup");
+    expect(delegatedTokenMinter("worker:first-party-mcp")).toBe("worker");
+    expect(delegatedTokenMinter("site:00000000-0000-4000-8000-0000000000f6")).toBe("site");
+    expect(delegatedTokenMinter("workerish")).toBe("other");
+  });
+
+  test("nothing for requests without a delegated bearer", async () => {
+    expect(await delegatedRequestLogAttributes(new Headers(), delegationSecret)).toBeUndefined();
+    expect(
+      await delegatedRequestLogAttributes(callerHeaders(`og_${sentinel}`), delegationSecret),
+    ).toBeUndefined();
   });
 });
 
@@ -287,6 +382,180 @@ describe("HTTP rejection telemetry", () => {
     ).toMatchObject({ code: "forbidden", reason: "permission:members:manage" });
   });
 
+  test("a refusal whose body says nothing is named by the error the route threw", () => {
+    const body = { error: { status: 403, code: "forbidden", message: "workspace access denied" } };
+    // The body alone cannot tell the two "workspace access denied" refusals apart.
+    expect(httpRejectionFactsFromEnvelope(body, "forbidden").reason).toBe("unclassified");
+    const noGrant = httpRejectionFactsFromEnvelope(body, "forbidden", {
+      status: 403,
+      thrown: new ClassifiedRefusal(403, "workspace access denied", "workspace_grant_missing"),
+    });
+    expect(noGrant).toMatchObject({ code: "forbidden", reason: "workspace_grant_missing" });
+    // A route that rethrows a domain refusal keeps it as the cause.
+    const pin = new SessionPinAccessError();
+    const notMember = httpRejectionFactsFromEnvelope(body, "forbidden", {
+      status: 403,
+      thrown: new HTTPException(403, { message: pin.message, cause: pin }),
+    });
+    expect(notMember.reason).toBe("workspace_membership_required");
+    expect(new SessionListAccessError().code).toBe("workspace_membership_required");
+    // Archive in a Personal workspace by anyone but its verified owner.
+    const personal = new SessionArchivePersonalWorkspaceError();
+    expect(
+      httpRejectionFactsFromEnvelope(body, "forbidden", {
+        status: 403,
+        thrown: new HTTPException(403, { message: personal.message, cause: personal }),
+      }).reason,
+    ).toBe("personal_workspace_owner_required");
+    // The same refusal and message still group under one fingerprint.
+    expect(notMember.fingerprint).toBe(noGrant.fingerprint);
+    // A plain rethrow with nothing typed stays unclassified.
+    expect(
+      httpRejectionFactsFromEnvelope(body, "forbidden", {
+        status: 403,
+        thrown: new HTTPException(403, { message: "workspace access denied" }),
+      }).reason,
+    ).toBe("unclassified");
+  });
+
+  test("a reason the body already names never changes", () => {
+    const facts = httpRejectionFactsFromEnvelope(
+      {
+        error: {
+          code: "forbidden",
+          message: "You don't have permission to control chats.",
+          details: { code: "missing_permission", permission: "sessions:control" },
+        },
+      },
+      "forbidden",
+      {
+        status: 403,
+        declared: "workspace_membership_required",
+        thrown: new ClassifiedRefusal(403, "x", "workspace_grant_missing"),
+      },
+    );
+    expect(facts.reason).toBe("permission:sessions:control");
+  });
+
+  test("a route's declared reason names a refusal it answers with its own body", () => {
+    const facts = httpRejectionFactsFromEnvelope(
+      { code: "session_archive_busy", message: "This chat is being archived." },
+      "conflict",
+      { status: 409, declared: "session_archive_busy" },
+    );
+    expect(facts).toMatchObject({ code: "conflict", reason: "session_archive_busy" });
+    const request = new Request("http://x/");
+    declareRejectionReason(request, `free text ${sentinel}`);
+    expect(declaredRejectionReason(request)).toBeNull();
+    declareRejectionReason(request, "session_archive_busy");
+    expect(declaredRejectionReason(request)).toBe("session_archive_busy");
+    expect(declaredRejectionReason(new Request("http://x/"))).toBeNull();
+  });
+
+  test("a thrown refusal is named by its typed reason, code, or domain class", () => {
+    // Typed codes anywhere in the cause chain win over a class name.
+    const coded = Object.assign(new Error("busy"), { code: "operation_in_progress" });
+    expect(
+      rejectionReasonFromThrown(new HTTPException(409, { message: "busy", cause: coded })),
+    ).toBe("operation_in_progress");
+    class BrowserSessionStateError extends Error {
+      override readonly name = "BrowserSessionStateError";
+    }
+    const state = new HTTPException(409, {
+      message: "browser session is closed",
+      cause: new BrowserSessionStateError("browser session is closed"),
+    });
+    expect(rejectionReasonFromThrown(state)).toBeNull();
+    expect(rejectionReasonFromThrown(state, { byName: true })).toBe("browser_session_state");
+    // A refusal (4xx) may be named by its class; a failure (5xx) never is.
+    const envelope = { error: { code: "conflict", message: "browser session is closed" } };
+    expect(
+      httpRejectionFactsFromEnvelope(envelope, "conflict", { status: 409, thrown: state }).reason,
+    ).toBe("browser_session_state");
+    expect(
+      httpRejectionFactsFromEnvelope(envelope, "internal_error", { status: 500, thrown: state })
+        .reason,
+    ).toBe("unclassified");
+    // Public envelope codes, built-in error names, SQLSTATEs and free text never count.
+    for (const thrown of [
+      Object.assign(new Error("x"), { code: "forbidden" }),
+      Object.assign(new Error("x"), { code: "40001" }),
+      Object.assign(new Error("x"), { code: `has spaces ${sentinel}` }),
+      new TypeError("x"),
+      new HTTPException(403, { message: "x" }),
+      Object.assign(new Error("x"), { rejectionReason: `free text ${sentinel}` }),
+    ]) {
+      expect(rejectionReasonFromThrown(thrown, { byName: true })).toBeNull();
+    }
+    expect(
+      httpRejectionFactsFromError(
+        new HTTPException(403, { message: "x", cause: new SessionPinAccessError() }),
+        "forbidden",
+        403,
+      ).reason,
+    ).toBe("workspace_membership_required");
+  });
+
+  test("an identifier message or a self-explanatory status names what is left", () => {
+    const thrown = new HTTPException(403, { message: "site_tool_not_authorized" });
+    const named = httpRejectionFactsFromEnvelope(
+      { error: { code: "forbidden", message: "site_tool_not_authorized" } },
+      "forbidden",
+      { status: 403, thrown },
+    );
+    expect(named.reason).toBe("site_tool_not_authorized");
+    // The same message in a body the route passed through (nothing thrown)
+    // may come from upstream, so it never becomes a reason value.
+    expect(
+      httpRejectionFactsFromEnvelope(
+        { error: { code: "forbidden", message: "site_tool_not_authorized" } },
+        "forbidden",
+        { status: 403 },
+      ).reason,
+    ).toBe("unclassified");
+    // A one-word or sentence message is not an identifier.
+    for (const message of ["forbidden", "workspace access denied", "Not_Allowed here"]) {
+      expect(
+        httpRejectionFactsFromEnvelope({ error: { code: "forbidden", message } }, "forbidden", {
+          status: 403,
+          thrown: new HTTPException(403, { message }),
+        }).reason,
+      ).toBe("unclassified");
+    }
+    const mcpGet = {
+      jsonrpc: "2.0",
+      id: null,
+      error: { code: -32000, message: "Method not allowed." },
+    };
+    expect(httpRejectionFactsFromEnvelope(mcpGet, "not_found", { status: 405 }).reason).toBe(
+      "method_not_allowed",
+    );
+    expect(httpRejectionFactsFromEnvelope(undefined, "rate_limited", { status: 429 }).reason).toBe(
+      "rate_limited",
+    );
+  });
+
+  test("a refused request's target is a one-way key: one target, many targets", () => {
+    const path = (session: string) => `/v1/workspaces/${workspaceId}/sessions/${session}/archive`;
+    const first = rejectedTargetLogAttributes(path(sessionId));
+    const again = rejectedTargetLogAttributes(path(sessionId));
+    const other = rejectedTargetLogAttributes(path(attemptId));
+    expect(first).toEqual(again);
+    expect(first.rejectionTargetKey).toMatch(/^tgt_[0-9a-f]{32}$/);
+    expect(first.rejectionTargetKey).not.toBe(other.rejectionTargetKey);
+    expect(first.rejectionWorkspaceKey).toBe(other.rejectionWorkspaceKey!);
+    expect(first.rejectionWorkspaceKey).toBe(rejectedWorkspaceTelemetryKey(workspaceId));
+    expect(rejectedWorkspaceTelemetryKey(workspaceId.toUpperCase())).toBe(
+      first.rejectionWorkspaceKey!,
+    );
+    expect(first.rejectionTargetKey).toBe(rejectedTargetTelemetryKey(path(sessionId)));
+    expect(JSON.stringify(first)).not.toContain(workspaceId);
+    expect(JSON.stringify(first)).not.toContain(sessionId);
+    expect(rejectedTargetLogAttributes("/v1/access/me")).toEqual({
+      rejectionTargetKey: rejectedTargetTelemetryKey("/v1/access/me"),
+    });
+  });
+
   test("a lapsed or missing sign-in is classified, not unclassified", () => {
     expect(
       httpRejectionFactsFromEnvelope(
@@ -397,9 +666,17 @@ describe("HTTP rejection telemetry", () => {
         callerCorrelationId: `turn_${"a".repeat(32)}`,
         callerCredentialKey: `cred_${"b".repeat(32)}`,
         callerAgent: "opengeni-agent/0.1.171",
+        rejectionTargetKey: `tgt_${"c".repeat(32)}`,
+        rejectionWorkspaceKey: `wsk_${"d".repeat(32)}`,
+        delegatedPrincipalKind: "agent_attempt",
+        delegatedMintedBy: "worker",
+        delegatedEnvelope: "standard",
+        delegatedKey: "previous",
       });
       observability.info("HTTP request completed", {
         status: 403,
+        rejectionTargetKey: `/v1/workspaces/${sentinel}`,
+        rejectionWorkspaceKey: sentinel,
         rejectionCode: `forbidden ${sentinel}`,
         rejectionReason: `free text ${sentinel}`,
         rejectionFingerprint: sentinel,
@@ -407,6 +684,10 @@ describe("HTTP rejection telemetry", () => {
         callerCorrelationId: sentinel,
         callerCredentialKey: `cred_${sentinel}`,
         callerAgent: `agent ${sentinel}`,
+        delegatedPrincipalKind: sentinel,
+        delegatedMintedBy: sentinel,
+        delegatedEnvelope: sentinel,
+        delegatedKey: sentinel,
       });
     } finally {
       console.log = original;
@@ -419,6 +700,12 @@ describe("HTTP rejection telemetry", () => {
       callerCorrelationId: `turn_${"a".repeat(32)}`,
       callerCredentialKey: `cred_${"b".repeat(32)}`,
       callerAgent: "opengeni-agent/0.1.171",
+      rejectionTargetKey: `tgt_${"c".repeat(32)}`,
+      rejectionWorkspaceKey: `wsk_${"d".repeat(32)}`,
+      delegatedPrincipalKind: "agent_attempt",
+      delegatedMintedBy: "worker",
+      delegatedEnvelope: "standard",
+      delegatedKey: "previous",
     });
     expect(lines[1]).not.toContain(sentinel);
   });
@@ -635,6 +922,117 @@ describe("API request middleware", () => {
       });
       expect(lines.join("\n")).not.toContain(bearer);
       expect(lines.join("\n")).not.toContain(sessionId);
+    } finally {
+      console.log = original;
+    }
+  });
+
+  test("a classified refusal answers exactly like a plain one, and its log says why and where", async () => {
+    const { createApp } = await import("../src/app");
+    const { testSettings } = await import("@opengeni/testing/settings");
+    const settings = testSettings({ delegationSecret });
+    const lines: string[] = [];
+    const original = console.log;
+    console.log = (line: string) => lines.push(line);
+    try {
+      const observability = createObservability(
+        { ...settings, observabilityStructuredLogs: true, observabilityMetricsEnabled: true },
+        { component: "api" },
+      );
+      const app = createApp({
+        settings,
+        db: {} as never,
+        bus: {} as never,
+        workflowClient: {} as never,
+        managedAuth: null,
+        observability,
+      });
+      app.put("/v1/test-only/plain/:sessionId", () => {
+        throw new HTTPException(403, { message: "workspace access denied" });
+      });
+      app.put("/v1/test-only/classified/:sessionId", () => {
+        throw new ClassifiedRefusal(403, "workspace access denied", "workspace_grant_missing");
+      });
+      app.put("/v1/test-only/member/:sessionId", () => {
+        const error = new SessionPinAccessError();
+        throw new HTTPException(403, { message: error.message, cause: error });
+      });
+      app.put("/v1/test-only/busy/:sessionId", (c) => {
+        declareRejectionReason(c.req.raw, "session_archive_busy");
+        return c.json(
+          { code: "session_archive_busy", message: "This chat is being archived." },
+          409,
+        );
+      });
+      const send = async (kind: string, target = sessionId) => {
+        const response = await app.request(`/v1/test-only/${kind}/${target}`, {
+          method: "PUT",
+          headers: { authorization: "Bearer not-a-real-key", "user-agent": "Bun/1.4.5" },
+        });
+        const body = (await response.json()) as { error?: Record<string, unknown> };
+        if (body.error) delete body.error.requestId;
+        return { status: response.status, body };
+      };
+      const plain = await send("plain");
+      const classified = await send("classified");
+      const member = await send("member");
+      // What the client (or an agent reading the response) sees is unchanged.
+      expect(classified).toEqual(plain);
+      expect(member).toEqual(plain);
+      expect(plain.body).toEqual({
+        error: {
+          status: 403,
+          code: "forbidden",
+          message: "workspace access denied",
+          retryable: false,
+        },
+      });
+      expect((await send("busy")).status).toBe(409);
+      await send("member", attemptId);
+
+      const completed = lines
+        .map((line) => {
+          try {
+            return JSON.parse(line) as Record<string, unknown>;
+          } catch {
+            return null;
+          }
+        })
+        .filter((line) => line?.message === "HTTP request completed") as Record<string, unknown>[];
+      expect(completed.map((line) => line.rejectionReason)).toEqual([
+        "unclassified",
+        "workspace_grant_missing",
+        "workspace_membership_required",
+        "session_archive_busy",
+        "workspace_membership_required",
+      ]);
+      for (const line of completed) {
+        expect(line.rejectionTargetKey).toMatch(/^tgt_[0-9a-f]{32}$/);
+        expect(line.callerAgent).toBe("Bun/1.4.5");
+        expect(line.callerCredentialKey).toMatch(/^cred_[0-9a-f]{32}$/);
+      }
+      // The same target repeats its key; another target has its own.
+      expect(completed[2]!.rejectionTargetKey).toBe(
+        rejectedTargetTelemetryKey(`/v1/test-only/member/${sessionId}`),
+      );
+      expect(completed[4]!.rejectionTargetKey).not.toBe(completed[2]!.rejectionTargetKey);
+      expect(lines.join("\n")).not.toContain(sessionId);
+      expect(lines.join("\n")).not.toContain(attemptId);
+      expect(lines.join("\n")).not.toContain("not-a-real-key");
+
+      const series = (await observability.prometheusMetrics())
+        .split("\n")
+        .filter((line) => line.startsWith("opengeni_http_request_rejections_total{"));
+      for (const reason of [
+        "workspace_grant_missing",
+        "workspace_membership_required",
+        "session_archive_busy",
+      ]) {
+        expect(
+          series.some((line) => line.includes(`reason="${reason}"`)),
+          series.join("\n"),
+        ).toBe(true);
+      }
     } finally {
       console.log = original;
     }

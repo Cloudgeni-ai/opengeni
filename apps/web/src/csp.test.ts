@@ -315,13 +315,6 @@ describe("console Content-Security-Policy", () => {
         OPENGENI_PUBLIC_BASE_URL: "https://app.opengeni.ai",
       }),
     ).toBe("http://opengeni-api:8000/");
-    // The demo API is a different deployment: never a source of this policy.
-    expect(
-      contentSecurityApiUrlFromEnvironment({
-        OPENGENI_DEMO_API_URL: "https://demo.example",
-        OPENGENI_PUBLIC_BASE_URL: "https://app.opengeni.ai",
-      }),
-    ).toBe("https://app.opengeni.ai/");
     expect(
       contentSecurityApiUrlFromEnvironment({ OPENGENI_PUBLIC_BASE_URL: "https://app.opengeni.ai" }),
     ).toBe("https://app.opengeni.ai/");

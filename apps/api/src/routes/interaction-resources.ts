@@ -44,6 +44,7 @@ import {
   listInteractionInterventions,
   listNetworkRoutes,
   listSiteAuthConnections,
+  anyVisibleBadgeApp,
   listVisibleSessionInvalidationHints,
   sessionListChangesFor,
   resolveInteractionIntervention,
@@ -52,6 +53,8 @@ import {
 } from "@opengeni/db";
 import {
   getManagedAuthRequestActorEpoch,
+  hasPermission,
+  siteViewerForGrant,
   SessionAuthorizationDeniedError,
   SessionAuthorizationUnavailableError,
   requireAccessGrant,
@@ -125,6 +128,31 @@ export function registerInteractionResourceRoutes(app: Hono, deps: ApiRouteDeps)
                   personalWorkspaceOwnerException:
                     hasVerifiedOwningUserAuthorization(authorization),
                 });
+              },
+              authorizeBadgeApps: async (appIds) => {
+                const freshGrant = await requireFreshAccessGrant(
+                  context,
+                  deps,
+                  workspaceId,
+                  "sessions:read",
+                );
+                if (
+                  !hasPermission(
+                    freshGrant.permissions,
+                    "artifacts:read",
+                    freshGrant.permissionMode,
+                  )
+                )
+                  return false;
+                if (appIds === null) return true;
+                const viewer = await siteViewerForGrant(deps.db, freshGrant);
+                return viewer.subjectId
+                  ? await anyVisibleBadgeApp(deps.db, {
+                      workspaceId,
+                      subjectId: viewer.subjectId,
+                      siteIds: appIds,
+                    })
+                  : false;
               },
             }
           : undefined,

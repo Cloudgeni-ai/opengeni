@@ -679,6 +679,10 @@ describe("Google Calendar REST bridge", () => {
           provenance: "provider_metadata",
         },
       ],
+      // What the update changes, from the same read: the title it has now.
+      before: { values: { title: "Dentist" } },
+      // The event's id names it; it isn't a field the update sets.
+      after: { values: {}, replaces: ["eventId"] },
     });
     expect(await instance.reviewContext("delete_event", { eventId: "missing" })).toEqual({});
     expect(
@@ -688,5 +692,51 @@ describe("Google Calendar REST bridge", () => {
       fetchImpl: () => Response.json({}, { status: 403 }),
     });
     await expect(denied.reviewContext("delete_event", { eventId: "evt_1" })).rejects.toThrow();
+  });
+
+  test("an update's review shows its times as update_event will leave them", async () => {
+    const { instance } = server({
+      fetchImpl: () =>
+        Response.json(timed("2026-03-19T14:00:00+01:00", "2026-03-19T15:00:00+01:00")),
+    });
+    // Moving only the start keeps the length: the end moves too.
+    const moved = await instance.reviewContext("update_event", {
+      eventId: "evt_1",
+      start: "2026-03-19T16:00",
+    });
+    expect(moved.before?.values).toMatchObject({
+      start: expect.stringContaining("14:00"),
+      end: expect.stringContaining("15:00"),
+    });
+    expect(moved.after?.values).toMatchObject({
+      start: expect.stringContaining("16:00"),
+      end: expect.stringContaining("17:00"),
+    });
+    // Start and end are compared as derived values; the sent start isn't also listed raw.
+    expect(moved.after?.replaces).toEqual(["eventId"]);
+    // The same time written another way isn't a change.
+    const same = await instance.reviewContext("update_event", {
+      eventId: "evt_1",
+      start: "2026-03-19T14:00",
+      title: "Dentist again",
+    });
+    expect(same.before?.values.start).toBe(same.after?.values.start);
+    expect(same.before?.values.end).toBe(same.after?.values.end);
+  });
+
+  test("guests aren't compared when the event has more than are read", async () => {
+    const many = Array.from({ length: 120 }, (_, index) => ({ email: `g${index}@x.io` }));
+    const { instance } = server({
+      fetchImpl: () =>
+        Response.json({
+          ...timed("2026-03-19T14:00:00+01:00", "2026-03-19T15:00:00+01:00"),
+          attendees: many,
+        }),
+    });
+    const review = await instance.reviewContext("update_event", {
+      eventId: "evt_1",
+      removeAttendees: ["g110@x.io"],
+    });
+    expect(review.before).toBeUndefined();
   });
 });

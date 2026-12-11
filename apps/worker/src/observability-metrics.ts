@@ -20,6 +20,7 @@ import {
   CAPACITY_WAITING_TURN_PROVIDERS,
   QUEUED_TURN_HOLDS,
   type ActiveUserWindow,
+  type AutomationInventoryCount,
   type CapacityWaitingTurnProvider,
   type CapacityWaitingTurnSummary,
   type CreditGrantTotals,
@@ -36,6 +37,7 @@ import {
 } from "@opengeni/events";
 import type { Attributes, AttributeValue, Observability } from "@opengeni/observability";
 import type { PromptCacheDiagnostics } from "@opengeni/contracts";
+import type { InsightsUsageSource } from "@opengeni/contracts/insights-usage";
 import type { CompanyBrainContributionReceipt } from "./model-context-contributions";
 import {
   createTelemetryClock,
@@ -49,6 +51,9 @@ import {
   type OpenSandboxKubernetesInventory,
 } from "./opensandbox-kubernetes-inventory";
 import {
+  MCP_LIFECYCLE_OUTCOMES,
+  MCP_LIFECYCLE_POLICIES,
+  MCP_SERVER_ORIGINS,
   MCP_TOOL_METRIC_EXTERNAL_LABEL,
   type ModelPreparationMeasurement,
   REPOSITORY_SKILL_DISCOVERY_ERROR_CLASSES,
@@ -56,6 +61,7 @@ import {
   SELFHOSTED_INFRASTRUCTURE_FAULT_CLASSES,
   WORKSPACE_CAPTURE_SKIP_REASONS,
   isMcpToolMetricLabel,
+  mcpServerOriginLabel,
   modelUsageTokenCountOrNull,
   type RuntimeMetricsHooks,
   type SelfhostedOpObservation,
@@ -73,6 +79,7 @@ export type TurnOutcome = "completed" | "failed" | "cancelled" | "recovering";
  * organization already runs as many boxes as its plan allows, so the turn
  * parks until one drains), `sandbox`,
  * `tool` (MCP and first-party tool setup), `worker` (shutdown or death),
+ * `customer_tool_server` (setup of a tool server the customer attached failed),
  * `database` (settlement could not be written), `control` (admission holds)
  * and `other`.
  */
@@ -82,6 +89,7 @@ export type TurnRecoveryCause =
   | "organization_limit"
   | "sandbox"
   | "tool"
+  | "customer_tool_server"
   | "worker"
   | "database"
   | "control"
@@ -148,6 +156,7 @@ const TURN_RECOVERY_CAUSES: readonly TurnRecoveryCause[] = [
   "organization_limit",
   "sandbox",
   "tool",
+  "customer_tool_server",
   "worker",
   "database",
   "control",
@@ -383,36 +392,37 @@ export function runtimeMetricsHooksForObservability(
         labels: { outcome, backend },
       });
     },
-    onMcpToolCall: ({ outcome, tool, durationSeconds }) => {
+    onMcpToolCall: ({ outcome, tool, durationSeconds, origin }) => {
       // Re-check the closed label set at the export boundary so a caller can
       // never turn a raw user-defined tool name into a metric series.
       const safeTool = isMcpToolMetricLabel(tool) ? tool : MCP_TOOL_METRIC_EXTERNAL_LABEL;
+      // `origin`: who runs the server (platform | customer), closed here too.
+      const safeOrigin = mcpServerOriginLabel(origin);
       completedOperationSpan(observability, "worker.mcp.tool_call", durationSeconds, {
         outcome,
         tool: safeTool,
       });
       observability.incrementCounter({
-        name: "opengeni_mcp_tool_calls_total",
-        help: "Total physical MCP tool calls by bounded structural outcome and first-party tool (other tools are 'external').",
-        labels: { outcome, tool: safeTool },
+        ...MCP_TOOL_CALLS_METRIC,
+        labels: { outcome, tool: safeTool, origin: safeOrigin },
       });
       observability.observeHistogram({
         name: "opengeni_mcp_tool_call_duration_seconds",
-        help: "MCP tool-call duration in seconds by bounded structural outcome and first-party tool (other tools are 'external').",
-        labels: { outcome, tool: safeTool },
+        help: "MCP tool-call duration in seconds by bounded structural outcome, first-party tool (other tools are 'external') and server origin (platform or customer).",
+        labels: { outcome, tool: safeTool, origin: safeOrigin },
         value: durationSeconds,
       });
     },
-    onMcpLifecycle: ({ phase, policy, outcome, durationSeconds }) => {
+    onMcpLifecycle: ({ phase, policy, outcome, durationSeconds, origin }) => {
+      const safeOrigin = mcpServerOriginLabel(origin);
       observability.incrementCounter({
-        name: "opengeni_mcp_lifecycle_operations_total",
-        help: "Total physical MCP lifecycle operations by bounded phase, policy, and outcome.",
-        labels: { phase, policy, outcome },
+        ...MCP_LIFECYCLE_OPERATIONS_METRIC,
+        labels: { phase, policy, outcome, origin: safeOrigin },
       });
       observability.observeHistogram({
         name: "opengeni_mcp_lifecycle_operation_duration_seconds",
-        help: "MCP lifecycle operation duration in seconds by bounded phase, policy, and outcome.",
-        labels: { phase, policy, outcome },
+        help: "MCP lifecycle operation duration in seconds by bounded phase, policy, outcome, and server origin (platform or customer).",
+        labels: { phase, policy, outcome, origin: safeOrigin },
         value: durationSeconds,
       });
     },
@@ -588,7 +598,42 @@ const UNPAID_SANDBOX_FLEET_CHECKS_METRIC = {
   help: "Sandbox reaper passes by the unpaid fleet's state (normal, fleet pressure engaged, or today's unpaid box time exhausted).",
 } as const;
 
+const MCP_LIFECYCLE_OPERATIONS_METRIC = {
+  name: "opengeni_mcp_lifecycle_operations_total",
+  help: "Total physical MCP lifecycle operations by bounded phase, policy, outcome, and server origin (platform or customer).",
+} as const;
+const MCP_TOOL_CALLS_METRIC = {
+  name: "opengeni_mcp_tool_calls_total",
+  help: "Total physical MCP tool calls by bounded structural outcome, first-party tool (other tools are 'external') and server origin (platform or customer).",
+} as const;
+
 export function initializeWorkerOutcomeMetrics(observability: Observability): void {
+  // Every connect/close series alerts read exists from start, per origin, so
+  // the first failure on a fresh worker is an increase, not a new series.
+  for (const origin of MCP_SERVER_ORIGINS) {
+    // The uncertain-call alerts fire on any increase, split by origin.
+    observability.incrementCounter({
+      ...MCP_TOOL_CALLS_METRIC,
+      labels: { outcome: "outcome_uncertain", tool: MCP_TOOL_METRIC_EXTERNAL_LABEL, origin },
+      amount: 0,
+    });
+    for (const policy of MCP_LIFECYCLE_POLICIES) {
+      for (const outcome of MCP_LIFECYCLE_OUTCOMES) {
+        observability.incrementCounter({
+          ...MCP_LIFECYCLE_OPERATIONS_METRIC,
+          labels: { phase: "connect", policy, outcome, origin },
+          amount: 0,
+        });
+      }
+      for (const outcome of ["completed", "failed"] as const) {
+        observability.incrementCounter({
+          ...MCP_LIFECYCLE_OPERATIONS_METRIC,
+          labels: { phase: "close", policy, outcome, origin },
+          amount: 0,
+        });
+      }
+    }
+  }
   for (const outcome of TURN_OUTCOMES) {
     observability.incrementCounter({
       name: "opengeni_turns_total",
@@ -619,6 +664,12 @@ export function initializeWorkerOutcomeMetrics(observability: Observability): vo
     name: "opengeni_turns_total",
     help: "Total agent turns by terminal outcome.",
     labels: { outcome: "failed", failure_origin: "customer_plan" },
+    amount: 0,
+  });
+  observability.incrementCounter({
+    name: "opengeni_turns_total",
+    help: "Total agent turns by terminal outcome.",
+    labels: { outcome: "failed", failure_origin: "customer_tool_server" },
     amount: 0,
   });
   for (const outcome of WORKER_DEATH_RECOVERY_OUTCOMES) {
@@ -958,6 +1009,25 @@ export function recordQueuedTurnHoldGauges(
       help: "Age in seconds of the oldest durable queued session turn in each hold class; 0 when the class is empty.",
       labels: { hold },
       value: nonnegativeFinite(entry?.oldestAgeSeconds ?? 0),
+    });
+  }
+}
+
+/**
+ * Automations that exist right now, deployment-wide, by trigger kind and
+ * status (deleted ones are not counted). The summary always carries every
+ * kind and status, so an emptied class drops to 0.
+ */
+export function recordAutomationInventoryGauges(
+  observability: Observability,
+  counts: readonly AutomationInventoryCount[],
+): void {
+  for (const entry of counts) {
+    observability.setGauge({
+      name: "opengeni_automations",
+      help: "Automations (scheduled tasks) that exist right now across the deployment, by trigger kind (clock, event, manual, once) and status (active, paused). Deleted automations are not counted.",
+      labels: { trigger_kind: entry.triggerKind, status: entry.status },
+      value: nonnegativeFinite(entry.count),
     });
   }
 }
@@ -1787,6 +1857,8 @@ export type SandboxCheckpointArtifactMetricState =
   | "delete_pending"
   | "deleting"
   | "delete_failed"
+  | "delete_fenced"
+  | "delete_reserved"
   | "deleted";
 
 export function recordSandboxCheckpointArtifactGauges(
@@ -1800,6 +1872,8 @@ export function recordSandboxCheckpointArtifactGauges(
     "delete_pending",
     "deleting",
     "delete_failed",
+    "delete_fenced",
+    "delete_reserved",
     "deleted",
   ] as const) {
     observability.setGauge({
@@ -1816,6 +1890,7 @@ export type SandboxCheckpointArtifactOutcome =
   | "claimed"
   | "deleted"
   | "delete_failed"
+  | "delete_refused"
   | "tombstone_pruned";
 
 export function recordSandboxCheckpointArtifactOutcome(
@@ -2237,6 +2312,46 @@ function safeSandboxBackend(backend: string): string {
   return SandboxBackend.safeParse(backend).success ? backend : "unknown";
 }
 
+/** Closed reasons a drain pass left its box running. A drain is retried every
+ * reaper period, so a box that keeps skipping must say why on each pass
+ * instead of looking idle until its provider deadline. */
+export const SANDBOX_DRAIN_SKIP_REASONS = [
+  // The lease is gone, warm again, held again or on a newer epoch.
+  "lease_gone",
+  "lease_changed",
+  // The capture claim's own refusals (claimWorkspaceArchiveCapture).
+  "lease_fenced",
+  "attempt_fenced",
+  "reaper_held",
+  "holder_in_progress",
+  "throttled",
+  "clean",
+  // An open request or supervised command still owns writes on a live box.
+  "mutation_in_progress",
+  // The capture preflight, termination or cold commit was fenced.
+  "capture_preflight_fenced",
+  "not_terminated",
+  "cold_commit_fenced",
+] as const;
+export type SandboxDrainSkipReason = (typeof SANDBOX_DRAIN_SKIP_REASONS)[number];
+
+/** One drain pass that left its box running, by fixed reason. */
+export function recordSandboxDrainSkipped(
+  observability: Observability,
+  input: { backend: string; reason: SandboxDrainSkipReason },
+): void {
+  const reason = (SANDBOX_DRAIN_SKIP_REASONS as readonly string[]).includes(input.reason)
+    ? input.reason
+    : "unknown";
+  bestEffortDrainMetric(() =>
+    observability.incrementCounter({
+      name: "opengeni_sandbox_drain_skipped_total",
+      help: "Drain passes that left an idle sandbox running, by backend and fixed reason. A box whose drain keeps skipping for the same reason is waiting on that blocker.",
+      labels: { backend: safeSandboxBackend(input.backend), reason },
+    }),
+  );
+}
+
 /** Drain metrics are diagnostics: a sink that lacks a method or throws must
  * never change a drain's outcome. */
 function bestEffortDrainMetric(record: () => void): void {
@@ -2429,11 +2544,11 @@ function nonnegativeSafeInteger(value: unknown): number {
  * so a duplicate or late response is not counted twice.
  *   - `opengeni_model_responses_total{provider,model,priced}` — responses with
  *     reported usage; `priced="false"` means no provider cost estimate exists.
- *   - `opengeni_model_tokens_total{provider,model,type}` — `input` (all prompt
+ *   - `opengeni_model_tokens_total{provider,model,type,source}` — `input` (all prompt
  *     tokens, including cached and cache-write), `cached_input` and
  *     `cache_write` (subsets of `input`), `output`, and `reasoning` (a subset
  *     of `output`).
- *   - `opengeni_model_provider_cost_micros_total{provider,model,payer,pricing_source}`
+ *   - `opengeni_model_provider_cost_micros_total{provider,model,payer,pricing_source,source}`
  *     — estimated upstream cost in USD micros: configured list price, or the
  *     gateway-reported cost. `payer="external"` is a customer-paid subscription
  *     or key, so that cost is a list-price equivalent Opengeni does not pay.
@@ -2444,6 +2559,7 @@ export function recordModelResponseUsage(
     provider: string;
     model: string;
     payer: ModelUsagePayer;
+    source?: InsightsUsageSource;
     tokens: {
       inputTokens: number | null;
       cachedTokens: number | null;
@@ -2478,7 +2594,7 @@ export function recordModelResponseUsage(
       name: "opengeni_model_tokens_total",
       help: "Tokens of authoritative model responses by provider, catalog model and token type (cached_input and cache_write are subsets of input; reasoning is a subset of output).",
       provider: input.provider,
-      labels: { ...base, type },
+      labels: { ...base, type, source: input.source ?? "other" },
       amount,
     });
   }
@@ -2495,7 +2611,12 @@ export function recordModelResponseUsage(
     observability.incrementCounter({
       name: "opengeni_model_provider_cost_micros_total",
       help: "Estimated upstream provider cost in USD micros by provider, catalog model, payer and pricing source.",
-      labels: { ...base, payer: input.payer, pricing_source: input.pricingSource },
+      labels: {
+        ...base,
+        payer: input.payer,
+        pricing_source: input.pricingSource,
+        source: input.source ?? "other",
+      },
       amount: cost,
     });
   }
@@ -2754,6 +2875,8 @@ export type TurnStartupPhase =
   | "tool_server_construction"
   | "tool_required_connect"
   | "tool_optional_connect"
+  | "tool_eager_tool_list"
+  | "tool_list_join"
   | "tool_attempt_catalog_build"
   | "tool_attempt_catalog_persist"
   | "tool_workspace_gateway_catalog_build"

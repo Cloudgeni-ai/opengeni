@@ -1,6 +1,8 @@
+import type { McpConnectorAccountNeedingReconnect } from "@opengeni/core";
 import { ClaudeSubscriptionReconnectRequired } from "@opengeni/db";
 import type { ProviderAccountRefusal } from "@opengeni/observability";
 import { DrizzleQueryError } from "drizzle-orm";
+import { APIConnectionTimeoutError } from "openai";
 import { SandboxCapabilitiesChangedError } from "./provider-dispatch-barrier";
 import { findPersonalMachineAccessRequiredError } from "./machine-access";
 import {
@@ -43,7 +45,8 @@ import {
   compactionProviderRejection,
   describeCompactionProviderRejection,
   type CompactionProviderRejection,
-  isMcpRequestTimeoutError,
+  classifyMcpTransportTimeout,
+  classifyModelProviderFailure,
   isMcpServiceUnavailableError,
   isFirstPartyMcpSetupUnavailableError,
   isMcpTransportConnectivityError,
@@ -70,11 +73,14 @@ import {
   UNKNOWN_MODEL_FINISH_REASON_CODE,
   IncompleteChatCompletionError,
   AnthropicRequestError,
+  AnthropicProtocolError,
   findAnthropicRequestSizeError,
   AnthropicSizeRecoveryExhaustedError,
   type AnthropicRequestSize,
   ToolCallError,
   findInferenceRegionRestrictedError,
+  isTransientModelProviderFailure,
+  modelProviderHttpStatus,
   SandboxBackendNotServedError,
 } from "@opengeni/runtime";
 import {
@@ -96,13 +102,13 @@ import {
 import type { CodexAccountStatus, SafeDatabaseErrorFacts } from "@opengeni/db";
 import {
   CODEX_RESPONSE_TIMEOUT_ERROR_TYPE,
-  CODEX_USAGE_LIMIT_ERROR_TYPE,
   CodexReloginRequired,
   classifyCodexClientVersionRejection,
   classifyCodexEncryptedArtifactRejection,
   classifyCodexEntitlementRejection,
   classifyCodexResponseTimeoutError,
   classifyCodexUsageLimitError,
+  hasCodexUsageLimitType,
   isCodexTransportError,
 } from "@opengeni/codex";
 import {
@@ -603,20 +609,7 @@ export type UnavailableMcpConnector = {
   reason: UnavailableMcpConnectorReason;
 };
 
-/**
- * A connector's account that was connected but stopped working: its provider
- * rejected the saved sign-in, so nothing can use it until it is reconnected.
- */
-export type McpConnectorAccountNeedingReconnect = {
-  /** The connector it belongs to, as configured for this chat. */
-  connector: { id: string; name?: string | undefined };
-  account: string;
-  ownership: "personal" | "workspace";
-  /** The day it stopped working, YYYY-MM-DD. */
-  stoppedWorkingOn: string;
-  /** Added in this workspace, so a card in this chat can reconnect it. */
-  reconnectHere: boolean;
-};
+export type { McpConnectorAccountNeedingReconnect };
 
 /** Connectors listed by name in the notice; the rest are counted. */
 const UNAVAILABLE_MCP_NOTICE_MAX_LISTED = 8;
@@ -1437,6 +1430,7 @@ export function sandboxRouteTransitionCode(
   | "home_unavailable_this_turn"
   | "workspace_root_changed_this_turn"
   | "native_capabilities_changed_this_attempt"
+  | "provided_session_changed_this_attempt"
   | "home_backend_recovery_pending"
   | null {
   if (isPreDispatchHomeBackendRecoveryRequired(error)) {
@@ -1460,6 +1454,13 @@ export function sandboxRouteTransitionCode(
         record.code === "native_capabilities_changed_this_attempt"
       ) {
         return "native_capabilities_changed_this_attempt";
+      }
+      if (
+        (current instanceof ProvidedSandboxSessionChangedError ||
+          record.name === "ProvidedSandboxSessionChangedError") &&
+        record.code === "provided_session_changed_this_attempt"
+      ) {
+        return "provided_session_changed_this_attempt";
       }
       if (
         (current instanceof ActiveBackendUnresolvableError ||
@@ -1496,6 +1497,60 @@ export function sandboxRouteTransitionCode(
  * machine-to-home transition. */
 export function isHomeSandboxTurnTransitionError(error: unknown): boolean {
   return sandboxRouteTransitionCode(error) === "home_unavailable_this_turn";
+}
+
+/** The code our Agents SDK patch puts on its run-start refusals of a live
+ * provided session (root, users, groups, mounts, existing entries). */
+const PROVIDED_SESSION_MANIFEST_REFUSED = "provided_session_manifest_refused";
+
+/**
+ * The Agents SDK refused to start a run on the live provided session because
+ * the agent's manifest conflicts with that session's. Recognized by the code
+ * the patched SDK sets, through the same bounded structural links as route
+ * transitions; never from message text.
+ */
+export function isProvidedSessionManifestRefusal(error: unknown): boolean {
+  const pending: unknown[] = [error];
+  const seen = new WeakSet<object>();
+  let inspected = 0;
+  while (pending.length > 0 && inspected < 64) {
+    const current = pending.shift();
+    inspected += 1;
+    if (!current || typeof current !== "object" || seen.has(current)) continue;
+    seen.add(current);
+    try {
+      const record = current as Record<string, unknown>;
+      if (current instanceof Error && record.code === PROVIDED_SESSION_MANIFEST_REFUSED)
+        return true;
+      for (const key of ["cause", "error"] as const) {
+        const nested = record[key];
+        if (nested && typeof nested === "object") pending.push(nested);
+      }
+      if (Array.isArray(record.errors)) pending.push(...record.errors.slice(0, 32));
+    } catch {
+      // An unreadable error is not a refusal.
+    }
+  }
+  return false;
+}
+
+/**
+ * A later SDK run of this attempt (after compaction, a final-reply nudge or a
+ * withdrawn handover) was refused by the live session's manifest check on a
+ * real backend other than the first box the attempt reached. The session moved
+ * under the attempt (a swap or a home rebound), so the same turn continues in
+ * a fresh attempt, which builds its agent for the committed route.
+ */
+export class ProvidedSandboxSessionChangedError extends Error {
+  readonly code = "provided_session_changed_this_attempt";
+  readonly retryable = true;
+
+  constructor(cause: unknown) {
+    super("The live sandbox session changed during this attempt; continue in a fresh attempt.", {
+      cause,
+    });
+    this.name = "ProvidedSandboxSessionChangedError";
+  }
 }
 
 /**
@@ -1728,24 +1783,13 @@ export function shouldRecoverCompactionProviderFailure(error: unknown): boolean 
 export function classifyContextWindowOverflowError(
   error: unknown,
 ): { message: string; code?: string; detail?: string } | null {
-  if (isProviderSafetyRefusal(error)) return null;
-  const fields = collectErrorStrings(error);
-  const matched = fields.find(
-    (value) =>
-      /context[_\s-]*length[_\s-]*exceeded/i.test(value) ||
-      /exceeds?\s+(?:the\s+)?context\s+window/i.test(value) ||
-      /maximum\s+context\s+length/i.test(value) ||
-      /context\s+window[^.]*exceed/i.test(value),
-  );
-  if (!matched) {
-    return null;
-  }
+  const failure = classifyModelProviderFailure(error);
+  if (failure?.failureClass !== "context_overflow") return null;
   const message = errorMessage(error);
-  const code = fields.find((value) => /context[_\s-]*length[_\s-]*exceeded/i.test(value));
   return {
     message,
-    ...(code ? { code } : {}),
-    ...(matched && matched !== message ? { detail: matched } : {}),
+    ...(failure.code ? { code: failure.code } : {}),
+    ...(failure.detail && failure.detail !== message ? { detail: failure.detail } : {}),
   };
 }
 
@@ -1755,227 +1799,46 @@ export function classifyContextWindowOverflowError(
  * converted to an `{isError:true}` tool output; however, connect/tools-list or
  * next-loop transport work can reject the stream iterator after a prior tool
  * output was already published. That is transient external backpressure, not a
- * terminal session error. Match MCP-qualified timeout text only: an unrelated
- * sandbox/model timeout and MCP's application-defined Authentication required signal must
- * retain their existing semantics.
+ * terminal session error. The MCP boundary decides what is an MCP timeout.
  */
 export function classifyMcpTransportTimeoutError(
   error: unknown,
 ): { message: string; detail?: string } | null {
-  const fields = collectErrorStrings(error);
-  const matchedText = fields.find(
-    (value) =>
-      /\bmcp\b/i.test(value) &&
-      /(?:request\s+timed\s+out|request\s+timeout|\btimed\s+out\b|\btimeout\b|ETIMEDOUT)/i.test(
-        value,
-      ) &&
-      !/authentication\s+required/i.test(value),
-  );
-  const sanitizedSdkTimeout = isMcpRequestTimeoutError(error);
-  if (!matchedText && !sanitizedSdkTimeout) {
-    return null;
-  }
+  const timeout = classifyMcpTransportTimeout(error);
+  if (!timeout) return null;
   const message = errorMessage(error);
-  const matched = matchedText ?? fields.find((value) => /\bmcp\b/i.test(value));
   return {
     message,
-    ...(matched && matched !== message ? { detail: matched } : {}),
+    ...(timeout.evidence && timeout.evidence !== message ? { detail: timeout.evidence } : {}),
   };
 }
 
-export function collectErrorStrings(value: unknown, seen = new WeakSet<object>()): string[] {
-  if (typeof value === "string") {
-    return [value];
-  }
-  if (!value || typeof value !== "object") {
-    return [];
-  }
-  if (seen.has(value)) {
-    return [];
-  }
-  seen.add(value);
-  const out: string[] = [];
-  // This diagnostic is already provider-owned and byte-bounded. Do not widen
-  // generic detail traversal to arbitrary application payloads.
-  if (value instanceof ResponsesStreamingTerminalError) out.push(value.detail);
-  const record = value as Record<string, unknown>;
-  for (const key of ["message", "code", "type", "name", "param"]) {
-    const field = record[key];
-    if (typeof field === "string" && field.length > 0) {
-      out.push(field);
-    }
-  }
-  for (const key of ["error", "cause", "response", "data"]) {
-    out.push(...collectErrorStrings(record[key], seen));
-  }
-  return out;
-}
-
-/**
- * Compute the conversation-truth rows a reconcile pass should append, given the
- * SDK's current `state.history` and the count already persisted.
- *
- * `state.history` is a computed getter that runs the SDK's orphan-tool-call
- * pruning on every access, so it is non-monotonic: a `function_call` with no
- * settling result yet is transiently absent and a later access yields a
- * different, possibly shorter/reordered list. The old code sliced this list by
- * a blind length watermark and appended at fixed positions with
- * onConflictDoNothing, which could freeze a position with one shape and later
- * persist a `function_call_result` whose `function_call` had been pruned away in
- * an earlier slice — the orphaned tool output that 400s the Responses API and
- * bricks the session on every replay.
- *
- * Defending: structurally repair the full current history into an API-valid sequence (the
- * same pure rules the read path uses), then append only the new tail beyond the
- * watermark. A trailing dangling call is dropped here and re-evaluated next
- * pass once its result lands, so a call and its result are written together at
- * consecutive positions and a result is never persisted without its call. The
- * watermark advances to the repaired length — never past anything unwritten —
- * so a non-monotonic history can never desync it. When previously-persisted
- * rows already exceed the repaired length (e.g. legacy orphans written before
- * this fix), nothing new is appended and the watermark holds steady.
- */
-/**
- * Stable+unique usage source key for one model call, used to build the per-call
- * idempotency key (`usage:model.tokens:${turnId}:${sourceKey}`). The turnId is
- * shared across a new attempt of the SAME turn (recovery, approval
- * rerun, activity retry), so the sourceKey alone must distinguish calls.
- *
- * - A provider responseId is globally stable+unique, so reuse it verbatim: a
- *   true activity retry that re-emits the same responseId correctly DEDUPES
- *   (one charge), while two distinct calls get distinct ids.
- * - Without a responseId the old synthesized key was only POSITIONAL ("response-1",
- *   "aggregate"), which collides across a re-dispatch — dispatch B's first
- *   call reuses dispatch A's "response-1" key and its charge is silently
- *   dropped (undercharge). Qualifying the synthesized key with the
- *   per-execution dispatch id (the Temporal activityId, unique per scheduled
- *   execution) makes re-dispatched calls distinct while still deduping a
- *   same-execution retry.
- */
-export const STATUSLESS_UPSTREAM_CONNECTIVITY_MESSAGE =
-  "unable to connect. is the computer able to access the url?";
-/** Bun's exact fetch text when an upstream drops an open connection. */
-export const STATUSLESS_UPSTREAM_SOCKET_CLOSED_MESSAGE =
-  "the socket connection was closed unexpectedly. for more information, pass `verbose: true` in the second argument to fetch()";
-const STATUSLESS_UPSTREAM_CONNECTIVITY_MESSAGES = new Set([
-  STATUSLESS_UPSTREAM_CONNECTIVITY_MESSAGE,
-  STATUSLESS_UPSTREAM_SOCKET_CLOSED_MESSAGE,
-]);
-
-export function isExactStatuslessUpstreamConnectivityMessage(message: string): boolean {
-  return STATUSLESS_UPSTREAM_CONNECTIVITY_MESSAGES.has(message.trim().toLowerCase());
-}
-
-/**
- * Codes that mean the provider could not be reached at all: its name did not
- * resolve for now, there was no route to it, or nothing accepted the
- * connection. A dropped or slow connection (ECONNRESET, ETIMEDOUT), a name
- * that does not exist (ENOTFOUND) and TLS failures are deliberately absent:
- * they say something about the provider or its configuration, not about the
- * machine being offline.
- */
-const PROVIDER_UNREACHABLE_TRANSPORT_CODE =
-  /^(?:EAI_AGAIN|ECONNREFUSED|ENETUNREACH|EHOSTUNREACH|ENETDOWN|ConnectionRefused|FailedToOpenSocket)$/i;
-/** The OpenAI SDK's message for a request that never got a response. */
-const OPAQUE_CONNECTION_ERROR_MESSAGE = "Connection error.";
-
-/**
- * Whether a statusless transport failure shows the provider was unreachable,
- * as during a lost internet connection, rather than a provider fault.
- */
-export function isProviderUnreachableTransportError(error: unknown): boolean {
-  let current = error;
-  const seen = new Set<unknown>();
-  let opaqueConnectionError = false;
-  let otherCode = false;
-  for (let depth = 0; depth < 8 && current && typeof current === "object"; depth += 1) {
-    if (seen.has(current)) break;
-    seen.add(current);
-    const value = current as { code?: unknown; message?: unknown; cause?: unknown };
-    if (typeof value.code === "string" && value.code.length > 0) {
-      if (PROVIDER_UNREACHABLE_TRANSPORT_CODE.test(value.code)) return true;
-      otherCode = true;
-    }
-    if (typeof value.message === "string") {
-      if (value.message.trim().toLowerCase() === STATUSLESS_UPSTREAM_CONNECTIVITY_MESSAGE) {
-        return true;
-      }
-      if (value.message === OPAQUE_CONNECTION_ERROR_MESSAGE) opaqueConnectionError = true;
-    }
-    current = value.cause;
-  }
-  // The SDK can drop the transport cause. With no code anywhere, nothing
-  // shows a provider fault, and the request never reached the provider.
-  return opaqueConnectionError && !otherCode;
-}
-
-const TRANSIENT_TRANSPORT_CODE =
-  /^(?:ECONNRESET|ETIMEDOUT|EAI_AGAIN|ECONNREFUSED|EPIPE|ENETUNREACH|EHOSTUNREACH|ENETDOWN)$/i;
-
-/**
- * A network fault code anywhere on the Error.cause chain. SDK and runner
- * wrappers often keep the transport error only as `cause`, so the outermost
- * error's own `code` is not enough.
- */
-function transientTransportCode(error: unknown): string | undefined {
-  let current = error;
-  const seen = new Set<unknown>();
-  for (let depth = 0; depth < 6 && current && typeof current === "object"; depth += 1) {
-    if (seen.has(current)) break;
-    seen.add(current);
-    const value = current as { code?: unknown; cause?: unknown };
-    if (typeof value.code === "string" && TRANSIENT_TRANSPORT_CODE.test(value.code)) {
-      return value.code;
-    }
-    current = value.cause;
-  }
-  return undefined;
-}
-
-/**
- * Closed provider codes of a safety refusal: the provider judged this
- * request's content. Claude reports one with HTTP 200 (`stop_reason:
- * "refusal"`), others with a 400 or a failed response.
- */
-export const PROVIDER_SAFETY_REFUSAL_CODE =
-  /^(?:content_policy_violation|content_filter|safety_violation|bio_policy|cyber_policy|misalignment_policy_violation)$/;
-
 function providerSafetyRefusalDiagnostic(error: unknown): string | undefined {
-  if (error instanceof ResponsesStreamingTerminalError) {
-    return error.category === "safety" ? error.detail : undefined;
-  }
-  return collectErrorStrings(error).find(
-    (value) =>
-      PROVIDER_SAFETY_REFUSAL_CODE.test(value) ||
-      /\bthis request was blocked by our safety systems\b/i.test(value),
-  );
+  const failure = classifyModelProviderFailure(error);
+  return failure?.failureClass === "safety_refusal" ? failure.detail : undefined;
 }
 
 function isProviderSafetyRefusal(error: unknown): boolean {
   return providerSafetyRefusalDiagnostic(error) !== undefined;
 }
 
-/** Preserve the closest real HTTP status through SDK Error.cause wrappers. */
-function providerHttpStatus(error: unknown): number | undefined {
-  let current = error;
-  const seen = new Set<unknown>();
-  for (let depth = 0; depth < 6 && current && typeof current === "object"; depth += 1) {
-    if (seen.has(current)) break;
-    seen.add(current);
-    const value = current as { status?: unknown; statusCode?: unknown; cause?: unknown };
-    const status = Number(value.status ?? value.statusCode);
-    if (Number.isInteger(status) && status >= 100 && status < 600) return status;
-    current = value.cause;
-  }
-  return undefined;
-}
+const providerHttpStatus = modelProviderHttpStatus;
 
 /**
  * A fetch-layer timeout: the runtime's DOMException `TimeoutError` (message
  * "The operation timed out."), possibly wrapped by SDK/runner `cause` chains.
+ * The OpenAI SDK replaces that fetch timeout with its own statusless
+ * `APIConnectionTimeoutError` ("Request timed out.") and drops the original as
+ * `cause`, so the SDK class is matched too (by class, never by its bare text,
+ * which has no provider provenance). Confirmed Codex turns opt out of that
+ * match: their SDK timeouts keep the Codex fail-closed policy however wrapped.
  * Explicit cancellation (`AbortError`) is deliberately not matched.
  */
-export function isTransportTimeoutError(error: unknown): boolean {
+export function isTransportTimeoutError(
+  error: unknown,
+  options: { matchSdkRequestTimeout?: boolean } = {},
+): boolean {
+  const matchSdkRequestTimeout = options.matchSdkRequestTimeout !== false;
   let current: unknown = error;
   const seen = new Set<unknown>();
   for (let depth = 0; depth < 8 && current && typeof current === "object"; depth += 1) {
@@ -1985,43 +1848,25 @@ export function isTransportTimeoutError(error: unknown): boolean {
     if (value.name === "TimeoutError" || value.message === "The operation timed out.") {
       return true;
     }
+    if (
+      matchSdkRequestTimeout &&
+      (current instanceof APIConnectionTimeoutError || value.name === "APIConnectionTimeoutError")
+    ) {
+      return true;
+    }
     current = value.cause;
   }
   return false;
 }
 
+/**
+ * Whether a later request can clear this failure by itself: a provider fault,
+ * a request the provider timed out before answering, or a connection that
+ * could not open or dropped. The provider boundary decides the class; a real
+ * HTTP status is authoritative there.
+ */
 export function isTransientProviderError(error: unknown): boolean {
-  if (error instanceof ResponsesStreamingTerminalError) {
-    return error.category === "unavailable";
-  }
-  // A semantic refusal can arrive inside a 5xx transport envelope.
-  if (isProviderSafetyRefusal(error)) return false;
-  const status = providerHttpStatus(error);
-  // A real HTTP status is AUTHORITATIVE: a 5xx is transient, and ANY other status
-  // (4xx validation/auth/404, plus the 429 the earlier branches already handled) is
-  // a request fault that must NOT auto-retry — even if its body happens to read like
-  // "connection error" or "overloaded". The code/message heuristics below apply ONLY
-  // when no status survived: a network fault or an SDK-rethrown bare Error.
-  if (status !== undefined && Number.isFinite(status)) {
-    return status >= 500 && status < 600;
-  }
-  if (transientTransportCode(error)) return true;
-  const message = errorMessage(error);
-  if (isExactStatuslessUpstreamConnectivityMessage(message)) {
-    return true;
-  }
-  // A statusless error is typically a provider error event in the middle of a
-  // streamed response. One that tells the caller to retry (for example an
-  // OpenAI-compatible server that produced a malformed tool call) is a bad
-  // generation, not a request fault.
-  return /overloaded|an error occurred while processing your request|connection error|service unavailable|bad gateway|gateway timeout|\bplease (?:retry|try again)\b/i.test(
-    message,
-  );
-}
-
-/** An explicit `usage_limit_reached` type or code string anywhere on the error chain. */
-function hasCodexUsageLimitType(error: unknown): boolean {
-  return collectErrorStrings(error).some((value) => value.includes(CODEX_USAGE_LIMIT_ERROR_TYPE));
+  return isTransientModelProviderFailure(classifyModelProviderFailure(error));
 }
 
 /**
@@ -2088,6 +1933,15 @@ function isUncertainMutationOutcome(node: unknown): boolean {
     isModalCommandStartOutcomeUnknownError(node) ||
     isProviderCommandObservationUnavailableError(node)
   );
+}
+
+/**
+ * Whether a mutation in this failure may already have taken effect. A
+ * transport failing around it proves nothing about the mutation itself.
+ */
+function hasUncertainMutationOutcome(error: unknown): boolean {
+  const graph = structuredRecoveryCauseGraph(error);
+  return (graph ? [...graph.keys()] : causeChain(error)).some(isUncertainMutationOutcome);
 }
 
 /**
@@ -2384,16 +2238,34 @@ export function agentRunFailurePayload(
   error: unknown,
   options: { isCodexTurn?: boolean } = {},
 ): ReturnType<typeof baseAgentRunFailurePayload> {
-  return withProviderAccountRefusal(
+  return withUncertainMutationVeto(
     error,
-    withProviderCondition(
+    withProviderAccountRefusal(
       error,
-      withSandboxProviderAttribution(
+      withProviderCondition(
         error,
-        withProviderWebPageExplained(classifyAgentRunFailurePayload(error, options)),
+        withSandboxProviderAttribution(
+          error,
+          withProviderWebPageExplained(classifyAgentRunFailurePayload(error, options)),
+        ),
       ),
     ),
   );
+}
+
+/**
+ * A retryable failure around a mutation whose outcome is unknown (a routed
+ * write that could not be settled, a command that may have started) stays
+ * terminal: replaying the turn could apply the effect twice. Typed recoveries
+ * already veto this themselves; this covers the generic transport classes,
+ * whose cause-chain match cannot see the mutation wrapped around it.
+ */
+function withUncertainMutationVeto(
+  error: unknown,
+  failure: ReturnType<typeof baseAgentRunFailurePayload>,
+): ReturnType<typeof baseAgentRunFailurePayload> {
+  if (failure.retryable !== true || !hasUncertainMutationOutcome(error)) return failure;
+  return automaticRecoveryUnavailableFailure(failure);
 }
 
 const PROVIDER_WEB_PAGE = /^(\d{3})\s+(?:<!doctype html|<html)/i;
@@ -2480,19 +2352,39 @@ function withProviderCondition(
   if (failure.timeoutClass) return { ...failure, providerCondition: "unresponsive" };
   return {
     ...failure,
-    providerCondition: isProviderOverloadError(error, failure) ? "overloaded" : "unavailable",
+    providerCondition: isProviderOverloadError(error) ? "overloaded" : "unavailable",
   };
 }
 
-/** HTTP 529, Anthropic `overloaded_error`, or explicit provider "overloaded" wording. */
-export function isProviderOverloadError(
+/** A provider fault the provider boundary saw as an overload (HTTP 529, `overloaded_error`, its own wording). */
+export function isProviderOverloadError(error: unknown): boolean {
+  const failure = classifyModelProviderFailure(error);
+  return failure?.failureClass === "unavailable" && failure.overloaded === true;
+}
+
+/**
+ * A retryable model failure whose endpoint could not be reached at all. This
+ * is the one failure where the worker's own connectivity, not the error,
+ * decides the recovery: a machine that is offline waits for its connection,
+ * while an online machine that cannot reach one endpoint has a provider or
+ * configuration fault and keeps the short budget.
+ */
+export function isProviderUnreachableFailure(
   error: unknown,
-  failure: { error?: string; detail?: string } = {},
+  failure: { code?: string; retryable?: boolean; timeoutClass?: string },
 ): boolean {
-  if (providerHttpStatus(error) === 529) return true;
-  const anthropic = anthropicRequestDiagnostic(error);
-  return [...collectErrorStrings(error), anthropic?.detail, failure.error, failure.detail].some(
-    (value) => typeof value === "string" && /\boverload(?:ed)?(?:_error)?\b/i.test(value),
+  return (
+    (failure.code === "provider_unavailable" ||
+      failure.code === "upstream_connectivity_unavailable") &&
+    failure.retryable === true &&
+    !failure.timeoutClass &&
+    !isFunctionToolProviderFailure(error) &&
+    providerHttpStatus(error) === undefined &&
+    // A wrapper (a checkpoint request, for example) keeps the class of its
+    // own evidence; the unreachable request may be its cause.
+    causeChain(error).some(
+      (node) => classifyModelProviderFailure(node)?.failureClass === "unreachable",
+    )
   );
 }
 
@@ -2500,6 +2392,8 @@ export function isProviderOverloadError(
 export function providerRecoveryCode(
   error: unknown,
   failure: { code?: string; retryable?: boolean; timeoutClass?: string },
+  /** The worker's own connectivity when the failure is an unreachable endpoint. */
+  connectivity: { workerOffline?: boolean } = {},
 ): string | undefined {
   if (
     failure.code === "mcp_transport_unavailable" &&
@@ -2515,15 +2409,7 @@ export function providerRecoveryCode(
   ) {
     return MCP_SERVICE_UNAVAILABLE_RECOVERY_CODE;
   }
-  if (
-    (failure.code === "provider_unavailable" ||
-      failure.code === "upstream_connectivity_unavailable") &&
-    failure.retryable &&
-    !failure.timeoutClass &&
-    providerHttpStatus(error) === undefined &&
-    !isFunctionToolProviderFailure(error) &&
-    isProviderUnreachableTransportError(error)
-  ) {
+  if (connectivity.workerOffline === true && isProviderUnreachableFailure(error, failure)) {
     return PROVIDER_UNREACHABLE_RECOVERY_CODE;
   }
   if (failure.code !== "provider_unavailable" || !failure.retryable) return failure.code;
@@ -2675,17 +2561,19 @@ function classifyAgentRunFailurePayload(
   // proved nothing about the history: a dropped connection, a fetch that
   // never left, a pre-dispatch check. The next request may pass, so retry the
   // same turn under the bounded provider recovery policy rather than failing
-  // it and holding the session. Only the unclassified fallback is replaced;
-  // every typed failure above keeps its own classification.
+  // it and holding the session. Only the unclassified fallback and the
+  // generic transport timeout are replaced; every other typed failure above
+  // keeps its own classification.
   if (
-    failure.code === undefined &&
-    failure.retryable === undefined &&
+    ((failure.code === undefined && failure.retryable === undefined) ||
+      (failure.code === "provider_unavailable" && failure.timeoutClass === "transport")) &&
     isUnansweredCompactionProviderFailure(error)
   ) {
     return {
       error: "The context checkpoint request did not finish. The same turn will retry it.",
       code: "provider_unavailable",
       retryable: true,
+      ...(failure.timeoutClass === "transport" ? { timeoutClass: "transport" as const } : {}),
       detail: error.message,
     };
   }
@@ -2706,6 +2594,20 @@ function classifyAgentRunFailurePayload(
       ...(anthropic.request_id ? { requestId: anthropic.request_id } : {}),
     };
   }
+  // A malformed completed Claude response: keep what it held (stop reason,
+  // block types) so the failure explains itself.
+  const protocol =
+    error instanceof AnthropicProtocolError
+      ? error
+      : error instanceof Error && error.cause instanceof AnthropicProtocolError
+        ? error.cause
+        : undefined;
+  if (protocol?.detail)
+    return {
+      ...failure,
+      detail: protocol.detail,
+      ...(protocol.requestId ? { requestId: protocol.requestId } : {}),
+    };
   return diagnostic ? { ...failure, materializationDiagnostic: diagnostic } : failure;
 }
 
@@ -2895,6 +2797,7 @@ function baseAgentRunFailurePayload(
   }
   const message = errorMessage(error);
   const status = providerHttpStatus(error);
+  const providerFailure = classifyModelProviderFailure(error);
   const code =
     typeof error === "object" && error !== null && "code" in error
       ? String((error as { code?: unknown }).code)
@@ -3131,7 +3034,8 @@ function baseAgentRunFailurePayload(
   }
   // A generic model stream that went silent mid-response (typed idle bound) or
   // a transport timeout ("The operation timed out." DOMException TimeoutError
-  // from the fetch layer) is a dead upstream connection, not a request fault:
+  // from the fetch layer, or the OpenAI SDK's APIConnectionTimeoutError that
+  // replaces it) is a dead upstream connection, not a request fault:
   // checkpoint durable truth and recover the same turn within the finite
   // provider recovery budget. Codex/SuperGrok typed timeouts are classified
   // above under their own transport policy.
@@ -3149,10 +3053,21 @@ function baseAgentRunFailurePayload(
       retryable: true,
       timeoutClass: streamIdle.kind === "progress" ? "progress_stream" : "idle_stream",
       responseObserved: true,
+      ...(streamIdle.streamEvidence
+        ? {
+            eventCount: streamIdle.streamEvidence.events,
+            ...(streamIdle.streamEvidence.lastEventType
+              ? { lastEventType: streamIdle.streamEvidence.lastEventType }
+              : {}),
+          }
+        : {}),
       detail: streamIdle.message,
     };
   }
-  if (status === undefined && isTransportTimeoutError(error)) {
+  if (
+    status === undefined &&
+    isTransportTimeoutError(error, { matchSdkRequestTimeout: options.isCodexTurn !== true })
+  ) {
     return {
       error:
         "The model provider connection timed out. The same turn will retry after a short delay.",
@@ -3189,7 +3104,7 @@ function baseAgentRunFailurePayload(
       status === 429 ||
       classifyProviderQuotaError(error) !== null ||
       code === "rate_limit_exceeded" ||
-      /(?:too many requests|rate.?limit)/i.test(message))
+      providerFailure?.failureClass === "rate_limited")
   ) {
     return {
       error: "A tool's provider refused its request, so this turn stopped.",
@@ -3215,12 +3130,7 @@ function baseAgentRunFailurePayload(
       ...(message ? { detail: message } : {}),
     };
   }
-  if (
-    status === 429 ||
-    ((status === undefined || !Number.isFinite(status)) &&
-      (code === "rate_limit_exceeded" ||
-        /(?:too many requests|rate.?limit|\b429\b)/i.test(message)))
-  ) {
+  if (providerFailure?.failureClass === "rate_limited") {
     return {
       error: "Model provider rate limit hit. Try again in a minute or lower the reasoning effort.",
       code: "provider_rate_limited",
@@ -3228,17 +3138,29 @@ function baseAgentRunFailurePayload(
       ...(message && message !== "Too Many Requests" ? { detail: message } : {}),
     };
   }
-  // Transient upstream backpressure (5xx / overloaded / dropped connection): keep
-  // the provider's own message (it is already user-meaningful) but mark it
+  // Transient upstream backpressure (5xx / overloaded / a request the provider
+  // timed out before answering / a connection that could not open or dropped):
+  // keep the provider's own message (it is already user-meaningful) but mark it
   // retryable so a goal-bearing session idles and auto-continues instead of going
-  // terminal on a provider's bad minute. See isTransientProviderError.
-  if (isTransientProviderError(error)) {
-    if (isExactStatuslessUpstreamConnectivityMessage(message)) {
+  // terminal on a provider's bad minute. The provider boundary decides the class.
+  if (isTransientModelProviderFailure(providerFailure)) {
+    if (providerFailure?.evidence === "fetch_message") {
       return {
         error:
           "An upstream service could not be reached. The same turn will retry after a short delay.",
         code: "upstream_connectivity_unavailable",
         retryable: true,
+      };
+    }
+    if (providerFailure?.failureClass === "request_timeout") {
+      // The provider answered that it gave up waiting for the request: no
+      // response was produced, so the same turn sends it again.
+      return {
+        error: message,
+        code: "provider_unavailable",
+        retryable: true,
+        timeoutClass: "provider_request",
+        responseObserved: false,
       };
     }
     return { error: message, code: "provider_unavailable", retryable: true };
@@ -3436,7 +3358,14 @@ export function codexUsageLimitFailurePayload(
   info: { resetsInSeconds: number | null },
   detail: string,
   opts?: { allAccounts?: boolean; now?: Date },
-): { error: string; code: string; retryable: false; resetsAt?: string; detail?: string } {
+): {
+  error: string;
+  code: string;
+  retryable: false;
+  recoveryHint: "reset" | "automatic";
+  resetsAt?: string;
+  detail?: string;
+} {
   // P3: when EVERY connected subscription is rate-limited the message names the
   // earliest reset across accounts; the single-account message is unchanged.
   const error = opts?.allAccounts
@@ -3453,15 +3382,13 @@ export function codexUsageLimitFailurePayload(
     error,
     code: "codex_usage_limit_reached",
     retryable: false,
+    // A usage limit passes by itself: an automatic goal continuation waits
+    // for `resetsAt` (or its paced retries when the reset is unknown).
+    recoveryHint: resetsAt ? "reset" : "automatic",
     ...(resetsAt ? { resetsAt } : {}),
     ...(detail ? { detail } : {}),
   };
 }
-
-// A usage cap that won't reset for a long time should not pin a Temporal timer
-// open indefinitely for a goal-bearing session; cap the continuation hold so the
-// goal re-evaluates at most this far out (it will re-pause if still capped).
-export const CODEX_USAGE_LIMIT_MAX_RESUME_MS = 60 * 60_000; // 1h
 
 /**
  * Claude's classification of a failed model request as a shared provider

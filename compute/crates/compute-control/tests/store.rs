@@ -92,6 +92,7 @@ fn sandbox(owner: HostId) -> SandboxRow {
             image: "base".into(),
             config: SandboxConfig {
                 disk_mib: None,
+                scratch_disk: false,
                 reach: Vec::new(),
                 vcpus: 1,
                 memory_mib: 256,
@@ -162,6 +163,20 @@ async fn registration<S: Store>(store: S) {
     );
     let next = register(&name, attempt - 1, Vec::new());
     assert_eq!(store.register(&next).await.unwrap(), Admission::StillLive);
+    // Its pointer requests are answered for it, by its registration and a
+    // name its certificate gives, and for no other.
+    let names = [format!("other-{name}"), name.clone()];
+    assert_eq!(store.registered(epoch, &names).await.unwrap(), Some(host));
+    assert_eq!(
+        store.registered(epoch, &names[..1]).await.unwrap(),
+        None,
+        "another name"
+    );
+    assert_eq!(
+        store.registered(epoch + 1, &names).await.unwrap(),
+        None,
+        "another registration"
+    );
     let renew = Renew {
         host: host.0,
         epoch,
@@ -205,6 +220,14 @@ async fn registration<S: Store>(store: S) {
     );
     assert_eq!(store.give_up(host, count, now_ms()).await.unwrap(), Some(0));
     assert_eq!(renewals(&store, host).await, None);
+    assert_eq!(
+        store
+            .registered(epoch, std::slice::from_ref(&name))
+            .await
+            .unwrap(),
+        None,
+        "a host given up on"
+    );
     assert!(
         !store
             .renew(&renew, std::slice::from_ref(&name))
@@ -956,6 +979,88 @@ async fn the_leaders_drain_is_noted_with_when_it_began() {
     each(leader_drained, leader_drained).await;
 }
 
+async fn taken_back_slow<S: Store>(store: S) {
+    let name = name();
+    let (host, _) = registered(&store, &register(&name, random(), Vec::new())).await;
+    assert!(
+        store
+            .drain_to_remove(host, now_ms() - 6 * 3_600_000)
+            .await
+            .unwrap()
+    );
+    let at = now_ms();
+    assert!(store.take_back_slow(host, at).await.unwrap());
+    let row = row_of(&store, host).await;
+    assert_eq!(
+        (row.state, row.leader_drained_ms, row.taken_back_ms),
+        (HostState::Live, None, Some(at))
+    );
+    back_after_a_fence(&store, &name, host).await;
+    let row = row_of(&store, host).await;
+    assert_eq!(
+        (row.state, row.taken_back_ms),
+        (HostState::Live, Some(at)),
+        "outlasting its host going away and coming back"
+    );
+
+    // The leader draining it again ends the mark.
+    let later = now_ms();
+    assert!(store.drain_to_remove(host, later).await.unwrap());
+    let row = row_of(&store, host).await;
+    assert_eq!(
+        (row.state, row.leader_drained_ms, row.taken_back_ms),
+        (HostState::Draining, Some(later), None)
+    );
+
+    // So does an operator's drain, or undrain of the host taken back.
+    assert!(store.take_back_slow(host, at).await.unwrap());
+    assert!(
+        store
+            .set_state(host, HostState::Live, HostState::Draining)
+            .await
+            .unwrap()
+    );
+    let row = row_of(&store, host).await;
+    assert_eq!(
+        (row.state, row.leader_drained_ms, row.taken_back_ms),
+        (HostState::Draining, None, None)
+    );
+    assert!(
+        store
+            .set_state(host, HostState::Draining, HostState::Live)
+            .await
+            .unwrap()
+    );
+    assert!(
+        store.take_back_slow(host, at).await.unwrap(),
+        "live already, noted now"
+    );
+    assert!(
+        !store.take_back_slow(host, at).await.unwrap(),
+        "noted already"
+    );
+    assert!(
+        store
+            .set_state(host, HostState::Draining, HostState::Live)
+            .await
+            .unwrap(),
+        "the mark mended away"
+    );
+    assert_eq!(row_of(&store, host).await.taken_back_ms, None);
+
+    let unknown = HostId((1 << 62) + random() % 1000);
+    assert!(!store.take_back_slow(unknown, at).await.unwrap());
+}
+
+/// The store notes that the leader took a host back because its
+/// sandboxes did not leave its drain in time, and when, so the next
+/// leader leaves it be as long; it outlasts the host going away and
+/// coming back, and anyone's drain or undrain ends it.
+#[tokio::test]
+async fn a_host_taken_back_as_too_slow_to_drain_is_noted_with_when() {
+    each(taken_back_slow, taken_back_slow).await;
+}
+
 /// Moves `host` from `from` to `to` as a build from before the drain mark
 /// did.
 async fn moved_by_an_older_build(
@@ -1084,6 +1189,56 @@ async fn reclaim<S: Store>(store: S) {
 #[tokio::test]
 async fn a_returning_host_gets_back_only_what_nobody_took() {
     each(reclaim, reclaim).await;
+}
+
+async fn reclaim_by_another<S: Store>(store: S) {
+    let owner = name();
+    let (host, _) = registered(&store, &register(&owner, random(), Vec::new())).await;
+    let row = sandbox(host);
+    assert_eq!(store.insert(&row).await.unwrap(), Write::Done);
+    // Its owner hands it off: nobody owns it, and nobody took it since.
+    let mut stored = store.sandbox(row.id).await.unwrap().unwrap();
+    stored.ownership = stored.ownership.release().set;
+    assert_eq!(store.replace(&stored).await.unwrap(), Write::Done);
+    let held = vec![Held {
+        id: row.id,
+        owner_epoch: row.ownership.epoch.0,
+    }];
+    let verdict = |admission: Admission| {
+        let Admission::Registered { rulings, .. } = admission else {
+            panic!("{admission:?}");
+        };
+        rulings
+            .iter()
+            .find(|ruling| ruling.id == row.id)
+            .map(|ruling| ruling.verdict)
+    };
+
+    // Another host lists it under the epoch its owner ran it: it gets
+    // nothing, and nobody owns it still.
+    let other = store
+        .register(&register(&name(), random(), held.clone()))
+        .await
+        .unwrap();
+    assert_eq!(verdict(other), Some(Verdict::Drop));
+    let after = store.sandbox(row.id).await.unwrap().unwrap();
+    assert_eq!(after.ownership.owner, None);
+
+    // Its owner, back with its copy, gets it back.
+    let count = renewals(&store, host).await.unwrap();
+    store.give_up(host, count, now_ms()).await.unwrap();
+    let back = store
+        .register(&register(&owner, random(), held))
+        .await
+        .unwrap();
+    assert!(matches!(verdict(back), Some(Verdict::Keep { .. })));
+    let after = store.sandbox(row.id).await.unwrap().unwrap();
+    assert_eq!(after.ownership.owner, Some(host));
+}
+
+#[tokio::test]
+async fn a_released_sandbox_goes_back_to_no_other_host() {
+    each(reclaim_by_another, reclaim_by_another).await;
 }
 
 async fn respec<S: Store>(store: S) {
@@ -1858,7 +2013,7 @@ async fn replicas_starting_together_migrate_a_new_database_once() {
         .await
         .unwrap()
         .get(0);
-    assert_eq!(version, 12);
+    assert_eq!(version, 13);
     drop(again);
     client
         .batch_execute(&format!("drop schema {schema} cascade"))
@@ -2630,6 +2785,129 @@ async fn pointer_writes<S: Store>(store: S) {
 #[tokio::test]
 async fn pointers_are_replaced_only_on_the_version_their_writer_read() {
     each(pointer_writes, pointer_writes).await;
+}
+
+async fn held_pointer_writes<S: Store>(store: S) {
+    let (host, _) = registered(&store, &register(&name(), random(), Vec::new())).await;
+    let (other, _) = registered(&store, &register(&name(), random(), Vec::new())).await;
+    let row = sandbox(host);
+    assert_eq!(store.insert(&row).await.unwrap(), Write::Done);
+    let name = row.id.to_string();
+    let epoch = row.ownership.epoch.0;
+    // Not its sandbox, or not under the epoch it holds it: nothing lands,
+    // nor makes the pointer.
+    for (writer, under) in [(other, epoch), (host, epoch + 1)] {
+        assert_eq!(
+            store
+                .write_held_pointer(&name, writer, stamp(under, 1), b"forged", None)
+                .await
+                .unwrap(),
+            None
+        );
+    }
+    assert_eq!(store.pointer(&name).await.unwrap(), None);
+    // Its owner's writes land, made and replaced.
+    let first = store
+        .write_held_pointer(&name, host, stamp(epoch, 1), b"first", None)
+        .await
+        .unwrap()
+        .expect("made by its owner");
+    let second = store
+        .write_held_pointer(&name, host, stamp(epoch, 2), b"second", Some(first))
+        .await
+        .unwrap()
+        .expect("replaced by its owner");
+    // Handed off between the check and the write: the write, on the
+    // version it read, lands on nothing.
+    let mut stored = store.sandbox(row.id).await.unwrap().unwrap();
+    stored.ownership = stored.ownership.release().set;
+    assert_eq!(store.replace(&stored).await.unwrap(), Write::Done);
+    assert_eq!(
+        store
+            .write_held_pointer(&name, host, stamp(epoch, 3), b"late", Some(second))
+            .await
+            .unwrap(),
+        None
+    );
+    let kept = store.pointer(&name).await.unwrap().unwrap();
+    assert_eq!(
+        (kept.version, kept.pointer.as_slice()),
+        (second, b"second".as_slice())
+    );
+    // Its owner and pointer read together: nobody owns it now.
+    assert_eq!(
+        store.sandbox_pointer(row.id).await.unwrap(),
+        Some((None, Some(kept.clone())))
+    );
+    assert_eq!(store.sandbox_pointer(sandbox(host).id).await.unwrap(), None);
+    // The service's own writes are not held to an owner.
+    assert!(
+        store
+            .write_pointer(&name, stamp(epoch + 1, TOMBSTONE_SAVE), b"", Some(second))
+            .await
+            .unwrap()
+            .is_some()
+    );
+}
+
+#[tokio::test]
+async fn a_hosts_pointer_write_lands_only_while_it_owns_the_sandbox_under_that_epoch() {
+    each(held_pointer_writes, held_pointer_writes).await;
+}
+
+/// A host's pointer write that overlaps a change of the sandbox's owner
+/// waits for it, and lands on nothing once the sandbox moved on: the
+/// check is on the row the change wrote, not on what the write first saw.
+#[tokio::test]
+async fn a_hosts_pointer_write_overlapping_a_hand_off_waits_and_lands_on_nothing() {
+    let Ok(url) = std::env::var("COMPUTE_TEST_POSTGRES") else {
+        return;
+    };
+    let (mut client, connection) = tokio_postgres::connect(&url, tokio_postgres::NoTls)
+        .await
+        .unwrap();
+    tokio::spawn(connection);
+    let store = PostgresStore::connect(&url, None, 2).await.unwrap();
+    let (host, _) = registered(&store, &register(&name(), random(), Vec::new())).await;
+    let row = sandbox(host);
+    assert_eq!(store.insert(&row).await.unwrap(), Write::Done);
+    let name = row.id.to_string();
+    let epoch = row.ownership.epoch.0;
+    let first = store
+        .write_held_pointer(&name, host, stamp(epoch, 1), b"first", None)
+        .await
+        .unwrap()
+        .expect("made by its owner");
+
+    // A hand-off in flight, not yet committed.
+    let handoff = client.transaction().await.unwrap();
+    handoff
+        .execute(
+            "update compute_sandboxes set owner = null, epoch = epoch + 1, \
+             version = version + 1 where id = $1",
+            &[&name],
+        )
+        .await
+        .unwrap();
+    let write = tokio::spawn({
+        let store = store.clone();
+        let name = name.clone();
+        async move {
+            store
+                .write_held_pointer(&name, host, stamp(epoch, 2), b"late", Some(first))
+                .await
+                .unwrap()
+        }
+    });
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    assert!(!write.is_finished(), "the write waits for the hand-off");
+    handoff.commit().await.unwrap();
+    assert_eq!(write.await.unwrap(), None, "and lands on nothing after it");
+    let kept = store.pointer(&name).await.unwrap().unwrap();
+    assert_eq!(
+        (kept.version, kept.pointer.as_slice()),
+        (first, b"first".as_slice())
+    );
 }
 
 async fn pointer_adoptions<S: Store>(store: S) {

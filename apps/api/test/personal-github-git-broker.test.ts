@@ -32,6 +32,7 @@ import {
   handlePersonalGitHubGitBrokerRequest,
   isPersonalGitHubGitBrokerPath,
   isPersonalGitHubGitBrokerRequest,
+  personalGitHubWorkflowScopeHint,
   registerPersonalGitHubGitBrokerRoutes,
   type PersonalGitHubGitBrokerServices,
 } from "../src/routes/personal-github-git-broker";
@@ -434,6 +435,118 @@ describe("personal GitHub Git broker", () => {
       "GitHub push outcome is unknown. Inspect the remote before retrying.\n",
     );
     expect(calls).toBe(2);
+  });
+
+  test("GitHub refusing a workflow change without the workflow scope tells Git how to allow it", async () => {
+    expect(
+      personalGitHubWorkflowScopeHint(
+        testSettings({ webBaseUrl: "https://console.example/" }),
+        claims.originWorkspaceId,
+      ),
+    ).toContain(
+      `https://console.example/workspaces/${claims.originWorkspaceId}/plugins?open=integration%3Agithub&github=personal&githubAccess=workflow`,
+    );
+    // Without a console origin there is no link to give.
+    expect(
+      personalGitHubWorkflowScopeHint(
+        testSettings({ webBaseUrl: undefined, publicBaseUrl: undefined }),
+        claims.originWorkspaceId,
+      ),
+    ).toBeNull();
+    // A deployment asking only for repo doesn't offer workflow.
+    expect(
+      personalGitHubWorkflowScopeHint(
+        testSettings({ webBaseUrl: "https://console.example/", githubPersonalOauthScopes: "repo" }),
+        claims.originWorkspaceId,
+      ),
+    ).toBeNull();
+    const pkt = (payload: Buffer) =>
+      Buffer.concat([
+        Buffer.from((payload.length + 4).toString(16).padStart(4, "0"), "latin1"),
+        payload,
+      ]);
+    const band = (n: number, text: string) =>
+      pkt(Buffer.concat([Buffer.from([n]), Buffer.from(text, "utf8")]));
+    const report = (line: string) =>
+      Buffer.concat([
+        pkt(Buffer.from("unpack ok\n")),
+        pkt(Buffer.from(line)),
+        Buffer.from("0000", "latin1"),
+      ]).toString("latin1");
+    const refused = Buffer.concat([
+      band(
+        1,
+        report(
+          "ng refs/heads/ci refusing to allow an OAuth App to create or update workflow `.github/workflows/ci.yml` without `workflow` scope\n",
+        ),
+      ),
+      Buffer.from("0000", "latin1"),
+    ]);
+    const accepted = Buffer.concat([
+      band(2, "Resolving deltas: 100% (1/1)\n"),
+      band(1, report("ok refs/heads/ci\n")),
+      Buffer.from("0000", "latin1"),
+    ]);
+    const push = async (
+      body: Buffer,
+      hint?: PersonalGitHubGitBrokerServices["workflowScopeHint"],
+    ) => {
+      let calls = 0;
+      const response = await handlePersonalGitHubGitBrokerRequest(
+        new Request(`https://broker.example/v1/git/personal/${routeId}/git-receive-pack`, {
+          method: "POST",
+          headers: {
+            authorization: basic("broker-secret"),
+            "content-type": "application/x-git-receive-pack-request",
+          },
+          body: "pack",
+        }),
+        routeId,
+        "receive_pack",
+        {
+          ...services((async () => {
+            calls += 1;
+            if (calls === 1) return liveRepositoryResponse();
+            // GitHub answers in pieces; the refusal may span them.
+            const chunks = [body.subarray(0, 37), body.subarray(37, 90), body.subarray(90)];
+            return new Response(
+              new ReadableStream({
+                start(controller) {
+                  for (const chunk of chunks) if (chunk.length > 0) controller.enqueue(chunk);
+                  controller.close();
+                },
+              }),
+              {
+                status: 200,
+                headers: { "content-type": "application/x-git-receive-pack-result" },
+              },
+            );
+          }) as typeof fetch),
+          ...(hint ? { workflowScopeHint: hint } : {}),
+        },
+      );
+      expect(response.status).toBe(200);
+      return Buffer.from(await response.arrayBuffer());
+    };
+    const hint = () => "Opengeni: allow workflow changes\nOpengeni: https://app.example/link";
+
+    const hinted = await push(refused, hint);
+    // GitHub's answer, then the hint as `remote:` lines, then the end.
+    expect(hinted.subarray(0, refused.length - 4).equals(refused.subarray(0, -4))).toBe(true);
+    expect(
+      hinted
+        .subarray(refused.length - 4)
+        .equals(
+          Buffer.concat([
+            band(2, "Opengeni: allow workflow changes\n"),
+            band(2, "Opengeni: https://app.example/link\n"),
+            Buffer.from("0000", "latin1"),
+          ]),
+        ),
+    ).toBe(true);
+    // Any other answer passes through byte for byte.
+    expect((await push(accepted, hint)).equals(accepted)).toBe(true);
+    expect((await push(refused)).equals(refused)).toBe(true);
   });
 
   test("requires the exact advertisement type and a non-null POST body", async () => {

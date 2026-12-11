@@ -199,12 +199,36 @@ export function githubConnectFailureHtml(
   );
 }
 
-export function githubSuccessHtml(envLines: string[]): string {
-  const escaped = escapeHtml(envLines.join("\n"));
+/**
+ * The new GitHub App's settings, once. A self-hosted (managed) install keeps
+ * them in its runtime Secret, so it gets the command that adds them there
+ * (`kubernetesSettings`); a local install gets `.env` lines.
+ */
+export function githubSuccessHtml(
+  envLines: string[],
+  kubernetesSettings?: Record<string, string>,
+): string {
+  if (kubernetesSettings) {
+    const command = [
+      "kubectl -n opengeni patch secret opengeni-runtime --type merge --patch-file /dev/stdin <<'EOF'",
+      JSON.stringify({ stringData: kubernetesSettings }, null, 2),
+      "EOF",
+      "kubectl -n opengeni rollout restart deployment \\",
+      "  -l 'app.kubernetes.io/component in (api,web,worker-turns,worker-control)'",
+    ].join("\n");
+    return page(
+      "GitHub App created",
+      `<h1>GitHub App created</h1><p>Whoever runs the install runs this to add the App to its settings (change the namespace <code>opengeni</code> if yours differs). It contains the App's private key, so don't share it. Then reload Opengeni and connect GitHub.</p>${copyableBlock("Command", escapeHtml(command))}`,
+    );
+  }
   return page(
     "GitHub App created",
-    `<h1>GitHub App created</h1><p>Add these values to .env, then restart API and worker.</p><div class="env-header"><h2>Environment variables</h2><button class="button secondary" id="copy-env" type="button">Copy env</button></div><pre id="env-lines">${escaped}</pre><script>(()=>{const button=document.getElementById("copy-env");const env=document.getElementById("env-lines");async function copyText(text){if(navigator.clipboard&&window.isSecureContext){await navigator.clipboard.writeText(text);return;}const area=document.createElement("textarea");area.value=text;area.setAttribute("readonly","");area.style.position="fixed";area.style.inset="-9999px";document.body.append(area);area.select();document.execCommand("copy");area.remove();}button?.addEventListener("click",async()=>{try{await copyText(env?.textContent||"");button.textContent="Copied";setTimeout(()=>button.textContent="Copy env",1600);}catch{button.textContent="Copy failed";setTimeout(()=>button.textContent="Copy env",2200);}});})();</script>`,
+    `<h1>GitHub App created</h1><p>Add these values to .env, then restart API and worker.</p>${copyableBlock("Environment variables", escapeHtml(envLines.join("\n")))}`,
   );
+}
+
+function copyableBlock(title: string, escaped: string): string {
+  return `<div class="env-header"><h2>${title}</h2><button class="button secondary" id="copy-env" type="button">Copy</button></div><pre id="env-lines">${escaped}</pre><script>(()=>{const button=document.getElementById("copy-env");const env=document.getElementById("env-lines");async function copyText(text){if(navigator.clipboard&&window.isSecureContext){await navigator.clipboard.writeText(text);return;}const area=document.createElement("textarea");area.value=text;area.setAttribute("readonly","");area.style.position="fixed";area.style.inset="-9999px";document.body.append(area);area.select();document.execCommand("copy");area.remove();}button?.addEventListener("click",async()=>{try{await copyText(env?.textContent||"");button.textContent="Copied";setTimeout(()=>button.textContent="Copy",1600);}catch{button.textContent="Copy failed";setTimeout(()=>button.textContent="Copy",2200);}});})();</script>`;
 }
 
 function escapeHtml(value: string): string {

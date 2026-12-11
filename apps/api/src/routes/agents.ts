@@ -65,6 +65,8 @@ import {
   type AgentSlackInstallRecord,
 } from "@opengeni/db";
 import {
+  agentModelSettingForSave,
+  agentReasoningEffortOf,
   agentTemplateByKey,
   agentTemplates,
   agentChatView,
@@ -91,11 +93,13 @@ import {
   setupReadinessFor,
   setupReadinessForMany,
   templateTriggerUsesGitHubEvents,
+  hasPermission,
 } from "@opengeni/core";
 import type { Context, Hono } from "hono";
 import { z } from "zod";
 
 import { withAccessGrantSessionRlsContext } from "../access-grant-rls";
+import { agentRepositoriesForSave, workspaceRepositoryCatalog } from "../agent-repositories";
 import { ApiHttpError } from "../http/api-error";
 import { personLabel } from "../mcp/notification-tools";
 import { parseRequestJson } from "../http/request-body";
@@ -421,6 +425,7 @@ export function registerAgentRoutes(app: Hono, deps: ApiRouteDeps): void {
       memoryEnabled: template.memoryEnabled,
       toolPermissions: template.toolPermissions,
       skills: template.skills,
+      ...(overrides.repositories ? { repositories: overrides.repositories } : {}),
     });
     return c.json(
       await agentBody(context, await createAgentFor(context, request, template.key)),
@@ -599,6 +604,21 @@ export function registerAgentRoutes(app: Hono, deps: ApiRouteDeps): void {
       });
       if (refusal) throw slackNameError(refusal);
     }
+    // Its own model must be one this workspace offers and allows.
+    const ownModel = await agentModelSettingForSave(db, deps.settings, home, {
+      model: request.model,
+      reasoningEffort: request.reasoningEffort,
+      current: null,
+    });
+    const repositories =
+      request.repositories.length > 0
+        ? await agentRepositoriesForSave(
+            workspaceRepositoryCatalog(deps, home.workspaceId),
+            request.repositories,
+            [],
+            hasPermission(grant.permissions, "github:use"),
+          )
+        : [];
     let created: AgentRecord;
     try {
       created = (
@@ -607,6 +627,7 @@ export function registerAgentRoutes(app: Hono, deps: ApiRouteDeps): void {
           ownerSubjectId: access.visibility === "private" ? viewer.subjectId : null,
           organizationAccess: access.organizationAccess,
           editAccess: request.editAccess,
+          ...(ownModel ?? {}),
           name: request.name,
           description: request.description,
           avatar: request.avatar,
@@ -615,6 +636,7 @@ export function registerAgentRoutes(app: Hono, deps: ApiRouteDeps): void {
           memoryEnabled: request.memoryEnabled,
           toolPermissions: request.toolPermissions,
           skills: request.skills,
+          repositories,
           templateKey,
           origin: "app",
           sourceSessionId: request.sourceSessionId,
@@ -690,6 +712,22 @@ export function registerAgentRoutes(app: Hono, deps: ApiRouteDeps): void {
         { sharedWithWorkspace: visibility === "workspace" },
       );
     }
+    // Its own model must be one this workspace offers and allows. A save that
+    // names neither field leaves a model the workspace has since dropped.
+    const ownModel = await agentModelSettingForSave(db, deps.settings, home, {
+      model: request.model,
+      reasoningEffort: request.reasoningEffort,
+      current: { model: current.model, reasoningEffort: agentReasoningEffortOf(current) },
+    });
+    const repositories =
+      request.repositories !== undefined
+        ? await agentRepositoriesForSave(
+            workspaceRepositoryCatalog(deps, home.workspaceId),
+            request.repositories,
+            current.repositories,
+            hasPermission(grant.permissions, "github:use"),
+          )
+        : undefined;
     const outcome = await updateAgent(db, home, {
       agentId: current.id,
       expectedVersion: request.expectedVersion,
@@ -708,8 +746,10 @@ export function registerAgentRoutes(app: Hono, deps: ApiRouteDeps): void {
           ? { toolPermissions: request.toolPermissions }
           : {}),
         ...(request.skills !== undefined ? { skills: request.skills } : {}),
+        ...(repositories !== undefined ? { repositories } : {}),
         ...(changesOrganizationAccess ? { organizationAccess: access.organizationAccess } : {}),
         ...(changesEditAccess && request.editAccess ? { editAccess: request.editAccess } : {}),
+        ...(ownModel ?? {}),
         ...(changesVisibility
           ? {
               visibility,

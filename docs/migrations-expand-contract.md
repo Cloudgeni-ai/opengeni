@@ -166,10 +166,41 @@ finish its safe wait for older snapshots (also needed for partial/expression
 indexes when the reader uses another table). It temporarily disables
 `lock_timeout` for `CREATE/DROP INDEX CONCURRENTLY` and restores the caller's
 setting afterwards. Historical `lock-timeout=5s` directive text remains immutable
-and parseable, but does not bound these waits. Ordinary migration DDL still uses
-its five-second lock timeout. A failed or interrupted concurrent build is never
+and parseable, but does not bound these waits. Ordinary migration DDL uses the
+runner's short lock waits (below). A failed or interrupted concurrent build is never
 treated as applied: the next attempt drops an invalid index concurrently and
 rebuilds it before the migration receipt is written. No reader is cancelled.
+
+**Ordinary migrations retry short lock waits.** An ordinary file runs as one
+transaction with its ledger row. Each lock waits at most 300 ms; a file that
+times out on a lock (`55P03`) or is aborted as a deadlock victim (`40P01`) has
+rolled back entirely, so the runner pauses briefly and reruns it, like the
+in-file loops of 1624 and 1807. The last attempt (the 30th, or the first to
+start 20 s after the first) waits up to 5 s, the single wait the runner used
+before. Traffic queued behind a waiting `ACCESS EXCLUSIVE` request therefore
+stalls for at most 300 ms per attempt. A file that sets its own `lock_timeout`
+chose how long one wait may stall traffic, so it runs as before retries: one
+attempt, waiting up to 5 s until it sets its own timeout, that fails on a lock
+timeout (rerunning would multiply the stall); it is still rerun after a
+deadlock. A mention in a comment does not count. Prefer leaving `lock_timeout` to the runner; on hot
+tables the guard accepts at most 5 s. A final failure names the file, the
+attempts and the time spent, and keeps the PostgreSQL error code; each retry
+logs the file, code, attempt and elapsed time to stderr.
+
+**Take the strongest lock on a hot table first.** A file that holds a lock that
+blocks writers (a foreign key or trigger, SHARE ROW EXCLUSIVE; a plain index,
+SHARE) and then waits for EXCLUSIVE or ACCESS EXCLUSIVE on the same table (a
+policy, most `ALTER TABLE` forms, `DROP`/`ALTER TRIGGER`, `CREATE RULE`, or dropping a
+foreign key to it or an index on it) deadlocks with any transaction that read
+the table and then writes it. After row changes (UPDATE, DELETE, upsert,
+`SELECT … FOR UPDATE`), waiting for SHARE or stronger does the same with a
+transaction that wrote another row. PostgreSQL aborts whichever transaction
+closes the cycle: the application's write or the migration. Order the strongest
+statement before the foreign key, trigger or row change, or split them into
+separate files. Shipped 1890 has this shape on
+`sessions`; its bytes are frozen, so `LOCK_FIRST_MIGRATIONS` in
+`packages/db/src/migration-lock-plans.ts` makes the runner take `ACCESS
+EXCLUSIVE` on `sessions` first. Never add an unshipped file there.
 
 **Rename a column or table.** Prefer not to: names are cheap, outages are not.
 If you must, add the new column (or table), keep both in sync with a trigger or
@@ -242,9 +273,15 @@ degraded. It is logged as `Runtime database posture is degraded`, counted
 in `opengeni_runtime_database_degraded_findings`, and alerted as
 `OpenGeniRuntimeDatabaseGrantMissing`. Startup and readiness still pass,
 and only the calls to those routines fail. Every other finding stays fatal
-for startup and readiness. So a migration that revokes a grant the previous
-binary still requires no longer takes the fleet out, but the release gates
-still catch it. Withhold and defer grants as described below.
+for startup and readiness, except runtime or PUBLIC EXECUTE on an owner
+trigger function, which is degraded too: the owner check every owner
+SECURITY DEFINER trigger function starts with (1968) means it lends no owner
+rights, and a new trigger function holds PUBLIC's default grant from its
+migration until role provisioning revokes it. Still revoke that grant in
+the migration that creates the function. So a migration that revokes a
+grant the previous binary still requires no longer takes the fleet out, but
+the release gates still catch it. Withhold and defer grants as described
+below.
 
 **A new definer the runtime must call takes two releases.** Create it without
 runtime EXECUTE, and register it in `RUNTIME_DEFINER_ROUTINES` and
@@ -299,6 +336,9 @@ the pinned previous release and production already contain 1599.
 1359 created the session content collector and its inventory withheld and
 1697 grants them; both the pinned previous release and production already
 contain 1359.
+1711 created the Slack open-thread check and 1714 the idle pumps' due-time
+reader withheld, and 1715 grants both; both the pinned previous release and
+production already contain 1711 and 1714.
 1482 and 1487 created the Nango in-use check and live owner listing withheld
 and 1499 grants them; 1499 ships in the release after the one that contains 1487.
 Pin only the binary production really runs
@@ -616,6 +656,8 @@ merge; the full CI impact plan runs after merge, following repository policy.
 | `unbatched-data` | Existing-table UPDATE/DELETE and INSERT SELECT from potentially large existing sources need a rolling or post-release batched backfill. Known single-row config changes are allowed. |
 | `unannotated-contract` | DROP TABLE/COLUMN, table/column RENAME and TRUNCATE need the existing `-- contract-step:` annotation naming the earlier release that stopped using the shape, or why the previous release is unaffected. |
 | `explicit-lock` | Remove explicit `LOCK [TABLE]`; explain any unavoidable lock using an exception. |
+| `hot-table-lock-upgrade` | From 1890: on a hot table (`HOT_TABLES`: sessions, turns, events, credit and usage tables and similar), take EXCLUSIVE or ACCESS EXCLUSIVE before any writer-blocking lock on the same table, and SHARE or stronger before any row change, not after. Drops of foreign keys and indexes resolve through earlier files (including DO blocks and renames), and an unresolved `_fkey` drop counts as every held hot table; dynamic SQL in a DO block (quoted or dollar-quoted) is read too, and an unresolved target counts as every held hot table. |
+| `hot-table-lock-timeout` | From 1890: a file that takes SHARE or stronger on a hot table must not set `lock_timeout` to 0, `DEFAULT`, `RESET` it, or above 5 s. |
 | `maintenance-concurrent-index` | Move concurrent builds outside the parked window, into a rolling migration. |
 | `maintenance-batched-backfill` | Move batches into a rolling or post-release migration. |
 | `maintenance-unbatched-data` | Split large-table data work from the short maintenance cutover; run a rolling or post-release batched backfill. |

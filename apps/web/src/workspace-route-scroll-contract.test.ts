@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 
 type ScrollContract =
   | { kind: "page"; source: string; scrollSource?: string }
-  | { kind: "self-managed"; source: string }
+  | { kind: "self-managed"; source: string; scrollSource?: string }
   | { kind: "redirect" };
 
 const workspaceRouteContracts = {
@@ -13,6 +13,8 @@ const workspaceRouteContracts = {
   workspaceSessionsRoute: {
     kind: "self-managed",
     source: "../../../packages/react/src/app/routes/sessions-index.tsx",
+    // Home renders its scroll model through the shared new-chat layout.
+    scrollSource: "../../../packages/react/src/app/components/new-chat-layout.tsx",
   },
   workspaceSessionRoute: {
     kind: "self-managed",
@@ -28,7 +30,9 @@ const workspaceRouteContracts = {
   workspaceRigsRoute: { kind: "page", source: "routes/rigs.tsx" },
   workspaceRigDetailRoute: { kind: "page", source: "routes/rig-detail.tsx" },
   workspaceMachinesRoute: { kind: "page", source: "routes/machines.tsx" },
-  workspaceComputerUseRoute: { kind: "page", source: "routes/computer-use.tsx" },
+  // Computer use moved to This computer; the old URL redirects.
+  workspaceComputerUseRoute: { kind: "redirect" },
+  workspaceThisComputerRoute: { kind: "page", source: "routes/this-computer.tsx" },
   workspaceReadOnlyChatsRoute: { kind: "page", source: "routes/read-only-chats.tsx" },
   workspaceLegacyReadOnlyChatsRoute: { kind: "redirect" },
   workspaceInboxRoute: { kind: "page", source: "routes/inbox.tsx" },
@@ -144,8 +148,7 @@ describe("workspace route scroll ownership", () => {
     for (const contract of Object.values(workspaceRouteContracts)) {
       if (contract.kind === "redirect" || sources.has(contract.source)) continue;
       sources.set(contract.source, await source(contract.source));
-      const scrollSource =
-        contract.kind === "page" && "scrollSource" in contract ? contract.scrollSource : undefined;
+      const scrollSource = "scrollSource" in contract ? contract.scrollSource : undefined;
       if (scrollSource && !sources.has(scrollSource)) {
         sources.set(scrollSource, await source(scrollSource));
       }
@@ -161,8 +164,9 @@ describe("workspace route scroll ownership", () => {
           "<ContentPage",
         );
       } else {
+        const explicitScrollSource = "scrollSource" in contract ? contract.scrollSource : undefined;
         expect(
-          routeSource,
+          explicitScrollSource ? sources.get(explicitScrollSource)! : routeSource,
           `${route} must declare its intentional internal scroll model`,
         ).toContain('data-workspace-scroll-owner="self-managed"');
       }

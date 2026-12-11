@@ -163,6 +163,7 @@ async fn respond(
         ),
         request @ Request::HandOff { .. } => done(hand_off(handle, request).await),
         Request::Restart { id } => done(handle.restart(id).await),
+        Request::GrowDisk { id, disk_mib } => done(handle.grow_disk(id, disk_mib).await),
         Request::Remove { id, generation } => done(handle.remove(id, generation).await),
         Request::Touch {
             id,
@@ -617,7 +618,10 @@ fn error_reply(error: &HostError) -> Reply {
             HostError::Invalid(_) => ErrorCode::Invalid,
             HostError::Stale { .. } | HostError::Superseded { .. } => ErrorCode::Stale,
             HostError::Unreachable { .. } => ErrorCode::Unreachable,
-            HostError::HostFull { .. } => ErrorCode::HostFull,
+            // A host without its base image yet refuses creates of it as a
+            // full one does: the control service places them elsewhere,
+            // and callers of earlier releases already retry it.
+            HostError::HostFull { .. } | HostError::NoBaseImage(_) => ErrorCode::HostFull,
             HostError::Io(_) | HostError::Stopped => ErrorCode::Internal,
             HostError::LeaseLapsed | HostError::CannotCapture(_) => ErrorCode::Unavailable,
             HostError::NotAdmitted => ErrorCode::Expired,

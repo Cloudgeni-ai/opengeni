@@ -1,6 +1,6 @@
 import { isStaticToolRow, redactPayload, stringifyPayload } from "@opengeni/react/timeline-model";
 import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
-import { Pressable, ScrollView, Text, View, type TextStyle } from "react-native";
+import { Pressable, ScrollView, Text, View, type TextStyle, type ViewStyle } from "react-native";
 import Animated, {
   cancelAnimation,
   Easing,
@@ -65,6 +65,8 @@ const TITLE_LINE_HEIGHT = 20;
 export function Chip({ chip }: { chip: DisclosureChip }) {
   const theme = useNativeTimelineTheme();
   const scaled = useTextScale();
+  // Mono at every size, like the web chip. At accessibility sizes the row
+  // gives the chip its full width, so a status word fits on one line.
   const text: TextStyle = {
     ...fontStyle(theme, 400, "mono"),
     fontSize: theme.size.xs,
@@ -102,6 +104,61 @@ export function Chip({ chip }: { chip: DisclosureChip }) {
     );
   }
   return <Text style={text}>{chip.text}</Text>;
+}
+
+/**
+ * The shell of an activity row: the lead glyphs (chevron, icon) beside the
+ * content at ordinary text sizes. At accessibility sizes the scaled glyphs
+ * take a line of their own and the content gets the whole row width, so a
+ * title or chip breaks between words instead of mid-word in a narrow column
+ * that starts a third of the way across. Keyed on the layout mode, so a live
+ * text-size change remounts the row instead of flipping its direction in place.
+ */
+export function ActivityRowFrame({
+  lead,
+  children,
+  trailing,
+  align,
+  style,
+}: {
+  lead: ReactNode;
+  children: ReactNode;
+  trailing?: ReactNode | undefined;
+  align: "center" | "flex-start";
+  style?: ViewStyle | undefined;
+}) {
+  const layoutKey = useTextLayoutKey();
+  if (layoutKey === "accessibility") {
+    return (
+      <View
+        key={layoutKey}
+        testID="activity-row-frame"
+        style={[style, { flexDirection: "column", alignItems: "stretch", gap: 4 }]}
+      >
+        <View
+          testID="activity-row-lead"
+          style={{ flexDirection: "row", alignItems: "flex-start", gap: 8 }}
+        >
+          {lead}
+        </View>
+        {children}
+        {trailing == null ? null : (
+          <View style={{ alignSelf: "flex-start", maxWidth: "100%" }}>{trailing}</View>
+        )}
+      </View>
+    );
+  }
+  return (
+    <View
+      key={layoutKey}
+      testID="activity-row-frame"
+      style={[style, { flexDirection: "row", alignItems: align, gap: 8 }]}
+    >
+      {lead}
+      {children}
+      {trailing}
+    </View>
+  );
 }
 
 /** The web `animate-og-pulse` dot that rides a running preview. */
@@ -242,9 +299,9 @@ export function ActivityDisclosure({
   const chip =
     chipProp ??
     (failed
-      ? ({ tone: "bad", text: "failed" } as const)
+      ? ({ tone: "bad", text: t("timeline.chip.failed") } as const)
       : cancelled
-        ? ({ tone: "interrupted", text: "interrupted" } as const)
+        ? ({ tone: "interrupted", text: t("timeline.chip.interrupted") } as const)
         : undefined);
   // The host may keep tool-call rows static (`toolRows="static"`); the shared
   // rule still opens a row that can open and shows a failure, or opens on its
@@ -353,33 +410,25 @@ export function ActivityDisclosure({
   }
 
   const hasBody = expandable && !staticRow && children != null;
-  // At accessibility sizes the title wraps; the chevron and icon then sit on
-  // its first line (each in a box one title line tall) instead of centring on
-  // the whole block, which put them beside the second line.
+  // At accessibility sizes the chevron and icon take their own line (each in a
+  // box one title line tall) and the title wraps under them at full width.
   const align = wrapping ? "flex-start" : "center";
   const firstLine = { height: scaled(TITLE_LINE_HEIGHT), justifyContent: "center" } as const;
   const trailing =
     media != null && !open ? (
-      <View testID="activity-row-media" style={wrapping ? null : { paddingLeft: 8, flexShrink: 0 }}>
+      <View
+        testID="activity-row-media"
+        style={wrapping ? { maxWidth: "100%" } : { paddingLeft: 8, flexShrink: 0 }}
+      >
         {media}
       </View>
     ) : chip && !open ? (
-      <View testID="activity-row-chip" style={wrapping ? null : { paddingLeft: 8 }}>
+      <View testID="activity-row-chip" style={wrapping ? { maxWidth: "100%" } : { paddingLeft: 8 }}>
         <Chip chip={chip} />
       </View>
     ) : null;
-  const row = (
-    <View
-      style={{
-        flexDirection: "row",
-        alignItems: align,
-        gap: 8,
-        minHeight: ROW_MIN_HEIGHT,
-        paddingHorizontal: 6,
-        paddingVertical: 10,
-        borderRadius: theme.radius.sm,
-      }}
-    >
+  const lead = (
+    <>
       {hasBody ? (
         <View
           testID="activity-row-chevron"
@@ -393,6 +442,20 @@ export function ActivityDisclosure({
       <View testID="activity-row-icon" style={firstLine}>
         {iconNode}
       </View>
+    </>
+  );
+  const row = (
+    <ActivityRowFrame
+      lead={lead}
+      align={align}
+      trailing={wrapping ? null : trailing}
+      style={{
+        minHeight: ROW_MIN_HEIGHT,
+        paddingHorizontal: 6,
+        paddingVertical: 10,
+        borderRadius: theme.radius.sm,
+      }}
+    >
       {/* At accessibility sizes the title takes the whole column: the preview
           and the chip or media stack under it instead of taking width beside
           it, which left the title one letter per line next to a wide chip. */}
@@ -400,7 +463,7 @@ export function ActivityDisclosure({
         testID="activity-row-title-column"
         style={
           wrapping
-            ? { flexDirection: "column", alignItems: "flex-start", gap: 4, flex: 1, minWidth: 0 }
+            ? { flexDirection: "column", alignItems: "flex-start", gap: 4, minWidth: 0 }
             : { flexDirection: "row", alignItems: align, gap: 8, flex: 1, minWidth: 0 }
         }
       >
@@ -414,8 +477,7 @@ export function ActivityDisclosure({
         ) : null}
         {wrapping ? trailing : null}
       </View>
-      {wrapping ? null : trailing}
-    </View>
+    </ActivityRowFrame>
   );
   if (!hasBody) return row;
   return (

@@ -86,7 +86,8 @@ describe("skill_save gateway", () => {
         throw new Error("Discovery must not save content");
       },
     });
-    expect(definition.description).toContain("behavioral preferences");
+    expect(definition.description).toContain("context-specific preferences");
+    expect(definition.description).toContain("lasting preferences");
     expect(definition.description).toContain("description");
     expect(definition.description).toContain("instruction_policy_save");
     expect(definition.description).toContain("Off prevents agent authoring");

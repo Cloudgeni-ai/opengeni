@@ -10,6 +10,8 @@
 mod adapter;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod captured_frames;
+// The text clipboard is served by the Linux and macOS adapters only.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 mod clipboard;
 mod desktop_session;
 #[cfg(any(target_os = "linux", test))]

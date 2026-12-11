@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
 
-import { createDb, createRig, createWorkspace, type DbClient } from "../src";
+import { createAgent, createDb, createRig, createWorkspace, type DbClient } from "../src";
 import {
   resolveAppActionTargets,
   savedAppActionApprovalCard,
@@ -654,6 +654,7 @@ test("a resumed attempt reads the wording its approval was first saved with", as
           kind: "generic",
           title: "Remove the Gmail connection for bendik@cloudgeni.ai?",
           targetFacts: [{ label: "Added", value: "14 Oct 2026, 07:41 UTC" }],
+          before: { values: { name: "Gmail" }, revision: "2" },
         })},
         'pending')`;
   });
@@ -661,6 +662,8 @@ test("a resumed attempt reads the wording its approval was first saved with", as
   expect(await savedAppActionApprovalCard(client.db, { ...scope, approvalId: "call-1" })).toEqual({
     title: "Remove the Gmail connection for bendik@cloudgeni.ai?",
     targetFacts: [{ label: "Added", value: "14 Oct 2026, 07:41 UTC" }],
+    // The values it changes from are kept too, so a resumed attempt shows the same diff.
+    before: { values: { name: "Gmail" }, revision: "2" },
   });
   expect(
     await savedAppActionApprovalCard(client.db, { ...scope, approvalId: "call-2" }),
@@ -1096,4 +1099,57 @@ test("ids are read as their routes read them; the organization's custom models a
   expect(
     (await resolveAppActionTargets(client.db, scope, remove("openrouter"))).customModelId,
   ).toEqual({ kind: "custom model" });
+});
+
+test("an agent update reads the agent's current values, so its approval shows what changes", async () => {
+  if (!client) return;
+  const org = await organization("Cloudgeni");
+  const person = await member(org.accountId, org.workspaceId, "member", [
+    "workspace:read",
+    "sessions:read",
+  ]);
+  const { agent } = await createAgent(
+    client.db,
+    { accountId: org.accountId, workspaceId: org.workspaceId },
+    {
+      visibility: "workspace",
+      ownerSubjectId: null,
+      name: "Engineer",
+      description: "Builds Opengeni",
+      avatar: null,
+      instructions: "Build Opengeni.\n\n## Principles\n- Never break production.",
+      firstMessage: "",
+      memoryEnabled: false,
+      origin: "app",
+      sourceSessionId: null,
+      createdBySubjectId: person,
+      maxPerWorkspace: 500,
+    },
+  );
+  const targets = await resolveAppActionTargets(
+    client.db,
+    { accountId: org.accountId, workspaceId: org.workspaceId, subjectId: person },
+    {
+      id: "updateAgent",
+      pathParameters: { workspaceId: org.workspaceId, agentId: agent.id },
+      body: { expectedVersion: agent.version, instructions: "x" },
+    },
+  );
+  expect(targets.agentId?.name).toBe("Engineer");
+  expect(targets.agentId?.current).toEqual({
+    values: {
+      name: "Engineer",
+      description: "Builds Opengeni",
+      avatar: null,
+      visibility: "workspace",
+      editAccess: "creator_and_admins",
+      memoryEnabled: false,
+      model: null,
+      reasoningEffort: null,
+      toolPermissions: [],
+      skills: [],
+      instructions: "Build Opengeni.\n\n## Principles\n- Never break production.",
+    },
+    revision: String(agent.version),
+  });
 });
