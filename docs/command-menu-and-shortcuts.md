@@ -83,6 +83,11 @@ character typed, so ⌘/ works on layouts where "/" needs Shift.
 | Shortcut cheat sheet | ⌘/ | Ctrl+/ | Slack's key |
 
 Desktop keeps ⌥⌘1 to 9 for switching accounts and ⌘[ / ⌘] for back and forward.
+The page never takes a key the desktop menu bar uses: it handles its keys
+first, so a shared key would silently disable the menu item. A test
+(`apps/web/src/desktop-menu-keys.test.ts`) fails on any such overlap.
+The workspace panel's tools therefore have no number keys; the panel's list
+opens them.
 
 **Start recording** is the Meetings page's Start recording button, from
 anywhere: it shows Meetings and starts recording with that page's defaults

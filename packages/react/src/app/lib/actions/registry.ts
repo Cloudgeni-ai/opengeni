@@ -36,10 +36,15 @@ import type { SessionListRow } from "../../../session-list-model";
 import type { Recording } from "@opengeni/contracts";
 import type { RecorderState } from "@opengeni/sdk/recordings";
 import { canStartRecording } from "../../../meetings/recorder-state";
-import type { ActionSurface, Chord, ChordPlatform } from "./chords";
+import {
+  applicableChords,
+  chordAccelerator,
+  type ActionSurface,
+  type Chord,
+  type ChordPlatform,
+} from "./chords";
 import type { ChatOperations } from "./chat-operations";
 import { CHOOSE_MODEL_ACTION_ID } from "./composer-model-picker";
-import { PANEL_TOOL_CHORDS } from "../panel-tools";
 
 export type ActionGroup = "chat" | "meetings" | "navigate" | "view" | "help";
 
@@ -118,8 +123,6 @@ export type ActionEnv = {
   chatList: boolean;
   /** Whether chats have the right-hand workspace panel on this surface. */
   workspacePanel: boolean;
-  /** Whether the chat's panel opens its tools by number (the calm workbench). */
-  panelTools: boolean;
   /** Every workspace open to the person, in the workspace picker's order. */
   workspaces: readonly WorkspaceChoice[];
   /** Whether the person may fork the chat on screen. */
@@ -146,8 +149,6 @@ export type ActionEnv = {
   openInbox(): void;
   toggleSidebar(): void;
   toggleWorkspacePanel(): void;
-  /** Opens the chat's panel on its tool at `index` (0-based). */
-  openPanelTool(index: number): void;
   findInChat(): void;
   searchMessages(query?: string): void;
   /** Opens a chat at one message the ⌘K menu found, with Find on the query
@@ -634,20 +635,6 @@ export function appActions(): readonly AppAction[] {
       run: (env) => env.toggleWorkspacePanel(),
     },
     {
-      id: "view.panelTool",
-      title: "Panel tool 1 to 9",
-      group: "view",
-      icon: PanelRightIcon,
-      chords: PANEL_TOOL_CHORDS,
-      chordSummary: (platform) => (platform === "mac" ? "⌥⌘1 – ⌥⌘9" : "Ctrl+Alt+1 – Ctrl+Alt+9"),
-      inCommandMenu: false,
-      available: (env) => env.panelTools && pageChatOf(env) !== null,
-      run: (env, _chat, chord) => {
-        const index = chord ? Number(chord.code.slice(5)) - 1 : 0;
-        env.openPanelTool(index);
-      },
-    },
-    {
       id: "help.shortcuts",
       title: "Keyboard shortcuts",
       group: "help",
@@ -663,4 +650,23 @@ export function appActions(): readonly AppAction[] {
 
 export function findAction(id: string): AppAction | undefined {
   return appActions().find((action) => action.id === id);
+}
+
+/**
+ * The chord the desktop menu bar shows and owns for an action; the page
+ * handles the action's other chords itself.
+ */
+export function menuOwnedChord(action: AppAction, platform: ChordPlatform): Chord | undefined {
+  if (!action.desktopMenu) return undefined;
+  // ⌥ chords stay with the page: a menu would take ⌥↑ from the composer's caret.
+  // Formatting keys stay with the page too, so ⌘B can still bold rich text.
+  return applicableChords(action.chords, "desktop", platform).find(
+    (chord) => (!chord.alt || chord.mod) && !chord.formatting,
+  );
+}
+
+/** The menu bar accelerator for an action, or null when the menu shows no key. */
+export function menuChord(action: AppAction, platform: ChordPlatform): string | null {
+  const chord = menuOwnedChord(action, platform);
+  return chord ? chordAccelerator(chord) : null;
 }
