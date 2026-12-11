@@ -4096,4 +4096,41 @@ describe("a long controller request inside an API-direct request", () => {
       server.stop(true);
     }
   });
+
+  test("a request stopped during the curl fallback's setup starts no further writes", async () => {
+    const writes: string[] = [];
+    const commands: string[] = [];
+    let stopped = false;
+    const client = new BrowserControlClient(
+      {
+        async exec(args) {
+          commands.push(args.cmd);
+          if (args.cmd.includes("install -d")) {
+            // The owner stops while the directory is being created.
+            await Bun.sleep(5);
+            stopped = true;
+            return { exitCode: 0, output: "OPENGENI_BROWSER_CONTROL_CLIENT_OK" };
+          }
+          return { exitCode: 0, output: "" };
+        },
+        async writeFile(input) {
+          writes.push(input.path);
+          return undefined as never;
+        },
+      },
+      {
+        adminToken,
+        trackRequest: async (request) =>
+          await request(() => {
+            if (stopped) throw new Error("direct operation stopped");
+          }),
+      },
+    );
+    await expect(client.addAllowedOrigins(["https://example.test"])).rejects.toThrow(
+      "direct operation stopped",
+    );
+    // Before: the request body and the curl config were still written.
+    expect(writes).toEqual([]);
+    expect(commands.filter((cmd) => cmd.includes("curl --disable"))).toEqual([]);
+  });
 });

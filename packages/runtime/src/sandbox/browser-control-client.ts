@@ -4131,6 +4131,8 @@ async function writePrivateFile(
   },
   timeoutMs = 60_000,
 ): Promise<void> {
+  // Each write is a dispatch: a stopped tracked request starts no new one.
+  checkControllerDispatch();
   if (session.writePlacementPrivate) {
     await session.writePlacementPrivate(input);
     return;
@@ -4189,6 +4191,7 @@ async function writePrivateFile(
     `chmod 0600 -- ${shellQuote(path)};`,
     `printf '%s\n' ${shellQuote(COMMAND_OK)}`,
   ].join(" ");
+  checkControllerDispatch();
   const started = session.exec
     ? await session.exec({
         cmd: command,
@@ -4239,6 +4242,7 @@ async function runChecked(
   timeoutMs = 60_000,
 ): Promise<void> {
   const bounded = boundedTimeout(timeoutMs);
+  checkControllerDispatch();
   const result = session.exec
     ? await session.exec({
         cmd: command,
@@ -4290,6 +4294,7 @@ async function readText(
   maxBytes: number,
   timeoutMs: number,
 ): Promise<string> {
+  checkControllerDispatch();
   const privatePath = absolutePrivatePath(path, "browser private response path");
   if (
     !Number.isSafeInteger(maxBytes) ||
@@ -4362,6 +4367,7 @@ async function readBytes(
   maxBytes: number,
   timeoutMs: number,
 ): Promise<Uint8Array> {
+  checkControllerDispatch();
   const privatePath = absolutePrivatePath(path, "browser private binary response path");
   if (
     !Number.isSafeInteger(maxBytes) ||
