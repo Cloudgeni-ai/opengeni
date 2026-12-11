@@ -8071,9 +8071,14 @@ function repositoryFolderCouldMatch(
       case "equals":
       case "in":
         return among(condition.value);
+      // Event matching compares names exactly, so only the exact name (as
+      // its folder spells it, in lowercase) excludes it; another spelling may
+      // still let it through.
       case "not_equals":
       case "not_in":
-        return !among(condition.value);
+        return !(Array.isArray(condition.value) ? condition.value : [condition.value]).some(
+          (one) => one === name,
+        );
       case "contains":
         return typeof condition.value === "string"
           ? name.includes(condition.value.toLowerCase())

@@ -94,6 +94,13 @@ test("not when its own file takes the folder an event's repository would open in
   expect(
     automationBringsRepository(withFile("repos/github.com/acme/api", ["web"], "contains"), kind),
   ).toBe(true);
+  // Another spelling of its name may still match an event about it.
+  expect(
+    automationBringsRepository(
+      withFile("repos/github.com/acme/api", ["Acme/API"], "not_equals"),
+      kind,
+    ),
+  ).toBe(false);
   // Let through, it is.
   expect(
     automationBringsRepository(withFile("repos/github.com/acme/api", ["acme/web"], "not_in"), kind),
