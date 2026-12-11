@@ -527,8 +527,11 @@ const LIVE_NOTE_FOLD_MS = 220;
 const LIVE_NOTE_GAP_PX = 20;
 /** The scroller's `pb-6`: the room below the last row at the true end. */
 const END_ROOM_PX = 24;
-/** The `h-8` end spacer kept under controls floating over the bottom edge. */
-const FLOATING_ROOM_PX = 32;
+/**
+ * The `h-6.75` end spacer kept under controls floating over the bottom edge:
+ * with `pb-6`, 51px, so the last row clears the 32px controls 7px up by 12px.
+ */
+const FLOATING_ROOM_PX = 27;
 /** Longest a bottom-space loan waits for an opening work list to grow into it. */
 const LIVE_NOTE_RESERVE_MS = 700;
 /** Lets a live work disclosure report whether it is open (see `reportLiveFold`). */
@@ -3211,7 +3214,7 @@ export function MessageTimeline({
                               data-og-timeline-floating-room=""
                               data-og-timeline-chrome=""
                               aria-hidden="true"
-                              className="h-8 w-full"
+                              className="h-6.75 w-full"
                             />
                           ) : null}
                         </div>
@@ -3241,7 +3244,7 @@ export function MessageTimeline({
                           className={cn(
                             "pointer-events-none absolute inset-x-0 z-10 flex flex-col items-center gap-2",
                             // Above the floating lane, which holds the jump buttons.
-                            floatingControls ? "bottom-14" : "bottom-3",
+                            floatingControls ? "bottom-12.75" : "bottom-3",
                           )}
                         >
                           <AnimatePresence>
@@ -3267,9 +3270,10 @@ export function MessageTimeline({
                           <div
                             // Room for both, filled from the bottom: ↓ keeps its
                             // place when ↑ comes or goes, and empty room lets
-                            // touches through to the conversation.
+                            // touches through to the conversation. 7px up, level
+                            // with the floating chips.
                             data-og-timeline-nav="stack"
-                            className="pointer-events-none absolute right-3 bottom-3 z-10 flex h-19 w-8 flex-col items-center justify-end gap-3"
+                            className="pointer-events-none absolute right-3 bottom-1.75 z-10 flex h-19 w-8 flex-col items-center justify-end gap-3"
                           >
                             <AnimatePresence>
                               {questionNavButton}

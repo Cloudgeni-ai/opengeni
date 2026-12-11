@@ -17,6 +17,15 @@ const fieldStyles: FieldStyle[] = [];
 const fieldPrompts: { placeholder?: string | undefined; hint?: string | undefined }[] = [];
 type LayoutStyle = { width?: number; height?: number; margin?: number; gap?: number };
 const viewStyles: LayoutStyle[] = [];
+type DockStyle = LayoutStyle & { paddingTop?: number; paddingHorizontal?: number };
+type LayoutEvent = { nativeEvent: { layout: { height: number } } };
+/** Every view's flattened style and layout callback, in render order. */
+const layoutViews: { style: DockStyle; onLayout?: ((event: LayoutEvent) => void) | undefined }[] =
+  [];
+function flatten(style: unknown): DockStyle {
+  if (!Array.isArray(style)) return (style as DockStyle | null | undefined) ?? {};
+  return Object.assign({}, ...style.map(flatten));
+}
 const buttons: { label?: string; hitSlop?: number; style: LayoutStyle }[] = [];
 const textLayouts: ((event: { nativeEvent: { lines: unknown[] } }) => void)[] = [];
 let fontScale = 1;
@@ -52,6 +61,7 @@ function findPadding(
 }
 function HostView(props: {
   style?: PaddingStyle & LayoutStyle;
+  onLayout?: (event: LayoutEvent) => void;
   children?: ReactNode;
   ref?: Ref<{
     measureInWindow: (callback: (x: number, y: number, w: number, h: number) => void) => void;
@@ -61,6 +71,7 @@ function HostView(props: {
     measureInWindow: (callback) => callback(0, dockBottom - 60, 390, 60),
   }));
   if (props.style && !Array.isArray(props.style)) viewStyles.push(props.style);
+  layoutViews.push({ style: flatten(props.style), onLayout: props.onLayout });
   return createElement(
     "div",
     {
@@ -753,5 +764,43 @@ test("the conversation's room ends at the live keyboard, less what the composer 
     expect(margin(plain)).toBeNaN();
   } finally {
     await plain.unmount();
+  }
+});
+
+test("an `above` that renders nothing takes no room: the dock starts at the surface", async () => {
+  // The session screen always passes its queue and approvals; with neither,
+  // the floating chips sit 8pt above the surface, over nothing opaque.
+  platform = "ios";
+  keyboardMetrics = undefined;
+  layoutViews.length = 0;
+  const Nothing = () => null;
+  const view = await renderComponent(
+    createElement(SessionComposer, {
+      value: "",
+      onChangeText: () => {},
+      onSend: () => {},
+      canSend: false,
+      floating: true,
+      above: createElement(Nothing),
+    }),
+  );
+  const latest = (
+    match: (style: DockStyle & { flexShrink?: number; minHeight?: number }) => boolean,
+  ) => layoutViews.findLast((entry) => match(entry.style))!;
+  const dockStyle = () => latest((style) => style.paddingHorizontal === 12).style;
+  const above = () => latest((style) => style.flexShrink === 1 && style.minHeight === 0);
+  try {
+    // Until it is measured, the dock keeps its room above the surface.
+    expect(dockStyle().paddingTop).toBe(6);
+    expect(dockStyle().gap).toBe(8);
+    await act(async () => above().onLayout!({ nativeEvent: { layout: { height: 0 } } }));
+    expect(dockStyle().paddingTop).toBe(0);
+    expect(dockStyle().gap).toBe(0);
+    // Something shows above it (a queued message): the room comes back.
+    await act(async () => above().onLayout!({ nativeEvent: { layout: { height: 40 } } }));
+    expect(dockStyle().paddingTop).toBe(6);
+    expect(dockStyle().gap).toBe(8);
+  } finally {
+    await view.unmount();
   }
 });

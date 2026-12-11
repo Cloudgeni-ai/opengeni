@@ -113,11 +113,12 @@ test("on a phone the jump buttons stack at the right edge, ↑ above ↓", async
 
     // Room for both, filled from the bottom: ↓ never moves when ↑ comes or
     // goes, and the empty room lets touches through to the conversation.
+    // 7px up, level with the floating chips (session-chrome's `mb-1.75`).
     const classes = stack.className.split(" ");
     for (const name of [
       "absolute",
       "right-3",
-      "bottom-3",
+      "bottom-1.75",
       "h-19",
       "w-8",
       "flex-col",
@@ -148,13 +149,14 @@ test("on a phone the list keeps constant room at its end for the floating chips"
     const room = () => scroller.querySelector<HTMLElement>("[data-og-timeline-floating-room]");
     // The last thing in the scroller, so the true end includes it.
     expect(scroller.lastElementChild).toBe(room());
-    expect(room()!.className.split(" ")).toContain("h-8");
+    // 24px + 27px: the last row clears the 32px controls 7px up by 12px.
+    expect(room()!.className.split(" ")).toContain("h-6.75");
     expect(room()!.getAttribute("aria-hidden")).toBe("true");
     // The same while reading back and at the tip: nothing jumps as the
     // controls come and go.
     await readAboveTheTip(view.container);
     expect(scroller.lastElementChild).toBe(room());
-    expect(room()!.className.split(" ")).toContain("h-8");
+    expect(room()!.className.split(" ")).toContain("h-6.75");
   } finally {
     await view.unmount();
   }

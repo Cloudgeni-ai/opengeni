@@ -1301,8 +1301,10 @@ describe("SessionChrome on a phone", () => {
     const floating = lane(mounted.container)!;
     expect(floating).not.toBeNull();
     // Out of the row's flow, just above it, and only the pills take touches.
+    // 7px up: where the chips sat in their own row, never higher.
     expect(floating.className).toContain("absolute");
     expect(floating.className).toContain("bottom-full");
+    expect(floating.className.split(" ")).toContain("mb-1.75");
     expect(floating.className).toContain("pointer-events-none");
     const goalChip = floating.querySelector<HTMLElement>('[data-og-session-chrome-signal="goal"]');
     const activity = floating.querySelector<HTMLElement>('[aria-label="Session activity"]');

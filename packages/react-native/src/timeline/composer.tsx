@@ -246,6 +246,10 @@ export function SessionComposer(props: SessionComposerProps) {
   // (Android, older iOS) sits on an opaque band down to the screen edge.
   const glass = useLiquidGlass();
   const seeThrough = floating && glass;
+  // An `above` that renders nothing (no queue or approvals) takes no room:
+  // the dock then starts at the surface, so controls a host floats just
+  // above it (the session's chips) sit over nothing opaque.
+  const [aboveEmpty, setAboveEmpty] = useState(false);
   const restingBottom = composerRestingBottom({ floating, ios, bottomInset: props.bottomInset });
   const Dock = Platform.OS === "android" ? AndroidComposerDock : AnimatedComposerDock;
   const t = useOpenGeniText();
@@ -385,8 +389,8 @@ export function SessionComposer(props: SessionComposerProps) {
       style={[
         {
           paddingHorizontal: props.inset ?? 12,
-          paddingTop: 6,
-          gap: 8,
+          paddingTop: aboveEmpty ? 0 : 6,
+          gap: aboveEmpty ? 0 : 8,
           backgroundColor: seeThrough ? "transparent" : c.bg,
         },
         // Never taller than the room under the chat header: the keyboard's
@@ -396,7 +400,11 @@ export function SessionComposer(props: SessionComposerProps) {
     >
       {seeThrough ? <ScrollEdgeFade color={c.bg} band={props.scrollEdge ?? true} /> : null}
       {props.above ? (
-        <View pointerEvents="box-none" style={{ flexShrink: 1, minHeight: 0 }}>
+        <View
+          pointerEvents="box-none"
+          onLayout={(event) => setAboveEmpty(event.nativeEvent.layout.height === 0)}
+          style={{ flexShrink: 1, minHeight: 0 }}
+        >
           {props.above}
         </View>
       ) : null}

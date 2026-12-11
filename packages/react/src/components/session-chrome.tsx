@@ -1555,10 +1555,12 @@ function SessionChromeView({
         {showFloatingLane ? (
           <div
             // Over the conversation just above the status row, left-aligned;
-            // the timeline's jump buttons keep the right edge. Only the pills
-            // take touches, so the reader can still scroll between them.
+            // the timeline's jump buttons keep the right edge. 7px up: where
+            // the chips sat in their own row (its 6px coarse padding and 1px
+            // frame), so floating never lifts them. Only the pills take
+            // touches, so the reader can still scroll between them.
             data-og-session-chrome-floating=""
-            className="pointer-events-none absolute bottom-full left-0 z-20 mb-3 flex max-w-[calc(100%-3.5rem)] items-center gap-2"
+            className="pointer-events-none absolute bottom-full left-0 z-20 mb-1.75 flex max-w-[calc(100%-3.5rem)] items-center gap-2"
           >
             {floatingGoal ? renderSignal(floatingGoal, true) : null}
             {hasActivity ? renderActivity(true) : null}

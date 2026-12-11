@@ -177,6 +177,14 @@ const ROW_GAP_PX = 20;
  * or buttons coming and going never move the conversation.
  */
 export const FLOATING_LANE_PX = 44;
+/**
+ * The floating chips' gap above the composer: the 8pt they had as a row in
+ * it, so floating never lifts them. The lane keeps `SIGNAL_SHADOW_ROOM_PX`
+ * under them, so it sits the rest above `overlayInsetBottom` (the composer's
+ * surface, when nothing else is above it).
+ */
+export const FLOATING_CHIPS_GAP_PX = 8;
+const LANE_LIFT_PX = FLOATING_CHIPS_GAP_PX - SIGNAL_SHADOW_ROOM_PX;
 /** A jump button's visible circle; `hitSlop` makes it a 44pt target. */
 const NAV_BUTTON_PX = 32;
 /** The jump buttons' distance from the right edge. */
@@ -356,8 +364,11 @@ export function MessageTimeline(props: NativeMessageTimelineProps) {
   // field both clear it. It only grows: chips leaving or rendering nothing
   // keep the room, so they never move the conversation.
   const [laneHeight, setLaneHeight] = useState(FLOATING_LANE_PX);
-  const laneHeightRef = useRef(FLOATING_LANE_PX);
-  laneHeightRef.current = laneHeight;
+  // The lane sits just above the composer; the room it takes above it.
+  const laneBottom = (props.overlayInsetBottom ?? 0) + LANE_LIFT_PX;
+  const laneRoom = laneHeight + LANE_LIFT_PX;
+  const laneRoomRef = useRef(laneRoom);
+  laneRoomRef.current = laneRoom;
   // A field in a card is being filled in: room for the keyboard below the
   // content (the composer floats over the timeline, so it does not shrink),
   // and no floating buttons over the card.
@@ -458,8 +469,7 @@ export function MessageTimeline(props: NativeMessageTimelineProps) {
       scroller.measureInWindow((_scrollX, scrollTop, _scrollWidth, scrollHeight) => {
         node.measureInWindow((_x, top, _width, height) => {
           // Above the floating lane too: its chips stay up while a card is filled in.
-          const bottom =
-            Math.min(scrollTop + scrollHeight - laneHeightRef.current, keyboardTop) - 12;
+          const bottom = Math.min(scrollTop + scrollHeight - laneRoomRef.current, keyboardTop) - 12;
           const above = scrollTop + INLINE_INPUT_CONTEXT_PX;
           let delta = 0;
           if (top + height > bottom) delta = Math.min(top + height - bottom, top - scrollTop - 8);
@@ -886,7 +896,7 @@ export function MessageTimeline(props: NativeMessageTimelineProps) {
                           0,
                           (props.contentInsetBottom ?? 24) - (props.overlayInsetBottom ?? 0),
                         ) +
-                        laneHeight +
+                        laneRoom +
                         (keyboardLifted ? 0 : (inlineInput?.keyboard ?? 0)),
                       gap: ROW_GAP_PX,
                       flexGrow: 1,
@@ -991,7 +1001,7 @@ export function MessageTimeline(props: NativeMessageTimelineProps) {
                         position: "absolute",
                         left: 0,
                         right: 0,
-                        bottom: props.overlayInsetBottom ?? 0,
+                        bottom: laneBottom,
                         // Grows upward at the largest text sizes, never into the composer.
                         minHeight: FLOATING_LANE_PX,
                         flexDirection: "row",
@@ -1016,8 +1026,7 @@ export function MessageTimeline(props: NativeMessageTimelineProps) {
                       position: "absolute",
                       right: NAV_EDGE_PX,
                       // The bottom button centres on the lane, level with the chips.
-                      bottom:
-                        (props.overlayInsetBottom ?? 0) + (FLOATING_LANE_PX - NAV_BUTTON_PX) / 2,
+                      bottom: laneBottom + (FLOATING_LANE_PX - NAV_BUTTON_PX) / 2,
                       // Always room for both, filled from the bottom: ↓ never moves
                       // when ↑ comes or goes, and either one slides within it.
                       height: 2 * NAV_BUTTON_PX + NAV_STACK_GAP_PX,

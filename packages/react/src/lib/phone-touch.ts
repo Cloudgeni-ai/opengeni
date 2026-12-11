@@ -9,7 +9,7 @@ export const PHONE_TOUCH_QUERY =
 
 /**
  * Shortest conversation that fits the floating controls: the jump stack's
- * 76px plus its 12px inset, below the 64px the header and a pinned work row
+ * 76px plus its 7px inset, below the 64px the header and a pinned work row
  * cover, rounded up. Shorter (a phone held sideways with the keyboard or a
  * chip's panel open), the floating ↑ hides and the chips go back into the
  * status row, so neither covers the header or a pinned work row.

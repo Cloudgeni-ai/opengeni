@@ -237,7 +237,11 @@ mock.module("expo-file-system", () => ({ Directory: Object, File: Object, Paths:
 
 registerDom();
 
-const { MessageTimeline, FLOATING_LANE_PX } = await import("../src/timeline/message-timeline");
+const { MessageTimeline, FLOATING_LANE_PX, FLOATING_CHIPS_GAP_PX } =
+  await import("../src/timeline/message-timeline");
+const { SIGNAL_SHADOW_ROOM_PX: CHIP_ROOM } = await import("../src/timeline/session-signals");
+/** The lane sits this far above the composer, so its chips end 8pt above it. */
+const LANE_LIFT = FLOATING_CHIPS_GAP_PX - CHIP_ROOM;
 const { InlineInputFocusContext } = await import("../src/timeline/inline-input-focus");
 
 // ---------------------------------------------------------------- layout ---
@@ -485,11 +489,14 @@ describe("phone chat: floating controls", () => {
     expect(screen.scroll.bottom).toBe(SCREEN.height - COMPOSER);
     expect(screen.container.querySelector('[data-testid="timeline-nav-lane"]')).toBeNull();
     // The chips' lane floats over the viewport's bottom edge, inside it.
-    expect(screen.lane!.bottom).toBe(screen.scroll.bottom);
+    expect(screen.lane!.bottom).toBe(screen.scroll.bottom - LANE_LIFT);
     expect(screen.lane!.height).toBe(FLOATING_LANE_PX);
     expect(screen.chip!.left).toBeLessThan(24);
     expect(screen.chip!.top).toBeGreaterThanOrEqual(screen.lane!.top);
     expect(screen.chip!.bottom).toBeLessThanOrEqual(screen.lane!.bottom);
+    // 8pt above the composer, as when they were a row in it: never higher.
+    expect(FLOATING_CHIPS_GAP_PX).toBe(8);
+    expect(screen.chip!.bottom).toBe(SCREEN.height - COMPOSER - FLOATING_CHIPS_GAP_PX);
   });
 
   test("the jump buttons are small circles stacked at the right edge, ↑ above ↓", async () => {
@@ -525,7 +532,7 @@ describe("phone chat: floating controls", () => {
     // At the bottom, the last row ends above the lane (and the composer gap).
     const lastRowBottom = withChips.scroll.bottom - padding;
     expect(lastRowBottom).toBeLessThanOrEqual(withChips.lane!.top);
-    expect(padding).toBe(20 + FLOATING_LANE_PX);
+    expect(padding).toBe(20 + FLOATING_LANE_PX + LANE_LIFT);
     await unmount?.();
     unmount = null;
     // Chips appearing or leaving never moves the conversation.
@@ -537,7 +544,7 @@ describe("phone chat: floating controls", () => {
   test("a taller lane (larger text) still clears the last row", async () => {
     const screen = await render({ chips: true, reading: false, chipHeight: 72 });
     expect(screen.lane!.height).toBeGreaterThan(FLOATING_LANE_PX);
-    expect(screen.contentPadding).toBe(20 + screen.lane!.height);
+    expect(screen.contentPadding).toBe(20 + screen.lane!.height + LANE_LIFT);
     expect(screen.scroll.bottom - screen.contentPadding).toBeLessThanOrEqual(screen.lane!.top);
     // The tall chips leave (the lane renders nothing): the room stays.
     await act(async () => {
@@ -567,7 +574,7 @@ describe("phone chat: floating controls", () => {
       keyboardListeners.get("keyboardDidShow")?.({ endCoordinates: { screenY: 700, height: 300 } });
       await wait();
     });
-    // The field ends at 520, above the lane's 44pt (580 - 44 - 12 = 524).
+    // The field ends at 520, above the lane's 45pt (580 - 45 - 12 = 523).
     expect(scrolledTo).toEqual([]);
     // The chips grow to 72pt: the field would sit under them, so it scrolls up.
     await act(async () => {
@@ -575,7 +582,7 @@ describe("phone chat: floating controls", () => {
     });
     // The reveal measures once the new room is laid out.
     await act(wait);
-    expect(scrolledTo).toEqual([520 - (580 - 72 - 12)]);
+    expect(scrolledTo).toEqual([520 - (580 - 72 - LANE_LIFT - 12)]);
   });
 
   test("the keyboard and a growing lane together reveal the field once", async () => {
@@ -598,7 +605,7 @@ describe("phone chat: floating controls", () => {
       laneLayout!({ nativeEvent: { layout: { y: 0, height: 72 } } });
     });
     await act(wait);
-    expect(scrolledTo).toEqual([520 - (580 - 72 - 12)]);
+    expect(scrolledTo).toEqual([520 - (580 - 72 - LANE_LIFT - 12)]);
   });
 
   test("a field focused under an already tall lane, with no software keyboard, is revealed", async () => {
@@ -617,7 +624,7 @@ describe("phone chat: floating controls", () => {
       focus!.focused(field);
     });
     await act(() => new Promise((resolve) => setTimeout(resolve, 450)));
-    expect(scrolledTo).toEqual([520 - (580 - 72 - 12)]);
+    expect(scrolledTo).toEqual([520 - (580 - 72 - LANE_LIFT - 12)]);
   });
 
   test("the lane growing while the keyboard is on its way never cuts its wait short", async () => {
