@@ -492,12 +492,13 @@ const rootRoute = createRootRoute({
     );
     if (target) throw redirect({ href: target, replace: true });
     // A stylesheet a page warm-up missed is fetched again before the next page
-    // draws: many pages and panels share it, and Vite never asks again. If it
-    // still fails, this navigation is the tab's one recovery reload.
+    // draws (for a moment at most): many pages and panels share it, and Vite
+    // never asks again. If it still fails, this navigation is the tab's one
+    // recovery reload.
     const restoring = restoreMissedStylesheets();
     if (!restoring) return;
     return restoring.then((restored) => {
-      if (restored || preload) return;
+      if (restored !== false || preload) return;
       const storage = availableSessionStorage(window);
       if (storage && claimVitePreloadRecovery(storage, currentViteBuildId(document)))
         throw redirect({ href: location.href, reloadDocument: true });

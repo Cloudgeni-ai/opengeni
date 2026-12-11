@@ -10,6 +10,8 @@ type WarmablePage = {
 const QUIET_MS = 1_500;
 const INPUT_EVENTS = ["pointerdown", "touchstart", "scroll", "wheel", "keydown"] as const;
 const STYLESHEET_TRIES = 3;
+/** How long a navigation waits for missed stylesheets fetched again. */
+const RESTORE_WAIT_MS = 2_500;
 
 /** A stylesheet a warm-up missed: its current link and how often it was fetched again. */
 type MissedStylesheet = { link: HTMLLinkElement; tries: number; loading: Promise<boolean> | null };
@@ -152,13 +154,19 @@ function keepMissedStylesheets(whenIdle: (task: () => void) => void): MissedStyl
  * For a host's navigations and the browser coming back online: fetch again
  * every stylesheet a warm-up missed that is still missing. Other pages and
  * panels share them, and Vite never asks for them again. Null when none is
- * missing; otherwise true once all are back.
+ * missing; otherwise true once all are back, false if one failed, or null
+ * if they are still loading after a short wait, so a stalled connection never
+ * holds a navigation (the fetches carry on).
  */
-export function restoreMissedStylesheets(): Promise<boolean> | null {
+export function restoreMissedStylesheets(): Promise<boolean | null> | null {
   if (stillMissing.size === 0) return null;
-  return Promise.all(Array.from(stillMissing, fetchStylesheetAgain)).then((loaded) =>
+  const restoring = Promise.all(Array.from(stillMissing, fetchStylesheetAgain)).then((loaded) =>
     loaded.every(Boolean),
   );
+  return Promise.race([
+    restoring,
+    new Promise<null>((resolve) => setTimeout(() => resolve(null), RESTORE_WAIT_MS)),
+  ]);
 }
 
 /**
@@ -182,8 +190,11 @@ export function warmablePageImport<T>(
     if (stillMissing.size === 0) return module;
     const own = ownMisses.get(load) ?? [];
     const mayShare = warming !== null || sharingPages.has(load);
-    const missed = mayShare ? Array.from(stillMissing) : own;
-    await Promise.all(missed.map(fetchStylesheetAgain));
+    // Its own, as Vite waits for a page's stylesheets; shared ones briefly.
+    await Promise.all([
+      Promise.all(own.map(fetchStylesheetAgain)),
+      mayShare ? restoreMissedStylesheets() : null,
+    ]);
     const failed = own.find((stylesheet) => stillMissing.has(stylesheet));
     if (!failed) return module;
     const error = new Error(`Unable to preload CSS for ${failed.link.href}`);

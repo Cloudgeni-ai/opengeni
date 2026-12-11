@@ -451,6 +451,8 @@ describe("production session conditional loading", () => {
     ["plugins", "over"],
     // Never warmed, it shares them too: the navigation fetches them again.
     ["settings", "over"],
+    // The connection stalls instead: the page still opens after a moment.
+    ["plugins", "stalled"],
   ] as const) {
     test(`a page whose stylesheets stayed missing through warming, opened with the outage ${outage} (${opened})`, async () => {
       const context = await browser.newContext({
@@ -477,6 +479,7 @@ describe("production session conditional loading", () => {
           if (Object.values(stylesheetFetches).every((count) => count >= failures)) exhausted();
           if (outage === "ongoing" || stylesheetFetches[file]! <= failures)
             await route.fulfill({ status: 503, body: "" });
+          else if (outage === "stalled") await new Promise(() => undefined);
           else await route.continue();
         });
       }
@@ -519,6 +522,16 @@ describe("production session conditional loading", () => {
           return;
         }
         void reload.catch(() => undefined);
+        if (outage === "stalled") {
+          await page
+            .getByRole("heading", { level: 1, name: "Capabilities" })
+            .waitFor({ timeout: 10_000 });
+          expect(Object.values(stylesheetFetches)).toEqual(
+            agentsStylesheets.map(() => failures + 1),
+          );
+          expect(documents).toHaveLength(1);
+          return;
+        }
         const expected =
           opened === "agents"
             ? agentsStylesheets
