@@ -9,12 +9,16 @@ import {
   AGENT_INSTRUCTIONS_MAX_LENGTH,
   AGENT_INSTRUCTIONS_SOFT_LIMIT,
   AGENT_NAME_MAX_LENGTH,
+  AGENT_REPOSITORIES_MAX,
+  githubRepositoryIdOf,
   NEW_AGENT_DEFAULT_INSTRUCTIONS,
   NEW_AGENT_DEFAULT_TOOL_PERMISSIONS,
   slackAgentOpenDisclosure,
   type Agent,
+  type AgentRepository,
   type AgentVisibility,
   type CommonAgentTrigger,
+  type ResourceRef,
   type UpdateAgentRequest,
 } from "@opengeni/contracts";
 import type { SessionAvatar as SessionAvatarValue } from "@opengeni/sdk";
@@ -28,7 +32,7 @@ import { SegmentedControl } from "../../../ui/segmented-control";
 import { SettingRow } from "../../../ui/setting-row";
 import { Switch } from "../../../ui/switch";
 import { useAppContext } from "../../app-context";
-import { agentErrorCode, useAgent } from "../../lib/agents";
+import { useAgent } from "../../lib/agents";
 import { useSimplifiedInterface } from "../../lib/simplified-interface";
 import { t } from "../../lib/console-text";
 import { githubConnectedOf } from "../../lib/github-connect";
@@ -43,13 +47,17 @@ import {
   sessionAvatarFromDraft,
   sessionAvatarSeedHue,
 } from "../session/session-avatar-picker";
-import { orgName } from "../../lib/org";
-import { canAdministerOrganization } from "../../lib/workspaces";
 import {
-  AGENT_VERSION_CONFLICT,
+  INSTRUCTIONS_HINT,
+  INSTRUCTIONS_LONG_HINT,
+  INSTRUCTIONS_OVER_LIMIT_HINT,
+  agentSaveErrorText,
   agentViewerCanManage,
-  organizationPeopleLabel,
-  workspacePeopleLabel,
+  agentVisibilityOptions,
+  lengthCount,
+  lengthError,
+  slackNameError,
+  useAgentSharing,
 } from "./agent-page";
 import {
   addAgentSuggestedTrigger,
@@ -58,16 +66,20 @@ import {
   availableCommonTriggers,
   mentionHint,
 } from "./agent-trigger-model";
+import { AgentRepositoriesField, agentRepositoriesRequest } from "./agent-repositories";
+import { repositoryNameOf } from "./agent-trigger-words";
 
-/** Who can use it stays with whoever made the agent and admins. */
-const SHARING_MANAGERS_ONLY = "Only whoever made it, or a workspace admin, can change this.";
-
-export const INSTRUCTIONS_HINT =
-  "What it does and how. Applies in every chat. Put long reference material in Memory.";
-export const INSTRUCTIONS_LONG_HINT =
-  "Long instructions slow every reply. Move reference material to Memory.";
-/** An older agent whose First message joined its Instructions can be over the limit. */
-export const INSTRUCTIONS_OVER_LIMIT_HINT = `Over ${AGENT_INSTRUCTIONS_MAX_LENGTH.toLocaleString("en-US")} characters, so they stay as they are until you shorten them. Other changes save as usual.`;
+// Settings changes these in place too, so they live with the agent page.
+export {
+  INSTRUCTIONS_HINT,
+  INSTRUCTIONS_LONG_HINT,
+  INSTRUCTIONS_OVER_LIMIT_HINT,
+  ONLY_ME_UNAVAILABLE,
+  ORGANIZATION_ACCESS_ADMIN_ONLY,
+  agentSaveErrorText,
+  lengthCount,
+  lengthError,
+} from "./agent-page";
 
 export type AgentFormValues = {
   name: string;
@@ -76,6 +88,8 @@ export type AgentFormValues = {
   instructions: string;
   memoryEnabled: boolean;
   visibility: AgentVisibility;
+  /** The repositories every chat and run of it opens. */
+  repositories: AgentRepository[];
 };
 
 const EMPTY: AgentFormValues = {
@@ -86,30 +100,11 @@ const EMPTY: AgentFormValues = {
   // New agents remember by default; an existing agent keeps its own setting.
   memoryEnabled: true,
   visibility: "workspace",
+  repositories: [],
 };
 
 /** A blank new agent starts from short working rules instead of an empty box. */
 const NEW_AGENT: AgentFormValues = { ...EMPTY, instructions: NEW_AGENT_DEFAULT_INSTRUCTIONS };
-
-export const ONLY_ME_UNAVAILABLE = "Only me chats aren't available here.";
-export const ORGANIZATION_ACCESS_ADMIN_ONLY = "Only an organization admin can choose this.";
-
-/** The count beside a field once it is near its limit. */
-export function lengthCount(value: string, max: number): string | undefined {
-  // The same measure as lengthError: what is saved, without outer spaces.
-  const length = value.trim().length;
-  return length >= max * 0.9
-    ? `${length.toLocaleString("en-US")} / ${max.toLocaleString("en-US")}`
-    : undefined;
-}
-
-/** Why a field is too long, in words; undefined when it fits. */
-export function lengthError(value: string, max: number): string | undefined {
-  const length = value.trim().length;
-  return length > max
-    ? `Shorten it to ${max.toLocaleString("en-US")} characters. It has ${length.toLocaleString("en-US")}.`
-    : undefined;
-}
 
 type FormErrors = {
   name?: string;
@@ -118,18 +113,6 @@ type FormErrors = {
   emoji?: string;
   letters?: string;
 };
-
-/** What a refusal means here, in words; null for errors the form shows as they come. */
-export function agentSaveErrorText(error: unknown): string | null {
-  switch (agentErrorCode(error)) {
-    case "agent_version_conflict":
-      return AGENT_VERSION_CONFLICT;
-    case "agent_limit_reached":
-      return "This workspace has as many agents as it can keep. Delete one, then try again.";
-    default:
-      return null;
-  }
-}
 
 /** Only what changed, at the version the form opened. */
 export function agentChanges(agent: Agent, values: AgentFormValues): UpdateAgentRequest {
@@ -148,7 +131,58 @@ export function agentChanges(agent: Agent, values: AgentFormValues): UpdateAgent
   )
     change.memoryEnabled = values.memoryEnabled;
   if (values.visibility !== agent.visibility) change.visibility = values.visibility;
+  // Each repository with its installation: the same one re-added through a
+  // reinstalled GitHub App is a change.
+  const repositoryPairs = (list: readonly AgentRepository[]) =>
+    list.map((repo) => `${repo.githubRepositoryId}:${repo.githubInstallationId}`).join(",");
+  if (repositoryPairs(values.repositories) !== repositoryPairs(agent.repositories ?? []))
+    change.repositories = agentRepositoriesRequest(values.repositories);
   return change;
+}
+
+/**
+ * A chat's GitHub repositories, as a new agent made from it keeps them: all
+ * of them here, whichever connection opened them (the workspace's GitHub App
+ * or Your GitHub), by GitHub id; the form keeps those the workspace's GitHub
+ * App still shares, up to the limit, with the App's installation
+ * (`sharedAgentRepositories`).
+ */
+export function agentRepositoriesOfResources(resources: readonly ResourceRef[]): AgentRepository[] {
+  const out: AgentRepository[] = [];
+  for (const resource of resources) {
+    if (resource.kind !== "repository") continue;
+    const id = githubRepositoryIdOf(resource);
+    if (id === null || out.some((repo) => repo.githubRepositoryId === id)) continue;
+    out.push({
+      fullName: repositoryNameOf(resource),
+      githubRepositoryId: id,
+      // Your GitHub's has none of the App's; the catalog supplies it.
+      githubInstallationId: resource.githubInstallationId ?? 0,
+      defaultBranch: resource.ref,
+    });
+  }
+  return out;
+}
+
+/**
+ * The repositories the workspace's GitHub App still shares, by GitHub id, with
+ * the installation that shares them now, up to the limit.
+ */
+export function sharedAgentRepositories(
+  repositories: readonly AgentRepository[],
+  catalog: readonly { id: number; installationId: number }[],
+): AgentRepository[] {
+  const out: AgentRepository[] = [];
+  for (const repo of repositories) {
+    const shared =
+      catalog.find(
+        (entry) =>
+          entry.id === repo.githubRepositoryId &&
+          entry.installationId === repo.githubInstallationId,
+      ) ?? catalog.find((entry) => entry.id === repo.githubRepositoryId);
+    if (shared) out.push({ ...repo, githubInstallationId: shared.installationId });
+  }
+  return out.slice(0, AGENT_REPOSITORIES_MAX);
 }
 
 function optionalError<K extends keyof FormErrors>(
@@ -156,28 +190,6 @@ function optionalError<K extends keyof FormErrors>(
   error: string | undefined,
 ): Partial<FormErrors> {
   return error ? { [key]: error } : {};
-}
-
-/** Whether this workspace can start Only me chats; undefined until known. */
-function usePrivateChatsAvailable(workspaceId: string): boolean | undefined {
-  const { client } = useAppContext();
-  const [available, setAvailable] = useState<boolean | undefined>(undefined);
-  useEffect(() => {
-    let live = true;
-    client.getSessionTenancyCreateCapabilities(workspaceId).then(
-      (capabilities) => {
-        if (live) setAvailable(capabilities.canCreatePrivate);
-      },
-      // Unknown: the server says so if it refuses.
-      () => {
-        if (live) setAvailable(undefined);
-      },
-    );
-    return () => {
-      live = false;
-    };
-  }, [client, workspaceId]);
-  return available;
 }
 
 function AgentForm({
@@ -201,8 +213,7 @@ function AgentForm({
   onSaved: (agent: Agent, setup?: readonly string[]) => void;
 }) {
   const context = useAppContext();
-  const { client, workspaces, accessContext } = context;
-  const privateChats = usePrivateChatsAvailable(workspaceId);
+  const { client } = context;
   const { productName } = useSimplifiedInterface();
   const seedKey = agent?.id ?? sourceSessionId ?? "new-agent";
   const [name, setName] = useState(initial.name);
@@ -210,6 +221,29 @@ function AgentForm({
   const [instructions, setInstructions] = useState(initial.instructions);
   const [memoryEnabled, setMemoryEnabled] = useState(initial.memoryEnabled);
   const [visibility, setVisibility] = useState<AgentVisibility>(initial.visibility);
+  // One only Your GitHub opened has no App installation until the catalog
+  // supplies it: left out (and counted) until then.
+  const [repositories, setRepositories] = useState<AgentRepository[]>(() =>
+    initial.repositories.filter((repo) => repo.githubInstallationId > 0),
+  );
+  // Made from a chat: keep the chat's repositories GitHub still shares, up to
+  // the limit, once the catalog is known, and say how many were left out.
+  const [repositoriesLeftOut, setRepositoriesLeftOut] = useState(
+    () => initial.repositories.filter((repo) => repo.githubInstallationId <= 0).length,
+  );
+  const [repositoriesChecked, setRepositoriesChecked] = useState(
+    agent !== undefined || initial.repositories.length === 0,
+  );
+  useEffect(() => {
+    if (repositoriesChecked || context.githubCatalogReady === false) return;
+    const kept = sharedAgentRepositories(initial.repositories, context.githubRepos ?? []);
+    setRepositories(kept);
+    setRepositoriesLeftOut(initial.repositories.length - kept.length);
+    setRepositoriesChecked(true);
+  }, [context.githubCatalogReady, context.githubRepos, initial.repositories, repositoriesChecked]);
+  // Offered when GitHub shares repositories with Opengeni, or it already has some.
+  const showRepositories =
+    (context.githubRepos?.length ?? 0) > 0 || repositories.length > 0 || repositoriesLeftOut > 0;
   // New agents: the common triggers it can use, each off until picked.
   const githubConnected = githubConnectedOf(context.githubStatus?.status);
   const commonTriggers = agent
@@ -222,7 +256,6 @@ function AgentForm({
   );
   // Someone who may edit the agent but not manage it keeps who can use it.
   const sharingLocked = agent !== undefined && !agentViewerCanManage(agent);
-  const lockedOut = (value: AgentVisibility) => sharingLocked && value !== visibility;
   // An agent's own image (one made for it, in its workspace) stays its icon
   // until another is picked. A new agent starts from a chat's emoji, icon or
   // letters only: a chat's image is that chat's file.
@@ -235,21 +268,8 @@ function AgentForm({
   );
   const [pickerOpen, setPickerOpen] = useState(false);
   const [errors, setErrors] = useState<FormErrors>({});
-  const workspace = workspaces.find((row) => row.id === (agent?.workspaceId ?? workspaceId));
-  const workspaceName = workspace?.name ?? null;
-  // Only shared agents of an organization's workspaces reach its people.
-  const organizationOption = workspace !== undefined && workspace.kind !== "personal";
-  const organizationName = workspace
-    ? orgName(workspace.accountId, accessContext.accountGrants)
-    : null;
-  // The organization's owner or one of its admins, as the API decides it.
-  const organizationAdmin =
-    workspace !== undefined &&
-    canAdministerOrganization({
-      accessContext,
-      clientConfig: context.clientConfig,
-      accountId: workspace.accountId,
-    });
+  const { workspaceName, organizationName, organizationOption, organizationAdmin, privateChats } =
+    useAgentSharing(agent?.workspaceId ?? workspaceId);
   const inSlack = (agent?.slack.length ?? 0) > 0;
   const long = instructions.length > AGENT_INSTRUCTIONS_SOFT_LIMIT;
   // Unchanged Instructions are never sent, so only changed ones must fit.
@@ -264,6 +284,12 @@ function AgentForm({
     instructions,
     memoryEnabled,
     visibility,
+    // Never more than the limit, even when the catalog never loaded to trim a
+    // chat's list; the server names any it doesn't share. One only Your GitHub
+    // opened has no App installation until the catalog supplies it.
+    repositories: repositories
+      .filter((repo) => repo.githubInstallationId > 0)
+      .slice(0, AGENT_REPOSITORIES_MAX),
   });
 
   function validate(): boolean {
@@ -303,14 +329,18 @@ function AgentForm({
         memoryEnabled: current.memoryEnabled,
         sourceSessionId: sourceSessionId ?? null,
         toolPermissions: [...NEW_AGENT_DEFAULT_TOOL_PERMISSIONS],
+        // Sent only when chosen, so an older server still takes the rest.
+        ...(current.repositories.length > 0
+          ? { repositories: agentRepositoriesRequest(current.repositories) }
+          : {}),
       });
       onSaved(created, await addPickedTriggers(created));
       return true;
     } catch (error) {
       // Its name is how people ask it in Slack: say so at the name.
-      const code = agentErrorCode(error);
-      if (code === "agent_slack_name_taken" || code === "agent_slack_name_invalid") {
-        setErrors((previous) => ({ ...previous, name: userErrorText(error) }));
+      const nameError = slackNameError(error);
+      if (nameError) {
+        setErrors((previous) => ({ ...previous, name: nameError }));
         return false;
       }
       const text = agentSaveErrorText(error);
@@ -456,20 +486,31 @@ function AgentForm({
           />
         </Field>
         <SettingRow
-          label="Remember across chats"
+          label="Learn from chats"
           description={
             memoryEnabled
-              ? "Its chats save what they learn to its Memory and read it in later chats."
+              ? "It keeps what it learns and uses it in later chats."
               : "Each chat starts fresh."
           }
           control={
             <Switch
-              aria-label="Remember across chats"
+              aria-label="Learn from chats"
               checked={memoryEnabled}
               onCheckedChange={setMemoryEnabled}
             />
           }
         />
+        {showRepositories ? (
+          <AgentRepositoriesField
+            value={repositories}
+            onChange={setRepositories}
+            note={
+              repositoriesLeftOut > 0
+                ? `${repositoriesLeftOut} of the chat's repositories left out: not shared with ${productName} on GitHub, or over ${AGENT_REPOSITORIES_MAX}.`
+                : undefined
+            }
+          />
+        ) : null}
         {commonTriggers.length > 0 ? (
           <Field label="Starts when" group>
             <div data-agent-form-triggers="">
@@ -520,35 +561,15 @@ function AgentForm({
           <SegmentedControl
             size="sm"
             aria-label="Who can use it"
-            options={[
-              {
-                value: "private",
-                label: "Only me",
-                disabled:
-                  lockedOut("private") || (visibility !== "private" && privateChats === false),
-                disabledReason: lockedOut("private") ? SHARING_MANAGERS_ONLY : ONLY_ME_UNAVAILABLE,
-              },
-              {
-                value: "workspace",
-                label: workspacePeopleLabel(workspaceName),
-                disabled: lockedOut("workspace"),
-                disabledReason: SHARING_MANAGERS_ONLY,
-              },
-              ...(organizationOption || visibility === "organization"
-                ? [
-                    {
-                      value: "organization",
-                      label: organizationPeopleLabel(organizationName),
-                      disabled:
-                        lockedOut("organization") ||
-                        (visibility !== "organization" && !organizationAdmin),
-                      disabledReason: lockedOut("organization")
-                        ? SHARING_MANAGERS_ONLY
-                        : ORGANIZATION_ACCESS_ADMIN_ONLY,
-                    },
-                  ]
-                : []),
-            ]}
+            options={agentVisibilityOptions({
+              visibility,
+              locked: sharingLocked,
+              privateChats,
+              organizationOption,
+              organizationAdmin,
+              workspaceName,
+              organizationName,
+            })}
             value={visibility}
             onValueChange={(next) => setVisibility(next as AgentVisibility)}
           />
@@ -590,6 +611,8 @@ export function NewAgentPage({
           instructions: session.instructions?.trim() ?? "",
           // Shared like the chat, so an Only me chat makes an Only me agent.
           visibility: session.tenancy?.visibility === "private" ? "private" : "workspace",
+          // The GitHub repositories the chat has open.
+          repositories: agentRepositoriesOfResources(session.resources ?? []),
         });
       },
       // The chat may be gone; start from an empty form rather than block.
@@ -689,6 +712,7 @@ export function EditAgentPage({ workspaceId, agentId }: { workspaceId: string; a
         instructions: agent.instructions,
         memoryEnabled: agent.memory.enabled,
         visibility: agent.visibility,
+        repositories: [...(agent.repositories ?? [])],
       }}
       onClose={close}
       onSaved={(saved) => {

@@ -1,7 +1,7 @@
 /**
  * Whether this workspace has GitHub connected (the GitHub App installed on
  * an account or organization) and where Connected tools connects it. A GitHub
- * event source needs it; the agent page's Add trigger and the Add a source
+ * event source needs it; the agent page's Add automation and the Add a source
  * page both ask with these.
  */
 

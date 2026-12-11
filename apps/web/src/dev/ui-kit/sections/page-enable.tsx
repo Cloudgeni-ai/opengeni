@@ -202,11 +202,27 @@ function fixtureClient(state: State) {
   });
 }
 
+// What the workspace's GitHub shares with Opengeni, for the Repositories row.
+const GITHUB_REPOS = ["acme/api", "acme/web", "acme/infra", "acme/docs"].map((fullName, index) => ({
+  id: index + 1,
+  installationId: 1,
+  fullName,
+  name: fullName.split("/")[1]!,
+  private: true,
+  htmlUrl: `https://github.com/${fullName}`,
+  cloneUrl: `https://github.com/${fullName}.git`,
+  defaultBranch: "main",
+  accountLogin: "acme",
+  accountType: "Organization",
+}));
+
 function Provider({ state, children }: { state: State; children: ReactNode }) {
   const value = useMemo(
     () => ({
       client: fixtureClient(state),
       githubStatus: { status: "bound" },
+      githubRepos: GITHUB_REPOS,
+      githubCatalogReady: true,
       accessContext: {
         subjectId: "kit-person",
         workspaceGrants: [

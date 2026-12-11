@@ -1,6 +1,6 @@
 /**
  * Connecting a Linear, Sentry or other app's webhook, shared by Add a source,
- * a source's page and an agent's Add trigger: the URL to paste into the app,
+ * a source's page and an agent's Add automation: the URL to paste into the app,
  * and one field for the secret the app then shows. The value goes only to the
  * server, which keeps it encrypted and never returns it.
  */

@@ -71,6 +71,35 @@ test("a recovered event run's chat may add only its events' repositories to the 
   expect(match([])).toBe(false);
 });
 
+test("a recovered run's chat of an agent may also hold repositories attached as the agent's", () => {
+  const task = [{ kind: "file", fileId: "f-1" }];
+  const event = githubEventRepositoryResource(
+    { id: 42, fullName: "acme/api", defaultBranch: "main" },
+    3,
+  );
+  const agents = {
+    ...event,
+    uri: "https://github.com/acme/web.git",
+    mountPath: "repos/github.com/acme/web",
+    githubRepositoryId: 7,
+  };
+  const match = (sessionResources: unknown[], agentRun?: boolean) =>
+    sessionResourcesMatchEventRun({
+      sessionResources,
+      taskResources: task,
+      eventRepositoryIds: new Set([42]),
+      ...(agentRun ? { agentRun } : {}),
+    });
+  // The agent's list may have changed since: any repository attached its way counts.
+  expect(match([...task, agents, event], true)).toBe(true);
+  expect(match([...task, agents], true)).toBe(true);
+  // Not an agent's run: a repository nobody asked for is not this run's chat.
+  expect(match([...task, agents])).toBe(false);
+  // Not attached the agent's way: required, or in another folder.
+  expect(match([...task, { ...agents, optional: false }], true)).toBe(false);
+  expect(match([...task, { ...agents, mountPath: "elsewhere" }], true)).toBe(false);
+});
+
 test("only an agent's event runs in a new chat take their events' repositories", () => {
   const agentTask = { runMode: "new_session_per_run", agentConfig: { agentId: "agent-1" } };
   expect(attachesEventRepositories(agentTask, { triggerType: "event" })).toBe(true);

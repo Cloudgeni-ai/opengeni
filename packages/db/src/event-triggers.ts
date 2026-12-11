@@ -24,6 +24,7 @@ import { createHmac } from "node:crypto";
 import { and, desc, eq, inArray, isNull, lt, or, sql } from "drizzle-orm";
 import { z } from "zod";
 import { rawRows, withWorkspaceRls, type Database } from "./database";
+import { agentTriggerRepositoryIds, eventInRepositories } from "./agent-trigger-repositories";
 import { triggerHearsSource } from "./event-trigger-listening";
 import * as schema from "./schema";
 
@@ -998,6 +999,8 @@ async function queueMatchingEvents(
     execution_digest: string | null;
     owner_subject_id: string | null;
     held: boolean;
+    source_kind: string;
+    agent_repositories: unknown;
   }>(
     tx,
     sql`select trigger.id, trigger.task_id, trigger.event_types, trigger.conditions,
@@ -1008,7 +1011,8 @@ async function queueMatchingEvents(
         (settings.throttled_since is not null or exists (
           select 1 from scheduled_task_blocker_reviews review
           where review.workspace_id = task.workspace_id and review.task_id = task.id
-            and review.state = 'notified')) as held
+            and review.state = 'notified')) as held,
+        source.kind as source_kind, agent.repositories as agent_repositories
       from event_triggers trigger
       join scheduled_tasks task
         on task.id = trigger.task_id and task.workspace_id = trigger.workspace_id
@@ -1016,6 +1020,9 @@ async function queueMatchingEvents(
         on settings.task_id = trigger.task_id and settings.workspace_id = trigger.workspace_id
       join event_sources source
         on source.id = trigger.source_id and source.workspace_id = trigger.workspace_id
+      left join agents agent
+        on agent.workspace_id = task.workspace_id
+          and agent.id::text = task.agent_config ->> 'agentId'
       where trigger.workspace_id = ${input.workspaceId}
         and trigger.status = 'active' and task.status = 'active' and task.deleted_at is null
         and settings.completed_at is null
@@ -1026,9 +1033,15 @@ async function queueMatchingEvents(
   for (const trigger of triggers) {
     const conditions = storedConditions.safeParse(trigger.conditions);
     if (!conditions.success) continue;
+    const repositoryIds = agentTriggerRepositoryIds(
+      trigger.source_kind,
+      trigger.agent_repositories,
+      conditions.data,
+    );
     for (const { id, event } of events) {
       if (
         trigger.stream_key !== event.streamKey ||
+        (repositoryIds !== null && !eventInRepositories(event.data, repositoryIds)) ||
         !input.match(event, {
           eventTypes: trigger.event_types,
           conditions: conditions.data,

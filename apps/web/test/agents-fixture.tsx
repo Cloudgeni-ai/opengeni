@@ -290,8 +290,19 @@ client.listAgentChats = async (workspaceId: string, id: string, request) => {
     ? response
     : { ...response, chats: response.chats.filter((chat) => chat.source === "app") };
 };
+// What the workspace's GitHub shares with Opengeni: an agent's Repositories choose from these.
+const GITHUB_REPOS = ["acme/api", "acme/web", "acme/infra", "acme/docs"].map((fullName, index) => ({
+  id: index + 1,
+  installationId: 1,
+  fullName,
+  cloneUrl: `https://github.com/${fullName}.git`,
+  defaultBranch: "main",
+}));
+
 const context: AppContextValue = appContext(client, {
   workspaces: [{ id: WORKSPACE_ID, name: "Platform", kind: "shared", accountId: "account-1" }],
+  githubCatalogReady: true,
+  githubRepos: GITHUB_REPOS,
 });
 
 const session = {
