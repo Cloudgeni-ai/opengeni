@@ -182,8 +182,9 @@ async function collectSessionBlobGarbagePass(
  * older than ten minutes and the workspace's content lock is free: writers
  * hold that lock shared from finding or storing a value until the row naming
  * it commits. Discovery and deletion are SECURITY DEFINER routines, so the
- * collector sees every session's rows, private ones included; until a
- * migration grants them to the runtime, a pass collects nothing.
+ * collector sees every session's rows, private ones included. 1991 created
+ * them withheld and 1996 granted them; on a database between the two, a pass
+ * collects nothing.
  */
 export const WORKSPACE_CONTENT_GARBAGE_CANDIDATES_ROUTINE =
   "opengeni_private.workspace_content_garbage_candidates_v1(integer)";

@@ -341,6 +341,9 @@ reader withheld, and 1715 grants both; both the pinned previous release and
 production already contain 1711 and 1714.
 1482 and 1487 created the Nango in-use check and live owner listing withheld
 and 1499 grants them; 1499 ships in the release after the one that contains 1487.
+1991 created the workspace content collector and its inventory withheld and
+1996 grants them; 1996 ships once the pinned previous release and production
+contain 1991, which also makes them read the references 1996's release writes.
 Pin only the binary production really runs
 (its healthz `deploymentRevision`), never one that merely reached staging.
 

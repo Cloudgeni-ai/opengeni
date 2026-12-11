@@ -5,14 +5,11 @@
  * archive carries the resolved value, and the workspace content collector
  * deletes a shared value only when no session of the workspace names it, it is
  * older than ten minutes, and no writer holds the workspace's content lock.
+ * Since 1996 tool catalog entries are written this way, once per workspace.
  */
 import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { createAttemptToolEnvironment } from "@opengeni/codemode";
-import {
-  acquireSharedTestDatabase,
-  grantDeferredRuntimeAccess,
-  type SharedTestDatabase,
-} from "@opengeni/testing/shared-pg";
+import { acquireSharedTestDatabase, type SharedTestDatabase } from "@opengeni/testing/shared-pg";
 import postgres from "postgres";
 import {
   bootstrapWorkspace,
@@ -129,26 +126,19 @@ async function persistCatalog(scope: Scope) {
   return catalog;
 }
 
-/** Move the session's values to the workspace, leaving references, as writers that share do. */
-async function shareValues(scope: Scope) {
-  await shared!.admin.begin(async (tx) => {
-    await tx`
-      insert into workspace_content_blobs (account_id, workspace_id, digest, value)
-      select account_id, workspace_id, digest, value from session_content_blobs
-      where workspace_id = ${scope.workspaceId} and session_id = ${scope.sessionId}
-        and value is not null
-      on conflict (workspace_id, digest) do nothing`;
-    await tx`
-      update session_content_blobs set value = null
-      where workspace_id = ${scope.workspaceId} and session_id = ${scope.sessionId}`;
-  });
-}
-
 async function sharedDigests(owner: Workspace): Promise<string[]> {
   const rows = await shared!.admin<{ digest: string }[]>`
     select digest from workspace_content_blobs where workspace_id = ${owner.workspaceId}
     order by digest`;
   return rows.map((row) => row.digest);
+}
+
+async function sessionRows(scope: Scope): Promise<{ references: number; inline: number }> {
+  const [counts] = await shared!.admin<{ references: number; inline: number }[]>`
+    select count(*) filter (where value is null)::int as references,
+      count(*) filter (where value is not null)::int as inline
+    from session_content_blobs where session_id = ${scope.sessionId}`;
+  return { ...counts! };
 }
 
 async function ageShared(owner: Workspace) {
@@ -158,25 +148,62 @@ async function ageShared(owner: Workspace) {
 }
 
 describe("workspace content blobs", () => {
-  test("a catalog whose entries are references reads back exactly as written", async () => {
+  test("a catalog's entries are stored as references and read back exactly as written", async () => {
     if (!shared) return;
-    const scope = await session(await workspace());
+    const owner = await workspace();
+    const scope = await session(owner);
     const catalog = await persistCatalog(scope);
-    await shareValues(scope);
-    const [counts] = await shared.admin<{ references: number; inline: number }[]>`
-      select count(*) filter (where value is null)::int as references,
-        count(*) filter (where value is not null)::int as inline
-      from session_content_blobs where session_id = ${scope.sessionId}`;
-    expect({ ...counts }).toEqual({ references: 3, inline: 0 });
+    expect(await sessionRows(scope)).toEqual({ references: 3, inline: 0 });
+    expect(await sharedDigests(owner)).toHaveLength(3);
     expect(await getAttemptToolCatalog(client.db, scope)).toEqual(catalog);
+    // A replay of the same attempt's catalog writes nothing new.
+    await persistAttemptToolCatalog(client.db, catalog);
+    expect(await sessionRows(scope)).toEqual({ references: 3, inline: 0 });
+  });
+
+  test("a second session with the same catalog stores no new values", async () => {
+    if (!shared) return;
+    const owner = await workspace();
+    const first = await session(owner);
+    const second = await session(owner);
+    await persistCatalog(first);
+    const [before] = await shared.admin<{ values: number }[]>`
+      select (select count(*) from workspace_content_blobs
+          where workspace_id = ${owner.workspaceId})
+        + (select count(*) from session_content_blobs
+          where workspace_id = ${owner.workspaceId} and value is not null) as values`;
+    const catalog = await persistCatalog(second);
+    const [after] = await shared.admin<{ values: number }[]>`
+      select (select count(*) from workspace_content_blobs
+          where workspace_id = ${owner.workspaceId})
+        + (select count(*) from session_content_blobs
+          where workspace_id = ${owner.workspaceId} and value is not null) as values`;
+    expect(Number(after!.values)).toBe(Number(before!.values));
+    expect(await sessionRows(second)).toEqual({ references: 3, inline: 0 });
+    expect(await getAttemptToolCatalog(client.db, second)).toEqual(catalog);
+  });
+
+  test("a value a session left behind stays when a new session refers to it", async () => {
+    if (!shared) return;
+    const owner = await workspace();
+    const first = await session(owner);
+    await persistCatalog(first);
+    // The first session is gone (archived), leaving old values nothing names.
+    await shared.admin`delete from session_content_blobs where session_id = ${first.sessionId}`;
+    await ageShared(owner);
+    const second = await session(owner);
+    const catalog = await persistCatalog(second);
+    expect(await collectWorkspaceContentGarbage(client.db, owner, 100)).toBe(0);
+    expect(await sharedDigests(owner)).toHaveLength(3);
+    expect(await getAttemptToolCatalog(client.db, second)).toEqual(catalog);
   });
 
   test("a reference whose shared value is missing is corruption, not an empty entry", async () => {
     if (!shared) return;
-    const scope = await session(await workspace());
+    const owner = await workspace();
+    const scope = await session(owner);
     await persistCatalog(scope);
-    await shared.admin`
-      update session_content_blobs set value = null where session_id = ${scope.sessionId}`;
+    await shared.admin`delete from workspace_content_blobs where workspace_id = ${owner.workspaceId}`;
     await expect(getAttemptToolCatalog(client.db, scope)).rejects.toBeInstanceOf(
       SessionContentBlobMissingError,
     );
@@ -184,19 +211,20 @@ describe("workspace content blobs", () => {
 
   test("a session archive carries the shared values its references name", async () => {
     if (!shared) return;
-    const scope = await session(await workspace());
+    const owner = await workspace();
+    const scope = await session(owner);
     await persistCatalog(scope);
-    const inline = await shared.admin<{ digest: string; value: string }[]>`
-      select digest, value::text as value from session_content_blobs
-      where session_id = ${scope.sessionId} order by digest`;
-    await shareValues(scope);
+    expect(await sessionRows(scope)).toEqual({ references: 3, inline: 0 });
+    const values = await shared.admin<{ digest: string; value: string }[]>`
+      select digest, value::text as value from workspace_content_blobs
+      where workspace_id = ${owner.workspaceId} order by digest`;
     const spec = SESSION_ARCHIVE_EXPORT_TABLES.find(
       (table) => table.table === "session_content_blobs",
     )!;
     const page = await readSessionArchiveRows(client.db, scope, spec, { after: null, limit: 100 });
     const exported = page.rows.map((row) => JSON.parse(row) as Record<string, unknown>);
     expect(exported.map((row) => [row.digest, JSON.stringify(row.value)])).toEqual(
-      inline.map((row) => [row.digest, JSON.stringify(JSON.parse(row.value))]),
+      values.map((row) => [row.digest, JSON.stringify(JSON.parse(row.value))]),
     );
     // Same columns, in the table's order, as every other exported table.
     expect(Object.keys(exported[0]!)).toEqual([
@@ -211,14 +239,11 @@ describe("workspace content blobs", () => {
 
   test("the collector deletes only old shared values no session of the workspace names", async () => {
     if (!shared) return;
-    await grantDeferredRuntimeAccess(shared.admin);
     const owner = await workspace();
     const first = await session(owner);
     const second = await session(owner);
     await persistCatalog(first);
     const catalog = await persistCatalog(second);
-    await shareValues(first);
-    await shareValues(second);
     const named = await sharedDigests(owner);
     expect(named).toHaveLength(3);
     const orphan = "e".repeat(64);
@@ -298,11 +323,9 @@ describe("workspace content blobs", () => {
 
   test("a workspace with nothing to collect is recorded without taking the content lock", async () => {
     if (!shared) return;
-    await grantDeferredRuntimeAccess(shared.admin);
     const owner = await workspace();
     const scope = await session(owner);
     await persistCatalog(scope);
-    await shareValues(scope);
     await ageShared(owner);
     const writer = postgres(shared.adminUrl, { max: 1 });
     try {
@@ -324,7 +347,6 @@ describe("workspace content blobs", () => {
 
   test("the collector waits for writers holding the workspace's content lock", async () => {
     if (!shared) return;
-    await grantDeferredRuntimeAccess(shared.admin);
     const owner = await workspace();
     const orphan = "d".repeat(64);
     await shared.admin`
@@ -343,7 +365,7 @@ describe("workspace content blobs", () => {
     expect(await collectWorkspaceContentGarbage(client.db, owner, 100)).toBe(1);
   });
 
-  test("the collector sees every session's rows and runs in the storage pass once granted", async () => {
+  test("the collector sees every session's rows and runs in the storage pass as the runtime", async () => {
     if (!shared) return;
     // A definer owned by the tables' owner, so the caller's row security
     // (which hides other people's private sessions) never hides a reference.
@@ -362,7 +384,6 @@ describe("workspace content blobs", () => {
       { name: "workspace_content_garbage_candidates_v1", definer: true, owner: table!.owner },
     ]);
 
-    await grantDeferredRuntimeAccess(shared.admin);
     const owner = await workspace();
     await shared.admin`
       insert into workspace_content_blobs (account_id, workspace_id, digest, value, created_at)
