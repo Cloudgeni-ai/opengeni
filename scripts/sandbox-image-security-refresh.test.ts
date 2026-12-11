@@ -40,7 +40,10 @@ describe("sandbox and desktop image security refresh", () => {
       expect(firstApt).toBeDefined();
       expect(firstApt).toMatch(/export DEBIAN_FRONTEND=noninteractive\b/u);
       const upgrade = firstApt!.lastIndexOf("apt-get upgrade -y --with-new-pkgs");
-      expect(upgrade).toBeGreaterThan(firstApt!.indexOf("apt-get update"));
+      // A failed index download (e.g. trixie-security) must fail the attempt,
+      // or the step could succeed, and be cached, without the upgrades.
+      expect(upgrade).toBeGreaterThan(firstApt!.indexOf("apt-get update --error-on=any"));
+      expect(firstApt!.indexOf("apt-get update --error-on=any")).toBeGreaterThan(-1);
       expect(upgrade).toBeLessThan(firstApt!.lastIndexOf("apt-get install"));
       // The base image's docker-clean dpkg hook deletes downloaded packages
       // whenever dpkg runs, so the upgrade happens inside the retried download
@@ -51,6 +54,15 @@ describe("sandbox and desktop image security refresh", () => {
         if (source[1]!.includes("debian")) expect(source[2]).toMatch(/^trixie(?:-security)?$/u);
       }
     }
+    // Strict updates need every source reachable. debian:13-slim has no CA
+    // certificates until the desktop's first step installs them, so its HTTPS
+    // snapshot source is added after that step's installs.
+    const desktopFirstApt = runInstructions(finalStage(desktop)).find((step) =>
+      step.includes("apt-get install"),
+    )!;
+    expect(desktopFirstApt.indexOf("https://snapshot.debian.org")).toBeGreaterThan(
+      desktopFirstApt.indexOf("done;"),
+    );
   });
 
   test("give the desktop's Node 20 the npm of the pinned Node 22 release", async () => {

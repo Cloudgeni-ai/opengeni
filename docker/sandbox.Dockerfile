@@ -487,7 +487,7 @@ RUN set -eux; \
     "; \
     for attempt in 1 2 3; do \
         rm -rf /var/lib/apt/lists/* /var/cache/apt/archives/partial/*; \
-        apt-get update \
+        apt-get update --error-on=any \
         && apt-get upgrade -y --with-new-pkgs \
         && apt-get install -y --download-only --no-install-recommends \
             $packages \
