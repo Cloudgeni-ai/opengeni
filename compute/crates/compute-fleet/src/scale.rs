@@ -13,8 +13,9 @@
 //! default it never shrinks to one. With
 //! [`ScalePolicy::shrink_to_target`], a group shrinks instead as soon as
 //! the hosts left once one has drained keep the target, measured as
-//! growing measures it, with one more of the largest sandboxes awake: the
-//! state a shrink leaves never grows the group, so it cannot flap. What
+//! growing measures it, with one more sandbox of up to the largest awake
+//! on each of them: the state a shrink leaves never grows the group, so
+//! it cannot flap. What
 //! idle sandboxes hold counts as spare either way, as it does for growing:
 //! a host frees it at once by ending their VM processes, their state saved,
 //! and the drain puts them to sleep in the store.
@@ -58,7 +59,7 @@ pub struct ScalePolicy {
     pub max_hosts: u32,
     /// Whether the group shrinks as soon as the live hosts left once one
     /// has drained keep its target, measured as growing measures it, with
-    /// one more of the largest sandboxes awake
+    /// one more sandbox of up to the largest awake on each of them
     /// ([`ScalePolicy::without_a_host`]); otherwise only with a whole new
     /// host's worth beyond the target besides, which a group of two hosts
     /// never has.
@@ -236,18 +237,32 @@ impl ScalePolicy {
     }
 
     /// Whether the live hosts `view` has left once one has drained and gone
-    /// would keep the group from growing even with one more of the largest
-    /// sandboxes awake: when it shrinks with
+    /// would keep the group from growing even with one more sandbox awake
+    /// on each of them, each of any size up to the largest: when it
+    /// shrinks with
     /// [`ScalePolicy::shrink_to_target`]. Growing never asks more of a
     /// group with more spare, so the group a shrink leaves does not grow,
-    /// and takes a sandbox of the largest more before it would.
+    /// and takes a wake on every host left before it would, or one on the
+    /// last.
+    ///
+    /// A wake on each host, not one of the largest in all: a sandbox lands
+    /// whole on one host, so even the smallest can take its host's last
+    /// room for the largest, and small ones waking across the hosts left,
+    /// as those the drained host put to sleep may, take a room from each
+    /// though they take little memory. Each wake takes at most one room,
+    /// and at most the largest's memory and processor time.
     fn spare_without_a_host(&self, view: &GroupView) -> bool {
         let left = self.without_a_host(view);
+        let wakes = u64::from(left.hosts.max(1));
         let busier = GroupView {
-            free_memory_mib: left.free_memory_mib.saturating_sub(self.largest_mib),
-            free_cpu_millis: left.free_cpu_millis.saturating_sub(self.largest_cpu_millis),
-            memory_rooms: left.memory_rooms.saturating_sub(1),
-            rooms: left.rooms.saturating_sub(1),
+            free_memory_mib: left
+                .free_memory_mib
+                .saturating_sub(wakes.saturating_mul(self.largest_mib)),
+            free_cpu_millis: left
+                .free_cpu_millis
+                .saturating_sub(wakes.saturating_mul(self.largest_cpu_millis)),
+            memory_rooms: left.memory_rooms.saturating_sub(wakes),
+            rooms: left.rooms.saturating_sub(wakes),
             ..left
         };
         self.wanted(&busier) <= left.hosts + left.booting
@@ -686,22 +701,30 @@ mod tests {
         assert_eq!(TO_TARGET.decide(&awake(&[3, 2])), ScaleDecision::Hold);
         assert_eq!(TO_TARGET.decide(&awake(&[5, 0])), ScaleDecision::Hold);
         assert_eq!(TO_TARGET.decide(&awake(&[4, 3])), ScaleDecision::Hold);
-        // Three hosts hold with twelve awake, more than two take with the
-        // largest besides.
+        // Three hosts hold with twelve awake, more than two take with one
+        // more on each.
         assert_eq!(TO_TARGET.decide(&awake(&[4, 4, 4])), ScaleDecision::Hold);
+        // They shrink at nine, and hold at ten; two grow at twelve.
+        assert_eq!(TO_TARGET.decide(&awake(&[3, 3, 3])), ScaleDecision::Shrink);
+        assert_eq!(TO_TARGET.decide(&awake(&[4, 3, 3])), ScaleDecision::Hold);
+        assert_eq!(
+            TO_TARGET.decide(&awake(&[6, 6])),
+            ScaleDecision::Grow { to: 3 }
+        );
+        assert_eq!(TO_TARGET.decide(&awake(&[6, 5])), ScaleDecision::Hold);
         // Processor time too: hosts of 30 processors with plenty of
         // memory, which keep 54 of the 270 left with one gone, and the
-        // largest's 4.
+        // largest's 4 for each of the nine left.
         let policy = ScalePolicy {
             shrink_to_target: true,
             ..POLICY
         };
         assert_eq!(
-            policy.decide(&with_cpu(view(10, 500), 87)),
+            policy.decide(&with_cpu(view(10, 500), 119)),
             ScaleDecision::Hold
         );
         assert_eq!(
-            policy.decide(&with_cpu(view(10, 500), 88)),
+            policy.decide(&with_cpu(view(10, 500), 120)),
             ScaleDecision::Shrink
         );
         // And hosts that guarantee no processor time now never shrink.
@@ -875,6 +898,132 @@ mod tests {
             }
         }
         assert!(shrinks > 100, "{shrinks}");
+    }
+
+    /// A host's memory and processor time free.
+    type Free = (u64, u64);
+
+    /// Every way of `hosts` hosts having free memory in steps of `step`
+    /// MiB up to `most`, the freest first.
+    fn falling(hosts: usize, most: u64, step: u64) -> Vec<Vec<u64>> {
+        if hosts == 0 {
+            return vec![vec![]];
+        }
+        (0..=most / step)
+            .flat_map(|at| {
+                falling(hosts - 1, at * step, step)
+                    .into_iter()
+                    .map(move |mut rest| {
+                        rest.insert(0, at * step);
+                        rest
+                    })
+            })
+            .collect()
+    }
+
+    /// Lands `wakes` more sandboxes of 512 MiB or the largest, each on any
+    /// host of `left` that takes it, checking each state on the way.
+    fn land(left: &mut [Free], wakes: usize, cpu_of: &dyn Fn(u64) -> u64, check: &dyn Fn(&[Free])) {
+        check(left);
+        if wakes == 0 {
+            return;
+        }
+        for to in 0..left.len() {
+            for mib in [512, 4096] {
+                let (free, free_cpu) = left[to];
+                if free < mib || free_cpu < cpu_of(mib) {
+                    continue;
+                }
+                left[to] = (free - mib, free_cpu - cpu_of(mib));
+                land(left, wakes - 1, cpu_of, check);
+                left[to] = (free, free_cpu);
+            }
+        }
+    }
+
+    /// Live 16 GiB hosts guaranteeing `cpu` millicores each, with this
+    /// much memory and processor time free on each.
+    fn sixteens(policy: &ScalePolicy, cpu: u64, free: &[Free]) -> GroupView {
+        let mut view = GroupView::default();
+        for &(free, free_cpu) in free {
+            view.hosts += 1;
+            view.memory_mib += 16 * 1024;
+            view.most_memory_mib = 16 * 1024;
+            view.free_memory_mib += free;
+            view.memory_rooms += policy.rooms(free, None);
+            view.cpu_millis += cpu;
+            view.free_cpu_millis += free_cpu;
+            view.most_cpu_millis = cpu;
+            view.host_cpu_millis = cpu;
+            view.rooms += policy.rooms(free, Some(free_cpu));
+        }
+        view
+    }
+
+    /// Small sandboxes put to sleep by the drain may wake one on each host
+    /// left, and each can take its host's last room for the largest though
+    /// it takes little memory: the group shrinks only while the hosts left
+    /// take a wake each, of any size up to the largest, wherever they land.
+    #[test]
+    fn to_target_never_shrinks_into_growing_with_small_wakes_across_the_hosts_left() {
+        const GIB: u64 = 1024;
+        let policy = ScalePolicy {
+            host_memory_mib: 16 * GIB,
+            max_hosts: 10,
+            ..TO_TARGET
+        };
+        // A sandbox's processor time, by its memory, as the largest's.
+        let cpu_of = |mib: u64| mib * policy.largest_cpu_millis / policy.largest_mib;
+        let host = |cpu: u64, free: u64| (free, cpu.saturating_sub(cpu_of(16 * GIB - free)));
+        let grows = |cpu: u64, hosts: &[(u64, u64)]| {
+            matches!(
+                policy.decide(&sixteens(&policy, cpu, hosts)),
+                ScaleDecision::Grow { .. }
+            )
+        };
+
+        // Four hosts with 14.5, 8, 4 and 4 GiB free have seven rooms; the
+        // three left once the first drains have four, two beyond the
+        // target. Three sandboxes of 512 MiB waking one on each would leave
+        // one, and grow the group: it holds.
+        let four: Vec<_> = [29 * GIB / 2, 8 * GIB, 4 * GIB, 4 * GIB]
+            .map(|free| host(30_000, free))
+            .to_vec();
+        assert_eq!(
+            policy.decide(&sixteens(&policy, 30_000, &four)),
+            ScaleDecision::Hold
+        );
+        let woken: Vec<_> = [15 * GIB / 2, 7 * GIB / 2, 7 * GIB / 2]
+            .map(|free| host(30_000, free))
+            .to_vec();
+        assert!(grows(30_000, &woken));
+
+        let mut shrinks = 0;
+        // Hosts whose processors never run short, and hosts whose
+        // processor time gives out before their memory, as on staging.
+        for cpu in [30_000, 7500] {
+            for (hosts, step) in [(2, 512), (3, 512), (4, 1024)] {
+                for free in falling(hosts, 16 * GIB, step) {
+                    let group: Vec<_> = free.iter().map(|&free| host(cpu, free)).collect();
+                    if policy.decide(&sixteens(&policy, cpu, &group)) != ScaleDecision::Shrink {
+                        continue;
+                    }
+                    shrinks += 1;
+                    for gone in 0..group.len() {
+                        let mut left = group.clone();
+                        left.remove(gone);
+                        let wakes = left.len();
+                        land(&mut left, wakes, &cpu_of, &|landed| {
+                            assert!(
+                                !grows(cpu, landed),
+                                "{group:?} without host {gone}: {landed:?}"
+                            );
+                        });
+                    }
+                }
+            }
+        }
+        assert!(shrinks > 1000, "{shrinks}");
     }
 
     /// Sandboxes waking and sleeping one at a time around where one host
