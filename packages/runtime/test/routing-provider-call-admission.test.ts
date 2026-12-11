@@ -33,6 +33,8 @@ test("routed provider calls pass the request budget, and a refused call never re
     maxConsecutiveFailures: 3,
     backoffBaseMs: 1,
     backoffMaxMs: 5,
+    refusalDelayMs: 5,
+    failureWindowMs: 0,
   });
   const observations: { op: string; outcome: string }[] = [];
   const proxy = proxyFor(backend, budget, observations);
@@ -64,5 +66,67 @@ test("routed provider calls pass the request budget, and a refused call never re
     "failed",
     "failed",
   ]);
+  budget.dispose();
+});
+
+test("a mutating call is admitted before its durable admission, so a refused one writes none", async () => {
+  let providerWrites = 0;
+  const durableAdmissions: string[] = [];
+  const settlements: string[] = [];
+  const backend: RoutableBackendSession = {
+    async writeFile() {
+      providerWrites += 1;
+      throw new Error("provider transport unavailable");
+    },
+  };
+  const budget = new DirectSandboxOperationBudget({
+    deadlineMs: 60_000,
+    maxConsecutiveFailures: 1,
+    backoffBaseMs: 1,
+    backoffMaxMs: 5,
+    refusalDelayMs: 5,
+    failureWindowMs: 0,
+  });
+  let mutationsInFlight = 0;
+  let maxMutationsInFlight = 0;
+  const proxy = new RoutingSandboxSession({
+    readPointer: async () => ({ activeSandboxId: null, activeEpoch: 0 }),
+    resolveActiveBackend: async () => ({ session: backend, sandboxId: null, kind: "modal" }),
+    admitProviderCall: budget.admitProviderCall,
+    trackWorkspaceMutation: async (work) => {
+      mutationsInFlight += 1;
+      maxMutationsInFlight = Math.max(maxMutationsInFlight, mutationsInFlight);
+      try {
+        return await budget.trackWorkspaceMutation(work);
+      } finally {
+        mutationsInFlight -= 1;
+      }
+    },
+    beforeMutation: async ({ op }) => {
+      durableAdmissions.push(op);
+      return { op };
+    },
+    afterMutation: async ({ outcome }) => {
+      settlements.push(outcome);
+      return null;
+    },
+  });
+
+  await expect(proxy.writeFile({ path: "/workspace/a", content: "x" })).rejects.toThrow(
+    "provider transport unavailable",
+  );
+  expect(budget.abandoned).toMatchObject({ reason: "provider_failures" });
+  expect(durableAdmissions).toEqual(["writeFile"]);
+  expect(settlements).toEqual(["rejected"]);
+
+  // Refused before its durable admission: no admission row, no provider call.
+  await expect(proxy.writeFile({ path: "/workspace/a", content: "x" })).rejects.toBe(
+    budget.abandoned!,
+  );
+  expect(durableAdmissions).toEqual(["writeFile"]);
+  expect(settlements).toEqual(["rejected"]);
+  expect(providerWrites).toBe(1);
+  expect(maxMutationsInFlight).toBe(1);
+  expect(mutationsInFlight).toBe(0);
   budget.dispose();
 });

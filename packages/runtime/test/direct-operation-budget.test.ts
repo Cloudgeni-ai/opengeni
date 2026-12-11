@@ -1,7 +1,13 @@
 import { describe, expect, test } from "bun:test";
 import { DirectSandboxOperationBudget, SandboxDirectOperationAbandonedError } from "../src/sandbox";
 
-const fast = { backoffBaseMs: 1, backoffMaxMs: 4, settleGraceMs: 50 } as const;
+const fast = {
+  backoffBaseMs: 1,
+  backoffMaxMs: 4,
+  refusalDelayMs: 4,
+  failureWindowMs: 0,
+  settleGraceMs: 50,
+} as const;
 
 async function call(
   budget: DirectSandboxOperationBudget,
@@ -177,6 +183,8 @@ describe("DirectSandboxOperationBudget", () => {
       maxConsecutiveFailures: 1,
       backoffBaseMs: 1,
       backoffMaxMs: 60,
+      refusalDelayMs: 60,
+      failureWindowMs: 0,
       settleGraceMs: 200,
     });
     let attempts = 0;
@@ -191,6 +199,160 @@ describe("DirectSandboxOperationBudget", () => {
     expect(error).toMatchObject({ reason: "provider_failures" });
     // One failure, then refusals paced at 60 ms through a 200 ms grace.
     expect(attempts).toBeLessThanOrEqual(6);
+    // None of its refused calls reached the provider, so nothing holds it.
+    expect(budget.unsettledOperation).toBeNull();
+    budget.dispose();
+  });
+
+  test("a provider call still in flight after the grace stays tracked until it settles", async () => {
+    const budget = new DirectSandboxOperationBudget({ deadlineMs: 30, ...fast });
+    let finishCall!: () => void;
+    const inFlightCall = new Promise<void>((resolve) => {
+      finishCall = resolve;
+    });
+    const error = await budget
+      .run(async () => {
+        const settle = await budget.admitProviderCall("writeFile");
+        await inFlightCall;
+        settle("ok");
+        // The operation itself goes on (an error-ignoring caller); only the
+        // admitted call matters for releasing the hold.
+        await new Promise<never>(() => {});
+      })
+      .catch((e: unknown) => e);
+    expect(error).toMatchObject({ reason: "deadline" });
+    // The request answers, but the admitted call is still running.
+    const unsettled = budget.unsettledOperation;
+    expect(unsettled).not.toBeNull();
+    let settled = false;
+    void unsettled!.then(() => {
+      settled = true;
+    });
+    await Bun.sleep(20);
+    expect(settled).toBe(false);
+    finishCall();
+    await unsettled;
+    expect(settled).toBe(true);
+    budget.dispose();
+  });
+
+  test("a workspace write still in flight after the grace stays tracked until it finishes", async () => {
+    const budget = new DirectSandboxOperationBudget({ deadlineMs: 30, ...fast });
+    let finishWrite!: () => void;
+    const write = new Promise<void>((resolve) => {
+      finishWrite = resolve;
+    });
+    const error = await budget
+      .run(async () => await budget.trackWorkspaceMutation(async () => await write))
+      .catch((e: unknown) => e);
+    expect(error).toMatchObject({ reason: "deadline" });
+    const unsettled = budget.unsettledOperation;
+    expect(unsettled).not.toBeNull();
+    finishWrite();
+    await unsettled;
+    budget.dispose();
+  });
+
+  test("an operation with nothing in flight leaves nothing unsettled, even if it never unwinds", async () => {
+    const budget = new DirectSandboxOperationBudget({ deadlineMs: 20, ...fast });
+    const error = await budget
+      .run(async () => await new Promise<never>(() => {}))
+      .catch((e: unknown) => e);
+    expect(error).toMatchObject({ reason: "deadline" });
+    expect(budget.unsettledOperation).toBeNull();
+    budget.dispose();
+  });
+
+  test("an operation that unwinds within the grace leaves nothing unsettled", async () => {
+    const budget = new DirectSandboxOperationBudget({ deadlineMs: 20, ...fast });
+    const error = await budget
+      .run(async () => await abortable(budget.signal))
+      .catch((e: unknown) => e);
+    expect(error).toMatchObject({ reason: "deadline" });
+    expect(budget.unsettledOperation).toBeNull();
+    budget.dispose();
+  });
+
+  test("a deferred deadline counts from its start; until then a provisional one adds the allowance", async () => {
+    const deferred = new DirectSandboxOperationBudget({
+      deadlineMs: 60,
+      establishmentAllowanceMs: 120,
+      ...fast,
+    });
+    // Establishing takes longer than the deadline itself without abandoning.
+    await Bun.sleep(100);
+    expect(deferred.abandoned).toBeNull();
+    deferred.startDeadline();
+    await Bun.sleep(30);
+    expect(deferred.abandoned).toBeNull();
+    await Bun.sleep(80);
+    expect(deferred.abandoned).toMatchObject({ reason: "deadline", deadlineMs: 60 });
+    expect(deferred.abandoned!.elapsedMs).toBeLessThan(150);
+    deferred.dispose();
+
+    // An operation that never starts still ends at the provisional deadline.
+    const neverStarted = new DirectSandboxOperationBudget({
+      deadlineMs: 20,
+      establishmentAllowanceMs: 20,
+      ...fast,
+    });
+    await Bun.sleep(25);
+    expect(neverStarted.abandoned).toBeNull();
+    await Bun.sleep(40);
+    expect(neverStarted.abandoned).toMatchObject({ reason: "deadline", deadlineMs: 40 });
+    neverStarted.dispose();
+  });
+});
+
+async function abortable(signal: AbortSignal): Promise<never> {
+  return await new Promise<never>((_, reject) => {
+    signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+  });
+}
+
+describe("the failure window", () => {
+  test("consecutive failures stop the operation only once they span the window", async () => {
+    const budget = new DirectSandboxOperationBudget({
+      deadlineMs: 60_000,
+      maxConsecutiveFailures: 3,
+      backoffBaseMs: 1,
+      backoffMaxMs: 4,
+      failureWindowMs: 150,
+    });
+    // A burst of failures shorter than the window (a transient outage).
+    for (let attempt = 0; attempt < 6; attempt += 1) await call(budget, "failed");
+    expect(budget.abandoned).toBeNull();
+    // Recovery resets the run.
+    await call(budget, "ok");
+    for (let attempt = 0; attempt < 3; attempt += 1) await call(budget, "failed");
+    expect(budget.abandoned).toBeNull();
+    await Bun.sleep(160);
+    await call(budget, "failed");
+    expect(budget.abandoned).toMatchObject({ reason: "provider_failures" });
+    budget.dispose();
+  });
+
+  test("a call stopped before it reached the provider neither counts nor resets", async () => {
+    const budget = new DirectSandboxOperationBudget({
+      deadlineMs: 60_000,
+      maxConsecutiveFailures: 2,
+      ...fast,
+    });
+    await call(budget, "failed");
+    await call(budget, "not_dispatched");
+    expect(budget.abandoned).toBeNull();
+    await call(budget, "failed");
+    expect(budget.abandoned).toMatchObject({ reason: "provider_failures", consecutiveFailures: 2 });
+    budget.dispose();
+  });
+
+  test("a deadline beyond the timer limit is clamped instead of firing at once", async () => {
+    const budget = new DirectSandboxOperationBudget({ deadlineMs: 3_000_000_000, ...fast });
+    await Bun.sleep(30);
+    expect(budget.abandoned).toBeNull();
+    budget.extendDeadline(4_000_000_000);
+    await Bun.sleep(30);
+    expect(budget.abandoned).toBeNull();
     budget.dispose();
   });
 });

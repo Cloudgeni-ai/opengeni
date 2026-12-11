@@ -529,6 +529,7 @@ export function testSettings(overrides: Partial<Settings> = {}): Settings {
     sandboxLeaseWarmingTtlMs: 120_000,
     sandboxWarmingTimeoutMs: 600_000,
     sandboxDirectOperationDeadlineMs: 1_800_000,
+    sandboxDirectOperationFailureWindowMs: 120_000,
     workspaceControlLockTimeoutMs: 20_000,
     rigSetupTimeoutMs: 600_000,
     rigProviderImageSnapshotTimeoutMs: 300_000,

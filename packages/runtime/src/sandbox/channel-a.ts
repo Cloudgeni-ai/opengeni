@@ -463,7 +463,7 @@ const CODE_SEARCH_RG_CHUNK_BYTES = 512 * 1024;
 const WORKSPACE_IMPORT_YIELD_MS = 20 * 60_000;
 /** Time a direct request keeps after a file transfer's own limit, for its
  * verification and cleanup. */
-const WORKSPACE_TRANSFER_DEADLINE_MARGIN_MS = 2 * 60_000;
+export const WORKSPACE_TRANSFER_DEADLINE_MARGIN_MS = 2 * 60_000;
 const CODE_SEARCH_RG_FRAME_CHARS = 768 * 1024;
 /** Compressed bytes fetched per call at most; the rest is reported as a cut. */
 const CODE_SEARCH_RG_MAX_TRANSFER_BYTES = 8 * 1024 * 1024;

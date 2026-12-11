@@ -3849,3 +3849,44 @@ describe("action request deadlines", () => {
     expect(error).toMatchObject({ surface: "computer" });
   });
 });
+
+describe("a long controller request inside an API-direct request", () => {
+  test("tells its owner before it starts, so the owner's deadline covers it", async () => {
+    const server = Bun.serve({
+      port: 0,
+      fetch: () => failure(503, "unavailable", "controller unavailable"),
+    });
+    try {
+      const longRequests: number[] = [];
+      const client = new BrowserControlClient(
+        {
+          resolveExposedPort: async () => ({ host: "127.0.0.1", port: server.port!, tls: false }),
+        },
+        { adminToken, beforeLongRequest: (timeoutMs) => longRequests.push(timeoutMs) },
+      );
+      // An ordinary request keeps the default timeout and says nothing.
+      await client.addAllowedOrigins(["https://example.test"]).catch(() => undefined);
+      expect(longRequests).toEqual([]);
+      // A state transfer has its own 20-minute limit.
+      await client
+        .captureState({
+          browserSessionId: randomUUID(),
+          controllerGeneration: "controller-1",
+          operationId: randomUUID(),
+          afterCapture: "restart",
+          objectKey: `workspaces/${randomUUID()}/browser-state/state.ogbs`,
+          dataKey: Buffer.alloc(32, 7),
+          aad: Buffer.from("aad", "utf8"),
+          upload: {
+            url: "https://state.example.test/object?signature=private",
+            requiredHeaders: { "content-type": BROWSER_STATE_ARTIFACT_CONTENT_TYPE },
+            expiresAt: new Date(Date.now() + 5 * 60_000).toISOString(),
+          },
+        })
+        .catch(() => undefined);
+      expect(longRequests).toEqual([20 * 60_000]);
+    } finally {
+      server.stop(true);
+    }
+  });
+});

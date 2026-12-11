@@ -837,6 +837,7 @@ export class BrowserControlClient {
   private readonly adminToken: string;
   private readonly timeoutMs: number;
   private readonly nativeAuthority: { scopeId: string; scopeGeneration: string } | undefined;
+  private readonly beforeLongRequest: ((timeoutMs: number) => void) | undefined;
 
   constructor(
     session: BrowserControlPlacementSession,
@@ -845,6 +846,10 @@ export class BrowserControlClient {
       port?: number;
       timeoutMs?: number;
       nativeAuthority?: { scopeId: string; scopeGeneration: string };
+      /** Called before a request whose own timeout is longer than the default
+       * (a browser state transfer), so the caller can keep its own deadline
+       * above it. */
+      beforeLongRequest?: (timeoutMs: number) => void;
     },
   ) {
     requirePlacementRequestSurface(session);
@@ -853,6 +858,7 @@ export class BrowserControlClient {
     this.port = boundedPort(options.port ?? BROWSER_CONTROL_PORT);
     this.timeoutMs = boundedTimeout(options.timeoutMs ?? INTERACTION_REQUEST_TIMEOUT_MS);
     this.nativeAuthority = options.nativeAuthority;
+    this.beforeLongRequest = options.beforeLongRequest;
   }
 
   /** True when the controller ships inside the placement's Opengeni agent
@@ -1545,6 +1551,13 @@ export class BrowserControlClient {
     },
     retryNativeEndpoint = true,
   ): Promise<unknown> {
+    if (input.timeoutMs !== undefined && input.timeoutMs > this.timeoutMs) {
+      try {
+        this.beforeLongRequest?.(input.timeoutMs);
+      } catch {
+        // Deadline bookkeeping never fails the request.
+      }
+    }
     // Image-backed placements expose browserd through the provider tunnel. Use
     // that actual data plane for control too: one authenticated HTTP request,
     // instead of materializing files and starting curl through the sandbox exec

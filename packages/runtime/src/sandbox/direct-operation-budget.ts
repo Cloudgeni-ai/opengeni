@@ -8,26 +8,46 @@
  * therefore holds the sandbox and its processes forever. The budget ends it in
  * two ways:
  *
- * - repeated provider failures: after a failed provider call, the next one
- *   backs off exponentially, and after {@link DIRECT_OPERATION_MAX_CONSECUTIVE_PROVIDER_FAILURES}
- *   consecutive failures the operation is abandoned;
- * - a hard deadline from the moment the request holds the sandbox. A step
- *   with its own longer bound (a large file transfer) extends the deadline to
- *   cover that bound with {@link DirectSandboxOperationBudget.extendDeadline},
- *   so the deadline stays finite without cutting off bounded work.
+ * - repeated provider failures of the calls it admits (every call through the
+ *   request's routed session; Browser and Computer controller calls on the
+ *   raw placement session are bounded by the deadline only): after a failed
+ *   call, the next one backs off exponentially, and once {@link DIRECT_OPERATION_MAX_CONSECUTIVE_PROVIDER_FAILURES}
+ *   consecutive failures span at least the failure window (by default
+ *   {@link DIRECT_OPERATION_DEFAULT_FAILURE_WINDOW_MS}, as long as a terminal
+ *   command may wait out a transient provider outage) the operation is
+ *   abandoned;
+ * - a hard deadline from the moment the operation starts its provider work
+ *   ({@link DirectSandboxOperationBudget.startDeadline}). Until then a
+ *   provisional deadline covers bringing the sandbox up as well. A step with
+ *   its own longer bound (a large file transfer) extends the deadline to cover
+ *   that bound with {@link DirectSandboxOperationBudget.extendDeadline}, so the
+ *   deadline stays finite without cutting off bounded work.
  *
  * Once abandoned, every further provider call through the request's routed
  * session is refused before it reaches the provider, and {@link signal} is
  * aborted with a {@link SandboxDirectOperationAbandonedError} so retry loops
  * that swallow provider errors stop too. Abandonment is not exit proof for a
  * yielded process: the caller releases its direct holder and the retained
- * process reconciler settles the process from durable state.
+ * process reconciler settles the process from durable state. A provider call
+ * (or workspace write) that was already running when the operation was
+ * abandoned is not stopped by refusing new ones, so the caller must not
+ * release its holder until {@link DirectSandboxOperationBudget.unsettledOperation}
+ * settles.
  */
 
 /** Consecutive failed provider calls after which a direct operation stops. */
 export const DIRECT_OPERATION_MAX_CONSECUTIVE_PROVIDER_FAILURES = 10;
 /** Used when a deployment gives no valid deadline (the configured default). */
 export const DIRECT_OPERATION_DEFAULT_DEADLINE_MS = 1_800_000;
+/** How long a run of consecutive failures must last before it abandons the
+ * operation: a provider outage shorter than this (which a terminal command's
+ * own observation loop is built to wait out) never stops it. */
+export const DIRECT_OPERATION_DEFAULT_FAILURE_WINDOW_MS = 120_000;
+/** setTimeout fires at once above this; longer deadlines are clamped to it. */
+const MAX_TIMER_MS = 2_147_483_647;
+/** How long a refused call waits before it throws, so a caller loop that
+ * ignores errors cannot spin. Shorter than the unwind grace. */
+export const DIRECT_OPERATION_REFUSAL_DELAY_MS = 1_000;
 /** Backoff after the first failure; it doubles per further consecutive failure. */
 export const DIRECT_OPERATION_FAILURE_BACKOFF_BASE_MS = 100;
 export const DIRECT_OPERATION_FAILURE_BACKOFF_MAX_MS = 5_000;
@@ -35,10 +55,21 @@ export const DIRECT_OPERATION_FAILURE_BACKOFF_MAX_MS = 5_000;
  * request answers anyway. Its provider calls are refused by then, so this only
  * covers a call that was already in flight. */
 export const DIRECT_OPERATION_ABANDON_SETTLE_GRACE_MS = 5_000;
+/** How long a caller keeps its hold for an abandoned operation that has still
+ * not unwound after it answered. After that the hold is left to expire as if
+ * its process had crashed, without settling anything still in flight. */
+export const DIRECT_OPERATION_ABANDONED_SETTLE_CAP_MS = 600_000;
 
 export type DirectOperationAbandonReason = "provider_failures" | "deadline";
 
-export type DirectOperationProviderOutcome = "ok" | "not_found" | "rejected" | "failed";
+/** `not_dispatched`: admitted, then stopped before it reached the provider;
+ * it neither counts as a failure nor resets the count. */
+export type DirectOperationProviderOutcome =
+  | "ok"
+  | "not_found"
+  | "rejected"
+  | "failed"
+  | "not_dispatched";
 
 /** Settles one admitted provider call with its outcome. */
 export type DirectOperationProviderCallSettle = (outcome: DirectOperationProviderOutcome) => void;
@@ -73,9 +104,18 @@ export class SandboxDirectOperationAbandonedError extends Error {
 }
 
 export type DirectOperationBudgetOptions = {
+  /** The hard deadline, counted from {@link DirectSandboxOperationBudget.startDeadline}
+   * when `establishmentAllowanceMs` is given, otherwise from construction. */
   deadlineMs: number;
+  /** Defer the deadline's start until {@link DirectSandboxOperationBudget.startDeadline}.
+   * Until then a provisional deadline of this allowance plus `deadlineMs`
+   * bounds the operation, so it ends even if it never starts. */
+  establishmentAllowanceMs?: number;
   maxConsecutiveFailures?: number;
+  /** How long consecutive failures must span before they abandon it. */
+  failureWindowMs?: number;
   backoffBaseMs?: number;
+  refusalDelayMs?: number;
   backoffMaxMs?: number;
   settleGraceMs?: number;
   /** Called once, synchronously, when the operation is abandoned. */
@@ -84,11 +124,18 @@ export type DirectOperationBudgetOptions = {
 
 export class DirectSandboxOperationBudget {
   private readonly controller = new AbortController();
-  private readonly startedAt = performance.now();
+  /** When the deadline started counting, on the performance.now() clock. */
+  private deadlineStartedAt = performance.now();
+  private readonly deadlineMs: number;
+  private deadlineStarted: boolean;
   /** When the deadline fires, on the performance.now() clock. */
   private deadlineAt: number;
   private readonly maxConsecutiveFailures: number;
+  private readonly failureWindowMs: number;
+  /** When the current run of consecutive failures started. */
+  private failureStreakStartedAt = 0;
   private readonly backoffBaseMs: number;
+  private readonly refusalDelayMs: number;
   private readonly backoffMaxMs: number;
   private readonly settleGraceMs: number;
   private readonly onAbandon: DirectOperationBudgetOptions["onAbandon"];
@@ -99,23 +146,42 @@ export class DirectSandboxOperationBudget {
    * already counted outcome (one fan-out, such as a batch read) count once,
    * while a sequential retry loop counts every attempt. */
   private generation = 0;
+  /** Admitted provider calls that have not settled. */
+  private inFlightCalls = 0;
+  /** Workspace-mutating dispatches (admission, provider call, settlement)
+   * that have not finished. */
+  private inFlightMutations = 0;
+  private idleWaiters: (() => void)[] = [];
+  private unsettled: Promise<void> | null = null;
 
   constructor(options: DirectOperationBudgetOptions) {
     // Never throws: the caller creates it while already holding the sandbox.
-    const deadlineMs =
+    this.deadlineMs =
       Number.isFinite(options.deadlineMs) && options.deadlineMs > 0
         ? options.deadlineMs
         : DIRECT_OPERATION_DEFAULT_DEADLINE_MS;
-    this.deadlineAt = this.startedAt + deadlineMs;
+    const allowanceMs = options.establishmentAllowanceMs;
+    this.deadlineStarted = allowanceMs === undefined;
+    const provisionalMs =
+      this.deadlineMs +
+      (allowanceMs !== undefined && Number.isFinite(allowanceMs) && allowanceMs > 0
+        ? allowanceMs
+        : 0);
+    this.deadlineAt = this.deadlineStartedAt + provisionalMs;
     this.maxConsecutiveFailures = Math.max(
       1,
       options.maxConsecutiveFailures ?? DIRECT_OPERATION_MAX_CONSECUTIVE_PROVIDER_FAILURES,
     );
+    this.failureWindowMs = Math.max(
+      0,
+      options.failureWindowMs ?? DIRECT_OPERATION_DEFAULT_FAILURE_WINDOW_MS,
+    );
     this.backoffBaseMs = options.backoffBaseMs ?? DIRECT_OPERATION_FAILURE_BACKOFF_BASE_MS;
+    this.refusalDelayMs = options.refusalDelayMs ?? DIRECT_OPERATION_REFUSAL_DELAY_MS;
     this.backoffMaxMs = options.backoffMaxMs ?? DIRECT_OPERATION_FAILURE_BACKOFF_MAX_MS;
     this.settleGraceMs = options.settleGraceMs ?? DIRECT_OPERATION_ABANDON_SETTLE_GRACE_MS;
     this.onAbandon = options.onAbandon;
-    this.deadlineTimer = this.armDeadline(deadlineMs);
+    this.deadlineTimer = this.armDeadline(provisionalMs);
   }
 
   /** Aborted, with a {@link SandboxDirectOperationAbandonedError}, once the
@@ -129,6 +195,31 @@ export class DirectSandboxOperationBudget {
       ? (this.controller.signal.reason as SandboxDirectOperationAbandonedError)
       : null;
   }
+
+  /**
+   * Set once {@link run} has answered for an abandoned operation that still
+   * had a provider call or workspace write in flight after the grace. It
+   * settles when the operation unwinds or nothing it admitted is in flight any
+   * more (every later call is refused). Until then the caller keeps its hold
+   * on the sandbox and must not record that work as rejected.
+   */
+  get unsettledOperation(): Promise<void> | null {
+    return this.unsettled;
+  }
+
+  /**
+   * Start the hard deadline now, when the operation starts its provider work.
+   * Replaces the provisional deadline. Only the first call has an effect, and
+   * none once the operation is abandoned.
+   */
+  startDeadline = (): void => {
+    if (this.deadlineStarted || this.controller.signal.aborted) return;
+    this.deadlineStarted = true;
+    clearTimeout(this.deadlineTimer);
+    this.deadlineStartedAt = performance.now();
+    this.deadlineAt = this.deadlineStartedAt + this.deadlineMs;
+    this.deadlineTimer = this.armDeadline(this.deadlineMs);
+  };
 
   /**
    * Make sure at least `minimumRemainingMs` remain before the deadline. A step
@@ -148,15 +239,14 @@ export class DirectSandboxOperationBudget {
   /**
    * Admit one physical provider call. Refuses it once the operation is
    * abandoned, and waits out the backoff after a failure. A refusal arrives
-   * only after the longest backoff, so a caller loop that ignores errors and
-   * does not wait cannot spin. The returned callback records the call's
-   * outcome.
+   * only after a short delay, so a caller loop that ignores errors and does
+   * not wait cannot spin. The returned callback records the call's outcome.
    */
   admitProviderCall = async (op: string): Promise<DirectOperationProviderCallSettle> => {
     const refused = this.abandoned;
     if (refused) {
       await new Promise<void>((resolve) => {
-        const timer = setTimeout(resolve, this.backoffMaxMs);
+        const timer = setTimeout(resolve, this.refusalDelayMs);
         (timer as { unref?: () => void }).unref?.();
       });
       throw refused;
@@ -169,19 +259,35 @@ export class DirectSandboxOperationBudget {
       await abortableDelay(backoffMs, this.controller.signal);
     }
     const startedGeneration = this.generation;
+    this.inFlightCalls += 1;
     let settled = false;
     return (outcome) => {
       if (settled) return;
       settled = true;
+      this.inFlightCalls -= 1;
       this.recordOutcome(op, outcome, startedGeneration);
+      this.notifyIfIdle();
     };
+  };
+
+  /** Track one workspace-mutating dispatch from its durable admission to its
+   * settlement, so the caller knows when no admitted write is in flight. */
+  trackWorkspaceMutation = async <T>(work: () => Promise<T>): Promise<T> => {
+    this.inFlightMutations += 1;
+    try {
+      return await work();
+    } finally {
+      this.inFlightMutations -= 1;
+      this.notifyIfIdle();
+    }
   };
 
   /**
    * Run the operation until it settles or the budget abandons it. After
    * abandonment, the operation gets a short grace to unwind (its provider calls
    * are refused by then); the abandonment error is thrown either way, so the
-   * caller can release its hold on the sandbox.
+   * caller can answer. If the work has not unwound by then,
+   * {@link unsettledOperation} tracks it.
    */
   async run<T>(operation: () => Promise<T>): Promise<T> {
     this.throwIfAbandoned();
@@ -210,16 +316,25 @@ export class DirectSandboxOperationBudget {
       // abandonment, not the refusal of its next provider call.
       throw this.abandoned ?? outcome.error;
     }
+    let unwound = false;
+    const settledPending = pending.then(
+      () => {
+        unwound = true;
+      },
+      () => {
+        unwound = true;
+      },
+    );
     await Promise.race([
-      pending.then(
-        () => undefined,
-        () => undefined,
-      ),
+      settledPending,
       new Promise<void>((resolve) => {
         const timer = setTimeout(resolve, this.settleGraceMs);
         (timer as { unref?: () => void }).unref?.();
       }),
     ]);
+    if (!unwound && this.busy) {
+      this.unsettled = Promise.race([settledPending, this.whenIdle()]);
+    }
     throw this.abandoned!;
   }
 
@@ -233,8 +348,27 @@ export class DirectSandboxOperationBudget {
     if (abandoned) throw abandoned;
   }
 
+  private get busy(): boolean {
+    return this.inFlightCalls > 0 || this.inFlightMutations > 0;
+  }
+
+  private whenIdle(): Promise<void> {
+    if (!this.busy) return Promise.resolve();
+    return new Promise<void>((resolve) => this.idleWaiters.push(resolve));
+  }
+
+  private notifyIfIdle(): void {
+    if (this.busy || this.idleWaiters.length === 0) return;
+    const waiters = this.idleWaiters;
+    this.idleWaiters = [];
+    for (const resolve of waiters) resolve();
+  }
+
   private armDeadline(milliseconds: number): ReturnType<typeof setTimeout> {
-    const timer = setTimeout(() => this.abandon("deadline", null), milliseconds);
+    const timer = setTimeout(
+      () => this.abandon("deadline", null),
+      Math.min(Math.max(0, milliseconds), MAX_TIMER_MS),
+    );
     (timer as { unref?: () => void }).unref?.();
     return timer;
   }
@@ -244,15 +378,20 @@ export class DirectSandboxOperationBudget {
     outcome: DirectOperationProviderOutcome,
     startedGeneration: number,
   ): void {
+    if (outcome === "not_dispatched") return;
     if (outcome !== "failed") {
       this.consecutiveFailures = 0;
       this.generation += 1;
       return;
     }
     if (startedGeneration !== this.generation) return;
+    if (this.consecutiveFailures === 0) this.failureStreakStartedAt = performance.now();
     this.consecutiveFailures += 1;
     this.generation += 1;
-    if (this.consecutiveFailures >= this.maxConsecutiveFailures) {
+    if (
+      this.consecutiveFailures >= this.maxConsecutiveFailures &&
+      performance.now() - this.failureStreakStartedAt >= this.failureWindowMs
+    ) {
       this.abandon("provider_failures", op);
     }
   }
@@ -264,8 +403,8 @@ export class DirectSandboxOperationBudget {
       reason,
       lastFailedOperation,
       consecutiveFailures: this.consecutiveFailures,
-      elapsedMs: Math.round(performance.now() - this.startedAt),
-      deadlineMs: Math.round(this.deadlineAt - this.startedAt),
+      elapsedMs: Math.round(performance.now() - this.deadlineStartedAt),
+      deadlineMs: Math.round(this.deadlineAt - this.deadlineStartedAt),
     });
     this.controller.abort(error);
     try {

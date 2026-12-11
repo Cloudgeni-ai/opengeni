@@ -49,6 +49,7 @@ import {
   WARMING_POLL_INTERVAL_MS,
   WARMING_POLL_MAX_INTERVAL_MS,
   withChannelA,
+  withChannelARead,
 } from "../src/sandbox/channel-a";
 import * as rematerialize from "../src/sandbox/rematerialize";
 import { ApiHttpError, apiErrorRetryAfterSeconds } from "../src/http/api-error";
@@ -2142,7 +2143,17 @@ describe("API-direct operations always end and release their holder", () => {
     let heldWhileRunning = 0;
 
     const caught = await withChannelA(
-      { db, settings: localDeploymentSettings, bus: new MemoryEventBus(), observability },
+      {
+        db,
+        // Stop on the 10th consecutive failure without waiting out the
+        // failure window, which keeps short outages from stopping anything.
+        settings: testSettings({
+          ...localDeploymentSettings,
+          sandboxDirectOperationFailureWindowMs: 0,
+        }),
+        bus: new MemoryEventBus(),
+        observability,
+      },
       {
         accountId,
         workspaceId,
@@ -2177,7 +2188,8 @@ describe("API-direct operations always end and release their holder", () => {
     expect(caught).toMatchObject({
       status: 503,
       code: "upstream_unavailable",
-      retryable: true,
+      // A terminal command may have run: never invite an automatic repeat.
+      retryable: false,
       outcomeUnknown: true,
       details: { code: "sandbox_direct_operation_abandoned", reason: "provider_failures" },
     });
@@ -2206,24 +2218,159 @@ describe("API-direct operations always end and release their holder", () => {
     expect(providerCalls).toBe(after);
   }, 90_000);
 
-  test("an operation that never settles stops at the hard deadline and releases its holder", async () => {
+  const deadlineSettings = testSettings({
+    ...localDeploymentSettings,
+    sandboxDirectOperationDeadlineMs: 1_500,
+  });
+  const mutationAdmissions = async (workspaceId: string) =>
+    await admin<{ provider_outcome: string | null; holder_id: string }[]>`
+      select provider_outcome, holder_id from sandbox_workspace_mutation_admissions
+      where workspace_id = ${workspaceId} and holder_kind = 'direct'`;
+
+  test("a provider call still running at the deadline keeps the holder until it settles, then releases it", async () => {
     if (!available) return;
     const { accountId, workspaceId } = await freshWorkspace();
     const { sandboxGroupId, sessionId } = await seedWarmBox(accountId, workspaceId);
     const session = await getSession(db, workspaceId, sessionId);
     const { counters, observability } = recordingObservability();
+    let finishWrite!: () => void;
+    const writeGate = new Promise<void>((resolve) => {
+      finishWrite = resolve;
+    });
+    let writeStarted = false;
     const startedAt = performance.now();
 
     const caught = await withChannelA(
+      { db, settings: deadlineSettings, bus: new MemoryEventBus(), observability },
       {
-        db,
-        settings: testSettings({
-          ...localDeploymentSettings,
-          sandboxDirectOperationDeadlineMs: 1_500,
-        }),
-        bus: new MemoryEventBus(),
-        observability,
+        accountId,
+        workspaceId,
+        session: session!,
+        subjectId: "files-script",
+        operation: "fs.write",
       },
+      async (handle) => {
+        const provider = handle.homeSession as { writeFile?: unknown };
+        // A mutating provider call that stops answering past the deadline and
+        // the unwind grace, then lands.
+        provider.writeFile = async () => {
+          writeStarted = true;
+          await writeGate;
+          return undefined;
+        };
+        await handle.routingSession.writeFile({ path: "/workspace/late.txt", content: "x" });
+        return "written";
+      },
+    ).then(
+      () => null,
+      (error: unknown) => error,
+    );
+
+    expect(writeStarted).toBe(true);
+    expect(caught).toMatchObject({
+      status: 503,
+      code: "upstream_unavailable",
+      retryable: false,
+      outcomeUnknown: true,
+      details: { code: "sandbox_direct_operation_abandoned", reason: "deadline" },
+    });
+    // Deadline plus the bounded unwind grace: the request answers on time.
+    expect(performance.now() - startedAt).toBeLessThan(20_000);
+    expect(counters).toContainEqual(
+      expect.objectContaining({
+        name: "opengeni_sandbox_direct_operation_abandoned_total",
+        labels: { backend: "local", operation: "fs.write", reason: "deadline" },
+      }),
+    );
+    // The write may still land, so the request keeps its holder and the
+    // write's admission stays open instead of being recorded as rejected.
+    expect(await directHolders(workspaceId, sandboxGroupId)).toHaveLength(1);
+    const pending = await mutationAdmissions(workspaceId);
+    expect(pending.length).toBeGreaterThan(0);
+    expect(pending.every((row) => row.provider_outcome === null)).toBe(true);
+
+    finishWrite();
+    for (let attempt = 0; attempt < 100; attempt += 1) {
+      if ((await directHolders(workspaceId, sandboxGroupId)).length === 0) break;
+      await Bun.sleep(50);
+    }
+    expect(await directHolders(workspaceId, sandboxGroupId)).toEqual([]);
+    const settled = await mutationAdmissions(workspaceId);
+    expect(settled.length).toBeGreaterThan(0);
+    expect(settled.some((row) => row.provider_outcome === "rejected")).toBe(false);
+    expect(settled.every((row) => row.provider_outcome !== null)).toBe(true);
+  }, 60_000);
+
+  test("a provider call that never returns answers at the deadline and leaves its holder to expire", async () => {
+    if (!available) return;
+    const { accountId, workspaceId } = await freshWorkspace();
+    const { sandboxGroupId, sessionId } = await seedWarmBox(accountId, workspaceId);
+    const session = await getSession(db, workspaceId, sessionId);
+    const { counters, warnings, observability } = recordingObservability();
+    const startedAt = performance.now();
+
+    const caught = await withChannelA(
+      { db, settings: deadlineSettings, bus: new MemoryEventBus(), observability },
+      {
+        accountId,
+        workspaceId,
+        session: session!,
+        subjectId: "files-script",
+        operation: "fs.write",
+      },
+      async (handle) => {
+        const provider = handle.homeSession as { writeFile?: unknown };
+        provider.writeFile = async () => await new Promise<never>(() => {});
+        return await handle.routingSession.writeFile({
+          path: "/workspace/stuck.txt",
+          content: "x",
+        });
+      },
+    ).then(
+      () => null,
+      (error: unknown) => error,
+    );
+
+    expect(caught).toMatchObject({
+      status: 503,
+      code: "upstream_unavailable",
+      details: { code: "sandbox_direct_operation_abandoned", reason: "deadline" },
+    });
+    expect(performance.now() - startedAt).toBeLessThan(20_000);
+    expect(counters).toContainEqual(
+      expect.objectContaining({
+        name: "opengeni_sandbox_direct_operation_abandoned_total",
+        labels: { backend: "local", operation: "fs.write", reason: "deadline" },
+      }),
+    );
+    // The write may still land, so the holder is not released (that would
+    // record it as rejected). After as long again as the limit, the request
+    // stops heartbeating and the holder TTL reaper takes over, as after a
+    // crashed pod; the write's admission stays open as a fence.
+    expect(await directHolders(workspaceId, sandboxGroupId)).toHaveLength(1);
+    for (let attempt = 0; attempt < 100; attempt += 1) {
+      if (warnings.some((w) => w.message.startsWith("sandbox direct operation did not unwind")))
+        break;
+      await Bun.sleep(50);
+    }
+    expect(warnings).toContainEqual({
+      message:
+        "sandbox direct operation did not unwind after it was stopped; leaving its holder to expire",
+      attributes: expect.objectContaining({ sessionId, operation: "fs.write" }),
+    });
+    expect(await directHolders(workspaceId, sandboxGroupId)).toHaveLength(1);
+    const admissions = await mutationAdmissions(workspaceId);
+    expect(admissions.length).toBeGreaterThan(0);
+    expect(admissions.every((row) => row.provider_outcome === null)).toBe(true);
+  }, 60_000);
+
+  test("an operation stuck outside the provider answers at the deadline and releases its holder; reads say to retry", async () => {
+    if (!available) return;
+    const { accountId, workspaceId } = await freshWorkspace();
+    const { sandboxGroupId, sessionId } = await seedWarmBox(accountId, workspaceId);
+    const session = await getSession(db, workspaceId, sessionId);
+    const caught = await withChannelA(
+      { db, settings: deadlineSettings, bus: new MemoryEventBus() },
       {
         accountId,
         workspaceId,
@@ -2236,22 +2383,140 @@ describe("API-direct operations always end and release their holder", () => {
       () => null,
       (error: unknown) => error,
     );
+    expect(caught).toMatchObject({
+      status: 503,
+      retryable: false,
+      outcomeUnknown: true,
+      details: { code: "sandbox_direct_operation_abandoned", reason: "deadline" },
+    });
+    expect((caught as ApiHttpError).message).toContain("2-second limit");
+    expect(await directHolders(workspaceId, sandboxGroupId)).toEqual([]);
+
+    // A read started nothing: it says to try again and carries no unknown outcome.
+    const read = await withChannelARead(
+      { db, settings: deadlineSettings, bus: new MemoryEventBus() },
+      {
+        accountId,
+        workspaceId,
+        session: session!,
+        subjectId: "files-script",
+        operation: "fs.list",
+      },
+      async () => await new Promise<never>(() => {}),
+    ).then(
+      () => null,
+      (error: unknown) => error,
+    );
+    expect(read).toMatchObject({
+      status: 503,
+      retryable: true,
+      details: { code: "sandbox_direct_operation_abandoned", reason: "deadline" },
+    });
+    expect((read as ApiHttpError).outcomeUnknown).toBeFalsy();
+    expect((read as ApiHttpError).message).toContain("Try again shortly");
+    expect(await directHolders(workspaceId, sandboxGroupId)).toEqual([]);
+  }, 60_000);
+
+  test("a terminal command that loses its process stops at the deadline, and the reconciler can take the process", async () => {
+    if (!available) return;
+    const { accountId, workspaceId } = await freshWorkspace();
+    const { sandboxGroupId, sessionId } = await seedWarmBox(accountId, workspaceId);
+    const session = await getSession(db, workspaceId, sessionId);
+    const { counters, observability } = recordingObservability();
+    const retainedProcesses = async () =>
+      await admin<{ state: string; owner_actor_kind: string; direct_owner_live: boolean }[]>`
+        select process.state, process.owner_actor_kind,
+          exists (
+            select 1 from sandbox_workspace_mutation_admissions admission
+            join sandbox_lease_holders holder
+              on holder.lease_id = admission.lease_id
+             and holder.kind = 'direct'
+             and holder.holder_id = admission.holder_id
+            where admission.id = process.parent_admission_id
+          ) as direct_owner_live
+        from sandbox_retained_processes process
+        where process.workspace_id = ${workspaceId}`;
+    let whileRunning: Awaited<ReturnType<typeof retainedProcesses>> = [];
+    let lostCalls = 0;
+
+    const caught = await withChannelA(
+      {
+        db,
+        settings: testSettings({
+          ...localDeploymentSettings,
+          sandboxDirectOperationDeadlineMs: 6_000,
+        }),
+        bus: new MemoryEventBus(),
+        observability,
+      },
+      {
+        accountId,
+        workspaceId,
+        session: session!,
+        subjectId: "terminal-script",
+        operation: "terminal.exec",
+      },
+      async (handle) => {
+        const provider = handle.homeSession as Record<string, unknown>;
+        const lost = async (): Promise<never> => {
+          lostCalls += 1;
+          throw new Error("Modal process handle is unavailable (missing_handle)");
+        };
+        const exec = provider.exec as (...args: unknown[]) => Promise<unknown>;
+        // The command starts; from then on every call about it fails, so its
+        // timeout's cancellation can never get exit proof (on Modal this was
+        // the 11-hour stdin loop; the failure budget is covered in the runtime
+        // tests).
+        provider.exec = async (...args: unknown[]) => {
+          const started = await exec.apply(handle.homeSession, args);
+          provider.exec = lost;
+          provider.writeStdin = lost;
+          provider.execCommand = lost;
+          provider.stopDurableProcess = lost;
+          provider.cancelSupervisedCommand = lost;
+          return started;
+        };
+        const pending = handle.service.terminalExec({
+          command: "sleep 600",
+          cwd: "",
+          timeoutMs: 1_000,
+          emitStream: false,
+        });
+        await Bun.sleep(1_500);
+        whileRunning = await retainedProcesses();
+        return await pending;
+      },
+    ).then(
+      () => null,
+      (error: unknown) => error,
+    );
 
     expect(caught).toMatchObject({
       status: 503,
-      code: "upstream_unavailable",
+      retryable: false,
+      outcomeUnknown: true,
       details: { code: "sandbox_direct_operation_abandoned", reason: "deadline" },
     });
-    // Deadline plus the bounded unwind grace.
-    expect(performance.now() - startedAt).toBeLessThan(20_000);
-    expect(await directHolders(workspaceId, sandboxGroupId)).toEqual([]);
     expect(counters).toContainEqual(
       expect.objectContaining({
         name: "opengeni_sandbox_direct_operation_abandoned_total",
         labels: { backend: "local", operation: "terminal.exec", reason: "deadline" },
       }),
     );
-  }, 60_000);
+    // While the request ran, its live direct owner kept the reconciler away;
+    // once it stopped, the process is the reconciler's to settle.
+    expect(whileRunning).toEqual([
+      { state: "active", owner_actor_kind: "direct", direct_owner_live: true },
+    ]);
+    expect(await directHolders(workspaceId, sandboxGroupId)).toEqual([]);
+    expect(await retainedProcesses()).toEqual([
+      { state: "active", owner_actor_kind: "direct", direct_owner_live: false },
+    ]);
+    // Nothing keeps calling the provider after the request answered.
+    const after = lostCalls;
+    await Bun.sleep(1_500);
+    expect(lostCalls).toBe(after);
+  }, 120_000);
 
   test("a healthy operation is unaffected and its provider calls succeed", async () => {
     if (!available) return;

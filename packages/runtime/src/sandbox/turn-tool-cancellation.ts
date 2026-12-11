@@ -2831,8 +2831,18 @@ class TurnToolCancellationControllerImpl implements TurnToolCancellationControll
   private async drain(): Promise<void> {
     while (true) {
       // An abandoned attempt keeps every registration (nothing here is exit
-      // proof); its owner hands them to durable custody instead.
-      this.abandonSignal?.throwIfAborted();
+      // proof); its owner hands them to durable custody instead. Its remote
+      // op-stream commands still get their idempotent OpCancel once: it does
+      // not go through the refused provider path and stops a Connected Machine
+      // command that would otherwise run until its own timeout.
+      if (this.abandonSignal?.aborted) {
+        for (const exec of this.remoteExecs) {
+          void Promise.resolve()
+            .then(async () => await exec.cancel())
+            .catch(() => undefined);
+        }
+        this.abandonSignal.throwIfAborted();
+      }
       // Op-stream commands (connected/self-hosted machines) do not yield a PTY
       // session id. Issue their idempotent OpCancel first so the in-flight tool
       // promise can physically settle; cancellation-before-start is tombstoned

@@ -295,7 +295,12 @@ import {
   observeLifecycleControllerFailure,
   observeLifecycleResult,
 } from "../interaction-metrics";
-import { withChannelA, withChannelARead, type ChannelAOperation } from "../sandbox/channel-a";
+import {
+  directOperationDeadlineExtender,
+  withChannelA,
+  withChannelARead,
+  type ChannelAOperation,
+} from "../sandbox/channel-a";
 import {
   agentCallerSessionId,
   connectedInteractionRouteSession,
@@ -348,7 +353,9 @@ type BrowserPlacement = {
   transport: PlacementBrowserTransport;
   /** Where an attached device's Chrome profile is stored: its machine's
    *  enrollment workspace, which can be another workspace. */
-  attachedDeviceWorkspaceId?: string;
+  attachedDeviceWorkspaceId?: string /** Keep the API-direct request that reached this placement alive for a
+   *  bounded step longer than its remaining time (a browser state transfer). */;
+  extendDeadline?: (minimumRemainingMs: number) => void;
 };
 
 /**
@@ -4262,6 +4269,7 @@ export function registerBrowserSessionRoutes(
               session: handle.homeSession,
               lease: handle.lease,
               transport: { kind: "managed" },
+              extendDeadline: handle.extendDeadline,
             });
           }
 
@@ -4279,6 +4287,7 @@ export function registerBrowserSessionRoutes(
               session: handle.homeSession,
               lease: handle.lease,
               transport: externalBrowserTransport(deps, expectedPlacement),
+              extendDeadline: handle.extendDeadline,
             });
           }
 
@@ -4310,6 +4319,7 @@ export function registerBrowserSessionRoutes(
               session: resolved.session as unknown as BrowserControlPlacementSession,
               lease: null,
               transport: { kind: "managed" },
+              extendDeadline: handle.extendDeadline,
             });
           }
           if (resolved.sandboxId === null) {
@@ -4332,6 +4342,7 @@ export function registerBrowserSessionRoutes(
               session: handle.homeSession,
               lease: handle.lease,
               transport: { kind: "managed" },
+              extendDeadline: handle.extendDeadline,
             });
           }
           if (resolved.kind === "selfhosted") {
@@ -4346,6 +4357,7 @@ export function registerBrowserSessionRoutes(
               session: resolved.session as unknown as BrowserControlPlacementSession,
               lease: null,
               transport: { kind: "managed" },
+              extendDeadline: handle.extendDeadline,
             });
           }
           throw new BrowserControlUnsupportedError(
@@ -6279,6 +6291,9 @@ function connectController(
       placementInstanceId: placement.placementInstanceId,
     }),
     nativeAuthority: nativeBrowserControllerAuthority(record.session.workspaceId, placement),
+    ...(placement.extendDeadline
+      ? { beforeLongRequest: directOperationDeadlineExtender(placement.extendDeadline) }
+      : {}),
   });
 }
 

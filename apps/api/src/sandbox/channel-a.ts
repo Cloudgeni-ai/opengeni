@@ -71,7 +71,9 @@ import type { ObjectStorage } from "@opengeni/storage";
 
 import {
   buildSelfhostedBackendSession,
+  DIRECT_OPERATION_ABANDONED_SETTLE_CAP_MS,
   DirectSandboxOperationBudget,
+  WORKSPACE_TRANSFER_DEADLINE_MARGIN_MS,
   establishSandboxSessionFromEnvelope,
   isProviderSandboxNotFoundError,
   SandboxChannelAService,
@@ -212,6 +214,7 @@ export type ChannelAOperationFailureReason =
   | "request_cancelled"
   | "provider_read_busy"
   | "provider_unavailable"
+  | "operation_deadline"
   | "lifecycle_conflict"
   | "request_rejected"
   | "unexpected";
@@ -224,6 +227,7 @@ export type ChannelAOperationFailureDiagnostic = {
     | "sandbox_channel_a_provider_busy"
     | "sandbox_channel_a_provider_unavailable"
     | "sandbox_channel_a_lifecycle_conflict"
+    | "sandbox_channel_a_operation_deadline"
     | "sandbox_channel_a_operation_failed";
 };
 
@@ -253,6 +257,10 @@ export type ChannelAHandle = {
     enrollment: EnrollmentRecord;
   } | null;
   requestId: string;
+  /** Keep this request's hard deadline at least this far away, for a bounded
+   * step with its own longer limit (a browser state transfer). Never shortens
+   * it. */
+  extendDeadline: (minimumRemainingMs: number) => void;
 };
 
 /**
@@ -786,9 +794,12 @@ function directOperationBudget(
     operation: string;
     holderId: string;
   },
+  establishmentAllowanceMs?: number,
 ): DirectSandboxOperationBudget {
   return new DirectSandboxOperationBudget({
     deadlineMs: services.settings.sandboxDirectOperationDeadlineMs,
+    failureWindowMs: services.settings.sandboxDirectOperationFailureWindowMs,
+    ...(establishmentAllowanceMs !== undefined ? { establishmentAllowanceMs } : {}),
     onAbandon: (error) => {
       const observability = services.observability;
       if (!observability) return;
@@ -812,12 +823,119 @@ function directOperationBudget(
           lastFailedOperation: error.lastFailedOperation,
           consecutiveFailures: error.consecutiveFailures,
           elapsedMs: error.elapsedMs,
+          deadlineMs: error.deadlineMs,
         });
       } catch {
         // Logs never change whether the operation stops.
       }
     },
   });
+}
+
+/**
+ * Release a direct holder whose abandoned operation had not unwound when the
+ * request answered. A provider call it admitted may still be running, and
+ * releasing settles every unsettled admission of the holder as rejected, so
+ * keep the holder (and its heartbeat) until the work settles. If it never
+ * does, stop the heartbeat without releasing: the holder TTL reaper then
+ * removes it as after a crashed pod, leaving the admission unsettled as a
+ * fence.
+ */
+function releaseAfterAbandonedOperationSettles(
+  services: ChannelAServices,
+  input: {
+    unsettled: Promise<void>;
+    capMs: number;
+    stopHeartbeat: () => void;
+    release: () => Promise<void>;
+    dropHandle: () => Promise<void>;
+    attributes: Record<string, string | null>;
+  },
+): void {
+  let capTimer: ReturnType<typeof setTimeout> | undefined;
+  const capped = new Promise<"capped">((resolve) => {
+    capTimer = setTimeout(() => resolve("capped"), input.capMs);
+    (capTimer as { unref?: () => void }).unref?.();
+  });
+  void Promise.race([input.unsettled.then(() => "settled" as const), capped])
+    .then(async (outcome) => {
+      clearTimeout(capTimer);
+      input.stopHeartbeat();
+      if (outcome === "settled") {
+        await input.release().catch(() => undefined);
+      } else {
+        try {
+          services.observability?.warn(
+            "sandbox direct operation did not unwind after it was stopped; leaving its holder to expire",
+            input.attributes,
+          );
+        } catch {
+          // Logs never change the release.
+        }
+      }
+      await input.dropHandle().catch(() => undefined);
+    })
+    .catch(() => undefined);
+}
+
+/** The request's own cancellation combined with its budget's abandonment. */
+function operationSignalFor(
+  waitSignal: AbortSignal | undefined,
+  budget: DirectSandboxOperationBudget,
+): AbortSignal {
+  return waitSignal ? AbortSignal.any([waitSignal, budget.signal]) : budget.signal;
+}
+
+/** Browser and Computer operations that go through the read seam but act on
+ * the page or screen: a stopped one may have acted. */
+const ACTING_READ_OPERATIONS: ReadonlySet<string> = new Set<ChannelAOperation>([
+  "browser.action",
+  "browser.control",
+  "computer.action",
+  "computer.control",
+]);
+
+/** For a browser control client reached through an API-direct request: keep
+ * the request's deadline above a long controller request (a browser state
+ * transfer), with the same margin as file transfers. */
+export function directOperationDeadlineExtender(
+  extendDeadline: (minimumRemainingMs: number) => void,
+): (timeoutMs: number) => void {
+  return (timeoutMs) => extendDeadline(timeoutMs + WORKSPACE_TRANSFER_DEADLINE_MARGIN_MS);
+}
+
+/** The HTTP answer for an operation its budget stopped. A read started nothing
+ * and can simply be tried again; a mutation may have run, so its caller must
+ * check the result before repeating it. */
+function directOperationAbandonedHttpError(
+  error: SandboxDirectOperationAbandonedError,
+  startsNothing: boolean,
+): ApiHttpError {
+  const readOnly = startsNothing;
+  const stopped =
+    error.reason === "deadline"
+      ? `The sandbox operation reached its ${formatDirectOperationLimit(error.deadlineMs)} limit and was stopped.`
+      : "The sandbox stopped responding, so the operation was stopped.";
+  return new ApiHttpError(503, {
+    code: "upstream_unavailable",
+    message: readOnly
+      ? `${stopped} Try again shortly.`
+      : `${stopped} It may have made changes or left a command running; check before you repeat it.`,
+    retryable: readOnly,
+    ...(readOnly ? {} : { outcomeUnknown: true }),
+    details: {
+      code: "sandbox_direct_operation_abandoned",
+      reason: error.reason,
+    },
+  });
+}
+
+function formatDirectOperationLimit(milliseconds: number): string {
+  if (milliseconds < 120_000) {
+    const seconds = Math.max(1, Math.ceil(milliseconds / 1_000));
+    return `${seconds}-second`;
+  }
+  return `${Math.ceil(milliseconds / 60_000)}-minute`;
 }
 
 /** How often a request that joined a box still starting reads its lease while
@@ -846,6 +964,8 @@ async function withChannelAOperation<T>(
   const holderId = `direct:${requestId}`;
   const operationStartedAt = performance.now();
   const operation = ctx.operation ?? (readOnly ? "read" : "mutation");
+  // A read that cannot act: if it is stopped, it simply can be tried again.
+  const startsNothing = readOnly && !ACTING_READ_OPERATIONS.has(operation);
   const leaseTtlMs = settings.sandboxLeaseTtlMs;
   let machineAuthorityResult: Promise<ChannelAMachineAuthority> | undefined;
   const machineAuthority = (): Promise<ChannelAMachineAuthority> =>
@@ -927,6 +1047,7 @@ async function withChannelAOperation<T>(
       machineAuthority,
       pinnedMachine,
       requestId,
+      extendDeadline: budget.extendDeadline,
     });
     // The direct request has accepted the result in memory. Finalize every
     // Connected Machine backend the routing proxy reached so a mid-request
@@ -985,6 +1106,8 @@ async function withChannelAOperation<T>(
         operation,
         holderId,
       }));
+      // Waits that are not provider calls stop with the request too.
+      const machineOperationSignal = operationSignalFor(ctx.waitSignal, machineBudget);
       return await machineBudget.run(async () => {
         const requestMachineAuthority = await machineAuthority();
         const sandbox = await getChannelAMachineSandbox(
@@ -1080,8 +1203,9 @@ async function withChannelAOperation<T>(
             bus,
             ...(onSandboxOperation ? { onSandboxOperation } : {}),
             ...(onSandboxCaptureWait ? { onSandboxCaptureWait } : {}),
-            ...(ctx.waitSignal ? { waitSignal: ctx.waitSignal } : {}),
+            waitSignal: machineOperationSignal,
             admitProviderCall: machineBudget.admitProviderCall,
+            trackWorkspaceMutation: machineBudget.trackWorkspaceMutation,
             wakeSessionWorkflow: services.wakeSessionWorkflow,
           },
           {
@@ -1120,7 +1244,9 @@ async function withChannelAOperation<T>(
         error,
         waitSignal: ctx.waitSignal,
       });
-      throw mapChannelAError(error, ctx.waitSignal);
+      throw error instanceof SandboxDirectOperationAbandonedError
+        ? directOperationAbandonedHttpError(error, startsNothing)
+        : mapChannelAError(error, ctx.waitSignal);
     } finally {
       budget?.dispose();
       await dropEstablishedHandle(established);
@@ -1312,14 +1438,24 @@ async function withChannelAOperation<T>(
   // From here on the request holds the sandbox, so it must end: after repeated
   // provider failures or at the hard deadline it stops, and `finally` below
   // releases its holder so durable reconciliation can take over its processes.
-  const budget = directOperationBudget(services, {
-    workspaceId,
-    sessionId: session.id,
-    sandboxGroupId,
-    backend: session.sandboxBackend,
-    operation,
-    holderId,
-  });
+  // The deadline starts with the provider work; joining a box that is still
+  // starting has its own warming limit, which the provisional deadline adds.
+  const budget = directOperationBudget(
+    services,
+    {
+      workspaceId,
+      sessionId: session.id,
+      sandboxGroupId,
+      backend: session.sandboxBackend,
+      operation,
+      holderId,
+    },
+    settings.sandboxWarmingTimeoutMs,
+  );
+  // Waits that are not provider calls (a box still starting, a capture gate,
+  // the Modal read lock, a handle refresh) stop with the request too. Request
+  // cancellation keeps its own 499 mapping through `ctx.waitSignal`.
+  const operationSignal = operationSignalFor(ctx.waitSignal, budget);
 
   let established: EstablishedSandboxSession | undefined;
   let leaseSnapshot: LeaseSnapshot = acquired.lease;
@@ -1451,7 +1587,7 @@ async function withChannelAOperation<T>(
             timeoutMs: settings.sandboxWarmingTimeoutMs,
             pollMs: WARMING_POLL_INTERVAL_MS,
             maxPollMs: WARMING_POLL_MAX_INTERVAL_MS,
-            signal: ctx.waitSignal,
+            signal: operationSignal,
           });
           // The spawner's commit to warm raises the epoch by one: that box is
           // the one this request joined.
@@ -1474,6 +1610,7 @@ async function withChannelAOperation<T>(
         establishedCacheKind = requestedCacheKind;
       }
 
+      budget.startDeadline();
       const runProviderOperation = async (): Promise<T> => {
         // Route every call through the same proxy, even when hot-swap is disabled:
         // routing may be dormant, but its direct mutation admission is mandatory for
@@ -1485,8 +1622,9 @@ async function withChannelAOperation<T>(
             bus,
             ...(onSandboxOperation ? { onSandboxOperation } : {}),
             ...(onSandboxCaptureWait ? { onSandboxCaptureWait } : {}),
-            ...(ctx.waitSignal ? { waitSignal: ctx.waitSignal } : {}),
+            waitSignal: operationSignal,
             admitProviderCall: budget.admitProviderCall,
+            trackWorkspaceMutation: budget.trackWorkspaceMutation,
             wakeSessionWorkflow: services.wakeSessionWorkflow,
           },
           {
@@ -1521,7 +1659,7 @@ async function withChannelAOperation<T>(
                 leaseEpoch: leaseSnapshot.leaseEpoch,
                 instanceId: leaseSnapshot.instanceId!,
               },
-              ctx.waitSignal,
+              operationSignal,
               run,
             )
           : await run();
@@ -1570,6 +1708,9 @@ async function withChannelAOperation<T>(
                 }
               };
               try {
+                // Never build or cache a new provider handle for a request
+                // that has already answered.
+                operationSignal.throwIfAborted();
                 if (establishedCacheKey) {
                   evictEstablishedHandle(establishedCacheKey, establishedCacheKind);
                 }
@@ -1602,7 +1743,7 @@ async function withChannelAOperation<T>(
             {
               maxFreshHandleRetries: session.sandboxBackend === "modal" ? 2 : 1,
               allowOperationReplay: ctx.allowOperationReplay,
-              ...(ctx.waitSignal ? { waitSignal: ctx.waitSignal } : {}),
+              waitSignal: operationSignal,
               ...(ctx.retryControllerTransport
                 ? { retryableError: isRetryableControllerTransport }
                 : {}),
@@ -1627,12 +1768,39 @@ async function withChannelAOperation<T>(
       error,
       waitSignal: ctx.waitSignal,
     });
-    throw mapChannelAError(error, ctx.waitSignal);
+    throw error instanceof SandboxDirectOperationAbandonedError
+      ? directOperationAbandonedHttpError(error, startsNothing)
+      : mapChannelAError(error, ctx.waitSignal);
   } finally {
-    clearInterval(directHolderHeartbeat);
     budget.dispose();
-    await release();
-    await dropEstablishedHandle(established);
+    const unsettled = budget.unsettledOperation;
+    if (unsettled) {
+      // The request answers now, but a provider call it admitted may still be
+      // running: keep the holder until that settles.
+      releaseAfterAbandonedOperationSettles(services, {
+        unsettled,
+        // As long again as the operation's own limit, at most the fixed cap.
+        capMs: Math.min(
+          DIRECT_OPERATION_ABANDONED_SETTLE_CAP_MS,
+          budget.abandoned?.deadlineMs ?? DIRECT_OPERATION_ABANDONED_SETTLE_CAP_MS,
+        ),
+        stopHeartbeat: () => clearInterval(directHolderHeartbeat),
+        release,
+        dropHandle: async () => await dropEstablishedHandle(established),
+        attributes: {
+          workspaceId,
+          sessionId: session.id,
+          sandboxGroupId,
+          backend: session.sandboxBackend,
+          operation,
+          holderId,
+        },
+      });
+    } else {
+      clearInterval(directHolderHeartbeat);
+      await release();
+      await dropEstablishedHandle(established);
+    }
   }
 }
 
@@ -1680,20 +1848,10 @@ export function mapChannelAError(error: unknown, waitSignal?: AbortSignal): unkn
     });
   if (error instanceof SandboxProviderReadLockUnavailableError)
     return new HTTPException(503, { message: error.message });
+  // Without the caller's read/write kind, answer as for a mutation: never
+  // invite an automatic repeat of work that may have run.
   if (error instanceof SandboxDirectOperationAbandonedError)
-    return new ApiHttpError(503, {
-      code: "upstream_unavailable",
-      message:
-        error.reason === "deadline"
-          ? `The sandbox operation reached its ${Math.round(error.deadlineMs / 60_000)}-minute limit and was stopped. Anything it started may still be running; check before you retry.`
-          : "The sandbox stopped responding, so the operation was stopped. Anything it started may still be running; check before you retry.",
-      retryable: true,
-      outcomeUnknown: true,
-      details: {
-        code: "sandbox_direct_operation_abandoned",
-        reason: error.reason,
-      },
-    });
+    return directOperationAbandonedHttpError(error, false);
   if (error instanceof SandboxImageConflictError || error instanceof SandboxRigConflictError)
     return new ApiHttpError(409, {
       code: "conflict",
@@ -1828,11 +1986,18 @@ export function channelAOperationFailureDiagnostic(
     };
   }
   if (error instanceof SandboxDirectOperationAbandonedError) {
-    return {
-      reason: "provider_unavailable",
-      status: 503,
-      errorCode: "sandbox_channel_a_provider_unavailable",
-    };
+    // A deadline on a healthy provider is no provider outage.
+    return error.reason === "deadline"
+      ? {
+          reason: "operation_deadline",
+          status: 503,
+          errorCode: "sandbox_channel_a_operation_deadline",
+        }
+      : {
+          reason: "provider_unavailable",
+          status: 503,
+          errorCode: "sandbox_channel_a_provider_unavailable",
+        };
   }
   if (
     error instanceof SandboxResumeIdentityMismatchError ||
