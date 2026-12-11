@@ -14818,6 +14818,16 @@ img:where(.og-root)[data-og-logo-ink="pending"],:where(.og-root) img[data-og-log
   display: flex;
   align-items: center;
 }
+:where(.og-root).og-rolling-face,:where(.og-root) .og-rolling-face,:where(.og-root) .og-rolling-face *,:where(.og-root)  .og-rolling-face * {
+  white-space: nowrap !important;
+}
+:where(.og-root).og-rolling-face > *,:where(.og-root) .og-rolling-face > * {
+  min-width: 0;
+  max-width: 100%;
+  max-height: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 :where(.og-root).og-rolling-label,:where(.og-root) .og-rolling-label {
   display: flex;
   align-items: center;
@@ -14831,6 +14841,11 @@ img:where(.og-root)[data-og-logo-ink="pending"],:where(.og-root) img[data-og-log
 }
 :where(.og-root).og-rolling-label > svg,:where(.og-root) .og-rolling-label > svg {
   flex-shrink: 0;
+}
+:where(.og-root).og-rolling-text,:where(.og-root) .og-rolling-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 :where(.og-root).og-rolling-count,:where(.og-root) .og-rolling-count {
   flex-shrink: 0;
@@ -14862,13 +14877,13 @@ img:where(.og-root)[data-og-logo-ink="pending"],:where(.og-root) img[data-og-log
 :where(.og-root).og-reel-title,:where(.og-root) .og-reel-title {
   flex: 0 0 auto;
   min-width: 0;
-  max-width: 75%;
+  max-width: 100%;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-:where(.og-root).og-reel-title:only-child,:where(.og-root) .og-reel-title:only-child {
-  max-width: 100%;
+:where(.og-root).og-reel-title.og-reel-title-with-preview,:where(.og-root) .og-reel-title.og-reel-title-with-preview {
+  max-width: 75%;
 }
 :where(.og-root).og-reel-preview,:where(.og-root) .og-reel-preview {
   flex: 1 1 0%;
