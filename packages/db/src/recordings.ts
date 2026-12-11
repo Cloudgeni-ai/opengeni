@@ -431,8 +431,9 @@ export async function createRecording(
         startedAt,
         externalRef: input.externalRef ?? null,
         metadata: input.metadata ?? {},
-        nameHints:
-          input.nameHints && Object.keys(input.nameHints).length > 0 ? input.nameHints : null,
+        // Empty when the recorder said nothing; null only for recordings
+        // created before hints were kept, or not through the API's create.
+        nameHints: input.nameHints ?? null,
         transcription: input.transcription ?? {},
       })
       .onConflictDoNothing({ target: schema.recordings.id })
@@ -2278,6 +2279,13 @@ export type FinalizeRecordingInput = RecordingActor & {
    * instead of waiting for a finalize that is refused every time.
    */
   transcriptRefusedCode?: string | undefined;
+  /**
+   * The name of the owner's calendar event the meeting was of, read before
+   * finalizing: saved with the end of capture, so its transcript and notes
+   * never start under an earlier name. Kept only while nothing that
+   * outranks a calendar named it.
+   */
+  calendarTitle?: string | undefined;
 };
 
 /**
@@ -2401,12 +2409,19 @@ export async function finalizeRecording(
     await saveUnrecordedStretches(tx, input.workspaceId, input.recordingId);
     const endedAt = input.endedAt ?? new Date();
     const refusedCode = input.transcriptRefusedCode?.slice(0, 128) ?? null;
+    const calendarTitle =
+      input.calendarTitle?.replace(/\s+/gu, " ").trim().slice(0, 300).trim() ?? "";
+    const named =
+      calendarTitle.length > 0 &&
+      recording.purpose === "meeting" &&
+      recordingTitleSourceOutranks("calendar", recording.titleSource);
     const [finalized] = await tx
       .update(schema.recordings)
       .set({
         state: refusedCode ? "failed" : "processing",
         captureEndedAt: endedAt < recording.startedAt ? recording.startedAt : endedAt,
         durationMilliseconds: recordingDuration,
+        ...(named ? { title: calendarTitle, titleSource: "calendar" as const } : {}),
         updatedAt: sql`clock_timestamp()`,
       })
       .where(

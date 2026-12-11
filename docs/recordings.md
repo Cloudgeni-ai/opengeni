@@ -129,8 +129,11 @@ weaker source, in this order:
    meeting). Opengeni keeps `calendarEvent` in the recording's `metadata`,
    and both with the recording, apart from its metadata, so a product
    replacing its metadata never changes how the meeting is named. Only the
-   request that finalizes a recording names it, by the recorder's `endedAt`
-   or else the end of its audio; a repeated finalize leaves the name alone.
+   finalize that ends capture names it, and only with the recorder's
+   `endedAt`; the name is saved together with the end of capture, so the
+   transcript and notes start under it. A repeated finalize, one without
+   `endedAt`, or a recording created by an earlier release leaves the name
+   alone.
 3. `conversation`: written with the meeting's notes. The built-in summary
    (below) passes a short name to `meeting_notes_save` as `title`, in the
    meeting's language; it is kept only while the title is from a weaker

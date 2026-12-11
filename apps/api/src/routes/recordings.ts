@@ -79,7 +79,6 @@ import {
   markRecordingChunksUploaded,
   markRecordingImageUploaded,
   markRecordingDeleting,
-  nameRecording,
   recordAuditEvent,
   RecordingConflictError,
   rememberRecordingPersonVoice,
@@ -302,10 +301,11 @@ export function registerRecordingRoutes(
       subjectId: actor.subjectId,
       recordingId: recording.id,
     });
-    // Started for an event: that one named it, or (a private one) nothing
-    // does. The metadata tells for one created before the hints were kept.
-    if (hints?.calendarEvent || recording.metadata?.calendarEvent !== undefined) return null;
-    const callApp = hints?.callApp;
+    // Created by an earlier release, which kept no hints: what it was
+    // started for is unknown. Started for an event: that one named it, or
+    // (a private one) nothing does.
+    if (!hints || hints.calendarEvent) return null;
+    const callApp = hints.callApp;
     return await meetingCalendarTitle(ownerCalendar(actor), {
       subjectId: actor.subjectId,
       at: new Date(recording.startedAt),
@@ -1478,10 +1478,12 @@ export function registerRecordingRoutes(
     );
     let finalized = false;
     try {
-      // With the recorder's end, its calendar is read alongside finalizing,
-      // so it adds little or no wait; not for a retry, which names nothing.
-      // It never fails the finalize, even when finalizing does first.
-      const namedEarly =
+      // With the recorder's end, its calendar is read while the transcript
+      // is chosen, and the name is saved as capture ends, so the transcript
+      // and notes never start under an earlier one. Not for a retry, which
+      // names nothing, nor without the recorder's end. It never fails the
+      // finalize.
+      const named =
         body.endedAt && current.state === "capturing"
           ? calendarTitleAtEnd(actor, current, new Date(body.endedAt)).catch(() => null)
           : null;
@@ -1496,6 +1498,7 @@ export function registerRecordingRoutes(
             refused: consentRefusal,
           }
         : await versionChoice(actor, current, current.transcription);
+      const calendarTitle = (await named) ?? undefined;
       const result = await guard(() =>
         finalizeRecording(db, {
           ...actor,
@@ -1505,39 +1508,9 @@ export function registerRecordingRoutes(
           transcription,
           versionId: crypto.randomUUID(),
           transcriptRefusedCode: refused ? refusalCode(refused) : undefined,
+          calendarTitle,
         }),
       );
-      // Named before its transcript starts, so its notes see the name, by
-      // the request that finalizes it only: a retry's end isn't the one
-      // kept, and a recording finalized by an earlier release may have kept
-      // when its upload finished. Without the recorder's end, its audio's.
-      const title = result.finalized
-        ? await (namedEarly ??
-            calendarTitleAtEnd(
-              actor,
-              result.recording,
-              new Date(
-                new Date(result.recording.startedAt).getTime() +
-                  (result.recording.durationMilliseconds ?? 0),
-              ),
-            ).catch(() => null))
-        : null;
-      if (title) {
-        const renamed = await nameRecording(db, {
-          ...actor,
-          recordingId,
-          title,
-          source: "calendar",
-        }).catch((error: unknown) => {
-          observability?.warn("couldn't name a finished meeting after its calendar event", {
-            workspaceId: actor.workspaceId,
-            recordingId,
-            error: errorMessage(error),
-          });
-          return null;
-        });
-        if (renamed?.renamed) result.recording = renamed.recording;
-      }
       // Finalizing again restarts a lost start; a running workflow is left alone.
       if (
         !consentRefusal &&

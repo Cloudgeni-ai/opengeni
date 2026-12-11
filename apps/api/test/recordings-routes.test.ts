@@ -1023,17 +1023,46 @@ describe("recording routes", () => {
       metadata: { project: "acme" },
     });
 
-    // Finalized without an end from the recorder: its audio (1 second here)
-    // tells how long it ran, never the time the upload finished.
+    // Finalized without an end from the recorder: the time the upload
+    // finished isn't when the call did, so the calendar isn't read.
     const unended = await capturedRecording(scope, undefined, {
       startedAt: "2026-12-11T07:20:00Z",
       ...huddle,
     });
+    const readsBeforeUnended = windows.length;
     const unendedEnd = await scope.owner.call("POST", `/recordings/${unended}/finalize`, {
       tracks: [{ trackNumber: 0, chunkCount: 1 }],
     });
     expect(unendedEnd.body.recording).toMatchObject(huddleName);
-    expect(windows.at(-1)).toBe("2026-12-11T07:20:00.000Z..2026-12-11T07:20:02.000Z");
+    expect(windows).toHaveLength(readsBeforeUnended);
+
+    // The product's metadata never decides it, whatever keys it has.
+    const joinedEarly = await capturedRecording(scope, undefined, {
+      startedAt: "2026-12-11T07:23:00Z",
+      title: "Meeting",
+      titleSource: "app",
+    });
+    await scope.owner.call("PATCH", `/recordings/${joinedEarly}`, {
+      metadata: { calendarEvent: null },
+    });
+    const joinedEarlyEnd = await scope.owner.call("POST", `/recordings/${joinedEarly}/finalize`, {
+      endedAt: "2026-12-11T07:52:00Z",
+      tracks: [{ trackNumber: 0, chunkCount: 1 }],
+    });
+    expect(joinedEarlyEnd.body.recording).toMatchObject(standup);
+
+    // One created by an earlier release, which kept no hints, keeps its name.
+    const legacy = await capturedRecording(scope, undefined, {
+      startedAt: "2026-12-11T07:23:00Z",
+      title: "Meeting",
+      titleSource: "app",
+    });
+    await shared.admin`update recordings set name_hints = null where id = ${legacy}::uuid`;
+    const legacyEnd = await scope.owner.call("POST", `/recordings/${legacy}/finalize`, {
+      endedAt: "2026-12-11T07:52:00Z",
+      tracks: [{ trackNumber: 0, chunkCount: 1 }],
+    });
+    expect(legacyEnd.body.recording).toMatchObject({ title: "Meeting", titleSource: "app" });
 
     // A name a person gave is never replaced; finalizing again changes nothing.
     const typed = await record("07:23", "07:52", { title: "Pricing chat" });
