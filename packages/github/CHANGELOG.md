@@ -1,5 +1,13 @@
 # @opengeni/github
 
+## 6.51.1
+
+### Patch Changes
+
+- @opengeni/config@6.51.1
+- @opengeni/contracts@6.51.1
+- @opengeni/network@6.51.1
+
 ## 6.51.0
 
 ### Patch Changes

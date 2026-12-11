@@ -1,5 +1,7 @@
 # @opengeni/contracts
 
+## 6.51.1
+
 ## 6.51.0
 
 ### Minor Changes

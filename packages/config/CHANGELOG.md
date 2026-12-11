@@ -1,5 +1,13 @@
 # @opengeni/config
 
+## 6.51.1
+
+### Patch Changes
+
+- @opengeni/codex@6.51.1
+- @opengeni/contracts@6.51.1
+- @opengeni/xai-subscription@6.51.1
+
 ## 6.51.0
 
 ### Patch Changes
