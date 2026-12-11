@@ -68,7 +68,7 @@ export const agents = pgTable(
     /** Skills listed on the agent page (1517): [{name}]. Display only. */
     skills: jsonb("skills").$type<unknown[]>().notNull().default([]),
     /**
-     * The GitHub repositories every chat and run of it opens (1985):
+     * The GitHub repositories every chat and run of it opens (1986):
      * [{fullName, githubRepositoryId, githubInstallationId, defaultBranch}].
      */
     repositories: jsonb("repositories").$type<unknown[]>().notNull().default([]),
