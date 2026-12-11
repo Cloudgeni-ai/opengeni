@@ -222,6 +222,50 @@ jobs:
           node-version: 24
           registry-url: https://registry.npmjs.org
 
+      # A source from before scripts/npm-latest-guard.ts tags every version
+      # latest. Refuse it when that would move npm latest back; newer sources
+      # decide their own dist-tag (backfill) with the guard.
+      - name: Refuse to move npm latest back for a source without the latest guard
+        if: steps.package-plan.outputs.needs_publish == 'true'
+        env:
+          EXPECTED_PACKAGES: ${{ inputs.expected_packages }}
+        run: |
+          set -euo pipefail
+          if [ -f scripts/npm-latest-guard.ts ]; then
+            echo "This source decides its dist-tag with scripts/npm-latest-guard.ts"
+            exit 0
+          fi
+          IFS=',' read -ra specs <<<"$EXPECTED_PACKAGES"
+          if [ -f packages/cli/package.json ]; then
+            specs+=("opengeni@$(jq -r .version packages/cli/package.json)")
+          fi
+          tags="$RUNNER_TEMP/npm-dist-tags.json"
+          for spec in "${specs[@]}"; do
+            name="${spec%@*}"
+            version="${spec##*@}"
+            encoded="${name/\//%2F}"
+            status="$(curl -sS --max-time 30 -o "$tags" -w '%{http_code}' \
+              "https://registry.npmjs.org/-/package/${encoded}/dist-tags?write=true")"
+            if [ "$status" = 401 ] || [ "$status" = 404 ]; then
+              # npm answers 401 for the tags of a scoped package that does not exist.
+              status="$(curl -sS --max-time 30 -o "$tags" -w '%{http_code}' \
+                -H 'accept: application/vnd.npm.install-v1+json' \
+                "https://registry.npmjs.org/${encoded}?write=true")"
+              [ "$status" = 404 ] && continue
+              [ "$status" = 200 ] && jq '."dist-tags" // {}' "$tags" >"$tags.next" && mv "$tags.next" "$tags"
+            fi
+            if [ "$status" != 200 ]; then
+              echo "::error::Could not read npm latest for $name (HTTP $status)"
+              exit 1
+            fi
+            latest="$(jq -r '.latest // empty' "$tags")"
+            if [ -n "$latest" ] && [ "$latest" != "$version" ] &&
+               [ "$(printf '%s\n%s\n' "$version" "$latest" | sort -V | head -n 1)" = "$version" ]; then
+              echo "::error::$name@$version is lower than npm latest $latest; this source has no latest guard and would move latest back"
+              exit 1
+            fi
+          done
+
       - name: Publish unpublished package versions
         if: steps.package-plan.outputs.needs_publish == 'true'
         uses: changesets/action@a45c4d594aa4e2c509dc14a9f2b3b67ba3780d0d

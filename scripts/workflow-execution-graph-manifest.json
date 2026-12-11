@@ -122,7 +122,7 @@
     },
     {
       "path": ".github/workflows/publish-packages.yml",
-      "sha256": "c4c31a2023cc367d2a6b0d459dc235a15964da7cdcbc577a0d0c1c090c0aa1af"
+      "sha256": "e67236613e0c824da35080db700d1e32f01fa048ffb6fba23f205d6458fd369f"
     },
     {
       "path": ".github/workflows/publish-speaker-models.yml",
@@ -1886,6 +1886,12 @@
       "job": "publish",
       "step": "Reconcile exact registry package identity",
       "sha256": "f624f094db63fdb254a153a734f5838ad0fc7d9f51821febf3a1b049da9b6a30"
+    },
+    {
+      "workflow": ".github/workflows/publish-packages.yml",
+      "job": "publish",
+      "step": "Refuse to move npm latest back for a source without the latest guard",
+      "sha256": "7278c25e247af30d8264dd9f91f94e02e1a818e865a5350496baf557a3af2e3d"
     },
     {
       "workflow": ".github/workflows/publish-packages.yml",

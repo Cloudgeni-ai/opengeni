@@ -179,6 +179,13 @@ describe("superseding stale npm publications", () => {
       "cancel-in-progress": false,
     });
     expect(source).toContain("run: bun scripts/supersede-package-publications.ts");
+    // Sources from before the latest guard are refused, after approval and
+    // before any publish, when they would move npm latest back.
+    const legacyGuard = source.indexOf(
+      "Refuse to move npm latest back for a source without the latest guard",
+    );
+    expect(legacyGuard).toBeGreaterThan(source.indexOf("Plan exact package publication"));
+    expect(legacyGuard).toBeLessThan(source.indexOf("Publish unpublished package versions"));
     // Other publishers keep their own groups, so manual canary publishes are never cancelled.
     for (const [file, group] of [
       ["publish-canary.yml", "publish-canary"],
