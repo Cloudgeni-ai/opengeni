@@ -179,8 +179,10 @@ for i in $(seq 1 50); do nc -z localhost 5900 && break; sleep 0.1; \
   [ "$i" = "50" ] && { echo "x11vnc failed on :5900" >&2; exit 12; }; done
 desktop_stage x11vnc_ready
 
-# 4. websockify + noVNC  -> ONE exposed port (6080); 5900 stays localhost-only
-start novnc /opt/noVNC/utils/novnc_proxy --vnc localhost:5900 --listen "$PORT" --web /opt/noVNC
+# 4. websockify + noVNC  -> ONE exposed port (6080); 5900 stays localhost-only.
+#    IPv4 only, on purpose: docker/opengeni-docker fences this port from
+#    containers with iptables, and compute has no IPv6 firewall to do the same.
+start novnc /opt/noVNC/utils/novnc_proxy --vnc localhost:5900 --listen "0.0.0.0:$PORT" --web /opt/noVNC
 for i in $(seq 1 50); do nc -z localhost "$PORT" && break; sleep 0.1; \
   [ "$i" = "50" ] && { echo "websockify failed on $PORT" >&2; exit 13; }; done
 desktop_stage websockify_ready

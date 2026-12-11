@@ -140,8 +140,9 @@ beforeEach(async () => {
   runDir = join(dir, "run");
   await mkdir(runDir);
   handStarted = [];
-  // A stand-in iptables and ip6tables: `-C` finds a rule `-I` recorded;
-  // with FIREWALL_REFUSES set, `-I` fails as an unprivileged one would.
+  // A stand-in iptables and ip6tables: `-C` finds a rule `-I` recorded; a
+  // tool named in FIREWALL_REFUSES fails every `-I`, as compute's ip6tables
+  // and gVisor's iptables do.
   await mkdir(join(dir, "bin"));
   for (const tables of ["iptables", "ip6tables"]) {
     const path = join(dir, "bin", tables);
@@ -152,7 +153,9 @@ beforeEach(async () => {
         `rule="${tables} $*"\n` +
         `case "$op" in\n` +
         `  -C) grep -qxF -- "$rule" ${join(dir, "firewall")} 2>/dev/null ;;\n` +
-        `  -I) [ -z "\${FIREWALL_REFUSES:-}" ] || { echo "Permission denied" >&2; exit 4; }\n` +
+        `  -I) case " \${FIREWALL_REFUSES:-} " in *" ${tables} "*)\n` +
+        `        echo "Warning: something first" >&2; echo "${tables}: Operation not supported" >&2; exit 4 ;;\n` +
+        `      esac\n` +
         `      echo "$rule" >> ${join(dir, "firewall")} ;;\n` +
         `esac\n`,
     );
@@ -362,14 +365,18 @@ describe("docker on the headless sandbox image", () => {
 });
 
 describe("containers and the desktop's services", () => {
-  const rules = ["iptables", "ip6tables"].flatMap((tables) =>
-    ["docker0", "br-+"].flatMap((bridge) =>
-      [5900, 6080, 7681].map(
-        (port) =>
-          `${tables} INPUT -i ${bridge} -p tcp --dport ${port} -j REJECT --reject-with tcp-reset`,
+  const fence = (tools: string[], ports = [5900, 6080, 7681]) =>
+    tools.flatMap((tables) =>
+      ["docker0", "br-+"].flatMap((bridge) =>
+        ports.map(
+          (port) =>
+            `${tables} INPUT -i ${bridge} -p tcp --dport ${port} -j REJECT --reject-with tcp-reset`,
+        ),
       ),
-    ),
-  );
+    );
+  const rules = fence(["iptables", "ip6tables"]);
+  const logLines = async () =>
+    (await readFile(join(dir, "dockerd.log"), "utf8")).split("\n").filter(Boolean);
 
   test("Docker's bridges are refused the desktop's ports before the engine starts, once", async () => {
     const dockerd = await engine();
@@ -383,15 +390,53 @@ describe("containers and the desktop's services", () => {
     expect(await lines("firewall")).toEqual(rules);
   });
 
-  test("a firewall that cannot be set leaves the engine starting, noted in its log", async () => {
+  test("a firewall tool that cannot set rules gets one log line, and the engine still starts", async () => {
+    // Compute: IPv4 works, ip6tables has no filter table.
     const dockerd = await engine();
-    expect(await docker(["ps"], dockerd, { FIREWALL_REFUSES: "1" })).toEqual({
+    expect(await docker(["ps"], dockerd, { FIREWALL_REFUSES: "ip6tables" })).toEqual({
       code: 0,
       stderr: "",
     });
     expect(await lines("engine-starts")).toEqual(["started"]);
-    const log = await readFile(join(dir, "dockerd.log"), "utf8");
-    expect(log).toContain("iptables could not refuse docker0 to port 7681");
+    expect(await lines("firewall")).toEqual(fence(["iptables"]));
+    expect(await logLines()).toEqual([
+      "opengeni-docker: ip6tables could not fence the desktop's ports: ip6tables: Operation not supported",
+    ]);
+  });
+
+  test("where neither tool works, the engine's own failure stays in the lines a command shows", async () => {
+    // gVisor: no firewall, and no engine either.
+    const result = await docker(["ps"], await engine("crash"), {
+      FIREWALL_REFUSES: "iptables ip6tables",
+    });
+    expect(result.code).not.toBe(0);
+    expect(result.stderr).toContain("failed to start daemon: no iptables");
+    expect((await logLines()).filter((line) => line.startsWith("opengeni-docker:"))).toEqual([
+      "opengeni-docker: iptables could not fence the desktop's ports: iptables: Operation not supported",
+      "opengeni-docker: ip6tables could not fence the desktop's ports: ip6tables: Operation not supported",
+    ]);
+  });
+
+  test("the fenced ports follow the desktop's own port settings", async () => {
+    const dockerd = await engine();
+    expect(
+      (await docker(["ps"], dockerd, { STREAM_PORT: "6090", TERMINAL_PORT: "7690" })).code,
+    ).toBe(0);
+    expect(await lines("firewall")).toEqual(fence(["iptables", "ip6tables"], [5900, 6090, 7690]));
+    // The wrapper reads them as the start scripts do, with the same defaults.
+    const wrapper = await readFile(WRAPPER, "utf8");
+    const scripts = await Promise.all(
+      ["opengeni-desktop-up.sh", "opengeni-terminal-up.sh"].map((name) =>
+        readFile(resolve(root, "docker/desktop", name), "utf8"),
+      ),
+    );
+    for (const setting of [
+      "${STREAM_PORT:-${OPENGENI_DESKTOP_STREAM_PORT:-6080}}",
+      "${TERMINAL_PORT:-7681}",
+    ]) {
+      expect(scripts.some((script) => script.includes(`PORT="${setting}"`))).toBe(true);
+      expect(wrapper).toContain(setting);
+    }
   });
 
   test("the desktop's passwordless VNC server listens on loopback only", async () => {
@@ -400,6 +445,18 @@ describe("containers and the desktop's services", () => {
     expect(x11vnc.split(/\s+/)).toContain("-localhost");
     // noVNC reaches it through loopback.
     expect(up).toContain("--vnc localhost:5900");
+  });
+
+  test("noVNC and ttyd listen on IPv4 only, where the fence applies", async () => {
+    // Compute has no IPv6 firewall, so an IPv6 listener would be open to
+    // containers on an IPv6 bridge.
+    const up = await readFile(resolve(root, "docker/desktop/opengeni-desktop-up.sh"), "utf8");
+    const terminal = await readFile(
+      resolve(root, "docker/desktop/opengeni-terminal-up.sh"),
+      "utf8",
+    );
+    expect(up).toMatch(/^start novnc \S+novnc_proxy .*--listen "0\.0\.0\.0:\$PORT"/m);
+    expect(terminal).toMatch(/^setsid env HOME=\/workspace ttyd .*--interface 0\.0\.0\.0 /m);
   });
 });
 
