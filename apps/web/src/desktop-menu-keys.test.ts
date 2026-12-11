@@ -136,7 +136,10 @@ function menuKeys(platform: Platform): Map<string, string> {
     contents: () => null,
   });
   const keys = new Map<string, string>();
-  for (const accelerator of menuAccelerators(template, platform)) {
+  // macOS adds Enter Full Screen to the View menu and Emoji & Symbols to the
+  // Edit menu itself, with these keys.
+  const systemKeys = platform === "darwin" ? ["Ctrl+Cmd+F", "Ctrl+Cmd+Space"] : [];
+  for (const accelerator of [...menuAccelerators(template, platform), ...systemKeys]) {
     const key = normalize(accelerator, platform);
     // Two menu items on one key: only one of them would ever run.
     expect(keys.has(key) ? `${accelerator} twice` : key).toBe(key);
