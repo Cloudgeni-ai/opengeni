@@ -586,7 +586,9 @@ to it once its template's stored image names the new digest
 moves: after the base changes, push a commit to the watched branch and
 the next refresh starts from the new base. Don't delete a live warm
 template to force this; the pool keeps naming it until its branch moves
-or another replica takes the lead.
+or another replica takes the lead. A project's own template built FROM
+the image moves when it is rebuilt on the new digest and its pool's
+stored image names that build.
 
 ## Hosts
 

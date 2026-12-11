@@ -101,7 +101,9 @@ RUN set -eux; \
   runs "version ${DOCKER_VERSION%-*}," "$(docker --version)"; \
   runs " v${CONTAINERD_VERSION%-*} " "$(containerd --version)"; \
   runs " v${BUILDX_VERSION%-*} " "$(docker buildx version)"; \
-  runs " v${COMPOSE_VERSION%-*}" "$(docker compose version)"; \
+  [ "$(docker compose version --short)" = "${COMPOSE_VERSION%-*}" ] \
+    || fail "expected Docker Compose ${COMPOSE_VERSION%-*}, found: $(docker compose version)"; \
+  docker compose version; \
   runc --version | head -n 1
 COPY --chmod=0755 docker/github-runner-start.sh /usr/local/bin/compute-runner-start
 CMD ["/usr/local/bin/compute-runner-start"]

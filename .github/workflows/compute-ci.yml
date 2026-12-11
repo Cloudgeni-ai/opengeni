@@ -21,10 +21,10 @@ name: Compute CI
 #             images with our init, the smoke suite and the E2B conformance
 #             suite
 #   runner    on a pull request that changes the GitHub runner image
-#             (compute/docker/github-runner*), builds it and starts a
-#             runner from it, as compute-release.yml does after the merge,
-#             so a pin that does not hold fails before it holds back a
-#             release
+#             (compute/docker/github-runner*) or the workflows that build
+#             it, builds it and starts a runner from it, as
+#             compute-release.yml does after the merge, so a pin that does
+#             not hold fails before it holds back a release
 #
 # GitHub's hosted x64 Linux runners expose /dev/kvm on a nested-virtualization
 # VM; the kvm job uses the `nested` memory profile. What it cannot cover (bare
@@ -221,7 +221,7 @@ jobs:
           bun node_modules/tsrs/bin/tsrs -p compute/e2e/suite
 
   runner:
-    name: GitHub runner image
+    name: GitHub runner image (pull request)
     if: ${{ github.event_name == 'pull_request' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -237,7 +237,8 @@ jobs:
       - name: Does the change touch the image?
         id: changed
         run: |
-          if git diff --quiet HEAD^1 HEAD -- 'compute/docker/github-runner*'; then
+          if git diff --quiet HEAD^1 HEAD -- 'compute/docker/github-runner*' \
+            .github/workflows/compute-ci.yml .github/workflows/compute-release.yml; then
             echo "the GitHub runner image is unchanged"
             echo "image=unchanged" >> "$GITHUB_OUTPUT"
           else

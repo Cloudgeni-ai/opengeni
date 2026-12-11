@@ -50,7 +50,7 @@
     },
     {
       "path": ".github/workflows/compute-ci.yml",
-      "sha256": "699fb5dcc70cd4b6de31de8d7d6a05033b43dc344dfb72558b324dc39ce97f63"
+      "sha256": "adfd3dd621e8d24eb3f979816702e2d03a85b62e5cf631ef1b451efb9ffba3a0"
     },
     {
       "path": ".github/workflows/compute-release.yml",
@@ -1333,7 +1333,7 @@
       "workflow": ".github/workflows/compute-ci.yml",
       "job": "runner",
       "step": "Does the change touch the image?",
-      "sha256": "20c7d531cd857a66185af36de08028ec750ef835ce66fc45f8eb49298ef33edc"
+      "sha256": "3e7758043f1cb16f35ac8900b7ef76470dd7bf32fbad174de1452e38e4d1408b"
     },
     {
       "workflow": ".github/workflows/compute-ci.yml",
