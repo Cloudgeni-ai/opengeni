@@ -25,8 +25,10 @@
 --   project, the agent and the owners of shared chats left out), so a day
 --   has a few rows per value instead of one per attribute set. Spend sums
 --   its groups and filter lists from the month rows of the window's whole
---   months and the day rows of the others; its chart reads day rows only of
---   the classes that hold the largest groups, and the rest from axis 0.
+--   months and the day rows of the others (or a partial month's row less
+--   its days outside the window, when those are fewer); its chart reads day
+--   rows only of the classes that hold the largest groups, and the rest
+--   from axis 0.
 -- * insights_usage_root_ranks: per day the calls, list and charged amounts
 --   per root chat, class, pricing and payer (nothing else), for ranking
 --   and counting root chats.
@@ -294,6 +296,7 @@ BEGIN
     'MSUMZERO', string_agg('sum($P.'||quote_ident(m)||')=0', ' AND ' ORDER BY o),
     'MSIGN', string_agg('sum(v.sign*$P.'||quote_ident(m)||')::bigint', ',' ORDER BY o),
     'MSIGNROW', string_agg('v.sign*$P.'||quote_ident(m), ',' ORDER BY o),
+    'MSIGNAS', string_agg('v.sign*$P.'||quote_ident(m)||' AS '||quote_ident(m), ',' ORDER BY o),
     'MTYPES', string_agg(quote_ident(m)||' bigint', ',' ORDER BY o))
   INTO tpl FROM unnest(measures) WITH ORDINALITY u(m, o);
   tpl := tpl || jsonb_build_object(
@@ -341,11 +344,10 @@ BEGIN
     -- What the rollups do not hold yet, as the viewer sees it.
     'EX', $sql$ex AS MATERIALIZED(SELECT e.*,@KINDROW(e)@ AS kind FROM(SELECT x.*,@SEEN(x)@
             FROM opengeni_insights_internal.insights_usage_day_extra(a,w,lo,hi,first_day,last_day) x) e)$sql$,
-    -- Per day: the sums per kind, payer and the value of axis axis_n (items)
-    -- or the person (private chats), from the axis rollups and the extra rows.
-    -- The rows of axis axis_n as a viewer sees them, with the extra rows:
-    -- per day ($P = day), or for the window (month rows for its whole
-    -- months, unless for an organization, which reads per day).
+    -- The rows of axis axis_n for the window as a viewer sees them, with the
+    -- extra rows: the month rows of months mx_lo to mx_hi and the day rows of
+    -- the window's other days, less the day rows of those months outside the
+    -- window (an organization reads per day).
     'AXSRC', $sql$SELECT x.day,x.kind,x.payer,
               CASE WHEN x.kind='item' AND axis_n=1 THEN x.provider END AS provider,
               CASE WHEN x.kind='item' AND axis_n=1 THEN x.model END AS model,
@@ -356,32 +358,28 @@ BEGIN
               x.recorded_at,@MCOLS(x)@,x.charged_micros,x.debits
             FROM(SELECT r.start AS day,CASE WHEN r.priced THEN k.kind ELSE k.kind_unpriced END AS kind,r.payer,r.provider,r.model,
                 r.value_id,r.value_text,k.leaf_owner_subject AS owner_subject,k.leaf_owner_membership AS owner_membership,
-                r.recorded_at,@MCOLS(r)@,r.charged_micros,r.debits
+                CASE WHEN v.sign>0 THEN r.recorded_at END AS recorded_at,@MSIGNAS(r)@,v.sign*r.charged_micros AS charged_micros,
+                v.sign*r.debits AS debits
               FROM opengeni_private.insights_usage_axis_rollups r JOIN cls k ON k.id=r.class_id
-              WHERE r.account_id=a AND r.workspace_id=w AND r.axis=axis_n AND NOT r.monthly AND r.start>=first_day AND r.start<last_day
-                AND('$P'='day' OR org OR r.start<m_lo OR r.start>=m_hi)
+              CROSS JOIN LATERAL(SELECT CASE WHEN r.start>=first_day AND r.start<last_day THEN 1 ELSE -1 END::bigint AS sign) v
+              WHERE r.account_id=a AND r.workspace_id=w AND r.axis=axis_n AND NOT r.monthly
+                AND r.start>=CASE WHEN org THEN first_day ELSE least(first_day,mx_lo) END
+                AND r.start<CASE WHEN org THEN last_day ELSE greatest(last_day,mx_hi) END
+                AND(org OR(r.start>=first_day AND r.start<last_day)<>(r.start>=mx_lo AND r.start<mx_hi))
               UNION ALL
               SELECT r.start,CASE WHEN r.priced THEN k.kind ELSE k.kind_unpriced END,r.payer,r.provider,r.model,
                 r.value_id,r.value_text,k.leaf_owner_subject,k.leaf_owner_membership,r.recorded_at,@MCOLS(r)@,r.charged_micros,r.debits
               FROM opengeni_private.insights_usage_axis_rollups r JOIN cls k ON k.id=r.class_id
-              WHERE '$P'<>'day' AND NOT org AND r.account_id=a AND r.workspace_id=w AND r.axis=axis_n AND r.monthly
-                AND r.start>=m_lo AND r.start<m_hi
+              WHERE NOT org AND r.account_id=a AND r.workspace_id=w AND r.axis=axis_n AND r.monthly
+                AND r.start>=mx_lo AND r.start<mx_hi
               UNION ALL
               SELECT e.day,e.kind,e.payer,e.provider,e.model,
                 CASE axis_n WHEN 2 THEN e.scheduled_task_id WHEN 3 THEN e.root_channel_id WHEN 4 THEN e.root_agent_id
                   WHEN 5 THEN e.leaf_owner_membership END,
                 e.leaf_owner_subject,e.leaf_owner_subject,e.leaf_owner_membership,e.recorded_at,@MCOLS(e)@,e.charged_micros,e.debits
               FROM ex e) x$sql$,
-    -- Per day: the sums per kind, payer and the value of axis axis_n (items)
-    -- or the person (private chats).
-    'CELLS', $sql$cells AS MATERIALIZED(
-          SELECT y.day,y.kind,y.payer,y.provider,y.model,y.value_id,y.value_text,y.person_key,y.name_subject,
-            ROW(y.kind,y.provider,y.model,y.value_id,y.value_text,y.person_key)::text AS vkey,
-            max(y.recorded_at) AS recorded_at,@MSUMAS(y)@,sum(y.charged_micros)::bigint AS charged_micros,sum(y.debits)::bigint AS debits
-          FROM(@AXSRC(day)@) y
-          GROUP BY y.day,y.kind,y.payer,y.provider,y.model,y.value_id,y.value_text,y.person_key,y.name_subject
-          HAVING sum(y.calls)<>0 OR sum(y.debits)<>0)$sql$,
-    -- The same for the window (per day for an organization).
+    -- The window's sums per kind, payer and the value of axis axis_n (items)
+    -- or the person (private chats); per day for an organization.
     'WCELLS', $sql$wcells AS MATERIALIZED(
           SELECT CASE WHEN org THEN y.day END AS day,y.kind,y.payer,y.provider,y.model,y.value_id,y.value_text,y.person_key,
             y.name_subject,ROW(y.kind,y.provider,y.model,y.value_id,y.value_text,y.person_key)::text AS vkey,
@@ -433,12 +431,14 @@ BEGIN
           SELECT r.axis,r.provider,r.model,r.payer,r.value_id,r.value_text,r.calls,r.debits
           FROM opengeni_private.insights_usage_axis_rollups r JOIN cls k ON k.id=r.class_id
           WHERE want_facets AND r.account_id=a AND r.workspace_id=w AND r.axis IN(1,2,3,4,5) AND r.monthly
-            AND r.start>=m_lo AND r.start<m_hi AND r.priced AND k.kind='item'
+            AND r.start>=mx_lo AND r.start<mx_hi AND r.priced AND k.kind='item'
           UNION ALL
-          SELECT r.axis,r.provider,r.model,r.payer,r.value_id,r.value_text,r.calls,r.debits
+          SELECT r.axis,r.provider,r.model,r.payer,r.value_id,r.value_text,v.sign*r.calls,v.sign*r.debits
           FROM opengeni_private.insights_usage_axis_rollups r JOIN cls k ON k.id=r.class_id
+          CROSS JOIN LATERAL(SELECT CASE WHEN r.start>=first_day AND r.start<last_day THEN 1 ELSE -1 END::bigint AS sign) v
           WHERE want_facets AND r.account_id=a AND r.workspace_id=w AND r.axis IN(1,2,3,4,5) AND NOT r.monthly
-            AND r.start>=first_day AND r.start<last_day AND(r.start<m_lo OR r.start>=m_hi) AND r.priced AND k.kind='item'
+            AND r.start>=least(first_day,mx_lo) AND r.start<greatest(last_day,mx_hi)
+            AND(r.start>=first_day AND r.start<last_day)<>(r.start>=mx_lo AND r.start<mx_hi) AND r.priced AND k.kind='item'
           UNION ALL
           SELECT v.axis,e.provider,e.model,e.payer,
             CASE v.axis WHEN 2 THEN e.scheduled_task_id WHEN 3 THEN e.root_channel_id WHEN 4 THEN e.root_agent_id
@@ -601,7 +601,7 @@ CREATE FUNCTION opengeni_insights_internal.insights_usage_day_apply_levels(a uui
             CASE v.axis WHEN 2 THEN s.scheduled_task_id WHEN 3 THEN s.root_channel_id WHEN 4 THEN s.root_agent_id
               WHEN 5 THEN s.leaf_owner_membership END AS value_id,
             CASE WHEN v.axis=5 THEN s.leaf_owner_subject END AS value_text,s.recorded_at,@MCOLS(s)@,s.charged_micros,s.debits
-          FROM src s CROSS JOIN(VALUES(0::smallint,false),(1::smallint,false),(1::smallint,true),(2::smallint,false),
+          FROM src s CROSS JOIN(VALUES(0::smallint,false),(0::smallint,true),(1::smallint,false),(1::smallint,true),(2::smallint,false),
             (2::smallint,true),(3::smallint,false),(3::smallint,true),(4::smallint,false),(4::smallint,true),
             (5::smallint,false),(5::smallint,true)) v(axis,monthly)),
         delta AS(
@@ -1393,13 +1393,15 @@ $create$::text);
   -- The read:
   -- * no filter but the payer's: the sums per kind and value of the grouped
   --   attribute come from the axis rollups (month rows of the whole months,
-  --   day rows of the others), ranked as Spend ranks groups; the chart reads
+  --   day rows of the others, or a partial month's row less its days outside
+  --   the window when those are fewer), ranked as Spend ranks groups; the chart reads
   --   the day rows of the classes that hold the six largest groups, and the
   --   rest as every passing row of axis 0 minus those. An organization read
   --   returns per-day rows instead;
   -- * by root chat: the root chats are ranked from the root ranks, the
-  --   largest max(limit, 6) read per day, the hidden kinds and the rest from
-  --   the axis rollups;
+  --   largest max(limit, 6) read per day, the hidden kinds and the totals
+  --   from axis 0 as above, the chart's other groups and the rest from its
+  --   day rows;
   -- * filtered by root chat: the root rollups of those root chats;
   -- * other filters: the day rollups (with a root grouping, the root
   --   rollups), per day and only the filtered and grouped attributes, as
@@ -1444,6 +1446,7 @@ CREATE FUNCTION opengeni_insights_internal.insights_usage_day_payloads_v2(a uuid
       keys text[];
       first_day timestamp with time zone;last_day timestamp with time zone;
       m_lo timestamp with time zone;m_hi timestamp with time zone;
+      mx_lo timestamp with time zone;mx_hi timestamp with time zone;
       span jsonb;
     BEGIN
       @OWNER_CHECK@
@@ -1471,6 +1474,18 @@ CREATE FUNCTION opengeni_insights_internal.insights_usage_day_payloads_v2(a uuid
       m_lo:=CASE WHEN first_day=@MONTH(first_day)@ THEN first_day ELSE @MONTH(first_day)@+interval '1 month' END;
       m_hi:=@MONTH(last_day)@;
       IF m_hi<=m_lo THEN m_lo:=first_day;m_hi:=first_day; END IF;
+      -- The month rows read: the whole months, and the partial month at
+      -- either end when its days outside the window are fewer (first) or
+      -- hold nothing (last); those days' rows are then subtracted.
+      mx_lo:=m_lo;mx_hi:=m_hi;
+      IF m_lo<m_hi THEN
+        IF first_day<m_lo AND first_day-@MONTH(first_day)@<m_lo-first_day THEN mx_lo:=@MONTH(first_day)@; END IF;
+        IF m_hi<last_day AND NOT EXISTS(SELECT 1 FROM opengeni_private.insights_usage_axis_rollups r
+            WHERE r.workspace_id=w AND r.account_id=a AND r.axis=0 AND NOT r.monthly AND r.start>=last_day
+              AND r.start<m_hi+interval '1 month') THEN
+          mx_hi:=m_hi+interval '1 month';
+        END IF;
+      END IF;
       span:=CASE WHEN want_series THEN '{"span":"window"}'::jsonb ELSE '{}'::jsonb END;
       IF roots IS NULL AND NOT fine AND group_by<>'rootSession' THEN
         axis_n:=CASE group_by WHEN 'model' THEN 1 WHEN 'provider' THEN 1 WHEN 'schedule' THEN 2 WHEN 'project' THEN 3
@@ -1548,17 +1563,27 @@ CREATE FUNCTION opengeni_insights_internal.insights_usage_day_payloads_v2(a uuid
         FROM series s LEFT JOIN named n ON n.vkey=s.vkey
         UNION ALL SELECT f.payload FROM facets f;
       ELSIF roots IS NULL AND NOT fine AND NOT org THEN
-        -- By root chat: items per root chat, everything else per kind.
+        -- By root chat: items per root chat, everything else per kind. The
+        -- window's sums come from month rows (axis 0) as for other groupings.
         axis_n:=0;
-        RETURN QUERY WITH cls AS MATERIALIZED(@DIMS(true)@), @EX()@, @CELLS()@, @NAMED(cells)@, @KEYED(cells)@,
-          @FACETS()@, @THROUGH()@,
+        RETURN QUERY WITH cls AS MATERIALIZED(@DIMS(true)@), @EX()@, @WCELLS()@, @NAMED(wcells)@, @KEYED(wcells)@,
+          @FACETS()@,
+          thru AS(SELECT max(c.recorded_at) AS recorded_at FROM wcells c WHERE c.kind='item'),
+          -- The classes (and pricing) a viewer sees as items.
+          items AS MATERIALIZED(
+            SELECT k.id,p.priced FROM cls k JOIN opengeni_private.insights_usage_dims d ON d.id=k.id AND d.class_id=d.id
+            CROSS JOIN LATERAL(VALUES(true,k.kind),(false,k.kind_unpriced)) p(priced,kind) WHERE p.kind='item'),
+          -- Each root chat's visible items. Calls and debits are counts, so
+          -- their float sums are exact; they only decide whether a root chat
+          -- nets to nothing and break ties.
           ranks AS MATERIALIZED(
             SELECT x.root,sum(x.amount) AS amount,sum(x.calls) AS calls
-            FROM(SELECT r.root_session_id AS root,r.charged_micros+r."listMicros" AS amount,r.calls,r.debits
-                FROM opengeni_private.insights_usage_root_ranks r JOIN cls k ON k.id=r.class_id
+            FROM(SELECT r.root_session_id AS root,r.charged_micros+r."listMicros" AS amount,r.calls::float8 AS calls,
+                  r.debits::float8 AS debits
+                FROM opengeni_private.insights_usage_root_ranks r JOIN items i ON i.id=r.class_id AND i.priced=r.priced
                 WHERE r.workspace_id=w AND r.account_id=a AND r.day>=first_day AND r.day<last_day
-                  AND CASE WHEN r.priced THEN k.kind ELSE k.kind_unpriced END='item' AND(payers IS NULL OR r.payer=ANY(payers))
-              UNION ALL SELECT e.root_session_id,e.charged_micros+e."listMicros",e.calls,e.debits FROM ex e
+                  AND(payers IS NULL OR r.payer=ANY(payers))
+              UNION ALL SELECT e.root_session_id,e.charged_micros+e."listMicros",e.calls::float8,e.debits::float8 FROM ex e
                 WHERE e.kind='item' AND(payers IS NULL OR e.payer=ANY(payers))) x
             GROUP BY x.root HAVING sum(x.calls)<>0 OR sum(x.debits)<>0),
           topk AS MATERIALIZED(
@@ -1587,16 +1612,50 @@ CREATE FUNCTION opengeni_insights_internal.insights_usage_day_payloads_v2(a uuid
               UNION ALL SELECT k.key,sum(k.charged_micros)+sum(k."listMicros"),sum(k.calls) FROM keyed k
                 WHERE k.passes AND k.p->>'kind'<>'item' GROUP BY k.key) g
             WHERE want_series ORDER BY g.amount DESC,g.calls DESC,g.key LIMIT 6),
+          -- The chart: per day the largest root chats (above), the largest
+          -- other groups from their classes' day rows, and the rest (every
+          -- passing row, from axis 0, minus those).
+          topv AS MATERIALIZED(
+            SELECT c.vkey,c.payer,c.kind,c.person_key
+            FROM wcells c JOIN keyed k ON k.vkey=c.vkey AND k.payer=c.payer AND k.passes JOIN top t ON t.key=k.key
+            WHERE c.kind<>'item'),
+          srcs AS MATERIALIZED(
+            SELECT k.id AS class_id,p.priced
+            FROM cls k JOIN opengeni_private.insights_usage_dims d ON d.id=k.id AND d.class_id=d.id
+            CROSS JOIN LATERAL(VALUES(true,k.kind),(false,k.kind_unpriced)) p(priced,kind)
+            WHERE want_series AND EXISTS(SELECT 1 FROM topv v WHERE v.kind=p.kind
+              AND v.person_key IS NOT DISTINCT FROM CASE WHEN p.kind='private'
+                THEN coalesce(k.leaf_owner_subject,k.leaf_owner_membership::text) END)),
+          tops AS MATERIALIZED(
+            SELECT y.day,v.vkey,y.payer,@MSUMAS(y)@,sum(y.charged_micros)::bigint AS charged_micros
+            FROM(SELECT r.start AS day,CASE WHEN r.priced THEN k.kind ELSE k.kind_unpriced END AS kind,r.payer,
+                  coalesce(k.leaf_owner_subject,k.leaf_owner_membership::text) AS owner_key,@MCOLS(r)@,r.charged_micros,r.debits
+                FROM srcs c JOIN cls k ON k.id=c.class_id CROSS JOIN LATERAL(
+                  SELECT r.* FROM opengeni_private.insights_usage_axis_rollups r
+                  WHERE r.account_id=a AND r.workspace_id=w AND r.axis=0 AND NOT r.monthly AND r.class_id=c.class_id
+                    AND r.start>=first_day AND r.start<last_day OFFSET 0) r
+                WHERE r.priced=c.priced
+                UNION ALL
+                SELECT e.day,e.kind,e.payer,coalesce(e.leaf_owner_subject,e.leaf_owner_membership::text),@MCOLS(e)@,e.charged_micros,
+                  e.debits
+                FROM ex e WHERE want_series AND e.kind<>'item') y
+            JOIN topv v ON v.payer=y.payer AND v.kind=y.kind
+              AND v.person_key IS NOT DISTINCT FROM CASE WHEN y.kind='private' THEN y.owner_key END
+            GROUP BY y.day,v.vkey,y.payer HAVING sum(y.calls)<>0 OR sum(y.debits)<>0),
           series AS MATERIALIZED(
             SELECT d.day,d.root,NULL::text AS vkey,d.payer,@MCOLS(d)@,d.charged_micros FROM kd d
             WHERE want_series AND 'item:'||d.root::text IN(SELECT t.key FROM top t)
-            UNION ALL SELECT c.day,NULL::uuid,c.vkey,c.payer,@MCOLS(c)@,c.charged_micros FROM cells c
-              JOIN keyed k ON k.vkey=c.vkey AND k.payer=c.payer AND k.passes
-            WHERE want_series AND c.kind<>'item' AND k.key IN(SELECT t.key FROM top t)),
+            UNION ALL SELECT t.day,NULL::uuid,t.vkey,t.payer,@MCOLS(t)@,t.charged_micros FROM tops t),
           rest AS(
             SELECT x.day,x.payer,@MSUMAS(x)@,sum(x.charged_micros)::bigint AS charged_micros
-            FROM(SELECT c.day,c.payer,@MCOLS(c)@,c.charged_micros FROM cells c JOIN keyed k ON k.vkey=c.vkey AND k.payer=c.payer AND k.passes
-              WHERE want_series
+            FROM(SELECT r.start AS day,r.payer,@MCOLS(r)@,r.charged_micros
+                FROM opengeni_private.insights_usage_axis_rollups r JOIN cls k ON k.id=r.class_id
+                WHERE want_series AND r.account_id=a AND r.workspace_id=w AND r.axis=0 AND NOT r.monthly
+                  AND r.start>=first_day AND r.start<last_day
+                  AND(payers IS NULL OR(r.payer=ANY(payers) AND CASE WHEN r.priced THEN k.kind ELSE k.kind_unpriced END
+                    NOT IN('private','personal')))
+              UNION ALL SELECT e.day,e.payer,@MCOLS(e)@,e.charged_micros FROM ex e
+                WHERE want_series AND(payers IS NULL OR(e.payer=ANY(payers) AND e.kind NOT IN('private','personal')))
               UNION ALL SELECT s.day,s.payer,@MNEG(s)@,-s.charged_micros FROM series s) x
             GROUP BY x.day,x.payer HAVING NOT(@MSUMZERO(x)@ AND sum(x.charged_micros)=0)),
           tail AS(

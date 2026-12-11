@@ -303,7 +303,7 @@ async function levelDifference(accountId: string, workspaceId: string) {
           case when v.axis = 5 then d.leaf_owner_subject end as value_text,
           sum(d.calls)::bigint as calls, sum(d.output)::bigint as output, sum(d."listMicros")::bigint as "listMicros",
           sum(d.charged_micros)::bigint as charged_micros, sum(d.debits)::bigint as debits
-        from day d cross join (values (0::smallint, false), (1::smallint, false), (1::smallint, true),
+        from day d cross join (values (0::smallint, false), (0::smallint, true), (1::smallint, false), (1::smallint, true),
           (2::smallint, false), (2::smallint, true), (3::smallint, false), (3::smallint, true),
           (4::smallint, false), (4::smallint, true), (5::smallint, false), (5::smallint, true)) v(axis, monthly)
         group by 1, 2, 3, 4, 5, 6, 7, 8, 9, 10
@@ -1782,6 +1782,129 @@ test("Spend reads root chat groups from the root ranks and filters from the larg
   ]);
   expect([await filtered(root), await filtered(large)]).toEqual([130, 1128]);
 }, 300_000);
+
+// Longer windows read whole months from month rows, and a partial month at
+// either end from its month row less the days outside the window when that
+// is shorter. They must read exactly what the per-chat read does, folded or
+// not, for every viewer.
+test("Spend reads months and partial months exactly as per chat", async () => {
+  const grant = await workspace();
+  const { accountId, workspaceId, subjectId } = grant;
+  const root = await chat(grant);
+  const child = await chat(grant, { parentSessionId: root });
+  const privateChat = await chat(grant, { private: true });
+  const other = await chat(grant);
+  const chats = [root, child, privateChat, other];
+  const now = new Date();
+  const month = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1));
+  const monthsBack = (count: number, days: number, hours = 0) =>
+    new Date(
+      Date.UTC(month.getUTCFullYear(), month.getUTCMonth() - count, 1) + days * DAY + hours * HOUR,
+    );
+  // Calls about every two days for 130 days, oldest first (as recorded).
+  let n = 0;
+  for (
+    let at = now.getTime() - 130 * DAY + 13 * MINUTE;
+    at < now.getTime() - MINUTE;
+    at += 2 * DAY - 5 * HOUR
+  ) {
+    for (const sessionId of chats) {
+      n += 1;
+      const made = await call(grant, {
+        sessionId,
+        at: new Date(at),
+        provider: n % 5 === 0 ? "anthropic" : "openai",
+        model: `m-${n % 3}`,
+        billing: n % 7 === 0 ? "external" : "opengeni_credits",
+      });
+      await debit(grant, { of: made, at: new Date(at), micros: 10 + n, sessionId });
+    }
+  }
+  await maintain();
+  await expectRollupsExact(accountId, [workspaceId]);
+
+  const stranger = `user:charge-rollups-stranger-${crypto.randomUUID()}`;
+  const iso = (at: Date) => at.toISOString();
+  const windows: Record<string, Record<string, string>> = {
+    // Its first partial month is shorter outside the window, its last holds
+    // nothing after it.
+    "90d": { range: "90d" },
+    // Starts early in a month, ends mid-month in the past.
+    early: { range: "custom", from: iso(monthsBack(3, 3, 5)), to: iso(monthsBack(1, 9, 7)) },
+    // Starts late in a month, ends mid-month in the past.
+    late: { range: "custom", from: iso(monthsBack(3, 24, 13)), to: iso(monthsBack(1, 20, 1)) },
+  };
+  const read = async () => {
+    const responses: Record<string, unknown> = {};
+    for (const subject of [subjectId, stranger]) {
+      for (const [name, window] of Object.entries(windows)) {
+        const queries: Record<string, Record<string, unknown>> = {
+          model: { groupBy: "model" },
+          person: { groupBy: "person" },
+          project: { groupBy: "project" },
+          rootSession: { groupBy: "rootSession" },
+          filtered: { groupBy: "model", rootSessionId: [root] },
+        };
+        for (const [label, query] of Object.entries(queries)) {
+          responses[`${subject}/${name}/${label}`] = await withSessionRlsActorContext(
+            { subjectId: subject },
+            () =>
+              readInsightsUsage(client.db, {
+                accountId,
+                workspaceId,
+                detailsWorkspaceIds: [workspaceId],
+                now,
+                query: InsightsUsageQuery.parse({ ...window, ...query, seriesGroups: true }),
+              }),
+          );
+        }
+      }
+    }
+    return responses;
+  };
+  // What the debits say: read with no scope ready, then restore.
+  const rawRead = async () => {
+    await shared.admin`update opengeni_private.insights_usage_charge_rollup_scopes set ready = false
+      where account_id = ${accountId}::uuid`;
+    const raw = await read();
+    await shared.admin`update opengeni_private.insights_usage_charge_rollup_scopes set ready = true
+      where account_id = ${accountId}::uuid`;
+    return raw;
+  };
+  const folded = await read();
+  const owned = folded[`${subjectId}/90d/model`] as { totals: { chargedMicros: number } };
+  expect(owned.totals.chargedMicros).toBeGreaterThan(10_000);
+  expect(folded).toEqual(await rawRead());
+
+  // Not folded yet: a call before the early window in its first month, one
+  // in its first day before it starts, one in a partial month inside it and
+  // one today.
+  for (const at of [
+    monthsBack(3, 1, 2),
+    monthsBack(3, 3, 4),
+    monthsBack(1, 5, 6),
+    new Date(now.getTime() - 2 * MINUTE),
+  ]) {
+    for (const sessionId of [child, privateChat]) {
+      const made = await call(grant, { sessionId, at, model: "m-late" });
+      await debit(grant, { of: made, at, micros: 5_000, sessionId });
+    }
+  }
+  const pending = await read();
+  expect(pending).not.toEqual(folded);
+  expect(pending).toEqual(await rawRead());
+  await maintain();
+  await expectRollupsExact(accountId, [workspaceId]);
+  // Once folded, a month row also holds calls recorded later on days outside
+  // the window, so only "data through" may differ.
+  const strip = (responses: Record<string, unknown>) => {
+    for (const response of Object.values(responses)) {
+      delete (response as { dataThrough?: unknown }).dataThrough;
+    }
+    return responses;
+  };
+  expect(strip(await read())).toEqual(strip(await rawRead()));
+}, 600_000);
 
 // A fold pass holds the ledger and the calls against a TRUNCATE until it
 // commits, so one never lands between the fold's reads and writes.
