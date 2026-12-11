@@ -67,9 +67,12 @@ export {
   shouldSteerOnKey,
   shouldSubmitOnKey,
   FILE_ONLY_MESSAGE_TEXT,
+  listPendingComposerSendTargets,
+  subscribeComposerSends,
 } from "./hooks/use-composer";
 export { STOP_SETTLE_TIMEOUT_MS, useSettlingStop } from "./hooks/use-settling-stop";
 export type {
+  PendingComposerSendTarget,
   ComposerBusySend,
   ComposerControllerState,
   ComposerPolicy,

@@ -670,6 +670,34 @@ RUN set -eux; \
     done; \
     rm -rf /var/lib/apt/lists/*; \
     gh --version
+
+# Docker Engine, with Compose and Buildx, as in docker/sandbox.Dockerfile, so
+# an agent can run a project's own containers inside its box. A deployment
+# with the desktop on boots this image for every compute chat. The engine is
+# not started at boot: docker/opengeni-docker, installed ahead of the CLI as
+# /usr/local/bin/docker with the source files below, starts it on the first
+# docker command that needs it. Where it cannot run (gVisor on Modal), that
+# command fails at once with the engine's own log.
+RUN set -eux; \
+    export DEBIAN_FRONTEND=noninteractive TZ=Etc/UTC; \
+    packages="docker.io docker-cli docker-compose docker-buildx"; \
+    for attempt in 1 2 3; do \
+        rm -rf /var/lib/apt/lists/* /var/cache/apt/archives/partial/*; \
+        apt-get update \
+        && apt-get install -y --download-only --no-install-recommends $packages \
+        && break; \
+        if [ "$attempt" = "3" ]; then exit 1; fi; \
+        sleep $((attempt * 5)); \
+    done; \
+    apt-get install -y --no-install-recommends $packages; \
+    rm -rf /var/lib/apt/lists/*; \
+    dockerd --version; \
+    containerd --version; \
+    runc --version; \
+    /usr/bin/docker --version; \
+    /usr/bin/docker compose version; \
+    /usr/bin/docker buildx version
+
 RUN set -eux; \
     arch="${TARGETARCH:-$(dpkg --print-architecture)}"; \
     case "${arch}" in \
@@ -722,6 +750,7 @@ COPY docker/desktop/opengeni-browserd-up.sh    /usr/local/bin/opengeni-browserd-
 COPY docker/desktop/opengeni-browserd-down.sh  /usr/local/bin/opengeni-browserd-down
 COPY docker/desktop/opengeni-record.sh        /usr/local/bin/opengeni-record
 COPY docker/opengeni-git-askpass              /usr/local/bin/opengeni-git-askpass
+COPY --chmod=0755 docker/opengeni-docker      /usr/local/bin/docker
 COPY packages/ogtool/package.json             /opt/opengeni/ogtool/package.json
 COPY --from=browserd-build /src/packages/ogtool/dist/bin/ogtool.cjs /opt/opengeni/ogtool/bin/ogtool.cjs
 COPY --from=browserd-build /out/opengeni-browserd /usr/local/bin/opengeni-browserd
@@ -776,6 +805,12 @@ RUN set -eux; \
     bash -n /usr/local/bin/opengeni-terminal-down; \
     bash -n /usr/local/bin/opengeni-browserd-up; \
     bash -n /usr/local/bin/opengeni-browserd-down; \
+    sh -n /usr/local/bin/docker; \
+    test "$(command -v docker)" = /usr/local/bin/docker; \
+    test "$(docker --version)" = "$(/usr/bin/docker --version)"; \
+    printf '#!/bin/sh\nexec /usr/local/bin/docker compose "$@"\n' >/usr/local/bin/docker-compose; \
+    chmod 0755 /usr/local/bin/docker-compose; \
+    test "$(command -v docker-compose)" = /usr/local/bin/docker-compose; \
     sha256sum -c /usr/local/share/opengeni/browserd-SHA256SUMS; \
     bash -n /usr/local/bin/opengeni-record
 

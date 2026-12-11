@@ -21,7 +21,7 @@ mock.module("expo-notifications", () => ({
 mock.module("expo-application", () => ({ applicationId: "ai.opengeni.app" }));
 mock.module("expo-constants", () => ({ default: { expoConfig: {} } }));
 mock.module("expo-router", () => ({ router: {}, usePathname: () => "/" }));
-mock.module("react-native", () => ({ Linking: {}, Platform: { OS: "ios" } }));
+mock.module("react-native", () => ({ AppState: {}, Linking: {}, Platform: { OS: "ios" } }));
 mock.module("@/account", () => ({ useAccount: () => ({}) }));
 mock.module("@/app-links", () => ({ appSessionPath: () => "/" }));
 mock.module("@/call", () => ({ sharedCallAdapter: () => null }));
