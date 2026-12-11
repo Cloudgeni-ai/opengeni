@@ -463,3 +463,31 @@ describe("the failure window", () => {
     budget.dispose();
   });
 });
+
+describe("establishing the sandbox", () => {
+  test("an establishment still running at the stop keeps the hold; none starts after it", async () => {
+    const budget = new DirectSandboxOperationBudget({ deadlineMs: 20, settleGraceMs: 10 });
+    let finish!: () => void;
+    const finished = new Promise<void>((resolve) => {
+      finish = resolve;
+    });
+    const caught = await budget
+      .run(async () => await budget.trackEstablishment(async () => await finished))
+      .catch((error: unknown) => error);
+    expect(caught).toBeInstanceOf(SandboxDirectOperationAbandonedError);
+    // A resume or create may still be acting on the sandbox: keep the hold.
+    const unsettled = budget.unsettledOperation;
+    expect(unsettled).not.toBeNull();
+    finish();
+    await unsettled;
+
+    let started = false;
+    await expect(
+      budget.trackEstablishment(async () => {
+        started = true;
+      }),
+    ).rejects.toBeInstanceOf(SandboxDirectOperationAbandonedError);
+    expect(started).toBe(false);
+    budget.dispose();
+  });
+});

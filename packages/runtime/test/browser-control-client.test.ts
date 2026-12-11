@@ -4133,4 +4133,74 @@ describe("a long controller request inside an API-direct request", () => {
     expect(writes).toEqual([]);
     expect(commands.filter((cmd) => cmd.includes("curl --disable"))).toEqual([]);
   });
+
+  test("a request stopped while the curl fallback reads its result starts no further reads", async () => {
+    const commands: string[] = [];
+    let stopped = false;
+    const ok = { exitCode: 0, output: "OPENGENI_BROWSER_CONTROL_CLIENT_OK" };
+    const client = new BrowserControlClient(
+      {
+        async exec(args) {
+          if (stopped) commands.push(args.cmd);
+          const marker = /OPENGENI_BROWSER_PRIVATE_SIZE_[0-9a-f-]+/.exec(args.cmd)?.[0];
+          if (marker) {
+            // The owner stops while the result's size is being read.
+            await Bun.sleep(5);
+            stopped = true;
+            return { exitCode: 0, stdout: `${marker}1${marker}` };
+          }
+          return ok;
+        },
+        async writeFile() {
+          return undefined as never;
+        },
+      },
+      {
+        adminToken,
+        trackRequest: async (request) =>
+          await request(() => {
+            if (stopped) throw new Error("direct operation stopped");
+          }),
+      },
+    );
+    await expect(client.addAllowedOrigins(["https://example.test"])).rejects.toThrow(
+      "direct operation stopped",
+    );
+    // Only the cleanup runs after the stop. Before: the chunk read went out.
+    expect(commands.filter((cmd) => !cmd.startsWith("rm "))).toEqual([]);
+  });
+
+  test("a decoder that starts after its request stopped gets no input", async () => {
+    const stdinWrites: number[] = [];
+    let stopped = false;
+    const client = new BrowserControlClient(
+      {
+        async exec(args) {
+          if (args.cmd.includes("base64")) {
+            // The decoder yields only after the owner stopped.
+            await Bun.sleep(5);
+            stopped = true;
+            return { sessionId: 7 };
+          }
+          return { exitCode: 0, output: "OPENGENI_BROWSER_CONTROL_CLIENT_OK" };
+        },
+        async writeStdin(args) {
+          stdinWrites.push(args.sessionId);
+          return "";
+        },
+      },
+      {
+        adminToken,
+        trackRequest: async (request) =>
+          await request(() => {
+            if (stopped) throw new Error("direct operation stopped");
+          }),
+      },
+    );
+    await expect(client.addAllowedOrigins(["https://example.test"])).rejects.toThrow(
+      "direct operation stopped",
+    );
+    // Before: the payload was still streamed to the decoder.
+    expect(stdinWrites).toEqual([]);
+  });
 });

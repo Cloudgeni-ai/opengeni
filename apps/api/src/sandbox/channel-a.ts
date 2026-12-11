@@ -1798,7 +1798,11 @@ async function withChannelAOperation<T>(
                     message: `sandbox lease changed while refreshing its provider handle; retry`,
                   });
                 }
-                const refreshed = await establishAttachedLiveHandle(live, "none");
+                // Tracked like the initial attach: refused once the request
+                // stopped, and its holder stays while a resume still runs.
+                const refreshed = await budget.trackEstablishment(
+                  async () => await establishAttachedLiveHandle(live, "none"),
+                );
                 if (operationSignal.aborted) {
                   // The request answered while the handle was being rebuilt:
                   // never publish it.

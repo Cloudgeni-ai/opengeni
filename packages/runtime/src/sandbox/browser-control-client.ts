@@ -4219,6 +4219,8 @@ async function writePrivateFile(
       "browser private file transport did not yield an input session",
     );
   }
+  // The decoder may start after the request stopped; then it gets no input.
+  checkControllerDispatch();
   const output = await session.writeStdin({
     sessionId: startedSessionId,
     chars: payload,
@@ -4430,6 +4432,8 @@ async function runPrivateReadCommand(
   timeoutMs: number,
 ): Promise<string> {
   const bounded = boundedTimeout(timeoutMs);
+  // Every probe and chunk read is a dispatch: none starts once stopped.
+  checkControllerDispatch();
   const result = session.exec
     ? await session.exec({
         cmd: command,
