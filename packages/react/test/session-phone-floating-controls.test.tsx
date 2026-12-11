@@ -282,6 +282,10 @@ describe("the session page on a phone", () => {
       // the chips stay put.
       await resize({ conversation: 90, row: 310 });
       expect(seen.floatingSignals.at(-1)).toBe(true);
+      // A panel leaving no room for the pills over the conversation: they'd
+      // be clipped there, so they go into the row.
+      await resize({ conversation: 30, row: 200 });
+      expect(seen.floatingSignals.at(-1)).toBe(false);
       await resize({ conversation: 400, row: 0 });
       expect(seen.floatingSignals.at(-1)).toBe(true);
     } finally {
