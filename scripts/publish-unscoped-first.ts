@@ -20,11 +20,19 @@
  *
  * The version is tagged `latest` only when that does not move `latest` back
  * (see `npm-latest-guard.ts`); a lower version is published as `backfill`.
+ * After a `latest` publish it waits until npm serves that `latest`, so the
+ * write has settled before the job releases the shared npm-stable-latest group.
  */
 import { spawnSync } from "node:child_process";
 import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { registryLatest, releaseDistTag, type ReleaseDistTag } from "./npm-latest-guard";
+import {
+  LATEST_DIST_TAG,
+  awaitLatest,
+  registryLatest,
+  releaseDistTag,
+  type ReleaseDistTag,
+} from "./npm-latest-guard";
 import {
   OPENGENI_CLI_PACKAGE_NAME,
   publishableWorkspacePackages,
@@ -45,6 +53,8 @@ export type UnscopedPublisher = {
   localIntegrity(directory: string): string;
   /** The registry's integrity for the version, waiting briefly for npm to show it; null if absent. */
   registryIntegrity(name: string, version: string): Promise<string | null>;
+  /** Wait until npm's `latest` for the package is at least `version`; throw if it does not settle. */
+  settle(name: string, version: string): Promise<void>;
   /** Keep a later `changeset publish` from trying the package in `directory`. */
   exclude(directory: string): void;
   log(message: string): void;
@@ -196,6 +206,10 @@ const npmPublisher: UnscopedPublisher = {
   publish: npmPublish,
   localIntegrity: npmPackIntegrity,
   registryIntegrity: (name, version) => registryIntegrity(name, version),
+  settle: (name, version) =>
+    awaitLatest([{ name, version }], (packageName) => registryLatest(packageName), {
+      log: (message) => process.stdout.write(`${message}\n`),
+    }),
   exclude: markPrivate,
   log: (message) => process.stdout.write(`${message}\n`),
   warn: githubWarning,
@@ -273,10 +287,12 @@ async function publishCli(
           `npm already has ${cli.name}@${cli.version} with the same tarball integrity; ` +
             "counting it as published",
         );
+        if (tag === LATEST_DIST_TAG) await settleLatest(publisher, cli);
         return "already-published";
       }
       throw error;
     }
+    if (tag === LATEST_DIST_TAG) await settleLatest(publisher, cli);
     return "published";
   } catch (error) {
     publisher.warn(
@@ -285,6 +301,20 @@ async function publishCli(
         `publish the unscoped npm package "${cli.name}" (a token limited to the @opengeni scope cannot).`,
     );
     return "skipped";
+  }
+}
+
+/** Waits until npm serves the CLI's `latest`; a timeout is a warning, as the CLI is best-effort. */
+async function settleLatest(
+  publisher: UnscopedPublisher,
+  cli: Pick<WorkspacePackage, "name" | "version">,
+): Promise<void> {
+  try {
+    await publisher.settle(cli.name, cli.version);
+  } catch (error) {
+    publisher.warn(
+      `npm accepted ${cli.name}@${cli.version}, but its latest tag has not settled: ${errorMessage(error)}`,
+    );
   }
 }
 

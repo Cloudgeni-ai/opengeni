@@ -17,7 +17,9 @@
  *
  * Every stable publishing job holds the shared `npm-stable-latest`
  * concurrency group, so no other stable publication writes between this read
- * and the writes that follow it.
+ * and the writes that follow it. npm can acknowledge a write before its tag
+ * settles, so a writer also waits, still holding the group, until npm serves
+ * what it wrote (`settle`).
  *
  * The stable publication workflows also run it from their own commit, so it
  * holds even for a source that predates this guard:
@@ -87,6 +89,64 @@ export async function releaseDistTag(
       `${behind.length} of ${packages.length} packages would move it back.`,
   );
   return BACKFILL_DIST_TAG;
+}
+
+export type SettleOptions = {
+  log: (message: string) => void;
+  sleep?: (milliseconds: number) => Promise<void>;
+  now?: () => number;
+  timeoutMs?: number;
+};
+
+/**
+ * Waits until npm's `latest` for every package is at least its version, so a
+ * write npm acknowledged but has not settled yet cannot land after the next
+ * stable writer reads `latest`. Under the shared group nothing else writes a
+ * higher stable version meanwhile, so a package this run did not write is
+ * settled at once. Throws when npm has not settled by the deadline.
+ */
+export async function awaitLatest(
+  packages: readonly PackageVersion[],
+  readLatest: LatestReader,
+  options: SettleOptions,
+): Promise<void> {
+  const sleep = options.sleep ?? ((milliseconds: number) => Bun.sleep(milliseconds));
+  const now = options.now ?? (() => performance.now());
+  const deadline = now() + (options.timeoutMs ?? 10 * 60_000);
+  for (const pkg of packages) assertVersion(pkg.version, `${pkg.name} version`);
+  let pending = [...packages];
+  let reported = false;
+  for (;;) {
+    // An unreadable tag is retried until the deadline.
+    const current = await Promise.all(
+      pending.map((pkg) => readLatest(pkg.name).catch(() => undefined)),
+    );
+    const unsettled = pending.flatMap((pkg, index) => {
+      const latest = current[index];
+      return typeof latest === "string" &&
+        VERSION_PATTERN.test(latest) &&
+        Bun.semver.order(latest, pkg.version) >= 0
+        ? []
+        : [{ ...pkg, latest }];
+    });
+    if (unsettled.length === 0) return;
+    const lines = unsettled.map(
+      ({ name, version, latest }) =>
+        `${name}@${version} (npm latest ${latest === undefined ? "unreadable" : (latest ?? "none")})`,
+    );
+    if (now() >= deadline) {
+      throw new Error(
+        `npm latest has not settled for ${lines.join(", ")}; check npm before ` +
+          "approving another stable npm publication",
+      );
+    }
+    if (!reported) {
+      options.log(`Waiting for npm latest to settle for ${lines.join(", ")}`);
+      reported = true;
+    }
+    pending = unsettled.map(({ name, version }) => ({ name, version }));
+    await sleep(10_000);
+  }
 }
 
 type RegistryRequest = (url: string, init: RequestInit) => Promise<Response>;
@@ -229,6 +289,7 @@ export type CliDeps = {
   hasVersion: (name: string, version: string) => Promise<boolean>;
   stdout: (message: string) => void;
   stderr: (message: string) => void;
+  settle?: Omit<SettleOptions, "log">;
 };
 
 const defaultCliDeps: CliDeps = {
@@ -238,21 +299,35 @@ const defaultCliDeps: CliDeps = {
   stderr: (message) => process.stderr.write(`${message}\n`),
 };
 
-/** Runs one mode; returns the process exit code. */
+/**
+ * Runs one mode; returns the process exit code.
+ *
+ *   (none)  Print the dist-tag for this checkout's publication.
+ *   settle  After publishing as `latest`: wait until npm serves it.
+ *   check   See above.
+ */
 export async function runCli(
   args: readonly string[],
   deps: CliDeps = defaultCliDeps,
 ): Promise<number> {
   const [mode, ...rest] = args;
+  // Exactly the packages `changeset publish` considers in this checkout: the
+  // CLI has already been handled and marked private by publish-unscoped-first.
+  const changesetPackages = () =>
+    publishableWorkspacePackages().map(({ name, version }) => ({ name, version }));
   if (mode === undefined) {
-    // Exactly the packages `changeset publish` considers in this checkout: the
-    // CLI has already been handled and marked private by publish-unscoped-first.
-    const packages = publishableWorkspacePackages().map(({ name, version }) => ({ name, version }));
+    const packages = changesetPackages();
     deps.stdout(await releaseDistTag(packages, deps.readLatest, deps.stderr));
     return 0;
   }
+  if (mode === "settle") {
+    const packages = changesetPackages();
+    await awaitLatest(packages, deps.readLatest, { ...deps.settle, log: deps.stderr });
+    deps.stdout(`npm serves latest for all ${packages.length} packages`);
+    return 0;
+  }
   if (mode !== "check") {
-    deps.stderr(`Unknown mode ${mode}; expected check`);
+    deps.stderr(`Unknown mode ${mode}; expected settle or check`);
     return 2;
   }
   const { values } = parseArgs({

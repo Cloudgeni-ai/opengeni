@@ -2871,18 +2871,20 @@ Stable publication never moves npm `latest` back. A source with
 (`queue: max`, never cancelling), so reading `latest` and writing tags never
 interleave between them, and refuses before publishing an older source without
 the guard that would move `latest` back (`publish-cli.yml` refuses a CLI that is
-not newer). GitHub takes the group before environment approval, so a writer
+not newer). npm can acknowledge a write before `latest` moves, so after a
+`latest` publication each writer waits, still holding the group, until npm
+serves it. GitHub takes the group before environment approval, so a writer
 waiting for approval holds back the other stable writers until it is approved
 or rejected, or a newer `publish-packages.yml` run supersedes it. Canary
 publishing uses its own group. The best-effort unscoped `opengeni` CLI is
 published once, before `changeset publish`; an npm E409 for it counts as
 published only when npm serves that version with the same tarball integrity.
 
-Retained controller tags (`opengeni-release-head-<sha>`) keep the workflow of
-their commit, so a `release.yml` or `release-embedded.yml` controller from
-before the shared lock neither holds it nor runs the guard. Dispatch stable
-releases only from a controller that contains `scripts/npm-latest-guard.ts`,
-and do not approve a release run dispatched from an older controller.
+A re-run keeps its original workflow, and so does a retained controller tag
+(`opengeni-release-head-<sha>`). A stable publication run or controller from
+before the shared lock neither holds it nor runs the guard: dispatch a new
+stable publication instead of re-running one from before it, and do not
+approve a release run dispatched from an older controller.
 
 `main` is the daily integration branch and remains GitHub's default branch.
 

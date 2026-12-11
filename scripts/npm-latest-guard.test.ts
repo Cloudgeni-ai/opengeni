@@ -6,6 +6,7 @@ import { join } from "node:path";
 import {
   BACKFILL_DIST_TAG,
   type CliDeps,
+  awaitLatest,
   pendingPlanPackages,
   registryHasVersion,
   registryLatest,
@@ -79,6 +80,66 @@ describe("npm latest never moves back", () => {
     ).rejects.toThrow("registry unreachable");
   });
 
+  test("a writer waits until npm serves the latest it wrote before releasing the lock", async () => {
+    // npm acknowledged @opengeni/sdk@6.49.0 but still serves 6.48.0 for two
+    // reads; @opengeni/contracts was not written by this run and is settled.
+    const served: Record<string, (string | null)[]> = {
+      "@opengeni/sdk": ["6.48.0", "6.48.0", "6.49.0"],
+      "@opengeni/contracts": ["6.49.0"],
+      "@opengeni/new-package": [null, "6.49.0"],
+    };
+    const reads: string[] = [];
+    const sleeps: number[] = [];
+    const logs: string[] = [];
+    await awaitLatest(
+      [
+        { name: "@opengeni/sdk", version: "6.49.0" },
+        { name: "@opengeni/contracts", version: "6.49.0" },
+        { name: "@opengeni/new-package", version: "6.49.0" },
+      ],
+      async (name) => {
+        reads.push(name);
+        const queue = served[name]!;
+        return queue.length > 1 ? queue.shift()! : queue[0]!;
+      },
+      { log: (message) => logs.push(message), sleep: async (ms) => void sleeps.push(ms) },
+    );
+    expect(sleeps).toEqual([10_000, 10_000]);
+    expect(reads.filter((name) => name === "@opengeni/contracts")).toHaveLength(1);
+    expect(logs).toEqual([
+      "Waiting for npm latest to settle for @opengeni/sdk@6.49.0 (npm latest 6.48.0), " +
+        "@opengeni/new-package@6.49.0 (npm latest none)",
+    ]);
+  });
+
+  test("an unsettled or unreadable latest fails at the deadline", async () => {
+    let clock = 0;
+    const options = {
+      log: () => {},
+      sleep: async (ms: number) => {
+        clock += ms;
+      },
+      now: () => clock,
+      timeoutMs: 30_000,
+    };
+    await expect(
+      awaitLatest([{ name: "opengeni", version: "6.49.0" }], async () => "6.48.0", options),
+    ).rejects.toThrow(
+      "npm latest has not settled for opengeni@6.49.0 (npm latest 6.48.0); check npm before " +
+        "approving another stable npm publication",
+    );
+    clock = 0;
+    await expect(
+      awaitLatest(
+        [{ name: "opengeni", version: "6.49.0" }],
+        async () => {
+          throw new Error("registry unreachable");
+        },
+        options,
+      ),
+    ).rejects.toThrow("opengeni@6.49.0 (npm latest unreadable)");
+  });
+
   test("reads latest uncached, and a missing scoped package has none", async () => {
     const urls: string[] = [];
     const request = async (url: string) => {
@@ -120,6 +181,14 @@ describe("npm latest never moves back", () => {
     expect(guard).toBeGreaterThan(script.indexOf("bun scripts/publish-unscoped-first.ts"));
     expect(guard).toBeLessThan(script.indexOf("bun node_modules/@changesets/cli/bin.js publish"));
     expect(script).toContain("bun node_modules/@changesets/cli/bin.js publish --tag backfill");
+    // A latest publication waits for npm to settle before the job releases the lock.
+    expect(script).toContain(
+      "  bun node_modules/@changesets/cli/bin.js publish\n" +
+        "  # npm can acknowledge a publish before `latest` moves. Hold the shared\n" +
+        "  # npm-stable-latest group until it has, so the next stable writer reads it.\n" +
+        "  bun scripts/npm-latest-guard.ts settle\n" +
+        "elif",
+    );
     const stable = readFileSync(join(repoRoot, "scripts/publish-stable.ts"), "utf8");
     expect(stable).toContain("await releaseDistTag(");
     expect(stable).toContain(
@@ -129,6 +198,9 @@ describe("npm latest never moves back", () => {
     // publish-stable reads latest after the build, right before its writes.
     expect(stable.indexOf("await releaseDistTag(")).toBeGreaterThan(
       stable.indexOf('run("bun", ["run", "build:packages"]);'),
+    );
+    expect(stable.indexOf("await awaitLatest(packages,")).toBeGreaterThan(
+      stable.indexOf('run("npm", ["publish", "--tag", tag, "--access", "public"], pkg.dir);'),
     );
   });
 });
