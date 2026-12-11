@@ -1,6 +1,7 @@
 #!/bin/sh
-# `docker` on the headless sandbox image (docker/sandbox.Dockerfile), installed
-# as /usr/local/bin/docker ahead of the Docker CLI in /usr/bin.
+# `docker` on the sandbox images (docker/sandbox.Dockerfile and
+# docker/desktop.Dockerfile), installed as /usr/local/bin/docker ahead of the
+# Docker CLI in /usr/bin.
 #
 # A sandbox has no service manager, so nothing starts the Docker Engine at
 # boot, and a daemon an agent starts with `dockerd &` ends with that command's
@@ -22,8 +23,8 @@
 # Docker SDKs) find it once any docker command has run, such as
 # `docker info`.
 #
-# Where the engine cannot run (an unprivileged container, a kernel without
-# the features it needs), the command fails at once with the engine's own
+# Where the engine cannot run (an unprivileged container, gVisor, a kernel
+# without the features it needs), the command fails at once with the engine's own
 # last log lines instead of the CLI's "Is the docker daemon running?".
 set -u
 

@@ -341,26 +341,32 @@ describe("docker on the headless sandbox image", () => {
   });
 });
 
-test("the headless image installs Docker Engine with this file in front of its CLI", async () => {
-  const dockerfile = await readFile(resolve(root, "docker/sandbox.Dockerfile"), "utf8");
-  expect(dockerfile).toContain(
-    'packages="docker.io docker-cli docker-compose docker-buildx"; \\\n',
-  );
-  expect(dockerfile).toContain("COPY --chmod=0755 docker/opengeni-docker /usr/local/bin/docker\n");
-  expect(dockerfile).toContain('test "$(command -v docker)" = /usr/local/bin/docker; \\\n');
-  // The source file is copied with the image's other source files, after the
-  // toolchain layers, so editing it rebuilds none of them.
-  expect(dockerfile.indexOf("COPY --chmod=0755 docker/opengeni-docker")).toBeGreaterThan(
-    dockerfile.indexOf("COPY docker/opengeni-git-askpass"),
-  );
-  expect(dockerfile.indexOf("COPY --chmod=0755 docker/opengeni-docker")).toBeGreaterThan(
-    dockerfile.indexOf("COPY --from=checkov-runtime"),
-  );
-  expect(dockerfile).toContain(
-    `printf '#!/bin/sh\\nexec /usr/local/bin/docker compose "$@"\\n' >/usr/local/bin/docker-compose; \\\n`,
-  );
-  // The image's last step still proves every default command after Docker's layer.
-  expect(dockerfile.lastIndexOf("check-default-commands.sh")).toBeGreaterThan(
-    dockerfile.indexOf("docker/opengeni-docker"),
-  );
-});
+// Both images ship it: a deployment with the desktop boots the desktop image
+// for every compute chat (computeSourceImage), the headless image otherwise.
+for (const [image, file, afterToolchain] of [
+  ["headless", "docker/sandbox.Dockerfile", "COPY --from=checkov-runtime"],
+  ["desktop", "docker/desktop.Dockerfile", "COPY --from=artifact-runtime-builder"],
+] as const) {
+  test(`the ${image} image installs Docker Engine with this file in front of its CLI`, async () => {
+    const dockerfile = await readFile(resolve(root, file), "utf8");
+    const copy = /^COPY --chmod=0755 docker\/opengeni-docker +\/usr\/local\/bin\/docker$/m;
+    expect(dockerfile).toContain(
+      'packages="docker.io docker-cli docker-compose docker-buildx"; \\\n',
+    );
+    expect(dockerfile).toMatch(copy);
+    expect(dockerfile).toContain('test "$(command -v docker)" = /usr/local/bin/docker; \\\n');
+    // The source file is copied with the image's other source files, after the
+    // toolchain layers, so editing it rebuilds none of them.
+    const copyAt = dockerfile.search(copy);
+    expect(copyAt).toBeGreaterThan(dockerfile.indexOf("COPY docker/opengeni-git-askpass"));
+    expect(copyAt).toBeGreaterThan(dockerfile.indexOf(afterToolchain));
+    expect(dockerfile.indexOf(afterToolchain)).toBeGreaterThan(-1);
+    expect(dockerfile).toContain(
+      `printf '#!/bin/sh\\nexec /usr/local/bin/docker compose "$@"\\n' >/usr/local/bin/docker-compose; \\\n`,
+    );
+    // Nothing starts the engine at boot: the image's command stays as it was.
+    expect(dockerfile).not.toMatch(/^(CMD|ENTRYPOINT)\b.*dockerd/m);
+    // The image's last step still proves every default command after Docker's layer.
+    expect(dockerfile.lastIndexOf("check-default-commands.sh")).toBeGreaterThan(copyAt);
+  });
+}
