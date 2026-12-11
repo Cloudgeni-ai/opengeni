@@ -14,7 +14,16 @@ const STYLESHEET_TRIES = 3;
 const RESTORE_WAIT_MS = 2_500;
 
 /** A stylesheet a warm-up missed: its current link and how often it was fetched again. */
-type MissedStylesheet = { link: HTMLLinkElement; tries: number; loading: Promise<boolean> | null };
+/**
+ * A stylesheet a warm-up missed: its current link, how often it was fetched
+ * again, the fetch under way, and whether that fetch outlasted a navigation's wait.
+ */
+type MissedStylesheet = {
+  link: HTMLLinkElement;
+  tries: number;
+  loading: Promise<boolean> | null;
+  stalled: boolean;
+};
 
 let warmupsInFlight = 0;
 /** The warm-up fetching a page's code right now, settled once its misses are kept. */
@@ -107,6 +116,7 @@ function fetchStylesheetAgain(missed: MissedStylesheet): Promise<boolean> {
     return Promise.resolve(true);
   }
   missed.tries += 1;
+  missed.stalled = false;
   const fresh = missed.link.cloneNode() as HTMLLinkElement;
   refetching.add(fresh);
   const loading = new Promise<boolean>((resolve) => {
@@ -141,7 +151,7 @@ function retryStylesheet(missed: MissedStylesheet, whenIdle: (task: () => void) 
 function keepMissedStylesheets(whenIdle: (task: () => void) => void): MissedStylesheet[] {
   const kept: MissedStylesheet[] = [];
   for (const link of missedStylesheets) {
-    const missed: MissedStylesheet = { link, tries: 0, loading: null };
+    const missed: MissedStylesheet = { link, tries: 0, loading: null, stalled: false };
     stillMissing.add(missed);
     kept.push(missed);
     retryStylesheet(missed, whenIdle);
@@ -160,13 +170,20 @@ function keepMissedStylesheets(whenIdle: (task: () => void) => void): MissedStyl
  */
 export function restoreMissedStylesheets(): Promise<boolean | null> | null {
   if (stillMissing.size === 0) return null;
-  const restoring = Promise.all(Array.from(stillMissing, fetchStylesheetAgain)).then((loaded) =>
+  const missed = Array.from(stillMissing);
+  // Fetches that already outlasted one wait aren't waited on again.
+  if (missed.every((stylesheet) => stylesheet.loading && stylesheet.stalled)) return null;
+  const restoring = Promise.all(missed.map(fetchStylesheetAgain)).then((loaded) =>
     loaded.every(Boolean),
   );
-  return Promise.race([
-    restoring,
-    new Promise<null>((resolve) => setTimeout(() => resolve(null), RESTORE_WAIT_MS)),
-  ]);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const waited = new Promise<null>((resolve) => {
+    timer = setTimeout(() => {
+      for (const stylesheet of missed) if (stylesheet.loading) stylesheet.stalled = true;
+      resolve(null);
+    }, RESTORE_WAIT_MS);
+  });
+  return Promise.race([restoring, waited]).finally(() => clearTimeout(timer));
 }
 
 /**

@@ -529,6 +529,14 @@ describe("production session conditional loading", () => {
           expect(Object.values(stylesheetFetches)).toEqual(
             agentsStylesheets.map(() => failures + 1),
           );
+          // The stalled fetches aren't waited on again: going back is prompt.
+          const started = Date.now();
+          await page.evaluate(() => window.history.back());
+          await page
+            .locator('[data-testid="timeline-user"]')
+            .getByText("Keep this message visible.", { exact: true })
+            .waitFor({ timeout: 10_000 });
+          expect(Date.now() - started).toBeLessThan(2_000);
           expect(documents).toHaveLength(1);
           return;
         }
