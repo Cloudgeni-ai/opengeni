@@ -529,7 +529,10 @@ large one and pay for it.
   boxes than the cap until some sleep again. Wakes are bounded by the plan's
   running-box limit instead, where a large box counts as its factor (below).
   The count is one organization-wide read under the organization lock
-  (migration 1982, granted by 1991).
+  (migration 1982, granted by 1991). In the running-box limit each large box
+  weighs the current large factor, not the one recorded on it, so after the
+  large settings change, running boxes weigh the new factor; billing uses
+  each box's recorded shape.
 - **Never refused.** A session asking where the large size is not offered is
   created at the standard size; the `session_create` receipt says so. A large
   create the control service refuses (`invalid`) or cannot place

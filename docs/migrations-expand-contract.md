@@ -340,9 +340,10 @@ contain 1359.
 reader withheld, and 1715 grants both; both the pinned previous release and
 production already contain 1711 and 1714.
 1982 created the organization-wide large compute box count withheld, with the
-same caller check and a per-workspace count in its place, and 1991 grants it
-and removes both; both the pinned previous release (a7626732) and production
-already contain 1982.
+same caller check and a per-workspace count in its place. 1991 only grants it;
+the same release's application change removes the caller check and the
+per-workspace count. Both the pinned previous release (a7626732) and
+production already contain 1982.
 1482 and 1487 created the Nango in-use check and live owner listing withheld
 and 1499 grants them; 1499 ships in the release after the one that contains 1487.
 Pin only the binary production really runs
