@@ -94,6 +94,58 @@ describe("workload image system package contract", () => {
     expect(webJob).not.toContain("setup-qemu-action");
   });
 
+  // Debian rebuilds its base images only every few weeks; the server images
+  // carry its current security updates as one layer built on the build
+  // machine, so the base stays free of target-architecture steps.
+  test("server images take Debian's current updates without a target-architecture step", async () => {
+    const dockerfile = await readFile(resolve(root, "docker/opengeni.Dockerfile"), "utf8");
+    const updates = stage(dockerfile, "debian-updates");
+    expect(stage(dockerfile, "debian-target")).toStartWith(
+      "FROM debian:${DEBIAN_RELEASE}-slim AS debian-target",
+    );
+    expect(updates).toStartWith("FROM --platform=$BUILDPLATFORM debian:${DEBIAN_RELEASE}-slim");
+    expect(updates).toContain("ARG TARGETARCH\n");
+    expect(updates).toContain("COPY --from=debian-target / /target/\n");
+    expect(updates).toContain('sh /mnt/debian-updates.sh /target /out "$TARGETARCH"');
+    // First, so the bun account files copied after it stay authoritative.
+    expect(stage(dockerfile, "server-runtime-base")).toContain(
+      "AS server-runtime-base\nCOPY --link --from=debian-updates /out/ /\n",
+    );
+    // Upgrades come from the shared layer, not one-off package lists per image.
+    expect(dockerfile).not.toContain("--only-upgrade");
+
+    const script = await readFile(resolve(root, "docker/debian-updates.sh"), "utf8");
+    expect(script).toContain('"APT::Architecture=$arch"');
+    expect(script).toContain("--force-script-chrootless");
+    // Never removes packages, never leaves a half-configured package, and
+    // keeps the base image's linker cache (this machine's ldconfig cannot
+    // read another architecture's libraries).
+    expect(script).toContain("^(Remv|Purg) ");
+    expect(script).toContain('dpkg --root="$root" --audit');
+    expect(script).toContain("! -path ./etc/ld.so.cache");
+  });
+
+  test("the backup image takes Debian's updates and ships only what it runs", async () => {
+    const backup = await readFile(resolve(root, "docker/backup.Dockerfile"), "utf8");
+    expect(backup).toMatch(/^FROM postgres:\$\{POSTGRES_MAJOR\}-bookworm$/mu);
+    expect(backup).toContain("apt-get upgrade -y");
+    expect(backup).toContain("rm /usr/local/bin/gosu");
+    const restic = /^ARG RESTIC_VERSION=(\d+)\.(\d+)\.(\d+)$/mu.exec(backup);
+    expect(restic).not.toBeNull();
+    expect(Number(restic?.[1]) * 1000 + Number(restic?.[2])).toBeGreaterThanOrEqual(20);
+  });
+
+  test("the static control and relay images use the maintained distroless release", async () => {
+    for (const path of [
+      "compute/docker/control.Dockerfile",
+      "agent/crates/opengeni-relay/Dockerfile",
+    ]) {
+      const dockerfile = await readFile(resolve(root, path), "utf8");
+      expect(dockerfile).toContain("FROM gcr.io/distroless/static-debian13:nonroot");
+      expect(dockerfile).not.toContain("debian12");
+    }
+  });
+
   test("coalesces specialized workload packages without weakening their runtime base", async () => {
     const dockerfile = await readFile(resolve(root, "docker/opengeni.Dockerfile"), "utf8");
 
