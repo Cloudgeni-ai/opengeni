@@ -143,6 +143,7 @@ ARG OPENGENI_DEBIAN_UPDATES=apply
 COPY --from=debian-target / /target/
 RUN --mount=type=bind,from=debian-updates-script,target=/mnt \
   if [ "$OPENGENI_DEBIAN_UPDATES" = skip ]; then mkdir /out; \
+    echo "debian-updates: skipped (OPENGENI_DEBIAN_UPDATES=skip); the image keeps the base image's packages" >&2; \
   else sh /mnt/debian-updates.sh /target /out "$TARGETARCH"; fi
 
 # The updates go first, so the account files below stay the authoritative
