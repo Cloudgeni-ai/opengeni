@@ -21,6 +21,7 @@ const SIGNED_OUT_ROUTES = [
   "index",
   "add-account",
   "auth",
+  "delete-account",
   "feedback",
   "open",
   "lab",
@@ -86,31 +87,48 @@ test("only screens that just show something open again after signing in", () => 
   expect(reopensAfterSignIn("/session/s1?workspace=w1")).toBe(true);
   expect(reopensAfterSignIn("/call")).toBe(false);
   expect(reopensAfterSignIn("/voice-command")).toBe(false);
-  expect(reopensAfterSignIn("/delete-account")).toBe(false);
+  expect(reopensAfterSignIn("/settings")).toBe(false);
   expect(reopensAfterSignIn("/%E0%A4%A")).toBe(false);
   expect(() => noteRequestedLink("opengeni://%E0%A4%A")).not.toThrow();
 });
 
 test("a chat link opened signed out opens after signing in, once", () => {
   let requested = { path: "/session/s1?workspace=w1&at=5", turnedAway: false, at: 0 };
-  let step = settleRequested(requested, "loading", 1);
+  let step = settleRequested(requested, "loading", null, 1);
   expect(step.open).toBeNull();
-  step = settleRequested(step.requested, "signedOut", 2);
-  expect(step).toEqual({ requested: { ...requested, turnedAway: true }, open: null });
-  step = settleRequested(step.requested, "loading", 3);
+  step = settleRequested(step.requested, "signedOut", "a", 2);
+  expect(step).toEqual({
+    requested: { ...requested, turnedAway: true, accountId: "a" },
+    open: null,
+  });
+  step = settleRequested(step.requested, "loading", "a", 3);
   expect(step.open).toBeNull();
-  step = settleRequested(step.requested, "ready", 4);
+  step = settleRequested(step.requested, "ready", "a", 4);
   expect(step).toEqual({ requested: null, open: "/session/s1?workspace=w1&at=5" });
-  expect(settleRequested(step.requested, "ready", 5).open).toBeNull();
+  expect(settleRequested(step.requested, "ready", "a", 5).open).toBeNull();
   requested = { path: "/inbox", turnedAway: false, at: 0 };
   // Signed in already: the router showed it, so nothing opens again.
-  expect(settleRequested(requested, "ready", 1)).toEqual({ requested: null, open: null });
+  expect(settleRequested(requested, "ready", "a", 1)).toEqual({ requested: null, open: null });
+});
+
+test("a link turned away in one account opens only when that account signs in", () => {
+  const requested = { path: "/session/s1", turnedAway: false, at: 0 };
+  const away = settleRequested(requested, "signedOut", "a", 1).requested;
+  // Switching to another signed-in account drops it.
+  expect(settleRequested(away, "ready", "b", 2)).toEqual({ requested: null, open: null });
+  // Signing in the same account opens it.
+  expect(settleRequested(away, "ready", "a", 2).open).toBe("/session/s1");
+  // Picking another signed-out account keeps it for the first one.
+  expect(settleRequested(away, "signedOut", "c", 2).requested?.accountId).toBe("a");
+  // With no account at all, the first account to sign in opens it.
+  const none = settleRequested(requested, "signedOut", null, 1).requested;
+  expect(settleRequested(none, "ready", "new", 2).open).toBe("/session/s1");
 });
 
 test("a link that waited too long for a sign-in is dropped", () => {
-  const requested = { path: "/session/s1", turnedAway: true, at: 0 };
-  expect(settleRequested(requested, "ready", REQUEST_WAITS_MS).open).toBe("/session/s1");
-  expect(settleRequested(requested, "ready", REQUEST_WAITS_MS + 1)).toEqual({
+  const requested = { path: "/session/s1", turnedAway: true, accountId: null, at: 0 };
+  expect(settleRequested(requested, "ready", "a", REQUEST_WAITS_MS).open).toBe("/session/s1");
+  expect(settleRequested(requested, "ready", "a", REQUEST_WAITS_MS + 1)).toEqual({
     requested: null,
     open: null,
   });
@@ -122,7 +140,7 @@ test("the newest noted link is the one opened; links that need no account are no
   noteRequestedLink("opengeni://open?url=https%3A%2F%2Fapp.opengeni.ai");
   noteRequestedLink("opengeni://call");
   expect(currentRequested()?.path).toBe("/session/new?workspace=w1");
-  expect(settleNotedRequest("signedOut")).toBeNull();
-  expect(settleNotedRequest("ready")).toBe("/session/new?workspace=w1");
+  expect(settleNotedRequest("signedOut", null)).toBeNull();
+  expect(settleNotedRequest("ready", "a")).toBe("/session/new?workspace=w1");
   expect(currentRequested()).toBeNull();
 });

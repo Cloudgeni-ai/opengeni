@@ -37,7 +37,7 @@ workspaces, settings and notifications.
   need an account (`src/sign-in-return.ts` lists them) are guarded in
   `app/_layout.tsx`. A link or notification that opens one while signed out
   lands on sign-in. A link to a chat, artifact, meeting, automation or the
-  inbox then opens once an account signs in within 10 minutes; one that acts
+  inbox then opens once that account signs in within 10 minutes; one that acts
   as it opens (a call) or leads somewhere sensitive does not. A 401 on any
   screen checks the account again, which signs it out if its sign-in has ended.
 - **Organizations and workspaces** use the same rules as the web rail

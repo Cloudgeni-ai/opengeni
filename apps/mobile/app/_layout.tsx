@@ -80,15 +80,16 @@ function PendingSends() {
  * signed in, when it was turned away to sign in first.
  */
 function SignInReturn() {
-  const { status } = useAccount();
+  const { status, account } = useAccount();
+  const accountId = account?.id ?? null;
   useEffect(() => {
     const settle = () => {
-      const path = settleNotedRequest(status);
+      const path = settleNotedRequest(status, accountId);
       if (path) router.push(path as never);
     };
     settle();
     return subscribeRequested(settle);
-  }, [status]);
+  }, [status, accountId]);
   return null;
 }
 
@@ -116,6 +117,9 @@ function AppStack() {
         options={{ headerShown: false, presentation: "modal" }}
       />
       <Stack.Screen name="feedback" options={{ headerShown: false, presentation: "modal" }} />
+      {/* Open signed out too: deleting the only account signs it out, and the
+          confirmation must stay on screen until Done. */}
+      <Stack.Screen name="delete-account" options={{ title: "Delete account" }} />
       <Stack.Screen
         name="open"
         options={{
@@ -146,7 +150,6 @@ function AppStack() {
         <Stack.Screen name="session/[id]" options={{ title: "" }} />
         <Stack.Screen name="settings" options={{ title: "Settings" }} />
         <Stack.Screen name="ai-providers" options={{ title: "AI providers" }} />
-        <Stack.Screen name="delete-account" options={{ title: "Delete account" }} />
         <Stack.Screen
           name="voice-command"
           // A page sheet, like a new automation: it opens with the keyboard up.

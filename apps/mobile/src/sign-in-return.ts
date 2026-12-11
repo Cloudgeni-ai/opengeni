@@ -18,7 +18,6 @@ export const SIGNED_IN_ROUTES: readonly string[] = [
   "automation-new",
   "automations",
   "call",
-  "delete-account",
   "inbox",
   "meeting",
   "meetings",
@@ -91,27 +90,36 @@ export type AccountStatus = "loading" | "signedOut" | "ready";
 export interface Requested {
   path: string;
   turnedAway: boolean;
+  /**
+   * The signed-out account it was turned away in, which must be the one that
+   * signs in for it to open; null when there was no account at all.
+   */
+  accountId?: string | null;
   /** When it was asked for (ms since epoch); it is dropped {@link REQUEST_WAITS_MS} later. */
   at: number;
 }
 
 /**
  * Settle a requested place against the account status. Signed out, it waits
- * for a sign-in. Signed in, it opens if it had to wait; otherwise the router
- * already showed it and it is dropped. While loading, nothing is decided yet.
- * One that waited too long is dropped.
+ * for that account to sign in. Signed in, it opens if it had to wait and the
+ * same account signed in (any account, when there was none); otherwise the
+ * router already showed it, or it was for another account, and it is dropped.
+ * While loading, nothing is decided yet. One that waited too long is dropped.
  */
 export function settleRequested(
   requested: Requested | null,
   status: AccountStatus,
+  accountId: string | null,
   now: number,
 ): { requested: Requested | null; open: string | null } {
   if (requested && now - requested.at > REQUEST_WAITS_MS) return { requested: null, open: null };
   if (!requested || status === "loading") return { requested, open: null };
   if (status === "signedOut") {
-    return { requested: { ...requested, turnedAway: true }, open: null };
+    if (requested.turnedAway) return { requested, open: null };
+    return { requested: { ...requested, turnedAway: true, accountId }, open: null };
   }
-  return { requested: null, open: requested.turnedAway ? requested.path : null };
+  const sameAccount = requested.accountId == null || requested.accountId === accountId;
+  return { requested: null, open: requested.turnedAway && sameAccount ? requested.path : null };
 }
 
 let requested: Requested | null = null;
@@ -138,8 +146,8 @@ export function currentRequested(): Requested | null {
 }
 
 /** Apply {@link settleRequested} to the noted place; returns the path to open now. */
-export function settleNotedRequest(status: AccountStatus): string | null {
-  const next = settleRequested(requested, status, Date.now());
+export function settleNotedRequest(status: AccountStatus, accountId: string | null): string | null {
+  const next = settleRequested(requested, status, accountId, Date.now());
   requested = next.requested;
   return next.open;
 }
