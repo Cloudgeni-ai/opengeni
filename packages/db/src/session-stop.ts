@@ -646,6 +646,14 @@ export async function stopSessionWorkstreamInTransaction(
         inputWaitUntil: null,
         inputWaitReason: null,
         inputWaitSetAt: null,
+        // A compaction asked for before the Stop (/compact, the idle
+        // checkpoint, or a model switch's rebuild) is part of the stopped
+        // work: left set, it would start a maintenance turn once the
+        // interrupted response settles. A /compact sent after the Stop still
+        // runs, and the next turn on another model than Codex asks for the
+        // rebuild again while the chat is still `remote_v2`.
+        compactRequested: false,
+        compactRequestTrigger: null,
         lastSequence: sequence,
         updatedAt: now,
       })
