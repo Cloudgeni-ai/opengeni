@@ -389,6 +389,12 @@ export function AgentRepositoryPicker({
               className="inline-flex h-6 max-w-full min-w-0 items-center gap-1 rounded-full border border-border bg-surface-2 pr-0.5 pl-2 text-xs font-medium text-fg"
             >
               <span className="min-w-0 truncate">{repo.fullName}</span>
+              {agentRepositoryOn(repo) ? null : (
+                // Turned off on the agent's page: kept, but no run opens it.
+                <span data-agent-repository-chip-off="" className="shrink-0 text-fg-subtle">
+                  off
+                </span>
+              )}
               {disabled ? null : (
                 <button
                   type="button"
@@ -435,7 +441,11 @@ export function AgentRepositoriesField({
       optional
       hint={
         note ??
-        (value.length >= AGENT_REPOSITORIES_MAX ? FULL : "Every new chat and run opens them.")
+        (value.length >= AGENT_REPOSITORIES_MAX
+          ? FULL
+          : value.every(agentRepositoryOn)
+            ? "Every new chat and run opens them."
+            : "New chats and runs open the ones that are on.")
       }
     >
       <AgentRepositoryPicker value={value} onChange={onChange} />

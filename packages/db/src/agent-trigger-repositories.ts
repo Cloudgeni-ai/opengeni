@@ -10,6 +10,9 @@
  * Only the repositories that are on count: an event about one turned off
  * doesn't start it, and with every one off it starts for none (only events
  * about no repository), never again for every repository.
+ * That holds for a trigger that names its own too: an event about one of the
+ * agent's repositories that is off doesn't start it
+ * (`agentTriggerRepositoriesOff`).
  */
 import { agentRepositoriesFrom, agentRepositoryOn, type EventCondition } from "@opengeni/contracts";
 
@@ -45,9 +48,38 @@ export function eventInRepositories(
   data: Record<string, unknown>,
   repositoryIds: ReadonlySet<number>,
 ): boolean {
+  const id = eventRepositoryId(data);
+  return id === null || repositoryIds.has(id);
+}
+
+/**
+ * The GitHub repository ids of the agent's repositories that are off, which
+ * none of its GitHub triggers starts for, whether or not it names its own.
+ */
+export function agentTriggerRepositoriesOff(
+  sourceKind: string,
+  storedAgentRepositories: unknown,
+): ReadonlySet<number> {
+  if (sourceKind !== "github" || !Array.isArray(storedAgentRepositories)) return new Set();
+  return new Set(
+    agentRepositoriesFrom(storedAgentRepositories)
+      .filter((repository) => !agentRepositoryOn(repository))
+      .map((repository) => repository.githubRepositoryId),
+  );
+}
+
+/** Whether an event is about one of these repositories (never when about none). */
+export function eventAboutRepositories(
+  data: Record<string, unknown>,
+  repositoryIds: ReadonlySet<number>,
+): boolean {
+  const id = eventRepositoryId(data);
+  return id !== null && repositoryIds.has(id);
+}
+
+function eventRepositoryId(data: Record<string, unknown>): number | null {
   const repository = data.repository;
-  if (!repository || typeof repository !== "object" || Array.isArray(repository)) return true;
+  if (!repository || typeof repository !== "object" || Array.isArray(repository)) return null;
   const id = (repository as Record<string, unknown>).id;
-  if (typeof id !== "number") return true;
-  return repositoryIds.has(id);
+  return typeof id === "number" ? id : null;
 }

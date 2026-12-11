@@ -12,4 +12,5 @@ An agent's repositories can be turned off without removing them. On the agent pa
 
 - `enabled` on an agent's repositories (`AgentRepository`, `AgentRepositoryInput`). Absent means on, so existing agents need no migration. A repository that is off stays on the agent, but no new chat or run opens it and its GitHub triggers don't start for events about it; with every one off they start for none. Turning one back on restores it.
 - `PATCH /agents/:id` with `repositories` takes `enabled` per repository; an item that omits it keeps the state the agent has (a new one is on), so older clients don't turn repositories back on. Turning one on or off is not adding one and needs no GitHub access.
-- Turning on an automation of a ready-made agent that needs a repository is refused with "Its repositories are all off" when the agent has repositories but none is on.
+- A GitHub trigger that names its own repositories doesn't start for an event about one of the agent's repositories that is off.
+- Turning on a schedule of a ready-made agent that needs a repository is refused with "Its repositories are all off" when the agent has repositories but none is on; the Enable page and the Add automation dialog say so before.

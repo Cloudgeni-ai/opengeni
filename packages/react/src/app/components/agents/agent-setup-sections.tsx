@@ -397,7 +397,11 @@ export function AgentWhenItWorks({
                   aria-label={`When someone mentions ${agent.name} in Slack on`}
                   checked
                   disabled
-                  disabledReason="Change where it answers in Slack in its Settings, under Who can use it."
+                  disabledReason={
+                    agent.viewer.canManageSlack
+                      ? "Change where it answers in Slack in its Settings, under Who can use it."
+                      : "On while it answers in Slack."
+                  }
                 />
               </AgentRowControls>
             }

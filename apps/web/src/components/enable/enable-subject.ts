@@ -169,6 +169,7 @@ export function turnOnBlocker({
   triggerFound,
   subjectName,
   repositoriesMissing = false,
+  repositoriesOff = false,
 }: {
   readiness: SetupReadiness | null;
   /** May add it (agents: sessions:create; apps: artifacts:publish). */
@@ -181,11 +182,14 @@ export function turnOnBlocker({
   subjectName: string;
   /** It needs repositories of its own (a required `setup.repository`) and has none chosen. */
   repositoriesMissing?: boolean;
+  /** It needs repositories of its own and every one chosen is turned off on the agent. */
+  repositoriesOff?: boolean;
 }): string | null {
   if (readiness && !readiness.ready) return readiness.reason;
   if (!added && !canAdd) return `Ask an admin to add ${subjectName}.`;
   if (added && !canEdit) return `Needs edit access to ${subjectName}.`;
   if (repositoriesMissing) return "Choose at least one repository.";
+  if (repositoriesOff) return "Its repositories are all off. Turn one on under Repositories first.";
   if (!triggerFound) return `${subjectName} has nothing to turn on.`;
   return null;
 }

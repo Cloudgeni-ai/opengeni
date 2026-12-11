@@ -18,7 +18,7 @@ import type {
   SetupReadiness,
 } from "@opengeni/sdk";
 
-import { automationBringsRepository } from "@opengeni/contracts";
+import { agentRepositoryOn, automationBringsRepository } from "@opengeni/contracts";
 import { useAppContext } from "@opengeni/react/app/app-context";
 import {
   addAgentSuggestedTrigger,
@@ -355,6 +355,8 @@ function AgentEnable({
   const on = justOn || data?.trigger.kind === "on";
   const repositoryNeed = template?.setup?.repository ?? null;
   const repositories = chosenRepositories ?? agent?.repositories ?? [];
+  // Repositories turned off on the agent stay chosen, but no run opens them.
+  const repositoriesOn = repositories.filter(agentRepositoryOn).length;
   const githubConnected = githubConnectedOf(context.githubStatus?.status);
   const canAdd = hasWorkspacePermission(accessContext, workspaceId, "sessions:create");
   const triggersUnknown = data?.trigger.kind === "unknown";
@@ -376,6 +378,11 @@ function AgentEnable({
             repositoriesMissing:
               repositoryNeed === "required" &&
               repositories.length === 0 &&
+              !(data?.trigger.kind === "paused" && data.trigger.ownRepository),
+            repositoriesOff:
+              repositoryNeed === "required" &&
+              repositories.length > 0 &&
+              repositoriesOn === 0 &&
               !(data?.trigger.kind === "paused" && data.trigger.ownRepository),
           });
 
@@ -566,7 +573,9 @@ function AgentEnable({
             ? "Connect GitHub to choose them."
             : (context.githubRepos?.length ?? 0) + repositories.length === 0
               ? "GitHub shares no repositories with Opengeni yet."
-              : "Every new chat and run opens them.",
+              : repositoriesOn < repositories.length
+                ? "New chats and runs open the ones that are on."
+                : "Every new chat and run opens them.",
         }}
         facts={facts}
         wontDoWithoutAsking={template?.setup?.wontDoWithoutAsking ?? []}

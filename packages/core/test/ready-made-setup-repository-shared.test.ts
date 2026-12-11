@@ -105,7 +105,7 @@ test("repositories that are all off don't let a trigger turn on, and it says to 
   }).catch((error: unknown) => error);
   expect((refused as HTTPException).status).toBe(409);
   expect((refused as HTTPException).message).toBe(
-    "Its repositories are all off. Turn one on on the agent first.",
+    "Its repositories are all off. Turn one on under Repositories first.",
   );
   // One on is enough.
   repositories = [

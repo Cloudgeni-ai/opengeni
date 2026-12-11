@@ -550,9 +550,12 @@ that spans several repositories needs one trigger, not one per repository.
   per item; an item that omits it keeps the agent's stored state (a new one
   is on), so an older client's save doesn't turn one back on. Off is stored
   as `enabled: false`, on without the field. Turning one on or off is not
-  adding one and needs no `github:use`. An automation of a ready-made agent
-  that needs a repository can't be turned on while every one is off ("Its
-  repositories are all off. Turn one on on the agent first."). During a
+  adding one and needs no `github:use`. A trigger that names its own
+  repositories still doesn't start for an event about one of the agent's
+  that is off (`agentTriggerRepositoriesOff`). A schedule of a ready-made
+  agent that needs a repository can't be turned on while every one is off
+  ("Its repositories are all off. Turn one on under Repositories first."),
+  and the Enable page and Add automation dialog say so first. During a
   rolling deploy the previous release ignores the field: it opens a
   repository that is off and drops the field when it saves the list.
 - Older data: nothing is migrated. A schedule saved with a repository keeps

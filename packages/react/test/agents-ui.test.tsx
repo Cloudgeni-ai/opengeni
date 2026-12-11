@@ -4353,6 +4353,31 @@ test("a repository renamed on GitHub is narrowed to under its current name", asy
   ]);
 });
 
+test("an agent whose repositories are all off: the GitHub trigger says so and offers none", async () => {
+  const off = (id: number, fullName: string) => ({
+    fullName,
+    githubRepositoryId: id,
+    githubInstallationId: 9,
+    defaultBranch: "main",
+    enabled: false,
+  });
+  const { dialog } = await openAgentTrigger({
+    agent: { repositories: [off(1, "acme/api"), off(3, "acme/docs")] },
+    eventSources: [GITHUB_SOURCE],
+    suggestion: "When a GitHub issue opens",
+    githubRepos: [
+      { id: 1, fullName: "acme/api" },
+      { id: 2, fullName: "acme/web" },
+      { id: 3, fullName: "acme/docs" },
+    ],
+  });
+  expect(dialog.querySelector("[data-agent-trigger-repositories]")).toBeNull();
+  expect(dialog.querySelector("[data-agent-trigger-repositories-off]")?.textContent).toBe(
+    "Its repositories are all off. Turn one on under Repositories.",
+  );
+  expect(dialog.textContent).not.toContain("All repositories");
+});
+
 test("before GitHub's catalog has loaded, an automation isn't narrowed to a saved name", async () => {
   const { client, dialog } = await openAgentTrigger({
     agent: {

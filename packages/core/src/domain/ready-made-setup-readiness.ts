@@ -705,8 +705,8 @@ export async function requireAgentTriggerReady(
                 : "GitHub no longer shares its repositories with this workspace. Reconnect them or choose others on the agent first."
               : repositoriesBlocked === "off"
                 ? options.forOwner
-                  ? "Its repositories are all off. Its owner or an editor can turn one on on the agent."
-                  : "Its repositories are all off. Turn one on on the agent first."
+                  ? "Its repositories are all off. Its owner or an editor can turn one on under Repositories."
+                  : "Its repositories are all off. Turn one on under Repositories first."
                 : options.forOwner
                   ? "It needs a repository to work on. Its owner or an editor can choose one on the agent."
                   : "It needs a repository to work on. Choose one on the agent first.",
