@@ -109,6 +109,7 @@ import { TimelineAnnotationsChip, type TimelineAnnotationLike } from "./timeline
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "./tooltip";
 import { SingleSendWording, useOpenGeniText, type OpenGeniText } from "../messages/runtime";
 import { useCalmServiceFailure } from "../lib/use-calm-service-failure";
+import { FLOATING_RELEASE_ATTRIBUTE } from "../lib/phone-touch";
 
 export type SessionChromeSignalId =
   | "wait"
@@ -1313,6 +1314,11 @@ function SessionChromeView({
   const floatingGoal = floatingSignals ? signals.find((signal) => signal.id === "goal") : undefined;
   const showFloatingLane = floatingSignals && (floatingGoal !== undefined || hasActivity);
   const rowHasChips = rowSignals.length > 0 || stopping || (hasActivity && !floatingSignals);
+  // In the row only for Goal and Activity: floating them would remove the rail.
+  const railReleasedByFloating =
+    !floatingSignals &&
+    !stopping &&
+    signals.every((signal) => signal.id === "goal" || ACTIVITY_SIGNAL_IDS.includes(signal.id));
 
   const renderSignal = (signal: (typeof signals)[number], floating = false) => {
     const selected = active === signal.id;
@@ -1578,6 +1584,7 @@ function SessionChromeView({
               // The frame clips its children. On coarse pointers the rail leaves
               // room for the chips' invisible hit areas so each stays a 44px target.
               data-og-session-chrome-rail=""
+              {...(railReleasedByFloating ? { [FLOATING_RELEASE_ATTRIBUTE]: "" } : {})}
               className="relative py-[var(--og-session-chrome-rail-pad)] pointer-coarse:py-1.5"
               style={{
                 paddingLeft: "var(--og-session-chrome-rail-pad)",

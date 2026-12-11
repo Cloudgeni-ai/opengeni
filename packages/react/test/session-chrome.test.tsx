@@ -1425,6 +1425,36 @@ describe("SessionChrome on a phone", () => {
     expect(rail.querySelector('[aria-label="Session activity"]')).not.toBeNull();
   });
 
+  test("a rail only Goal and Activity keep is marked as given back when they float", async () => {
+    const rail = () =>
+      mounted!.container.querySelector<HTMLElement>("[data-og-session-chrome-rail]");
+    mounted = await renderComponent(
+      <SessionChrome queue={queue({ queue: [] })} goal={goal()} agentsSignal={agentsSignal} />,
+    );
+    expect(rail()!.hasAttribute("data-og-floating-release")).toBe(true);
+    await mounted.unmount();
+    // The queue keeps the rail whether or not they float.
+    mounted = await renderComponent(
+      <SessionChrome
+        queue={queue()}
+        composer={composer()}
+        goal={goal()}
+        agentsSignal={agentsSignal}
+      />,
+    );
+    expect(rail()!.hasAttribute("data-og-floating-release")).toBe(false);
+    await mounted.rerender(
+      <SessionChrome
+        queue={queue()}
+        composer={composer()}
+        goal={goal()}
+        agentsSignal={agentsSignal}
+        floatingSignals
+      />,
+    );
+    expect(rail()!.hasAttribute("data-og-floating-release")).toBe(false);
+  });
+
   test("focus follows Goal and Activity between the floating lane and the row", async () => {
     const chrome = (floating: boolean) => (
       <SessionChrome

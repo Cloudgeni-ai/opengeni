@@ -17,13 +17,23 @@ export const PHONE_TOUCH_QUERY =
 export const FLOATING_CONTROLS_MIN_VIEWPORT_PX = 160;
 
 /**
- * Whether the conversation is shorter than `min` px, tracked as it resizes.
- * Moving the chips into the status row only shortens it, and floating them
- * again only lengthens it, so the answer can't flip back and forth. False
- * until measured, while disabled and without ResizeObserver. A conversation
- * of 1px or less is short once the status row is laid out (squeezed shut);
- * with neither laid out (before layout, or a hidden pane) the last answer
- * stands.
+ * Marks a part of the status row that exists only because the floating chips
+ * sit in it (their own rail): floating them would give its height back to the
+ * conversation.
+ */
+export const FLOATING_RELEASE_ATTRIBUTE = "data-og-floating-release";
+
+/**
+ * Whether the conversation would be shorter than `min` px with the chips
+ * floating, tracked as it resizes: its height plus any status-row part marked
+ * with `FLOATING_RELEASE_ATTRIBUTE` (which floating them removes). A panel's
+ * height isn't counted, so a chip's panel squeezing the conversation sends the
+ * chips into the row, and closing it brings them back. The answer can't flip
+ * back and forth: whichever way they go, the predicted height is what results.
+ * False until measured, while disabled and without ResizeObserver. A
+ * conversation of 1px or less is short once the status row is laid out
+ * (squeezed shut); with neither laid out (before layout, or a hidden pane) the
+ * last answer stands.
  */
 export function useShortOfRoom(
   min: number,
@@ -44,13 +54,29 @@ export function useShortOfRoom(
     const measure = () => {
       const height = conversation.clientHeight;
       if (height <= 1 && (statusRow?.offsetHeight ?? 0) <= 1) return;
-      setShort(height < min);
+      let released = 0;
+      statusRow
+        ?.querySelectorAll<HTMLElement>(`[${FLOATING_RELEASE_ATTRIBUTE}]`)
+        .forEach((part) => (released += part.offsetHeight));
+      setShort(height + released < min);
     };
     measure();
     const observer = new ResizeObserver(measure);
     observer.observe(conversation);
     if (statusRow) observer.observe(statusRow);
-    return () => observer.disconnect();
+    // A rail can start or stop being the chips' own without changing size
+    // (another chip joins or leaves it).
+    const marks =
+      statusRow && typeof MutationObserver === "function" ? new MutationObserver(measure) : null;
+    marks?.observe(statusRow!, {
+      attributes: true,
+      attributeFilter: [FLOATING_RELEASE_ATTRIBUTE],
+      subtree: true,
+    });
+    return () => {
+      observer.disconnect();
+      marks?.disconnect();
+    };
   }, [conversation, enabled, min, statusRow]);
   return [setConversation, setStatusRow, short] as const;
 }

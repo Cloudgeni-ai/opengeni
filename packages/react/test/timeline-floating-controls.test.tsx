@@ -17,6 +17,7 @@ registerDom();
 const { MessageTimeline } = await import("../src");
 const {
   FLOATING_CONTROLS_MIN_VIEWPORT_PX,
+  FLOATING_RELEASE_ATTRIBUTE,
   PHONE_TOUCH_QUERY,
   usePhoneTouchLayout,
   useShortOfRoom,
@@ -340,6 +341,106 @@ test("the floating chips need a conversation tall enough for them, without flipp
     await resize({ conversation: 70, row: 0 });
     await view.rerender(<Probe enabled={false} />);
     await resize({ conversation: 70, row: 0 });
+    expect(short(view.container)).toBe("false");
+  } finally {
+    await view.unmount();
+    globalThis.ResizeObserver = RealResizeObserver;
+  }
+});
+
+test("closing a chip's panel at the same screen height floats the chips again", async () => {
+  const resizes: Array<() => void> = [];
+  const RealResizeObserver = globalThis.ResizeObserver;
+  globalThis.ResizeObserver = class {
+    active = true;
+    constructor(callback: ResizeObserverCallback) {
+      resizes.push(() => {
+        if (this.active) callback([], this as unknown as ResizeObserver);
+      });
+    }
+    observe() {}
+    unobserve() {}
+    disconnect() {
+      this.active = false;
+    }
+  } as unknown as typeof ResizeObserver;
+  // 180px above the composer, with Activity the only signal.
+  const AVAILABLE = 180;
+  const RAIL = 46;
+  let layout = { conversation: AVAILABLE, panel: 0, rail: "none" as "none" | "own" | "shared" };
+  const relayout = async (next: typeof layout) => {
+    layout = next;
+    await act(async () => resizes.forEach((callback) => callback()));
+  };
+  function Probe(props: { rail: "none" | "own" | "shared" }) {
+    const [conversationRef, rowRef, short] = useShortOfRoom(
+      FLOATING_CONTROLS_MIN_VIEWPORT_PX,
+      true,
+    );
+    const attachConversation = useCallback(
+      (node: HTMLDivElement | null) => {
+        if (node) Object.defineProperty(node, "clientHeight", { get: () => layout.conversation });
+        conversationRef(node);
+      },
+      [conversationRef],
+    );
+    const attachRow = useCallback(
+      (node: HTMLDivElement | null) => {
+        if (node)
+          Object.defineProperty(node, "offsetHeight", {
+            get: () => layout.panel + (layout.rail === "none" ? 0 : RAIL),
+          });
+        rowRef(node);
+      },
+      [rowRef],
+    );
+    const attachRail = useCallback((node: HTMLDivElement | null) => {
+      if (node) Object.defineProperty(node, "offsetHeight", { get: () => RAIL });
+    }, []);
+    return (
+      <>
+        <div ref={attachConversation} data-short={String(short)} />
+        <div ref={attachRow}>
+          {props.rail === "none" ? null : (
+            <div
+              ref={attachRail}
+              {...(props.rail === "own" ? { [FLOATING_RELEASE_ATTRIBUTE]: "" } : {})}
+            />
+          )}
+        </div>
+      </>
+    );
+  }
+  const short = (container: HTMLElement) =>
+    container.querySelector<HTMLElement>("[data-short]")!.dataset.short;
+  const view = await renderComponent(<Probe rail="none" />);
+  try {
+    expect(short(view.container)).toBe("false");
+    // The panel opens and squeezes the conversation: into the row.
+    await relayout({ conversation: AVAILABLE - 100, panel: 100, rail: "none" });
+    expect(short(view.container)).toBe("true");
+    await view.rerender(<Probe rail="own" />);
+    await relayout({ conversation: AVAILABLE - 100 - RAIL, panel: 100, rail: "own" });
+    expect(short(view.container)).toBe("true");
+    // It closes. The chips' own rail still takes 46px, but floating them
+    // gives it back: 134 + 46 = 180, room enough.
+    await relayout({ conversation: AVAILABLE - RAIL, panel: 0, rail: "own" });
+    expect(short(view.container)).toBe("false");
+    await view.rerender(<Probe rail="none" />);
+    await relayout({ conversation: AVAILABLE, panel: 0, rail: "none" });
+    expect(short(view.container)).toBe("false");
+
+    // A rail other chips keep (the queue) stays when they float: nothing to
+    // give back, so a short conversation keeps them in the row.
+    await view.rerender(<Probe rail="shared" />);
+    await relayout({ conversation: 200, panel: 0, rail: "shared" });
+    expect(short(view.container)).toBe("false");
+    await relayout({ conversation: AVAILABLE - RAIL, panel: 0, rail: "shared" });
+    expect(short(view.container)).toBe("true");
+    // The queue leaves without a resize: the mark alone re-measures, and
+    // 134 + 46 is room enough.
+    await view.rerender(<Probe rail="own" />);
+    await flush(10);
     expect(short(view.container)).toBe("false");
   } finally {
     await view.unmount();
