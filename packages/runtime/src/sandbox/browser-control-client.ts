@@ -782,8 +782,25 @@ function isLegacyRouteMiss(error: unknown): boolean {
   );
 }
 
-/** Install one placement-stable admin credential and start the pinned controller. */
+/** Install one placement-stable admin credential and start the pinned
+ * controller. With `trackRequest`, provisioning runs as one tracked request
+ * that checks before each step it dispatches. */
 export async function provisionBrowserControlClient(
+  session: BrowserControlPlacementSession,
+  input: ProvisionBrowserControlClientInput,
+): Promise<ProvisionBrowserControlClientResult> {
+  const track = input.trackRequest;
+  if (!track) return await provisionBrowserControlClientSteps(session, input);
+  return await track(
+    async (checkpoint) =>
+      await controllerDispatchCheckpoint.run(
+        checkpoint,
+        async () => await provisionBrowserControlClientSteps(session, input),
+      ),
+  );
+}
+
+async function provisionBrowserControlClientSteps(
   session: BrowserControlPlacementSession,
   input: ProvisionBrowserControlClientInput,
 ): Promise<ProvisionBrowserControlClientResult> {
@@ -795,6 +812,7 @@ export async function provisionBrowserControlClient(
         "connected browser placement is missing its controller authority scope",
       );
     }
+    checkControllerDispatch();
     const ensured = await session.ensureBrowserControl({
       scopeId: input.nativeAuthority.scopeId,
       scopeGeneration: input.nativeAuthority.scopeGeneration,
@@ -822,11 +840,13 @@ export async function provisionBrowserControlClient(
   const temporaryTokenFile = `${adminTokenFile}.new.${randomUUID()}`;
   const parent = adminTokenFile.slice(0, adminTokenFile.lastIndexOf("/")) || "/";
   try {
+    checkControllerDispatch();
     await runChecked(
       session,
       `umask 077; install -d -m 0700 -- ${shellQuote(parent)}; printf '%s\\n' ${shellQuote(COMMAND_OK)}`,
       input.timeoutMs,
     );
+    checkControllerDispatch();
     await writePrivateFile(
       session,
       {
@@ -836,11 +856,13 @@ export async function provisionBrowserControlClient(
       },
       input.timeoutMs,
     );
+    checkControllerDispatch();
     await runChecked(
       session,
       `chmod 0600 -- ${shellQuote(temporaryTokenFile)}; mv -f -- ${shellQuote(temporaryTokenFile)} ${shellQuote(adminTokenFile)}; printf '%s\\n' ${shellQuote(COMMAND_OK)}`,
       input.timeoutMs,
     );
+    checkControllerDispatch();
     const server = await ensureBrowserControlServer(session, {
       adminTokenFile,
       ...(input.allowedOrigins ? { allowedOrigins: input.allowedOrigins } : {}),
@@ -1636,6 +1658,8 @@ export class BrowserControlClient {
         }
         if (hostFetchAllowed) {
           try {
+            // The endpoint lookup may resolve after the request stopped.
+            checkControllerDispatch();
             return await requestExposedController(
               endpoint,
               input,
@@ -1736,6 +1760,7 @@ export class BrowserControlClient {
     const url = localControllerUrl(controllerPort, input.path);
     const body = input.body === undefined ? undefined : JSON.stringify(input.body);
     try {
+      checkControllerDispatch();
       await runChecked(
         this.session,
         `umask 077; install -d -m 0700 -- ${shellQuote(directory)}; printf '%s\\n' ${shellQuote(COMMAND_OK)}`,
@@ -1767,6 +1792,8 @@ export class BrowserControlClient {
         },
         timeoutMs,
       );
+      // The request may have stopped during the setup above.
+      checkControllerDispatch();
       await runChecked(
         this.session,
         `chmod 0600 -- ${shellQuote(configPath)}${body === undefined ? "" : ` ${shellQuote(requestPath)}`}; : > ${shellQuote(statusPath)}; curl --disable --config ${shellQuote(configPath)} > ${shellQuote(statusPath)}; curl_exit=$?; printf '%s' "$curl_exit" > ${shellQuote(exitPath)}; printf '%s\\n' ${shellQuote(COMMAND_OK)}`,
@@ -1793,6 +1820,8 @@ export class BrowserControlClient {
       }
       return parseEnvelope(responseText, status);
     } catch (error) {
+      // A stopped request ends with its abandonment, not a transport error.
+      checkControllerDispatch();
       if (
         error instanceof BrowserControlRequestError ||
         error instanceof BrowserControlProtocolError ||
@@ -1858,6 +1887,7 @@ export class BrowserControlClient {
         }
         if (hostFetchAllowed) {
           try {
+            checkControllerDispatch();
             return await requestExposedControllerBytes(endpoint, input, this.timeoutMs);
           } catch (error) {
             if (
@@ -1946,6 +1976,7 @@ export class BrowserControlClient {
     const timeoutMs = boundedTimeout(input.timeoutMs ?? this.timeoutMs);
     const url = localControllerUrl(controllerPort, input.path);
     try {
+      checkControllerDispatch();
       await runChecked(
         this.session,
         `umask 077; install -d -m 0700 -- ${shellQuote(directory)}; printf '%s\n' ${shellQuote(COMMAND_OK)}`,
@@ -1967,6 +1998,7 @@ export class BrowserControlClient {
         },
         timeoutMs,
       );
+      checkControllerDispatch();
       await runChecked(
         this.session,
         `chmod 0600 -- ${shellQuote(configPath)}; : > ${shellQuote(statusPath)}; curl --disable --config ${shellQuote(configPath)} > ${shellQuote(statusPath)}; curl_exit=$?; printf '%s' "$curl_exit" > ${shellQuote(exitPath)}; printf '%s\n' ${shellQuote(COMMAND_OK)}`,
@@ -2003,6 +2035,7 @@ export class BrowserControlClient {
       );
       return controllerImageFrame(data, headers, input);
     } catch (error) {
+      checkControllerDispatch();
       if (
         error instanceof BrowserControlRequestError ||
         error instanceof BrowserControlProtocolError ||

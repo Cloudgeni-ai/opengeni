@@ -25,6 +25,7 @@ import {
   provisionBrowserControlClient,
   type BrowserControlPlacementSession,
 } from "../src/sandbox/browser-control-client";
+import { DirectSandboxOperationBudget } from "../src/sandbox/direct-operation-budget";
 
 const adminToken = `admin.${"a".repeat(48)}`;
 const controlToken = `control.${"c".repeat(48)}`;
@@ -3397,6 +3398,60 @@ describe("agent-native controller transport", () => {
     expect(native.ensures).toHaveLength(0);
     expect(native.calls).toHaveLength(1);
   });
+
+  test("provisioning runs as a tracked request: it keeps its owner busy and starts nothing once stopped", async () => {
+    let releaseEnsure!: () => void;
+    const ensureHeld = new Promise<void>((resolve) => {
+      releaseEnsure = resolve;
+    });
+    const native = nativeSession(
+      () => 1,
+      () => "forward",
+    );
+    const ensure = native.session.ensureBrowserControl!;
+    native.session.ensureBrowserControl = async (request) => {
+      await ensureHeld;
+      return await ensure(request);
+    };
+    native.session.writeFile = async () => undefined as never;
+    const budget = new DirectSandboxOperationBudget({ deadlineMs: 30, settleGraceMs: 10 });
+    const caught = await budget
+      .run(
+        async () =>
+          await provisionBrowserControlClient(native.session, {
+            adminToken,
+            nativeAuthority: authority(),
+            trackRequest: budget.trackControllerRequest,
+          }),
+      )
+      .catch((error: unknown) => error);
+    expect(caught).toMatchObject({ reason: "deadline" });
+    // Before: provisioning was not tracked, so a controller start still
+    // running looked like an idle request and its holder was released.
+    const unsettled = budget.unsettledOperation;
+    expect(unsettled).not.toBeNull();
+    releaseEnsure();
+    await unsettled;
+    budget.dispose();
+
+    // Stopped before it starts: no controller start at all.
+    const stopped = nativeSession(
+      () => 1,
+      () => "forward",
+    );
+    stopped.session.writeFile = async () => undefined as never;
+    await expect(
+      provisionBrowserControlClient(stopped.session, {
+        adminToken,
+        nativeAuthority: authority(),
+        trackRequest: async (request) =>
+          await request(() => {
+            throw new Error("direct operation stopped");
+          }),
+      }),
+    ).rejects.toThrow("direct operation stopped");
+    expect(stopped.ensures).toHaveLength(0);
+  });
 });
 
 test("inspects and adopts a preserved working copy with its exact authority, never replaying", async () => {
@@ -3998,6 +4053,45 @@ describe("a long controller request inside an API-direct request", () => {
       );
       // A refused request never reaches the controller.
       expect(served).toBe(1);
+    } finally {
+      server.stop(true);
+    }
+  });
+
+  test("a request stopped while its endpoint lookup is pending sends nothing", async () => {
+    let served = 0;
+    const server = Bun.serve({
+      port: 0,
+      fetch: async (request) => {
+        served += 1;
+        const body = (await request.json()) as { origins: string[] };
+        return success({ origins: body.origins });
+      },
+    });
+    try {
+      let stopped = false;
+      const client = new BrowserControlClient(
+        {
+          resolveExposedPort: async () => {
+            // The owner stops (its deadline passes) before the lookup resolves.
+            await Bun.sleep(5);
+            stopped = true;
+            return { host: "127.0.0.1", port: server.port!, tls: false };
+          },
+        },
+        {
+          adminToken,
+          trackRequest: async (request) =>
+            await request(() => {
+              if (stopped) throw new Error("direct operation stopped");
+            }),
+        },
+      );
+      await expect(client.addAllowedOrigins(["https://example.test"])).rejects.toThrow(
+        "direct operation stopped",
+      );
+      // Before: the PUT reached the controller after the request had stopped.
+      expect(served).toBe(0);
     } finally {
       server.stop(true);
     }
