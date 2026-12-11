@@ -412,6 +412,10 @@ and cleanup of a launched non-GUI process. CI builds and runs it on x64 and arm6
   desktop, or whose app is suspended) are listed as not on screen, and a
   picture of one is refused with how to bring it to the front, instead of
   capturing whatever lies at its last position.
+  A foreground click is confirmed when its window is in front afterwards or
+  the click closed, hid or minimized it; the check allows up to 1.5 s for a
+  close or minimize animation, so closing a Store or WinUI app's window is
+  not reported as an unknown outcome.
   `cua-windows.e2e.test.ts` drives a real window on a hosted Windows runner.
 - Release staging includes macOS, Linux and Windows x64. Runtime defaults take effect only in
   an installed release containing this change; server deployment alone does not
