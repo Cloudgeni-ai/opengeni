@@ -17,6 +17,7 @@ import {
   markSessionAttemptQuiesced,
   mutateSessionControlInTransaction,
   peekSessionWork,
+  requestSessionCompaction,
   SESSION_STOPPED_REASON,
   settleSessionAttemptInterruptions,
   stopSessionWorkstreamInTransaction,
@@ -349,6 +350,83 @@ describe("a person's Stop", () => {
     });
     expect(intent.added).toBe(true);
     expect((await claim(grant, session.id)).turn).not.toBeNull();
+  });
+
+  test("new intent that arrived between two Stops waits after the second", async () => {
+    const { grant, session } = await fixture();
+    const run = await startRun(grant, session.id);
+    await stop(grant, session.id);
+    await finish(grant, session.id, run);
+    const agentMessage = async (text: string) =>
+      await addSessionSystemUpdate(client.db, {
+        accountId: grant.accountId,
+        workspaceId: grant.workspaceId,
+        sessionId: session.id,
+        kind: "agent_message",
+        classification: "info",
+        sourceId: crypto.randomUUID(),
+        dedupeKey: `agent-${crypto.randomUUID()}`,
+        summary: text,
+        payload: { type: "agent_message", text, operationId: crypto.randomUUID() },
+      });
+    // Another agent writes in after the first Stop; no turn has started yet.
+    expect((await agentMessage("Please look again")).added).toBe(true);
+    await stop(grant, session.id);
+    expect(await stopMarkers(grant, session.id)).toHaveLength(2);
+    // The second Stop holds it: it rides along with the next turn.
+    expect((await claim(grant, session.id)).turn).toBeNull();
+    // New intent after the second Stop still runs.
+    expect((await agentMessage("One more thing")).added).toBe(true);
+    expect((await claim(grant, session.id)).turn).not.toBeNull();
+  });
+
+  test("a /compact asked for before the Stop does not run after it; a new one does", async () => {
+    const { grant, session } = await fixture();
+    const compactRequested = async () => {
+      const [row] = await withWorkspaceRls(client.db, grant.workspaceId, (db) =>
+        db
+          .select({
+            requested: schema.sessions.compactRequested,
+            trigger: schema.sessions.compactRequestTrigger,
+          })
+          .from(schema.sessions)
+          .where(eq(schema.sessions.id, session.id)),
+      );
+      return row;
+    };
+    const run = await startRun(grant, session.id);
+    await requestSessionCompaction(client.db, grant.workspaceId, session.id);
+    expect(await compactRequested()).toEqual({ requested: true, trigger: "operator" });
+    await stop(grant, session.id);
+    await finish(grant, session.id, run);
+    expect(await compactRequested()).toEqual({ requested: false, trigger: null });
+    expect((await peekSessionWork(client.db, grant.workspaceId, session.id)).kind).toBe("idle");
+    expect((await claim(grant, session.id)).turn).toBeNull();
+
+    await requestSessionCompaction(client.db, grant.workspaceId, session.id);
+    expect(await compactRequested()).toEqual({ requested: true, trigger: "operator" });
+    expect((await peekSessionWork(client.db, grant.workspaceId, session.id)).kind).not.toBe("idle");
+  });
+
+  test("Stop keeps the compaction a model switch needs to leave Codex's checkpoint", async () => {
+    const { grant, session } = await fixture();
+    const run = await startRun(grant, session.id);
+    // A model switch made the chat portable while Codex's opaque checkpoint is
+    // still its active history; the forced compaction has not run yet.
+    await shared.admin`
+      update sessions
+      set codex_compaction_mode = 'portable', compact_requested = true,
+          compact_request_trigger = null
+      where id = ${session.id}`;
+    await shared.admin`
+      insert into session_history_items (account_id, workspace_id, session_id, position, item)
+      values (${grant.accountId}, ${grant.workspaceId}, ${session.id}, 1000000,
+        ${shared.admin.json({ type: "compaction", encrypted_content: "opaque" })})`;
+    await stop(grant, session.id);
+    await finish(grant, session.id, run);
+    const [row] = await shared.admin<{ compact_requested: boolean }[]>`
+      select compact_requested from sessions where id = ${session.id}`;
+    expect(row?.compact_requested).toBe(true);
   });
 
   test("the stopper's queued messages go back to their composer", async () => {

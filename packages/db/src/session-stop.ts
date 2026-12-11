@@ -142,6 +142,24 @@ export async function sessionStopReceiptForInterruptionsTx(
 }
 
 /**
+ * The chat already runs portable compaction while Codex's opaque checkpoint
+ * is still its active history: a model switch requested the forced compaction
+ * that rebuilds a readable summary, and it has not run yet
+ * (`convertSessionToPortableCompactionForModelSwitch`).
+ */
+function portableRebuildPending(workspaceId: string, sessionId: string) {
+  return sql`(${schema.sessions.codexCompactionMode} = 'portable' and exists (
+    select 1 from session_history_items history
+    where history.workspace_id = ${workspaceId}
+      and history.session_id = ${sessionId}
+      and history.active = true
+      and history.item ->> 'type' = 'compaction'
+      and jsonb_typeof(history.item -> 'encrypted_content') = 'string'
+      and history.item ->> 'encrypted_content' <> ''
+  ))`;
+}
+
+/**
  * A person's Stop: end everything the chat and the chats it started are doing
  * now, and start nothing again until someone sends a new message.
  *
@@ -646,6 +664,14 @@ export async function stopSessionWorkstreamInTransaction(
         inputWaitUntil: null,
         inputWaitReason: null,
         inputWaitSetAt: null,
+        // A compaction asked for before the Stop (/compact, or the idle
+        // checkpoint) is part of the stopped work: left set, it would start a
+        // maintenance turn once the interrupted response settles. A /compact
+        // sent after the Stop still runs. One request is kept: a model switch
+        // left the chat portable with Codex's opaque checkpoint still active,
+        // and only that forced compaction rebuilds a readable summary.
+        compactRequested: sql`${schema.sessions.compactRequested} and ${portableRebuildPending(input.workspaceId, session.id)}`,
+        compactRequestTrigger: sql`case when ${schema.sessions.compactRequested} and ${portableRebuildPending(input.workspaceId, session.id)} then ${schema.sessions.compactRequestTrigger} else null end`,
         lastSequence: sequence,
         updatedAt: now,
       })
