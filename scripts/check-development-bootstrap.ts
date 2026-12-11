@@ -10,7 +10,8 @@
  *   bun scripts/check-development-bootstrap.ts --static  # import graph only
  *
  * The import-graph check walks the working tree. The clean-clone check clones
- * the committed HEAD into a temporary directory outside any `node_modules`,
+ * the committed HEAD into a temporary directory beside an empty `node_modules`
+ * (which turns off Bun's auto-install fallback, as on many contributors' hosts),
  * resolves every bootstrap module there with Bun's bundler (without running
  * scripts that have side effects) and runs `bun run dev:check` and
  * `bun run dev:tools`, so a package that resolves only through an installed
@@ -19,7 +20,7 @@
  * This file is itself built-in-only: it runs before dependencies are installed.
  */
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
 import { builtinModules } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
@@ -220,6 +221,11 @@ export function checkCleanCloneBootstrap(repositoryRoot: string, graph: Bootstra
   const failures: string[] = [];
   const scratch = mkdtempSync(join(tmpdir(), "opengeni-dev-bootstrap-"));
   const clone = join(scratch, "opengeni");
+  // With no node_modules anywhere above a checkout, Bun's auto-install resolves
+  // workspace packages straight from the checkout's packages/ and hides the
+  // bug. Any node_modules above it (a stray ~/node_modules, a monorepo parent)
+  // turns that off, and then package imports fail. Reproduce that stricter host.
+  mkdirSync(join(scratch, "node_modules"));
   // A global NODE_PATH would mask a missing dependency, as it would hide the
   // bug from this check while a new contributor still hits it.
   const env: NodeJS.ProcessEnv = { ...process.env };
@@ -248,13 +254,16 @@ export function checkCleanCloneBootstrap(repositoryRoot: string, graph: Bootstra
     // The check is meaningful only where workspace packages cannot resolve.
     const probe = run(
       "bun",
-      ["-e", 'try { console.log(Bun.resolveSync("@opengeni/contracts", process.cwd())) } catch {}'],
+      [
+        "-e",
+        'try { console.log(Bun.resolveSync("@opengeni/contracts/values", process.cwd())) } catch {}',
+      ],
       join(clone, "scripts"),
       env,
     );
     if (probe.output.trim())
       return [
-        `@opengeni/contracts resolves outside the clean clone (${probe.output.trim()}), for example through a node_modules directory above ${scratch}; this host cannot prove a fresh clone works.`,
+        `@opengeni/contracts/values resolves from the clean clone without installed dependencies (${probe.output.trim()}), for example through a node_modules directory above ${scratch}; this host cannot prove a fresh clone works.`,
       ];
 
     // Bun's own resolver, without executing scripts such as dev-sandbox-edge.ts.
