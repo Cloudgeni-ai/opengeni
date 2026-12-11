@@ -22,6 +22,14 @@ jobs:
   publish:
     environment: package-release
     name: Publish latest
+    # Every stable npm publishing job holds this group, so reading npm latest
+    # and writing tags never interleave with another stable publication. It
+    # never cancels or replaces a queued job. GitHub takes it before
+    # environment approval, so a job waiting for approval holds it.
+    concurrency:
+      group: npm-stable-latest
+      queue: max
+      cancel-in-progress: false
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -127,14 +135,55 @@ jobs:
           node-version: 24
           registry-url: https://registry.npmjs.org
 
+      # The npm latest guard comes from this workflow's own commit, so it also
+      # covers a source from before scripts/npm-latest-guard.ts.
+      - name: Check out this workflow's publication scripts
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          path: .release/latest-guard
+          sparse-checkout: scripts
+          fetch-depth: 1
+          persist-credentials: false
+
+      # npm can acknowledge a write minutes before it moves latest. Wait until
+      # no earlier write to these packages is still settling.
+      - name: Wait for earlier npm writes to settle
+        run: bun .release/latest-guard/scripts/npm-latest-guard.ts settle --root "$GITHUB_WORKSPACE"
+
+      # Runs after earlier writes settled, so it reads the latest they set. A source
+      # with scripts/npm-latest-guard.ts publishes versions lower than
+      # npm latest under backfill. A source from before it tags them latest, so
+      # refuse it when that would move npm latest back.
+      - name: Check npm latest before publishing
+        id: latest-check
+        run: |
+          set -euo pipefail
+          if [ -f scripts/npm-latest-guard.ts ]; then
+            echo "This source decides its dist-tag with scripts/npm-latest-guard.ts"
+            exit 0
+          fi
+          bun .release/latest-guard/scripts/npm-latest-guard.ts check --root "$GITHUB_WORKSPACE"
+
       - name: Publish stable versions
+        id: publish
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
           NPM_CONFIG_PROVENANCE: "true"
           OPENGENI_RELEASE: "1"
+          OPENGENI_CLI_PUBLISH_RECEIPT: ${{ runner.temp }}/opengeni-cli-publication.json
         # npm verifies GITHUB_SHA against the signed workflow identity.
         # Verify exact source above and the source-named receipt bind the checkout.
         run: bun scripts/publish-stable.ts
+
+      # Still holding npm-stable-latest, wait until this run's writes have
+      # settled, also when the publish failed part way.
+      - name: Wait for this publication to settle on npm
+        if: always() && contains(fromJSON('["success","failure","cancelled"]'), steps.publish.outcome)
+        run: |
+          bun .release/latest-guard/scripts/npm-latest-guard.ts settle --after-publish \
+            --root "$GITHUB_WORKSPACE" \
+            --cli-receipt "$RUNNER_TEMP/opengeni-cli-publication.json"
 
   speaker-models:
     name: Publish speaker models artifact

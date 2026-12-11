@@ -1,5 +1,24 @@
 # @opengeni/documents
 
+## 6.52.0
+
+### Patch Changes
+
+- Updated dependencies [79ae8ba]
+- Updated dependencies [2eb6fba]
+- Updated dependencies [8a9ab2a]
+- Updated dependencies [bbf7e3c]
+- Updated dependencies [626b967]
+- Updated dependencies [42cc004]
+- Updated dependencies [4c50164]
+- Updated dependencies [989f5d2]
+- Updated dependencies [289fba6]
+  - @opengeni/contracts@6.52.0
+  - @opengeni/db@6.52.0
+  - @opengeni/config@6.52.0
+  - @opengeni/storage@6.52.0
+  - @opengeni/network@6.52.0
+
 ## 6.51.1
 
 ### Patch Changes

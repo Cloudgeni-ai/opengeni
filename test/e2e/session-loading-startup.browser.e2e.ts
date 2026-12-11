@@ -1292,7 +1292,10 @@ for (const width of [1280, 390]) {
           state.gates.history = gate();
           await page.goBack();
           await state.gates.history.entered;
-          await page.locator("[data-page-loading]").waitFor();
+          // A chat seen before shows its kept view at once while the fresh
+          // read lands: no loading page, and still never the first message.
+          await transcript.getByText("History question 5000", { exact: true }).waitFor();
+          assert.equal(await page.locator("[data-page-loading]").count(), 0);
           assert.equal(
             await transcript.getByText(state.session.initialMessage, { exact: true }).count(),
             0,

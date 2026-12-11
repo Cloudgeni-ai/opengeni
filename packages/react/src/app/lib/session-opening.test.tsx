@@ -2,7 +2,7 @@ import { afterAll, beforeAll, expect, test } from "bun:test";
 import { GlobalRegistrator } from "@happy-dom/global-registrator";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
-import { useSessionOpening } from "./session-opening";
+import { sessionViewReady, useSessionOpening } from "./session-opening";
 
 beforeAll(() => {
   GlobalRegistrator.register();
@@ -72,4 +72,25 @@ test("observed history outlives an empty reload, independently of known-empty in
   } finally {
     await act(async () => root.unmount());
   }
+});
+
+test("a chat drawn from the view kept from the last visit opens at once; nothing else does", () => {
+  const base = {
+    hasSession: true,
+    initialHistoryReady: false,
+    pendingCreationHandoff: false,
+    initialLoading: true,
+    eventCount: 0,
+  };
+  expect(sessionViewReady(base)).toBe(false);
+  // The kept view: the events hook reports it loaded, with its tail.
+  expect(sessionViewReady({ ...base, initialLoading: false, eventCount: 12 })).toBe(true);
+  // A settled read with nothing to show waits for the real history read.
+  expect(sessionViewReady({ ...base, initialLoading: false })).toBe(false);
+  expect(sessionViewReady({ ...base, initialHistoryReady: true })).toBe(true);
+  expect(sessionViewReady({ ...base, pendingCreationHandoff: true })).toBe(true);
+  // Without the session's detail nothing draws.
+  expect(
+    sessionViewReady({ ...base, hasSession: false, initialLoading: false, eventCount: 12 }),
+  ).toBe(false);
 });

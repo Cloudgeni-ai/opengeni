@@ -680,6 +680,9 @@ describe("session pins browser e2e (real API + non-superuser PostgreSQL)", () =>
       viewport: { width: 1280, height: 900 },
       extraHTTPHeaders: ownerHeaders,
     });
+    // Idle page warming, which would fetch Agents and Capabilities and their
+    // settings rows ahead of time, is off in `configuredContext`, so this
+    // checks only what a page load itself fetches.
     const page = await context.newPage();
     const errors: string[] = [];
     const managementRequests: string[] = [];
@@ -4477,6 +4480,16 @@ async function configuredContext(
   });
   context.on("page", (page) => {
     page.on("pageerror", (error) => pageErrors.push(String(error)));
+  });
+  // These cases don't cover idle page warming (session-lazy-panels does in a
+  // production build). Left on, every new browser here fetches and compiles
+  // about ten pages' code once idle, which slows each case on a shared runner.
+  // A browser asking to save data skips warming.
+  await context.addInitScript(() => {
+    Object.defineProperty(Navigator.prototype, "connection", {
+      configurable: true,
+      get: () => ({ saveData: true }),
+    });
   });
   await context.addInitScript(() => {
     const windowWithReactProbe = window as Window & {

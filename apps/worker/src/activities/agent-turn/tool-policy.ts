@@ -14,7 +14,7 @@ import {
   type ResolvedModelProvider,
   type Settings,
 } from "@opengeni/config";
-import { type ModelAttachmentInputPolicy } from "../run-input";
+import { type ModelAttachmentInputPolicy, pastedTextBudgetBytes } from "../run-input";
 import { imageProviderBindingHash } from "../image-generation-operation";
 
 /** Chat wires and Gateway models do not advertise OpenAI's hosted sandbox tool types. */
@@ -319,9 +319,12 @@ export function modelAttachmentInputPolicyForTurn(
       };
     };
   } | null,
+  /** Tokens the turn's input may use before compaction; see {@link pastedTextBudgetBytes}. */
+  inputTokens?: number,
 ): ModelAttachmentInputPolicy {
   return {
     supportsImageInput: modelSupportsImageInputForTurn(resolvedModel),
     inputFileMediaTypes: [],
+    pastedTextBudgetBytes: pastedTextBudgetBytes(inputTokens),
   };
 }

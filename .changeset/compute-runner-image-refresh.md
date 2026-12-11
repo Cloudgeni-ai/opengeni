@@ -1,0 +1,4 @@
+---
+---
+
+The compute GitHub Actions runner image moves to runner 2.339.0 (.NET 8.0.34, Node 24.24.0) and takes Ubuntu's security updates as of 00:00 UTC on 11 December 2026, from a snapshot of Ubuntu's archive. Its runner, Ubuntu packages, git and Docker packages are now pinned, so every build installs the same versions and a refresh is a change of pins. The image holds one copy of Docker, the packaged one (Engine 29.10.2, containerd 2.4.3, runc 1.5.3, Buildx 0.39.1, Compose 5.8.1); `docker buildx` now runs the packaged Buildx 0.39.1 instead of an older 0.38.1 from the runner image. Mostly because runner 2.339.0 drops Node 20, the image is 602 MB compressed instead of 678 MB, and its file system 1.15 GB instead of 1.47 GB. JavaScript actions now always run on Node 24, including those that declare `node20` (on github.com that was already the default since June 2026), and `ACTIONS_ALLOW_USE_UNSECURE_NODE_VERSION` no longer has an effect.

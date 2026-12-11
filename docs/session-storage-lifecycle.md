@@ -82,11 +82,67 @@ inline form and is returned unchanged. Hydrated values are exactly the values
 written, so the tool-catalog integrity digest still verifies. A missing blob is
 an error (`SessionContentBlobMissingError`), never an empty value.
 
-Blobs belong to exactly one session: no sharing across sessions or workspaces,
-so tenancy, visibility and lifecycle are the session's. The table is FORCE-RLS
-with the ordinary workspace policy plus the restrictive session-visibility
-policy, the application role may only `SELECT` and `INSERT`, and rows cascade
-with their session.
+Blob rows belong to exactly one session, so tenancy, visibility and lifecycle
+are the session's. The table is FORCE-RLS with the ordinary workspace policy
+plus the restrictive session-visibility policy, the application role may only
+`SELECT` and `INSERT`, and rows cascade with their session. A row's value may
+instead be shared across the workspace (see below).
+
+### Workspace content blobs
+
+A tool catalog is recorded for every attempt, and its entries (each tool's
+name, description and input schema, several kilobytes each) are nearly the
+same in every session of a workspace. Stored once per session, every new
+session wrote the whole catalog again, often over a thousand entries, and
+archiving it deleted that copy: the largest source of row writes and
+write-ahead log in the database.
+
+Migration 1991 adds `workspace_content_blobs`, which holds a value once per
+workspace under the same digest. A `session_content_blobs` row whose `value`
+is NULL is a reference to it.
+
+- Readers resolve both forms in the same statement (`readSessionContentBlobs`,
+  the archive export, the secret scrub's blob scan), so hydrated values are
+  exactly the values written. A reference whose shared value is missing is a
+  `SessionContentBlobMissingError`, as a missing blob always was.
+- A session archive carries resolved values, so a restored session holds its
+  values itself again.
+- Shared values are visible under the workspace's row security, never across
+  workspaces, and are reached by digest through a session's own rows. A
+  private chat's catalog entry holds nothing more than other chats in the
+  workspace with the same tool already hold.
+- The application role may only `SELECT` and `INSERT` shared values. They
+  leave with their workspace, or through the workspace content collector:
+  `opengeni_private.workspace_content_garbage_candidates_v1(limit)` lists
+  workspaces holding shared values (each revisited at most hourly), and
+  `opengeni_private.collect_workspace_content_garbage_v1(workspace, limit)`
+  deletes values older than ten minutes that no `session_content_blobs` row of
+  the workspace names. Both are SECURITY DEFINER, so references in private
+  chats the caller cannot see still count. The candidate finder reads every
+  workspace's values, so it opens a `workspace_content` maintenance claim,
+  granted only that read; under an owner without `BYPASSRLS` it would
+  otherwise find nothing. Writers hold the workspace's
+  content advisory lock shared from finding or storing a value until the row
+  naming it commits. As the session collector since 1988, the collector
+  chooses its candidates without that lock, in one statement; only when there
+  are some does it take the lock, exclusively and only if it is free, and
+  delete the candidates that still have no reference (one index probe each,
+  so writers wait at most for one batch's delete). A reference a writer
+  commits between the two steps is seen, and its value stays. Migration 1992
+  indexes references by `(workspace_id, digest)`. The session storage pass
+  runs the collector after collecting session blobs.
+
+Rolling out is expand/contract, because binaries that predate 1991 would read
+a reference as a NULL value:
+
+1. The release with 1991 reads both forms and writes only inline values. It
+   creates the collector without runtime `EXECUTE` (the previous release
+   rejects a grant on a definer it does not know), so the pass reports it
+   unavailable; there is nothing to collect yet.
+2. Once that release is the previous production release, the next one grants
+   the collector and stores new tool catalog entries as references. Existing
+   inline rows stay valid and leave with their sessions' archives, so no
+   backfill rewrites them.
 
 ### Legacy compaction
 
@@ -179,7 +235,7 @@ below for returning it to the operating system.
 
 ### Returning disk space
 
-Compaction and collection free space inside PostgreSQL; they do not shrink table files. Plain
+Compaction, collection and shared values free space inside PostgreSQL; they do not shrink table files. Plain
 `VACUUM` (autovacuum) makes the freed TOAST pages reusable for new writes. To
 return the space to the operating system, rewrite the two tables after the
 backlog is drained, for example with `pg_repack`, which rewrites online and

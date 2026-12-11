@@ -15713,6 +15713,7 @@
         "$.headGeneration": "integer!",
         "$.id": "string!",
         "$.name": "string!",
+        "$.opensOn": "ref(BrowserStatePlatform)! null",
         "$.revisionCount": "integer!",
         "$.status": "ref(TaskNoteStatus)!",
         "$.updatedAt": "string!",
@@ -16136,6 +16137,16 @@
         "$.operation.settledAt": "string! null",
         "$.operation.state": "ref(InteractionOperationState)!",
         "$.session": "ref(BrowserSession)!"
+      }
+    },
+    "BrowserStatePlatform": {
+      "io": [
+        "output"
+      ],
+      "shape": {
+        "$": "object",
+        "$.architecture": "enum!=[\"\\\"arm64\\\"\",\"\\\"x64\\\"\"]",
+        "$.platform": "ref(SandboxOs)!"
       }
     },
     "BrowserTarget": {

@@ -75,13 +75,18 @@ export type PageGraph = Readonly<{
  * gzip) to the first load and every page on it, and about 37-40 KB raw (14 KB
  * gzip, 4 files) to the chat pages, the side pane and Details loading on
  * demand.
+ * The two chat pages were measured again on 10 Dec 2026 for calm phones and
+ * instant pages (#8719): the pasted-text chip, the New Chat audience gates
+ * that decide when a paste may upload, the shared model picker and the
+ * tap-to-reveal reply actions add about 15-16 KB raw (8 KB gzip, 1 file) on
+ * main's 5.24 MB and 5.53 MB raw then.
  */
 export const PAGE_GRAPHS: readonly PageGraph[] = [
   { name: "first load", routes: [], measured: { raw: 2_326_921, gzip: 619_335, files: 53 } },
   {
     name: "chat opened directly",
     routes: ["src/routes/workspace.tsx", "src/routes/session-route.tsx"],
-    measured: { raw: 5_238_317, gzip: 1_543_473, files: 151 },
+    measured: { raw: 5_256_939, gzip: 1_550_653, files: 151 },
   },
   {
     name: "new chat in a workspace",
@@ -90,7 +95,7 @@ export const PAGE_GRAPHS: readonly PageGraph[] = [
       "packages/react/src/app/routes/sessions-index.tsx",
       "src/routes/session-route.tsx",
     ],
-    measured: { raw: 5_519_464, gzip: 1_635_843, files: 170 },
+    measured: { raw: 5_543_827, gzip: 1_645_337, files: 171 },
   },
   {
     name: "sign-in page",

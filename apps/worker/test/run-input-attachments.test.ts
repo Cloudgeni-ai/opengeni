@@ -9,7 +9,12 @@ import {
 } from "@opengeni/contracts";
 import * as opengeniDb from "@opengeni/db";
 import type { Database } from "@opengeni/db";
-import { prepareRunInput, type AgentSegmentInput, type OpenGeniRuntime } from "@opengeni/runtime";
+import {
+  prepareRunInput,
+  projectHistoryForProvider,
+  type AgentSegmentInput,
+  type OpenGeniRuntime,
+} from "@opengeni/runtime";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -19,15 +24,19 @@ import {
   agentRunFailurePayload,
   providerRecoveryResult,
 } from "../src/activities/agent-turn/errors";
+import { modelAttachmentInputPolicyForTurn } from "../src/activities/agent-turn/tool-policy";
 import {
   ATTACHED_FILES_GUIDANCE,
   MAX_INLINE_MODEL_ATTACHMENT_BYTES,
+  MAX_INLINE_PASTED_TEXT_BYTES,
+  pastedTextBudgetBytes,
   RetainedAttachmentTransportLimitError,
   RetainedAttachmentUnavailableError,
   createModelHistoryAttachmentProjector,
   modelAttachmentContentForFiles,
   turnInput,
   withCurrentUserAttachmentRefs,
+  withAttachmentOccurrence,
 } from "../src/activities/run-input";
 
 function activeHistoryRead(
@@ -1641,5 +1650,472 @@ describe("app-shots sent to the model", () => {
       async () => [plain],
     )([message]);
     expect(JSON.stringify(projected)).not.toContain("App-shot");
+  });
+});
+
+describe("pasted text", () => {
+  const text = Array.from({ length: 31 }, (_, line) => `log line ${line + 1}`).join("\n");
+  const bytes = new TextEncoder().encode(text);
+  const pasted: FileAsset = {
+    ...file("00000000-0000-4000-8000-000000000401", "text/plain", bytes.length, "Pasted text.txt"),
+    sha256: sha256(bytes),
+    pastedText: { lines: 31 },
+  };
+  const message = {
+    ...user("Why does this fail?"),
+    [MODEL_ATTACHMENT_REFS_FIELD]: [{ kind: "file", fileId: pasted.id }],
+  };
+  const texts = (items: Array<Record<string, unknown>>) =>
+    (items[0]!.content as Array<{ type: string; text?: string }>).map((part) => part.text ?? "");
+
+  // The model each provider route serves, with and without image input.
+  const routes = (["anthropic-messages", "responses", "chat"] as const).flatMap((api) =>
+    [["text", "image"], ["text"]].map((inputModalities) => ({
+      api,
+      policy: modelAttachmentInputPolicyForTurn({
+        provider: { api },
+        configured: { capabilities: { inputModalities } },
+      }),
+    })),
+  );
+  const partTexts = (item: Record<string, unknown> | undefined) =>
+    ((item?.content ?? []) as Array<{ type: string; text?: string }>).flatMap((part) =>
+      part.type === "input_text" && part.text !== undefined ? [part.text] : [],
+    );
+
+  test("every provider route reads it in full in the message, as typed text, once per turn", async () => {
+    for (const { api, policy } of routes) {
+      const reads: string[] = [];
+      const projector = createModelHistoryAttachmentProjector(
+        policy,
+        async (asset) => {
+          reads.push(asset.id);
+          return bytes;
+        },
+        async () => [pasted],
+      );
+      const first = await projector([message]);
+      const [typed, attachment] = texts(first);
+      expect(typed).toBe("Why does this fail?");
+      expect(attachment).toBe(
+        `[Pasted text: fileId=${pasted.id}; mountDirectory=.opengeni/files/${pasted.id}. ` +
+          `The person pasted this text into their message; it follows in full.]\n` +
+          `${text}\n[End of pasted text]`,
+      );
+      expect(JSON.stringify(first)).not.toContain("files_get_download_url");
+      expect(JSON.stringify(first)).not.toContain(";base64,");
+      // The route's own history projection keeps it as the user's text.
+      const wire = projectHistoryForProvider(first, api);
+      expect(wire[0]!.role).toBe("user");
+      expect(partTexts(wire[0])).toEqual([typed!, attachment!]);
+      // Same-turn reprojection renders the same text without another read.
+      expect(await projector([message])).toEqual(first);
+      expect(reads).toEqual([pasted.id]);
+    }
+  });
+
+  test("later turns render it byte-identically, so the cached prefix holds", async () => {
+    const later = [message, { type: "message", role: "assistant", content: "It times out." }];
+    for (const { policy } of routes) {
+      const turns = await Promise.all(
+        [0, 1].map(
+          async () =>
+            await createModelHistoryAttachmentProjector(
+              policy,
+              async () => bytes,
+              async () => [pasted],
+            )(later),
+        ),
+      );
+      expect(JSON.stringify(turns[1])).toBe(JSON.stringify(turns[0]));
+    }
+  });
+
+  test("a paste that fits the model's input inlines in full, past the old 512 KiB", async () => {
+    const long = "x".repeat(600 * 1024);
+    const longBytes = new TextEncoder().encode(long);
+    const big = { ...pasted, sizeBytes: longBytes.length, sha256: sha256(longBytes) };
+    const projected = await createModelHistoryAttachmentProjector(
+      // A turn with 1M input tokens shows up to 1,500,000 bytes of pasted text.
+      modelAttachmentInputPolicyForTurn(
+        { provider: { api: "anthropic-messages" }, configured: {} },
+        1_000_000,
+      ),
+      async () => longBytes,
+      async () => [big],
+    )([message]);
+    expect(texts(projected)[1]).toContain(`${long}\n[End of pasted text]`);
+  });
+
+  test("the budget is half the turn's input at three bytes a token, never past the API ceiling", () => {
+    expect(pastedTextBudgetBytes(200_000)).toBe(300_000);
+    expect(pastedTextBudgetBytes(1_000_000)).toBe(1_500_000);
+    expect(pastedTextBudgetBytes(100_000_000)).toBe(MAX_INLINE_PASTED_TEXT_BYTES);
+    expect(MAX_INLINE_PASTED_TEXT_BYTES).toBe(32 * 1024 * 1024);
+    expect(pastedTextBudgetBytes(undefined)).toBe(1_500_000);
+  });
+
+  test("a 700 KB log on a 200,000-token model stays a file instead of overflowing it", async () => {
+    let reads = 0;
+    const log = { ...pasted, sizeBytes: 700_000 };
+    const projected = await createModelHistoryAttachmentProjector(
+      modelAttachmentInputPolicyForTurn(
+        { provider: { api: "anthropic-messages" }, configured: {} },
+        200_000,
+      ),
+      async () => {
+        reads++;
+        return bytes;
+      },
+      async () => [log],
+    )([message]);
+    expect(texts(projected)[1]).toContain("too long to show here in full");
+    expect(reads).toBe(0);
+  });
+
+  test("a paste too long for the model stays a file the agent can read, without being read", async () => {
+    let reads = 0;
+    const huge = { ...pasted, sizeBytes: 300_001 };
+    const projected = await createModelHistoryAttachmentProjector(
+      { supportsImageInput: true, inputFileMediaTypes: [], pastedTextBudgetBytes: 300_000 },
+      async () => {
+        reads++;
+        return bytes;
+      },
+      async () => [huge],
+    )([message]);
+    expect(texts(projected)[1]).toBe(
+      `[Pasted text: fileId=${pasted.id}; mountDirectory=.opengeni/files/${pasted.id}. ` +
+        `The person pasted this text into their message; it is too long to show here in full. ` +
+        `Read the file there, or call files__files_get_download_url with this fileId and ` +
+        `download it with the shell.]`,
+    );
+    expect(reads).toBe(0);
+  });
+
+  test("each message has its own budget, so old pastes never hide a new one", async () => {
+    const second: FileAsset = { ...pasted, id: "00000000-0000-4000-8000-000000000403" };
+    const later = {
+      ...user("And this one?"),
+      [MODEL_ATTACHMENT_REFS_FIELD]: [{ kind: "file", fileId: second.id }],
+    };
+    const policy = {
+      supportsImageInput: true,
+      inputFileMediaTypes: [],
+      pastedTextBudgetBytes: bytes.length + 10,
+    };
+    const turn = (history: Array<Record<string, unknown>>) =>
+      createModelHistoryAttachmentProjector(
+        policy,
+        async () => bytes,
+        async () => [pasted, second],
+      )(history);
+    const before = await turn([message]);
+    const after = await turn([message, later]);
+    expect(JSON.stringify(after[0])).toBe(JSON.stringify(before[0]));
+    expect(texts(after)[1]).toContain("[End of pasted text]");
+    expect(partTexts(after[1]).at(-1)).toContain("[End of pasted text]");
+  });
+
+  test("across the history the newest pastes are held, up to four message budgets, read a few at a time", async () => {
+    // Ten messages, each paste fitting its own message, that together pass
+    // four message budgets (eight pastes here): the oldest keep their receipt.
+    const pastes = Array.from({ length: 10 }, (_, at) => ({
+      ...pasted,
+      id: `00000000-0000-4000-8000-0000000005${String(at).padStart(2, "0")}`,
+    }));
+    const history = pastes.map((asset, at) => ({
+      ...user(`Paste ${at}`),
+      [MODEL_ATTACHMENT_REFS_FIELD]: [{ kind: "file", fileId: asset.id }],
+    }));
+    const reads: string[] = [];
+    let reading = 0;
+    let mostAtOnce = 0;
+    const projected = await createModelHistoryAttachmentProjector(
+      {
+        supportsImageInput: true,
+        inputFileMediaTypes: [],
+        pastedTextBudgetBytes: bytes.length * 2,
+      },
+      async (asset) => {
+        reads.push(asset.id);
+        reading += 1;
+        mostAtOnce = Math.max(mostAtOnce, reading);
+        await new Promise((resolve) => setTimeout(resolve, 1));
+        reading -= 1;
+        return bytes;
+      },
+      async () => pastes,
+    )(history);
+    const last = projected.map((item) => partTexts(item).at(-1) ?? "");
+    expect(last.slice(0, 2).every((part) => part.includes("too long to show here in full"))).toBe(
+      true,
+    );
+    expect(last.slice(2).every((part) => part.endsWith("[End of pasted text]"))).toBe(true);
+    expect(reads.toSorted()).toEqual(pastes.slice(2).map((asset) => asset.id));
+    expect(mostAtOnce).toBe(4);
+  });
+
+  test("a paste repeated across the history counts each time it is shown, and is read once", async () => {
+    const history = Array.from({ length: 6 }, (_, at) => ({
+      ...user(`Again ${at}`),
+      [MODEL_ATTACHMENT_REFS_FIELD]: [{ kind: "file", fileId: pasted.id }],
+    }));
+    let reads = 0;
+    const projected = await createModelHistoryAttachmentProjector(
+      { supportsImageInput: true, inputFileMediaTypes: [], pastedTextBudgetBytes: bytes.length },
+      async () => {
+        reads += 1;
+        return bytes;
+      },
+      async () => [pasted],
+    )(history);
+    const last = projected.map((item) => partTexts(item).at(-1) ?? "");
+    expect(last.slice(0, 2).every((part) => part.includes("too long to show here in full"))).toBe(
+      true,
+    );
+    expect(last.slice(2).every((part) => part.endsWith("[End of pasted text]"))).toBe(true);
+    expect(reads).toBe(1);
+  });
+
+  test("a repeated paste left out of the history stays out when compaction measures one message or a prefix", async () => {
+    const history = Array.from({ length: 6 }, (_, at) => ({
+      ...user(`Again ${at}`),
+      [MODEL_ATTACHMENT_REFS_FIELD]: [{ kind: "file", fileId: pasted.id }],
+    }));
+    let reads = 0;
+    const projector = createModelHistoryAttachmentProjector(
+      { supportsImageInput: true, inputFileMediaTypes: [], pastedTextBudgetBytes: bytes.length },
+      async () => {
+        reads += 1;
+        return bytes;
+      },
+      async () => [pasted],
+    );
+    const full = await projector(history);
+    for (const [at, item] of history.entries()) {
+      const alone = await projector([item]);
+      expect(JSON.stringify(alone[0])).toBe(JSON.stringify(full[at]));
+    }
+    const prefix = await projector(history.slice(0, 3));
+    expect(prefix.map((item) => JSON.stringify(item))).toEqual(
+      full.slice(0, 3).map((item) => JSON.stringify(item)),
+    );
+    expect(reads).toBe(1);
+  });
+
+  test("a message reading the same as an older one keeps its paste within the cap, and every projection agrees", async () => {
+    const pastes = Array.from({ length: 6 }, (_, at) => ({
+      ...pasted,
+      id: `00000000-0000-4000-8000-0000000007${String(at).padStart(2, "0")}`,
+    }));
+    // The oldest and newest messages read the same; the newest carries a
+    // different paste in one case and the very same paste (a resend) in the
+    // other. Marked with their rows, as the turn and compaction mark them, or not.
+    for (const marked of [true, false])
+      for (const newestFile of [pastes[5]!, pastes[0]!]) {
+        const history = pastes.map((asset, at) => {
+          const item = {
+            ...user(at === 0 || at === 5 ? "Same" : `Paste ${at}`),
+            [MODEL_ATTACHMENT_REFS_FIELD]: [
+              { kind: "file", fileId: at === 5 ? newestFile.id : asset.id },
+            ],
+          };
+          return marked ? withAttachmentOccurrence(item, `row-${at}`) : item;
+        });
+        const projector = createModelHistoryAttachmentProjector(
+          {
+            supportsImageInput: true,
+            inputFileMediaTypes: [],
+            pastedTextBudgetBytes: bytes.length,
+          },
+          async () => bytes,
+          async () => pastes,
+        );
+        const first = await projector(history);
+        const second = await projector(history);
+        expect(partTexts(first[5]!).at(-1)).toEndWith("[End of pasted text]");
+        expect(second.map((item) => JSON.stringify(item))).toEqual(
+          first.map((item) => JSON.stringify(item)),
+        );
+        // The send stays within four message budgets, each copy counted.
+        const shown = first.filter((item) =>
+          (partTexts(item).at(-1) ?? "").endsWith("[End of pasted text]"),
+        );
+        expect(shown).toHaveLength(4);
+        expect(JSON.stringify(first)).not.toContain("opengeni_attachment_occurrence");
+        if (!marked) continue;
+        // Compaction measuring one message, a prefix, then the full send again.
+        for (const [at, item] of history.entries()) {
+          const alone = await projector([item]);
+          expect(JSON.stringify(alone[0])).toBe(JSON.stringify(first[at]));
+        }
+        const prefix = await projector(history.slice(0, 5));
+        expect(prefix.map((item) => JSON.stringify(item))).toEqual(
+          first.slice(0, 5).map((item) => JSON.stringify(item)),
+        );
+        const again = await projector(history);
+        expect(again.map((item) => JSON.stringify(item))).toEqual(
+          first.map((item) => JSON.stringify(item)),
+        );
+      }
+  });
+
+  test("only messages with attachments are marked with their row", () => {
+    const plain = user("No attachments");
+    expect(withAttachmentOccurrence(plain, "row-1")).toBe(plain);
+    const attached = {
+      ...user("With a paste"),
+      [MODEL_ATTACHMENT_REFS_FIELD]: [{ kind: "file", fileId: pasted.id }],
+    };
+    expect(withAttachmentOccurrence(attached, "row-2")).toEqual({
+      ...attached,
+      opengeni_attachment_occurrence: "row-2",
+    });
+    expect(attached).not.toHaveProperty("opengeni_attachment_occurrence");
+  });
+
+  test("compaction measuring parts of the history reads nothing new and keeps left-out pastes out", async () => {
+    const pastes = Array.from({ length: 6 }, (_, at) => ({
+      ...pasted,
+      id: `00000000-0000-4000-8000-0000000006${String(at).padStart(2, "0")}`,
+    }));
+    const history = pastes.map((asset, at) => ({
+      ...user(`Paste ${at}`),
+      [MODEL_ATTACHMENT_REFS_FIELD]: [{ kind: "file", fileId: asset.id }],
+    }));
+    const reads: string[] = [];
+    const projector = createModelHistoryAttachmentProjector(
+      { supportsImageInput: true, inputFileMediaTypes: [], pastedTextBudgetBytes: bytes.length },
+      async (asset) => {
+        reads.push(asset.id);
+        // The two oldest can't be read: left out, they must never be tried.
+        if (asset.id === pastes[0]!.id || asset.id === pastes[1]!.id) {
+          throw new Error("storage unavailable");
+        }
+        return bytes;
+      },
+      async () => pastes,
+    );
+    const full = await projector(history);
+    expect(reads.toSorted()).toEqual(pastes.slice(2).map((asset) => asset.id));
+    reads.length = 0;
+    // Per-message estimates, then the kept tail, as compaction measures them.
+    for (const [at, item] of history.entries()) {
+      const alone = await projector([item]);
+      expect(JSON.stringify(alone[0])).toBe(JSON.stringify(full[at]));
+    }
+    const tail = await projector(history.slice(3));
+    expect(tail.map((item) => JSON.stringify(item))).toEqual(
+      full.slice(3).map((item) => JSON.stringify(item)),
+    );
+    expect(reads).toEqual([]);
+  });
+
+  test("a message's pastes share its budget in order, each repeat counted", async () => {
+    let reads = 0;
+    const twice = {
+      ...user("Compare these"),
+      [MODEL_ATTACHMENT_REFS_FIELD]: [
+        { kind: "file", fileId: pasted.id },
+        { kind: "file", fileId: pasted.id },
+      ],
+    };
+    const projected = await createModelHistoryAttachmentProjector(
+      {
+        supportsImageInput: true,
+        inputFileMediaTypes: [],
+        pastedTextBudgetBytes: bytes.length + 10,
+      },
+      async () => {
+        reads++;
+        return bytes;
+      },
+      async () => [pasted],
+    )([twice]);
+    const parts = partTexts(projected[0]);
+    expect(parts.at(-2)).toContain("[End of pasted text]");
+    expect(parts.at(-1)).toContain("too long to show here in full");
+    expect(reads).toBe(1);
+  });
+
+  test("an ordinary text file and bad bytes keep the file receipt", async () => {
+    const { pastedText: _pastedText, ...ordinary } = pasted;
+    const tampered = { ...pasted, sha256: sha256(new TextEncoder().encode("other")) };
+    const notText = { ...pasted, contentType: "application/octet-stream" };
+    const latin1 = new Uint8Array([0x63, 0x61, 0x66, 0xe9]);
+    const notUtf8 = { ...pasted, sizeBytes: latin1.length, sha256: sha256(latin1) };
+    for (const asset of [ordinary, tampered, notText, notUtf8]) {
+      const projected = await createModelHistoryAttachmentProjector(
+        { supportsImageInput: true, inputFileMediaTypes: [] },
+        async () => (asset === notUtf8 ? latin1 : bytes),
+        async () => [asset],
+      )([message]);
+      expect(texts(projected)[1]).toContain("files__files_get_download_url");
+      expect(JSON.stringify(projected)).not.toContain("log line 1");
+    }
+  });
+
+  test("a failed storage read retries the turn instead of sending the receipt", async () => {
+    let fail = true;
+    const turn = createModelHistoryAttachmentProjector(
+      { supportsImageInput: true, inputFileMediaTypes: [] },
+      async () => {
+        if (fail) throw new Error("storage unavailable");
+        return bytes;
+      },
+      async () => [pasted],
+    );
+    const error = await turn([message]).catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(RetainedAttachmentUnavailableError);
+    expect((error as RetainedAttachmentUnavailableError).fileIds).toEqual([pasted.id]);
+    expect(agentRunFailurePayload(error)).toMatchObject({
+      code: "retained_attachment_unavailable",
+      retryable: true,
+    });
+    fail = false;
+    // The retry reads it again and sends it in full.
+    expect(texts(await turn([message]))[1]).toContain("log line 31\n[End of pasted text]");
+  });
+
+  test("an image sent with it still reaches image models as an image", async () => {
+    const pixels = new TextEncoder().encode("window pixels");
+    const photo: FileAsset = {
+      ...file("00000000-0000-4000-8000-000000000402", "image/png", pixels.length, "Photo.png"),
+      sha256: sha256(pixels),
+    };
+    const both = {
+      ...user("Why does this fail?"),
+      [MODEL_ATTACHMENT_REFS_FIELD]: [
+        { kind: "file", fileId: pasted.id },
+        { kind: "file", fileId: photo.id },
+      ],
+    };
+    for (const supportsImageInput of [true, false]) {
+      const projected = await createModelHistoryAttachmentProjector(
+        { supportsImageInput, inputFileMediaTypes: [] },
+        async (asset) => (asset.id === photo.id ? pixels : bytes),
+        async () => [pasted, photo],
+      )([both]);
+      const parts = projected[0]!.content as Array<{ type: string; text?: string }>;
+      expect(parts[1]!.text).toContain("[End of pasted text]");
+      expect(parts.some((part) => part.type === "input_image")).toBe(supportsImageInput);
+      expect(parts.at(-1)!.text ?? "").not.toContain("[End of pasted text]");
+    }
+  });
+
+  test("a requester without access to the file never gets its text", async () => {
+    let reads = 0;
+    const projected = await createModelHistoryAttachmentProjector(
+      { supportsImageInput: true, inputFileMediaTypes: [] },
+      async () => {
+        reads++;
+        return bytes;
+      },
+      async () => [],
+    )([message]);
+    expect(JSON.stringify(projected)).not.toContain("log line");
+    expect(texts(projected)[1]).toContain("not available to the current requester");
+    expect(reads).toBe(0);
   });
 });

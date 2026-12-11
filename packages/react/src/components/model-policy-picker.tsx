@@ -397,7 +397,9 @@ export function ModelPolicyPicker(props: ModelPolicyPickerProps) {
     : (selected?.label ?? fallbackName(props));
   const selectedDescription = needsModel
     ? messages.connectTitle
-    : [modelName, labelReasoningEffort(t, props.effort)].join(" · ");
+    : props.allowModelOptions === false
+      ? modelName
+      : [modelName, labelReasoningEffort(t, props.effort)].join(" · ");
   const triggerTitle = props.keyShortcut
     ? `${messages.label} (${props.keyShortcut.label})`
     : undefined;
@@ -524,7 +526,10 @@ export function ModelPolicyPicker(props: ModelPolicyPickerProps) {
               ? modelName
               : (selected?.shortLabel ?? selected?.label ?? fallbackName(props))}
         </span>
-        {selected && !needsModel && modelOffersEffortChoice(selected.catalog) ? (
+        {selected &&
+        !needsModel &&
+        props.allowModelOptions !== false &&
+        modelOffersEffortChoice(selected.catalog) ? (
           <span
             className="og-model-policy-effort min-w-0 shrink-[9999] truncate"
             title={labelReasoningEffort(t, props.effort)}

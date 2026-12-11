@@ -2872,6 +2872,54 @@ workflow failures remain visible in Actions. A short deployment-to-publication
 gap is intentional; Site builds can fail during that gap. Full official release
 publication and acceptance evidence remain separate.
 
+Each `publish-packages.yml` run first admits its source in the read-only "Admit
+publication" job (dispatched from `main`, reachable from `production`, no
+unconsumed changesets, source CI green, exact package plan for
+`expected_packages`), then waits for `package-release` approval. A newer
+admitted run whose source contains an older run's source supersedes it
+(`scripts/supersede-package-publications.ts`): it cancels older runs whose
+publish job is still parked (queued for the lock below or waiting for
+approval), and a superseded run that is approved anyway rechecks right before
+its first registry write and publishes nothing.
+
+Stable publication never moves npm `latest` back. A source with
+`scripts/npm-latest-guard.ts` publishes versions lower than the current
+`latest` under the `backfill` dist-tag. Every stable writer
+(`publish-packages.yml`, `publish-stable.yml`, `publish-cli.yml`, `release.yml`,
+`release-embedded.yml`) holds the shared `npm-stable-latest` concurrency group
+(`queue: max`, never cancelling), so reading `latest` and writing tags never
+interleave between them, and refuses before publishing an older source without
+the guard that would move `latest` back (`publish-cli.yml` refuses a CLI that is
+not newer). npm can acknowledge a write minutes before it moves `latest`, so
+each writer runs `npm-latest-guard.ts settle` from its own commit, still
+holding the group, right before its `latest` check and publishing, and always
+after publishing (also when the publish failed part way). It waits while npm
+shows a stable version above `latest`, published in the last hour, that no
+other dist-tag points at and that was published after the version `backfill`
+points at (that backfill's writer held the group and settled first; other tags
+such as `canary` vouch for nothing else). After publishing it also waits
+for npm to show every version this run may have written; the best-effort CLI
+is exempt only when the source recorded that it was never written. It fails
+after 10 minutes. npm can keep an accepted write invisible for longer, and it
+can still land and move `latest` later, so before approving another stable
+publication confirm on npm that the failed run's versions have appeared and
+`latest` is right. After
+deliberately moving `latest` back within an hour of a publication, tag the
+withdrawn version (for example `npm dist-tag add @opengeni/sdk@<version>
+withdrawn`), or stable publication waits for it. GitHub
+takes the group before environment approval, so a writer
+waiting for approval holds back the other stable writers until it is approved
+or rejected, or a newer `publish-packages.yml` run supersedes it. Canary
+publishing uses its own group. The best-effort unscoped `opengeni` CLI is
+published once, before `changeset publish`; an npm E409 for it counts as
+published only when npm serves that version with the same tarball integrity.
+
+A re-run keeps its original workflow, and so does a retained controller tag
+(`opengeni-release-head-<sha>`). A stable publication run or controller from
+before the shared lock neither holds it nor runs the guard: dispatch a new
+stable publication instead of re-running one from before it, and do not
+approve a release run dispatched from an older controller.
+
 `main` is the daily integration branch and remains GitHub's default branch.
 
 Site authoring installs exact registry versions. Stable builds use their source

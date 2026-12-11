@@ -12,7 +12,10 @@ const CLEANUP_MESSAGES = new Set([
 ]);
 
 /** SDK cleanup warnings do not imply failed connect, discovery, or tool calls.
- * Emit only fixed labels and the runtime's credential-safe error projection. */
+ * Emit only fixed labels and the runtime's credential-safe error projection.
+ * Once `cancelled` reports that the owner gave the server's work up (a
+ * cancelled turn), a transport error is that cancellation's consequence, not
+ * a transport failure, and is logged as such without a failure code. */
 export function createMcpTransportLogger(
   serverId: string,
   errorFields: (
@@ -20,9 +23,14 @@ export function createMcpTransportLogger(
     code: "mcp_cleanup_failed" | "mcp_transport_failed",
     serverId: string,
   ) => unknown,
+  cancelled: () => boolean = () => false,
 ) {
   const logFailure = (message: string, ...args: unknown[]) => {
     const cleanup = CLEANUP_MESSAGES.has(message);
+    if (!cleanup && cancelled()) {
+      console.info("[mcp] transport operation ended by cancellation", { serverId });
+      return;
+    }
     let error: unknown;
     for (let index = args.length - 1; index >= 0; index--) {
       if (args[index] instanceof Error) {

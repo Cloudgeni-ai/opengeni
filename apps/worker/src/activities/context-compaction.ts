@@ -46,7 +46,7 @@ import {
 } from "@opengeni/runtime";
 import { contextInputBudgetTokens, type Settings } from "@opengeni/config";
 import { latestAgentInstructionsContext, type SessionEvent } from "@opengeni/contracts";
-import { projectRejectedProviderArtifacts } from "./run-input";
+import { projectRejectedProviderArtifacts, withAttachmentOccurrence } from "./run-input";
 import { historyImagesToOmitForTurn } from "./retained-screenshots";
 import { TurnAttemptFencedError } from "./turn-attempt-fenced";
 import {
@@ -392,15 +392,25 @@ export async function maybeCompactContext(
   // request is paired only with its own turn's reply and keeps its turn.
   const canonicalItems: CompactionItem[] = [];
   const canonicalTurnIds: (string | null)[] = [];
+  // Each message's history row, for the attachment projector, set only on
+  // the copies measured here so nothing stored carries it.
+  const canonicalRowIds = new WeakMap<object, string>();
   for (const row of active) {
     for (const item of projectRejectedProviderArtifacts([row])) {
       canonicalItems.push(item as CompactionItem);
       canonicalTurnIds.push(row.turnId ?? null);
+      canonicalRowIds.set(item, row.id);
     }
   }
   // Computed once: projection runs again for every retained message and fit.
   const historyImagesToOmit = historyImagesToOmitForTurn(active);
-  const projectForWire = async (input: CompactionItem[]): Promise<CompactionItem[]> => {
+  const projectForWire = async (canonical: CompactionItem[]): Promise<CompactionItem[]> => {
+    const input = options.projectModelInput
+      ? canonical.map((item) => {
+          const rowId = canonicalRowIds.get(item);
+          return rowId === undefined ? item : withAttachmentOccurrence(item, rowId);
+        })
+      : canonical;
     const materialized = options.materializeHistory
       ? // The turn's requests omit the same images, so this one reads their cache.
         await options.materializeHistory(input, { historyImagesToOmit })

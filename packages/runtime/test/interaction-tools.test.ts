@@ -4144,12 +4144,22 @@ describe("interaction attempt tools", () => {
       name: "Reusable identity",
       status: "active" as const,
       version: 1,
-      defaultRevisionId: null,
-      headGeneration: 0,
-      revisionCount: 0,
+      defaultRevisionId: randomUUID(),
+      opensOn: { platform: "linux" as const, architecture: "x64" as const },
+      headGeneration: 1,
+      revisionCount: 1,
       createdBySubjectId: "model:test",
       createdAt: now,
       updatedAt: now,
+    };
+    const unsaved = {
+      ...identity,
+      id: randomUUID(),
+      name: "Unsaved identity",
+      defaultRevisionId: null,
+      opensOn: null,
+      headGeneration: 0,
+      revisionCount: 0,
     };
     const bridge = {
       enrollmentId: randomUUID(),
@@ -4165,7 +4175,7 @@ describe("interaction attempt tools", () => {
       transport: partialTransport({
         listBrowserSessions: async () => ({ revision: 2, sessions: [current, peer] }),
         listComputerSessions: async () => ({ revision: 1, sessions: [currentComputer] }),
-        listBrowserIdentities: async () => ({ revision: 3, identities: [identity] }),
+        listBrowserIdentities: async () => ({ revision: 3, identities: [identity, unsaved] }),
         listAttachedBrowsers: async () => ({ revision: 4, bridges: [bridge], devices: [] }),
       }),
       workspaceId,
@@ -4194,9 +4204,18 @@ describe("interaction attempt tools", () => {
       2,
     );
     expect(workspace.structuredContent).toMatchObject({
-      identities: [{ id: identity.id }],
+      identities: [{ id: identity.id }, { id: unsaved.id }],
       attachedBrowserBridges: [{ enrollmentId: bridge.enrollmentId }],
     });
+    // The model sees where a saved identity opens before it picks a placement.
+    const compact = JSON.parse((workspace.content[0] as { text: string }).text) as {
+      identities: Array<Record<string, unknown>>;
+    };
+    const byName = new Map(compact.identities.map((entry) => [entry.name, entry]));
+    expect(byName.get("Reusable identity")).toMatchObject({
+      opensOn: { platform: "linux", architecture: "x64" },
+    });
+    expect(byName.get("Unsaved identity")).not.toHaveProperty("opensOn");
   });
 
   test("tab open/select observations support a fenced next action without another page read", async () => {
@@ -7141,6 +7160,7 @@ describe("interaction attempt tools", () => {
       status: "archived" as const,
       version: 8,
       defaultRevisionId: null,
+      opensOn: null,
       headGeneration: 0,
       revisionCount: 0,
       createdBySubjectId: "user:test",

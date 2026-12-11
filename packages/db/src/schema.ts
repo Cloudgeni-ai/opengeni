@@ -9249,7 +9249,11 @@ export const sessionAttemptModelContextSnapshots = pgTable(
   }),
 );
 
-/** Session-owned content-addressed JSON values (see `session-content-blobs.ts`). */
+/**
+ * Session-owned content-addressed JSON values (see `session-content-blobs.ts`).
+ * A NULL value is a reference: `workspaceContentBlobs` holds the value under
+ * the same workspace and digest.
+ */
 export const sessionContentBlobs = pgTable(
   "session_content_blobs",
   {
@@ -9257,7 +9261,7 @@ export const sessionContentBlobs = pgTable(
     workspaceId: uuid("workspace_id").notNull(),
     sessionId: uuid("session_id").notNull(),
     digest: text("digest").notNull(),
-    value: jsonb("value").$type<unknown>().notNull(),
+    value: jsonb("value").$type<unknown>(),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (table) => ({
@@ -9276,8 +9280,38 @@ export const sessionContentBlobs = pgTable(
       foreignColumns: [workspaces.id, workspaces.accountId],
     }).onDelete("cascade"),
     session: index("session_content_blobs_session_idx").on(table.sessionId),
+    sharedRef: index("session_content_blobs_shared_ref_idx")
+      .on(table.workspaceId, table.digest)
+      .where(sql`${table.value} is null`),
     digestValid: check(
       "session_content_blobs_digest_check",
+      sql`${table.digest} ~ '^[0-9a-f]{64}$'`,
+    ),
+  }),
+);
+
+/** Content values a workspace's sessions share (migration 1991). */
+export const workspaceContentBlobs = pgTable(
+  "workspace_content_blobs",
+  {
+    accountId: uuid("account_id").notNull(),
+    workspaceId: uuid("workspace_id").notNull(),
+    digest: text("digest").notNull(),
+    value: jsonb("value").$type<unknown>().notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => ({
+    pk: primaryKey({
+      name: "workspace_content_blobs_pkey",
+      columns: [table.workspaceId, table.digest],
+    }),
+    workspaceAccount: foreignKey({
+      name: "workspace_content_blobs_workspace_account_fk",
+      columns: [table.workspaceId, table.accountId],
+      foreignColumns: [workspaces.id, workspaces.accountId],
+    }).onDelete("cascade"),
+    digestValid: check(
+      "workspace_content_blobs_digest_check",
       sql`${table.digest} ~ '^[0-9a-f]{64}$'`,
     ),
   }),
