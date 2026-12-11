@@ -239,7 +239,7 @@ export type NativePushOutcome = "delivered" | "retry" | "failed" | "unregistered
  * Whether a person has already read a chat through `sequence`: their read
  * marker for it (`session_pins.acknowledged_sequence`, which the web and phone
  * apps advance while the chat is on screen) covers that event. A reply push
- * (1986) is not sent for an answer its person is already reading.
+ * (1987) is not sent for an answer its person is already reading.
  */
 export async function nativePushReplyRead(
   db: Database,

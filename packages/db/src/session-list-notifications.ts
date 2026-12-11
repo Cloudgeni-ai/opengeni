@@ -42,7 +42,7 @@ export const QUEUE_WAKE_QUEUES = [
 export type QueueWakeQueue = (typeof QUEUE_WAKE_QUEUES)[number];
 
 /**
- * The triggers migration 1714 (and 1986 for native pushes) adds, by the queue
+ * The triggers migration 1714 (and 1987 for native pushes) adds, by the queue
  * they hint. A pump whose triggers are missing (a binary running before its
  * migration) keeps its fixed interval; see `queueWakeTriggersInstalled`.
  */
