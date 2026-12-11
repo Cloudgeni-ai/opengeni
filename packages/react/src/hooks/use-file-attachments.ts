@@ -145,9 +145,10 @@ export type UseFileAttachmentsResult = {
    */
   pastedTextFile?: ((id: string) => File | undefined) | undefined;
   /**
-   * `false` keeps a new long paste as text in the box instead of making it a
-   * file (for example while who can see the chat is unknown). Chips already
-   * made can still be put back as text through `pastedTextFile`.
+   * `true` lets the composer make a new long paste a file. A file uploads
+   * before Send, so a host sets it only once it knows who will see the chat
+   * (`usePasteChips` does this); otherwise the paste stays text in the box.
+   * Chips already made can still be put back as text through `pastedTextFile`.
    */
   pasteAsFile?: boolean | undefined;
   /**
@@ -195,10 +196,7 @@ export function usePasteChips(
   files: UseFileAttachmentsResult,
   pasteChips: boolean,
 ): UseFileAttachmentsResult {
-  return useMemo(
-    () => (pasteChips ? files : { ...files, pasteAsFile: false }),
-    [files, pasteChips],
-  );
+  return useMemo(() => ({ ...files, pasteAsFile: pasteChips }), [files, pasteChips]);
 }
 
 /**

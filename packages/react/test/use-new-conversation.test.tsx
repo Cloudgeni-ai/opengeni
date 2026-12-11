@@ -8,6 +8,7 @@ import {
   type NewConversationController,
 } from "../src/hooks/use-new-conversation";
 import { ChatComposer } from "../src/components/chat-composer";
+import { useFileAttachments } from "../src/hooks/use-file-attachments";
 import { fakeClient, WORKSPACE_ID } from "./fake-client";
 import { actRun, flush, registerDom, renderComponent, renderHook } from "./render-hook";
 
@@ -561,6 +562,42 @@ test("a long paste stays text: who will see the chat isn't known before Send", a
     // The native paste: no chip and no upload, so nothing is shared.
     expect(paste.defaultPrevented).toBe(false);
     expect(creation.files.attachments).toEqual([]);
+    expect(uploads).toBe(0);
+  } finally {
+    await view.unmount();
+  }
+});
+
+test("a custom host's own attachments keep a long paste as text unless it opts in", async () => {
+  const api = client();
+  let uploads = 0;
+  api.uploadFile = async () => {
+    uploads++;
+    throw new Error("a paste must not upload before Send");
+  };
+  function Host() {
+    // The host's own uploads, passed straight to the composer.
+    const files = useFileAttachments({ client: api, workspaceId: WORKSPACE_ID });
+    const creation = useNewConversation({
+      client: api,
+      workspaceId: WORKSPACE_ID,
+      createSession: async () => "created-id",
+    });
+    return <ChatComposer composer={creation.composer} attachments={files} />;
+  }
+  const view = await renderComponent(<Host />);
+  try {
+    const log = Array.from({ length: 31 }, (_, line) => `line ${line + 1}`).join("\n");
+    const clipboardData = new DataTransfer();
+    clipboardData.setData("text/plain", log);
+    const paste = new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData });
+    const textarea = view.container.querySelector("textarea")!;
+    await actRun(() => {
+      textarea.focus();
+      textarea.dispatchEvent(paste);
+    });
+    await flush(10);
+    expect(paste.defaultPrevented).toBe(false);
     expect(uploads).toBe(0);
   } finally {
     await view.unmount();

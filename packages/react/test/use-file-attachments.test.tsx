@@ -91,7 +91,8 @@ describe("usePasteChips", () => {
     expect(hook.result.current.composer.addFiles).toBe(hook.result.current.files.addFiles);
 
     await hook.rerender({ known: true });
-    expect(hook.result.current.composer).toBe(hook.result.current.files);
+    expect(hook.result.current.composer.pasteAsFile).toBe(true);
+    expect(hook.result.current.composer.addFiles).toBe(hook.result.current.files.addFiles);
     await hook.unmount();
   });
 

@@ -794,6 +794,8 @@ describe("ChatComposer attachments", () => {
         pastedThroughHook += 1;
       },
       pastedTextFile: () => undefined,
+      // The host knows who will see the chat.
+      pasteAsFile: true,
     });
     const container = await mount(
       <ChatComposer composer={makeComposer()} attachments={attachments} />,

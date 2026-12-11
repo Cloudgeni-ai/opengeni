@@ -1227,7 +1227,7 @@ test("New Chat: a long paste waits for a chosen Only me agent to load, then uplo
   // It loads as Only me: the chat turns Only me and the paste uploads that way.
   await step(() => client.releaseGetAgent());
   expect(api.ready).toBe(true);
-  expect(api.pasteAsFile).toBeUndefined();
+  expect(api.pasteAsFile).toBe(true);
   expect(scopes.slice(1)).toEqual(["personal"]);
   expect(api.statuses).toEqual(["ready"]);
 });
