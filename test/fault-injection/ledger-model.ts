@@ -171,7 +171,10 @@ export class LedgerModel implements Model {
         (item as { type?: unknown }).type === "function_call" &&
         String((item as { name?: unknown }).name ?? "").endsWith("wait_for_input"),
     );
-    const nonce = crypto.randomUUID().slice(0, 8);
+    // 64 random bits: an 8-hex nonce (32 bits) collides about once in three
+    // 8-hour runs (~56k model calls), which mismatched a reply to another
+    // message's call.
+    const nonce = crypto.randomUUID().replaceAll("-", "").slice(0, 16);
     const identity = activityIdentity();
     let step: ScriptedModelStep;
     let kind: "tool" | "reply";

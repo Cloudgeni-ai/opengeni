@@ -917,7 +917,9 @@ export class InvariantChecker {
       // Every committed reply was produced under the attempt that committed it.
       for (const reply of keyReplies) {
         const nonce = /ACK \S+ (\S+)/u.exec(reply.text)![1]!;
-        const call = ledger.find((entry) => entry.ev === "model.start" && entry.nonce === nonce);
+        const call = ledger.find(
+          (entry) => entry.ev === "model.start" && entry.key === key && entry.nonce === nonce,
+        );
         const attempt = reply.attempt_id ? attemptById.get(reply.attempt_id) : undefined;
         if (!call) {
           this.report({
@@ -1121,9 +1123,10 @@ export class InvariantChecker {
     const calls = new Map<string, { start: LedgerEntry; end?: LedgerEntry }>();
     for (const entry of ledger) {
       if (!entry.nonce) continue;
-      if (entry.ev === "model.start") calls.set(entry.nonce, { start: entry });
+      const callKey = `${entry.key ?? ""} ${entry.nonce}`;
+      if (entry.ev === "model.start") calls.set(callKey, { start: entry });
       else if (entry.ev === "model.end" || entry.ev === "model.abandon") {
-        const call = calls.get(entry.nonce);
+        const call = calls.get(callKey);
         if (call) call.end = entry;
       }
     }
