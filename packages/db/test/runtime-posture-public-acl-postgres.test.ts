@@ -108,12 +108,12 @@ realTest(
     const twins = ["opengeni_private", options.targetSchema].flatMap((schema) =>
       Array.from({ length: 40 }, (_, i) => `${schema}.order_probe_twin_${i}()`),
     );
-    for (const signature of twins) {
-      await fixture!.admin.unsafe(
-        `create function ${signature} returns int language sql as 'select 1'`,
-      );
-    }
     try {
+      for (const signature of twins) {
+        await fixture!.admin.unsafe(
+          `create function ${signature} returns int language sql as 'select 1'`,
+        );
+      }
       await driver.begin("isolation level repeatable read read only", async (tx) => {
         for (const [label, query] of queries) {
           const orders = new Set<string>();
@@ -125,7 +125,7 @@ realTest(
                 const rows = await tx.unsafe(text, query.params as never[]);
                 orders.add(JSON.stringify(rows.map((r) => [r.name, r.private_schema ?? null])));
               }
-              if (setting) await tx.unsafe(`set local ${setting}=on`);
+              if (setting) await tx.unsafe(`set local ${setting} to default`);
             }
           }
           expect({ label, orders: orders.size }).toEqual({ label, orders: 1 });
@@ -138,7 +138,9 @@ realTest(
         }
       });
     } finally {
-      for (const signature of twins) await fixture!.admin.unsafe(`drop function ${signature}`);
+      for (const signature of twins) {
+        await fixture!.admin.unsafe(`drop function if exists ${signature}`);
+      }
     }
   },
   60_000,
