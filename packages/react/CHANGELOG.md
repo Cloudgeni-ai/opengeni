@@ -1,5 +1,30 @@
 # @opengeni/react
 
+## 6.52.0
+
+### Minor Changes
+
+- 79ae8ba: An agent's repositories can be turned off without removing them. On the agent page, every row under When it works and Repositories now has the same ⋯ and switch in the same place, removing an entry for good is in the row's ⋯ menu instead of a trash button beside it, and Repositories adds with the same + on its title as When it works. `SelectMenu` takes `trigger="icon"` to open a combobox from a small + icon button.
+
+  - `enabled` on an agent's repositories (`AgentRepository`, `AgentRepositoryInput`). Absent means on, so existing agents need no migration. A repository that is off stays on the agent, but new chats don't open it and its GitHub triggers don't start for events about it; with every one off they start for none. Like removing one, turning it off doesn't take it out of a chat that already has it. Turning one back on restores it.
+  - `PATCH /agents/:id` with `repositories` takes `enabled` per repository; an item that omits it keeps the state the agent has (a new one is on), so older clients don't turn repositories back on. Turning one on or off is not adding one and needs no GitHub access.
+  - A GitHub trigger that names its own repositories doesn't start for an event about one of the agent's repositories that is off.
+  - Turning on a schedule of a ready-made agent that needs a repository is refused with "Its repositories are all off" when the agent has repositories but none is on; the Enable page and the Add automation dialog say so before.
+
+### Patch Changes
+
+- 7f166a4: ⌥⌘1 – ⌥⌘9 (Ctrl+Alt+1 – 9) switch accounts in the desktop app again, inside chats too. The workspace panel's tools no longer take these keys: they open from the panel's list, and the shortcut sheet drops "Panel tool 1 to 9". `WorkspaceDock` and `SandboxWorkspace` keep their optional `toolShortcut` and `toolRequest` props.
+- 2ee259d: On phone web, the chat's jump buttons and Goal and Activity chips float over the conversation instead of taking their own rows, as in the mobile app. Back to your message and Jump to latest stack at the right edge, and the Goal and Activity chips sit at the bottom-left over the messages as their own pills. The wait, the queue, notices and panels stay in the status row, and desktop and wide layouts are unchanged. `MessageTimeline` adds `floatingControls` and `SessionChrome` adds `floatingSignals`; both are off by default.
+
+  On phones, web and the mobile app, the floating chips and Jump to latest sit just above the composer, as close as the chips were when they had their own row. In the mobile app, `SessionComposer` no longer keeps empty room above its surface when its `above` content renders nothing.
+
+- Updated dependencies [79ae8ba]
+- Updated dependencies [8a9ab2a]
+- Updated dependencies [626b967]
+  - @opengeni/contracts@6.52.0
+  - @opengeni/sdk@6.52.0
+  - @opengeni/connect@6.52.0
+
 ## 6.51.1
 
 ### Patch Changes
