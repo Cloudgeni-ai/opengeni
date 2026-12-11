@@ -50,7 +50,12 @@ describe("sandbox and desktop image security refresh", () => {
   test("give the desktop's Node 20 the npm of the pinned Node 22 release", async () => {
     const { desktop } = await readDockerfiles();
     const stage = finalStage(desktop);
-    expect(stage).toContain("'path-exclude=/usr/lib/node_modules/npm/*'");
+    // Its own exclude file, which the step keeps: a later nodejs upgrade in a
+    // box must not unpack Node 20's npm over the copied one.
+    expect(stage).toContain(
+      "printf '%s\\n' 'path-exclude=/usr/lib/node_modules/npm/*' > /etc/dpkg/dpkg.cfg.d/opengeni-node-npm-from-node-target;",
+    );
+    expect(stage).not.toContain("rm /etc/dpkg/dpkg.cfg.d/opengeni-node-npm-from-node-target");
     expect(stage).toContain("test ! -e /usr/lib/node_modules/npm/package.json;");
     const copy = stage.indexOf(
       "COPY --from=node-target /usr/local/lib/node_modules/npm /usr/lib/node_modules/npm\n",

@@ -401,7 +401,7 @@ RUN --mount=type=cache,id=opengeni-sandbox-bun-artifact-runtime-${TARGETARCH},ta
 FROM python:3.12-slim
 
 ARG TERRAFORM_VERSION=1.17.3
-ARG GLAB_VERSION=1.138.0
+ARG GLAB_VERSION=1.125.0
 ARG AZURE_DEVOPS_EXTENSION_VERSION=1.0.6
 ARG UV_VERSION=0.12.24
 # certifi 2026.10.19 drops the compromised emSign ECC Root CA - G3. It is newer
@@ -630,8 +630,8 @@ RUN set -eux; \
 RUN set -eux; \
     arch="${TARGETARCH:-$(dpkg --print-architecture)}"; \
     case "${arch}" in \
-      amd64) glab_arch="amd64"; expected="e05114f037d4d93a80003c410473c271421808c2939163d490fc30d4107d9971" ;; \
-      arm64|aarch64) glab_arch="arm64"; expected="568c4b073c3d5c3740e03652e54fdd879424108571c5d4b91313ad1ca2143f93" ;; \
+      amd64) glab_arch="amd64"; expected="c7325f14e408be26fcc1ba5f7a7f71f02c1a20aa3ac6018a57fb04901ea5549a" ;; \
+      arm64|aarch64) glab_arch="arm64"; expected="1b0ed76664cff16a3d183413931f75601d3054869c24dee6d528f930fec8c9b3" ;; \
       *) echo "unsupported architecture=${arch}" >&2; exit 1 ;; \
     esac; \
     archive="/tmp/glab_${GLAB_VERSION}_linux_${glab_arch}.tar.gz"; \

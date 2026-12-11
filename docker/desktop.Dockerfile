@@ -373,7 +373,7 @@ RUN --mount=type=cache,id=opengeni-sandbox-bun-artifact-runtime-${TARGETARCH},ta
 FROM debian:13-slim
 
 ARG TERRAFORM_VERSION=1.17.3
-ARG GLAB_VERSION=1.138.0
+ARG GLAB_VERSION=1.125.0
 ARG CHECKOV_VERSION=3.2.526
 # The checkov venv's own pip comes from ensurepip; bring it to the same release
 # as the agent toolchain's pip (OPENGENI_PYTHON_PACKAGES).
@@ -443,11 +443,12 @@ RUN set -eux; \
 # dpkg leaves them out, and the exclude file is removed at the end of the step.
 # The npm bundled with Node 20 is no longer updated, so dpkg leaves it out too
 # and the next step copies in the npm of the pinned Node 22 release
-# (node-target), which supports Node 20.
+# (node-target), which supports Node 20. That exclude file stays, so a later
+# nodejs upgrade or reinstall in a box never unpacks the old npm over it.
 RUN set -eux; \
     export DEBIAN_FRONTEND=noninteractive TZ=Etc/UTC; \
-    printf '%s\n' 'path-exclude=/usr/include/node/*' 'path-exclude=/usr/lib/node_modules/npm/*' \
-        > /etc/dpkg/dpkg.cfg.d/opengeni-no-node-headers; \
+    printf '%s\n' 'path-exclude=/usr/include/node/*' > /etc/dpkg/dpkg.cfg.d/opengeni-no-node-headers; \
+    printf '%s\n' 'path-exclude=/usr/lib/node_modules/npm/*' > /etc/dpkg/dpkg.cfg.d/opengeni-node-npm-from-node-target; \
     mkdir -p -m 755 /etc/apt/keyrings; \
     curl -fsSL https://deb.nodesource.com/gpgkey/nodesource-repo.gpg.key \
         | gpg --dearmor -o /etc/apt/keyrings/nodesource.gpg; \
@@ -730,8 +731,8 @@ RUN set -eux; \
 RUN set -eux; \
     arch="${TARGETARCH:-$(dpkg --print-architecture)}"; \
     case "${arch}" in \
-      amd64) glab_arch="amd64"; expected="e05114f037d4d93a80003c410473c271421808c2939163d490fc30d4107d9971" ;; \
-      arm64|aarch64) glab_arch="arm64"; expected="568c4b073c3d5c3740e03652e54fdd879424108571c5d4b91313ad1ca2143f93" ;; \
+      amd64) glab_arch="amd64"; expected="c7325f14e408be26fcc1ba5f7a7f71f02c1a20aa3ac6018a57fb04901ea5549a" ;; \
+      arm64|aarch64) glab_arch="arm64"; expected="1b0ed76664cff16a3d183413931f75601d3054869c24dee6d528f930fec8c9b3" ;; \
       *) echo "unsupported architecture=${arch}" >&2; exit 1 ;; \
     esac; \
     archive="/tmp/glab_${GLAB_VERSION}_linux_${glab_arch}.tar.gz"; \
