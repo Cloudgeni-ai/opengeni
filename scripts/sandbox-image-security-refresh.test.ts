@@ -1,0 +1,97 @@
+import { describe, expect, test } from "bun:test";
+import { readFile } from "node:fs/promises";
+import { resolve } from "node:path";
+
+// The stock sandbox and desktop images take security fixes from their pins
+// and from Debian, so a CVE refresh is a pin bump plus a rebuild.
+const root = resolve(import.meta.dir, "..");
+
+async function readDockerfiles() {
+  const [sandbox, desktop] = await Promise.all([
+    readFile(resolve(root, "docker/sandbox.Dockerfile"), "utf8"),
+    readFile(resolve(root, "docker/desktop.Dockerfile"), "utf8"),
+  ]);
+  return { sandbox, desktop };
+}
+
+function finalStage(dockerfile: string): string {
+  const start = dockerfile.lastIndexOf("\nFROM ");
+  expect(start).toBeGreaterThan(-1);
+  return dockerfile.slice(start);
+}
+
+function runInstructions(stage: string): string[] {
+  return stage.split(/\n(?=RUN |COPY |FROM |ARG |ENV )/u).filter((step) => step.startsWith("RUN "));
+}
+
+function argDefault(dockerfile: string, name: string): string[] {
+  return [...dockerfile.matchAll(new RegExp(`^ARG ${name}=(.+)$`, "gmu"))].map((match) =>
+    match[1]!.replace(/^"|"$/gu, ""),
+  );
+}
+
+describe("sandbox and desktop image security refresh", () => {
+  test("upgrade the base image's own Debian packages in their first apt step", async () => {
+    const { sandbox, desktop } = await readDockerfiles();
+    for (const dockerfile of [sandbox, desktop]) {
+      const firstApt = runInstructions(finalStage(dockerfile)).find((step) =>
+        step.includes("apt-get install"),
+      );
+      expect(firstApt).toBeDefined();
+      expect(firstApt).toMatch(/export DEBIAN_FRONTEND=noninteractive\b/u);
+      const upgrade = firstApt!.lastIndexOf("apt-get upgrade -y --with-new-pkgs");
+      expect(upgrade).toBeGreaterThan(firstApt!.indexOf("apt-get update"));
+      expect(upgrade).toBeLessThan(firstApt!.lastIndexOf("apt-get install"));
+      // Nothing pulls from testing or unstable.
+      expect(dockerfile).not.toMatch(/\b(?:testing|unstable|sid|forky)\b[^\n]*main/u);
+    }
+  });
+
+  test("give the desktop's Node 20 the npm of the pinned Node 22 release", async () => {
+    const { desktop } = await readDockerfiles();
+    const stage = finalStage(desktop);
+    expect(stage).toContain("'path-exclude=/usr/lib/node_modules/npm/*'");
+    expect(stage).toContain("test ! -e /usr/lib/node_modules/npm/package.json;");
+    const copy = stage.indexOf(
+      "COPY --from=node-target /usr/local/lib/node_modules/npm /usr/lib/node_modules/npm\n",
+    );
+    expect(copy).toBeGreaterThan(stage.indexOf("apt-get install -y --no-install-recommends nodejs"));
+    expect(stage.slice(copy)).toMatch(/^COPY [^\n]+\nRUN set -eux; \\\n {4}npm --version; \\\n {4}npx --version\n/u);
+  });
+
+  test("verify the pinned Terraform release for every architecture in both images", async () => {
+    const { sandbox, desktop } = await readDockerfiles();
+    const version = argDefault(sandbox, "TERRAFORM_VERSION");
+    expect(version).toHaveLength(1);
+    expect(argDefault(desktop, "TERRAFORM_VERSION")).toEqual(version);
+    for (const dockerfile of [sandbox, desktop]) {
+      expect(dockerfile).toMatch(/amd64\) [a-z_]+="amd64"; expected="[0-9a-f]{64}" ;; \\\n\s+arm64\|aarch64\) [a-z_]+="arm64"; expected="[0-9a-f]{64}" ;; \\\n[^\n]*\n[^\n]*\n[^\n]*releases\.hashicorp\.com\/terraform\/\$\{TERRAFORM_VERSION\}[^\n]*\n\s+echo "\$expected  \/tmp\/terraform\.zip" \| sha256sum -c -;/u);
+      expect(dockerfile).toContain(
+        'test "$(terraform version -json | jq -r .terraform_version)" = "${TERRAFORM_VERSION}"',
+      );
+    }
+  });
+
+  test("pin the same GitLab CLI release in both images", async () => {
+    const { sandbox, desktop } = await readDockerfiles();
+    const version = argDefault(sandbox, "GLAB_VERSION");
+    expect(version).toHaveLength(1);
+    expect(argDefault(desktop, "GLAB_VERSION")).toEqual(version);
+  });
+
+  test("bring checkov's own pip to the agent toolchain's pip release", async () => {
+    const { sandbox, desktop } = await readDockerfiles();
+    for (const dockerfile of [sandbox, desktop]) {
+      const pip = argDefault(dockerfile, "OPENGENI_PIP_VERSION");
+      expect(pip).toHaveLength(1);
+      const packages = argDefault(dockerfile, "OPENGENI_PYTHON_PACKAGES");
+      expect(packages).toHaveLength(1);
+      expect(packages[0]!.split(" ")).toContain(`pip==${pip[0]}`);
+      const upgrade = dockerfile.indexOf(
+        '/opt/checkov/bin/pip install --no-cache-dir "pip==${OPENGENI_PIP_VERSION}"; \\\n' +
+          '    /opt/checkov/bin/pip install --no-cache-dir "checkov==${CHECKOV_VERSION}";',
+      );
+      expect(upgrade).toBeGreaterThan(dockerfile.indexOf("-m venv /opt/checkov"));
+    }
+  });
+});

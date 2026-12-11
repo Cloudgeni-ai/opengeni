@@ -11,6 +11,7 @@ const PREINSTALLED = [
   "numpy",
   "openpyxl",
   "pandas",
+  "pip",
   "psycopg",
   "psycopg-binary",
   "pypdf",
@@ -126,7 +127,9 @@ describe("sandbox Python toolchain", () => {
     expect(block).toContain(
       "uv pip install --system --no-cache --compile-bytecode --only-binary :all: \\\n" +
         '      --exclude-newer "${OPENGENI_PYTHON_EXCLUDE_NEWER}" \\\n' +
-        "      --exclude-newer-package certifi=2026-10-21T00:00:00Z ${OPENGENI_PYTHON_PACKAGES};",
+        "      --exclude-newer-package certifi=2026-10-21T00:00:00Z \\\n" +
+        "      --exclude-newer-package pypdf=2026-10-29T00:00:00Z \\\n" +
+        "      --exclude-newer-package pip=2026-12-11T00:00:00Z ${OPENGENI_PYTHON_PACKAGES};",
     );
     expect(block).toContain(
       "python3 -m pip install --no-cache-dir --no-index --dry-run ${OPENGENI_PYTHON_PACKAGES}",

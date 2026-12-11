@@ -295,7 +295,7 @@ RUN printf '%s  %s\n' \
 
 # Node also trusts roots compiled into its binary (as PEM). Distrust them the same
 # way, natively, for the target architecture's Node (never executed here).
-FROM node:22.22.0-bookworm-slim AS node-target
+FROM node:22.24.0-bookworm-slim AS node-target
 FROM --platform=$BUILDPLATFORM oven/bun:${BUN_VERSION} AS node-runtime
 COPY --from=node-target /usr/local/bin/node /out/node
 RUN --mount=type=bind,source=docker,target=/opt/opengeni-docker \
@@ -349,7 +349,7 @@ RUN --mount=type=cache,id=opengeni-sandbox-bun-artifact-runtime-${TARGETARCH},ta
     esac \
     && input="/src/$OPENGENI_ARTIFACT_RUNTIME_BUNDLE/$TARGETARCH/installation.json" \
     && if [ -f "$input" ]; then \
-      test "$(node --version)" = "v22.22.0"; \
+      test "$(node --version)" = "v22.24.0"; \
       bun install --frozen-lockfile; \
       bun scripts/verify-artifact-runtime-container-inputs.ts \
         --root "/src/$OPENGENI_ARTIFACT_RUNTIME_BUNDLE" \
@@ -372,13 +372,17 @@ RUN --mount=type=cache,id=opengeni-sandbox-bun-artifact-runtime-${TARGETARCH},ta
 
 FROM debian:13-slim
 
-ARG TERRAFORM_VERSION=1.13.3
-ARG GLAB_VERSION=1.109.0
+ARG TERRAFORM_VERSION=1.17.3
+ARG GLAB_VERSION=1.138.0
 ARG CHECKOV_VERSION=3.2.526
-ARG UV_VERSION=0.12.18
+# The checkov venv's own pip comes from ensurepip; bring it to the same release
+# as the agent toolchain's pip (OPENGENI_PYTHON_PACKAGES).
+ARG OPENGENI_PIP_VERSION=26.3.1
+ARG UV_VERSION=0.12.24
 # certifi 2026.10.19 drops the compromised emSign ECC Root CA - G3. It is newer
-# than the shared PyPI cutoff, so it alone gets a later one.
-ARG OPENGENI_PYTHON_PACKAGES="requests==2.34.2 certifi==2026.10.19 pandas==3.0.6 numpy==2.5.3 matplotlib==3.11.2 pytest==9.1.1 psycopg==3.3.6 psycopg-binary==3.3.6 openpyxl==3.1.5 python-docx==1.2.0 python-pptx==1.0.2 reportlab==5.0.1 pypdf==6.19.0"
+# than the shared PyPI cutoff, so it gets a later one; so do the security
+# releases of pypdf and pip. This pip takes over from the system's own pip.
+ARG OPENGENI_PYTHON_PACKAGES="requests==2.34.2 certifi==2026.10.19 pandas==3.0.6 numpy==2.5.3 matplotlib==3.11.2 pytest==9.1.1 psycopg==3.3.6 psycopg-binary==3.3.6 openpyxl==3.1.5 python-docx==1.2.0 python-pptx==1.0.2 reportlab==5.0.1 pypdf==6.21.4 pip==26.3.1"
 ARG OPENGENI_PYTHON_EXCLUDE_NEWER=2026-09-25T00:00:00Z
 ARG NOVNC_REF=v1.5.0
 ARG WEBSOCKIFY_REF=v0.12.0
@@ -403,6 +407,10 @@ ENV LC_ALL=C.UTF-8
 # docker/sandbox.Dockerfile: GNU time (`/usr/bin/time -v`), zip, iproute2
 # (ss, ip), binutils (strings, objdump, readelf), bc and patch. The last build
 # step (docker/check-default-commands.sh) proves every default command is present.
+# The base image's own packages (libc, OpenSSL, util-linux, ...) are upgraded
+# first to the current Debian security releases, so every rebuild of this
+# layer ships the base system's fixes too, not only those of the packages
+# installed below.
 RUN set -eux; \
     export DEBIAN_FRONTEND=noninteractive TZ=Etc/UTC; \
     printf '%s\n' \
@@ -416,7 +424,10 @@ RUN set -eux; \
     "; \
     for attempt in 1 2 3; do \
         rm -rf /var/lib/apt/lists/* /var/cache/apt/archives/partial/*; \
-        apt-get update && apt-get install -y --no-install-recommends $base_packages && break; \
+        apt-get update \
+        && apt-get upgrade -y --with-new-pkgs \
+        && apt-get install -y --no-install-recommends $base_packages \
+        && break; \
         if [ "$attempt" = "3" ]; then exit 1; fi; sleep $((attempt * 5)); \
     done; \
     rm -rf /var/lib/apt/lists/*; \
@@ -430,9 +441,13 @@ RUN set -eux; \
 # Its C++ headers (49 MB) only build native addons, and this image has no C
 # compiler; node-gyp downloads matching headers itself when one is added.
 # dpkg leaves them out, and the exclude file is removed at the end of the step.
+# The npm bundled with Node 20 is no longer updated, so dpkg leaves it out too
+# and the next step copies in the npm of the pinned Node 22 release
+# (node-target), which supports Node 20.
 RUN set -eux; \
     export DEBIAN_FRONTEND=noninteractive TZ=Etc/UTC; \
-    printf '%s\n' 'path-exclude=/usr/include/node/*' > /etc/dpkg/dpkg.cfg.d/opengeni-no-node-headers; \
+    printf '%s\n' 'path-exclude=/usr/include/node/*' 'path-exclude=/usr/lib/node_modules/npm/*' \
+        > /etc/dpkg/dpkg.cfg.d/opengeni-no-node-headers; \
     mkdir -p -m 755 /etc/apt/keyrings; \
     curl -fsSL https://deb.nodesource.com/gpgkey/nodesource-repo.gpg.key \
         | gpg --dearmor -o /etc/apt/keyrings/nodesource.gpg; \
@@ -447,7 +462,12 @@ RUN set -eux; \
     rm -rf /var/lib/apt/lists/*; \
     rm /etc/dpkg/dpkg.cfg.d/opengeni-no-node-headers; \
     test ! -e /usr/include/node/node.h; \
+    test ! -e /usr/lib/node_modules/npm/package.json; \
     node --version
+COPY --from=node-target /usr/local/lib/node_modules/npm /usr/lib/node_modules/npm
+RUN set -eux; \
+    npm --version; \
+    npx --version
 
 # ---- Layer 2: DESKTOP STACK (X server + DE + pixel server + computer-use + record) ----
 # NO xfce4-goodies (pulls screensaver/power-manager/notifyd that fight a headless box);
@@ -591,11 +611,18 @@ RUN --mount=type=bind,from=chrome-assets,source=/google-chrome-stable.deb,target
 # ---- Layer 6: terraform / checkov / gh (desktop intentionally excludes Azure CLI) ----
 RUN set -eux; \
     arch="${TARGETARCH:-$(dpkg --print-architecture)}"; \
-    case "${arch}" in amd64) tfa="amd64" ;; arm64|aarch64) tfa="arm64" ;; *) echo "unsupported architecture=${arch}" >&2; exit 1 ;; esac; \
-    curl -fsSLo /tmp/terraform.zip "https://releases.hashicorp.com/terraform/${TERRAFORM_VERSION}/terraform_${TERRAFORM_VERSION}_linux_${tfa}.zip"; \
-    unzip /tmp/terraform.zip -d /usr/local/bin; rm /tmp/terraform.zip; terraform version
+    case "${arch}" in \
+      amd64) tfa="amd64"; expected="c020da3e2b9e6ab1484119034bfe4233aa2b1669fc10e2455edded020ccd0510" ;; \
+      arm64|aarch64) tfa="arm64"; expected="f776c79bfd8ab9c2ddef36a2a2c27b8b44f9cd0ab56f7e6ce1e39e5884a985db" ;; \
+      *) echo "unsupported architecture=${arch}" >&2; exit 1 ;; \
+    esac; \
+    curl --retry 5 --retry-all-errors --retry-delay 2 -fsSLo /tmp/terraform.zip "https://releases.hashicorp.com/terraform/${TERRAFORM_VERSION}/terraform_${TERRAFORM_VERSION}_linux_${tfa}.zip"; \
+    echo "$expected  /tmp/terraform.zip" | sha256sum -c -; \
+    unzip /tmp/terraform.zip -d /usr/local/bin; rm /tmp/terraform.zip; \
+    test "$(terraform version -json | jq -r .terraform_version)" = "${TERRAFORM_VERSION}"
 RUN set -eux; \
     python3 -m venv /opt/checkov; \
+    /opt/checkov/bin/pip install --no-cache-dir "pip==${OPENGENI_PIP_VERSION}"; \
     /opt/checkov/bin/pip install --no-cache-dir "checkov==${CHECKOV_VERSION}"; \
     # Bytecode for the bundled libraries' own test suites, which checkov never imports.
     find /opt/checkov -name '*.pyc' \( -path '*/tests/*' -o -path '*/test/*' \) -delete; \
@@ -627,8 +654,8 @@ RUN --mount=type=bind,source=docker/office-export-smoke.py,target=/tmp/office-ex
     printf 'cache-dir = "/var/cache/uv"\n\n[pip]\nbreak-system-packages = true\n' > /etc/uv/uv.toml; \
     arch="${TARGETARCH:-$(dpkg --print-architecture)}"; \
     case "${arch}" in \
-      amd64) uv_arch="x86_64"; expected="89eadd7c76fc063887959510d5ba0ab1264dfd5f1143b925ddb73021a40acf16" ;; \
-      arm64|aarch64) uv_arch="aarch64"; expected="afb6291f3f0a6b4521fc67b947822506c41dde5b60d2189dd8f3695b2ac8c9e7" ;; \
+      amd64) uv_arch="x86_64"; expected="b4dfaef47d491a7296981f8374a4595f55dbf84e8937c8ecd2983574d8bb3da6" ;; \
+      arm64|aarch64) uv_arch="aarch64"; expected="5231be65f496304623895dacdbf1de8504fec90303684bdf05805aa34414dd21" ;; \
       *) echo "unsupported architecture=${arch}" >&2; exit 1 ;; \
     esac; \
     uv_dir="uv-${uv_arch}-unknown-linux-gnu"; \
@@ -645,7 +672,9 @@ RUN --mount=type=bind,source=docker/office-export-smoke.py,target=/tmp/office-ex
     test "$(python3 -m pip cache dir)" = /var/cache/pip; \
     uv pip install --system --no-cache --compile-bytecode --only-binary :all: \
       --exclude-newer "${OPENGENI_PYTHON_EXCLUDE_NEWER}" \
-      --exclude-newer-package certifi=2026-10-21T00:00:00Z ${OPENGENI_PYTHON_PACKAGES}; \
+      --exclude-newer-package certifi=2026-10-21T00:00:00Z \
+      --exclude-newer-package pypdf=2026-10-29T00:00:00Z \
+      --exclude-newer-package pip=2026-12-11T00:00:00Z ${OPENGENI_PYTHON_PACKAGES}; \
     python3 -m pip install --no-cache-dir --no-index --dry-run ${OPENGENI_PYTHON_PACKAGES}; \
     python3 -c 'import matplotlib; matplotlib.use("Agg"); import matplotlib.pyplot, numpy, pandas, psycopg, pytest, requests'; \
     python3 /tmp/office-export-smoke.py; \
@@ -701,8 +730,8 @@ RUN set -eux; \
 RUN set -eux; \
     arch="${TARGETARCH:-$(dpkg --print-architecture)}"; \
     case "${arch}" in \
-      amd64) glab_arch="amd64"; expected="67b4a8557727a058f44e0839babdcf214ea6f6f829062cf0bae02f7b25814e5d" ;; \
-      arm64|aarch64) glab_arch="arm64"; expected="288155229b7a0824aaca5fbdc36000d0c41fe5d8b4a4c3cbe9908e75f4e4ec2e" ;; \
+      amd64) glab_arch="amd64"; expected="e05114f037d4d93a80003c410473c271421808c2939163d490fc30d4107d9971" ;; \
+      arm64|aarch64) glab_arch="arm64"; expected="568c4b073c3d5c3740e03652e54fdd879424108571c5d4b91313ad1ca2143f93" ;; \
       *) echo "unsupported architecture=${arch}" >&2; exit 1 ;; \
     esac; \
     archive="/tmp/glab_${GLAB_VERSION}_linux_${glab_arch}.tar.gz"; \
