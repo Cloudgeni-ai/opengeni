@@ -5,45 +5,62 @@
 import { describe, expect, mock, test } from "bun:test";
 import type { MenuItemConstructorOptions } from "electron";
 
-import { electronStub } from "../../desktop/test/electron-stub";
-import { applicableChords, chordAccelerator } from "../src/app/lib/actions/chords";
-import { appActions, menuChord, menuOwnedChord } from "../src/app/lib/actions/registry";
+import { electronStub } from "../../../packages/desktop/test/electron-stub";
+import {
+  applicableChords,
+  chordAccelerator,
+} from "../../../packages/react/src/app/lib/actions/chords";
+import {
+  appActions,
+  menuChord,
+  menuOwnedChord,
+} from "../../../packages/react/src/app/lib/actions/registry";
 
 mock.module("electron", () => ({ ...electronStub, app: { isPackaged: false } }));
-const { applicationMenuTemplate } = await import("../../desktop/src/main/menu");
+const { applicationMenuTemplate } = await import("../../../packages/desktop/src/main/menu");
 
 type Platform = "darwin" | "linux" | "win32";
 
-/** Keys Electron gives the menu's standard roles. */
-function roleAccelerators(platform: Platform): string[] {
-  return platform === "darwin"
-    ? [
-        "Cmd+H",
-        "Alt+Cmd+H",
-        "Cmd+Q",
-        "Cmd+W",
-        "Cmd+M",
-        "Ctrl+Cmd+F",
-        "Cmd+Z",
-        "Shift+Cmd+Z",
-        "Cmd+X",
-        "Cmd+C",
-        "Cmd+V",
-        "Alt+Shift+Cmd+V",
-        "Cmd+A",
-      ]
-    : [
-        "Ctrl+Q",
-        "Ctrl+W",
-        "Ctrl+M",
-        "F11",
-        "Ctrl+Z",
-        platform === "win32" ? "Ctrl+Y" : "Ctrl+Shift+Z",
-        "Ctrl+X",
-        "Ctrl+C",
-        "Ctrl+V",
-        "Ctrl+A",
-      ];
+/**
+ * The keys Electron gives a standard role, per platform (null: no key). A role
+ * missing here fails the test, so a new built-in menu item gets its key checked.
+ */
+function roleAccelerators(role: string, platform: Platform): (string | null)[] | undefined {
+  const mac = platform === "darwin";
+  const keys: Record<string, (string | null)[]> = {
+    about: [null],
+    services: [null],
+    hide: [mac ? "Cmd+H" : null],
+    hideothers: [mac ? "Alt+Cmd+H" : null],
+    unhide: [null],
+    quit: [platform === "win32" ? null : "CmdOrCtrl+Q"],
+    close: ["CmdOrCtrl+W"],
+    minimize: ["CmdOrCtrl+M"],
+    zoom: [null],
+    front: [null],
+    togglefullscreen: [mac ? "Ctrl+Cmd+F" : "F11"],
+    undo: ["CmdOrCtrl+Z"],
+    redo: [platform === "win32" ? "Ctrl+Y" : "Shift+CmdOrCtrl+Z"],
+    cut: ["CmdOrCtrl+X"],
+    copy: ["CmdOrCtrl+C"],
+    paste: ["CmdOrCtrl+V"],
+    pasteandmatchstyle: [mac ? "Alt+Shift+Cmd+V" : null],
+    delete: [null],
+    selectall: ["CmdOrCtrl+A"],
+    help: [null],
+    window: [null],
+  };
+  // Menus a role fills in itself, as Electron builds them.
+  const expands: Record<string, string[]> = {
+    editmenu: mac
+      ? ["undo", "redo", "cut", "copy", "paste", "pasteandmatchstyle", "delete", "selectall"]
+      : ["undo", "redo", "cut", "copy", "paste", "delete", "selectall"],
+    windowmenu: mac ? ["minimize", "zoom", "front"] : ["minimize", "zoom", "close"],
+  };
+  const name = role.toLowerCase();
+  const roles = expands[name] ?? [name];
+  if (roles.some((each) => !keys[each])) return undefined;
+  return roles.flatMap((each) => keys[each]!);
 }
 
 /** One spelling per key, so "CmdOrCtrl+Alt+1" and "Alt+Cmd+1" compare equal. */
@@ -70,11 +87,24 @@ function normalize(accelerator: string, platform: Platform): string {
   return [...[...modifiers].sort(), key].join("+");
 }
 
-function menuAccelerators(items: readonly MenuItemConstructorOptions[]): string[] {
-  return items.flatMap((item) => [
-    ...(typeof item.accelerator === "string" ? [item.accelerator] : []),
-    ...(Array.isArray(item.submenu) ? menuAccelerators(item.submenu) : []),
-  ]);
+function menuAccelerators(
+  items: readonly MenuItemConstructorOptions[],
+  platform: Platform,
+): string[] {
+  return items.flatMap((item) => {
+    let own: (string | null)[] = [];
+    if (typeof item.accelerator === "string") own = [item.accelerator];
+    else if (item.role) {
+      const keys = roleAccelerators(item.role, platform);
+      // A role this test doesn't know: add its keys to roleAccelerators.
+      expect(keys === undefined ? `unknown role ${item.role}` : "known").toBe("known");
+      own = keys ?? [];
+    }
+    return [
+      ...own.filter((key): key is string => key !== null),
+      ...(Array.isArray(item.submenu) ? menuAccelerators(item.submenu, platform) : []),
+    ];
+  });
 }
 
 function menuKeys(platform: Platform): Map<string, string> {
@@ -106,7 +136,7 @@ function menuKeys(platform: Platform): Map<string, string> {
     contents: () => null,
   });
   const keys = new Map<string, string>();
-  for (const accelerator of [...menuAccelerators(template), ...roleAccelerators(platform)]) {
+  for (const accelerator of menuAccelerators(template, platform)) {
     const key = normalize(accelerator, platform);
     // Two menu items on one key: only one of them would ever run.
     expect(keys.has(key) ? `${accelerator} twice` : key).toBe(key);
@@ -129,6 +159,8 @@ describe("desktop menu bar and page shortcuts", () => {
         const keys = menuKeys(platform);
         // The account switcher keeps its keys.
         expect(keys.has(normalize("CmdOrCtrl+Alt+2", platform))).toBe(true);
+        // The standard roles' keys count too (Copy comes from the Edit menu role).
+        expect(keys.has(normalize("CmdOrCtrl+C", platform))).toBe(true);
         const collisions: string[] = [];
         for (const action of appActions()) {
           const owned = menuOwnedChord(action, chordPlatform);
