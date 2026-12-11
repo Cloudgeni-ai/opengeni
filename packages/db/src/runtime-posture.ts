@@ -207,8 +207,8 @@ export const RUNTIME_DEFINER_ROUTINES = [
  * the charge queues only grow, no scope becomes ready and Spend reads the
  * debits as before. Since 1977 the same routine also folds the day rollups,
  * so their two queues (call deltas and chat attribute changes) grow too.
- * 1982 withholds the organization-wide large compute box count; until it is
- * granted, large-size admission counts workspace by workspace.
+ * 1982 withheld the organization-wide large compute box count and 1991
+ * granted it.
  */
 export const DEFERRED_RUNTIME_PRIVATE_ROUTINES = [
   "session_machine_owner_subject_v1(uuid, uuid, uuid)",
@@ -224,7 +224,6 @@ export const DEFERRED_RUNTIME_PRIVATE_ROUTINES = [
   "summarize_automation_inventory_v1()",
   "list_organization_workspace_page_v1(uuid, timestamp with time zone, uuid, uuid[], integer)",
   "maintain_insights_usage_charge_rollups_v1(integer, boolean)",
-  "organization_large_compute_boxes_v1(uuid, uuid)",
 ] as const satisfies readonly (typeof RUNTIME_DEFINER_ROUTINES)[number][];
 
 /**

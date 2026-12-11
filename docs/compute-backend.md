@@ -528,9 +528,8 @@ large one and pay for it.
   programs it keeps in memory), so an organization can briefly run more large
   boxes than the cap until some sleep again. Wakes are bounded by the plan's
   running-box limit instead, where a large box counts as its factor (below).
-  The count runs
-  workspace by workspace until the organization-wide count (migration 1982,
-  created without runtime EXECUTE) is granted by a later migration.
+  The count is one organization-wide read under the organization lock
+  (migration 1982, granted by 1991).
 - **Never refused.** A session asking where the large size is not offered is
   created at the standard size; the `session_create` receipt says so. A large
   create the control service refuses (`invalid`) or cannot place

@@ -857,7 +857,7 @@ describe("P2.1 warm-time metering (real packages/db + RLS)", () => {
     }
   }, 60_000);
 
-  test("the large count goes through the organization-wide definer once granted, and a count that fails admits standard", async () => {
+  test("the large count is the organization-wide definer 1991 grants, and a count that fails admits standard", async () => {
     if (!available) return;
     const first = await freshWorkspace();
     const second = await workspaceOf(first.accountId);
@@ -879,45 +879,48 @@ describe("P2.1 warm-time metering (real packages/db + RLS)", () => {
     const sizeOf = (result: Awaited<ReturnType<typeof acquire>>) =>
       result.role === "spawner" ? (result.sandboxSize ?? "standard") : result.role;
     const routine = "opengeni_private.organization_large_compute_boxes_v1(uuid, uuid)";
-    // Migration 1982 creates the definer without runtime EXECUTE.
-    const [withheld] = await admin<{ granted: boolean }[]>`
-      select has_function_privilege('opengeni_app', ${routine}, 'EXECUTE') as granted`;
-    expect(withheld!.granted).toBe(false);
-    await admin.unsafe(`grant execute on function ${routine} to opengeni_app`);
+    // Migration 1982 creates the definer withheld and 1991 grants it, never PUBLIC.
+    const [grant] = await admin<{ runtime: boolean; public: boolean }[]>`
+      select has_function_privilege('opengeni_app', ${routine}, 'EXECUTE') as runtime,
+        has_function_privilege('public', ${routine}, 'EXECUTE') as public`;
+    expect(grant).toEqual({ runtime: true, public: false });
+
+    // Boxes in two workspaces fill the cap of two, and a sleeping one frees
+    // its slot.
+    expect(sizeOf(await acquire(first))).toBe("large");
+    expect(sizeOf(await acquire(second))).toBe("large");
+    expect(sizeOf(await acquire(first))).toBe("standard");
+    await admin`update sandbox_leases set turn_holders = 0, compute_asleep_since = now()
+      where workspace_id = ${second.workspaceId}`;
+    expect(sizeOf(await acquire(first))).toBe("large");
+    expect(fallbacks).toEqual([]);
+
+    await admin.unsafe(
+      `alter function ${routine} rename to organization_large_compute_boxes_saved`,
+    );
     try {
-      // Through the definer: boxes in two workspaces fill the cap of two, and
-      // a sleeping one frees its slot, as the per-workspace count does.
-      expect(sizeOf(await acquire(first))).toBe("large");
-      expect(sizeOf(await acquire(second))).toBe("large");
-      expect(sizeOf(await acquire(first))).toBe("standard");
-      await admin`update sandbox_leases set turn_holders = 0, compute_asleep_since = now()
-        where workspace_id = ${second.workspaceId}`;
-      expect(sizeOf(await acquire(first))).toBe("large");
+      // The admission reads the definer: one that reports the cap full makes
+      // a request in an organization with no boxes at all standard.
+      await admin.unsafe(`create function opengeni_private.organization_large_compute_boxes_v1(
+        p_account uuid, p_exclude_lease uuid) returns integer language sql as $$ select 2 $$`);
+      await admin.unsafe(`grant execute on function ${routine} to opengeni_app`);
+      expect(sizeOf(await acquire(await freshWorkspace()))).toBe("standard");
       expect(fallbacks).toEqual([]);
 
       // A count that fails admits the standard size and the admission
       // itself goes on.
-      await admin.unsafe(
-        `alter function ${routine} rename to organization_large_compute_boxes_saved`,
-      );
-      try {
-        await admin.unsafe(`create function opengeni_private.organization_large_compute_boxes_v1(
-          p_account uuid, p_exclude_lease uuid) returns integer language plpgsql as $$
-          begin raise exception 'count unavailable'; end $$`);
-        await admin.unsafe(`grant execute on function ${routine} to opengeni_app`);
-        const other = await freshWorkspace();
-        const failed = await acquire(other);
-        expect(failed.role).toBe("spawner");
-        expect(sizeOf(failed)).toBe("standard");
-        expect(fallbacks).toEqual(["organization"]);
-      } finally {
-        await admin.unsafe(`drop function if exists ${routine}`);
-        await admin.unsafe(
-          "alter function opengeni_private.organization_large_compute_boxes_saved(uuid, uuid) rename to organization_large_compute_boxes_v1",
-        );
-      }
+      await admin.unsafe(`create or replace function opengeni_private.organization_large_compute_boxes_v1(
+        p_account uuid, p_exclude_lease uuid) returns integer language plpgsql as $$
+        begin raise exception 'count unavailable'; end $$`);
+      const failed = await acquire(await freshWorkspace());
+      expect(failed.role).toBe("spawner");
+      expect(sizeOf(failed)).toBe("standard");
+      expect(fallbacks).toEqual(["organization"]);
     } finally {
-      await admin.unsafe(`revoke execute on function ${routine} from opengeni_app`);
+      await admin.unsafe(`drop function if exists ${routine}`);
+      await admin.unsafe(
+        "alter function opengeni_private.organization_large_compute_boxes_saved(uuid, uuid) rename to organization_large_compute_boxes_v1",
+      );
     }
   }, 60_000);
 
