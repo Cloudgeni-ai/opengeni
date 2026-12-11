@@ -2876,10 +2876,14 @@ each writer runs `npm-latest-guard.ts settle` from its own commit, still
 holding the group, right before its `latest` check and publishing, and always
 after publishing (also when the publish failed part way). It waits while npm
 shows a stable version above `latest`, published in the last hour, that no
-other dist-tag (such as `backfill`) points at. After publishing it also waits
+other dist-tag (such as `backfill`) points at, or points at a higher version
+published after it. After publishing it also waits
 for npm to show every version this run may have written; the best-effort CLI
 is exempt only when the source recorded that it was never written. It fails
-after 10 minutes: check npm before approving another stable publication. After
+after 10 minutes. npm can keep an accepted write invisible for longer, and it
+can still land and move `latest` later, so before approving another stable
+publication confirm on npm that the failed run's versions have appeared and
+`latest` is right. After
 deliberately moving `latest` back within an hour of a publication, tag the
 withdrawn version (for example `npm dist-tag add @opengeni/sdk@<version>
 withdrawn`), or stable publication waits for it. GitHub

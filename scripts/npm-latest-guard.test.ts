@@ -391,6 +391,42 @@ describe("npm writes settle around every stable publication", () => {
     expect(settlingVersions(state("6.48.0", published, ["6.49.0"]), now)).toEqual([]);
   });
 
+  test("an earlier backfill stays settled after the backfill tag moves on", async () => {
+    // @opengeni/a is at 4.0.0, so the 2.0.0 and then the 3.0.0 trains both
+    // backfill @opengeni/b (latest 1.0.0); its backfill tag moved to 3.0.0,
+    // leaving 2.0.0 untagged above latest.
+    const b = state(
+      "1.0.0",
+      { "1.0.0": ago(hour * 20), "2.0.0": ago(5 * 60_000), "3.0.0": ago(60_000) },
+      ["3.0.0"],
+    );
+    expect(settlingVersions(b, now)).toEqual([]);
+    const sleeps: number[] = [];
+    await awaitSettled(
+      [{ name: "@opengeni/b", version: "3.0.0", mustAppear: true }],
+      async () => b,
+      { log: () => {}, sleep: async (ms) => void sleeps.push(ms), now: () => now, timeoutMs: 0 },
+    );
+    expect(sleeps).toEqual([]);
+    // A tag covers only versions it is not below and that were not published after it.
+    expect(
+      settlingVersions(
+        state("1.0.0", { "1.0.0": ago(hour), "2.0.0": ago(60_000), "3.0.0": ago(5 * 60_000) }, [
+          "3.0.0",
+        ]),
+        now,
+      ),
+    ).toEqual(["2.0.0"]);
+    expect(
+      settlingVersions(
+        state("1.0.0", { "1.0.0": ago(hour), "2.0.0": ago(5 * 60_000), "3.0.0": ago(60_000) }, [
+          "2.0.0",
+        ]),
+        now,
+      ),
+    ).toEqual(["3.0.0"]);
+  });
+
   test("a successful backfill above a package's latest is settled", async () => {
     // @opengeni/a is at 3.0.0, so a 2.0.0 train publishes every package as
     // backfill; @opengeni/b's 2.0.0 then sits above its latest 1.0.0 by design.
