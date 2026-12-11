@@ -16,6 +16,7 @@ import {
   type BrowserRevision as BrowserRevisionValue,
   type BrowserRevisionListResponse as BrowserRevisionListResponseValue,
   type BrowserRevisionMaterialization as BrowserRevisionMaterializationValue,
+  type BrowserStatePlatform as BrowserStatePlatformValue,
   type InteractionError as InteractionErrorValue,
   type PublishBrowserRevisionResponse as PublishBrowserRevisionResponseValue,
   type UpdateBrowserIdentityRequest as UpdateBrowserIdentityRequestValue,
@@ -114,7 +115,10 @@ function safeInteger(value: number, label: string): number {
   return value;
 }
 
-function identityFromRow(row: BrowserIdentityRow): BrowserIdentityValue {
+function identityFromRow(
+  row: BrowserIdentityRow,
+  platforms: ReadonlyMap<string, BrowserStatePlatformValue>,
+): BrowserIdentityValue {
   return BrowserIdentity.parse({
     id: row.id,
     accountId: row.accountId,
@@ -123,12 +127,52 @@ function identityFromRow(row: BrowserIdentityRow): BrowserIdentityValue {
     status: row.status,
     version: safeInteger(row.version, "BrowserIdentity version"),
     defaultRevisionId: row.defaultRevisionId,
+    opensOn: row.defaultRevisionId ? (platforms.get(row.defaultRevisionId) ?? null) : null,
     headGeneration: safeInteger(row.headGeneration, "BrowserIdentity head generation"),
     revisionCount: safeInteger(row.revisionCount, "BrowserIdentity revision count"),
     createdBySubjectId: row.createdBySubjectId,
     createdAt: iso(row.createdAt),
     updatedAt: iso(row.updatedAt),
   });
+}
+
+/**
+ * The platform each revision's saved Chromium profile opens on. Chromium
+ * encrypts a profile's sign-ins for the system that saved it, so a caller
+ * needs this before it picks a placement for the identity.
+ */
+async function loadRevisionPlatforms(
+  db: Database,
+  revisionIds: readonly (string | null)[],
+): Promise<Map<string, BrowserStatePlatformValue>> {
+  const ids = [...new Set(revisionIds.filter((id): id is string => id !== null))];
+  const platforms = new Map<string, BrowserStatePlatformValue>();
+  if (ids.length === 0) return platforms;
+  const rows = await db
+    .select({
+      revisionId: schema.browserRevisionComponents.revisionId,
+      materialization: schema.browserStateArtifacts.materialization,
+    })
+    .from(schema.browserRevisionComponents)
+    .innerJoin(
+      schema.browserStateArtifacts,
+      eq(schema.browserStateArtifacts.id, schema.browserRevisionComponents.artifactId),
+    )
+    .where(
+      and(
+        inArray(schema.browserRevisionComponents.revisionId, ids),
+        eq(schema.browserRevisionComponents.kind, "chromium_profile"),
+      ),
+    );
+  for (const row of rows) {
+    const { platform, architecture } = BrowserRevisionMaterialization.parse(row.materialization);
+    if (platform && architecture) platforms.set(row.revisionId, { platform, architecture });
+  }
+  return platforms;
+}
+
+async function identityValue(db: Database, row: BrowserIdentityRow): Promise<BrowserIdentityValue> {
+  return identityFromRow(row, await loadRevisionPlatforms(db, [row.defaultRevisionId]));
 }
 
 function revisionFromRows(
@@ -251,7 +295,7 @@ async function loadPublicationResponse(
   const [revision] = await materializeRevisions(db, [row]);
   if (!revision) throw new Error("BrowserRevision could not be materialized");
   return PublishBrowserRevisionResponse.parse({
-    identity: identityFromRow(identity),
+    identity: await identityValue(db, identity),
     revision,
     outcome: row.defaultAdvanced ? "saved_as_default" : "saved_not_default",
     replayed,
@@ -278,9 +322,13 @@ export async function listBrowserIdentities(
               ),
         )
         .orderBy(desc(schema.browserIdentities.updatedAt), asc(schema.browserIdentities.name));
+      const platforms = await loadRevisionPlatforms(
+        scopedDb,
+        rows.map((row) => row.defaultRevisionId),
+      );
       return BrowserIdentityListResponse.parse({
         revision: await readWorkspaceInteractionRevision(scopedDb, input.workspaceId),
-        identities: rows.map(identityFromRow),
+        identities: rows.map((row) => identityFromRow(row, platforms)),
       });
     },
     CONSISTENT_READ,
@@ -297,7 +345,7 @@ export async function getBrowserIdentity(
     async (scopedDb) => {
       const row = await loadIdentity(scopedDb, input.workspaceId, input.identityId);
       if (!row) throw new BrowserIdentityNotFoundError("BrowserIdentity not found");
-      return identityFromRow(row);
+      return await identityValue(scopedDb, row);
     },
     CONSISTENT_READ,
   );
@@ -317,7 +365,10 @@ export async function listBrowserRevisions(
         scopedDb,
         await loadRevisionRows(scopedDb, input.workspaceId, { identityId: input.identityId }),
       );
-      return BrowserRevisionListResponse.parse({ identity: identityFromRow(identity), revisions });
+      return BrowserRevisionListResponse.parse({
+        identity: await identityValue(scopedDb, identity),
+        revisions,
+      });
     },
     CONSISTENT_READ,
   );
@@ -384,7 +435,7 @@ export async function createBrowserIdentity(
           await advanceWorkspaceInteractionRevision(tx, input.accountId, input.workspaceId);
         }
         return BrowserIdentityMutationResponse.parse({
-          identity: identityFromRow(row),
+          identity: await identityValue(tx, row),
           operationId: input.operationId,
           replayed,
         });
@@ -522,7 +573,7 @@ export async function updateBrowserIdentity(
           if (!row) throw new BrowserIdentityConflictError("BrowserIdentity update lost its fence");
 
           const response = BrowserIdentityMutationResponse.parse({
-            identity: identityFromRow(row),
+            identity: await identityValue(tx, row),
             operationId: request.operationId,
             replayed: false,
           });
@@ -703,7 +754,7 @@ export async function prepareBrowserRevisionPublication(
             operationState: operation.state,
             browserSessionId: session.id,
             controllerGeneration: session.controllerGeneration,
-            identity: identityFromRow(identity),
+            identity: await identityValue(tx, identity),
             parentRevisionId:
               session.identityId === input.identityId ? session.baseRevisionId : null,
           };
@@ -1093,7 +1144,7 @@ export async function commitBrowserRevisionPublication(
 
         const artifactMap = new Map(artifactRows.map((artifact) => [artifact.id, artifact]));
         return PublishBrowserRevisionResponse.parse({
-          identity: identityFromRow(identityRow),
+          identity: await identityValue(tx, identityRow),
           revision: revisionFromRows(revisionRow, componentRows, artifactMap),
           outcome: defaultAdvanced ? "saved_as_default" : "saved_not_default",
           replayed: false,
