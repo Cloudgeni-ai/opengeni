@@ -2349,13 +2349,14 @@ describe("API-direct operations always end and release their holder", () => {
     // crashed pod; the write's admission stays open as a fence.
     expect(await directHolders(workspaceId, sandboxGroupId)).toHaveLength(1);
     for (let attempt = 0; attempt < 100; attempt += 1) {
-      if (warnings.some((w) => w.message.startsWith("sandbox direct operation did not unwind")))
+      if (
+        warnings.some((w) => w.message.startsWith("sandbox direct operation work did not settle"))
+      )
         break;
       await Bun.sleep(50);
     }
     expect(warnings).toContainEqual({
-      message:
-        "sandbox direct operation did not unwind after it was stopped; leaving its holder to expire",
+      message: "sandbox direct operation work did not settle; leaving its holder to expire",
       attributes: expect.objectContaining({ sessionId, operation: "fs.write" }),
     });
     expect(await directHolders(workspaceId, sandboxGroupId)).toHaveLength(1);

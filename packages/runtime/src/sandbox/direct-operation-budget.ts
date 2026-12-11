@@ -71,8 +71,13 @@ export type DirectOperationProviderOutcome =
   | "failed"
   | "not_dispatched";
 
-/** Settles one admitted provider call with its outcome. */
-export type DirectOperationProviderCallSettle = (outcome: DirectOperationProviderOutcome) => void;
+/** Settles one admitted provider call with its outcome. `start` marks the
+ * moment an early-admitted call actually starts, so its failure is counted
+ * against the failures that happened before it started, not before its
+ * admission. */
+export type DirectOperationProviderCallSettle = ((
+  outcome: DirectOperationProviderOutcome,
+) => void) & { start?: () => void };
 
 export class SandboxDirectOperationAbandonedError extends Error {
   readonly reason: DirectOperationAbandonReason;
@@ -197,11 +202,12 @@ export class DirectSandboxOperationBudget {
   }
 
   /**
-   * Set once {@link run} has answered for an abandoned operation that still
-   * had a provider call or workspace write in flight after the grace. It
-   * settles when the operation unwinds or nothing it admitted is in flight any
-   * more (every later call is refused). Until then the caller keeps its hold
-   * on the sandbox and must not record that work as rejected.
+   * Set once {@link run} has answered while a provider call or workspace write
+   * the operation admitted is still in flight (for an abandoned operation,
+   * after the grace; also one the operation started without waiting for it).
+   * It settles when nothing it admitted is in flight any more; once abandoned,
+   * every later call is refused before its admission. Until then the caller
+   * keeps its hold on the sandbox and must not record that work as rejected.
    */
   get unsettledOperation(): Promise<void> | null {
     return this.unsettled;
@@ -263,16 +269,20 @@ export class DirectSandboxOperationBudget {
       );
       await abortableDelay(backoffMs, this.controller.signal);
     }
-    const startedGeneration = this.generation;
+    let startedGeneration = this.generation;
     this.inFlightCalls += 1;
     let settled = false;
-    return (outcome) => {
+    const settle: DirectOperationProviderCallSettle = (outcome) => {
       if (settled) return;
       settled = true;
       this.inFlightCalls -= 1;
       this.recordOutcome(op, outcome, startedGeneration);
       this.notifyIfIdle();
     };
+    settle.start = () => {
+      if (!settled) startedGeneration = this.generation;
+    };
+    return settle;
   };
 
   /** Track one workspace-mutating dispatch from its durable admission to its
@@ -291,8 +301,8 @@ export class DirectSandboxOperationBudget {
    * Run the operation until it settles or the budget abandons it. After
    * abandonment, the operation gets a short grace to unwind (its provider calls
    * are refused by then); the abandonment error is thrown either way, so the
-   * caller can answer. If the work has not unwound by then,
-   * {@link unsettledOperation} tracks it.
+   * caller can answer. On every exit, admitted work still in flight is
+   * tracked by {@link unsettledOperation}.
    */
   async run<T>(operation: () => Promise<T>): Promise<T> {
     this.throwIfAbandoned();
@@ -315,32 +325,34 @@ export class DirectSandboxOperationBudget {
         },
       );
     });
-    if (outcome.kind === "settled") return outcome.value;
+    if (outcome.kind === "settled") {
+      this.holdWhileBusy();
+      return outcome.value;
+    }
     if (outcome.kind === "failed") {
+      this.holdWhileBusy();
       // An operation that failed because it was abandoned reports the
       // abandonment, not the refusal of its next provider call.
       throw this.abandoned ?? outcome.error;
     }
-    let unwound = false;
-    const settledPending = pending.then(
-      () => {
-        unwound = true;
-      },
-      () => {
-        unwound = true;
-      },
-    );
     await Promise.race([
-      settledPending,
+      pending.then(
+        () => undefined,
+        () => undefined,
+      ),
       new Promise<void>((resolve) => {
         const timer = setTimeout(resolve, this.settleGraceMs);
         (timer as { unref?: () => void }).unref?.();
       }),
     ]);
-    if (!unwound && this.busy) {
-      this.unsettled = Promise.race([settledPending, this.whenIdle()]);
-    }
+    // Whether or not the operation unwound, a write it started may still be
+    // running (cleanup helpers start one without waiting for it).
+    this.holdWhileBusy();
     throw this.abandoned!;
+  }
+
+  private holdWhileBusy(): void {
+    if (this.busy) this.unsettled = this.whenIdle();
   }
 
   /** Stop the deadline timer. The budget stays usable for reads of its state. */

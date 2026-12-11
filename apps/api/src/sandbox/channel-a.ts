@@ -833,15 +833,15 @@ function directOperationBudget(
 }
 
 /**
- * Release a direct holder whose abandoned operation had not unwound when the
- * request answered. A provider call it admitted may still be running, and
+ * Release a direct holder whose operation answered while work it admitted was
+ * still in flight. A provider call or write may still be running, and
  * releasing settles every unsettled admission of the holder as rejected, so
  * keep the holder (and its heartbeat) until the work settles. If it never
  * does, stop the heartbeat without releasing: the holder TTL reaper then
  * removes it as after a crashed pod, leaving the admission unsettled as a
  * fence.
  */
-function releaseAfterAbandonedOperationSettles(
+function releaseAfterAdmittedWorkSettles(
   services: ChannelAServices,
   input: {
     unsettled: Promise<void>;
@@ -866,7 +866,7 @@ function releaseAfterAbandonedOperationSettles(
       } else {
         try {
           services.observability?.warn(
-            "sandbox direct operation did not unwind after it was stopped; leaving its holder to expire",
+            "sandbox direct operation work did not settle; leaving its holder to expire",
             input.attributes,
           );
         } catch {
@@ -1777,7 +1777,7 @@ async function withChannelAOperation<T>(
     if (unsettled) {
       // The request answers now, but a provider call it admitted may still be
       // running: keep the holder until that settles.
-      releaseAfterAbandonedOperationSettles(services, {
+      releaseAfterAdmittedWorkSettles(services, {
         unsettled,
         // As long again as the operation's own limit, at most the fixed cap.
         capMs: Math.min(

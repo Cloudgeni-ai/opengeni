@@ -428,10 +428,11 @@ export type RoutingSandboxOperationObserver = (
 
 /** Settles one admitted provider call. `not_dispatched` means the call never
  * reached the provider (it was admitted early, before durable mutation
- * admission, and stopped before dispatch). */
-export type RoutingSandboxProviderCallSettle = (
+ * admission, and stopped before dispatch). `start`, when present, marks the
+ * moment an early-admitted call is actually dispatched. */
+export type RoutingSandboxProviderCallSettle = ((
   outcome: RoutingSandboxOperationObservation["outcome"] | "not_dispatched",
-) => void;
+) => void) & { start?: () => void };
 
 /** See `RoutingSandboxSessionDeps.admitProviderCall`. */
 export type RoutingSandboxProviderCallAdmission = (
@@ -1996,6 +1997,7 @@ export class RoutingSandboxSession implements RoutableBackendSession {
         take: () => {
           const taken = settle;
           settle = undefined;
+          taken?.start?.();
           return taken;
         },
       });

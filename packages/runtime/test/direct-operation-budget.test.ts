@@ -253,6 +253,60 @@ describe("DirectSandboxOperationBudget", () => {
     budget.dispose();
   });
 
+  test("a write the operation started without waiting stays tracked after it unwinds", async () => {
+    // Terminal cleanup starts a helper command and stops waiting for it when
+    // the operation is abandoned; that write is still the sandbox's writer.
+    for (const abandon of [true, false]) {
+      const budget = new DirectSandboxOperationBudget({
+        deadlineMs: abandon ? 20 : 60_000,
+        ...fast,
+      });
+      let finishWrite!: () => void;
+      const write = new Promise<void>((resolve) => {
+        finishWrite = resolve;
+      });
+      const outcome = await budget
+        .run(async () => {
+          void budget.trackWorkspaceMutation(async () => await write);
+          // Abandoned: the operation unwinds at once, its write still running.
+          if (abandon) await abortable(budget.signal);
+          return "answered";
+        })
+        .catch((e: unknown) => e);
+      if (abandon) expect(outcome).toMatchObject({ reason: "deadline" });
+      else expect(outcome).toBe("answered");
+      const unsettled = budget.unsettledOperation;
+      expect(unsettled).not.toBeNull();
+      let settled = false;
+      void unsettled!.then(() => {
+        settled = true;
+      });
+      await Bun.sleep(10);
+      expect(settled).toBe(false);
+      finishWrite();
+      await unsettled;
+      budget.dispose();
+    }
+  });
+
+  test("an early-admitted call counts against the failures from when it started", async () => {
+    const budget = new DirectSandboxOperationBudget({
+      deadlineMs: 60_000,
+      maxConsecutiveFailures: 2,
+      backoffBaseMs: 1,
+      backoffMaxMs: 1,
+      failureWindowMs: 0,
+    });
+    // Admitted before its durable admission; a supervision check fails in
+    // between, then the call itself starts and fails.
+    const early = await budget.admitProviderCall("exec");
+    (await budget.admitProviderCall("verifyCommandSupervisionCapability"))("failed");
+    early.start?.();
+    early("failed");
+    expect(budget.abandoned).toMatchObject({ reason: "provider_failures" });
+    budget.dispose();
+  });
+
   test("an operation with nothing in flight leaves nothing unsettled, even if it never unwinds", async () => {
     const budget = new DirectSandboxOperationBudget({ deadlineMs: 20, ...fast });
     const error = await budget
