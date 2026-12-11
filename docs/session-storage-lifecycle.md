@@ -118,7 +118,10 @@ is NULL is a reference to it.
   `opengeni_private.collect_workspace_content_garbage_v1(workspace, limit)`
   deletes values older than ten minutes that no `session_content_blobs` row of
   the workspace names. Both are SECURITY DEFINER, so references in private
-  chats the caller cannot see still count. Writers hold the workspace's
+  chats the caller cannot see still count. The candidate finder reads every
+  workspace's values, so it opens a `workspace_content` maintenance claim,
+  granted only that read; under an owner without `BYPASSRLS` it would
+  otherwise find nothing. Writers hold the workspace's
   content advisory lock shared from finding or storing a value until the row
   naming it commits. As the session collector since 1988, the collector
   chooses its candidates without that lock, in one statement; only when there

@@ -16,13 +16,24 @@
 --
 -- opengeni_private.workspace_content_garbage_candidates_v1(limit) lists, as
 -- routing ids only, workspaces with shared values old enough to collect, the
--- least recently collected first.
+-- least recently collected first. It reads every workspace's shared values,
+-- so it opens a maintenance claim for its own operation, workspace_content,
+-- as session_content_garbage_candidates_v1 does for session_content
+-- (owner_rls_maintenance_definers, 1852). The registry (maintenance_claim_grants,
+-- 1800) grants the operation only reading workspace_content_blobs, and the
+-- table's owner-only zz_maintenance_claim_select policy admits exactly that
+-- while the claim is open. Under an owner that bypasses row security
+-- (production's) maintenance_claim_open writes nothing and the policy is never
+-- evaluated; under one that doesn't (NOBYPASSRLS, FORCE RLS), FORCE RLS would
+-- otherwise hide every workspace's values from it and nothing would ever be
+-- collected.
 --
 -- opengeni_private.collect_workspace_content_garbage_v1(workspace, limit) runs
 -- in that workspace's RLS context and deletes up to `limit` shared values that
 -- no session_content_blobs row of the workspace names and that are older than
--- ten minutes. As a definer it sees the references of every session,
--- including private ones the caller's row security hides. Writers hold the
+-- ten minutes. It needs no claim: its caller sets that workspace's scope and
+-- no subject, which admits the owner to every session's references in the
+-- workspace, private ones included, as collect_session_content_garbage_v1. Writers hold the
 -- workspace's content lock shared from finding or storing a shared value until
 -- they commit the reference to it, so the collector works in two steps, as the
 -- session collector does since 1988:
@@ -75,6 +86,27 @@ CREATE POLICY workspace_isolation ON workspace_content_blobs
   USING (opengeni_private.workspace_rls_visible(account_id, workspace_id))
   WITH CHECK (opengeni_private.workspace_rls_visible(account_id, workspace_id));
 
+-- The workspace_content maintenance claim reads every workspace's values (the
+-- candidate finder below), as 1960 registered a claim's read for its table.
+DO $workspace_content_claim$
+DECLARE
+  capability constant text :=
+    pg_catalog.format('select:%I.%I', current_schema(), 'workspace_content_blobs');
+  owner_role name;
+BEGIN
+  SELECT pg_catalog.pg_get_userbyid(routine.proowner) INTO STRICT owner_role
+  FROM pg_catalog.pg_proc routine
+  WHERE routine.oid = 'opengeni_private.maintenance_claim_active(text,text)'::regprocedure;
+  INSERT INTO opengeni_private.maintenance_claim_grants (operation, capability)
+  VALUES ('workspace_content', capability)
+  ON CONFLICT DO NOTHING;
+  EXECUTE pg_catalog.format(
+    'CREATE POLICY zz_maintenance_claim_select ON workspace_content_blobs FOR SELECT TO %I '
+    'USING ((SELECT opengeni_private.maintenance_claim_active((CURRENT_USER)::text, %L::text)))',
+    owner_role, capability);
+END
+$workspace_content_claim$;
+
 REVOKE ALL ON TABLE workspace_content_blobs FROM PUBLIC;
 DO $$
 DECLARE application_role text;
@@ -116,11 +148,15 @@ BEGIN
   EXECUTE pg_catalog.format($definition$
     CREATE FUNCTION opengeni_private.workspace_content_garbage_candidates_v1(p_limit integer)
     RETURNS TABLE(account_id uuid, workspace_id uuid)
-    LANGUAGE sql
-    STABLE
+    LANGUAGE plpgsql
+    VOLATILE
     SECURITY DEFINER
     SET search_path = pg_catalog, %1$I, pg_temp
     AS $body$
+    #variable_conflict use_column
+    DECLARE maintenance_claim uuid := opengeni_private.maintenance_claim_open('workspace_content');
+    BEGIN
+      RETURN QUERY
       SELECT stored.account_id, stored.id
       FROM workspaces stored
       LEFT JOIN opengeni_private.workspace_content_collections collection
@@ -132,7 +168,12 @@ BEGIN
         AND (collection.workspace_id IS NULL
           OR collection.collected_before < pg_catalog.now() - interval '1 hour')
       ORDER BY collection.collected_before NULLS FIRST, stored.id
-      LIMIT least(greatest(p_limit, 0), 1000)
+      LIMIT least(greatest(p_limit, 0), 1000);
+      IF maintenance_claim IS NOT NULL THEN
+        DELETE FROM opengeni_private.maintenance_claim_capabilities claim
+        WHERE claim.id = maintenance_claim;
+      END IF;
+    END
     $body$
   $definition$, data_schema);
 
