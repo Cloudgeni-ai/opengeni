@@ -1,5 +1,18 @@
 # @opengeni/example-northstar-support
 
+## 0.0.265
+
+### Patch Changes
+
+- Updated dependencies [68d6d49]
+- Updated dependencies [68d6d49]
+- Updated dependencies [68d6d49]
+- Updated dependencies [21a4479]
+- Updated dependencies [68d6d49]
+- Updated dependencies [21a4479]
+  - @opengeni/react@6.51.0
+  - @opengeni/sdk@6.51.0
+
 ## 0.0.264
 
 ### Patch Changes
