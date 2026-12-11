@@ -8054,40 +8054,52 @@ function githubRepositoryFolder(name: unknown): string | null {
 
 /**
  * Whether an event about the repository whose folder this is could fire the
- * trigger: its `data.repository.full_name` conditions, as event matching
- * reads them (names compared by their folder; `contains` ignores case). An
- * exclusion, or a condition it can't read, counts as matching.
+ * trigger, under its `data.repository.full_name` conditions as event matching
+ * reads them. GitHub's spelling of that repository isn't known here, only its
+ * folder (the name in lowercase). An exact inclusion (`equals`, `in`) pins it
+ * to the names listed that open in this folder, and the other conditions are
+ * then read on those names exactly. Without one, any spelling may come, so an
+ * exclusion never rules the folder out; `contains` ignores case either way.
+ * A condition it can't read counts as matching.
  */
 function repositoryFolderCouldMatch(
   conditions: readonly { field: string; op: string; value?: unknown }[],
   folder: string,
 ): boolean {
-  const name = folder.slice(GITHUB_REPOSITORY_FOLDERS.length + 1);
-  const among = (value: unknown) =>
-    (Array.isArray(value) ? value : [value]).some((one) => githubRepositoryFolder(one) === folder);
-  return conditions.every((condition) => {
-    if (condition.field !== "data.repository.full_name") return true;
+  const lowered = folder.slice(GITHUB_REPOSITORY_FOLDERS.length + 1);
+  const listed = (value: unknown) => (Array.isArray(value) ? value : [value]);
+  const repository = conditions.filter(
+    (condition) => condition.field === "data.repository.full_name",
+  );
+  let names: string[] | null = null;
+  for (const condition of repository) {
+    if (condition.op !== "equals" && condition.op !== "in") continue;
+    const these = listed(condition.value).filter(
+      (one): one is string => typeof one === "string" && githubRepositoryFolder(one) === folder,
+    );
+    names = names ? names.filter((name) => these.includes(name)) : these;
+  }
+  const holds = (condition: { op: string; value?: unknown }, name: string | null) => {
     switch (condition.op) {
       case "equals":
       case "in":
-        return among(condition.value);
-      // Event matching compares names exactly, but GitHub's own spelling of
-      // this folder's repository isn't known here: any spelling but the one
-      // excluded still fires it, and its checkout lands in the same folder.
-      // So an exclusion never frees the folder.
+        // Already applied to `names`.
+        return true;
       case "not_equals":
       case "not_in":
-        return true;
+        return name === null || !listed(condition.value).includes(name);
       case "contains":
         return typeof condition.value === "string"
-          ? name.includes(condition.value.toLowerCase())
+          ? lowered.includes(condition.value.toLowerCase())
           : true;
       case "not_exists":
         return false;
       default:
         return true;
     }
-  });
+  };
+  const candidates: (string | null)[] = names ?? [null];
+  return candidates.some((name) => repository.every((condition) => holds(condition, name)));
 }
 
 /**

@@ -94,6 +94,44 @@ test("not when its own file takes the folder an event's repository would open in
       ).toBe(false);
     }
   }
+  // With an exact inclusion, the names it lists are the only spellings, so an
+  // exclusion of one of them is exact.
+  const both = {
+    ...onGitHub,
+    agentConfig: { resources: [{ kind: "file", mountPath: "repos/github.com/acme/api" }] },
+    events: {
+      triggers: [
+        {
+          sourceId: "source-github",
+          conditions: [
+            { field: "data.repository.full_name", op: "in", value: ["acme/api", "acme/web"] },
+            { field: "data.repository.full_name", op: "not_in", value: ["acme/api"] },
+          ],
+        },
+      ],
+    },
+  };
+  expect(automationBringsRepository(both, kind)).toBe(true);
+  // One it lists in another spelling still opens in that folder.
+  expect(
+    automationBringsRepository(
+      {
+        ...both,
+        events: {
+          triggers: [
+            {
+              sourceId: "source-github",
+              conditions: [
+                { field: "data.repository.full_name", op: "in", value: ["acme/api", "Acme/API"] },
+                { field: "data.repository.full_name", op: "not_equals", value: "acme/api" },
+              ],
+            },
+          ],
+        },
+      },
+      kind,
+    ),
+  ).toBe(false);
   // Let through, it is.
   expect(
     automationBringsRepository(withFile("repos/github.com/acme/api", ["acme/web"], "not_in"), kind),
