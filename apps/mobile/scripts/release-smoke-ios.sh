@@ -1,12 +1,19 @@
 #!/usr/bin/env bash
-# Starts a Release simulator build (no Metro) and checks that it stays up through
-# launch, a chat link and a reply push. Usage: release-smoke-ios.sh <Opengeni.app> <output dir>
+# Starts a Release simulator build (no Metro), signed out, and checks that each step
+# shows the screen it should: the sign-in screen at launch, the chat screen after a
+# chat link, the app still up and unprompted after a reply push arrives, and the
+# sign-in screen after a relaunch. The screen is read from screenshots with Vision.
+# A push is only delivered here; tapping it needs a device or TestFlight.
+# Usage: release-smoke-ios.sh <Opengeni.app> <output dir>
 set -euo pipefail
 
 app="$1"
 out="$2"
 bundle="ai.opengeni.ios"
 mkdir -p "$out"
+
+tools="$(mktemp -d)"
+swiftc -O -o "$tools/screen-text" "$(dirname "$0")/screen-text.swift"
 
 device="$(xcrun simctl list devices available -j |
   jq -r '[.devices | to_entries[] | select(.key | test("iOS")) | .value[] | select(.name | test("^iPhone"))] | last | .udid')"
@@ -46,38 +53,67 @@ running() {
   xcrun simctl spawn "$device" launchctl list | awk -v id="UIKitApplication:$bundle" 'index($3, id) == 1 && $1 != "-" { found = 1 } END { exit !found }'
 }
 
+# check <step> <seconds to wait> <text the screen must show, as an extended regex>
 check() {
-  local step="$1"
-  sleep "${2:-12}"
+  local step="$1" expect="$3"
+  sleep "$2"
   xcrun simctl io "$device" screenshot "$out/$step.png" >/dev/null
   if ! running || [ -n "$(crash_reports)" ]; then
     echo "The app stopped after: $step" >&2
     crash_reports | while read -r report; do cp "$report" "$out/"; done
     exit 1
   fi
-  echo "Still running after: $step"
+  "$tools/screen-text" "$out/$step.png" >"$out/$step.txt"
+  if grep -qE 'Open in .?Opengeni' "$out/$step.txt"; then
+    echo "The \"Open in Opengeni?\" prompt covers the app after: $step" >&2
+    exit 1
+  fi
+  if ! grep -qiE "$expect" "$out/$step.txt"; then
+    echo "After $step the screen doesn't show \"$expect\". It shows:" >&2
+    cat "$out/$step.txt" >&2
+    exit 1
+  fi
+  echo "Shows the expected screen after: $step"
 }
+
+signed_out="sign-in|sign in"
+# Signed out, the chat screen opens and says it can't load the chat.
+chat_screen="load this session"
 
 touch "$out/started"
 xcrun simctl install "$device" "$app"
 xcrun simctl launch "$device" "$bundle"
-check launch 25
+check launch 25 "$signed_out"
 
 session="00000000-0000-4000-8000-000000000001"
 workspace="00000000-0000-4000-8000-000000000002"
+subject="00000000-0000-4000-8000-000000000003"
 xcrun simctl openurl "$device" "opengeni://session/$session?workspace=$workspace&at=5"
-check chat-link
+check chat-link 12 "$chat_screen"
 
+# The shape apps/api/src/native-push-dispatch.ts sends for a ready reply.
 cat >"$out/reply-push.json" <<JSON
 {
   "Simulator Target Bundle": "$bundle",
-  "aps": { "alert": { "title": "Opengeni", "body": "Your agent replied." }, "sound": "default" },
-  "body": { "rule": "reply_ready", "sessionId": "$session", "workspaceId": "$workspace", "sequence": 5 }
+  "aps": {
+    "alert": { "title": "Opengeni", "body": "Your agent replied." },
+    "sound": "default",
+    "thread-id": "$session",
+    "interruption-level": "active"
+  },
+  "body": {
+    "rule": "reply_ready",
+    "sessionId": "$session",
+    "workspaceId": "$workspace",
+    "subjectId": "$subject",
+    "sequence": 5
+  }
 }
 JSON
 xcrun simctl push "$device" "$bundle" "$out/reply-push.json"
-check reply-push
+check reply-push 12 "$chat_screen"
 
 xcrun simctl terminate "$device" "$bundle"
 xcrun simctl launch "$device" "$bundle"
-check relaunch
+check relaunch 12 "$signed_out"
+rm -rf "$tools"

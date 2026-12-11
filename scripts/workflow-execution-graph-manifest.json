@@ -82,7 +82,7 @@
     },
     {
       "path": ".github/workflows/mobile-release-check.yml",
-      "sha256": "b2f7ca008c6c9f0ecea8391179881cba48c4d7bec0849a282ef0ec96e63921d2"
+      "sha256": "2c9d106435a1204dab9feddf03b20adbd8682b07817ebed38dc552a2ef52bc23"
     },
     {
       "path": ".github/workflows/open-version-pr.yml",
