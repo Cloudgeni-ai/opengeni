@@ -1470,14 +1470,12 @@ export function registerRecordingRoutes(
     );
     let finalized = false;
     try {
-      // When the recording's end is known, its calendar is read alongside
-      // finalizing, so it adds little or no wait. It never fails the
-      // finalize, even when finalizing does first.
-      // An end stored by an earlier finalize without one may be when that
-      // upload finished, so only the recorder's own end counts here.
-      const knownEnd = body.endedAt ?? null;
-      const namedEarly = knownEnd
-        ? calendarTitleAtEnd(actor, current, new Date(knownEnd)).catch(() => null)
+      // With the recorder's end, its calendar is read alongside finalizing,
+      // so it adds little or no wait; it counts only when this request is
+      // the one that finalizes it. It never fails the finalize, even when
+      // finalizing does first.
+      const namedEarly = body.endedAt
+        ? calendarTitleAtEnd(actor, current, new Date(body.endedAt)).catch(() => null)
         : null;
       // Finish saving captured audio even when we cannot process it. Do not
       // select a provider or bill for a transcription the person hasn't allowed.
@@ -1502,9 +1500,9 @@ export function registerRecordingRoutes(
         }),
       );
       // Named before its transcript starts, so its notes see the name.
-      // Without an end from the recorder, the audio's own length tells it,
-      // never the time the upload finished.
-      const title = await (namedEarly ??
+      // Otherwise the audio's own length tells when it ended: never the
+      // time an upload finished, nor a retry's end that finalizing ignored.
+      const title = await ((result.finalized ? namedEarly : null) ??
         calendarTitleAtEnd(
           actor,
           result.recording,

@@ -856,8 +856,6 @@ describe("a call recorded just before a calendar meeting", () => {
       at: time("08:00"),
       until: time("08:12"),
     });
-    expect(new URL(requests.at(-1)!).searchParams.get("timeMax")).toBe(
-      "2026-12-11T08:10:01.000Z",
-    );
+    expect(new URL(requests.at(-1)!).searchParams.get("timeMax")).toBe("2026-12-11T08:10:01.000Z");
   });
 });
