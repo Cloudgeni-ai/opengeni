@@ -53,6 +53,7 @@ import {
   CheckIcon,
   ChevronDownIcon,
   ChevronRightIcon,
+  ClockIcon,
   CornerDownRightIcon,
   PauseCircleIcon,
   PauseIcon,
@@ -4719,6 +4720,8 @@ function UserMessageRow({
   const t = useOpenGeniText();
   const enter = useEntranceAnimation();
   const deliveryFailed = item.delivery?.state === "failed";
+  // Under the composer's offline queue: why a message is not sent yet.
+  const waiting = item.delivery?.state === "sending" ? item.delivery.waiting : undefined;
   const resources = item.resources ?? [];
   // A send with only attachments carries a stand-in for the agent; show none.
   const text = displayedUserMessageText(t, item);
@@ -4780,7 +4783,7 @@ function UserMessageRow({
         {deliveryFailed ? (
           <div
             role="status"
-            className="flex max-w-full flex-col items-start gap-1 px-1 text-og-xs text-og-status-failed"
+            className="flex max-w-full flex-col items-end gap-1 px-1 text-og-xs text-og-status-failed"
           >
             <span className="flex min-w-0 items-start gap-1">
               <TriangleAlertIcon className="size-3.5 shrink-0" aria-hidden="true" />
@@ -4788,7 +4791,7 @@ function UserMessageRow({
                 {item.delivery?.error || t("messageTimeline.messageNotSent")}
               </span>
             </span>
-            <div className="flex flex-wrap items-center gap-2">
+            <div className="flex flex-wrap items-center justify-end gap-2">
               {item.delivery?.onEdit ? (
                 <button
                   type="button"
@@ -4817,6 +4820,29 @@ function UserMessageRow({
                 </button>
               ) : null}
             </div>
+          </div>
+        ) : waiting ? (
+          <div
+            role="status"
+            className="flex max-w-full flex-wrap items-center justify-end gap-x-2 gap-y-1 px-1 text-og-xs text-og-fg-subtle"
+          >
+            <span className="flex min-w-0 items-center gap-1">
+              <ClockIcon className="size-3.5 shrink-0" aria-hidden="true" />
+              <span className="min-w-0 break-words">
+                {waiting === "connection"
+                  ? t("messageTimeline.waitingForConnection")
+                  : t("messageTimeline.waitingToSend")}
+              </span>
+            </span>
+            {item.delivery?.onRemove ? (
+              <button
+                type="button"
+                className="font-medium text-og-fg-subtle underline decoration-og-border underline-offset-2 hover:text-og-fg"
+                onClick={item.delivery.onRemove}
+              >
+                {t("messageTimeline.remove")}
+              </button>
+            ) : null}
           </div>
         ) : null}
       </div>

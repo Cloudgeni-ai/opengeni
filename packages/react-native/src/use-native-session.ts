@@ -42,6 +42,7 @@ import {
   type NativeFileAttachmentsResult,
 } from "./attachments";
 import { useOpenGeniReactNativeEnvironment } from "./environment";
+import { useNativeOpenChat } from "./pending-sends";
 import {
   useNativeReadAcknowledgement,
   type SessionAttentionClientLike,
@@ -148,6 +149,21 @@ type NativeSessionOptions<Client extends ChatClient = OpenGeniClient> = {
   busySend?: ComposerBusySend;
   /** Under `busySend: "steer"`, also offer Queue beside Send while the agent works. */
   offerQueue?: boolean;
+  /**
+   * Messages sent without a connection wait on the device and go out, once
+   * and in order, when it is back (the composer's `offlineSendQueue`). Off
+   * unless set; with it, mount `OpenGeniNativePendingSends` to also send them
+   * while the chat is closed or after a restart.
+   */
+  offlineSendQueue?: boolean;
+  /**
+   * The newest event sequence the person has seen in this chat. Omitted:
+   * everything loaded counts as read while the app is in front. Pass the
+   * sequence the timeline showed (see `onNewestInView`), or null while the
+   * screen is covered: replies after it stay unread, so their notifications
+   * still go out.
+   */
+  readThrough?: number | null;
 };
 
 export function useOpenGeniNativeSession(
@@ -206,7 +222,9 @@ export function useOpenGeniNativeSession(
     sendExtras: () => ({ resources: attachments.readyResources }),
     sendBlocked: () => attachments.hasUnresolved,
     ...nativeComposerAttachmentCallbacks(attachments),
+    offlineSendQueue: input.offlineSendQueue === true,
   });
+  useNativeOpenChat(input.workspaceId, input.sessionId);
   const control = useSessionControl(input.sessionId, {
     client: input.client,
     workspaceId: input.workspaceId,
@@ -241,7 +259,8 @@ export function useOpenGeniNativeSession(
     sessionId: input.sessionId,
     session: session.session ?? null,
     events: events.events,
-    active: environment.active,
+    active: environment.active && input.readThrough !== null,
+    seenThrough: input.readThrough ?? undefined,
   });
   const mcpApprovalPolicy = useSessionMcpApprovalPolicy(
     input.sessionId,

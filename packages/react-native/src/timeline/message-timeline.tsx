@@ -247,6 +247,21 @@ export interface NativeMessageTimelineProps extends NativeActivityOptions {
    * then lands on its row, or the nearest row before it, once.
    */
   focusSequence?: number | null | undefined;
+  /**
+   * The newest event sequence these items reflect. `onNewestInView` reports
+   * it back once the timeline has laid those items out.
+   */
+  throughSequence?: number | undefined;
+  /**
+   * Whether the newest messages are in view, reported after the layout or
+   * scroll that measured it: true each time they are (their end, the latest
+   * answer where the timeline keeps it, or a landing on the newest row),
+   * false once when they leave. `throughSequence` is the one the measured
+   * layout was rendered with (null if the host sets none), never one whose
+   * rows have not been laid out yet, so a host can count exactly that much
+   * as shown and what arrives off screen as not yet seen.
+   */
+  onNewestInView?: ((inView: boolean, throughSequence: number | null) => void) | undefined;
   contentInsetTop?: number | undefined;
   contentInsetBottom?: number | undefined;
   /** Height of host chrome floating over the timeline's bottom edge (a floating composer). */
@@ -348,6 +363,17 @@ export function MessageTimeline(props: NativeMessageTimelineProps) {
   // (content growing before the first scroll-to-end) must not unstick it.
   const readerScrolling = useRef(false);
   const [showJump, setShowJump] = useState(false);
+  const newestInView = useRef<boolean | null>(null);
+  const onNewestInView = props.onNewestInView;
+  // The newest row, and the landing on it (its key and scroll offset), if
+  // the timeline opened there: that row is on screen though its end is not.
+  const newestGroupKey = useRef<string | null>(null);
+  newestGroupKey.current = groups.length > 0 ? groupKey(groups[groups.length - 1]!) : null;
+  const landedOnNewest = useRef<{ key: string; y: number } | null>(null);
+  // Where the newest row ends, from a marker laid out after it, and the
+  // sequence the laid-out rows were rendered with.
+  const newestEnd = useRef<{ y: number; through: number | null } | null>(null);
+  const throughStamp = props.throughSequence ?? null;
   // "Back to your message": prompt rows' content offsets, read on scroll.
   const promptFrames = useRef(new Map<string, { top: number; bottom: number }>()).current;
   const [questionNav, setQuestionNav] = useState<string | null>(null);
@@ -681,6 +707,35 @@ export function MessageTimeline(props: NativeMessageTimelineProps) {
     const { contentOffset, contentSize, layoutMeasurement } = event.nativeEvent;
     return contentSize.height - layoutMeasurement.height - contentOffset.y;
   }, []);
+  const reportNewestInView = useCallback(
+    (inView: boolean) => {
+      if (!inView && newestInView.current === false) return;
+      newestInView.current = inView;
+      onNewestInView?.(inView, newestEnd.current?.through ?? null);
+    },
+    [onNewestInView],
+  );
+  // The newest is seen at the end of the content, and wherever the timeline
+  // itself keeps it (following the latest prompt and its answer, which may
+  // be taller than the screen).
+  const newestSeen = useCallback((distance: number) => {
+    if (following.current || distance < 48) return true;
+    const landing = landedOnNewest.current;
+    // Still on the newest row it landed on (reading down it keeps it in view).
+    return (
+      landing !== null &&
+      landing.key === newestGroupKey.current &&
+      scrollY.current >= landing.y - 48
+    );
+  }, []);
+  // Content that fits the screen, or a landing that leaves the offset where
+  // it was, fires no scroll: the layout itself says whether the newest is
+  // seen, once both the viewport and the newest row's end are measured.
+  const layoutNewestInView = useCallback(() => {
+    const end = newestEnd.current;
+    if (viewportHeight.current <= 0 || end === null) return;
+    reportNewestInView(newestSeen(end.y - viewportHeight.current - scrollY.current));
+  }, [newestSeen, reportNewestInView]);
   const onScroll = useCallback(
     (event: NativeSyntheticEvent<NativeScrollEvent>) => {
       const distance = measure(event);
@@ -689,6 +744,12 @@ export function MessageTimeline(props: NativeMessageTimelineProps) {
       setShowJump(!empty.current && distance > 240 && (!following.current || !followTail.current));
       const { contentOffset, layoutMeasurement } = event.nativeEvent;
       scrollY.current = contentOffset.y;
+      // Measured against the newest row's last layout, not this sample's
+      // content size: rows rendered since then are not in view yet.
+      const end = newestEnd.current;
+      if (end !== null) {
+        reportNewestInView(newestSeen(end.y - layoutMeasurement.height - contentOffset.y));
+      }
       // The reader is approaching the oldest loaded row: fetch the window before it.
       // Momentum after a fling counts too, so this keys on follow, not the drag.
       if (!following.current && contentOffset.y < OLDER_HISTORY_PREFETCH_PX) requestOlder();
@@ -702,7 +763,7 @@ export function MessageTimeline(props: NativeMessageTimelineProps) {
       });
       setQuestionNav((current) => (current === next ? current : next));
     },
-    [measure, promptFrames, requestOlder, updatePinned],
+    [measure, newestSeen, promptFrames, reportNewestInView, requestOlder, updatePinned],
   );
   const onScrollEnd = useCallback(
     (event: NativeSyntheticEvent<NativeScrollEvent>) => {
@@ -735,11 +796,12 @@ export function MessageTimeline(props: NativeMessageTimelineProps) {
         }
       }
       followAnswer();
+      layoutNewestInView();
       // A short window can't be scrolled, so it could never reach the top: keep loading.
       if (viewportHeight.current > 0 && height < viewportHeight.current + OLDER_HISTORY_PREFETCH_PX)
         requestOlder();
     },
-    [requestOlder, followAnswer],
+    [requestOlder, followAnswer, layoutNewestInView],
   );
   const followLatestSignal = props.followLatestSignal ?? 0;
   const lastFollowLatestSignal = useRef(0);
@@ -799,7 +861,12 @@ export function MessageTimeline(props: NativeMessageTimelineProps) {
     landed.current = focusSequence;
     scrollY.current = Math.max(0, top - 12);
     scrollRef.current?.scrollTo({ y: scrollY.current, animated: false });
-  }, [focusSequence, focusIndex, groups, groupTops, layoutPass, requestOlder]);
+    // Landing on the newest row shows it, even when it is taller than the screen.
+    if (focusIndex === groups.length - 1) {
+      landedOnNewest.current = { key: groupKey(groups[focusIndex]!), y: scrollY.current };
+      layoutNewestInView();
+    }
+  }, [focusSequence, focusIndex, groups, groupTops, layoutNewestInView, layoutPass, requestOlder]);
   const activityOptions = useMemo<NativeActivityOptions>(
     () => ({
       toolRenderers: props.toolRenderers,
@@ -863,6 +930,7 @@ export function MessageTimeline(props: NativeMessageTimelineProps) {
                       // times a second, and snapping to the end on each pass would undo
                       // the drag before it got far. Follow is re-decided when it ends.
                       following.current = false;
+                      landedOnNewest.current = null;
                       props.onReaderScrollStart?.();
                     }}
                     onScrollEndDrag={onScrollEnd}
@@ -873,6 +941,7 @@ export function MessageTimeline(props: NativeMessageTimelineProps) {
                     onLayout={(event: LayoutChangeEvent) => {
                       viewportHeight.current = event.nativeEvent.layout.height;
                       followAnswer();
+                      layoutNewestInView();
                     }}
                     scrollEventThrottle={32}
                     onContentSizeChange={onContentSizeChange}
@@ -918,6 +987,7 @@ export function MessageTimeline(props: NativeMessageTimelineProps) {
                       return prompt || landing || noteId !== null ? (
                         <View
                           key={key}
+                          testID={landing ? "timeline-landing-row" : undefined}
                           style={folded ? { display: "none" } : undefined}
                           onLayout={(event) => {
                             const { y, height } = event.nativeEvent.layout;
@@ -940,6 +1010,22 @@ export function MessageTimeline(props: NativeMessageTimelineProps) {
                         <TimelineGroupView key={key} group={group} context={context} />
                       );
                     })}
+                    {/* Ends where the newest row does (its negative margin
+                        cancels the row gap). Remounted for each newest row or
+                        sequence, so its layout stamps exactly what it measured. */}
+                    <View
+                      key={`newest-end:${throughStamp ?? ""}:${newestGroupKey.current ?? ""}`}
+                      testID="timeline-newest-end"
+                      pointerEvents="none"
+                      style={{ height: 0, marginTop: -ROW_GAP_PX }}
+                      onLayout={(event: LayoutChangeEvent) => {
+                        newestEnd.current = {
+                          y: event.nativeEvent.layout.y,
+                          through: throughStamp,
+                        };
+                        layoutNewestInView();
+                      }}
+                    />
                     {props.trailing}
                   </ScrollView>
                   {pinned && stickyHeaders.get(pinned.key) ? (
@@ -1754,6 +1840,7 @@ function UserMessageRow({ item, context }: { item: UserMessageItem; context: Gro
   const theme = useNativeTimelineTheme();
   const m = useNativeTimelineMessages();
   const failed = item.delivery?.state === "failed";
+  const waiting = item.delivery?.state === "sending" ? item.delivery.waiting : undefined;
   const annotations = item.annotations ?? [];
   const sourceKey = item.annotationSource?.eventId;
   // A send with only attachments carries a stand-in for the agent; show none.
@@ -1817,54 +1904,156 @@ function UserMessageRow({ item, context }: { item: UserMessageItem; context: Gro
             ) : null}
           </View>
         ) : null}
-        <MessageFooter
-          text={text}
-          occurredAt={item.occurredAt}
-          align="end"
-          actions={context.renderMessageActions?.(item)}
-          onCopy={context.onCopy}
-        />
+        {/* Until a message is sent, why it isn't takes the time row's place
+            (no copy button or time yet); once sent, the time row returns. */}
         {failed ? (
           <View
-            style={{ flexDirection: "row", alignItems: "center", gap: 4, paddingHorizontal: 4 }}
+            testID="message-delivery-failed"
+            accessibilityRole="alert"
+            accessibilityLiveRegion="polite"
+            style={{
+              alignSelf: "stretch",
+              alignItems: "flex-end",
+              gap: 2,
+              paddingHorizontal: 4,
+              paddingVertical: 6,
+              minHeight: 44,
+              justifyContent: "center",
+            }}
           >
-            <Icon
-              scaleWithText
-              name="triangle-alert"
-              size={14}
-              color={theme.colors["status-failed"]}
-            />
-            <Text
+            <View
+              style={{ flexDirection: "row", alignItems: "flex-start", gap: 4, maxWidth: "100%" }}
+            >
+              <Icon
+                scaleWithText
+                name="triangle-alert"
+                size={14}
+                color={theme.colors["status-failed"]}
+              />
+              <Text
+                style={{
+                  ...fontStyle(theme),
+                  flexShrink: 1,
+                  fontSize: theme.size.xs,
+                  color: theme.colors["status-failed"],
+                }}
+              >
+                {item.delivery?.error || m.messageNotSent}
+              </Text>
+            </View>
+            <View
               style={{
-                ...fontStyle(theme),
-                fontSize: theme.size.xs,
-                color: theme.colors["status-failed"],
+                flexDirection: "row",
+                flexWrap: "wrap",
+                justifyContent: "flex-end",
+                columnGap: 12,
+                maxWidth: "100%",
               }}
             >
-              {item.delivery?.error || m.messageNotSent}
-            </Text>
-            {item.delivery?.onRetry ? (
-              <Pressable
-                hitSlop={TEXT_CONTROL_SLOP}
-                onPress={item.delivery.onRetry}
-                accessibilityRole="button"
+              {item.delivery?.onEdit ? (
+                <FailedSendAction
+                  label={t("messageTimeline.editMessage")}
+                  onPress={item.delivery.onEdit}
+                />
+              ) : null}
+              {item.delivery?.onRetry ? (
+                <FailedSendAction
+                  label={t("native.timeline.messageTimeline.retry")}
+                  onPress={item.delivery.onRetry}
+                />
+              ) : null}
+              {item.delivery?.onRemove ? (
+                <FailedSendAction
+                  label={t("messageTimeline.remove")}
+                  onPress={item.delivery.onRemove}
+                  quiet
+                />
+              ) : null}
+            </View>
+          </View>
+        ) : waiting ? (
+          <View
+            testID="message-delivery-waiting"
+            accessibilityRole="text"
+            accessibilityLiveRegion="polite"
+            style={{
+              flexDirection: "row",
+              flexWrap: "wrap",
+              alignItems: "center",
+              alignContent: "center",
+              justifyContent: "flex-end",
+              alignSelf: "flex-end",
+              maxWidth: "100%",
+              columnGap: 12,
+              minHeight: 44,
+            }}
+          >
+            <View style={{ flexDirection: "row", alignItems: "center", gap: 6, flexShrink: 1 }}>
+              <Icon scaleWithText name="clock" size={14} color={theme.colors["fg-subtle"]} />
+              <Text
+                style={{
+                  ...fontStyle(theme),
+                  flexShrink: 1,
+                  fontSize: theme.size.xs,
+                  color: theme.colors["fg-subtle"],
+                }}
               >
-                <Text
-                  style={{
-                    ...fontStyle(theme, 500),
-                    fontSize: theme.size.xs,
-                    color: theme.colors["status-failed"],
-                    textDecorationLine: "underline",
-                  }}
-                >
-                  {t("native.timeline.messageTimeline.retry")}
-                </Text>
-              </Pressable>
+                {waiting === "connection"
+                  ? t("messageTimeline.waitingForConnection")
+                  : t("messageTimeline.waitingToSend")}
+              </Text>
+            </View>
+            {/* Only one waiting behind another, never tried, can be taken back. */}
+            {item.delivery?.onRemove ? (
+              <FailedSendAction
+                label={t("messageTimeline.remove")}
+                onPress={item.delivery.onRemove}
+                quiet
+              />
             ) : null}
           </View>
-        ) : null}
+        ) : (
+          <MessageFooter
+            text={text}
+            occurredAt={item.occurredAt}
+            align="end"
+            actions={context.renderMessageActions?.(item)}
+            onCopy={context.onCopy}
+          />
+        )}
       </View>
     </Animated.View>
+  );
+}
+
+/** A failed or waiting send's Edit, Retry or Remove, as on web: underlined words. */
+// Beside each other 12 pt apart, so each word's target reaches 6 pt to the
+// side (never into its neighbour's) and 14 pt up and down.
+const SEND_ACTION_SLOP = { top: TEXT_CONTROL_SLOP, bottom: TEXT_CONTROL_SLOP, left: 6, right: 6 };
+
+function FailedSendAction({
+  label,
+  onPress,
+  quiet = false,
+}: {
+  label: string;
+  onPress: () => void;
+  quiet?: boolean;
+}) {
+  const theme = useNativeTimelineTheme();
+  return (
+    <Pressable hitSlop={SEND_ACTION_SLOP} onPress={onPress} accessibilityRole="button">
+      <Text
+        style={{
+          ...fontStyle(theme, 500),
+          fontSize: theme.size.xs,
+          color: quiet ? theme.colors["fg-subtle"] : theme.colors["status-failed"],
+          textDecorationLine: "underline",
+        }}
+      >
+        {label}
+      </Text>
+    </Pressable>
   );
 }
 

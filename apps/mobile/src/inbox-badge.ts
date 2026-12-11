@@ -142,6 +142,16 @@ export function closedNotifications(
       closed.push(identifier);
       continue;
     }
+    // A reply read anywhere (on the web, or another device) leaves the chat's
+    // reply item read, so its notification goes too. Without a reply item
+    // (replies kept out of the inbox) nothing says it was read: it stays.
+    if (data.rule === "reply_ready") {
+      const read = items.some(
+        (item) => item.sessionId === data.sessionId && item.kind === "reply" && !item.unread,
+      );
+      if (read) closed.push(identifier);
+      continue;
+    }
     const kinds =
       data.rule === "needs_input"
         ? ["question", "approval", "goal_paused"]

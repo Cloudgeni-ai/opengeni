@@ -75,6 +75,8 @@ export type UserMessageItem = {
   delivery?:
     | {
         state: "sending" | "queued" | "failed";
+        /** Why a message still sending waits on this device (see `ComposerOptimisticMessage.waiting`). */
+        waiting?: "connection" | "earlier" | undefined;
         error?: string | undefined;
         onRetry?: (() => void) | undefined;
         onEdit?: (() => void) | undefined;
