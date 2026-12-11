@@ -34,6 +34,13 @@ message Empty {}
 `).root;
 
 const prefix = "/modal.task_command_router.TaskCommandRouter/";
+// The frozen identity of the Start encoding recipe, not the installed
+// protobufjs version. Descriptors carry it, their fingerprint hashes it, and
+// @opengeni/contracts accepts exactly this literal, so a protobufjs upgrade
+// that encodes Start to the same bytes keeps it (7.6.6 does; the wire tests
+// pin the bytes and the fingerprint and fail otherwise). Revise it only for an
+// encoder that changes either, expand then contract: first release a contract
+// that accepts both identities, then emit the new one.
 const startEncoderVersion = "protobufjs@7.6.5";
 // Fingerprint of this local schema and encoding recipe, not an attestation of
 // transmitted bytes. Unary RPC serialization still re-encodes the snapshot;

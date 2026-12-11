@@ -22,7 +22,7 @@
     },
     {
       "path": ".github/workflows/backup-image.yml",
-      "sha256": "1e67aca8cf12ada49fe2b99bcfcde198f58b97f572fc7a90902fc3e5bf624662"
+      "sha256": "4222e5ab17a8f1650764193c8210e4f3a94eff28713d3b1b8a9309732d7530cc"
     },
     {
       "path": ".github/workflows/bot-pin-pr-queue.yml",
@@ -42,7 +42,7 @@
     },
     {
       "path": ".github/workflows/ci.yml",
-      "sha256": "4bd42644ca7c805213a869d148fac3c1d526d74c14a73b9db084ee15f9f717a0"
+      "sha256": "aa27adcad37fd3c590cb0ad4a060e425918b2263a3d9870e36841107c3ed3486"
     },
     {
       "path": ".github/workflows/compact-session-view.yml",
@@ -150,7 +150,7 @@
     },
     {
       "path": ".github/workflows/release-candidate.yml",
-      "sha256": "98e462ec1209fafc4293179f716a5215f8da6de93d97fece4aacdc8b02d2885c"
+      "sha256": "612f5ffe58db159d35dc7350a1717293c18c6d74308fe8f55162579071b05994"
     },
     {
       "path": ".github/workflows/release-embedded.yml",

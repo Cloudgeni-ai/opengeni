@@ -234,6 +234,7 @@ test("published server images ship exactly one Bun, the distrusted one", async (
   );
   expect(dockerfile).toContain(
     "FROM debian:${DEBIAN_RELEASE}-slim AS server-runtime-base\n" +
+      "COPY --link --from=debian-updates /out/ /\n" +
       "COPY --link --from=bun-layer /out/ /\n",
   );
   // The runtime's Debian release is the builders' (checked in source-base).

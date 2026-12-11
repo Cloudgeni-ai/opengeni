@@ -46,7 +46,7 @@ RUN set -eux; \
 # ---- runtime stage --------------------------------------------------------------
 # Distroless static: no shell, no package manager, a nonroot user — minimal attack
 # surface. The static musl binary needs nothing from the base image.
-FROM gcr.io/distroless/static-debian12:nonroot AS runtime
+FROM gcr.io/distroless/static-debian13:nonroot AS runtime
 
 COPY --from=build /opengeni-relay /usr/local/bin/opengeni-relay
 
