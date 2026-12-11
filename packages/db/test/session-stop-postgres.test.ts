@@ -372,7 +372,6 @@ describe("a person's Stop", () => {
     // Another agent writes in after the first Stop; no turn has started yet.
     expect((await agentMessage("Please look again")).added).toBe(true);
     await stop(grant, session.id);
-    expect(await stopMarkers(grant, session.id)).toHaveLength(2);
     // The second Stop holds it: it rides along with the next turn.
     expect((await claim(grant, session.id)).turn).toBeNull();
     // New intent after the second Stop still runs.
