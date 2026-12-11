@@ -118,6 +118,47 @@ test("a warm miss is classified against the previous call of the same model", as
   expect(hit.promptCacheDiagnostics).toEqual({ request: fingerprint("c") });
 }, 180_000);
 
+test("a miss that reads only what the session's first call read stops at the shared prefix", async () => {
+  const base = await scope();
+  const start = Date.UTC(2026, 0, 1);
+  const observed = { request: fingerprint("b") };
+  // The first call reads the prefix other sessions wrote; the second warms the session.
+  await call(base, { at: start, inputTokens: 60_000, cachedTokens: 43_520, promptCache: observed });
+  await call(base, {
+    at: start + 20_000,
+    inputTokens: 200_000,
+    cachedTokens: 59_000,
+    promptCache: observed,
+  });
+  const warm = await call(base, {
+    at: start + 40_000,
+    inputTokens: 201_000,
+    cachedTokens: 199_500,
+    promptCache: observed,
+  });
+  expect(warm.promptCacheDiagnostics).toEqual(observed);
+  const prefixOnly = await call(base, {
+    at: start + 60_000,
+    inputTokens: 202_000,
+    cachedTokens: 43_520,
+    promptCache: observed,
+  });
+  expect(prefixOnly.promptCacheDiagnostics?.warmMiss).toEqual({
+    class: "shared_prefix_only",
+    expectedCachedTokens: 201_000,
+    previousSourceKey: warm.sourceKey,
+    gapMs: 20_000,
+    sharedPrefixTokens: 43_520,
+  });
+  const deeper = await call(base, {
+    at: start + 80_000,
+    inputTokens: 203_000,
+    cachedTokens: 90_112,
+    promptCache: observed,
+  });
+  expect(deeper.promptCacheDiagnostics?.warmMiss?.class).toBe("unexplained");
+}, 180_000);
+
 test("repair paths that omit the observation leave diagnostics empty", async () => {
   const base = await scope();
   const start = Date.UTC(2026, 0, 1);
