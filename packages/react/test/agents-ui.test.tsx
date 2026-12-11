@@ -6,6 +6,7 @@ import {
   agentInitialsAvatar,
   NEW_AGENT_DEFAULT_INSTRUCTIONS,
   NEW_AGENT_DEFAULT_TOOL_PERMISSIONS,
+  type AgentRepository,
 } from "@opengeni/contracts";
 
 GlobalRegistrator.register();
@@ -129,6 +130,20 @@ async function unmountCurrent() {
   await act(async () => current.unmount());
   current.container.remove();
   mounted = null;
+}
+
+/** Removes a row's entry the one way the agent page offers: Remove in the row's ⋯. */
+async function removeFromMenu(container: HTMLElement, name: string) {
+  // The menu stand-in renders its items in place, next to its ⋯ button.
+  const controls = button(container, `More actions for ${name}`).closest<HTMLElement>(
+    "[data-agent-row-controls]",
+  )!;
+  const item = [...controls.querySelectorAll<HTMLElement>("[role='menuitem']")].find(
+    (entry) => entry.textContent?.trim() === "Remove",
+  );
+  if (!item) throw new Error(`No Remove in the menu for ${name}`);
+  await act(async () => item.click());
+  await flush();
 }
 
 function button(container: HTMLElement, name: string): HTMLButtonElement {
@@ -274,7 +289,39 @@ test("the form saves a repository re-added through a reinstalled GitHub App", ()
   expect(agentChanges(agent, values([held]))).toEqual({ expectedVersion: 3 });
   expect(agentChanges(agent, values([{ ...held, githubInstallationId: 12 }]))).toEqual({
     expectedVersion: 3,
-    repositories: [{ githubRepositoryId: 1, githubInstallationId: 12, fullName: "acme/api" }],
+    repositories: [
+      { githubRepositoryId: 1, githubInstallationId: 12, fullName: "acme/api", enabled: true },
+    ],
+  });
+});
+
+test("the form saves a repository that was off, removed and chosen again, as on", () => {
+  const off = {
+    githubRepositoryId: 1,
+    githubInstallationId: 9,
+    fullName: "acme/api",
+    defaultBranch: "main",
+    enabled: false,
+  };
+  const agent = makeAgent({ version: 3, repositories: [off] });
+  const values = (repositories: AgentRepository[]) => ({
+    name: agent.name,
+    description: agent.description,
+    avatar: agent.avatar,
+    instructions: agent.instructions,
+    memoryEnabled: agent.memory.enabled,
+    visibility: agent.visibility,
+    repositories,
+  });
+  // Kept as it is: nothing to save.
+  expect(agentChanges(agent, values([off]))).toEqual({ expectedVersion: 3 });
+  // Chosen again from the picker, which gives it no `enabled`: on.
+  const { enabled: _enabled, ...chosenAgain } = off;
+  expect(agentChanges(agent, values([chosenAgain]))).toEqual({
+    expectedVersion: 3,
+    repositories: [
+      { githubRepositoryId: 1, githubInstallationId: 9, fullName: "acme/api", enabled: true },
+    ],
   });
 });
 
@@ -2468,6 +2515,10 @@ test("the agent page's Repositories: chosen once on the agent, each change saved
   await flush();
   const section = () => container.querySelector<HTMLElement>("[data-agent-repositories]")!;
   expect(section().textContent).toContain("Choose what it works on.");
+  // Adding is the + on the section title, as When it works adds.
+  expect(
+    section().querySelector("[data-slot='section-action'] [aria-label='Add a repository']"),
+  ).not.toBeNull();
   const add = async (fullName: string) => {
     await act(async () =>
       section().querySelector<HTMLElement>("[aria-label='Add a repository']")!.click(),
@@ -2486,8 +2537,8 @@ test("the agent page's Repositories: chosen once on the agent, each change saved
     .map((call) => call[3] as { expectedVersion: number; repositories: unknown[] });
   expect(updates.map((update) => update.expectedVersion)).toEqual([1, 2]);
   expect(updates[1]!.repositories).toEqual([
-    { githubRepositoryId: 2, githubInstallationId: 9, fullName: "acme/web" },
-    { githubRepositoryId: 1, githubInstallationId: 9, fullName: "acme/api" },
+    { githubRepositoryId: 2, githubInstallationId: 9, fullName: "acme/web", enabled: true },
+    { githubRepositoryId: 1, githubInstallationId: 9, fullName: "acme/api", enabled: true },
   ]);
   expect(
     [...section().querySelectorAll("[data-agent-repository]")].map((row) =>
@@ -2495,12 +2546,148 @@ test("the agent page's Repositories: chosen once on the agent, each change saved
     ),
   ).toEqual(["acme/web", "acme/api"]);
   expect(section().textContent).toContain("Every new chat and run opens these.");
-  await act(async () => button(section(), "Remove acme/web").click());
-  await flush();
+  // No remove button on the row: Remove is in its ⋯.
+  expect(section().querySelector("[aria-label^='Remove ']")).toBeNull();
+  await removeFromMenu(section(), "acme/web");
   const last = client.calls.filter((call) => call[0] === "updateAgent").at(-1)![3] as {
     repositories: { fullName: string }[];
   };
   expect(last.repositories.map((entry) => entry.fullName)).toEqual(["acme/api"]);
+});
+
+test("every list on the agent page has one switch per row, in the same place, and Remove only in ⋯", async () => {
+  const repository = (id: number, fullName: string, enabled?: boolean) => ({
+    fullName,
+    githubRepositoryId: id,
+    githubInstallationId: 9,
+    defaultBranch: "main",
+    ...(enabled === undefined ? {} : { enabled }),
+  });
+  const agent = makeAgent({
+    name: "Scanner",
+    slack: [slackAvailability()],
+    repositories: [
+      repository(1, "acme/api"),
+      repository(2, "acme/web"),
+      repository(3, "acme/docs", false),
+    ],
+  });
+  const task = (id: string, status: string) => ({
+    id,
+    name: id,
+    status,
+    schedule: { type: "manual" },
+    visibility: "workspace",
+    creatorLocked: false,
+    ownerSubjectId: "user-me",
+    events: {
+      triggers: [
+        { sourceId: GITHUB_SOURCE.id, eventTypes: ["pull_request.opened"], conditions: [] },
+      ],
+    },
+    agentConfig: { agentId: agent.id },
+  });
+  const client = fakeAgentsClient([agent], {
+    eventSources: [GITHUB_SOURCE],
+    tasks: [task("task-on", "active"), task("task-off", "paused")],
+  });
+  const host = (
+    <AgentsTestHost
+      context={appContext(client, {
+        githubStatus: { status: "bound" },
+        githubCatalogReady: true,
+        githubRepos: [1, 2, 3].map((id) => ({
+          id,
+          installationId: 9,
+          fullName: ["acme/api", "acme/web", "acme/docs"][id - 1]!,
+          cloneUrl: "",
+          defaultBranch: "main",
+        })),
+      })}
+    >
+      <AgentPage workspaceId={WORKSPACE_ID} agentId={agent.id} />
+    </AgentsTestHost>
+  );
+  let container = await render(host);
+  const rows = [
+    ...container.querySelectorAll<HTMLElement>(
+      "[data-agent-slack-trigger], [data-agent-trigger], [data-agent-suggested-trigger], [data-agent-repository]",
+    ),
+  ];
+  expect(rows.length).toBeGreaterThanOrEqual(6);
+  for (const row of rows) {
+    // One switch, the last control of the row; no remove button beside it.
+    const controls = row.querySelector<HTMLElement>("[data-agent-row-controls]")!;
+    const switches = controls.querySelectorAll("[role='switch']");
+    expect(switches).toHaveLength(1);
+    // Every row has its ⋯ before the switch, whatever its kind or state.
+    expect(controls.querySelector("[aria-label^='More actions for ']")).not.toBeNull();
+    // Nothing shows after it (only a disabled switch's hidden reason).
+    const slot = [...controls.children].find((child) => child.contains(switches[0]!))!;
+    let next = slot.nextElementSibling;
+    while (next) {
+      expect(next.hasAttribute("hidden")).toBe(true);
+      next = next.nextElementSibling;
+    }
+    expect(row.querySelector("button[aria-label^='Remove ']")).toBeNull();
+  }
+  const section = () => container.querySelector<HTMLElement>("[data-agent-repositories]")!;
+  const on = () =>
+    [...section().querySelectorAll("[data-agent-repository]")].map((row) => [
+      row.getAttribute("data-agent-repository"),
+      row.getAttribute("data-agent-repository-on"),
+    ]);
+  expect(on()).toEqual([
+    ["acme/api", "true"],
+    ["acme/web", "true"],
+    ["acme/docs", "false"],
+  ]);
+  expect(section().textContent).toContain(
+    "New chats open the ones that are on. Chats that already have one keep it.",
+  );
+  const flip = async (fullName: string) => {
+    await act(async () =>
+      section()
+        .querySelector<HTMLButtonElement>(`[data-agent-repository='${fullName}'] [role='switch']`)!
+        .click(),
+    );
+    await flush();
+  };
+  // Off: saved at once, and it stays listed.
+  await flip("acme/web");
+  const saved = () =>
+    (
+      client.calls.filter((call) => call[0] === "updateAgent").at(-1)![3] as {
+        repositories: { fullName: string; enabled: boolean }[];
+      }
+    ).repositories.map((entry) => [entry.fullName, entry.enabled]);
+  expect(saved()).toEqual([
+    ["acme/api", true],
+    ["acme/web", false],
+    ["acme/docs", false],
+  ]);
+  // Away and back: still off.
+  await act(async () => mounted!.unmount());
+  mounted = null;
+  container = await render(host);
+  expect(on()).toEqual([
+    ["acme/api", "true"],
+    ["acme/web", "false"],
+    ["acme/docs", "false"],
+  ]);
+  // Back on restores it; all off says so.
+  await flip("acme/docs");
+  expect(saved()).toEqual([
+    ["acme/api", true],
+    ["acme/web", false],
+    ["acme/docs", true],
+  ]);
+  await flip("acme/api");
+  await flip("acme/docs");
+  expect(on().map(([, value]) => value)).toEqual(["false", "false", "false"]);
+  expect(section().textContent).toContain(
+    "All off: new chats open none of them. Chats that already have one keep it.",
+  );
 });
 
 test("a page opened before a removal returns shows it and removes from the saved list", async () => {
@@ -2544,15 +2731,13 @@ test("a page opened before a removal returns shows it and removes from the saved
       row.getAttribute("data-agent-repository"),
     );
   const section = () => container.querySelector<HTMLElement>("[data-agent-repositories]")!;
-  await act(async () => button(section(), "Remove acme/api").click());
-  await flush();
+  await removeFromMenu(section(), "acme/api");
   // Away and back before it returns: the page reads the agent as it was.
   await act(async () => mounted!.unmount());
   mounted = null;
   container = await render(host);
   expect(shown()).toEqual(["acme/api", "acme/web"]);
-  await act(async () => button(section(), "Remove acme/web").click());
-  await flush();
+  await removeFromMenu(section(), "acme/web");
   await act(async () => pending.shift()!());
   await flush();
   // The first removal shows here too, and the second is made from it.
@@ -2609,8 +2794,19 @@ test("the agent page shows Repositories only when it has some or GitHub shares s
   container = await page(kept, []);
   const section = container.querySelector<HTMLElement>("[data-agent-repositories]")!;
   expect(section.querySelector("[data-agent-repository='acme/api']")).not.toBeNull();
-  expect(section.querySelector("[aria-label='Remove acme/api']")).toBeNull();
+  // Its ⋯ is there as on every row, with Remove unavailable and why.
+  const readerRemove = section.querySelector<HTMLButtonElement>(
+    "[data-agent-repository='acme/api'] [data-agent-row-controls] [role='menuitem']",
+  )!;
+  expect(readerRemove.disabled).toBe(true);
+  expect(readerRemove.textContent).toContain("Only people who can edit this agent can remove it.");
   expect(section.querySelector("[aria-label='Add a repository']")).toBeNull();
+  // Its switch shows it is on, and says why it can't be changed here.
+  const locked = section.querySelector<HTMLElement>(
+    "[data-agent-repository='acme/api'] [role='switch']",
+  )!;
+  expect(locked.getAttribute("aria-checked")).toBe("true");
+  expect(locked.getAttribute("aria-disabled")).toBe("true");
 });
 
 test("a ready-made agent that needs a repository says so while it has none", async () => {
@@ -2714,8 +2910,9 @@ test("someone without GitHub access gets no Reconnect and no guess about what is
   );
   await flush();
   const row = container.querySelector<HTMLElement>("[data-agent-repository='acme/api']")!;
-  expect(row.textContent).toBe("acme/api");
-  expect(row.querySelector("[aria-label='Reconnect acme/api']")).toBeNull();
+  expect(row.querySelector("label")?.textContent).toBe("acme/api");
+  expect(row.querySelector("p")).toBeNull();
+  expect(row.textContent).not.toContain("Reconnect");
 });
 
 test("a repository GitHub shares again through a new installation can be reconnected", async () => {
@@ -2752,9 +2949,7 @@ test("a repository GitHub shares again through a new installation can be reconne
   await flush();
   const row = container.querySelector<HTMLElement>("[data-agent-repository='acme/api']")!;
   expect(row.textContent).toContain("GitHub shares it again through a new installation.");
-  await act(async () =>
-    row.querySelector<HTMLButtonElement>("[aria-label='Reconnect acme/api']")!.click(),
-  );
+  await act(async () => button(row, "Reconnect").click());
   await flush();
   expect(client.calls).toContainEqual([
     "updateAgent",
@@ -2762,7 +2957,9 @@ test("a repository GitHub shares again through a new installation can be reconne
     agent.id,
     {
       expectedVersion: 1,
-      repositories: [{ githubRepositoryId: 1, githubInstallationId: 12, fullName: "acme/api" }],
+      repositories: [
+        { githubRepositoryId: 1, githubInstallationId: 12, fullName: "acme/api", enabled: true },
+      ],
     },
   ]);
 });
@@ -2900,7 +3097,18 @@ test("the agent page's triggers and suggestions; Settings' Can use, Memory entri
     ...whenItWorks.querySelectorAll("[data-agent-trigger], [data-agent-suggested-trigger]"),
   ];
   expect(rows.indexOf(suggested[0]!)).toBe(rows.length - 1);
-  expect(suggested[0]!.textContent).not.toContain("Set up");
+  // No Set up button on the row: its setup is in its ⋯, the switch is the action.
+  const onRow = [...suggested[0]!.querySelectorAll("button")].filter(
+    (element) => !element.closest("[role='menu']"),
+  );
+  expect(onRow.map((element) => element.textContent)).not.toContainEqual(
+    expect.stringContaining("Set up"),
+  );
+  expect(
+    [...suggested[0]!.querySelectorAll("[role='menu'] [role='menuitem']")].map(
+      (item) => item.textContent,
+    ),
+  ).toEqual(["Set up…"]);
   // Switching it on opens the light dialog at the suggestion, because it
   // needs a choice first. The full form stays one link away.
   await act(async () => suggested[0]!.querySelector<HTMLButtonElement>("[role='switch']")!.click());
@@ -4180,6 +4388,31 @@ test("a repository renamed on GitHub is narrowed to under its current name", asy
   ]);
 });
 
+test("an agent whose repositories are all off: the GitHub trigger says so and offers none", async () => {
+  const off = (id: number, fullName: string) => ({
+    fullName,
+    githubRepositoryId: id,
+    githubInstallationId: 9,
+    defaultBranch: "main",
+    enabled: false,
+  });
+  const { dialog } = await openAgentTrigger({
+    agent: { repositories: [off(1, "acme/api"), off(3, "acme/docs")] },
+    eventSources: [GITHUB_SOURCE],
+    suggestion: "When a GitHub issue opens",
+    githubRepos: [
+      { id: 1, fullName: "acme/api" },
+      { id: 2, fullName: "acme/web" },
+      { id: 3, fullName: "acme/docs" },
+    ],
+  });
+  expect(dialog.querySelector("[data-agent-trigger-repositories]")).toBeNull();
+  expect(dialog.querySelector("[data-agent-trigger-repositories-off]")?.textContent).toBe(
+    "Its repositories are all off. Turn one on under Repositories.",
+  );
+  expect(dialog.textContent).not.toContain("All repositories");
+});
+
 test("before GitHub's catalog has loaded, an automation isn't narrowed to a saved name", async () => {
   const { client, dialog } = await openAgentTrigger({
     agent: {
@@ -4300,16 +4533,20 @@ test("each trigger row says whose access it runs as and when it last ran; only i
   expect(other.querySelector("[data-agent-trigger-meta]")?.textContent).toBe(
     "Runs as Ada Berg · hasn't run yet",
   );
-  // Its owner switches and removes it; someone else's is read-only here.
+  // Its owner switches it, and removes it from its ⋯; someone else's is read-only here.
   expect(own.querySelector("[role='switch']")?.hasAttribute("disabled")).toBe(false);
-  expect(own.querySelector("[aria-label^='Remove ']")).not.toBeNull();
+  expect(own.querySelector("[aria-label^='Remove ']")).toBeNull();
+  expect(own.querySelector("[aria-label^='More actions for ']")).not.toBeNull();
   const locked = other.querySelector("[role='switch']")!;
   expect(locked.hasAttribute("disabled") || locked.getAttribute("aria-disabled") === "true").toBe(
     true,
   );
-  expect(other.querySelector("[aria-label^='Remove ']")).toBeNull();
-  await act(async () => own.querySelector<HTMLButtonElement>("[aria-label^='Remove ']")!.click());
-  await flush();
+  // Its ⋯ is there too, with Remove unavailable and why.
+  expect(other.querySelector("[aria-label^='More actions for ']")).not.toBeNull();
+  const otherRemove = other.querySelector<HTMLButtonElement>("[role='menuitem']")!;
+  expect(otherRemove.disabled).toBe(true);
+  expect(otherRemove.textContent).toContain("Only whoever added it can remove it.");
+  await removeFromMenu(own, "When a pull request opens");
   expect(client.calls).toContainEqual(["deleteScheduledTask", WORKSPACE_ID, "task-mine"]);
 });
 

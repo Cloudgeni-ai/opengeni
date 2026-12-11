@@ -253,4 +253,29 @@ describe("menu select and combobox", () => {
     await press(input, "Enter");
     expect(change).toHaveBeenCalledWith("codex:gpt-6-luna");
   });
+
+  test("an icon combobox opens from a small + named by its label, with the same search", async () => {
+    const change = mock();
+    await act(async () =>
+      root.render(
+        <ComboboxSelect
+          trigger="icon"
+          aria-label="Add a model"
+          options={models}
+          value={null}
+          onValueChange={change}
+        />,
+      ),
+    );
+    const trigger = container.querySelector<HTMLButtonElement>('[aria-haspopup="dialog"]')!;
+    expect(trigger.getAttribute("aria-label")).toBe("Add a model");
+    expect(trigger.textContent).toBe("");
+    expect(trigger.querySelector("svg")).not.toBeNull();
+    await act(async () => trigger.click());
+    await settle();
+    expect(trigger.getAttribute("aria-expanded")).toBe("true");
+    const input = document.querySelector<HTMLInputElement>('input[role="combobox"]')!;
+    await press(input, "Enter");
+    expect(change).toHaveBeenCalledWith(models[0]!.value);
+  });
 });

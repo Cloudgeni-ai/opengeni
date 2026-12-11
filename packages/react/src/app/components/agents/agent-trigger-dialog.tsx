@@ -23,6 +23,7 @@
  * back here.
  */
 import { useEffect, useMemo, useRef, useState } from "react";
+import { agentRepositoryOn } from "@opengeni/contracts";
 import type {
   Agent,
   AgentTemplateTrigger,
@@ -382,9 +383,12 @@ function AgentTriggerDialogBody({
     (!trigger.sourceId && trigger.templateSource?.kind === "github");
   const listensOnGitHub = draft.events.triggers.some(isGitHubTrigger);
   const repositories = context.githubRepos ?? [];
-  // The agent's own repositories: a GitHub trigger fires for these unless
-  // narrowed, and every run opens them. Without any, it fires for every one.
-  const agentRepositories = agent.repositories ?? [];
+  // The agent's own repositories that are on: a GitHub trigger fires for these
+  // unless narrowed, and every run opens them. An agent without any fires for
+  // every one; one whose repositories are all off fires for none of them.
+  const hasAgentRepositories = (agent.repositories ?? []).length > 0;
+  const agentRepositories = (agent.repositories ?? []).filter(agentRepositoryOn);
+  const agentRepositoriesAllOff = hasAgentRepositories && agentRepositories.length === 0;
   // Named as GitHub names them now (for the schedule sentence, the saved name
   // when the catalog lacks it).
   const narrowable =
@@ -402,7 +406,7 @@ function AgentTriggerDialogBody({
   const narrowChoices =
     context.githubCatalogReady === false
       ? []
-      : agentRepositories.length > 0
+      : hasAgentRepositories
         ? repositories.filter((entry) =>
             agentRepositories.some((repo) => repo.githubRepositoryId === entry.id),
           )
@@ -843,10 +847,14 @@ function AgentTriggerDialogBody({
             />
           </Field>
         ) : null}
-        {picked && ready && listensOnGitHub && narrowShown ? (
+        {picked && ready && (listensOnGitHub || isSchedule) && agentRepositoriesAllOff ? (
+          <p data-agent-trigger-repositories-off="" className="m-0 text-sm text-fg-muted">
+            Its repositories are all off. Turn one on under Repositories.
+          </p>
+        ) : picked && ready && listensOnGitHub && narrowShown ? (
           <AgentTriggerRepositories
             repositories={narrowChoices}
-            ofAgent={agentRepositories.length > 0}
+            ofAgent={hasAgentRepositories}
             value={chosenRepositories}
             onChange={setChosenRepositories}
             newChatPerRun={chat.mode === "new_session_per_run"}

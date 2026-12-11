@@ -405,8 +405,8 @@ test("ready: Turn on adds it, turns on its trigger, says hello and suggests a fi
   expect(client.createAgentFromTemplate).toHaveBeenCalledWith("workspace-a", "dependency-updater", {
     editAccess: "everyone",
     repositories: [
-      { githubRepositoryId: 2, githubInstallationId: 9, fullName: "acme/web" },
-      { githubRepositoryId: 1, githubInstallationId: 9, fullName: "acme/api" },
+      { githubRepositoryId: 2, githubInstallationId: 9, fullName: "acme/web", enabled: true },
+      { githubRepositoryId: 1, githubInstallationId: 9, fullName: "acme/api", enabled: true },
     ],
   });
   expect(addTrigger).toHaveBeenCalledTimes(1);
@@ -657,6 +657,49 @@ test("Finish later saves a repository chosen again under a reinstalled App", asy
   };
   expect(request.repositories).toEqual([
     expect.objectContaining({ githubRepositoryId: 1, githubInstallationId: 9 }),
+  ]);
+  root.unmount();
+});
+
+test("a repository off on the agent, removed and chosen again, is saved on", async () => {
+  agents = [
+    {
+      ...agent,
+      templateKey: "dependency-updater",
+      repositories: [
+        {
+          fullName: "acme/api",
+          githubRepositoryId: 1,
+          githubInstallationId: 9,
+          defaultBranch: "main",
+          enabled: false,
+        },
+      ],
+    },
+  ];
+  readiness = readinessOf([connection({ connected: true })]);
+  client.updateAgent.mockClear();
+  client.getAgent.mockImplementationOnce(async () => agents[0] as typeof agent);
+  const { container, root } = await render();
+  const remove = container.querySelector<HTMLButtonElement>(
+    "[data-enable-repository] [aria-label='Remove acme/api']",
+  );
+  await act(async () => remove?.click());
+  await settle();
+  await chooseRepositories(container, ["acme/api"]);
+  const later = [...container.querySelectorAll("button")].find(
+    (button) => button.textContent === "Finish later",
+  );
+  await act(async () => {
+    later?.click();
+  });
+  await settle();
+  expect(client.updateAgent).toHaveBeenCalledTimes(1);
+  const request = client.updateAgent.mock.calls[0]![2] as {
+    repositories: { githubRepositoryId: number; enabled?: boolean }[];
+  };
+  expect(request.repositories).toEqual([
+    expect.objectContaining({ githubRepositoryId: 1, githubInstallationId: 9, enabled: true }),
   ]);
   root.unmount();
 });

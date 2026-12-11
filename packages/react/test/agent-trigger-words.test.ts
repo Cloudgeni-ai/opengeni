@@ -195,6 +195,10 @@ test("only its owner switches and removes a trigger; an admin may only switch a 
     canRemove: false,
   });
   expect(agentTriggerAccess(someoneElses, member).reason).toBeTruthy();
+  expect(agentTriggerAccess(someoneElses, member).removeReason).toBe(
+    "Only whoever added it can remove it.",
+  );
+  expect(agentTriggerAccess(own, member).removeReason).toBeNull();
   expect(agentTriggerAccess(someoneElses, admin)).toMatchObject({
     canToggle: true,
     canRemove: false,
