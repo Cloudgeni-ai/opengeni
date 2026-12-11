@@ -94,7 +94,7 @@ import {
   updateRecording,
   updateRecordingSegments,
   updateRecordingSpeakers,
-  recordingCallApp,
+  recordingNameHints,
   type CreditDebitAttribution,
   releaseRecordingLiveGrant,
   type RecordingLiveModel,
@@ -290,21 +290,22 @@ export function registerRecordingRoutes(
     recording: Recording,
     endedAt: Date,
   ): Promise<string | null> => {
-    const metadata = recording.metadata ?? {};
     if (
       recording.purpose !== "meeting" ||
       recording.ownerSubjectId !== actor.subjectId ||
-      (recording.titleSource !== "app" && recording.titleSource !== "default") ||
-      // Started for an event: that one named it, or (a private one) nothing does.
-      metadata.calendarEvent !== undefined
+      (recording.titleSource !== "app" && recording.titleSource !== "default")
     ) {
       return null;
     }
-    const callApp = await recordingCallApp(db, {
+    const hints = await recordingNameHints(db, {
       workspaceId: actor.workspaceId,
       subjectId: actor.subjectId,
       recordingId: recording.id,
     });
+    // Started for an event: that one named it, or (a private one) nothing
+    // does. The metadata tells for one created before the hints were kept.
+    if (hints?.calendarEvent || recording.metadata?.calendarEvent !== undefined) return null;
+    const callApp = hints?.callApp;
     return await meetingCalendarTitle(ownerCalendar(actor), {
       subjectId: actor.subjectId,
       at: new Date(recording.startedAt),
@@ -1133,8 +1134,12 @@ export function registerRecordingRoutes(
         metadata: body.calendarEvent
           ? { ...body.metadata, calendarEvent: body.calendarEvent }
           : body.metadata,
-        // And the app its call is in, for naming it when it ends.
-        callApp: body.callApp,
+        // Both, for naming it when it ends, where replacing the product's
+        // metadata can't drop them.
+        nameHints: {
+          ...(body.calendarEvent ? { calendarEvent: body.calendarEvent } : {}),
+          ...(body.callApp ? { callApp: body.callApp } : {}),
+        },
         tracks: body.tracks,
         transcription,
         ownerName,
@@ -1474,12 +1479,12 @@ export function registerRecordingRoutes(
     let finalized = false;
     try {
       // With the recorder's end, its calendar is read alongside finalizing,
-      // so it adds little or no wait; it counts only when this request is
-      // the one that finalizes it. It never fails the finalize, even when
-      // finalizing does first.
-      const namedEarly = body.endedAt
-        ? calendarTitleAtEnd(actor, current, new Date(body.endedAt)).catch(() => null)
-        : null;
+      // so it adds little or no wait; not for a retry, which names nothing.
+      // It never fails the finalize, even when finalizing does first.
+      const namedEarly =
+        body.endedAt && current.state === "capturing"
+          ? calendarTitleAtEnd(actor, current, new Date(body.endedAt)).catch(() => null)
+          : null;
       // Finish saving captured audio even when we cannot process it. Do not
       // select a provider or bill for a transcription the person hasn't allowed.
       const consentRefusal = await aiProcessingConsentRefusal(c, deps);
@@ -1502,19 +1507,21 @@ export function registerRecordingRoutes(
           transcriptRefusedCode: refused ? refusalCode(refused) : undefined,
         }),
       );
-      // Named before its transcript starts, so its notes see the name.
-      // Otherwise the end finalizing kept tells, the same on a retry: the
-      // recorder's, or else its audio's, never when an upload finished.
-      const title = await ((result.finalized ? namedEarly : null) ??
-        calendarTitleAtEnd(
-          actor,
-          result.recording,
-          new Date(
-            result.recording.captureEndedAt ??
-              new Date(result.recording.startedAt).getTime() +
-                (result.recording.durationMilliseconds ?? 0),
-          ),
-        ).catch(() => null));
+      // Named before its transcript starts, so its notes see the name, by
+      // the request that finalizes it only: a retry's end isn't the one
+      // kept, and a recording finalized by an earlier release may have kept
+      // when its upload finished. Without the recorder's end, its audio's.
+      const title = result.finalized
+        ? await (namedEarly ??
+            calendarTitleAtEnd(
+              actor,
+              result.recording,
+              new Date(
+                new Date(result.recording.startedAt).getTime() +
+                  (result.recording.durationMilliseconds ?? 0),
+              ),
+            ).catch(() => null))
+        : null;
       if (title) {
         const renamed = await nameRecording(db, {
           ...actor,

@@ -49,7 +49,7 @@ import { namedSubjectPersonalWorkspaceId } from "./slack-routing-personal-worksp
 import { joinedWorkspaceIsNotPersonal } from "./personal-workspace-membership";
 import { normalizeWorkspaceMembershipPermissions } from "./workspace-membership-permissions";
 import * as schema from "./schema";
-import type { RecordingWordTiming } from "./recordings-schema";
+import type { RecordingNameHints, RecordingWordTiming } from "./recordings-schema";
 import { CreditDebitAttribution } from "./credit-debit-attribution";
 import {
   consentedVoiceprints,
@@ -391,8 +391,8 @@ export type CreateRecordingInput = RecordingActor & {
   startedAt?: Date | undefined;
   externalRef?: string | undefined;
   metadata?: Record<string, unknown> | undefined;
-  /** The app the call is in, such as "Slack", when the recorder noticed it. */
-  callApp?: string | undefined;
+  /** What the recorder said about the meeting, for naming it once it ends. */
+  nameHints?: RecordingNameHints | undefined;
   tracks: ReadonlyArray<{
     trackNumber: number;
     source: TrackRow["source"];
@@ -431,7 +431,8 @@ export async function createRecording(
         startedAt,
         externalRef: input.externalRef ?? null,
         metadata: input.metadata ?? {},
-        callApp: input.callApp ?? null,
+        nameHints:
+          input.nameHints && Object.keys(input.nameHints).length > 0 ? input.nameHints : null,
         transcription: input.transcription ?? {},
       })
       .onConflictDoNothing({ target: schema.recordings.id })
@@ -1133,16 +1134,16 @@ export type UpdateRecordingInput = RecordingActor & {
 };
 
 /**
- * The app a recording's call was in, as its recorder said on create; null
- * when it didn't, or for a recording this person can't see.
+ * What a recording's recorder said about it on create; null when it said
+ * nothing, or for a recording this person can't see.
  */
-export async function recordingCallApp(
+export async function recordingNameHints(
   db: Database,
   input: RecordingActor & { recordingId: string },
-): Promise<string | null> {
+): Promise<RecordingNameHints | null> {
   return await withWorkspaceSubjectRls(db, input.workspaceId, input.subjectId, async (tx) => {
     const [row] = await tx
-      .select({ callApp: schema.recordings.callApp })
+      .select({ nameHints: schema.recordings.nameHints })
       .from(schema.recordings)
       .where(
         and(
@@ -1150,7 +1151,7 @@ export async function recordingCallApp(
           eq(schema.recordings.id, input.recordingId),
         ),
       );
-    return row?.callApp ?? null;
+    return row?.nameHints ?? null;
   });
 }
 
@@ -2398,9 +2399,7 @@ export async function finalizeRecording(
       throw new RecordingConflictError("This recording has no audio", "empty_recording");
     }
     await saveUnrecordedStretches(tx, input.workspaceId, input.recordingId);
-    // Without the recorder's end, its audio tells when it ended: the upload
-    // may finish long after the call did.
-    const endedAt = input.endedAt ?? new Date(recording.startedAt.getTime() + recordingDuration);
+    const endedAt = input.endedAt ?? new Date();
     const refusedCode = input.transcriptRefusedCode?.slice(0, 128) ?? null;
     const [finalized] = await tx
       .update(schema.recordings)

@@ -109,9 +109,9 @@ export const recordings = pgTable(
     durationMilliseconds: integer("duration_milliseconds").notNull().default(0),
     externalRef: text("external_ref"),
     metadata: jsonb("metadata").$type<Record<string, unknown>>().notNull().default({}),
-    // Migration 1990. The app the call was in when the recorder noticed it,
-    // such as "Slack"; null when it didn't say.
-    callApp: text("call_app"),
+    // Migration 1990. What the recorder said about the meeting when it
+    // started, for naming it once it ends; null when it said nothing.
+    nameHints: jsonb("name_hints").$type<RecordingNameHints>(),
     transcription: jsonb("transcription").$type<Record<string, unknown>>().notNull().default({}),
     // Migration 0946. When the workspace retention deleted the audio.
     audioDeletedAt: timestamp("audio_deleted_at", { withTimezone: true }),
@@ -300,6 +300,15 @@ export const recordingTranscriptSegments = pgTable(
 
 /** Word timing inside a segment, in milliseconds from the recording start. */
 export type RecordingWordTiming = { text: string; startMs: number; endMs: number };
+
+/**
+ * What a recorder said about a meeting as it started (migration 1990): the
+ * app its call was in, and the calendar event it was started for.
+ */
+export type RecordingNameHints = {
+  callApp?: string;
+  calendarEvent?: { provider: string; id: string };
+};
 
 /**
  * Migration 1227. One transcribed piece of one track, kept with its version

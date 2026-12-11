@@ -127,9 +127,10 @@ weaker source, in this order:
    meeting joined from the desktop app's reminder, prefers that event when
    it is on the calendar then (a private one names nothing, never another
    meeting). Opengeni keeps `calendarEvent` in the recording's `metadata`,
-   and `callApp` with the recording, apart from its metadata. The end it
-   names a finished meeting by is the one finalizing kept: the recorder's
-   `endedAt`, or else the end of its audio.
+   and both with the recording, apart from its metadata, so a product
+   replacing its metadata never changes how the meeting is named. Only the
+   request that finalizes a recording names it, by the recorder's `endedAt`
+   or else the end of its audio; a repeated finalize leaves the name alone.
 3. `conversation`: written with the meeting's notes. The built-in summary
    (below) passes a short name to `meeting_notes_save` as `title`, in the
    meeting's language; it is kept only while the title is from a weaker

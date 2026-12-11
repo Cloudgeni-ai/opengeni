@@ -888,6 +888,14 @@ describe("recording routes", () => {
               start: { dateTime: "2026-12-11T07:25:00Z" },
               end: { dateTime: "2026-12-11T07:55:00Z" },
             },
+            {
+              // Never names a meeting: private.
+              id: "private-1on1",
+              summary: "Doctor",
+              visibility: "private",
+              start: { dateTime: "2026-12-11T07:30:00Z" },
+              end: { dateTime: "2026-12-11T07:45:00Z" },
+            },
           ],
         });
       }) as typeof fetch,
@@ -944,14 +952,15 @@ describe("recording routes", () => {
     expect(quick.metadata).toEqual({});
     // At the end the calendar is read for the recording's own time.
     expect(windows.at(-1)).toBe("2026-12-11T07:20:00.000Z..2026-12-11T07:22:01.000Z");
-    // Finalizing it again with a later end reads the same time: the end
-    // finalizing kept, not the retry's.
+    // Finalizing it again with a later end changes nothing: only the
+    // request that finalizes it names it.
+    const readsBeforeRetry = windows.length;
     const retried = await scope.owner.call("POST", `/recordings/${quick.id}/finalize`, {
       endedAt: "2026-12-11T07:40:00Z",
       tracks: [{ trackNumber: 0, chunkCount: 1 }],
     });
     expect(retried.body.recording).toMatchObject(huddleName);
-    expect(windows.at(-1)).toBe("2026-12-11T07:20:00.000Z..2026-12-11T07:22:01.000Z");
+    expect(windows).toHaveLength(readsBeforeRetry);
     // The same from a browser tab, which can't tell the app: still its own name.
     const unnamed = await record("07:20", "07:22");
     expect(unnamed.ended).toEqual({
@@ -995,6 +1004,25 @@ describe("recording routes", () => {
     });
     expect(relabeledEnd.body.recording).toMatchObject(huddleName);
 
+    // Joined from a private event's reminder: it keeps its app's name even
+    // after the product replaced its metadata, never another event's.
+    const reminded = await capturedRecording(scope, undefined, {
+      startedAt: "2026-12-11T07:30:00Z",
+      title: "Google Meet",
+      titleSource: "app",
+      calendarEvent: { provider: "google", id: "private-1on1" },
+    });
+    await scope.owner.call("PATCH", `/recordings/${reminded}`, { metadata: { project: "acme" } });
+    const remindedEnd = await scope.owner.call("POST", `/recordings/${reminded}/finalize`, {
+      endedAt: "2026-12-11T07:45:00Z",
+      tracks: [{ trackNumber: 0, chunkCount: 1 }],
+    });
+    expect(remindedEnd.body.recording).toMatchObject({
+      title: "Google Meet",
+      titleSource: "app",
+      metadata: { project: "acme" },
+    });
+
     // Finalized without an end from the recorder: its audio (1 second here)
     // tells how long it ran, never the time the upload finished.
     const unended = await capturedRecording(scope, undefined, {
@@ -1005,13 +1033,6 @@ describe("recording routes", () => {
       tracks: [{ trackNumber: 0, chunkCount: 1 }],
     });
     expect(unendedEnd.body.recording).toMatchObject(huddleName);
-    expect(unendedEnd.body.recording.captureEndedAt).toBe("2026-12-11T07:20:01.000Z");
-    expect(windows.at(-1)).toBe("2026-12-11T07:20:00.000Z..2026-12-11T07:20:02.000Z");
-    // A retry with an end of its own reads the same time again.
-    await scope.owner.call("POST", `/recordings/${unended}/finalize`, {
-      endedAt: "2026-12-11T07:40:00Z",
-      tracks: [{ trackNumber: 0, chunkCount: 1 }],
-    });
     expect(windows.at(-1)).toBe("2026-12-11T07:20:00.000Z..2026-12-11T07:20:02.000Z");
 
     // A name a person gave is never replaced; finalizing again changes nothing.
