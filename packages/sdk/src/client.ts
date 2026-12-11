@@ -3654,6 +3654,7 @@ export class OpenGeniClient {
       {
         method: "GET",
         headers: { ...this.headers(correlationId), Accept: "application/json" },
+        ...(listOptions?.signal ? { signal: listOptions.signal } : {}),
       },
     );
     assertApiContractResponse(response, this.apiContractStrict);

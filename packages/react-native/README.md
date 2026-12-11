@@ -98,6 +98,17 @@ screen readers. The default is no mark.
 />
 ```
 
+### Sending without a connection
+
+Pass `offlineSendQueue: true` to `useOpenGeniNativeSession` to keep messages
+sent offline on the device and send them once each, in order, when the
+connection is back (also after a restart). Mount `OpenGeniNativePendingSends`
+to send them while their chat is closed, and pass a `network` adapter so they
+go the moment the system reports a connection. The queue lives in the
+`persistence` adapter, so give each signed-in account its own namespace, and
+call that adapter's `invalidate()` when the account signs out so its unsent
+messages are deleted and never sent with another account's credentials.
+
 ### Model levels
 
 To give people two or three named levels instead of every model, put

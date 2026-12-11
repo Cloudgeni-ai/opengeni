@@ -1995,18 +1995,16 @@ export const englishMessages = {
     "Delivery was interrupted; retry to reconcile this message.",
   "hooks.useComposer.draftSyncTimedOutRetrying": "Draft sync timed out. Retrying…",
   "hooks.useComposer.messageReferenceCorrelationid": "{message} Reference: {correlationId}.",
-  "hooks.useComposer.notConfirmedCheckStatus":
-    "The request could not be confirmed. Check its status before retrying.",
+  "hooks.useComposer.notConfirmedCheckStatus": "Couldn't confirm it was sent.",
   "hooks.useComposer.notConfirmedCheckStatusWithReference":
-    "The request could not be confirmed. Check its status before retrying. Reference: {reference}.",
+    "Couldn't confirm it was sent. Reference: {reference}.",
   "hooks.useComposer.notConfirmedRetry": "Not confirmed. Retry.",
   "hooks.useComposer.notConfirmedRetryToCheck":
     "Not confirmed. Retry to check the same direction change.",
   "hooks.useComposer.seeAttachedContext": "(see attached context)",
   "hooks.useComposer.theDurableComposerDraftIs":
     "The durable composer draft is not ready for delivery.",
-  "hooks.useComposer.theRequestCouldNotBe":
-    "The request could not be confirmed. Check its status before retrying.",
+  "hooks.useComposer.theRequestCouldNotBe": "Couldn't confirm it was sent.",
   "hooks.useComputerFrameStream.desktopViewLostConnection": "Desktop view lost connection.",
   "hooks.useComputerInputPosture.desktopInputAvailabilityCouldNot":
     "Desktop input availability could not be verified.",
@@ -3650,8 +3648,12 @@ export const englishMessages = {
   "messageTimeline.voiceContextSent": "Context sent to agent",
   "messageTimeline.voiceHandoff": "Voice handoff",
   "messageTimeline.voiceRequest": "Voice request",
+  /** A message written without a connection, held on the device until it is back. */
+  "messageTimeline.waitingForConnection": "Waiting for connection",
   /** A step-up card's button while the consent page of {consent} ("Google") is open. */
   "messageTimeline.waitingForConsent": "Waiting for {consent}…",
+  /** A message held on the device behind an earlier one that is not sent yet. */
+  "messageTimeline.waitingToSend": "Waiting to send",
   "messageTimeline.workerCompleted": "Worker completed",
   "messageTimeline.workerFailed": "Worker failed",
   "messageTimeline.workerPaused": "Worker paused",

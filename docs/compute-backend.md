@@ -438,8 +438,10 @@ change to compute.
 
 ## Docker
 
-The headless image (`docker/sandbox.Dockerfile`) ships Docker Engine with
-Compose and Buildx. A sandbox has no service manager, and a daemon an agent
+Both sandbox images ship Docker Engine with Compose and Buildx: the headless
+image (`docker/sandbox.Dockerfile`) and the desktop image
+(`docker/desktop.Dockerfile`), which a deployment with the desktop on boots
+for every compute chat. A sandbox has no service manager, and a daemon an agent
 starts with `dockerd &` ends with that command, so `docker/opengeni-docker`
 (installed as `/usr/local/bin/docker`, ahead of the CLI) starts the engine on
 the first docker command that needs it, in a session of its own with a clean
@@ -450,8 +452,25 @@ current context other than `default`) leave the local engine alone. Its log is
 `/var/log/opengeni-dockerd.log`. Libraries that talk to the socket directly
 (testcontainers, dockerode, the Python Docker SDK) do not start the engine;
 run any docker command, such as `docker info`, first. Images and volumes live
-on the sandbox's own disk (`OPENGENI_COMPUTE_DISK_MIB`). The desktop image
-does not ship Docker.
+on the sandbox's own disk (`OPENGENI_COMPUTE_DISK_MIB`). Nothing starts the
+engine at boot. Where the desktop image runs outside compute, on Modal's
+gVisor sandboxes, the engine cannot start (no overlay mounts, no iptables
+NAT); a docker command that needs it fails within seconds with the engine's
+own last log lines, and commands that need no engine still work.
+
+x11vnc (5900) listens on loopback only. noVNC (6080) and ttyd (7681) listen
+on every IPv4 interface for the provider tunnels that reach them, so before
+the wrapper starts the engine it refuses connections from Docker's IPv4
+bridges (`docker0`, `br-*`) to 5900, 6080 and 7681, plus any other valid
+port the image's `OPENGENI_DESKTOP_STREAM_PORT` or
+`OPENGENI_TERMINAL_STREAM_PORT` names. They are closed to IPv6 only because they listen
+on IPv4 only; the wrapper's ip6tables rules do not apply on compute, whose
+kernel has no IPv6 filter table. Not fenced: containers on the host's
+network (`--network host`, Compose `network_mode: host`) and an engine
+started without the wrapper (`dockerd &`). Every other port on the box stays
+reachable from containers. Image pulls from Docker Hub are anonymous and
+share the hosts' public addresses, so they can hit Docker Hub's pull rate
+limits; `docker login` lifts that.
 
 ## Configuration
 

@@ -42,11 +42,12 @@ export const QUEUE_WAKE_QUEUES = [
 export type QueueWakeQueue = (typeof QUEUE_WAKE_QUEUES)[number];
 
 /**
- * The triggers migration 1714 adds, by the queue they hint. A pump whose
- * triggers are missing (a binary running before its migration) keeps its
- * fixed interval; see `queueWakeTriggersInstalled`.
+ * The triggers migration 1714 (and 1987 for native pushes) adds, by the queue
+ * they hint. A pump whose triggers are missing (a binary running before its
+ * migration) keeps its fixed interval; see `queueWakeTriggersInstalled`.
  */
 export const QUEUE_DUE_WAKE_TRIGGERS = {
+  native_push: ["native_push_deliveries_wake_v1", "native_push_deliveries_due_insert_v1"],
   workspace_webhook: [
     "workspace_webhook_deliveries_due_insert_v1",
     "workspace_webhook_deliveries_due_update_v1",

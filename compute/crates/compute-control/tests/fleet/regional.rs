@@ -585,6 +585,7 @@ async fn the_leader_fences_a_lapsed_host_of_a_regional_group_in_its_zone() {
             host_memory_mib: 65_536,
             min_hosts: 1,
             max_hosts: 10,
+            shrink_to_target: false,
         },
         every: Duration::from_millis(200),
         boot_within: Duration::from_secs(3),

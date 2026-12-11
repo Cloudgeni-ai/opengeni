@@ -799,6 +799,16 @@ const config = defineConfig({
               priority: 20,
             },
             {
+              // The list toolbar (search and filters) is used by lazy list
+              // pages only. Entry-aware merging can fold it into the small
+              // in-app-click chunk that Console confirm dialogs load, so a
+              // Console page opened directly downloads it for nothing.
+              name: "list-toolbar",
+              test: /packages[\\/]react[\\/]src[\\/]ui[\\/]toolbar\.tsx$/,
+              includeDependenciesRecursively: false,
+              priority: 20,
+            },
+            {
               // The Meetings hooks load only with the lazy recorder host and
               // the Meetings pages. Entry-aware merging otherwise folds them
               // into the shared chunk that carries the session page's media

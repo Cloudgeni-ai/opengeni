@@ -1,6 +1,7 @@
 #!/bin/sh
-# `docker` on the headless sandbox image (docker/sandbox.Dockerfile), installed
-# as /usr/local/bin/docker ahead of the Docker CLI in /usr/bin.
+# `docker` on the sandbox images (docker/sandbox.Dockerfile and
+# docker/desktop.Dockerfile), installed as /usr/local/bin/docker ahead of the
+# Docker CLI in /usr/bin.
 #
 # A sandbox has no service manager, so nothing starts the Docker Engine at
 # boot, and a daemon an agent starts with `dockerd &` ends with that command's
@@ -22,9 +23,16 @@
 # Docker SDKs) find it once any docker command has run, such as
 # `docker info`.
 #
-# Where the engine cannot run (an unprivileged container, a kernel without
-# the features it needs), the command fails at once with the engine's own
+# Where the engine cannot run (an unprivileged container, gVisor, a kernel
+# without the features it needs), the command fails at once with the engine's own
 # last log lines instead of the CLI's "Is the docker daemon running?".
+#
+# Containers on Docker's bridges (docker0, br-*) do not reach the desktop's
+# unauthenticated services on this box (x11vnc 5900, noVNC 6080, ttyd 7681):
+# before the engine starts, connections from those bridges to the ports are
+# refused. Providers reach 6080 and 7681 through their own tunnels, so those
+# still listen on every IPv4 interface. Nothing else from containers to the
+# box is blocked, and a container on the host's network is not fenced.
 set -u
 
 cli="${OPENGENI_DOCKER_CLI:-/usr/bin/docker}"
@@ -32,6 +40,12 @@ dockerd="${OPENGENI_DOCKERD:-/usr/sbin/dockerd}"
 run_dir="${OPENGENI_DOCKER_RUN_DIR:-/var/run}"
 log="${OPENGENI_DOCKERD_LOG:-/var/log/opengeni-dockerd.log}"
 wait_seconds="${OPENGENI_DOCKERD_WAIT_SECONDS:-60}"
+# The ports the desktop's start scripts listen on: x11vnc and noVNC
+# (docker/desktop/opengeni-desktop-up.sh) and ttyd (opengeni-terminal-up.sh).
+# The runtime always starts them on these. A port the image's own settings
+# name (OPENGENI_DESKTOP_STREAM_PORT, OPENGENI_TERMINAL_STREAM_PORT) is
+# fenced as well, never instead.
+desktop_ports="5900 6080 7681"
 socket="$run_dir/docker.sock"
 pidfile="$run_dir/opengeni-dockerd.pid"
 lock="$run_dir/opengeni-dockerd.lock"
@@ -144,6 +158,47 @@ engine_ready() {
   done
 }
 
+# Refuses connections from Docker's bridges to the desktop's ports, adding
+# each rule only when it is missing (the engine never removes them). One rule
+# per port: compute's kernel has no multiport match. Every rule is tried; a
+# tool that fails (compute has no IPv6 filter table; gVisor has no firewall,
+# nor an engine) gets one line in the engine's log, which keeps the engine's
+# own failure in the lines a failed command shows.
+fence_desktop() {
+  PATH="$PATH:/usr/sbin:/sbin"
+  ports="$desktop_ports"
+  for extra in "${OPENGENI_DESKTOP_STREAM_PORT:-}" "${OPENGENI_TERMINAL_STREAM_PORT:-}"; do
+    case " $ports " in *" $extra "*) continue ;; esac
+    case "$extra" in
+      "") ;;
+      *[!0-9]* | ??????* | 0*)
+        echo "opengeni-docker: ignored the desktop port setting \"$extra\", not a port number" >>"$log"
+        ;;
+      *)
+        if [ "$extra" -le 65535 ]; then
+          ports="$ports $extra"
+        else
+          echo "opengeni-docker: ignored the desktop port setting \"$extra\", not a port number" >>"$log"
+        fi
+        ;;
+    esac
+  done
+  for tables in iptables ip6tables; do
+    command -v "$tables" >/dev/null 2>&1 || continue
+    failed=""
+    for bridge in docker0 br-+; do
+      for port in $ports; do
+        set -- INPUT -i "$bridge" -p tcp --dport "$port" -j REJECT --reject-with tcp-reset
+        "$tables" -w -C "$@" 2>/dev/null && continue
+        error="$("$tables" -w -I "$@" 2>&1 >/dev/null)" || failed="${failed:-${error:-failed}}"
+      done
+    done
+    if [ -n "$failed" ]; then
+      echo "opengeni-docker: $tables could not fence the desktop's ports: $(printf '%s\n' "$failed" | tail -n 1)" >>"$log"
+    fi
+  done
+}
+
 start_engine() {
   # Another docker command started it, and may have stopped waiting for it.
   if engine_alive; then
@@ -161,6 +216,7 @@ start_engine() {
     mv -f "$log" "$log.1"
   fi
   : >>"$log" 2>/dev/null || log=/dev/null
+  fence_desktop
   env -i \
     PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" \
     ${HTTP_PROXY:+HTTP_PROXY="$HTTP_PROXY"} \
