@@ -1751,7 +1751,7 @@ CREATE FUNCTION opengeni_insights_internal.insights_usage_day_payloads_v2(a uuid
           -- The chart: per day the cell values of the six largest groups,
           -- and the rest (every passing row, from axis 0, minus those).
           topv AS MATERIALIZED(
-            SELECT c.vkey,c.payer,c.kind,c.provider,c.model,c.value_id,c.value_text,c.person_key
+            SELECT c.vkey,k.key,c.payer,c.kind,c.provider,c.model,c.value_id,c.value_text,c.person_key
             FROM wcells c JOIN keyed k ON k.vkey=c.vkey AND k.payer=c.payer AND k.passes JOIN top t ON t.key=k.key),
           -- A class's rows can be in a top group only as items (the rows of
           -- axis axis_n) or as its hidden kind (one value per class: axis 0).
@@ -1761,8 +1761,11 @@ CREATE FUNCTION opengeni_insights_internal.insights_usage_day_payloads_v2(a uuid
             WHERE want_series AND EXISTS(SELECT 1 FROM topv v WHERE v.kind=p.kind AND(p.kind='item'
               OR v.person_key IS NOT DISTINCT FROM CASE WHEN p.kind='private'
                 THEN coalesce(k.leaf_owner_subject,k.leaf_owner_membership::text) END))),
+          -- Per day and top group (one of its cell values names it): a
+          -- group can hold many cell values, such as every deleted project
+          -- in "unfiled".
           tops AS MATERIALIZED(
-            SELECT y.day,v.vkey,y.payer,@MSUMAS(y)@,sum(y.charged_micros)::bigint AS charged_micros
+            SELECT y.day,min(v.vkey) AS vkey,y.payer,@MSUMAS(y)@,sum(y.charged_micros)::bigint AS charged_micros
             FROM(SELECT x.day,x.kind,x.payer,
                 CASE WHEN x.kind='item' AND axis_n=1 THEN x.provider END AS provider,
                 CASE WHEN x.kind='item' AND axis_n=1 THEN x.model END AS model,
@@ -1790,7 +1793,7 @@ CREATE FUNCTION opengeni_insights_internal.insights_usage_day_payloads_v2(a uuid
               AND coalesce(v.value_id,@NIL@)=coalesce(y.value_id,@NIL@) AND (v.value_id IS NULL)=(y.value_id IS NULL)
               AND coalesce(v.value_text,'')=coalesce(y.value_text,'') AND (v.value_text IS NULL)=(y.value_text IS NULL)
               AND coalesce(v.person_key,'')=coalesce(y.person_key,'') AND (v.person_key IS NULL)=(y.person_key IS NULL)
-            GROUP BY y.day,v.vkey,y.payer HAVING sum(y.calls)<>0 OR sum(y.debits)<>0),
+            GROUP BY y.day,v.key,y.payer HAVING sum(y.calls)<>0 OR sum(y.debits)<>0),
           rest AS(
             SELECT x.day,x.payer,@MSUMAS(x)@,sum(x.charged_micros)::bigint AS charged_micros
             FROM(SELECT r.start AS day,r.payer,@MCOLS(r)@,r.charged_micros
@@ -2098,6 +2101,12 @@ CREATE OR REPLACE FUNCTION opengeni_private.maintain_insights_usage_charge_rollu
     LANGUAGE plpgsql SECURITY DEFINER
     SET search_path TO 'pg_catalog', @SCHEMA@, 'pg_temp'
     SET jit TO 'off'
+    -- The worker calls this on one long-lived connection, where PL/pgSQL
+    -- would switch to generic plans of its statements after a few calls;
+    -- planned for small scopes, those take a large scope's fold from about
+    -- 8 s to 29 s (and into its time limit). Every statement below is
+    -- planned for its own scope.
+    SET plan_cache_mode TO 'force_custom_plan'
     AS $fn$
     DECLARE
       nil constant uuid:='00000000-0000-0000-0000-000000000000';
