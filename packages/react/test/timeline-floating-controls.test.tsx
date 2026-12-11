@@ -189,8 +189,10 @@ test("the phone layout follows a narrow touch screen, and only that", async () =
       removeEventListener: (_: string, listener: () => void) => listeners.delete(listener),
     };
   }) as unknown as typeof window.matchMedia;
-  expect(PHONE_TOUCH_QUERY).toBe("(max-width: 639.98px) and (pointer: coarse)");
-  const hook = await renderHook(() => usePhoneTouchLayout());
+  expect(PHONE_TOUCH_QUERY).toBe(
+    "(pointer: coarse) and (max-width: 639.98px), (pointer: coarse) and (max-height: 499.98px)",
+  );
+  const hook = await renderHook(() => usePhoneTouchLayout(), undefined);
   try {
     expect(hook.result.current).toBe(true);
     expect(new Set(queries)).toEqual(new Set([PHONE_TOUCH_QUERY]));
@@ -207,7 +209,7 @@ test("the phone layout follows a narrow touch screen, and only that", async () =
 
 test("without media queries the desktop layout stays", async () => {
   window.matchMedia = undefined as unknown as typeof window.matchMedia;
-  const hook = await renderHook(() => usePhoneTouchLayout());
+  const hook = await renderHook(() => usePhoneTouchLayout(), undefined);
   try {
     expect(hook.result.current).toBe(false);
   } finally {

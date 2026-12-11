@@ -524,6 +524,10 @@ const LOADING_CHIP_CLASS =
 const LIVE_NOTE_FOLD_MS = 220;
 /** The timeline list's `gap-5`; a folded note gives it back with `-mt-5`. */
 const LIVE_NOTE_GAP_PX = 20;
+/** The scroller's `pb-6`: the room below the last row at the true end. */
+const END_ROOM_PX = 24;
+/** The `h-8` end spacer kept under controls floating over the bottom edge. */
+const FLOATING_ROOM_PX = 32;
 /** Longest a bottom-space loan waits for an opening work list to grow into it. */
 const LIVE_NOTE_RESERVE_MS = 700;
 /** Lets a live work disclosure report whether it is open (see `reportLiveFold`). */
@@ -1060,6 +1064,9 @@ export function MessageTimeline({
   const liveFoldReserveRef = useRef<object | null>(null);
   // writeScrollTop is declared further down; the fold reaches it through this.
   const writeScrollTopRef = useRef<(node: HTMLElement, top: number) => void>(() => {});
+  // Room below the last row at the true end, read by the stable fold callback.
+  const endRoomRef = useRef(END_ROOM_PX);
+  endRoomRef.current = END_ROOM_PX + (floatingControls ? FLOATING_ROOM_PX : 0);
   const reportLiveFold = useCallback((workId: string, open: boolean) => {
     const current = openLiveFoldsRef.current;
     if (current.has(workId) === open) return;
@@ -1102,9 +1109,12 @@ export function MessageTimeline({
           const box = row.getBoundingClientRect();
           const top = scroller.getBoundingClientRect().top;
           const bottom = top + scroller.clientHeight;
-          // + the scroller's pb-6, as at the true end.
+          // + the room below the last row, as at the true end.
           if (box.bottom > bottom || box.top < top)
-            writeScrollTopRef.current(scroller, scroller.scrollTop + box.bottom - bottom + 24);
+            writeScrollTopRef.current(
+              scroller,
+              scroller.scrollTop + box.bottom - bottom + endRoomRef.current,
+            );
           scheduleQuestionNavRef.current();
         }),
       );
@@ -1216,7 +1226,7 @@ export function MessageTimeline({
           // The closed row is its header plus one preview line (its list is
           // still collapsing now, so the row's own height is not final yet).
           const closedRow = 2 * (header?.getBoundingClientRect().height ?? 0);
-          const lowest = viewBottom - closedRow - 24;
+          const lowest = viewBottom - closedRow - endRoomRef.current;
           landing = Math.min(rowStart + returning, Math.max(lowest, rowStart));
         }
       }

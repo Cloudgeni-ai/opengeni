@@ -1310,12 +1310,20 @@ describe("SessionChrome on a phone", () => {
     expect(activity).not.toBeNull();
     expect(goalChip!.closest('[role="group"]')!.className).toContain("pointer-events-auto");
     expect(activity!.className).toContain("pointer-events-auto");
-    // 32px pills with a 6px invisible margin above and below: 44px targets.
-    expect(goalChip!.className).toContain("min-h-8");
-    expect(goalChip!.className).toContain("pointer-coarse:before:-inset-y-1.5");
+    // 32px pills like the jump buttons (the goal's 30px button inside its 1px
+    // pill border), with 7px of invisible margin: 44px targets.
+    expect(goalChip!.className).toContain("min-h-7.5");
+    expect(goalChip!.className).not.toContain("min-h-8");
+    expect(goalChip!.className).toContain("pointer-coarse:before:-inset-y-[7px]");
+    expect(goalChip!.closest('[role="group"]')!.className).toContain("border");
     expect(activity!.className).toContain("min-h-8");
-    expect(activity!.className).toContain("pointer-coarse:min-w-11");
-    expect(activity!.className).toContain("pointer-coarse:before:-inset-y-1.5");
+    expect(activity!.className).toContain("min-w-8");
+    expect(activity!.className).toContain("pointer-coarse:before:-inset-[7px]");
+    // A circle like the jump buttons, not a wider oval on touch screens.
+    expect(activity!.className).not.toContain("pointer-coarse:min-w-11");
+    // Both show keyboard focus on their pill.
+    expect(goalChip!.className).toContain("focus-visible:ring-2");
+    expect(activity!.className).toContain("focus-visible:ring-2");
 
     const rail = mounted.container.querySelector<HTMLElement>("[data-og-session-chrome-rail]")!;
     expect(rail).not.toBeNull();
@@ -1325,6 +1333,39 @@ describe("SessionChrome on a phone", () => {
     expect(
       mounted.container.querySelectorAll('[data-og-session-chrome-signal="goal"]'),
     ).toHaveLength(1);
+  });
+
+  test("a long floating goal truncates instead of pushing Activity onto the jump buttons", async () => {
+    mounted = await renderComponent(
+      <SessionChrome
+        queue={queue({ queue: [] })}
+        goal={goal()}
+        agentsSignal={agentsSignal}
+        floatingSignals
+      />,
+    );
+    const floating = lane(mounted.container)!;
+    // The lane stops short of the jump buttons' column...
+    expect(floating.className).toContain("max-w-[calc(100%-3.5rem)]");
+    const group = floating
+      .querySelector('[data-og-session-chrome-signal="goal"]')!
+      .closest<HTMLElement>('[role="group"]')!;
+    // ...and the goal gives way inside it while Activity keeps its size.
+    expect(group.className.split(" ")).toContain("shrink");
+    expect(group.className.split(" ")).not.toContain("shrink-0");
+    expect(group.className.split(" ")).toContain("min-w-0");
+    const activity = floating.querySelector<HTMLElement>('[aria-label="Session activity"]')!;
+    expect(activity.className.split(" ")).toContain("shrink-0");
+  });
+
+  test("in the row the goal keeps its size", async () => {
+    mounted = await renderComponent(
+      <SessionChrome queue={queue({ queue: [] })} goal={goal()} agentsSignal={agentsSignal} />,
+    );
+    const group = mounted.container
+      .querySelector('[data-og-session-chrome-signal="goal"]')!
+      .closest<HTMLElement>('[role="group"]')!;
+    expect(group.className.split(" ")).toContain("shrink-0");
   });
 
   test("with only the goal and Activity the row reserves no room", async () => {

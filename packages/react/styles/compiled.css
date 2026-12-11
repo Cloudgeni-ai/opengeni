@@ -1989,6 +1989,9 @@
 :where(.og-root).min-h-7,:where(.og-root) .min-h-7 {
     min-height: calc(var(--spacing) * 7);
   }
+:where(.og-root).min-h-7\.5,:where(.og-root) .min-h-7\.5 {
+    min-height: calc(var(--spacing) * 7.5);
+  }
 :where(.og-root).min-h-8,:where(.og-root) .min-h-8 {
     min-height: calc(var(--spacing) * 8);
   }
@@ -12524,6 +12527,14 @@
       }
     }
   }
+:where(.og-root).pointer-coarse\:before\:-inset-\[7px\],:where(.og-root) .pointer-coarse\:before\:-inset-\[7px\] {
+    @media (pointer: coarse) {
+      &::before {
+        content: var(--tw-content);
+        inset: calc(7px * -1);
+      }
+    }
+  }
 :where(.og-root).pointer-coarse\:before\:inset-x-0,:where(.og-root) .pointer-coarse\:before\:inset-x-0 {
     @media (pointer: coarse) {
       &::before {
@@ -12545,6 +12556,14 @@
       &::before {
         content: var(--tw-content);
         inset-block: calc(var(--spacing) * -2.5);
+      }
+    }
+  }
+:where(.og-root).pointer-coarse\:before\:-inset-y-\[7px\],:where(.og-root) .pointer-coarse\:before\:-inset-y-\[7px\] {
+    @media (pointer: coarse) {
+      &::before {
+        content: var(--tw-content);
+        inset-block: calc(7px * -1);
       }
     }
   }

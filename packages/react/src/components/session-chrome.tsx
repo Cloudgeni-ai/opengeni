@@ -1134,7 +1134,7 @@ function SessionChromeView({
       observer.disconnect();
       window.removeEventListener("resize", measure);
     };
-  }, [active, signals]);
+  }, [active, signals, floatingSignals]);
 
   const open = active !== null;
   // Collapsed queue chip shows the latest queued message so a Send that lands
@@ -1296,8 +1296,9 @@ function SessionChromeView({
         }
         className={cn(
           "group/signal relative z-[1] inline-flex min-w-0 max-w-full items-center",
-          // The wait reason gives way first; short chips keep their size.
-          signal.id === "goal" ? "shrink-0" : "shrink",
+          // The wait reason gives way first; short chips keep their size. A
+          // floating goal truncates so Activity stays clear of the jump buttons.
+          signal.id === "goal" && !floating ? "shrink-0" : "shrink",
           floating ? FLOATING_PILL_CLASS : "rounded-og-md",
           selected && (floating ? "border-og-border-strong bg-og-surface-3" : "bg-og-surface-3"),
         )}
@@ -1329,10 +1330,14 @@ function SessionChromeView({
           }}
           className={cn(
             "group relative z-[1] inline-flex min-w-0 min-h-[var(--og-session-chrome-chip-min-height)] max-w-full items-center gap-1.5 py-1 text-left text-og-xs outline-hidden",
-            floating ? "min-h-8 rounded-full" : "rounded-og-md",
             // Coarse pointers keep a 44px target (session-pins acceptance)
-            // through an invisible hit area, so the row itself stays slim.
-            "pointer-coarse:min-h-8 pointer-coarse:before:absolute pointer-coarse:before:inset-x-0 pointer-coarse:before:-inset-y-1.5 pointer-coarse:before:content-['']",
+            // through an invisible hit area, so the row itself stays slim. A
+            // floating chip is 30px inside its 1px pill border: 32px like the
+            // jump buttons, with 7px of hit area above and below.
+            floating
+              ? "min-h-7.5 rounded-full focus-visible:ring-2 focus-visible:ring-og-accent/40 pointer-coarse:before:-inset-y-[7px]"
+              : "rounded-og-md pointer-coarse:min-h-8 pointer-coarse:before:-inset-y-1.5",
+            "pointer-coarse:before:absolute pointer-coarse:before:inset-x-0 pointer-coarse:before:content-['']",
             "transition-colors duration-150 motion-reduce:transition-none",
             "hover:bg-og-surface-2/70 hover:text-og-fg focus-visible:bg-og-surface-3/50",
             selected ? "text-og-fg" : "text-og-fg-muted",
@@ -1455,11 +1460,14 @@ function SessionChromeView({
       }}
       className={cn(
         "relative inline-flex min-h-[var(--og-session-chrome-chip-min-height)] shrink-0 items-center justify-center gap-1.5 text-og-xs transition-colors outline-hidden focus-visible:ring-2 focus-visible:ring-og-accent/40",
-        floating ? `${FLOATING_PILL_CLASS} min-h-8 min-w-8 px-2.5` : "rounded-og-md px-2",
+        // Floating: a 32px circle (an oval once it counts commands), like the
+        // jump buttons, with 7px of invisible hit area all round for 44px.
+        floating
+          ? `${FLOATING_PILL_CLASS} min-h-8 min-w-8 px-2 pointer-coarse:before:absolute pointer-coarse:before:-inset-[7px] pointer-coarse:before:content-['']`
+          : // 44px coarse target without a taller row (see the signal chips).
+            "rounded-og-md px-2 pointer-coarse:min-h-8 pointer-coarse:min-w-11 pointer-coarse:before:absolute pointer-coarse:before:inset-x-0 pointer-coarse:before:-inset-y-1.5 pointer-coarse:before:content-['']",
         // A stopping status before it takes the free space instead.
         !stopping && !floating && "ml-auto",
-        // 44px coarse target without a taller row (see the signal chips).
-        "pointer-coarse:min-h-8 pointer-coarse:min-w-11 pointer-coarse:before:absolute pointer-coarse:before:inset-x-0 pointer-coarse:before:-inset-y-1.5 pointer-coarse:before:content-['']",
         activityOpen
           ? floating
             ? "border-og-border-strong bg-og-surface-3 text-og-fg"

@@ -1,7 +1,11 @@
 import { useEffect, useState } from "react";
 
-/** A phone: a touch screen narrower than the layout's `sm` breakpoint. */
-export const PHONE_TOUCH_QUERY = "(max-width: 639.98px) and (pointer: coarse)";
+/**
+ * A phone: a touch screen narrower than the layout's `sm` breakpoint, or one
+ * held sideways (too short for tablets), where rows cost the most.
+ */
+export const PHONE_TOUCH_QUERY =
+  "(pointer: coarse) and (max-width: 639.98px), (pointer: coarse) and (max-height: 499.98px)";
 
 /**
  * Whether the chat is on a phone, where floating controls overlay the
