@@ -923,6 +923,40 @@ describe("the calm workbench header", () => {
     }
   });
 
+  test("a model with no catalog row wears the mark the composer assumes for it", async () => {
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container, { calm: true });
+    try {
+      // A Claude subscription chat whose model left the workspace catalog: no row, no billing class.
+      await act(async () =>
+        root.render(
+          <SessionHeader
+            session={{ ...session, model: "claude/claude-opus-5-5" }}
+            ancestors={[]}
+            connectionState="live"
+            status="idle"
+            keyAuthRequired={false}
+            onForgetAccessKey={() => undefined}
+            inspectorOpen={false}
+            onRename={async () => null}
+            onPin={async () => null}
+          />,
+        ),
+      );
+      const model = container.querySelector("[data-session-header-model]");
+      expect(
+        model?.querySelector('[data-testid="billing-class-icon-claude_subscription"]'),
+      ).not.toBeNull();
+      expect(
+        model?.querySelector('[data-testid="billing-class-icon-opengeni_credits"]'),
+      ).toBeNull();
+    } finally {
+      await act(async () => root.unmount());
+      container.remove();
+    }
+  });
+
   test("a subscription chat names its model beside the title and chooses the account in …", async () => {
     const container = document.createElement("div");
     document.body.append(container);

@@ -67,6 +67,7 @@ import {
   type BillingClass,
 } from "../billing-class-mark";
 import { ModelPolicyMark } from "../../../components/model-policy-picker";
+import { billingClassForMissingSelection } from "../../../model-picker-model";
 import {
   TITLE_ITEM_CLASS,
   TITLE_ITEM_INTERACTIVE_CLASS,
@@ -318,6 +319,9 @@ export function SessionHeader({
   const modelId = lastStartedModel?.trim() || session.model;
   const resolvedBilling: BillingClass =
     billingClass ?? (isCodexProductModel(modelId) ? "codex_subscription" : "opengeni_credits");
+  // The rail the composer's picker assumes for a model it has no row for, so
+  // the calm header's mark matches it even then.
+  const markBilling: BillingClass = billingClass ?? billingClassForMissingSelection(modelId);
   const resolvedModel = modelLabel?.trim() || modelDisplayName(modelId);
   const displayEffort: IntelligenceEffort = lastStartedReasoningEffort ?? session.reasoningEffort;
   const displayLatency: LatencyMode = lastStartedLatencyMode ?? session.latencyMode;
@@ -588,8 +592,8 @@ export function SessionHeader({
                 mark={
                   // The composer picker's own mark for this model, so both say it alike.
                   <ModelPolicyMark
-                    billingClass={resolvedBilling}
-                    presentation={openGeniGroupPresentation[resolvedBilling]}
+                    billingClass={markBilling}
+                    presentation={openGeniGroupPresentation[markBilling]}
                     model={modelCatalog ?? { id: modelId, logoUrl: modelLogoUrl }}
                     className="size-3.5 shrink-0"
                   />
