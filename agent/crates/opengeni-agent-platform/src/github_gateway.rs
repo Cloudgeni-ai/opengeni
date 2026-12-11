@@ -749,13 +749,9 @@ fn gh_command(gh: &Path) -> std::process::Command {
             Path::new(&system).join("System32\\WindowsPowerShell\\v1.0\\powershell.exe"),
         );
         command
-            .args([
-                "-NoProfile",
-                "-NonInteractive",
-                "-ExecutionPolicy",
-                "Bypass",
-                "-File",
-            ])
+            // The command's own execution policy applies: a script its
+            // PowerShell would refuse isn't run, and the check fails closed.
+            .args(["-NoProfile", "-NonInteractive", "-File"])
             .arg(gh);
         command
     } else {
@@ -2501,13 +2497,23 @@ mod tests {
         // PowerShell also runs a gh.ps1 beside a gh it could run: an old one
         // there fails the command closed.
         let system = std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".to_string());
-        for (script_version, guard) in [("1.11.0", false), ("2.40.1", true)] {
+        // A script the command's execution policy refuses isn't run, and
+        // fails closed.
+        for (script_version, policy, guard) in [
+            ("1.11.0", "Bypass", false),
+            ("2.40.1", "Bypass", true),
+            ("2.40.1", "Restricted", false),
+        ] {
             let both = tempfile::tempdir().expect("both");
+            let ran = both.path().join("ran");
             std::fs::write(both.path().join("gh.cmd"), "@echo gh version 2.40.1\r\n")
                 .expect("gh.cmd");
             std::fs::write(
                 both.path().join("gh.ps1"),
-                format!("Write-Output 'gh version {script_version}'\r\n"),
+                format!(
+                    "Set-Content -Path '{}' -Value ran\r\nWrite-Output 'gh version {script_version}'\r\n",
+                    ran.display()
+                ),
             )
             .expect("gh.ps1");
             let env = HashMap::from([
@@ -2518,9 +2524,14 @@ mod tests {
                 ),
                 ("PATHEXT".to_string(), ".COM;.EXE;.BAT;.CMD".to_string()),
                 ("GH_TOKEN".to_string(), "machine-token".to_string()),
+                (
+                    "PSExecutionPolicyPreference".to_string(),
+                    policy.to_string(),
+                ),
             ]);
             let gateway = prepare(&gateway_request(), &env, None, both.path());
-            assert_eq!(gateway.guard.is_some(), guard, "{script_version}");
+            assert_eq!(gateway.guard.is_some(), guard, "{script_version} {policy}");
+            assert_eq!(ran.exists(), policy != "Restricted", "{policy}");
         }
 
         let dir = tempfile::tempdir().expect("gh dir");

@@ -767,8 +767,14 @@ instead of the proxy (a failed or timed-out check is repeated after a
 minute; for a shim, only a fail-closed answer is kept, for a minute).
 Without a login, an old `gh` can only send the placeholder, which GitHub
 refuses.
+The check sees the command as it starts. A `gh` the command picks later
+(a PowerShell or login-shell profile that changes `PATH`, a `cd`, a nested
+shell or an explicit path) isn't checked; if it is older than 1.12, it uses
+the command's own login, as every `gh` did before this feature. It never
+acts as the person.
 
-`gh` never falls back to the machine's own login in such a chat. When the
+The `gh` the command starts with never falls back to the machine's own
+login in such a chat. When the
 person's identity can't be used (reconnect needed, repository detached, no
 public origin), the proxy answers every GitHub request with the same reason
 and link as Git. A chat with repositories from more than one Your GitHub
