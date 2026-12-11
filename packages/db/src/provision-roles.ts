@@ -19,8 +19,6 @@ import {
   SUBSCRIPTION_PLAN_RUNTIME_ROUTINES,
   BILLING_SUBSCRIPTION_OPERATION_ROUTINES,
   MAINTENANCE_PROBE_OWNER_ROUTINES,
-  OWNER_TRIGGER_GUARD_PREFIX,
-  RUNTIME_TRIGGER_EXECUTE_PENDING_REVOKE,
 } from "./runtime-posture";
 import {
   classifyRoleRelationships,
@@ -2325,22 +2323,19 @@ BEGIN
     END LOOP;
     -- A trigger fires its function whatever the writing role holds; EXECUTE
     -- would only let the runtime role attach it to a table of its own
-    -- (migration 1968). Older readiness still requires the pending ones,
-    -- each SECURITY DEFINER one of which must check its table's owner first.
-    -- The guard is matched with strpos over the whole body: starts_with,
-    -- left and substr read a slice of a compressed prosrc, which some
-    -- PostgreSQL minors reject when the slice ends inside a multibyte
-    -- character.
+    -- (migrations 1968 and 1989). Only the activity revision trigger calls
+    -- ensure_workspace_session_activity_revision, as the owner.
     FOR routine_signature IN
       SELECT p.oid::pg_catalog.regprocedure::text
       FROM pg_catalog.pg_proc p
       WHERE p.pronamespace = 'opengeni_private'::pg_catalog.regnamespace
         AND p.prorettype IN ('pg_catalog.trigger'::pg_catalog.regtype,
           'pg_catalog.event_trigger'::pg_catalog.regtype)
-        AND NOT (p.proname || '()' = ANY (ARRAY[${RUNTIME_TRIGGER_EXECUTE_PENDING_REVOKE.map(literal).join(",")} ]::text[])
-          AND p.pronargs = 0
-          AND (NOT p.prosecdef
-            OR pg_catalog.strpos(p.prosrc, ${literal(OWNER_TRIGGER_GUARD_PREFIX)}) OPERATOR(pg_catalog.=) 1))
+      UNION ALL
+      SELECT p.oid::pg_catalog.regprocedure::text
+      FROM pg_catalog.pg_proc p
+      WHERE p.oid = pg_catalog.to_regprocedure(
+        'opengeni_private.ensure_workspace_session_activity_revision(text,uuid,uuid)')
     LOOP
       EXECUTE format('REVOKE EXECUTE ON FUNCTION %s FROM PUBLIC, %I',
         routine_signature, ${literal(role)});
@@ -2412,11 +2407,6 @@ BEGIN
       'subscription_person_preference_visible(uuid,uuid,text,text)',
       'subscription_apps_designation_allowed(uuid,uuid,uuid)',
       'subscription_apps_designation_manage_allowed(uuid,uuid,uuid)',
-      'guard_subscription_connection_scope()',
-      'guard_subscription_turn_session_reference()',
-      'guard_subscription_connection_reference()',
-      'reset_subscription_binding_cache_clock()',
-      'guard_subscription_binding_provider()',
       'authorize_subscription_service_session_access(uuid,uuid,uuid,uuid,text)'
     ] LOOP
       IF to_regprocedure('opengeni_private.' || routine_signature) IS NOT NULL THEN
@@ -2891,12 +2881,6 @@ BEGIN
     IF to_regprocedure('opengeni_private.enqueue_automatic_session_title_fanout_v1(uuid,uuid,uuid,uuid)') IS NOT NULL THEN
       EXECUTE format(
         'GRANT EXECUTE ON FUNCTION opengeni_private.enqueue_automatic_session_title_fanout_v1(uuid, uuid, uuid, uuid) TO %I',
-        ${literal(role)}
-      );
-    END IF;
-    IF to_regprocedure('opengeni_private.enforce_automatic_session_title_policy_v1()') IS NOT NULL THEN
-      EXECUTE format(
-        'GRANT EXECUTE ON FUNCTION opengeni_private.enforce_automatic_session_title_policy_v1() TO %I',
         ${literal(role)}
       );
     END IF;

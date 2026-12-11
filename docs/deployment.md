@@ -80,9 +80,9 @@ for each page, as the complete list always has. Grant it in a rolling
 migration once a release containing 1917 is the pinned previous release
 ([expand/contract](migrations-expand-contract.md)). No configuration is needed.
 
-## Owner routines and the caller's temporary schema (1866, 1867, 1868, 1931, 1968)
+## Owner routines and the caller's temporary schema (1866, 1867, 1868, 1931, 1968, 1989)
 
-All five migrations are rolling. Routines the migration owner owns run as the
+All six migrations are rolling. Routines the migration owner owns run as the
 owner, and PostgreSQL searches the calling session's temporary schema first
 for tables, views and types unless the routine's `search_path` lists `pg_temp`
 last. `1866_owner_routines_temp_schema_last.sql` lists it last on every owner
@@ -107,7 +107,11 @@ still pins a path without it, so an install where 1866 left one alone gets a
 second pass. On an install whose data schema is `public` this includes any
 function there that the migration owner owns and that pins a path. After it,
 every owner routine that pins a path lists `pg_temp` last. It too logs
-`left alone` for a routine it skips.
+`left alone` for a routine it skips. From the release with 1989 readiness
+accepts only `pg_catalog, pg_temp` for those 27 routines (and only
+`pg_catalog, <data schema>, pg_temp` for the maintenance-probe routines), so
+an install where 1931 left one alone fails `db:assert-runtime-posture` in the
+migration job until its path is fixed.
 
 `1968_runtime_role_owner_trigger_execute.sql` (rolling) revokes EXECUTE from
 PUBLIC and the application roles on the trigger functions the migration owner
@@ -127,6 +131,19 @@ schema whose revisions table has such an owner. Readiness from @opengeni/db
 serving; an install still on an older release should drain its old pods
 before this migration runs. On a `public` install the revoke covers every
 trigger function the migration owner owns in that schema.
+
+`1989_runtime_role_owner_trigger_execute_rest.sql` (rolling) revokes the
+grants 1968 kept: EXECUTE for PUBLIC and the application roles on every
+trigger function the migration owner owns in the data schema and the
+`opengeni_` schemas, and on
+`opengeni_private.ensure_workspace_session_activity_revision`. Readiness from
+@opengeni/db 6.48.0 (the release with 1968) requires neither; older readiness
+reports them as degraded and keeps serving. Role provisioning keeps them
+revoked, and from this release the strict posture check
+(`db:assert-runtime-posture`, the compatibility workflow) rejects runtime or
+PUBLIC EXECUTE on an owner trigger function. Running pods report it as
+degraded instead of going unready, because a later migration's new trigger
+function holds PUBLIC's default grant until role provisioning revokes it.
 
 `1868_subscription_connection_lifecycle_policies_name_routine_by_schema.sql`
 makes two `subscription_connections` policies look up the lifecycle routine

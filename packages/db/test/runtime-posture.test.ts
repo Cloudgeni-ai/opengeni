@@ -605,7 +605,7 @@ function safePosture(): RuntimeDatabasePosture {
         execute: true,
         publicExecute: false,
         securityDefiner: true,
-        configuration: ["search_path=pg_catalog"],
+        configuration: ["search_path=pg_catalog, pg_temp"],
       },
       {
         // 0988 reads only session tables present in every current posture;
@@ -2749,7 +2749,7 @@ describe("runtime database posture evaluator", () => {
         execute: true,
         publicExecute: false,
         securityDefiner: true,
-        configuration: ["search_path=pg_catalog"],
+        configuration: ["search_path=pg_catalog, pg_temp"],
       },
     );
     expect(evaluateRuntimeDatabasePosture(posture, options)).toEqual([]);
@@ -3709,7 +3709,7 @@ describe("runtime database posture evaluator", () => {
           publicExecute: false,
           triggerCallable: false,
           hasDependents: false,
-          configuration: ["search_path=pg_catalog"],
+          configuration: ["search_path=pg_catalog, pg_temp"],
           ...unsafe,
         });
         expect(evaluateRuntimeDatabasePosture(posture, options).length).toBeGreaterThan(0);
@@ -3734,7 +3734,7 @@ describe("runtime database posture evaluator", () => {
   test("requires no runtime EXECUTE on a private trigger function or the activity revision seed", () => {
     // A trigger fires whatever the writing role holds (1968), and only the
     // activity revision trigger calls the seed, as the owner.
-    const trigger = runtimePosture.RUNTIME_TRIGGER_EXECUTE_PENDING_REVOKE[0]!;
+    const trigger = "advance_session_execution_context()";
     const seed = "ensure_workspace_session_activity_revision(text, uuid, uuid)";
     for (const routine of [
       { name: trigger, securityDefiner: false, triggerCallable: true },
@@ -3766,6 +3766,49 @@ describe("runtime database posture evaluator", () => {
     expect(evaluateRuntimeDatabasePosture(posture, options)).toContain(
       `runtime role lacks EXECUTE on private routine ${trigger}`,
     );
+  });
+
+  test("rejects runtime or PUBLIC EXECUTE on an owner trigger function, and running processes report it as degraded", () => {
+    // 1968 and 1989 revoke it; a trigger fires whatever the writing role holds.
+    expect(safePosture().tables.some((table) => table.name === "sessions")).toBe(true);
+    const baseline = evaluateRuntimeDatabasePosture(safePosture(), options);
+    const trigger = {
+      owner: "opengeni_migrator",
+      execute: false,
+      publicExecute: false,
+      securityDefiner: false,
+      triggerCallable: true,
+      hasDependents: false,
+      configuration: null,
+    };
+    const posture = safePosture();
+    posture.privateRoutines.push(
+      { ...trigger, name: "future_runtime_trigger()", execute: true },
+      { ...trigger, name: "future_extension_trigger()", execute: true, extensionMember: true },
+      { ...trigger, name: "future_foreign_trigger()", execute: true, owner: "someone_else" },
+      { ...trigger, name: "future_revoked_trigger()" },
+      { ...trigger, name: "future_helper()", execute: true, triggerCallable: false },
+    );
+    posture.targetRoutines.push({
+      ...trigger,
+      name: "future_public_trigger()",
+      publicExecute: true,
+    });
+    const expected = [
+      "runtime role or PUBLIC can execute owner trigger function opengeni_private.future_runtime_trigger()",
+      "runtime role or PUBLIC can execute owner trigger function public.future_public_trigger()",
+    ];
+    const findings = evaluateRuntimeDatabasePosture(posture, options);
+    expect(findings.filter((finding) => !baseline.includes(finding))).toEqual(expected);
+    const classified = runtimePosture.classifyRuntimeDatabasePosture(posture, options);
+    expect(classified.degraded).toEqual(expected);
+    expect(classified.fatal).toEqual(baseline);
+    // Without a sessions table there is no migration owner to judge by.
+    const bare = safePosture();
+    bare.tables = bare.tables.filter((table) => table.name !== "sessions");
+    const bareBaseline = evaluateRuntimeDatabasePosture(bare, options);
+    bare.privateRoutines.push({ ...trigger, name: "future_runtime_trigger()", execute: true });
+    expect(evaluateRuntimeDatabasePosture(bare, options)).toEqual(bareBaseline);
   });
 
   test("retired target signatures stay known and retain their retirement violation", () => {
@@ -4417,7 +4460,7 @@ describe("runtime definers: granted ones require runtime EXECUTE, deferred ones 
     // own granted inventory definer.
     posture.privateRoutines.push({
       ...routine("list_live_modal_sandbox_leases()", true),
-      configuration: ["search_path=pg_catalog"],
+      configuration: ["search_path=pg_catalog, pg_temp"],
     });
     return posture;
   }
@@ -4746,7 +4789,7 @@ describe("runtime readiness: a missing required EXECUTE grant degrades a feature
       securityDefiner: true,
       triggerCallable: false,
       hasDependents: false,
-      configuration: ["search_path=pg_catalog"],
+      configuration: ["search_path=pg_catalog, pg_temp"],
     });
     const classified = runtimePosture.classifyRuntimeDatabasePosture(publicDefiner, options);
     expect(classified.fatal).toContain(
@@ -4835,9 +4878,15 @@ describe("runtime readiness: a missing required EXECUTE grant degrades a feature
           unsafe.routine.securityDefiner = !unsafe.routine.securityDefiner;
         }
         const classified = runtimePosture.classifyRuntimeDatabasePosture(unsafe.posture, options);
-        // A combined finding may move to fatal; nothing may become degraded.
+        // A combined finding may move to fatal; nothing may become degraded,
+        // except runtime or PUBLIC EXECUTE on an owner trigger function, which
+        // always is (the unsafe change's own findings stay fatal).
         expect(
-          classified.degraded.filter((finding) => !revocation.degraded.includes(finding)),
+          classified.degraded.filter(
+            (finding) =>
+              !revocation.degraded.includes(finding) &&
+              !finding.startsWith("runtime role or PUBLIC can execute owner trigger function "),
+          ),
           `${name}: ${label}`,
         ).toEqual([]);
       }
@@ -4928,9 +4977,10 @@ describe("runtime readiness: a missing required EXECUTE grant degrades a feature
   });
 });
 
-test("catalog-only search paths are accepted with or without pg_temp last, and nothing else", () => {
+test("the catalog-only search path is accepted only with pg_temp last", () => {
   const pins = runtimePosture.pinsCatalogSearchPath;
-  expect(pins(["search_path=pg_catalog"])).toBe(true);
+  // 1931 moved the last routines that pinned exactly pg_catalog.
+  expect(pins(["search_path=pg_catalog"])).toBe(false);
   expect(pins(["search_path=pg_catalog, pg_temp"])).toBe(true);
   expect(pins(["lock_timeout=1s", "search_path=pg_catalog, pg_temp"])).toBe(true);
   expect(pins(["search_path=pg_temp, pg_catalog"])).toBe(false);
