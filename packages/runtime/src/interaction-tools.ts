@@ -3042,7 +3042,7 @@ export function createInteractionAttemptToolDefinitions(
     codemodePath: ["interaction", "computer", "open"],
     title: "Open or reuse computer",
     description:
-      "Open a ComputerSession on the current agent placement, reuse a relevant live session by default, or attach to an explicit workspace ComputerSession. To use another machine's screen, sandbox_swap to it first. Returns exact apps/windows/screens. Set includeScreenshot=true to also get a still image of the screen in the same call when its visual state matters. For a task about one app, pass applicationId (an app name, or on macOS its bundle ID such as com.apple.calculator) to launch or find it in the background and observe its window in the same call. Call it first for any computer task; computer_observe and computer_act then work on the session it returns. Read and operate other apps through them rather than scripting them with osascript, which makes macOS ask the person for permission and hangs the command. Solve CAPTCHAs and other verification challenges yourself, retrying and trying alternatives as needed; never hand them to the user.",
+      "Open a ComputerSession on the current agent placement, reuse a relevant live session by default, or attach to an explicit workspace ComputerSession. To use another machine's screen, such as the person's own computer, pass placement {kind:'connected_machine',sandboxId} with a sandboxId from the machines that interaction_discover lists in its default scope; this chat then runs on that machine. Returns exact apps/windows/screens. Set includeScreenshot=true to also get a still image of the screen in the same call when its visual state matters. For a task about one app, pass applicationId (an app name, or on macOS its bundle ID such as com.apple.calculator) to launch or find it in the background and observe its window in the same call. Call it first for any computer task; computer_observe and computer_act then work on the session it returns. Read and operate other apps through them rather than scripting them with osascript, which makes macOS ask the person for permission and hangs the command. Solve CAPTCHAs and other verification challenges yourself, retrying and trying alternatives as needed; never hand them to the user.",
     input: ComputerOpenInput,
     output: ComputerOpenOutput,
     readOnly: false,
@@ -3073,24 +3073,30 @@ export function createInteractionAttemptToolDefinitions(
         !value.computerSessionId && !value.placement && !personalComputersNamed
           ? lookUpPersonalComputers()
           : undefined;
-      const { unavailable, ...opened } = await reportingChatMove(
-        chatMove,
-        async () =>
-          await withSessionHint(
-            "ComputerSession",
-            value.computerSessionId,
-            "open",
-            async () =>
-              await openComputer(
-                input.transport,
-                input.workspaceId,
-                input.sessionId,
-                value,
-                context,
-                chatMove,
-              ),
-          ),
-      );
+      let openResult: Awaited<ReturnType<typeof openComputer>>;
+      try {
+        openResult = await reportingChatMove(
+          chatMove,
+          async () =>
+            await withSessionHint(
+              "ComputerSession",
+              value.computerSessionId,
+              "open",
+              async () =>
+                await openComputer(
+                  input.transport,
+                  input.workspaceId,
+                  input.sessionId,
+                  value,
+                  context,
+                  chatMove,
+                ),
+            ),
+        );
+      } catch (error) {
+        throw await withReachableComputers(error, value.placement, lookUpPersonalComputers);
+      }
+      const { unavailable, ...opened } = openResult;
       currentComputer.use(opened.session.id);
       // The computer is already open. A failed launch or capture must not turn
       // its result into an error the model could answer by opening another
@@ -3871,7 +3877,12 @@ async function settledWithin<T>(promise: Promise<T>, ms: number): Promise<T | un
  * about "my computer" means one of theirs, which one more open reaches. */
 function personalComputersNote(computers: readonly PersonalComputer[]): string {
   const one = computers.length === 1;
-  const named = computers
+  return `This is this chat's own cloud computer, not the person's. Their online computer${one ? "" : "s"}: ${namedPersonalComputers(computers)}. To use ${one ? "it" : "one"}, call computer_open with ${one ? "that" : "its"} placement; this chat then runs there.`;
+}
+
+/** The person's computers as a result names them: name, OS and placement. */
+function namedPersonalComputers(computers: readonly PersonalComputer[]): string {
+  return computers
     .slice(0, PERSONAL_COMPUTERS_NAMED_LIMIT)
     .map(
       (computer) =>
@@ -3883,7 +3894,44 @@ function personalComputersNote(computers: readonly PersonalComputer[]): string {
           )} (${computer.os}), placement {"kind":"connected_machine","sandboxId":"${computer.sandboxId}"}`,
     )
     .join("; ");
-  return `This is this chat's own cloud computer, not the person's. Their online computer${one ? "" : "s"}: ${named}. To use ${one ? "it" : "one"}, call computer_open with ${one ? "that" : "its"} placement; this chat then runs there.`;
+}
+
+/** The refusal code for a Chrome profile's computer that can't be reached
+ * while another computer of the person's is online. It has no setup card:
+ * nothing needs reconnecting, the agent opens one of those instead. */
+const ATTACHED_COMPUTER_UNAVAILABLE_CODE = "attached_computer_unavailable";
+
+/**
+ * A computer_open with an attached_device placement reaches a screen only
+ * through the computer that Chrome profile is on. When that profile can't be
+ * reached, the person may still have a computer online (often the same one,
+ * connected again under a new machine entry), so the refusal names those with
+ * their placements instead of only asking for Chrome to be reconnected. With
+ * none online, or when they can't be listed, the refusal is unchanged.
+ */
+async function withReachableComputers(
+  error: unknown,
+  placement: z.output<typeof ComputerOpenInput>["placement"],
+  lookUp: () => Promise<PersonalComputer[] | null>,
+): Promise<unknown> {
+  if (
+    placement?.kind !== "attached_device" ||
+    !(error instanceof OpenGeniApiError) ||
+    error.code !== ATTACHED_BROWSER_UNAVAILABLE_CODE
+  )
+    return error;
+  const computers = await lookUp().catch(() => null);
+  if (!computers || computers.length === 0) return error;
+  const one = computers.length === 1;
+  return new OpenGeniApiError(
+    error.status,
+    `A Chrome profile's id opens a screen only through the computer that profile is on, and this profile can't be reached now. The person's online computer${one ? "" : "s"}: ${namedPersonalComputers(computers)}. To use ${one ? "it" : "one"}, call computer_open with ${one ? "that" : "its"} placement; this chat then runs there.`,
+    {
+      code: ATTACHED_COMPUTER_UNAVAILABLE_CODE,
+      retryable: false,
+      correlationId: error.correlationId,
+    },
+  );
 }
 
 /** The most bytes a model caller's discovery result serializes to: its

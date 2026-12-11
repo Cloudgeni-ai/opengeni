@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { createAttemptToolEnvironment } from "@opengeni/codemode";
 import {
   CUA_DESKTOP_TOOLS,
+  ATTACHED_BROWSER_UNAVAILABLE_CODE,
   BrowserSession as BrowserSessionSchema,
   EPHEMERAL_CHROMIUM_DRIVER_ID,
   ComputerSession as ComputerSessionSchema,
@@ -9860,6 +9861,79 @@ describe("open reuses only a session on the chat's current machine", () => {
     const unlisted = await definitions()[0]!.execute({}, context());
     expect(unlisted.isError).not.toBe(true);
     expect(texts(unlisted).some((text) => text.startsWith("This is this chat's own"))).toBe(false);
+  });
+
+  // A Chrome profile's id reaches a screen only through the computer that
+  // profile is on. When it can't be reached but the person has a computer
+  // online (often the same one, connected again), the refusal names it with
+  // its placement instead of only asking for Chrome to be reconnected.
+  test("computer_open on an unreachable Chrome profile names the person's online computers", async () => {
+    const pcSandboxId = randomUUID();
+    let machines: unknown[] = [
+      {
+        sandboxId: pcSandboxId,
+        enrollmentId: randomUUID(),
+        scope: "user",
+        name: "Windows PC",
+        kind: "selfhosted",
+        state: "online",
+        active: false,
+        isSessionGroup: false,
+        os: "windows",
+        arch: "x86_64",
+        hasDisplay: true,
+      },
+    ];
+    const cards: string[] = [];
+    const definitions = () =>
+      createInteractionAttemptToolDefinitions({
+        transport: {
+          ...partialTransport({
+            listComputerSessions: async () => ({ revision: 0, sessions: [] }),
+            createComputerSession: async () => {
+              throw new OpenGeniApiError(
+                409,
+                "The computer this Chrome profile is on isn't connected now. The person reconnects it on that computer.",
+                { code: ATTACHED_BROWSER_UNAVAILABLE_CODE, retryable: false },
+              );
+            },
+          }),
+          getSession: async () =>
+            ({ id: sessionId, sandboxGroupId: groupId, activeSandboxId: null }) as never,
+          listMachines: async () => ({ activeSandboxId: null, activeEpoch: 1, machines }) as never,
+        },
+        workspaceId,
+        sessionId,
+        selectedTools: ["computer_open"],
+        permissions: ["sessions:read", "sessions:control"],
+        postSetupCard: async (blocker) => {
+          cards.push(blocker.code);
+          return null;
+        },
+      });
+    const placement = { kind: "attached_device", deviceId: randomUUID() } as const;
+    const refusal = (result: { content: unknown[] }) =>
+      JSON.parse((result.content[0] as { text: string }).text) as {
+        error: { code: string; message: string; retryable: boolean };
+      };
+
+    const refused = await definitions()[0]!.execute({ placement }, context());
+    expect(refused.isError).toBe(true);
+    expect(refusal(refused).error).toEqual({
+      code: "attached_computer_unavailable",
+      message: `API 409: A Chrome profile's id opens a screen only through the computer that profile is on, and this profile can't be reached now. The person's online computer: "Windows PC" (windows), placement {"kind":"connected_machine","sandboxId":"${pcSandboxId}"}. To use it, call computer_open with that placement; this chat then runs there.`,
+      retryable: false,
+    });
+    // Nothing needs reconnecting, so no Chrome setup card.
+    expect(cards).toEqual([]);
+
+    // No computer of theirs online: the refusal and its card are as before.
+    machines = [];
+    const unchanged = await definitions()[0]!.execute({ placement }, context());
+    expect(unchanged.isError).toBe(true);
+    expect(refusal(unchanged).error.code).toBe(ATTACHED_BROWSER_UNAVAILABLE_CODE);
+    expect(refusal(unchanged).error.message).not.toContain("A Chrome profile's id");
+    expect(cards).toEqual([ATTACHED_BROWSER_UNAVAILABLE_CODE]);
   });
 
   // Naming the person's computers only helps: a slow or stuck read of them
