@@ -46,6 +46,10 @@ const ALLOWED: Record<string, { count: number; reason: string }> = {
     count: 1,
     reason: "fade mask on scrolled transcript text",
   },
+  "packages/react/src/components/composer.tsx": {
+    count: 1,
+    reason: "fade mask on message text scrolled into the box's top padding at the line cap",
+  },
   "apps/web/src/components/capabilities/plugin-page.tsx": {
     count: 1,
     reason: "fade mask on the clipped excerpt",

@@ -153,6 +153,33 @@ export type DefaultSessionModelInput = {
   creditBalance?: BillingBalance;
 };
 
+/**
+ * The selections as an exact model list sees them: a model allowed only as a
+ * newer version of a listed one reads as policy-blocked. Derived defaults try
+ * this view first, so a list that includes newer versions keeps the default
+ * it had without them, and a newer version is chosen only when nothing the
+ * lists name can run.
+ */
+function exactListSelections(
+  selections: readonly WorkspaceModelSelection[],
+): readonly WorkspaceModelSelection[] {
+  if (!selections.some((selection) => selection.allowedOnlyAsNewerVersion)) return selections;
+  return selections.map((selection) => {
+    if (!selection.allowedOnlyAsNewerVersion) return selection;
+    const { allowedOnlyAsNewerVersion: _newer, ...rest } = selection;
+    return {
+      ...rest,
+      policyAllowed: false,
+      availability: {
+        status: "unavailable" as const,
+        selectable: false as const,
+        reason: "policy_blocked" as const,
+        checkedAt: selection.availability.checkedAt,
+      },
+    };
+  });
+}
+
 function creditsCandidate(
   input: Pick<DefaultSessionModelInput, "settings" | "selections" | "creditBalance">,
 ): DefaultModelSelection | null {
@@ -229,6 +256,11 @@ function creditsCandidate(
  *    model with its own default effort. With no admitted models, retain the
  *    deployment hint and let fresh creation refuse it.
  *
+ * Steps 2 to 4 first read models a model list allows only as a newer version
+ * of a listed one as blocked, so a list that includes newer versions keeps the
+ * default it would have without them. Only when nothing else can run do they
+ * pick such a model.
+ *
  * An explicit model on the request, the scheduled task, or the person's
  * new-chat draft is never passed through this function.
  */
@@ -252,11 +284,28 @@ export function selectDefaultSessionModel(input: DefaultSessionModelInput): Defa
       };
     }
   }
-  const deployment = findSelection(input.selections, input.settings.openaiModel);
+  const exact = exactListSelections(input.selections);
+  return (
+    derivedDefaultSessionModel(input, exact) ??
+    (exact === input.selections ? null : derivedDefaultSessionModel(input, input.selections)) ?? {
+      model: canonicalizeConfiguredModelId(input.settings, input.settings.openaiModel),
+      reasoningEffort: fallbackEffort,
+      source: "deployment",
+    }
+  );
+}
+
+/** Steps 2 to 4 of `selectDefaultSessionModel` over one view of the selections. */
+function derivedDefaultSessionModel(
+  input: DefaultSessionModelInput,
+  selections: readonly WorkspaceModelSelection[],
+): DefaultModelSelection | null {
+  const fallbackEffort = input.settings.openaiReasoningEffort;
+  const deployment = findSelection(selections, input.settings.openaiModel);
   const subscription =
     deployment?.availability.selectable && deployment.model.cost === "subscription"
       ? deployment
-      : input.selections.find(
+      : selections.find(
           (selection) =>
             selection.availability.selectable && selection.model.cost === "subscription",
         );
@@ -268,7 +317,7 @@ export function selectDefaultSessionModel(input: DefaultSessionModelInput): Defa
     };
   }
   if (input.creditsAvailable) {
-    const credits = creditsCandidate(input);
+    const credits = creditsCandidate({ ...input, selections });
     if (credits) return credits;
   }
   if (deployment && isWorkspaceModelAdmissible(deployment)) {
@@ -278,18 +327,14 @@ export function selectDefaultSessionModel(input: DefaultSessionModelInput): Defa
       source: "deployment",
     };
   }
-  const fallback = input.selections.find(isWorkspaceModelAdmissible);
+  const fallback = selections.find(isWorkspaceModelAdmissible);
   return fallback
     ? {
         model: fallback.model.id,
         reasoningEffort: defaultReasoningEffortForConfiguredModel(fallback.model, fallbackEffort),
         source: "deployment",
       }
-    : {
-        model: canonicalizeConfiguredModelId(input.settings, input.settings.openaiModel),
-        reasoningEffort: fallbackEffort,
-        source: "deployment",
-      };
+    : null;
 }
 
 /**

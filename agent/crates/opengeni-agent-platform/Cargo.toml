@@ -39,10 +39,18 @@ portable-pty = { workspace = true }
 # Desktop frame encoding (capture → PNG chunk for the relay framebuffer pump).
 image = { workspace = true }
 
+# The per-command GitHub gateway proxy (github_gateway.rs): blocking socket
+# I/O on its own threads, so it works the same over Unix sockets on every OS;
+# upstream requests run on a small runtime so the command's end cancels them.
+reqwest = { workspace = true }
+bytes = { workspace = true }
+http-body = "1"
+httparse = "1.10"
+
 # Linux X11 desktop: capture (GetImage) + computer-use input (XTEST) + geometry
 # (RANDR), all via the SAFE pure-Rust x11rb binding so unsafe_code stays forbidden.
 [target.'cfg(unix)'.dependencies]
-nix = { workspace = true, features = ["time"] }
+nix = { workspace = true, features = ["time", "poll"] }
 # Claims the descriptors a running command's handover carried across exec.
 opengeni-agent-linux-ffi = { path = "../opengeni-agent-linux-ffi" }
 
@@ -50,6 +58,9 @@ opengeni-agent-linux-ffi = { path = "../opengeni-agent-linux-ffi" }
 # Windows desktop backend: the leaf FFI crate that owns all Win32 `unsafe`
 # (GDI capture + SendInput) behind a safe API.
 opengeni-agent-windows-ffi = { path = "../opengeni-agent-windows-ffi" }
+# AF_UNIX sockets on Windows 10 and later, for the GitHub gateway proxy gh
+# reaches through `http_unix_socket`.
+uds_windows = "1.1"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 x11rb = { workspace = true }

@@ -71,6 +71,7 @@ export interface SelfhostedConnectionBinding {
   transactionalFsWriteMachineSupported?: boolean;
   browserControlHttpSupported?: boolean;
   runAsSupported?: boolean;
+  githubGatewayProxySupported?: boolean;
 }
 
 export interface ActiveBackendResolverDeps {
@@ -411,6 +412,7 @@ export function makeActiveBackendResolver(
           connection.transactionalFsWriteMachineSupported === true,
         browserControlHttpSupported: connection.browserControlHttpSupported === true,
         runAsSupported: connection.runAsSupported === true,
+        githubGatewayProxySupported: connection.githubGatewayProxySupported === true,
         // The routing proxy caches this session by sandbox+epoch, but command
         // policy and runner authority are mutable. Re-read one coherent DB
         // snapshot only when a new exec is admitted.

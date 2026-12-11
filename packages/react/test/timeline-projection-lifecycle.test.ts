@@ -689,6 +689,44 @@ function event(
 }
 const fold = (events: SessionEvent[]) =>
   groupTimeline(englishText, buildTimeline(englishText, events), { readableTurns: true });
+
+describe("a turn the person stopped", () => {
+  const streamed = [
+    event(2, "turn.started"),
+    event(3, "turn.startup.phase.started", { phase: "tools" }),
+    event(4, "turn.startup.phase.completed", { phase: "tools", durationMs: 900 }),
+    event(5, "agent.message.delta", { text: "Sure. I will go through " }),
+    event(6, "agent.message.delta", { text: "the repository step by step." }),
+  ];
+  const workOf = (groups: TimelineGroup[]) =>
+    groups.find(
+      (group): group is Extract<TimelineGroup, { kind: "activity" }> => group.kind === "activity",
+    );
+
+  test("reads stopped, not interrupted, with no extra notice", () => {
+    const stop = event(7, "turn.cancelled", { reason: "stopped" });
+    const items = buildTimeline(englishText, [...streamed, stop]);
+    expect(items.some((item) => item.kind === "notice")).toBe(false);
+    expect(workOf(fold([...streamed, stop]))).toMatchObject({
+      outcome: "cancelled",
+      stopped: true,
+    });
+  });
+
+  test("any other cancel still reads interrupted", () => {
+    const groups = fold([...streamed, event(7, "turn.cancelled", { reason: "superseded" })]);
+    expect(workOf(groups)?.outcome).toBe("cancelled");
+    expect(workOf(groups)?.stopped).toBeUndefined();
+  });
+
+  test("a turn stopped before it did anything says Stopped.", () => {
+    const items = buildTimeline(englishText, [
+      event(2, "turn.started"),
+      event(3, "turn.cancelled", { reason: "stopped" }),
+    ]);
+    expect(items).toContainEqual(expect.objectContaining({ kind: "notice", text: "Stopped." }));
+  });
+});
 const work = (groups: TimelineGroup[]) => groups.filter((group) => group.kind === "activity");
 const prose = (groups: TimelineGroup[]) =>
   groups.flatMap((group) =>

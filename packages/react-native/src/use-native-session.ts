@@ -15,6 +15,7 @@ import {
   useSessionLineage,
   useSessionMcpApprovalPolicy,
   useTurnQueue,
+  useSettlingStop,
   type ComposerBusySend,
   type FileAttachmentClientLike,
   type GoalClientLike,
@@ -280,6 +281,18 @@ export function useOpenGeniNativeSession(
     : sessionStatus === "requires_action" &&
       (latestChange?.blocked === true || (detail !== null && sessionAdmissionBlocked(detail)));
   const archived = detail !== null && sessionArchived(detail);
+  // A blocked session runs nothing: the composer offers Send, not Stop.
+  const runActive = !admissionBlocked && sessionRunActive(sessionStatus);
+  // As on web: an accepted Stop stays "stopping" until the run is seen to end,
+  // so Stop does not come back while that news is on its way.
+  const settlingStop = useSettlingStop(composer.stop, composer.stopping === true, runActive);
+  const settledComposer = useMemo(
+    () =>
+      composer.stop
+        ? { ...composer, stop: settlingStop.stop, stopping: settlingStop.stopping }
+        : composer,
+    [composer, settlingStop.stop, settlingStop.stopping],
+  );
 
   return {
     sessionId: input.sessionId,
@@ -300,7 +313,7 @@ export function useOpenGeniNativeSession(
     loadingOlder: events.loadingOlder,
     loadOlder: events.loadOlder,
     queue,
-    composer,
+    composer: settledComposer,
     attachments,
     approvals,
     control,
@@ -309,8 +322,7 @@ export function useOpenGeniNativeSession(
     goal,
     lineage,
     active: environment.active,
-    // A blocked session runs nothing: the composer offers Send, not Stop.
-    runActive: !admissionBlocked && sessionRunActive(sessionStatus),
+    runActive,
     error:
       events.error ??
       session.error ??

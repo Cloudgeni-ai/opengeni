@@ -1150,6 +1150,12 @@ export type RunOnSelfhostedMachine = {
    */
   transientExecEnvironment?: Readonly<Record<string, string>>;
   /**
+   * Whether the machine ran the gh proxy when the target resolved. A runner
+   * without it that takes over before dispatch then gets gh that fails
+   * instead of using the machine's login.
+   */
+  githubGatewayProxySupported?: boolean;
+  /**
    * The calling attempt's secret resolver (W1, DL-9). exec splices
    * `{{secret:…}}` / `{{secretfile:…}}` in the machine's dialect and delivers
    * values in ExecRequest.env; write resolves its content; read resolves
@@ -1199,7 +1205,14 @@ export async function createRunOnSecretResolver(
 }
 
 export type RunOnOptions = {
-  transientExecEnvironment?: Readonly<Record<string, string>>;
+  /**
+   * Exact-attempt values for the one child process. A function is called only
+   * once the target resolved to a machine, before anything is sent to it; if
+   * it throws, the operation is not run and the error propagates.
+   */
+  transientExecEnvironment?:
+    | Readonly<Record<string, string>>
+    | (() => Promise<Readonly<Record<string, string>> | undefined>);
   secretResolver?: SecretResolver | null;
   credentials?: CredentialEnvironment | null;
 };
@@ -1230,6 +1243,7 @@ function runOnOperationAdmission(
       enrollment.agentCapabilities.transactionalFsWriteMachine === true,
     browserControlHttpSupported: enrollment.agentCapabilities.browserControlHttp === true,
     runAsSupported: enrollment.agentCapabilities.runAs === true,
+    githubGatewayProxySupported: enrollment.agentCapabilities.githubGatewayProxy === true,
   };
 }
 
@@ -1294,6 +1308,7 @@ export async function executeRunOnSelfhostedMachine(
     ...(machine.transientExecEnvironment !== undefined
       ? { transientExecEnvironment: () => machine.transientExecEnvironment! }
       : {}),
+    ...(machine.githubGatewayProxySupported === true ? { githubGatewayProxySupported: true } : {}),
     ...(machine.opStream !== undefined ? { opStream: machine.opStream } : {}),
   });
 
@@ -1652,6 +1667,10 @@ export async function runOnSandbox(
     };
   }
   const { sandbox, enrollment } = resolved.machine;
+  const transientExecEnvironment =
+    typeof options.transientExecEnvironment === "function"
+      ? await options.transientExecEnvironment()
+      : options.transientExecEnvironment;
   const resolveOperationAdmission = async (): Promise<SelfhostedOperationAdmission | null> => {
     try {
       const current =
@@ -1709,9 +1728,8 @@ export async function runOnSandbox(
         enrollment.agentCapabilities.operationResourcePolicy === true,
       operationCpuQuotaSupported: enrollment.agentCapabilities.operationCpuQuota === true,
       resolveOperationAdmission,
-      ...(options.transientExecEnvironment !== undefined
-        ? { transientExecEnvironment: options.transientExecEnvironment }
-        : {}),
+      ...(transientExecEnvironment !== undefined ? { transientExecEnvironment } : {}),
+      githubGatewayProxySupported: enrollment.agentCapabilities.githubGatewayProxy === true,
       ...(options.secretResolver ? { secretResolver: options.secretResolver } : {}),
       ...(options.secretResolver
         ? {

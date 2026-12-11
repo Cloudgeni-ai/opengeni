@@ -47,6 +47,7 @@ export function makeAgent(patch: Partial<Agent> = {}): Agent {
     memory: { enabled: false, collectionId: null, scope: "workspace", reviewFirst: false },
     toolPermissions: [],
     skills: [],
+    repositories: [],
     templateKey: null,
     slack: [],
     viewer: { canEdit: true, canManage: true, canManageSlack: true, canOpenInSlack: true },

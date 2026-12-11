@@ -62,6 +62,7 @@
       "@opengeni/core": ["./packages/core/src/index.ts"],
       "@opengeni/core/editable-artifacts": ["./packages/core/src/editable-artifacts.ts"],
       "@opengeni/core/editable-artifact-live": ["./packages/core/src/editable-artifact-live.ts"],
+      "@opengeni/core/git-credentials": ["./packages/core/src/git-credentials/index.ts"],
       "@opengeni/db": ["./packages/db/src/index.ts"],
       "@opengeni/db/schema": ["./packages/db/src/schema.ts"],
       "@opengeni/db/migrate": ["./packages/db/src/migrate.ts"],

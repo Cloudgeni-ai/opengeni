@@ -46,6 +46,11 @@ import type { OrganizationModelDefaultsState } from "@/components/models/use-org
    exact list (which would also block subscription models connected later) and
    whichever list the workspace follows. It saves immediately from the Models
    page; the Allowed models form never sends it.
+
+   Include newer versions: a per-list choice, off unless its owner turns it
+   on. On, a checked model also allows the newer versions the catalog
+   declares on the same route (`newerVersionOf`); the list shows them checked
+   and locked, so what it allows is what it shows.
    -------------------------------------------------------------------------- */
 
 export type ModelAccessPolicyDraft = {
@@ -57,6 +62,12 @@ export type ModelAccessPolicyDraft = {
   follow: boolean;
   /** The saved credit switch. Read-only here: only the switch row changes it. */
   allowCreditModels: boolean;
+  /**
+   * A checked model also allows its newer versions. Always a boolean when the
+   * server supports the choice (see `supportsIncludeNewerModels`); undefined
+   * when it doesn't, so it is never shown or sent there.
+   */
+  includeNewerModels?: boolean | undefined;
   /**
    * The catalog's `policyAllowed` verdicts come from a workspace with credits
    * off, so they mix the credit block into the allowlist's own verdict.
@@ -77,6 +88,16 @@ export type ModelPolicyScope =
 const UNRESTRICTED = { allowedProviders: null, allowedModels: null } as const;
 const EMPTY_MODELS: WorkspaceModelCatalogModel[] = [];
 
+/**
+ * Whether the server supports "Include newer versions". Read from the loaded
+ * policy, which no draft change touches; servers that support it always report it.
+ */
+export function supportsIncludeNewerModels(
+  draft: Pick<ModelAccessPolicyDraft, "originalPolicy">,
+): boolean {
+  return typeof draft.originalPolicy.includeNewerModels === "boolean";
+}
+
 export function modelAccessPolicyDraft(
   policy: WorkspaceModelAccessPolicy,
   models: readonly WorkspaceModelCatalogModel[],
@@ -87,6 +108,10 @@ export function modelAccessPolicyDraft(
   // Older servers omit the switch, and the organization's own list has none: credits stay
   // allowed. A deployment that bills no credits ignores the switch.
   const allowCreditModels = policy.allowCreditModels !== false || policy.creditBilling === false;
+  const includeNewerModels =
+    typeof policy.includeNewerModels === "boolean"
+      ? { includeNewerModels: policy.includeNewerModels }
+      : {};
   if (policy.allowedProviders === null && policy.allowedModels === null) {
     return {
       mode: "unrestricted",
@@ -96,6 +121,7 @@ export function modelAccessPolicyDraft(
       follow,
       allowCreditModels,
       verdictBlocksCredits,
+      ...includeNewerModels,
     };
   }
 
@@ -116,6 +142,7 @@ export function modelAccessPolicyDraft(
       follow,
       allowCreditModels,
       verdictBlocksCredits,
+      ...includeNewerModels,
     };
   }
 
@@ -127,6 +154,7 @@ export function modelAccessPolicyDraft(
     follow,
     allowCreditModels,
     verdictBlocksCredits,
+    ...includeNewerModels,
   };
 }
 
@@ -144,27 +172,70 @@ function organizationDraft(
     originalPolicy: saved.originalPolicy,
     allowCreditModels: saved.allowCreditModels,
     verdictBlocksCredits: saved.verdictBlocksCredits,
+    // The unrestricted fallback has no choice of its own; keep an explicit one.
+    includeNewerModels: supportsIncludeNewerModels(saved)
+      ? saved.originalPolicy.organization?.includeNewerModels === true
+      : undefined,
   };
 }
 
 export function modelAccessPolicyRequest(
   draft: ModelAccessPolicyDraft,
 ): WorkspaceModelAccessPolicy {
+  // A server that doesn't support the choice never gets it sent; one that
+  // does always gets an explicit value, so a saved choice never lingers.
+  const supported = supportsIncludeNewerModels(draft);
   if (draft.mode === "provider") {
     // A following workspace that unpins keeps the organization's provider list.
     const policy =
       draft.follow || draft.originalPolicy.source !== "organization"
         ? draft.originalPolicy
         : (draft.originalPolicy.organization ?? draft.originalPolicy);
-    return { allowedProviders: policy.allowedProviders, allowedModels: policy.allowedModels };
+    return {
+      allowedProviders: policy.allowedProviders,
+      allowedModels: policy.allowedModels,
+      ...(supported ? { includeNewerModels: policy.includeNewerModels === true } : {}),
+    };
   }
   if (draft.mode === "unrestricted") {
-    return { allowedProviders: null, allowedModels: null };
+    return {
+      allowedProviders: null,
+      allowedModels: null,
+      ...(supported ? { includeNewerModels: false } : {}),
+    };
   }
   return {
     allowedProviders: null,
     allowedModels: [...draft.selectedModelIds].sort((left, right) => left.localeCompare(right)),
+    ...(supported ? { includeNewerModels: draft.includeNewerModels === true } : {}),
   };
+}
+
+/**
+ * Whether a checked list lets this model through only as a newer version of a
+ * checked model: it isn't checked itself, the list includes newer versions,
+ * and the catalog names a checked model it replaces.
+ */
+export function allowedAsNewerVersion(
+  draft: Pick<ModelAccessPolicyDraft, "mode" | "includeNewerModels" | "selectedModelIds">,
+  model: Pick<WorkspaceModelCatalogModel, "id" | "newerVersionOf"> | undefined,
+): boolean {
+  return newerVersionOfChecked(draft, model) !== null;
+}
+
+/**
+ * The nearest checked model this model is a newer version of, when the list
+ * lets it through only as that (see `allowedAsNewerVersion`); otherwise null.
+ */
+export function newerVersionOfChecked(
+  draft: Pick<ModelAccessPolicyDraft, "mode" | "includeNewerModels" | "selectedModelIds">,
+  model: Pick<WorkspaceModelCatalogModel, "id" | "newerVersionOf"> | undefined,
+): string | null {
+  if (!model || draft.mode !== "selected" || draft.includeNewerModels !== true) return null;
+  if (draft.selectedModelIds.has(model.id)) return null;
+  return (
+    (model.newerVersionOf ?? []).find((modelId) => draft.selectedModelIds.has(modelId)) ?? null
+  );
 }
 
 function policyDraftKey(draft: ModelAccessPolicyDraft): string {
@@ -203,7 +274,10 @@ function selectedRunnableCount(
   allowCreditModels: boolean,
 ): number {
   const byId = new Map(models.map((model) => [model.id, model]));
-  return [...draft.selectedModelIds].filter((modelId) => {
+  const newer = models
+    .filter((model) => allowedAsNewerVersion(draft, model))
+    .map((model) => model.id);
+  return [...draft.selectedModelIds, ...newer].filter((modelId) => {
     const model = byId.get(modelId);
     if (outsideOrganization(draft, model, modelId)) return false;
     return allowCreditModels || !modelUsesCredits(model);
@@ -220,7 +294,7 @@ function allowedByDraft(model: WorkspaceModelCatalogModel, draft: ModelAccessPol
   if (draft.mode === "unrestricted") return true;
   // Opaque provider rules: the server's verdict is the only truth.
   if (draft.mode === "provider") return model.policyAllowed === true;
-  return draft.selectedModelIds.has(model.id);
+  return draft.selectedModelIds.has(model.id) || allowedAsNewerVersion(draft, model);
 }
 
 /**
@@ -626,6 +700,10 @@ export function AllowedModelsFormPage({
     [models],
   );
   const catalogIds = useMemo(() => new Set(models.map((model) => model.id)), [models]);
+  const labelById = useMemo(
+    () => new Map(models.map((model) => [model.id, model.label])),
+    [models],
+  );
   const customIds = useMemo(
     () =>
       draft
@@ -643,6 +721,16 @@ export function AllowedModelsFormPage({
       return {
         ...current,
         mode,
+        // Replacing a provider limit keeps exactly the models allowed today,
+        // never ones a later catalog adds as newer versions.
+        ...(supportsIncludeNewerModels(current)
+          ? {
+              includeNewerModels:
+                mode === "selected" && current.mode === "provider"
+                  ? false
+                  : current.includeNewerModels === true,
+            }
+          : {}),
         selectedModelIds:
           mode === "unrestricted"
             ? new Set(models.map((model) => model.id))
@@ -675,6 +763,12 @@ export function AllowedModelsFormPage({
 
   function setModelSelected(modelId: string, selected: boolean) {
     setModelsSelected([modelId], selected);
+  }
+
+  function setIncludeNewerModels(includeNewerModels: boolean) {
+    setDraft((current) =>
+      current && supportsIncludeNewerModels(current) ? { ...current, includeNewerModels } : current,
+    );
   }
 
   // The credit switch is the workspace's own; the organization's list has none.
@@ -895,6 +989,30 @@ export function AllowedModelsFormPage({
                 : "None of the allowed models can run now, so new chats and automations won't start. Allow one that can."}
           </Notice>
         ) : null}
+        {draft.mode === "selected" && supportsIncludeNewerModels(draft) ? (
+          <SettingRowGroup className="-mt-3">
+            <SettingRow
+              label="Include newer versions"
+              description="Also allow newer versions of checked models."
+              control={
+                <Switch
+                  checked={draft.includeNewerModels === true}
+                  disabled={disabled}
+                  disabledReason={
+                    following
+                      ? `Follows ${organizationLabel}. Turn off “Use ${organizationLabel}’s allowed models” to change it.`
+                      : disabled
+                        ? organizationScope
+                          ? "Only organization owners and admins can change this."
+                          : "Only workspace admins can change Allowed models."
+                        : undefined
+                  }
+                  onCheckedChange={setIncludeNewerModels}
+                />
+              }
+            />
+          </SettingRowGroup>
+        ) : null}
         {draft.mode === "selected" ? (
           <ModelChecklist
             groups={groups}
@@ -903,6 +1021,10 @@ export function AllowedModelsFormPage({
             canManage={canManage && !following}
             creditsOff={creditsOff}
             isOutsideOrganization={(model) => outsideOrganization(draft, model, model.id)}
+            newerVersionOf={(model) => {
+              const older = newerVersionOfChecked(draft, model);
+              return older === null ? null : (labelById.get(older) ?? older);
+            }}
             onToggle={setModelSelected}
             onToggleMany={setModelsSelected}
             onAdd={(modelId) => setModelSelected(modelId, true)}
@@ -989,6 +1111,7 @@ function ModelChecklist({
   canManage,
   creditsOff,
   isOutsideOrganization,
+  newerVersionOf,
   onToggle,
   onToggleMany,
   onAdd,
@@ -999,6 +1122,11 @@ function ModelChecklist({
   canManage: boolean;
   creditsOff: boolean;
   isOutsideOrganization: (model: WorkspaceModelCatalogModel) => boolean;
+  /**
+   * The label of the checked model this one is allowed as a newer version of,
+   * or null. Such a model shows checked and locked.
+   */
+  newerVersionOf: (model: WorkspaceModelCatalogModel) => string | null;
   onToggle: (modelId: string, selected: boolean) => void;
   onToggleMany: (modelIds: readonly string[], selected: boolean) => void;
   onAdd: (modelId: string) => void;
@@ -1043,7 +1171,9 @@ function ModelChecklist({
           const lockedByCredits = (model: WorkspaceModelCatalogModel) =>
             creditsOff && modelUsesCredits(model);
           const locked = (model: WorkspaceModelCatalogModel) =>
-            isOutsideOrganization(model) || lockedByCredits(model);
+            isOutsideOrganization(model) ||
+            lockedByCredits(model) ||
+            newerVersionOf(model) !== null;
           const changeable = providerModels.filter((model) => !locked(model));
           const changeableSelected = changeable.filter((model) => selected.has(model.id)).length;
           const payers = [
@@ -1073,6 +1203,8 @@ function ModelChecklist({
             >
               {providerModels.map((model) => {
                 const ruledOut = isOutsideOrganization(model);
+                const olderLabel = ruledOut ? null : newerVersionOf(model);
+                const newerVersion = olderLabel !== null;
                 const muted = locked(model);
                 const interactive = canManage && !muted;
                 return (
@@ -1096,12 +1228,16 @@ function ModelChecklist({
                       </span>
                       {muted ? (
                         <span className="shrink-0 text-xs text-fg-muted">
-                          {ruledOut ? "Not allowed by organization" : "Credits off"}
+                          {ruledOut
+                            ? "Not allowed by organization"
+                            : lockedByCredits(model)
+                              ? "Credits off"
+                              : `Newer version of ${olderLabel}`}
                         </span>
                       ) : null}
                       <Checkbox
                         aria-label={model.label}
-                        checked={selected.has(model.id)}
+                        checked={selected.has(model.id) || newerVersion}
                         disabled={!interactive}
                         onCheckedChange={(checked) => onToggle(model.id, checked)}
                       />

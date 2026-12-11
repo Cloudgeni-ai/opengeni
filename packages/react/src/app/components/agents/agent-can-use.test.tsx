@@ -194,7 +194,7 @@ describe("AgentCanUse", () => {
     ).toBe("/assets/tickets.svg");
 
     const add = [...container.querySelectorAll("button")].find(
-      (button) => button.textContent === "Add rule",
+      (button) => button.getAttribute("aria-label") === "Add connection",
     )!;
     await act(async () => add.click());
     await pick("Connection", "Chat");
@@ -255,7 +255,7 @@ describe("AgentCanUse", () => {
     ]);
   });
 
-  test("Add rule names tools readably and sets every name of a GitHub action", async () => {
+  test("Add connection names tools readably and sets every name of a GitHub action", async () => {
     await act(async () =>
       root.render(
         <AgentCanUse
@@ -268,7 +268,7 @@ describe("AgentCanUse", () => {
     );
     await settle();
     const add = [...container.querySelectorAll("button")].find(
-      (button) => button.textContent === "Add rule",
+      (button) => button.getAttribute("aria-label") === "Add connection",
     )!;
     await act(async () => add.click());
     await pick("Connection", "GitHub");

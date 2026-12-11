@@ -6,6 +6,18 @@ import { chromium, type Browser, type Page } from "playwright";
 
 const root = new URL("../..", import.meta.url).pathname;
 
+// The + menu root holds files, Repositories, Connectors and More; Secrets and
+// Chat settings sit one level down under More.
+async function openMore(page: Page) {
+  await page.getByRole("button", { name: "More composer actions" }).click();
+  // The menu body is optional lazy code; the loading shell is not action readiness.
+  const more = page.getByRole("menuitem", { name: /^More\b/ });
+  const settings = page.getByRole("menuitem", { name: /^Chat settings\b/ });
+  await more.or(settings).first().waitFor();
+  if (await more.isVisible()) await more.click();
+  await settings.waitFor();
+}
+
 describe("console composer in a split desktop pane", () => {
   let browser: Browser;
   let page: Page;
@@ -92,9 +104,11 @@ describe("console composer in a split desktop pane", () => {
   test("shared actions keep repositories, connectors, and secrets reachable", async () => {
     await page.getByRole("button", { name: "More composer actions" }).click();
     // The menu body is optional lazy code; the loading shell is not action readiness.
-    await page.getByRole("menuitem", { name: /^Chat settings\b/ }).waitFor();
+    await page.getByRole("menuitem", { name: /^More\b/ }).waitFor();
     expect(await page.getByRole("menuitem", { name: /Repositories/ }).isVisible()).toBe(true);
     expect(await page.getByRole("menuitem", { name: /Connectors/ }).isVisible()).toBe(true);
+    await page.getByRole("menuitem", { name: /^More\b/ }).click();
+    await page.getByRole("menuitem", { name: /^Chat settings\b/ }).waitFor();
     expect(await page.getByRole("menuitem", { name: /Secrets/ }).isVisible()).toBe(true);
     expect(await page.getByRole("menuitem", { name: /^Chat settings\b/ }).count()).toBe(1);
     await page.keyboard.press("Escape");
@@ -114,10 +128,14 @@ describe("console composer in a split desktop pane", () => {
         const plus = page.getByRole("button", { name: "More composer actions" });
         expect(await page.getByRole("button", { name: "More composer actions" }).count()).toBe(1);
         await plus.click();
-        await page.getByRole("menuitem", { name: "Chat settings", exact: true }).waitFor();
-        expect(
-          await page.getByRole("menuitem", { name: "Chat settings", exact: true }).count(),
-        ).toBe(1);
+        await page.getByRole("menuitem", { name: /^More\b/ }).waitFor();
+        if (name === "Secrets") {
+          await page.getByRole("menuitem", { name: /^More\b/ }).click();
+          await page.getByRole("menuitem", { name: "Chat settings", exact: true }).waitFor();
+          expect(
+            await page.getByRole("menuitem", { name: "Chat settings", exact: true }).count(),
+          ).toBe(1);
+        }
         await page.getByRole("menuitem", { name: new RegExp(name) }).click();
         const dialog = page.getByRole("menu");
         await dialog.waitFor({ state: "visible" });
@@ -177,9 +195,8 @@ describe("console composer in a split desktop pane", () => {
     await page.setViewportSize({ width: 1000, height: 900 });
     await page.goto(page.url().split("?")[0], { waitUntil: "networkidle" });
     const plus = page.getByRole("button", { name: "More composer actions" });
-    await plus.click();
+    await openMore(page);
     const settings = page.getByRole("menuitem", { name: /^Chat settings\b/ });
-    await settings.waitFor();
     expect(await settings.count()).toBe(1);
     expect(await settings.textContent()).toContain("Settings tab");
     expect(await page.getByRole("menuitem", { name: /Voice model/ }).count()).toBe(0);
@@ -195,7 +212,7 @@ describe("console composer in a split desktop pane", () => {
       .getByRole("status")
       .filter({ hasText: /^Saved\./ })
       .waitFor();
-    await plus.click();
+    await openMore(page);
     await settings.click();
     await page.getByRole("menu").waitFor({ state: "hidden" });
     expect(await agentTab.count()).toBe(1);
@@ -216,8 +233,7 @@ describe("console composer in a split desktop pane", () => {
     });
     await page.evaluate(() => document.documentElement.setAttribute("data-og-theme", "light"));
     const plus = page.getByRole("button", { name: "More composer actions" });
-    await plus.click();
-    await page.getByRole("menuitem", { name: "Chat settings", exact: true }).waitFor();
+    await openMore(page);
     const menu = page.getByRole("menu");
     const white = await menu.evaluate((node) => getComputedStyle(node).backgroundColor);
     expect(await page.getByRole("menuitem", { name: /Voice model/ }).count()).toBe(0);

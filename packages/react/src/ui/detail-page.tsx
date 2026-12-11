@@ -39,6 +39,12 @@ export interface DetailPageHeaderProps {
   meta?: ReactNode | undefined;
   /** The page's actions: one primary or secondary button and a ⋯ menu. */
   actions?: ReactNode | undefined;
+  /**
+   * Keep the actions on the title's line at every width (small icon actions):
+   * the title wraps instead of the actions dropping under it, and the meta
+   * line runs the full width under both.
+   */
+  inlineActions?: boolean | undefined;
   /** An underline tab row (LineTabsNav or LineTabsList) under the header. */
   tabs?: ReactNode | undefined;
   className?: string | undefined;
@@ -80,6 +86,7 @@ export function DetailPageHeader({
   chips,
   meta,
   actions,
+  inlineActions = false,
   tabs,
   className,
 }: DetailPageHeaderProps) {
@@ -88,29 +95,59 @@ export function DetailPageHeader({
   // ("Agents › Meeting preparation"); the page keeps its own heading, so the
   // tile, chips and meta line still read as one header.
   useWindowBarTitle(title);
+  const titleBlock = (
+    <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+      {/* Focusable from script only: a page opened in place moves focus to its title. */}
+      <h1
+        tabIndex={-1}
+        data-slot="detail-page-title"
+        className={cn(
+          "min-w-0 text-xl leading-7 font-semibold tracking-[-0.012em] break-words text-fg outline-hidden",
+        )}
+      >
+        {title}
+      </h1>
+      {chips}
+    </div>
+  );
+  const leadingTile = leading ? (
+    <LogoTileSizeProvider size="lg">{leading}</LogoTileSizeProvider>
+  ) : null;
+  if (inlineActions) {
+    // Title and actions share the first row; the meta line spans under both,
+    // so a narrow screen doesn't squeeze it beside the actions.
+    return (
+      <header data-slot="detail-page-header" className={cn("min-w-0", className)}>
+        <div
+          className={cn(
+            "grid min-w-0 items-center gap-x-3",
+            leading ? "grid-cols-[auto_minmax(0,1fr)_auto]" : "grid-cols-[minmax(0,1fr)_auto]",
+          )}
+        >
+          {leading ? (
+            <div className="row-span-2 mr-1 shrink-0 self-start">{leadingTile}</div>
+          ) : null}
+          <div className="min-w-0">{titleBlock}</div>
+          {actions ? (
+            <div data-slot="detail-page-actions" className="flex shrink-0 items-center gap-2">
+              {actions}
+            </div>
+          ) : (
+            <span />
+          )}
+          {metaLine ? <div className="col-span-2 mt-0.5 min-w-0">{metaLine}</div> : null}
+        </div>
+        {tabs ? <div className="mt-6 min-w-0">{tabs}</div> : null}
+      </header>
+    );
+  }
   return (
     <header data-slot="detail-page-header" className={cn("min-w-0", className)}>
       <div className="flex min-w-0 flex-wrap items-start justify-between gap-x-6 gap-y-4">
         <div className="flex min-w-0 flex-1 basis-72 items-start gap-4">
-          {leading ? (
-            <div className="shrink-0">
-              <LogoTileSizeProvider size="lg">{leading}</LogoTileSizeProvider>
-            </div>
-          ) : null}
+          {leading ? <div className="shrink-0">{leadingTile}</div> : null}
           <div className="min-w-0 flex-1">
-            <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
-              {/* Focusable from script only: a page opened in place moves focus to its title. */}
-              <h1
-                tabIndex={-1}
-                data-slot="detail-page-title"
-                className={cn(
-                  "min-w-0 text-xl leading-7 font-semibold tracking-[-0.012em] break-words text-fg outline-hidden",
-                )}
-              >
-                {title}
-              </h1>
-              {chips}
-            </div>
+            {titleBlock}
             {metaLine ? <div className="mt-0.5 min-w-0">{metaLine}</div> : null}
           </div>
         </div>

@@ -173,6 +173,7 @@ export function projectWorkspaceModelCatalog(
     ...projectClientModel(withoutUnavailableLatencyModes(selection)),
     credentialReadiness: selection.credentialReadiness,
     policyAllowed: selection.policyAllowed,
+    ...(selection.newerVersionOf?.length ? { newerVersionOf: [...selection.newerVersionOf] } : {}),
     availability: selection.availability,
   }));
   return WorkspaceModelCatalogResponse.parse({

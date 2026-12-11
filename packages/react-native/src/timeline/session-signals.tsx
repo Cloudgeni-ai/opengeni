@@ -20,9 +20,16 @@ import { fontStyle, useNativeTimelineTheme, type NativeTimelineTheme } from "./t
 import { useNativeTimelineMessages } from "./messages";
 import { sessionArchived } from "@opengeni/react/timeline-model";
 import { TEXT_CONTROL_SLOP } from "./touch-target";
+import { blendOver } from "./primitives";
 
 /** True where the signals share their row (beside the queue): icon chips only. */
 export const CompactSignalsContext = createContext(false);
+/**
+ * Room around the chips inside their scrolling row, so it never clips their
+ * shadows or their touch slop: a 30pt chip plus 7pt on each side is a whole
+ * 44pt target (a scroll view drops touches outside its own bounds).
+ */
+export const SIGNAL_SHADOW_ROOM_PX = 7;
 
 /* ----------------------------------------------------------------------------
    The web session chrome's goal, agents and commands segments: one row of
@@ -61,7 +68,7 @@ export function SessionSignals(props: {
       <ScrollView
         horizontal
         showsHorizontalScrollIndicator={false}
-        contentContainerStyle={{ gap: 6, alignItems: "center" }}
+        contentContainerStyle={{ gap: 6, alignItems: "center", padding: SIGNAL_SHADOW_ROOM_PX }}
         style={{ flexGrow: 0, flexShrink: 1 }}
       >
         {goal ? (
@@ -404,8 +411,13 @@ export function SessionCommandsList({
   );
 }
 
-/** The compact signal chip shared by goal, agents, commands and the queue. */
+/**
+ * The compact signal chip shared by goal, agents, commands and the queue. It
+ * floats over the conversation, so it stays opaque when pressed and carries
+ * the jump buttons' quiet edge and shadow.
+ */
 export function signalChipStyle(theme: NativeTimelineTheme, pressed: boolean) {
+  const c = theme.colors;
   return {
     flexDirection: "row" as const,
     alignItems: "center" as const,
@@ -413,7 +425,14 @@ export function signalChipStyle(theme: NativeTimelineTheme, pressed: boolean) {
     minHeight: 30,
     paddingHorizontal: 10,
     borderRadius: 15,
-    backgroundColor: pressed ? theme.colors.hover : theme.colors["surface-2"],
+    borderWidth: 1,
+    borderColor: pressed ? c["border-strong"] : c.border,
+    backgroundColor: pressed ? blendOver(c["surface-2"], c.fg, 0.06) : c["surface-2"],
+    shadowColor: "#000",
+    shadowOpacity: 0.1,
+    shadowRadius: 6,
+    shadowOffset: { width: 0, height: 2 },
+    elevation: 3,
   };
 }
 

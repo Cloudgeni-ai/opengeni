@@ -1,7 +1,7 @@
 /**
  * The agent page's Can use (docs/agents.md): Allow, Ask first or Block per
  * tool in its chats, for any connection. Only connections with a rule are
- * listed, each with its logo; Add rule picks a connection (or one of its
+ * listed, each with its logo; Add connection picks a connection (or one of its
  * tools) and a choice. Each change saves on its own.
  */
 import { useEffect, useId, useMemo, useRef, useState } from "react";
@@ -17,6 +17,7 @@ import { AGENT_BUILT_IN_GITHUB_CONNECTOR, GITHUB_REST_TOOL_NAMES } from "@openge
 
 import { Button } from "../../../ui/button";
 import { DetailSection } from "../../../ui/detail-sheet";
+import { IconButton } from "../../../ui/icon-button";
 import { LogoTile } from "../../../ui/logo-tile";
 import { SelectMenu } from "../../../ui/select-menu";
 import { SettingRow, SettingRowSkeleton } from "../../../ui/setting-row";
@@ -32,6 +33,7 @@ import {
   type CanUseTool,
   type ListedTool,
 } from "./agent-tool-names";
+import { useAgentSave } from "./agent-save-queue";
 
 /** The rule key a connection is named by: its provider's domain, else its server id. */
 export function agentConnectorKey(
@@ -65,7 +67,7 @@ export interface CanUseConnection {
   defaultLabel: string;
 }
 
-const CONNECTION_DEFAULT = "Connection's setting";
+const CONNECTION_DEFAULT = "Connection's approvals";
 
 function canUseTarget(item: CapabilityCatalogItem): boolean {
   return item.enabled && item.kind === "mcp" && item.source !== "built_in";
@@ -154,7 +156,10 @@ function CanUseRuleRow({
   loadTools: () => Promise<ListedTool[]>;
   rules: readonly AgentToolPermissionRule[];
   disabled: boolean;
-  onChange: (rules: AgentToolPermissionRule[]) => void;
+  /** An edit of the newest saved rules, made when the save runs. */
+  onChange: (
+    edit: (rules: readonly AgentToolPermissionRule[]) => AgentToolPermissionRule[],
+  ) => void;
 }) {
   const { key, name, defaultLabel } = connection;
   const own = rules.filter((rule) => rule.connector === key);
@@ -204,7 +209,9 @@ function CanUseRuleRow({
           value={all ?? "default"}
           disabled={disabled}
           resetLabel={all ? "Remove" : defaultLabel}
-          onChange={(permission) => onChange(withAgentRule(rules, key, "*", permission))}
+          onChange={(permission) =>
+            onChange((current) => withAgentRule(current, key, "*", permission))
+          }
         />
       }
     >
@@ -225,7 +232,9 @@ function CanUseRuleRow({
                     disabled={disabled}
                     resetLabel={value ? "Remove" : all ? "Same as all tools" : defaultLabel}
                     onChange={(permission) =>
-                      onChange(withAgentToolRules(rules, key, tool.names, permission))
+                      onChange((current) =>
+                        withAgentToolRules(current, key, tool.names, permission),
+                      )
                     }
                   />
                 }
@@ -241,7 +250,7 @@ function CanUseRuleRow({
 
 const ALL_TOOLS = "*";
 
-/** Add rule: a connection (with its logo), all its tools or one, then the choice. */
+/** Add connection: a connection (with its logo), all its tools or one, then the choice. */
 export function AddCanUseRule({
   connections,
   loadTools,
@@ -365,6 +374,7 @@ export function AgentCanUse({
   onError: (error: unknown) => void;
 }) {
   const { client } = useAppContext();
+  const saveAgent = useAgentSave(agent, workspaceId);
   const [catalog, setCatalog] = useState<CapabilityCatalogItem[] | null>(null);
   const [adding, setAdding] = useState(false);
   useEffect(() => {
@@ -409,15 +419,12 @@ export function AgentCanUse({
   };
   // One change at a time: each saves at the version the last one returned.
   const [saving, setSaving] = useState(false);
-  const save = async (rules: AgentToolPermissionRule[]) => {
+  const save = async (
+    edit: (rules: readonly AgentToolPermissionRule[]) => AgentToolPermissionRule[],
+  ) => {
     setSaving(true);
     try {
-      onSaved(
-        await client.updateAgent(workspaceId, agent.id, {
-          expectedVersion: agent.version,
-          toolPermissions: rules,
-        }),
-      );
+      onSaved(await saveAgent((current) => ({ toolPermissions: edit(current.toolPermissions) })));
       return true;
     } catch (error) {
       onError(error);
@@ -430,25 +437,24 @@ export function AgentCanUse({
   return (
     <DetailSection
       title="Can use"
-      description="Ask first or Block applies in this agent's chats. Allow follows the connection's own setting."
+      description="Choose which connections ask first or are blocked in this agent's chats."
+      actionWidth="icon"
       action={
         canEdit && !adding ? (
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
+          <IconButton
+            label="Add connection"
             disabled={catalog === null}
             onClick={() => setAdding(true)}
+            data-agent-can-use-add=""
           >
             <PlusIcon />
-            Add rule
-          </Button>
+          </IconButton>
         ) : undefined
       }
     >
       {ruled === null ? <SettingRowSkeleton /> : null}
       {ruled?.length === 0 && !adding ? (
-        <p className="m-0 text-sm text-fg-muted">Each connection follows its own setting.</p>
+        <p className="m-0 text-sm text-fg-muted">Each connection uses its own approvals.</p>
       ) : null}
       {ruled?.map((connection) => (
         <CanUseRuleRow
@@ -457,7 +463,7 @@ export function AgentCanUse({
           loadTools={() => loadTools(connection)}
           rules={agent.toolPermissions}
           disabled={!canEdit || saving}
-          onChange={(rules) => void save(rules)}
+          onChange={(edit) => void save(edit)}
         />
       ))}
       {adding && connections ? (
@@ -467,7 +473,7 @@ export function AgentCanUse({
           disabled={saving}
           onCancel={() => setAdding(false)}
           onAdd={(connector, tools, permission) =>
-            void save(withAgentToolRules(agent.toolPermissions, connector, tools, permission)).then(
+            void save((current) => withAgentToolRules(current, connector, tools, permission)).then(
               (saved) => saved && setAdding(false),
             )
           }
