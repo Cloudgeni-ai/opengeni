@@ -407,7 +407,7 @@ export function SessionTenancyControl({
             ? "Session access controls are no longer available."
             : current.tenancy.visibility === "private"
               ? "Only you can see this chat."
-              : `Session is visible to ${scopeLabel}.`,
+              : `Everyone in ${scopeLabel} can see this chat.`,
         );
       })
       .catch(() => undefined);
@@ -484,7 +484,7 @@ export function SessionTenancyControl({
             const message =
               authoritative.tenancy.visibility === "private"
                 ? "Only you can see this chat."
-                : `Session is visible to ${scopeLabel}.`;
+                : `Everyone in ${scopeLabel} can see this chat.`;
             setAnnouncement(message);
             toast.info("Session access refreshed", { description: message });
           } else {
@@ -504,7 +504,7 @@ export function SessionTenancyControl({
         const message =
           result.value.visibility === "private"
             ? "Only you can see this chat."
-            : `Session is visible to ${scopeLabel}.`;
+            : `Everyone in ${scopeLabel} can see this chat.`;
         setAnnouncement(message);
         toast.success("Session access updated", { description: message });
         return true;
@@ -540,7 +540,7 @@ export function SessionTenancyControl({
             ? "Session access controls are no longer available."
             : authoritative.tenancy.visibility === "private"
               ? "Only you can see this chat."
-              : `Session is visible to ${scopeLabel}.`;
+              : `Everyone in ${scopeLabel} can see this chat.`;
           setAnnouncement(message);
           toast.info("Session access refreshed", { description: message });
           return true;
@@ -666,7 +666,7 @@ export function SessionTenancyControl({
         const description =
           result.value.visibility === "private"
             ? "Only you can see the copy."
-            : `The independent copy is visible to ${scopeLabel}.`;
+            : `Everyone in ${scopeLabel} can see the copy.`;
         setAnnouncement(description);
         toast.success(result.value.replay ? "Session fork recovered" : "Session fork created", {
           description,

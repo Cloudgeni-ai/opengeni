@@ -108,16 +108,12 @@ test("who can see a chat: an icon above the composer on Home, the header chip in
   const chat = readFileSync(new URL("../routes/session.tsx", import.meta.url), "utf8");
   const header = readFileSync(new URL("./rail/session-shell.tsx", import.meta.url), "utf8");
   const slot = readFileSync(new URL("./rail/session-access-slot.tsx", import.meta.url), "utf8");
-  const pane = readFileSync(new URL("./rail/side-chat-pane.tsx", import.meta.url), "utf8");
   // Home: the icon-only privacy button sits in the quiet row with Project.
   expect(home).toContain("<ComposerPrivacyButton");
   // An open chat keeps its access chip in the title bar, and nothing above its composer.
   expect(header).toContain("accessSlot={<SessionAccessSlot session={session} events={events} />}");
   expect(slot).toContain("<LazySessionTenancyRouteControl session={session} events={events} />");
-  // So does the chat beside it in a split, between its title and "…".
-  expect(pane).toMatch(
-    /<\/h2>[\s\S]{0,200}<SessionAccessSlot session=\{live\} events=\{events\} \/>[\s\S]{0,300}More actions for the chat beside/,
-  );
+  // The chat beside it in a split: side-pane-header.test.tsx renders it.
   expect(chat).not.toContain("ComposerPrivacyButton");
 });
 

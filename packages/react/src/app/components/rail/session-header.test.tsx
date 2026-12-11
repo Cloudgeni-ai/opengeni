@@ -929,6 +929,49 @@ describe("the calm workbench header", () => {
     }
   });
 
+  test("an agent already read names itself from a header's first paint, with no placeholder", async () => {
+    const agentId = "44444444-4444-4444-8444-444444444444";
+    const header = (
+      <MemoryHost>
+        <AppContext.Provider value={agentContext}>
+          <SessionUiFeaturesProvider preset="app" features={{ workbench: true }}>
+            <SessionHeader
+              session={{ ...session, agentId } as Session}
+              ancestors={[]}
+              connectionState="live"
+              status="idle"
+              keyAuthRequired={false}
+              onForgetAccessKey={() => undefined}
+              inspectorOpen={false}
+              onRename={async () => null}
+              onPin={async () => null}
+            />
+          </SessionUiFeaturesProvider>
+        </AppContext.Provider>
+      </MemoryHost>
+    );
+    const first = document.createElement("div");
+    const second = document.createElement("div");
+    document.body.append(first, second);
+    const firstRoot = createReactRoot(first);
+    const secondRoot = createReactRoot(second);
+    try {
+      await act(async () => firstRoot.render(header));
+      expect(first.querySelector("[data-session-agent]")?.textContent).toBe("Data desk");
+      // Another chat with the same agent opens: its first commit, before any read settles.
+      act(() => secondRoot.render(header));
+      expect(second.querySelector("[data-session-agent-loading]")).toBeNull();
+      expect(second.querySelector("[data-session-agent]")?.textContent).toBe("Data desk");
+    } finally {
+      await act(async () => {
+        firstRoot.unmount();
+        secondRoot.unmount();
+      });
+      first.remove();
+      second.remove();
+    }
+  });
+
   test("an agent chat holds the agent's place while it loads, never showing the model first", async () => {
     const container = document.createElement("div");
     document.body.append(container);

@@ -1015,7 +1015,7 @@ describe("SessionTenancyControl", () => {
     expect(container.textContent).toContain("Visible to people in Engineering.");
     expect(container.textContent).not.toContain("Only you can open this session.");
     expect(toastInfo).toHaveBeenCalledWith("Session access refreshed", {
-      description: "Session is visible to Engineering.",
+      description: "Everyone in Engineering can see this chat.",
     });
     expect(controller.snapshot(authority.operationScope).visibility).toBeNull();
 

@@ -180,8 +180,8 @@ export function useCloseSide(workbench: Workbench): () => void {
   };
 }
 
-/** The side chat's header: its name, who can see it, "…" and close. */
-function SidePaneHeader({
+/** The side chat's header: its name, who can see it, "…" and close. Exported for its tests. */
+export function SidePaneHeader({
   chat,
   workbench,
   eventFeed,
