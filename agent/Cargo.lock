@@ -1991,6 +1991,7 @@ dependencies = [
  "opengeni-agent-update",
  "opengeni-agent-windows-ffi",
  "prost",
+ "quick-xml",
  "rand 0.8.7",
  "reqwest",
  "rustls",

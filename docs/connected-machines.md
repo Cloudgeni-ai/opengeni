@@ -527,6 +527,29 @@ in the per-user registry instead: the agent writes the manifest to
 value of `HKCU\Software\Google\Chrome\NativeMessagingHosts\<host-name>` (and the
 matching keys for Chromium, Edge and Brave when present) to that path. Removal
 leaves registrations that belong to another executable alone.
+
+An app that ships the agent inside an MSIX package (for example a Microsoft
+Store app) runs it in the package's container. The container redirects the
+package's writes to `HKCU\Software` and to `%LOCALAPPDATA%` into a private copy
+the browser never reads, and the browser cannot start a program in the package's
+`WindowsApps` directory by its path. The package's `AppxManifest.xml` therefore
+has to declare two things:
+
+- an execution alias for the agent executable (`uap3:AppExecutionAlias` on a
+  `windows.appExecutionAlias` extension whose `Executable` is the agent), which
+  the browser starts as `%LOCALAPPDATA%\Microsoft\WindowsApps\<alias>`;
+- `<desktop6:RegistryWriteVirtualization>disabled</desktop6:RegistryWriteVirtualization>`
+  in `Properties`, with the `unvirtualizedResources` restricted capability
+  (Windows 10 2004 or later), so the browser's `NativeMessagingHosts` key lands
+  in the real registry. File system write virtualization can stay on.
+
+A packaged agent reads its package's manifest. With both declarations it names
+the alias in the host manifest and writes the manifest file under
+`%USERPROFILE%\.config\opengeni\NativeMessagingHosts`, which the container does
+not redirect. Without them it registers nothing and logs which declaration the
+package lacks, since any registration it wrote would stay invisible to the
+browser.
+
 For an app-hosted agent, installation also records its config directory for
 the executable named in the manifest. The native host uses that directory even
 though Chrome does not inherit the desktop app's environment. Standalone service
