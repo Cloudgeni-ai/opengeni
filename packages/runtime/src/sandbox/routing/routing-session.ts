@@ -2023,8 +2023,13 @@ export class RoutingSandboxSession implements RoutableBackendSession {
    * so a direct request's budget counts and bounds it too. */
   private async withProviderCallAdmission<T>(op: string, fn: () => Promise<T>): Promise<T> {
     const settle = await this.admitProviderCall(op);
-    let outcome: RoutingSandboxOperationObservation["outcome"] = "failed";
+    let outcome: RoutingSandboxOperationObservation["outcome"] | "not_dispatched" =
+      "not_dispatched";
     try {
+      // The request may have stopped after this call was admitted: then it
+      // never reaches the provider, and its failure count starts here.
+      settle?.start?.();
+      outcome = "failed";
       const result = await fn();
       outcome = "ok";
       return result;

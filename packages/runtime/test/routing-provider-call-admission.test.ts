@@ -260,3 +260,46 @@ test("a read still queued behind a capture when its request stops never runs and
   await withSandboxProviderCapture(backend, async () => undefined);
   budget.dispose();
 });
+
+test("a provider helper admitted just before its request stops never reaches the provider", async () => {
+  let providerCancels = 0;
+  const backend = {
+    supportsPty: () => true,
+    commandCancellationTransport: async () => "shell_session" as const,
+    cancelPendingExecCommand: async () => {
+      providerCancels += 1;
+    },
+    execCommand: async () => "Process exited with code 0\n\nOutput:\ndata",
+  } as RoutableBackendSession;
+  const budget = new DirectSandboxOperationBudget({ deadlineMs: 30, refusalDelayMs: 1 });
+  const settlements: string[] = [];
+  const proxy = new RoutingSandboxSession({
+    readPointer: async () => ({ activeSandboxId: null, activeEpoch: 0 }),
+    resolveActiveBackend: async () => ({ session: backend, sandboxId: null, kind: "modal" }),
+    admitProviderCall: async (op, options) => {
+      const settle = await budget.admitProviderCall(op, options);
+      if (op !== "cancelPendingExecCommand") return settle;
+      // The deadline passes after the helper was admitted, before it dispatches.
+      await new Promise((resolve) => budget.signal.addEventListener("abort", resolve));
+      return Object.assign(
+        (outcome: Parameters<typeof settle>[0]) => {
+          settlements.push(outcome);
+          settle(outcome);
+        },
+        { start: settle.start, signal: settle.signal },
+      );
+    },
+  });
+  const error = await proxy
+    .execSynchronous({ cmd: "read once" }, async (session) => {
+      await session.cancelPendingExecCommand!();
+      return { exitCode: 0, stdout: "", stderr: "" } as never;
+    })
+    .catch((caught: unknown) => caught);
+  expect(budget.abandoned).toMatchObject({ reason: "deadline" });
+  expect(error).toBe(budget.abandoned!);
+  // Before: the helper still cancelled on the provider after the stop.
+  expect(providerCancels).toBe(0);
+  expect(settlements).toEqual(["not_dispatched"]);
+  budget.dispose();
+});
