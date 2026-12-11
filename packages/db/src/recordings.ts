@@ -8,6 +8,7 @@ import {
   type ImportedRecordingTranscriptSegment,
   type Recording,
   type RecordingDiarization,
+  type RecordingEventData,
   type CreateRecordingImageRequest,
   type RecordingImage,
   type RecordingImageContext,
@@ -350,11 +351,19 @@ async function loadViews(
   );
 }
 
+/** What one recording event adds to the data every event carries; see RecordingEventData. */
+type RecordingEventDetails = Partial<
+  Omit<
+    RecordingEventData,
+    "recordingId" | "ownerSubjectId" | "visibility" | "externalRef" | "purpose" | "state"
+  >
+>;
+
 async function insertEvent(
   tx: Database,
   recording: RecordingRow,
   type: (typeof schema.recordingEventTypeValues)[number],
-  data: Record<string, unknown>,
+  data: RecordingEventDetails,
 ): Promise<void> {
   // A dictation is private typing, not a meeting: nothing outside its owner hears of it.
   if (recording.purpose === "dictation") return;
@@ -374,7 +383,7 @@ async function insertEvent(
       purpose: recording.purpose,
       state: recording.state,
       ...data,
-    },
+    } satisfies RecordingEventData,
   });
 }
 

@@ -1,4 +1,5 @@
 import type { EventActorKind, EventTypeDescriptor } from "@opengeni/contracts";
+import type { EventFieldKind } from "./event-data-shapes";
 import {
   oneLine,
   parseEventTime,
@@ -609,6 +610,20 @@ const ISSUE_FIELDS: Array<[string, string]> = [
   ["data.issue.user", "Who opened it"],
   SENDER_FIELD,
 ];
+
+/** The catalog's fields that aren't text, so a condition on one gets a value it can match. */
+export const GITHUB_FIELD_KINDS: Readonly<Record<string, EventFieldKind>> = {
+  "data.pull_request.number": "number",
+  "data.pull_request.draft": "boolean",
+  "data.pull_request.merged": "boolean",
+  "data.pull_request.labels": "list",
+  "data.issue.number": "number",
+  "data.issue.labels": "list",
+  "data.issue.assignees": "list",
+  "data.issue.pull_request": "boolean",
+  "data.comment.mentions_app": "boolean",
+  "data.forced": "boolean",
+};
 
 const GITHUB_TYPES: CatalogEntry[] = [
   {

@@ -1,4 +1,5 @@
 export * from "./automation-events";
+export * from "./event-data-shapes";
 export * from "./event-source-feeds";
 export * from "./event-type-catalog";
 export * from "./github-events";
