@@ -55,8 +55,12 @@ describe("sandbox and desktop image security refresh", () => {
     const copy = stage.indexOf(
       "COPY --from=node-target /usr/local/lib/node_modules/npm /usr/lib/node_modules/npm\n",
     );
-    expect(copy).toBeGreaterThan(stage.indexOf("apt-get install -y --no-install-recommends nodejs"));
-    expect(stage.slice(copy)).toMatch(/^COPY [^\n]+\nRUN set -eux; \\\n {4}npm --version; \\\n {4}npx --version\n/u);
+    expect(copy).toBeGreaterThan(
+      stage.indexOf("apt-get install -y --no-install-recommends nodejs"),
+    );
+    expect(stage.slice(copy)).toMatch(
+      /^COPY [^\n]+\nRUN set -eux; \\\n {4}npm --version; \\\n {4}npx --version\n/u,
+    );
   });
 
   test("verify the pinned Terraform release for every architecture in both images", async () => {
@@ -65,7 +69,9 @@ describe("sandbox and desktop image security refresh", () => {
     expect(version).toHaveLength(1);
     expect(argDefault(desktop, "TERRAFORM_VERSION")).toEqual(version);
     for (const dockerfile of [sandbox, desktop]) {
-      expect(dockerfile).toMatch(/amd64\) [a-z_]+="amd64"; expected="[0-9a-f]{64}" ;; \\\n\s+arm64\|aarch64\) [a-z_]+="arm64"; expected="[0-9a-f]{64}" ;; \\\n[^\n]*\n[^\n]*\n[^\n]*releases\.hashicorp\.com\/terraform\/\$\{TERRAFORM_VERSION\}[^\n]*\n\s+echo "\$expected  \/tmp\/terraform\.zip" \| sha256sum -c -;/u);
+      expect(dockerfile).toMatch(
+        /amd64\) [a-z_]+="amd64"; expected="[0-9a-f]{64}" ;; \\\n\s+arm64\|aarch64\) [a-z_]+="arm64"; expected="[0-9a-f]{64}" ;; \\\n[^\n]*\n[^\n]*\n[^\n]*releases\.hashicorp\.com\/terraform\/\$\{TERRAFORM_VERSION\}[^\n]*\n\s+echo "\$expected  \/tmp\/terraform\.zip" \| sha256sum -c -;/u,
+      );
       expect(dockerfile).toContain(
         'test "$(terraform version -json | jq -r .terraform_version)" = "${TERRAFORM_VERSION}"',
       );
